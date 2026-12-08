@@ -1,6 +1,7 @@
 #pragma once
 
 #include "charts/charts.hpp"
+#include "scheduler/scheduler.hpp"
 
 #include <chrono>
 #include <condition_variable>
@@ -11,7 +12,7 @@
 
 namespace chart {
 
-class PreparationPool;
+class WorkerPool;
 
 struct LoadUpdate {
     std::vector<Chart> charts;
@@ -25,13 +26,15 @@ struct LoadUpdate {
 // SDL_PushEvent, and joins before the window and SDL are torn down.
 class BackgroundLoader {
 public:
-    BackgroundLoader(PreparationPool& preparation, ChartSources sources, bool followViewport, bool pinStartupCells);
+    BackgroundLoader(WorkerPool& preparation, ChartSources sources, bool followViewport, bool pinStartupCells);
     ~BackgroundLoader() = default;
     void cancel() { worker_.request_stop(); }
 
     void requestViewport(NoaaViewport viewport);
     std::optional<LoadUpdate> take();
-    [[nodiscard]] bool busy() const;
+    // Visible while a view is settling or its charts load, background while
+    // nearby charts are warmed.
+    [[nodiscard]] Activity activity() const;
 private:
     struct ViewRequest {
         NoaaViewport viewport;
@@ -41,7 +44,7 @@ private:
     };
 
     void wake();
-    void load(PreparationPool& preparation, ChartSources sources, std::stop_token stop);
+    void load(WorkerPool& preparation, ChartSources sources, std::stop_token stop);
     // While a view's work runs, react to the next settled request: cancel the
     // cells it no longer shows, or all prefetch work.
     void watch(std::stop_token done, const ChartSources& sources, CellCancellation* cells);
@@ -53,7 +56,7 @@ private:
     std::condition_variable_any changed_;
     std::optional<ViewRequest> viewport_;
     bool viewportPending_{};
-    bool busy_{true};
+    Activity activity_{Activity::visible};
     std::stop_source viewportStop_;
     std::optional<LoadUpdate> updates_;
     std::jthread worker_;

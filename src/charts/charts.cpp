@@ -5,8 +5,8 @@
 #include "enc/catalogue.hpp"
 #include "enc/enc.hpp"
 #include "noaa/noaa_cell.hpp"
+#include "scheduler/job_window.hpp"
 #include "util/cache_file.hpp"
-#include "util/preparation_pool.hpp"
 
 #include <openssl/evp.h>
 
@@ -120,110 +120,7 @@ struct PreparationResult {
     bool downloadFailed{};
 };
 
-// Keep at most one window of results resident. Results are published as
-// soon as they finish, so one slow cell no longer holds back charts that are
-// ready; the renderer orders charts by scale itself. The window starts at the
-// first unpublished cell. The coordinator owns all callbacks and waits for
-// queued jobs before releasing their inputs.
-class PreparationWindow {
-public:
-    explicit PreparationWindow(PreparationPool& pool)
-        : pool_(pool), results_(pool.size()), submitted_(pool.size()) {}
-
-    ~PreparationWindow() {
-        std::unique_lock lock(mutex_);
-        changed_.wait(lock, [&] { return running_ == 0; });
-    }
-
-    void wake() {
-        const std::lock_guard lock(mutex_);
-        ++generation_;
-        changed_.notify_all();
-    }
-
-    template <class Prepare>
-    void post(std::size_t index, PreparationPriority priority, Prepare prepare) {
-        {
-            const std::lock_guard lock(mutex_);
-            ++running_;
-        }
-        try {
-            pool_.post(priority, [this, index, prepare = std::move(prepare)]() mutable {
-                PreparationResult result;
-                try {
-                    result = prepare();
-                } catch (...) {
-                    result.error = std::current_exception();
-                }
-                const std::lock_guard lock(mutex_);
-                results_[index % results_.size()] = std::move(result);
-                --running_;
-                ++generation_;
-                changed_.notify_all();
-            });
-        } catch (...) {
-            const std::lock_guard lock(mutex_);
-            --running_;
-            throw;
-        }
-    }
-
-    // submit returns false for inputs still being downloaded, and deliver
-    // returns false if an error requires trying a fresh source archive.
-    template <class Submit, class Deliver>
-    void run(std::size_t count, std::stop_token stop, Submit submit, Deliver deliver) {
-        const auto window = submitted_.size();
-        std::vector<bool> delivered(count);
-        for (std::size_t first = 0; first < count && !stop.stop_requested();) {
-            const auto generation = currentGeneration();
-            const auto end = std::min(count, first + window);
-            for (std::size_t index = first; index < end && !stop.stop_requested(); ++index) {
-                const auto slot = index % window;
-                if (!delivered[index] && !submitted_[slot]) submitted_[slot] = submit(index);
-            }
-            std::optional<std::pair<std::size_t, PreparationResult>> ready;
-            {
-                std::unique_lock lock(mutex_);
-                for (std::size_t index = first; index < end && !stop.stop_requested(); ++index) {
-                    auto& result = results_[index % window];
-                    if (!delivered[index] && result) {
-                        ready.emplace(index, std::move(*result));
-                        result.reset();
-                        break;
-                    }
-                }
-                if (!ready) {
-                    changed_.wait(lock, stop, [&] { return generation_ != generation; });
-                    continue;
-                }
-            }
-            submitted_[ready->first % window] = false;
-            if (deliver(ready->first, std::move(ready->second))) {
-                delivered[ready->first] = true;
-                while (first < count && delivered[first]) ++first;
-            }
-        }
-    }
-
-    void fail(std::size_t index, std::exception_ptr error) {
-        const std::lock_guard lock(mutex_);
-        results_[index % results_.size()] = PreparationResult{.error = std::move(error), .downloadFailed = true};
-    }
-
-private:
-    std::size_t currentGeneration() {
-        const std::lock_guard lock(mutex_);
-        return generation_;
-    }
-
-    PreparationPool& pool_;
-    std::mutex mutex_;
-    std::condition_variable_any changed_;
-    std::vector<std::optional<PreparationResult>> results_;
-    std::vector<bool> submitted_;
-    std::size_t running_{};
-    std::size_t generation_{};
-};
+using PreparationBatch = JobWindow<PreparationResult>;
 
 // A refresh downloads into <cell>.refresh beside the cached archive, under the
 // cell's lock. An interrupted transfer leaves its partial file there for the
@@ -273,13 +170,13 @@ struct DownloadResult {
 // retain their cell lock and a private ZIP until preparation commits it.
 class NoaaDownloads {
 public:
-    NoaaDownloads(const ChartSources& sources, const std::vector<std::string>& cells, std::size_t window,
-                  PreparationWindow& preparation, std::stop_token stop, const CellCancellation* skip = nullptr)
+    // Downloads run at most `ahead` cells beyond those delivered.
+    NoaaDownloads(const ChartSources& sources, const std::vector<std::string>& cells, std::size_t ahead,
+                  PreparationBatch& preparation, std::stop_token stop, const CellCancellation* skip = nullptr)
         : directory_(sources.cacheDirectory / "noaa"), cells_(cells), preparation_(preparation), skip_(skip),
           parentStop_(stop, [this] { cancellation_.request_stop(); }),
           refresh_(sources.refresh), offline_(sources.offline),
-          ahead_(refresh_ ? window : window + sources.downloadJobs),
-          limit_(std::min(ahead_, cells.size())), results_(offline_ ? 0 : cells.size()) {
+          ahead_(ahead), limit_(std::min(ahead_, cells.size())), results_(offline_ ? 0 : cells.size()) {
         fs::create_directories(directory_);
         if (offline_) return;
         const auto count = std::min<std::size_t>(std::max(1u, sources.downloadJobs), cells.size());
@@ -371,7 +268,7 @@ private:
 
     const fs::path directory_;
     const std::vector<std::string>& cells_;
-    PreparationWindow& preparation_;
+    PreparationBatch& preparation_;
     const CellCancellation* skip_;
     std::stop_source cancellation_;
     std::stop_callback<std::function<void()>> parentStop_;
@@ -757,7 +654,7 @@ Chart loadLocalCell(const fs::path& source, const ChartCompiler& compiler, std::
 }
 
 std::vector<Chart> loadLocalArchive(const fs::path& source, const ChartCompiler& compiler,
-                                    PreparationPool& pool, std::stop_token stop) {
+                                    WorkerPool& pool, std::stop_token stop) {
     const auto& meshes = compiler.meshes();
     const std::string key = fingerprint({source}, stop, {}, compiler.cacheDirectory());
     const auto group = meshes / ("archive-" + key);
@@ -788,9 +685,9 @@ std::vector<Chart> loadLocalArchive(const fs::path& source, const ChartCompiler&
     const auto paths = listEncArchiveCells(source, stop);
     // Cells finish in any order; keep the archive's order for the manifest.
     std::vector<std::optional<Chart>> prepared(paths.size());
-    PreparationWindow batch(pool);
+    PreparationBatch batch(pool);
     batch.run(paths.size(), stop, [&](std::size_t index) {
-        batch.post(index, PreparationPriority::visibleChart, [&, index] {
+        batch.post(index, Priority::visibleChart, [&, index] {
             auto entry = compiler.compile(paths[index], stop);
             writeCache(assembled / (std::to_string(index + 1) + ".mesh"), entry);
             compiler.display(entry);
@@ -909,47 +806,49 @@ std::stop_token CellCancellation::token(const std::string& cell) const {
 
 void streamCharts(const ChartSources& sources, const std::function<void(Chart)>& onChart,
                   const std::function<void(LoadProgress)>& onProgress, std::stop_token stop,
-                  PreparationPool* pool) {
-    std::optional<PreparationPool> owned;
+                  WorkerPool* pool) {
+    std::optional<WorkerPool> owned;
     if (!pool) pool = &owned.emplace();
     ChartLoader loader(*pool);
     loader.stream(sources, onChart, onProgress, stop);
 }
 
 struct ChartLoader::Impl {
-    explicit Impl(PreparationPool& workers) : pool(workers) {}
+    explicit Impl(WorkerPool& workers) : pool(workers) {}
 
-    PreparationPool& pool;
+    WorkerPool& pool;
     std::optional<ChartCompiler> compiler;
 
     const ChartCompiler& prepareCompiler(const ChartSources& sources, std::stop_token stop,
-                                         PreparationPriority priority) {
+                                         Priority priority) {
         if (!compiler) pool.submit(priority, [&] { compiler.emplace(sources, stop); }).get();
         return *compiler;
     }
 };
 
-ChartLoader::ChartLoader(PreparationPool& pool) : impl_(std::make_unique<Impl>(pool)) {}
+ChartLoader::ChartLoader(WorkerPool& pool) : impl_(std::make_unique<Impl>(pool)) {}
 ChartLoader::~ChartLoader() = default;
 
 namespace {
 
 template <class EnsureCompiler, class Deliver>
-void prepareNoaa(PreparationPool& pool, const ChartSources& sources, const std::vector<std::string>& cells,
+void prepareNoaa(WorkerPool& pool, const ChartSources& sources, const std::vector<std::string>& cells,
                  std::stop_token stop, bool warmOnly, EnsureCompiler ensureCompiler, Deliver deliver,
                  CellCancellation* cancellation = nullptr) {
     if (cells.empty() || stop.stop_requested()) return;
     std::vector<bool> retried(cells.size());
-    PreparationWindow batch(pool);
-    NoaaDownloads downloads(sources, cells, pool.size(), batch, stop, cancellation);
-    const auto priority = warmOnly ? PreparationPriority::nearbyChart : PreparationPriority::visibleChart;
+    // Refreshes hold a cell lock and a staged archive until preparation commits them.
+    const std::size_t ahead = pool.size() + (sources.refresh ? 0 : sources.downloadJobs);
+    PreparationBatch batch(pool, ahead);
+    NoaaDownloads downloads(sources, cells, ahead, batch, stop, cancellation);
+    const auto priority = warmOnly ? Priority::nearbyChart : Priority::visibleChart;
     const auto& compiler = ensureCompiler(priority);
     std::size_t delivered = 0;
     batch.run(cells.size(), stop, [&](std::size_t index) {
         auto source = downloads.take(index);
         if (!source) return false;
         if (source->error) {
-            batch.fail(index, std::move(source->error));
+            batch.complete(index, {.error = std::move(source->error), .downloadFailed = true});
             return true;
         }
         batch.post(index, priority, [&, index, staged = std::move(source->staged)] {
@@ -1002,7 +901,7 @@ void ChartLoader::warmNoaa(const ChartSources& sources, const std::vector<std::s
     })) return;
     bool reportedFailure = false;
     prepareNoaa(impl_->pool, sources, cells, stop, true,
-        [&](PreparationPriority priority) -> const ChartCompiler& {
+        [&](Priority priority) -> const ChartCompiler& {
             return impl_->prepareCompiler(sources, stop, priority);
         },
         [&](std::size_t index, PreparationResult result) {
@@ -1080,7 +979,7 @@ void ChartLoader::stream(const ChartSources& sources, const std::function<void(C
     }
     const std::size_t total = cells.size() + local.size();
     std::size_t completed = 0;
-    const auto ensureCompiler = [&](PreparationPriority priority) -> const ChartCompiler& {
+    const auto ensureCompiler = [&](Priority priority) -> const ChartCompiler& {
         if (!impl_->compiler) progress(completed, total, "Preparing portrayal catalogue");
         return impl_->prepareCompiler(sources, stop, priority);
     };
@@ -1094,7 +993,7 @@ void ChartLoader::stream(const ChartSources& sources, const std::function<void(C
     };
     if (!cells.empty() && !stop.stop_requested()) {
         prepareNoaa(impl_->pool, sources, cells, stop, false,
-            [&](PreparationPriority priority) -> const ChartCompiler& {
+            [&](Priority priority) -> const ChartCompiler& {
                 const auto& compiler = ensureCompiler(priority);
                 progress(completed, total, cells.front());
                 return compiler;
@@ -1106,7 +1005,7 @@ void ChartLoader::stream(const ChartSources& sources, const std::function<void(C
     }
     const std::vector<fs::path> paths(local.begin(), local.end());
     for (std::size_t index = 0; index < paths.size() && !stop.stop_requested();) {
-        const auto& compiler = ensureCompiler(PreparationPriority::visibleChart);
+        const auto& compiler = ensureCompiler(Priority::visibleChart);
         const auto& path = paths[index];
         progress(completed, total, path.filename().string());
         if (path.extension() != ".000") {
@@ -1126,9 +1025,9 @@ void ChartLoader::stream(const ChartSources& sources, const std::function<void(C
         const auto first = index;
         while (index < paths.size() && paths[index].extension() == ".000") ++index;
         const auto count = index - first;
-        PreparationWindow batch(impl_->pool);
+        PreparationBatch batch(impl_->pool);
         batch.run(count, stop, [&](std::size_t offset) {
-            batch.post(offset, PreparationPriority::visibleChart, [&, offset] {
+            batch.post(offset, Priority::visibleChart, [&, offset] {
                 return PreparationResult{.chart = loadLocalCell(paths[first + offset], compiler, stop)};
             });
             return true;

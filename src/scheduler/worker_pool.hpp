@@ -1,0 +1,46 @@
+#pragma once
+
+#include "scheduler/scheduler.hpp"
+
+#include <future>
+#include <memory>
+#include <thread>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+namespace chart {
+
+// Available CPUs less one, and at least one.
+[[nodiscard]] unsigned defaultWorkerCount() noexcept;
+
+// Shared CPU budget for chart and relief preparation. Download threads are
+// separate. Jobs should check their own cancellation before working.
+class WorkerPool {
+public:
+    explicit WorkerPool(unsigned workers = defaultWorkerCount());
+    ~WorkerPool();
+
+    WorkerPool(const WorkerPool&) = delete;
+    WorkerPool& operator=(const WorkerPool&) = delete;
+
+    [[nodiscard]] unsigned size() const noexcept { return static_cast<unsigned>(workers_.size()); }
+
+    // A posted job owns its error reporting. A submitted callable reports its
+    // result or exception through the future.
+    void post(Priority priority, Scheduler::Job job) { scheduler_.post(priority, std::move(job)); }
+
+    template <class Work>
+    auto submit(Priority priority, Work&& work) -> std::future<std::invoke_result_t<Work>> {
+        auto job = std::make_shared<std::packaged_task<std::invoke_result_t<Work>()>>(std::forward<Work>(work));
+        auto result = job->get_future();
+        post(priority, [job] { (*job)(); });
+        return result;
+    }
+
+private:
+    Scheduler scheduler_;
+    std::vector<std::jthread> workers_;
+};
+
+} // namespace chart

@@ -11,8 +11,8 @@
 #include "portrayal/portrayal_dates.hpp"
 #include "relief/relief_loader.hpp"
 #include "render/renderer.hpp"
+#include "scheduler/worker_pool.hpp"
 #include "util/png_snapshot.hpp"
-#include "util/preparation_pool.hpp"
 
 #include <SDL.h>
 #include <SDL_vulkan.h>
@@ -744,7 +744,7 @@ RasterViewport rasterViewport(chart::View view, Point logical, int drawableWidth
             static_cast<std::uint32_t>(std::max(1.0, std::floor(imageHeight * scale)))};
 }
 
-void show(const Options& options, chart::PreparationPool& preparation) {
+void show(const Options& options, chart::WorkerPool& preparation) {
     const Sdl sdl;
     int width = options.width;
     int height = options.height;
@@ -1030,7 +1030,7 @@ void show(const Options& options, chart::PreparationPool& preparation) {
                 }
                 encReliefStale = false;
             }
-            if (relief->requestViewport(view, logical, loader.busy(), true,
+            if (relief->requestViewport(view, logical, loader.activity(), true,
                                         reliefSoon ? std::span<const chart::EncReliefCell>(encRelief)
                                                    : std::span<const chart::EncReliefCell>{})) {
                 reliefReady = false;
@@ -1173,7 +1173,7 @@ void show(const Options& options, chart::PreparationPool& preparation) {
     }
 }
 
-void prepare(const Options& options, chart::PreparationPool& preparation) {
+void prepare(const Options& options, chart::WorkerPool& preparation) {
     ChartStats stats;
     std::vector<chart::Bounds> bounds;
     std::vector<chart::EncReliefCell> encRelief;
@@ -1202,7 +1202,7 @@ void prepare(const Options& options, chart::PreparationPool& preparation) {
         const auto view = navigation.view();
         if (steep) {
             chart::ReliefLoader relief(preparation, options.sources.cacheDirectory, options.sources.offline, true, 0);
-            relief.requestViewport(view, size, false, true, encRelief);
+            relief.requestViewport(view, size, chart::Activity::idle, true, encRelief);
             relief.wait();
             if (auto update = relief.take(); update && !update->meshes.empty()) {
                 std::cout << "Prepared " << update->meshes.size() << " relief tile(s)\n";
@@ -1263,7 +1263,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         pruneDaily(options.sources.cacheDirectory);
-        chart::PreparationPool preparation(options.preparationJobs.value_or(chart::preparationWorkerCount()));
+        chart::WorkerPool preparation(options.preparationJobs.value_or(chart::defaultWorkerCount()));
         if (options.rendering.profile) std::clog << "Preparation workers: " << preparation.size() << '\n';
         if (options.prepareOnly) {
             prepare(options, preparation);

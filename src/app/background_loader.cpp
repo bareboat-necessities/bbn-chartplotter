@@ -53,7 +53,7 @@ std::uint32_t registerWakeEvent() {
 
 } // namespace
 
-BackgroundLoader::BackgroundLoader(PreparationPool& preparation, ChartSources sources, bool followViewport,
+BackgroundLoader::BackgroundLoader(WorkerPool& preparation, ChartSources sources, bool followViewport,
                                    bool pinStartupCells)
     : wakeEvent_(registerWakeEvent()),
       followViewport_(followViewport),
@@ -70,7 +70,6 @@ void BackgroundLoader::requestViewport(NoaaViewport viewport) {
     // cells it no longer shows are cancelled.
     viewport_ = {viewport, Clock::now()};
     viewportPending_ = true;
-    busy_ = true;
     changed_.notify_all();
 }
 
@@ -100,9 +99,9 @@ void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, 
     }
 }
 
-bool BackgroundLoader::busy() const {
+Activity BackgroundLoader::activity() const {
     const std::lock_guard lock(mutex_);
-    return busy_;
+    return viewportPending_ ? Activity::visible : activity_;
 }
 
 void BackgroundLoader::wake() {
@@ -116,7 +115,7 @@ std::optional<LoadUpdate> BackgroundLoader::take() {
     return std::exchange(updates_, std::nullopt);
 }
 
-void BackgroundLoader::load(PreparationPool& preparation, ChartSources sources, std::stop_token stop) {
+void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::stop_token stop) {
     auto publish = [&]<class Update>(Update update) {
         bool notify{};
         {
@@ -182,7 +181,7 @@ void BackgroundLoader::load(PreparationPool& preparation, ChartSources sources, 
     if (stop.stop_requested()) return;
     {
         const std::lock_guard lock(mutex_);
-        busy_ = viewportPending_;
+        activity_ = Activity::idle;
     }
     finish(std::move(initialError));
     if (!followViewport_) return;
@@ -257,6 +256,7 @@ void BackgroundLoader::load(PreparationPool& preparation, ChartSources sources, 
         }
         if (stop.stop_requested()) return;
         viewportPending_ = false;
+        activity_ = Activity::visible;
         viewportStop_ = std::stop_source{};
         const std::stop_callback cancel(stop, [source = viewportStop_]() mutable { source.request_stop(); });
         const auto token = viewportStop_.get_token();
@@ -304,8 +304,12 @@ void BackgroundLoader::load(PreparationPool& preparation, ChartSources sources, 
                 }
                 previousViewport = std::move(*selected);
             }
-            finish(std::move(error), retired);
             std::erase_if(nearby, [&](const auto& cell) { return loaded.contains(cell) || warmed.contains(cell); });
+            // Before finish() wakes the main loop, so relief sees that only prefetch remains.
+            lock.lock();
+            activity_ = nearby.empty() ? Activity::idle : Activity::background;
+            lock.unlock();
+            finish(std::move(error), retired);
             if (!nearby.empty()) {
                 const std::jthread monitor([&](std::stop_token done) { watch(done, sources, nullptr); });
                 try {
@@ -318,10 +322,8 @@ void BackgroundLoader::load(PreparationPool& preparation, ChartSources sources, 
             }
         }
         lock.lock();
-        if (!viewportPending_) {
-            busy_ = false;
-            wake();
-        }
+        activity_ = Activity::idle;
+        if (!viewportPending_) wake();
     }
 }
 
