@@ -1,0 +1,47 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <stop_token>
+#include <string>
+
+namespace chart {
+
+// HTTP validators of one server version of a file.
+struct HttpValidator {
+    std::string etag;
+    std::string lastModified;
+
+    [[nodiscard]] bool empty() const { return etag.empty() && lastModified.empty(); }
+};
+
+struct HttpFetchOptions {
+    long timeoutSeconds{300};
+    const char* accept{};
+    // Append to the destination from this offset, if the server still has the version ifRange names.
+    std::uint64_t resumeFrom{};
+    std::string ifRange;
+    // Ask for the body only if it changed since this version.
+    HttpValidator unless;
+};
+
+struct HttpFetchResult {
+    long status{};
+    HttpValidator validator;
+    std::uint64_t bytes{};
+};
+
+// Fetch an HTTPS URL into destination, or append to it from options.resumeFrom.
+// A stop request interrupts a stalled transfer. outcome is filled in as the
+// response arrives, so callers can inspect it when the fetch throws.
+void fetchHttps(const std::string& url, const std::filesystem::path& destination, std::uint64_t limit,
+                std::stop_token stop, const HttpFetchOptions& options, HttpFetchResult& outcome);
+void fetchHttps(const std::string& url, const std::filesystem::path& destination, std::uint64_t limit,
+                std::stop_token stop, long timeoutSeconds = 300, const char* accept = nullptr);
+
+// The validators of a downloaded file are kept beside it, in <file>.validator.
+std::filesystem::path httpValidatorFile(const std::filesystem::path& file);
+HttpValidator readHttpValidator(const std::filesystem::path& file);
+void writeHttpValidator(const std::filesystem::path& file, const HttpValidator& validator);
+
+} // namespace chart
