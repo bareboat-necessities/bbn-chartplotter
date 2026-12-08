@@ -74,7 +74,7 @@ target_link_libraries(chart-data PRIVATE PkgConfig::CHART_DATA PkgConfig::CATALO
     Threads::Threads)
 
 # Bump the mesh generation when the stored format, projection or portrayal changes.
-set(CACHE_VERSION "s57-catalogue-3")
+set(CACHE_VERSION "s57-catalogue-4")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
 # Bump the relief mesh generation when relief sampling or meshing changes.
 set(RELIEF_MESH_VERSION "relief-mesh-2")

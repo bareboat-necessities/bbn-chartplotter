@@ -999,9 +999,15 @@ void push_feature(lua_State* state, const EncPoint& point, const char* rule, std
             push_vertical_clearance(state, point, "VERCLR");
             lua_setfield(state, feature, "verticalClearanceFixed");
         }
-    } else if (point.acronym == "PIPOHD" && number<double>(get(point, "VERCLR"))) {
-        push_vertical_clearance(state, point, "VERCLR");
-        lua_setfield(state, feature, "verticalClearanceFixed");
+    } else if (point.acronym == "CBLOHD" || point.acronym == "PIPOHD") {
+        if (number<double>(get(point, "VERCLR"))) {
+            push_vertical_clearance(state, point, "VERCLR");
+            lua_setfield(state, feature, "verticalClearanceFixed");
+        }
+        if (point.acronym == "CBLOHD" && number<double>(get(point, "VERCSA"))) {
+            push_vertical_clearance(state, point, "VERCSA");
+            lua_setfield(state, feature, "verticalClearanceSafe");
+        }
     }
     if (topmark) {
         lua_createtable(state, 0, 1);
