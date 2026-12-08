@@ -385,7 +385,12 @@ struct CatalogueCompiler::Impl {
          bool offline, ChartPalette palette, std::stop_token stop)
         : engine(openAtlas(directory / "portrayal", catalogue, offline, palette, stop)),
           pixels(std::make_shared<const SymbolAtlas>(SymbolAtlas{
-              std::move(engine.image.rgba), engine.image.width, engine.image.height, engine.colors.color("NODTA")})) {
+              std::move(engine.image.rgba), engine.image.width, engine.image.height, engine.colors.color("NODTA")})),
+          display(engine.colors) {
+        // Portray with token colors. The displayed palette is applied when a chart is loaded.
+        if (!engine.prepared) throw std::runtime_error("The IHO portrayal atlas has no prepared catalogue");
+        const auto& day = engine.prepared->stylesheets.at(std::string(palette_name(ChartPalette::day)));
+        engine.colors = PaletteColors::tokens(day);
         for (const auto& [name, symbol] : engine.symbols) {
             if (name.starts_with("$G_") || name.starts_with("$M_")) labels.emplace(symbol.u0, symbol.v0);
             if (name.starts_with("BOY")) buoyBodies.emplace(symbol.u0, symbol.v0);
@@ -398,6 +403,7 @@ struct CatalogueCompiler::Impl {
 
     PortrayalAtlas engine;
     std::shared_ptr<const SymbolAtlas> pixels;
+    PaletteColors display;
     std::set<std::pair<float, float>> labels;
     std::set<std::pair<float, float>> buoyBodies;
     std::set<std::pair<float, float>> topmarks;
@@ -424,8 +430,14 @@ std::shared_ptr<const SymbolAtlas> CatalogueCompiler::atlas() const {
     return impl_->pixels;
 }
 
-std::string_view CatalogueCompiler::atlasDigest() const {
-    return impl_->engine.digest;
+std::string_view CatalogueCompiler::layoutDigest() const {
+    return impl_->engine.layout_digest;
+}
+
+void CatalogueCompiler::resolveColors(Chart& chart) const {
+    for (auto& tile : chart.tiles) {
+        for (auto& vertex : tile.vertices) vertex.rgba = impl_->display.resolve(vertex.rgba);
+    }
 }
 
 Chart CatalogueCompiler::compile(const std::filesystem::path& base, const PortrayalSettings& settings,
@@ -459,7 +471,7 @@ Chart CatalogueCompiler::compile(const std::filesystem::path& base, const Portra
         static_cast<double>(scene.compilation_scale), 1.0, 1'000'000'000.0));
     result.atlas = atlas();
     Tiles tiles(result, *layout.origin, stop);
-    Coverage().paint(layout, tiles, result.atlas->background, stop);
+    Coverage().paint(layout, tiles, impl_->engine.colors.color("NODTA"), stop);
     for (std::size_t i = 0; i + 2 < scene.triangles.size(); i += 3) {
         const auto vertex = [&](std::size_t j) {
             const auto& point = scene.triangles[i + j];

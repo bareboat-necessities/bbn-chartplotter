@@ -26,10 +26,15 @@ public:
                       std::stop_token stop);
     ~CatalogueCompiler();
 
+    // Compiled charts carry token colors, so their meshes serve every palette.
+    // resolveColors() gives them the colors of this compiler's palette.
     Chart compile(const std::filesystem::path& base, const PortrayalSettings& settings,
                   std::stop_token stop, const NativePortrayalOptions& portrayal) const;
+    void resolveColors(Chart& chart) const;
     [[nodiscard]] std::shared_ptr<const SymbolAtlas> atlas() const;
-    [[nodiscard]] std::string_view atlasDigest() const;
+    // Identifies the symbol layout, which compiled meshes depend on. It is
+    // the same for every palette.
+    [[nodiscard]] std::string_view layoutDigest() const;
 
 private:
     struct Impl;

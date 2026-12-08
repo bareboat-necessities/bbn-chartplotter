@@ -613,9 +613,9 @@ void testParallelPreparation(const std::filesystem::path& cache) {
     }
 }
 
-void testOriginalShoreline(const std::filesystem::path& archive, const std::filesystem::path& working,
+void testOriginalShoreline(const std::filesystem::path& archive,
                            std::span<const chart::ReliefContourSegment> shoreline) {
-    const auto files = chart::extractEncArchive(archive, working);
+    const auto files = chart::listEncArchiveCells(archive);
     const char* drivers[]{"S57", nullptr};
     const char* options[]{"UPDATES=APPLY", nullptr};
     const std::unique_ptr<GDALDataset, decltype(&GDALClose)> raw(files.empty() ? nullptr : static_cast<GDALDataset*>(
@@ -683,10 +683,12 @@ void testBusyEncRelief(const std::filesystem::path& cache, const std::filesystem
     while (available.try_acquire_until(deadline)) {
         const auto update = loader.take();
         if (!update || !update->ready) continue;
-        const auto detail = chart::prepareEncRelief(cache, cell, sources.front().source);
-        if (!detail || update->meshes.empty()) {
+        const auto prepared = chart::prepareEncRelief(cache, cell, sources.front().source);
+        if (!prepared || update->meshes.empty()) {
             throw std::runtime_error("A cached ENC did not provide any relief while the chart queue was busy");
         }
+        // The cached snapshot reads its observations only when they are first used.
+        const auto* detail = &prepared->observations();
         if (detail->landWkb.empty()) throw std::runtime_error("The cached ENC did not retain its LNDARE geometry");
         OGRGeometry* decoded = nullptr;
         if (detail->coverageWkb.empty() || OGRGeometryFactory::createFromWkb(
@@ -711,7 +713,7 @@ void testBusyEncRelief(const std::filesystem::path& cache, const std::filesystem
         if (!outside || (!outside->IsEmpty() && OGR_G_Area(OGRGeometry::ToHandle(outside.get())) > 0.001)) {
             throw std::runtime_error("The charted water footprint extended past M_COVR coverage");
         }
-        testOriginalShoreline(archive, cache / "original-enc", detail->shorelines);
+        testOriginalShoreline(archive, detail->shorelines);
         if (std::ranges::none_of(update->meshes, [](const auto& tile) { return !tile.second->shorelines.empty(); })) {
             throw std::runtime_error("Offline relief omitted the chart's shoreline from the visible terrain");
         }

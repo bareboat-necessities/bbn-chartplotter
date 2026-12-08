@@ -1,10 +1,15 @@
 #include "charts/cache.hpp"
+#include "charts/cache_pruning.hpp"
 #include "core/navigation.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "noaa/noaa_raster.hpp"
+#include "portrayal/portrayal.hpp"
+#include "util/xxhash64.hpp"
 
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -320,6 +325,87 @@ void testCache(const fs::path& path) {
     chart::writeCache(path, source);
     fs::resize_file(path, fs::file_size(path) - 1);
     expect(rejects(), "Accepted truncated mesh");
+
+    // Failed writes and replacements leave no staged files beside the mesh.
+    for (const auto& entry : fs::directory_iterator(path.parent_path())) {
+        expect(entry.path() == path, "A cache write left a staged file behind");
+    }
+}
+
+// Version 5 lists each tile's distinct vertices once. Triangles that share
+// corners, as filled areas do, must still come back exactly as written.
+void testCompactCache(const fs::path& path) {
+    std::vector<chart::Vertex> vertices;
+    for (int row = 0; row < 200; ++row) {
+        for (int column = 0; column < 200; ++column) {
+            const auto x = static_cast<float>(column), y = static_cast<float>(row);
+            const auto rgba = chart::color(static_cast<unsigned>(row % 7), 40, 90);
+            for (const auto& corner : {std::array{x, y}, {x + 1, y}, {x, y + 1},
+                                       {x + 1, y}, {x + 1, y + 1}, {x, y + 1}}) {
+                vertices.push_back({corner[0], corner[1], 0, 0, rgba});
+            }
+        }
+    }
+    // A pixel-sized mark and a world-sized symbol keep every attribute.
+    vertices.push_back({5, 5, -0.0F, 1.5F, chart::color(11, 22, 33, 128)});
+    vertices.push_back({5, 5, 2.0F, 0, chart::color(11, 22, 33, 128)});
+    vertices.push_back({5, 5, 0, 2.0F, chart::color(11, 22, 33, 128)});
+    vertices.push_back({7, 7, 0, 0, chart::color(255, 255, 255), 0.25F, 0.5F, 3.0F});
+    vertices.push_back({7, 7, 2, 0, chart::color(255, 255, 255), 0.75F, 0.5F, 3.0F});
+    vertices.push_back({7, 7, 0, 2, chart::color(255, 255, 255), 0.25F, 1.0F, 3.0F});
+    const chart::Bounds bounds{0, 0, 201, 201};
+    chart::Chart source{"US5SHARE", bounds, 12000, 5, {}};
+    source.tiles.push_back({{1000, 2000}, bounds, 3, 0, vertices, {{chart::ReliefKind::area, 0, 240000}}});
+    chart::writeCache(path, source);
+    expect(fs::file_size(path) < vertices.size() * sizeof(chart::Vertex) / 20,
+           "Shared vertices were not stored once");
+    const auto restored = chart::readCache(path);
+    expect(restored.tiles.size() == 1 && restored.tiles.front().vertices.size() == vertices.size() &&
+           std::memcmp(restored.tiles.front().vertices.data(), vertices.data(),
+                       vertices.size() * sizeof(chart::Vertex)) == 0,
+           "Shared vertices did not restore exactly");
+    expect(restored.tiles.front().reliefRanges.size() == 1 &&
+           restored.tiles.front().reliefRanges.front().vertexCount == 240000, "Relief ranges changed");
+}
+
+// Caches from earlier releases are still read after an upgrade.
+void testLegacyCache(const fs::path& path) {
+    std::vector<std::uint8_t> bytes;
+    const auto put = [&](const void* data, std::size_t size) {
+        const auto* begin = static_cast<const std::uint8_t*>(data);
+        bytes.insert(bytes.end(), begin, begin + size);
+    };
+    const chart::Bounds bounds{10, 20, 14, 24};
+    const std::array<chart::Vertex, 3> vertices{{{0, 0, 0, 0, chart::color(9, 8, 7)},
+                                                 {4, 0, 0, 0, chart::color(9, 8, 7)},
+                                                 {0, 4, 0, 0, chart::color(9, 8, 7)}}};
+    put("ENCMESH4", 8);
+    const std::array<std::uint32_t, 4> header{30000, 4, 6, 1};
+    put(&bounds, sizeof(bounds));
+    put(header.data(), sizeof(header));
+    put("US4OLDER", 6);
+    const chart::Point origin{10, 20};
+    put(&origin, sizeof(origin));
+    put(&bounds, sizeof(bounds));
+    const std::uint64_t count = vertices.size();
+    put(&count, sizeof(count));
+    const std::uint32_t order = 2;
+    const float cutoff = 0;
+    put(&order, sizeof(order));
+    put(&cutoff, sizeof(cutoff));
+    put(vertices.data(), sizeof(vertices));
+    const std::array<std::uint32_t, 4> ranges{1, 0, 0, 3};
+    put(ranges.data(), sizeof(ranges));
+    chart::Xxh64 checksum;
+    checksum.add(bytes.data(), bytes.size());
+    const auto trailer = checksum.value();
+    put(&trailer, sizeof(trailer));
+    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()),
+                                                 static_cast<std::streamsize>(bytes.size()));
+    const auto restored = chart::readCache(path);
+    expect(restored.name == "US4OLD" && restored.compilationScale == 30000 && restored.tiles.size() == 1 &&
+           restored.tiles.front().vertices.size() == 3 && restored.tiles.front().vertices[1].x == 4 &&
+           restored.tiles.front().reliefRanges.size() == 1, "An ENCMESH4 cache no longer reads");
 }
 
 } // namespace
@@ -362,6 +448,87 @@ void testNoaaRasterPadding() {
            "NOAA image padding exceeded the size limits");
 }
 
+void touch(const fs::path& path, std::chrono::hours age) {
+    fs::create_directories(path.parent_path());
+    if (!fs::exists(path)) std::ofstream(path) << "entry\n";
+    fs::last_write_time(path, fs::file_time_type::clock::now() - age);
+}
+
+void testCachePruning(const fs::path& root) {
+    using std::chrono::hours;
+    const auto day = hours(24);
+    const auto meshes = root / "meshes" / "s57-catalogue-3-test";
+    const auto edition = [&](char digit) {
+        return meshes / ("noaa-US5TEST-" + std::string(64, digit) + ".mesh");
+    };
+    touch(edition('a'), 3 * day);
+    touch(edition('b'), hours(1));
+    touch(meshes / "cell-used.mesh", hours(1));
+    touch(meshes / "cell-unused.mesh", 10 * day);
+    touch(meshes / "archive-unused" / "1.mesh", 10 * day);
+    touch(meshes / "archive-unused" / "count", 10 * day);
+    fs::last_write_time(meshes / "archive-unused", fs::file_time_type::clock::now() - 10 * day);
+    touch(meshes / ".staging-old" / "ready" / "1.mesh", 2 * day);
+    fs::last_write_time(meshes / ".staging-old", fs::file_time_type::clock::now() - 2 * day);
+    touch(meshes / ".staging-new" / "ready" / "1.mesh", hours(0));
+    touch(meshes / "noaa-US5TEST-" "lock-target.mesh.lock", hours(0));
+    touch(root / "noaa" / "US5TEST.zip", 400 * day);
+    touch(root / "noaa" / "US5TEST.zip.lock", 400 * day);
+    touch(root / "noaa" / "US5GONE.zip.lock", 400 * day);
+    touch(root / "portrayal" / "Signed101_PC_2.1.0.zip", 400 * day);
+    touch(root / "portrayal" / "s101-0.0.0-atlas-v1-day.rgba", 400 * day);
+    touch(root / "fingerprints" / "unused", 40 * day);
+    touch(root / "fingerprints" / "used", hours(1));
+    touch(root / "relief-mesh-v1" / "unused.mesh", 40 * day);
+    touch(root / "relief-mesh-v1" / ".tile.mesh.partial-1-2", 3 * day);
+    touch(root / "relief-enc-v6" / "unused" / "observations", 40 * day);
+    fs::last_write_time(root / "relief-enc-v6" / "unused", fs::file_time_type::clock::now() - 40 * day);
+    touch(root / ".chart-cache-abcdef", 2 * day);
+
+    expect(chart::current_portrayal_cache_file("Signed101_PC_2.1.0.zip"),
+           "The portrayal catalogue download was not recognised as current");
+    expect(!chart::current_portrayal_cache_file("s101-0.0.0-atlas-v1-day.rgba"),
+           "An earlier portrayal atlas was recognised as current");
+
+    // With fewer than 30 days of use recorded, only superseded and leftover entries go.
+    const auto now = std::chrono::system_clock::now();
+    const auto first = chart::pruneCache(root, now);
+    expect(!fs::exists(edition('a')) && fs::exists(edition('b')), "A replaced NOAA edition's mesh was kept");
+    expect(!fs::exists(meshes / ".staging-old") && fs::exists(meshes / ".staging-new"),
+           "Staging leftovers were not pruned by age");
+    expect(!fs::exists(root / ".chart-cache-abcdef") &&
+               !fs::exists(root / "relief-mesh-v1" / ".tile.mesh.partial-1-2"),
+           "Staged cache files were left behind");
+    expect(!fs::exists(root / "noaa" / "US5GONE.zip.lock") && fs::exists(root / "noaa" / "US5TEST.zip.lock") &&
+               !fs::exists(meshes / "noaa-US5TEST-lock-target.mesh.lock"),
+           "Orphaned lock files were not pruned");
+    expect(fs::exists(meshes / "cell-unused.mesh") && fs::exists(root / "fingerprints" / "unused") &&
+               fs::exists(root / "portrayal" / "s101-0.0.0-atlas-v1-day.rgba"),
+           "Entries were pruned before 30 days of use were recorded");
+    expect(first.entries == 6 && first.bytes > 0, "Pruning reported the wrong number of entries");
+    expect(!chart::pruneCacheOncePerDay(root), "The cache was pruned twice on the same day");
+
+    // Thirty days of use that never needed an entry make it unused.
+    for (int offset = 1; offset < 30; ++offset) {
+        chart::pruneCache(root, now + offset * day);
+        expect(fs::exists(meshes / "cell-unused.mesh") == (offset < 29),
+               "Entry pruning did not wait for 30 days of use");
+    }
+    expect(fs::exists(meshes / "cell-used.mesh") && fs::exists(edition('b')) &&
+               fs::exists(root / "fingerprints" / "used"),
+           "Entries used within the last 30 days of use were pruned");
+    expect(!fs::exists(meshes / "archive-unused") && !fs::exists(root / "fingerprints" / "unused") &&
+               !fs::exists(root / "relief-mesh-v1" / "unused.mesh") && !fs::exists(root / "relief-enc-v6" / "unused") &&
+               !fs::exists(root / "portrayal" / "s101-0.0.0-atlas-v1-day.rgba"),
+           "Unused cache entries were not pruned");
+    expect(fs::exists(root / "noaa" / "US5TEST.zip") && fs::exists(root / "portrayal" / "Signed101_PC_2.1.0.zip"),
+           "Downloads were pruned");
+    std::ifstream activity(root / ".cache-activity");
+    std::size_t days = 0;
+    for (std::string line; std::getline(activity, line);) ++days;
+    expect(days == 30, "The cache activity list does not hold the last 30 days of use");
+}
+
 int main() {
     std::string temp = (fs::temp_directory_path() / "chart-tests-XXXXXX").string();
     if (::mkdtemp(temp.data()) == nullptr) {
@@ -373,10 +540,14 @@ int main() {
         testOrientation();
         testNoaaRasterPadding();
         testNoaaSession(fs::path(temp) / "session");
-        testCache(fs::path(temp) / "cache.mesh");
+        fs::create_directory(fs::path(temp) / "cache");
+        testCache(fs::path(temp) / "cache" / "cache.mesh");
+        testCompactCache(fs::path(temp) / "compact.mesh");
+        testLegacyCache(fs::path(temp) / "legacy.mesh");
         testNoaaArea(fs::path(temp));
         testNoaaPrefetch(fs::path(temp) / "prefetch");
         testOfflineCoverage(fs::path(temp) / "offline");
+        testCachePruning(fs::path(temp) / "pruning");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         result = 1;

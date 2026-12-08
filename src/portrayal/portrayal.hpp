@@ -12,7 +12,7 @@
 
 namespace chart {
 
-inline constexpr std::string_view portrayal_cache_version = "s101-2.1.0-atlas-v5";
+inline constexpr std::string_view portrayal_cache_version = "s101-2.1.0-atlas-v6";
 inline constexpr std::string_view portrayal_catalogue_url =
     "https://registry.iho.int/cmm/downLoad.do?idx=1138";
 inline constexpr std::string_view portrayal_catalogue_sha256 =
@@ -40,6 +40,8 @@ struct PortrayalAtlas {
     // files and compiled rules, so portrayal never reopens the ZIP.
     std::shared_ptr<const PreparedCatalogue> prepared;
     std::string digest;
+    // Identifies the symbol layout alone, which every palette shares.
+    std::string layout_digest;
     bool cache_hit{};
     ChartPalette palette{ChartPalette::day};
     PaletteColors colors;
@@ -60,6 +62,10 @@ struct MappingStats {
 PortrayalAtlas load_portrayal_atlas(const std::filesystem::path& cache_directory,
                                     const std::filesystem::path& local_catalogue = {},
                                     bool offline = false, ChartPalette palette = ChartPalette::day);
+
+// True for a file in the portrayal cache directory that this version reads:
+// the catalogue download and the current prepared rules and atlases.
+bool current_portrayal_cache_file(std::string_view name);
 
 // Download and prepare everything portrayal needs, for every palette, so that
 // later runs can work offline from the cache alone. Returns the number of

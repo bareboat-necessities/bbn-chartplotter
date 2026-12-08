@@ -4,9 +4,8 @@
 #include <archive_entry.h>
 
 #include <algorithm>
-#include <array>
-#include <fstream>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string_view>
 
@@ -32,7 +31,9 @@ ZipReader openZip(const fs::path& zip) {
         throw std::runtime_error("ENC exchange set must be a regular ZIP file no larger than 1 GiB: " + zip.string());
     }
     ZipReader reader(archive_read_new(), archive_read_free);
-    if (!reader || archive_read_support_format_zip(reader.get()) != ARCHIVE_OK) {
+    // The seekable reader takes member headers from the central directory,
+    // so listing an archive does not read through its compressed data.
+    if (!reader || archive_read_support_format_zip_seekable(reader.get()) != ARCHIVE_OK) {
         throw std::runtime_error("Cannot initialize ENC ZIP reader");
     }
     if (archive_read_open_filename(reader.get(), zip.c_str(), 64 * 1024) != ARCHIVE_OK) {
@@ -90,67 +91,43 @@ void validateNoaaCellArchive(const fs::path& zip, const std::string& id, std::st
     }
 }
 
-std::vector<fs::path> extractEncArchive(const fs::path& zip, const fs::path& dir, std::stop_token stop,
-                                       std::uint64_t expandedLimit) {
+std::vector<fs::path> listEncArchiveCells(const fs::path& zip, std::stop_token stop, std::uint64_t expandedLimit) {
     const auto reader = openZip(zip);
     const auto limit = std::min(expandedLimit, maxExpandedBytes);
-    fs::create_directories(dir);
-    if (!fs::is_directory(fs::symlink_status(dir)) || !fs::is_empty(dir)) {
-        throw std::runtime_error("ENC ZIP extraction directory must be a private empty directory");
-    }
+    // GDAL names a member of a ZIP as /vsizip/{archive}/member; the braces
+    // keep an archive path that contains ".zip" unambiguous.
+    const auto archive = "/vsizip/{" + fs::absolute(zip).lexically_normal().string() + "}";
+    std::set<fs::path> members;
     std::vector<fs::path> cells;
     std::uint64_t expandedBytes = 0;
-    std::size_t entryCount = 0;
-    std::array<char, 64 * 1024> buffer{};
     archive_entry* entry = nullptr;
     int status{};
     while ((status = archive_read_next_header(reader.get(), &entry)) == ARCHIVE_OK) {
         if (stop.stop_requested()) {
-            throw std::runtime_error("ENC ZIP extraction canceled");
+            throw std::runtime_error("ENC ZIP listing canceled");
         }
-        if (++entryCount > maxArchiveEntries) {
+        if (members.size() >= maxArchiveEntries) {
             throw std::runtime_error("ENC ZIP contains too many entries");
         }
         const auto relative = memberPath(entry);
-        const auto target = dir / relative;
         const auto type = archive_entry_filetype(entry);
         if (archive_entry_hardlink(entry) || archive_entry_symlink(entry)) {
             throw std::runtime_error("Links are invalid in ENC ZIP entries");
         }
         if (type == AE_IFDIR) {
-            fs::create_directories(target);
             continue;
         }
-        if (relative.empty() || type != AE_IFREG || fs::exists(target)) {
+        if (relative.empty() || type != AE_IFREG || !members.insert(relative).second) {
             throw std::runtime_error("Invalid or duplicate ENC ZIP entry: " + relative.string());
         }
+        // The expanded size limit still bounds what GDAL may read from the archive.
         const auto declaredSize = archive_entry_size(entry);
         if (declaredSize < 0 || static_cast<std::uint64_t>(declaredSize) > limit - expandedBytes) {
             throw std::runtime_error("ENC ZIP exceeds the extraction limit of " + std::to_string(limit) + " bytes");
         }
-        fs::create_directories(target.parent_path());
-        std::ofstream output(target, std::ios::binary);
-        output.exceptions(std::ios::badbit | std::ios::failbit);
-        for (;;) {
-            if (stop.stop_requested()) {
-                throw std::runtime_error("ENC ZIP extraction canceled");
-            }
-            const auto bytes = archive_read_data(reader.get(), buffer.data(), buffer.size());
-            if (bytes < 0) {
-                throw archiveError(reader.get(), "Cannot extract ENC ZIP entry " + relative.string());
-            }
-            if (bytes == 0) {
-                break;
-            }
-            if (static_cast<std::uint64_t>(bytes) > limit - expandedBytes) {
-                throw std::runtime_error("ENC ZIP exceeds the extraction limit of " + std::to_string(limit) + " bytes");
-            }
-            expandedBytes += static_cast<std::uint64_t>(bytes);
-            output.write(buffer.data(), bytes);
-        }
-        output.close();
+        expandedBytes += static_cast<std::uint64_t>(declaredSize);
         if (relative.extension() == ".000") {
-            cells.push_back(target);
+            cells.push_back(fs::path(archive) / relative);
         }
     }
     if (status != ARCHIVE_EOF) {

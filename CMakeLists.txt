@@ -22,6 +22,7 @@ pkg_check_modules(CHART_DATA REQUIRED IMPORTED_TARGET
 pkg_check_modules(SDL REQUIRED IMPORTED_TARGET sdl2>=2.0.18)
 pkg_check_modules(CATALOGUE REQUIRED IMPORTED_TARGET librsvg-2.0 lua5.4)
 pkg_check_modules(PDF REQUIRED IMPORTED_TARGET cairo-pdf)
+pkg_check_modules(ZSTD REQUIRED IMPORTED_TARGET libzstd)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -60,21 +61,23 @@ add_library(chart-data STATIC
     ${PORTRAYAL_SOURCES}
     ${TERRAIN_SOURCES}
     src/core/navigation.cpp
-    src/util/gdal_registration.cpp src/util/png_snapshot.cpp src/util/preparation_pool.cpp
+    src/util/cache_file.cpp src/util/gdal_registration.cpp src/util/png_snapshot.cpp
+    src/util/preparation_pool.cpp src/util/zstd_codec.cpp
     src/downloader/downloads.cpp src/downloader/enc_archive.cpp src/downloader/enc_sources.cpp
     src/downloader/http_fetch.cpp
     src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp
     src/enc/catalogue.cpp src/enc/enc.cpp src/enc/enc_signals.cpp src/enc/enc_text.cpp
-    src/charts/cache.cpp src/charts/charts.cpp
+    src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/charts.cpp
     src/relief/enc_relief.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
     src/relief/relief_mesh.cpp)
 target_include_directories(chart-data PUBLIC src)
-target_link_libraries(chart-data PRIVATE PkgConfig::CHART_DATA PkgConfig::CATALOGUE OpenSSL::Crypto Threads::Threads ZLIB::ZLIB)
+target_link_libraries(chart-data PRIVATE PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto
+    Threads::Threads ZLIB::ZLIB)
 
 # Bump the mesh generation when the stored format, projection or portrayal changes.
 # The suffix names the chart-experiment2 revision the portrayal engine was taken
-# from, so caches prepared by chart-experiment3 remain valid.
-set(CACHE_VERSION "s57-catalogue-2-6903c1394c865ce932f063c7910ad3a4119e151c")
+# from. Generation 3 stores palette token colors, so one mesh serves every palette.
+set(CACHE_VERSION "s57-catalogue-3-6903c1394c865ce932f063c7910ad3a4119e151c")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
 # Bump the relief mesh generation when relief sampling or meshing changes.
 # The suffix names the chart-experiment1 revision the terrain sampler was taken from.

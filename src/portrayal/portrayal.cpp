@@ -2,6 +2,8 @@
 #include "downloader/enc_sources.hpp"
 #include "portrayal/chart1_instructions.hpp"
 #include "portrayal/portrayal_bundle.hpp"
+#include "util/cache_file.hpp"
+#include "util/zstd_codec.hpp"
 
 #include <archive.h>
 #include <archive_entry.h>
@@ -157,38 +159,8 @@ Entries read_catalogue(std::span<const std::uint8_t> bytes, Select select) {
                     select);
 }
 
-class TemporaryFile {
-public:
-    explicit TemporaryFile(const std::filesystem::path& destination) {
-        auto filename = destination.string() + ".XXXXXX";
-        const int file = mkstemp(filename.data());
-        if (file < 0) {
-            throw std::system_error(errno, std::generic_category(), "Create " + filename);
-        }
-        path = std::move(filename);
-        close(file);
-    }
-
-    ~TemporaryFile() {
-        std::error_code ignored;
-        std::filesystem::remove(path, ignored);
-    }
-
-    TemporaryFile(const TemporaryFile&) = delete;
-    TemporaryFile& operator=(const TemporaryFile&) = delete;
-
-    std::filesystem::path path;
-};
-
 void save_bytes(const std::filesystem::path& path, std::span<const std::uint8_t> bytes) {
-    const TemporaryFile temporary(path);
-    std::ofstream file(temporary.path, std::ios::binary | std::ios::trunc);
-    file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-    file.close();
-    if (!file) {
-        throw std::runtime_error("Cannot write IHO symbol cache: " + path.string());
-    }
-    std::filesystem::rename(temporary.path, path);
+    publishFile(path, {bytes});
 }
 
 void check_svg_error(GError* error, std::string_view symbol) {
@@ -429,10 +401,19 @@ void append_u32(Bytes& output, std::uint32_t value) {
     }
 }
 
+// The layout digest covers the cache version and the symbol records, which
+// do not depend on the palette.
+std::string layout_digest(std::span<const std::uint8_t> records) {
+    Bytes layout(portrayal_cache_version.begin(), portrayal_cache_version.end());
+    layout.insert(layout.end(), records.begin(), records.end());
+    return hex_digest(sha256(layout));
+}
+
 void save_atlas(const std::filesystem::path& path, PortrayalAtlas& atlas) {
     Bytes output(portrayal_cache_version.begin(), portrayal_cache_version.end());
-    output.reserve(atlas.image.rgba.size() + atlas_entry_count * 48U);
+    output.reserve(atlas.image.rgba.size() / 8U + atlas_entry_count * 48U);
     append_u32(output, static_cast<std::uint32_t>(atlas.palette));
+    const auto records = output.size();
     append_u32(output, atlas.image.width);
     append_u32(output, atlas.image.height);
     append_u32(output, static_cast<std::uint32_t>(atlas.symbols.size()));
@@ -451,7 +432,11 @@ void save_atlas(const std::filesystem::path& path, PortrayalAtlas& atlas) {
             append_u32(output, std::bit_cast<std::uint32_t>(value));
         }
     }
-    output.insert(output.end(), atlas.image.rgba.begin(), atlas.image.rgba.end());
+    atlas.layout_digest = layout_digest(std::span(output).subspan(records));
+    // The pixels are mostly transparent, so they compress to a few percent.
+    const auto pixels = zstdCompress(atlas.image.rgba);
+    append_u32(output, static_cast<std::uint32_t>(pixels.size()));
+    output.insert(output.end(), pixels.begin(), pixels.end());
     const auto digest = sha256(output);
     output.insert(output.end(), digest.begin(), digest.end());
     save_bytes(path, output);
@@ -539,7 +524,7 @@ PortrayalAtlas read_atlas(const std::filesystem::path& path, ChartPalette palett
     // The sidecar check runs before the read, so a file replaced in between
     // fails the recorded identity on the next run instead of passing now.
     const auto known_digest = verified_digest(path);
-    const auto bytes = read_bytes(path, pixel_limit + atlas_entry_count * 64U);
+    const auto bytes = read_bytes(path, pixel_limit + pixel_limit / 64U + atlas_entry_count * 64U);
     if (bytes.size() < sha256_bytes) {
         throw std::runtime_error("Truncated IHO S-101 atlas cache");
     }
@@ -563,6 +548,7 @@ PortrayalAtlas read_atlas(const std::filesystem::path& path, ChartPalette palett
 
     PortrayalAtlas atlas;
     atlas.palette = palette;
+    const auto* records = input.data();
     atlas.image.width = read_u32(input);
     atlas.image.height = read_u32(input);
     const auto count = read_u32(input);
@@ -582,10 +568,12 @@ PortrayalAtlas read_atlas(const std::filesystem::path& path, ChartPalette palett
             throw std::runtime_error("Invalid IHO S-101 atlas record");
         }
     }
-    if (input.size() != atlas.image.width * atlas.image.height * 4U) {
+    atlas.layout_digest = layout_digest(std::span(records, input.data()));
+    const auto pixels = consume(input, read_u32(input));
+    if (!input.empty()) {
         throw std::runtime_error("Invalid IHO S-101 atlas pixel data");
     }
-    atlas.image.rgba.assign(input.begin(), input.end());
+    atlas.image.rgba = zstdDecompress(pixels, std::size_t{atlas.image.width} * atlas.image.height * 4U);
     atlas.digest = std::move(digest);
     atlas.cache_hit = true;
     return atlas;
@@ -796,10 +784,10 @@ PortrayalAtlas load_portrayal_atlas(const std::filesystem::path& cache_directory
                 throw std::runtime_error("IHO S-101 catalogue is absent from the offline cache: " +
                                          source_path.string());
             }
-            const TemporaryFile download(source_path);
-            download_file(portrayal_catalogue_url, download.path);
-            archive = verified_archive(download.path);
-            std::filesystem::rename(download.path, source_path);
+            StagedFile download(source_path);
+            download_file(portrayal_catalogue_url, download.path());
+            archive = verified_archive(download.path());
+            download.publish();
         }
         return archive;
     };
@@ -850,6 +838,10 @@ PortrayalAtlas load_portrayal_atlas(const std::filesystem::path& cache_directory
     save_atlas(cache_path, atlas);
     record_verified(cache_path, atlas.digest);
     return atlas;
+}
+
+bool current_portrayal_cache_file(std::string_view name) {
+    return name == bundle_name || name.starts_with(portrayal_cache_version) || name.starts_with(prepared_version);
 }
 
 int prepare_portrayal_catalogue(const std::filesystem::path& cache_directory,

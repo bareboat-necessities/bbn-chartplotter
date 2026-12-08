@@ -19,7 +19,7 @@ The release workflow builds and installs both packages in Debian Trixie, then ru
 sudo apt update
 sudo apt install build-essential ca-certificates cmake fonts-dejavu-core git glslang-tools ninja-build pkg-config \
   libarchive-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev liblua5.4-dev libpng-dev librsvg2-dev \
-  libsdl2-dev libssl-dev libvulkan-dev libxml2-dev \
+  libsdl2-dev libssl-dev libvulkan-dev libxml2-dev libzstd-dev \
   mesa-vulkan-drivers vulkan-tools zlib1g-dev
 
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -191,6 +191,10 @@ HTTP compression is requested whenever the server supports it. NOAA ENC ZIP arch
 
 Chart sources and prepared data are stored under `$XDG_CACHE_HOME/chartplotter` or `~/.cache/chartplotter`. Use `--cache-dir DIR` to choose a location. Keep the same directory when reopening a chart offline. Use `--size WIDTHxHEIGHT` to set the initial window size.
 
+Prepared meshes, relief terrain and symbol atlases are stored compressed with zstd and checked with XXH64 when read. A damaged entry is rebuilt from its source. ENC cells in NOAA and local ZIPs are read in place rather than extracted. One prepared mesh serves every palette, so switching between day, dusk and night reuses it.
+
+The cache records the last 30 days on which it was used. The first run each day removes prepared data that none of those days needed, meshes of replaced NOAA editions, staging files left by interrupted runs and the lock files of removed downloads. A cache left alone for a season keeps everything. Downloaded charts, elevation grids and the IHO catalogue are kept. Run `chartplotter --prune-cache` to prune at once.
+
 ## PNG snapshots
 
 `--snapshot` writes a PNG of the fitted Vulkan view after chart loading finishes and then exits. For example, render an overview cell directly from its S-57 vectors:
@@ -270,7 +274,7 @@ For side-by-side review, pass `--reference-dir DIR` with reference PNGs named `p
 | `src/enc` | Conversion of S-57 cells into chart tiles, through the S-101 catalogue or the basic fallback, with ENC text and light and fog signal labels. |
 | `src/portrayal` | The S-101 portrayal engine: S-57 reading, the merged ECDIS Chart 1 scene, catalogue download and Lua rules, palettes, patterns and symbol atlases. |
 | `src/pdf` | The `chart-pdf` executable and vector PDF export: chart pages, the paper layout with graticule, compass rose, isogonic lines and datum notes, tide and service tables, caution notes and the prepared scene cache. |
-| `src/downloader` | HTTPS downloads with resume, conditional refresh and cancellation; the NOAA cell, catalog and ENC Viewer image, IHO catalogue and relief raster requests; ENC ZIP checks and extraction; and the ENC source cache. |
+| `src/downloader` | HTTPS downloads with resume, conditional refresh and cancellation; the NOAA cell, catalog and ENC Viewer image, IHO catalogue and relief raster requests; ENC ZIP checks and the listing of cells read in place; and the ENC source cache. |
 | `src/noaa` | NOAA cell identifiers, the product catalog and its cell selection, and the NOAA ENC Viewer image cache. |
 | `src/relief` | Shaded relief: elevation tile selection and download, ENC terrain inputs, coastline masks and relief meshes. |
 | `src/terrain` | Elevation raster sampling and the chart-datum terrain mesh built from an S-57 cell's soundings, contours and land areas. Relief uses both. |
@@ -284,6 +288,6 @@ Includes are written relative to `src`, for example `#include "enc/catalogue.hpp
 
 ## How it works
 
-Preprocessing reads S-57 features and updates, converts their attributes for the S-101 Lua rules, and batches the resulting areas, lines and atlas symbols into local Web Mercator tiles. A shared texture holds catalogue symbols, proportional chart text and sounding digits. The Vulkan renderer culls tiles against the view, uploads visible geometry as needed and redraws on demand. The mesh cache is keyed by the source data, atlas and portrayal settings.
+Preprocessing reads S-57 features and updates, converts their attributes for the S-101 Lua rules, and batches the resulting areas, lines and atlas symbols into local Web Mercator tiles. A shared texture holds catalogue symbols, proportional chart text and sounding digits. The Vulkan renderer culls tiles against the view, uploads visible geometry as needed and redraws on demand. The mesh cache is keyed by the source data, the atlas layout and portrayal settings. Meshes store palette color tokens, which take the selected palette's colors when loaded.
 
 Native views include encoded island and waterway names, light characteristics, fog signal marks and codes, channel and route line styles, quality overlays and isolated-danger symbols. Vulkan multisampling smooths light circles and other narrow geometry on supported devices. A cached official NOAA view remains available through the NOAA portrayal mode. Use an approved navigation system for navigation.

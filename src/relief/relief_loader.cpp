@@ -817,13 +817,16 @@ private:
         std::size_t finerCount = 0;
         for (std::size_t cell = 0; cell < input.enc.size(); ++cell) {
             if (stop.stop_requested()) return {};
-            const auto& [resolution, data] = input.enc[cell];
+            const auto& [resolution, prepared] = input.enc[cell];
+            // A stored mesh for these inputs would have been used instead; only
+            // a new mesh reads the cell's observations from the cache.
+            const auto& data = prepared->observations();
             if (cell == 0 || resolution != input.enc[cell - 1].resolution) finerCount = coverage.size();
             const auto finer = std::span(coverage).first(finerCount);
-            if (!data->landWkb.empty() || !data->waterWkb.empty()) {
-                surfaceMasks.push_back({data->landWkb, data->waterWkb});
+            if (!data.landWkb.empty() || !data.waterWkb.empty()) {
+                surfaceMasks.push_back({data.landWkb, data.waterWkb});
             }
-            for (auto point : data->controls) {
+            for (auto point : data.controls) {
                 point.position = rebase(point.position);
                 const auto p = point.position;
                 if (p.x >= limit.west && p.x <= limit.east && p.y >= limit.south && p.y <= limit.north &&
@@ -831,15 +834,15 @@ private:
                     controls.push_back(point);
                 }
             }
-            for (auto segment : data->shorelines) {
+            for (auto segment : data.shorelines) {
                 const double dx = std::remainder(segment.end.x - segment.start.x, worldWidth);
                 segment.start = rebase(segment.start);
                 segment.end.x = segment.start.x + dx;
                 if (limit.intersects(segmentBounds(segment))) appendUncovered(segment, finer, shorelines);
             }
             if (resolution != input.enc.back().resolution) {
-                auto mask = chartCoverage(data->coverageWkb, limit);
-                if (!mask) mask = chartCoverage(data->landWkb, limit);
+                auto mask = chartCoverage(data.coverageWkb, limit);
+                if (!mask) mask = chartCoverage(data.landWkb, limit);
                 if (mask) coverage.push_back(std::move(*mask));
             }
         }
