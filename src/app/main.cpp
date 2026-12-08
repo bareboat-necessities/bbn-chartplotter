@@ -795,7 +795,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     }
     if (!hasSources(startupSources)) startupSources.noaaCells.push_back(defaultCell(startupSources, resume));
     if (followViewport && startupSources.area) {
-        startupSources.areaUsageBand = chart::noaaViewport(interaction.view(), windowSize(window.get())).maxUsageBand;
+        startupSources.areaView = chart::noaaViewport(interaction.view(), windowSize(window.get()));
     }
     chart::BackgroundLoader loader(preparation, std::move(startupSources), followViewport, !saved);
     std::optional<chart::ReliefLoader> relief;

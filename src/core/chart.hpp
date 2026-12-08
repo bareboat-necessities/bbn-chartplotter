@@ -16,6 +16,8 @@ namespace chart {
 struct Point {
     double x{};
     double y{};
+
+    bool operator==(const Point&) const = default;
 };
 
 struct Bounds {
@@ -164,6 +166,8 @@ struct View {
     double metersPerPixel{1.0}; // Per logical window pixel.
     double rotation{}; // Clockwise chart rotation, in degrees.
     double tilt{}; // Tilt from overhead, in degrees.
+
+    bool operator==(const View&) const = default;
 };
 
 } // namespace chart

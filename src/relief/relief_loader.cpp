@@ -358,6 +358,9 @@ ReliefSelection selectReliefTiles(View view, Point logicalSize, unsigned prefetc
     ReliefSelection selection{tilesIn(footprint, zoom), {}};
     const Point center{view.center.x / metersPerDegree, latitude(view.center.y)};
     sortByDistance(selection.visible, center);
+    std::ranges::stable_sort(selection.visible, {}, [&](ReliefTile tile) {
+        return screenDistance(view, reliefTileBounds(tile));
+    });
     if (prefetchNm == 0) return selection;
 
     const double angularRadius = prefetchNm * 1852.0 / earthRadius;
@@ -453,6 +456,7 @@ public:
             ordered_ = std::move(ordered);
         }
         for (const auto& tile : ordered_) {
+            if (tile->visible) tile->distance = screenDistance(view, reliefTileBounds(tile->id));
             if (mayDownload(*tile)) continue;
             for (auto& part : tile->parts) {
                 if (part.downloading) part.stop.request_stop();
@@ -466,10 +470,7 @@ public:
                 if (!cell.bounds.valid() || !std::ranges::any_of(visible_, [&](ReliefTile tile) {
                     return intersects(cell.bounds, tile);
                 })) continue;
-                const auto x = view.center.x + std::remainder(cell.bounds.center().x - view.center.x, worldWidth);
-                const double xGap = std::max(0.0, std::abs(x - view.center.x) - (cell.bounds.east - cell.bounds.west) / 2);
-                const double yGap = std::max({0.0, cell.bounds.south - view.center.y, view.center.y - cell.bounds.north});
-                candidates.emplace_back(std::hypot(xGap, yGap), &cell);
+                candidates.emplace_back(screenDistance(view, cell.bounds), &cell);
             }
             std::ranges::sort(candidates, {}, [](const auto& item) {
                 return std::tuple{item.first, detailRank(*item.second), item.second->source.path,
@@ -484,6 +485,7 @@ public:
                     return retained->key == key;
                 });
                 enc_.push_back(found != oldEnc.end() ? *found : std::make_shared<EncPart>(cell));
+                enc_.back()->distance = distance;
             }
         }
         for (const auto& cell : oldEnc) {
@@ -551,6 +553,7 @@ private:
         explicit Tile(ReliefTile tile) : id(tile) {}
         ReliefTile id;
         bool visible{};
+        double distance{}; // From the middle of the screen, while visible.
         std::array<Part, sources.size()> parts;
         MeshInput prepared;
         std::shared_ptr<const ReliefMesh> mesh;
@@ -561,6 +564,7 @@ private:
         explicit EncPart(EncReliefCell value) : cell(std::move(value)), key(encReliefKey(cell)) {}
         EncReliefCell cell;
         EncReliefKey key;
+        double distance{}; // From the middle of the screen.
         std::shared_ptr<const EncReliefData> data;
         std::stop_source stop;
         bool done{};
@@ -734,7 +738,7 @@ private:
         }
     }
 
-    std::shared_ptr<Tile> nextMesh() {
+    std::shared_ptr<Tile> nextMesh() const {
         for (const auto& tile : ordered_) {
             if (!tile->visible || preparingTiles_.contains(tile->id) || !canPrepareMesh(*tile)) continue;
             if (needsMesh(*tile, inputs(*tile))) return tile;
@@ -742,7 +746,7 @@ private:
         return {};
     }
 
-    std::shared_ptr<EncPart> nextEnc() {
+    std::shared_ptr<EncPart> nextEnc() const {
         // These sources are already on disk. Their visible relief work can
         // run while the ENC downloader warms areas outside the current view.
         const auto found = std::ranges::find_if(enc_, [&](const auto& cell) {
@@ -751,32 +755,54 @@ private:
         return found != enc_.end() ? *found : nullptr;
     }
 
+    // Unclaimed tile meshes and ENC cells, counting no further than limit.
+    std::size_t pendingWork(std::size_t limit) const {
+        std::size_t count = 0;
+        for (const auto& cell : enc_) {
+            if (count == limit) return count;
+            if (!cell->done && !preparingCells_.contains(cell->key)) ++count;
+        }
+        for (const auto& tile : ordered_) {
+            if (count == limit) return count;
+            if (tile->visible && !preparingTiles_.contains(tile->id) && canPrepareMesh(*tile) &&
+                needsMesh(*tile, inputs(*tile))) {
+                ++count;
+            }
+        }
+        return count;
+    }
+
     // The coordinator, download workers and finishing jobs call this with
     // mutex_ held. No preparation worker waits for a download or another job.
+    // A posted job picks its work only when it starts, so work nearer the
+    // middle of the screen that becomes due meanwhile still goes first.
     void schedulePreparation() {
-        while (!cancelled_ && preparing_ < preparation_.size()) {
-            if (auto tile = nextMesh()) {
-                tile->prepareStop = std::stop_source{};
-                preparingTiles_.insert(tile->id);
-                try {
-                    preparation_.post(reliefPriority(), [this, tile] { prepareMesh(*tile); });
-                } catch (...) {
-                    preparingTiles_.erase(tile->id);
-                    throw;
-                }
-            } else if (auto cell = nextEnc()) {
-                cell->stop = std::stop_source{};
-                preparingCells_.insert(cell->key);
-                try {
-                    preparation_.post(reliefPriority(), [this, cell] { prepareEnc(cell); });
-                } catch (...) {
-                    preparingCells_.erase(cell->key);
-                    throw;
-                }
-            } else {
-                break;
-            }
-            ++preparing_;
+        if (cancelled_ || preparing_ >= preparation_.size()) return;
+        const auto wanted = waiting_ + preparation_.size() - preparing_;
+        for (const auto jobs = pendingWork(wanted); waiting_ < jobs; ++preparing_, ++waiting_) {
+            preparation_.post(reliefPriority(), [this] { prepareNext(); });
+        }
+    }
+
+    // A tile mesh goes before an ENC cell equally near the middle of the
+    // screen, so terrain appears before the chart refines it.
+    void prepareNext() {
+        std::unique_lock lock(mutex_);
+        --waiting_;
+        auto tile = cancelled_ ? nullptr : nextMesh();
+        auto cell = cancelled_ ? nullptr : nextEnc();
+        if (tile && (!cell || tile->distance <= cell->distance)) {
+            tile->prepareStop = std::stop_source{};
+            preparingTiles_.insert(tile->id);
+            lock.unlock();
+            prepareMesh(*tile);
+        } else if (cell) {
+            cell->stop = std::stop_source{};
+            preparingCells_.insert(cell->key);
+            lock.unlock();
+            prepareEnc(cell);
+        } else {
+            preparationFinished();
         }
     }
 
@@ -943,6 +969,7 @@ private:
     bool cancelled_{};
     bool warnedMesh_{};
     std::size_t preparing_{};
+    std::size_t waiting_{};
     std::vector<ReliefTile> ids_, visible_;
     std::map<ReliefTile, std::shared_ptr<Tile>> tiles_;
     std::vector<std::shared_ptr<Tile>> ordered_;

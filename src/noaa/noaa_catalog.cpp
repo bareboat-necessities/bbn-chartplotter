@@ -6,6 +6,7 @@
 
 #include <libxml/xmlreader.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <charconv>
@@ -351,6 +352,27 @@ std::shared_ptr<const std::vector<Record>> openCatalog(const fs::path& directory
     return records;
 }
 
+// Coverage is in degrees.
+double coverageScreenDistance(const View& view, Bounds coverage) {
+    const auto southwest = mercator(coverage.west, coverage.south);
+    const auto northeast = mercator(coverage.east, coverage.north);
+    return screenDistance(view, {southwest.x, southwest.y, northeast.x, northeast.y});
+}
+
+// Cells nearest the middle of the screen first; equally near cells keep their order.
+void sortByScreenDistance(std::vector<std::string>& cells, const View& view, const std::vector<Record>& records,
+                          std::stop_token stop) {
+    std::map<std::string_view, double> distances;
+    for (const auto& cell : cells) distances.try_emplace(cell, std::numeric_limits<double>::infinity());
+    for (const auto& record : records) {
+        checkStop(stop);
+        if (const auto found = distances.find(record.cell); found != distances.end()) {
+            found->second = std::min(found->second, coverageScreenDistance(view, record.coverage));
+        }
+    }
+    std::ranges::stable_sort(cells, {}, [&](const std::string& cell) { return distances.at(cell); });
+}
+
 Bounds areaBounds(const NoaaArea& area) {
     if (!validArea(area)) {
         throw std::invalid_argument("Invalid NOAA chart area");
@@ -500,7 +522,7 @@ std::vector<std::string> visibleCells(const NoaaViewport& viewport, Bounds bound
 NoaaViewSelection nearestCells(Point center, const std::vector<Record>& records,
                                const std::vector<std::string>& visible, const fs::path& downloadDir,
                                bool offline, std::stop_token stop, unsigned prefetchNm,
-                               unsigned band = 0, NoaaMotion motion = {}) {
+                               unsigned band = 0, NoaaMotion motion = {}, const std::optional<View>& view = {}) {
     const double heading = std::hypot(motion.east, motion.north);
     const std::set<std::string_view> visibleIds(visible.begin(), visible.end());
     const double sine = std::sin(center.y * radians);
@@ -512,10 +534,16 @@ NoaaViewSelection nearestCells(Point center, const std::vector<Record>& records,
         double rank;
     };
     std::map<std::string_view, Candidate> distances;
+    std::map<std::string_view, double> onScreenDistances;
     for (const auto& record : records) {
         checkStop(stop);
         const auto& bounds = record.coverage;
         const bool onScreen = visibleIds.contains(record.cell);
+        if (onScreen && view) {
+            const auto distance = coverageScreenDistance(*view, bounds);
+            const auto [entry, inserted] = onScreenDistances.try_emplace(record.cell, distance);
+            if (!inserted) entry->second = std::min(entry->second, distance);
+        }
         if (!onScreen && (prefetchNm == 0 ||
             std::max(bounds.south - center.y, center.y - bounds.north) * radians > angularRadius)) {
             continue;
@@ -552,14 +580,19 @@ NoaaViewSelection nearestCells(Point center, const std::vector<Record>& records,
         }
     }
 
-    std::vector<std::tuple<double, double, std::string_view>> ordered;
+    // Cells on screen come first, from the middle of the screen outward. Those
+    // beyond the visible limit are then prefetched ahead of cells off screen.
+    std::vector<std::tuple<bool, double, double, std::string_view>> ordered;
     ordered.reserve(distances.size());
     for (const auto& [cell, candidate] : distances) {
-        ordered.emplace_back(candidate.rank, candidate.negativeCosineDistance, cell);
+        const auto onScreen = onScreenDistances.find(cell);
+        ordered.emplace_back(!visibleIds.contains(cell),
+                             onScreen != onScreenDistances.end() ? onScreen->second : candidate.rank,
+                             candidate.negativeCosineDistance, cell);
     }
     std::ranges::sort(ordered);
     NoaaViewSelection selection;
-    for (const auto& [rank, negativeCosineDistance, cell] : ordered) {
+    for (const auto& [offScreen, rank, negativeCosineDistance, cell] : ordered) {
         checkStop(stop);
         if (selection.visible.size() < maxViewportCells && visibleIds.contains(cell)) {
             selection.visible.emplace_back(cell);
@@ -619,15 +652,16 @@ NoaaViewport noaaViewport(View view, Point logicalSize) {
     const double scale = view.metersPerPixel / (std::cosh(view.center.y / radius) * 0.00028);
     const auto band = 1U + static_cast<unsigned>(std::ranges::count_if(bandScales,
         [&](double limit) { return scale <= limit; }));
-    return {area, band, std::pair{longitude(view.center.x), latitude(view.center.y)}};
+    return {area, band, std::pair{longitude(view.center.x), latitude(view.center.y)}, view};
 }
 
 std::vector<std::string> noaaCellsForViewport(const NoaaViewport& viewport, const fs::path& cacheDir,
                                              bool refresh, bool offline, std::stop_token stop) {
     const auto bounds = areaBounds(viewport.area);
     const auto downloads = cacheDir / "noaa";
-    auto cells = visibleCells(viewport, bounds, *openCatalog(downloads, refresh, offline, stop), downloads,
-                              offline, stop);
+    const auto catalog = openCatalog(downloads, refresh, offline, stop);
+    auto cells = visibleCells(viewport, bounds, *catalog, downloads, offline, stop);
+    if (viewport.view) sortByScreenDistance(cells, *viewport.view, *catalog, stop);
     cells.resize(std::min(cells.size(), maxViewportCells));
     return cells;
 }
@@ -642,7 +676,7 @@ NoaaViewSelection noaaCellsForViewportAndNearby(const NoaaViewport& viewport, co
     const auto visible = visibleCells(viewport, bounds, records, downloads, offline, stop);
     const auto center = viewport.center ? Point{viewport.center->first, viewport.center->second} : bounds.center();
     return nearestCells(center, records, visible, downloads, offline, stop, prefetchNm, viewport.maxUsageBand,
-                        motion);
+                        motion, viewport.view);
 }
 
 } // namespace chart

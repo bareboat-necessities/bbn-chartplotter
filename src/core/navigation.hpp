@@ -30,6 +30,9 @@ struct ViewBasis {
 [[nodiscard]] ViewBasis viewBasis(View view);
 // Bounding box of the visible footprint, in the world copy around view.center.
 [[nodiscard]] Bounds viewportBounds(View view, Point viewport, double pixelMargin = 0.0);
+// Logical pixels from the screen center to the nearest point of bounds, zero
+// when bounds contain the center. Ranks work so the middle of the screen goes first.
+[[nodiscard]] double screenDistance(View view, Bounds bounds);
 
 class Navigation {
 public:

@@ -27,7 +27,9 @@ struct ChartSources {
     unsigned downloadJobs{4};
     unsigned prefetchNm{200};
     std::optional<NoaaArea> area;
-    std::optional<unsigned> areaUsageBand;
+    // The view `area` was taken from: limits its usage band and loads its
+    // cells from the middle of the screen outward.
+    std::optional<NoaaViewport> areaView;
     NativePortrayalOptions portrayal;
     std::filesystem::path catalogue;
     bool allowBasicPortrayal{true};
