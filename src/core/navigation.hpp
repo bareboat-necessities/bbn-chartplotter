@@ -13,6 +13,14 @@ inline constexpr double maximumViewTilt = 80.0;
     return view.tilt > reliefTiltThreshold;
 }
 
+// A screen size whose flat footprint holds all that can appear on screen.
+// Relief can lift terrain from beyond each vertical edge into view, up to the
+// renderer's maximum elevation displacement.
+[[nodiscard]] constexpr Point displayedSize(View view, Point viewport) {
+    if (usesRelief(view)) viewport.y *= 1.7;
+    return viewport;
+}
+
 // World-to-camera rows. The camera axes point right and up.
 struct ViewBasis {
     Point horizontal;
@@ -22,6 +30,9 @@ struct ViewBasis {
 [[nodiscard]] ViewBasis viewBasis(View view);
 // Bounding box of the visible footprint, in the world copy around view.center.
 [[nodiscard]] Bounds viewportBounds(View view, Point viewport, double pixelMargin = 0.0);
+// Logical pixels from the screen center to the nearest point of bounds, zero
+// when bounds contain the center. Ranks work so the middle of the screen goes first.
+[[nodiscard]] double screenDistance(View view, Bounds bounds);
 
 class Navigation {
 public:

@@ -1,5 +1,9 @@
 #include "core/navigation.hpp"
 
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
 #include <numbers>
 
 namespace chart {
@@ -40,6 +44,34 @@ Bounds viewportBounds(View view, Point viewport, double pixelMargin) {
     const auto half = worldExtents(viewBasis(view), {halfWidth, halfHeight});
     return {view.center.x - half.x, view.center.y - half.y,
             view.center.x + half.x, view.center.y + half.y};
+}
+
+double screenDistance(View view, Bounds bounds) {
+    const auto [horizontal, vertical] = viewBasis(view);
+    const double middle = bounds.center().x;
+    const double shift = std::remainder(middle - view.center.x, worldWidth) - (middle - view.center.x);
+    const auto camera = [&](double x, double y) {
+        const double dx = x + shift - view.center.x;
+        const double dy = y - view.center.y;
+        return Point{horizontal.x * dx + horizontal.y * dy, vertical.x * dx + vertical.y * dy};
+    };
+    const std::array corners{camera(bounds.west, bounds.south), camera(bounds.east, bounds.south),
+                             camera(bounds.east, bounds.north), camera(bounds.west, bounds.north)};
+    bool left = false;
+    bool right = false;
+    double nearest = std::numeric_limits<double>::infinity();
+    for (std::size_t i = 0; i < corners.size(); ++i) {
+        const auto start = corners[i];
+        const auto end = corners[(i + 1) % corners.size()];
+        const Point edge{end.x - start.x, end.y - start.y};
+        const double side = edge.y * start.x - edge.x * start.y;
+        left |= side > 0;
+        right |= side < 0;
+        const double length = edge.x * edge.x + edge.y * edge.y;
+        const double along = length > 0 ? std::clamp(-(start.x * edge.x + start.y * edge.y) / length, 0.0, 1.0) : 0.0;
+        nearest = std::min(nearest, std::hypot(start.x + along * edge.x, start.y + along * edge.y));
+    }
+    return left && right ? nearest / view.metersPerPixel : 0.0;
 }
 
 void Navigation::setViewport(Point viewport) {

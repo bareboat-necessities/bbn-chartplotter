@@ -960,10 +960,14 @@ void ChartLoader::stream(const ChartSources& sources, const std::function<void(C
     if (sources.area) {
         progress(0, 0, "Finding NOAA cells for this area");
         attempt([&] {
-            auto matches = sources.areaUsageBand
-                ? noaaCellsForViewport({*sources.area, *sources.areaUsageBand}, sources.cacheDirectory,
-                                       sources.refresh, sources.offline, stop)
-                : noaaCellsForArea(*sources.area, sources.cacheDirectory, sources.refresh, sources.offline, stop);
+            std::vector<std::string> matches;
+            if (sources.areaView) {
+                auto viewport = *sources.areaView;
+                viewport.area = *sources.area;
+                matches = noaaCellsForViewport(viewport, sources.cacheDirectory, sources.refresh, sources.offline, stop);
+            } else {
+                matches = noaaCellsForArea(*sources.area, sources.cacheDirectory, sources.refresh, sources.offline, stop);
+            }
             if (matches.empty() && !stop.stop_requested()) {
                 throw std::runtime_error("No NOAA ENC cells overlap the requested area");
             }

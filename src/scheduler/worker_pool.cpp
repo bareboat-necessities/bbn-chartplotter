@@ -15,18 +15,18 @@ unsigned defaultWorkerCount() noexcept {
     return available > 1 ? available - 1 : 1;
 }
 
-WorkerPool::WorkerPool(unsigned workers) {
+WorkerPool::WorkerPool(unsigned workers)
+    : size_(std::clamp(workers, 1U, defaultWorkerCount())), scheduler_(size_) {
     registerGdalDrivers();
-    workers = std::clamp(workers, 1U, defaultWorkerCount());
-    workers_.reserve(workers);
-    for (unsigned i = 0; i < workers; ++i) {
-        workers_.emplace_back([this](std::stop_token stop) {
-            while (auto job = scheduler_.take(stop)) (*job)();
-        });
+    // Prefetch never occupies every worker, so visible work starts at once.
+    scheduler_.reserve(Priority::visibleRelief, 1);
+    workers_.reserve(size_);
+    for (unsigned i = 0; i < size_; ++i) {
+        workers_.emplace_back([this](std::stop_token stop) { scheduler_.work(stop); });
     }
 }
 
-// Queued jobs still run; the workers join once the queue is empty.
+// Queued jobs still run; the workers join once nothing is left.
 WorkerPool::~WorkerPool() { scheduler_.close(); }
 
 } // namespace chart

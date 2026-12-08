@@ -11,9 +11,10 @@
 
 namespace chart {
 
-// Classes of CPU work, most urgent first.
-enum class Priority : unsigned char { visibleChart, visibleRelief, nearbyChart };
-inline constexpr std::size_t priorityCount = 3;
+// Classes of CPU work, most urgent first. Relief is shown once the view tilts
+// into relief mode; before that it is prepared behind the visible charts.
+enum class Priority : unsigned char { shownRelief, visibleChart, visibleRelief, nearbyChart };
+inline constexpr std::size_t priorityCount = 4;
 
 // The most urgent work a loader has outstanding, including its downloads.
 enum class Activity : unsigned char { idle, background, visible };
@@ -23,22 +24,37 @@ enum class Activity : unsigned char { idle, background, visible };
     return charts < transfer;
 }
 
-// Orders queued jobs by priority, first in first out within a priority. Thread safe.
+// Runs queued jobs on the threads that call work(), most urgent first and
+// first in first out within a priority. A queued job never waits behind a
+// less urgent one. Thread safe.
 class Scheduler {
 public:
     using Job = std::function<void()>;
 
+    explicit Scheduler(unsigned workers);
+
     // Throws once closed.
     void post(Priority priority, Job job);
-    // Waits for the most urgent queued job. Returns nothing once the queue is
-    // empty and either the scheduler is closed or stop is requested.
-    [[nodiscard]] std::optional<Job> take(std::stop_token stop = {});
+    // Moves the jobs queued at one priority behind those queued at another.
+    void requeue(Priority from, Priority to);
+    // Keeps `workers` of the workers free of jobs less urgent than `priority`,
+    // so work at that priority starts without waiting for a long job to end.
+    // At least one worker always stays available. Zero releases them.
+    void reserve(Priority priority, unsigned workers);
+    // Runs jobs on the calling thread. Returns once nothing can start and
+    // either the scheduler is closed or stop is requested.
+    void work(std::stop_token stop = {});
     void close();
 
 private:
+    [[nodiscard]] std::optional<std::size_t> runnable() const;
+
+    const unsigned workers_;
     std::mutex mutex_;
-    std::condition_variable_any ready_;
+    std::condition_variable_any changed_;
     std::array<std::deque<Job>, priorityCount> queues_;
+    std::array<unsigned, priorityCount> running_{};
+    std::array<unsigned, priorityCount> reserved_{};
     bool closed_{};
 };
 

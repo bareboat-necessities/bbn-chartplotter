@@ -24,11 +24,13 @@ public:
     WorkerPool(const WorkerPool&) = delete;
     WorkerPool& operator=(const WorkerPool&) = delete;
 
-    [[nodiscard]] unsigned size() const noexcept { return static_cast<unsigned>(workers_.size()); }
+    [[nodiscard]] unsigned size() const noexcept { return size_; }
 
     // A posted job owns its error reporting. A submitted callable reports its
     // result or exception through the future.
     void post(Priority priority, Scheduler::Job job) { scheduler_.post(priority, std::move(job)); }
+    void requeue(Priority from, Priority to) { scheduler_.requeue(from, to); }
+    void reserve(Priority priority, unsigned workers) { scheduler_.reserve(priority, workers); }
 
     template <class Work>
     auto submit(Priority priority, Work&& work) -> std::future<std::invoke_result_t<Work>> {
@@ -39,6 +41,7 @@ public:
     }
 
 private:
+    const unsigned size_;
     Scheduler scheduler_;
     std::vector<std::jthread> workers_;
 };
