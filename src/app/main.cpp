@@ -1,6 +1,7 @@
 #include "app/background_loader.hpp"
 #include "app/noaa_view_loader.hpp"
 #include "charts/cache.hpp"
+#include "charts/cache_pruning.hpp"
 #include "charts/charts.hpp"
 #include "core/navigation.hpp"
 #include "enc/catalogue.hpp"
@@ -53,6 +54,7 @@ struct Options {
     std::optional<unsigned> preparationJobs;
     bool prepareOnly{};
     bool prepareCatalogue{};
+    bool pruneCache{};
     bool help{};
     bool explicitSize{};
 };
@@ -62,7 +64,7 @@ constexpr std::string_view usage =
     "Usage: chartplotter [--area WEST,SOUTH,EAST,NORTH] [--cell CELL]...\n"
     "                    [--cache-dir DIR] [--refresh | --offline] [--portrayal noaa|native]\n"
     "                    [--view WEST,SOUTH,EAST,NORTH] [--rotation DEGREES] [--tilt DEGREES]\n"
-    "                    [--catalogue FILE] [--prepare-catalogue]\n"
+    "                    [--catalogue FILE] [--prepare-catalogue] [--prune-cache]\n"
     "                    [--prepare-only] [--size WIDTHxHEIGHT] [--frames N] [--snapshot FILE.png]\n"
     "                    [INPUT.000 | INPUT.zip | DIRECTORY]...\n"
     "\n"
@@ -78,6 +80,7 @@ constexpr std::string_view usage =
     "--catalogue uses a local copy of the pinned IHO portrayal ZIP.\n"
     "--prepare-catalogue downloads the IHO catalogue if needed, compiles its rules and\n"
     "  builds every palette's symbol atlas, then exits. Later runs need no network for portrayal.\n"
+    "--prune-cache removes cached data unused in the last 30 days of use, then exits.\n"
     "--offline uses downloaded charts and local inputs without network access.\n"
     "--prepare-only builds the cache without opening a window.\n"
     "--snapshot writes a PNG of the rendered Vulkan frame after chart preparation and exits.\n"
@@ -295,6 +298,8 @@ Options parse(int argc, char** argv) {
             options.prepareOnly = true;
         } else if (argument == "--prepare-catalogue") {
             options.prepareCatalogue = true;
+        } else if (argument == "--prune-cache") {
+            options.pruneCache = true;
         } else if (argument == "--frames") {
             options.frames = integer(next(), argument, 1, 100000);
         } else if (argument == "--snapshot") {
@@ -326,6 +331,11 @@ Options parse(int argc, char** argv) {
         (hasSources(options.sources) || options.prepareOnly || !options.snapshot.empty() || options.sources.refresh)) {
         throw std::invalid_argument("--prepare-catalogue cannot be combined with chart inputs, --refresh, "
                                     "--prepare-only or --snapshot");
+    }
+    if (options.pruneCache && (options.prepareCatalogue || hasSources(options.sources) || options.prepareOnly ||
+                               !options.snapshot.empty() || options.sources.refresh)) {
+        throw std::invalid_argument("--prune-cache cannot be combined with chart inputs, --refresh, "
+                                    "--prepare-catalogue, --prepare-only or --snapshot");
     }
     if (options.prepareOnly && !options.snapshot.empty()) {
         throw std::invalid_argument("--snapshot cannot be used with --prepare-only");
@@ -1140,6 +1150,24 @@ void prepare(const Options& options, chart::PreparationPool& preparation) {
     }
 }
 
+void reportPruned(const chart::CachePruneResult& pruned) {
+    std::ostringstream message;
+    message << "Pruned " << pruned.entries << " unused cache entr" << (pruned.entries == 1 ? "y" : "ies") << " ("
+            << std::fixed << std::setprecision(1) << static_cast<double>(pruned.bytes) / (1024.0 * 1024.0)
+            << " MiB)\n";
+    std::clog << message.str();
+}
+
+void pruneDaily(const std::filesystem::path& cacheDirectory) {
+    try {
+        if (const auto pruned = chart::pruneCacheOncePerDay(cacheDirectory); pruned && pruned->entries > 0) {
+            reportPruned(*pruned);
+        }
+    } catch (const std::exception& error) {
+        std::clog << "Cache pruning skipped: " << error.what() << '\n';
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1158,6 +1186,11 @@ int main(int argc, char** argv) {
                       << " (" << built << " atlas(es) built, " << elapsed.count() << " s)\n";
             return 0;
         }
+        if (options.pruneCache) {
+            reportPruned(chart::pruneCache(options.sources.cacheDirectory));
+            return 0;
+        }
+        pruneDaily(options.sources.cacheDirectory);
         chart::PreparationPool preparation(options.preparationJobs.value_or(chart::preparationWorkerCount()));
         if (options.rendering.profile) std::clog << "Preparation workers: " << preparation.size() << '\n';
         if (options.prepareOnly) {

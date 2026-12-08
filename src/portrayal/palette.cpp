@@ -8,6 +8,13 @@ namespace chart {
 namespace {
 
 constexpr std::uint32_t rgb_mask = 0x00ff'ffffU;
+// Token colors: red 1, green 2, blue is the token's index in name order.
+constexpr std::uint32_t token_mask = 0x0000'ffffU;
+constexpr std::uint32_t token_marker = rgba(1, 2, 0, 0);
+
+constexpr std::uint32_t token_color(std::size_t index) {
+    return rgba(1, 2, static_cast<std::uint32_t>(index));
+}
 
 } // namespace
 
@@ -54,8 +61,19 @@ PaletteColors::NamedColors PaletteColors::parse(std::string_view stylesheet) {
 }
 
 PaletteColors::PaletteColors(std::string_view day_stylesheet, std::string_view selected_stylesheet)
-    : named_(parse(selected_stylesheet)) {
+    : PaletteColors(parse(day_stylesheet), parse(selected_stylesheet)) {}
+
+PaletteColors PaletteColors::tokens(std::string_view day_stylesheet) {
     const auto day = parse(day_stylesheet);
+    NamedColors tokens;
+    std::size_t index = 0;
+    for (const auto& entry : day) tokens.emplace(entry.first, token_color(index++));
+    PaletteColors result(day, std::move(tokens));
+    result.by_token_.clear();
+    return result;
+}
+
+PaletteColors::PaletteColors(const NamedColors& day, NamedColors selected) : named_(std::move(selected)) {
     for (const auto& [token, rgba] : day) {
         const auto selected = named_.find(token);
         if (selected == named_.end()) {
@@ -69,6 +87,8 @@ PaletteColors::PaletteColors(std::string_view day_stylesheet, std::string_view s
     for (const auto* token : {"CHBLK", "DEPCN", "DEPDW", "LANDA", "LANDF"}) {
         from_day_[day.at(token) & rgb_mask] = named_.at(token) & rgb_mask;
     }
+    by_token_.reserve(named_.size());
+    for (const auto& entry : named_) by_token_.push_back(entry.second & rgb_mask);
 }
 
 std::uint32_t PaletteColors::color(std::string_view token) const {
@@ -82,6 +102,14 @@ std::uint32_t PaletteColors::from_day(std::uint32_t rgba) const {
     }
     const auto color = from_day_.find(rgba & rgb_mask);
     return color == from_day_.end() ? rgba : color->second | (rgba & ~rgb_mask);
+}
+
+std::uint32_t PaletteColors::resolve(std::uint32_t rgba) const {
+    if ((rgba & token_mask) != token_marker) {
+        return rgba;
+    }
+    const auto index = (rgba >> 16U) & 0xffU;
+    return index < by_token_.size() ? by_token_[index] | (rgba & ~rgb_mask) : rgba;
 }
 
 } // namespace chart

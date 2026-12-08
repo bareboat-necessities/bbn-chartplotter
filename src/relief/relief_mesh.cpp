@@ -1,8 +1,10 @@
 #include "relief/relief_mesh.hpp"
 #include "relief/relief_coast.hpp"
 #include "terrain/elevation_raster.hpp"
+#include "util/cache_file.hpp"
 #include "util/gdal_registration.hpp"
 #include "util/xxhash64.hpp"
+#include "util/zstd_codec.hpp"
 
 #include <array>
 #include <algorithm>
@@ -15,6 +17,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 #include <tuple>
@@ -957,7 +960,7 @@ ReliefMesh prepareReliefMesh(Bounds tile, std::span<const ReliefRaster> rasters,
 
 namespace {
 
-constexpr std::array<char, 8> reliefMeshMagic{'R', 'E', 'L', 'M', 'E', 'S', 'H', '1'};
+constexpr std::array<char, 8> reliefMeshMagic{'R', 'E', 'L', 'M', 'E', 'S', 'H', '2'};
 constexpr std::uint64_t maxReliefMeshBytes = 256ULL << 20;
 
 struct ReliefMeshHeader {
@@ -972,34 +975,14 @@ struct ReliefMeshHeader {
 static_assert(sizeof(ReliefMeshHeader) == 80);
 static_assert(std::is_trivially_copyable_v<ReliefVertex> && sizeof(ReliefVertex) == 28);
 
-} // namespace
-
-std::optional<ReliefMesh> readReliefMesh(const fs::path& path) {
-    std::ifstream input(path, std::ios::binary | std::ios::ate);
-    if (!input) return std::nullopt;
-    const auto length = static_cast<std::uint64_t>(input.tellg());
-    if (length < reliefMeshMagic.size() + sizeof(ReliefMeshHeader) + sizeof(std::uint64_t) ||
-        length > maxReliefMeshBytes) {
-        return std::nullopt;
-    }
-    input.seekg(0);
-    std::vector<char> bytes(length);
-    if (!input.read(bytes.data(), static_cast<std::streamsize>(length))) return std::nullopt;
-    const auto payload = length - sizeof(std::uint64_t);
-    Xxh64 checksum;
-    checksum.add(bytes.data(), payload);
-    std::uint64_t expected{};
-    std::memcpy(&expected, bytes.data() + payload, sizeof(expected));
-    if (expected != checksum.value() || !std::equal(reliefMeshMagic.begin(), reliefMeshMagic.end(), bytes.data())) {
-        return std::nullopt;
-    }
+std::optional<ReliefMesh> parseReliefMesh(std::span<const std::uint8_t> payload) {
     ReliefMeshHeader header{};
-    std::memcpy(&header, bytes.data() + reliefMeshMagic.size(), sizeof(header));
-    const auto counts = header.vertexCount * sizeof(ReliefVertex) + header.indexCount * sizeof(std::uint32_t) +
-                        header.shorelineCount * sizeof(ReliefVertex);
+    if (payload.size() < sizeof(header)) return std::nullopt;
+    std::memcpy(&header, payload.data(), sizeof(header));
     if (header.vertexCount > maxReliefMeshBytes || header.indexCount > maxReliefMeshBytes ||
         header.shorelineCount > maxReliefMeshBytes ||
-        reliefMeshMagic.size() + sizeof(header) + counts != payload) {
+        sizeof(header) + header.vertexCount * sizeof(ReliefVertex) + header.indexCount * sizeof(std::uint32_t) +
+                header.shorelineCount * sizeof(ReliefVertex) != payload.size()) {
         return std::nullopt;
     }
     ReliefMesh mesh;
@@ -1007,7 +990,7 @@ std::optional<ReliefMesh> readReliefMesh(const fs::path& path) {
     mesh.origin = header.origin;
     mesh.minimumElevation = header.minimumElevation;
     mesh.maximumElevation = header.maximumElevation;
-    const char* cursor = bytes.data() + reliefMeshMagic.size() + sizeof(header);
+    const auto* cursor = payload.data() + sizeof(header);
     const auto take = [&](auto& values, std::uint64_t count) {
         values.resize(count);
         if (count != 0) std::memcpy(values.data(), cursor, count * sizeof(values[0]));
@@ -1022,37 +1005,64 @@ std::optional<ReliefMesh> readReliefMesh(const fs::path& path) {
     return mesh;
 }
 
+} // namespace
+
+std::optional<ReliefMesh> readReliefMesh(const fs::path& path) {
+    std::vector<std::uint8_t> bytes;
+    try {
+        bytes = readWholeFile(path, maxReliefMeshBytes);
+    } catch (const std::runtime_error&) {
+        return std::nullopt;
+    }
+    constexpr auto trailer = sizeof(std::uint64_t);
+    if (bytes.size() < reliefMeshMagic.size() + sizeof(std::uint64_t) + trailer ||
+        !std::equal(reliefMeshMagic.begin(), reliefMeshMagic.end(), bytes.data())) {
+        return std::nullopt;
+    }
+    const auto checked = std::span(bytes).first(bytes.size() - trailer);
+    Xxh64 checksum;
+    checksum.add(checked.data(), checked.size());
+    std::uint64_t expected{};
+    std::memcpy(&expected, bytes.data() + checked.size(), sizeof(expected));
+    if (expected != checksum.value()) return std::nullopt;
+    const auto body = checked.subspan(reliefMeshMagic.size());
+    std::uint64_t size{};
+    std::memcpy(&size, body.data(), sizeof(size));
+    if (size > maxReliefMeshBytes) return std::nullopt;
+    std::optional<ReliefMesh> mesh;
+    try {
+        mesh = parseReliefMesh(zstdDecompress(body.subspan(sizeof(size)), static_cast<std::size_t>(size)));
+    } catch (const std::runtime_error&) {
+        return std::nullopt;
+    }
+    if (mesh) markCacheEntryUsed(path);
+    return mesh;
+}
+
 void writeReliefMesh(const fs::path& path, const ReliefMesh& mesh) {
     fs::create_directories(path.parent_path());
-    auto partial = path;
-    partial += ".partial-" + std::to_string(::getpid()) + "-" +
-               std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id()));
-    {
-        std::ofstream output(partial, std::ios::binary | std::ios::trunc);
-        Xxh64 checksum;
-        const auto write = [&](const void* data, std::size_t size) {
-            output.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
-            checksum.add(data, size);
-        };
-        const ReliefMeshHeader header{mesh.bounds, mesh.origin, mesh.vertices.size(), mesh.indices.size(),
-                                      mesh.shorelines.size(), mesh.minimumElevation, mesh.maximumElevation};
-        write(reliefMeshMagic.data(), reliefMeshMagic.size());
-        write(&header, sizeof(header));
-        write(mesh.vertices.data(), mesh.vertices.size() * sizeof(ReliefVertex));
-        write(mesh.indices.data(), mesh.indices.size() * sizeof(std::uint32_t));
-        write(mesh.shorelines.data(), mesh.shorelines.size() * sizeof(ReliefVertex));
-        const auto value = checksum.value();
-        output.write(reinterpret_cast<const char*>(&value), sizeof(value));
-        if (!output) {
-            output.close();
-            std::error_code ignored;
-            fs::remove(partial, ignored);
-            return;
-        }
-    }
-    std::error_code error;
-    fs::rename(partial, path, error);
-    if (error) fs::remove(partial, error);
+    std::vector<std::uint8_t> payload;
+    const auto append = [&](const void* data, std::size_t size) {
+        const auto* bytes = static_cast<const std::uint8_t*>(data);
+        payload.insert(payload.end(), bytes, bytes + size);
+    };
+    const ReliefMeshHeader header{mesh.bounds, mesh.origin, mesh.vertices.size(), mesh.indices.size(),
+                                  mesh.shorelines.size(), mesh.minimumElevation, mesh.maximumElevation};
+    append(&header, sizeof(header));
+    append(mesh.vertices.data(), mesh.vertices.size() * sizeof(ReliefVertex));
+    append(mesh.indices.data(), mesh.indices.size() * sizeof(std::uint32_t));
+    append(mesh.shorelines.data(), mesh.shorelines.size() * sizeof(ReliefVertex));
+    const std::uint64_t size = payload.size();
+    const auto frame = zstdCompress(payload);
+    Xxh64 checksum;
+    checksum.add(reliefMeshMagic.data(), reliefMeshMagic.size());
+    checksum.add(&size, sizeof(size));
+    checksum.add(frame.data(), frame.size());
+    const auto value = checksum.value();
+    const auto bytes = [](const auto& value) {
+        return std::span(reinterpret_cast<const std::uint8_t*>(&value), sizeof(value));
+    };
+    publishFile(path, {bytes(reliefMeshMagic), bytes(size), frame, bytes(value)});
 }
 
 } // namespace chart

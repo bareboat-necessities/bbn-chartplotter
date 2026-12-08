@@ -19,7 +19,7 @@ The release workflow builds and installs both packages in Debian Trixie, then ru
 sudo apt update
 sudo apt install build-essential ca-certificates cmake fonts-dejavu-core git glslang-tools ninja-build pkg-config \
   libarchive-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev liblua5.4-dev libpng-dev librsvg2-dev \
-  libsdl2-dev libssl-dev libvulkan-dev libxml2-dev \
+  libsdl2-dev libssl-dev libvulkan-dev libxml2-dev libzstd-dev \
   mesa-vulkan-drivers vulkan-tools zlib1g-dev
 
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -280,7 +280,7 @@ For side-by-side review, pass `--reference-dir DIR` with reference PNGs named `p
 | `tests` | Unit tests run by `ctest`, the Vulkan and navigation checks run in CI, and in `tests/pdf` the S-57 fixtures for the PDF additions. |
 | `tools` | Scripts for the NOAA US1 renders, the portrayal comparisons, the relief views and the Chart 1 PDF renders. |
 
-Includes are written relative to `src`, for example `#include "enc/catalogue.hpp"`. The code was brought together from [Chart Experiment 3](https://github.com/bareboat-necessities/chart-experiment3) at [`909a82f`](https://github.com/bareboat-necessities/chart-experiment3/commit/909a82f). `src/portrayal` and `src/pdf` come from [Chart Experiment 2](https://github.com/bareboat-necessities/chart-experiment2) at [`6903c13`](https://github.com/bareboat-necessities/chart-experiment2/commit/6903c1394c865ce932f063c7910ad3a4119e151c) and `src/terrain` from [Chart Experiment 1](https://github.com/bareboat-necessities/chart-experiment1) at [`489b427`](https://github.com/bareboat-necessities/chart-experiment1/commit/489b427865371f9c1820612bcf28a2e395e89482). The mesh cache versions in CMakeLists.txt still name those revisions, so caches prepared by Chart Experiment 3 remain valid.
+Includes are written relative to `src`, for example `#include "enc/catalogue.hpp"`. The code was brought together from [Chart Experiment 3](https://github.com/bareboat-necessities/chart-experiment3) at [`909a82f`](https://github.com/bareboat-necessities/chart-experiment3/commit/909a82f). `src/portrayal` and `src/pdf` come from [Chart Experiment 2](https://github.com/bareboat-necessities/chart-experiment2) at [`6903c13`](https://github.com/bareboat-necessities/chart-experiment2/commit/6903c1394c865ce932f063c7910ad3a4119e151c) and `src/terrain` from [Chart Experiment 1](https://github.com/bareboat-necessities/chart-experiment1) at [`489b427`](https://github.com/bareboat-necessities/chart-experiment1/commit/489b427865371f9c1820612bcf28a2e395e89482).
 
 ## How it works
 

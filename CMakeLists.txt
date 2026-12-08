@@ -15,13 +15,13 @@ find_package(PkgConfig REQUIRED)
 find_package(Vulkan REQUIRED)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 find_package(Threads REQUIRED)
-find_package(ZLIB REQUIRED)
 find_program(GLSLANG_VALIDATOR glslangValidator REQUIRED)
 pkg_check_modules(CHART_DATA REQUIRED IMPORTED_TARGET
     gdal>=3.6 geos>=3.10 libcurl>=7.68 libarchive libxml-2.0 cairo libpng)
 pkg_check_modules(SDL REQUIRED IMPORTED_TARGET sdl2>=2.0.18)
 pkg_check_modules(CATALOGUE REQUIRED IMPORTED_TARGET librsvg-2.0 lua5.4)
 pkg_check_modules(PDF REQUIRED IMPORTED_TARGET cairo-pdf)
+pkg_check_modules(ZSTD REQUIRED IMPORTED_TARGET libzstd)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -60,25 +60,24 @@ add_library(chart-data STATIC
     ${PORTRAYAL_SOURCES}
     ${TERRAIN_SOURCES}
     src/core/navigation.cpp
-    src/util/gdal_registration.cpp src/util/png_snapshot.cpp src/util/preparation_pool.cpp
+    src/util/cache_file.cpp src/util/gdal_registration.cpp src/util/png_snapshot.cpp
+    src/util/preparation_pool.cpp src/util/zstd_codec.cpp
     src/downloader/downloads.cpp src/downloader/enc_archive.cpp src/downloader/enc_sources.cpp
     src/downloader/http_fetch.cpp
     src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp
     src/enc/catalogue.cpp src/enc/enc.cpp src/enc/enc_signals.cpp src/enc/enc_text.cpp
-    src/charts/cache.cpp src/charts/charts.cpp
+    src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/charts.cpp
     src/relief/enc_relief.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
     src/relief/relief_mesh.cpp)
 target_include_directories(chart-data PUBLIC src)
-target_link_libraries(chart-data PRIVATE PkgConfig::CHART_DATA PkgConfig::CATALOGUE OpenSSL::Crypto Threads::Threads ZLIB::ZLIB)
+target_link_libraries(chart-data PRIVATE PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto
+    Threads::Threads)
 
 # Bump the mesh generation when the stored format, projection or portrayal changes.
-# The suffix names the chart-experiment2 revision the portrayal engine was taken
-# from, so caches prepared by chart-experiment3 remain valid.
-set(CACHE_VERSION "s57-catalogue-2-6903c1394c865ce932f063c7910ad3a4119e151c")
+set(CACHE_VERSION "s57-catalogue-3")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
 # Bump the relief mesh generation when relief sampling or meshing changes.
-# The suffix names the chart-experiment1 revision the terrain sampler was taken from.
-set(RELIEF_MESH_VERSION "relief-mesh-1-489b427865371f9c1820612bcf28a2e395e89482")
+set(RELIEF_MESH_VERSION "relief-mesh-2")
 target_compile_definitions(chart-data PRIVATE "RELIEF_MESH_VERSION=\"${RELIEF_MESH_VERSION}\"")
 
 add_library(chart-renderer STATIC src/render/renderer.cpp ${SHADER_HEADERS})

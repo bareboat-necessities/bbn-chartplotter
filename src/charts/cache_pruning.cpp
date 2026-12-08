@@ -1,0 +1,247 @@
+#include "charts/cache_pruning.hpp"
+#include "portrayal/portrayal.hpp"
+#include "util/cache_file.hpp"
+
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <array>
+#include <fstream>
+#include <map>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace chart {
+namespace {
+
+namespace fs = std::filesystem;
+using Clock = std::chrono::system_clock;
+
+constexpr std::size_t activeDays = 30;
+constexpr auto leftoverAge = std::chrono::hours(24);
+constexpr auto activityName = ".cache-activity";
+
+constexpr std::array leftoverPrefixes{std::string_view(stagedFilePrefix), std::string_view(".staging-"),
+                                      std::string_view(".enc-"), std::string_view(".catalogue-"),
+                                      std::string_view(".catalog-"), std::string_view(".noaa-raster-")};
+
+std::int64_t dayNumber(Clock::time_point time) {
+    return std::chrono::floor<std::chrono::days>(time.time_since_epoch()).count();
+}
+
+std::optional<Clock::time_point> modified(const fs::path& path) {
+    struct stat info {};
+    if (::lstat(path.c_str(), &info) != 0) return std::nullopt;
+    return Clock::time_point(std::chrono::duration_cast<Clock::duration>(
+        std::chrono::seconds(info.st_mtim.tv_sec) + std::chrono::nanoseconds(info.st_mtim.tv_nsec)));
+}
+
+bool leftoverName(std::string_view name) {
+    return name.find(".partial-") != std::string_view::npos ||
+           std::ranges::any_of(leftoverPrefixes, [&](std::string_view prefix) { return name.starts_with(prefix); });
+}
+
+// noaa-CELL-DIGEST.mesh
+std::optional<std::string> noaaCell(std::string_view name) {
+    constexpr std::string_view prefix = "noaa-", suffix = ".mesh";
+    constexpr std::size_t digest = 64;
+    if (!name.starts_with(prefix) || !name.ends_with(suffix) ||
+        name.size() < prefix.size() + digest + 2 + suffix.size()) {
+        return std::nullopt;
+    }
+    const auto separator = name.size() - suffix.size() - digest - 1;
+    if (name[separator] != '-' || separator <= prefix.size()) return std::nullopt;
+    return std::string(name.substr(prefix.size(), separator - prefix.size()));
+}
+
+class Pruner {
+public:
+    Pruner(Clock::time_point now, std::optional<Clock::time_point> unusedBefore)
+        : now_(now), unusedBefore_(unusedBefore) {}
+
+    void meshes(const fs::path& directory) {
+        std::map<std::string, std::vector<std::pair<Clock::time_point, fs::path>>> editions;
+        std::vector<fs::path> locks;
+        for (const auto& entry : entries(directory)) {
+            const auto name = entry.filename().string();
+            const auto time = modified(entry);
+            if (!time || leftover(name, *time, entry)) continue;
+            std::error_code error;
+            if (fs::is_directory(fs::symlink_status(entry, error))) {
+                if (name.starts_with("archive-")) {
+                    if (unused(*time)) remove(entry);
+                } else {
+                    meshes(entry);
+                    if (fs::is_empty(entry, error) && !error) fs::remove(entry, error);
+                }
+            } else if (name.ends_with(".mesh")) {
+                if (unused(*time)) {
+                    remove(entry);
+                } else if (const auto cell = noaaCell(name)) {
+                    editions[*cell].emplace_back(*time, entry);
+                }
+            } else if (name.ends_with(".lock")) {
+                locks.push_back(entry);
+            }
+        }
+        // Keep only each cell's newest edition.
+        for (auto& [cell, meshes] : editions) {
+            std::ranges::sort(meshes);
+            meshes.pop_back();
+            for (const auto& mesh : meshes) remove(mesh.second);
+        }
+        for (const auto& lock : locks) orphanedLock(lock);
+    }
+
+    void entriesOf(const fs::path& directory, bool (*managed)(std::string_view) = nullptr) {
+        for (const auto& entry : entries(directory)) {
+            const auto name = entry.filename().string();
+            const auto time = modified(entry);
+            if (!time || leftover(name, *time, entry)) continue;
+            if ((!managed || managed(name)) && unused(*time)) remove(entry);
+        }
+    }
+
+    void downloads(const fs::path& directory) {
+        for (const auto& entry : entries(directory)) {
+            const auto name = entry.filename().string();
+            const auto time = modified(entry);
+            if (!time || leftover(name, *time, entry)) continue;
+            if (name.ends_with(".lock")) orphanedLock(entry);
+        }
+    }
+
+    void leftovers(const fs::path& directory) {
+        for (const auto& entry : entries(directory)) {
+            const auto time = modified(entry);
+            if (time) leftover(entry.filename().string(), *time, entry);
+        }
+    }
+
+    [[nodiscard]] const CachePruneResult& result() const { return result_; }
+
+private:
+    static std::vector<fs::path> entries(const fs::path& directory) {
+        std::vector<fs::path> result;
+        std::error_code error;
+        for (fs::directory_iterator item(directory, error), end; !error && item != end; item.increment(error)) {
+            result.push_back(item->path());
+        }
+        return result;
+    }
+
+    [[nodiscard]] bool unused(Clock::time_point time) const { return unusedBefore_ && time < *unusedBefore_; }
+
+    bool leftover(std::string_view name, Clock::time_point time, const fs::path& path) {
+        if (!leftoverName(name)) return false;
+        if (now_ - time > leftoverAge) remove(path);
+        return true;
+    }
+
+    void remove(const fs::path& path) {
+        std::uintmax_t bytes = 0;
+        std::error_code error;
+        if (fs::is_directory(fs::symlink_status(path, error))) {
+            for (fs::recursive_directory_iterator item(path, error), end; !error && item != end;
+                 item.increment(error)) {
+                std::error_code ignored;
+                if (item->is_regular_file(ignored)) bytes += item->file_size(ignored);
+            }
+        } else {
+            bytes = fs::file_size(path, error);
+            if (error) bytes = 0;
+        }
+        error.clear();
+        if (fs::remove_all(path, error) > 0 && !error) {
+            ++result_.entries;
+            result_.bytes += bytes;
+        }
+    }
+
+    // CacheLock retries when it finds its lock file unlinked.
+    void orphanedLock(const fs::path& lock) {
+        auto target = lock;
+        target.replace_extension();
+        std::error_code error;
+        if (fs::exists(fs::symlink_status(target, error))) return;
+        const int descriptor = ::open(lock.c_str(), O_RDONLY | O_CLOEXEC);
+        if (descriptor < 0) return;
+        if (::flock(descriptor, LOCK_EX | LOCK_NB) == 0 && !fs::exists(fs::symlink_status(target, error)) &&
+            ::unlink(lock.c_str()) == 0) {
+            ++result_.entries;
+        }
+        ::close(descriptor);
+    }
+
+    Clock::time_point now_;
+    std::optional<Clock::time_point> unusedBefore_;
+    CachePruneResult result_;
+};
+
+bool versionedPortrayalFile(std::string_view name) {
+    return name.starts_with("s101-") && !current_portrayal_cache_file(name);
+}
+
+std::vector<std::int64_t> readActivity(const fs::path& file) {
+    std::vector<std::int64_t> days;
+    std::ifstream input(file);
+    std::int64_t day{};
+    while (days.size() < 4 * activeDays && input >> day) days.push_back(day);
+    std::ranges::sort(days);
+    const auto [first, last] = std::ranges::unique(days);
+    days.erase(first, last);
+    return days;
+}
+
+void writeActivity(const fs::path& file, const std::vector<std::int64_t>& days) {
+    std::string text;
+    for (const auto day : days) text += std::to_string(day) + '\n';
+    publishFile(file, {std::span(reinterpret_cast<const std::uint8_t*>(text.data()), text.size())});
+}
+
+} // namespace
+
+CachePruneResult pruneCache(const fs::path& cacheDirectory, Clock::time_point now) {
+    std::error_code error;
+    if (!fs::is_directory(cacheDirectory, error)) return {};
+    const auto activity = cacheDirectory / activityName;
+    auto days = readActivity(activity);
+    const auto today = dayNumber(now);
+    if (!std::ranges::binary_search(days, today)) {
+        days.push_back(today);
+        std::ranges::sort(days);
+    }
+    if (days.size() > activeDays) days.erase(days.begin(), days.end() - activeDays);
+    writeActivity(activity, days);
+
+    // Uses are marked at most once a day.
+    std::optional<Clock::time_point> unusedBefore;
+    if (days.size() == activeDays) {
+        unusedBefore = Clock::time_point(std::chrono::days(days.front()) - std::chrono::days(1));
+    }
+
+    Pruner pruner(now, unusedBefore);
+    pruner.leftovers(cacheDirectory);
+    pruner.meshes(cacheDirectory / "meshes");
+    for (const auto& entry : fs::directory_iterator(cacheDirectory, error)) {
+        const auto name = entry.path().filename().string();
+        if (name.starts_with("relief-mesh-") || name.starts_with("relief-enc-")) pruner.entriesOf(entry.path());
+    }
+    pruner.entriesOf(cacheDirectory / "fingerprints");
+    pruner.entriesOf(cacheDirectory / "portrayal", versionedPortrayalFile);
+    pruner.downloads(cacheDirectory / "noaa");
+    return pruner.result();
+}
+
+std::optional<CachePruneResult> pruneCacheOncePerDay(const fs::path& cacheDirectory) {
+    const auto days = readActivity(cacheDirectory / activityName);
+    if (std::ranges::binary_search(days, dayNumber(Clock::now()))) return std::nullopt;
+    return pruneCache(cacheDirectory);
+}
+
+} // namespace chart

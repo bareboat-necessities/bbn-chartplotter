@@ -1,10 +1,14 @@
 #include "charts/cache.hpp"
+#include "charts/cache_pruning.hpp"
 #include "core/navigation.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "noaa/noaa_raster.hpp"
+#include "portrayal/portrayal.hpp"
 
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -223,10 +227,7 @@ void testNoaaSession(const fs::path& root) {
     std::ofstream(root / "last-noaa-view", std::ios::app) << "unexpected-data\n";
     expect(!chart::readNoaaSession(root), "Accepted a malformed NOAA session");
     std::ofstream(root / "last-noaa-view") << "NOAA-INTERACTIVE-VIEW-1\n-7900000 5200000 3 1\nUS5BOSCD\n";
-    const auto legacy = chart::readNoaaSession(root);
-    expect(legacy && legacy->view.rotation == 0 && legacy->view.tilt == 0 &&
-           legacy->cells == std::vector<std::string>{"US5BOSCD"},
-           "A legacy NOAA session did not restore as north-up and level");
+    expect(!chart::readNoaaSession(root), "Accepted an unsupported NOAA session format");
 }
 
 void testCache(const fs::path& path) {
@@ -320,6 +321,44 @@ void testCache(const fs::path& path) {
     chart::writeCache(path, source);
     fs::resize_file(path, fs::file_size(path) - 1);
     expect(rejects(), "Accepted truncated mesh");
+
+    for (const auto& entry : fs::directory_iterator(path.parent_path())) {
+        expect(entry.path() == path, "A cache write left a staged file behind");
+    }
+}
+
+void testSharedVertices(const fs::path& path) {
+    std::vector<chart::Vertex> vertices;
+    for (int row = 0; row < 200; ++row) {
+        for (int column = 0; column < 200; ++column) {
+            const auto x = static_cast<float>(column), y = static_cast<float>(row);
+            const auto rgba = chart::color(static_cast<unsigned>(row % 7), 40, 90);
+            for (const auto& corner : {std::array{x, y}, {x + 1, y}, {x, y + 1},
+                                       {x + 1, y}, {x + 1, y + 1}, {x, y + 1}}) {
+                vertices.push_back({corner[0], corner[1], 0, 0, rgba});
+            }
+        }
+    }
+    // A pixel-sized mark and a world-sized symbol keep every attribute.
+    vertices.push_back({5, 5, -0.0F, 1.5F, chart::color(11, 22, 33, 128)});
+    vertices.push_back({5, 5, 2.0F, 0, chart::color(11, 22, 33, 128)});
+    vertices.push_back({5, 5, 0, 2.0F, chart::color(11, 22, 33, 128)});
+    vertices.push_back({7, 7, 0, 0, chart::color(255, 255, 255), 0.25F, 0.5F, 3.0F});
+    vertices.push_back({7, 7, 2, 0, chart::color(255, 255, 255), 0.75F, 0.5F, 3.0F});
+    vertices.push_back({7, 7, 0, 2, chart::color(255, 255, 255), 0.25F, 1.0F, 3.0F});
+    const chart::Bounds bounds{0, 0, 201, 201};
+    chart::Chart source{"US5SHARE", bounds, 12000, 5, {}};
+    source.tiles.push_back({{1000, 2000}, bounds, 3, 0, vertices, {{chart::ReliefKind::area, 0, 240000}}});
+    chart::writeCache(path, source);
+    expect(fs::file_size(path) < vertices.size() * sizeof(chart::Vertex) / 20,
+           "Shared vertices were not stored once");
+    const auto restored = chart::readCache(path);
+    expect(restored.tiles.size() == 1 && restored.tiles.front().vertices.size() == vertices.size() &&
+           std::memcmp(restored.tiles.front().vertices.data(), vertices.data(),
+                       vertices.size() * sizeof(chart::Vertex)) == 0,
+           "Shared vertices did not restore exactly");
+    expect(restored.tiles.front().reliefRanges.size() == 1 &&
+           restored.tiles.front().reliefRanges.front().vertexCount == 240000, "Relief ranges changed");
 }
 
 } // namespace
@@ -362,6 +401,87 @@ void testNoaaRasterPadding() {
            "NOAA image padding exceeded the size limits");
 }
 
+void touch(const fs::path& path, std::chrono::hours age) {
+    fs::create_directories(path.parent_path());
+    if (!fs::exists(path)) std::ofstream(path) << "entry\n";
+    fs::last_write_time(path, fs::file_time_type::clock::now() - age);
+}
+
+void testCachePruning(const fs::path& root) {
+    using std::chrono::hours;
+    const auto day = hours(24);
+    const auto meshes = root / "meshes" / "s57-catalogue-3-test";
+    const auto edition = [&](char digit) {
+        return meshes / ("noaa-US5TEST-" + std::string(64, digit) + ".mesh");
+    };
+    touch(edition('a'), 3 * day);
+    touch(edition('b'), hours(1));
+    touch(meshes / "cell-used.mesh", hours(1));
+    touch(meshes / "cell-unused.mesh", 10 * day);
+    touch(meshes / "archive-unused" / "1.mesh", 10 * day);
+    touch(meshes / "archive-unused" / "count", 10 * day);
+    fs::last_write_time(meshes / "archive-unused", fs::file_time_type::clock::now() - 10 * day);
+    touch(meshes / ".staging-old" / "ready" / "1.mesh", 2 * day);
+    fs::last_write_time(meshes / ".staging-old", fs::file_time_type::clock::now() - 2 * day);
+    touch(meshes / ".staging-new" / "ready" / "1.mesh", hours(0));
+    touch(meshes / "noaa-US5TEST-" "lock-target.mesh.lock", hours(0));
+    touch(root / "noaa" / "US5TEST.zip", 400 * day);
+    touch(root / "noaa" / "US5TEST.zip.lock", 400 * day);
+    touch(root / "noaa" / "US5GONE.zip.lock", 400 * day);
+    touch(root / "portrayal" / "Signed101_PC_2.1.0.zip", 400 * day);
+    touch(root / "portrayal" / "s101-0.0.0-atlas-v1-day.rgba", 400 * day);
+    touch(root / "fingerprints" / "unused", 40 * day);
+    touch(root / "fingerprints" / "used", hours(1));
+    touch(root / "relief-mesh-v1" / "unused.mesh", 40 * day);
+    touch(root / "relief-mesh-v1" / ".tile.mesh.partial-1-2", 3 * day);
+    touch(root / "relief-enc-v6" / "unused" / "observations", 40 * day);
+    fs::last_write_time(root / "relief-enc-v6" / "unused", fs::file_time_type::clock::now() - 40 * day);
+    touch(root / ".chart-cache-abcdef", 2 * day);
+
+    expect(chart::current_portrayal_cache_file("Signed101_PC_2.1.0.zip"),
+           "The portrayal catalogue download was not recognised as current");
+    expect(!chart::current_portrayal_cache_file("s101-0.0.0-atlas-v1-day.rgba"),
+           "An earlier portrayal atlas was recognised as current");
+
+    // With fewer than 30 days of use recorded, only superseded and leftover entries go.
+    const auto now = std::chrono::system_clock::now();
+    const auto first = chart::pruneCache(root, now);
+    expect(!fs::exists(edition('a')) && fs::exists(edition('b')), "A replaced NOAA edition's mesh was kept");
+    expect(!fs::exists(meshes / ".staging-old") && fs::exists(meshes / ".staging-new"),
+           "Staging leftovers were not pruned by age");
+    expect(!fs::exists(root / ".chart-cache-abcdef") &&
+               !fs::exists(root / "relief-mesh-v1" / ".tile.mesh.partial-1-2"),
+           "Staged cache files were left behind");
+    expect(!fs::exists(root / "noaa" / "US5GONE.zip.lock") && fs::exists(root / "noaa" / "US5TEST.zip.lock") &&
+               !fs::exists(meshes / "noaa-US5TEST-lock-target.mesh.lock"),
+           "Orphaned lock files were not pruned");
+    expect(fs::exists(meshes / "cell-unused.mesh") && fs::exists(root / "fingerprints" / "unused") &&
+               fs::exists(root / "portrayal" / "s101-0.0.0-atlas-v1-day.rgba"),
+           "Entries were pruned before 30 days of use were recorded");
+    expect(first.entries == 6 && first.bytes > 0, "Pruning reported the wrong number of entries");
+    expect(!chart::pruneCacheOncePerDay(root), "The cache was pruned twice on the same day");
+
+    // Thirty days of use that never needed an entry make it unused.
+    for (int offset = 1; offset < 30; ++offset) {
+        chart::pruneCache(root, now + offset * day);
+        expect(fs::exists(meshes / "cell-unused.mesh") == (offset < 29),
+               "Entry pruning did not wait for 30 days of use");
+    }
+    expect(fs::exists(meshes / "cell-used.mesh") && fs::exists(edition('b')) &&
+               fs::exists(root / "fingerprints" / "used"),
+           "Entries used within the last 30 days of use were pruned");
+    expect(!fs::exists(meshes / "archive-unused") && !fs::exists(root / "fingerprints" / "unused") &&
+               !fs::exists(root / "relief-mesh-v1" / "unused.mesh") && !fs::exists(root / "relief-enc-v6" / "unused") &&
+               !fs::exists(root / "portrayal" / "s101-0.0.0-atlas-v1-day.rgba"),
+           "Unused cache entries were not pruned");
+    expect(fs::exists(root / "noaa" / "US5TEST.zip") && fs::exists(root / "portrayal" / "Signed101_PC_2.1.0.zip"),
+           "Downloads were pruned");
+    std::ifstream activity(root / ".cache-activity");
+    std::size_t days = 0;
+    for (std::string line; std::getline(activity, line);) ++days;
+    expect(days == 30, "The cache activity list does not hold the last 30 days of use");
+}
+
 int main() {
     std::string temp = (fs::temp_directory_path() / "chart-tests-XXXXXX").string();
     if (::mkdtemp(temp.data()) == nullptr) {
@@ -373,10 +493,13 @@ int main() {
         testOrientation();
         testNoaaRasterPadding();
         testNoaaSession(fs::path(temp) / "session");
-        testCache(fs::path(temp) / "cache.mesh");
+        fs::create_directory(fs::path(temp) / "cache");
+        testCache(fs::path(temp) / "cache" / "cache.mesh");
+        testSharedVertices(fs::path(temp) / "shared.mesh");
         testNoaaArea(fs::path(temp));
         testNoaaPrefetch(fs::path(temp) / "prefetch");
         testOfflineCoverage(fs::path(temp) / "offline");
+        testCachePruning(fs::path(temp) / "pruning");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         result = 1;

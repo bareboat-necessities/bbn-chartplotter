@@ -28,8 +28,9 @@ public:
 
     Chart compile(const std::filesystem::path& base, const PortrayalSettings& settings,
                   std::stop_token stop, const NativePortrayalOptions& portrayal) const;
+    void resolveColors(Chart& chart) const;
     [[nodiscard]] std::shared_ptr<const SymbolAtlas> atlas() const;
-    [[nodiscard]] std::string_view atlasDigest() const;
+    [[nodiscard]] std::string_view layoutDigest() const;
 
 private:
     struct Impl;

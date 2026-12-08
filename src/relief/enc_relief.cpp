@@ -3,7 +3,10 @@
 #include "downloader/enc_archive.hpp"
 #include "noaa/noaa_cell.hpp"
 #include "terrain/terrain.hpp"
+#include "util/cache_file.hpp"
 #include "util/gdal_registration.hpp"
+#include "util/xxhash64.hpp"
+#include "util/zstd_codec.hpp"
 
 #include <cpl_error.h>
 #include <gdal_priv.h>
@@ -12,9 +15,12 @@
 
 #include <array>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <initializer_list>
+#include <mutex>
 #include <numbers>
+#include <span>
 #include <stdexcept>
 
 namespace chart {
@@ -34,7 +40,7 @@ constexpr std::uint32_t maxControls = 750'000;
 constexpr std::uint32_t maxContourSegments = 250'000;
 constexpr std::uint32_t maxPolygonBytes = 8U << 20;
 constexpr float noData = -32768.0F;
-constexpr std::array cacheMagic{'E', 'N', 'C', 'R', 'E', 'L', '6', '\0'};
+constexpr std::array cacheMagic{'E', 'N', 'C', 'R', 'E', 'L', '7', '\0'};
 
 class EncStaging {
 public:
@@ -224,7 +230,7 @@ bool usableSounding(const OGRFeature& feature, bool hazard) {
 
 class Observations {
 public:
-    Observations(EncReliefData& data, double referenceLongitude, std::stop_token stop)
+    Observations(EncReliefObservations& data, double referenceLongitude, std::stop_token stop)
         : data_(data), referenceLongitude_(referenceLongitude), stop_(stop) {}
 
     void geometry(const OGRGeometry& geometry, ReliefControlKind kind,
@@ -328,7 +334,7 @@ private:
         });
     }
 
-    EncReliefData& data_;
+    EncReliefObservations& data_;
     double referenceLongitude_;
     std::stop_token stop_;
 };
@@ -358,7 +364,8 @@ void collectHazards(GDALDataset& cell, Observations& observations, std::stop_tok
     }
 }
 
-void collectObservations(GDALDataset& cell, const CellInfo& info, EncReliefData& data, std::stop_token stop) {
+void collectObservations(GDALDataset& cell, const CellInfo& info, EncReliefObservations& data,
+                         std::stop_token stop) {
     Observations observations(data, info.longitude, stop);
     // Record discrete soundings and least depths before filling the control
     // budget with samples along contour lines.
@@ -486,96 +493,181 @@ bool writeBathymetry(const harbor::Mesh& mesh, const OGRSpatialReference& refere
     return true;
 }
 
-template<class T>
-bool read(std::istream& input, T& value) {
-    return static_cast<bool>(input.read(reinterpret_cast<char*>(&value), sizeof(T)));
-}
-
-template<class T>
-void write(std::ostream& output, const T& value) {
-    output.write(reinterpret_cast<const char*>(&value), sizeof(T));
-}
-
 bool validPosition(Point point) {
     return std::abs(point.x) <= worldWidth * 2 && std::abs(point.y) <= worldWidth;
 }
 
-bool loadCache(const fs::path& bundle, EncReliefData& result, std::stop_token stop) {
-    std::ifstream file(bundle / "observations", std::ios::binary);
-    std::array<char, cacheMagic.size()> magic{};
-    std::uint32_t count{}, shorelines{}, coverageBytes{}, landBytes{}, waterBytes{};
-    std::uint8_t hasDepth{};
-    if (!read(file, magic) || magic != cacheMagic || !read(file, hasDepth) || hasDepth > 1 ||
-        !read(file, count) || count > maxControls || !read(file, shorelines) || shorelines > maxContourSegments ||
-        !read(file, coverageBytes) || coverageBytes > maxPolygonBytes ||
-        !read(file, landBytes) || landBytes > maxPolygonBytes ||
-        !read(file, waterBytes) || waterBytes > maxPolygonBytes) {
-        return false;
+struct ObservationsHeader {
+    std::array<char, 8> magic;
+    std::uint8_t hasDepth;
+    std::uint32_t controls, shorelines, coverageBytes, landBytes, waterBytes;
+};
+constexpr std::size_t headerBytes = 8 + 1 + 5 * sizeof(std::uint32_t);
+constexpr std::size_t controlBytes = sizeof(Point) + sizeof(float) + 1;
+constexpr std::size_t segmentBytes = 2 * sizeof(Point);
+constexpr std::size_t maxObservationBytes = headerBytes + sizeof(std::uint64_t) * 2 + maxControls * controlBytes +
+                                            maxContourSegments * segmentBytes + 3ULL * maxPolygonBytes + 4096;
+
+class Bytes {
+public:
+    explicit Bytes(std::span<const std::uint8_t> bytes) : bytes_(bytes) {}
+
+    template<class T>
+    T take() {
+        T value{};
+        std::memcpy(&value, take(sizeof(T)).data(), sizeof(T));
+        return value;
     }
-    result.controls.reserve(count);
-    for (std::uint32_t i = 0; i < count; ++i) {
+
+    std::span<const std::uint8_t> take(std::size_t size) {
+        if (size > bytes_.size()) throw std::runtime_error("Truncated ENC relief observations");
+        const auto result = bytes_.first(size);
+        bytes_ = bytes_.subspan(size);
+        return result;
+    }
+
+    [[nodiscard]] std::size_t remaining() const { return bytes_.size(); }
+
+private:
+    std::span<const std::uint8_t> bytes_;
+};
+
+std::optional<ObservationsHeader> parseHeader(Bytes& input) {
+    ObservationsHeader header{};
+    header.magic = input.take<std::array<char, 8>>();
+    header.hasDepth = input.take<std::uint8_t>();
+    header.controls = input.take<std::uint32_t>();
+    header.shorelines = input.take<std::uint32_t>();
+    header.coverageBytes = input.take<std::uint32_t>();
+    header.landBytes = input.take<std::uint32_t>();
+    header.waterBytes = input.take<std::uint32_t>();
+    if (header.magic != cacheMagic || header.hasDepth > 1 ||
+        header.controls > maxControls || header.shorelines > maxContourSegments ||
+        header.coverageBytes > maxPolygonBytes || header.landBytes > maxPolygonBytes ||
+        header.waterBytes > maxPolygonBytes) {
+        return std::nullopt;
+    }
+    return header;
+}
+
+std::uint64_t recordBytes(const ObservationsHeader& header) {
+    return std::uint64_t{header.controls} * controlBytes + std::uint64_t{header.shorelines} * segmentBytes +
+           header.coverageBytes + header.landBytes + header.waterBytes;
+}
+
+EncReliefObservations readObservations(const fs::path& file) {
+    const auto bytes = readWholeFile(file, maxObservationBytes);
+    Bytes input(bytes);
+    const auto header = parseHeader(input);
+    if (!header) throw std::runtime_error("Unsupported ENC relief observations");
+    const auto size = input.take<std::uint64_t>();
+    if (input.remaining() < sizeof(std::uint64_t) || size != recordBytes(*header)) {
+        throw std::runtime_error("Invalid ENC relief observations");
+    }
+    const auto frame = input.take(input.remaining() - sizeof(std::uint64_t));
+    Xxh64 checksum;
+    checksum.add(bytes.data(), bytes.size() - sizeof(std::uint64_t));
+    if (input.take<std::uint64_t>() != checksum.value()) {
+        throw std::runtime_error("ENC relief observations checksum mismatch");
+    }
+    const auto records = zstdDecompress(frame, static_cast<std::size_t>(size));
+
+    Bytes body(records);
+    EncReliefObservations result;
+    result.controls.reserve(header->controls);
+    for (std::uint32_t i = 0; i < header->controls; ++i) {
         ReliefControl control{};
-        std::uint8_t kind{};
-        if (stop.stop_requested() || !read(file, control.position) || !validPosition(control.position) ||
-            !read(file, control.elevation) || !(std::abs(control.elevation) <= 12'000) ||
-            !read(file, kind) || kind > static_cast<std::uint8_t>(ReliefControlKind::depthLimit)) return false;
+        control.position = body.take<Point>();
+        control.elevation = body.take<float>();
+        const auto kind = body.take<std::uint8_t>();
+        if (!validPosition(control.position) || !(std::abs(control.elevation) <= 12'000) ||
+            kind > static_cast<std::uint8_t>(ReliefControlKind::depthLimit)) {
+            throw std::runtime_error("Invalid ENC relief observation");
+        }
         control.kind = static_cast<ReliefControlKind>(kind);
         result.controls.push_back(control);
     }
-    result.shorelines.reserve(shorelines);
-    for (std::uint32_t i = 0; i < shorelines; ++i) {
+    result.shorelines.reserve(header->shorelines);
+    for (std::uint32_t i = 0; i < header->shorelines; ++i) {
         ReliefContourSegment segment{};
-        if (stop.stop_requested() || !read(file, segment.start) || !validPosition(segment.start) ||
-            !read(file, segment.end) || !validPosition(segment.end)) return false;
+        segment.start = body.take<Point>();
+        segment.end = body.take<Point>();
+        if (!validPosition(segment.start) || !validPosition(segment.end)) {
+            throw std::runtime_error("Invalid ENC relief shoreline");
+        }
         result.shorelines.push_back(segment);
     }
-    result.coverageWkb.resize(coverageBytes);
-    if (coverageBytes && !file.read(reinterpret_cast<char*>(result.coverageWkb.data()), coverageBytes)) return false;
-    result.landWkb.resize(landBytes);
-    if (landBytes && !file.read(reinterpret_cast<char*>(result.landWkb.data()), landBytes)) return false;
-    result.waterWkb.resize(waterBytes);
-    if (waterBytes && !file.read(reinterpret_cast<char*>(result.waterWkb.data()), waterBytes)) return false;
-    if (file.peek() != std::char_traits<char>::eof() || file.bad() || stop.stop_requested()) return false;
-
-    if (hasDepth) {
-        const auto path = bundle / "depth.tif";
-        if (!fs::is_regular_file(path)) return false;
-        const char* drivers[] = {"GTiff", nullptr};
-        Dataset raster(static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_RASTER, drivers, nullptr, nullptr)),
-                       &GDALClose);
-        if (!raster || raster->GetRasterCount() != 1 || !raster->GetSpatialRef()) return false;
-        result.rasters.push_back({path, 0.0, false, ReliefRasterKind::encDepth});
+    for (auto [target, size] : {std::pair{&result.coverageWkb, header->coverageBytes},
+                                std::pair{&result.landWkb, header->landBytes},
+                                std::pair{&result.waterWkb, header->waterBytes}}) {
+        const auto polygon = body.take(size);
+        target->assign(polygon.begin(), polygon.end());
     }
-    return true;
+    return result;
 }
 
-bool saveObservations(const fs::path& bundle, const EncReliefData& data, bool hasDepth, std::stop_token stop) {
-    std::ofstream file(bundle / "observations", std::ios::binary);
-    file.exceptions(std::ios::badbit | std::ios::failbit);
-    write(file, cacheMagic);
-    write(file, static_cast<std::uint8_t>(hasDepth));
-    write(file, static_cast<std::uint32_t>(data.controls.size()));
-    write(file, static_cast<std::uint32_t>(data.shorelines.size()));
-    write(file, static_cast<std::uint32_t>(data.coverageWkb.size()));
-    write(file, static_cast<std::uint32_t>(data.landWkb.size()));
-    write(file, static_cast<std::uint32_t>(data.waterWkb.size()));
+// Reads only the header; observations load on first use.
+std::optional<EncReliefData> probeCache(const fs::path& bundle) {
+    const auto file = bundle / "observations";
+    std::array<std::uint8_t, headerBytes> bytes{};
+    std::ifstream stream(file, std::ios::binary);
+    if (!stream.read(reinterpret_cast<char*>(bytes.data()), bytes.size())) return std::nullopt;
+    Bytes input(bytes);
+    const auto header = parseHeader(input);
+    if (!header) return std::nullopt;
+    std::error_code error;
+    const auto size = fs::file_size(file, error);
+    if (error || size <= headerBytes + 2 * sizeof(std::uint64_t)) return std::nullopt;
+    auto data = EncReliefData::stored(file);
+    if (header->hasDepth) {
+        const auto path = bundle / "depth.tif";
+        if (!fs::is_regular_file(path, error)) return std::nullopt;
+        data.rasters.push_back({path, 0.0, false, ReliefRasterKind::encDepth});
+    }
+    markCacheEntryUsed(bundle);
+    return data;
+}
+
+template<class T>
+void append(std::vector<std::uint8_t>& output, const T& value) {
+    const auto* bytes = reinterpret_cast<const std::uint8_t*>(&value);
+    output.insert(output.end(), bytes, bytes + sizeof(T));
+}
+
+bool saveObservations(const fs::path& bundle, const EncReliefObservations& data, bool hasDepth,
+                      std::stop_token stop) {
+    std::vector<std::uint8_t> header;
+    append(header, cacheMagic);
+    append(header, static_cast<std::uint8_t>(hasDepth));
+    for (const auto count : {data.controls.size(), data.shorelines.size(), data.coverageWkb.size(),
+                             data.landWkb.size(), data.waterWkb.size()}) {
+        append(header, static_cast<std::uint32_t>(count));
+    }
+    std::vector<std::uint8_t> records;
+    records.reserve(data.controls.size() * controlBytes + data.shorelines.size() * segmentBytes +
+                    data.coverageWkb.size() + data.landWkb.size() + data.waterWkb.size());
     for (const auto& control : data.controls) {
         if (stop.stop_requested()) return false;
-        write(file, control.position);
-        write(file, control.elevation);
-        write(file, static_cast<std::uint8_t>(control.kind));
+        append(records, control.position);
+        append(records, control.elevation);
+        append(records, static_cast<std::uint8_t>(control.kind));
     }
     for (const auto& segment : data.shorelines) {
         if (stop.stop_requested()) return false;
-        write(file, segment.start);
-        write(file, segment.end);
+        append(records, segment.start);
+        append(records, segment.end);
     }
-    if (!data.coverageWkb.empty()) {
-        file.write(reinterpret_cast<const char*>(data.coverageWkb.data()), data.coverageWkb.size());
+    for (const auto* polygon : {&data.coverageWkb, &data.landWkb, &data.waterWkb}) {
+        records.insert(records.end(), polygon->begin(), polygon->end());
     }
-    if (!data.landWkb.empty()) file.write(reinterpret_cast<const char*>(data.landWkb.data()), data.landWkb.size());
-    if (!data.waterWkb.empty()) file.write(reinterpret_cast<const char*>(data.waterWkb.data()), data.waterWkb.size());
-    file.close();
+    append(header, static_cast<std::uint64_t>(records.size()));
+    const auto frame = zstdCompress(records);
+    Xxh64 checksum;
+    checksum.add(header.data(), header.size());
+    checksum.add(frame.data(), frame.size());
+    const auto trailer = checksum.value();
+    publishFile(bundle / "observations",
+                {header, frame, std::span(reinterpret_cast<const std::uint8_t*>(&trailer), sizeof(trailer))});
     return true;
 }
 
@@ -590,8 +682,7 @@ fs::path prepareSource(const fs::path& privateDirectory, std::string_view name, 
         }
         return privateDirectory / source.path.filename();
     }
-    auto paths = extractEncArchive(source.path, privateDirectory / "contents", stop, maxExpandedArchive);
-    std::ranges::sort(paths);
+    const auto paths = listEncArchiveCells(source.path, stop, maxExpandedArchive);
     if (source.archiveIndex) {
         const auto index = *source.archiveIndex;
         return index < paths.size() && paths[index].stem() == name ? paths[index] : fs::path{};
@@ -601,6 +692,37 @@ fs::path prepareSource(const fs::path& privateDirectory, std::string_view name, 
 }
 
 } // namespace
+
+struct EncReliefData::Source {
+    fs::path file;
+    std::mutex mutex;
+    std::optional<EncReliefObservations> observations;
+};
+
+EncReliefData::EncReliefData(EncReliefObservations observations) : source_(std::make_shared<Source>()) {
+    source_->observations = std::move(observations);
+}
+
+EncReliefData EncReliefData::stored(fs::path file) {
+    EncReliefData result;
+    result.source_->observations.reset();
+    result.source_->file = std::move(file);
+    return result;
+}
+
+const EncReliefObservations& EncReliefData::observations() const {
+    const std::lock_guard lock(source_->mutex);
+    if (!source_->observations) {
+        try {
+            source_->observations = readObservations(source_->file);
+        } catch (const std::exception& error) {
+            std::error_code ignored;
+            fs::remove_all(source_->file.parent_path(), ignored);
+            throw std::runtime_error("Stored ENC relief observations are damaged: " + std::string(error.what()));
+        }
+    }
+    return *source_->observations;
+}
 
 std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, std::string_view cell,
                                               const EncSource& source, std::stop_token stop) {
@@ -621,15 +743,13 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     if (!source.fingerprint.empty() && fingerprint != source.fingerprint) return std::nullopt;
     const auto cache = cacheDirectory / "relief-enc-v6";
     const auto target = cache / (fingerprint + "-" + encSourcesFingerprint({}, stop, selector));
-    registerGdalDrivers();
     const auto key = target.filename().string();
-    EncReliefData data;
-    if (loadCache(target, data, stop)) {
-        data.cacheKey = key;
-        return data;
+    if (auto cached = probeCache(target)) {
+        cached->cacheKey = key;
+        return cached;
     }
     if (stop.stop_requested()) return std::nullopt;
-    data = {};
+    registerGdalDrivers();
 
     fs::create_directories(cache);
     const EncStaging temporary(cache);
@@ -637,14 +757,15 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     if (base.empty() || stop.stop_requested()) return std::nullopt;
     const auto dataset = openCell(base);
     if (!dataset) return std::nullopt;
+    EncReliefObservations observations;
     const auto info = cellInfo(*dataset, stop);
     const auto coverage = collectCoverage(*dataset, info.longitude, stop);
-    data.coverageWkb = encodePolygon(coverage, stop);
-    data.landWkb = encodePolygon(collectSurface(*dataset, {"LNDARE"}, info.longitude, coverage, stop), stop);
+    observations.coverageWkb = encodePolygon(coverage, stop);
+    observations.landWkb = encodePolygon(collectSurface(*dataset, {"LNDARE"}, info.longitude, coverage, stop), stop);
     // Use the charted footprint even for depth ranges that dry at chart datum.
-    data.waterWkb = encodePolygon(collectSurface(*dataset, {"DEPARE", "DRGARE"}, info.longitude, coverage, stop),
-                                  stop);
-    collectObservations(*dataset, info, data, stop);
+    observations.waterWkb = encodePolygon(
+        collectSurface(*dataset, {"DEPARE", "DRGARE"}, info.longitude, coverage, stop), stop);
+    collectObservations(*dataset, info, observations, stop);
     if (stop.stop_requested()) return std::nullopt;
 
     const auto bundle = temporary.path() / "ready";
@@ -663,18 +784,18 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     }
 
     if (stop.stop_requested() ||
-        (!hasDepth && data.controls.empty() && data.shorelines.empty() && data.coverageWkb.empty() &&
-         data.landWkb.empty() && data.waterWkb.empty()) ||
-        encSourcesFingerprint(files, stop, {}, cacheDirectory) != fingerprint || !saveObservations(bundle, data, hasDepth, stop)) {
+        (!hasDepth && observations.controls.empty() && observations.shorelines.empty() &&
+         observations.coverageWkb.empty() && observations.landWkb.empty() && observations.waterWkb.empty()) ||
+        encSourcesFingerprint(files, stop, {}, cacheDirectory) != fingerprint ||
+        !saveObservations(bundle, observations, hasDepth, stop)) {
         return std::nullopt;
     }
     std::error_code error;
     fs::rename(bundle, target, error);
     if (error) {
         // A concurrent preparation may have published the same snapshot.
-        EncReliefData cached;
-        if (loadCache(target, cached, stop)) {
-            cached.cacheKey = key;
+        if (auto cached = probeCache(target)) {
+            cached->cacheKey = key;
             return cached;
         }
         if (stop.stop_requested()) return std::nullopt;
@@ -683,6 +804,7 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
         if (!repair) fs::rename(bundle, target, repair);
         if (repair) throw std::runtime_error("Cannot publish ENC relief cache: " + repair.message());
     }
+    EncReliefData data(std::move(observations));
     if (hasDepth) data.rasters.push_back({target / "depth.tif", 0, false, ReliefRasterKind::encDepth});
     data.cacheKey = key;
     return data;
