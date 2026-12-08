@@ -776,6 +776,9 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         if (options.sources.offline && !cachedCatalog && startupSources.noaaCells.empty()) saved.reset();
     }
     const auto& requestedView = options.view ? options.view : options.sources.area;
+    // A batch view given up front stays put, so its elevation can download
+    // while the charts load.
+    const bool reliefWithCharts = batchMode && requestedView.has_value();
     auto savedHome = saved ? std::optional{saved->view} : std::nullopt;
     if (savedHome) {
         savedHome->rotation = options.rotation.value_or(savedHome->rotation);
@@ -1015,7 +1018,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         if (followViewport && initialReady) {
             loader.requestViewport(chart::noaaViewport(view, logical));
         }
-        if (relief && initialReady) {
+        if (relief && (initialReady || reliefWithCharts)) {
             bool meshesChanged = reliefActive != reliefWasActive;
             // ENC relief takes a while to prepare, so start it as the view
             // tilts toward the relief threshold rather than once it crosses.

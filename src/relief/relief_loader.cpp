@@ -620,9 +620,10 @@ private:
 
     bool canPrepareMesh(const Tile& tile) const {
         // Headless preparation and snapshots consume the final mesh. Let
-        // independent tile downloads and ENC rasters settle first so the
-        // same mesh does not have to be built once per incoming source.
+        // chart loading, independent tile downloads and ENC rasters settle
+        // first so the same mesh does not have to be built once per source.
         if (!viewportOnly_) return true;
+        if (charts_ != Activity::idle) return false;
         if (std::ranges::any_of(tile.parts, [](const auto& part) { return part.phase != Phase::done; })) {
             return false;
         }
@@ -660,9 +661,10 @@ private:
     Priority reliefPriority() const { return shown_ ? Priority::shownRelief : Priority::visibleRelief; }
 
     // While shown relief is incomplete, keep a worker free of chart work so
-    // each of its jobs starts without waiting for a chart to finish.
+    // each of its jobs starts without waiting for a chart to finish. Headless
+    // runs need all of the work before their frame, so they reserve nothing.
     void updateReservation() {
-        const bool reserve = shown_ && !cancelled_ && !ready();
+        const bool reserve = !viewportOnly_ && shown_ && !cancelled_ && !ready();
         if (reserve == reserving_) return;
         reserving_ = reserve;
         preparation_.reserve(Priority::shownRelief, reserve ? 1 : 0);
