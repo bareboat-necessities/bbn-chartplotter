@@ -84,6 +84,14 @@ jobs:
           printf '[Three matched NOAA comparisons, four IHO Chart 1 snapshots, and source manifest](%s)\n' \
             "$REVIEW_URL" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Restore elevation rasters from earlier runs
+        id: elevation
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/chartplotter-cache/relief-v1
+          key: relief-elevation-${{ github.run_id }}
+          restore-keys: relief-elevation-
+
       - name: Capture 3D shaded relief views
         id: relief
         env:
@@ -93,9 +101,22 @@ jobs:
           VK_LAYER_ENABLES: VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
         run: |
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/chartplotter-xdg"
+          elevation="$RUNNER_TEMP/chartplotter-cache/relief-v1"
+          mkdir -p "$elevation"
+          before=$(find "$elevation" -type f | wc -l)
           xvfb-run -a -s '-screen 0 1400x1000x24 -noreset' python3 tools/render_relief_views.py \
             build/chartplotter "$RUNNER_TEMP/relief-views" --cache-dir "$RUNNER_TEMP/chartplotter-cache"
           cat "$RUNNER_TEMP/relief-views/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          after=$(find "$elevation" -type f | wc -l)
+          echo "Elevation rasters: $before restored, $((after - before)) downloaded"
+          if [ "$after" -gt "$before" ]; then echo downloaded=true >> "$GITHUB_OUTPUT"; fi
+
+      - name: Keep new elevation rasters for later runs
+        if: steps.relief.outputs.downloaded == 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/chartplotter-cache/relief-v1
+          key: ${{ steps.elevation.outputs.cache-primary-key }}
 
       - name: Upload relief views, manifest and Vulkan logs
         id: relief-review
