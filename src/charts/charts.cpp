@@ -665,12 +665,10 @@ public:
         return result;
     }
 
-    // Gives a compiled or cached chart the colors of the palette in use.
+    // Attaches the symbol atlas to a compiled or cached chart. Its vertex colors
+    // stay palette tokens, so the chart suits every palette.
     void display(Chart& chart) const {
-        if (catalogue_) {
-            catalogue_->resolveColors(chart);
-            chart.atlas = catalogue_->atlas();
-        }
+        if (catalogue_) chart.atlas = catalogue_->atlas();
     }
 
     Chart compile(const fs::path& path, std::stop_token stop) const {

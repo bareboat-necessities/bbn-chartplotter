@@ -84,7 +84,8 @@ add_library(chart-renderer STATIC src/render/renderer.cpp ${SHADER_HEADERS})
 target_include_directories(chart-renderer PRIVATE "${SHADER_DIR}")
 target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::Vulkan PkgConfig::SDL)
 
-add_executable(chartplotter src/app/main.cpp src/app/background_loader.cpp src/app/noaa_view_loader.cpp)
+add_executable(chartplotter src/app/main.cpp src/app/background_loader.cpp src/app/noaa_view_loader.cpp
+    src/app/palette_loader.cpp)
 target_link_libraries(chartplotter PRIVATE chart-renderer)
 
 # Vector PDF export of portrayed charts: paper layout, chart furniture and tables.

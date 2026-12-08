@@ -79,6 +79,16 @@ constexpr std::uint32_t color(unsigned r, unsigned g, unsigned b, unsigned a = 2
     return (a << 24U) | (b << 16U) | (g << 8U) | r;
 }
 
+// Catalogue charts store palette tokens instead of display colors: red 1,
+// green 2, the token's index in blue and the feature's own alpha. The renderer
+// looks tokens up in the symbol atlas's palette, so chart geometry, the mesh
+// cache and GPU buffers are the same for the day, dusk and night palettes.
+inline constexpr std::size_t paletteTokenCount = 256;
+
+constexpr std::uint32_t paletteToken(std::uint32_t index, std::uint32_t alpha = 255) {
+    return color(1, 2, index, alpha);
+}
+
 enum class ReliefKind : std::uint8_t { area, geographicLabel, buoy };
 
 struct ReliefRange {
@@ -116,11 +126,17 @@ struct Tile {
     }
 };
 
+// The palette-dependent part of the portrayal: symbol pixels drawn in one
+// palette's colors, with that palette's token colors and background.
 struct SymbolAtlas {
     std::vector<std::uint8_t> rgba;
     std::uint32_t width{};
     std::uint32_t height{};
     std::uint32_t background{color(147, 174, 187)};
+    // Display color of each palette token, by index. Empty leaves tokens unchanged.
+    std::vector<std::uint32_t> palette{};
+    // Digest of the symbol positions. Atlases with the same layout fit the same chart geometry.
+    std::string layout{};
 };
 
 struct EncSource {

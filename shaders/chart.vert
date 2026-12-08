@@ -11,6 +11,11 @@ layout(location = 2) flat out uint usesAtlas;
 
 layout(constant_id = 0) const bool srgbTarget = false;
 
+// Display colors of the palette tokens, packed like the vertex colors.
+layout(set = 0, binding = 1) uniform Palette {
+    uvec4 tokens[64];
+} palette;
+
 layout(push_constant) uniform Transform {
     vec2 tileCenter;
     vec2 worldToClip;
@@ -26,6 +31,13 @@ layout(push_constant) uniform Transform {
 vec3 toLinear(vec3 srgb) {
     return mix(pow((srgb + 0.055) / 1.055, vec3(2.4)), srgb / 12.92,
                lessThanEqual(srgb, vec3(0.04045)));
+}
+
+// Catalogue charts store palette tokens: red 1, green 2 and the index in blue.
+vec4 displayColor(vec4 stored) {
+    uvec4 bytes = uvec4(round(stored * 255.0));
+    if (bytes.r != 1u || bytes.g != 2u) return stored;
+    return vec4(unpackUnorm4x8(palette.tokens[bytes.b >> 2u][bytes.b & 3u]).rgb, stored.a);
 }
 
 vec2 cameraSpace(vec2 world) {
@@ -46,7 +58,8 @@ void main() {
         // atlas text, soundings and aid symbols stay upright at their anchors.
         if (transform.uprightOffsets == 0u && (uv.x < 0.0 || offsetScale > 0.0)) offset = cameraSpace(offset);
     }
-    vec3 ink = rgba.rgb;
+    vec4 display = displayColor(rgba);
+    vec3 ink = display.rgb;
     float depth = 0.0;
     if (transform.reliefFill != 0u) {
         // Keep chart area boundaries and hues in gaps without the saturated
@@ -57,7 +70,7 @@ void main() {
     }
     gl_Position = vec4(transform.tileCenter + projected * transform.worldToClip +
                        offset * transform.pixelToClip, depth, 1.0);
-    color = vec4(srgbTarget ? toLinear(ink) : ink, rgba.a);
+    color = vec4(srgbTarget ? toLinear(ink) : ink, display.a);
     texturePosition = uv;
     usesAtlas = uv.x >= 0.0 ? 1u : 0u;
 }
