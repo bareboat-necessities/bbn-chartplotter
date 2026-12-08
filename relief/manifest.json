@@ -1,0 +1,92 @@
+{
+  "revision": "90350349707e8705e10fe45cb57d296bb140ab0d",
+  "plotter_sha256": "bd262791a7652a2c33a67111988aca97deb4d3d26eafeaaa8b03c7a59716f9b0",
+  "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
+  "retrieved_utc": "2026-12-08T17:20:36.286386+00:00",
+  "relief_views": [
+    {
+      "id": "new-york-harbor",
+      "title": "New York Harbor",
+      "caption": "The Narrows and Lower Bay channels between Staten Island and Brooklyn.",
+      "area_lonlat": [
+        -74.07,
+        40.55,
+        -73.99,
+        40.62
+      ],
+      "rotation": 340,
+      "tilt": 76,
+      "image_size": [
+        1200,
+        800
+      ],
+      "enc_cells": 7,
+      "unavailable_elevation_sources": [],
+      "image": "relief/new-york-harbor.png",
+      "sha256": "ee890d7bc9d9fa80466b8036b0aee03ce4fb744312dac5a3098c720371dded12"
+    },
+    {
+      "id": "boston-harbor",
+      "title": "Boston Harbor",
+      "caption": "President Roads and the harbor islands, looking out to Massachusetts Bay.",
+      "area_lonlat": [
+        -71.03,
+        42.3,
+        -70.94,
+        42.36
+      ],
+      "rotation": 300,
+      "tilt": 76,
+      "image_size": [
+        1200,
+        800
+      ],
+      "enc_cells": 6,
+      "unavailable_elevation_sources": [],
+      "image": "relief/boston-harbor.png",
+      "sha256": "5a218aca718dccad1bf2836645418dd2e832f45befda0a993c582cf2c8d6bb67"
+    },
+    {
+      "id": "bar-harbor",
+      "title": "Bar Harbor",
+      "caption": "Mount Desert Island's ridges above the Porcupine Islands in Frenchman Bay.",
+      "area_lonlat": [
+        -68.24,
+        44.36,
+        -68.16,
+        44.42
+      ],
+      "rotation": 0,
+      "tilt": 72,
+      "image_size": [
+        1200,
+        800
+      ],
+      "enc_cells": 9,
+      "unavailable_elevation_sources": [],
+      "image": "relief/bar-harbor.png",
+      "sha256": "a9c3f7eb00a5c92d8381d951d42eb8e47a6b3b15726219998b4e4cd09ba04fbe"
+    },
+    {
+      "id": "hudson-highlands",
+      "title": "Hudson Highlands",
+      "caption": "The Hudson River between Storm King, West Point and Breakneck Ridge.",
+      "area_lonlat": [
+        -74.02,
+        41.36,
+        -73.92,
+        41.44
+      ],
+      "rotation": 0,
+      "tilt": 72,
+      "image_size": [
+        1200,
+        800
+      ],
+      "enc_cells": 8,
+      "unavailable_elevation_sources": [],
+      "image": "relief/hudson-highlands.png",
+      "sha256": "9f83fb0f4a37063be255516362a9aae5fde16a4a57fc07b1c0484cd9374ecf6f"
+    }
+  ]
+}
