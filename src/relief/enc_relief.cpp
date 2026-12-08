@@ -775,7 +775,7 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     if (const auto step = encProjection(info, projection)) {
         std::optional<harbor::Mesh> mesh;
         try {
-            mesh.emplace(harbor::buildTerrain(base, *step));
+            mesh.emplace(harbor::buildTerrain(base, *step, 0.0, {}, stop));
         } catch (const std::runtime_error&) {
             // Some cells encode observations but no complete water areas.
             // Their exact ENC controls still complement regional relief.

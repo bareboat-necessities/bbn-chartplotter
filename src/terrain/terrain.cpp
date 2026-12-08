@@ -6,19 +6,16 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cmath>
 #include <cstdint>
-#include <exception>
 #include <limits>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <span>
+#include <stop_token>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -129,8 +126,14 @@ struct Node {
     float y = 0.0F;
 };
 
+void checkStop(std::stop_token stop) {
+    if (stop.stop_requested()) {
+        throw std::runtime_error("Terrain preparation stopped");
+    }
+}
+
 template<class Visit>
-void visitFeatures(GDALDataset& dataset, const char* name, Visit visit) {
+void visitFeatures(GDALDataset& dataset, const char* name, Visit visit, std::stop_token stop = {}) {
     OGRLayer* layer = dataset.GetLayerByName(name);
     if (layer == nullptr) {
         return;
@@ -138,6 +141,7 @@ void visitFeatures(GDALDataset& dataset, const char* name, Visit visit) {
     layer->ResetReading();
     CPLErrorReset();
     while (auto feature = Feature(layer->GetNextFeature(), &OGRFeature::DestroyFeature)) {
+        checkStop(stop);
         const OGRGeometry* geometry = feature->GetGeometryRef();
         if (geometry && !geometry->IsEmpty()) {
             visit(*feature, *geometry);
@@ -231,7 +235,7 @@ bool isPolygonal(const OGRGeometry& geometry) {
     return type == wkbPolygon || type == wkbMultiPolygon;
 }
 
-Bathymetry readBathymetry(GDALDataset& dataset, OGRCoordinateTransformation& projection) {
+Bathymetry readBathymetry(GDALDataset& dataset, OGRCoordinateTransformation& projection, std::stop_token stop) {
     Bathymetry result;
     visitFeatures(dataset, "M_COVR", [&](const OGRFeature& feature, const OGRGeometry& geometry) {
         if (!isPolygonal(geometry)) {
@@ -243,17 +247,17 @@ Bathymetry readBathymetry(GDALDataset& dataset, OGRCoordinateTransformation& pro
         } else if (category == 2.0) {
             result.exclusions.push_back(project(geometry, projection));
         }
-    });
+    }, stop);
     visitFeatures(dataset, "UNSARE", [&](const OGRFeature&, const OGRGeometry& geometry) {
         if (isPolygonal(geometry)) {
             result.exclusions.push_back(project(geometry, projection));
         }
-    });
+    }, stop);
     visitFeatures(dataset, "LNDARE", [&](const OGRFeature&, const OGRGeometry& geometry) {
         if (isPolygonal(geometry)) {
             result.land.push_back(project(geometry, projection));
         }
-    });
+    }, stop);
 
     for (const char* name : {"DEPARE", "DRGARE"}) {
         const bool dredged = std::string_view(name) == "DRGARE";
@@ -270,7 +274,7 @@ Bathymetry readBathymetry(GDALDataset& dataset, OGRCoordinateTransformation& pro
             projected->getEnvelope(&bounds);
             const double footprint = (bounds.MaxX - bounds.MinX) * (bounds.MaxY - bounds.MinY);
             result.depthAreas.push_back({std::move(projected), range, footprint, dredged});
-        });
+        }, stop);
     }
     if (result.depthAreas.empty()) {
         throw std::runtime_error("ENC has no depth-area polygons (DEPARE or DRGARE)");
@@ -321,8 +325,8 @@ Grid createGrid(const Bathymetry& data, double step) {
 
 class Rasterizer {
 public:
-    explicit Rasterizer(const Grid& grid)
-        : grid_(grid), raster_(createRaster(grid), &GDALClose) {}
+    Rasterizer(const Grid& grid, std::stop_token stop)
+        : grid_(grid), raster_(createRaster(grid), &GDALClose), stop_(stop) {}
 
     void clear(double value) {
         if (raster_->GetRasterBand(1)->Fill(value) != CE_None) {
@@ -337,7 +341,8 @@ public:
         const int band = 1;
         const auto result = GDALRasterizeGeometries(raster_.get(), 1, &band, static_cast<int>(shapes.size()),
                                                      shapes.data(), nullptr, nullptr, values.data(),
-                                                     nullptr, nullptr, nullptr);
+                                                     nullptr, &continueUnlessStopped, &stop_);
+        checkStop(stop_);
         if (result != CE_None) {
             throw std::runtime_error("Cannot rasterize ENC terrain mask: " + std::string(CPLGetLastErrorMsg()));
         }
@@ -364,6 +369,10 @@ public:
     }
 
 private:
+    static int CPL_STDCALL continueUnlessStopped(double, const char*, void* stop) {
+        return !static_cast<const std::stop_token*>(stop)->stop_requested();
+    }
+
     static GDALDataset* createRaster(const Grid& grid) {
         GDALDriver* driver = GetGDALDriverManager()->GetDriverByName("MEM");
         if (!driver) {
@@ -383,6 +392,7 @@ private:
 
     Grid grid_;
     Dataset raster_;
+    std::stop_token stop_;
 };
 
 struct Masks {
@@ -396,8 +406,8 @@ struct Masks {
     bool isLand(std::size_t index) const { return cover[index] == 2; }
 };
 
-Masks rasterize(const Bathymetry& data, const Grid& grid) {
-    Rasterizer rasterizer(grid);
+Masks rasterize(const Bathymetry& data, const Grid& grid, std::stop_token stop) {
+    Rasterizer rasterizer(grid, stop);
     rasterizer.clear(data.coverage.empty() ? 1.0 : 0.0);
     rasterizer.burn(data.coverage, 1.0);
     rasterizer.burn(data.exclusions, 0.0);
@@ -485,7 +495,8 @@ void sampleContour(const OGRGeometry& geometry, double value, double spacing, st
     }
 }
 
-std::vector<Sample> readSamples(GDALDataset& dataset, OGRCoordinateTransformation& projection, double step) {
+std::vector<Sample> readSamples(GDALDataset& dataset, OGRCoordinateTransformation& projection, double step,
+                                std::stop_token stop) {
     std::vector<Sample> samples;
     visitFeatures(dataset, "SOUNDG", [&](const OGRFeature& feature, const OGRGeometry& geometry) {
         const int quality = feature.GetFieldIndex("QUASOU");
@@ -499,12 +510,12 @@ std::vector<Sample> readSamples(GDALDataset& dataset, OGRCoordinateTransformatio
             }
         }
         sampleSoundings(*project(geometry, projection), samples);
-    });
+    }, stop);
     visitFeatures(dataset, "DEPCNT", [&](const OGRFeature& feature, const OGRGeometry& geometry) {
         if (const auto depth = field(feature, "VALDCO")) {
             sampleContour(*project(geometry, projection), *depth, step * 1.25, samples);
         }
-    });
+    }, stop);
     return samples;
 }
 
@@ -541,7 +552,7 @@ void sampleElevation(const OGRGeometry& geometry, double height, double spacing,
 }
 
 std::vector<Sample> readLandSamples(GDALDataset& dataset, OGRCoordinateTransformation& projection,
-                                    double step, double offset) {
+                                    double step, double offset, std::stop_token stop) {
     std::optional<double> chartDatum;
     std::optional<double> soundingDatum;
     if (auto* metadata = dataset.GetLayerByName("DSID")) {
@@ -560,7 +571,7 @@ std::vector<Sample> readLandSamples(GDALDataset& dataset, OGRCoordinateTransform
         if (datum && datum != chartDatum && isPolygonal(geometry)) {
             otherDatums.emplace_back(geometry.clone());
         }
-    });
+    }, stop);
 
     std::vector<Sample> samples;
     for (const auto name : naturalLandElevationLayers) {
@@ -582,7 +593,7 @@ std::vector<Sample> readLandSamples(GDALDataset& dataset, OGRCoordinateTransform
                 return;
             }
             sampleElevation(*project(geometry, projection), *height + datumOffset, step * 1.25, samples);
-        });
+        }, stop);
     }
     return samples;
 }
@@ -930,53 +941,14 @@ std::vector<float> distanceToWater(const Grid& grid, const Masks& masks) {
     return distance;
 }
 
-// Run work(row) for every row, spreading rows over the hardware threads.
-// Rows are claimed one at a time, so uneven rows still balance.
-template <class Work>
-void forEachRow(int rows, Work work) {
-    const auto threads = static_cast<int>(std::min(std::max(1U, std::thread::hardware_concurrency()), 16U));
-    if (threads == 1 || rows < 2 * threads) {
-        for (int row = 0; row < rows; ++row) {
-            work(row);
-        }
-        return;
-    }
-    std::atomic<int> next{0};
-    std::exception_ptr failure;
-    std::mutex failureMutex;
-    const auto run = [&] {
-        try {
-            for (int row = next++; row < rows; row = next++) {
-                work(row);
-            }
-        } catch (...) {
-            const std::scoped_lock lock(failureMutex);
-            if (!failure) {
-                failure = std::current_exception();
-            }
-            next = rows;
-        }
-    };
-    {
-        std::vector<std::jthread> helpers;
-        helpers.reserve(static_cast<std::size_t>(threads - 1));
-        for (int i = 1; i < threads; ++i) {
-            helpers.emplace_back(run);
-        }
-        run();
-    }
-    if (failure) {
-        std::rethrow_exception(failure);
-    }
-}
-
+// Each cell is one preparation job, so its rows run serially within the shared worker budget.
 std::vector<Node> sampleGrid(const Bathymetry& data, const Grid& grid, const Masks& masks,
                              const SampleTree& samples, const SampleTree* elevations,
-                             std::span<const float> rasterElevations) {
+                             std::span<const float> rasterElevations, std::stop_token stop) {
     std::vector<Node> nodes(grid.size());
     const auto shoreDistances = elevations ? distanceToWater(grid, masks) : std::vector<float>{};
-    // Every node reads only shared, immutable inputs and writes its own slot.
-    forEachRow(grid.height, [&](int row) {
+    for (int row = 0; row < grid.height; ++row) {
+        checkStop(stop);
         for (int column = 0; column < grid.width; ++column) {
             const auto i = grid.index(column, row);
             if (masks.isLand(i)) {
@@ -997,7 +969,7 @@ std::vector<Node> sampleGrid(const Bathymetry& data, const Grid& grid, const Mas
                 }
             }
         }
-    });
+    }
     return nodes;
 }
 
@@ -1333,10 +1305,11 @@ public:
     }
 
     Mesh triangulate(std::span<const SurfaceAnchor> soundings, const ChartedSurface& water,
-                     std::span<const SurfaceAnchor> elevations, const ChartedSurface& land) {
+                     std::span<const SurfaceAnchor> elevations, const ChartedSurface& land, std::stop_token stop) {
         std::vector<std::uint32_t> patchOffsets;
         patchOffsets.reserve(grid_.size());
         for (int row = 0; row < grid_.height - 1; ++row) {
+            checkStop(stop);
             for (int column = 0; column < grid_.width - 1; ++column) {
                 patchOffsets.push_back(static_cast<std::uint32_t>(mesh_.indices.size()));
                 const auto northwest = grid_.index(column, row);
@@ -1352,8 +1325,9 @@ public:
         }
         patchOffsets.push_back(static_cast<std::uint32_t>(mesh_.indices.size()));
         if (!soundings.empty() || !elevations.empty()) {
-            placeAnchors(soundings, water, elevations, land, patchOffsets);
+            placeAnchors(soundings, water, elevations, land, patchOffsets, stop);
         }
+        checkStop(stop);
         computeNormals();
         return std::move(mesh_);
     }
@@ -1363,7 +1337,7 @@ private:
 
     void placeAnchors(std::span<const SurfaceAnchor> soundings, const ChartedSurface& water,
                       std::span<const SurfaceAnchor> elevations, const ChartedSurface& land,
-                      std::span<const std::uint32_t> patchOffsets) {
+                      std::span<const std::uint32_t> patchOffsets, std::stop_token stop) {
         std::unordered_set<std::uint32_t> coastline;
         coastline.reserve(coastVertices_.size() * 2);
         for (const auto& edge : coastVertices_) {
@@ -1372,9 +1346,11 @@ private:
         }
         AnchorMesh anchored(mesh_, grid_, patchOffsets, coastline);
         for (const auto& sounding : soundings) {
+            checkStop(stop);
             anchored.insert(sounding, water);
         }
         for (const auto& elevation : elevations) {
+            checkStop(stop);
             anchored.insert(elevation, land);
         }
         anchored.replaceIndices();
@@ -1492,7 +1468,7 @@ private:
 } // namespace
 
 Mesh buildTerrain(const std::filesystem::path& cell, double gridMeters, double elevationOffsetMeters,
-                  std::span<const ElevationRaster> rasters) {
+                  std::span<const ElevationRaster> rasters, std::stop_token stop) {
     if (!std::isfinite(gridMeters) || gridMeters < minGridMeters || gridMeters > maxGridMeters) {
         throw std::runtime_error("Terrain grid spacing must be between 2 and 500 meters");
     }
@@ -1502,16 +1478,16 @@ Mesh buildTerrain(const std::filesystem::path& cell, double gridMeters, double e
     chart::registerGdalDrivers();
     const auto dataset = openCell(cell);
     const auto projection = localProjection(geographicBounds(*dataset));
-    const auto bathymetry = readBathymetry(*dataset, *projection);
+    const auto bathymetry = readBathymetry(*dataset, *projection, stop);
     const auto grid = createGrid(bathymetry, gridMeters);
-    const auto masks = rasterize(bathymetry, grid);
-    auto samplesRead = readSamples(*dataset, *projection, gridMeters);
+    const auto masks = rasterize(bathymetry, grid, stop);
+    auto samplesRead = readSamples(*dataset, *projection, gridMeters, stop);
     const ChartedSurface water(bathymetry, Material::water);
     const auto soundings = surfaceAnchors(water, samplesRead, Material::water);
     const SampleTree samples(std::move(samplesRead));
 
     const ChartedSurface land(bathymetry, Material::land);
-    auto elevationSamples = readLandSamples(*dataset, *projection, gridMeters, elevationOffsetMeters);
+    auto elevationSamples = readLandSamples(*dataset, *projection, gridMeters, elevationOffsetMeters, stop);
     std::erase_if(elevationSamples, [&](const Sample& sample) { return !land.contains(sample); });
     const auto elevationAnchors = surfaceAnchors(land, elevationSamples, Material::land);
     std::optional<SampleTree> elevations;
@@ -1531,10 +1507,11 @@ Mesh buildTerrain(const std::filesystem::path& cell, double gridMeters, double e
             throw std::runtime_error("Land elevation raster did not produce the expected terrain grid");
         }
     }
+    checkStop(stop);
     const auto nodes = sampleGrid(bathymetry, grid, masks, samples, elevations ? &*elevations : nullptr,
-                                  rasterElevations);
-    auto mesh = Surface(grid, nodes).triangulate(soundings, water, elevationAnchors, land);
-    appendChartFeatures(*dataset, *projection, mesh, gridMeters, elevationOffsetMeters);
+                                  rasterElevations, stop);
+    auto mesh = Surface(grid, nodes).triangulate(soundings, water, elevationAnchors, land, stop);
+    appendChartFeatures(*dataset, *projection, mesh, gridMeters, elevationOffsetMeters, stop);
     return mesh;
 }
 
