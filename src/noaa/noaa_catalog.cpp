@@ -600,7 +600,8 @@ std::vector<std::string> noaaCellsForArea(const NoaaArea& area, const fs::path& 
 }
 
 NoaaViewport noaaViewport(View view, Point logicalSize) {
-    const auto bounds = viewportBounds(view, logicalSize);
+    // Cells that relief lifts partly into view are visible too.
+    const auto bounds = viewportBounds(view, displayedSize(view, logicalSize));
     constexpr double radius = metersPerDegree / radians;
     const auto latitude = [&](double y) {
         return std::atan(std::sinh(std::clamp(y, -worldWidth * 0.5, worldWidth * 0.5) / radius)) / radians;

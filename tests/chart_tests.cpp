@@ -100,6 +100,14 @@ void testOrientation() {
            close(steepBounds.south, lowerEdge.y) && steepBounds.south < -1000 &&
            close(steepBounds.north, -lowerEdge.y), "The 80-degree footprint omitted visible terrain");
 
+    navigation.restore({{0, 0}, 10, 0, 70}, viewport);
+    const auto tilted = navigation.view();
+    const auto lifted = chart::viewportBounds(tilted, chart::displayedSize(tilted, viewport));
+    const auto relief = chart::noaaViewport(tilted, viewport);
+    expect(lifted.north > chart::viewportBounds(tilted, viewport).north * 1.5 &&
+           std::abs(chart::mercator(0, relief.area.north).y - lifted.north) < 1e-3,
+           "In relief mode the NOAA viewport omitted cells that terrain lifts into view");
+
     navigation.restore({chart::mercator(179.9, 42), 250, 25, 50}, viewport);
     const auto noaa = chart::noaaViewport(navigation.view(), viewport);
     expect(noaa.area.west > noaa.area.east, "The oriented NOAA viewport lost its antimeridian crossing");

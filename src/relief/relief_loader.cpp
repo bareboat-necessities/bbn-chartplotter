@@ -350,10 +350,7 @@ Bounds reliefTileBounds(ReliefTile tile) {
 
 ReliefSelection selectReliefTiles(View view, Point logicalSize, unsigned prefetchNm) {
     if (!(view.metersPerPixel > 0) || !std::isfinite(view.metersPerPixel)) return {};
-    // Terrain can enter the screen from beyond the flat footprint. Allow for
-    // the renderer's maximum elevation displacement on each vertical edge.
-    if (usesRelief(view)) logicalSize.y *= 1.7;
-    const auto footprint = viewportBounds(view, logicalSize, 1);
+    const auto footprint = viewportBounds(view, displayedSize(view, logicalSize), 1);
     auto zoom = static_cast<int>(std::floor(std::clamp(
         std::log2(worldWidth / (view.metersPerPixel * 384)), 1.0, 18.0)));
     while (zoom > 1 && tileRange(footprint, zoom).count() > maxVisible) --zoom;
@@ -419,6 +416,13 @@ public:
         const std::lock_guard lock(mutex_);
         if (cancelled_) return false;
         charts_ = charts;
+        const bool shown = enabled && usesRelief(view);
+        const bool shownChanged = shown != shown_;
+        if (shownChanged) {
+            const auto previous = reliefPriority();
+            shown_ = shown;
+            preparation_.requeue(previous, reliefPriority());
+        }
         auto visible = selection.visible;
         std::ranges::sort(visible);
         const bool changed = visible_ != visible;
@@ -486,6 +490,7 @@ public:
             if (std::ranges::find(enc_, cell) == enc_.end()) cell->stop.request_stop();
         }
         if (changed || enc_ != oldEnc) publish();
+        if (changed || enc_ != oldEnc || shownChanged) updateReservation();
         schedulePreparation();
         changed_.notify_all();
         return changed;
@@ -511,6 +516,7 @@ public:
         }
         for (const auto& cell : enc_) cell->stop.request_stop();
         for (auto& worker : downloaders_) worker.request_stop();
+        updateReservation();
         changed_.notify_all();
     }
 
@@ -641,8 +647,21 @@ private:
         if (notify && wake_) wake_();
     }
 
+    // Shown relief downloads its visible tiles at once; otherwise downloads yield to chart work.
     bool mayDownload(const Tile& tile) const {
+        if (tile.visible && shown_) return true;
         return transferMayRun(tile.visible ? Activity::visible : Activity::background, charts_);
+    }
+
+    Priority reliefPriority() const { return shown_ ? Priority::shownRelief : Priority::visibleRelief; }
+
+    // While shown relief is incomplete, keep a worker free of chart work so
+    // each of its jobs starts without waiting for a chart to finish.
+    void updateReservation() {
+        const bool reserve = shown_ && !cancelled_ && !ready();
+        if (reserve == reserving_) return;
+        reserving_ = reserve;
+        preparation_.reserve(Priority::shownRelief, reserve ? 1 : 0);
     }
 
     std::shared_ptr<Tile> nextPart(std::size_t source) {
@@ -709,6 +728,7 @@ private:
             const bool missing = available && !offline_ && ((checking && !exact) || token.stop_requested());
             part.phase = missing ? Phase::missing : Phase::done;
             if (tile->visible && ready()) publish();
+            updateReservation();
             schedulePreparation();
             changed_.notify_all();
         }
@@ -739,7 +759,7 @@ private:
                 tile->prepareStop = std::stop_source{};
                 preparingTiles_.insert(tile->id);
                 try {
-                    preparation_.post(Priority::visibleRelief, [this, tile] { prepareMesh(*tile); });
+                    preparation_.post(reliefPriority(), [this, tile] { prepareMesh(*tile); });
                 } catch (...) {
                     preparingTiles_.erase(tile->id);
                     throw;
@@ -748,7 +768,7 @@ private:
                 cell->stop = std::stop_source{};
                 preparingCells_.insert(cell->key);
                 try {
-                    preparation_.post(Priority::visibleRelief, [this, cell] { prepareEnc(cell); });
+                    preparation_.post(reliefPriority(), [this, cell] { prepareEnc(cell); });
                 } catch (...) {
                     preparingCells_.erase(cell->key);
                     throw;
@@ -763,6 +783,7 @@ private:
     void preparationFinished() {
         --preparing_;
         changed_.notify_all();
+        updateReservation();
         schedulePreparation();
     }
 
@@ -917,6 +938,8 @@ private:
     std::mutex mutex_;
     std::condition_variable_any changed_;
     Activity charts_{Activity::visible};
+    bool shown_{};
+    bool reserving_{};
     bool cancelled_{};
     bool warnedMesh_{};
     std::size_t preparing_{};

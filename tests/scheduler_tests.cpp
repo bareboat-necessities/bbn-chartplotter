@@ -12,7 +12,9 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -76,21 +78,23 @@ void testOverlap() {
 }
 
 void testPriority() {
-    Scheduler scheduler;
+    Scheduler scheduler(1);
     std::vector<int> order;
     const auto enqueue = [&](Priority priority, int position) {
         scheduler.post(priority, [&order, position] { order.push_back(position); });
     };
-    enqueue(Priority::nearbyChart, 5);
-    enqueue(Priority::visibleRelief, 3);
-    enqueue(Priority::visibleChart, 1);
-    enqueue(Priority::visibleRelief, 4);
-    enqueue(Priority::nearbyChart, 6);
-    enqueue(Priority::visibleChart, 2);
+    enqueue(Priority::nearbyChart, 7);
+    enqueue(Priority::visibleRelief, 5);
+    enqueue(Priority::visibleChart, 3);
+    enqueue(Priority::shownRelief, 1);
+    enqueue(Priority::visibleRelief, 6);
+    enqueue(Priority::nearbyChart, 8);
+    enqueue(Priority::visibleChart, 4);
+    enqueue(Priority::shownRelief, 2);
     scheduler.close();
-    while (auto job = scheduler.take()) (*job)();
-    expect(order == std::vector{1, 2, 3, 4, 5, 6},
-           "The scheduler should run visible charts first and preserve FIFO within each priority");
+    scheduler.work();
+    expect(order == std::vector{1, 2, 3, 4, 5, 6, 7, 8},
+           "The scheduler should run shown relief first and preserve FIFO within each priority");
 
     bool refused = false;
     try {
@@ -99,6 +103,70 @@ void testPriority() {
         refused = true;
     }
     expect(refused, "A closed scheduler should refuse new jobs");
+}
+
+void testRequeue() {
+    Scheduler scheduler(1);
+    std::vector<int> order;
+    const auto enqueue = [&](Priority priority, int position) {
+        scheduler.post(priority, [&order, position] { order.push_back(position); });
+    };
+    enqueue(Priority::visibleRelief, 2);
+    enqueue(Priority::shownRelief, 1);
+    enqueue(Priority::visibleChart, 4);
+    enqueue(Priority::visibleRelief, 3);
+    scheduler.requeue(Priority::visibleRelief, Priority::shownRelief);
+    scheduler.close();
+    scheduler.work();
+    expect(order == std::vector{1, 2, 3, 4}, "Requeued jobs should keep their order behind the target's jobs");
+}
+
+// The calling thread acts as a second worker that runs only what may start now.
+void runStartable(Scheduler& scheduler) {
+    std::stop_source done;
+    done.request_stop();
+    scheduler.work(done.get_token());
+}
+
+void testReservation() {
+    Scheduler scheduler(2);
+    scheduler.reserve(Priority::shownRelief, 1);
+    std::promise<void> release;
+    const auto gate = release.get_future().share();
+    std::promise<void> started;
+    std::vector<std::string> order;
+    std::mutex orderMutex;
+    const auto record = [&](std::string name) {
+        const std::lock_guard lock(orderMutex);
+        order.push_back(std::move(name));
+    };
+    scheduler.post(Priority::nearbyChart, [&, gate] {
+        started.set_value();
+        gate.wait();
+        record("long chart");
+    });
+    std::jthread worker([&](std::stop_token stop) { scheduler.work(stop); });
+    expect(started.get_future().wait_for(5s) == std::future_status::ready, "The first job should start");
+
+    scheduler.post(Priority::visibleChart, [&] { record("chart"); });
+    scheduler.post(Priority::shownRelief, [&] { record("relief"); });
+    runStartable(scheduler);
+    expect(order == std::vector<std::string>{"relief"},
+           "The reserved worker should run shown relief and stay free of further chart work");
+
+    scheduler.reserve(Priority::shownRelief, 0);
+    runStartable(scheduler);
+    expect(order == std::vector<std::string>{"relief", "chart"}, "Releasing the reservation should start the chart");
+
+    scheduler.post(Priority::nearbyChart, [&] { record("prefetch"); });
+    scheduler.reserve(Priority::visibleRelief, 1);
+    runStartable(scheduler);
+    expect(order.size() == 2, "Prefetch should not take the worker kept for visible work");
+    release.set_value();
+    scheduler.close();
+    worker.join();
+    expect(order == std::vector<std::string>{"relief", "chart", "long chart", "prefetch"},
+           "Held jobs should run once a worker is free");
 }
 
 void testSlowJobDoesNotHoldBackLaterJobs() {
@@ -167,6 +235,8 @@ int main() {
         testWorkerCap();
         testOverlap();
         testPriority();
+        testRequeue();
+        testReservation();
         testSlowJobDoesNotHoldBackLaterJobs();
         testWaitingInputsAndRetries();
     } catch (const std::exception& error) {
