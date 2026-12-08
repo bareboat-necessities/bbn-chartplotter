@@ -74,13 +74,10 @@ target_link_libraries(chart-data PRIVATE PkgConfig::CHART_DATA PkgConfig::CATALO
     Threads::Threads)
 
 # Bump the mesh generation when the stored format, projection or portrayal changes.
-# The suffix names the chart-experiment2 revision the portrayal engine was taken
-# from.
-set(CACHE_VERSION "s57-catalogue-3-6903c1394c865ce932f063c7910ad3a4119e151c")
+set(CACHE_VERSION "s57-catalogue-3")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
 # Bump the relief mesh generation when relief sampling or meshing changes.
-# The suffix names the chart-experiment1 revision the terrain sampler was taken from.
-set(RELIEF_MESH_VERSION "relief-mesh-1-489b427865371f9c1820612bcf28a2e395e89482")
+set(RELIEF_MESH_VERSION "relief-mesh-2")
 target_compile_definitions(chart-data PRIVATE "RELIEF_MESH_VERSION=\"${RELIEF_MESH_VERSION}\"")
 
 add_library(chart-renderer STATIC src/render/renderer.cpp ${SHADER_HEADERS})

@@ -525,10 +525,8 @@ void rememberDigest(const std::string& identity, const std::string& digest, cons
     }
 }
 
-// A whole-file SHA-256 of a large ZIP is slow on a Raspberry Pi, and loads ran
-// it on every start and again after preparation. Keep each digest in memory
-// and in the cache, keyed by the files' identity, so unchanged sources are
-// hashed once. The digest itself is unchanged, so existing mesh caches remain valid.
+// Digests are kept in memory and in the cache, keyed by the files' identity,
+// so unchanged sources are hashed once.
 std::string fingerprint(const std::vector<fs::path>& paths, std::stop_token stop, std::string_view context = {},
                         const fs::path& cacheDirectory = {}) {
     if (paths.empty()) return hashSources(paths, stop, context);
