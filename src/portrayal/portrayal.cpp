@@ -1,6 +1,6 @@
 #include "portrayal/portrayal.hpp"
+#include "downloader/enc_sources.hpp"
 #include "portrayal/chart1_instructions.hpp"
-#include "portrayal/download.hpp"
 #include "portrayal/portrayal_bundle.hpp"
 
 #include <archive.h>

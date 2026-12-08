@@ -202,7 +202,8 @@ The shared portrayal engine places encoded channel, anchorage, lighthouse, islan
 | `src/charts` | Chart loading from NOAA downloads and local imports, the prepared mesh cache and the saved session. |
 | `src/enc` | Conversion of S-57 cells into chart tiles, through the S-101 catalogue or the basic fallback, with ENC text and light and fog signal labels. |
 | `src/portrayal` | The S-101 portrayal engine: S-57 reading, catalogue download and Lua rules, palettes, patterns and symbol atlases. |
-| `src/noaa` | NOAA ENC downloads and archives, the product catalog, and NOAA ENC Viewer images. |
+| `src/downloader` | HTTPS downloads with resume, conditional refresh and cancellation; the NOAA cell, catalog and ENC Viewer image, IHO catalogue and relief raster requests; ENC ZIP checks and extraction; and the ENC source cache. |
+| `src/noaa` | NOAA cell identifiers, the product catalog and its cell selection, and the NOAA ENC Viewer image cache. |
 | `src/relief` | Shaded relief: elevation tile selection and download, ENC terrain inputs, coastline masks and relief meshes. |
 | `src/terrain` | Elevation raster sampling and the chart-datum terrain mesh built from an S-57 cell's soundings, contours and land areas. Relief uses both. |
 | `src/render` | The Vulkan renderer for charts, relief and NOAA images. |

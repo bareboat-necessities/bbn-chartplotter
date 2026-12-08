@@ -4,7 +4,7 @@
 #include "charts/charts.hpp"
 #include "core/navigation.hpp"
 #include "enc/catalogue.hpp"
-#include "noaa/noaa.hpp"
+#include "noaa/noaa_cell.hpp"
 #include "noaa/noaa_raster.hpp"
 #include "portrayal/portrayal_dates.hpp"
 #include "relief/relief_loader.hpp"

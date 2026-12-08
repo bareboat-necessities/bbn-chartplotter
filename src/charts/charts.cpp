@@ -1,8 +1,10 @@
 #include "charts/charts.hpp"
 #include "charts/cache.hpp"
+#include "downloader/downloads.hpp"
+#include "downloader/enc_archive.hpp"
 #include "enc/catalogue.hpp"
 #include "enc/enc.hpp"
-#include "noaa/noaa.hpp"
+#include "noaa/noaa_cell.hpp"
 #include "util/preparation_pool.hpp"
 
 #include <openssl/evp.h>

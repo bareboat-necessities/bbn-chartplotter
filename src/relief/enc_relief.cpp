@@ -1,6 +1,7 @@
 #include "relief/enc_relief.hpp"
 #include "charts/charts.hpp"
-#include "noaa/noaa.hpp"
+#include "downloader/enc_archive.hpp"
+#include "noaa/noaa_cell.hpp"
 #include "terrain/terrain.hpp"
 #include "util/gdal_registration.hpp"
 

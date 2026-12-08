@@ -1,7 +1,7 @@
 #include "relief/relief_loader.hpp"
 #include "charts/charts.hpp"
 #include "core/navigation.hpp"
-#include "noaa/noaa.hpp"
+#include "downloader/downloads.hpp"
 #include "relief/enc_relief.hpp"
 #include "util/preparation_pool.hpp"
 

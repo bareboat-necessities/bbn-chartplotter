@@ -1,7 +1,8 @@
 #include "noaa/noaa_catalog.hpp"
 #include "core/chart.hpp"
 #include "core/navigation.hpp"
-#include "noaa/noaa.hpp"
+#include "downloader/downloads.hpp"
+#include "noaa/noaa_cell.hpp"
 
 #include <libxml/xmlreader.h>
 

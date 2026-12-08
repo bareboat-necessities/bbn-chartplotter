@@ -47,10 +47,9 @@ endforeach()
 
 # S-101 portrayal engine: reads S-57 cells and runs the IHO catalogue's rules.
 set(PORTRAYAL_SOURCES
-    src/portrayal/chart1_instructions.cpp src/portrayal/chart1_patterns.cpp src/portrayal/download.cpp
-    src/portrayal/enc.cpp src/portrayal/feature_info.cpp src/portrayal/palette.cpp
-    src/portrayal/point_portrayal.cpp src/portrayal/portrayal.cpp src/portrayal/portrayal_dates.cpp
-    src/portrayal/safety_edges.cpp)
+    src/portrayal/chart1_instructions.cpp src/portrayal/chart1_patterns.cpp src/portrayal/enc.cpp
+    src/portrayal/feature_info.cpp src/portrayal/palette.cpp src/portrayal/point_portrayal.cpp
+    src/portrayal/portrayal.cpp src/portrayal/portrayal_dates.cpp src/portrayal/safety_edges.cpp)
 # Terrain sampling: elevation rasters and ENC soundings, contours and land areas.
 set(TERRAIN_SOURCES
     src/terrain/elevation_raster.cpp src/terrain/enc_features.cpp src/terrain/terrain.cpp)
@@ -60,7 +59,9 @@ add_library(chart-data STATIC
     ${TERRAIN_SOURCES}
     src/core/navigation.cpp
     src/util/gdal_registration.cpp src/util/png_snapshot.cpp src/util/preparation_pool.cpp
-    src/noaa/noaa.cpp src/noaa/noaa_catalog.cpp src/noaa/noaa_raster.cpp
+    src/downloader/downloads.cpp src/downloader/enc_archive.cpp src/downloader/enc_sources.cpp
+    src/downloader/http_fetch.cpp
+    src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp
     src/enc/catalogue.cpp src/enc/enc.cpp src/enc/enc_signals.cpp src/enc/enc_text.cpp
     src/charts/cache.cpp src/charts/charts.cpp
     src/relief/enc_relief.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
