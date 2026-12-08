@@ -961,7 +961,6 @@ ReliefMesh prepareReliefMesh(Bounds tile, std::span<const ReliefRaster> rasters,
 namespace {
 
 constexpr std::array<char, 8> reliefMeshMagic{'R', 'E', 'L', 'M', 'E', 'S', 'H', '2'};
-constexpr std::array<char, 8> uncompressedMagic{'R', 'E', 'L', 'M', 'E', 'S', 'H', '1'};
 constexpr std::uint64_t maxReliefMeshBytes = 256ULL << 20;
 
 struct ReliefMeshHeader {
@@ -975,10 +974,6 @@ struct ReliefMeshHeader {
 };
 static_assert(sizeof(ReliefMeshHeader) == 80);
 static_assert(std::is_trivially_copyable_v<ReliefVertex> && sizeof(ReliefVertex) == 28);
-
-} // namespace
-
-namespace {
 
 std::optional<ReliefMesh> parseReliefMesh(std::span<const std::uint8_t> payload) {
     ReliefMeshHeader header{};
@@ -1020,7 +1015,10 @@ std::optional<ReliefMesh> readReliefMesh(const fs::path& path) {
         return std::nullopt;
     }
     constexpr auto trailer = sizeof(std::uint64_t);
-    if (bytes.size() < reliefMeshMagic.size() + trailer) return std::nullopt;
+    if (bytes.size() < reliefMeshMagic.size() + sizeof(std::uint64_t) + trailer ||
+        !std::equal(reliefMeshMagic.begin(), reliefMeshMagic.end(), bytes.data())) {
+        return std::nullopt;
+    }
     const auto checked = std::span(bytes).first(bytes.size() - trailer);
     Xxh64 checksum;
     checksum.add(checked.data(), checked.size());
@@ -1028,19 +1026,14 @@ std::optional<ReliefMesh> readReliefMesh(const fs::path& path) {
     std::memcpy(&expected, bytes.data() + checked.size(), sizeof(expected));
     if (expected != checksum.value()) return std::nullopt;
     const auto body = checked.subspan(reliefMeshMagic.size());
+    std::uint64_t size{};
+    std::memcpy(&size, body.data(), sizeof(size));
+    if (size > maxReliefMeshBytes) return std::nullopt;
     std::optional<ReliefMesh> mesh;
-    if (std::equal(reliefMeshMagic.begin(), reliefMeshMagic.end(), bytes.data())) {
-        std::uint64_t size{};
-        if (body.size() < sizeof(size)) return std::nullopt;
-        std::memcpy(&size, body.data(), sizeof(size));
-        if (size > maxReliefMeshBytes) return std::nullopt;
-        try {
-            mesh = parseReliefMesh(zstdDecompress(body.subspan(sizeof(size)), static_cast<std::size_t>(size)));
-        } catch (const std::runtime_error&) {
-            return std::nullopt;
-        }
-    } else if (std::equal(uncompressedMagic.begin(), uncompressedMagic.end(), bytes.data())) {
-        mesh = parseReliefMesh(body);
+    try {
+        mesh = parseReliefMesh(zstdDecompress(body.subspan(sizeof(size)), static_cast<std::size_t>(size)));
+    } catch (const std::runtime_error&) {
+        return std::nullopt;
     }
     if (mesh) markCacheEntryUsed(path);
     return mesh;

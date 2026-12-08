@@ -41,7 +41,6 @@ constexpr std::uint32_t maxContourSegments = 250'000;
 constexpr std::uint32_t maxPolygonBytes = 8U << 20;
 constexpr float noData = -32768.0F;
 constexpr std::array cacheMagic{'E', 'N', 'C', 'R', 'E', 'L', '7', '\0'};
-constexpr std::array uncompressedMagic{'E', 'N', 'C', 'R', 'E', 'L', '6', '\0'};
 
 class EncStaging {
 public:
@@ -542,7 +541,7 @@ std::optional<ObservationsHeader> parseHeader(Bytes& input) {
     header.coverageBytes = input.take<std::uint32_t>();
     header.landBytes = input.take<std::uint32_t>();
     header.waterBytes = input.take<std::uint32_t>();
-    if ((header.magic != cacheMagic && header.magic != uncompressedMagic) || header.hasDepth > 1 ||
+    if (header.magic != cacheMagic || header.hasDepth > 1 ||
         header.controls > maxControls || header.shorelines > maxContourSegments ||
         header.coverageBytes > maxPolygonBytes || header.landBytes > maxPolygonBytes ||
         header.waterBytes > maxPolygonBytes) {
@@ -561,25 +560,17 @@ EncReliefObservations readObservations(const fs::path& file) {
     Bytes input(bytes);
     const auto header = parseHeader(input);
     if (!header) throw std::runtime_error("Unsupported ENC relief observations");
-    std::vector<std::uint8_t> expanded;
-    std::span<const std::uint8_t> records;
-    if (header->magic == cacheMagic) {
-        const auto size = input.take<std::uint64_t>();
-        if (input.remaining() < sizeof(std::uint64_t) || size != recordBytes(*header)) {
-            throw std::runtime_error("Invalid ENC relief observations");
-        }
-        const auto frame = input.take(input.remaining() - sizeof(std::uint64_t));
-        Xxh64 checksum;
-        checksum.add(bytes.data(), bytes.size() - sizeof(std::uint64_t));
-        if (input.take<std::uint64_t>() != checksum.value()) {
-            throw std::runtime_error("ENC relief observations checksum mismatch");
-        }
-        expanded = zstdDecompress(frame, static_cast<std::size_t>(size));
-        records = expanded;
-    } else {
-        records = input.take(input.remaining());
-        if (records.size() != recordBytes(*header)) throw std::runtime_error("Invalid ENC relief observations");
+    const auto size = input.take<std::uint64_t>();
+    if (input.remaining() < sizeof(std::uint64_t) || size != recordBytes(*header)) {
+        throw std::runtime_error("Invalid ENC relief observations");
     }
+    const auto frame = input.take(input.remaining() - sizeof(std::uint64_t));
+    Xxh64 checksum;
+    checksum.add(bytes.data(), bytes.size() - sizeof(std::uint64_t));
+    if (input.take<std::uint64_t>() != checksum.value()) {
+        throw std::runtime_error("ENC relief observations checksum mismatch");
+    }
+    const auto records = zstdDecompress(frame, static_cast<std::size_t>(size));
 
     Bytes body(records);
     EncReliefObservations result;
@@ -626,10 +617,7 @@ std::optional<EncReliefData> probeCache(const fs::path& bundle) {
     if (!header) return std::nullopt;
     std::error_code error;
     const auto size = fs::file_size(file, error);
-    if (error || (header->magic == uncompressedMagic && size != headerBytes + recordBytes(*header)) ||
-        (header->magic == cacheMagic && size <= headerBytes + 2 * sizeof(std::uint64_t))) {
-        return std::nullopt;
-    }
+    if (error || size <= headerBytes + 2 * sizeof(std::uint64_t)) return std::nullopt;
     auto data = EncReliefData::stored(file);
     if (header->hasDepth) {
         const auto path = bundle / "depth.tif";

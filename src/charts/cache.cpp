@@ -5,8 +5,6 @@
 #include "util/xxhash64.hpp"
 #include "util/zstd_codec.hpp"
 
-#include <zlib.h>
-
 #include <array>
 #include <bit>
 #include <cstdlib>
@@ -25,16 +23,11 @@ namespace {
 namespace fs = std::filesystem;
 
 // Advance the little-endian format signature whenever this layout changes.
-// Version 4 has the layout of version 3 with an XXH64 trailer instead of CRC-32.
-constexpr std::array<char, 8> compactMagic{'E', 'N', 'C', 'M', 'E', 'S', 'H', '5'};
-constexpr std::array<char, 8> cacheMagic{'E', 'N', 'C', 'M', 'E', 'S', 'H', '4'};
-constexpr std::array<char, 8> crcCacheMagic{'E', 'N', 'C', 'M', 'E', 'S', 'H', '3'};
-constexpr std::array<char, 8> previousCacheMagic{'E', 'N', 'C', 'M', 'E', 'S', 'H', '2'};
+constexpr std::array<char, 8> cacheMagic{'E', 'N', 'C', 'M', 'E', 'S', 'H', '5'};
 constexpr std::size_t maxCacheBytes = 512ULL * 1024 * 1024;
 constexpr std::size_t maxNameBytes = 1024;
 constexpr std::size_t maxTiles = 250'000;
 constexpr auto sessionMagic = "NOAA-INTERACTIVE-VIEW-2";
-constexpr auto previousSessionMagic = "NOAA-INTERACTIVE-VIEW-1";
 
 static_assert(std::endian::native == std::endian::little);
 static_assert(std::numeric_limits<double>::is_iec559 && std::numeric_limits<float>::is_iec559);
@@ -50,15 +43,6 @@ struct ChartHeader {
 };
 static_assert(sizeof(ChartHeader) == 48);
 
-struct TileHeader {
-    Point origin;
-    Bounds bounds;
-    std::uint64_t vertexCount;
-    std::uint32_t order;
-    float maxMetersPerPixel;
-};
-static_assert(sizeof(TileHeader) == 64);
-
 struct ReliefRangeHeader {
     std::uint32_t kind;
     std::uint32_t firstVertex;
@@ -66,91 +50,14 @@ struct ReliefRangeHeader {
 };
 static_assert(sizeof(ReliefRangeHeader) == 12);
 
-class Reader {
-public:
-    explicit Reader(std::span<const std::uint8_t> bytes) : bytes_(bytes) {
-        if (bytes.size() < cacheMagic.size() + sizeof(ChartHeader) + sizeof(std::uint32_t)) {
-            throw std::runtime_error("Invalid ENC render cache size");
-        }
-    }
-
-    // The signature selects the checksum, which also covers the signature.
-    std::array<char, 8> format() {
-        std::array<char, 8> magic{};
-        readRaw(magic.data(), magic.size());
-        xxh64_ = magic == cacheMagic;
-        trailer_ = xxh64_ ? sizeof(std::uint64_t) : sizeof(std::uint32_t);
-        checksum(magic.data(), magic.size());
-        return magic;
-    }
-
-    void read(void* data, std::size_t size) {
-        readRaw(data, size);
-        checksum(data, size);
-    }
-
-    template<typename T>
-    T read() {
-        static_assert(std::is_trivially_copyable_v<T>);
-        T value{};
-        read(&value, sizeof(value));
-        return value;
-    }
-
-    [[nodiscard]] std::size_t payloadRemaining() const {
-        return bytes_.size() >= trailer_ ? bytes_.size() - trailer_ : 0;
-    }
-
-    void finish() {
-        bool matches{};
-        if (xxh64_) {
-            std::uint64_t expected{};
-            readRaw(&expected, sizeof(expected));
-            matches = expected == xxh64.value();
-        } else {
-            std::uint32_t expected{};
-            readRaw(&expected, sizeof(expected));
-            matches = expected == crc_;
-        }
-        if (!bytes_.empty() || !matches) {
-            throw std::runtime_error("ENC render cache checksum or length mismatch");
-        }
-    }
-
-    // Vertices are checked when written; version 4 files are trusted after their checksum.
-    [[nodiscard]] bool validatedOnWrite() const { return xxh64_; }
-
-private:
-    void checksum(const void* data, std::size_t size) {
-        if (xxh64_) {
-            xxh64.add(data, size);
-        } else {
-            crc_ = crc32_z(crc_, static_cast<const Bytef*>(data), size);
-        }
-    }
-
-    void readRaw(void* data, std::size_t size) {
-        if (size > bytes_.size()) throw std::runtime_error("Truncated ENC render cache");
-        if (size != 0) std::memcpy(data, bytes_.data(), size);
-        bytes_ = bytes_.subspan(size);
-    }
-
-    std::span<const std::uint8_t> bytes_;
-    std::size_t trailer_{sizeof(std::uint64_t)};
-    bool xxh64_{true};
-    Xxh64 xxh64;
-    uLong crc_{crc32(0, Z_NULL, 0)};
-};
-
 bool validHeader(const ChartHeader& header) {
     return header.bounds.valid() && header.usageBand <= 6 && header.nameBytes > 0 &&
            header.nameBytes <= maxNameBytes && header.tileCount > 0 && header.tileCount <= maxTiles;
 }
 
-bool validTile(const TileHeader& tile) {
-    return tile.bounds.valid() && std::isfinite(tile.origin.x) && std::isfinite(tile.origin.y) &&
-           std::isfinite(tile.maxMetersPerPixel) && tile.maxMetersPerPixel >= 0 &&
-           tile.vertexCount > 0 && tile.vertexCount % 3 == 0;
+bool validTile(Point origin, const Bounds& bounds, std::uint64_t vertexCount, float maxMetersPerPixel) {
+    return bounds.valid() && std::isfinite(origin.x) && std::isfinite(origin.y) && std::isfinite(maxMetersPerPixel) &&
+           maxMetersPerPixel >= 0 && vertexCount > 0 && vertexCount % 3 == 0;
 }
 
 bool validVertices(std::span<const Vertex> vertices) {
@@ -199,52 +106,19 @@ bool validReliefRanges(const Tile& tile) {
     return true;
 }
 
-void readReliefRanges(Reader& reader, Tile& tile) {
-    const auto count = reader.read<std::uint32_t>();
-    if (count > tile.vertices.size() / 3 || count > reader.payloadRemaining() / sizeof(ReliefRangeHeader)) {
-        throw std::runtime_error("Invalid ENC relief range count");
-    }
-    tile.reliefRanges.reserve(count);
-    for (std::uint32_t i = 0; i < count; ++i) {
-        const auto range = reader.read<ReliefRangeHeader>();
-        if (!validReliefKind(range.kind)) {
-            throw std::runtime_error("Invalid ENC relief feature kind");
-        }
-        tile.reliefRanges.push_back({static_cast<ReliefKind>(range.kind), range.firstVertex, range.vertexCount});
-    }
-    if (!validReliefRanges(tile)) throw std::runtime_error("Invalid ENC relief vertex ranges");
-}
-
-void recoverLegacyAreas(Tile& tile) {
-    // Source-less legacy caches have no feature identity. Their solid map
-    // triangles can still supply the background of the relief view.
-    for (std::uint32_t i = 0; i < tile.vertices.size(); i += 3) {
-        const auto triangle = std::span(tile.vertices).subspan(i, 3);
-        if (!std::ranges::all_of(triangle, [](const Vertex& vertex) {
-                return vertex.u < 0 && vertex.offsetX == 0 && vertex.offsetY == 0;
-            })) continue;
-        auto& ranges = tile.reliefRanges;
-        if (!ranges.empty() && ranges.back().firstVertex + ranges.back().vertexCount == i) {
-            ranges.back().vertexCount += 3;
-        } else {
-            ranges.push_back({ReliefKind::area, i, 3});
-        }
-    }
-}
-
 bool validView(const View& view) {
     return std::isfinite(view.metersPerPixel) && view.metersPerPixel > 0.0 && view.metersPerPixel <= worldWidth &&
            std::abs(view.center.x) <= worldWidth * 0.5 && std::abs(view.center.y) <= worldWidth * 0.5 &&
            std::abs(view.rotation) <= 180.0 && view.tilt >= 0.0 && view.tilt <= maximumViewTilt;
 }
 
-struct CompactFileHeader {
+struct FileHeader {
     std::uint64_t payloadBytes;
     std::uint64_t frameBytes;
 };
-static_assert(sizeof(CompactFileHeader) == 16);
+static_assert(sizeof(FileHeader) == 16);
 
-struct CompactTileHeader {
+struct TileHeader {
     Point origin;
     Bounds bounds;
     std::uint32_t vertexCount; // Triangle corners, as drawn.
@@ -254,7 +128,7 @@ struct CompactTileHeader {
     std::uint32_t fullCount; // Distinct other vertices.
     std::uint32_t reliefRangeCount;
 };
-static_assert(sizeof(CompactTileHeader) == 72);
+static_assert(sizeof(TileHeader) == 72);
 
 // Untextured vertices: only position and colour are stored.
 bool plainSolid(const Vertex& vertex) {
@@ -372,7 +246,7 @@ void encodeTile(Payload& payload, const Tile& geometry) {
     for (auto& index : indices) {
         if (index & fullBit) index = plainCount + (index & ~fullBit);
     }
-    payload.put(CompactTileHeader{geometry.origin, geometry.bounds,
+    payload.put(TileHeader{geometry.origin, geometry.bounds,
                                   static_cast<std::uint32_t>(geometry.vertices.size()), geometry.order,
                                   geometry.maxMetersPerPixel, plainCount, static_cast<std::uint32_t>(full.size()),
                                   static_cast<std::uint32_t>(geometry.reliefRanges.size())});
@@ -392,9 +266,9 @@ void encodeTile(Payload& payload, const Tile& geometry) {
 }
 
 void decodeTile(Cursor& cursor, Tile& geometry) {
-    const auto tile = cursor.take<CompactTileHeader>();
+    const auto tile = cursor.take<TileHeader>();
     const auto distinct = static_cast<std::uint64_t>(tile.plainCount) + tile.fullCount;
-    if (!validTile(TileHeader{tile.origin, tile.bounds, tile.vertexCount, tile.order, tile.maxMetersPerPixel}) ||
+    if (!validTile(tile.origin, tile.bounds, tile.vertexCount, tile.maxMetersPerPixel) ||
         distinct == 0 || distinct > tile.vertexCount || tile.reliefRangeCount > tile.vertexCount / 3) {
         throw std::runtime_error("Invalid ENC render cache tile");
     }
@@ -430,24 +304,37 @@ void decodeTile(Cursor& cursor, Tile& geometry) {
     if (!validReliefRanges(geometry)) throw std::runtime_error("Invalid ENC relief vertex ranges");
 }
 
-Chart readCompact(std::span<const std::uint8_t> bytes) {
-    constexpr auto overhead = compactMagic.size() + sizeof(CompactFileHeader) + sizeof(std::uint64_t);
-    if (bytes.size() < overhead) throw std::runtime_error("Truncated ENC render cache");
+
+template<typename T>
+std::span<const std::uint8_t> asBytes(const T& value) {
+    static_assert(std::is_trivially_copyable_v<T>);
+    return {reinterpret_cast<const std::uint8_t*>(&value), sizeof(T)};
+}
+
+} // namespace
+
+Chart readCache(const fs::path& path) {
+    const auto contents = readWholeFile(path, maxCacheBytes);
+    const std::span<const std::uint8_t> bytes(contents);
+    constexpr auto overhead = cacheMagic.size() + sizeof(FileHeader) + sizeof(std::uint64_t);
+    if (bytes.size() < overhead || std::memcmp(bytes.data(), cacheMagic.data(), cacheMagic.size()) != 0) {
+        throw std::runtime_error("Unsupported or truncated ENC render cache");
+    }
     const auto checked = bytes.first(bytes.size() - sizeof(std::uint64_t));
     Xxh64 checksum;
     checksum.add(checked.data(), checked.size());
     if (element<std::uint64_t>(bytes.subspan(checked.size()), 0) != checksum.value()) {
         throw std::runtime_error("ENC render cache checksum or length mismatch");
     }
-    const auto file = element<CompactFileHeader>(bytes.subspan(compactMagic.size()), 0);
+    const auto file = element<FileHeader>(bytes.subspan(cacheMagic.size()), 0);
     if (file.frameBytes != bytes.size() - overhead || file.payloadBytes > maxCacheBytes) {
         throw std::runtime_error("ENC render cache checksum or length mismatch");
     }
-    const auto payload = zstdDecompress(bytes.subspan(compactMagic.size() + sizeof(file), file.frameBytes),
+    const auto payload = zstdDecompress(bytes.subspan(cacheMagic.size() + sizeof(file), file.frameBytes),
                                         file.payloadBytes);
     Cursor cursor(payload);
     const auto header = cursor.take<ChartHeader>();
-    if (!validHeader(header) || header.tileCount > cursor.remaining() / sizeof(CompactTileHeader)) {
+    if (!validHeader(header) || header.tileCount > cursor.remaining() / sizeof(TileHeader)) {
         throw std::runtime_error("Invalid ENC render cache header");
     }
     Chart result;
@@ -460,66 +347,6 @@ Chart readCompact(std::span<const std::uint8_t> bytes) {
     for (auto& geometry : result.tiles) decodeTile(cursor, geometry);
     if (cursor.remaining() != 0) throw std::runtime_error("ENC render cache checksum or length mismatch");
     return result;
-}
-
-Chart readLegacy(std::span<const std::uint8_t> bytes) {
-    Reader reader(bytes);
-    const auto format = reader.format();
-    if (format != cacheMagic && format != crcCacheMagic && format != previousCacheMagic) {
-        throw std::runtime_error("Unsupported ENC render cache version");
-    }
-    const auto header = reader.read<ChartHeader>();
-    if (!validHeader(header) || header.nameBytes > reader.payloadRemaining() ||
-        header.tileCount > (reader.payloadRemaining() - header.nameBytes) / (sizeof(TileHeader) + 3 * sizeof(Vertex))) {
-        throw std::runtime_error("Invalid ENC render cache header");
-    }
-    Chart result;
-    result.bounds = header.bounds;
-    result.compilationScale = header.compilationScale;
-    result.usageBand = header.usageBand;
-    result.name.resize(header.nameBytes);
-    reader.read(result.name.data(), result.name.size());
-    result.tiles.reserve(header.tileCount);
-    for (std::uint32_t index = 0; index < header.tileCount; ++index) {
-        const auto tile = reader.read<TileHeader>();
-        if (!validTile(tile) || tile.vertexCount > reader.payloadRemaining() / sizeof(Vertex)) {
-            throw std::runtime_error("Invalid ENC render cache tile");
-        }
-        auto& geometry = result.tiles.emplace_back();
-        geometry.origin = tile.origin;
-        geometry.bounds = tile.bounds;
-        geometry.order = tile.order;
-        geometry.maxMetersPerPixel = tile.maxMetersPerPixel;
-        geometry.vertices.resize(static_cast<std::size_t>(tile.vertexCount));
-        reader.read(geometry.vertices.data(), geometry.vertices.size() * sizeof(Vertex));
-        if (!reader.validatedOnWrite() && !validVertices(geometry.vertices)) {
-            throw std::runtime_error("Invalid ENC render cache vertices");
-        }
-        if (format != previousCacheMagic) {
-            readReliefRanges(reader, geometry);
-        } else {
-            recoverLegacyAreas(geometry);
-        }
-    }
-    reader.finish();
-    return result;
-}
-
-template<typename T>
-std::span<const std::uint8_t> asBytes(const T& value) {
-    static_assert(std::is_trivially_copyable_v<T>);
-    return {reinterpret_cast<const std::uint8_t*>(&value), sizeof(T)};
-}
-
-} // namespace
-
-Chart readCache(const fs::path& path) {
-    const auto bytes = readWholeFile(path, maxCacheBytes);
-    if (bytes.size() >= compactMagic.size() &&
-        std::memcmp(bytes.data(), compactMagic.data(), compactMagic.size()) == 0) {
-        return readCompact(bytes);
-    }
-    return readLegacy(bytes);
 }
 
 void writeCache(const fs::path& path, const Chart& chart) {
@@ -536,22 +363,21 @@ void writeCache(const fs::path& path, const Chart& chart) {
     payload.put(header);
     payload.put(chart.name.data(), chart.name.size());
     for (const auto& geometry : chart.tiles) {
-        const TileHeader tile{geometry.origin, geometry.bounds, geometry.vertices.size(),
-                              geometry.order, geometry.maxMetersPerPixel};
-        if (!validTile(tile) || tile.vertexCount > maxCacheBytes / sizeof(Vertex) ||
+        if (!validTile(geometry.origin, geometry.bounds, geometry.vertices.size(), geometry.maxMetersPerPixel) ||
+            geometry.vertices.size() > maxCacheBytes / sizeof(Vertex) ||
             !validVertices(geometry.vertices) || !validReliefRanges(geometry)) {
             throw std::runtime_error("Cannot cache invalid ENC tile");
         }
         encodeTile(payload, geometry);
     }
     const auto frame = zstdCompress(payload.bytes());
-    const CompactFileHeader file{payload.bytes().size(), frame.size()};
+    const FileHeader file{payload.bytes().size(), frame.size()};
     Xxh64 checksum;
-    checksum.add(compactMagic.data(), compactMagic.size());
+    checksum.add(cacheMagic.data(), cacheMagic.size());
     checksum.add(&file, sizeof(file));
     checksum.add(frame.data(), frame.size());
     const auto trailer = checksum.value();
-    publishFile(path, {asBytes(compactMagic), asBytes(file), frame, asBytes(trailer)});
+    publishFile(path, {asBytes(cacheMagic), asBytes(file), frame, asBytes(trailer)});
 }
 
 std::optional<NoaaSession> readNoaaSession(const fs::path& cacheDirectory) {
@@ -570,11 +396,7 @@ std::optional<NoaaSession> readNoaaSession(const fs::path& cacheDirectory) {
     if (!(input >> format >> view.center.x >> view.center.y >> view.metersPerPixel)) {
         return std::nullopt;
     }
-    if (format == sessionMagic) {
-        if (!(input >> view.rotation >> view.tilt)) return std::nullopt;
-    } else if (format != previousSessionMagic) {
-        return std::nullopt;
-    }
+    if (format != sessionMagic || !(input >> view.rotation >> view.tilt)) return std::nullopt;
     if (!(input >> count) || !validView(view) || count == 0 || count > maxNoaaSessionCells) {
         return std::nullopt;
     }

@@ -15,7 +15,6 @@ find_package(PkgConfig REQUIRED)
 find_package(Vulkan REQUIRED)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 find_package(Threads REQUIRED)
-find_package(ZLIB REQUIRED)
 find_program(GLSLANG_VALIDATOR glslangValidator REQUIRED)
 pkg_check_modules(CHART_DATA REQUIRED IMPORTED_TARGET
     gdal>=3.6 geos>=3.10 libcurl>=7.68 libarchive libxml-2.0 cairo libpng)
@@ -72,7 +71,7 @@ add_library(chart-data STATIC
     src/relief/relief_mesh.cpp)
 target_include_directories(chart-data PUBLIC src)
 target_link_libraries(chart-data PRIVATE PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto
-    Threads::Threads ZLIB::ZLIB)
+    Threads::Threads)
 
 # Bump the mesh generation when the stored format, projection or portrayal changes.
 # The suffix names the chart-experiment2 revision the portrayal engine was taken

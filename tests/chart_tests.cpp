@@ -4,7 +4,6 @@
 #include "noaa/noaa_catalog.hpp"
 #include "noaa/noaa_raster.hpp"
 #include "portrayal/portrayal.hpp"
-#include "util/xxhash64.hpp"
 
 #include <array>
 #include <chrono>
@@ -228,10 +227,7 @@ void testNoaaSession(const fs::path& root) {
     std::ofstream(root / "last-noaa-view", std::ios::app) << "unexpected-data\n";
     expect(!chart::readNoaaSession(root), "Accepted a malformed NOAA session");
     std::ofstream(root / "last-noaa-view") << "NOAA-INTERACTIVE-VIEW-1\n-7900000 5200000 3 1\nUS5BOSCD\n";
-    const auto legacy = chart::readNoaaSession(root);
-    expect(legacy && legacy->view.rotation == 0 && legacy->view.tilt == 0 &&
-           legacy->cells == std::vector<std::string>{"US5BOSCD"},
-           "A legacy NOAA session did not restore as north-up and level");
+    expect(!chart::readNoaaSession(root), "Accepted an unsupported NOAA session format");
 }
 
 void testCache(const fs::path& path) {
@@ -331,7 +327,7 @@ void testCache(const fs::path& path) {
     }
 }
 
-void testCompactCache(const fs::path& path) {
+void testSharedVertices(const fs::path& path) {
     std::vector<chart::Vertex> vertices;
     for (int row = 0; row < 200; ++row) {
         for (int column = 0; column < 200; ++column) {
@@ -363,45 +359,6 @@ void testCompactCache(const fs::path& path) {
            "Shared vertices did not restore exactly");
     expect(restored.tiles.front().reliefRanges.size() == 1 &&
            restored.tiles.front().reliefRanges.front().vertexCount == 240000, "Relief ranges changed");
-}
-
-void testLegacyCache(const fs::path& path) {
-    std::vector<std::uint8_t> bytes;
-    const auto put = [&](const void* data, std::size_t size) {
-        const auto* begin = static_cast<const std::uint8_t*>(data);
-        bytes.insert(bytes.end(), begin, begin + size);
-    };
-    const chart::Bounds bounds{10, 20, 14, 24};
-    const std::array<chart::Vertex, 3> vertices{{{0, 0, 0, 0, chart::color(9, 8, 7)},
-                                                 {4, 0, 0, 0, chart::color(9, 8, 7)},
-                                                 {0, 4, 0, 0, chart::color(9, 8, 7)}}};
-    put("ENCMESH4", 8);
-    const std::array<std::uint32_t, 4> header{30000, 4, 6, 1};
-    put(&bounds, sizeof(bounds));
-    put(header.data(), sizeof(header));
-    put("US4OLDER", 6);
-    const chart::Point origin{10, 20};
-    put(&origin, sizeof(origin));
-    put(&bounds, sizeof(bounds));
-    const std::uint64_t count = vertices.size();
-    put(&count, sizeof(count));
-    const std::uint32_t order = 2;
-    const float cutoff = 0;
-    put(&order, sizeof(order));
-    put(&cutoff, sizeof(cutoff));
-    put(vertices.data(), sizeof(vertices));
-    const std::array<std::uint32_t, 4> ranges{1, 0, 0, 3};
-    put(ranges.data(), sizeof(ranges));
-    chart::Xxh64 checksum;
-    checksum.add(bytes.data(), bytes.size());
-    const auto trailer = checksum.value();
-    put(&trailer, sizeof(trailer));
-    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()),
-                                                 static_cast<std::streamsize>(bytes.size()));
-    const auto restored = chart::readCache(path);
-    expect(restored.name == "US4OLD" && restored.compilationScale == 30000 && restored.tiles.size() == 1 &&
-           restored.tiles.front().vertices.size() == 3 && restored.tiles.front().vertices[1].x == 4 &&
-           restored.tiles.front().reliefRanges.size() == 1, "An ENCMESH4 cache no longer reads");
 }
 
 } // namespace
@@ -538,8 +495,7 @@ int main() {
         testNoaaSession(fs::path(temp) / "session");
         fs::create_directory(fs::path(temp) / "cache");
         testCache(fs::path(temp) / "cache" / "cache.mesh");
-        testCompactCache(fs::path(temp) / "compact.mesh");
-        testLegacyCache(fs::path(temp) / "legacy.mesh");
+        testSharedVertices(fs::path(temp) / "shared.mesh");
         testNoaaArea(fs::path(temp));
         testNoaaPrefetch(fs::path(temp) / "prefetch");
         testOfflineCoverage(fs::path(temp) / "offline");

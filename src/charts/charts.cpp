@@ -660,7 +660,6 @@ public:
 
     const fs::path& meshes() const { return meshes_; }
     const fs::path& cacheDirectory() const { return cacheDirectory_; }
-    bool basicPortrayal() const { return !catalogue_; }
 
     std::optional<Chart> read(const fs::path& mesh) const {
         auto result = cachedChart(mesh);
@@ -705,13 +704,6 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
         throw std::runtime_error("No cached NOAA cell to prepare for " + cell);
     }
     if (sources.offline && !fs::is_regular_file(saved)) {
-        if (compiler.basicPortrayal()) {
-            const auto previous = sources.cacheDirectory / "meshes" / "s57-portrayal-3" /
-                                  ("noaa-" + cell + ".mesh");
-            if (auto cached = compiler.read(previous)) {
-                return std::move(*cached);
-            }
-        }
         throw std::runtime_error("No downloaded NOAA cell available offline for " + cell);
     }
 
