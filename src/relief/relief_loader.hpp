@@ -1,6 +1,7 @@
 #pragma once
 
 #include "relief/relief_mesh.hpp"
+#include "scheduler/scheduler.hpp"
 
 #include <compare>
 #include <filesystem>
@@ -12,7 +13,7 @@
 
 namespace chart {
 
-class PreparationPool;
+class WorkerPool;
 
 // A square in the standard Web Mercator grid. X wraps, Y increases southward.
 struct ReliefTile {
@@ -46,13 +47,15 @@ struct EncReliefCell {
 
 class ReliefLoader {
 public:
-    ReliefLoader(PreparationPool& preparation, std::filesystem::path cacheDirectory,
+    ReliefLoader(WorkerPool& preparation, std::filesystem::path cacheDirectory,
                  bool offline, bool viewportOnly,
                  unsigned prefetchNm, std::function<void()> wake = {});
     ~ReliefLoader();
 
-    // Returns true when the set of visible tiles changes.
-    bool requestViewport(View view, Point logicalSize, bool encBusy, bool enabled,
+    // Returns true when the set of visible tiles changes. Missing rasters for
+    // visible tiles download unless visible chart work is outstanding; nearby
+    // tiles wait until the chart loader is idle.
+    bool requestViewport(View view, Point logicalSize, Activity charts, bool enabled,
                          std::span<const EncReliefCell> encCells = {});
     [[nodiscard]] std::optional<ReliefUpdate> take();
     void wait();

@@ -60,8 +60,8 @@ add_library(chart-data STATIC
     ${PORTRAYAL_SOURCES}
     ${TERRAIN_SOURCES}
     src/core/navigation.cpp
-    src/util/cache_file.cpp src/util/gdal_registration.cpp src/util/png_snapshot.cpp
-    src/util/preparation_pool.cpp src/util/zstd_codec.cpp
+    src/util/cache_file.cpp src/util/gdal_registration.cpp src/util/png_snapshot.cpp src/util/zstd_codec.cpp
+    src/scheduler/scheduler.cpp src/scheduler/worker_pool.cpp
     src/downloader/downloads.cpp src/downloader/enc_archive.cpp src/downloader/enc_sources.cpp
     src/downloader/http_fetch.cpp
     src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp
@@ -144,8 +144,8 @@ if(BUILD_TESTING)
     add_test(NAME relief-tests COMMAND relief-tests)
     add_executable(relief-render-tests tests/relief_render_tests.cpp)
     target_link_libraries(relief-render-tests PRIVATE chart-renderer)
-    add_executable(preparation-pool-tests tests/preparation_pool_tests.cpp)
-    target_link_libraries(preparation-pool-tests PRIVATE chart-data Threads::Threads)
-    add_test(NAME preparation-pool-tests COMMAND preparation-pool-tests)
-    set_tests_properties(preparation-pool-tests PROPERTIES TIMEOUT 15)
+    add_executable(scheduler-tests tests/scheduler_tests.cpp)
+    target_link_libraries(scheduler-tests PRIVATE chart-data Threads::Threads)
+    add_test(NAME scheduler-tests COMMAND scheduler-tests)
+    set_tests_properties(scheduler-tests PROPERTIES TIMEOUT 15)
 endif()

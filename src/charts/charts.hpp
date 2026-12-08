@@ -16,7 +16,7 @@
 
 namespace chart {
 
-class PreparationPool;
+class WorkerPool;
 
 struct ChartSources {
     std::filesystem::path cacheDirectory;
@@ -72,7 +72,7 @@ private:
 // Keep the compiler and atlas for successive loads with the same cache and portrayal settings.
 class ChartLoader {
 public:
-    explicit ChartLoader(PreparationPool& pool);
+    explicit ChartLoader(WorkerPool& pool);
     ~ChartLoader();
 
     // Cells cancelled through cancellation are skipped quietly.
@@ -91,6 +91,6 @@ private:
 // before any later error is reported. A stop request ends the stream quietly.
 void streamCharts(const ChartSources& sources, const std::function<void(Chart)>& onChart,
                   const std::function<void(LoadProgress)>& onProgress = {}, std::stop_token stop = {},
-                  PreparationPool* pool = nullptr);
+                  WorkerPool* pool = nullptr);
 
 } // namespace chart

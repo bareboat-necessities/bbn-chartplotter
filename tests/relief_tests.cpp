@@ -2,7 +2,7 @@
 #include "downloader/enc_archive.hpp"
 #include "relief/enc_relief.hpp"
 #include "relief/relief_loader.hpp"
-#include "util/preparation_pool.hpp"
+#include "scheduler/worker_pool.hpp"
 
 #include <gdal_priv.h>
 #include <ogr_spatialref.h>
@@ -567,18 +567,18 @@ void testTileSelection() {
 }
 
 chart::ReliefUpdate prepareTilePair(const std::filesystem::path& cache, unsigned workers, bool reenter) {
-    chart::PreparationPool pool(workers);
+    chart::WorkerPool pool(workers);
     std::binary_semaphore available{0};
     chart::ReliefLoader loader(pool, cache, true, true, 0, [&] { available.release(); });
     const auto west = chart::reliefTileBounds({fixtureZoom, 309, 378});
     const chart::View view{{west.east, west.center().y}, tileSize / 512, 0, 80};
     const chart::Point viewport{40, 20};
-    loader.requestViewport(view, viewport, false, true);
+    loader.requestViewport(view, viewport, chart::Activity::idle, true);
     if (reenter) {
         auto distant = view;
         distant.center.x += tileSize * 3;
-        loader.requestViewport(distant, viewport, true, true);
-        loader.requestViewport(view, viewport, false, true);
+        loader.requestViewport(distant, viewport, chart::Activity::visible, true);
+        loader.requestViewport(view, viewport, chart::Activity::idle, true);
     }
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
@@ -674,11 +674,11 @@ void testBusyEncRelief(const std::filesystem::path& cache, const std::filesystem
 
     // Supply only the ENC archive and leave the ENC download queue busy for
     // the entire viewport request. Cached chart geometry still has to appear.
-    chart::PreparationPool pool(2);
+    chart::WorkerPool pool(2);
     std::counting_semaphore<64> available{0};
     chart::ReliefLoader loader(pool, cache, true, false, 0, [&] { available.release(); });
     const chart::View view{chart::mercator(-71.006, 42.333), 2, 0, 80};
-    loader.requestViewport(view, {320, 200}, true, true, sources);
+    loader.requestViewport(view, {320, 200}, chart::Activity::visible, true, sources);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     while (available.try_acquire_until(deadline)) {
         const auto update = loader.take();

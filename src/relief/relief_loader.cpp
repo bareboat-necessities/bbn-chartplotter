@@ -3,7 +3,7 @@
 #include "core/navigation.hpp"
 #include "downloader/downloads.hpp"
 #include "relief/enc_relief.hpp"
-#include "util/preparation_pool.hpp"
+#include "scheduler/worker_pool.hpp"
 
 #include <array>
 #include <cerrno>
@@ -397,7 +397,7 @@ ReliefSelection selectReliefTiles(View view, Point logicalSize, unsigned prefetc
 
 class ReliefLoader::Impl {
 public:
-    Impl(PreparationPool& preparation, fs::path cacheDirectory, bool offline, bool viewportOnly, unsigned prefetchNm,
+    Impl(WorkerPool& preparation, fs::path cacheDirectory, bool offline, bool viewportOnly, unsigned prefetchNm,
          std::function<void()> wake)
         : preparation_(preparation), cache_(std::move(cacheDirectory)), offline_(offline), viewportOnly_(viewportOnly),
           prefetchNm_(viewportOnly ? 0 : prefetchNm), wake_(std::move(wake)) {
@@ -412,16 +412,13 @@ public:
         changed_.wait(lock, [&] { return preparing_ == 0; });
     }
 
-    bool request(View view, Point size, bool encBusy, bool enabled, std::span<const EncReliefCell> cells) {
+    bool request(View view, Point size, Activity charts, bool enabled, std::span<const EncReliefCell> cells) {
         const auto selection = enabled ? selectReliefTiles(view, size, prefetchNm_) : ReliefSelection{};
         std::vector<ReliefTile> ids = selection.visible;
         ids.insert(ids.end(), selection.nearby.begin(), selection.nearby.end());
         const std::lock_guard lock(mutex_);
         if (cancelled_) return false;
-        if (encBusy && !encBusy_) {
-            for (const auto& tile : ordered_) stopDownloads(*tile);
-        }
-        encBusy_ = encBusy;
+        charts_ = charts;
         auto visible = selection.visible;
         std::ranges::sort(visible);
         const bool changed = visible_ != visible;
@@ -450,6 +447,12 @@ public:
             visible_ = std::move(visible);
             tiles_ = std::move(next);
             ordered_ = std::move(ordered);
+        }
+        for (const auto& tile : ordered_) {
+            if (mayDownload(*tile)) continue;
+            for (auto& part : tile->parts) {
+                if (part.downloading) part.stop.request_stop();
+            }
         }
         const auto oldEnc = enc_;
         enc_.clear();
@@ -516,6 +519,7 @@ private:
 
     struct Part {
         Phase phase{Phase::unchecked};
+        bool downloading{};
         fs::path path;
         std::stop_source stop;
     };
@@ -637,14 +641,16 @@ private:
         if (notify && wake_) wake_();
     }
 
+    bool mayDownload(const Tile& tile) const {
+        return transferMayRun(tile.visible ? Activity::visible : Activity::background, charts_);
+    }
+
     std::shared_ptr<Tile> nextPart(std::size_t source) {
         for (const auto& tile : ordered_) {
             if (tile->parts[source].phase == Phase::unchecked) return tile;
         }
-        if (!encBusy_) {
-            for (const auto& tile : ordered_) {
-                if (tile->parts[source].phase == Phase::missing) return tile;
-            }
+        for (const auto& tile : ordered_) {
+            if (tile->parts[source].phase == Phase::missing && mayDownload(*tile)) return tile;
         }
         return {};
     }
@@ -660,6 +666,7 @@ private:
             auto& part = tile->parts[index];
             const bool checking = part.phase == Phase::unchecked;
             part.phase = Phase::loading;
+            part.downloading = !checking;
             part.stop = std::stop_source{};
             const auto token = part.stop.get_token();
             const std::stop_callback cancelJob(shutdown, [source = part.stop]() mutable { source.request_stop(); });
@@ -695,6 +702,7 @@ private:
                 }
             }
             lock.lock();
+            part.downloading = false;
             if (shutdown.stop_requested()) return;
             if (!active(*tile)) continue;
             if (!path.empty()) part.path = std::move(path);
@@ -731,7 +739,7 @@ private:
                 tile->prepareStop = std::stop_source{};
                 preparingTiles_.insert(tile->id);
                 try {
-                    preparation_.post(PreparationPriority::visibleRelief, [this, tile] { prepareMesh(*tile); });
+                    preparation_.post(Priority::visibleRelief, [this, tile] { prepareMesh(*tile); });
                 } catch (...) {
                     preparingTiles_.erase(tile->id);
                     throw;
@@ -740,7 +748,7 @@ private:
                 cell->stop = std::stop_source{};
                 preparingCells_.insert(cell->key);
                 try {
-                    preparation_.post(PreparationPriority::visibleRelief, [this, cell] { prepareEnc(cell); });
+                    preparation_.post(Priority::visibleRelief, [this, cell] { prepareEnc(cell); });
                 } catch (...) {
                     preparingCells_.erase(cell->key);
                     throw;
@@ -900,7 +908,7 @@ private:
         preparationFinished();
     }
 
-    PreparationPool& preparation_;
+    WorkerPool& preparation_;
     fs::path cache_;
     bool offline_;
     bool viewportOnly_;
@@ -908,7 +916,7 @@ private:
     std::function<void()> wake_;
     std::mutex mutex_;
     std::condition_variable_any changed_;
-    bool encBusy_{true};
+    Activity charts_{Activity::visible};
     bool cancelled_{};
     bool warnedMesh_{};
     std::size_t preparing_{};
@@ -922,7 +930,7 @@ private:
     std::array<std::jthread, sources.size()> downloaders_;
 };
 
-ReliefLoader::ReliefLoader(PreparationPool& preparation, fs::path cacheDirectory,
+ReliefLoader::ReliefLoader(WorkerPool& preparation, fs::path cacheDirectory,
                            bool offline, bool viewportOnly, unsigned prefetchNm,
                            std::function<void()> wake)
     : impl_(std::make_unique<Impl>(preparation, std::move(cacheDirectory), offline, viewportOnly, prefetchNm,
@@ -930,9 +938,9 @@ ReliefLoader::ReliefLoader(PreparationPool& preparation, fs::path cacheDirectory
 
 ReliefLoader::~ReliefLoader() = default;
 
-bool ReliefLoader::requestViewport(View view, Point logicalSize, bool encBusy, bool enabled,
+bool ReliefLoader::requestViewport(View view, Point logicalSize, Activity charts, bool enabled,
                                    std::span<const EncReliefCell> encCells) {
-    return impl_->request(view, logicalSize, encBusy, enabled, encCells);
+    return impl_->request(view, logicalSize, charts, enabled, encCells);
 }
 
 std::optional<ReliefUpdate> ReliefLoader::take() { return impl_->take(); }
