@@ -21,6 +21,7 @@ pkg_check_modules(CHART_DATA REQUIRED IMPORTED_TARGET
     gdal>=3.6 geos>=3.10 libcurl>=7.68 libarchive libxml-2.0 cairo libpng)
 pkg_check_modules(SDL REQUIRED IMPORTED_TARGET sdl2>=2.0.18)
 pkg_check_modules(CATALOGUE REQUIRED IMPORTED_TARGET librsvg-2.0 lua5.4)
+pkg_check_modules(PDF REQUIRED IMPORTED_TARGET cairo-pdf)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -47,7 +48,8 @@ endforeach()
 
 # S-101 portrayal engine: reads S-57 cells and runs the IHO catalogue's rules.
 set(PORTRAYAL_SOURCES
-    src/portrayal/chart1_instructions.cpp src/portrayal/chart1_patterns.cpp src/portrayal/enc.cpp
+    src/portrayal/chart1_instructions.cpp src/portrayal/chart1_patterns.cpp src/portrayal/chart1_scene.cpp
+    src/portrayal/enc.cpp
     src/portrayal/feature_info.cpp src/portrayal/palette.cpp src/portrayal/point_portrayal.cpp
     src/portrayal/portrayal.cpp src/portrayal/portrayal_dates.cpp src/portrayal/safety_edges.cpp)
 # Terrain sampling: elevation rasters and ENC soundings, contours and land areas.
@@ -86,7 +88,36 @@ target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::
 add_executable(chartplotter src/app/main.cpp src/app/background_loader.cpp src/app/noaa_view_loader.cpp)
 target_link_libraries(chartplotter PRIVATE chart-renderer)
 
-install(TARGETS chartplotter RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+# Vector PDF export of portrayed charts: paper layout, chart furniture and tables.
+add_library(chart-pdf-export STATIC
+    src/pdf/chart_furniture_data.cpp src/pdf/chart_reference_services.cpp src/pdf/pdf_caution_notes.cpp
+    src/pdf/pdf_chart_furniture.cpp src/pdf/pdf_export.cpp src/pdf/pdf_graticule.cpp src/pdf/pdf_isogonic.cpp
+    src/pdf/pdf_symbols.cpp src/pdf/pdf_tide_tables.cpp src/pdf/scene_cache.cpp)
+target_link_libraries(chart-pdf-export
+    PUBLIC chart-data PkgConfig::PDF
+    PRIVATE PkgConfig::CHART_DATA PkgConfig::CATALOGUE OpenSSL::Crypto)
+
+# Prepared PDF scenes are reused while the sources that build them are unchanged.
+set(SCENE_INPUTS
+    src/portrayal/scene.hpp src/portrayal/enc.cpp src/portrayal/feature_names.hpp
+    src/portrayal/chart_projection.hpp src/portrayal/chart1_scene.cpp src/portrayal/safety_edges.cpp
+    src/portrayal/safety_edges.hpp src/portrayal/point_portrayal.cpp src/portrayal/chart1_instructions.cpp
+    src/portrayal/chart1_instructions.hpp src/portrayal/chart1_patterns.cpp src/portrayal/chart1_patterns.hpp
+    src/portrayal/portrayal.cpp src/portrayal/portrayal.hpp src/portrayal/portrayal_bundle.hpp
+    src/portrayal/palette.cpp src/portrayal/palette.hpp src/portrayal/feature_info.cpp
+    src/portrayal/portrayal_settings.hpp src/portrayal/portrayal_dates.cpp src/portrayal/portrayal_dates.hpp)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${SCENE_INPUTS})
+foreach(INPUT IN LISTS SCENE_INPUTS)
+    file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/${INPUT}" INPUT_HASH)
+    string(APPEND SCENE_INPUT_HASHES "${INPUT_HASH}")
+endforeach()
+string(SHA256 SCENE_VERSION "${SCENE_INPUT_HASHES}")
+
+add_executable(chart-pdf src/pdf/chart_pdf.cpp)
+target_link_libraries(chart-pdf PRIVATE chart-pdf-export PkgConfig::CHART_DATA)
+target_compile_definitions(chart-pdf PRIVATE "CHART_SCENE_VERSION=\"${SCENE_VERSION}\"")
+
+install(TARGETS chartplotter chart-pdf RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 
 set(CPACK_GENERATOR DEB)
 set(CPACK_PACKAGE_CONTACT "Bareboat Necessities <mgrouch@users.noreply.github.com>")

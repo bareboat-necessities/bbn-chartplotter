@@ -75,6 +75,7 @@ jobs:
           dpkg-deb --info "$package"
           apt-get -o Acquire::Retries=3 install -y --no-install-recommends "$PWD/$package"
           test -x /usr/bin/chartplotter
+          test -x /usr/bin/chart-pdf
 
       - name: Prepare NOAA charts and present through Vulkan
         run: |
@@ -90,6 +91,14 @@ jobs:
           env -u DISPLAY -u WAYLAND_DISPLAY "$plotter" \
             --prepare-catalogue --offline --cache-dir "$cache" 2>&1 | tee "$work_dir/catalogue-again.log"
           grep -Fq '(0 atlas(es) built' "$work_dir/catalogue-again.log"
+          # The PDF generator reuses the portrayal atlases the chartplotter prepared.
+          /usr/bin/chart-pdf --cell US5BOSCD --cache-dir "$cache" --pdf "$work_dir/US5BOSCD.pdf" 2>&1 | tee "$work_dir/pdf.log"
+          grep -Fq 'Portrayal atlas cache hit' "$work_dir/pdf.log"
+          grep -Fq ' 0 rule errors' "$work_dir/pdf.log"
+          /usr/bin/chart-pdf --pdf-layout furniture-reference --pdf "$work_dir/furniture.pdf"
+          for pdf in "$work_dir/US5BOSCD.pdf" "$work_dir/furniture.pdf"; do
+            test "$(head -c 5 "$pdf")" = '%PDF-'
+          done
           env -u DISPLAY -u WAYLAND_DISPLAY "$plotter" \
             --cell US5BOSCD --cache-dir "$cache" --prepare-only 2>&1 | tee "$work_dir/cold.log"
           grep -Fq 'Preprocessing US5BOSCD.000' "$work_dir/cold.log"

@@ -4,7 +4,7 @@ BBN Chartplotter is a C++20 Vulkan chartplotter for NOAA S-57 Electronic Navigat
 
 ## Install on Debian 13 Trixie
 
-Download the `.deb` for `amd64` or `arm64` from the [latest GitHub release](https://github.com/bareboat-necessities/bbn-chartplotter/releases/latest). Use `dpkg --print-architecture` to check which package matches your system. Install the downloaded file with `apt`, then run `chartplotter`.
+Download the `.deb` for `amd64` or `arm64` from the [latest GitHub release](https://github.com/bareboat-necessities/bbn-chartplotter/releases/latest). Use `dpkg --print-architecture` to check which package matches your system. Install the downloaded file with `apt`, then run `chartplotter`. The package also installs the `chart-pdf` vector PDF generator.
 
 ```sh
 sudo apt install ./bbn-chartplotter_*_$(dpkg --print-architecture).deb
@@ -32,7 +32,7 @@ The default cell is `US5NYCBG` in New York Lower Bay. Run the plotter from an X1
 
 All sources are in this repository, so the build needs no network access. See [Source layout](#source-layout).
 
-To install the plotter locally, run `cmake --install build --prefix "$HOME/.local"`. Its shaders are compiled into the executable.
+To install the plotter and `chart-pdf` locally, run `cmake --install build --prefix "$HOME/.local"`. The plotter's shaders are compiled into the executable.
 
 | Control | Action |
 | --- | --- |
@@ -193,6 +193,45 @@ The shared portrayal engine places encoded channel, anchorage, lighthouse, islan
 
 ![Golden Gate, native Vulkan and NOAA ENC Viewer](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/noaa/golden-gate-comparison.png)
 
+## Export a vector PDF
+
+`chart-pdf` draws an S-57 chart with the same S-101 portrayal as vector PDF pages. Get the latest PDFs generated from the corrected IHO ECDIS Chart 1 exchange set.
+
+| Download | Contents |
+| --- | --- |
+| [S-57 Chart 1 composite](https://github.com/bareboat-necessities/bbn-chartplotter/releases/download/chart-pdfs/s57-chart-1.pdf) | All 14 cells on one sheet. |
+| [ECDIS Chart 1 plot booklet](https://github.com/bareboat-necessities/bbn-chartplotter/releases/download/chart-pdfs/ecdis-chart-1.pdf) | The 14 numbered reference plots, the buoyage-directions detail, and the Day, Dusk, and Night colour tests. |
+| [Compass rose and datum examples](https://github.com/bareboat-necessities/bbn-chartplotter/releases/download/chart-pdfs/chart-no-1-furniture.pdf) | A NOAA B70/H20 reference sheet and a paper-layout chart using encoded S-57 data. |
+| [Paper chart additions](https://github.com/bareboat-necessities/bbn-chartplotter/releases/download/chart-pdfs/chart-no-1-paper-additions.pdf) | Geographic border and scale, magnetic variation lines, tide tables, marina services and caution notes. |
+| [ENC portrayal additions](https://github.com/bareboat-necessities/bbn-chartplotter/releases/download/chart-pdfs/chart-no-1-enc-additions.pdf) | Depth and seabed quality, grouped sector lights, fog and virtual AIS aids, and IALA A/B lateral marks. |
+| [Individual PDF plots and manifest](https://github.com/bareboat-necessities/bbn-chartplotter/releases/download/chart-pdfs/chart-1-pdfs.zip) | Individual ECDIS plots, the composite and both additions booklets, plus source metadata and plot settings. |
+
+The [Render ECDIS Chart 1 PDFs workflow](.github/workflows/render-chart1.yml) uploads the PDFs, PNGs and review report as the `ecdis-chart1-review` artifact on every run. After each successful render on `main`, it refreshes these files in the [Chart 1 PDF release](https://github.com/bareboat-necessities/bbn-chartplotter/releases/tag/chart-pdfs), which records the renderer commit and links to the run.
+
+```sh
+./build/chart-pdf --pdf chart-1.pdf
+./build/chart-pdf --panel AA5C1HIO --pdf depths-and-currents.pdf
+./build/chart-pdf --cell US5BOSCD --pdf-layout paper --pdf boston-paper.pdf
+./build/chart-pdf --pdf-layout furniture-reference --pdf compass-and-datums.pdf
+```
+
+Without a source, `chart-pdf` uses the full IHO ECDIS Chart 1. Select one Chart 1 cell with `--panel ID` and list them with `--list-panels`, or export a NOAA cell with `--cell`, a local S-57 file with `--enc` or a remote single-cell ZIP with `--url`. The exporter fits the selected chart to one page, or prints it at `--pdf-scale N`, and draws vector chart geometry, the original S-101 SVG symbols and the chart text. It accepts the settings listed under [Chart portrayal](#chart-portrayal) except `--label-scale` and `--soundings`, and `--prepare-catalogue` and `--catalogue FILE` work as they do for the plotter. Chart 1 defaults to traditional symbols, symbolized boundaries, four shades, an 8 m safety depth, and a 10 m safety contour. Geographic ENCs default to simplified symbols, plain boundaries, two shades, and a 30 m safety depth and safety contour. It shares `$XDG_CACHE_HOME/chartplotter` with the plotter, so a catalogue prepared by either program serves both. Add `--offline` to export using previously downloaded sources and catalogue files. Export works without a desktop session.
+
+The paper layout adds geographic grid lines, coordinate ticks, a border scale, the compass rose, datum notes, and a depth conversion table. It draws paper-style isogonic lines where the source encodes magnetic variation curves. The compass rose uses encoded variation at its reference year, along with annual change when supplied. When the chart has several distinct magnetic point values, pass `--pdf-magnetic-point LAT,LON` to use the nearest encoded point. The sidebar identifies its actual position. The standalone reference PDF draws the H20 tidal datum diagram and works offline without chart downloads.
+
+Add `--pdf-tables` to append tide-stream panels, small-craft service tables and caution notes when the source cell supplies data. Add `--pdf-tide-stations stations.csv` for station levels from a separate station source. The UTF-8 CSV needs the header `station,latitude,longitude,datum,units,mhhw,mhw,mlw`. Use signed decimal coordinates, metres (`m`) or feet (`ft`), and leave unavailable heights blank. The release examples use illustrative station data.
+
+### Render the Chart 1 acceptance plots
+
+```sh
+sudo apt install curl poppler-utils python3-gdal python3-pil
+python3 tools/render_chart1.py build/chart-pdf chart1-review
+```
+
+The script pins the 2022 corrected exchange set. It renders the 14 numbered plots at 1:60,000 for the overview and 1:14,000 for the details. It also exports a supplementary 1:5,000 buoyage-direction plot, the full composite, the three palettes of the colour test diagram, and the paper and ENC additions built from the fixtures in `tests/pdf`. Each case has a scalable PDF, a 120 DPI PNG, source settings and a log, and `downloads/` holds the release files.
+
+For side-by-side review, pass `--reference-dir DIR` with reference PNGs named `plot-01.png` through `plot-14.png`, plus `colour-day.png` and `colour-dusk.png` when available. An optional `references.tsv` can record each image's source and edition. [IHO S-64 §4.9.2](https://iho.int/uploads/user/pubs/standards/s-64/S-64%20Ed%203.0.3_EN_Clean_Final.pdf#page=220) describes comparison to the S-52 Part I §16.2 plots. Match reference plots by cell and symbol style and account for revised source features and S-101 artwork. The report records the reference and renderer provenance and leaves the visual judgment to the reviewer.
+
 ## Source layout
 
 | Directory | Contents |
@@ -201,7 +240,8 @@ The shared portrayal engine places encoded channel, anchorage, lighthouse, islan
 | `src/core` | Shared chart, tile, view and raster types, Web Mercator helpers and view navigation. |
 | `src/charts` | Chart loading from NOAA downloads and local imports, the prepared mesh cache and the saved session. |
 | `src/enc` | Conversion of S-57 cells into chart tiles, through the S-101 catalogue or the basic fallback, with ENC text and light and fog signal labels. |
-| `src/portrayal` | The S-101 portrayal engine: S-57 reading, catalogue download and Lua rules, palettes, patterns and symbol atlases. |
+| `src/portrayal` | The S-101 portrayal engine: S-57 reading, the merged ECDIS Chart 1 scene, catalogue download and Lua rules, palettes, patterns and symbol atlases. |
+| `src/pdf` | The `chart-pdf` executable and vector PDF export: chart pages, the paper layout with graticule, compass rose, isogonic lines and datum notes, tide and service tables, caution notes and the prepared scene cache. |
 | `src/downloader` | HTTPS downloads with resume, conditional refresh and cancellation; the NOAA cell, catalog and ENC Viewer image, IHO catalogue and relief raster requests; ENC ZIP checks and extraction; and the ENC source cache. |
 | `src/noaa` | NOAA cell identifiers, the product catalog and its cell selection, and the NOAA ENC Viewer image cache. |
 | `src/relief` | Shaded relief: elevation tile selection and download, ENC terrain inputs, coastline masks and relief meshes. |
@@ -209,10 +249,10 @@ The shared portrayal engine places encoded channel, anchorage, lighthouse, islan
 | `src/render` | The Vulkan renderer for charts, relief and NOAA images. |
 | `src/util` | GDAL driver registration, the preparation worker pool, PNG snapshots and hashing. |
 | `shaders` | GLSL shaders, compiled to SPIR-V and embedded in the executable. |
-| `tests` | Unit tests run by `ctest`, and the Vulkan and navigation checks run in CI. |
-| `tools` | Scripts for the NOAA US1 renders and the portrayal comparisons. |
+| `tests` | Unit tests run by `ctest`, the Vulkan and navigation checks run in CI, and in `tests/pdf` the S-57 fixtures for the PDF additions. |
+| `tools` | Scripts for the NOAA US1 renders, the portrayal comparisons and the Chart 1 PDF renders. |
 
-Includes are written relative to `src`, for example `#include "enc/catalogue.hpp"`. The code was brought together from [Chart Experiment 3](https://github.com/bareboat-necessities/chart-experiment3) at [`909a82f`](https://github.com/bareboat-necessities/chart-experiment3/commit/909a82f). `src/portrayal` comes from [Chart Experiment 2](https://github.com/bareboat-necessities/chart-experiment2) at [`6903c13`](https://github.com/bareboat-necessities/chart-experiment2/commit/6903c1394c865ce932f063c7910ad3a4119e151c) and `src/terrain` from [Chart Experiment 1](https://github.com/bareboat-necessities/chart-experiment1) at [`489b427`](https://github.com/bareboat-necessities/chart-experiment1/commit/489b427865371f9c1820612bcf28a2e395e89482). The mesh cache versions in CMakeLists.txt still name those revisions, so caches prepared by Chart Experiment 3 remain valid.
+Includes are written relative to `src`, for example `#include "enc/catalogue.hpp"`. The code was brought together from [Chart Experiment 3](https://github.com/bareboat-necessities/chart-experiment3) at [`909a82f`](https://github.com/bareboat-necessities/chart-experiment3/commit/909a82f). `src/portrayal` and `src/pdf` come from [Chart Experiment 2](https://github.com/bareboat-necessities/chart-experiment2) at [`6903c13`](https://github.com/bareboat-necessities/chart-experiment2/commit/6903c1394c865ce932f063c7910ad3a4119e151c) and `src/terrain` from [Chart Experiment 1](https://github.com/bareboat-necessities/chart-experiment1) at [`489b427`](https://github.com/bareboat-necessities/chart-experiment1/commit/489b427865371f9c1820612bcf28a2e395e89482). The mesh cache versions in CMakeLists.txt still name those revisions, so caches prepared by Chart Experiment 3 remain valid.
 
 ## How it works
 
