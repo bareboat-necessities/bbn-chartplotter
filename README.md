@@ -43,6 +43,7 @@ To install the plotter and `chart-pdf` locally, run `cmake --install build --pre
 | `Q` / `E` | Rotate the chart counterclockwise or clockwise by 15°. |
 | `W` / `S` | Increase or decrease tilt by 5°. |
 | `R` | Reset rotation and tilt to level north-up. |
+| `P` | Cycle the day, dusk and night palettes. Charts keep their prepared geometry. |
 | Arrow keys | Pan |
 | `+` / `-` | Zoom around the center of the view |
 | `Home` | Return to the starting view, including its orientation |
@@ -152,7 +153,7 @@ It downloads the catalogue if needed, compiles its rules and builds the symbol a
 
 | Setting | Effect |
 | --- | --- |
-| `--palette day\|dusk\|night` | Select the IHO palette. |
+| `--palette day\|dusk\|night` | Select the initial IHO palette. Press `P` to change it while the chart is open. |
 | `--symbols traditional\|simplified` | Select buoy and beacon artwork. Traditional is the default. |
 | `--label-scale PERCENT` | Bring chart text in at closer zoom levels. Defaults to 100. Use 50 for half the normal scale denominator or 0 to hide atlas text. |
 | `--soundings on\|off` | Show depth soundings. Defaults to on. |

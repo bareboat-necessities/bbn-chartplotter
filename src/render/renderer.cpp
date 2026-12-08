@@ -190,7 +190,7 @@ struct Buffer {
     }
 };
 
-enum class BufferPurpose { geometry, relief, upload, readback };
+enum class BufferPurpose { geometry, relief, upload, readback, uniform };
 
 struct Texture {
     VkDevice device;
@@ -202,6 +202,8 @@ struct Texture {
     VkExtent2D extent{};
     Bounds bounds;
     Buffer staging;
+    // The token colors of a symbol atlas's palette, written once.
+    Buffer palette;
     std::uint64_t uploadSerial{};
     std::uint64_t lastUse{};
 
@@ -413,6 +415,7 @@ public:
     void addChart(const Chart& chart);
     void removeChart(const Chart& chart);
     void setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes);
+    void setAtlas(const SymbolAtlas& atlas);
     void setRaster(const Raster& raster);
     void clearRaster();
     void requestSnapshot() {
@@ -446,8 +449,8 @@ private:
     void chooseAttachments();
     void rebuildAttachments();
     void createBuffer(Buffer& buffer, VkDeviceSize capacity, BufferPurpose purpose) const;
-    [[nodiscard]] std::unique_ptr<Texture> createTexture(VkExtent2D extent,
-                                                        std::span<const std::uint8_t> rgba) const;
+    [[nodiscard]] std::unique_ptr<Texture> createTexture(VkExtent2D extent, std::span<const std::uint8_t> rgba,
+                                                        const SymbolAtlas* symbols = nullptr) const;
     [[nodiscard]] std::optional<std::uint32_t> memoryType(std::uint32_t allowed,
                                                           VkMemoryPropertyFlags flags) const;
     void selectTiles(View view, int width, int height);
@@ -504,6 +507,7 @@ private:
     VkPipeline pipeline_{};
     VkSampler textureSampler_{};
     VkDescriptorSetLayout textureDescriptors_{};
+    VkDescriptorSetLayout symbolDescriptors_{};
     VkPipelineLayout rasterLayout_{};
     VkPipeline rasterPipeline_{};
     VkPipelineLayout reliefLayout_{};
@@ -567,6 +571,7 @@ Renderer::Impl::~Impl() {
         activeRaster_.reset();
         retiredTextures_.clear();
         vkDestroyDescriptorSetLayout(device_, textureDescriptors_, nullptr);
+        vkDestroyDescriptorSetLayout(device_, symbolDescriptors_, nullptr);
         vkDestroySampler(device_, textureSampler_, nullptr);
         pages_.clear();
         reliefGeometry_.clear();
@@ -609,13 +614,7 @@ void Renderer::Impl::initialize() {
 
 void Renderer::Impl::addChart(const Chart& chart) {
     selectedView_.reset();
-    if (chart.atlas && !symbolAtlasLoaded_) {
-        auto texture = createTexture({chart.atlas->width, chart.atlas->height}, chart.atlas->rgba);
-        retiredTextures_.push_back(std::move(symbolTexture_));
-        symbolTexture_ = std::move(texture);
-        symbolAtlasLoaded_ = true;
-        background_ = chart.atlas->background;
-    }
+    if (chart.atlas && !symbolAtlasLoaded_) setAtlas(*chart.atlas);
     OrderedChart ordered{&chart, {}};
     ordered.tiles.reserve(chart.tiles.size());
     for (const auto& tile : chart.tiles) {
@@ -635,6 +634,16 @@ void Renderer::Impl::addChart(const Chart& chart) {
         return left.chart->name < right.chart->name;
     };
     charts_.insert(std::ranges::upper_bound(charts_, ordered, byScale), std::move(ordered));
+}
+
+void Renderer::Impl::setAtlas(const SymbolAtlas& atlas) {
+    // Chart geometry holds palette tokens, so a palette change replaces only
+    // this texture and its token colors. Resident vertex buffers stay as they are.
+    auto texture = createTexture({atlas.width, atlas.height}, atlas.rgba, &atlas);
+    retiredTextures_.push_back(std::move(symbolTexture_));
+    symbolTexture_ = std::move(texture);
+    symbolAtlasLoaded_ = true;
+    background_ = atlas.background;
 }
 
 void Renderer::Impl::removeChart(const Chart& chart) {
@@ -799,14 +808,21 @@ void Renderer::Impl::createTextureResources() {
     descriptors.pBindings = &textureBinding;
     check(vkCreateDescriptorSetLayout(device_, &descriptors, nullptr, &textureDescriptors_),
           "Vulkan chart texture descriptor layout creation");
+    const std::array symbolBindings{textureBinding, VkDescriptorSetLayoutBinding{
+        1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr}};
+    descriptors.bindingCount = static_cast<std::uint32_t>(symbolBindings.size());
+    descriptors.pBindings = symbolBindings.data();
+    check(vkCreateDescriptorSetLayout(device_, &descriptors, nullptr, &symbolDescriptors_),
+          "Vulkan symbol atlas descriptor layout creation");
 
     VkPushConstantRange pushConstants{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ChartTransform)};
     auto layout = vkInfo<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
     layout.setLayoutCount = 1;
-    layout.pSetLayouts = &textureDescriptors_;
+    layout.pSetLayouts = &symbolDescriptors_;
     layout.pushConstantRangeCount = 1;
     layout.pPushConstantRanges = &pushConstants;
     check(vkCreatePipelineLayout(device_, &layout, nullptr, &pipelineLayout_), "Vulkan chart pipeline layout creation");
+    layout.pSetLayouts = &textureDescriptors_;
     pushConstants.size = sizeof(RasterTransform);
     check(vkCreatePipelineLayout(device_, &layout, nullptr, &rasterLayout_),
           "Vulkan raster pipeline layout creation");
@@ -816,8 +832,11 @@ void Renderer::Impl::createTextureResources() {
     check(vkCreatePipelineLayout(device_, &layout, nullptr, &reliefLayout_),
           "Vulkan relief pipeline layout creation");
 
-    constexpr std::array<std::uint8_t, 4> white{255, 255, 255, 255};
-    symbolTexture_ = createTexture({1, 1}, white);
+    // Without an atlas, palette tokens map to themselves.
+    SymbolAtlas blank;
+    blank.rgba = {255, 255, 255, 255};
+    blank.width = blank.height = 1;
+    symbolTexture_ = createTexture({1, 1}, blank.rgba, &blank);
 }
 
 VkSampleCountFlagBits Renderer::Impl::sampleCount(VkFormat format, VkExtent2D extent) const {
@@ -1341,6 +1360,9 @@ void Renderer::Impl::createBuffer(Buffer& buffer, VkDeviceSize capacity, BufferP
     case BufferPurpose::readback:
         info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         break;
+    case BufferPurpose::uniform:
+        info.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+        break;
     }
     check(vkCreateBuffer(device_, &info, nullptr, &buffer.buffer), "Vulkan chart buffer creation");
     VkMemoryRequirements requirements{};
@@ -1352,7 +1374,7 @@ void Renderer::Impl::createBuffer(Buffer& buffer, VkDeviceSize capacity, BufferP
         if (!type) {
             type = memoryType(requirements.memoryTypeBits, host);
         }
-    } else if (purpose == BufferPurpose::relief) {
+    } else if (purpose == BufferPurpose::relief || purpose == BufferPurpose::uniform) {
         type = memoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | host);
         if (!type) type = memoryType(requirements.memoryTypeBits, host);
     } else if (purpose == BufferPurpose::upload) {
@@ -1383,8 +1405,8 @@ void Renderer::Impl::createBuffer(Buffer& buffer, VkDeviceSize capacity, BufferP
     buffer.capacity = capacity;
 }
 
-std::unique_ptr<Texture> Renderer::Impl::createTexture(VkExtent2D extent,
-                                                       std::span<const std::uint8_t> rgba) const {
+std::unique_ptr<Texture> Renderer::Impl::createTexture(VkExtent2D extent, std::span<const std::uint8_t> rgba,
+                                                       const SymbolAtlas* symbols) const {
     const auto limit = deviceProperties_.limits.maxImageDimension2D;
     if (extent.width == 0 || extent.height == 0 || extent.width > limit || extent.height > limit ||
         static_cast<std::size_t>(extent.width) > std::numeric_limits<std::size_t>::max() / 4 / extent.height ||
@@ -1423,26 +1445,46 @@ std::unique_ptr<Texture> Renderer::Impl::createTexture(VkExtent2D extent,
     view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     check(vkCreateImageView(device_, &view, nullptr, &texture->view), "Vulkan chart texture view creation");
 
-    const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+    const std::array poolSizes{VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1},
+                               VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1}};
     auto pool = vkInfo<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
     pool.maxSets = 1;
-    pool.poolSizeCount = 1;
-    pool.pPoolSizes = &poolSize;
+    pool.poolSizeCount = symbols ? 2U : 1U;
+    pool.pPoolSizes = poolSizes.data();
     check(vkCreateDescriptorPool(device_, &pool, nullptr, &texture->descriptors),
           "Vulkan chart texture descriptor pool creation");
     auto set = vkInfo<VkDescriptorSetAllocateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
     set.descriptorPool = texture->descriptors;
     set.descriptorSetCount = 1;
-    set.pSetLayouts = &textureDescriptors_;
+    set.pSetLayouts = symbols ? &symbolDescriptors_ : &textureDescriptors_;
     check(vkAllocateDescriptorSets(device_, &set, &texture->descriptor), "Vulkan chart texture descriptor allocation");
     const VkDescriptorImageInfo descriptor{textureSampler_, texture->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    auto write = vkInfo<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
-    write.dstSet = texture->descriptor;
-    write.dstBinding = 0;
-    write.descriptorCount = 1;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    write.pImageInfo = &descriptor;
-    vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+    std::array<VkWriteDescriptorSet, 2> writes{};
+    writes[0] = vkInfo<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+    writes[0].dstSet = texture->descriptor;
+    writes[0].dstBinding = 0;
+    writes[0].descriptorCount = 1;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[0].pImageInfo = &descriptor;
+    VkDescriptorBufferInfo palette{};
+    if (symbols) {
+        // chart.vert reads the token colors as uvec4 tokens[64].
+        std::array<std::uint32_t, paletteTokenCount> colors{};
+        for (std::uint32_t index = 0; index < colors.size(); ++index) {
+            colors[index] = index < symbols->palette.size() ? symbols->palette[index] : paletteToken(index);
+        }
+        createBuffer(texture->palette, sizeof(colors), BufferPurpose::uniform);
+        if (!texture->palette.mapped) throw std::runtime_error("No host-visible memory for the Vulkan palette");
+        std::memcpy(texture->palette.mapped, colors.data(), sizeof(colors));
+        palette = {texture->palette.buffer, 0, sizeof(colors)};
+        writes[1] = vkInfo<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+        writes[1].dstSet = texture->descriptor;
+        writes[1].dstBinding = 1;
+        writes[1].descriptorCount = 1;
+        writes[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        writes[1].pBufferInfo = &palette;
+    }
+    vkUpdateDescriptorSets(device_, symbols ? 2U : 1U, writes.data(), 0, nullptr);
 
     createBuffer(texture->staging, rgba.size(), BufferPurpose::upload);
     std::memcpy(texture->staging.mapped, rgba.data(), rgba.size());
@@ -2239,6 +2281,8 @@ void Renderer::removeChart(const Chart& chart) { impl_->removeChart(chart); }
 void Renderer::setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes) {
     impl_->setRelief(std::move(meshes));
 }
+
+void Renderer::setAtlas(const SymbolAtlas& atlas) { impl_->setAtlas(atlas); }
 
 void Renderer::setRaster(const Raster& raster) { impl_->setRaster(raster); }
 

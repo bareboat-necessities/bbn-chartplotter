@@ -1,5 +1,6 @@
 #include "app/background_loader.hpp"
 #include "app/noaa_view_loader.hpp"
+#include "app/palette_loader.hpp"
 #include "charts/cache.hpp"
 #include "charts/cache_pruning.hpp"
 #include "charts/charts.hpp"
@@ -85,12 +86,12 @@ constexpr std::string_view usage =
     "--prepare-only builds the cache without opening a window.\n"
     "--snapshot writes a PNG of the rendered Vulkan frame after chart preparation and exits.\n"
     "Drag to pan, scroll or pinch to zoom, Home to fit, F11 for fullscreen and Esc to exit.\n"
-    "Q/E rotate, W/S tilt, and R returns to a level north-up view.\n"
+    "Q/E rotate, W/S tilt, and R returns to a level north-up view. P cycles the day, dusk and night palettes.\n"
     "Right-drag or drag three fingers horizontally to rotate and vertically to tilt.\n"
     "--rotation sets clockwise rotation. --tilt sets the angle from overhead (0 to 80 degrees).\n"
     "Above 60 degrees, the relief view shows selected place names and nonoverlapping buoys at close zoom.\n"
     "\nNative portrayal options\n"
-    "  --palette day|dusk|night\n"
+    "  --palette day|dusk|night  Initial palette (default day)\n"
     "  --safety-depth M --safety-contour M --shallow-contour M --deep-contour M\n"
     "  --depth-shades 2|4 --shallow-pattern on|off --contour-labels on|off\n"
     "  --symbols traditional|simplified (default traditional)\n"
@@ -393,6 +394,24 @@ struct Sdl {
     ~Sdl() { SDL_Quit(); }
 };
 
+std::string_view paletteLabel(chart::ChartPalette palette) {
+    switch (palette) {
+    case chart::ChartPalette::day: return "Day";
+    case chart::ChartPalette::dusk: return "Dusk";
+    case chart::ChartPalette::night: return "Night";
+    }
+    return "Unknown";
+}
+
+chart::ChartPalette nextPalette(chart::ChartPalette palette) {
+    switch (palette) {
+    case chart::ChartPalette::day: return chart::ChartPalette::dusk;
+    case chart::ChartPalette::dusk: return chart::ChartPalette::night;
+    case chart::ChartPalette::night: break;
+    }
+    return chart::ChartPalette::day;
+}
+
 Point windowSize(SDL_Window* window) {
     int width{};
     int height{};
@@ -423,7 +442,7 @@ public:
         fitHome(windowSize(window_));
     }
 
-    enum class Action { none, redraw, resize, navigate, quit };
+    enum class Action { none, redraw, resize, navigate, palette, quit };
 
     void setHome(chart::Bounds home, bool fit) {
         home_ = home;
@@ -587,6 +606,8 @@ private:
             navigation_.orient(-view.rotation, -view.tilt, center);
             break;
         }
+        case SDLK_p:
+            return repeat ? Action::none : Action::palette;
         default:
             return Action::none;
         }
@@ -852,10 +873,35 @@ void show(const Options& options, chart::PreparationPool& preparation) {
             }
         }
     };
+    // Chart vertices hold palette tokens, so a palette change only swaps the
+    // renderer's symbol atlas and token colors. No chart is rebuilt or re-uploaded.
+    auto palette = options.sources.portrayal.palette;
+    std::optional<chart::ChartPalette> pendingPalette;
+    std::optional<chart::PaletteLoader> paletteLoader;
+    const auto cyclePalette = [&] {
+        const auto next = nextPalette(pendingPalette.value_or(palette));
+        if (next == palette) {
+            pendingPalette.reset();
+            return;
+        }
+        if (!paletteLoader) {
+            const auto event = SDL_RegisterEvents(1);
+            if (event == static_cast<Uint32>(-1)) {
+                throw std::runtime_error("Could not register palette events");
+            }
+            paletteLoader.emplace(options.sources.cacheDirectory, options.sources.catalogue, event);
+        }
+        pendingPalette = next;
+        paletteLoader->request(next);
+    };
     auto handle = [&](const SDL_Event& event) {
         switch (interaction.handle(event)) {
         case Interaction::Action::quit:
             running = false;
+            break;
+        case Interaction::Action::palette:
+            cyclePalette();
+            dirty = true;
             break;
         case Interaction::Action::resize:
             renderer.resize();
@@ -935,6 +981,27 @@ void show(const Options& options, chart::PreparationPool& preparation) {
                     }
                     std::cerr << "chartplotter: " << error << '\n';
                 }
+            }
+        }
+
+        if (auto update = paletteLoader ? paletteLoader->take() : std::nullopt;
+            update && update->palette == pendingPalette) {
+            pendingPalette.reset();
+            dirty = true;
+            const auto prepared = std::ranges::find_if(charts, [](const chart::Chart& entry) {
+                return entry.atlas != nullptr;
+            });
+            if (update->atlas && prepared != charts.end() && prepared->atlas->layout != update->atlas->layout) {
+                update->error = "its symbol layout does not match the prepared charts";
+            } else if (update->atlas && !charts.empty() && prepared == charts.end()) {
+                update->error = "the charts use basic portrayal, which has no palettes";
+            }
+            if (update->error.empty()) {
+                renderer.setAtlas(*update->atlas);
+                palette = update->palette;
+                std::cout << paletteLabel(palette) << " palette" << std::endl;
+            } else {
+                std::cerr << paletteLabel(update->palette) << " palette unavailable: " << update->error << '\n';
             }
         }
 
@@ -1031,6 +1098,11 @@ void show(const Options& options, chart::PreparationPool& preparation) {
         if (view.rotation != 0 || view.tilt != 0) {
             label << std::fixed << std::setprecision(0) << " | Rotation " << view.rotation << "° | Tilt "
                   << view.tilt << "°";
+        }
+        if (pendingPalette) {
+            label << " | Loading " << chart::palette_name(*pendingPalette) << " palette";
+        } else if (palette != chart::ChartPalette::day) {
+            label << " | " << paletteLabel(palette) << " palette";
         }
         if (rasterPending && !options.sources.offline) {
             label << " | Loading NOAA portrayal";

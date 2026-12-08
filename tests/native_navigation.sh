@@ -149,6 +149,12 @@ window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^NOAA
 xdotool windowfocus --sync "$window"
 view_restored() { read_view_title && [[ $view_title == "$saved_view_title" ]]; }
 wait_for 'the previous view scale after restart' view_restored
+# Palettes apply on the GPU, so cycling them must not prepare any chart again.
+for palette in Dusk Night Day; do
+    xdotool key p
+    wait_for_chart "$palette palette"
+done
+wait_for 'the day palette view after cycling palettes' view_restored
 close_plotter
 if grep -Fq 'Preprocessing ' "$log"; then
     printf '%s\n' 'Chartplotter rebuilt a prepared ENC mesh after restarting.' >&2

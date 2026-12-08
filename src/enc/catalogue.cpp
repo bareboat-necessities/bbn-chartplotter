@@ -62,6 +62,13 @@ PortrayalAtlas openAtlas(const std::filesystem::path& directory, const std::file
     return atlas;
 }
 
+// Takes the atlas pixels. Portrayal reads only the symbol positions and colors.
+std::shared_ptr<const SymbolAtlas> symbolAtlas(PortrayalAtlas& atlas) {
+    return std::make_shared<const SymbolAtlas>(SymbolAtlas{
+        std::move(atlas.image.rgba), atlas.image.width, atlas.image.height, atlas.colors.color("NODTA"),
+        paletteTokenColors(atlas.colors), atlas.layout_digest});
+}
+
 class Tiles {
 public:
     Tiles(Chart& chart, EncOrigin origin, std::stop_token stop)
@@ -384,10 +391,8 @@ struct CatalogueCompiler::Impl {
     Impl(const std::filesystem::path& directory, const std::filesystem::path& catalogue,
          bool offline, ChartPalette palette, std::stop_token stop)
         : engine(openAtlas(directory / "portrayal", catalogue, offline, palette, stop)),
-          pixels(std::make_shared<const SymbolAtlas>(SymbolAtlas{
-              std::move(engine.image.rgba), engine.image.width, engine.image.height, engine.colors.color("NODTA")})),
-          display(engine.colors) {
-        // Compile with token colors; resolveColors() applies the palette.
+          pixels(symbolAtlas(engine)) {
+        // Compile with palette tokens. The renderer shows them in the current palette.
         if (!engine.prepared) throw std::runtime_error("The IHO portrayal atlas has no prepared catalogue");
         const auto& day = engine.prepared->stylesheets.at(std::string(palette_name(ChartPalette::day)));
         engine.colors = PaletteColors::tokens(day);
@@ -403,12 +408,25 @@ struct CatalogueCompiler::Impl {
 
     PortrayalAtlas engine;
     std::shared_ptr<const SymbolAtlas> pixels;
-    PaletteColors display;
     std::set<std::pair<float, float>> labels;
     std::set<std::pair<float, float>> buoyBodies;
     std::set<std::pair<float, float>> topmarks;
     std::set<std::uint32_t> reliefFills;
 };
+
+std::vector<std::uint32_t> paletteTokenColors(const PaletteColors& palette) {
+    std::vector<std::uint32_t> colors(paletteTokenCount);
+    for (std::uint32_t index = 0; index < colors.size(); ++index) {
+        colors[index] = palette.resolve(paletteToken(index));
+    }
+    return colors;
+}
+
+std::shared_ptr<const SymbolAtlas> loadSymbolAtlas(const std::filesystem::path& cacheDirectory,
+                                                   const std::filesystem::path& catalogue, ChartPalette palette) {
+    auto engine = load_portrayal_atlas(cacheDirectory / "portrayal", catalogue, true, palette);
+    return symbolAtlas(engine);
+}
 
 int prepareCatalogue(const std::filesystem::path& cacheDirectory, const std::filesystem::path& catalogue,
                      bool offline, std::stop_token stop) {
@@ -432,12 +450,6 @@ std::shared_ptr<const SymbolAtlas> CatalogueCompiler::atlas() const {
 
 std::string_view CatalogueCompiler::layoutDigest() const {
     return impl_->engine.layout_digest;
-}
-
-void CatalogueCompiler::resolveColors(Chart& chart) const {
-    for (auto& tile : chart.tiles) {
-        for (auto& vertex : tile.vertices) vertex.rgba = impl_->display.resolve(vertex.rgba);
-    }
 }
 
 Chart CatalogueCompiler::compile(const std::filesystem::path& base, const PortrayalSettings& settings,

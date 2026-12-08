@@ -229,6 +229,47 @@ void testSteepShoreline(chart::Renderer& renderer) {
     }
 }
 
+chart::SymbolAtlas paletteAtlas(std::uint32_t token, std::uint32_t tokenColor, std::uint32_t background) {
+    chart::SymbolAtlas atlas;
+    atlas.rgba = {255, 255, 255, 255};
+    atlas.width = atlas.height = 1;
+    atlas.background = background;
+    atlas.palette.assign(chart::paletteTokenCount, chart::color(0, 0, 0));
+    atlas.palette[token] = tokenColor;
+    return atlas;
+}
+
+void testPaletteSwitch(chart::Renderer& renderer) {
+    // The western square has a palette token and the eastern square a plain color.
+    constexpr std::uint32_t token = 37;
+    constexpr auto plainColor = chart::color(230, 180, 20);
+    chart::Chart fixture;
+    fixture.bounds = {-200, -150, 200, 150};
+    chart::Tile tile;
+    tile.bounds = fixture.bounds;
+    for (const auto& [square, color] : {std::pair{chart::Bounds{-200, -150, 0, 150}, chart::paletteToken(token)},
+                                        std::pair{chart::Bounds{0, -150, 200, 150}, plainColor}}) {
+        for (const auto point : triangles(square)) {
+            tile.vertices.push_back({static_cast<float>(point.x), static_cast<float>(point.y), 0, 0, color});
+        }
+    }
+    fixture.tiles.push_back(std::move(tile));
+    renderer.addChart(fixture);
+
+    const chart::View view{{0, 0}, 1, 0, 0};
+    for (const auto& [tokenColor, background] : {std::pair{chart::color(20, 140, 60), chart::color(200, 210, 220)},
+                                                 std::pair{chart::color(90, 10, 10), chart::color(5, 5, 20)}}) {
+        renderer.setAtlas(paletteAtlas(token, tokenColor, background));
+        const auto image = snapshot(renderer, view);
+        expect(pixel(image, width / 2 - 100, height / 2) == tokenColor,
+               "A palette token should be drawn in the color of the current palette");
+        expect(pixel(image, width / 2 + 100, height / 2) == plainColor,
+               "A plain color should not change with the palette");
+        expect(pixel(image, 5, 5) == background, "The background should follow the palette");
+    }
+    renderer.removeChart(fixture);
+}
+
 void testBostonMetadata(const std::filesystem::path& cache) {
     chart::ChartSources sources;
     sources.cacheDirectory = cache;
@@ -272,6 +313,7 @@ int main(int argc, char** argv) {
         testExaggeration(renderer);
         testChartedMaterials(renderer);
         testSteepShoreline(renderer);
+        testPaletteSwitch(renderer);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

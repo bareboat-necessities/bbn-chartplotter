@@ -1,6 +1,7 @@
 #include "charts/cache.hpp"
 #include "charts/cache_pruning.hpp"
 #include "core/navigation.hpp"
+#include "enc/catalogue.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "noaa/noaa_raster.hpp"
 #include "portrayal/portrayal.hpp"
@@ -8,6 +9,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -17,6 +19,7 @@
 #include <numbers>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include <unistd.h>
 
@@ -363,6 +366,38 @@ void testSharedVertices(const fs::path& path) {
 
 } // namespace
 
+// A stylesheet with the 67 colors of an IHO palette, each a shade of the base.
+std::string paletteStylesheet(unsigned base) {
+    std::string css;
+    std::vector<std::string> names{"CHBLK", "DEPCN", "DEPDW", "LANDA", "LANDF"};
+    while (names.size() < 67) names.push_back("TOKEN" + std::to_string(names.size()));
+    for (std::size_t index = 0; index < names.size(); ++index) {
+        std::array<char, 32> hex{};
+        std::snprintf(hex.data(), hex.size(), "%02x%02x%02x", base, static_cast<unsigned>(index), 255 - base);
+        css += ".f" + names[index] + " {fill:#" + hex.data() + "}\n";
+    }
+    return css;
+}
+
+void testPaletteTokens() {
+    const auto day = paletteStylesheet(20);
+    const auto tokens = chart::PaletteColors::tokens(day);
+    for (const auto base : {20U, 90U, 200U}) {
+        const chart::PaletteColors display(day, paletteStylesheet(base));
+        const auto colors = chart::paletteTokenColors(display);
+        expect(colors.size() == chart::paletteTokenCount, "Every token index needs a palette entry");
+        for (const auto* name : {"CHBLK", "LANDA", "TOKEN66"}) {
+            const auto token = tokens.color(name);
+            expect((token & 0xffffU) == (chart::paletteToken(0) & 0xffffU),
+                   "Catalogue colors and the renderer must share the palette token encoding");
+            expect(colors[(token >> 16U) & 0xffU] == display.color(name),
+                   "A palette token resolved to another color of the palette");
+        }
+        expect(colors.back() == chart::paletteToken(chart::paletteTokenCount - 1),
+               "Indices beyond the palette should keep their token value");
+    }
+}
+
 void testNoaaRasterPadding() {
     // A 1280 by 800 pixel view at 10 m per pixel off Boston.
     const chart::Bounds visible{-7911400.0, 5209000.0, -7898600.0, 5217000.0};
@@ -492,6 +527,7 @@ int main() {
         testNavigation();
         testOrientation();
         testNoaaRasterPadding();
+        testPaletteTokens();
         testNoaaSession(fs::path(temp) / "session");
         fs::create_directory(fs::path(temp) / "cache");
         testCache(fs::path(temp) / "cache" / "cache.mesh");
