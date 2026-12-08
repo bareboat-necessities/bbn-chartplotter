@@ -104,6 +104,34 @@ chartplotter --cell US5BOSCD --rotation 35 --tilt 75
 chartplotter --cell US5BOSCD --rotation 35 --tilt 75 --prepare-only
 ```
 
+### Relief views
+
+The [native portrayal comparison workflow](https://github.com/bareboat-necessities/bbn-chartplotter/actions/workflows/native-portrayal-comparison.yml) renders these views with `tools/render_relief_views.py` after each push to `main` and refreshes them here. They show the harbors from the [Chart Experiment 1](https://github.com/bareboat-necessities/chart-experiment1) screenshots. Each view loads the NOAA cells in its area with the default 2× land and 12× depth exaggeration. The [relief manifest](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/relief/manifest.json) records the code revision and any elevation source that was unavailable during the render.
+
+#### New York Harbor
+
+![Shaded seabed of the Narrows and the Lower Bay channels between Staten Island and Brooklyn](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/relief/new-york-harbor.png)
+
+The Narrows and the Lower Bay channels between Staten Island and Brooklyn. `--area=-74.07,40.55,-73.99,40.62 --rotation 340 --tilt 76`
+
+#### Boston Harbor
+
+![Channels and shoals around the Boston Harbor islands, with Massachusetts Bay beyond](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/relief/boston-harbor.png)
+
+President Roads and the harbor islands, looking out to Massachusetts Bay. `--area=-71.03,42.30,-70.94,42.36 --rotation 300 --tilt 76`
+
+#### Bar Harbor
+
+![Shaded ridges of Mount Desert Island above the Porcupine Islands and Frenchman Bay](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/relief/bar-harbor.png)
+
+The ridges of Mount Desert Island above the Porcupine Islands in Frenchman Bay. `--area=-68.24,44.36,-68.16,44.42 --rotation 0 --tilt 72`
+
+#### Hudson Highlands
+
+![Hills of the Hudson Highlands on both sides of the charted river channel](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/relief/hudson-highlands.png)
+
+The Hudson River between Storm King, West Point and Breakneck Ridge. `--area=-74.02,41.36,-73.92,41.44 --rotation 0 --tilt 72`
+
 ## Chart portrayal
 
 By default, the chartplotter downloads NOAA ENC cells, prepares their vector geometry locally, and draws it with Vulkan. Local S-57 imports use the same renderer. `--offline` opens downloaded cells and prepared charts from the cache.
@@ -250,7 +278,7 @@ For side-by-side review, pass `--reference-dir DIR` with reference PNGs named `p
 | `src/util` | GDAL driver registration, the preparation worker pool, PNG snapshots and hashing. |
 | `shaders` | GLSL shaders, compiled to SPIR-V and embedded in the executable. |
 | `tests` | Unit tests run by `ctest`, the Vulkan and navigation checks run in CI, and in `tests/pdf` the S-57 fixtures for the PDF additions. |
-| `tools` | Scripts for the NOAA US1 renders, the portrayal comparisons and the Chart 1 PDF renders. |
+| `tools` | Scripts for the NOAA US1 renders, the portrayal comparisons, the relief views and the Chart 1 PDF renders. |
 
 Includes are written relative to `src`, for example `#include "enc/catalogue.hpp"`. The code was brought together from [Chart Experiment 3](https://github.com/bareboat-necessities/chart-experiment3) at [`909a82f`](https://github.com/bareboat-necessities/chart-experiment3/commit/909a82f). `src/portrayal` and `src/pdf` come from [Chart Experiment 2](https://github.com/bareboat-necessities/chart-experiment2) at [`6903c13`](https://github.com/bareboat-necessities/chart-experiment2/commit/6903c1394c865ce932f063c7910ad3a4119e151c) and `src/terrain` from [Chart Experiment 1](https://github.com/bareboat-necessities/chart-experiment1) at [`489b427`](https://github.com/bareboat-necessities/chart-experiment1/commit/489b427865371f9c1820612bcf28a2e395e89482). The mesh cache versions in CMakeLists.txt still name those revisions, so caches prepared by Chart Experiment 3 remain valid.
 

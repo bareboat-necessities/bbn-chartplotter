@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture Experiment 3 native Vulkan frames and matching NOAA WMS references."""
+"""Capture BBN Chartplotter native Vulkan frames and matching NOAA WMS references."""
 
 import argparse
 from dataclasses import dataclass
@@ -168,7 +168,7 @@ def compose(area, native, reference, bbox, reference_url, output):
     title_font = ImageFont.truetype("DejaVuSans-Bold.ttf", 28)
     label_font = ImageFont.truetype("DejaVuSans.ttf", 20)
     draw.text((edge, 11), area.title, font=title_font, fill="#182f3d")
-    for index, (title, panel) in enumerate((("Experiment 3 native Vulkan", native), ("NOAA ENC Viewer", reference))):
+    for index, (title, panel) in enumerate((("BBN Chartplotter native Vulkan", native), ("NOAA ENC Viewer", reference))):
         x = edge + index * (SIZE[0] + gap)
         draw.text((x, 53), title, font=label_font, fill="#182f3d")
         sheet.paste(panel, (x, header))
@@ -271,7 +271,7 @@ def chart1_cells(archive, viewer, cache, output):
 def write_report(output, viewer, revision, geographic, chart1):
     manifest = {
         "revision": revision, "plotter_sha256": sha256(viewer),
-        "capture_backend": "Experiment 3 native Vulkan framebuffer",
+        "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
         "noaa_comparisons": geographic,
         "iho_chart1": {"source_url": CHART1_URL, "zip_sha256": CHART1_SHA256, "cells": chart1},
     }
