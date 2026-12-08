@@ -640,6 +640,39 @@ ApproximateEdges index_approximate_edges(GDALDataset& dataset) {
     return edges;
 }
 
+// S-57 keeps QUAPOS on spatial records. Each sounding feature references one isolated node.
+using NodeQualities = std::unordered_map<int, std::uint8_t>;
+
+NodeQualities index_node_qualities(GDALDataset& dataset) {
+    NodeQualities qualities;
+    auto* layer = dataset.GetLayerByName("IsolatedNode");
+    if (!layer) return qualities;
+    layer->ResetReading();
+    for (Feature feature(layer->GetNextFeature(), OGRFeature::DestroyFeature); feature;
+         feature.reset(layer->GetNextFeature())) {
+        const auto quality = number(*feature, "QUAPOS");
+        if (quality && *quality >= 1 && *quality <= 11) {
+            qualities.emplace(feature->GetFieldAsInteger("RCID"), static_cast<std::uint8_t>(*quality));
+        }
+    }
+    return qualities;
+}
+
+std::uint8_t linked_node_quality(const OGRFeature& feature, const NodeQualities& qualities) {
+    if (qualities.empty()) return 0;
+    int count{};
+    int names_count{};
+    const auto* record_ids = feature.GetFieldAsIntegerList(feature.GetFieldIndex("NAME_RCID"), &count);
+    const auto* record_names = feature.GetFieldAsIntegerList(feature.GetFieldIndex("NAME_RCNM"), &names_count);
+    constexpr int isolated_node_record = 110;
+    if (!record_ids || !record_names || count != 1 || names_count != 1 ||
+        record_names[0] != isolated_node_record) {
+        return 0;
+    }
+    const auto found = qualities.find(record_ids[0]);
+    return found == qualities.end() ? 0 : found->second;
+}
+
 std::set<SourceSegment> linked_approximate_segments(const OGRFeature& feature, const ApproximateEdges& edges) {
     std::set<SourceSegment> segments;
     if (edges.empty()) return segments;
@@ -762,10 +795,11 @@ public:
     explicit GeometryReader(Projection projection, EncCellLayout* layout,
                             const Chart1Patterns* patterns, double metres_per_mm,
                             const PortrayalSettings& settings, double safety_contour,
-                            const ApproximateEdges& approximate_edges)
+                            const ApproximateEdges& approximate_edges, const NodeQualities& node_qualities)
         : projection_(projection), surrounding_depths_(geos_.context), layout_(layout),
           patterns_(patterns), metres_per_mm_(metres_per_mm), settings_(settings),
-          safety_contour_(safety_contour), approximate_edges_(approximate_edges) {}
+          safety_contour_(safety_contour), approximate_edges_(approximate_edges),
+          node_qualities_(node_qualities) {}
 
     void read_buoyage_systems(OGRLayer& layer) {
         layer.ResetReading();
@@ -1199,6 +1233,7 @@ private:
                     sounding.vertical_quality = list_flags(feature, "QUASOU");
                     sounding.vertical_technique = list_flags(feature, "TECSOU");
                     sounding.status = list_flags(feature, "STATUS");
+                    sounding.horizontal_quality = linked_node_quality(feature, node_qualities_);
                 }
                 scene_.soundings.push_back(sounding);
             }
@@ -1847,6 +1882,7 @@ private:
     const PortrayalSettings& settings_;
     double safety_contour_;
     const ApproximateEdges& approximate_edges_;
+    const NodeQualities& node_qualities_;
     std::unordered_set<std::string> unsupported_geometry_rules_;
     std::unordered_set<std::string> fallback_classes_;
     std::vector<DeferredHazard> deferred_hazards_;
@@ -2049,8 +2085,9 @@ EncScene read_enc(const std::filesystem::path& base_cell, EncCellLayout* layout,
     }
     const auto approximate_edges = patterns && patterns->geometry_portrayal
         ? index_approximate_edges(*dataset) : ApproximateEdges{};
+    const auto node_qualities = patterns ? index_node_qualities(*dataset) : NodeQualities{};
     GeometryReader reader(Projection(origin.longitude, origin.latitude), layout, patterns, metres_per_mm,
-                          settings, safety_contour, approximate_edges);
+                          settings, safety_contour, approximate_edges, node_qualities);
     if (dataset->GetLayerByName("NEWOBJ")) {
         if (auto* systems = dataset->GetLayerByName("M_NSYS")) {
             reader.read_buoyage_systems(*systems);
