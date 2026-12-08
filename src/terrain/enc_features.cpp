@@ -380,7 +380,7 @@ bool possibleFeatureLayer(OGRLayer& layer, std::string_view name) {
 } // namespace
 
 void appendChartFeatures(GDALDataset& dataset, OGRCoordinateTransformation& projection,
-                         Mesh& mesh, double gridMeters, double elevationOffsetMeters) {
+                         Mesh& mesh, double gridMeters, double elevationOffsetMeters, std::stop_token stop) {
     const ChartDatums datums(dataset, projection, elevationOffsetMeters);
     const ChartWater water(dataset);
     for (int i = 0; i < dataset.GetLayerCount(); ++i) {
@@ -395,6 +395,9 @@ void appendChartFeatures(GDALDataset& dataset, OGRCoordinateTransformation& proj
         layer->ResetReading();
         CPLErrorReset();
         while (auto feature = Feature(layer->GetNextFeature(), &OGRFeature::DestroyFeature)) {
+            if (stop.stop_requested()) {
+                throw std::runtime_error("Terrain preparation stopped");
+            }
             const auto* geometry = feature->GetGeometryRef();
             if (!geometry || geometry->IsEmpty()) {
                 continue;

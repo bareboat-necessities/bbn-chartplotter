@@ -64,6 +64,7 @@ struct Sounding {
     std::uint32_t vertical_quality{};
     std::uint32_t vertical_technique{};
     std::uint32_t status{};
+    std::uint8_t horizontal_quality{}; // QUAPOS; zero when unknown.
 };
 
 struct FeatureInfo {

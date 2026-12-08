@@ -247,11 +247,16 @@ function ChartViewerRun(rule, feature, context, colocatedText, dateHighlight)
     return output
 end
 
-function ChartViewerSounding(depth, context, quality, technique, status)
+function ChartViewerSounding(depth, scale, context, quality, technique, status, horizontal)
     local sounding = setmetatable({Code = contains(quality, {5}) and 'DepthNoBottomFound' or 'Sounding',
         qualityOfVerticalMeasurement = quality, techniqueOfVerticalMeasurement = technique, status = status},
         {__index = pointMethods})
-    return SNDFRM04(sounding, nil, context, nil, CreateScaledDecimal(depth, 1))
+    local spatial
+    if horizontal then
+        sounding._spatialQuality = {qualityOfHorizontalMeasurement = horizontal}
+        spatial = spatialAssociation(sounding)
+    end
+    return SNDFRM04(sounding, nil, context, spatial, CreateScaledDecimal(depth, scale))
 end
 
 function ChartViewerSector(feature, first, last, orientation)
@@ -999,9 +1004,15 @@ void push_feature(lua_State* state, const EncPoint& point, const char* rule, std
             push_vertical_clearance(state, point, "VERCLR");
             lua_setfield(state, feature, "verticalClearanceFixed");
         }
-    } else if (point.acronym == "PIPOHD" && number<double>(get(point, "VERCLR"))) {
-        push_vertical_clearance(state, point, "VERCLR");
-        lua_setfield(state, feature, "verticalClearanceFixed");
+    } else if (point.acronym == "CBLOHD" || point.acronym == "PIPOHD") {
+        if (number<double>(get(point, "VERCLR"))) {
+            push_vertical_clearance(state, point, "VERCLR");
+            lua_setfield(state, feature, "verticalClearanceFixed");
+        }
+        if (point.acronym == "CBLOHD" && number<double>(get(point, "VERCSA"))) {
+            push_vertical_clearance(state, point, "VERCSA");
+            lua_setfield(state, feature, "verticalClearanceSafe");
+        }
     }
     if (topmark) {
         lua_createtable(state, 0, 1);
@@ -1225,8 +1236,9 @@ public:
         }
         // The rule depends only on these values and the context, and a cell
         // repeats them many times, so each distinct sounding runs Lua once.
-        const SoundingKey key{std::llround(static_cast<double>(depth) * 10.0), sounding.vertical_quality,
-                              techniques, sounding.status};
+        // Millimetres hold every decimal an S-57 sounding factor encodes.
+        const SoundingKey key{std::llround(static_cast<double>(depth) * 1000.0), sounding.vertical_quality,
+                              techniques, sounding.status, sounding.horizontal_quality};
         auto found = soundings_.find(key);
         if (found == soundings_.end()) {
             found = soundings_.emplace(key, evaluate_sounding(key)).first;
@@ -1238,17 +1250,18 @@ public:
 
 private:
     struct SoundingKey {
-        long long depth;
+        long long depth; // Millimetres.
         std::uint32_t quality;
         std::uint32_t techniques;
         std::uint32_t status;
+        std::uint8_t horizontal;
 
         bool operator==(const SoundingKey&) const = default;
     };
     struct SoundingKeyHash {
         std::size_t operator()(const SoundingKey& key) const {
             auto hash = std::hash<long long>{}(key.depth);
-            for (const auto value : {key.quality, key.techniques, key.status}) {
+            for (const auto value : {key.quality, key.techniques, key.status, std::uint32_t{key.horizontal}}) {
                 hash = hash * 1'000'003U ^ value;
             }
             return hash;
@@ -1262,13 +1275,27 @@ private:
     SoundingSymbols evaluate_sounding(const SoundingKey& key) {
         auto* state = state_.get();
         const LuaStack frame(state);
+        // The rule formats the depth itself. Give it the source decimals, and
+        // at least the tenths it shows.
+        auto depth = key.depth;
+        int scale = 3;
+        while (scale > 1 && depth % 10 == 0) {
+            depth /= 10;
+            --scale;
+        }
         lua_getglobal(state, "ChartViewerSounding");
-        lua_pushinteger(state, key.depth);
+        lua_pushinteger(state, depth);
+        lua_pushinteger(state, scale);
         lua_rawgeti(state, LUA_REGISTRYINDEX, context_);
         push_list_mask(state, key.quality);
         push_list_mask(state, key.techniques);
         push_list_mask(state, key.status);
-        call(state, 5, 2);
+        if (key.horizontal) {
+            lua_pushinteger(state, key.horizontal);
+        } else {
+            lua_pushnil(state);
+        }
+        call(state, 7, 2);
         SoundingSymbols result;
         result.offset = static_cast<float>(lua_tonumber(state, -1));
         lua_pop(state, 1);
