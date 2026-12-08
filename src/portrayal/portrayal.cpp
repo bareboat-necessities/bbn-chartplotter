@@ -401,8 +401,6 @@ void append_u32(Bytes& output, std::uint32_t value) {
     }
 }
 
-// The layout digest covers the cache version and the symbol records, which
-// do not depend on the palette.
 std::string layout_digest(std::span<const std::uint8_t> records) {
     Bytes layout(portrayal_cache_version.begin(), portrayal_cache_version.end());
     layout.insert(layout.end(), records.begin(), records.end());
@@ -433,7 +431,6 @@ void save_atlas(const std::filesystem::path& path, PortrayalAtlas& atlas) {
         }
     }
     atlas.layout_digest = layout_digest(std::span(output).subspan(records));
-    // The pixels are mostly transparent, so they compress to a few percent.
     const auto pixels = zstdCompress(atlas.image.rgba);
     append_u32(output, static_cast<std::uint32_t>(pixels.size()));
     output.insert(output.end(), pixels.begin(), pixels.end());

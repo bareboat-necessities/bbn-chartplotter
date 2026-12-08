@@ -25,8 +25,6 @@ namespace {
 namespace fs = std::filesystem;
 
 // Advance the little-endian format signature whenever this layout changes.
-// Version 5 stores the chart as one zstd frame, with each tile's distinct
-// vertices listed once and plain solid vertices reduced to position and colour.
 // Version 4 has the layout of version 3 with an XXH64 trailer instead of CRC-32.
 constexpr std::array<char, 8> compactMagic{'E', 'N', 'C', 'M', 'E', 'S', 'H', '5'};
 constexpr std::array<char, 8> cacheMagic{'E', 'N', 'C', 'M', 'E', 'S', 'H', '4'};
@@ -68,7 +66,6 @@ struct ReliefRangeHeader {
 };
 static_assert(sizeof(ReliefRangeHeader) == 12);
 
-// Reads the earlier formats from a file already in memory.
 class Reader {
 public:
     explicit Reader(std::span<const std::uint8_t> bytes) : bytes_(bytes) {
@@ -259,8 +256,7 @@ struct CompactTileHeader {
 };
 static_assert(sizeof(CompactTileHeader) == 72);
 
-// Most chart vertices are untextured map geometry: no offset, no atlas
-// coordinates and no scale. Only their position and colour are stored.
+// Untextured vertices: only position and colour are stored.
 bool plainSolid(const Vertex& vertex) {
     return std::bit_cast<std::uint32_t>(vertex.offsetX) == 0 && std::bit_cast<std::uint32_t>(vertex.offsetY) == 0 &&
            std::bit_cast<std::uint32_t>(vertex.u) == std::bit_cast<std::uint32_t>(-1.0F) &&
@@ -380,7 +376,6 @@ void encodeTile(Payload& payload, const Tile& geometry) {
                                   static_cast<std::uint32_t>(geometry.vertices.size()), geometry.order,
                                   geometry.maxMetersPerPixel, plainCount, static_cast<std::uint32_t>(full.size()),
                                   static_cast<std::uint32_t>(geometry.reliefRanges.size())});
-    // Coordinates and colours in separate runs compress better than whole vertices.
     payload.putAll(xs);
     payload.putAll(ys);
     payload.putAll(colors);
@@ -519,7 +514,6 @@ std::span<const std::uint8_t> asBytes(const T& value) {
 } // namespace
 
 Chart readCache(const fs::path& path) {
-    // One read brings in the whole file; the earlier formats are parsed from memory too.
     const auto bytes = readWholeFile(path, maxCacheBytes);
     if (bytes.size() >= compactMagic.size() &&
         std::memcmp(bytes.data(), compactMagic.data(), compactMagic.size()) == 0) {

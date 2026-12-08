@@ -99,7 +99,6 @@ void markCacheEntryUsed(const fs::path& path) {
     const auto modified = std::chrono::seconds(info.st_mtim.tv_sec);
     const auto now = std::chrono::system_clock::now().time_since_epoch();
     if (now - modified < std::chrono::hours(24)) return;
-    // Failure only means the entry may be pruned and rebuilt sooner.
     ::utimensat(AT_FDCWD, path.c_str(), nullptr, 0);
 }
 

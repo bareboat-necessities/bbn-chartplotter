@@ -960,7 +960,6 @@ ReliefMesh prepareReliefMesh(Bounds tile, std::span<const ReliefRaster> rasters,
 
 namespace {
 
-// Version 2 stores the mesh as one zstd frame; version 1 stored it uncompressed.
 constexpr std::array<char, 8> reliefMeshMagic{'R', 'E', 'L', 'M', 'E', 'S', 'H', '2'};
 constexpr std::array<char, 8> uncompressedMagic{'R', 'E', 'L', 'M', 'E', 'S', 'H', '1'};
 constexpr std::uint64_t maxReliefMeshBytes = 256ULL << 20;

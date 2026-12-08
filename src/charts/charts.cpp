@@ -69,9 +69,7 @@ private:
     fs::path path_;
 };
 
-// An exclusive lock on a file beside the cache entry it guards. Cache pruning
-// removes the files of entries that no longer exist while holding the lock,
-// so a lock taken on a file that was meanwhile unlinked is taken again.
+// Retaken if pruning unlinked the lock file meanwhile.
 class CacheLock {
 public:
     explicit CacheLock(const fs::path& file, std::stop_token stop) {
@@ -524,7 +522,6 @@ void rememberDigest(const std::string& identity, const std::string& digest, cons
         publishFile(storedDigest(cacheDirectory, identity),
                     {std::span(reinterpret_cast<const std::uint8_t*>(line.data()), line.size())});
     } catch (const std::exception&) {
-        // The stored digest only saves hashing the source again on a later run.
     }
 }
 
@@ -563,9 +560,6 @@ std::string fingerprint(const std::vector<fs::path>& paths, std::stop_token stop
     return digest;
 }
 
-// A rename changes a file's identity but not its digest, which includes only
-// its name, size and contents. Record the digest under the new identity, so
-// a committed download is not hashed again on the next start.
 void renamedSource(const fs::path& from, const fs::path& to, const std::string& digest,
                    const fs::path& cacheDirectory) {
     if (from.filename() != to.filename()) return;
@@ -576,8 +570,6 @@ bool simplifiedSymbols(const NativePortrayalOptions& portrayal) {
     return portrayal.simplified_symbols.value_or(false);
 }
 
-// The palette is not part of the key: meshes carry token colors, which
-// ChartCompiler::display() resolves for the palette in use.
 std::string portrayalKey(const NativePortrayalOptions& portrayal, std::string_view layoutDigest,
                          std::stop_token stop) {
     std::ostringstream key;
@@ -735,7 +727,6 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
                 return std::move(*cached);
             }
         }
-        // GDAL reads the cell and its updates from the ZIP in place.
         const auto paths = listEncArchiveCells(zip, stop);
         const auto base = std::ranges::find_if(paths, [&](const fs::path& path) {
             return path.stem() == cell;
@@ -797,7 +788,7 @@ std::vector<Chart> loadLocalArchive(const fs::path& source, const ChartCompiler&
             result.push_back(std::move(*cached));
         }
         if (result.size() == count) {
-            // Pruning treats an exchange set's meshes as one entry, aged by its directory.
+            // Pruning ages an exchange set by its directory.
             markCacheEntryUsed(group);
             return result;
         }
@@ -806,7 +797,6 @@ std::vector<Chart> loadLocalArchive(const fs::path& source, const ChartCompiler&
     const TemporaryDirectory temporary(meshes);
     const auto assembled = temporary.path() / "ready";
     fs::create_directory(assembled);
-    // GDAL reads each cell from the exchange set in place, in sorted member order.
     const auto paths = listEncArchiveCells(source, stop);
     // Cells finish in any order; keep the archive's order for the manifest.
     std::vector<std::optional<Chart>> prepared(paths.size());

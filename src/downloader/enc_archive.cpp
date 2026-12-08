@@ -31,8 +31,6 @@ ZipReader openZip(const fs::path& zip) {
         throw std::runtime_error("ENC exchange set must be a regular ZIP file no larger than 1 GiB: " + zip.string());
     }
     ZipReader reader(archive_read_new(), archive_read_free);
-    // The seekable reader takes member headers from the central directory,
-    // so listing an archive does not read through its compressed data.
     if (!reader || archive_read_support_format_zip_seekable(reader.get()) != ARCHIVE_OK) {
         throw std::runtime_error("Cannot initialize ENC ZIP reader");
     }
@@ -94,8 +92,6 @@ void validateNoaaCellArchive(const fs::path& zip, const std::string& id, std::st
 std::vector<fs::path> listEncArchiveCells(const fs::path& zip, std::stop_token stop, std::uint64_t expandedLimit) {
     const auto reader = openZip(zip);
     const auto limit = std::min(expandedLimit, maxExpandedBytes);
-    // GDAL names a member of a ZIP as /vsizip/{archive}/member; the braces
-    // keep an archive path that contains ".zip" unambiguous.
     const auto archive = "/vsizip/{" + fs::absolute(zip).lexically_normal().string() + "}";
     std::set<fs::path> members;
     std::vector<fs::path> cells;
@@ -120,7 +116,6 @@ std::vector<fs::path> listEncArchiveCells(const fs::path& zip, std::stop_token s
         if (relative.empty() || type != AE_IFREG || !members.insert(relative).second) {
             throw std::runtime_error("Invalid or duplicate ENC ZIP entry: " + relative.string());
         }
-        // The expanded size limit still bounds what GDAL may read from the archive.
         const auto declaredSize = archive_entry_size(entry);
         if (declaredSize < 0 || static_cast<std::uint64_t>(declaredSize) > limit - expandedBytes) {
             throw std::runtime_error("ENC ZIP exceeds the extraction limit of " + std::to_string(limit) + " bytes");

@@ -8,8 +8,7 @@ namespace chart {
 namespace {
 
 constexpr std::uint32_t rgb_mask = 0x00ff'ffffU;
-// Token colors have red 1 and green 2; blue numbers the token in name order.
-// No palette or built-in portrayal color uses these near-black values.
+// Token colors: red 1, green 2, blue is the token's index in name order.
 constexpr std::uint32_t token_mask = 0x0000'ffffU;
 constexpr std::uint32_t token_marker = rgba(1, 2, 0, 0);
 
@@ -70,7 +69,6 @@ PaletteColors PaletteColors::tokens(std::string_view day_stylesheet) {
     std::size_t index = 0;
     for (const auto& entry : day) tokens.emplace(entry.first, token_color(index++));
     PaletteColors result(day, std::move(tokens));
-    // Token colors are never resolved through themselves.
     result.by_token_.clear();
     return result;
 }
@@ -89,7 +87,6 @@ PaletteColors::PaletteColors(const NamedColors& day, NamedColors selected) : nam
     for (const auto* token : {"CHBLK", "DEPCN", "DEPDW", "LANDA", "LANDF"}) {
         from_day_[day.at(token) & rgb_mask] = named_.at(token) & rgb_mask;
     }
-    // Both tables have the same names, so the indices of tokens() match.
     by_token_.reserve(named_.size());
     for (const auto& entry : named_) by_token_.push_back(entry.second & rgb_mask);
 }

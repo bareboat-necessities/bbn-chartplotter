@@ -326,14 +326,11 @@ void testCache(const fs::path& path) {
     fs::resize_file(path, fs::file_size(path) - 1);
     expect(rejects(), "Accepted truncated mesh");
 
-    // Failed writes and replacements leave no staged files beside the mesh.
     for (const auto& entry : fs::directory_iterator(path.parent_path())) {
         expect(entry.path() == path, "A cache write left a staged file behind");
     }
 }
 
-// Version 5 lists each tile's distinct vertices once. Triangles that share
-// corners, as filled areas do, must still come back exactly as written.
 void testCompactCache(const fs::path& path) {
     std::vector<chart::Vertex> vertices;
     for (int row = 0; row < 200; ++row) {
@@ -368,7 +365,6 @@ void testCompactCache(const fs::path& path) {
            restored.tiles.front().reliefRanges.front().vertexCount == 240000, "Relief ranges changed");
 }
 
-// Caches from earlier releases are still read after an upgrade.
 void testLegacyCache(const fs::path& path) {
     std::vector<std::uint8_t> bytes;
     const auto put = [&](const void* data, std::size_t size) {

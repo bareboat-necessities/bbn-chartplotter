@@ -687,7 +687,6 @@ void testBusyEncRelief(const std::filesystem::path& cache, const std::filesystem
         if (!prepared || update->meshes.empty()) {
             throw std::runtime_error("A cached ENC did not provide any relief while the chart queue was busy");
         }
-        // The cached snapshot reads its observations only when they are first used.
         const auto* detail = &prepared->observations();
         if (detail->landWkb.empty()) throw std::runtime_error("The cached ENC did not retain its LNDARE geometry");
         OGRGeometry* decoded = nullptr;

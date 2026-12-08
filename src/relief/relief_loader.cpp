@@ -818,8 +818,6 @@ private:
         for (std::size_t cell = 0; cell < input.enc.size(); ++cell) {
             if (stop.stop_requested()) return {};
             const auto& [resolution, prepared] = input.enc[cell];
-            // A stored mesh for these inputs would have been used instead; only
-            // a new mesh reads the cell's observations from the cache.
             const auto& data = prepared->observations();
             if (cell == 0 || resolution != input.enc[cell - 1].resolution) finerCount = coverage.size();
             const auto finer = std::span(coverage).first(finerCount);

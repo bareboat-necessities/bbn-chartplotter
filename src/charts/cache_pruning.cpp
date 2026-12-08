@@ -26,7 +26,6 @@ constexpr std::size_t activeDays = 30;
 constexpr auto leftoverAge = std::chrono::hours(24);
 constexpr auto activityName = ".cache-activity";
 
-// Staging names used while cache entries and downloads are prepared.
 constexpr std::array leftoverPrefixes{std::string_view(stagedFilePrefix), std::string_view(".staging-"),
                                       std::string_view(".enc-"), std::string_view(".catalogue-"),
                                       std::string_view(".catalog-"), std::string_view(".noaa-raster-")};
@@ -47,7 +46,7 @@ bool leftoverName(std::string_view name) {
            std::ranges::any_of(leftoverPrefixes, [&](std::string_view prefix) { return name.starts_with(prefix); });
 }
 
-// A NOAA mesh is named noaa-CELL-DIGEST.mesh, with the SHA-256 of its ZIP.
+// noaa-CELL-DIGEST.mesh
 std::optional<std::string> noaaCell(std::string_view name) {
     constexpr std::string_view prefix = "noaa-", suffix = ".mesh";
     constexpr std::size_t digest = 64;
@@ -74,7 +73,6 @@ public:
             if (!time || leftover(name, *time, entry)) continue;
             std::error_code error;
             if (fs::is_directory(fs::symlink_status(entry, error))) {
-                // An exchange set's meshes form one group, published together.
                 if (name.starts_with("archive-")) {
                     if (unused(*time)) remove(entry);
                 } else {
@@ -91,7 +89,7 @@ public:
                 locks.push_back(entry);
             }
         }
-        // A cell's newest mesh belongs to its current ZIP; the others belong to replaced editions.
+        // Keep only each cell's newest edition.
         for (auto& [cell, meshes] : editions) {
             std::ranges::sort(meshes);
             meshes.pop_back();
@@ -100,7 +98,6 @@ public:
         for (const auto& lock : locks) orphanedLock(lock);
     }
 
-    // Removes entries that were not used recently from a flat cache directory.
     void entriesOf(const fs::path& directory, bool (*managed)(std::string_view) = nullptr) {
         for (const auto& entry : entries(directory)) {
             const auto name = entry.filename().string();
@@ -110,7 +107,6 @@ public:
         }
     }
 
-    // Downloads stay; only staging leftovers and the locks of missing files go.
     void downloads(const fs::path& directory) {
         for (const auto& entry : entries(directory)) {
             const auto name = entry.filename().string();
@@ -167,8 +163,7 @@ private:
         }
     }
 
-    // Takes the lock before removing its file, so no holder loses it. A
-    // process that opened the file just before is told by CacheLock to retry.
+    // CacheLock retries when it finds its lock file unlinked.
     void orphanedLock(const fs::path& lock) {
         auto target = lock;
         target.replace_extension();
@@ -224,8 +219,7 @@ CachePruneResult pruneCache(const fs::path& cacheDirectory, Clock::time_point no
     if (days.size() > activeDays) days.erase(days.begin(), days.end() - activeDays);
     writeActivity(activity, days);
 
-    // Entries are marked at most once a day when used, so allow a day before
-    // the earliest of the last 30 days of use.
+    // Uses are marked at most once a day.
     std::optional<Clock::time_point> unusedBefore;
     if (days.size() == activeDays) {
         unusedBefore = Clock::time_point(std::chrono::days(days.front()) - std::chrono::days(1));

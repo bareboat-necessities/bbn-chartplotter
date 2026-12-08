@@ -76,7 +76,7 @@ target_link_libraries(chart-data PRIVATE PkgConfig::CHART_DATA PkgConfig::CATALO
 
 # Bump the mesh generation when the stored format, projection or portrayal changes.
 # The suffix names the chart-experiment2 revision the portrayal engine was taken
-# from. Generation 3 stores palette token colors, so one mesh serves every palette.
+# from.
 set(CACHE_VERSION "s57-catalogue-3-6903c1394c865ce932f063c7910ad3a4119e151c")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
 # Bump the relief mesh generation when relief sampling or meshing changes.

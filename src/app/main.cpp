@@ -80,8 +80,7 @@ constexpr std::string_view usage =
     "--catalogue uses a local copy of the pinned IHO portrayal ZIP.\n"
     "--prepare-catalogue downloads the IHO catalogue if needed, compiles its rules and\n"
     "  builds every palette's symbol atlas, then exits. Later runs need no network for portrayal.\n"
-    "--prune-cache removes prepared data that the last 30 days of use did not need, then exits.\n"
-    "  The first run each day does this automatically. Downloaded charts are kept.\n"
+    "--prune-cache removes cached data unused in the last 30 days of use, then exits.\n"
     "--offline uses downloaded charts and local inputs without network access.\n"
     "--prepare-only builds the cache without opening a window.\n"
     "--snapshot writes a PNG of the rendered Vulkan frame after chart preparation and exits.\n"
@@ -1159,7 +1158,6 @@ void reportPruned(const chart::CachePruneResult& pruned) {
     std::clog << message.str();
 }
 
-// Pruning only frees space, so a failure never stops the chartplotter.
 void pruneDaily(const std::filesystem::path& cacheDirectory) {
     try {
         if (const auto pruned = chart::pruneCacheOncePerDay(cacheDirectory); pruned && pruned->entries > 0) {

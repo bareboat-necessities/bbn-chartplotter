@@ -387,7 +387,7 @@ struct CatalogueCompiler::Impl {
           pixels(std::make_shared<const SymbolAtlas>(SymbolAtlas{
               std::move(engine.image.rgba), engine.image.width, engine.image.height, engine.colors.color("NODTA")})),
           display(engine.colors) {
-        // Portray with token colors. The displayed palette is applied when a chart is loaded.
+        // Compile with token colors; resolveColors() applies the palette.
         if (!engine.prepared) throw std::runtime_error("The IHO portrayal atlas has no prepared catalogue");
         const auto& day = engine.prepared->stylesheets.at(std::string(palette_name(ChartPalette::day)));
         engine.colors = PaletteColors::tokens(day);

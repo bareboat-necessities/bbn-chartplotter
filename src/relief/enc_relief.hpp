@@ -9,8 +9,7 @@
 
 namespace chart {
 
-// Charted observations of one cell, in the same local copy of Web Mercator
-// as its relief rasters.
+// In the same local copy of Web Mercator as the relief rasters.
 struct EncReliefObservations {
     std::vector<ReliefControl> controls;
     std::vector<ReliefContourSegment> shorelines;
@@ -25,11 +24,10 @@ struct EncReliefObservations {
 class EncReliefData {
 public:
     explicit EncReliefData(EncReliefObservations observations = {});
-    // Observations in a prepared cache file are read only when first used, so
-    // a relief mesh already stored for the same snapshot never needs them.
+    // Observations are read from the file on first use.
     static EncReliefData stored(std::filesystem::path file);
 
-    // Throws std::runtime_error if stored observations can no longer be read.
+    // Throws std::runtime_error if stored observations cannot be read.
     [[nodiscard]] const EncReliefObservations& observations() const;
 
     std::vector<ReliefRaster> rasters;

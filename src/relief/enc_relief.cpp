@@ -498,9 +498,6 @@ bool validPosition(Point point) {
     return std::abs(point.x) <= worldWidth * 2 && std::abs(point.y) <= worldWidth;
 }
 
-// The header names the record counts and whether a depth raster accompanies
-// the observations. Version 7 compresses the records into one zstd frame
-// with an XXH64 trailer; version 6 stores them uncompressed.
 struct ObservationsHeader {
     std::array<char, 8> magic;
     std::uint8_t hasDepth;
@@ -618,8 +615,7 @@ EncReliefObservations readObservations(const fs::path& file) {
     return result;
 }
 
-// Reads only the header, so a stored relief mesh can be matched to this
-// snapshot without loading its observations.
+// Reads only the header; observations load on first use.
 std::optional<EncReliefData> probeCache(const fs::path& bundle) {
     const auto file = bundle / "observations";
     std::array<std::uint8_t, headerBytes> bytes{};
@@ -687,8 +683,6 @@ bool saveObservations(const fs::path& bundle, const EncReliefObservations& data,
     return true;
 }
 
-// Returns the path GDAL opens for the cell, with its updates beside it.
-// Archive members are read in place through /vsizip/ rather than extracted.
 fs::path prepareSource(const fs::path& privateDirectory, std::string_view name, const EncSource& source,
                        const std::vector<fs::path>& files, bool loose, std::stop_token stop) {
     if (loose) {
@@ -734,7 +728,6 @@ const EncReliefObservations& EncReliefData::observations() const {
         try {
             source_->observations = readObservations(source_->file);
         } catch (const std::exception& error) {
-            // Prepare the snapshot again on the next run instead of failing every time.
             std::error_code ignored;
             fs::remove_all(source_->file.parent_path(), ignored);
             throw std::runtime_error("Stored ENC relief observations are damaged: " + std::string(error.what()));

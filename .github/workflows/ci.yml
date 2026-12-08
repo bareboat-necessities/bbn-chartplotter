@@ -111,8 +111,7 @@ jobs:
             printf '%s\n' 'The offline run rebuilt the prepared chart.' >&2
             exit 1
           fi
-          # The prepared bundle and atlases portray another palette without the catalogue ZIP,
-          # and the prepared mesh serves every palette.
+          # The prepared bundle and atlases portray another palette without the catalogue ZIP.
           mv "$cache/portrayal/Signed101_PC_2.1.0.zip" "$work_dir/catalogue.zip"
           env -u DISPLAY -u WAYLAND_DISPLAY "$plotter" \
             --offline --palette night --cell US5BOSCD --cache-dir "$cache" --prepare-only 2>&1 | tee "$work_dir/night.log"

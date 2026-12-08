@@ -40,7 +40,6 @@ struct PortrayalAtlas {
     // files and compiled rules, so portrayal never reopens the ZIP.
     std::shared_ptr<const PreparedCatalogue> prepared;
     std::string digest;
-    // Identifies the symbol layout alone, which every palette shares.
     std::string layout_digest;
     bool cache_hit{};
     ChartPalette palette{ChartPalette::day};
@@ -63,8 +62,6 @@ PortrayalAtlas load_portrayal_atlas(const std::filesystem::path& cache_directory
                                     const std::filesystem::path& local_catalogue = {},
                                     bool offline = false, ChartPalette palette = ChartPalette::day);
 
-// True for a file in the portrayal cache directory that this version reads:
-// the catalogue download and the current prepared rules and atlases.
 bool current_portrayal_cache_file(std::string_view name);
 
 // Download and prepare everything portrayal needs, for every palette, so that
