@@ -86,7 +86,7 @@ jobs:
 
       - name: Restore elevation rasters from earlier runs
         id: elevation
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/chartplotter-cache/relief-v1
           key: relief-elevation-${{ github.run_id }}
@@ -102,17 +102,18 @@ jobs:
         run: |
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/chartplotter-xdg"
           elevation="$RUNNER_TEMP/chartplotter-cache/relief-v1"
-          before=$(find "$elevation" -type f 2>/dev/null | wc -l)
+          mkdir -p "$elevation"
+          before=$(find "$elevation" -type f | wc -l)
           xvfb-run -a -s '-screen 0 1400x1000x24 -noreset' python3 tools/render_relief_views.py \
             build/chartplotter "$RUNNER_TEMP/relief-views" --cache-dir "$RUNNER_TEMP/chartplotter-cache"
           cat "$RUNNER_TEMP/relief-views/summary.md" >> "$GITHUB_STEP_SUMMARY"
-          after=$(find "$elevation" -type f 2>/dev/null | wc -l)
+          after=$(find "$elevation" -type f | wc -l)
           echo "Elevation rasters: $before restored, $((after - before)) downloaded"
           if [ "$after" -gt "$before" ]; then echo downloaded=true >> "$GITHUB_OUTPUT"; fi
 
       - name: Keep new elevation rasters for later runs
         if: steps.relief.outputs.downloaded == 'true'
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/chartplotter-cache/relief-v1
           key: ${{ steps.elevation.outputs.cache-primary-key }}
