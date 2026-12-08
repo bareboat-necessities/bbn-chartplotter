@@ -1,0 +1,119 @@
+cmake_minimum_required(VERSION 3.25)
+project(bbn-chartplotter VERSION 0.1.0
+    DESCRIPTION "Vulkan chartplotter for NOAA electronic navigational charts"
+    HOMEPAGE_URL "https://github.com/bareboat-necessities/bbn-chartplotter"
+    LANGUAGES CXX)
+
+# A plain `cmake -B build` should still produce an optimised chartplotter.
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+include(CTest)
+include(GNUInstallDirs)
+find_package(PkgConfig REQUIRED)
+find_package(Vulkan REQUIRED)
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+find_package(Threads REQUIRED)
+find_package(ZLIB REQUIRED)
+find_program(GLSLANG_VALIDATOR glslangValidator REQUIRED)
+pkg_check_modules(CHART_DATA REQUIRED IMPORTED_TARGET
+    gdal>=3.6 geos>=3.10 libcurl>=7.68 libarchive libxml-2.0 cairo libpng)
+pkg_check_modules(SDL REQUIRED IMPORTED_TARGET sdl2>=2.0.18)
+pkg_check_modules(CATALOGUE REQUIRED IMPORTED_TARGET librsvg-2.0 lua5.4)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+add_compile_options(-Wall -Wextra -Wpedantic)
+
+set(SHADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
+foreach(SHADER chart.vert chart.frag raster.vert raster.frag relief.vert relief.frag)
+    string(REPLACE "." "_" SYMBOL "${SHADER}")
+    set(SPV "${SHADER_DIR}/${SHADER}.spv")
+    set(HEADER "${SHADER_DIR}/${SYMBOL}_spv.hpp")
+    set(INPUT "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER}")
+    add_custom_command(
+        OUTPUT "${HEADER}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${SHADER_DIR}"
+        COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.0 -o "${SPV}" "${INPUT}"
+        COMMAND "${CMAKE_COMMAND}" "-DINPUT=${SPV}" "-DOUTPUT=${HEADER}"
+            "-DSYMBOL=${SYMBOL}_spv" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spirv.cmake"
+        DEPENDS "${INPUT}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spirv.cmake"
+        BYPRODUCTS "${SPV}"
+        VERBATIM)
+    list(APPEND SHADER_HEADERS "${HEADER}")
+endforeach()
+
+# S-101 portrayal engine: reads S-57 cells and runs the IHO catalogue's rules.
+set(PORTRAYAL_SOURCES
+    src/portrayal/chart1_instructions.cpp src/portrayal/chart1_patterns.cpp src/portrayal/download.cpp
+    src/portrayal/enc.cpp src/portrayal/feature_info.cpp src/portrayal/palette.cpp
+    src/portrayal/point_portrayal.cpp src/portrayal/portrayal.cpp src/portrayal/portrayal_dates.cpp
+    src/portrayal/safety_edges.cpp)
+# Terrain sampling: elevation rasters and ENC soundings, contours and land areas.
+set(TERRAIN_SOURCES
+    src/terrain/elevation_raster.cpp src/terrain/enc_features.cpp src/terrain/terrain.cpp)
+
+add_library(chart-data STATIC
+    ${PORTRAYAL_SOURCES}
+    ${TERRAIN_SOURCES}
+    src/core/navigation.cpp
+    src/util/gdal_registration.cpp src/util/png_snapshot.cpp src/util/preparation_pool.cpp
+    src/noaa/noaa.cpp src/noaa/noaa_catalog.cpp src/noaa/noaa_raster.cpp
+    src/enc/catalogue.cpp src/enc/enc.cpp src/enc/enc_signals.cpp src/enc/enc_text.cpp
+    src/charts/cache.cpp src/charts/charts.cpp
+    src/relief/enc_relief.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
+    src/relief/relief_mesh.cpp)
+target_include_directories(chart-data PUBLIC src)
+target_link_libraries(chart-data PRIVATE PkgConfig::CHART_DATA PkgConfig::CATALOGUE OpenSSL::Crypto Threads::Threads ZLIB::ZLIB)
+
+# Bump the mesh generation when the stored format, projection or portrayal changes.
+# The suffix names the chart-experiment2 revision the portrayal engine was taken
+# from, so caches prepared by chart-experiment3 remain valid.
+set(CACHE_VERSION "s57-catalogue-2-6903c1394c865ce932f063c7910ad3a4119e151c")
+target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
+# Bump the relief mesh generation when relief sampling or meshing changes.
+# The suffix names the chart-experiment1 revision the terrain sampler was taken from.
+set(RELIEF_MESH_VERSION "relief-mesh-1-489b427865371f9c1820612bcf28a2e395e89482")
+target_compile_definitions(chart-data PRIVATE "RELIEF_MESH_VERSION=\"${RELIEF_MESH_VERSION}\"")
+
+add_library(chart-renderer STATIC src/render/renderer.cpp ${SHADER_HEADERS})
+target_include_directories(chart-renderer PRIVATE "${SHADER_DIR}")
+target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::Vulkan PkgConfig::SDL)
+
+add_executable(chartplotter src/app/main.cpp src/app/background_loader.cpp src/app/noaa_view_loader.cpp)
+target_link_libraries(chartplotter PRIVATE chart-renderer)
+
+install(TARGETS chartplotter RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+
+set(CPACK_GENERATOR DEB)
+set(CPACK_PACKAGE_CONTACT "Bareboat Necessities <mgrouch@users.noreply.github.com>")
+set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
+set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+set(CPACK_DEBIAN_PACKAGE_SECTION science)
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "ca-certificates, fonts-dejavu-core")
+set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "mesa-vulkan-drivers")
+include(CPack)
+
+if(BUILD_TESTING)
+    add_executable(chart-tests tests/chart_tests.cpp)
+    target_link_libraries(chart-tests PRIVATE chart-data)
+    add_test(NAME chart-tests COMMAND chart-tests)
+    add_executable(enc-signals-tests tests/enc_signals_tests.cpp)
+    target_link_libraries(enc-signals-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    add_test(NAME enc-signals-tests COMMAND enc-signals-tests)
+    add_executable(enc-features-tests tests/enc_features_tests.cpp)
+    target_link_libraries(enc-features-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    add_test(NAME enc-features-tests COMMAND enc-features-tests)
+    add_executable(relief-tests tests/relief_tests.cpp)
+    target_link_libraries(relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    add_test(NAME relief-tests COMMAND relief-tests)
+    add_executable(relief-render-tests tests/relief_render_tests.cpp)
+    target_link_libraries(relief-render-tests PRIVATE chart-renderer)
+    add_executable(preparation-pool-tests tests/preparation_pool_tests.cpp)
+    target_link_libraries(preparation-pool-tests PRIVATE chart-data Threads::Threads)
+    add_test(NAME preparation-pool-tests COMMAND preparation-pool-tests)
+    set_tests_properties(preparation-pool-tests PROPERTIES TIMEOUT 15)
+endif()
