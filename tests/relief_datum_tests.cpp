@@ -26,6 +26,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <numbers>
@@ -574,6 +575,8 @@ struct FakeVdatum {
     std::vector<std::string> urls;
     std::mutex mutex;
     std::atomic<bool> unreachable{};
+    // Points east of this longitude fail as if VDatum could not be reached.
+    std::atomic<double> unreachableEastOf{std::numeric_limits<double>::infinity()};
     std::chrono::milliseconds delay{};
     std::atomic<int> inFlight{};
     std::atomic<int> peak{};
@@ -610,6 +613,7 @@ struct FakeVdatum {
                     value("t_v_frame") == "NAVD88" && value("t_h_frame") == "NAD83_2011" && value("s_z") == "0",
                 "A VDatum request named the wrong region or target: " + url);
         const double longitude = std::stod(value("s_x")), latitude = std::stod(value("s_y"));
+        if (longitude > unreachableEastOf) throw std::runtime_error("VDatum is unreachable here");
         if (value("s_v_frame") == "EGM2008") {
             require(value("s_h_frame") == "WGS84_G1674" && value("s_v_geoid") == "egm2008",
                     "An EGM2008 request named the wrong frame: " + url);
@@ -788,10 +792,13 @@ struct Run {
 };
 
 // Requests the tile pair and collects updates until one is ready.
+// Centred `east` pixels east of the edge between the two fixture tiles; the
+// tile nearer the centre comes first.
 Run collect(chart::ReliefLoader& loader, std::counting_semaphore<1024>& available,
-            const std::function<void()>& started = {}) {
+            const std::function<void()>& started = {}, double east = 0) {
     const auto west = chart::reliefTileBounds({fixtureZoom, 309, 378});
-    const chart::View view{{west.east, west.center().y}, chart::worldWidth / (1 << fixtureZoom) / 512, 0, 80};
+    const double scale = chart::worldWidth / (1 << fixtureZoom) / 512;
+    const chart::View view{{west.east + east * scale, west.center().y}, scale, 0, 80};
     loader.requestViewport(view, {40, 20}, chart::Activity::idle, true);
     if (started) started();
     Run run;
@@ -967,6 +974,31 @@ void testVdatumLoader(const std::filesystem::path& cache) {
                 recovered = update->ready && update->meshes.size() == 2 && update->datum.unavailable.empty();
             } else {
                 require(available.try_acquire_until(deadline), "Tiles did not ask VDatum again after it recovered");
+            }
+        }
+    }
+    {
+        // VDatum keeps failing for the eastern tile alone, which needs the
+        // node at 70.5° W and comes first: the western tile still recovers.
+        const auto stuck = cache / "stuck";
+        writeTiles(stuck);
+        FakeVdatum vdatum;
+        vdatum.unreachable = true;
+        std::counting_semaphore<1024> available{0};
+        chart::ReliefLoader loader(pool, stuck, false, true, 0, [&] { available.release(); },
+                                   {{}, vdatum.transport(), 8, std::chrono::milliseconds(20)});
+        const auto run = collect(loader, available, {}, 10);
+        require(run.last.meshes.size() == 2 && run.last.datum.omitted == 2,
+                "Relief did not go ahead without an unreachable VDatum");
+        vdatum.unreachableEastOf = -70.75;
+        vdatum.unreachable = false;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+        for (bool recovered = false; !recovered;) {
+            if (auto update = loader.take()) {
+                recovered = update->ready && update->meshes.size() == 2 && update->datum.omitted == 1;
+            } else {
+                require(available.try_acquire_until(deadline),
+                        "A tile that VDatum keeps failing held back another that it serves");
             }
         }
     }

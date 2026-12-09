@@ -746,6 +746,8 @@ private:
         bool tidal{};
         // Done without VDatum, which failed: ask again after the retry delay.
         bool retry{};
+        // When VDatum was last asked for this tile.
+        std::chrono::steady_clock::time_point asked{};
         std::shared_ptr<const VerticalDatumModel> model;
         std::stop_source stop;
     };
@@ -1047,20 +1049,23 @@ private:
 
     // Datums of the visible tiles and their neighbours at the same zoom.
     // Coarser prefetch tiles ask VDatum only once they are shown. Tiles left
-    // without VDatum ask again once `retrying`.
+    // without VDatum ask again once `retrying`. The tile asked longest ago
+    // goes first, so one that keeps failing does not hold back the others.
     std::shared_ptr<Tile> nextDatum(bool retrying) const {
         for (const auto& tile : ordered_) {
             if (tile->vdatum.phase == Phase::unchecked) return tile;
         }
         const int zoom = visible_.empty() ? -1 : visible_.front().zoom;
+        std::shared_ptr<Tile> next;
         for (const auto& tile : ordered_) {
             const auto& part = tile->vdatum;
             if ((part.phase == Phase::missing || (retrying && part.phase == Phase::done && part.retry)) &&
-                (tile->visible || tile->id.zoom == zoom) && mayDownload(*tile)) {
-                return tile;
+                (tile->visible || tile->id.zoom == zoom) && mayDownload(*tile) &&
+                (!next || part.asked < next->vdatum.asked)) {
+                next = tile;
             }
         }
-        return {};
+        return next;
     }
 
     void loadDatums(std::stop_token shutdown) {
@@ -1085,13 +1090,15 @@ private:
             const auto lattice = datumLattice(*tile);
             part.tidal = lattice.tidal;
             const bool available = !fixedModel_ && VdatumSeparations::covers(lattice);
+            const bool fetching = available && !checking && Clock::now() >= retryAfter;
+            if (fetching) part.asked = Clock::now();
             lock.unlock();
             std::optional<VerticalDatumModel> model;
             bool failed = false;
             try {
                 if (available && checking) {
                     model = separations_.stored(lattice);
-                } else if (available && Clock::now() >= retryAfter) {
+                } else if (fetching) {
                     model = separations_.fetch(lattice, token);
                 } else {
                     // VDatum failed moments ago: go ahead without it for now.
