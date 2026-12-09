@@ -1055,10 +1055,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             // ENC relief takes a while to prepare, so start it as the view
             // tilts toward the relief threshold rather than once it crosses.
             const bool reliefSoon = reliefActive || view.tilt > chart::reliefTiltThreshold - 15.0;
-            if (relief->requestViewport(view, logical, loader.activity(), true,
-                                        reliefSoon ? reliefSources.cells() : std::span<const chart::EncReliefCell>{})) {
-                reliefReady = false;
-            }
+            const bool tilesChanged = reliefSoon
+                ? relief->requestViewport(view, logical, loader.activity(), true, reliefSources)
+                : relief->requestViewport(view, logical, loader.activity(), true);
+            if (tilesChanged) reliefReady = false;
             if (auto update = relief->take()) {
                 if (options.rendering.profile && reliefActive) {
                     const std::chrono::duration<double> since = std::chrono::steady_clock::now() - launched;
@@ -1261,7 +1261,7 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
             const auto started = std::chrono::steady_clock::now();
             chart::relief_profile::reset();
             chart::ReliefLoader relief(preparation, options.sources.cacheDirectory, options.sources.offline, true, 0);
-            relief.requestViewport(view, size, chart::Activity::idle, true, reliefSources.cells());
+            relief.requestViewport(view, size, chart::Activity::idle, true, reliefSources);
             relief.wait();
             const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - started;
             if (auto update = relief.take(); update && !update->meshes.empty()) {

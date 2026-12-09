@@ -132,6 +132,10 @@ public:
     // tiles wait until the chart loader is idle.
     bool requestViewport(View view, Point logicalSize, Activity charts, bool enabled,
                          std::span<const EncReliefCell> encCells = {});
+    // The same with a registry's sources. Until the registry or the visible
+    // tiles change, an update looks only at the sources it last found on them.
+    bool requestViewport(View view, Point logicalSize, Activity charts, bool enabled,
+                         const EncReliefSources& encSources);
     [[nodiscard]] std::optional<ReliefUpdate> take();
     void wait();
     void cancel();

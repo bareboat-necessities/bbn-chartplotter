@@ -568,7 +568,8 @@ public:
         changed_.wait(lock, [&] { return preparing_ == 0; });
     }
 
-    bool request(View view, Point size, Activity charts, bool enabled, std::span<const EncReliefCell> cells) {
+    bool request(View view, Point size, Activity charts, bool enabled, std::span<const EncReliefCell> cells,
+                 std::optional<std::uint64_t> generation) {
         const relief_profile::Scope timer(relief_profile::Stage::viewportUpdate);
         relief_profile::count(relief_profile::Counter::viewportUpdates);
         const auto selection = enabled ? selectReliefTiles(view, size, prefetchNm_) : ReliefSelection{};
@@ -623,14 +624,19 @@ public:
         const auto oldEnc = enc_;
         enc_.clear();
         if (enabled) {
-            std::vector<std::pair<double, const EncReliefCell*>> candidates;
-            relief_profile::count(relief_profile::Counter::sourceScans, cells.size());
-            for (const auto& cell : cells) {
-                if (!cell.bounds.valid() || !std::ranges::any_of(visible_, [&](ReliefTile tile) {
-                    return intersects(cell.bounds, tile);
-                })) continue;
-                candidates.emplace_back(screenDistance(view, cell.bounds), &cell);
+            if (changed || !generation || generation != scan_.generation || cells.data() != scan_.cells ||
+                cells.size() != scan_.count) {
+                relief_profile::count(relief_profile::Counter::sourceScans, cells.size());
+                scan_ = {cells.data(), cells.size(), generation, {}};
+                for (const auto& cell : cells) {
+                    if (cell.bounds.valid() && std::ranges::any_of(visible_, [&](ReliefTile tile) {
+                        return intersects(cell.bounds, tile);
+                    })) scan_.touching.push_back(&cell);
+                }
             }
+            std::vector<std::pair<double, const EncReliefCell*>> candidates;
+            candidates.reserve(scan_.touching.size());
+            for (const auto* cell : scan_.touching) candidates.emplace_back(screenDistance(view, cell->bounds), cell);
             std::ranges::sort(candidates, {}, [](const auto& item) {
                 return std::tuple{item.first, detailRank(*item.second), item.second->source.path,
                                   item.second->source.archiveIndex};
@@ -646,6 +652,8 @@ public:
                 enc_.push_back(found != oldEnc.end() ? *found : std::make_shared<EncPart>(cell));
                 enc_.back()->distance = distance;
             }
+        } else {
+            scan_ = {};
         }
         for (const auto& cell : oldEnc) {
             if (std::ranges::find(enc_, cell) == enc_.end()) cell->stop.request_stop();
@@ -1231,6 +1239,15 @@ private:
     std::map<ReliefTile, std::shared_ptr<Tile>> tiles_;
     std::vector<std::shared_ptr<Tile>> ordered_;
     std::vector<std::shared_ptr<EncPart>> enc_;
+    // The sources that touch the visible tiles. A registry's generation says
+    // when its cells change, so an update that keeps them and the visible
+    // tiles skips the scan over every source it has seen.
+    struct SourceScan {
+        const EncReliefCell* cells{};
+        std::size_t count{};
+        std::optional<std::uint64_t> generation;
+        std::vector<const EncReliefCell*> touching;
+    } scan_;
     std::set<ReliefTile> preparingTiles_;
     std::set<EncReliefKey> preparingCells_;
     std::optional<ReliefUpdate> update_;
@@ -1275,7 +1292,12 @@ ReliefLoader::~ReliefLoader() = default;
 
 bool ReliefLoader::requestViewport(View view, Point logicalSize, Activity charts, bool enabled,
                                    std::span<const EncReliefCell> encCells) {
-    return impl_->request(view, logicalSize, charts, enabled, encCells);
+    return impl_->request(view, logicalSize, charts, enabled, encCells, std::nullopt);
+}
+
+bool ReliefLoader::requestViewport(View view, Point logicalSize, Activity charts, bool enabled,
+                                   const EncReliefSources& encSources) {
+    return impl_->request(view, logicalSize, charts, enabled, encSources.cells(), encSources.generation());
 }
 
 std::optional<ReliefUpdate> ReliefLoader::take() { return impl_->take(); }

@@ -767,6 +767,48 @@ void testEncSoundingDatums() {
 
 } // namespace
 
+// A registry that keeps every ENC seen must not make an unchanged view scan
+// it again: only a new source or new visible tiles do.
+void testSourceScans(const std::filesystem::path& cache) {
+    using Counter = chart::relief_profile::Counter;
+    for (const auto tile : {chart::ReliefTile{fixtureZoom, 309, 378}, chart::ReliefTile{fixtureZoom, 310, 378}}) {
+        writeReliefTile(cache, tile);
+    }
+    const auto distant = [](std::string name, double west) {
+        const auto southwest = chart::mercator(west, 10.0), northeast = chart::mercator(west + 0.1, 10.1);
+        chart::Chart chart;
+        chart.name = std::move(name);
+        chart.bounds = {southwest.x, southwest.y, northeast.x, northeast.y};
+        chart.compilationScale = 22000;
+        chart.usageBand = 5;
+        chart.encSource = chart::EncSource{"/nonexistent/" + chart.name + ".000", {}};
+        return chart;
+    };
+    chart::EncReliefSources sources;
+    for (int i = 0; i < 40; ++i) sources.add(distant("US5TEST" + std::to_string(i), -60.0 + i * 0.2));
+    const auto west = chart::reliefTileBounds({fixtureZoom, 309, 378});
+    const chart::View view{{west.east, west.center().y}, chart::worldWidth / (1 << fixtureZoom) / 512, 0, 80};
+
+    chart::WorkerPool pool(1);
+    chart::ReliefLoader loader(pool, cache, true, true, 0);
+    const auto before = counter(Counter::sourceScans);
+    for (int i = 0; i < 20; ++i) loader.requestViewport(view, {40, 20}, chart::Activity::idle, true, sources);
+    require(counter(Counter::sourceScans) == before + 40, "An unchanged view scanned its registry again");
+    sources.add(distant("US5TESTX", -40.0));
+    loader.requestViewport(view, {40, 20}, chart::Activity::idle, true, sources);
+    loader.requestViewport(view, {40, 20}, chart::Activity::idle, true, sources);
+    require(counter(Counter::sourceScans) == before + 81, "A new registry source was not scanned exactly once");
+    auto moved = view;
+    moved.center.x += 2 * (west.east - west.west);
+    loader.requestViewport(moved, {40, 20}, chart::Activity::idle, true, sources);
+    require(counter(Counter::sourceScans) == before + 122, "New visible tiles did not scan the registry");
+    // Without a registry generation every update scans what it was given.
+    loader.requestViewport(moved, {40, 20}, chart::Activity::idle, true, sources.cells());
+    loader.requestViewport(moved, {40, 20}, chart::Activity::idle, true, sources.cells());
+    require(counter(Counter::sourceScans) == before + 204, "A plain source list was not scanned on each update");
+    loader.wait();
+}
+
 int main() {
     std::filesystem::path cache;
     int result = 0;
@@ -775,7 +817,7 @@ int main() {
         auto temporary = (std::filesystem::temp_directory_path() / "chart-relief-datum-test-XXXXXX").string();
         if (!mkdtemp(temporary.data())) throw std::runtime_error("Cannot create the relief datum test cache");
         cache = temporary;
-        const std::array<std::pair<const char*, std::function<void()>>, 12> tests{{
+        const std::array<std::pair<const char*, std::function<void()>>, 13> tests{{
             {"identity and sign", testIdentityAndSign},
             {"separation grids", testGridModel},
             {"built-in grids against CO-OPS stations", testStandardModelAgainstStations},
@@ -787,6 +829,7 @@ int main() {
             {"order independence", [&] { testOrderIndependence(cache); }},
             {"cache identity", testCacheIdentity},
             {"loader model changes, warm reuse, superseded work", [&] { testLoader(cache / "loader"); }},
+            {"unchanged view skips the source registry", [&] { testSourceScans(cache / "scans"); }},
             {"S-57 sounding datums", testEncSoundingDatums},
         }};
         for (const auto& [name, test] : tests) {

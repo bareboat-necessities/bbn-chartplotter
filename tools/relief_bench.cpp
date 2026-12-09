@@ -9,6 +9,11 @@
 //
 //   relief-bench --cache-dir DIR --area W,S,E,N [--rotation DEG] [--tilt DEG]
 //                [--size WxH] [--jobs N] [--progressive] [--pans N] [--idle-updates N]
+//                [--registry-area W,S,E,N]
+//
+// --registry-area registers the ENC cells of a wider area than the camera
+// frames, as after a long cruise, to show what a large source registry
+// costs an unchanged view.
 
 #include "charts/charts.hpp"
 #include "noaa/noaa_catalog.hpp"
@@ -23,6 +28,8 @@
 #include <iomanip>
 #include <iostream>
 #include <mutex>
+#include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -44,6 +51,7 @@ struct Options {
     bool progressive{};
     int pans{};
     int idleUpdates{200};
+    std::optional<chart::NoaaArea> registryArea;
 };
 
 Options parse(int argc, char** argv) {
@@ -64,6 +72,7 @@ Options parse(int argc, char** argv) {
         else if (argument == "--progressive") options.progressive = true;
         else if (argument == "--pans") options.pans = std::stoi(next());
         else if (argument == "--idle-updates") options.idleUpdates = std::stoi(next());
+        else if (argument == "--registry-area") options.registryArea = chart::parseNoaaArea(next());
         else if (argument == "--size") {
             const auto value = next();
             const auto x = value.find('x');
@@ -148,7 +157,9 @@ int main(int argc, char** argv) {
         const auto scanStart = Clock::now();
         chart::EncReliefSources sources;
         std::vector<chart::Bounds> bounds;
-        chart::streamCharts(options.sources, [&](chart::Chart entry) {
+        auto registry = options.sources;
+        if (options.registryArea) registry.area = options.registryArea;
+        chart::streamCharts(registry, [&](chart::Chart entry) {
             bounds.push_back(entry.bounds);
             sources.add(entry);
         }, {}, {}, &pool);
@@ -167,7 +178,7 @@ int main(int argc, char** argv) {
         const auto start = Clock::now();
         chart::ReliefLoader relief(pool, options.sources.cacheDirectory, true, !options.progressive, 0,
                                    [&] { waiter.wake(); });
-        relief.requestViewport(navigation.view(), options.size, chart::Activity::idle, true, sources.cells());
+        relief.requestViewport(navigation.view(), options.size, chart::Activity::idle, true, sources);
         const auto initial = settle(relief, waiter, start);
         printProgress("Initial view", initial);
         std::cout << chart::relief_profile::report(chart::relief_profile::snapshot()) << '\n';
@@ -176,19 +187,26 @@ int main(int argc, char** argv) {
         std::vector<double> idle;
         for (int i = 0; i < options.idleUpdates; ++i) {
             const auto before = Clock::now();
-            relief.requestViewport(navigation.view(), options.size, chart::Activity::idle, true, sources.cells());
+            relief.requestViewport(navigation.view(), options.size, chart::Activity::idle, true, sources);
             idle.push_back(seconds(Clock::now() - before) * 1e3);
         }
         if (!idle.empty()) {
+            // The first and last quarters show whether repeated updates slow down.
+            const auto quarter = std::max<std::size_t>(1, idle.size() / 4);
+            const auto mean = [](auto first, auto last) {
+                return std::accumulate(first, last, 0.0) / static_cast<double>(std::distance(first, last));
+            };
             std::cout << "Unchanged view update: p50_ms=" << percentile(idle, 0.5)
-                      << " p95_ms=" << percentile(idle, 0.95) << " max_ms=" << percentile(idle, 1.0) << '\n';
+                      << " p95_ms=" << percentile(idle, 0.95) << " max_ms=" << percentile(idle, 1.0)
+                      << " first_quarter_mean_ms=" << mean(idle.begin(), idle.begin() + quarter)
+                      << " last_quarter_mean_ms=" << mean(idle.end() - quarter, idle.end()) << '\n';
         }
 
         std::vector<double> panUpdate, panReady;
         for (int i = 0; i < options.pans; ++i) {
             navigation.pan({options.size.x * 0.15, options.size.y * 0.05});
             const auto before = Clock::now();
-            relief.requestViewport(navigation.view(), options.size, chart::Activity::idle, true, sources.cells());
+            relief.requestViewport(navigation.view(), options.size, chart::Activity::idle, true, sources);
             panUpdate.push_back(seconds(Clock::now() - before) * 1e3);
             // A short pan can keep the same tiles, and then nothing new is
             // published: wait on the loader's own readiness instead.
