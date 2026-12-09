@@ -897,18 +897,19 @@ private:
         if (!inserted) return entry->second;
         // Use one elevation at a shared position even when the two faces
         // use different colors. Land and water meet at charted zero.
-        const auto heightAt = [&](Point p) {
-            const auto kind = coast.materialAt(p);
+        const auto heightAt = [&](Point p, ReliefMaterial kind) {
             const auto height = grid_.interpolate(p, kind);
             return kind == ReliefMaterial::inferred ? height : coastalHeight(height, coast, p, grid_.step, kind);
         };
-        const auto elevation = heightAt(point);
-        mesh_.physical.push_back(grid_.interpolatePhysical(point, coast.materialAt(point)));
+        const auto kind = coast.materialAt(point);
+        const auto elevation = heightAt(point, kind);
+        mesh_.physical.push_back(grid_.interpolatePhysical(point, kind));
         ReliefVertex vertex{x, y, elevation, 0, 0, 1, material};
         if (std::abs(x) >= half_ - grid_.step * tolerance || std::abs(y) >= half_ - grid_.step * tolerance) {
             // Use the raster halo for normals shared with neighboring tiles.
-            const auto dx = heightAt({point.x - grid_.step, point.y}) - heightAt({point.x + grid_.step, point.y});
-            const auto dy = heightAt({point.x, point.y - grid_.step}) - heightAt({point.x, point.y + grid_.step});
+            const auto at = [&](Point p) { return heightAt(p, coast.materialAt(p)); };
+            const auto dx = at({point.x - grid_.step, point.y}) - at({point.x + grid_.step, point.y});
+            const auto dy = at({point.x, point.y - grid_.step}) - at({point.x, point.y + grid_.step});
             const auto length = std::hypot(dx, dy, 2 * grid_.step);
             vertex.nx = static_cast<float>(dx / length);
             vertex.ny = static_cast<float>(dy / length);

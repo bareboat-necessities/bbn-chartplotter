@@ -83,7 +83,9 @@ public:
     void build(std::vector<std::array<Point, 2>> segments, Bounds extent) {
         segments_ = std::move(segments);
         extent_ = extent;
-        constexpr int maxSide = 128;
+        // About one cell per segment along each axis of a square grid, so
+        // that a detailed shoreline spreads over many cells.
+        const int maxSide = std::clamp(static_cast<int>(std::sqrt(static_cast<double>(segments_.size()))), 16, 1024);
         const double span = std::max({extent.east - extent.west, extent.north - extent.south, 1e-9});
         cell_ = span / maxSide;
         columns_ = std::clamp(static_cast<int>(std::ceil((extent.east - extent.west) / cell_)), 1, maxSide);
@@ -109,15 +111,38 @@ public:
     }
 
     // The distance to the nearest segment, or limit when none is closer.
+    // Rings of cells around the point's cell are searched outward until no
+    // closer segment can lie beyond them.
     [[nodiscard]] double distance(Point point, double limit) const {
         if (segments_.empty()) return limit;
         const auto [c0, c1] = range(point.x - limit, point.x + limit, extent_.west, columns_);
         const auto [r0, r1] = range(point.y - limit, point.y + limit, extent_.south, rows_);
         double best = limit;
-        for (int r = r0; r <= r1; ++r) {
+        const auto scan = [&](int r, int first, int last) {
             const auto row = static_cast<std::size_t>(r) * columns_;
-            for (auto i = start_[row + c0]; i < start_[row + c1 + 1]; ++i) {
+            for (auto i = start_[row + first]; i < start_[row + last + 1]; ++i) {
                 best = std::min(best, segmentDistance(point, segments_[items_[i]]));
+            }
+        };
+        const bool inside = point.x >= extent_.west && point.x <= extent_.east &&
+                            point.y >= extent_.south && point.y <= extent_.north;
+        if (!inside) {
+            for (int r = r0; r <= r1; ++r) scan(r, c0, c1);
+            return best;
+        }
+        const int column = range(point.x, point.x, extent_.west, columns_).first;
+        const int row = range(point.y, point.y, extent_.south, rows_).first;
+        // Every point of a cell in ring k lies at least (k - 1) cells away.
+        for (int k = 0; (k - 1) * cell_ < best; ++k) {
+            if (column - k < c0 && column + k > c1 && row - k < r0 && row + k > r1) break;
+            const int left = std::max(column - k, c0), right = std::min(column + k, c1);
+            for (const int r : {row - k, row + k}) {
+                if (r >= r0 && r <= r1 && left <= right) scan(r, left, right);
+                if (k == 0) break;
+            }
+            for (int r = std::max(row - k + 1, r0); r <= std::min(row + k - 1, r1); ++r) {
+                if (column - k >= c0) scan(r, column - k, column - k);
+                if (column + k <= c1) scan(r, column + k, column + k);
             }
         }
         return best;
