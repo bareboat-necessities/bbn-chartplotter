@@ -36,8 +36,9 @@ struct VdatumLattice {
 };
 
 // The lattice for a tile's box in degrees. Its spacing is 1/32° at zoom 13
-// and above and doubles with each zoom below, so a tile spans about two
-// steps at any zoom.
+// and above and doubles with each zoom below, up to 8° at zoom 5, so a tile
+// spans about two steps. Below zoom 5 it covers only the part of the tile
+// within VDatum's regions.
 [[nodiscard]] VdatumLattice vdatumLattice(int zoom, double west, double south, double east, double north,
                                           bool tidal);
 

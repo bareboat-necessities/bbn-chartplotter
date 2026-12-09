@@ -40,6 +40,9 @@ constexpr auto answersFile = "answers.txt";
 constexpr double geodeticMargin = 0.5;
 // Added to carried MLLW's uncertainty for each lattice step from water.
 constexpr double continuationUncertainty = 0.1;
+// The widest node spacing, 8°, reached at zoom 5. Wider tiles are sampled
+// only where they meet the regions below, so their nodes still fall inside.
+constexpr int widestStep = 256;
 
 // VDatum regions with the frames their tidal models accept. Regions are
 // tried in this order where their boxes overlap.
@@ -64,6 +67,21 @@ constexpr std::array regions{
 };
 
 double degrees(int index) { return static_cast<double>(index) / VdatumLattice::perDegree; }
+
+struct Box {
+    double west, south, east, north;
+};
+
+// The box around every region, with the EGM2008 margin.
+constexpr Box coverage() {
+    Box box{regions[0].west, regions[0].south, regions[0].east, regions[0].north};
+    for (const auto& region : regions) {
+        box = {std::min(box.west, region.west), std::min(box.south, region.south), std::max(box.east, region.east),
+               std::max(box.north, region.north)};
+    }
+    return {box.west - geodeticMargin, box.south - geodeticMargin, box.east + geodeticMargin,
+            box.north + geodeticMargin};
+}
 
 double margin(Surface surface) { return surface == Surface::egm2008 ? geodeticMargin : 0; }
 
@@ -167,8 +185,16 @@ void write(std::ostream& output, double value) {
 
 VdatumLattice vdatumLattice(int zoom, double west, double south, double east, double north, bool tidal) {
     VdatumLattice lattice;
-    lattice.step = 1 << std::clamp(13 - zoom, 0, 12);
+    const int step = 1 << std::clamp(13 - zoom, 0, 12);
+    lattice.step = std::min(step, widestStep);
     lattice.geodetic = std::max(16, lattice.step);
+    if (constexpr auto box = coverage();
+        step > widestStep && west <= box.east && east >= box.west && south <= box.north && north >= box.south) {
+        west = std::max(west, box.west);
+        south = std::max(south, box.south);
+        east = std::min(east, box.east);
+        north = std::min(north, box.north);
+    }
     lattice.tidal = tidal;
     lattice.west = floorTo(west, lattice.step);
     lattice.south = floorTo(south, lattice.step);

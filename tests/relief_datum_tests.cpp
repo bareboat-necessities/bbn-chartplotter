@@ -568,9 +568,9 @@ void testCacheIdentity() {
 // --- On-demand VDatum -----------------------------------------------------------
 
 // A stand-in for NOAA VDatum. MLLW's zero rises northward and eastward and is
-// undefined (-999999) on "land" west of 74.5° W; EGM2008's rises eastward. The
-// Chesapeake/Delaware region refuses every point, so its nodes fall back to
-// the contiguous region.
+// undefined (-999999) on "land" west of 74.5° W; EGM2008's rises eastward.
+// Every region but the contiguous one refuses every point, so Chesapeake/
+// Delaware nodes fall back to the contiguous region.
 struct FakeVdatum {
     std::vector<std::string> urls;
     std::mutex mutex;
@@ -608,7 +608,7 @@ struct FakeVdatum {
             const auto from = start + name.size() + 2;
             return url.substr(from, url.find('&', from) - from);
         };
-        if (value("region") == "chesapeak_delaware") return R"({"errorCode":412,"message":"Uncaught error"})";
+        if (value("region") != "contiguous") return R"({"errorCode":412,"message":"Uncaught error"})";
         require(url.starts_with("https://vdatum.noaa.gov/vdatumweb/api/convert?") && value("region") == "contiguous" &&
                     value("t_v_frame") == "NAVD88" && value("t_h_frame") == "NAD83_2011" && value("s_z") == "0",
                 "A VDatum request named the wrong region or target: " + url);
@@ -639,18 +639,26 @@ void testVdatumLattice() {
     require(harbour.step == 1 && harbour.west == -2369 && harbour.east == -2367 && harbour.south == 1297 &&
                 harbour.north == 1300 && harbour.tidal,
             "A harbour tile's VDatum lattice does not enclose it at 1/32 degree");
-    for (const auto& [zoom, step, geodetic] : {std::tuple{15, 1, 16}, std::tuple{13, 1, 16}, std::tuple{12, 2, 16},
-                                               std::tuple{9, 16, 16}, std::tuple{8, 32, 32}, std::tuple{5, 256, 256}}) {
+    for (const auto& [zoom, step, geodetic] :
+         {std::tuple{15, 1, 16}, std::tuple{13, 1, 16}, std::tuple{12, 2, 16}, std::tuple{9, 16, 16},
+          std::tuple{8, 32, 32}, std::tuple{5, 256, 256}, std::tuple{3, 256, 256}, std::tuple{1, 256, 256}}) {
         const auto lattice = chart::vdatumLattice(zoom, -74.0, 40.0, -73.9, 40.1, false);
         require(lattice.step == step && lattice.geodetic == geodetic, "The VDatum node spacing does not follow the zoom");
     }
-    // A tile asks for a few nodes at any zoom, however wide it is.
+    // A tile asks for a few nodes at any zoom, however wide it is. Below
+    // zoom 5, its lattice covers only VDatum's regions, at most 8 x 5 steps.
     for (int zoom = 1; zoom <= 18; ++zoom) {
         const double width = 360.0 / (1 << zoom);
         const auto lattice = chart::vdatumLattice(zoom, -74.0, 20.0, -74.0 + width, 20.0 + width, true);
-        require((lattice.east - lattice.west) / lattice.step <= 3 && (lattice.north - lattice.south) / lattice.step <= 3,
+        const int across = (lattice.east - lattice.west) / lattice.step;
+        const int down = (lattice.north - lattice.south) / lattice.step;
+        require(zoom >= 5 ? across <= 3 && down <= 3 : across <= 8 && down <= 5,
                 "A zoomed-out tile asks VDatum for too many nodes at zoom " + std::to_string(zoom));
     }
+    const auto hemisphere = chart::vdatumLattice(1, -180, 0, 0, 85, true);
+    require(hemisphere.west == -128 * 32 && hemisphere.east == -64 * 32 && hemisphere.south == 16 * 32 &&
+                hemisphere.north == 56 * 32,
+            "A zoom-1 lattice does not cover just VDatum's regions");
     const auto point = chart::vdatumLattice(11, -74.0, 40.5, -74.0, 40.5, false);
     require(point.east == point.west + point.step && point.north == point.south + point.step,
             "A lattice needs two nodes along each axis");
@@ -736,6 +744,19 @@ void testVdatumAnswers(const std::filesystem::path& directory) {
                 "Two tiles carried MLLW to a shared land position differently");
     }
     unused.urls.clear();
+
+    // A charted tile at zoom 1 spans a hemisphere. Its nodes, 8° apart over
+    // VDatum's regions, still relate ETOPO's EGM2008 to MLLW there.
+    FakeVdatum wide;
+    chart::VdatumSeparations hemispheric(directory / "hemisphere", requests, wide.transport());
+    const auto coarse = hemispheric.fetch(chart::vdatumLattice(1, -180, 0, 0, 85, true), {});
+    const auto sea = coarse.separation(VerticalDatum::egm2008(), mllw(), -72, 40);
+    require(sea && !sea->continued &&
+                near(sea->meters, FakeVdatum::egm2008Zero(-72) - FakeVdatum::mllwZero(-72, 40), 1e-4),
+            "A zoom-1 tile did not relate EGM2008 to MLLW over water");
+    const auto shore = coarse.separation(VerticalDatum::egm2008(), mllw(), -90, 36);
+    require(shore && shore->continued, "A zoom-1 tile did not carry MLLW over land");
+    require(wide.urls.size() <= 60, "A zoom-1 tile asked VDatum too often: " + std::to_string(wide.urls.size()));
 
     // EGM2008 corners just north of the contiguous box are still asked for.
     const auto north = reopened.fetch(chart::vdatumLattice(14, -68.05, 47.85, -68.0, 47.88, false), {});
