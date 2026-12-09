@@ -138,6 +138,7 @@ struct ActivePlan {
 class ChartActivation {
 public:
     void addResident(const Chart& chart);
+    // Call before the chart is destroyed. It leaves every stored list, the plan included.
     void removeResident(const Chart& chart);
     // Ignores generations older than the current one. Returns true if applied.
     bool setDesired(DesiredCharts desired);

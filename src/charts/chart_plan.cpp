@@ -231,8 +231,10 @@ void ChartActivation::addResident(const Chart& chart) {
 }
 
 void ChartActivation::removeResident(const Chart& chart) {
+    // The caller destroys the chart next, before any update(): no stored list may keep it.
     std::erase(residents_, &chart);
     std::erase(previous_, &chart);
+    std::erase_if(plan_.charts, [&](const ActiveChart& entry) { return entry.chart == &chart; });
 }
 
 bool ChartActivation::setDesired(DesiredCharts desired) {
@@ -276,10 +278,10 @@ bool ChartActivation::update() {
         if (!next.pending.empty() || !next.missing.empty()) {
             const Bounds view = desired.view ? mercatorArea(*desired.view) : Bounds{};
             for (const auto* chart : previous_) {
+                // Only resident charts are alive: check that before reading one.
+                if (std::ranges::find(residents_, chart) == residents_.end()) continue;
                 if (wanted.contains(chart->name) || (view.valid() && !overlapsArea(*chart, view))) continue;
-                if (std::ranges::find(residents_, chart) != residents_.end()) {
-                    next.charts.push_back({chart, ChartRole::fallback});
-                }
+                next.charts.push_back({chart, ChartRole::fallback});
             }
         }
     }

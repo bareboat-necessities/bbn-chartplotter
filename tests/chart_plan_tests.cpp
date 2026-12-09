@@ -20,6 +20,7 @@
 #include <iostream>
 #include <list>
 #include <map>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -648,6 +649,24 @@ void testLateAndFailedResults(const fs::path& root) {
     activation.update();
     expect(planNames(activation.plan()) == Strings{"US4LATED"} && activation.plan().complete(),
            "G: a chart that loaded after failing was not drawn");
+
+    // One update can retire a drawn chart and bring a new desired set: the
+    // main loop destroys the chart before the new set and the next update.
+    {
+        chart::ChartActivation shown;
+        // On the heap, as the main loop's list nodes are.
+        auto retired = std::make_unique<chart::Chart>(makeChart("US4RETIR", {0.0, 0.0, 0.4, 0.4}));
+        shown.addResident(*retired);
+        shown.setDesired(wanted(1, 4, here, {"US4RETIR"}));
+        shown.update();
+        shown.removeResident(*retired);
+        expect(shown.plan().charts.empty(), "G: a retired chart stayed in the stored plan");
+        retired.reset();
+        shown.setDesired(wanted(2, 4, here, {"US4LATEF"}));
+        shown.update();
+        expect(shown.plan().charts.empty() && shown.plan().pending == Strings{"US4LATEF"},
+               "G: a retired chart came back as a fallback");
+    }
 
     // Through the session: a failed chart's area falls back to other coverage.
     const Catalog catalog(root, mixedCells());
