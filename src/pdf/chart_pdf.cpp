@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 // Vector PDF generator for S-57 charts portrayed with the S-101 catalogue.
 #include "charts/charts.hpp"
 #include "downloader/enc_sources.hpp"

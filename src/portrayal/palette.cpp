@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "portrayal/palette.hpp"
 #include "portrayal/scene.hpp"
 

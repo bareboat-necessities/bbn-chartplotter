@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "pdf/pdf_caution_notes.hpp"
 #include "portrayal/chart_projection.hpp"
 

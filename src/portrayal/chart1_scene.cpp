@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "portrayal/chart1_scene.hpp"
 #include "portrayal/enc.hpp"
 #include "portrayal/portrayal_bundle.hpp"

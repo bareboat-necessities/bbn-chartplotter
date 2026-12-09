@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "pdf/pdf_graticule.hpp"
 #include "portrayal/chart_projection.hpp"
 #include "portrayal/enc.hpp"

@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "app/background_loader.hpp"
 #include "app/noaa_view_loader.hpp"
 #include "app/palette_loader.hpp"

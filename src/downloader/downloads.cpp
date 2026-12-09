@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "downloader/downloads.hpp"
 #include "downloader/enc_archive.hpp"
 #include "downloader/http_fetch.hpp"

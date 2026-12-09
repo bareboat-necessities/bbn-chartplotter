@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "portrayal/feature_info.hpp"
 
 #include <geos_c.h>

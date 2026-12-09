@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "enc/enc.hpp"
 #include "enc/enc_text.hpp"
 #include "util/gdal_registration.hpp"

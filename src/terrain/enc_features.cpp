@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "terrain/enc_features.hpp"
 
 #include <algorithm>

@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "render/renderer.hpp"
 #include "core/navigation.hpp"
 #include "relief/relief_mesh.hpp"
