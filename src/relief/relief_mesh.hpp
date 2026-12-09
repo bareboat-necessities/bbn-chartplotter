@@ -29,7 +29,7 @@ struct ReliefVertex {
 enum class DatumStatus : std::uint8_t {
     identity,    // Already in the frame.
     transformed, // Moved into the frame by the datum model.
-    partial,     // Moved where the model reaches; left out elsewhere.
+    partial,     // Used where the model reaches; left out elsewhere.
     unavailable  // Left out: no model relates its datum to the frame here.
 };
 
@@ -38,7 +38,9 @@ struct ReliefProvenance {
     std::string datum;          // VerticalDatum::id of the source's elevations.
     DatumStatus status{DatumStatus::identity};
     std::uint32_t used{};       // Samples or observations fused into the mesh.
-    std::uint32_t omitted{};    // Samples or observations left out for want of a transformation.
+    // Samples or observations left out for want of a transformation: their
+    // own, or, for an observation, that of the seabed around it.
+    std::uint32_t omitted{};
     float uncertainty{};        // Largest separation uncertainty used, in metres; NaN if unstated.
     bool continued{};           // Used a tidal surface continued over land.
 

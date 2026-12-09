@@ -124,8 +124,11 @@ shows there instead. This includes charted water whose seabed only a
 left-out source had: drawn at zero it would read as ground at the sounding
 datum. (Charted water that no source has a depth for at all, such as a
 narrow channel where a coarse grid reports land, is still drawn at the
-shoreline's zero, as before.) A source that the grid covers only in part
-contributes where the grid applies. A left-out source does not shape the
+shoreline's zero, as before.) Soundings, least depths and drying heights
+that fall in such a hole are left out with it and counted against their
+chart, even when they are in the frame's datum: the mesh has no seabed
+there to carry them, and the flat chart still shows them. A source that the
+grid covers only in part contributes where the grid applies. A left-out source does not shape the
 surface through the curvature guidance either.
 
 Because a tile takes the sounding datum of any ENC cell whose bounds reach

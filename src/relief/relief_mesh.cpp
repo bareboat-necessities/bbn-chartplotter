@@ -793,19 +793,26 @@ public:
         }
     }
 
-    void add(const ReliefControl& control, bool nominalShoreline = false) {
+    // Whether add() put an observation into the mesh and, if not, whether it
+    // fell in a hole left by seabed the frame cannot express.
+    enum class Placement : std::uint8_t { placed, skipped, withheld };
+
+    Placement add(const ReliefControl& control, bool nominalShoreline = false) {
         if (!std::isfinite(control.position.x) || !std::isfinite(control.position.y) ||
-            !std::isfinite(control.elevation) || std::abs(control.elevation) > maxElevation) return;
+            !std::isfinite(control.elevation) || std::abs(control.elevation) > maxElevation) {
+            return Placement::skipped;
+        }
         constexpr std::size_t maxControls = 16'384;
-        if (measurements_.size() >= maxControls) return;
+        if (measurements_.size() >= maxControls) return Placement::skipped;
 
         auto position = local(control.position);
         const double margin = grid_.step * tolerance;
-        if (std::abs(position.x) > half_ + margin || std::abs(position.y) > half_ + margin) return;
+        if (std::abs(position.x) > half_ + margin || std::abs(position.y) > half_ + margin) return Placement::skipped;
         position.x = std::clamp(position.x, -half_, half_);
         position.y = std::clamp(position.y, -half_, half_);
 
         auto hits = locate(position);
+        if (hits.empty()) return withheldAt(position) ? Placement::withheld : Placement::skipped;
         if (!nominalShoreline) {
             // Soundings and depth contours belong to the seabed, including
             // charted drying heights. A water observation cannot deform land.
@@ -813,7 +820,7 @@ public:
                 return mesh_.vertices[hit.face.front()].material == ReliefMaterial::land;
             });
         }
-        if (hits.empty()) return;
+        if (hits.empty()) return Placement::skipped;
         std::vector<std::uint32_t> existing;
         for (const auto& hit : hits) {
             for (const auto index : hit.face) {
@@ -827,7 +834,7 @@ public:
         if (!nominalShoreline) relief_profile::count(relief_profile::Counter::controlsInserted);
         if (!existing.empty()) {
             for (const auto index : existing) apply(index, control, nominalShoreline);
-            return;
+            return Placement::placed;
         }
 
         // Bound dense, sub-pixel samples in one grid square while keeping
@@ -836,7 +843,7 @@ public:
         if (std::ranges::any_of(hits, [&](const Hit& hit) {
                 const auto found = refinements_.find(hit.cell);
                 return found != refinements_.end() && found->second.size() >= maxFacesPerCell;
-            })) return;
+            })) return Placement::skipped;
 
         const auto elevation = height(hits.front());
         const auto physical = physicalHeight(hits.front());
@@ -859,6 +866,7 @@ public:
                 }
             }
         }
+        return Placement::placed;
     }
 
     void triangulate(std::stop_token stop) {
@@ -971,6 +979,18 @@ private:
                                                              static_cast<int>(index / columns) + 1)]);
         }
         return !undrawable_.contains(index);
+    }
+
+    // Whether a corner of the grid square holding a position is withheld seabed.
+    bool withheldAt(Point position) const {
+        if (grid_.withheld.empty()) return false;
+        const auto [x, y] = gridPosition(position);
+        const int col = static_cast<int>(std::floor(std::clamp(x, 0.0, side_ - 1.0)));
+        const int row = static_cast<int>(std::floor(std::clamp(y, 0.0, side_ - 1.0)));
+        for (const auto& [dx, dy] : {std::pair{0, 0}, std::pair{1, 0}, std::pair{0, 1}, std::pair{1, 1}}) {
+            if (grid_.withheld[grid_.index(col + 1 + dx, row + 1 + dy)]) return true;
+        }
+        return false;
     }
 
     Point local(Point position) const {
@@ -1237,6 +1257,7 @@ ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<co
         }
     }
     timer.emplace(Stage::meshDatum);
+    const auto observationRecords = provenance.size();
     const auto normalized = normalizeControls(frame, controls, provenance, stop);
     if (stop.stop_requested()) return {};
     RefinedSurface surface(mesh, grid);
@@ -1245,7 +1266,13 @@ ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<co
     timer.emplace(Stage::meshControls);
     for (const auto& control : normalized) {
         if (stop.stop_requested()) return {};
-        surface.add(control);
+        // An observation in a hole left by withheld seabed is left out too,
+        // and counted, rather than dropped silently.
+        if (surface.add(control) != RefinedSurface::Placement::withheld) continue;
+        auto& record = provenance[observationRecords + control.datum];
+        --record.used;
+        ++record.omitted;
+        record.status = record.used > 0 ? DatumStatus::partial : DatumStatus::unavailable;
     }
     timer.emplace(Stage::meshShorelines);
     surface.pinShorelines(shorelines, coast, stop);

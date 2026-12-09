@@ -383,6 +383,19 @@ void testUnavailableDatums(const std::filesystem::path& cache) {
     const auto charted = chart::prepareReliefMesh(tile, {mllw(), &east}, sources, 40, {}, {}, {}, masks);
     require(!surfaceAt(charted, {-150, 0}) && near(heightAt(charted, {150, 0}), -24, 1e-4),
             "Charted seabed without a datum transformation was drawn at the sounding datum");
+    // A sounding in that hole is left out with it and counted, although it
+    // is in the frame's datum; one over seabed that stays is kept.
+    const std::array observations{chart::ReliefObservationSource{mllw(), "US5HOLE 1.0"}};
+    const std::array controls{
+        chart::ReliefControl{{-150.25, 10.5}, -20.0F, chart::ReliefControlKind::depth, 0},
+        chart::ReliefControl{{150.25, 10.5}, -20.0F, chart::ReliefControlKind::depth, 0},
+    };
+    const auto sounded =
+        chart::prepareReliefMesh(tile, {mllw(), &east, observations}, sources, 40, {}, controls, {}, masks);
+    const auto& soundings = provenance(sounded, "US5HOLE 1.0");
+    require(!vertexAt(sounded, controls[0].position) && near(heightAt(sounded, controls[1].position), -20, 0.005) &&
+                soundings.status == chart::DatumStatus::partial && soundings.used == 1 && soundings.omitted == 1,
+            "A sounding in withheld seabed was dropped without being counted");
 
     chart::ReliefDatumSummary summary{{"MLLW"}, 1, 0, {"peak-regional"}};
     require(summary.text() == "Relief datum MLLW; elevation omitted where no datum model applies (1 tile)" &&
