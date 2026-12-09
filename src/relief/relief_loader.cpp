@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "relief/relief_loader.hpp"
 #include "charts/charts.hpp"
 #include "core/navigation.hpp"

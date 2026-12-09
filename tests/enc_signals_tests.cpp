@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "enc/enc_signals.hpp"
 
 #include <ogr_feature.h>

@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "app/palette_loader.hpp"
 #include "enc/catalogue.hpp"
 

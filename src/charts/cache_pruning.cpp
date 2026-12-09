@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "charts/cache_pruning.hpp"
 #include "portrayal/portrayal.hpp"
 #include "util/cache_file.hpp"

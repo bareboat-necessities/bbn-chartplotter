@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "portrayal/safety_edges.hpp"
 #include "portrayal/enc.hpp"
 

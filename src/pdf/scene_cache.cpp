@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "pdf/scene_cache.hpp"
 
 #include <openssl/evp.h>

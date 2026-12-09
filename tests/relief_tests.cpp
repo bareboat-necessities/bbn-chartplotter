@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "core/navigation.hpp"
 #include "downloader/enc_archive.hpp"
 #include "relief/enc_relief.hpp"

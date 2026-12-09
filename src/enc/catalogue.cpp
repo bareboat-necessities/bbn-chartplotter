@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "enc/catalogue.hpp"
 #include "downloader/downloads.hpp"
 #include "enc/enc_signals.hpp"

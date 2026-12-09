@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "pdf/pdf_isogonic.hpp"
 
 #include <ogr_geometry.h>

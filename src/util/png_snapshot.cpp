@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "util/png_snapshot.hpp"
 #include "core/raster.hpp"
 
