@@ -231,11 +231,10 @@ private:
     bool temporary_{};
 };
 
-// Experiment 1 samples GeoTIFF or HGT. ERDDAP serves signed NOAA elevation
-// samples in NetCDF, so copy the numeric band and georeference it. The copy
-// is kept beside the download, named by the download's size, modification and
-// change times, and reused until the download is replaced, instead of being
-// converted again for every mesh built from it.
+// The elevation sampler reads GeoTIFF or HGT. ERDDAP serves signed NOAA
+// elevation samples in NetCDF, so copy the numeric band and georeference it.
+// The copy is kept beside the download, named by the download's size,
+// modification and change times, and reused until the download is replaced.
 ConvertedGrid netCdfAsGeoTiff(const fs::path& source, double targetLongitude, std::stop_token stop) {
     registerGdalDrivers();
     const auto identity = fileIdentity(source);
@@ -497,9 +496,7 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
             sourceSign[i] = elevations[i] > 0 ? 1 : elevations[i] < 0 ? -1 : 0;
         }
         // Express the samples in the frame before any comparison, fusion or
-        // classification. The separation surface is bilinear on a grid of
-        // kilometres, so evaluating it at the resampled positions matches
-        // transforming the source pixels first to well under a millimetre.
+        // classification.
         {
             const relief_profile::Scope timer(relief_profile::Stage::meshDatum);
             record = normalizer.normalize(elevations, source.datum, record.source,

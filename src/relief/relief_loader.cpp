@@ -44,9 +44,6 @@ namespace {
 
 namespace fs = std::filesystem;
 constexpr double radians = std::numbers::pi / 180.0;
-// Meshes built with datum frames that leave out charted water without a
-// height. Earlier directories hold unnormalized meshes (v1) or draw such
-// water at chart datum (v2).
 constexpr auto meshCacheDirectory = "relief-mesh-v3";
 constexpr double earthRadius = 6371008.8;
 constexpr std::size_t maxVisible = 24;
@@ -974,7 +971,7 @@ private:
                     path = cachedRaw(cache_, source, id);
                     if (path.empty() && requested != id) path = cachedRaw(cache_, source, requested);
                     exact = !path.empty();
-                    // A 3DEP raster from an earlier version lacks its datum record.
+                    // A 3DEP raster without its datum record asks the catalogue again.
                     unverified = exact && source == Source::usgs && !fs::exists(datumSidecar(path));
                     if (!exact && onScreen) {
                         auto parent = requested;
