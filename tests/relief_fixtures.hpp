@@ -239,25 +239,20 @@ inline void expectSurface(const chart::ReliefMesh& mesh, chart::Point position,
     }
 }
 
-struct GridSurface {
-    std::string datum; // VerticalDatum::id
-    bool tidal{};
-};
-
-// A separation grid with a NAVD88 pivot. zero(surface, longitude, latitude)
-// gives the NAVD88 height of each surface's zero; NaN marks a node outside
-// the surface's model.
+// A separation grid with a NAVD88 pivot and a surface for each datum id.
+// zero(surface, longitude, latitude) gives the NAVD88 height of each
+// surface's zero; NaN marks a node where the surface is undefined.
 template<class Zero>
 chart::SeparationGrid separationGrid(const std::string& name, chart::Bounds box, int columns, int rows,
-                                     std::span<const GridSurface> surfaces, Zero zero, double uncertainty = 0.05) {
+                                     std::span<const std::string> datums, Zero zero, double uncertainty = 0.05) {
     chart::SeparationGrid grid{name, chart::VerticalDatum::navd88(), box.west, box.south, box.east, box.north,
                                columns, rows, {}};
-    for (const auto& surface : surfaces) grid.surfaces.push_back({{surface.datum}, surface.tidal, {}, {}});
+    for (const auto& datum : datums) grid.surfaces.push_back({{datum}, {}, {}, {}});
     for (int row = 0; row < rows; ++row) {
         const double latitude = box.north - row * (box.north - box.south) / (rows - 1);
         for (int column = 0; column < columns; ++column) {
             const double longitude = box.west + column * (box.east - box.west) / (columns - 1);
-            for (std::size_t s = 0; s < surfaces.size(); ++s) {
+            for (std::size_t s = 0; s < datums.size(); ++s) {
                 const double value = zero(s, longitude, latitude);
                 grid.surfaces[s].zero.push_back(static_cast<float>(value));
                 grid.surfaces[s].uncertainty.push_back(
@@ -282,14 +277,14 @@ inline chart::VerticalDatumModel constantModel(const chart::VerticalDatum& sourc
     // Otherwise put the pivot between the zeros, so neither datum is the pivot.
     const double base = source == chart::VerticalDatum::navd88() ? -separation :
                         frame == chart::VerticalDatum::navd88() ? 0.0 : 0.25;
-    std::vector<GridSurface> surfaces;
+    std::vector<std::string> surfaces;
     std::vector<double> zeros;
     if (source != chart::VerticalDatum::navd88()) {
-        surfaces.push_back({source.id, false});
+        surfaces.push_back(source.id);
         zeros.push_back(base + separation);
     }
     if (frame != chart::VerticalDatum::navd88()) {
-        surfaces.push_back({frame.id, true});
+        surfaces.push_back(frame.id);
         zeros.push_back(base);
     }
     return datumModel({separationGrid(name, box, 3, 3, surfaces, [&](std::size_t surface, double, double) {

@@ -5,6 +5,7 @@
 #pragma once
 
 #include <compare>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -55,10 +56,11 @@ struct DatumSeparation {
 struct SeparationGrid {
     struct Surface {
         VerticalDatum datum;
-        // A tidal surface is carried over the nodes outside its model.
-        bool tidal{};
-        std::vector<float> zero;        // NaN outside the surface's model.
+        std::vector<float> zero;        // NaN where the surface is undefined.
         std::vector<float> uncertainty; // One standard deviation; NaN when unstated.
+        // Nonzero where a tidal surface was carried beyond its model; empty
+        // when no node was.
+        std::vector<std::uint8_t> continued;
     };
 
     std::string name;

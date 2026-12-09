@@ -135,7 +135,7 @@ void testIdentityAndSign() {
 
 void testGridModel() {
     // Spatially varying zeros are interpolated bilinearly: exact for planes.
-    const std::array<GridSurface, 2> surfaces{{{"EGM2008", false}, {"S57:12", true}}};
+    const std::array<std::string, 2> surfaces{"EGM2008", "S57:12"};
     const auto ramp = datumModel({separationGrid("ramp", {-1, -1, 1, 1}, 5, 5, surfaces,
         [](std::size_t s, double longitude, double latitude) {
             return s == 0 ? 0.5 + longitude : -1 + 0.5 * latitude;
@@ -147,19 +147,20 @@ void testGridModel() {
                 !ramp.relates(VerticalDatum::navd88(), lowestAstronomicalTide(), -1, -1, 1, 1),
             "The model must relate datums only inside grids that hold both");
 
-    // A tidal surface is continued over nodes outside its model and flagged;
-    // a geodetic surface is not, and no partial weights are used.
-    const auto gaps = datumModel({separationGrid("gaps", {0, 0, 2, 2}, 3, 3, surfaces,
+    // Undefined nodes are never filled in, so no partial weights are used.
+    // Nodes a grid marks as continued are flagged in the separation.
+    auto gapsGrid = separationGrid("gaps", {0, 0, 2, 2}, 3, 3, surfaces,
         [](std::size_t s, double longitude, double latitude) {
-            if (s == 0) return longitude == 2 && latitude == 0 ? std::nan("") : 0.0;
-            return longitude == 0 && latitude == 2 ? std::nan("") : -1.0;
-        })});
+            return s == 0 && longitude == 2 && latitude == 0 ? std::nan("") : s == 0 ? 0.0 : -1.0;
+        });
+    gapsGrid.surfaces[1].continued.assign(9, 0);
+    gapsGrid.surfaces[1].continued[0] = 1; // The north-west node.
+    const auto gaps = datumModel({gapsGrid});
     const auto continued = gaps.separation(VerticalDatum::egm2008(), mllw(), 0, 2);
-    require(continued && near(continued->meters, 1, 1e-6) && continued->continued &&
-                continued->uncertainty > std::hypot(0.05, 0.05) + 0.05,
-            "A tidal surface continued over land must be flagged with a larger uncertainty");
+    require(continued && near(continued->meters, 1, 1e-6) && continued->continued,
+            "A node the grid marks as continued must be flagged");
     require(!gaps.separation(VerticalDatum::egm2008(), mllw(), 1.9, 0.1),
-            "A separation needing an undefined geodetic node must be unavailable");
+            "A separation needing an undefined node must be unavailable");
     const auto inside = gaps.separation(VerticalDatum::egm2008(), mllw(), 1.5, 1.5);
     require(inside && !inside->continued && near(inside->meters, 1, 1e-6), "Defined nodes must not be flagged");
 
@@ -206,6 +207,7 @@ void testGridModel() {
         {"missing node", edited([](Grid& g) { g.surfaces[0].zero.pop_back(); })},
         {"missing uncertainty", edited([](Grid& g) { g.surfaces[1].uncertainty.pop_back(); })},
         {"extra node", edited([](Grid& g) { g.surfaces[0].zero.push_back(0.5F); })},
+        {"short continued flags", edited([](Grid& g) { g.surfaces[1].continued.assign(3, 0); })},
         {"implausible zero", edited([](Grid& g) { g.surfaces[0].zero[1] = 150; })},
         {"negative uncertainty", edited([](Grid& g) { g.surfaces[1].uncertainty[2] = -0.05F; })},
     };
@@ -276,7 +278,7 @@ void testConstantSeparations(const std::filesystem::path& cache) {
 
 // A separation with a sharp 4 m peak, on a grid as fine as the mesh.
 chart::VerticalDatumModel peakModel() {
-    const std::array<GridSurface, 2> surfaces{{{"EGM2008", false}, {"S57:12", true}}};
+    const std::array<std::string, 2> surfaces{"EGM2008", "S57:12"};
     return datumModel({separationGrid("peak", {-0.003, -0.003, 0.003, 0.003}, 61, 61, surfaces,
         [](std::size_t s, double longitude, double latitude) {
             const bool peak = std::abs(longitude) < 1e-9 && std::abs(latitude) < 1e-9;
@@ -424,7 +426,7 @@ void testObservationDatums(const std::filesystem::path& cache) {
 
 // Separations that vary across a tile edge leave both tiles in agreement.
 void testSharedEdges(const std::filesystem::path& cache) {
-    const std::array<GridSurface, 2> surfaces{{{"EGM2008", false}, {"S57:12", true}}};
+    const std::array<std::string, 2> surfaces{"EGM2008", "S57:12"};
     const auto model = datumModel({separationGrid("slope", {-0.01, -0.01, 0.01, 0.01}, 5, 5, surfaces,
         [](std::size_t s, double longitude, double latitude) {
             return s == 0 ? 0.3 + 100 * longitude + 50 * latitude : 0.25;
@@ -459,7 +461,7 @@ void testOrderIndependence(const std::filesystem::path& cache) {
     writeElevationFixture(regional, tile, [](double x, double y) {
         return static_cast<float>(x / 20 + y / 40 - 3);
     });
-    const std::array<GridSurface, 2> surfaces{{{"EGM2008", false}, {"S57:12", true}}};
+    const std::array<std::string, 2> surfaces{"EGM2008", "S57:12"};
     const std::array observations{chart::ReliefObservationSource{mllw(), "A"},
                                   chart::ReliefObservationSource{lowestAstronomicalTide(), "B"}};
     const std::array reversed{observations[1], observations[0]};
@@ -467,7 +469,7 @@ void testOrderIndependence(const std::filesystem::path& cache) {
     const auto combined = datumModel({separationGrid("order", {-1, -1, 1, 1}, 3, 3, surfaces,
         [](std::size_t s, double, double) { return s == 0 ? 0.4 : -0.6; }),
         separationGrid("tide", {-1, -1, 1, 1}, 3, 3,
-                       std::array<GridSurface, 2>{{{"S57:23", true}, {"S57:12", true}}},
+                       std::array<std::string, 2>{"S57:23", "S57:12"},
                        [](std::size_t s, double, double) { return s == 0 ? -0.9 : -0.6; })});
     using Control = chart::ReliefControl;
     std::vector<Control> controls{{{-105.25, -55.75}, -3.25F, chart::ReliefControlKind::depth, 0},
@@ -563,19 +565,21 @@ void testCacheIdentity() {
 
 // --- On-demand VDatum -----------------------------------------------------------
 
-// A stand-in for NOAA VDatum. MLLW's zero rises northward and is undefined
-// (-999999) on "land" west of 74.5° W; EGM2008's rises eastward. The
+// A stand-in for NOAA VDatum. MLLW's zero rises northward and eastward and is
+// undefined (-999999) on "land" west of 74.5° W; EGM2008's rises eastward. The
 // Chesapeake/Delaware region refuses every point, so its nodes fall back to
 // the contiguous region.
 struct FakeVdatum {
     std::vector<std::string> urls;
     std::mutex mutex;
-    bool unreachable{};
+    std::atomic<bool> unreachable{};
     std::chrono::milliseconds delay{};
     std::atomic<int> inFlight{};
     std::atomic<int> peak{};
 
-    static double mllwZero(double latitude) { return -0.8 + 0.5 * (latitude - 40.5); }
+    static double mllwZero(double longitude, double latitude) {
+        return -0.8 + 0.5 * (latitude - 40.5) + 0.3 * (longitude + 74.5);
+    }
     static double egm2008Zero(double longitude) { return -32.0 + 0.2 * (longitude + 74.0); }
 
     static std::string answer(double zero, const char* uncertainty) {
@@ -612,7 +616,7 @@ struct FakeVdatum {
         }
         require(value("s_v_frame") == "MLLW" && value("s_h_frame") == "NAD83_2011",
                 "A tidal request named the wrong frame: " + url);
-        return longitude < -74.5 ? answer(-999999, "") : answer(mllwZero(latitude), "0.07");
+        return longitude < -74.5 ? answer(-999999, "") : answer(mllwZero(longitude, latitude), "0.07");
     }
 
     chart::VdatumTransport transport() {
@@ -649,9 +653,11 @@ void testVdatumAnswers(const std::filesystem::path& directory) {
     vdatum.delay = std::chrono::milliseconds(2);
     constexpr unsigned requests = 3;
     chart::VdatumSeparations separations(directory, requests, vdatum.transport());
-    // 1/16 degree over the lower Hudson: 7 x 6 MLLW nodes, the western four
-    // columns inside the Chesapeake/Delaware box, two of them on "land";
-    // EGM2008 on 3 x 3 nodes, four inside that box.
+    // 1/16 degree over the lower Hudson: 7 x 6 MLLW nodes, the western two
+    // columns on "land". Those take MLLW from the rings around them: one ring
+    // for the column next to water, two for the other, 74 MLLW nodes in all,
+    // 46 of them inside the Chesapeake/Delaware box. EGM2008 on 3 x 3 nodes,
+    // four inside that box.
     const auto lattice = chart::vdatumLattice(12, -74.62, 40.40, -74.30, 40.65, true);
     const auto requestsBefore = chart::relief_profile::snapshot().counters[static_cast<std::size_t>(
         chart::relief_profile::Counter::vdatumRequests)];
@@ -659,8 +665,9 @@ void testVdatumAnswers(const std::filesystem::path& directory) {
     require(chart::relief_profile::snapshot().counters[static_cast<std::size_t>(
                 chart::relief_profile::Counter::vdatumRequests)] - requestsBefore == vdatum.urls.size(),
             "The relief profile did not count VDatum requests");
-    require(vdatum.count("region=contiguous") == 42 + 9 && vdatum.count("region=chesapeak_delaware") == 24 + 4 &&
-                vdatum.count("s_v_frame=MLLW") == 42 + 24,
+    require(vdatum.count("region=contiguous") == 74 + 9 && vdatum.count("region=chesapeak_delaware") == 46 + 4 &&
+                vdatum.count("s_v_frame=MLLW") == 74 + 46 &&
+                vdatum.urls.size() == std::set(vdatum.urls.begin(), vdatum.urls.end()).size(),
             "VDatum was not asked once per node, in the region that answers: " + std::to_string(vdatum.urls.size()));
     require(vdatum.peak > 1 && vdatum.peak <= static_cast<int>(requests),
             "VDatum queries were not kept in flight up to the limit: " + std::to_string(vdatum.peak));
@@ -668,11 +675,12 @@ void testVdatumAnswers(const std::filesystem::path& directory) {
         const auto separation = model.separation(VerticalDatum::egm2008(), mllw(), longitude, latitude);
         require(separation && !separation->continued &&
                     near(separation->meters,
-                         FakeVdatum::egm2008Zero(longitude) - FakeVdatum::mllwZero(latitude), 2e-4),
+                         FakeVdatum::egm2008Zero(longitude) - FakeVdatum::mllwZero(longitude, latitude), 2e-4),
                 "A VDatum separation was not interpolated from the answered zeros");
     }
     const auto navd = model.separation(VerticalDatum::navd88(), mllw(), -74.3125, 40.5);
-    require(navd && near(navd->meters, -FakeVdatum::mllwZero(40.5), 1e-4) && near(navd->uncertainty, 0.07, 1e-4),
+    require(navd && near(navd->meters, -FakeVdatum::mllwZero(-74.3125, 40.5), 1e-4) &&
+                near(navd->uncertainty, 0.07, 1e-4),
             "NAVD 88, VDatum's pivot here, was not related to MLLW");
     const auto land = model.separation(VerticalDatum::navd88(), mllw(), -74.62, 40.5);
     require(land && land->continued, "MLLW was not carried over nodes VDatum leaves undefined on land");
@@ -692,15 +700,24 @@ void testVdatumAnswers(const std::filesystem::path& directory) {
                 !geodetic->separation(mllw(), VerticalDatum::egm2008(), -74.4, 40.5),
             "A tile without charts must relate only NAVD 88 and EGM2008");
 
-    // A harbour lattice wholly on "land" grows until it meets water two rings
-    // out; one farther inland than three rings stays without MLLW.
+    // Land takes MLLW from the nearest ring of water nodes, up to three
+    // lattice steps away; land farther inland stays without MLLW.
     const auto inland = reopened.fetch(chart::vdatumLattice(14, -74.60, 40.49, -74.57, 40.51, true), {});
     const auto carried = inland.separation(VerticalDatum::navd88(), mllw(), -74.58, 40.5);
-    require(carried && carried->continued && near(carried->meters, -FakeVdatum::mllwZero(40.5), 0.05),
+    require(carried && carried->continued && near(carried->meters, -FakeVdatum::mllwZero(-74.5, 40.5), 0.05),
             "A lattice without water did not take MLLW from the nearest water");
     require(!reopened.fetch(chart::vdatumLattice(14, -74.95, 40.49, -74.92, 40.51, true), {})
                  .separation(VerticalDatum::navd88(), mllw(), -74.93, 40.5),
-            "MLLW was carried farther inland than the lattice may grow");
+            "MLLW was carried farther inland than three lattice steps");
+    // A land position that two lattices share takes the same MLLW from both,
+    // so neighbouring tiles meet without a step.
+    const auto eastward = reopened.fetch(chart::vdatumLattice(14, -74.57, 40.49, -74.45, 40.51, true), {});
+    for (const double latitude : {40.47, 40.49, 40.5, 40.51}) {
+        const auto west = inland.separation(VerticalDatum::navd88(), mllw(), -74.565, latitude);
+        const auto east = eastward.separation(VerticalDatum::navd88(), mllw(), -74.565, latitude);
+        require(west && east && near(west->meters, east->meters, 1e-6),
+                "Two tiles carried MLLW to a shared land position differently");
+    }
     unused.urls.clear();
 
     const auto outside = chart::vdatumLattice(10, -10, 40, -9, 41, true);
@@ -899,6 +916,29 @@ void testVdatumLoader(const std::filesystem::path& cache) {
                         "Relief datum EGM2008; elevation omitted where no datum model applies (2 tiles)",
                 "Offline relief without VDatum answers did not leave 3DEP out with a status: " +
                     run.last.datum.text());
+    }
+    {
+        // VDatum down at first: relief goes ahead without it, and every tile
+        // asks again once the retry delay has passed.
+        const auto outage = cache / "outage";
+        writeTiles(outage);
+        FakeVdatum vdatum;
+        vdatum.unreachable = true;
+        std::counting_semaphore<1024> available{0};
+        chart::ReliefLoader loader(pool, outage, false, true, 0, [&] { available.release(); },
+                                   {{}, vdatum.transport(), 8, std::chrono::milliseconds(20)});
+        const auto run = collect(loader, available);
+        require(run.last.datum.unavailable == std::vector<std::string>{"USGS 3DEP"},
+                "Relief did not go ahead without an unreachable VDatum: " + run.last.datum.text());
+        vdatum.unreachable = false;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+        for (bool recovered = false; !recovered;) {
+            if (auto update = loader.take()) {
+                recovered = update->ready && update->meshes.size() == 2 && update->datum.unavailable.empty();
+            } else {
+                require(available.try_acquire_until(deadline), "Tiles did not ask VDatum again after it recovered");
+            }
+        }
     }
 }
 

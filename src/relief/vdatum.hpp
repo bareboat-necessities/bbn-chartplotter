@@ -51,9 +51,10 @@ public:
 
     // Whether some VDatum region may reach the lattice.
     [[nodiscard]] static bool covers(const VdatumLattice& lattice);
-    // nullopt while a node of the lattice has no recorded answer. A tidal
-    // lattice without water grows by up to maxRings rings of nodes, so its
-    // land can take MLLW from the nearest water.
+    // nullopt while a node the lattice needs has no recorded answer. Over
+    // land, MLLW is the mean of the nearest ring of water nodes, up to
+    // continuationRings lattice steps away, so the rings around a land node
+    // are needed up to the first with water.
     [[nodiscard]] std::optional<VerticalDatumModel> stored(const VdatumLattice& lattice);
     // Asks for the nodes without a recorded answer, then gives the model.
     // Throws when VDatum cannot be reached or gives a malformed answer; the
@@ -61,7 +62,7 @@ public:
     [[nodiscard]] VerticalDatumModel fetch(const VdatumLattice& lattice, std::stop_token stop);
 
     enum class Surface { mllw, egm2008 };
-    static constexpr int maxRings = 3;
+    static constexpr int continuationRings = 3;
 
 private:
     struct Answer {
@@ -73,7 +74,8 @@ private:
 
     void load();
     [[nodiscard]] std::vector<Key> missing(const VdatumLattice& lattice) const;
-    [[nodiscard]] bool water(const VdatumLattice& lattice) const;
+    [[nodiscard]] bool known(Surface surface, int column, int row) const;
+    [[nodiscard]] const Answer* water(int column, int row) const;
     void ask(const std::vector<Key>& keys, std::stop_token stop);
     [[nodiscard]] Answer query(Surface surface, int column, int row, std::stop_token stop);
     void record(const Key& key, const Answer& answer);

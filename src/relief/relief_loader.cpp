@@ -570,6 +570,7 @@ public:
          std::function<void()> wake, ReliefDatumSource datums)
         : preparation_(preparation), cache_(std::move(cacheDirectory)), offline_(offline), viewportOnly_(viewportOnly),
           prefetchNm_(viewportOnly ? 0 : prefetchNm), wake_(std::move(wake)), fixedModel_(std::move(datums.fixed)),
+          vdatumRetry_(datums.vdatumRetry),
           separations_(cache_ / "vdatum-v1", datums.vdatumRequests, std::move(datums.vdatum)) {
         for (std::size_t i = 0; i < sources.size(); ++i) {
             downloaders_[i] = std::jthread([this, i](std::stop_token stop) { load(i, stop); });
@@ -743,6 +744,8 @@ private:
     struct DatumPart {
         Phase phase{Phase::unchecked};
         bool tidal{};
+        // Done without VDatum, which failed: ask again after the retry delay.
+        bool retry{};
         std::shared_ptr<const VerticalDatumModel> model;
         std::stop_source stop;
     };
@@ -1043,15 +1046,17 @@ private:
     }
 
     // Datums of the visible tiles and their neighbours at the same zoom.
-    // Coarser prefetch tiles ask VDatum only once they are shown.
-    std::shared_ptr<Tile> nextDatum() const {
+    // Coarser prefetch tiles ask VDatum only once they are shown. Tiles left
+    // without VDatum ask again once `retrying`.
+    std::shared_ptr<Tile> nextDatum(bool retrying) const {
         for (const auto& tile : ordered_) {
             if (tile->vdatum.phase == Phase::unchecked) return tile;
         }
         const int zoom = visible_.empty() ? -1 : visible_.front().zoom;
         for (const auto& tile : ordered_) {
-            if (tile->vdatum.phase == Phase::missing && (tile->visible || tile->id.zoom == zoom) &&
-                mayDownload(*tile)) {
+            const auto& part = tile->vdatum;
+            if ((part.phase == Phase::missing || (retrying && part.phase == Phase::done && part.retry)) &&
+                (tile->visible || tile->id.zoom == zoom) && mayDownload(*tile)) {
                 return tile;
             }
         }
@@ -1059,12 +1064,18 @@ private:
     }
 
     void loadDatums(std::stop_token shutdown) {
+        using Clock = std::chrono::steady_clock;
         std::unique_lock lock(mutex_);
         std::shared_ptr<Tile> tile;
         bool warned = false;
-        std::chrono::steady_clock::time_point retryAfter{};
-        while (changed_.wait(lock, shutdown, [&] { return (tile = nextDatum()) != nullptr; })) {
+        Clock::time_point retryAfter{};
+        for (;;) {
+            const auto pick = [&] { return (tile = nextDatum(Clock::now() >= retryAfter)) != nullptr; };
+            // While VDatum is failing, wake when the retry delay has passed.
+            const bool picked = Clock::now() < retryAfter ? changed_.wait_until(lock, shutdown, retryAfter, pick)
+                                                           : changed_.wait(lock, shutdown, pick);
             if (shutdown.stop_requested()) return;
+            if (!picked) continue;
             auto& part = tile->vdatum;
             const bool checking = part.phase == Phase::unchecked;
             part.phase = Phase::loading;
@@ -1076,15 +1087,20 @@ private:
             const bool available = !fixedModel_ && VdatumSeparations::covers(lattice);
             lock.unlock();
             std::optional<VerticalDatumModel> model;
+            bool failed = false;
             try {
                 if (available && checking) {
                     model = separations_.stored(lattice);
-                } else if (available && std::chrono::steady_clock::now() >= retryAfter) {
+                } else if (available && Clock::now() >= retryAfter) {
                     model = separations_.fetch(lattice, token);
+                } else {
+                    // VDatum failed moments ago: go ahead without it for now.
+                    failed = available;
                 }
             } catch (const std::exception& error) {
                 if (!token.stop_requested()) {
-                    retryAfter = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+                    failed = true;
+                    retryAfter = Clock::now() + vdatumRetry_;
                     if (!warned) {
                         std::cerr << "Relief datum: " << error.what() << '\n';
                         warned = true;
@@ -1098,6 +1114,7 @@ private:
             if (!available) part.model.reset();
             const bool missing = available && !offline_ && ((checking && !model) || token.stop_requested());
             part.phase = missing ? Phase::missing : Phase::done;
+            part.retry = failed && !missing;
             recheckDatum(*tile);
             if (tile->visible && ready()) publish();
             updateReservation();
@@ -1342,6 +1359,7 @@ private:
     unsigned prefetchNm_;
     std::function<void()> wake_;
     std::shared_ptr<const VerticalDatumModel> fixedModel_;
+    std::chrono::steady_clock::duration vdatumRetry_;
     VdatumSeparations separations_;
     std::mutex mutex_;
     std::condition_variable_any changed_;

@@ -18,6 +18,7 @@
 #include <iterator>
 #include <limits>
 #include <locale>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -34,6 +35,8 @@ namespace fs = std::filesystem;
 using Surface = VdatumSeparations::Surface;
 constexpr double nan = std::numeric_limits<double>::quiet_NaN();
 constexpr auto answersFile = "answers.txt";
+// Added to carried MLLW's uncertainty for each lattice step from water.
+constexpr double continuationUncertainty = 0.1;
 
 // VDatum regions with the frames their tidal models accept. Regions are
 // tried in this order where their boxes overlap.
@@ -131,12 +134,15 @@ std::string httpsAnswer(const fs::path& directory, const std::string& url, std::
     return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
 }
 
-VdatumLattice grown(VdatumLattice lattice, int rings) {
-    lattice.west -= rings * lattice.step;
-    lattice.south -= rings * lattice.step;
-    lattice.east += rings * lattice.step;
-    lattice.north += rings * lattice.step;
-    return lattice;
+// Calls visit(column, row) for each node of the square ring `distance`
+// steps around a node.
+template<class Visit>
+void ring(int column, int row, int step, int distance, Visit visit) {
+    for (int i = -distance; i <= distance; ++i) {
+        for (int j = -distance; j <= distance; ++j) {
+            if (std::max(std::abs(i), std::abs(j)) == distance) visit(column + i * step, row + j * step);
+        }
+    }
 }
 
 void write(std::ostream& output, double value) {
@@ -176,36 +182,31 @@ bool VdatumSeparations::covers(const VdatumLattice& lattice) {
 std::optional<VerticalDatumModel> VdatumSeparations::stored(const VdatumLattice& lattice) {
     const std::lock_guard lock(mutex_);
     load();
-    for (int rings = 0;; ++rings) {
-        const auto current = grown(lattice, rings);
-        if (!missing(current).empty()) return std::nullopt;
-        if (!lattice.tidal || rings == maxRings || water(current)) return model(current);
-    }
+    if (!missing(lattice).empty()) return std::nullopt;
+    return model(lattice);
 }
 
 VerticalDatumModel VdatumSeparations::fetch(const VdatumLattice& lattice, std::stop_token stop) {
-    for (int rings = 0;; ++rings) {
-        const auto current = grown(lattice, rings);
+    // Land nodes ask one more ring at a time until they meet water.
+    for (;;) {
         std::vector<Key> wanted;
         {
             const std::lock_guard lock(mutex_);
             load();
-            wanted = missing(current);
+            wanted = missing(lattice);
+            if (wanted.empty()) return model(lattice);
         }
         ask(wanted, stop);
-        const std::lock_guard lock(mutex_);
-        if (!lattice.tidal || rings == maxRings || water(current)) return model(current);
     }
 }
 
-bool VdatumSeparations::water(const VdatumLattice& lattice) const {
-    for (int row = lattice.south; row <= lattice.north; row += lattice.step) {
-        for (int column = lattice.west; column <= lattice.east; column += lattice.step) {
-            const auto found = answers_.find({Surface::mllw, column, row});
-            if (found != answers_.end() && std::isfinite(found->second.zero)) return true;
-        }
-    }
-    return false;
+bool VdatumSeparations::known(Surface surface, int column, int row) const {
+    return !reachable(column, row) || answers_.contains({surface, column, row});
+}
+
+const VdatumSeparations::Answer* VdatumSeparations::water(int column, int row) const {
+    const auto found = answers_.find({Surface::mllw, column, row});
+    return found != answers_.end() && std::isfinite(found->second.zero) ? &found->second : nullptr;
 }
 
 void VdatumSeparations::ask(const std::vector<Key>& wanted, std::stop_token stop) {
@@ -255,11 +256,9 @@ void VdatumSeparations::load() {
 }
 
 std::vector<VdatumSeparations::Key> VdatumSeparations::missing(const VdatumLattice& lattice) const {
-    std::vector<Key> result;
+    std::set<Key> result;
     const auto want = [&](Surface surface, int column, int row) {
-        if (reachable(column, row) && !answers_.contains({surface, column, row})) {
-            result.emplace_back(surface, column, row);
-        }
+        if (!known(surface, column, row)) result.emplace(surface, column, row);
     };
     constexpr int geodetic = VdatumLattice::geodeticStep;
     for (int row = floorStep(lattice.south, geodetic); row <= lattice.north + geodetic - 1; row += geodetic) {
@@ -268,14 +267,26 @@ std::vector<VdatumSeparations::Key> VdatumSeparations::missing(const VdatumLatti
             want(Surface::egm2008, column, row);
         }
     }
-    if (lattice.tidal) {
-        for (int row = lattice.south; row <= lattice.north; row += lattice.step) {
-            for (int column = lattice.west; column <= lattice.east; column += lattice.step) {
+    if (!lattice.tidal) return {result.begin(), result.end()};
+    for (int row = lattice.south; row <= lattice.north; row += lattice.step) {
+        for (int column = lattice.west; column <= lattice.east; column += lattice.step) {
+            if (!known(Surface::mllw, column, row)) {
                 want(Surface::mllw, column, row);
+                continue;
+            }
+            // A land node needs each ring around it up to the first with water.
+            for (int distance = 1; !water(column, row) && distance <= continuationRings; ++distance) {
+                bool complete = true, wet = false;
+                ring(column, row, lattice.step, distance, [&](int c, int r) {
+                    complete &= known(Surface::mllw, c, r);
+                    wet |= water(c, r) != nullptr;
+                    want(Surface::mllw, c, r);
+                });
+                if (!complete || wet) break;
             }
         }
     }
-    return result;
+    return {result.begin(), result.end()};
 }
 
 VdatumSeparations::Answer VdatumSeparations::query(Surface surface, int column, int row, std::stop_token stop) {
@@ -343,6 +354,31 @@ VerticalDatumModel VdatumSeparations::model(const VdatumLattice& lattice) const 
         if (!answer || answer->pivot != pivot || !std::isfinite(answer->zero)) return {nan, nan};
         return {answer->zero, answer->uncertainty};
     };
+    // MLLW at a node, or over land the mean of the nearest ring of water
+    // nodes. It depends only on the node and its rings, never on the
+    // lattice, so tiles that share a node agree on it.
+    struct Tide {
+        double zero, uncertainty;
+        bool continued;
+    };
+    const auto tide = [&](int column, int row) -> Tide {
+        if (const auto [value, spread] = zero(Surface::mllw, column, row); std::isfinite(value)) {
+            return {value, spread, false};
+        }
+        for (int distance = 1; distance <= continuationRings; ++distance) {
+            double sum = 0, spread = 0;
+            int count = 0;
+            ring(column, row, lattice.step, distance, [&](int c, int r) {
+                const auto [value, uncertainty] = zero(Surface::mllw, c, r);
+                if (!std::isfinite(value)) return;
+                sum += value;
+                if (!std::isnan(uncertainty)) spread = std::max(spread, uncertainty);
+                ++count;
+            });
+            if (count > 0) return {sum / count, spread + continuationUncertainty * distance, true};
+        }
+        return {nan, nan, false};
+    };
     // EGM2008 between its coarser nodes, defined only where every
     // contributing node is.
     const auto geoid = [&](int column, int row) -> std::pair<double, double> {
@@ -372,16 +408,18 @@ VerticalDatumModel VdatumSeparations::model(const VdatumLattice& lattice) const 
     grid.north = degrees(lattice.north);
     grid.columns = (lattice.east - lattice.west) / lattice.step + 1;
     grid.rows = (lattice.north - lattice.south) / lattice.step + 1;
-    grid.surfaces.push_back({VerticalDatum::egm2008(), false, {}, {}});
-    if (lattice.tidal) grid.surfaces.push_back({VerticalDatum::s57(12, "VDatum"), true, {}, {}});
-    const auto add = [](SeparationGrid::Surface& surface, std::pair<double, double> value) {
-        surface.zero.push_back(static_cast<float>(value.first));
-        surface.uncertainty.push_back(static_cast<float>(value.second));
-    };
+    grid.surfaces.push_back({VerticalDatum::egm2008(), {}, {}, {}});
+    if (lattice.tidal) grid.surfaces.push_back({VerticalDatum::s57(12, "VDatum"), {}, {}, {}});
     for (int row = lattice.north; row >= lattice.south; row -= lattice.step) {
         for (int column = lattice.west; column <= lattice.east; column += lattice.step) {
-            add(grid.surfaces[0], geoid(column, row));
-            if (lattice.tidal) add(grid.surfaces[1], zero(Surface::mllw, column, row));
+            const auto [height, spread] = geoid(column, row);
+            grid.surfaces[0].zero.push_back(static_cast<float>(height));
+            grid.surfaces[0].uncertainty.push_back(static_cast<float>(spread));
+            if (!lattice.tidal) continue;
+            const auto [value, uncertainty, continued] = tide(column, row);
+            grid.surfaces[1].zero.push_back(static_cast<float>(value));
+            grid.surfaces[1].uncertainty.push_back(static_cast<float>(uncertainty));
+            grid.surfaces[1].continued.push_back(continued ? 1 : 0);
         }
     }
     std::vector<SeparationGrid> grids;

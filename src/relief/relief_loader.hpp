@@ -8,6 +8,7 @@
 #include "relief/vdatum.hpp"
 #include "scheduler/scheduler.hpp"
 
+#include <chrono>
 #include <compare>
 #include <cstdint>
 #include <filesystem>
@@ -129,6 +130,8 @@ struct ReliefDatumSource {
     std::shared_ptr<const VerticalDatumModel> fixed{};
     VdatumTransport vdatum{};
     unsigned vdatumRequests{8}; // VDatum queries in flight at once.
+    // How long after VDatum fails to ask again for the tiles left without it.
+    std::chrono::steady_clock::duration vdatumRetry{std::chrono::seconds(30)};
 };
 
 class ReliefLoader {

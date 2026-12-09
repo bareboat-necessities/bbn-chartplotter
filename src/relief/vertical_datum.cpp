@@ -26,9 +26,6 @@ constexpr std::array<const char*, 31> verdatNames{
 // VERDAT 24, "local datum", names no reproducible surface.
 constexpr long localDatum = 24;
 
-// Added to a continued node's uncertainty for each grid step from water.
-constexpr float continuationUncertainty = 0.1F;
-
 } // namespace
 
 VerticalDatum VerticalDatum::unknown(std::string_view source) {
@@ -107,7 +104,8 @@ struct VerticalDatumModel::Grid {
         hash(rows);
         for (auto& source : grid.surfaces) {
             if (!source.datum.known() || holds(source.datum)) throw invalid("unknown or repeated datum");
-            if (source.zero.size() != nodes || source.uncertainty.size() != nodes) {
+            if (source.continued.empty()) source.continued.assign(nodes, 0);
+            if (source.zero.size() != nodes || source.uncertainty.size() != nodes || source.continued.size() != nodes) {
                 throw invalid("wrong number of nodes");
             }
             for (std::size_t i = 0; i < nodes; ++i) {
@@ -115,12 +113,11 @@ struct VerticalDatumModel::Grid {
                 if (std::abs(zero) > 100 || spread < 0 || spread > 100) throw invalid("implausible node");
             }
             hashText(source.datum.id);
-            hash(source.tidal);
             digest.add(source.zero.data(), nodes * sizeof(float));
             digest.add(source.uncertainty.data(), nodes * sizeof(float));
+            digest.add(source.continued.data(), nodes);
             surfaces.push_back({std::move(source.datum), std::move(source.zero), std::move(source.uncertainty),
-                                std::vector<std::uint8_t>(nodes, 0)});
-            if (source.tidal) continueTidal(surfaces.back());
+                                std::move(source.continued)});
         }
         std::ostringstream text;
         text << name << '#' << std::hex << std::setw(16) << std::setfill('0') << digest.value();
@@ -163,44 +160,6 @@ struct VerticalDatumModel::Grid {
             continued |= found->continued[nodes[i]] != 0;
         }
         return Zero{height, uncertainty, continued};
-    }
-
-    // Carries a tidal surface over nodes outside its model (mostly land) by
-    // averaging its defined neighbours, one ring of nodes at a time, so a
-    // land elevation near the coast can be expressed in the chart datum.
-    void continueTidal(Surface& surface) const {
-        for (bool changed = true; changed;) {
-            changed = false;
-            auto zero = surface.zero;
-            auto uncertainty = surface.uncertainty;
-            for (int r = 0; r < rows; ++r) {
-                for (int c = 0; c < columns; ++c) {
-                    const auto i = static_cast<std::size_t>(r) * columns + c;
-                    if (std::isfinite(surface.zero[i])) continue;
-                    double sum = 0, spread = 0;
-                    int count = 0;
-                    for (int dr = -1; dr <= 1; ++dr) {
-                        for (int dc = -1; dc <= 1; ++dc) {
-                            const int nr = r + dr, nc = c + dc;
-                            if ((dr == 0 && dc == 0) || nr < 0 || nc < 0 || nr >= rows || nc >= columns) continue;
-                            const auto j = static_cast<std::size_t>(nr) * columns + nc;
-                            if (!std::isfinite(surface.zero[j])) continue;
-                            sum += surface.zero[j];
-                            spread = std::isnan(surface.uncertainty[j]) ? spread
-                                                                         : std::max<double>(spread, surface.uncertainty[j]);
-                            ++count;
-                        }
-                    }
-                    if (count == 0) continue;
-                    zero[i] = static_cast<float>(sum / count);
-                    uncertainty[i] = static_cast<float>(spread) + continuationUncertainty;
-                    surface.continued[i] = 1;
-                    changed = true;
-                }
-            }
-            surface.zero = std::move(zero);
-            surface.uncertainty = std::move(uncertainty);
-        }
     }
 };
 
