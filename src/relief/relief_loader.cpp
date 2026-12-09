@@ -5,6 +5,7 @@
 #include "relief/enc_relief.hpp"
 #include "scheduler/worker_pool.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
@@ -22,6 +23,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 #include <thread>
 
@@ -981,6 +983,30 @@ private:
     std::optional<ReliefUpdate> update_;
     std::array<std::jthread, sources.size()> downloaders_;
 };
+
+bool EncReliefSources::add(const Chart& chart) {
+    if (chart.encSource.path.empty()) return false;
+    EncReliefCell cell{chart.name, chart.bounds, chart.encSource, chart.compilationScale, chart.usageBand};
+    const auto key = [](const EncReliefCell& entry) {
+        return std::tuple{std::string_view(entry.name), std::string_view(entry.source.path.native()),
+                          entry.source.archiveIndex.value_or(std::numeric_limits<std::size_t>::max())};
+    };
+    const auto position = std::ranges::lower_bound(cells_, key(cell), {}, key);
+    if (position != cells_.end() && key(*position) == key(cell)) {
+        auto& existing = *position;
+        if (existing.source == cell.source && existing.compilationScale == cell.compilationScale &&
+            existing.usageBand == cell.usageBand && existing.bounds.west == cell.bounds.west &&
+            existing.bounds.south == cell.bounds.south && existing.bounds.east == cell.bounds.east &&
+            existing.bounds.north == cell.bounds.north) {
+            return false;
+        }
+        existing = std::move(cell);
+    } else {
+        cells_.insert(position, std::move(cell));
+    }
+    ++generation_;
+    return true;
+}
 
 ReliefLoader::ReliefLoader(WorkerPool& preparation, fs::path cacheDirectory,
                            bool offline, bool viewportOnly, unsigned prefetchNm,

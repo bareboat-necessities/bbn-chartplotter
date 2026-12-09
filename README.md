@@ -82,9 +82,9 @@ To install the plotter and `chart-pdf` locally, run `cmake --install build --pre
 
 `--area` takes west, south, east and north in decimal degrees. The viewer looks up overlapping cell coverage in the NOAA product catalog and starts fitted to that box. Charts appear as they finish preparing, and you can pan or zoom during loading. The catalog and finished cells remain cached if you close the window during preparation. Add `--prepare-only` to cache an area without a desktop, or `--refresh` to fetch a fresh catalog and chart updates. `--refresh` asks the server whether each cached file has changed and downloads only those that have, so unchanged cells keep their prepared meshes. An interrupted cell download or refresh resumes where it stopped on the next run.
 
-While navigating NOAA charts, the viewer loads ENC cells for the current view and zoom first. It then downloads and prepares cells whose coverage comes within 200 nautical miles of the view center, nearest first. Cells ahead of the direction of travel, and in the scale band you are zooming toward, rank closer. Moving to a new view reprioritizes the queues. Once the view has been still for a moment, downloads and preparation for cells that have left it stop, and visible cells appear as soon as each is ready. Downloaded ZIPs and prepared meshes remain on disk for later visits.
+While navigating NOAA charts, the viewer loads ENC cells for the current view and zoom first. It picks every chart of the usage band that suits the display scale, or coarser, and adds finer charts only where they are the only coverage. Online and offline views follow the same rule, and a view has no fixed cell limit. A finer chart replaces coarser ones exactly within its ENC coverage, and areas no chart covers stay empty. The window title reports charts that are still loading, unavailable or beyond the per-view limit. See [Chart selection, activation and residency](docs/chart-activation.md). It then downloads and prepares cells whose coverage comes within 200 nautical miles of the view center, nearest first. Cells ahead of the direction of travel, and in the scale band you are zooming toward, rank closer. Moving to a new view reprioritizes the queues. Once the view has been still for a moment, downloads and preparation for cells that have left it stop, and visible cells appear as soon as each is ready. Downloaded ZIPs and prepared meshes remain on disk for later visits.
 
-Prepared charts stay in memory after you move away, up to an eighth of physical memory, between 64 MiB and 1 GiB. Beyond that, the charts shown longest ago are released first. They reload from the disk cache when you return.
+Prepared charts stay in memory after you move away, up to an eighth of physical memory, between 64 MiB and 1 GiB. Beyond that, the charts shown longest ago are released first. They reload from the disk cache when you return. Charts kept in memory are not drawn unless the current view selects them, so the picture does not depend on where you have been.
 
 Launch without `--area`, `--cell`, `--view`, or a local input to restore the last native NOAA view, including zoom, rotation, and tilt. `--offline` reopens its cached cells and prepared meshes. Supplied chart locations override the saved view. Local-only imports and batch snapshots use the supplied inputs.
 
@@ -267,7 +267,7 @@ For side-by-side review, pass `--reference-dir DIR` with reference PNGs named `p
 | --- | --- |
 | `src/app` | The `chartplotter` executable: command line, SDL window and event loop, and the background chart and NOAA image loaders. |
 | `src/core` | Shared chart, tile, view and raster types, Web Mercator helpers and view navigation. |
-| `src/charts` | Chart loading from NOAA downloads and local imports, the prepared mesh cache and the saved session. |
+| `src/charts` | Chart loading from NOAA downloads and local imports, chart selection, activation and residency, the prepared mesh cache and the saved session. |
 | `src/enc` | Conversion of S-57 cells into chart tiles, through the S-101 catalogue or the basic fallback, with ENC text and light and fog signal labels. |
 | `src/portrayal` | The S-101 portrayal engine: S-57 reading, the merged ECDIS Chart 1 scene, catalogue download and Lua rules, palettes, patterns and symbol atlases. |
 | `src/pdf` | The `chart-pdf` executable and vector PDF export: chart pages, the paper layout with graticule, compass rose, isogonic lines and datum notes, tide and service tables, caution notes and the prepared scene cache. |
@@ -288,3 +288,13 @@ Includes are written relative to `src`, for example `#include "enc/catalogue.hpp
 Preprocessing reads S-57 features and updates, converts their attributes for the S-101 Lua rules, and batches the resulting areas, lines and atlas symbols into local Web Mercator tiles. A shared texture holds catalogue symbols, proportional chart text and sounding digits. The Vulkan renderer culls tiles against the view, uploads visible geometry as needed and redraws on demand. The mesh cache is keyed by the source data, atlas and portrayal settings.
 
 Native views include encoded island and waterway names, light characteristics, fog signal marks and codes, channel and route line styles, quality overlays and isolated-danger symbols. Vulkan multisampling smooths light circles and other narrow geometry on supported devices. A cached official NOAA view remains available through the NOAA portrayal mode. Use an approved navigation system for navigation.
+
+## License
+
+Copyright (c) 2026 Mikhail Grushinskiy.
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU Lesser General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser General Public License for more details.
+
+The license text is in [`COPYING.LESSER`](COPYING.LESSER). It adds permissions to the GNU General Public License version 3, which is in [`COPYING`](COPYING). The Debian package installs both under `/usr/share/doc/bbn-chartplotter`.
