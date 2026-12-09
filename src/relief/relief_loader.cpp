@@ -9,6 +9,7 @@
 #include "relief/enc_relief.hpp"
 #include "relief/relief_profile.hpp"
 #include "scheduler/worker_pool.hpp"
+#include "util/gdal_registration.hpp"
 
 #include <algorithm>
 #include <array>
@@ -17,12 +18,14 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <iostream>
 #include <limits>
 #include <locale>
 #include <map>
 #include <mutex>
 #include <numbers>
+#include <gdal_priv.h>
 #include <ogr_api.h>
 #include <ogr_geometry.h>
 #include <set>
@@ -40,6 +43,8 @@ namespace {
 
 namespace fs = std::filesystem;
 constexpr double radians = std::numbers::pi / 180.0;
+// Meshes built with datum frames; earlier directories hold unnormalized meshes.
+constexpr auto meshCacheDirectory = "relief-mesh-v2";
 constexpr double earthRadius = 6371008.8;
 constexpr std::size_t maxVisible = 24;
 
@@ -304,6 +309,75 @@ std::string usgsQuery(Bounds bounds) {
         "&interpolation=RSP_BilinearInterpolation&adjustAspectRatio=false&f=image";
 }
 
+std::string usgsDatumQuery(Bounds bounds) {
+    // The datums of every 3DEP DEM in the mosaic the raster request draws from.
+    return "https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/query?where=Category%3D1"
+        "&geometry=" + std::to_string(bounds.west) + "%2C" + std::to_string(bounds.south) + "%2C" +
+        std::to_string(bounds.east) + "%2C" + std::to_string(bounds.north) +
+        "&geometryType=esriGeometryEnvelope&inSR=3857&spatialRel=esriSpatialRelIntersects&outFields=VerticalDatum"
+        "&returnDistinctValues=true&returnGeometry=false&f=json";
+}
+
+fs::path datumSidecar(const fs::path& raster) {
+    auto path = raster;
+    path += ".vdatum";
+    return path;
+}
+
+std::string fileIdentity(const fs::path& path) {
+    struct stat info {};
+    if (::stat(path.c_str(), &info) != 0) return {};
+    // The change time identifies a replaced file even if its size and modification time match.
+    return std::to_string(info.st_size) + ":" + std::to_string(info.st_mtim.tv_sec) + "." +
+           std::to_string(info.st_mtim.tv_nsec) + ":" + std::to_string(info.st_ctim.tv_sec) + "." +
+           std::to_string(info.st_ctim.tv_nsec);
+}
+
+// 3DEP reports each DEM's vertical datum in its catalogue. A raster is taken
+// to be in NAVD 88 only when every DEM its request could draw from says so.
+VerticalDatum usgsDatum(const fs::path& raster) {
+    std::ifstream input(datumSidecar(raster));
+    if (!input) return VerticalDatum::unknown("3DEP vertical datum not verified");
+    const std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    constexpr std::string_view field = "\"VerticalDatum\":\"";
+    std::set<std::string> datums;
+    for (auto position = text.find(field); position != std::string::npos; position = text.find(field, position)) {
+        position += field.size();
+        const auto end = text.find('"', position);
+        if (end == std::string::npos) break;
+        datums.insert(text.substr(position, end - position));
+    }
+    if (datums.empty() || text.find("\"error\"") != std::string::npos) {
+        return VerticalDatum::unknown("3DEP catalogue gave no vertical datum");
+    }
+    if (std::ranges::all_of(datums, [](const std::string& name) {
+            return name.find("NAVD 88") != std::string::npos || name.find("NAVD88") != std::string::npos;
+        })) {
+        return VerticalDatum::navd88();
+    }
+    std::string names;
+    for (const auto& name : datums) names += (names.empty() ? "" : ", ") + name;
+    return VerticalDatum::unknown("3DEP " + names);
+}
+
+// ERDDAP's ETOPO 2022 files describe their heights as EGM2008 heights.
+VerticalDatum etopoDatum(const fs::path& raster) {
+    registerGdalDrivers();
+    constexpr std::array<const char*, 3> drivers{"netCDF", "GTiff", nullptr};
+    const std::unique_ptr<GDALDataset, decltype(&GDALClose)> dataset(
+        static_cast<GDALDataset*>(GDALOpenEx(raster.c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY, drivers.data(),
+                                             nullptr, nullptr)), &GDALClose);
+    bool etopo = false, egm2008 = false;
+    if (dataset) {
+        for (auto** item = dataset->GetMetadata(); item && *item; ++item) {
+            const std::string_view entry(*item);
+            etopo |= entry.find("ETOPO 2022") != std::string_view::npos;
+            egm2008 |= entry.find("EGM2008 height") != std::string_view::npos;
+        }
+    }
+    return etopo && egm2008 ? VerticalDatum::egm2008() : VerticalDatum::unknown("ETOPO without EGM2008 metadata");
+}
+
 class StagingDirectory {
 public:
     explicit StagingDirectory(const fs::path& parent) {
@@ -321,13 +395,33 @@ public:
     fs::path path;
 };
 
-fs::path fetchRaw(const fs::path& cache, Source source, ReliefTile tile, std::stop_token stop) {
-    if (const auto existing = cachedRaw(cache, source, tile); !existing.empty()) return existing;
-    const bool etopo = source == Source::etopo;
-    const auto output = rawPath(cache, source, tile, etopo ? ".nc" : ".tif");
+Bounds requestBounds(ReliefTile tile) {
     auto bounds = reliefTileBounds(tile);
     const double pad = (bounds.east - bounds.west) / meshIntervals(tile) * 2;
-    bounds = {bounds.west - pad, bounds.south - pad, bounds.east + pad, bounds.north + pad};
+    return {bounds.west - pad, bounds.south - pad, bounds.east + pad, bounds.north + pad};
+}
+
+// Records which datums the 3DEP mosaic for this request uses. The raster
+// itself carries no vertical datum.
+void fetchUsgsDatums(const fs::path& raster, ReliefTile tile, std::stop_token stop) {
+    const auto sidecar = datumSidecar(raster);
+    std::error_code error;
+    if (fs::is_regular_file(sidecar, error)) return;
+    const StagingDirectory staging(raster.parent_path());
+    const auto pending = staging.path / sidecar.filename();
+    downloadReliefMetadata(usgsDatumQuery(requestBounds(tile)), pending, stop);
+    if (stop.stop_requested()) return;
+    fs::rename(pending, sidecar);
+}
+
+fs::path fetchRaw(const fs::path& cache, Source source, ReliefTile tile, std::stop_token stop) {
+    if (const auto existing = cachedRaw(cache, source, tile); !existing.empty()) {
+        if (source == Source::usgs) fetchUsgsDatums(existing, tile, stop);
+        return existing;
+    }
+    const bool etopo = source == Source::etopo;
+    const auto output = rawPath(cache, source, tile, etopo ? ".nc" : ".tif");
+    auto bounds = requestBounds(tile);
     const auto query = etopo ? etopoQuery(geographic({std::max(-worldWidth * 0.5, bounds.west),
                                                      std::max(-worldWidth * 0.5, bounds.south),
                                                      std::min(worldWidth * 0.5, bounds.east),
@@ -343,6 +437,7 @@ fs::path fetchRaw(const fs::path& cache, Source source, ReliefTile tile, std::st
     if (stop.stop_requested()) return {};
     if (!validRaw(pending, etopo)) throw std::runtime_error("Relief server returned an invalid elevation raster");
     fs::rename(pending, output);
+    if (!etopo) fetchUsgsDatums(output, tile, stop);
     return output;
 }
 
@@ -402,12 +497,66 @@ ReliefSelection selectReliefTiles(View view, Point logicalSize, unsigned prefetc
     return selection;
 }
 
+VerticalDatum reliefFrame(std::span<const ReliefMeshInputs::Layer> cells) {
+    for (const auto& cell : cells) {
+        if (cell.data && !cell.data->datums.soundings.empty() && cell.data->datums.soundings.front().known()) {
+            return cell.data->datums.soundings.front();
+        }
+    }
+    // Only undocumented datums: keep the finest chart's relief in its own
+    // frame; no other source can be related to it.
+    for (const auto& cell : cells) {
+        if (cell.data && !cell.data->datums.soundings.empty()) return cell.data->datums.soundings.front();
+    }
+    return VerticalDatum::egm2008();
+}
+
+bool ReliefMeshInputs::operator==(const ReliefMeshInputs& other) const {
+    return sameFrame(other) && rasters == other.rasters && enc == other.enc;
+}
+
+bool ReliefMeshInputs::sameFrame(const ReliefMeshInputs& other) const {
+    const auto identity = [](const auto& model) { return model ? model->identity() : std::string("none"); };
+    return frame == other.frame && identity(model) == identity(other.model);
+}
+
+std::optional<std::string> ReliefMeshInputs::cacheKey(ReliefTile tile, int gridIntervals) const {
+    std::ostringstream key;
+    key.imbue(std::locale::classic());
+    key << RELIEF_MESH_VERSION << '|' << tile.zoom << ',' << tile.x << ',' << tile.y << '|' << gridIntervals
+        << "|frame=" << frame.id << "|model=" << (model ? model->identity() : "none");
+    for (const auto& raster : rasters) {
+        if (raster.identity.empty()) return std::nullopt;
+        key << '|' << raster.path.string() << ':' << raster.identity << ':' << raster.datum.id << ':'
+            << raster.landOnly << ':' << static_cast<int>(raster.kind);
+    }
+    for (const auto& layer : enc) {
+        if (!layer.data || layer.data->cacheKey.empty()) return std::nullopt;
+        key << '|' << layer.resolution.first << ',' << layer.resolution.second << ':' << layer.data->cacheKey << ':'
+            << layer.data->datums.depthRaster.id;
+        for (const auto& datum : layer.data->datums.soundings) key << ':' << datum.id;
+    }
+    return key.str();
+}
+
+std::string ReliefDatumSummary::text() const {
+    if (frames.empty()) return {};
+    std::string result = "Relief datum ";
+    for (std::size_t i = 0; i < frames.size(); ++i) result += (i ? ", " : "") + frames[i];
+    if (omitted > 0) {
+        result += "; elevation omitted where no datum model applies (" + std::to_string(omitted) + " tile" +
+                  (omitted == 1 ? ")" : "s)");
+    }
+    return result;
+}
+
 class ReliefLoader::Impl {
 public:
     Impl(WorkerPool& preparation, fs::path cacheDirectory, bool offline, bool viewportOnly, unsigned prefetchNm,
-         std::function<void()> wake)
+         std::function<void()> wake, std::shared_ptr<const VerticalDatumModel> model)
         : preparation_(preparation), cache_(std::move(cacheDirectory)), offline_(offline), viewportOnly_(viewportOnly),
-          prefetchNm_(viewportOnly ? 0 : prefetchNm), wake_(std::move(wake)) {
+          prefetchNm_(viewportOnly ? 0 : prefetchNm), wake_(std::move(wake)),
+          model_(model ? std::move(model) : standardModel()) {
         for (std::size_t i = 0; i < sources.size(); ++i) {
             downloaders_[i] = std::jthread([this, i](std::stop_token stop) { load(i, stop); });
         }
@@ -513,6 +662,21 @@ public:
         return std::exchange(update_, std::nullopt);
     }
 
+    void setModel(std::shared_ptr<const VerticalDatumModel> model) {
+        const std::lock_guard lock(mutex_);
+        model_ = model ? std::move(model) : standardModel();
+        // Every tile's inputs now name another model, so each rebuilds.
+        // Meshes built with the old model are withdrawn at once.
+        updateReservation();
+        schedulePreparation();
+        publish();
+        changed_.notify_all();
+    }
+
+    static std::shared_ptr<const VerticalDatumModel> standardModel() {
+        return {&VerticalDatumModel::standard(), [](const VerticalDatumModel*) {}};
+    }
+
     void wait() {
         std::unique_lock lock(mutex_);
         changed_.wait(lock, [&] { return cancelled_ || ready(); });
@@ -539,25 +703,12 @@ private:
         Phase phase{Phase::unchecked};
         bool downloading{};
         fs::path path;
+        VerticalDatum datum;
+        std::string identity;
         std::stop_source stop;
     };
 
-    struct MeshInput {
-        struct Layer {
-            std::pair<std::uint32_t, int> resolution;
-            std::shared_ptr<const EncReliefData> data;
-
-            bool operator==(const Layer&) const = default;
-        };
-
-        std::vector<ReliefRaster> rasters;
-        std::vector<Layer> enc;
-
-        bool operator==(const MeshInput& other) const {
-            return enc == other.enc && std::ranges::equal(rasters, other.rasters, {},
-                                                         &ReliefRaster::path, &ReliefRaster::path);
-        }
-    };
+    using MeshInput = ReliefMeshInputs;
 
     static std::int64_t meshBytes(const std::shared_ptr<const ReliefMesh>& mesh) {
         if (!mesh) return 0;
@@ -577,6 +728,7 @@ private:
         std::array<Part, sources.size()> parts;
         MeshInput prepared;
         std::shared_ptr<const ReliefMesh> mesh;
+        ReliefDatumSummary datum; // Of the prepared inputs, with or without a mesh.
         std::stop_source prepareStop;
     };
 
@@ -618,6 +770,7 @@ private:
 
     MeshInput inputs(const Tile& tile) const {
         MeshInput result;
+        result.model = model_;
         std::vector<const EncPart*> detail;
         for (const auto& cell : enc_) {
             if (cell->data && intersects(cell->cell.bounds, tile.id)) detail.push_back(cell.get());
@@ -632,10 +785,15 @@ private:
             const auto& rasters = cell->data->rasters;
             result.rasters.insert(result.rasters.end(), rasters.begin(), rasters.end());
         }
-        if (!tile.parts[1].path.empty()) {
-            result.rasters.push_back({tile.parts[1].path, 0, true, ReliefRasterKind::landDem});
+        result.frame = reliefFrame(result.enc);
+        if (const auto& usgs = tile.parts[1]; !usgs.path.empty()) {
+            result.rasters.push_back({usgs.path, true, ReliefRasterKind::landDem, usgs.datum, "USGS 3DEP",
+                                      usgs.identity});
         }
-        if (!tile.parts[0].path.empty()) result.rasters.push_back({tile.parts[0].path, 0, false});
+        if (const auto& etopo = tile.parts[0]; !etopo.path.empty()) {
+            result.rasters.push_back({etopo.path, false, ReliefRasterKind::regional, etopo.datum, "ETOPO 2022",
+                                      etopo.identity});
+        }
         return result;
     }
 
@@ -644,17 +802,19 @@ private:
     }
 
     bool canPrepareMesh(const Tile& tile) const {
-        // Headless preparation and snapshots consume the final mesh. Let
-        // chart loading, independent tile downloads and ENC rasters settle
-        // first so the same mesh does not have to be built once per source.
-        if (!viewportOnly_) return true;
-        if (charts_ != Activity::idle) return false;
-        if (std::ranges::any_of(tile.parts, [](const auto& part) { return part.phase != Phase::done; })) {
+        // A tile's datum frame comes from its ENC cells, so wait for them:
+        // a mesh is never built in a frame that a pending cell would change.
+        if (std::ranges::any_of(enc_, [&](const auto& cell) {
+                return !cell->done && intersects(cell->cell.bounds, tile.id);
+            })) {
             return false;
         }
-        return std::ranges::none_of(enc_, [&](const auto& cell) {
-            return !cell->done && intersects(cell->cell.bounds, tile.id);
-        });
+        // Headless preparation and snapshots consume the final mesh. Let
+        // chart loading and independent tile downloads settle first so the
+        // same mesh does not have to be built once per source.
+        if (!viewportOnly_) return true;
+        if (charts_ != Activity::idle) return false;
+        return std::ranges::all_of(tile.parts, [](const auto& part) { return part.phase == Phase::done; });
     }
 
     bool ready() const {
@@ -671,10 +831,44 @@ private:
         update_.emplace();
         update_->visible = visible_;
         update_->ready = ready();
+        std::set<std::string> frames, unavailable;
         for (const auto id : visible_) {
-            if (const auto& mesh = tiles_.at(id)->mesh) update_->meshes.emplace_back(id, mesh);
+            const auto& tile = *tiles_.at(id);
+            // A mesh in a frame or model the tile's inputs no longer use is
+            // withdrawn until its replacement is built, so visible relief
+            // never mixes datum frames or models.
+            if (!tile.prepared.sameFrame(inputs(tile))) continue;
+            if (tile.mesh) update_->meshes.emplace_back(id, tile.mesh);
+            frames.insert(tile.datum.frames.begin(), tile.datum.frames.end());
+            unavailable.insert(tile.datum.unavailable.begin(), tile.datum.unavailable.end());
+            update_->datum.omitted += tile.datum.omitted;
+            update_->datum.continued += tile.datum.continued;
         }
+        update_->datum.frames.assign(frames.begin(), frames.end());
+        update_->datum.unavailable.assign(unavailable.begin(), unavailable.end());
+        if (update_->datum.unavailable.size() > 4) update_->datum.unavailable.resize(4);
         if (notify && wake_) wake_();
+    }
+
+    static ReliefDatumSummary summarize(const ReliefMesh& mesh) {
+        ReliefDatumSummary summary;
+        if (!mesh.frame.empty()) summary.frames.push_back(VerticalDatum{mesh.frame}.name());
+        bool omitted = false, continued = false;
+        for (const auto& record : mesh.provenance) {
+            if (record.status == DatumStatus::partial || record.status == DatumStatus::unavailable) {
+                // A source no vertex needed did not degrade the mesh.
+                if (record.omitted > 0 || record.status == DatumStatus::unavailable) {
+                    omitted = true;
+                    if (std::ranges::find(summary.unavailable, record.source) == summary.unavailable.end()) {
+                        summary.unavailable.push_back(record.source);
+                    }
+                }
+            }
+            continued |= record.continued;
+        }
+        summary.omitted = omitted;
+        summary.continued = continued;
+        return summary;
     }
 
     // Shown relief downloads its visible tiles at once; otherwise downloads yield to chart work.
@@ -726,12 +920,17 @@ private:
             const auto requested = sourceTile(source, id);
             lock.unlock();
             fs::path path;
+            VerticalDatum datum;
+            std::string identity;
             bool exact = false;
+            bool unverified = false;
             try {
                 if (checking) {
                     path = cachedRaw(cache_, source, id);
                     if (path.empty() && requested != id) path = cachedRaw(cache_, source, requested);
                     exact = !path.empty();
+                    // A 3DEP raster from an earlier version lacks its datum record.
+                    unverified = exact && source == Source::usgs && !fs::exists(datumSidecar(path));
                     if (!exact && onScreen) {
                         auto parent = requested;
                         while (parent.zoom > 1 && path.empty()) {
@@ -741,6 +940,11 @@ private:
                     }
                 } else if (available && std::chrono::steady_clock::now() >= retryAfter) {
                     path = fetchRaw(cache_, source, requested, token);
+                }
+                if (!path.empty()) {
+                    // Read the datum off the interaction and render threads, once per file.
+                    datum = source == Source::etopo ? etopoDatum(path) : usgsDatum(path);
+                    identity = fileIdentity(path);
                 }
             } catch (const std::exception& error) {
                 if (!token.stop_requested()) {
@@ -755,8 +959,13 @@ private:
             part.downloading = false;
             if (shutdown.stop_requested()) return;
             if (!active(*tile)) continue;
-            if (!path.empty()) part.path = std::move(path);
-            const bool missing = available && !offline_ && ((checking && !exact) || token.stop_requested());
+            if (!path.empty()) {
+                part.path = std::move(path);
+                part.datum = std::move(datum);
+                part.identity = std::move(identity);
+            }
+            const bool missing = available && !offline_ &&
+                                 ((checking && (!exact || unverified)) || token.stop_requested());
             part.phase = missing ? Phase::missing : Phase::done;
             if (tile->visible && ready()) publish();
             updateReservation();
@@ -862,30 +1071,9 @@ private:
         preparationFinished();
     }
 
-    // Names every input of a mesh, so a stored mesh is reused only when the
-    // tile, rasters and prepared ENC data are all unchanged.
-    static std::optional<std::string> meshCacheKey(ReliefTile tile, const MeshInput& input) {
-        std::ostringstream key;
-        key.imbue(std::locale::classic());
-        key.precision(std::numeric_limits<double>::max_digits10);
-        key << RELIEF_MESH_VERSION << '|' << tile.zoom << ',' << tile.x << ',' << tile.y << '|' << meshIntervals(tile);
-        for (const auto& raster : input.rasters) {
-            struct stat info {};
-            if (::stat(raster.path.c_str(), &info) != 0) return std::nullopt;
-            // The change time identifies a replaced raster even if its size and modification time match.
-            key << '|' << raster.path.string() << ':' << info.st_size << ':' << info.st_mtim.tv_sec << '.'
-                << info.st_mtim.tv_nsec << ':' << info.st_ctim.tv_sec << '.' << info.st_ctim.tv_nsec << ':'
-                << raster.offsetMeters << ':' << raster.landOnly << ':'
-                << static_cast<int>(raster.kind);
-        }
-        for (const auto& layer : input.enc) {
-            if (!layer.data || layer.data->cacheKey.empty()) return std::nullopt;
-            key << '|' << layer.resolution.first << ',' << layer.resolution.second << ':' << layer.data->cacheKey;
-        }
-        return key.str();
-    }
-
     static ReliefMesh buildMesh(ReliefTile tile, const MeshInput& input, std::stop_token stop) {
+        // Every cell's sounding datums, in one table for the tile's observations.
+        std::vector<ReliefObservationSource> observationSources;
         const auto limit = tileWithHalo(tile);
         const auto centerX = limit.center().x;
         const auto rebase = [centerX](Point point) {
@@ -902,6 +1090,12 @@ private:
             if (stop.stop_requested()) return {};
             const auto& [resolution, prepared] = input.enc[cell];
             const auto& data = prepared->observations();
+            const auto firstDatum = observationSources.size();
+            const auto& datums = prepared->datums.soundings;
+            for (const auto& datum : datums) {
+                observationSources.push_back({datum, prepared->name + " " + prepared->datums.edition +
+                                                     (datums.size() > 1 ? " (" + datum.name() + ")" : "")});
+            }
             if (cell == 0 || resolution != input.enc[cell - 1].resolution) finerCount = coverage.size();
             const auto finer = std::span(coverage).first(finerCount);
             if (!data.landWkb.empty() || !data.waterWkb.empty()) {
@@ -910,6 +1104,8 @@ private:
             relief_profile::count(relief_profile::Counter::controlsConsidered, data.controls.size());
             relief_profile::count(relief_profile::Counter::shorelineSegments, data.shorelines.size());
             for (auto point : data.controls) {
+                point.datum = point.datum < datums.size() ? static_cast<std::uint16_t>(firstDatum + point.datum)
+                                                          : std::numeric_limits<std::uint16_t>::max();
                 point.position = rebase(point.position);
                 const auto p = point.position;
                 if (p.x >= limit.west && p.x <= limit.east && p.y >= limit.south && p.y <= limit.north &&
@@ -930,7 +1126,8 @@ private:
             }
         }
         timer.reset();
-        return prepareReliefMesh(reliefTileBounds(tile), input.rasters, meshIntervals(tile), stop,
+        const ReliefFrame frame{input.frame, input.model.get(), observationSources};
+        return prepareReliefMesh(reliefTileBounds(tile), frame, input.rasters, meshIntervals(tile), stop,
                                  controls, shorelines, surfaceMasks);
     }
 
@@ -944,12 +1141,14 @@ private:
             lock.unlock();
             std::optional<relief_profile::Scope> timer(std::in_place, relief_profile::Stage::meshPrepare);
             std::shared_ptr<const ReliefMesh> mesh;
+            ReliefDatumSummary summary;
             std::string error;
             try {
                 if (!input.rasters.empty() || !input.enc.empty()) {
                     // Reuse a mesh built from identical inputs in this or an earlier session.
-                    const auto key = meshCacheKey(tile.id, input);
-                    const auto file = key ? cache_ / "relief-mesh-v1" / (encSourcesFingerprint({}, token, *key) + ".mesh")
+                    const auto key = input.cacheKey(tile.id, meshIntervals(tile.id));
+                    const auto file = key ? cache_ / meshCacheDirectory / (encSourcesFingerprint({}, token, *key) +
+                                                                          ".mesh")
                                           : fs::path{};
                     std::optional<ReliefMesh> stored;
                     if (!file.empty()) {
@@ -958,6 +1157,11 @@ private:
                     }
                     relief_profile::count(stored ? relief_profile::Counter::meshCacheHits
                                                  : relief_profile::Counter::meshesBuilt);
+                    // A stored mesh must be in the frame and model its key names.
+                    if (stored && (stored->frame != input.frame.id ||
+                                   stored->model != (input.model ? input.model->identity() : "none"))) {
+                        stored.reset();
+                    }
                     auto result = stored ? std::move(*stored) : buildMesh(tile.id, input, token);
                     if (!stored && !file.empty() && !token.stop_requested()) {
                         try {
@@ -967,6 +1171,8 @@ private:
                             // The mesh cache is optional; keep the mesh that was built.
                         }
                     }
+                    // Even a tile left without a surface reports the sources it left out.
+                    summary = summarize(result);
                     if (!result.indices.empty() || !result.shorelines.empty()) {
                         mesh = std::make_shared<ReliefMesh>(std::move(result));
                     }
@@ -983,8 +1189,13 @@ private:
                 }
                 // Show the first complete mesh while any newer inputs wait.
                 // Keep an existing mesh until a replacement uses those inputs.
-                const bool latest = input == inputs(tile);
-                if (latest || (mesh && !tile.mesh)) {
+                // A mesh in a datum frame or model the newest inputs no longer
+                // use is superseded: it is never published.
+                const auto current = inputs(tile);
+                const bool latest = input == current;
+                const bool sameFrame = input.sameFrame(current);
+                if (latest || (mesh && sameFrame && (!tile.mesh || !tile.prepared.sameFrame(current)))) {
+                    tile.datum = std::move(summary);
                     holdMesh(tile, std::move(mesh));
                     tile.prepared = std::move(input);
                     relief_profile::count(relief_profile::Counter::meshesPublished);
@@ -1006,6 +1217,7 @@ private:
     bool viewportOnly_;
     unsigned prefetchNm_;
     std::function<void()> wake_;
+    std::shared_ptr<const VerticalDatumModel> model_;
     std::mutex mutex_;
     std::condition_variable_any changed_;
     Activity charts_{Activity::visible};
@@ -1051,9 +1263,13 @@ bool EncReliefSources::add(const Chart& chart) {
 
 ReliefLoader::ReliefLoader(WorkerPool& preparation, fs::path cacheDirectory,
                            bool offline, bool viewportOnly, unsigned prefetchNm,
-                           std::function<void()> wake)
+                           std::function<void()> wake, std::shared_ptr<const VerticalDatumModel> datumModel)
     : impl_(std::make_unique<Impl>(preparation, std::move(cacheDirectory), offline, viewportOnly, prefetchNm,
-                                  std::move(wake))) {}
+                                  std::move(wake), std::move(datumModel))) {}
+
+void ReliefLoader::setDatumModel(std::shared_ptr<const VerticalDatumModel> datumModel) {
+    impl_->setModel(std::move(datumModel));
+}
 
 ReliefLoader::~ReliefLoader() = default;
 

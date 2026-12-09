@@ -847,6 +847,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     bool reliefReady = false;
     bool reliefWasActive = false;
     bool firstReliefLogged = false;
+    chart::ReliefDatumSummary reliefDatum;
+    std::string reportedDatum;
     const auto launched = std::chrono::steady_clock::now();
     // Without desired charts every resident chart is drawn, so the initial plan is current.
     bool planStale = false;
@@ -1070,6 +1072,18 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                                   << chart::relief_profile::report(chart::relief_profile::snapshot()) << '\n';
                     }
                 }
+                if (update->datum != reliefDatum) {
+                    reliefDatum = update->datum;
+                    // Say once, in a line, when relief leaves a source out.
+                    if (reliefDatum.omitted > 0 && reliefDatum.text() != reportedDatum) {
+                        reportedDatum = reliefDatum.text();
+                        std::cerr << reportedDatum;
+                        for (std::size_t i = 0; i < reliefDatum.unavailable.size(); ++i) {
+                            std::cerr << (i ? ", " : " — left out: ") << reliefDatum.unavailable[i];
+                        }
+                        std::cerr << '\n';
+                    }
+                }
                 std::vector<std::shared_ptr<const chart::ReliefMesh>> meshes;
                 meshes.reserve(update->meshes.size());
                 for (auto& entry : update->meshes) meshes.push_back(std::move(entry.second));
@@ -1144,7 +1158,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             label << " | NOAA S-52";
         }
         if (reliefActive) {
-            if (!reliefMeshes.empty()) label << " | Shaded relief";
+            if (!reliefMeshes.empty()) {
+                label << " | Shaded relief";
+                if (const auto datum = reliefDatum.text(); !datum.empty()) label << " | " << datum;
+            }
             else if (reliefReady) label << " | Relief unavailable";
             else label << " | Loading relief";
         }
@@ -1248,7 +1265,12 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
             relief.wait();
             const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - started;
             if (auto update = relief.take(); update && !update->meshes.empty()) {
-                std::cout << "Prepared " << update->meshes.size() << " relief tile(s)\n";
+                std::cout << "Prepared " << update->meshes.size() << " relief tile(s)";
+                if (const auto datum = update->datum.text(); !datum.empty()) std::cout << " | " << datum;
+                for (std::size_t i = 0; i < update->datum.unavailable.size(); ++i) {
+                    std::cout << (i ? ", " : " — left out: ") << update->datum.unavailable[i];
+                }
+                std::cout << '\n';
             } else {
                 std::cerr << "Relief unavailable for the initial view\n";
             }

@@ -5,11 +5,13 @@
 #pragma once
 
 #include "core/chart.hpp"
+#include "relief/vertical_datum.hpp"
 
 #include <filesystem>
 #include <optional>
 #include <span>
 #include <stop_token>
+#include <string>
 
 namespace chart {
 
@@ -23,32 +25,88 @@ struct ReliefVertex {
     ReliefMaterial material{ReliefMaterial::inferred};
 };
 
+// How a source's elevations reached a mesh's datum frame.
+enum class DatumStatus : std::uint8_t {
+    identity,    // Already in the frame.
+    transformed, // Moved into the frame by the datum model.
+    partial,     // Moved where the model reaches; left out elsewhere.
+    unavailable  // Left out: no model relates its datum to the frame here.
+};
+
+struct ReliefProvenance {
+    std::string source;
+    std::string datum;          // VerticalDatum::id of the source's elevations.
+    DatumStatus status{DatumStatus::identity};
+    std::uint32_t used{};       // Samples or observations fused into the mesh.
+    std::uint32_t omitted{};    // Samples or observations left out for want of a transformation.
+    float uncertainty{};        // Largest separation uncertainty used, in metres; NaN if unstated.
+    bool continued{};           // Used a tidal surface continued over land.
+
+    bool operator==(const ReliefProvenance&) const = default;
+};
+
 struct ReliefMesh {
     Bounds bounds;
     Point origin;
+    // Vertex elevations are the drawn surface: physical elevations in the
+    // frame, except that the charted coastline is drawn at nominal zero.
     std::vector<ReliefVertex> vertices;
     std::vector<std::uint32_t> indices;
     float minimumElevation{}, maximumElevation{};
     // Consecutive pairs of charted shoreline endpoints at nominal elevation zero.
     std::vector<ReliefVertex> shorelines{};
+    // The physical elevation of each vertex in the frame, NaN where no source
+    // gives one. Charted soundings, drying heights and least depths are kept here
+    // and in the drawn elevation alike; the shoreline convention changes neither.
+    std::vector<float> physical{};
+    // VerticalDatum::id of every physical elevation, and the model that related other datums to it.
+    std::string frame{};
+    std::string model{};
+    std::vector<ReliefProvenance> provenance{};
 };
 
 enum class ReliefRasterKind { regional, encDepth, landDem };
 
 struct ReliefRaster {
     std::filesystem::path path;
-    double offsetMeters{};
     bool landOnly{};
     ReliefRasterKind kind{ReliefRasterKind::regional};
+    // The datum of the raster's elevations. Its units and sign are read from
+    // the file; neither stands in for a datum transformation.
+    VerticalDatum datum{};
+    // Names the source in provenance, e.g. "ETOPO 2022" or an ENC cell.
+    std::string source{};
+    // Identifies this copy of the file (size and times), so a replaced
+    // download with the same path is never mistaken for the old one.
+    std::string identity{};
+
+    bool operator==(const ReliefRaster&) const = default;
 };
 
 enum class ReliefControlKind { depth, depthLimit };
 
-// Positions are global Web Mercator coordinates. Elevations are signed metres.
+// Positions are global Web Mercator coordinates. Elevations are signed
+// metres in the datum of ReliefFrame::observations[datum].
 struct ReliefControl {
     Point position;
     float elevation;
     ReliefControlKind kind;
+    std::uint16_t datum{};
+};
+
+struct ReliefObservationSource {
+    VerticalDatum datum;
+    std::string name;
+};
+
+// The datum every physical elevation of a mesh is expressed in. Sources in
+// another datum are moved into it with the model before they are fused, or
+// left out where the model cannot relate them.
+struct ReliefFrame {
+    VerticalDatum datum;
+    const VerticalDatumModel* model{};
+    // Indexed by ReliefControl::datum. A control naming no entry is left out.
+    std::span<const ReliefObservationSource> observations{};
 };
 
 struct ReliefContourSegment {
@@ -64,9 +122,10 @@ struct ReliefSurfaceMask {
 
 // Charted depth samples hold their encoded elevations. Between samples,
 // local regional bathymetry shape can soften charted interpolation. The DEM
-// supplies inland heights, with the charted shoreline tied to nominal zero.
-// Sources should include two mesh intervals of padding around the tile.
-ReliefMesh prepareReliefMesh(Bounds tile, std::span<const ReliefRaster> rasters,
+// supplies inland heights, with the charted shoreline drawn at nominal zero.
+// Every source is first expressed in the frame's datum. Sources should
+// include two mesh intervals of padding around the tile.
+ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<const ReliefRaster> rasters,
                              int gridIntervals, std::stop_token stop = {},
                              std::span<const ReliefControl> controls = {},
                              std::span<const ReliefContourSegment> shorelines = {},

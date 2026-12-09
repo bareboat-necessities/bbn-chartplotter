@@ -1,0 +1,802 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+// Vertical datum handling of shaded relief. Fast, offline and deterministic:
+// synthetic rasters and separation grids, and the built-in NOAA grids checked
+// against CO-OPS published station datums.
+
+#include "relief/enc_relief.hpp"
+#include "relief/relief_loader.hpp"
+#include "relief/relief_profile.hpp"
+#include "relief/vertical_datum.hpp"
+#include "relief_fixtures.hpp"
+#include "scheduler/worker_pool.hpp"
+
+#include <gdal_priv.h>
+#include <ogrsf_frmts.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <functional>
+#include <iostream>
+#include <memory>
+#include <numbers>
+#include <optional>
+#include <semaphore>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+using namespace relief_fixtures;
+using chart::VerticalDatum;
+using Kind = chart::ReliefRasterKind;
+
+constexpr chart::Bounds tile{-200, -200, 200, 200};
+
+const VerticalDatum& mllw() {
+    static const auto datum = VerticalDatum::s57(12, "datum-tests");
+    return datum;
+}
+
+const VerticalDatum& lowestAstronomicalTide() {
+    static const auto datum = VerticalDatum::s57(23, "datum-tests");
+    return datum;
+}
+
+void require(bool condition, const std::string& message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+bool near(double value, double expected, double tolerance) { return std::abs(value - expected) <= tolerance; }
+
+double longitudeOf(double x) { return x / chart::metersPerDegree; }
+
+double latitudeOf(double y) {
+    constexpr double degree = std::numbers::pi / 180;
+    return std::atan(std::sinh(y * degree / chart::metersPerDegree)) / degree;
+}
+
+chart::ReliefRaster raster(const std::filesystem::path& path, const VerticalDatum& datum, Kind kind = Kind::regional,
+                           bool landOnly = false) {
+    return {path, landOnly, kind, datum, path.stem().string(), "fixture"};
+}
+
+const chart::ReliefProvenance& provenance(const chart::ReliefMesh& mesh, std::string_view source) {
+    const auto found = std::ranges::find(mesh.provenance, source, &chart::ReliefProvenance::source);
+    require(found != mesh.provenance.end(), "The mesh did not record the provenance of " + std::string(source));
+    return *found;
+}
+
+// Every vertex of the mesh at a grid node selected by `where` must be drawn
+// and physically at expected(x, y).
+template<class Where, class Expected>
+void expectNodes(const chart::ReliefMesh& mesh, Where where, Expected expected, float tolerance,
+                 const std::string& message) {
+    std::size_t checked = 0;
+    for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
+        const double x = mesh.origin.x + mesh.vertices[i].x, y = mesh.origin.y + mesh.vertices[i].y;
+        if (!where(x, y)) continue;
+        const auto value = static_cast<float>(expected(x, y));
+        if (!near(mesh.vertices[i].elevation, value, tolerance) || !near(mesh.physical.at(i), value, tolerance)) {
+            throw std::runtime_error(message + " at (" + std::to_string(x) + ", " + std::to_string(y) + "): drawn " +
+                                     std::to_string(mesh.vertices[i].elevation) + ", physical " +
+                                     std::to_string(mesh.physical[i]) + ", expected " + std::to_string(value));
+        }
+        ++checked;
+    }
+    require(checked > 10, message + ": too few vertices checked");
+}
+
+// --- The separation model -------------------------------------------------
+
+void testIdentityAndSign() {
+    // The EGM2008 zero lies 2 m above the chart datum's zero here.
+    const auto model = constantModel(VerticalDatum::egm2008(), mllw(), 2.0);
+    const auto up = model.separation(VerticalDatum::egm2008(), mllw(), 0.1, 0.1);
+    require(up && near(up->meters, 2.0, 1e-9) && near(-10 + up->meters, -8, 1e-9),
+            "A source whose zero is 2 m above the chart datum must turn -10 m into -8 m");
+    require(near(up->uncertainty, std::hypot(0.05, 0.05), 1e-6) && !up->continued,
+            "The separation must combine both surfaces' uncertainties");
+    const auto down = model.separation(mllw(), VerticalDatum::egm2008(), 0.1, 0.1);
+    require(down && near(down->meters, -2.0, 1e-9), "The reverse transformation must change sign");
+
+    const chart::VerticalDatumModel none;
+    const auto same = none.separation(mllw(), mllw(), 120, -40);
+    require(same && same->meters == 0 && same->uncertainty == 0, "Equal datums must relate by identity anywhere");
+    require(!none.separation(VerticalDatum::egm2008(), mllw(), 0, 0),
+            "Without a grid, distinct datums must not be related by any constant");
+    require(!model.separation(VerticalDatum::egm2008(), mllw(), 5, 5),
+            "Outside its grid, the model must not extrapolate a separation");
+    require(!model.separation(VerticalDatum::unknown("survey"), mllw(), 0, 0) &&
+                !none.separation(VerticalDatum::unknown("a"), VerticalDatum::unknown("b"), 0, 0),
+            "An undocumented datum must never be related to another");
+
+    require(VerticalDatum::s57(12, "x").id == "S57:12" && VerticalDatum::s57(12, "x").name() == "MLLW" &&
+                VerticalDatum::s57(23, "x").name() == "LAT",
+            "S-57 VERDAT codes must name their datums");
+    require(!VerticalDatum::s57(24, "x").known() && !VerticalDatum::s57(0, "x").known() &&
+                !VerticalDatum::s57(31, "x").known() && VerticalDatum::s57(99, "a") != VerticalDatum::s57(99, "b"),
+            "Local, missing and invalid VERDAT codes must be unknown datums of their own source");
+}
+
+void testGridModel() {
+    // Spatially varying zeros are interpolated bilinearly: exact for planes.
+    const std::array<GridSurface, 2> surfaces{{{"egm", "EGM2008", false}, {"mllw", "S57:12", true}}};
+    const auto ramp = datumModel({separationGrid("ramp", {-1, -1, 1, 1}, 5, 5, surfaces,
+        [](std::size_t s, double longitude, double latitude) {
+            return s == 0 ? 0.5 + longitude : -1 + 0.5 * latitude;
+        })});
+    const auto varying = ramp.separation(VerticalDatum::egm2008(), mllw(), 0.3, -0.7);
+    require(varying && near(varying->meters, 1.5 + 0.3 + 0.35, 1e-6), "A spatially varying separation was wrong");
+    require(ramp.relates(VerticalDatum::egm2008(), mllw(), 0.5, 0.5, 2, 2) &&
+                !ramp.relates(VerticalDatum::egm2008(), mllw(), 2, 2, 3, 3) &&
+                !ramp.relates(VerticalDatum::navd88(), lowestAstronomicalTide(), -1, -1, 1, 1),
+            "The model must relate datums only inside grids that hold both");
+
+    // A tidal surface is continued over nodes outside its model and flagged;
+    // a geodetic surface is not, and no partial weights are used.
+    const auto gaps = datumModel({separationGrid("gaps", {0, 0, 2, 2}, 3, 3, surfaces,
+        [](std::size_t s, double longitude, double latitude) {
+            if (s == 0) return longitude == 2 && latitude == 0 ? std::nan("") : 0.0;
+            return longitude == 0 && latitude == 2 ? std::nan("") : -1.0;
+        })});
+    const auto continued = gaps.separation(VerticalDatum::egm2008(), mllw(), 0, 2);
+    require(continued && near(continued->meters, 1, 1e-6) && continued->continued &&
+                continued->uncertainty > std::hypot(0.05, 0.05) + 0.05,
+            "A tidal surface continued over land must be flagged with a larger uncertainty");
+    require(!gaps.separation(VerticalDatum::egm2008(), mllw(), 1.9, 0.1),
+            "A separation needing an undefined geodetic node must be unavailable");
+    const auto inside = gaps.separation(VerticalDatum::egm2008(), mllw(), 1.5, 1.5);
+    require(inside && !inside->continued && near(inside->meters, 1, 1e-6), "Defined nodes must not be flagged");
+
+    // Overlapping grids are consulted in name order, not supply order.
+    const auto alpha = constantModel(VerticalDatum::egm2008(), mllw(), 1, {-1, -1, 1, 1}, "alpha");
+    const auto first = separationGrid("alpha", {-1, -1, 1, 1}, 3, 3, surfaces,
+                                      [](std::size_t s, double, double) { return s == 0 ? 1.25 : 0.25; });
+    const auto second = separationGrid("beta", {0, 0, 2, 2}, 3, 3, surfaces,
+                                       [](std::size_t s, double, double) { return s == 0 ? 3.25 : 0.25; });
+    const auto forward = datumModel({first, second});
+    const auto backward = datumModel({second, first});
+    const auto a = forward.separation(VerticalDatum::egm2008(), mllw(), 0.5, 0.5);
+    const auto b = backward.separation(VerticalDatum::egm2008(), mllw(), 0.5, 0.5);
+    const auto c = backward.separation(VerticalDatum::egm2008(), mllw(), 1.5, 1.5);
+    require(a && b && near(a->meters, 1, 1e-9) && near(b->meters, 1, 1e-9) && c && near(c->meters, 3, 1e-9) &&
+                forward.identity() == backward.identity() && alpha.identity() != forward.identity(),
+            "Overlapping grids must resolve in name order whatever order they were supplied in");
+
+    // The identity changes with any node, even under the same name and version.
+    require(constantModel(VerticalDatum::egm2008(), mllw(), 2).identity() ==
+                    constantModel(VerticalDatum::egm2008(), mllw(), 2).identity() &&
+                constantModel(VerticalDatum::egm2008(), mllw(), 2).identity() !=
+                    constantModel(VerticalDatum::egm2008(), mllw(), 2.001).identity() &&
+                chart::VerticalDatumModel{}.identity() == "none",
+            "The model identity must name its grids' contents");
+
+    const auto valid = separationGrid("valid", {-1, -1, 1, 1}, 2, 2, surfaces,
+                                      [](std::size_t, double, double) { return 0.5; });
+    const auto edited = [&](std::string_view from, std::string_view to) {
+        auto text = valid;
+        const auto position = text.find(from);
+        require(position != std::string::npos, "Malformed grid fixture is out of date");
+        return text.replace(position, from.size(), to);
+    };
+    const std::vector<std::string> malformed{
+        edited("BBN-VERTICAL-SEPARATION-GRID 1", "BBN-VERTICAL-SEPARATION-GRID 2"),
+        edited("rows 2\n", ""),
+        edited("west -1", "west 2"),
+        edited("surface egm EGM2008", "surface egm unknown:survey"),
+        edited("surface egm EGM2008", "surface egm NAVD88"),
+        edited("surface mllw S57:12", "surface mllw EGM2008"),
+        edited("0.5 0.050000000000000003 0.5 0.050000000000000003\n", "0.5 0.05 0.5\n"),
+        edited("0.5 0.050000000000000003 0.5 0.050000000000000003\n", "150 0.05 0.5 0.05\n"),
+        edited("0.5 0.050000000000000003 0.5 0.050000000000000003\n", ""),
+        edited("0.5 0.050000000000000003 0.5 0.050000000000000003\n", "0.5 0.05 0.5 0.05\n0.5 0.05 0.5 0.05\n"),
+        edited("0.5 0.050000000000000003 0.5 0.050000000000000003\n", "0.5m 0.05 0.5 0.05\n"),
+    };
+    for (const auto& text : malformed) {
+        bool rejected = false;
+        try {
+            (void)datumModel({text});
+        } catch (const std::runtime_error&) {
+            rejected = true;
+        }
+        require(rejected, "A malformed separation grid was accepted:\n" + text.substr(0, 400));
+    }
+    bool repeated = false;
+    try {
+        (void)datumModel({valid, valid});
+    } catch (const std::runtime_error&) {
+        repeated = true;
+    }
+    require(repeated, "A repeated grid must be rejected");
+}
+
+// The built-in NOAA VDatum grids against CO-OPS published station datums
+// (MLLW relative to NAVD88, tidal epoch 1983-2001). Woods Hole lies where
+// tidal ranges change quickly over a few kilometres; its larger tolerance is
+// a documented limitation of the grid spacing.
+void testStandardModelAgainstStations() {
+    struct Station {
+        const char* name;
+        double longitude, latitude, mllwZero, tolerance;
+    };
+    constexpr std::array stations{
+        Station{"8443970 Boston", -71.05028, 42.35389, -1.678, 0.05},
+        Station{"8518750 The Battery", -74.01417, 40.700554, -0.846, 0.05},
+        Station{"8531680 Sandy Hook", -74.0094, 40.4669, -0.858, 0.05},
+        Station{"8516945 Kings Point", -73.7649, 40.8103, -1.282, 0.05},
+        Station{"8510560 Montauk", -71.95944, 41.048332, -0.478, 0.05},
+        Station{"8447930 Woods Hole", -70.67111, 41.523613, -0.415, 0.15},
+    };
+    const auto& model = chart::VerticalDatumModel::standard();
+    require(model.regions().size() == 3 && model.identity() != "none", "The built-in datum grids are missing");
+    for (const auto& station : stations) {
+        const auto separation = model.separation(mllw(), VerticalDatum::navd88(), station.longitude, station.latitude);
+        require(separation && near(separation->meters, station.mllwZero, station.tolerance),
+                std::string("The built-in MLLW to NAVD 88 separation disagrees with CO-OPS at ") + station.name +
+                    (separation ? ": " + std::to_string(separation->meters) : ": none"));
+    }
+    require(model.separation(VerticalDatum::egm2008(), mllw(), -73.9, 40.3).has_value(),
+            "The built-in grids must relate ETOPO's EGM2008 heights to MLLW in New York Bight");
+    require(!model.separation(VerticalDatum::egm2008(), mllw(), -122.42, 37.81) &&
+                !model.separation(mllw(), VerticalDatum::navd88(), -80.13, 25.77),
+            "Outside the built-in regions there must be no separation, not a universal offset");
+}
+
+// --- Normalization in the mesh ----------------------------------------------
+
+void testConstantSeparations(const std::filesystem::path& cache) {
+    const auto path = cache / "constant-regional.tif";
+    writeElevationFixture(path, tile, [](double, double) { return -10.0F; });
+    const std::array sources{raster(path, VerticalDatum::egm2008())};
+    const auto everywhere = [](double, double) { return true; };
+    for (const double separation : {2.0, -2.0}) {
+        const auto model = constantModel(VerticalDatum::egm2008(), mllw(), separation);
+        const auto mesh = chart::prepareReliefMesh(tile, {mllw(), &model}, sources, 40);
+        expectNodes(mesh, everywhere, [&](double, double) { return -10 + separation; }, 1e-4F,
+                    "A constant separation was not applied with its sign");
+        const auto& record = provenance(mesh, "constant-regional");
+        require(mesh.frame == "S57:12" && mesh.model == model.identity() && record.datum == "EGM2008" &&
+                    record.status == chart::DatumStatus::transformed && record.used > 0 && record.omitted == 0 &&
+                    near(record.uncertainty, std::hypot(0.05, 0.05), 1e-4),
+                "A transformed source's provenance was incomplete");
+    }
+    const auto model = constantModel(VerticalDatum::egm2008(), mllw(), 2.0);
+    const std::array same{raster(path, mllw())};
+    const auto identity = chart::prepareReliefMesh(tile, {mllw(), &model}, same, 40);
+    expectNodes(identity, everywhere, [](double, double) { return -10; }, 1e-4F,
+                "A source in the frame's datum must pass through unchanged");
+    require(provenance(identity, "constant-regional").status == chart::DatumStatus::identity,
+            "A source in the frame's datum must be recorded as identity");
+}
+
+// A separation with a sharp 4 m peak, on a grid as fine as the mesh.
+chart::VerticalDatumModel peakModel() {
+    const std::array<GridSurface, 2> surfaces{{{"egm", "EGM2008", false}, {"mllw", "S57:12", true}}};
+    return datumModel({separationGrid("peak", {-0.003, -0.003, 0.003, 0.003}, 61, 61, surfaces,
+        [](std::size_t s, double longitude, double latitude) {
+            const bool peak = std::abs(longitude) < 1e-9 && std::abs(latitude) < 1e-9;
+            return s == 0 ? 0.3 + (peak ? 4.0 : 0.0) : 0.3;
+        })});
+}
+
+void testVaryingSeparationBeforeFusion(const std::filesystem::path& cache) {
+    const auto model = peakModel();
+    const auto separation = [&](double x, double y) {
+        return model.separation(VerticalDatum::egm2008(), mllw(), longitudeOf(x), latitudeOf(y)).value().meters;
+    };
+    const auto chartDepth = cache / "peak-enc.tif";
+    const auto regional = cache / "peak-regional.tif";
+    writeElevationFixture(chartDepth, tile, [](double x, double) { return x < 80 ? -8.0F : noElevation; });
+    // Flat at -25 m in the chart datum: its EGM2008 values carry the opposite
+    // of the separation's peak.
+    writeElevationFixture(regional, tile, [&](double x, double y) {
+        return static_cast<float>(-25 - separation(x, y));
+    });
+    const std::array sources{raster(chartDepth, mllw(), Kind::encDepth), raster(regional, VerticalDatum::egm2008())};
+    const auto mesh = chart::prepareReliefMesh(tile, {mllw(), &model}, sources, 40);
+    // Transformed before its shape reaches the charted depths, the regional
+    // grid is flat and leaves the chart's -8 m unchanged.
+    expectNodes(mesh, [](double x, double) { return x < 60; }, [](double, double) { return -8; }, 0.05F,
+                "The regional shape was fused before its datum transformation");
+    expectNodes(mesh, [](double x, double) { return x > 100; }, [](double, double) { return -25; }, 0.05F,
+                "A spatially varying separation was not applied at each position");
+
+    // The same raster taken as already in the chart datum does bend the
+    // charted depths, so the check above is meaningful.
+    const std::array untransformed{raster(chartDepth, mllw(), Kind::encDepth), raster(regional, mllw())};
+    const auto bent = chart::prepareReliefMesh(tile, {mllw(), &model}, untransformed, 40);
+    require(heightAt(bent, {0, 0}) < -8.2F, "The fusion fixture no longer transfers regional shape");
+}
+
+void testUnavailableDatums(const std::filesystem::path& cache) {
+    const auto chartDepth = cache / "peak-enc.tif";
+    const auto regional = cache / "peak-regional.tif";
+    const auto model = peakModel();
+    const auto elsewhere = constantModel(VerticalDatum::egm2008(), mllw(), 1, {10, 10, 11, 11});
+    struct Case {
+        VerticalDatum datum;
+        const chart::VerticalDatumModel* model;
+        const char* what;
+    };
+    const std::array cases{
+        Case{VerticalDatum::unknown("survey"), &model, "an undocumented datum"},
+        Case{VerticalDatum::egm2008(), nullptr, "a missing grid"},
+        Case{VerticalDatum::egm2008(), &elsewhere, "a position outside the model"},
+    };
+    for (const auto& item : cases) {
+        const std::array sources{raster(chartDepth, mllw(), Kind::encDepth), raster(regional, item.datum)};
+        const auto mesh = chart::prepareReliefMesh(tile, {mllw(), item.model}, sources, 40);
+        const auto& record = provenance(mesh, "peak-regional");
+        require(record.status == chart::DatumStatus::unavailable && record.used == 0 && record.omitted > 0,
+                std::string("A source with ") + item.what + " was not reported unavailable");
+        require(!surfaceAt(mesh, {150, 0}), std::string("A source with ") + item.what + " was fused at datum zero");
+        // Its shape must not reach the chart through curvature fusion either.
+        expectNodes(mesh, [](double x, double) { return x < 60; }, [](double, double) { return -8; }, 0.05F,
+                    std::string("A source with ") + item.what + " changed the charted depths");
+    }
+
+    // Partly inside the model: kept where the grid reaches, omitted elsewhere.
+    const auto flat = cache / "flat-regional.tif";
+    writeElevationFixture(flat, tile, [](double, double) { return -25.0F; });
+    const auto east = constantModel(VerticalDatum::egm2008(), mllw(), 1, {0, -1, 1, 1});
+    const std::array sources{raster(flat, VerticalDatum::egm2008())};
+    const auto partial = chart::prepareReliefMesh(tile, {mllw(), &east}, sources, 40);
+    const auto& record = provenance(partial, "flat-regional");
+    require(record.status == chart::DatumStatus::partial && record.used > 0 && record.omitted > 0 &&
+                !surfaceAt(partial, {-150, 0}) && near(heightAt(partial, {150, 0}), -24, 1e-4),
+            "A source partly outside the model was not kept only where the model reaches");
+
+    chart::ReliefDatumSummary summary{{"MLLW"}, 1, 0, {"peak-regional"}};
+    require(summary.text() == "Relief datum MLLW; elevation omitted where no datum model applies (1 tile)" &&
+                chart::ReliefDatumSummary{{"MLLW"}, 0, 0, {}}.text() == "Relief datum MLLW",
+            "The degraded datum status was not concise: " + summary.text());
+}
+
+void testObservationDatums(const std::filesystem::path& cache) {
+    const auto chartDepth = cache / "flat-enc.tif";
+    writeElevationFixture(chartDepth, tile, [](double, double) { return -8.0F; });
+    // LAT lies 0.3 m below MLLW here: z_MLLW = z_LAT - 0.3.
+    const auto model = constantModel(lowestAstronomicalTide(), mllw(), -0.3);
+    const std::array observations{
+        chart::ReliefObservationSource{mllw(), "US5TEST1 1.0"},
+        chart::ReliefObservationSource{lowestAstronomicalTide(), "US5TEST2 3.0"},
+        chart::ReliefObservationSource{VerticalDatum::unknown("US5TEST3"), "US5TEST3 1.0"},
+    };
+    using Control = chart::ReliefControl;
+    using chart::ReliefControlKind::depth, chart::ReliefControlKind::depthLimit;
+    const std::array controls{
+        Control{{-105.25, -55.75}, -3.25F, depth, 0},   // Sounding.
+        Control{{48.125, -149.625}, 0.75F, depth, 0},   // Drying height.
+        Control{{-85.25, -110.5}, -1.75F, depthLimit, 0}, // Least depth over the -8 m seabed.
+        Control{{132.25, -108.75}, -5.0F, depth, 1},
+        Control{{20.25, 60.5}, -2.0F, depthLimit, 1},
+        Control{{-40.75, 120.25}, -1.0F, depth, 2},    // Undocumented datum.
+        Control{{60.5, 30.25}, 9.0F, depth, 7},         // No such source.
+    };
+    const std::array sources{raster(chartDepth, mllw(), Kind::encDepth)};
+    const auto mesh = chart::prepareReliefMesh(tile, {mllw(), &model, observations}, sources, 40, {}, controls);
+    const std::array<std::pair<chart::Point, float>, 5> kept{{
+        {controls[0].position, -3.25F}, {controls[1].position, 0.75F}, {controls[2].position, -1.75F},
+        {controls[3].position, -5.3F}, {controls[4].position, -2.3F},
+    }};
+    for (const auto& [position, elevation] : kept) {
+        require(near(heightAt(mesh, position), elevation, 0.005) && near(physicalAt(mesh, position), elevation, 0.005),
+                "A charted observation lost its position or its value in the frame at (" +
+                    std::to_string(position.x) + ", " + std::to_string(position.y) + ")");
+    }
+    require(!vertexAt(mesh, controls[5].position) && !vertexAt(mesh, controls[6].position),
+            "An observation without a usable datum was inserted into the mesh");
+    const auto& first = provenance(mesh, "US5TEST1 1.0");
+    const auto& second = provenance(mesh, "US5TEST2 3.0");
+    const auto& third = provenance(mesh, "US5TEST3 1.0");
+    const auto& orphans = provenance(mesh, "observations without a datum");
+    require(first.status == chart::DatumStatus::identity && first.used == 3 &&
+                second.status == chart::DatumStatus::transformed && second.used == 2 && second.datum == "S57:23" &&
+                third.status == chart::DatumStatus::unavailable && third.omitted == 1 && orphans.omitted == 1,
+            "Observation provenance did not record each source's datum and status");
+}
+
+// Separations that vary across a tile edge leave both tiles in agreement.
+void testSharedEdges(const std::filesystem::path& cache) {
+    const std::array<GridSurface, 2> surfaces{{{"egm", "EGM2008", false}, {"mllw", "S57:12", true}}};
+    const auto model = datumModel({separationGrid("slope", {-0.01, -0.01, 0.01, 0.01}, 5, 5, surfaces,
+        [](std::size_t s, double longitude, double latitude) {
+            return s == 0 ? 0.3 + 100 * longitude + 50 * latitude : 0.25;
+        })});
+    const auto path = cache / "edge-regional.tif";
+    writeElevationFixture(path, tile, [](double x, double y) {
+        return static_cast<float>(-20 + 3 * std::sin(x / 50) + 2 * std::cos(y / 70));
+    });
+    const std::array sources{raster(path, VerticalDatum::egm2008())};
+    const chart::Bounds westTile{-200, -100, 0, 100}, eastTile{0, -100, 200, 100};
+    const auto west = chart::prepareReliefMesh(westTile, {mllw(), &model}, sources, 20);
+    const auto east = chart::prepareReliefMesh(eastTile, {mllw(), &model}, sources, 20);
+    for (double y = -100; y <= 100; y += 10) {
+        const auto a = vertexAt(west, {0, y}), b = vertexAt(east, {0, y});
+        require(a && b, "A shared tile edge lost a vertex");
+        const auto& p = west.vertices[*a];
+        const auto& q = east.vertices[*b];
+        require(near(p.elevation, q.elevation, 1e-3) && near(west.physical[*a], east.physical[*b], 1e-3) &&
+                    near(p.nx, q.nx, 1e-4) && near(p.ny, q.ny, 1e-4) && near(p.nz, q.nz, 1e-4),
+                "Adjacent tiles disagree at a shared edge after a varying datum transformation");
+    }
+    const auto expected = -20 + 3 * std::sin(0.0) + 2 * std::cos(0.0) + 0.05;
+    require(near(heightAt(east, {0, 0}), expected, 1e-3), "The edge was not in the chart datum");
+}
+
+void testOrderIndependence(const std::filesystem::path& cache) {
+    const auto chartDepth = cache / "order-enc.tif";
+    const auto dem = cache / "order-dem.tif";
+    const auto regional = cache / "order-regional.tif";
+    writeElevationFixture(chartDepth, tile, [](double x, double) { return x < 0 ? -6.0F : noElevation; });
+    writeElevationFixture(dem, tile, [](double x, double) { return x > 50 ? 5.0F : noElevation; });
+    writeElevationFixture(regional, tile, [](double x, double y) {
+        return static_cast<float>(x / 20 + y / 40 - 3);
+    });
+    const std::array<GridSurface, 2> surfaces{{{"egm", "EGM2008", false}, {"mllw", "S57:12", true}}};
+    const std::array observations{chart::ReliefObservationSource{mllw(), "A"},
+                                  chart::ReliefObservationSource{lowestAstronomicalTide(), "B"}};
+    const std::array reversed{observations[1], observations[0]};
+    // EGM2008, NAVD 88 (the pivot), MLLW and LAT in one model of two grids.
+    const auto combined = datumModel({separationGrid("order", {-1, -1, 1, 1}, 3, 3, surfaces,
+        [](std::size_t s, double, double) { return s == 0 ? 0.4 : -0.6; }),
+        separationGrid("tide", {-1, -1, 1, 1}, 3, 3,
+                       std::array<GridSurface, 2>{{{"lat", "S57:23", true}, {"mllw", "S57:12", true}}},
+                       [](std::size_t s, double, double) { return s == 0 ? -0.9 : -0.6; })});
+    using Control = chart::ReliefControl;
+    std::vector<Control> controls{{{-105.25, -55.75}, -3.25F, chart::ReliefControlKind::depth, 0},
+                                  {{132.25, -108.75}, -5.0F, chart::ReliefControlKind::depth, 1},
+                                  {{-85.25, 110.5}, -1.75F, chart::ReliefControlKind::depthLimit, 1}};
+    auto remapped = controls;
+    for (auto& control : remapped) control.datum = static_cast<std::uint16_t>(1 - control.datum);
+
+    const std::array forward{raster(chartDepth, mllw(), Kind::encDepth),
+                             raster(dem, VerticalDatum::navd88(), Kind::landDem, true),
+                             raster(regional, VerticalDatum::egm2008())};
+    const std::array backward{forward[2], forward[1], forward[0]};
+    const auto a = chart::prepareReliefMesh(tile, {mllw(), &combined, observations}, forward, 40, {}, controls);
+    const auto b = chart::prepareReliefMesh(tile, {mllw(), &combined, reversed}, backward, 40, {}, remapped);
+    const auto vertex = [](const chart::ReliefVertex& v) { return std::tuple{v.x, v.y, v.elevation, v.material}; };
+    const auto physical = [](float x, float y) { return x == y || (std::isnan(x) && std::isnan(y)); };
+    auto sorted = [](std::vector<chart::ReliefProvenance> records) {
+        std::ranges::sort(records, {}, &chart::ReliefProvenance::source);
+        return records;
+    };
+    require(a.indices == b.indices && std::ranges::equal(a.vertices, b.vertices, {}, vertex, vertex) &&
+                std::ranges::equal(a.physical, b.physical, physical) &&
+                sorted(a.provenance) == sorted(b.provenance),
+            "The mesh depended on the order of its sources or observation datums");
+    require(near(heightAt(a, controls[1].position), -5.3, 0.005) &&
+                near(heightAt(a, {150, 0}), 5.6, 0.005) && near(heightAt(a, {-150, -150}), -6, 0.005),
+            "The order fixture is out of date");
+
+    // Each tile's frame comes from its most detailed charted cell.
+    const auto cell = [](VerticalDatum datum) {
+        auto data = std::make_shared<chart::EncReliefData>();
+        data->datums.soundings = {std::move(datum)};
+        return std::shared_ptr<const chart::EncReliefData>(std::move(data));
+    };
+    const auto undocumented = cell(VerticalDatum::unknown("US5FINE"));
+    const auto harbour = cell(mllw());
+    const auto approach = cell(lowestAstronomicalTide());
+    using Layer = chart::ReliefMeshInputs::Layer;
+    const std::array<Layer, 3> layers{{{{5, 20000}, undocumented}, {{4, 40000}, harbour}, {{3, 80000}, approach}}};
+    require(chart::reliefFrame(layers) == mllw() && chart::reliefFrame(std::span(layers).last(1)) ==
+                lowestAstronomicalTide() && chart::reliefFrame(std::span(layers).first(1)) ==
+                VerticalDatum::unknown("US5FINE") && chart::reliefFrame({}) == VerticalDatum::egm2008(),
+            "A tile's datum frame must come from its most detailed documented chart");
+}
+
+void testCacheIdentity() {
+    const auto first = std::make_shared<const chart::VerticalDatumModel>(
+        constantModel(VerticalDatum::egm2008(), mllw(), 1));
+    const auto second = std::make_shared<const chart::VerticalDatumModel>(
+        constantModel(VerticalDatum::egm2008(), mllw(), 1.01));
+    chart::ReliefMeshInputs base{mllw(), first, {raster("relief-v1/etopo/10/309/378.nc", VerticalDatum::egm2008())},
+                                 {}};
+    const chart::ReliefTile id{10, 309, 378};
+    const auto key = base.cacheKey(id, 64);
+    require(key && base.cacheKey(id, 64) == key, "Equal inputs must name the same stored mesh");
+    auto variant = [&](auto change) {
+        auto copy = base;
+        change(copy);
+        return copy;
+    };
+    const std::vector<chart::ReliefMeshInputs> changed{
+        variant([&](auto& input) { input.model = second; }),
+        variant([&](auto& input) { input.frame = lowestAstronomicalTide(); }),
+        variant([&](auto& input) { input.rasters[0].identity = "replaced"; }),
+        variant([&](auto& input) { input.rasters[0].datum = VerticalDatum::unknown("etopo"); }),
+        variant([&](auto& input) { input.rasters[0].kind = Kind::landDem; }),
+    };
+    for (const auto& input : changed) {
+        require(!(input == base) && input.cacheKey(id, 64) != key,
+                "A changed datum, model or source must build a new mesh");
+    }
+    require(!changed[0].sameFrame(base) && !changed[1].sameFrame(base) && changed[2].sameFrame(base),
+            "Only a frame or model change may withdraw a visible mesh");
+    require(base.cacheKey({10, 310, 378}, 64) != key && base.cacheKey(id, 32) != key,
+            "The tile and resolution must name a stored mesh");
+    require(!variant([](auto& input) { input.rasters[0].identity.clear(); }).cacheKey(id, 64),
+            "A source without a stable identity must not be cached");
+}
+
+// --- The loader ---------------------------------------------------------------
+
+constexpr int fixtureZoom = 10;
+
+struct Run {
+    std::vector<chart::ReliefUpdate> updates;
+    chart::ReliefUpdate last;
+};
+
+// Requests the tile pair and collects updates until one is ready.
+Run collect(chart::ReliefLoader& loader, std::counting_semaphore<1024>& available,
+            const std::function<void()>& started = {}) {
+    const auto west = chart::reliefTileBounds({fixtureZoom, 309, 378});
+    const chart::View view{{west.east, west.center().y}, chart::worldWidth / (1 << fixtureZoom) / 512, 0, 80};
+    loader.requestViewport(view, {40, 20}, chart::Activity::idle, true);
+    if (started) started();
+    Run run;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    while (available.try_acquire_until(deadline)) {
+        if (auto update = loader.take()) {
+            run.updates.push_back(*update);
+            if (update->ready) {
+                run.last = std::move(*update);
+                return run;
+            }
+        }
+    }
+    throw std::runtime_error("Relief preparation did not finish");
+}
+
+std::uint64_t counter(chart::relief_profile::Counter which) {
+    return chart::relief_profile::snapshot().counters[static_cast<std::size_t>(which)];
+}
+
+void requireModel(const chart::ReliefUpdate& update, const chart::VerticalDatumModel& model, const char* message) {
+    for (const auto& [id, mesh] : update.meshes) {
+        (void)id;
+        require(mesh->model == model.identity(), message);
+    }
+}
+
+void testLoader(const std::filesystem::path& cache) {
+    using Counter = chart::relief_profile::Counter;
+    for (const auto tile : {chart::ReliefTile{fixtureZoom, 309, 378}, chart::ReliefTile{fixtureZoom, 310, 378}}) {
+        writeReliefTile(cache, tile);
+    }
+    const auto modelA = std::make_shared<const chart::VerticalDatumModel>(
+        constantModel(VerticalDatum::navd88(), VerticalDatum::egm2008(), 0.5, {-75, 35, -65, 45}, "test"));
+    // Same grid name and version, one changed value: a new identity.
+    const auto modelB = std::make_shared<const chart::VerticalDatumModel>(
+        constantModel(VerticalDatum::navd88(), VerticalDatum::egm2008(), 0.51, {-75, 35, -65, 45}, "test"));
+
+    chart::WorkerPool pool(2);
+    {
+        std::counting_semaphore<1024> available{0};
+        chart::ReliefLoader loader(pool, cache, true, true, 0, [&] { available.release(); }, modelA);
+        auto run = collect(loader, available);
+        require(run.last.meshes.size() == 2 && run.last.datum.text() == "Relief datum EGM2008",
+                "The ETOPO fixture did not produce relief in its EGM2008 frame");
+        requireModel(run.last, *modelA, "A mesh was built with the wrong model");
+
+        // Warm and unchanged: no renormalization, rebuild or new mesh object.
+        const auto built = counter(Counter::meshesBuilt), hits = counter(Counter::meshCacheHits);
+        const auto normalized = counter(Counter::datumNormalized), identity = counter(Counter::datumIdentity);
+        const auto samples = counter(Counter::rasterSamples);
+        const auto west = chart::reliefTileBounds({fixtureZoom, 309, 378});
+        const chart::View view{{west.east, west.center().y}, chart::worldWidth / (1 << fixtureZoom) / 512, 0, 80};
+        for (int i = 0; i < 5; ++i) {
+            require(!loader.requestViewport(view, {40, 20}, chart::Activity::idle, true),
+                    "An unchanged viewport changed the visible relief tiles");
+            if (const auto update = loader.take()) {
+                require(update->meshes == run.last.meshes, "An unchanged viewport replaced its meshes");
+            }
+        }
+        require(counter(Counter::meshesBuilt) == built && counter(Counter::meshCacheHits) == hits &&
+                    counter(Counter::datumNormalized) == normalized && counter(Counter::datumIdentity) == identity &&
+                    counter(Counter::rasterSamples) == samples,
+                "An unchanged viewport renormalized or rebuilt its relief");
+
+        // A new model supersedes every mesh at once: none built with the old
+        // model is shown again, and each tile rebuilds.
+        loader.setDatumModel(modelB);
+        const auto withdrawn = loader.take();
+        require(withdrawn && withdrawn->meshes.empty() && !withdrawn->ready,
+                "Meshes built with a superseded datum model stayed visible");
+        while (available.try_acquire()) {}
+        run = collect(loader, available);
+        for (const auto& update : run.updates) requireModel(update, *modelB, "A superseded model's mesh was published");
+        require(run.last.meshes.size() == 2 && counter(Counter::meshesBuilt) == built + 2,
+                "A datum model change did not rebuild the visible relief");
+    }
+    {
+        // A new session with the first model reuses its stored meshes...
+        const auto built = counter(Counter::meshesBuilt), hits = counter(Counter::meshCacheHits);
+        std::counting_semaphore<1024> available{0};
+        chart::ReliefLoader loader(pool, cache, true, true, 0, [&] { available.release(); }, modelA);
+        const auto run = collect(loader, available);
+        requireModel(run.last, *modelA, "A stored mesh from another model was reused");
+        require(run.last.meshes.size() == 2 && counter(Counter::meshesBuilt) == built &&
+                    counter(Counter::meshCacheHits) == hits + 2,
+                "Stored meshes from an identical model were not reused");
+    }
+    {
+        // ...and a model changed while work is in flight never publishes the old one.
+        const auto fresh = cache / "fresh";
+        for (const auto tile : {chart::ReliefTile{fixtureZoom, 309, 378}, chart::ReliefTile{fixtureZoom, 310, 378}}) {
+            writeReliefTile(fresh, tile);
+        }
+        std::counting_semaphore<1024> available{0};
+        chart::ReliefLoader loader(pool, fresh, true, true, 0, [&] { available.release(); }, modelA);
+        bool switched = false;
+        const auto run = collect(loader, available, [&] {
+            loader.setDatumModel(modelB);
+            switched = true;
+        });
+        require(switched && run.last.meshes.size() == 2, "The superseded preparation did not finish");
+        for (const auto& update : run.updates) requireModel(update, *modelB, "Superseded work published a mesh");
+    }
+    {
+        // ETOPO without EGM2008 metadata has no known datum: no relief, and
+        // the status says why.
+        const auto unverified = cache / "unverified";
+        for (const auto tile : {chart::ReliefTile{fixtureZoom, 309, 378}, chart::ReliefTile{fixtureZoom, 310, 378}}) {
+            writeReliefTile(unverified, tile, false, 0, {}, false);
+        }
+        std::counting_semaphore<1024> available{0};
+        chart::ReliefLoader loader(pool, unverified, true, true, 0, [&] { available.release(); }, modelA);
+        const auto run = collect(loader, available);
+        require(run.last.meshes.empty() && run.last.datum.omitted == 2 &&
+                    run.last.datum.text() ==
+                        "Relief datum EGM2008; elevation omitted where no datum model applies (2 tiles)" &&
+                    run.last.datum.unavailable == std::vector<std::string>{"ETOPO 2022"},
+                "ETOPO without documented EGM2008 heights was not left out with a status: " +
+                    run.last.datum.text());
+    }
+}
+
+// --- S-57 sounding datums -----------------------------------------------------
+
+struct Cell {
+    std::unique_ptr<GDALDataset, decltype(&GDALClose)> dataset{nullptr, &GDALClose};
+
+    Cell() {
+        auto* driver = GetGDALDriverManager()->GetDriverByName("Memory");
+        require(driver, "The GDAL Memory vector driver is unavailable");
+        dataset.reset(driver->Create("", 0, 0, 0, GDT_Unknown, nullptr));
+        require(dataset != nullptr, "Cannot create an in-memory S-57 cell");
+    }
+
+    void header(std::optional<int> soundingDatum, int heightDatum) {
+        auto* layer = dataset->CreateLayer("DSID", nullptr, wkbNone, nullptr);
+        for (const auto* name : {"DSPM_SDAT", "DSPM_VDAT"}) {
+            OGRFieldDefn field(name, OFTInteger);
+            layer->CreateField(&field);
+        }
+        for (const auto* name : {"DSID_EDTN", "DSID_UPDN", "DSID_UADT"}) {
+            OGRFieldDefn field(name, OFTString);
+            layer->CreateField(&field);
+        }
+        OGRFeature feature(layer->GetLayerDefn());
+        if (soundingDatum) feature.SetField("DSPM_SDAT", *soundingDatum);
+        feature.SetField("DSPM_VDAT", heightDatum);
+        feature.SetField("DSID_EDTN", "3");
+        feature.SetField("DSID_UPDN", "2");
+        feature.SetField("DSID_UADT", "20260101");
+        require(layer->CreateFeature(&feature) == OGRERR_NONE, "Cannot write the DSID fixture");
+    }
+
+    void areas(const char* name, std::span<const std::pair<chart::Bounds, int>> boxes) {
+        auto* layer = dataset->CreateLayer(name, nullptr, wkbPolygon, nullptr);
+        OGRFieldDefn field("VERDAT", OFTInteger);
+        layer->CreateField(&field);
+        for (const auto& [box, verdat] : boxes) {
+            OGRFeature feature(layer->GetLayerDefn());
+            feature.SetField("VERDAT", verdat);
+            auto area = polygon(std::array{chart::Point{box.west, box.south}, chart::Point{box.east, box.south},
+                                           chart::Point{box.east, box.north}, chart::Point{box.west, box.north}});
+            feature.SetGeometry(&area);
+            require(layer->CreateFeature(&feature) == OGRERR_NONE, "Cannot write an area fixture");
+        }
+    }
+};
+
+void testEncSoundingDatums() {
+    {
+        // DSPM_SDAT gives the cell's sounding datum; M_SDAT areas override it.
+        // Height datums (DSPM_VDAT, M_VDAT) never describe soundings.
+        Cell cell;
+        cell.header(12, 16);
+        const std::array<std::pair<chart::Bounds, int>, 2> soundings{{{{0, 0, 1, 1}, 23}, {{2, 0, 3, 1}, 24}}};
+        const std::array<std::pair<chart::Bounds, int>, 1> heights{{{{-10, -10, 10, 10}, 3}}};
+        cell.areas("M_SDAT", soundings);
+        cell.areas("M_VDAT", heights);
+        const std::array positions{chart::Point{0.5, 0.5}, chart::Point{1.5, 0.5}, chart::Point{2.5, 0.5},
+                                   chart::Point{5, 5}};
+        std::vector<std::uint16_t> indices;
+        const auto info = chart::readEncSoundingDatums(*cell.dataset, "US5TEST", positions, &indices);
+        require(info.soundings.size() == 3 && info.soundings[0] == mllw() &&
+                    info.soundings[1] == lowestAstronomicalTide() && !info.soundings[2].known(),
+                "DSPM_SDAT and M_SDAT did not give the cell's sounding datums");
+        require(indices == std::vector<std::uint16_t>{1, 0, 2, 0},
+                "An M_SDAT area did not override the cell's sounding datum inside it");
+        require(!info.depthRaster.known() && info.areas == 2 && info.edition == "3.2 20260101",
+                "A cell mixing sounding datums must not give its depth raster one datum");
+    }
+    {
+        // An M_SDAT area repeating DSPM_SDAT changes nothing.
+        Cell cell;
+        cell.header(12, 16);
+        const std::array<std::pair<chart::Bounds, int>, 1> same{{{{0, 0, 1, 1}, 12}}};
+        cell.areas("M_SDAT", same);
+        const auto info = chart::readEncSoundingDatums(*cell.dataset, "US5SAME");
+        require(info.soundings == std::vector{mllw()} && info.depthRaster == mllw(),
+                "A uniform cell must keep one sounding datum");
+    }
+    {
+        // Without DSPM_SDAT, agreeing M_SDAT areas still name the datum;
+        // with neither, the datum is unknown and never assumed.
+        Cell cell;
+        cell.header(std::nullopt, 16);
+        const std::array<std::pair<chart::Bounds, int>, 1> areas{{{{0, 0, 1, 1}, 23}}};
+        cell.areas("M_SDAT", areas);
+        require(chart::readEncSoundingDatums(*cell.dataset, "US5AREA").soundings.front() == lowestAstronomicalTide(),
+                "Agreeing M_SDAT areas did not name the cell's sounding datum");
+        Cell bare;
+        bare.header(std::nullopt, 16);
+        const auto info = chart::readEncSoundingDatums(*bare.dataset, "US5BARE");
+        require(info.soundings.size() == 1 && !info.soundings.front().known() && !info.depthRaster.known(),
+                "A cell without a sounding datum must not be given one");
+    }
+}
+
+} // namespace
+
+int main() {
+    std::filesystem::path cache;
+    int result = 0;
+    try {
+        GDALAllRegister();
+        auto temporary = (std::filesystem::temp_directory_path() / "chart-relief-datum-test-XXXXXX").string();
+        if (!mkdtemp(temporary.data())) throw std::runtime_error("Cannot create the relief datum test cache");
+        cache = temporary;
+        const std::array<std::pair<const char*, std::function<void()>>, 12> tests{{
+            {"identity and sign", testIdentityAndSign},
+            {"separation grids", testGridModel},
+            {"built-in grids against CO-OPS stations", testStandardModelAgainstStations},
+            {"constant separations", [&] { testConstantSeparations(cache); }},
+            {"varying separation before fusion", [&] { testVaryingSeparationBeforeFusion(cache); }},
+            {"unknown datum, missing grid, outside model", [&] { testUnavailableDatums(cache); }},
+            {"observation datums", [&] { testObservationDatums(cache); }},
+            {"shared tile edges", [&] { testSharedEdges(cache); }},
+            {"order independence", [&] { testOrderIndependence(cache); }},
+            {"cache identity", testCacheIdentity},
+            {"loader model changes, warm reuse, superseded work", [&] { testLoader(cache / "loader"); }},
+            {"S-57 sounding datums", testEncSoundingDatums},
+        }};
+        for (const auto& [name, test] : tests) {
+            const auto start = std::chrono::steady_clock::now();
+            test();
+            const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - start;
+            std::cout << "ok " << name << " (" << static_cast<int>(elapsed.count() + 0.5) << " ms)\n";
+        }
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        result = 1;
+    }
+    if (!cache.empty()) std::filesystem::remove_all(cache);
+    return result;
+}

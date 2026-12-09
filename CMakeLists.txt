@@ -46,6 +46,18 @@ foreach(SHADER chart.vert chart.frag raster.vert raster.frag relief.vert relief.
     list(APPEND SHADER_HEADERS "${HEADER}")
 endforeach()
 
+# NOAA VDatum separation grids built into the relief datum model.
+file(GLOB DATUM_GRIDS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/data/datum/*.vgrid")
+list(SORT DATUM_GRIDS)
+set(DATUM_GRID_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/datum_grids.hpp")
+add_custom_command(
+    OUTPUT "${DATUM_GRID_HEADER}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND "${CMAKE_COMMAND}" "-DINPUTS=${DATUM_GRIDS}" "-DOUTPUT=${DATUM_GRID_HEADER}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_datum_grids.cmake"
+    DEPENDS ${DATUM_GRIDS} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_datum_grids.cmake"
+    VERBATIM)
+
 # S-101 portrayal engine: reads S-57 cells and runs the IHO catalogue's rules.
 set(PORTRAYAL_SOURCES
     src/portrayal/chart1_instructions.cpp src/portrayal/chart1_patterns.cpp src/portrayal/chart1_scene.cpp
@@ -68,8 +80,9 @@ add_library(chart-data STATIC
     src/enc/catalogue.cpp src/enc/enc.cpp src/enc/enc_signals.cpp src/enc/enc_text.cpp
     src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/chart_plan.cpp src/charts/charts.cpp
     src/relief/enc_relief.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
-    src/relief/relief_mesh.cpp src/relief/relief_profile.cpp)
-target_include_directories(chart-data PUBLIC src)
+    src/relief/relief_mesh.cpp src/relief/relief_profile.cpp src/relief/vertical_datum.cpp
+    "${DATUM_GRID_HEADER}")
+target_include_directories(chart-data PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(chart-data PRIVATE PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto
     Threads::Threads)
 
@@ -77,7 +90,7 @@ target_link_libraries(chart-data PRIVATE PkgConfig::CHART_DATA PkgConfig::CATALO
 set(CACHE_VERSION "s57-catalogue-4")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
 # Bump the relief mesh generation when relief sampling or meshing changes.
-set(RELIEF_MESH_VERSION "relief-mesh-2")
+set(RELIEF_MESH_VERSION "relief-mesh-3")
 target_compile_definitions(chart-data PRIVATE "RELIEF_MESH_VERSION=\"${RELIEF_MESH_VERSION}\"")
 
 add_library(chart-renderer STATIC src/render/renderer.cpp ${SHADER_HEADERS})
@@ -148,6 +161,9 @@ if(BUILD_TESTING)
     add_executable(relief-tests tests/relief_tests.cpp)
     target_link_libraries(relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
     add_test(NAME relief-tests COMMAND relief-tests)
+    add_executable(relief-datum-tests tests/relief_datum_tests.cpp)
+    target_link_libraries(relief-datum-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    add_test(NAME relief-datum-tests COMMAND relief-datum-tests)
     add_executable(relief-render-tests tests/relief_render_tests.cpp)
     target_link_libraries(relief-render-tests PRIVATE chart-renderer)
     add_executable(scheduler-tests tests/scheduler_tests.cpp)

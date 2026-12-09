@@ -37,11 +37,58 @@ struct ReliefSelection {
 [[nodiscard]] Bounds reliefTileBounds(ReliefTile tile);
 [[nodiscard]] ReliefSelection selectReliefTiles(View view, Point logicalSize, unsigned prefetchNm);
 
+// How the visible relief relates its sources to its datum frames.
+struct ReliefDatumSummary {
+    std::vector<std::string> frames; // Names of the visible meshes' datums, sorted.
+    std::size_t omitted{};           // Visible tiles that left a source out, all or in part.
+    std::size_t continued{};         // Visible tiles that continued a tidal datum over land.
+    std::vector<std::string> unavailable; // Sources left out, sorted, at most a few.
+
+    // One line for a status display, e.g. "Relief datum MLLW" or
+    // "Relief datum MLLW; elevation omitted where no datum model applies (3 tiles)".
+    [[nodiscard]] std::string text() const;
+    bool operator==(const ReliefDatumSummary&) const = default;
+};
+
 struct ReliefUpdate {
     std::vector<ReliefTile> visible;
     std::vector<std::pair<ReliefTile, std::shared_ptr<const ReliefMesh>>> meshes;
     bool ready{};
+    ReliefDatumSummary datum;
 };
+
+class EncReliefData;
+
+// Everything a tile mesh is built from. Equal inputs build the same mesh,
+// so the loader compares them before rebuilding and names stored meshes by
+// cacheKey: a change of any source file, edition, datum, datum model, frame
+// or grid builds a new mesh.
+struct ReliefMeshInputs {
+    struct Layer {
+        std::pair<std::uint32_t, int> resolution;
+        std::shared_ptr<const EncReliefData> data;
+
+        bool operator==(const Layer&) const = default;
+    };
+
+    VerticalDatum frame;
+    std::shared_ptr<const VerticalDatumModel> model;
+    std::vector<ReliefRaster> rasters;
+    std::vector<Layer> enc;
+
+    bool operator==(const ReliefMeshInputs& other) const;
+    // Built in the same datum frame with the same model.
+    [[nodiscard]] bool sameFrame(const ReliefMeshInputs& other) const;
+    // nullopt when an input has no stable identity.
+    [[nodiscard]] std::optional<std::string> cacheKey(ReliefTile tile, int gridIntervals) const;
+};
+
+// The datum frame of a tile: the sounding datum of the most detailed ENC
+// cell with a documented one, else that of the most detailed cell, and
+// EGM2008, the datum of the global regional grid, where no cell applies.
+// Cells are in detail order, finest first, so the choice never depends on
+// the order they were found or prepared in.
+[[nodiscard]] VerticalDatum reliefFrame(std::span<const ReliefMeshInputs::Layer> cells);
 
 struct EncReliefCell {
     std::string name;
@@ -72,8 +119,13 @@ class ReliefLoader {
 public:
     ReliefLoader(WorkerPool& preparation, std::filesystem::path cacheDirectory,
                  bool offline, bool viewportOnly,
-                 unsigned prefetchNm, std::function<void()> wake = {});
+                 unsigned prefetchNm, std::function<void()> wake = {},
+                 std::shared_ptr<const VerticalDatumModel> datumModel = {});
     ~ReliefLoader();
+
+    // Rebuilds every mesh made with another model. The default is
+    // VerticalDatumModel::standard().
+    void setDatumModel(std::shared_ptr<const VerticalDatumModel> datumModel);
 
     // Returns true when the set of visible tiles changes. Missing rasters for
     // visible tiles download unless visible chart work is outstanding; nearby

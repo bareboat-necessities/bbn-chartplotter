@@ -45,7 +45,9 @@ constexpr std::uint32_t maxControls = 750'000;
 constexpr std::uint32_t maxContourSegments = 250'000;
 constexpr std::uint32_t maxPolygonBytes = 8U << 20;
 constexpr float noData = -32768.0F;
-constexpr std::array cacheMagic{'E', 'N', 'C', 'R', 'E', 'L', '7', '\0'};
+constexpr std::array cacheMagic{'E', 'N', 'C', 'R', 'E', 'L', '8', '\0'};
+constexpr auto cacheDirectoryName = "relief-enc-v7";
+constexpr std::size_t maxDatums = 64;
 
 class EncStaging {
 public:
@@ -129,6 +131,104 @@ CellInfo cellInfo(GDALDataset& cell, std::stop_token stop) {
     }
     return info;
 }
+
+std::optional<long> integer(const OGRFeature& feature, const char* name) {
+    const int index = feature.GetFieldIndex(name);
+    if (index < 0 || !feature.IsFieldSetAndNotNull(index)) return std::nullopt;
+    return feature.GetFieldAsInteger(index);
+}
+
+std::string text(const OGRFeature& feature, const char* name) {
+    const int index = feature.GetFieldIndex(name);
+    return index >= 0 && feature.IsFieldSetAndNotNull(index) ? feature.GetFieldAsString(index) : "";
+}
+
+// Sounding datum areas and the datum of every point in the cell.
+class SoundingDatums {
+public:
+    SoundingDatums(GDALDataset& cell, std::string_view name, std::stop_token stop) {
+        std::optional<long> sounding;
+        if (auto* layer = cell.GetLayerByName("DSID")) {
+            layer->ResetReading();
+            if (const Feature header(layer->GetNextFeature(), &OGRFeature::DestroyFeature); header) {
+                sounding = integer(*header, "DSPM_SDAT");
+                info_.edition = text(*header, "DSID_EDTN") + "." + text(*header, "DSID_UPDN");
+                if (const auto date = text(*header, "DSID_UADT"); !date.empty()) info_.edition += " " + date;
+            }
+        }
+        // M_SDAT gives the sounding datum of an area where it differs from
+        // DSPM_SDAT. VERDAT on other objects describes no sounding.
+        std::vector<std::pair<VerticalDatum, Geometry>> areas;
+        visitLayer(cell, "M_SDAT", stop, [&](const OGRFeature& feature, const OGRGeometry& geometry) {
+            const auto code = integer(feature, "VERDAT");
+            if (geometry.getDimension() != 2) return;
+            areas.emplace_back(code ? VerticalDatum::s57(*code, std::string(name) + "#M_SDAT")
+                                    : VerticalDatum::unknown(std::string(name) + "#M_SDAT"),
+                               Geometry(geometry.clone()));
+        });
+        info_.areas = static_cast<std::uint32_t>(areas.size());
+        // Without DSPM_SDAT, areas that agree on one datum still name it.
+        auto fallback = VerticalDatum::unknown(std::string(name));
+        if (!sounding && !areas.empty() &&
+            std::ranges::all_of(areas, [&](const auto& area) { return area.first == areas.front().first; })) {
+            fallback = areas.front().first;
+        }
+        info_.soundings.push_back(sounding ? VerticalDatum::s57(*sounding, name) : fallback);
+        for (auto& [datum, geometry] : areas) {
+            if (datum == info_.soundings.front()) continue;
+            auto found = std::ranges::find(info_.soundings, datum);
+            if (found == info_.soundings.end()) {
+                if (info_.soundings.size() == maxDatums) continue;
+                info_.soundings.push_back(datum);
+                found = info_.soundings.end() - 1;
+            }
+            OGRPreparedGeometryUniquePtr index(OGRCreatePreparedGeometry(OGRGeometry::ToHandle(geometry.get())));
+            areas_.push_back({static_cast<std::uint16_t>(found - info_.soundings.begin()), std::move(geometry),
+                              std::move(index)});
+        }
+        // The charted depth surface blends every sounding of the cell, so it
+        // has one datum only when the whole cell does.
+        info_.depthRaster = areas_.empty() ? info_.soundings.front()
+                                           : VerticalDatum::unknown(std::string(name) + "#mixed-sounding-datums");
+    }
+
+    [[nodiscard]] std::uint16_t at(double longitude, double latitude) const {
+        if (areas_.empty()) return 0;
+        OGRPoint point(longitude, latitude);
+        for (const auto& area : areas_) {
+            if (area.index ? OGRPreparedGeometryContains(area.index.get(), OGRGeometry::ToHandle(&point)) != 0
+                           : area.geometry->Contains(&point)) {
+                return area.datum;
+            }
+        }
+        return 0;
+    }
+
+    [[nodiscard]] const EncReliefDatums& info() const { return info_; }
+
+private:
+    struct Area {
+        std::uint16_t datum;
+        Geometry geometry;
+        OGRPreparedGeometryUniquePtr index;
+    };
+    EncReliefDatums info_;
+    std::vector<Area> areas_;
+};
+
+} // namespace
+
+EncReliefDatums readEncSoundingDatums(GDALDataset& cell, std::string_view name, std::span<const Point> positions,
+                                      std::vector<std::uint16_t>* indices) {
+    const SoundingDatums datums(cell, name, {});
+    if (indices) {
+        indices->clear();
+        for (const auto position : positions) indices->push_back(datums.at(position.x, position.y));
+    }
+    return datums.info();
+}
+
+namespace {
 
 Point projectedPosition(double longitude, double latitude, double referenceLongitude) {
     if (!std::isfinite(latitude) || std::abs(latitude) > 90) {
@@ -235,8 +335,9 @@ bool usableSounding(const OGRFeature& feature, bool hazard) {
 
 class Observations {
 public:
-    Observations(EncReliefObservations& data, double referenceLongitude, std::stop_token stop)
-        : data_(data), referenceLongitude_(referenceLongitude), stop_(stop) {}
+    Observations(EncReliefObservations& data, double referenceLongitude, const SoundingDatums& datums,
+                 std::stop_token stop)
+        : data_(data), referenceLongitude_(referenceLongitude), datums_(datums), stop_(stop) {}
 
     void geometry(const OGRGeometry& geometry, ReliefControlKind kind,
                   std::optional<double> elevation = std::nullopt) {
@@ -245,7 +346,8 @@ public:
         case wkbPoint: {
             const auto& point = *geometry.toPoint();
             if (elevation || point.Is3D()) {
-                add(project(point.getX(), point.getY()), elevation.value_or(-point.getZ()), kind);
+                add(project(point.getX(), point.getY()), elevation.value_or(-point.getZ()), kind,
+                    datums_.at(point.getX(), point.getY()));
             }
             break;
         }
@@ -300,10 +402,10 @@ private:
         return projectedPosition(longitude, latitude, referenceLongitude_);
     }
 
-    void add(Point position, double elevation, ReliefControlKind kind) {
+    void add(Point position, double elevation, ReliefControlKind kind, std::uint16_t datum) {
         if (data_.controls.size() >= maxControls || !std::isfinite(position.x) || !std::isfinite(position.y) ||
             !std::isfinite(elevation) || std::abs(elevation) > 12'000) return;
-        data_.controls.push_back({position, static_cast<float>(elevation), kind});
+        data_.controls.push_back({position, static_cast<float>(elevation), kind, datum});
     }
 
     template<class Visitor>
@@ -325,7 +427,9 @@ private:
 
     void contour(const OGRLineString& line, ReliefControlKind kind, double elevation) {
         if (line.getNumPoints() == 0) return;
-        add(project(line.getX(0), line.getY(0)), elevation, kind);
+        // A contour keeps the sounding datum of where it starts.
+        const auto datum = datums_.at(line.getX(0), line.getY(0));
+        add(project(line.getX(0), line.getY(0)), elevation, kind, datum);
         segments(line, [&](Point start, Point end, double latitude, double length) {
             constexpr double sampleSpacing = 8.0;
             latitude = std::clamp(latitude, -maximumLatitude, maximumLatitude);
@@ -333,14 +437,16 @@ private:
             const double step = sampleSpacing / groundLength;
             for (double fraction = step;
                  fraction < 1 && data_.controls.size() < maxControls && !stop_.stop_requested(); fraction += step) {
-                add({std::lerp(start.x, end.x, fraction), std::lerp(start.y, end.y, fraction)}, elevation, kind);
+                add({std::lerp(start.x, end.x, fraction), std::lerp(start.y, end.y, fraction)}, elevation, kind,
+                    datum);
             }
-            add(end, elevation, kind);
+            add(end, elevation, kind, datum);
         });
     }
 
     EncReliefObservations& data_;
     double referenceLongitude_;
+    const SoundingDatums& datums_;
     std::stop_token stop_;
 };
 
@@ -369,9 +475,9 @@ void collectHazards(GDALDataset& cell, Observations& observations, std::stop_tok
     }
 }
 
-void collectObservations(GDALDataset& cell, const CellInfo& info, EncReliefObservations& data,
-                         std::stop_token stop) {
-    Observations observations(data, info.longitude, stop);
+void collectObservations(GDALDataset& cell, const CellInfo& info, const SoundingDatums& datums,
+                         EncReliefObservations& data, std::stop_token stop) {
+    Observations observations(data, info.longitude, datums, stop);
     // Record discrete soundings and least depths before filling the control
     // budget with samples along contour lines.
     visitLayer(cell, "SOUNDG", stop, [&](const OGRFeature& feature, const OGRGeometry& geometry) {
@@ -508,7 +614,7 @@ struct ObservationsHeader {
     std::uint32_t controls, shorelines, coverageBytes, landBytes, waterBytes;
 };
 constexpr std::size_t headerBytes = 8 + 1 + 5 * sizeof(std::uint32_t);
-constexpr std::size_t controlBytes = sizeof(Point) + sizeof(float) + 1;
+constexpr std::size_t controlBytes = sizeof(Point) + sizeof(float) + 2;
 constexpr std::size_t segmentBytes = 2 * sizeof(Point);
 constexpr std::size_t maxObservationBytes = headerBytes + sizeof(std::uint64_t) * 2 + maxControls * controlBytes +
                                             maxContourSegments * segmentBytes + 3ULL * maxPolygonBytes + 4096;
@@ -585,8 +691,9 @@ EncReliefObservations readObservations(const fs::path& file) {
         control.position = body.take<Point>();
         control.elevation = body.take<float>();
         const auto kind = body.take<std::uint8_t>();
+        control.datum = body.take<std::uint8_t>();
         if (!validPosition(control.position) || !(std::abs(control.elevation) <= 12'000) ||
-            kind > static_cast<std::uint8_t>(ReliefControlKind::depthLimit)) {
+            kind > static_cast<std::uint8_t>(ReliefControlKind::depthLimit) || control.datum >= maxDatums) {
             throw std::runtime_error("Invalid ENC relief observation");
         }
         control.kind = static_cast<ReliefControlKind>(kind);
@@ -611,8 +718,43 @@ EncReliefObservations readObservations(const fs::path& file) {
     return result;
 }
 
+// The datums, as text: a short file read without the observations.
+void saveDatums(const fs::path& bundle, const EncReliefDatums& datums) {
+    std::string text = "edition " + datums.edition + "\nareas " + std::to_string(datums.areas) +
+                       "\nraster " + datums.depthRaster.id + "\n";
+    for (const auto& datum : datums.soundings) text += "sounding " + datum.id + "\n";
+    const std::span bytes(reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
+    publishFile(bundle / "datums", {bytes});
+}
+
+std::optional<EncReliefDatums> readDatums(const fs::path& bundle) {
+    std::ifstream input(bundle / "datums");
+    EncReliefDatums datums;
+    std::string line;
+    while (std::getline(input, line)) {
+        const auto space = line.find(' ');
+        if (space == std::string::npos || line.size() > 512) return std::nullopt;
+        const auto key = line.substr(0, space);
+        auto value = line.substr(space + 1);
+        if (key == "edition") datums.edition = std::move(value);
+        else if (key == "areas") datums.areas = static_cast<std::uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
+        else if (key == "raster") datums.depthRaster = {std::move(value)};
+        else if (key == "sounding" && datums.soundings.size() < maxDatums) datums.soundings.push_back({std::move(value)});
+        else return std::nullopt;
+    }
+    if (datums.soundings.empty() || datums.depthRaster.id.empty()) return std::nullopt;
+    return datums;
+}
+
+ReliefRaster depthRaster(const fs::path& path, const EncReliefDatums& datums, std::string_view cell) {
+    std::error_code error;
+    auto identity = std::to_string(fs::file_size(path, error));
+    return {path, false, ReliefRasterKind::encDepth, datums.depthRaster,
+            std::string(cell) + " " + datums.edition, std::move(identity)};
+}
+
 // Reads only the header; observations load on first use.
-std::optional<EncReliefData> probeCache(const fs::path& bundle) {
+std::optional<EncReliefData> probeCache(const fs::path& bundle, std::string_view cell) {
     const auto file = bundle / "observations";
     std::array<std::uint8_t, headerBytes> bytes{};
     std::ifstream stream(file, std::ios::binary);
@@ -623,11 +765,14 @@ std::optional<EncReliefData> probeCache(const fs::path& bundle) {
     std::error_code error;
     const auto size = fs::file_size(file, error);
     if (error || size <= headerBytes + 2 * sizeof(std::uint64_t)) return std::nullopt;
+    const auto datums = readDatums(bundle);
+    if (!datums) return std::nullopt;
     auto data = EncReliefData::stored(file);
+    data.datums = *datums;
     if (header->hasDepth) {
         const auto path = bundle / "depth.tif";
         if (!fs::is_regular_file(path, error)) return std::nullopt;
-        data.rasters.push_back({path, 0.0, false, ReliefRasterKind::encDepth});
+        data.rasters.push_back(depthRaster(path, *datums, cell));
     }
     markCacheEntryUsed(bundle);
     return data;
@@ -656,6 +801,7 @@ bool saveObservations(const fs::path& bundle, const EncReliefObservations& data,
         append(records, control.position);
         append(records, control.elevation);
         append(records, static_cast<std::uint8_t>(control.kind));
+        append(records, static_cast<std::uint8_t>(control.datum));
     }
     for (const auto& segment : data.shorelines) {
         if (stop.stop_requested()) return false;
@@ -771,12 +917,13 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
         (source.archiveIndex ? std::to_string(*source.archiveIndex) : std::string{});
     const auto fingerprint = encSourcesFingerprint(files, stop, {}, cacheDirectory);
     if (!source.fingerprint.empty() && fingerprint != source.fingerprint) return std::nullopt;
-    const auto cache = cacheDirectory / "relief-enc-v6";
+    const auto cache = cacheDirectory / cacheDirectoryName;
     const auto target = cache / (fingerprint + "-" + encSourcesFingerprint({}, stop, selector));
     const auto key = target.filename().string();
-    if (auto cached = probeCache(target)) {
+    if (auto cached = probeCache(target, cell)) {
         relief_profile::count(relief_profile::Counter::encCacheHits);
         cached->cacheKey = key;
+        cached->name = std::string(cell);
         return cached;
     }
     if (stop.stop_requested()) return std::nullopt;
@@ -792,6 +939,7 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     if (!dataset) return std::nullopt;
     EncReliefObservations observations;
     const auto info = cellInfo(*dataset, stop);
+    const SoundingDatums datums(*dataset, cell, stop);
     reading.reset();
     {
         const relief_profile::Scope geometry(relief_profile::Stage::encGeometry);
@@ -805,7 +953,7 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     }
     {
         const relief_profile::Scope collecting(relief_profile::Stage::encObservations);
-        collectObservations(*dataset, info, observations, stop);
+        collectObservations(*dataset, info, datums, observations, stop);
     }
     if (stop.stop_requested()) return std::nullopt;
 
@@ -832,12 +980,14 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
         !saveObservations(bundle, observations, hasDepth, stop)) {
         return std::nullopt;
     }
+    saveDatums(bundle, datums.info());
     std::error_code error;
     fs::rename(bundle, target, error);
     if (error) {
         // A concurrent preparation may have published the same snapshot.
-        if (auto cached = probeCache(target)) {
+        if (auto cached = probeCache(target, cell)) {
             cached->cacheKey = key;
+            cached->name = std::string(cell);
             return cached;
         }
         if (stop.stop_requested()) return std::nullopt;
@@ -848,8 +998,10 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     }
     relief_profile::count(relief_profile::Counter::encPrepared);
     EncReliefData data(std::move(observations));
-    if (hasDepth) data.rasters.push_back({target / "depth.tif", 0, false, ReliefRasterKind::encDepth});
+    data.datums = datums.info();
+    if (hasDepth) data.rasters.push_back(depthRaster(target / "depth.tif", data.datums, cell));
     data.cacheKey = key;
+    data.name = std::string(cell);
     return data;
 }
 
