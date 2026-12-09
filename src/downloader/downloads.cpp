@@ -161,7 +161,13 @@ void downloadReliefMetadata(std::string_view url, const fs::path& destination, s
 }
 
 void downloadVdatumAnswer(std::string_view url, const fs::path& destination, std::stop_token stop) {
-    fetchHttps(std::string(url), destination, 64ULL << 10, stop, 60L, "Accept: application/json");
+    HttpFetchOptions options;
+    options.timeoutSeconds = 60;
+    options.accept = "Accept: application/json";
+    // VDatum sends nothing until its answer is ready.
+    options.lowSpeedSeconds = 0;
+    HttpFetchResult result;
+    fetchHttps(std::string(url), destination, 64ULL << 10, stop, options, result);
 }
 
 void downloadNoaaDisplayImage(std::string_view query, const fs::path& destination, std::stop_token stop) {

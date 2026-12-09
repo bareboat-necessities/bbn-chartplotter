@@ -37,6 +37,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -634,10 +635,17 @@ void testVdatumLattice() {
     require(harbour.step == 1 && harbour.west == -2369 && harbour.east == -2367 && harbour.south == 1297 &&
                 harbour.north == 1300 && harbour.tidal,
             "A harbour tile's VDatum lattice does not enclose it at 1/32 degree");
-    for (const auto& [zoom, step] : {std::pair{13, 1}, std::pair{12, 2}, std::pair{11, 4}, std::pair{10, 8},
-                                     std::pair{9, 16}, std::pair{5, 16}}) {
-        require(chart::vdatumLattice(zoom, -74.0, 40.0, -73.9, 40.1, false).step == step,
-                "The VDatum node spacing does not follow the zoom");
+    for (const auto& [zoom, step, geodetic] : {std::tuple{15, 1, 16}, std::tuple{13, 1, 16}, std::tuple{12, 2, 16},
+                                               std::tuple{9, 16, 16}, std::tuple{8, 32, 32}, std::tuple{5, 256, 256}}) {
+        const auto lattice = chart::vdatumLattice(zoom, -74.0, 40.0, -73.9, 40.1, false);
+        require(lattice.step == step && lattice.geodetic == geodetic, "The VDatum node spacing does not follow the zoom");
+    }
+    // A tile asks for a few nodes at any zoom, however wide it is.
+    for (int zoom = 1; zoom <= 18; ++zoom) {
+        const double width = 360.0 / (1 << zoom);
+        const auto lattice = chart::vdatumLattice(zoom, -74.0, 20.0, -74.0 + width, 20.0 + width, true);
+        require((lattice.east - lattice.west) / lattice.step <= 3 && (lattice.north - lattice.south) / lattice.step <= 3,
+                "A zoomed-out tile asks VDatum for too many nodes at zoom " + std::to_string(zoom));
     }
     const auto point = chart::vdatumLattice(11, -74.0, 40.5, -74.0, 40.5, false);
     require(point.east == point.west + point.step && point.north == point.south + point.step,
@@ -657,7 +665,7 @@ void testVdatumAnswers(const std::filesystem::path& directory) {
     // columns on "land". Those take MLLW from the rings around them: one ring
     // for the column next to water, two for the other, 74 MLLW nodes in all,
     // 46 of them inside the Chesapeake/Delaware box. EGM2008 on 3 x 3 nodes,
-    // four inside that box.
+    // all within half a degree of that box, so asked there first.
     const auto lattice = chart::vdatumLattice(12, -74.62, 40.40, -74.30, 40.65, true);
     const auto requestsBefore = chart::relief_profile::snapshot().counters[static_cast<std::size_t>(
         chart::relief_profile::Counter::vdatumRequests)];
@@ -665,7 +673,7 @@ void testVdatumAnswers(const std::filesystem::path& directory) {
     require(chart::relief_profile::snapshot().counters[static_cast<std::size_t>(
                 chart::relief_profile::Counter::vdatumRequests)] - requestsBefore == vdatum.urls.size(),
             "The relief profile did not count VDatum requests");
-    require(vdatum.count("region=contiguous") == 74 + 9 && vdatum.count("region=chesapeak_delaware") == 46 + 4 &&
+    require(vdatum.count("region=contiguous") == 74 + 9 && vdatum.count("region=chesapeak_delaware") == 46 + 9 &&
                 vdatum.count("s_v_frame=MLLW") == 74 + 46 &&
                 vdatum.urls.size() == std::set(vdatum.urls.begin(), vdatum.urls.end()).size(),
             "VDatum was not asked once per node, in the region that answers: " + std::to_string(vdatum.urls.size()));
@@ -700,15 +708,20 @@ void testVdatumAnswers(const std::filesystem::path& directory) {
                 !geodetic->separation(mllw(), VerticalDatum::egm2008(), -74.4, 40.5),
             "A tile without charts must relate only NAVD 88 and EGM2008");
 
-    // Land takes MLLW from the nearest ring of water nodes, up to three
+    // Land takes MLLW from the nearest ring of water nodes, up to six
     // lattice steps away; land farther inland stays without MLLW.
     const auto inland = reopened.fetch(chart::vdatumLattice(14, -74.60, 40.49, -74.57, 40.51, true), {});
     const auto carried = inland.separation(VerticalDatum::navd88(), mllw(), -74.58, 40.5);
     require(carried && carried->continued && near(carried->meters, -FakeVdatum::mllwZero(-74.5, 40.5), 0.05),
             "A lattice without water did not take MLLW from the nearest water");
+    // Nodes five and six steps from the water at 74.5° W still carry it.
+    const auto reach = reopened.fetch(chart::vdatumLattice(14, -74.69, 40.49, -74.66, 40.51, true), {})
+                           .separation(VerticalDatum::navd88(), mllw(), -74.67, 40.5);
+    require(reach && reach->continued && near(reach->meters, -FakeVdatum::mllwZero(-74.5, 40.5), 0.05),
+            "MLLW was not carried six lattice steps inland");
     require(!reopened.fetch(chart::vdatumLattice(14, -74.95, 40.49, -74.92, 40.51, true), {})
                  .separation(VerticalDatum::navd88(), mllw(), -74.93, 40.5),
-            "MLLW was carried farther inland than three lattice steps");
+            "MLLW was carried farther inland than six lattice steps");
     // A land position that two lattices share takes the same MLLW from both,
     // so neighbouring tiles meet without a step.
     const auto eastward = reopened.fetch(chart::vdatumLattice(14, -74.57, 40.49, -74.45, 40.51, true), {});
@@ -718,6 +731,13 @@ void testVdatumAnswers(const std::filesystem::path& directory) {
         require(west && east && near(west->meters, east->meters, 1e-6),
                 "Two tiles carried MLLW to a shared land position differently");
     }
+    unused.urls.clear();
+
+    // EGM2008 corners just north of the contiguous box are still asked for.
+    const auto north = reopened.fetch(chart::vdatumLattice(14, -68.05, 47.85, -68.0, 47.88, false), {});
+    require(north.separation(VerticalDatum::navd88(), VerticalDatum::egm2008(), -68.02, 47.87) &&
+                unused.count("s_y=48.00000") > 0,
+            "EGM2008 nodes just outside a VDatum region's box were not asked for");
     unused.urls.clear();
 
     const auto outside = chart::vdatumLattice(10, -10, 40, -9, 41, true);
@@ -746,6 +766,16 @@ void testVdatumAnswers(const std::filesystem::path& directory) {
         threw = true;
     }
     require(threw && !malformed.stored(lattice), "An answer without a height was recorded");
+    chart::VdatumSeparations garbled(directory / "garbled", requests, [](const std::string&, std::stop_token) {
+        return std::string(R"({"region":"CONTIGUOUS","t_z":"bad"})");
+    });
+    threw = false;
+    try {
+        (void)garbled.fetch(lattice, {});
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    require(threw && !garbled.stored(lattice), "A malformed height was recorded as an answer");
 }
 
 // --- The loader ---------------------------------------------------------------

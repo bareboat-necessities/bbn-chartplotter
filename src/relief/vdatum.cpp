@@ -35,6 +35,9 @@ namespace fs = std::filesystem;
 using Surface = VdatumSeparations::Surface;
 constexpr double nan = std::numeric_limits<double>::quiet_NaN();
 constexpr auto answersFile = "answers.txt";
+// VDatum relates EGM2008 a little beyond the boxes below, so EGM2008 nodes
+// just outside them can still be asked for.
+constexpr double geodeticMargin = 0.5;
 // Added to carried MLLW's uncertainty for each lattice step from water.
 constexpr double continuationUncertainty = 0.1;
 
@@ -46,8 +49,9 @@ struct Region {
     const char* tidalFrame;
     double west, south, east, north;
 
-    [[nodiscard]] bool contains(double longitude, double latitude) const {
-        return longitude >= west && longitude <= east && latitude >= south && latitude <= north;
+    [[nodiscard]] bool contains(double longitude, double latitude, double margin = 0) const {
+        return longitude >= west - margin && longitude <= east + margin && latitude >= south - margin &&
+               latitude <= north + margin;
     }
 };
 
@@ -61,9 +65,11 @@ constexpr std::array regions{
 
 double degrees(int index) { return static_cast<double>(index) / VdatumLattice::perDegree; }
 
-bool reachable(int column, int row) {
+double margin(Surface surface) { return surface == Surface::egm2008 ? geodeticMargin : 0; }
+
+bool reachable(Surface surface, int column, int row) {
     return std::ranges::any_of(regions, [&](const Region& region) {
-        return region.contains(degrees(column), degrees(row));
+        return region.contains(degrees(column), degrees(row), margin(surface));
     });
 }
 
@@ -109,11 +115,18 @@ std::optional<std::string_view> field(std::string_view body, std::string_view na
     return body.substr(position, end == std::string_view::npos ? end : end - position);
 }
 
-double number(std::string_view text) {
+// nullopt for text that is not a number; "NaN" reads as NaN.
+std::optional<double> parse(std::string_view text) {
     double value{};
     const auto end = text.data() + text.size();
     const auto parsed = std::from_chars(text.data(), end, value);
-    return parsed.ec == std::errc{} && parsed.ptr == end && std::isfinite(value) ? value : nan;
+    if (parsed.ec != std::errc{} || parsed.ptr != end) return std::nullopt;
+    return value;
+}
+
+double number(std::string_view text) {
+    const auto value = parse(text);
+    return value && std::isfinite(*value) ? *value : nan;
 }
 
 std::string httpsAnswer(const fs::path& directory, const std::string& url, std::stop_token stop) {
@@ -154,7 +167,8 @@ void write(std::ostream& output, double value) {
 
 VdatumLattice vdatumLattice(int zoom, double west, double south, double east, double north, bool tidal) {
     VdatumLattice lattice;
-    lattice.step = 1 << std::clamp(13 - zoom, 0, 4);
+    lattice.step = 1 << std::clamp(13 - zoom, 0, 12);
+    lattice.geodetic = std::max(16, lattice.step);
     lattice.tidal = tidal;
     lattice.west = floorTo(west, lattice.step);
     lattice.south = floorTo(south, lattice.step);
@@ -201,7 +215,7 @@ VerticalDatumModel VdatumSeparations::fetch(const VdatumLattice& lattice, std::s
 }
 
 bool VdatumSeparations::known(Surface surface, int column, int row) const {
-    return !reachable(column, row) || answers_.contains({surface, column, row});
+    return !reachable(surface, column, row) || answers_.contains({surface, column, row});
 }
 
 const VdatumSeparations::Answer* VdatumSeparations::water(int column, int row) const {
@@ -260,7 +274,7 @@ std::vector<VdatumSeparations::Key> VdatumSeparations::missing(const VdatumLatti
     const auto want = [&](Surface surface, int column, int row) {
         if (!known(surface, column, row)) result.emplace(surface, column, row);
     };
-    constexpr int geodetic = VdatumLattice::geodeticStep;
+    const int geodetic = lattice.geodetic;
     for (int row = floorStep(lattice.south, geodetic); row <= lattice.north + geodetic - 1; row += geodetic) {
         for (int column = floorStep(lattice.west, geodetic); column <= lattice.east + geodetic - 1;
              column += geodetic) {
@@ -291,7 +305,7 @@ std::vector<VdatumSeparations::Key> VdatumSeparations::missing(const VdatumLatti
 
 VdatumSeparations::Answer VdatumSeparations::query(Surface surface, int column, int row, std::stop_token stop) {
     for (const auto& region : regions) {
-        if (!region.contains(degrees(column), degrees(row))) continue;
+        if (!region.contains(degrees(column), degrees(row), margin(surface))) continue;
         if (stop.stop_requested()) throw std::runtime_error("VDatum request canceled");
         relief_profile::count(relief_profile::Counter::vdatumRequests);
         const auto body = transport_(requestUrl(surface, region, column, row), stop);
@@ -299,10 +313,11 @@ VdatumSeparations::Answer VdatumSeparations::query(Surface surface, int column, 
         if (body.find("\"errorCode\"") != std::string::npos) continue;
         const auto height = field(body, "t_z");
         if (!height) throw std::runtime_error(std::string("VDatum gave no height in region ") + region.name);
-        const double zero = number(*height);
+        const auto zero = parse(*height);
+        if (!zero) throw std::runtime_error("VDatum gave a malformed height in region " + std::string(region.name));
         // VDatum answers -999999 outside its tidal model, mostly on land.
-        if (!std::isfinite(zero) || std::abs(zero) > 100) return {nan, nan, region.pivot};
-        return {zero, number(field(body, "uncertainty").value_or("")), region.pivot};
+        if (!std::isfinite(*zero) || std::abs(*zero) > 100) return {nan, nan, region.pivot};
+        return {*zero, number(field(body, "uncertainty").value_or("")), region.pivot};
     }
     return {nan, nan, {}};
 }
@@ -331,7 +346,7 @@ VerticalDatumModel VdatumSeparations::model(const VdatumLattice& lattice) const 
     };
     // One pivot per grid: the datum most nodes of the lattice were answered in.
     std::map<std::string, int> votes;
-    constexpr int geodetic = VdatumLattice::geodeticStep;
+    const int geodetic = lattice.geodetic;
     for (int row = floorStep(lattice.south, geodetic); row <= lattice.north + geodetic - 1; row += geodetic) {
         for (int column = floorStep(lattice.west, geodetic); column <= lattice.east + geodetic - 1;
              column += geodetic) {

@@ -23,19 +23,21 @@ using VdatumTransport = std::function<std::string(const std::string& url, std::s
 
 // Geographic nodes a relief tile's datum zeros are taken at. Indices count
 // 1/32 degree steps from 0° longitude and latitude, so tiles of one zoom
-// share their edge nodes. EGM2008 is sampled every geodeticStep.
+// share their edge nodes. EGM2008, which varies slowly, is sampled every
+// `geodetic` indices, never closer than 1/2°.
 struct VdatumLattice {
     static constexpr int perDegree = 32;
-    static constexpr int geodeticStep = 16;
     int step{};
+    int geodetic{};
     int west{}, south{}, east{}, north{};
     bool tidal{}; // Whether MLLW is needed, as for a tile with ENC charts.
 
     bool operator==(const VdatumLattice&) const = default;
 };
 
-// The lattice for a box in degrees, with node spacing that grows from
-// 1/32° at zoom 13 to 1/2° at zoom 9 and below.
+// The lattice for a tile's box in degrees. Its spacing is 1/32° at zoom 13
+// and above and doubles with each zoom below, so a tile spans about two
+// steps at any zoom.
 [[nodiscard]] VdatumLattice vdatumLattice(int zoom, double west, double south, double east, double north,
                                           bool tidal);
 
@@ -62,7 +64,7 @@ public:
     [[nodiscard]] VerticalDatumModel fetch(const VdatumLattice& lattice, std::stop_token stop);
 
     enum class Surface { mllw, egm2008 };
-    static constexpr int continuationRings = 3;
+    static constexpr int continuationRings = 6;
 
 private:
     struct Answer {
