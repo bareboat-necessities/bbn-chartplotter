@@ -1,0 +1,785 @@
+// Chart selection, activation and residency regression tests.
+//
+// Headless and offline: tiny synthetic catalogs in a temporary directory and
+// synthetic charts. Each test drives the production path the app uses:
+// catalog selection -> desired charts -> activation plan -> the tiles the
+// renderer draws (forEachVisibleTile), with residency and arrival order varied.
+
+#include "charts/chart_plan.hpp"
+#include "core/navigation.hpp"
+#include "noaa/noaa_catalog.hpp"
+#include "relief/relief_loader.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <list>
+#include <map>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#include <unistd.h>
+
+namespace {
+
+namespace fs = std::filesystem;
+using Strings = std::vector<std::string>;
+
+void expect(bool value, const std::string& message) {
+    if (!value) throw std::runtime_error(message);
+}
+
+std::string join(const Strings& values) {
+    std::string text;
+    for (const auto& value : values) text += (text.empty() ? "" : ",") + value;
+    return "[" + text + "]";
+}
+
+Strings sorted(Strings values) {
+    std::ranges::sort(values);
+    return values;
+}
+
+// Longitude and latitude in degrees.
+struct Area {
+    double west, south, east, north;
+};
+
+chart::Bounds metres(Area area) {
+    const auto low = chart::mercator(area.west, area.south);
+    const auto high = chart::mercator(area.east, area.north);
+    return {low.x, low.y, high.x, high.y};
+}
+
+chart::DesiredCharts wanted(std::uint64_t generation, unsigned targetBand, chart::NoaaArea view, Strings charts) {
+    chart::DesiredCharts desired;
+    desired.generation = generation;
+    desired.targetBand = targetBand;
+    desired.view = view;
+    desired.charts = std::move(charts);
+    return desired;
+}
+
+using Triangle = std::array<std::pair<double, double>, 3>;
+
+std::vector<Triangle> rectangle(Area area) {
+    return {{{{area.west, area.south}, {area.east, area.south}, {area.east, area.north}}},
+            {{{area.west, area.south}, {area.east, area.north}, {area.west, area.north}}}};
+}
+
+// A decoded chart: an opaque coverage fill (order 0, exact coverage) and a
+// feature tile that SCAMIN may hide. Without `coverage` it covers its bounds.
+chart::Chart makeChart(const std::string& name, Area area, std::vector<Triangle> coverage = {},
+                       float scamin = 0.0F, std::string fingerprint = "edition-1",
+                       std::string path = {}) {
+    const auto bounds = metres(area);
+    const chart::Point origin = bounds.center();
+    if (coverage.empty()) coverage = rectangle(area);
+    chart::Tile fill{origin, {}, chart::coverageTileOrder, 0.0F, {}};
+    for (const auto& triangle : coverage) {
+        for (const auto& [longitude, latitude] : triangle) {
+            const auto point = chart::mercator(longitude, latitude);
+            fill.bounds.include(point);
+            fill.vertices.push_back({static_cast<float>(point.x - origin.x), static_cast<float>(point.y - origin.y),
+                                     0, 0, chart::color(200, 200, 200)});
+        }
+    }
+    chart::Tile features{origin, bounds, 10, scamin,
+                         {{0, 0, 0, 0, chart::color(0, 0, 0)}, {1, 0, 0, 0, chart::color(0, 0, 0)},
+                          {0, 1, 0, 0, chart::color(0, 0, 0)}}};
+    const auto band = static_cast<std::uint32_t>(name[2] - '0');
+    // Compilation scales by band, so ties within a band fall to the name.
+    constexpr std::array<std::uint32_t, 7> scales{0, 3'000'000, 1'000'000, 300'000, 80'000, 20'000, 5'000};
+    chart::Chart result{name, bounds, scales[band], band, {std::move(fill), std::move(features)}};
+    result.encSource = {path.empty() ? fs::path("/enc") / (name + ".zip") : fs::path(path), std::nullopt,
+                        std::move(fingerprint)};
+    return result;
+}
+
+// One catalog per test, in its own directory: the catalog reader caches by path.
+struct Catalog {
+    fs::path root;
+    std::map<std::string, Area> cells;
+
+    Catalog(const fs::path& directory, std::map<std::string, Area> entries, const Strings& cached = {})
+        : root(directory), cells(std::move(entries)) {
+        fs::create_directories(root / "noaa");
+        std::ofstream index(root / "noaa" / "catalog-v1.txt");
+        index.precision(17);
+        index << "NOAA-ENC-COVERAGE-1 " << cells.size() << '\n';
+        for (const auto& [cell, area] : cells) {
+            index << cell << ' ' << area.west << ' ' << area.south << ' ' << area.east << ' ' << area.north << '\n';
+        }
+        for (const auto& cell : cached) std::ofstream(root / "noaa" / (cell + ".zip"));
+    }
+};
+
+chart::View viewAt(double longitude, double latitude, double metersPerPixel, double rotation = 0) {
+    return {chart::mercator(longitude, latitude), metersPerPixel, rotation, 0};
+}
+
+constexpr chart::Point screen{800, 600};
+
+// A tile the renderer draws: chart, paint order and world copy.
+using Drawn = std::tuple<std::string, std::uint32_t, long>;
+
+std::vector<Drawn> drawList(const chart::ActivePlan& plan, const chart::View& view, chart::Point size = screen) {
+    std::vector<chart::ChartTiles> tiles;
+    tiles.reserve(plan.charts.size());
+    for (const auto& entry : plan.charts) tiles.push_back(chart::chartTiles(*entry.chart));
+    std::vector<const chart::ChartTiles*> active;
+    for (const auto& entry : tiles) active.push_back(&entry);
+    std::vector<Drawn> drawn;
+    chart::forEachVisibleTile(active, chart::ViewFootprint(view, size),
+                              [&](std::size_t index, const chart::Tile& tile, double shift) {
+        drawn.emplace_back(active[index]->chart->name, tile.order, std::lround(shift / chart::worldWidth));
+    });
+    return drawn;
+}
+
+// Every tile of `part` appears in `whole`, in the same order.
+bool subsequence(const std::vector<Drawn>& part, const std::vector<Drawn>& whole) {
+    auto next = whole.begin();
+    for (const auto& tile : part) {
+        next = std::find(next, whole.end(), tile);
+        if (next == whole.end()) return false;
+        ++next;
+    }
+    return true;
+}
+
+std::string describe(const std::vector<Drawn>& drawn) {
+    std::ostringstream text;
+    for (const auto& [name, order, copy] : drawn) text << name << '/' << order << '/' << copy << ' ';
+    return text.str();
+}
+
+Strings planNames(const chart::ActivePlan& plan, std::optional<chart::ChartRole> role = {}) {
+    Strings names;
+    for (const auto& entry : plan.charts) {
+        if (!role || entry.role == *role) names.push_back(entry.chart->name);
+    }
+    return names;
+}
+
+// The app's flow without threads or a window: the loader's selection and
+// residency, and the main loop's activation and renderer draw list.
+class Session {
+public:
+    Session(const Catalog& catalog, std::size_t budget, bool offline = false, Strings pinned = {})
+        : catalog_(catalog), offline_(offline), pinned_(std::move(pinned)), cache_(budget) {
+        for (const auto& cell : pinned_) cache_.pin(cell);
+    }
+
+    // A settled view: select, publish the desired charts and protect them.
+    chart::DesiredCharts select(const chart::View& view, unsigned prefetchNm = 0, const Strings& unavailable = {}) {
+        const auto viewport = chart::noaaViewport(view, screen);
+        selection_ = chart::noaaCellsForViewportAndNearby(viewport, catalog_.root, false, offline_, {}, prefetchNm,
+                                                          {}, unavailable);
+        auto desired = chart::desiredCharts(++generation_, viewport, selection_, pinned_);
+        cache_.show(selection_.visible);
+        activation_.setDesired(desired);
+        return desired;
+    }
+
+    // A decoded chart arrives, whichever generation asked for it.
+    void deliver(const std::string& cell) {
+        if (cache_.contains(cell)) return;
+        const auto& added = charts_.emplace_back(decode(cell));
+        cache_.add(cell, chart::residentBytes(added));
+        activation_.addResident(added);
+        relief_.add(added);
+    }
+
+    // Loads what the plan is waiting for, in the given order if any.
+    void loadPending(Strings order = {}) {
+        activation_.update();
+        if (order.empty()) order = activation_.plan().pending;
+        for (const auto& cell : order) deliver(cell);
+    }
+
+    void fail(const std::string& cell) { activation_.markFailed(cell, generation_); }
+
+    void evict() {
+        for (const auto& cell : cache_.evict()) {
+            const auto found = std::ranges::find(charts_, cell, &chart::Chart::name);
+            activation_.removeResident(*found);
+            charts_.erase(found);
+        }
+    }
+
+    const chart::ActivePlan& plan() {
+        activation_.update();
+        return activation_.plan();
+    }
+
+    std::vector<Drawn> draw(const chart::View& view) { return drawList(plan(), view); }
+
+    Strings resident() const {
+        Strings names;
+        for (const auto& entry : charts_) names.push_back(entry.name);
+        return sorted(names);
+    }
+
+    const chart::NoaaViewSelection& selection() const { return selection_; }
+    const chart::EncReliefSources& relief() const { return relief_; }
+    chart::ChartActivation& activation() { return activation_; }
+
+    // Charts decode from the catalog rectangle unless a test supplies a shape.
+    std::map<std::string, chart::Chart> shapes;
+
+private:
+    chart::Chart decode(const std::string& cell) const {
+        if (const auto shape = shapes.find(cell); shape != shapes.end()) return shape->second;
+        return makeChart(cell, catalog_.cells.at(cell));
+    }
+
+    const Catalog& catalog_;
+    bool offline_;
+    Strings pinned_;
+    std::uint64_t generation_{};
+    chart::NoaaViewSelection selection_;
+    std::list<chart::Chart> charts_; // Stable addresses, as in the app.
+    chart::ChartActivation activation_;
+    chart::ResidentChartCache cache_;
+    chart::EncReliefSources relief_;
+};
+
+constexpr std::size_t unlimited = std::size_t{1} << 40;
+constexpr std::size_t tiny = 1;
+
+// Overview and coast charts in the west, finer charts the only coverage in the east.
+std::map<std::string, Area> mixedCells() {
+    return {
+        {"US2OVERA", {-2.0, -2.0, 0.1, 2.0}},
+        {"US3COSTA", {-0.5, -0.5, 0.1, 0.5}},
+        {"US4APPRB", {0.1, -0.2, 0.3, 0.2}},
+        {"US5HARBA", {0.1, -0.05, 0.2, 0.05}},
+        {"US5HARBB", {0.3, -0.02, 0.34, 0.02}},
+    };
+}
+
+// Display band 3 near the equator (about 100 m per pixel).
+const chart::View coastView = viewAt(0.1, 0.0, 100.0);
+// Display band 5 over US5HARBA (about 6 m per pixel).
+const chart::View harborView = viewAt(0.15, 0.0, 6.0);
+// Band 3, panned west of the coast view.
+const chart::View westView = viewAt(-0.3, 0.0, 100.0);
+
+// --- A: history independence --------------------------------------------
+
+void testHistoryIndependence(const fs::path& root) {
+    const Catalog catalog(root, mixedCells());
+    Session direct(catalog, unlimited);
+    direct.select(coastView);
+    direct.loadPending();
+    const auto expected = direct.draw(coastView);
+    expect(sorted(planNames(direct.plan())) == Strings{"US2OVERA", "US3COSTA", "US4APPRB", "US5HARBB"},
+           "A: the coast view selected " + join(planNames(direct.plan())));
+    expect(direct.plan().complete(), "A: the coast view is not complete once its charts loaded");
+
+    // Zoom in, pan, zoom out: the same view draws the same tiles.
+    Session travelled(catalog, unlimited);
+    for (const auto& view : {harborView, westView, coastView, harborView, coastView}) {
+        travelled.select(view);
+        travelled.loadPending();
+        expect(travelled.plan().complete(), "A: a view along the way did not settle");
+    }
+    expect(travelled.resident().size() > direct.resident().size(),
+           "A: the travelled session should hold extra resident charts");
+    expect(travelled.draw(coastView) == expected,
+           "A: zooming in and out changed the coast view: " + describe(travelled.draw(coastView)) +
+           "instead of " + describe(expected));
+    expect(planNames(travelled.plan(), chart::ChartRole::fallback).empty(),
+           "A: a settled view kept fallbacks");
+
+    // Renderer visibility follows the view even without loads or evictions.
+    const auto harbor = travelled.draw(harborView);
+    expect(harbor != expected, "A: panning the draw list did not change what was drawn");
+}
+
+// --- B: residency independence ---------------------------------------------
+
+void testResidencyIndependence(const fs::path& root) {
+    const Catalog catalog(root, mixedCells());
+    Session large(catalog, unlimited);
+    Session small(catalog, tiny);
+    for (const auto& view : {coastView, harborView, westView, coastView, harborView, westView}) {
+        for (auto* session : {&large, &small}) {
+            session->select(view);
+            session->loadPending();
+            session->evict();
+        }
+        // A tiny budget only retires charts the current and previous view do not need.
+        expect(small.plan().complete(), "B: eviction removed a chart the current view needs");
+        expect(large.draw(view) == small.draw(view),
+               "B: residency changed the drawn charts: " + describe(small.draw(view)) + "instead of " +
+               describe(large.draw(view)));
+    }
+    expect(large.resident().size() > small.resident().size(), "B: the small budget retired nothing");
+    // Resident is not active: the large cache holds charts the view does not draw.
+    for (const auto& cell : large.resident()) {
+        const auto active = planNames(large.plan());
+        if (std::ranges::find(active, cell) == active.end()) return;
+    }
+    throw std::runtime_error("B: every resident chart was drawn");
+}
+
+// --- C: arrival-order independence -----------------------------------------
+
+void testArrivalOrder(const fs::path& root) {
+    auto cells = mixedCells();
+    // Two charts of one band and scale overlap: their order is by name.
+    cells.emplace("US3COSTB", Area{-0.3, -0.4, 0.1, 0.4});
+    const Catalog catalog(root, cells);
+    std::optional<std::vector<Drawn>> expected;
+    Strings order;
+    {
+        Session first(catalog, unlimited);
+        order = first.select(coastView).charts;
+    }
+    std::ranges::sort(order);
+    do {
+        Session session(catalog, unlimited);
+        session.select(coastView);
+        std::vector<Drawn> previous;
+        for (const auto& cell : order) {
+            session.deliver(cell);
+            // Each partial plan is the final plan less the charts still to come.
+            const auto drawn = session.draw(coastView);
+            expect(subsequence(previous, drawn), "C: a later chart reordered or removed earlier ones");
+            previous = drawn;
+        }
+        const auto drawn = session.draw(coastView);
+        if (!expected) expected = drawn;
+        expect(drawn == *expected, "C: arrival order " + join(order) + " drew " + describe(drawn) +
+               "instead of " + describe(*expected));
+    } while (std::ranges::next_permutation(order).found);
+    const auto first = std::ranges::find(*expected, Drawn{"US3COSTA", 0, 0});
+    const auto second = std::ranges::find(*expected, Drawn{"US3COSTB", 0, 0});
+    expect(first < second, "C: charts of equal band and scale were not ordered by name");
+
+    // Finer gap charts paint beneath the preferred band, whichever arrives first.
+    Session partial(catalog, unlimited);
+    partial.select(coastView);
+    partial.deliver("US2OVERA");
+    partial.deliver("US5HARBB");
+    const auto names = planNames(partial.plan());
+    expect(names == Strings{"US5HARBB", "US2OVERA"}, "C: a partial plan is out of paint order: " + join(names));
+}
+
+// --- D: mixed-scale coverage, online and offline ------------------------------
+
+void testMixedScaleCoverage(const fs::path& root) {
+    const auto cells = mixedCells();
+    Strings all;
+    for (const auto& [cell, area] : cells) all.push_back(cell);
+    const Catalog catalog(root / "all", cells, all);
+    const Strings expected{"US2OVERA", "US3COSTA", "US4APPRB", "US5HARBB"};
+    for (const bool offline : {false, true}) {
+        Session session(catalog, unlimited, offline);
+        const auto desired = session.select(coastView);
+        expect(sorted(desired.charts) == expected,
+               std::string("D: ") + (offline ? "offline" : "online") + " selected " + join(desired.charts));
+        expect(desired.targetBand == 3 && desired.unavailable.empty() && !desired.truncated,
+               "D: unexpected target band or gaps for the coast view");
+        session.loadPending();
+        // The finer approach chart is the only coverage east of the coast chart.
+        const auto east = chart::chartAt(session.plan().charts, chart::mercator(0.25, 0.1));
+        expect(east && east->name == "US4APPRB", "D: the only coverage of the east was not drawn");
+        const auto west = chart::chartAt(session.plan().charts, chart::mercator(-0.2, 0.0));
+        expect(west && west->name == "US3COSTA", "D: the coast chart did not cover the overview");
+        const auto& plan = session.plan();
+        const auto fill = std::ranges::find(plan.charts, "US4APPRB", [](const auto& entry) { return entry.chart->name; });
+        expect(fill != plan.charts.end() && fill->role == chart::ChartRole::fill,
+               "D: a finer gap chart was not drawn as fill");
+    }
+
+    // Offline without the approach chart, and online after it failed: the
+    // same harbor charts fill in and the remaining gap is reported.
+    const Catalog partial(root / "partial", cells, {"US2OVERA", "US3COSTA", "US5HARBA", "US5HARBB"});
+    Session offline(partial, unlimited, true);
+    const auto cached = offline.select(coastView);
+    Session online(catalog, unlimited, false);
+    const auto failed = online.select(coastView, 0, {"US4APPRB"});
+    const Strings fallback{"US2OVERA", "US3COSTA", "US5HARBA", "US5HARBB"};
+    expect(sorted(cached.charts) == fallback && sorted(failed.charts) == fallback,
+           "D: offline and online fallbacks differ: " + join(cached.charts) + " vs " + join(failed.charts));
+    expect(cached.unavailable == Strings{"US4APPRB"} && failed.unavailable == Strings{"US4APPRB"},
+           "D: the uncovered gap was not reported");
+    offline.loadPending();
+    expect(offline.plan().settled() && !offline.plan().complete() && offline.plan().missing == Strings{"US4APPRB"},
+           "D: a settled view with a gap reported complete coverage");
+
+    // Zoomed in where only finer bands exist, they are preferred.
+    Session harbor(catalog, unlimited);
+    const auto desired = harbor.select(harborView);
+    expect(sorted(desired.charts) == Strings{"US4APPRB", "US5HARBA"} && desired.targetBand == 5,
+           "D: the harbor view selected " + join(desired.charts));
+    harbor.loadPending();
+    expect(planNames(harbor.plan()) == Strings{"US4APPRB", "US5HARBA"}, "D: the finest chart is not on top");
+}
+
+// --- E: exact coverage, holes, SCAMIN and footprints -------------------------
+
+void testCoveragePolygons() {
+    // A coarse chart over the west, and a finer chart whose coverage is an L
+    // with a hole: its rectangle is only a search hint.
+    const auto coarse = makeChart("US3COARS", {0.0, 0.0, 0.6, 1.0});
+    std::vector<Triangle> shape;
+    for (const Area piece : {Area{0.2, 0.2, 0.8, 0.3}, Area{0.2, 0.3, 0.3, 0.4}, Area{0.4, 0.3, 0.8, 0.4},
+                             Area{0.2, 0.4, 0.8, 0.5}, Area{0.2, 0.5, 0.5, 0.8}}) {
+        for (const auto& triangle : rectangle(piece)) shape.push_back(triangle);
+    }
+    const auto fine = makeChart("US5FINEL", {0.2, 0.2, 0.8, 0.8}, shape, 10.0F);
+    const chart::NoaaArea area{-0.5, -0.5, 1.5, 1.5};
+
+    chart::ChartActivation activation;
+    activation.addResident(fine);
+    activation.addResident(coarse);
+    activation.setDesired(wanted(1, 5, area, {"US3COARS", "US5FINEL"}));
+    activation.update();
+    const auto at = [&](double longitude, double latitude) {
+        const auto* shown = chart::chartAt(activation.plan().charts, chart::mercator(longitude, latitude));
+        return shown ? shown->name : std::string("gap");
+    };
+    // Preferred at band 5: the finer chart replaces the coarse one exactly within its coverage.
+    expect(at(0.25, 0.25) == "US5FINEL", "E: the fine coverage did not replace the coarse chart");
+    expect(at(0.35, 0.35) == "US3COARS", "E: the hole in the fine coverage hid the coarse chart");
+    expect(at(0.55, 0.7) == "US3COARS", "E: the fine rectangle outside its coverage hid the coarse chart");
+    expect(at(0.7, 0.25) == "US5FINEL", "E: the fine coverage outside the coarse chart was not drawn");
+    expect(at(0.7, 0.7) == "gap", "E: a point no coverage contains was not a gap");
+    expect(at(1.2, 1.2) == "gap", "E: a point outside every chart was not a gap");
+
+    // At band 3 the finer chart is fill: beneath the coarse chart, shown only where it has no coverage.
+    activation.setDesired(wanted(2, 3, area, {"US3COARS", "US5FINEL"}));
+    activation.update();
+    expect(at(0.25, 0.25) == "US3COARS", "E: fill painted over the preferred chart");
+    expect(at(0.7, 0.25) == "US5FINEL", "E: fill was not drawn where it is the only coverage");
+
+    // SCAMIN hides feature tiles, not the chart or its coverage.
+    const chart::View close = viewAt(0.5, 0.5, 5.0);
+    const chart::View wide = viewAt(0.5, 0.5, 400.0);
+    const auto feature = Drawn{"US5FINEL", 10, 0};
+    const auto fill = Drawn{"US5FINEL", 0, 0};
+    const auto closeTiles = drawList(activation.plan(), close);
+    const auto wideTiles = drawList(activation.plan(), wide);
+    expect(std::ranges::find(closeTiles, feature) != closeTiles.end(), "E: SCAMIN hid a feature at a close scale");
+    expect(std::ranges::find(wideTiles, feature) == wideTiles.end(), "E: SCAMIN did not hide a feature");
+    expect(std::ranges::find(wideTiles, fill) != wideTiles.end(), "E: SCAMIN hid the chart's coverage");
+
+    // Across the antimeridian each chart is drawn once, on the world copy in view.
+    const auto west = makeChart("US3DATEW", {179.5, -0.5, 180.0, 0.5});
+    const auto east = makeChart("US3DATEE", {-180.0, -0.5, -179.5, 0.5});
+    chart::ChartActivation dateline;
+    dateline.addResident(east);
+    dateline.addResident(west);
+    dateline.setDesired(wanted(1, 3, chart::NoaaArea{179.0, -1.0, -179.0, 1.0}, {"US3DATEW", "US3DATEE"}));
+    dateline.update();
+    for (const double center : {180.0, -180.0}) {
+        const auto drawn = drawList(dateline.plan(), viewAt(center, 0.0, 300.0));
+        const auto copies = [&](const std::string& name) {
+            return std::ranges::count_if(drawn, [&](const Drawn& tile) {
+                return std::get<0>(tile) == name && std::get<1>(tile) == 0;
+            });
+        };
+        expect(copies("US3DATEW") == 1 && copies("US3DATEE") == 1,
+               "E: the antimeridian view drew " + describe(drawn));
+    }
+    const auto across = chart::chartAt(dateline.plan().charts, {chart::worldWidth * 0.5 + 1000.0, 0.0});
+    expect(across && across->name == "US3DATEE", "E: coverage across the antimeridian was not found");
+
+    // Rotated views use their exact footprint, not its bounding box.
+    const double kilometre = 1000.0 / chart::metersPerDegree;
+    const auto corner = makeChart("US5CORNR", {51 * kilometre, 51 * kilometre, 53 * kilometre, 53 * kilometre});
+    const auto edge = makeChart("US5EDGEN", {-kilometre, 54 * kilometre, kilometre, 56 * kilometre});
+    chart::ChartActivation rotated;
+    rotated.addResident(corner);
+    rotated.addResident(edge);
+    rotated.update();
+    const auto names = [](const std::vector<Drawn>& drawn) {
+        Strings result;
+        for (const auto& tile : drawn) {
+            if (std::get<1>(tile) == 0) result.push_back(std::get<0>(tile));
+        }
+        return result;
+    };
+    const chart::Point square{800, 800};
+    expect(names(drawList(rotated.plan(), viewAt(0, 0, 100.0, 45.0), square)) == Strings{"US5EDGEN"},
+           "E: a rotated view drew outside its footprint");
+    expect(names(drawList(rotated.plan(), viewAt(0, 0, 100.0, 0.0), square)).empty(),
+           "E: an unrotated view drew outside its footprint");
+}
+
+// --- F: many required cells ---------------------------------------------------
+
+std::map<std::string, Area> grid(int columns, int rows, double size) {
+    std::map<std::string, Area> cells;
+    for (int column = 0; column < columns; ++column) {
+        for (int row = 0; row < rows; ++row) {
+            const auto letter = [](int value) {
+                return std::string{static_cast<char>('A' + value / 26), static_cast<char>('A' + value % 26)};
+            };
+            const double west = column * size * 1.25;
+            const double south = row * size * 1.25;
+            cells.emplace("US5GR" + letter(column) + static_cast<char>('A' + row % 26),
+                          Area{west, south, west + size, south + size});
+        }
+    }
+    return cells;
+}
+
+void testManyCells(const fs::path& root) {
+    // 40 disjoint harbor cells and nothing coarser: each is required coverage.
+    const auto cells = grid(8, 5, 0.08);
+    Strings all;
+    for (const auto& [cell, area] : cells) all.push_back(cell);
+    const Catalog catalog(root / "forty", cells, all);
+    for (const unsigned displayBand : {1U, 5U}) {
+        const chart::NoaaViewport viewport{{-0.05, -0.05, 0.95, 0.6}, displayBand, std::pair{0.45, 0.27}};
+        for (const unsigned prefetchNm : {0U, 200U}) {
+            for (const bool offline : {false, true}) {
+                const auto selection = chart::noaaCellsForViewportAndNearby(viewport, catalog.root, false, offline,
+                                                                            {}, prefetchNm);
+                expect(sorted(selection.visible) == all && !selection.truncated && selection.targetBand == 5,
+                       "F: selected " + std::to_string(selection.visible.size()) + " of 40 required cells");
+            }
+        }
+        expect(chart::noaaCellsForViewport(viewport, catalog.root, false, false).size() == 40,
+               "F: the viewport selection dropped required cells");
+    }
+    // With a view, as interactive --area startup uses it: all 40, nearest the middle of the screen first.
+    const auto view = viewAt(0.45, 0.27, 200.0);
+    const auto centered = chart::noaaCellsForViewport(chart::noaaViewport(view, screen), catalog.root, false, false);
+    expect(sorted(centered) == all, "F: the screen-ordered selection lost cells");
+    const auto distance = [&](const std::string& cell) {
+        const auto area = cells.at(cell);
+        return chart::screenDistance(view, metres(area));
+    };
+    expect(std::ranges::is_sorted(centered, {}, distance), "F: viewport cells are not ordered from the middle out");
+    Session session(catalog, unlimited);
+    session.select(viewAt(0.45, 0.27, 200.0), 0);
+    session.loadPending();
+    expect(session.plan().charts.size() == 40 && session.plan().complete(),
+           "F: the plan did not draw all 40 cells");
+
+    // Beyond the limit, coverage is reported as truncated, never as complete.
+    const auto many = grid(30, 20, 0.01);
+    const Catalog large(root / "many", many);
+    const chart::NoaaViewport viewport{{-0.05, -0.05, 0.5, 0.3}, 5, std::pair{0.2, 0.12}};
+    const auto selection = chart::noaaCellsForViewportAndNearby(viewport, large.root, false, false, {}, 0);
+    expect(selection.visible.size() == chart::maxViewportCharts && selection.truncated,
+           "F: an oversized view was not truncated explicitly");
+    chart::ChartActivation activation;
+    std::list<chart::Chart> decoded;
+    for (const auto& cell : selection.visible) activation.addResident(decoded.emplace_back(makeChart(cell, many.at(cell))));
+    activation.setDesired(chart::desiredCharts(1, viewport, selection));
+    activation.update();
+    expect(activation.plan().settled() && !activation.plan().complete(),
+           "F: a truncated view reported complete coverage");
+}
+
+// --- G: late and failed results --------------------------------------------------
+
+void testLateAndFailedResults(const fs::path& root) {
+    const auto a = makeChart("US4LATEA", {0.0, 0.0, 0.4, 0.4});
+    const auto b = makeChart("US4LATEB", {0.4, 0.0, 0.8, 0.4});
+    const auto c = makeChart("US4LATEC", {0.0, 0.0, 0.8, 0.4});
+    const auto d = makeChart("US4LATED", {0.0, 0.0, 0.8, 0.4});
+    const chart::NoaaArea here{-0.1, -0.1, 0.9, 0.5};
+    const chart::NoaaArea far{20.0, 20.0, 21.0, 21.0};
+
+    chart::ChartActivation activation;
+    activation.setDesired(wanted(1, 4, here, {"US4LATEA", "US4LATEB"}));
+    activation.addResident(a);
+    activation.update();
+    expect(planNames(activation.plan()) == Strings{"US4LATEA"} && activation.plan().pending == Strings{"US4LATEB"},
+           "G: the first generation did not show its ready chart");
+
+    // A newer view keeps the ready chart beneath while its own chart loads.
+    activation.setDesired(wanted(2, 4, here, {"US4LATEC"}));
+    activation.update();
+    expect(planNames(activation.plan(), chart::ChartRole::fallback) == Strings{"US4LATEA"},
+           "G: ready coverage disappeared while the new view loads");
+    expect(!activation.setDesired(wanted(1, 4, here, {"US4LATEB"})), "G: an older generation replaced a newer one");
+
+    // A late result for the old generation becomes resident, not active.
+    activation.addResident(b);
+    activation.update();
+    expect(planNames(activation.plan(), chart::ChartRole::fallback) == Strings{"US4LATEA"} &&
+           planNames(activation.plan(), chart::ChartRole::preferred).empty(),
+           "G: a late result of an older generation was drawn");
+    activation.addResident(c);
+    activation.update();
+    expect(planNames(activation.plan()) == Strings{"US4LATEC"} && activation.plan().complete(),
+           "G: fallbacks stayed after the new view's charts loaded");
+
+    // A failure settles the view without completing it, and keeps what was shown beneath.
+    activation.setDesired(wanted(3, 4, here, {"US4LATED"}));
+    activation.markFailed("US4LATED", 3);
+    activation.update();
+    expect(activation.plan().settled() && activation.plan().missing == Strings{"US4LATED"} &&
+           !activation.plan().complete(), "G: a failed chart was not reported missing");
+    expect(planNames(activation.plan(), chart::ChartRole::fallback) == Strings{"US4LATEC"},
+           "G: the failed view lost its ready coverage");
+    // A failure from an older generation is retried, not reported.
+    activation.setDesired(wanted(4, 4, here, {"US4LATED"}));
+    activation.update();
+    expect(activation.plan().pending == Strings{"US4LATED"} && activation.plan().missing.empty(),
+           "G: a stale failure was reported for a newer view");
+    // Fallbacks outside the new view are dropped.
+    activation.setDesired(wanted(5, 4, far, {"US4LATEF"}));
+    activation.update();
+    expect(activation.plan().charts.empty(), "G: a chart outside the new view was kept as a fallback");
+    // A late success after a failure is drawn when still wanted.
+    activation.setDesired(wanted(6, 4, here, {"US4LATED"}));
+    activation.markFailed("US4LATED", 6);
+    activation.addResident(d);
+    activation.update();
+    expect(planNames(activation.plan()) == Strings{"US4LATED"} && activation.plan().complete(),
+           "G: a chart that loaded after failing was not drawn");
+
+    // Through the session: a failed chart's area falls back to other coverage.
+    const Catalog catalog(root, mixedCells());
+    Session session(catalog, unlimited);
+    session.select(coastView);
+    session.fail("US4APPRB");
+    session.loadPending({"US2OVERA", "US3COSTA", "US5HARBB"});
+    expect(session.plan().settled() && session.plan().missing == Strings{"US4APPRB"},
+           "G: the session did not settle with its failure");
+    const auto retried = session.select(coastView, 200, {"US4APPRB"});
+    expect(std::ranges::find(retried.charts, "US5HARBA") != retried.charts.end() &&
+           std::ranges::find(session.selection().nearby, "US4APPRB") == session.selection().nearby.end(),
+           "G: reselection did not cover the failed chart's area");
+}
+
+// --- H: relief independence ---------------------------------------------------------
+
+void testReliefIndependence(const fs::path& root) {
+    const Catalog catalog(root, mixedCells());
+    Session session(catalog, tiny);
+    for (const auto& view : {harborView, coastView, westView}) {
+        session.select(view);
+        session.loadPending();
+        session.evict();
+    }
+    const auto generation = session.relief().generation();
+    const std::vector<chart::EncReliefCell> before(session.relief().cells().begin(), session.relief().cells().end());
+    // The harbor chart is neither drawn nor resident, but relief keeps its source.
+    const auto drawn = planNames(session.plan());
+    const auto resident = session.resident();
+    expect(std::ranges::find(drawn, "US5HARBA") == drawn.end() &&
+           std::ranges::find(resident, "US5HARBA") == resident.end(), "H: the harbor chart is still loaded");
+    expect(std::ranges::find(before, "US5HARBA", &chart::EncReliefCell::name) != before.end(),
+           "H: relief lost the finest ENC when the 2D band changed");
+
+    // Coming back reloads the 2D chart, but relief inputs stay the same: no new preparation.
+    for (const auto& view : {westView, harborView, coastView}) {
+        session.select(view);
+        session.loadPending();
+        session.evict();
+    }
+    expect(session.relief().generation() == generation, "H: reloading a 2D chart changed the relief inputs");
+
+    // Arrival order does not change relief inputs, and a new edition replaces the old.
+    chart::EncReliefSources forward, backward;
+    const std::array charts{makeChart("US3RELFA", {0, 0, 1, 1}), makeChart("US5RELFB", {0, 0, 0.1, 0.1}),
+                            makeChart("US4RELFC", {0, 0, 0.5, 0.5})};
+    for (const auto& entry : charts) forward.add(entry);
+    for (auto entry = charts.rbegin(); entry != charts.rend(); ++entry) backward.add(*entry);
+    expect(std::ranges::equal(forward.cells(), backward.cells(), [](const auto& left, const auto& right) {
+        return left.name == right.name && left.source == right.source;
+    }), "H: relief inputs depend on arrival order");
+    const auto stable = forward.generation();
+    expect(!forward.add(charts[1]) && forward.generation() == stable, "H: an unchanged source was re-registered");
+    expect(forward.add(makeChart("US5RELFB", {0, 0, 0.1, 0.1}, {}, 0.0F, "edition-2")) &&
+           forward.cells().size() == 3, "H: a new edition did not replace the old source");
+    auto local = makeChart("US5LOCAL", {0, 0, 1, 1});
+    local.encSource = {};
+    expect(!forward.add(local), "H: a chart without an ENC source was registered for relief");
+}
+
+// --- I: explicit cells, local inputs and fixed-view batch renders ------------------------
+
+void testExplicitInputs(const fs::path& root) {
+    // Without desired charts (local files, exchange sets, batch renders) every
+    // resident chart is drawn, coarse to fine, whatever the display band.
+    const std::array charts{makeChart("US5LOCAL", {0.0, 0.0, 0.1, 0.1}, {}, 0, "one", "/local/a/US5LOCAL.000"),
+                            makeChart("US5LOCAL", {0.0, 0.0, 0.1, 0.1}, {}, 0, "two", "/local/b/US5LOCAL.000"),
+                            makeChart("US2LOCAL", {-1.0, -1.0, 1.0, 1.0}),
+                            makeChart("US4LOCAL", {-0.2, -0.2, 0.2, 0.2})};
+    std::optional<Strings> expected;
+    std::array order{0, 1, 2, 3};
+    do {
+        chart::ChartActivation activation;
+        for (const auto index : order) activation.addResident(charts[index]);
+        activation.update();
+        Strings sources;
+        for (const auto& entry : activation.plan().charts) sources.push_back(entry.chart->encSource.path.string());
+        if (!expected) expected = sources;
+        expect(sources == *expected && activation.plan().complete(),
+               "I: explicit inputs depend on arrival order: " + join(sources));
+        const auto drawn = drawList(activation.plan(), viewAt(0.05, 0.05, 2000.0));
+        expect(drawn.size() == 8, "I: a batch render hid explicit inputs: " + describe(drawn));
+    } while (std::ranges::next_permutation(order).found);
+    expect(*expected == Strings{"/enc/US2LOCAL.zip", "/enc/US4LOCAL.zip", "/local/a/US5LOCAL.000",
+                                "/local/b/US5LOCAL.000"}, "I: explicit inputs are not coarse to fine: " +
+           join(*expected));
+
+    // An explicitly requested cell stays drawn in an interactive session at any band.
+    const Catalog catalog(root, mixedCells());
+    Session session(catalog, tiny, false, {"US5HARBA"});
+    const auto desired = session.select(westView);
+    expect(std::ranges::find(desired.charts, "US5HARBA") != desired.charts.end(),
+           "I: the requested cell left the desired charts");
+    session.loadPending();
+    session.evict();
+    const auto& plan = session.plan();
+    const auto pinned = std::ranges::find(plan.charts, "US5HARBA", [](const auto& entry) { return entry.chart->name; });
+    expect(pinned != plan.charts.end() && pinned->role == chart::ChartRole::preferred && plan.complete(),
+           "I: the requested cell was hidden by the display band");
+
+    // Fixed --area selection is unchanged: every intersecting cell, no cap.
+    const auto cells = grid(8, 5, 0.08);
+    const Catalog area(root / "area", cells);
+    expect(chart::noaaCellsForArea({-0.05, -0.05, 0.95, 0.6}, area.root, false, false).size() == 40,
+           "I: --area selection dropped cells");
+}
+
+} // namespace
+
+int main() {
+    const auto started = std::chrono::steady_clock::now();
+    std::string temp = (fs::temp_directory_path() / "chart-plan-tests-XXXXXX").string();
+    if (::mkdtemp(temp.data()) == nullptr) return 1;
+    const fs::path root(temp);
+    int result = 0;
+    try {
+        testHistoryIndependence(root / "a");
+        testResidencyIndependence(root / "b");
+        testArrivalOrder(root / "c");
+        testMixedScaleCoverage(root / "d");
+        testCoveragePolygons();
+        testManyCells(root / "f");
+        testLateAndFailedResults(root / "g");
+        testReliefIndependence(root / "h");
+        testExplicitInputs(root / "i");
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        result = 1;
+    }
+    fs::remove_all(root);
+    const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - started;
+    std::cout << "chart-plan-tests " << (result == 0 ? "passed" : "failed") << " in " << elapsed.count() << " s\n";
+    return result;
+}

@@ -66,7 +66,7 @@ add_library(chart-data STATIC
     src/downloader/http_fetch.cpp
     src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp
     src/enc/catalogue.cpp src/enc/enc.cpp src/enc/enc_signals.cpp src/enc/enc_text.cpp
-    src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/charts.cpp
+    src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/chart_plan.cpp src/charts/charts.cpp
     src/relief/enc_relief.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
     src/relief/relief_mesh.cpp)
 target_include_directories(chart-data PUBLIC src)
@@ -148,4 +148,8 @@ if(BUILD_TESTING)
     target_link_libraries(scheduler-tests PRIVATE chart-data Threads::Threads)
     add_test(NAME scheduler-tests COMMAND scheduler-tests)
     set_tests_properties(scheduler-tests PROPERTIES TIMEOUT 15)
+    add_executable(chart-plan-tests tests/chart_plan_tests.cpp)
+    target_link_libraries(chart-plan-tests PRIVATE chart-data)
+    add_test(NAME chart-plan-tests COMMAND chart-plan-tests)
+    set_tests_properties(chart-plan-tests PROPERTIES TIMEOUT 15)
 endif()

@@ -1,0 +1,404 @@
+#include "charts/chart_plan.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <map>
+#include <stdexcept>
+#include <tuple>
+
+namespace chart {
+namespace {
+
+constexpr double edgeTolerance = 1e-9;
+constexpr std::size_t maxGapPieces = 4096;
+
+void checkStop(std::stop_token stop) {
+    if (stop.stop_requested()) throw std::runtime_error("Chart selection canceled");
+}
+
+Bounds intersection(Bounds first, Bounds second) {
+    return {std::max(first.west, second.west), std::max(first.south, second.south),
+            std::min(first.east, second.east), std::min(first.north, second.north)};
+}
+
+bool hasArea(Bounds bounds) {
+    return bounds.east - bounds.west > edgeTolerance && bounds.north - bounds.south > edgeTolerance;
+}
+
+double area(Bounds bounds) {
+    return (bounds.east - bounds.west) * (bounds.north - bounds.south);
+}
+
+// Parts of the view no selected chart's rectangle covers yet.
+class Gaps {
+public:
+    explicit Gaps(Bounds view) {
+        if (hasArea(view)) pieces_.push_back(view);
+    }
+
+    [[nodiscard]] double overlap(std::span<const Bounds> footprints) const {
+        double total = 0;
+        bool any = false;
+        for (const auto footprint : footprints) {
+            for (const auto gap : pieces_) {
+                const auto shared = intersection(gap, footprint);
+                if (!hasArea(shared)) continue;
+                any = true;
+                total += area(shared);
+            }
+        }
+        return any ? total : -1.0;
+    }
+
+    void subtract(std::span<const Bounds> footprints) {
+        for (const auto coverage : footprints) {
+            std::vector<Bounds> pieces;
+            std::erase_if(pieces_, [&](Bounds gap) {
+                const auto overlap = intersection(gap, coverage);
+                if (!hasArea(overlap)) return false;
+                for (const auto piece : {Bounds{gap.west, gap.south, overlap.west, gap.north},
+                                         Bounds{overlap.east, gap.south, gap.east, gap.north},
+                                         Bounds{overlap.west, gap.south, overlap.east, overlap.south},
+                                         Bounds{overlap.west, overlap.north, overlap.east, gap.north}}) {
+                    if (hasArea(piece)) pieces.push_back(piece);
+                }
+                return true;
+            });
+            pieces_.insert(pieces_.end(), pieces.begin(), pieces.end());
+            if (pieces_.size() > maxGapPieces) {
+                // Too fragmented to track: keep one rectangle around every gap.
+                // That can select more charts, never fewer.
+                Bounds merged;
+                for (const auto piece : pieces_) merged.merge(piece);
+                pieces_ = {merged};
+            }
+        }
+    }
+
+private:
+    std::vector<Bounds> pieces_;
+};
+
+ChartRole roleFor(const Chart& chart, const DesiredCharts& desired) {
+    const unsigned target = desired.targetBand;
+    if (target == 0 || chart.usageBand == 0 || chart.usageBand <= target ||
+        std::ranges::find(desired.pinned, chart.name) != desired.pinned.end()) {
+        return ChartRole::preferred;
+    }
+    return ChartRole::fill;
+}
+
+// Bottom first: fallbacks, then finer fill charts with the coarsest on top,
+// then preferred charts with the finest on top. Every chart has a distinct key
+// unless it is the same source, so arrival order never decides the result.
+bool paintsBelow(const ActiveChart& left, const ActiveChart& right) {
+    if (left.role != right.role) return left.role < right.role;
+    const auto& a = *left.chart;
+    const auto& b = *right.chart;
+    const auto source = [](const Chart& chart) {
+        return std::tuple{std::string_view(chart.name), std::string_view(chart.encSource.path.native()),
+                          chart.encSource.archiveIndex.value_or(std::numeric_limits<std::size_t>::max()),
+                          std::string_view(chart.encSource.fingerprint)};
+    };
+    if (a.usageBand != b.usageBand || a.compilationScale != b.compilationScale) {
+        if (left.role == ChartRole::fill) {
+            return std::pair{b.usageBand, a.compilationScale} < std::pair{a.usageBand, b.compilationScale};
+        }
+        return std::pair{a.usageBand, b.compilationScale} < std::pair{b.usageBand, a.compilationScale};
+    }
+    return source(a) < source(b);
+}
+
+Bounds mercatorArea(const NoaaArea& area) {
+    const auto lower = mercator(area.west, area.south);
+    auto upper = mercator(area.east, area.north);
+    if (upper.x < lower.x) upper.x += worldWidth;
+    return {lower.x, lower.y, upper.x, upper.y};
+}
+
+bool overlapsArea(const Chart& chart, Bounds area) {
+    if (!chart.bounds.valid()) return false;
+    const double nearest = std::round((area.center().x - chart.bounds.center().x) / worldWidth);
+    for (int copy = -1; copy <= 1; ++copy) {
+        const double shift = (nearest + copy) * worldWidth;
+        if (area.intersects({chart.bounds.west + shift, chart.bounds.south,
+                             chart.bounds.east + shift, chart.bounds.north})) {
+            return true;
+        }
+    }
+    return false;
+}
+
+double cross(Point origin, Point a, Point b) {
+    return (a.x - origin.x) * (b.y - origin.y) - (a.y - origin.y) * (b.x - origin.x);
+}
+
+bool triangleContains(Point a, Point b, Point c, Point point) {
+    const double first = cross(a, b, point);
+    const double second = cross(b, c, point);
+    const double third = cross(c, a, point);
+    const bool negative = first < 0 || second < 0 || third < 0;
+    const bool positive = first > 0 || second > 0 || third > 0;
+    return !(negative && positive);
+}
+
+double dot(Point a, Point b) {
+    return a.x * b.x + a.y * b.y;
+}
+
+} // namespace
+
+CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const CoverageCandidate> candidates,
+                                 std::stop_token stop) {
+    std::vector<const CoverageCandidate*> ordered;
+    ordered.reserve(candidates.size());
+    for (const auto& candidate : candidates) {
+        if (!candidate.footprints.empty()) ordered.push_back(&candidate);
+    }
+    std::ranges::sort(ordered, {}, [](const CoverageCandidate* candidate) {
+        return std::tuple{candidate->band, candidate->distance, std::string_view(candidate->id)};
+    });
+
+    CoverageSelection result;
+    unsigned coarsest = std::numeric_limits<unsigned>::max();
+    for (const auto* candidate : ordered) {
+        if (candidate->usable) coarsest = std::min(coarsest, candidate->band);
+    }
+    result.targetBand = coarsest == std::numeric_limits<unsigned>::max()
+        ? request.displayBand : std::max(request.displayBand, coarsest);
+
+    Gaps gaps(request.view);
+    const auto fillsGap = [&](const CoverageCandidate& candidate) {
+        const auto overlap = gaps.overlap(candidate.footprints);
+        return overlap >= 0 && overlap >= request.minimumGapArea;
+    };
+    // Every preferred chart, whatever finer coverage exists: finer preferred
+    // charts paint over coarser ones within their exact coverage.
+    for (const auto* candidate : ordered) {
+        checkStop(stop);
+        if (candidate->usable && candidate->band <= result.targetBand) {
+            result.charts.push_back(candidate->id);
+            gaps.subtract(candidate->footprints);
+        }
+    }
+    // Finer charts where they supply the only usable coverage, nearest the
+    // target band first.
+    for (const auto* candidate : ordered) {
+        checkStop(stop);
+        if (candidate->usable && candidate->band > result.targetBand && fillsGap(*candidate)) {
+            result.charts.push_back(candidate->id);
+            gaps.subtract(candidate->footprints);
+        }
+    }
+    // What is left uncovered and could have been covered.
+    for (const auto* candidate : ordered) {
+        checkStop(stop);
+        if (!candidate->usable && fillsGap(*candidate)) {
+            result.unavailable.push_back(candidate->id);
+            gaps.subtract(candidate->footprints);
+        }
+    }
+    if (result.charts.size() > request.maxCharts) {
+        // Charts are in band order, so the finest are dropped first.
+        result.charts.resize(request.maxCharts);
+        result.truncated = true;
+    }
+    return result;
+}
+
+DesiredCharts desiredCharts(std::uint64_t generation, const NoaaViewport& viewport,
+                            const NoaaViewSelection& selection, std::span<const std::string> pinned) {
+    DesiredCharts desired{generation, selection.targetBand, viewport.area, selection.visible,
+                          {}, selection.unavailable, selection.truncated};
+    for (const auto& cell : pinned) {
+        if (std::ranges::find(desired.charts, cell) == desired.charts.end()) desired.charts.push_back(cell);
+        desired.pinned.push_back(cell);
+    }
+    return desired;
+}
+
+std::vector<const Chart*> ActivePlan::drawOrder() const {
+    std::vector<const Chart*> order;
+    order.reserve(charts.size());
+    for (const auto& entry : charts) order.push_back(entry.chart);
+    return order;
+}
+
+void ChartActivation::addResident(const Chart& chart) {
+    if (std::ranges::find(residents_, &chart) == residents_.end()) residents_.push_back(&chart);
+    failures_.erase(chart.name);
+}
+
+void ChartActivation::removeResident(const Chart& chart) {
+    std::erase(residents_, &chart);
+    std::erase(previous_, &chart);
+}
+
+bool ChartActivation::setDesired(DesiredCharts desired) {
+    if (desired_ && desired.generation <= desired_->generation) return false;
+    previous_ = plan_.drawOrder();
+    desired_ = std::move(desired);
+    return true;
+}
+
+void ChartActivation::markFailed(const std::string& cell, std::uint64_t generation) {
+    auto& stamp = failures_[cell];
+    stamp = std::max(stamp, generation);
+}
+
+bool ChartActivation::update() {
+    ActivePlan next;
+    if (!desired_) {
+        for (const auto* chart : residents_) next.charts.push_back({chart, ChartRole::preferred});
+    } else {
+        const auto& desired = *desired_;
+        next.generation = desired.generation;
+        next.targetBand = desired.targetBand;
+        next.truncated = desired.truncated;
+        next.missing = desired.unavailable;
+        std::unordered_set<std::string_view> wanted;
+        for (const auto& cell : desired.charts) {
+            if (!wanted.insert(cell).second) continue;
+            bool found = false;
+            for (const auto* chart : residents_) {
+                if (chart->name != cell) continue;
+                next.charts.push_back({chart, roleFor(*chart, desired)});
+                found = true;
+            }
+            if (found) continue;
+            const auto failed = failures_.find(cell);
+            (failed != failures_.end() && failed->second >= desired.generation ? next.missing : next.pending)
+                .push_back(cell);
+        }
+        // Keep what was shown beneath the new charts until they cover the view,
+        // or while some coverage cannot be shown at all.
+        if (!next.pending.empty() || !next.missing.empty()) {
+            const Bounds view = desired.view ? mercatorArea(*desired.view) : Bounds{};
+            for (const auto* chart : previous_) {
+                if (wanted.contains(chart->name) || (view.valid() && !overlapsArea(*chart, view))) continue;
+                if (std::ranges::find(residents_, chart) != residents_.end()) {
+                    next.charts.push_back({chart, ChartRole::fallback});
+                }
+            }
+        }
+    }
+    std::ranges::sort(next.charts, paintsBelow);
+    const bool changed = next.charts != plan_.charts;
+    plan_ = std::move(next);
+    return changed;
+}
+
+std::size_t residentBytes(const Chart& chart) {
+    std::size_t bytes = sizeof(Chart);
+    for (const auto& tile : chart.tiles) {
+        bytes += sizeof(Tile) + tile.vertices.size() * sizeof(Vertex) + tile.reliefRanges.size() * sizeof(ReliefRange);
+    }
+    return bytes;
+}
+
+void ResidentChartCache::pin(const std::string& cell) {
+    pinned_.insert(cell);
+}
+
+void ResidentChartCache::add(const std::string& cell, std::size_t bytes) {
+    auto& entry = entries_[cell];
+    total_ = total_ - entry.bytes + bytes;
+    entry = {bytes, sequence_};
+}
+
+void ResidentChartCache::show(const std::vector<std::string>& cells) {
+    ++sequence_;
+    previous_ = std::move(current_);
+    current_ = {cells.begin(), cells.end()};
+    for (const auto& cell : cells) {
+        if (const auto found = entries_.find(cell); found != entries_.end()) found->second.shown = sequence_;
+    }
+}
+
+std::vector<std::string> ResidentChartCache::evict(std::span<const std::string> keep) {
+    const std::unordered_set<std::string_view> kept(keep.begin(), keep.end());
+    std::vector<std::pair<std::uint64_t, std::string>> candidates;
+    for (const auto& [cell, entry] : entries_) {
+        if (!pinned_.contains(cell) && !current_.contains(cell) && !previous_.contains(cell) &&
+            !kept.contains(cell)) {
+            candidates.emplace_back(entry.shown, cell);
+        }
+    }
+    std::ranges::sort(candidates);
+    std::vector<std::string> retired;
+    for (auto& [shown, cell] : candidates) {
+        if (total_ <= budget_) break;
+        total_ -= entries_.at(cell).bytes;
+        entries_.erase(cell);
+        retired.push_back(std::move(cell));
+    }
+    return retired;
+}
+
+ChartTiles chartTiles(const Chart& chart) {
+    ChartTiles result{&chart, {}};
+    result.tiles.reserve(chart.tiles.size());
+    for (const auto& tile : chart.tiles) {
+        if (!tile.vertices.empty() && tile.bounds.valid()) result.tiles.push_back(&tile);
+    }
+    std::ranges::stable_sort(result.tiles, {}, &Tile::order);
+    return result;
+}
+
+ViewFootprint::ViewFootprint(View view, Point size, double marginPixels)
+    : view_(view), footprint_(viewportBounds(view, size, marginPixels)),
+      half_{(size.x * 0.5 + marginPixels) * view.metersPerPixel, (size.y * 0.5 + marginPixels) * view.metersPerPixel},
+      basis_(viewBasis(view)), oriented_(view.rotation != 0.0 || view.tilt != 0.0) {}
+
+std::array<double, 3> ViewFootprint::shifts(Bounds bounds) const {
+    const double nearest = std::round((view_.center.x - bounds.center().x) / worldWidth);
+    return {(nearest - 1) * worldWidth, nearest * worldWidth, (nearest + 1) * worldWidth};
+}
+
+bool ViewFootprint::intersects(Bounds bounds, double shift) const {
+    if (!bounds.intersects({footprint_.west - shift, footprint_.south, footprint_.east - shift, footprint_.north})) {
+        return false;
+    }
+    if (!oriented_) return true;
+    const auto center = bounds.center();
+    const Point delta{center.x + shift - view_.center.x, center.y - view_.center.y};
+    const Point half{(bounds.east - bounds.west) * 0.5, (bounds.north - bounds.south) * 0.5};
+    // Once the world-axis bounds overlap, test the camera axes too.
+    const auto within = [&](Point axis, double span) {
+        return std::abs(dot(delta, axis)) <= span + std::abs(axis.x) * half.x + std::abs(axis.y) * half.y;
+    };
+    return within(basis_.horizontal, half_.x) && within(basis_.vertical, half_.y);
+}
+
+bool coverageContains(const Chart& chart, Point world) {
+    if (!chart.bounds.valid()) return false;
+    const double shift = std::round((world.x - chart.bounds.center().x) / worldWidth) * worldWidth;
+    const Point point{world.x - shift, world.y};
+    const auto inside = [&](Bounds bounds) {
+        return point.x >= bounds.west && point.x <= bounds.east && point.y >= bounds.south && point.y <= bounds.north;
+    };
+    bool filled = false;
+    for (const auto& tile : chart.tiles) {
+        if (tile.order != coverageTileOrder || tile.vertices.empty()) continue;
+        filled = true;
+        if (!inside(tile.bounds)) continue;
+        const Point local{point.x - tile.origin.x, point.y - tile.origin.y};
+        for (std::size_t i = 0; i + 2 < tile.vertices.size(); i += 3) {
+            const auto& a = tile.vertices[i];
+            const auto& b = tile.vertices[i + 1];
+            const auto& c = tile.vertices[i + 2];
+            if (triangleContains({a.x, a.y}, {b.x, b.y}, {c.x, c.y}, local)) return true;
+        }
+    }
+    return !filled && inside(chart.bounds);
+}
+
+const Chart* chartAt(std::span<const ActiveChart> charts, Point world) {
+    for (auto entry = charts.rbegin(); entry != charts.rend(); ++entry) {
+        if (coverageContains(*entry->chart, world)) return entry->chart;
+    }
+    return nullptr;
+}
+
+} // namespace chart

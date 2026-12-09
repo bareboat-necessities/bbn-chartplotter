@@ -99,6 +99,11 @@ struct ReliefRange {
     std::uint32_t vertexCount;
 };
 
+// Paint order of the tiles that fill a chart's data coverage: M_COVR data
+// coverage less its no-data areas, triangulated and drawn opaque beneath
+// everything else of the chart. Composition uses these as exact coverage.
+inline constexpr std::uint32_t coverageTileOrder = 0;
+
 // A tile is a contiguous batch of triangles with a shared local origin, paint
 // order and zoom threshold. Paint orders increase from background to foreground.
 struct Tile {
