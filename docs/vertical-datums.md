@@ -116,9 +116,19 @@ place, when:
 The rest of the tile still uses every source that can be transformed, and
 ENC relief stays in place: charted land and water polygons, the shoreline,
 and soundings and depth grids in the frame's datum. Where no usable source
-remains, that part of the tile has no relief surface. A source that the
-grid covers only in part contributes where the grid applies. A left-out
-source does not shape the surface through the curvature guidance either.
+remains, that part of the tile has no relief surface, and the flat chart
+shows there instead. This includes charted water whose seabed only a
+left-out source had: drawn at zero it would read as ground at the sounding
+datum. (Charted water that no source has a depth for at all, such as a
+narrow channel where a coarse grid reports land, is still drawn at the
+shoreline's zero, as before.) A source that the grid covers only in part
+contributes where the grid applies. A left-out source does not shape the
+surface through the curvature guidance either.
+
+Because a tile takes the sounding datum of any ENC cell whose bounds reach
+it, a coarse overview cell can put a mostly inland tile in a tidal datum.
+Beyond the grids that tile then loses ETOPO, and its land is drawn flat.
+Choosing the frame from where a cell actually charts water would avoid this.
 
 The window title shows the frame and, when needed, the tiles that lost a
 source, for example `Relief datum MLLW; elevation omitted where no datum
@@ -161,7 +171,7 @@ version and a digest of its contents. Changing a grid therefore rebuilds the
 affected meshes. In memory, a mesh built for an earlier datum model is not
 shown once the model changes, and work started for it is discarded.
 
-The cache layouts carry versions (`relief-enc-v7`, `relief-mesh-v2`).
+The cache layouts carry versions (`relief-enc-v7`, `relief-mesh-v3`).
 Entries of earlier versions are no longer read and are pruned with other
 unused cache entries. Downloaded ENC ZIPs and elevation tiles are kept.
 

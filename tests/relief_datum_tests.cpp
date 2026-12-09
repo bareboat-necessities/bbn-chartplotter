@@ -355,6 +355,14 @@ void testUnavailableDatums(const std::filesystem::path& cache) {
     require(record.status == chart::DatumStatus::partial && record.used > 0 && record.omitted > 0 &&
                 !surfaceAt(partial, {-150, 0}) && near(heightAt(partial, {150, 0}), -24, 1e-4),
             "A source partly outside the model was not kept only where the model reaches");
+    // Charted water likewise: seabed the frame cannot express is left out,
+    // never drawn at the sounding datum.
+    const auto water = encodePolygon(polygon(std::array{
+        chart::Point{-250, -250}, chart::Point{250, -250}, chart::Point{250, 250}, chart::Point{-250, 250}}));
+    const std::array masks{chart::ReliefSurfaceMask{{}, water}};
+    const auto charted = chart::prepareReliefMesh(tile, {mllw(), &east}, sources, 40, {}, {}, {}, masks);
+    require(!surfaceAt(charted, {-150, 0}) && near(heightAt(charted, {150, 0}), -24, 1e-4),
+            "Charted seabed without a datum transformation was drawn at the sounding datum");
 
     chart::ReliefDatumSummary summary{{"MLLW"}, 1, 0, {"peak-regional"}};
     require(summary.text() == "Relief datum MLLW; elevation omitted where no datum model applies (1 tile)" &&

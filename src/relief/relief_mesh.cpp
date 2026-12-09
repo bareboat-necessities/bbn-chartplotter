@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <gdal_priv.h>
 #include <map>
+#include <set>
 #include <memory>
 #include <optional>
 #include <span>
@@ -58,7 +59,9 @@ public:
         : frame_(frame), tile_(tile), step_(step), halo_(halo), width_(width) {}
 
     // Samples are on the tile's grid, row by row from the north-west corner.
-    ReliefProvenance normalize(std::vector<float>& values, const VerticalDatum& datum, std::string source) {
+    // withheld, if given, marks the positions of seabed samples left out.
+    ReliefProvenance normalize(std::vector<float>& values, const VerticalDatum& datum, std::string source,
+                               std::vector<std::uint8_t>* withheld = nullptr) {
         ReliefProvenance record{std::move(source), datum.id};
         if (datum == frame_.datum) return record;
         const auto& field = separations(datum);
@@ -66,6 +69,7 @@ public:
         for (std::size_t i = 0; i < values.size(); ++i) {
             if (!std::isfinite(values[i])) continue;
             if (!std::isfinite(field.meters[i])) {
+                if (withheld && values[i] <= 0) (*withheld)[i] = 1;
                 values[i] = missing;
                 ++record.omitted;
                 continue;
@@ -332,6 +336,8 @@ struct ElevationGrid {
     std::vector<float> physical;  // In the frame; NaN without a source.
     std::vector<float> dry;
     std::vector<float> wet;
+    // Charted water whose seabed a source has but the frame cannot express.
+    std::vector<std::uint8_t> withheld;
     std::vector<ReliefMaterial> material;
 
     std::uint32_t index(int x, int y) const { return static_cast<std::uint32_t>(y * width + x); }
@@ -365,7 +371,12 @@ struct ElevationGrid {
                 weight += weights[i];
             }
         }
-        return weight > 0 ? static_cast<float>(height / weight) : 0.0F;
+        if (weight > 0) return static_cast<float>(height / weight);
+        // Withheld seabed stays missing; other charted areas without a height are at nominal zero.
+        const bool withheldSeabed = kind == ReliefMaterial::water && std::ranges::any_of(indices, [&](auto i) {
+            return withheld[i] != 0;
+        });
+        return withheldSeabed ? missing : 0.0F;
     }
 
     // The physical elevation for this material, NaN where no source has one.
@@ -394,9 +405,11 @@ struct ElevationGrid {
 // coastline is drawn at nominal zero, a presentation convention: physical
 // elevations keep their own values. Land tapers to the coastline over one
 // grid step; the seabed is drawn as measured up to the coastline itself, so
-// valid shallow and drying geometry is never flattened.
+// valid shallow and drying geometry is never flattened. Withheld seabed
+// (NaN) stays missing off the coastline, so the mesh leaves it out rather
+// than draw it at chart datum.
 float coastalHeight(float height, const ReliefCoast& coast, Point position, double step, ReliefMaterial material) {
-    if (!std::isfinite(height) || height == 0) return 0.0F;
+    if (height == 0 || (!std::isfinite(height) && material != ReliefMaterial::water)) return 0.0F;
     const auto distance = coast.shorelineDistance(position, step);
     if (material == ReliefMaterial::water) return distance <= step * 1e-4 ? 0.0F : height;
     const auto fraction = distance / step;
@@ -443,6 +456,7 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
     std::vector<float> land(count, missing);
     std::vector<float> surveyedLand(count, missing);
     std::vector<float> charted(count, missing);
+    std::vector<std::uint8_t> withheldSeabed(count, 0);
     std::vector<const ReliefRaster*> regionalSource(modulate ? count : 0);
     std::vector<const ReliefRaster*> chartSource(modulate ? count : 0);
     std::size_t missingSurface = count;
@@ -480,7 +494,8 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
         // transforming the source pixels first to well under a millimetre.
         {
             const relief_profile::Scope timer(relief_profile::Stage::meshDatum);
-            record = normalizer.normalize(elevations, source.datum, record.source);
+            record = normalizer.normalize(elevations, source.datum, record.source,
+                                          landOnly ? nullptr : &withheldSeabed);
         }
         auto& target = encoded ? charted : landDem ? surveyedLand : landOnly ? land : regional;
         for (std::size_t i = 0; i < count; ++i) {
@@ -525,13 +540,14 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
                               relief_profile::Counter::datumNormalized);
     }
     const int gridWidth = intervals + 3;
-    ElevationGrid grid{gridWidth, step, {}, {}, {}, {}, {}};
+    ElevationGrid grid{gridWidth, step, {}, {}, {}, {}, {}, {}};
     const auto gridSize = static_cast<std::size_t>(gridWidth) * gridWidth;
     grid.elevation.reserve(gridSize);
     grid.physical.reserve(gridSize);
     if (!coast.empty()) {
         grid.dry.reserve(gridSize);
         grid.wet.reserve(gridSize);
+        grid.withheld.reserve(gridSize);
         grid.material.reserve(gridSize);
     }
     for (int y = halo - 1; y <= intervals + halo + 1; ++y) {
@@ -556,6 +572,8 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
                     std::isfinite(depth) ? depth : regional[i] <= 0 ? regional[i] : missing;
                 grid.dry.push_back(dry);
                 grid.wet.push_back(wet);
+                const bool withheld = kind == ReliefMaterial::water && !std::isfinite(wet) && withheldSeabed[i];
+                grid.withheld.push_back(withheld);
                 grid.material.push_back(kind);
                 if (kind != ReliefMaterial::inferred) {
                     const int col = x - halo, row = y - halo;
@@ -563,9 +581,12 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
                         cell(col - 1, row - 1) || cell(col, row - 1) || cell(col - 1, row) || cell(col, row);
                     const float elevation = kind == ReliefMaterial::land ? dry : wet;
                     physical = elevation;
-                    // A charted area without any elevation is drawn at nominal zero.
-                    height = nearCoast ? coastalHeight(elevation, coast, position(x, y), step, kind) :
-                             std::isfinite(elevation) ? elevation : 0.0F;
+                    // A charted area without any elevation is drawn at nominal
+                    // zero. Seabed a source has but the frame cannot express is
+                    // left out of the mesh: drawn at zero it would read as
+                    // charted ground at the sounding datum.
+                    const float drawn = std::isfinite(elevation) || withheld ? elevation : 0.0F;
+                    height = nearCoast ? coastalHeight(drawn, coast, position(x, y), step, kind) : drawn;
                 }
             }
             grid.elevation.push_back(height);
@@ -743,6 +764,9 @@ public:
                         for (std::size_t i = 0; i < indices.size(); ++i) {
                             indices[i] = coastVertex(piece.points[i], piece.material, coast);
                         }
+                        if (!std::ranges::all_of(indices, [&](std::uint32_t index) { return drawable(index); })) {
+                            continue;
+                        }
                         if (indices[0] != indices[1] && indices[1] != indices[2] && indices[2] != indices[0]) {
                             pieces.push_back(indices);
                         }
@@ -903,11 +927,16 @@ private:
         };
         const auto kind = coast.materialAt(point);
         const auto elevation = heightAt(point, kind);
+        const bool valid = std::isfinite(elevation);
+        if (!valid) undrawable_.insert(index);
         mesh_.physical.push_back(grid_.interpolatePhysical(point, kind));
-        ReliefVertex vertex{x, y, elevation, 0, 0, 1, material};
+        ReliefVertex vertex{x, y, valid ? elevation : 0.0F, 0, 0, 1, material};
         if (std::abs(x) >= half_ - grid_.step * tolerance || std::abs(y) >= half_ - grid_.step * tolerance) {
             // Use the raster halo for normals shared with neighboring tiles.
-            const auto at = [&](Point p) { return heightAt(p, coast.materialAt(p)); };
+            const auto at = [&](Point p) {
+                const auto height = heightAt(p, coast.materialAt(p));
+                return std::isfinite(height) ? height : vertex.elevation;
+            };
             const auto dx = at({point.x - grid_.step, point.y}) - at({point.x + grid_.step, point.y});
             const auto dy = at({point.x, point.y - grid_.step}) - at({point.x, point.y + grid_.step});
             const auto length = std::hypot(dx, dy, 2 * grid_.step);
@@ -916,9 +945,22 @@ private:
             vertex.nz = static_cast<float>(2 * grid_.step / length);
         }
         mesh_.vertices.push_back(vertex);
-        mesh_.minimumElevation = std::min(mesh_.minimumElevation, elevation);
-        mesh_.maximumElevation = std::max(mesh_.maximumElevation, elevation);
+        if (valid) {
+            mesh_.minimumElevation = std::min(mesh_.minimumElevation, elevation);
+            mesh_.maximumElevation = std::max(mesh_.maximumElevation, elevation);
+        }
         return index;
+    }
+
+    // Whether a vertex has a height to draw. Regular vertices take theirs
+    // from the grid; coast vertices record a missing one when made.
+    bool drawable(std::uint32_t index) const {
+        const auto columns = static_cast<std::uint32_t>(side_ + 1);
+        if (index < columns * columns) {
+            return std::isfinite(grid_.elevation[grid_.index(static_cast<int>(index % columns) + 1,
+                                                             static_cast<int>(index / columns) + 1)]);
+        }
+        return !undrawable_.contains(index);
     }
 
     Point local(Point position) const {
@@ -1121,6 +1163,7 @@ private:
     std::map<int, std::vector<Face>> refinements_;
     std::map<std::uint32_t, Measurement> measurements_;
     std::map<std::tuple<float, float, ReliefMaterial>, std::uint32_t> coastVertices_;
+    std::set<std::uint32_t> undrawable_;
 };
 
 } // namespace

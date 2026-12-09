@@ -44,8 +44,10 @@ namespace {
 
 namespace fs = std::filesystem;
 constexpr double radians = std::numbers::pi / 180.0;
-// Meshes built with datum frames; earlier directories hold unnormalized meshes.
-constexpr auto meshCacheDirectory = "relief-mesh-v2";
+// Meshes built with datum frames that leave out charted water without a
+// height. Earlier directories hold unnormalized meshes (v1) or draw such
+// water at chart datum (v2).
+constexpr auto meshCacheDirectory = "relief-mesh-v3";
 constexpr double earthRadius = 6371008.8;
 constexpr std::size_t maxVisible = 24;
 
