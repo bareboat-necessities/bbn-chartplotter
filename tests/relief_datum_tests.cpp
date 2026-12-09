@@ -549,16 +549,18 @@ Run collect(chart::ReliefLoader& loader, std::counting_semaphore<1024>& availabl
     if (started) started();
     Run run;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
-    while (available.try_acquire_until(deadline)) {
+    // The loader wakes once per pending update, so look for one before waiting.
+    for (;;) {
         if (auto update = loader.take()) {
             run.updates.push_back(*update);
             if (update->ready) {
                 run.last = std::move(*update);
                 return run;
             }
+        } else if (!available.try_acquire_until(deadline)) {
+            throw std::runtime_error("Relief preparation did not finish");
         }
     }
-    throw std::runtime_error("Relief preparation did not finish");
 }
 
 std::uint64_t counter(chart::relief_profile::Counter which) {
@@ -614,10 +616,10 @@ void testLoader(const std::filesystem::path& cache) {
         // model is shown again, and each tile rebuilds.
         loader.setDatumModel(modelB);
         const auto withdrawn = loader.take();
-        require(withdrawn && withdrawn->meshes.empty() && !withdrawn->ready,
-                "Meshes built with a superseded datum model stayed visible");
-        while (available.try_acquire()) {}
-        run = collect(loader, available);
+        require(withdrawn.has_value(), "A datum model change did not update the visible relief");
+        requireModel(*withdrawn, *modelB, "Meshes built with a superseded datum model stayed visible");
+        if (withdrawn->ready) run = {{*withdrawn}, *withdrawn};
+        else run = collect(loader, available);
         for (const auto& update : run.updates) requireModel(update, *modelB, "A superseded model's mesh was published");
         require(run.last.meshes.size() == 2 && counter(Counter::meshesBuilt) == built + 2,
                 "A datum model change did not rebuild the visible relief");
