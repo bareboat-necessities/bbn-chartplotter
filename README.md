@@ -288,3 +288,13 @@ Includes are written relative to `src`, for example `#include "enc/catalogue.hpp
 Preprocessing reads S-57 features and updates, converts their attributes for the S-101 Lua rules, and batches the resulting areas, lines and atlas symbols into local Web Mercator tiles. A shared texture holds catalogue symbols, proportional chart text and sounding digits. The Vulkan renderer culls tiles against the view, uploads visible geometry as needed and redraws on demand. The mesh cache is keyed by the source data, atlas and portrayal settings.
 
 Native views include encoded island and waterway names, light characteristics, fog signal marks and codes, channel and route line styles, quality overlays and isolated-danger symbols. Vulkan multisampling smooths light circles and other narrow geometry on supported devices. A cached official NOAA view remains available through the NOAA portrayal mode. Use an approved navigation system for navigation.
+
+## License
+
+Copyright (c) 2026 Mikhail Grushinskiy.
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU Lesser General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser General Public License for more details.
+
+The license text is in [`COPYING.LESSER`](COPYING.LESSER). It adds permissions to the GNU General Public License version 3, which is in [`COPYING`](COPYING). The Debian package installs both under `/usr/share/doc/bbn-chartplotter`.
