@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "pdf/pdf_symbols.hpp"
 #include "portrayal/chart1_instructions.hpp"
 #include "portrayal/portrayal.hpp"

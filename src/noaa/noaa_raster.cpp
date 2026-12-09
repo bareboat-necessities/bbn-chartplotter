@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "noaa/noaa_raster.hpp"
 #include "downloader/downloads.hpp"
 

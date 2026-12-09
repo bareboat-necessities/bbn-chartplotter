@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "util/zstd_codec.hpp"
 
 #include <zstd.h>

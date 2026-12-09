@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "portrayal/chart1_instructions.hpp"
 
 #include <cairo.h>

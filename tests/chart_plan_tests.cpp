@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 // Chart selection, activation and residency regression tests.
 //
 // Headless and offline: tiny synthetic catalogs in a temporary directory and

@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "charts/cache.hpp"
 #include "charts/cache_pruning.hpp"
 #include "core/navigation.hpp"

@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "charts/chart_plan.hpp"
 
 #include <algorithm>

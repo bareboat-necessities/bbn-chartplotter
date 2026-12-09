@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "charts/cache.hpp"
 #include "core/navigation.hpp"
 #include "noaa/noaa_cell.hpp"

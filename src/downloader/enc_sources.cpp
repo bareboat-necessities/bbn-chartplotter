@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "downloader/enc_sources.hpp"
 
 #include <archive.h>

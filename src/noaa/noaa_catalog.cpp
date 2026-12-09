@@ -1,3 +1,7 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
 #include "noaa/noaa_catalog.hpp"
 #include "charts/chart_plan.hpp"
 #include "core/chart.hpp"
