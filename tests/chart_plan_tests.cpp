@@ -758,6 +758,9 @@ void testReliefIndependence(const fs::path& root) {
     expect(!forward.add(charts[1]) && forward.generation() == stable, "H: an unchanged source was re-registered");
     expect(forward.add(makeChart("US5RELFB", {0, 0, 0.1, 0.1}, {}, 0.0F, "edition-2")) &&
            forward.cells().size() == 3, "H: a new edition did not replace the old source");
+    const auto replaced = std::ranges::find(forward.cells(), std::string("US5RELFB"), &chart::EncReliefCell::name);
+    expect(replaced != forward.cells().end() && replaced->source.fingerprint == "edition-2",
+           "H: relief kept the old edition of a source");
     auto local = makeChart("US5LOCAL", {0, 0, 1, 1});
     local.encSource = {};
     expect(!forward.add(local), "H: a chart without an ENC source was registered for relief");
