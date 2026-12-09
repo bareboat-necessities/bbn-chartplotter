@@ -18,8 +18,10 @@
 #include <SDL_vulkan.h>
 #include <vulkan/vulkan.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <iostream>
@@ -32,6 +34,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace chart {
 namespace {
@@ -299,10 +302,21 @@ using Clock = std::chrono::steady_clock;
 double millis(Clock::duration duration) { return std::chrono::duration<double, std::milli>(duration).count(); }
 
 struct Profile {
-    std::size_t frames{}, draws{}, gpuFrames{};
-    double cpu{}, wait{}, tiles{}, record{}, present{}, gpu{}, slowest{};
-    VkDeviceSize geometry{}, staging{}, multisample{};
+    std::size_t frames{}, draws{}, gpuFrames{}, reliefUploads{};
+    double cpu{}, wait{}, tiles{}, record{}, present{}, gpu{}, slowest{}, reliefUpload{};
+    VkDeviceSize geometry{}, staging{}, multisample{}, reliefUploadBytes{};
+    std::vector<double> frameTimes{};
+    std::vector<double> gpuTimes{};
 };
+
+// The value below which the given fraction of the samples fall.
+double percentile(std::vector<double> values, double fraction) {
+    if (values.empty()) return 0;
+    const auto rank = static_cast<std::size_t>(std::ceil(fraction * values.size())) - 1;
+    const auto position = values.begin() + static_cast<std::ptrdiff_t>(std::min(rank, values.size() - 1));
+    std::ranges::nth_element(values, position);
+    return *position;
+}
 
 // A render pass and its pipelines for one attachment configuration.
 struct PipelineSet {
@@ -1565,6 +1579,7 @@ void Renderer::Impl::prepareRelief(View view, int width, int height) {
                 (forwardCenter + halfForward) * cosine + maximumHeight * sine < -halfHeight) continue;
 
             if (!item->buffer.buffer) {
+                const auto uploadStart = Clock::now();
                 const auto offset = shorelineBufferOffset(mesh);
                 const auto shorelines = mesh.shorelines.size() * sizeof(ReliefVertex);
                 createBuffer(item->buffer, offset + shorelines, BufferPurpose::relief);
@@ -1575,6 +1590,11 @@ void Renderer::Impl::prepareRelief(View view, int width, int height) {
                 }
                 if (shorelines) {
                     std::memcpy(item->buffer.mapped + offset, mesh.shorelines.data(), shorelines);
+                }
+                if (options_.profile) {
+                    ++profile_.reliefUploads;
+                    profile_.reliefUploadBytes += offset + shorelines;
+                    profile_.reliefUpload += millis(Clock::now() - uploadStart);
                 }
             }
             const double near = (forwardCenter - halfForward) * sine - maximumHeight * cosine;
@@ -2073,7 +2093,9 @@ void Renderer::Impl::readGpuTime(std::size_t index) {
     if (vkGetQueryPoolResults(device_, timestamps_, static_cast<std::uint32_t>(2 * index), 2,
                               sizeof(values), values.data(), sizeof(values[0]), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
         const auto mask = std::numeric_limits<std::uint64_t>::max() >> (64 - timestampBits_);
-        profile_.gpu += ((values[1] - values[0]) & mask) * deviceProperties_.limits.timestampPeriod / 1.0e6;
+        const auto gpu = ((values[1] - values[0]) & mask) * deviceProperties_.limits.timestampPeriod / 1.0e6;
+        profile_.gpu += gpu;
+        profile_.gpuTimes.push_back(gpu);
         ++profile_.gpuFrames;
     }
 }
@@ -2085,8 +2107,15 @@ void Renderer::Impl::printProfile(double idleTime) {
     std::clog << "Profile: frames=" << p.frames << " avg_draws=" << p.draws / frames
               << " cpu_ms=" << p.cpu / frames << " cpu_max_ms=" << p.slowest << " wait_ms=" << p.wait / frames
               << " tile_ms=" << p.tiles / frames << " record_ms=" << p.record / frames
-              << " present_ms=" << p.present / frames;
-    if (p.gpuFrames) std::clog << " gpu_render_ms=" << p.gpu / p.gpuFrames;
+              << " present_ms=" << p.present / frames << " cpu_p50_ms=" << percentile(p.frameTimes, 0.5)
+              << " cpu_p95_ms=" << percentile(p.frameTimes, 0.95)
+              << " stalls_over_50ms=" << std::ranges::count_if(p.frameTimes, [](double t) { return t > 50; });
+    if (p.gpuFrames) {
+        std::clog << " gpu_render_ms=" << p.gpu / p.gpuFrames << " gpu_p95_ms=" << percentile(p.gpuTimes, 0.95)
+                  << " gpu_max_ms=" << percentile(p.gpuTimes, 1.0);
+    }
+    std::clog << " relief_uploads=" << p.reliefUploads << " relief_upload_mib="
+              << static_cast<double>(p.reliefUploadBytes) / mebibyte << " relief_upload_ms=" << p.reliefUpload;
     std::clog << " geometry_peak_mib=" << static_cast<double>(p.geometry) / mebibyte
               << " staging_peak_mib=" << static_cast<double>(p.staging) / mebibyte
               << " msaa_peak_mib=" << static_cast<double>(p.multisample) / mebibyte
@@ -2212,6 +2241,7 @@ bool Renderer::Impl::draw(View view) {
         profile_.present += millis(presentedAt - submittedAt);
         profile_.cpu += millis(presentedAt - start);
         profile_.slowest = std::max(profile_.slowest, millis(presentedAt - start));
+        profile_.frameTimes.push_back(millis(presentedAt - start));
         profile_.geometry = std::max(profile_.geometry, cachedBytes_);
         profile_.staging = std::max(profile_.staging, frames_[0].staging.capacity + frames_[1].staging.capacity);
         profile_.multisample = std::max(profile_.multisample, multisampleColor_.bytes);

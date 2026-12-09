@@ -27,6 +27,8 @@ bool downloadNoaaCatalogXml(const std::filesystem::path& destination, std::stop_
                             const std::filesystem::path& current = {});
 void downloadPortrayalBundle(std::string_view url, const std::filesystem::path& destination, std::stop_token stop);
 void downloadReliefRaster(std::string_view url, const std::filesystem::path& destination, std::stop_token stop);
+// A small JSON description of a relief raster, such as its source datums.
+void downloadReliefMetadata(std::string_view url, const std::filesystem::path& destination, std::stop_token stop);
 inline constexpr std::uint64_t maxNoaaDisplayImageBytes = 40ULL << 20;
 void downloadNoaaDisplayImage(std::string_view query, const std::filesystem::path& destination,
                               std::stop_token stop);

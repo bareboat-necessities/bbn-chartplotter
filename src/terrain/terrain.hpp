@@ -24,4 +24,9 @@ Mesh buildTerrain(const std::filesystem::path& cell, double gridMeters,
                   double elevationOffsetMeters = 0.0,
                   std::span<const ElevationRaster> rasters = {}, std::stop_token stop = {});
 
+// The cell's charted water surface for depth grids. It skips land heights and
+// chart features; water triangles match buildTerrain's unless a land height
+// falls inside a charted water face, which buildTerrain would split.
+Mesh buildChartedWater(const std::filesystem::path& cell, double gridMeters, std::stop_token stop = {});
+
 } // namespace harbor

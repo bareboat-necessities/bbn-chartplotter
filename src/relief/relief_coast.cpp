@@ -7,8 +7,14 @@
 #include <geos_c.h>
 #include <ogr_geometry.h>
 
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <map>
+#include <span>
 #include <stdexcept>
+#include <vector>
 
 namespace chart {
 namespace {
@@ -69,6 +75,148 @@ double signedArea(std::array<Point, 3> points) {
     return (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
 }
 
+// The charted shoreline's segments, bucketed on a uniform grid, for exact
+// distances within a short range. GEOS answers a distance query on the
+// shoreline (a geometry collection) by visiting every one of its segments,
+// which dominated zoomed-out tiles with long, detailed coastlines.
+class SegmentIndex {
+public:
+    void build(std::vector<std::array<Point, 2>> segments, Bounds extent) {
+        segments_ = std::move(segments);
+        extent_ = extent;
+        // About one cell per segment along each axis of a square grid, so
+        // that a detailed shoreline spreads over many cells. A segment is
+        // listed in the cells it passes through, not its bounding box; a
+        // grid whose lists would exceed the budget is made coarser, down to
+        // 16 x 16. Past that there are no lists, and a query scans every
+        // segment, as GEOS does.
+        constexpr int minSide = 16, maxSide = 1024;
+        constexpr std::size_t maxEntries = std::size_t{16} << 20;
+        scanAll_ = false;
+        int side = std::clamp(static_cast<int>(std::sqrt(static_cast<double>(segments_.size()))), minSide, maxSide);
+        for (;; side = side > minSide ? std::max(minSide, side / 2) : 0) {
+            if (side == 0) {
+                scanAll_ = true;
+                start_.clear();
+                items_.clear();
+                return;
+            }
+            const double span = std::max({extent.east - extent.west, extent.north - extent.south, 1e-9});
+            cell_ = span / side;
+            columns_ = std::clamp(static_cast<int>(std::ceil((extent.east - extent.west) / cell_)), 1, side);
+            rows_ = std::clamp(static_cast<int>(std::ceil((extent.north - extent.south) / cell_)), 1, side);
+            // Compressed rows: count, then fill each cell's list of segments.
+            // Counting stops once the budget is passed, so it cannot wrap.
+            start_.assign(static_cast<std::size_t>(columns_) * rows_ + 1, 0);
+            std::size_t entries = 0;
+            for (const auto& segment : segments_) {
+                visit(segment, [&](std::size_t cell) { ++start_[cell + 1]; ++entries; });
+                if (entries > maxEntries) break;
+            }
+            if (entries > maxEntries) continue;
+            for (std::size_t i = 1; i < start_.size(); ++i) start_[i] += start_[i - 1];
+            break;
+        }
+        items_.resize(start_.back());
+        auto next = start_;
+        for (std::uint32_t i = 0; i < segments_.size(); ++i) {
+            visit(segments_[i], [&](std::size_t cell) { items_[next[cell]++] = i; });
+        }
+    }
+
+    // The distance to the nearest segment, or limit when none is closer.
+    // Rings of cells around the point's cell are searched outward until no
+    // closer segment can lie beyond them.
+    [[nodiscard]] double distance(Point point, double limit) const {
+        if (segments_.empty()) return limit;
+        if (scanAll_) {
+            double best = limit;
+            for (const auto& segment : segments_) best = std::min(best, segmentDistance(point, segment));
+            return best;
+        }
+        const auto [c0, c1] = range(point.x - limit, point.x + limit, extent_.west, columns_);
+        const auto [r0, r1] = range(point.y - limit, point.y + limit, extent_.south, rows_);
+        double best = limit;
+        const auto scan = [&](int r, int first, int last) {
+            const auto row = static_cast<std::size_t>(r) * columns_;
+            for (auto i = start_[row + first]; i < start_[row + last + 1]; ++i) {
+                best = std::min(best, segmentDistance(point, segments_[items_[i]]));
+            }
+        };
+        const bool inside = point.x >= extent_.west && point.x <= extent_.east &&
+                            point.y >= extent_.south && point.y <= extent_.north;
+        if (!inside) {
+            for (int r = r0; r <= r1; ++r) scan(r, c0, c1);
+            return best;
+        }
+        const int column = range(point.x, point.x, extent_.west, columns_).first;
+        const int row = range(point.y, point.y, extent_.south, rows_).first;
+        // Every point of a cell in ring k lies at least (k - 1) cells away.
+        for (int k = 0; (k - 1) * cell_ < best; ++k) {
+            if (column - k < c0 && column + k > c1 && row - k < r0 && row + k > r1) break;
+            const int left = std::max(column - k, c0), right = std::min(column + k, c1);
+            for (const int r : {row - k, row + k}) {
+                if (r >= r0 && r <= r1 && left <= right) scan(r, left, right);
+                if (k == 0) break;
+            }
+            for (int r = std::max(row - k + 1, r0); r <= std::min(row + k - 1, r1); ++r) {
+                if (column - k >= c0) scan(r, column - k, column - k);
+                if (column + k <= c1) scan(r, column + k, column + k);
+            }
+        }
+        return best;
+    }
+
+private:
+    // Clamped while still floating point: a query far larger than a short
+    // shoreline's cells lies billions of cells away.
+    [[nodiscard]] std::pair<int, int> range(double low, double high, double origin, int count) const {
+        const auto index = [&](double value) {
+            const double cell = std::floor((value - origin) / cell_);
+            return cell >= count - 1 ? count - 1 : cell > 0 ? static_cast<int>(cell) : 0;
+        };
+        return {index(low), index(high)};
+    }
+
+    // Each cell a segment passes through, row by row. Its extent within each
+    // row is widened slightly, so a segment on a grid line lists both sides.
+    template <class Action>
+    void visit(const std::array<Point, 2>& segment, const Action& action) const {
+        const auto [a, b] = segment;
+        const double margin = cell_ * 1e-5;
+        const auto [r0, r1] = range(std::min(a.y, b.y) - margin, std::max(a.y, b.y) + margin, extent_.south, rows_);
+        const double dy = b.y - a.y;
+        for (int r = r0; r <= r1; ++r) {
+            double x0 = std::min(a.x, b.x), x1 = std::max(a.x, b.x);
+            if (dy != 0 && r0 != r1) {
+                const auto at = [&](double y) { return std::lerp(a.x, b.x, std::clamp((y - a.y) / dy, 0.0, 1.0)); };
+                const double low = at(extent_.south + r * cell_ - margin);
+                const double high = at(extent_.south + (r + 1) * cell_ + margin);
+                x0 = std::min(low, high);
+                x1 = std::max(low, high);
+            }
+            const auto [c0, c1] = range(x0 - margin, x1 + margin, extent_.west, columns_);
+            for (int c = c0; c <= c1; ++c) action(static_cast<std::size_t>(r) * columns_ + c);
+        }
+    }
+
+    static double segmentDistance(Point p, const std::array<Point, 2>& segment) {
+        const auto [a, b] = segment;
+        const double dx = b.x - a.x, dy = b.y - a.y;
+        const double length = dx * dx + dy * dy;
+        const double t = length > 0 ? std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / length, 0.0, 1.0) : 0.0;
+        return std::hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+    }
+
+    std::vector<std::array<Point, 2>> segments_;
+    std::vector<std::size_t> start_;
+    std::vector<std::uint32_t> items_;
+    Bounds extent_;
+    double cell_{1};
+    int columns_{1}, rows_{1};
+    bool scanAll_{};
+};
+
 } // namespace
 
 class ReliefCoast::Impl {
@@ -83,31 +231,43 @@ public:
         const Bounds clipBounds{-halfWidth * padding, -halfHeight * padding,
                                 halfWidth * padding, halfHeight * padding};
         const auto clip = polygon(corners(clipBounds));
-        Geometry land, water, claimed;
+        // Resolve the finer charts first, and prefer explicit land when a
+        // single chart encodes overlapping land and water polygons. A chart
+        // keeps only what no earlier chart's land or water claimed; only the
+        // earlier surfaces it overlaps take part, and each material is
+        // united once at the end rather than after every chart.
+        std::vector<Area> claims;
+        std::vector<Geometry> land, water;
         for (const auto& mask : masks) {
             if (stop.stop_requested()) return;
-            auto dry = decode(mask.landWkb, origin, clipBounds, clip.get());
-            auto wet = decode(mask.waterWkb, origin, clipBounds, clip.get());
-            // Resolve the finer charts first, and prefer explicit land when
-            // a single chart encodes overlapping land and water polygons.
-            dry = difference(std::move(dry), claimed.get());
-            wet = difference(difference(std::move(wet), claimed.get()), dry.get());
-            land = unite(std::move(land), std::move(dry));
-            water = unite(std::move(water), std::move(wet));
-            if (land && water) {
-                claimed = checked(GEOSUnion_r(handle(), land.get(), water.get()), "combine ENC surface coverage");
-            } else {
-                const auto* single = land ? land.get() : water.get();
-                if (single) claimed = checked(GEOSGeom_clone_r(handle(), single), "copy ENC surface coverage");
+            auto dry = bounded(decode(mask.landWkb, origin, clipBounds, clip.get()));
+            auto wet = bounded(decode(mask.waterWkb, origin, clipBounds, clip.get()));
+            if (!dry.geometry && !wet.geometry) continue;
+            Bounds reach = dry.bounds;
+            reach.merge(wet.bounds);
+            const auto claimed = unionOf(claims, reach);
+            auto ownDry = difference(clone(dry.geometry.get()), claimed.get());
+            auto ownWet = difference(difference(clone(wet.geometry.get()), claimed.get()), ownDry.get());
+            if (ownDry) land.push_back(std::move(ownDry));
+            if (ownWet) water.push_back(std::move(ownWet));
+            for (auto* surface : {&dry, &wet}) {
+                if (surface->geometry) claims.push_back(std::move(*surface));
             }
         }
-        land_ = prepare(polygonal(std::move(land)));
-        water_ = prepare(polygonal(std::move(water)));
+        land_ = prepare(polygonal(unionOf(std::move(land))));
+        water_ = prepare(polygonal(unionOf(std::move(water))));
         if (land_.geometry && water_.geometry) {
             const auto dryEdge = checked(GEOSBoundary_r(handle(), land_.geometry.get()), "find charted land boundary");
             const auto wetEdge = checked(GEOSBoundary_r(handle(), water_.geometry.get()), "find charted water boundary");
             auto coast = checked(GEOSIntersection_r(handle(), dryEdge.get(), wetEdge.get()), "find charted shoreline");
+            // Land and water that do not meet share an empty boundary, which
+            // GEOS may still report as a line.
             if (GEOSGeom_getDimensions_r(handle(), coast.get()) == 1) coast_ = prepare(std::move(coast));
+            if (coast_.geometry) {
+                std::vector<std::array<Point, 2>> segments;
+                collectSegments(coast_.geometry.get(), segments);
+                shoreline_.build(std::move(segments), coast_.bounds);
+            }
         }
         const auto extent = polygon(corners(tile_));
         if (covers(land_, extent.get())) uniform_ = ReliefMaterial::land;
@@ -225,10 +385,7 @@ public:
     double shorelineDistance(Point local, double limit) const {
         if (!coast_.geometry || !coast_.bounds.intersects(
                 {local.x - limit, local.y - limit, local.x + limit, local.y + limit})) return limit;
-        const auto query = point(local);
-        double distance{};
-        if (!GEOSPreparedDistance_r(handle(), coast_.prepared.get(), query.get(), &distance)) return limit;
-        return std::min(limit, distance);
+        return shoreline_.distance(local, limit);
     }
 
 private:
@@ -306,10 +463,57 @@ private:
         return result;
     }
 
-    Geometry unite(Geometry a, Geometry b) const {
-        if (!a) return b;
-        if (!b) return a;
-        return checked(GEOSUnion_r(handle(), a.get(), b.get()), "join ENC surface polygons");
+    Geometry clone(const GEOSGeometry* shape) const {
+        return shape ? checked(GEOSGeom_clone_r(handle(), shape), "copy ENC surface polygons") : Geometry{};
+    }
+
+    // The union of every part, in a single cascaded operation.
+    Geometry unionOf(std::vector<Geometry> parts) const {
+        if (parts.empty()) return {};
+        if (parts.size() == 1) return std::move(parts.front());
+        std::vector<GEOSGeometry*> owned;
+        owned.reserve(parts.size());
+        for (auto& part : parts) owned.push_back(part.release());
+        const auto collection = checked(GEOSGeom_createCollection_r(handle(), GEOS_GEOMETRYCOLLECTION, owned.data(),
+            static_cast<unsigned int>(owned.size())), "collect ENC surface polygons");
+        return checked(GEOSUnaryUnion_r(handle(), collection.get()), "join ENC surface polygons");
+    }
+
+    // The union of the surfaces whose bounds meet reach.
+    Geometry unionOf(std::span<const Area> surfaces, Bounds reach) const {
+        std::vector<Geometry> parts;
+        for (const auto& surface : surfaces) {
+            if (surface.bounds.intersects(reach)) parts.push_back(clone(surface.geometry.get()));
+        }
+        return unionOf(std::move(parts));
+    }
+
+    // Every segment of the shoreline's lines; isolated points as zero-length segments.
+    void collectSegments(const GEOSGeometry* shape, std::vector<std::array<Point, 2>>& segments) const {
+        const auto type = GEOSGeomTypeId_r(handle(), shape);
+        if (type == GEOS_MULTILINESTRING || type == GEOS_MULTIPOINT || type == GEOS_GEOMETRYCOLLECTION) {
+            for (int i = 0; i < GEOSGetNumGeometries_r(handle(), shape); ++i) {
+                collectSegments(GEOSGetGeometryN_r(handle(), shape, i), segments);
+            }
+            return;
+        }
+        if (type != GEOS_LINESTRING && type != GEOS_LINEARRING && type != GEOS_POINT) return;
+        if (GEOSisEmpty_r(handle(), shape) == 1) return;
+        const auto* sequence = GEOSGeom_getCoordSeq_r(handle(), shape);
+        unsigned int count{};
+        if (!sequence || !GEOSCoordSeq_getSize_r(handle(), sequence, &count)) {
+            throw std::runtime_error("Cannot read the charted shoreline");
+        }
+        Point prior{};
+        for (unsigned int i = 0; i < count; ++i) {
+            Point current;
+            if (!GEOSCoordSeq_getXY_r(handle(), sequence, i, &current.x, &current.y)) {
+                throw std::runtime_error("Cannot read a charted shoreline vertex");
+            }
+            if (count == 1) segments.push_back({current, current});
+            else if (i != 0) segments.push_back({prior, current});
+            prior = current;
+        }
     }
 
     template <class Visitor>
@@ -341,7 +545,8 @@ private:
             static_cast<unsigned int>(parts.size())), "collect clipped ENC polygons");
     }
 
-    Area prepare(Geometry shape) const {
+    // A surface with its bounds but no spatial index.
+    Area bounded(Geometry shape) const {
         if (!shape || GEOSisEmpty_r(handle(), shape.get()) == 1) return {};
         Bounds bounds;
         if (!GEOSGeom_getXMin_r(handle(), shape.get(), &bounds.west) ||
@@ -350,9 +555,15 @@ private:
             !GEOSGeom_getYMax_r(handle(), shape.get(), &bounds.north)) {
             throw std::runtime_error("Cannot bound charted surface geometry");
         }
-        Prepared prepared(GEOSPrepare_r(handle(), shape.get()), {handle()});
-        if (!prepared) throw std::runtime_error("Cannot index charted surface geometry");
-        return {std::move(shape), std::move(prepared), bounds};
+        return {std::move(shape), {nullptr, {handle()}}, bounds};
+    }
+
+    Area prepare(Geometry shape) const {
+        auto area = bounded(std::move(shape));
+        if (!area.geometry) return area;
+        area.prepared = Prepared(GEOSPrepare_r(handle(), area.geometry.get()), {handle()});
+        if (!area.prepared) throw std::runtime_error("Cannot index charted surface geometry");
+        return area;
     }
 
     bool covers(const Area& area, const GEOSGeometry* geometry) const {
@@ -396,6 +607,7 @@ private:
     Context context_;
     Bounds tile_;
     Area land_, water_, coast_;
+    SegmentIndex shoreline_;
     mutable std::map<std::tuple<int, int, int>, std::array<Area, 2>> blocks_;
     ReliefMaterial uniform_{ReliefMaterial::inferred};
 };

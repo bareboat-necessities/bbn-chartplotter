@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -23,6 +24,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include <cpl_error.h>
@@ -802,7 +804,12 @@ private:
     std::optional<Estimate> interpolate(const Grid& grid, const Masks& masks, const DepthRange& range,
                                         double x, double z, Material material, double radius) const {
         Candidates nearest(radius * radius);
-        search(points_.begin(), points_.end(), 0, x, z, range, nearest);
+        if (range.shallow || range.deep) {
+            const auto& accepted = acceptedBy(range);
+            search(accepted.begin(), accepted.end(), 0, x, z, nearest);
+        } else {
+            search(points_.begin(), points_.end(), 0, x, z, nearest);
+        }
         std::sort_heap(nearest.values.begin(), nearest.end(), candidateOrder);
 
         double weightedValue = 0.0;
@@ -833,12 +840,18 @@ private:
         return std::nullopt;
     }
 
-    static void partition(std::vector<Sample>::iterator first, std::vector<Sample>::iterator last, int axis) {
+    static const Sample& sampleOf(const Sample& sample) { return sample; }
+    static const Sample& sampleOf(const Sample* sample) { return *sample; }
+
+    template <class Iterator>
+    static void partition(Iterator first, Iterator last, int axis) {
         if (last - first < 2) {
             return;
         }
         auto middle = first + (last - first) / 2;
-        std::nth_element(first, middle, last, [axis](const Sample& lhs, const Sample& rhs) {
+        std::nth_element(first, middle, last, [axis](const auto& left, const auto& right) {
+            const Sample& lhs = sampleOf(left);
+            const Sample& rhs = sampleOf(right);
             return std::tuple(lhs.axis(axis), lhs.axis(1 - axis), !lhs.spot, lhs.value) <
                    std::tuple(rhs.axis(axis), rhs.axis(1 - axis), !rhs.spot, rhs.value);
         });
@@ -846,28 +859,46 @@ private:
         partition(middle + 1, last, 1 - axis);
     }
 
-    static void search(std::vector<Sample>::const_iterator first, std::vector<Sample>::const_iterator last,
-                       int axis, double x, double z, const DepthRange& depth, Candidates& nearest) {
+    // The samples a depth range accepts, in a tree of their own, so a search
+    // never walks through the many nearby soundings of other depth areas.
+    // They point into points_, so ties still resolve by the same order.
+    // Each tree serves one cell's serial preparation.
+    const std::vector<const Sample*>& acceptedBy(const DepthRange& range) const {
+        const auto [entry, inserted] = accepted_.try_emplace(std::pair(range.shallow, range.deep));
+        if (inserted) {
+            for (const auto& sample : points_) {
+                if (range.accepts(sample.value)) {
+                    entry->second.push_back(&sample);
+                }
+            }
+            partition(entry->second.begin(), entry->second.end(), 0);
+        }
+        return entry->second;
+    }
+
+    template <class Iterator>
+    static void search(Iterator first, Iterator last, int axis, double x, double z, Candidates& nearest) {
         if (first == last) {
             return;
         }
         const auto middle = first + (last - first) / 2;
-        const double dx = x - middle->x;
-        const double dz = z - middle->z;
+        const Sample& sample = sampleOf(*middle);
+        const double dx = x - sample.x;
+        const double dz = z - sample.z;
         const double split = axis == 0 ? dx : dz;
         const double distanceSquared = dx * dx + dz * dz;
-        if (distanceSquared <= nearest.limit() && depth.accepts(middle->value)) {
-            nearest.consider(*middle, distanceSquared);
+        if (distanceSquared <= nearest.limit()) {
+            nearest.consider(sample, distanceSquared);
         }
         if (split < 0.0) {
-            search(first, middle, 1 - axis, x, z, depth, nearest);
+            search(first, middle, 1 - axis, x, z, nearest);
             if (split * split <= nearest.limit()) {
-                search(middle + 1, last, 1 - axis, x, z, depth, nearest);
+                search(middle + 1, last, 1 - axis, x, z, nearest);
             }
         } else {
-            search(middle + 1, last, 1 - axis, x, z, depth, nearest);
+            search(middle + 1, last, 1 - axis, x, z, nearest);
             if (split * split <= nearest.limit()) {
-                search(first, middle, 1 - axis, x, z, depth, nearest);
+                search(first, middle, 1 - axis, x, z, nearest);
             }
         }
     }
@@ -908,6 +939,7 @@ private:
     }
 
     std::vector<Sample> points_;
+    mutable std::map<std::pair<std::optional<double>, std::optional<double>>, std::vector<const Sample*>> accepted_;
 };
 
 std::vector<float> distanceToWater(const Grid& grid, const Masks& masks) {
@@ -1471,8 +1503,10 @@ private:
 
 } // namespace
 
-Mesh buildTerrain(const std::filesystem::path& cell, double gridMeters, double elevationOffsetMeters,
-                  std::span<const ElevationRaster> rasters, std::stop_token stop) {
+namespace {
+
+Mesh build(const std::filesystem::path& cell, double gridMeters, double elevationOffsetMeters,
+           std::span<const ElevationRaster> rasters, bool waterOnly, std::stop_token stop) {
     if (!std::isfinite(gridMeters) || gridMeters < minGridMeters || gridMeters > maxGridMeters) {
         throw std::runtime_error("Terrain grid spacing must be between 2 and 500 meters");
     }
@@ -1491,7 +1525,9 @@ Mesh buildTerrain(const std::filesystem::path& cell, double gridMeters, double e
     const SampleTree samples(std::move(samplesRead));
 
     const ChartedSurface land(bathymetry, Material::land);
-    auto elevationSamples = readLandSamples(*dataset, *projection, gridMeters, elevationOffsetMeters, stop);
+    // Land heights shape only land nodes, anchors and triangles.
+    auto elevationSamples = waterOnly ? std::vector<Sample>{}
+                                      : readLandSamples(*dataset, *projection, gridMeters, elevationOffsetMeters, stop);
     std::erase_if(elevationSamples, [&](const Sample& sample) { return !land.contains(sample); });
     const auto elevationAnchors = surfaceAnchors(land, elevationSamples, Material::land);
     std::optional<SampleTree> elevations;
@@ -1515,8 +1551,19 @@ Mesh buildTerrain(const std::filesystem::path& cell, double gridMeters, double e
     const auto nodes = sampleGrid(bathymetry, grid, masks, samples, elevations ? &*elevations : nullptr,
                                   rasterElevations, stop);
     auto mesh = Surface(grid, nodes).triangulate(soundings, water, elevationAnchors, land, stop);
-    appendChartFeatures(*dataset, *projection, mesh, gridMeters, elevationOffsetMeters, stop);
+    if (!waterOnly) appendChartFeatures(*dataset, *projection, mesh, gridMeters, elevationOffsetMeters, stop);
     return mesh;
+}
+
+} // namespace
+
+Mesh buildTerrain(const std::filesystem::path& cell, double gridMeters, double elevationOffsetMeters,
+                  std::span<const ElevationRaster> rasters, std::stop_token stop) {
+    return build(cell, gridMeters, elevationOffsetMeters, rasters, false, stop);
+}
+
+Mesh buildChartedWater(const std::filesystem::path& cell, double gridMeters, std::stop_token stop) {
+    return build(cell, gridMeters, 0.0, {}, true, stop);
 }
 
 } // namespace harbor
