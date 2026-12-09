@@ -505,6 +505,20 @@ void testOrderIndependence(const std::filesystem::path& cache) {
             "A tile's datum frame must come from its most detailed documented chart");
 }
 
+// Only a catalogue answer is recorded as a 3DEP raster's datum. A service
+// error or an empty catalogue names none and must be asked again later.
+void testUsgsCatalogue() {
+    const auto navd = chart::usgsCatalogueDatum(
+        R"({"features":[{"attributes":{"VerticalDatum":"NAVD 88"}},{"attributes":{"VerticalDatum":"NAVD88"}}]})");
+    const auto mixed = chart::usgsCatalogueDatum(
+        R"({"features":[{"attributes":{"VerticalDatum":"NAVD 88"}},{"attributes":{"VerticalDatum":"NGVD 29"}}]})");
+    require(navd == VerticalDatum::navd88() && mixed && !mixed->known() && mixed->id.find("NGVD 29") != std::string::npos,
+            "A 3DEP catalogue answer did not give the datums of its DEMs");
+    require(!chart::usgsCatalogueDatum(R"({"error":{"code":500,"message":"Error performing query operation"}})") &&
+                !chart::usgsCatalogueDatum(R"({"features":[]})") && !chart::usgsCatalogueDatum(""),
+            "A 3DEP service error or empty catalogue would be recorded as a datum");
+}
+
 void testCacheIdentity() {
     const auto first = std::make_shared<const chart::VerticalDatumModel>(
         constantModel(VerticalDatum::egm2008(), mllw(), 1));
@@ -861,7 +875,7 @@ int main() {
         auto temporary = (std::filesystem::temp_directory_path() / "chart-relief-datum-test-XXXXXX").string();
         if (!mkdtemp(temporary.data())) throw std::runtime_error("Cannot create the relief datum test cache");
         cache = temporary;
-        const std::array<std::pair<const char*, std::function<void()>>, 13> tests{{
+        const std::array<std::pair<const char*, std::function<void()>>, 14> tests{{
             {"identity and sign", testIdentityAndSign},
             {"separation grids", testGridModel},
             {"built-in grids against CO-OPS stations", testStandardModelAgainstStations},
@@ -872,6 +886,7 @@ int main() {
             {"shared tile edges", [&] { testSharedEdges(cache); }},
             {"order independence", [&] { testOrderIndependence(cache); }},
             {"cache identity", testCacheIdentity},
+            {"3DEP catalogue responses", testUsgsCatalogue},
             {"loader model changes, warm reuse, superseded work", [&] { testLoader(cache / "loader"); }},
             {"unchanged view skips the source registry", [&] { testSourceScans(cache / "scans"); }},
             {"S-57 sounding datums", testEncSoundingDatums},

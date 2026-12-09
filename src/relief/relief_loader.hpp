@@ -14,6 +14,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -89,6 +90,12 @@ struct ReliefMeshInputs {
 // Cells are in detail order, finest first, so the choice never depends on
 // the order they were found or prepared in.
 [[nodiscard]] VerticalDatum reliefFrame(std::span<const ReliefMeshInputs::Layer> cells);
+
+// The vertical datum a 3DEP catalogue response gives for the DEMs under a
+// request: NAVD 88 when every one says so, else unknown with their names.
+// nullopt when the response names no datum (a service error or an empty
+// catalogue), so it is not recorded and the next load asks again.
+[[nodiscard]] std::optional<VerticalDatum> usgsCatalogueDatum(std::string_view response);
 
 struct EncReliefCell {
     std::string name;

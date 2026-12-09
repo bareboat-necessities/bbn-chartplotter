@@ -336,31 +336,20 @@ std::string fileIdentity(const fs::path& path) {
            std::to_string(info.st_ctim.tv_nsec);
 }
 
+std::string fileText(const fs::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) return {};
+    return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+}
+
 // 3DEP reports each DEM's vertical datum in its catalogue. A raster is taken
 // to be in NAVD 88 only when every DEM its request could draw from says so.
 VerticalDatum usgsDatum(const fs::path& raster) {
-    std::ifstream input(datumSidecar(raster));
-    if (!input) return VerticalDatum::unknown("3DEP vertical datum not verified");
-    const std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-    constexpr std::string_view field = "\"VerticalDatum\":\"";
-    std::set<std::string> datums;
-    for (auto position = text.find(field); position != std::string::npos; position = text.find(field, position)) {
-        position += field.size();
-        const auto end = text.find('"', position);
-        if (end == std::string::npos) break;
-        datums.insert(text.substr(position, end - position));
-    }
-    if (datums.empty() || text.find("\"error\"") != std::string::npos) {
-        return VerticalDatum::unknown("3DEP catalogue gave no vertical datum");
-    }
-    if (std::ranges::all_of(datums, [](const std::string& name) {
-            return name.find("NAVD 88") != std::string::npos || name.find("NAVD88") != std::string::npos;
-        })) {
-        return VerticalDatum::navd88();
-    }
-    std::string names;
-    for (const auto& name : datums) names += (names.empty() ? "" : ", ") + name;
-    return VerticalDatum::unknown("3DEP " + names);
+    const auto sidecar = datumSidecar(raster);
+    std::error_code error;
+    if (!fs::is_regular_file(sidecar, error)) return VerticalDatum::unknown("3DEP vertical datum not verified");
+    if (auto datum = usgsCatalogueDatum(fileText(sidecar))) return std::move(*datum);
+    return VerticalDatum::unknown("3DEP catalogue gave no vertical datum");
 }
 
 // ERDDAP's ETOPO 2022 files describe their heights as EGM2008 heights.
@@ -414,6 +403,9 @@ void fetchUsgsDatums(const fs::path& raster, ReliefTile tile, std::stop_token st
     const auto pending = staging.path / sidecar.filename();
     downloadReliefMetadata(usgsDatumQuery(requestBounds(tile)), pending, stop);
     if (stop.stop_requested()) return;
+    // Keep only an answer. A service error or an empty catalogue stays
+    // unrecorded: the raster is left out for now, and the next load asks again.
+    if (!usgsCatalogueDatum(fileText(pending))) return;
     fs::rename(pending, sidecar);
 }
 
@@ -445,6 +437,28 @@ fs::path fetchRaw(const fs::path& cache, Source source, ReliefTile tile, std::st
 }
 
 } // namespace
+
+std::optional<VerticalDatum> usgsCatalogueDatum(std::string_view response) {
+    if (response.find("\"error\"") != std::string_view::npos) return std::nullopt;
+    constexpr std::string_view field = "\"VerticalDatum\":\"";
+    std::set<std::string, std::less<>> datums;
+    for (auto position = response.find(field); position != std::string_view::npos;
+         position = response.find(field, position)) {
+        position += field.size();
+        const auto end = response.find('"', position);
+        if (end == std::string_view::npos) break;
+        datums.emplace(response.substr(position, end - position));
+    }
+    if (datums.empty()) return std::nullopt;
+    if (std::ranges::all_of(datums, [](const std::string& name) {
+            return name.find("NAVD 88") != std::string::npos || name.find("NAVD88") != std::string::npos;
+        })) {
+        return VerticalDatum::navd88();
+    }
+    std::string names;
+    for (const auto& name : datums) names += (names.empty() ? "" : ", ") + name;
+    return VerticalDatum::unknown("3DEP " + names);
+}
 
 Bounds reliefTileBounds(ReliefTile tile) {
     const double span = worldWidth / (1 << tile.zoom);
