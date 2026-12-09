@@ -130,10 +130,6 @@ add_executable(chart-pdf src/pdf/chart_pdf.cpp)
 target_link_libraries(chart-pdf PRIVATE chart-pdf-export PkgConfig::CHART_DATA)
 target_compile_definitions(chart-pdf PRIVATE "CHART_SCENE_VERSION=\"${SCENE_VERSION}\"")
 
-# Opt-in offline relief benchmark: cmake --build build --target relief-bench
-add_executable(relief-bench EXCLUDE_FROM_ALL tools/relief_bench.cpp)
-target_link_libraries(relief-bench PRIVATE chart-data)
-
 install(TARGETS chartplotter chart-pdf RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(FILES COPYING COPYING.LESSER DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 
