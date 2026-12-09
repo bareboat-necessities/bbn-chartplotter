@@ -183,6 +183,82 @@ void testChartPrecedence() {
     }
 }
 
+// The shoreline index lists a long diagonal edge only in the cells it
+// crosses and still finds it from anywhere; land and water that never meet
+// have no shoreline; an edge far shorter than a query's reach is still exact.
+void testShorelineIndex() {
+    constexpr chart::Bounds tile{-200, -200, 200, 200};
+    const auto box = [](double west, double south, double east, double north) {
+        return polygon(std::array{chart::Point{west, south}, chart::Point{east, south},
+                                  chart::Point{east, north}, chart::Point{west, north}});
+    };
+    const auto check = [&](const chart::ReliefCoast& coast, const OGRGeometry& shoreline, const char* what) {
+        for (double y = -197.3; y < 200; y += 15.1) {
+            for (double x = -198.1; x < 200; x += 13.3) {
+                for (const double limit : {10.0, 60.0, 400.0}) {
+                    const OGRPoint query(x, y);
+                    const double expected = std::min(limit, shoreline.Distance(&query));
+                    if (std::abs(coast.shorelineDistance({x, y}, limit) - expected) > 1e-9) {
+                        throw std::runtime_error(std::string("The indexed shoreline distance differs from GEOS: ") +
+                                                 what);
+                    }
+                }
+            }
+        }
+    };
+    {
+        // One edge across the whole tile among many short island edges.
+        const auto below = polygon(std::array{chart::Point{-250, -250}, chart::Point{250, -250},
+                                              chart::Point{250, 250}});
+        const auto above = polygon(std::array{chart::Point{-250, -250}, chart::Point{250, 250},
+                                              chart::Point{-250, 250}});
+        OGRMultiPolygon islands;
+        for (int i = 0; i < 8; ++i) {
+            for (int j = 0; j < 8; ++j) {
+                const double x = -240 + i * 9.0, y = 60 + j * 9.0;
+                const auto square = box(x, y, x + 4, y + 4);
+                if (y - 6 > x + 6) islands.addGeometry(&square);
+            }
+        }
+        const OGRGeometryUniquePtr sea(above.Difference(&islands));
+        OGRMultiPolygon dry, wet;
+        dry.addGeometry(&below);
+        for (const auto* island : islands) dry.addGeometry(island);
+        if (!sea || wet.addGeometry(sea.get()) != OGRERR_NONE) {
+            throw std::runtime_error("Cannot construct the diagonal shoreline fixture");
+        }
+        const auto landWkb = encodePolygon(dry), waterWkb = encodePolygon(wet);
+        const std::array masks{chart::ReliefSurfaceMask{landWkb, waterWkb}};
+        const chart::ReliefCoast coast(tile, masks, {});
+        const OGRGeometryUniquePtr dryEdge(dry.Boundary()), wetEdge(wet.Boundary());
+        const OGRGeometryUniquePtr shoreline(dryEdge && wetEdge ? dryEdge->Intersection(wetEdge.get()) : nullptr);
+        if (!shoreline) throw std::runtime_error("Cannot build the diagonal reference shoreline");
+        check(coast, *shoreline, "a long diagonal edge");
+    }
+    {
+        // Disjoint land and water share no boundary at all.
+        const auto landWkb = encodePolygon(box(-150, -50, -100, 50));
+        const auto waterWkb = encodePolygon(box(50, -50, 150, 50));
+        const std::array masks{chart::ReliefSurfaceMask{landWkb, waterWkb}};
+        const chart::ReliefCoast coast(tile, masks, {});
+        if (coast.materialAt({-125, 0}) != chart::ReliefMaterial::land ||
+            coast.materialAt({100, 0}) != chart::ReliefMaterial::water || coast.shorelineDistance({0, 0}, 50) != 50) {
+            throw std::runtime_error("Land and water that do not meet were given a shoreline");
+        }
+    }
+    {
+        // A shoreline 1e-7 m long, queried from tens of metres away.
+        const auto landWkb = encodePolygon(box(-150, -50, 0, 0));
+        const auto waterWkb = encodePolygon(box(-1e-7, 0, 150, 50));
+        const std::array masks{chart::ReliefSurfaceMask{landWkb, waterWkb}};
+        const chart::ReliefCoast coast(tile, masks, {});
+        if (std::abs(coast.shorelineDistance({0, 10}, 50) - 10) > 1e-6 ||
+            std::abs(coast.shorelineDistance({-30, 40}, 100) - 50) > 1e-6) {
+            throw std::runtime_error("A very short shoreline was not found from a distance");
+        }
+    }
+}
+
 // With a lift, the DEM and the regional grid are in NAVD88, whose zero lies
 // that far above the chart datum. Coast, islands and inlets must not move.
 chart::ReliefMesh testCoastalSurface(const std::filesystem::path& cache, double lift = 0) {
@@ -733,6 +809,7 @@ int main(int argc, char** argv) {
             testMesh(cache);
             testChartedLandPriority(cache);
             testChartPrecedence();
+            testShorelineIndex();
             testCoastUnmovedByDatum(cache);
             testEnrichedRelief(cache);
             testSeabedShape(cache);

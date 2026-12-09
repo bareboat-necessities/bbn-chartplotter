@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <span>
@@ -84,25 +85,23 @@ public:
         segments_ = std::move(segments);
         extent_ = extent;
         // About one cell per segment along each axis of a square grid, so
-        // that a detailed shoreline spreads over many cells.
-        const int maxSide = std::clamp(static_cast<int>(std::sqrt(static_cast<double>(segments_.size()))), 16, 1024);
-        const double span = std::max({extent.east - extent.west, extent.north - extent.south, 1e-9});
-        cell_ = span / maxSide;
-        columns_ = std::clamp(static_cast<int>(std::ceil((extent.east - extent.west) / cell_)), 1, maxSide);
-        rows_ = std::clamp(static_cast<int>(std::ceil((extent.north - extent.south) / cell_)), 1, maxSide);
-        // Compressed rows: count, then fill each cell's list of segments.
-        start_.assign(static_cast<std::size_t>(columns_) * rows_ + 1, 0);
-        const auto visit = [&](const std::array<Point, 2>& segment, const auto& action) {
-            const auto [x0, x1] = std::minmax(segment[0].x, segment[1].x);
-            const auto [y0, y1] = std::minmax(segment[0].y, segment[1].y);
-            const auto [c0, c1] = range(x0, x1, extent_.west, columns_);
-            const auto [r0, r1] = range(y0, y1, extent_.south, rows_);
-            for (int r = r0; r <= r1; ++r) {
-                for (int c = c0; c <= c1; ++c) action(static_cast<std::size_t>(r) * columns_ + c);
-            }
-        };
-        for (const auto& segment : segments_) visit(segment, [&](std::size_t cell) { ++start_[cell + 1]; });
-        for (std::size_t i = 1; i < start_.size(); ++i) start_[i] += start_[i - 1];
+        // that a detailed shoreline spreads over many cells. A segment is
+        // listed in the cells it passes through, not its bounding box; a
+        // grid whose lists would exceed the budget is made coarser.
+        constexpr int minSide = 16, maxSide = 1024;
+        constexpr std::size_t maxEntries = std::size_t{16} << 20;
+        int side = std::clamp(static_cast<int>(std::sqrt(static_cast<double>(segments_.size()))), minSide, maxSide);
+        for (;; side = std::max(minSide, side / 2)) {
+            const double span = std::max({extent.east - extent.west, extent.north - extent.south, 1e-9});
+            cell_ = span / side;
+            columns_ = std::clamp(static_cast<int>(std::ceil((extent.east - extent.west) / cell_)), 1, side);
+            rows_ = std::clamp(static_cast<int>(std::ceil((extent.north - extent.south) / cell_)), 1, side);
+            // Compressed rows: count, then fill each cell's list of segments.
+            start_.assign(static_cast<std::size_t>(columns_) * rows_ + 1, 0);
+            for (const auto& segment : segments_) visit(segment, [&](std::size_t cell) { ++start_[cell + 1]; });
+            for (std::size_t i = 1; i < start_.size(); ++i) start_[i] += start_[i - 1];
+            if (start_.back() <= maxEntries || side == minSide) break;
+        }
         items_.resize(start_.back());
         auto next = start_;
         for (std::uint32_t i = 0; i < segments_.size(); ++i) {
@@ -149,11 +148,36 @@ public:
     }
 
 private:
+    // Clamped while still floating point: a query far larger than a short
+    // shoreline's cells lies billions of cells away.
     [[nodiscard]] std::pair<int, int> range(double low, double high, double origin, int count) const {
         const auto index = [&](double value) {
-            return std::clamp(static_cast<int>(std::floor((value - origin) / cell_)), 0, count - 1);
+            const double cell = std::floor((value - origin) / cell_);
+            return cell >= count - 1 ? count - 1 : cell > 0 ? static_cast<int>(cell) : 0;
         };
         return {index(low), index(high)};
+    }
+
+    // Each cell a segment passes through, row by row. Its extent within each
+    // row is widened slightly, so a segment on a grid line lists both sides.
+    template <class Action>
+    void visit(const std::array<Point, 2>& segment, const Action& action) const {
+        const auto [a, b] = segment;
+        const double margin = cell_ * 1e-5;
+        const auto [r0, r1] = range(std::min(a.y, b.y) - margin, std::max(a.y, b.y) + margin, extent_.south, rows_);
+        const double dy = b.y - a.y;
+        for (int r = r0; r <= r1; ++r) {
+            double x0 = std::min(a.x, b.x), x1 = std::max(a.x, b.x);
+            if (dy != 0 && r0 != r1) {
+                const auto at = [&](double y) { return std::lerp(a.x, b.x, std::clamp((y - a.y) / dy, 0.0, 1.0)); };
+                const double low = at(extent_.south + r * cell_ - margin);
+                const double high = at(extent_.south + (r + 1) * cell_ + margin);
+                x0 = std::min(low, high);
+                x1 = std::max(low, high);
+            }
+            const auto [c0, c1] = range(x0 - margin, x1 + margin, extent_.west, columns_);
+            for (int c = c0; c <= c1; ++c) action(static_cast<std::size_t>(r) * columns_ + c);
+        }
     }
 
     static double segmentDistance(Point p, const std::array<Point, 2>& segment) {
@@ -165,7 +189,8 @@ private:
     }
 
     std::vector<std::array<Point, 2>> segments_;
-    std::vector<std::uint32_t> start_, items_;
+    std::vector<std::size_t> start_;
+    std::vector<std::uint32_t> items_;
     Bounds extent_;
     double cell_{1};
     int columns_{1}, rows_{1};
@@ -214,8 +239,10 @@ public:
             const auto dryEdge = checked(GEOSBoundary_r(handle(), land_.geometry.get()), "find charted land boundary");
             const auto wetEdge = checked(GEOSBoundary_r(handle(), water_.geometry.get()), "find charted water boundary");
             auto coast = checked(GEOSIntersection_r(handle(), dryEdge.get(), wetEdge.get()), "find charted shoreline");
-            if (GEOSGeom_getDimensions_r(handle(), coast.get()) == 1) {
-                coast_ = prepare(std::move(coast));
+            // Land and water that do not meet share an empty boundary, which
+            // GEOS may still report as a line.
+            if (GEOSGeom_getDimensions_r(handle(), coast.get()) == 1) coast_ = prepare(std::move(coast));
+            if (coast_.geometry) {
                 std::vector<std::array<Point, 2>> segments;
                 collectSegments(coast_.geometry.get(), segments);
                 shoreline_.build(std::move(segments), coast_.bounds);
