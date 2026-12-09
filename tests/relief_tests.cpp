@@ -6,6 +6,7 @@
 #include "relief_fixtures.hpp"
 #include "downloader/enc_archive.hpp"
 #include "relief/enc_relief.hpp"
+#include "relief/relief_coast.hpp"
 #include "relief/relief_loader.hpp"
 #include "scheduler/worker_pool.hpp"
 
@@ -148,6 +149,40 @@ void testChartedLandPriority(const std::filesystem::path& cache) {
     expectSurface(mesh, {200, 110}, {}, -28.01F, -27.99F);
 }
 
+// Finer charts claim their land and water first. A later chart keeps only
+// what no earlier chart claimed, and a chart's own land wins over its water.
+void testChartPrecedence() {
+    constexpr chart::Bounds tile{-200, -200, 200, 200};
+    const auto box = [](double west, double south, double east, double north) {
+        return encodePolygon(polygon(std::array{chart::Point{west, south}, chart::Point{east, south},
+                                                chart::Point{east, north}, chart::Point{west, north}}));
+    };
+    // Two fine charts apart, a coarse chart under both, and a last chart.
+    const auto westLand = box(-150, -50, -100, 50);
+    const auto eastWater = box(50, -50, 150, 80);
+    const auto coarseLand = box(-170, -60, -140, 60);
+    const auto coarseWater = box(-190, -190, 190, 190);
+    const auto lastLand = box(80, 40, 240, 240);
+    const std::array masks{chart::ReliefSurfaceMask{westLand, {}}, chart::ReliefSurfaceMask{{}, eastWater},
+                           chart::ReliefSurfaceMask{coarseLand, coarseWater},
+                           chart::ReliefSurfaceMask{lastLand, {}}};
+    const chart::ReliefCoast coast(tile, masks, {});
+    using Material = chart::ReliefMaterial;
+    const std::array<std::pair<chart::Point, Material>, 9> expected{{
+        {{-125, 0}, Material::land}, {{-145, 0}, Material::land}, {{-160, 0}, Material::land},
+        {{-160, 100}, Material::water}, {{0, 0}, Material::water}, {{100, 60}, Material::water},
+        {{100, 120}, Material::water}, {{195, 195}, Material::land}, {{195, -195}, Material::inferred}}};
+    for (const auto& [point, material] : expected) {
+        if (coast.materialAt(point) != material) {
+            throw std::runtime_error("A coarser or later ENC chart overrode an earlier claim");
+        }
+    }
+    if (std::abs(coast.shorelineDistance({-90, 0}, 50) - 10) > 1e-9 ||
+        std::abs(coast.shorelineDistance({-180, 0}, 50) - 10) > 1e-9 || coast.shorelineDistance({0, 0}, 50) != 50) {
+        throw std::runtime_error("The shoreline between charts is not where their land meets water");
+    }
+}
+
 // With a lift, the DEM and the regional grid are in NAVD88, whose zero lies
 // that far above the chart datum. Coast, islands and inlets must not move.
 chart::ReliefMesh testCoastalSurface(const std::filesystem::path& cache, double lift = 0) {
@@ -187,6 +222,25 @@ chart::ReliefMesh testCoastalSurface(const std::filesystem::path& cache, double 
     const auto landWkb = encodePolygon(dry);
     const auto waterWkb = encodePolygon(water);
     const std::array masks{chart::ReliefSurfaceMask{landWkb, waterWkb}};
+    if (lift == 0) {
+        // The indexed shoreline distance matches GEOS on the charted
+        // land/water boundary, islands and inlet included.
+        const chart::ReliefCoast coast(tile, masks, {});
+        const OGRGeometryUniquePtr dryEdge(dry.Boundary()), wetEdge(water.Boundary());
+        const OGRGeometryUniquePtr shoreline(dryEdge && wetEdge ? dryEdge->Intersection(wetEdge.get()) : nullptr);
+        if (!shoreline) throw std::runtime_error("Cannot build the reference shoreline");
+        for (double y = -197.3; y < 200; y += 3.7) {
+            for (double x = -198.1; x < 200; x += 4.3) {
+                for (const double limit : {0.5, 10.0, 60.0}) {
+                    const OGRPoint query(x, y);
+                    const double expected = std::min(limit, shoreline->Distance(&query));
+                    if (std::abs(coast.shorelineDistance({x, y}, limit) - expected) > 1e-9) {
+                        throw std::runtime_error("The indexed shoreline distance differs from GEOS");
+                    }
+                }
+            }
+        }
+    }
     const std::array shorelines{chart::ReliefContourSegment{west, east, 0}};
     const std::array controls{
         chart::ReliefControl{{-47.5, -35.75}, -3.25F, chart::ReliefControlKind::depth},
@@ -678,6 +732,7 @@ int main(int argc, char** argv) {
         } else {
             testMesh(cache);
             testChartedLandPriority(cache);
+            testChartPrecedence();
             testCoastUnmovedByDatum(cache);
             testEnrichedRelief(cache);
             testSeabedShape(cache);
