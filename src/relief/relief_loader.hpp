@@ -5,6 +5,7 @@
 #pragma once
 
 #include "relief/relief_mesh.hpp"
+#include "relief/vdatum.hpp"
 #include "scheduler/scheduler.hpp"
 
 #include <compare>
@@ -122,17 +123,21 @@ private:
     std::uint64_t generation_{};
 };
 
+// Where each tile's datum model comes from: a fixed model for every tile,
+// or NOAA VDatum answers for the tile, kept in the cache directory.
+struct ReliefDatumSource {
+    std::shared_ptr<const VerticalDatumModel> fixed{};
+    VdatumTransport vdatum{};
+    unsigned vdatumRequests{8}; // VDatum queries in flight at once.
+};
+
 class ReliefLoader {
 public:
     ReliefLoader(WorkerPool& preparation, std::filesystem::path cacheDirectory,
                  bool offline, bool viewportOnly,
                  unsigned prefetchNm, std::function<void()> wake = {},
-                 std::shared_ptr<const VerticalDatumModel> datumModel = {});
+                 ReliefDatumSource datums = {});
     ~ReliefLoader();
-
-    // Rebuilds every mesh made with another model. The default is
-    // VerticalDatumModel::standard().
-    void setDatumModel(std::shared_ptr<const VerticalDatumModel> datumModel);
 
     // Returns true when the set of visible tiles changes. Missing rasters for
     // visible tiles download unless visible chart work is outstanding; nearby

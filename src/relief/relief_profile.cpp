@@ -24,13 +24,13 @@ constexpr std::array<const char*, stages> stageNames{
     "enc_prepare", "enc_read", "enc_geometry", "enc_observations", "enc_depth_grid", "enc_cache_read",
     "mesh_prepare", "mesh_cache_read", "mesh_select", "mesh_coast", "mesh_sample", "mesh_netcdf",
     "mesh_datum", "mesh_partition", "mesh_controls", "mesh_shorelines", "mesh_finish", "mesh_cache_write",
-    "viewport_update"};
+    "viewport_update", "datum_fetch"};
 
 constexpr std::array<const char*, counters> counterNames{
     "enc_prepared", "enc_cache_hits", "meshes_built", "mesh_cache_hits", "meshes_published",
     "meshes_discarded", "raster_samples", "controls_considered", "controls_inserted", "shoreline_segments",
     "partitioned_cells", "datum_normalized", "datum_identity", "datum_unavailable", "source_scans",
-    "viewport_updates"};
+    "viewport_updates", "vdatum_requests"};
 
 constexpr std::array<const char*, gauges> gaugeNames{"mesh_mib", "observation_mib"};
 

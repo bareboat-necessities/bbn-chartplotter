@@ -59,6 +59,7 @@ struct Options {
     int height{800};
     int frames{};
     std::optional<unsigned> preparationJobs;
+    chart::ReliefDatumSource reliefDatums;
     bool prepareOnly{};
     bool prepareCatalogue{};
     bool pruneCache{};
@@ -112,6 +113,7 @@ constexpr std::string_view usage =
     "  --gpu-cache-mib MIB       GPU geometry cache target (default 128)\n"
     "  --present fifo|mailbox    Queue frames in order (default) or show the newest at each refresh\n"
     "  --download-jobs COUNT     Concurrent NOAA downloads (1–8, default 4)\n"
+    "  --vdatum-jobs COUNT       Concurrent NOAA VDatum requests for relief datums (1–8, default 8)\n"
     "  --prepare-jobs COUNT      Limit CPU workers shared by ENC and relief preparation\n"
     "  --prefetch-nm RADIUS      Nearby ENC and relief download radius (0–500, default 200)\n";
 
@@ -293,6 +295,8 @@ Options parse(int argc, char** argv) {
             options.rendering.profile = true;
         } else if (argument == "--download-jobs") {
             options.sources.downloadJobs = integer(next(), argument, 1, 8);
+        } else if (argument == "--vdatum-jobs") {
+            options.reliefDatums.vdatumRequests = integer(next(), argument, 1, 8);
         } else if (argument == "--prepare-jobs") {
             options.preparationJobs = integer(next(), argument, 1, std::numeric_limits<int>::max());
         } else if (argument == "--prefetch-nm") {
@@ -823,7 +827,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                            SDL_Event event{};
                            event.type = type;
                            SDL_PushEvent(&event);
-                       });
+                       },
+                       options.reliefDatums);
     };
     if (!batchMode || chart::usesRelief(interaction.view())) startReliefLoader();
     std::optional<chart::NoaaViewLoader> noaa;
@@ -1260,7 +1265,8 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
         if (steep) {
             const auto started = std::chrono::steady_clock::now();
             chart::relief_profile::reset();
-            chart::ReliefLoader relief(preparation, options.sources.cacheDirectory, options.sources.offline, true, 0);
+            chart::ReliefLoader relief(preparation, options.sources.cacheDirectory, options.sources.offline, true, 0,
+                                      {}, options.reliefDatums);
             relief.requestViewport(view, size, chart::Activity::idle, true, reliefSources);
             relief.wait();
             const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - started;

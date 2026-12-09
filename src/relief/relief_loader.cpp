@@ -567,13 +567,14 @@ std::string ReliefDatumSummary::text() const {
 class ReliefLoader::Impl {
 public:
     Impl(WorkerPool& preparation, fs::path cacheDirectory, bool offline, bool viewportOnly, unsigned prefetchNm,
-         std::function<void()> wake, std::shared_ptr<const VerticalDatumModel> model)
+         std::function<void()> wake, ReliefDatumSource datums)
         : preparation_(preparation), cache_(std::move(cacheDirectory)), offline_(offline), viewportOnly_(viewportOnly),
-          prefetchNm_(viewportOnly ? 0 : prefetchNm), wake_(std::move(wake)),
-          model_(model ? std::move(model) : standardModel()) {
+          prefetchNm_(viewportOnly ? 0 : prefetchNm), wake_(std::move(wake)), fixedModel_(std::move(datums.fixed)),
+          separations_(cache_ / "vdatum-v1", datums.vdatumRequests, std::move(datums.vdatum)) {
         for (std::size_t i = 0; i < sources.size(); ++i) {
             downloaders_[i] = std::jthread([this, i](std::stop_token stop) { load(i, stop); });
         }
+        datumLoader_ = std::jthread([this](std::stop_token stop) { loadDatums(stop); });
     }
 
     ~Impl() {
@@ -634,6 +635,7 @@ public:
             for (auto& part : tile->parts) {
                 if (part.downloading) part.stop.request_stop();
             }
+            if (tile->vdatum.phase == Phase::loading) tile->vdatum.stop.request_stop();
         }
         // Nearer the middle of the screen first, then finer charts.
         const auto order = [](const std::pair<double, const EncReliefCell*>& item) {
@@ -691,6 +693,7 @@ public:
             for (const auto& part : oldEnc) part->stop.request_stop();
             partsChanged = !oldEnc.empty();
         }
+        for (const auto& tile : ordered_) recheckDatum(*tile);
         // Their order only ranks preparation, so only a change of sources publishes.
         if (changed || partsChanged) publish();
         if (changed || partsChanged || shownChanged) updateReservation();
@@ -702,21 +705,6 @@ public:
     std::optional<ReliefUpdate> take() {
         const std::lock_guard lock(mutex_);
         return std::exchange(update_, std::nullopt);
-    }
-
-    void setModel(std::shared_ptr<const VerticalDatumModel> model) {
-        const std::lock_guard lock(mutex_);
-        model_ = model ? std::move(model) : standardModel();
-        // Every tile's inputs now name another model, so each rebuilds.
-        // Meshes built with the old model are withdrawn at once.
-        updateReservation();
-        schedulePreparation();
-        publish();
-        changed_.notify_all();
-    }
-
-    static std::shared_ptr<const VerticalDatumModel> standardModel() {
-        return {&VerticalDatumModel::standard(), [](const VerticalDatumModel*) {}};
     }
 
     void wait() {
@@ -734,6 +722,7 @@ public:
         }
         for (const auto& cell : enc_) cell->stop.request_stop();
         for (auto& worker : downloaders_) worker.request_stop();
+        datumLoader_.request_stop();
         updateReservation();
         changed_.notify_all();
     }
@@ -747,6 +736,14 @@ private:
         fs::path path;
         VerticalDatum datum;
         std::string identity;
+        std::stop_source stop;
+    };
+
+    // The tile's datum model. It is asked for MLLW only once charts touch the tile.
+    struct DatumPart {
+        Phase phase{Phase::unchecked};
+        bool tidal{};
+        std::shared_ptr<const VerticalDatumModel> model;
         std::stop_source stop;
     };
 
@@ -768,6 +765,7 @@ private:
         bool visible{};
         double distance{}; // From the middle of the screen, while visible.
         std::array<Part, sources.size()> parts;
+        DatumPart vdatum;
         MeshInput prepared;
         std::shared_ptr<const ReliefMesh> mesh;
         ReliefDatumSummary datum; // Of the prepared inputs, with or without a mesh.
@@ -791,6 +789,7 @@ private:
 
     static void stopDownloads(Tile& tile) {
         for (auto& part : tile.parts) part.stop.request_stop();
+        tile.vdatum.stop.request_stop();
     }
 
     bool active(const Tile& tile) const {
@@ -812,7 +811,7 @@ private:
 
     MeshInput inputs(const Tile& tile) const {
         MeshInput result;
-        result.model = model_;
+        result.model = fixedModel_ ? fixedModel_ : tile.vdatum.model;
         std::vector<const EncPart*> detail;
         for (const auto& cell : enc_) {
             if (cell->data && intersects(cell->cell.bounds, tile.id)) detail.push_back(cell.get());
@@ -851,6 +850,8 @@ private:
             })) {
             return false;
         }
+        // Without its datum model a mesh would leave out every source in another datum.
+        if (tile.vdatum.phase != Phase::done) return false;
         // Headless preparation and snapshots consume the final mesh. Let
         // chart loading and independent tile downloads settle first so the
         // same mesh does not have to be built once per source.
@@ -864,7 +865,7 @@ private:
                std::ranges::all_of(visible_, [&](ReliefTile id) {
             const auto& tile = *tiles_.at(id);
             return std::ranges::all_of(tile.parts, [](const auto& part) { return part.phase == Phase::done; }) &&
-                   !needsMesh(tile, inputs(tile));
+                   tile.vdatum.phase == Phase::done && !needsMesh(tile, inputs(tile));
         });
     }
 
@@ -1022,6 +1023,87 @@ private:
             if (needsMesh(*tile, inputs(*tile))) return tile;
         }
         return {};
+    }
+
+    bool charted(const Tile& tile) const {
+        return std::ranges::any_of(enc_, [&](const auto& cell) { return intersects(cell->cell.bounds, tile.id); });
+    }
+
+    VdatumLattice datumLattice(const Tile& tile) const {
+        const auto box = geographic(requestBounds(tile.id));
+        return vdatumLattice(tile.id.zoom, box.west, box.south, box.east, box.north, charted(tile));
+    }
+
+    // A tile that gains charts after its datum was settled needs MLLW too.
+    void recheckDatum(Tile& tile) const {
+        auto& part = tile.vdatum;
+        if (!part.tidal && part.phase != Phase::unchecked && part.phase != Phase::loading && charted(tile)) {
+            part.phase = Phase::unchecked;
+        }
+    }
+
+    // Datums of the visible tiles and their neighbours at the same zoom.
+    // Coarser prefetch tiles ask VDatum only once they are shown.
+    std::shared_ptr<Tile> nextDatum() const {
+        for (const auto& tile : ordered_) {
+            if (tile->vdatum.phase == Phase::unchecked) return tile;
+        }
+        const int zoom = visible_.empty() ? -1 : visible_.front().zoom;
+        for (const auto& tile : ordered_) {
+            if (tile->vdatum.phase == Phase::missing && (tile->visible || tile->id.zoom == zoom) &&
+                mayDownload(*tile)) {
+                return tile;
+            }
+        }
+        return {};
+    }
+
+    void loadDatums(std::stop_token shutdown) {
+        std::unique_lock lock(mutex_);
+        std::shared_ptr<Tile> tile;
+        bool warned = false;
+        std::chrono::steady_clock::time_point retryAfter{};
+        while (changed_.wait(lock, shutdown, [&] { return (tile = nextDatum()) != nullptr; })) {
+            if (shutdown.stop_requested()) return;
+            auto& part = tile->vdatum;
+            const bool checking = part.phase == Phase::unchecked;
+            part.phase = Phase::loading;
+            part.stop = std::stop_source{};
+            const auto token = part.stop.get_token();
+            const std::stop_callback cancelJob(shutdown, [source = part.stop]() mutable { source.request_stop(); });
+            const auto lattice = datumLattice(*tile);
+            part.tidal = lattice.tidal;
+            const bool available = !fixedModel_ && VdatumSeparations::covers(lattice);
+            lock.unlock();
+            std::optional<VerticalDatumModel> model;
+            try {
+                if (available && checking) {
+                    model = separations_.stored(lattice);
+                } else if (available && std::chrono::steady_clock::now() >= retryAfter) {
+                    model = separations_.fetch(lattice, token);
+                }
+            } catch (const std::exception& error) {
+                if (!token.stop_requested()) {
+                    retryAfter = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+                    if (!warned) {
+                        std::cerr << "Relief datum: " << error.what() << '\n';
+                        warned = true;
+                    }
+                }
+            }
+            lock.lock();
+            if (shutdown.stop_requested()) return;
+            if (!active(*tile)) continue;
+            if (model) part.model = std::make_shared<const VerticalDatumModel>(std::move(*model));
+            if (!available) part.model.reset();
+            const bool missing = available && !offline_ && ((checking && !model) || token.stop_requested());
+            part.phase = missing ? Phase::missing : Phase::done;
+            recheckDatum(*tile);
+            if (tile->visible && ready()) publish();
+            updateReservation();
+            schedulePreparation();
+            changed_.notify_all();
+        }
     }
 
     std::shared_ptr<EncPart> nextEnc() const {
@@ -1259,7 +1341,8 @@ private:
     bool viewportOnly_;
     unsigned prefetchNm_;
     std::function<void()> wake_;
-    std::shared_ptr<const VerticalDatumModel> model_;
+    std::shared_ptr<const VerticalDatumModel> fixedModel_;
+    VdatumSeparations separations_;
     std::mutex mutex_;
     std::condition_variable_any changed_;
     Activity charts_{Activity::visible};
@@ -1285,6 +1368,7 @@ private:
     std::set<EncReliefKey> preparingCells_;
     std::optional<ReliefUpdate> update_;
     std::array<std::jthread, sources.size()> downloaders_;
+    std::jthread datumLoader_;
 };
 
 bool EncReliefSources::add(const Chart& chart) {
@@ -1313,13 +1397,9 @@ bool EncReliefSources::add(const Chart& chart) {
 
 ReliefLoader::ReliefLoader(WorkerPool& preparation, fs::path cacheDirectory,
                            bool offline, bool viewportOnly, unsigned prefetchNm,
-                           std::function<void()> wake, std::shared_ptr<const VerticalDatumModel> datumModel)
+                           std::function<void()> wake, ReliefDatumSource datums)
     : impl_(std::make_unique<Impl>(preparation, std::move(cacheDirectory), offline, viewportOnly, prefetchNm,
-                                  std::move(wake), std::move(datumModel))) {}
-
-void ReliefLoader::setDatumModel(std::shared_ptr<const VerticalDatumModel> datumModel) {
-    impl_->setModel(std::move(datumModel));
-}
+                                  std::move(wake), std::move(datums))) {}
 
 ReliefLoader::~ReliefLoader() = default;
 

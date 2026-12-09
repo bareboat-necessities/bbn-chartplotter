@@ -29,6 +29,9 @@ void downloadPortrayalBundle(std::string_view url, const std::filesystem::path& 
 void downloadReliefRaster(std::string_view url, const std::filesystem::path& destination, std::stop_token stop);
 // A small JSON description of a relief raster, such as its source datums.
 void downloadReliefMetadata(std::string_view url, const std::filesystem::path& destination, std::stop_token stop);
+// A NOAA VDatum answer. The first query for a region after a quiet spell can
+// take VDatum tens of seconds.
+void downloadVdatumAnswer(std::string_view url, const std::filesystem::path& destination, std::stop_token stop);
 inline constexpr std::uint64_t maxNoaaDisplayImageBytes = 40ULL << 20;
 void downloadNoaaDisplayImage(std::string_view query, const std::filesystem::path& destination,
                               std::stop_token stop);

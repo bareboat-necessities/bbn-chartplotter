@@ -3,12 +3,12 @@
 */
 
 // Vertical datum handling of shaded relief. Fast, offline and deterministic:
-// synthetic rasters and separation grids, and the built-in NOAA grids checked
-// against CO-OPS published station datums.
+// synthetic rasters, separation grids and a stand-in for NOAA VDatum.
 
 #include "relief/enc_relief.hpp"
 #include "relief/relief_loader.hpp"
 #include "relief/relief_profile.hpp"
+#include "relief/vdatum.hpp"
 #include "relief/vertical_datum.hpp"
 #include "relief_fixtures.hpp"
 #include "scheduler/worker_pool.hpp"
@@ -18,20 +18,25 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <numbers>
 #include <optional>
 #include <semaphore>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -130,7 +135,7 @@ void testIdentityAndSign() {
 
 void testGridModel() {
     // Spatially varying zeros are interpolated bilinearly: exact for planes.
-    const std::array<GridSurface, 2> surfaces{{{"egm", "EGM2008", false}, {"mllw", "S57:12", true}}};
+    const std::array<GridSurface, 2> surfaces{{{"EGM2008", false}, {"S57:12", true}}};
     const auto ramp = datumModel({separationGrid("ramp", {-1, -1, 1, 1}, 5, 5, surfaces,
         [](std::size_t s, double longitude, double latitude) {
             return s == 0 ? 0.5 + longitude : -1 + 0.5 * latitude;
@@ -173,7 +178,7 @@ void testGridModel() {
                 forward.identity() == backward.identity() && alpha.identity() != forward.identity(),
             "Overlapping grids must resolve in name order whatever order they were supplied in");
 
-    // The identity changes with any node, even under the same name and version.
+    // The identity changes with any node, even under the same name.
     require(constantModel(VerticalDatum::egm2008(), mllw(), 2).identity() ==
                     constantModel(VerticalDatum::egm2008(), mllw(), 2).identity() &&
                 constantModel(VerticalDatum::egm2008(), mllw(), 2).identity() !=
@@ -183,73 +188,43 @@ void testGridModel() {
 
     const auto valid = separationGrid("valid", {-1, -1, 1, 1}, 2, 2, surfaces,
                                       [](std::size_t, double, double) { return 0.5; });
-    const auto edited = [&](std::string_view from, std::string_view to) {
-        auto text = valid;
-        const auto position = text.find(from);
-        require(position != std::string::npos, "Malformed grid fixture is out of date");
-        return text.replace(position, from.size(), to);
+    const auto edited = [&](auto edit) {
+        auto grid = valid;
+        edit(grid);
+        return grid;
     };
-    const std::vector<std::string> malformed{
-        edited("BBN-VERTICAL-SEPARATION-GRID 1", "BBN-VERTICAL-SEPARATION-GRID 2"),
-        edited("rows 2\n", ""),
-        edited("west -1", "west 2"),
-        edited("surface egm EGM2008", "surface egm unknown:survey"),
-        edited("surface egm EGM2008", "surface egm NAVD88"),
-        edited("surface mllw S57:12", "surface mllw EGM2008"),
-        edited("0.5 0.050000000000000003 0.5 0.050000000000000003\n", "0.5 0.05 0.5\n"),
-        edited("0.5 0.050000000000000003 0.5 0.050000000000000003\n", "150 0.05 0.5 0.05\n"),
-        edited("0.5 0.050000000000000003 0.5 0.050000000000000003\n", ""),
-        edited("0.5 0.050000000000000003 0.5 0.050000000000000003\n", "0.5 0.05 0.5 0.05\n0.5 0.05 0.5 0.05\n"),
-        edited("0.5 0.050000000000000003 0.5 0.050000000000000003\n", "0.5m 0.05 0.5 0.05\n"),
+    using Grid = chart::SeparationGrid;
+    const std::vector<std::pair<std::string, Grid>> invalid{
+        {"no name", edited([](Grid& g) { g.name.clear(); })},
+        {"unknown pivot", edited([](Grid& g) { g.pivot = VerticalDatum::unknown("survey"); })},
+        {"reversed extent", edited([](Grid& g) { g.west = 2; })},
+        {"one row", edited([](Grid& g) { g.rows = 1; })},
+        {"no surfaces", edited([](Grid& g) { g.surfaces.clear(); })},
+        {"unknown datum", edited([](Grid& g) { g.surfaces[0].datum = VerticalDatum::unknown("survey"); })},
+        {"pivot as a surface", edited([](Grid& g) { g.surfaces[0].datum = VerticalDatum::navd88(); })},
+        {"repeated datum", edited([](Grid& g) { g.surfaces[1].datum = VerticalDatum::egm2008(); })},
+        {"missing node", edited([](Grid& g) { g.surfaces[0].zero.pop_back(); })},
+        {"missing uncertainty", edited([](Grid& g) { g.surfaces[1].uncertainty.pop_back(); })},
+        {"extra node", edited([](Grid& g) { g.surfaces[0].zero.push_back(0.5F); })},
+        {"implausible zero", edited([](Grid& g) { g.surfaces[0].zero[1] = 150; })},
+        {"negative uncertainty", edited([](Grid& g) { g.surfaces[1].uncertainty[2] = -0.05F; })},
     };
-    for (const auto& text : malformed) {
+    for (const auto& [what, grid] : invalid) {
         bool rejected = false;
         try {
-            (void)datumModel({text});
-        } catch (const std::runtime_error&) {
+            (void)datumModel({grid});
+        } catch (const std::invalid_argument&) {
             rejected = true;
         }
-        require(rejected, "A malformed separation grid was accepted:\n" + text.substr(0, 400));
+        require(rejected, "A separation grid with " + what + " was accepted");
     }
     bool repeated = false;
     try {
         (void)datumModel({valid, valid});
-    } catch (const std::runtime_error&) {
+    } catch (const std::invalid_argument&) {
         repeated = true;
     }
     require(repeated, "A repeated grid must be rejected");
-}
-
-// The built-in NOAA VDatum grids against CO-OPS published station datums
-// (MLLW relative to NAVD88, tidal epoch 1983-2001). Woods Hole lies where
-// tidal ranges change quickly over a few kilometres; its larger tolerance is
-// a documented limitation of the grid spacing.
-void testStandardModelAgainstStations() {
-    struct Station {
-        const char* name;
-        double longitude, latitude, mllwZero, tolerance;
-    };
-    constexpr std::array stations{
-        Station{"8443970 Boston", -71.05028, 42.35389, -1.678, 0.05},
-        Station{"8518750 The Battery", -74.01417, 40.700554, -0.846, 0.05},
-        Station{"8531680 Sandy Hook", -74.0094, 40.4669, -0.858, 0.05},
-        Station{"8516945 Kings Point", -73.7649, 40.8103, -1.282, 0.05},
-        Station{"8510560 Montauk", -71.95944, 41.048332, -0.478, 0.05},
-        Station{"8447930 Woods Hole", -70.67111, 41.523613, -0.415, 0.15},
-    };
-    const auto& model = chart::VerticalDatumModel::standard();
-    require(model.regions().size() == 3 && model.identity() != "none", "The built-in datum grids are missing");
-    for (const auto& station : stations) {
-        const auto separation = model.separation(mllw(), VerticalDatum::navd88(), station.longitude, station.latitude);
-        require(separation && near(separation->meters, station.mllwZero, station.tolerance),
-                std::string("The built-in MLLW to NAVD 88 separation disagrees with CO-OPS at ") + station.name +
-                    (separation ? ": " + std::to_string(separation->meters) : ": none"));
-    }
-    require(model.separation(VerticalDatum::egm2008(), mllw(), -73.9, 40.3).has_value(),
-            "The built-in grids must relate ETOPO's EGM2008 heights to MLLW in New York Bight");
-    require(!model.separation(VerticalDatum::egm2008(), mllw(), -122.42, 37.81) &&
-                !model.separation(mllw(), VerticalDatum::navd88(), -80.13, 25.77),
-            "Outside the built-in regions there must be no separation, not a universal offset");
 }
 
 // --- Normalization in the mesh ----------------------------------------------
@@ -301,7 +276,7 @@ void testConstantSeparations(const std::filesystem::path& cache) {
 
 // A separation with a sharp 4 m peak, on a grid as fine as the mesh.
 chart::VerticalDatumModel peakModel() {
-    const std::array<GridSurface, 2> surfaces{{{"egm", "EGM2008", false}, {"mllw", "S57:12", true}}};
+    const std::array<GridSurface, 2> surfaces{{{"EGM2008", false}, {"S57:12", true}}};
     return datumModel({separationGrid("peak", {-0.003, -0.003, 0.003, 0.003}, 61, 61, surfaces,
         [](std::size_t s, double longitude, double latitude) {
             const bool peak = std::abs(longitude) < 1e-9 && std::abs(latitude) < 1e-9;
@@ -449,7 +424,7 @@ void testObservationDatums(const std::filesystem::path& cache) {
 
 // Separations that vary across a tile edge leave both tiles in agreement.
 void testSharedEdges(const std::filesystem::path& cache) {
-    const std::array<GridSurface, 2> surfaces{{{"egm", "EGM2008", false}, {"mllw", "S57:12", true}}};
+    const std::array<GridSurface, 2> surfaces{{{"EGM2008", false}, {"S57:12", true}}};
     const auto model = datumModel({separationGrid("slope", {-0.01, -0.01, 0.01, 0.01}, 5, 5, surfaces,
         [](std::size_t s, double longitude, double latitude) {
             return s == 0 ? 0.3 + 100 * longitude + 50 * latitude : 0.25;
@@ -484,7 +459,7 @@ void testOrderIndependence(const std::filesystem::path& cache) {
     writeElevationFixture(regional, tile, [](double x, double y) {
         return static_cast<float>(x / 20 + y / 40 - 3);
     });
-    const std::array<GridSurface, 2> surfaces{{{"egm", "EGM2008", false}, {"mllw", "S57:12", true}}};
+    const std::array<GridSurface, 2> surfaces{{{"EGM2008", false}, {"S57:12", true}}};
     const std::array observations{chart::ReliefObservationSource{mllw(), "A"},
                                   chart::ReliefObservationSource{lowestAstronomicalTide(), "B"}};
     const std::array reversed{observations[1], observations[0]};
@@ -492,7 +467,7 @@ void testOrderIndependence(const std::filesystem::path& cache) {
     const auto combined = datumModel({separationGrid("order", {-1, -1, 1, 1}, 3, 3, surfaces,
         [](std::size_t s, double, double) { return s == 0 ? 0.4 : -0.6; }),
         separationGrid("tide", {-1, -1, 1, 1}, 3, 3,
-                       std::array<GridSurface, 2>{{{"lat", "S57:23", true}, {"mllw", "S57:12", true}}},
+                       std::array<GridSurface, 2>{{{"S57:23", true}, {"S57:12", true}}},
                        [](std::size_t s, double, double) { return s == 0 ? -0.9 : -0.6; })});
     using Control = chart::ReliefControl;
     std::vector<Control> controls{{{-105.25, -55.75}, -3.25F, chart::ReliefControlKind::depth, 0},
@@ -586,6 +561,176 @@ void testCacheIdentity() {
             "A source without a stable identity must not be cached");
 }
 
+// --- On-demand VDatum -----------------------------------------------------------
+
+// A stand-in for NOAA VDatum. MLLW's zero rises northward and is undefined
+// (-999999) on "land" west of 74.5° W; EGM2008's rises eastward. The
+// Chesapeake/Delaware region refuses every point, so its nodes fall back to
+// the contiguous region.
+struct FakeVdatum {
+    std::vector<std::string> urls;
+    std::mutex mutex;
+    bool unreachable{};
+    std::chrono::milliseconds delay{};
+    std::atomic<int> inFlight{};
+    std::atomic<int> peak{};
+
+    static double mllwZero(double latitude) { return -0.8 + 0.5 * (latitude - 40.5); }
+    static double egm2008Zero(double longitude) { return -32.0 + 0.2 * (longitude + 74.0); }
+
+    static std::string answer(double zero, const char* uncertainty) {
+        return R"({"region":"CONTIGUOUS","t_z":")" + std::to_string(zero) + R"(","uncertainty":")" + uncertainty +
+               R"("})";
+    }
+
+    std::string operator()(const std::string& url) {
+        {
+            const std::lock_guard lock(mutex);
+            urls.push_back(url);
+        }
+        const int now = ++inFlight;
+        for (int seen = peak; now > seen && !peak.compare_exchange_weak(seen, now);) {}
+        std::this_thread::sleep_for(delay);
+        --inFlight;
+        if (unreachable) throw std::runtime_error("VDatum is unreachable");
+        const auto value = [&](const std::string& name) {
+            auto start = url.find('?' + name + '=');
+            if (start == std::string::npos) start = url.find('&' + name + '=');
+            require(start != std::string::npos, "A VDatum request lacks " + name);
+            const auto from = start + name.size() + 2;
+            return url.substr(from, url.find('&', from) - from);
+        };
+        if (value("region") == "chesapeak_delaware") return R"({"errorCode":412,"message":"Uncaught error"})";
+        require(url.starts_with("https://vdatum.noaa.gov/vdatumweb/api/convert?") && value("region") == "contiguous" &&
+                    value("t_v_frame") == "NAVD88" && value("t_h_frame") == "NAD83_2011" && value("s_z") == "0",
+                "A VDatum request named the wrong region or target: " + url);
+        const double longitude = std::stod(value("s_x")), latitude = std::stod(value("s_y"));
+        if (value("s_v_frame") == "EGM2008") {
+            require(value("s_h_frame") == "WGS84_G1674" && value("s_v_geoid") == "egm2008",
+                    "An EGM2008 request named the wrong frame: " + url);
+            return answer(egm2008Zero(longitude), "NaN");
+        }
+        require(value("s_v_frame") == "MLLW" && value("s_h_frame") == "NAD83_2011",
+                "A tidal request named the wrong frame: " + url);
+        return longitude < -74.5 ? answer(-999999, "") : answer(mllwZero(latitude), "0.07");
+    }
+
+    chart::VdatumTransport transport() {
+        return [this](const std::string& url, std::stop_token) { return (*this)(url); };
+    }
+
+    std::size_t count(std::string_view part) const {
+        return static_cast<std::size_t>(
+            std::ranges::count_if(urls, [&](const std::string& url) { return url.find(part) != std::string::npos; }));
+    }
+};
+
+void testVdatumLattice() {
+    const auto harbour = chart::vdatumLattice(14, -74.02, 40.55, -73.98, 40.62, true);
+    require(harbour.step == 1 && harbour.west == -2369 && harbour.east == -2367 && harbour.south == 1297 &&
+                harbour.north == 1300 && harbour.tidal,
+            "A harbour tile's VDatum lattice does not enclose it at 1/32 degree");
+    for (const auto& [zoom, step] : {std::pair{13, 1}, std::pair{12, 2}, std::pair{11, 4}, std::pair{10, 8},
+                                     std::pair{9, 16}, std::pair{5, 16}}) {
+        require(chart::vdatumLattice(zoom, -74.0, 40.0, -73.9, 40.1, false).step == step,
+                "The VDatum node spacing does not follow the zoom");
+    }
+    const auto point = chart::vdatumLattice(11, -74.0, 40.5, -74.0, 40.5, false);
+    require(point.east == point.west + point.step && point.north == point.south + point.step,
+            "A lattice needs two nodes along each axis");
+    require(chart::VdatumSeparations::covers(harbour) &&
+                !chart::VdatumSeparations::covers(chart::vdatumLattice(10, -10, 40, -9, 41, true)) &&
+                !chart::VdatumSeparations::covers(chart::vdatumLattice(10, -158.2, 21.2, -157.6, 21.6, true)),
+            "VDatum coverage must follow the regions its API serves");
+}
+
+void testVdatumAnswers(const std::filesystem::path& directory) {
+    FakeVdatum vdatum;
+    vdatum.delay = std::chrono::milliseconds(2);
+    constexpr unsigned requests = 3;
+    chart::VdatumSeparations separations(directory, requests, vdatum.transport());
+    // 1/16 degree over the lower Hudson: 7 x 6 MLLW nodes, the western four
+    // columns inside the Chesapeake/Delaware box, two of them on "land";
+    // EGM2008 on 3 x 3 nodes, four inside that box.
+    const auto lattice = chart::vdatumLattice(12, -74.62, 40.40, -74.30, 40.65, true);
+    const auto requestsBefore = chart::relief_profile::snapshot().counters[static_cast<std::size_t>(
+        chart::relief_profile::Counter::vdatumRequests)];
+    const auto model = separations.fetch(lattice, {});
+    require(chart::relief_profile::snapshot().counters[static_cast<std::size_t>(
+                chart::relief_profile::Counter::vdatumRequests)] - requestsBefore == vdatum.urls.size(),
+            "The relief profile did not count VDatum requests");
+    require(vdatum.count("region=contiguous") == 42 + 9 && vdatum.count("region=chesapeak_delaware") == 24 + 4 &&
+                vdatum.count("s_v_frame=MLLW") == 42 + 24,
+            "VDatum was not asked once per node, in the region that answers: " + std::to_string(vdatum.urls.size()));
+    require(vdatum.peak > 1 && vdatum.peak <= static_cast<int>(requests),
+            "VDatum queries were not kept in flight up to the limit: " + std::to_string(vdatum.peak));
+    for (const auto& [longitude, latitude] : {std::pair{-74.3125, 40.5}, std::pair{-74.33, 40.61}}) {
+        const auto separation = model.separation(VerticalDatum::egm2008(), mllw(), longitude, latitude);
+        require(separation && !separation->continued &&
+                    near(separation->meters,
+                         FakeVdatum::egm2008Zero(longitude) - FakeVdatum::mllwZero(latitude), 2e-4),
+                "A VDatum separation was not interpolated from the answered zeros");
+    }
+    const auto navd = model.separation(VerticalDatum::navd88(), mllw(), -74.3125, 40.5);
+    require(navd && near(navd->meters, -FakeVdatum::mllwZero(40.5), 1e-4) && near(navd->uncertainty, 0.07, 1e-4),
+            "NAVD 88, VDatum's pivot here, was not related to MLLW");
+    const auto land = model.separation(VerticalDatum::navd88(), mllw(), -74.62, 40.5);
+    require(land && land->continued, "MLLW was not carried over nodes VDatum leaves undefined on land");
+
+    const auto asked = vdatum.urls.size();
+    require(separations.fetch(lattice, {}).identity() == model.identity() && vdatum.urls.size() == asked,
+            "A node VDatum has answered was asked again");
+    FakeVdatum unused;
+    chart::VdatumSeparations reopened(directory, requests, unused.transport());
+    const auto stored = reopened.stored(lattice);
+    require(stored && stored->identity() == model.identity() && unused.urls.empty(),
+            "Recorded VDatum answers were not reused by a new session");
+    require(!reopened.stored(chart::vdatumLattice(12, -74.0, 40.7, -73.8, 40.9, true)),
+            "A lattice with unasked nodes was taken as complete");
+    const auto geodetic = reopened.stored(chart::vdatumLattice(12, -74.62, 40.40, -74.30, 40.65, false));
+    require(geodetic && geodetic->separation(VerticalDatum::navd88(), VerticalDatum::egm2008(), -74.4, 40.5) &&
+                !geodetic->separation(mllw(), VerticalDatum::egm2008(), -74.4, 40.5),
+            "A tile without charts must relate only NAVD 88 and EGM2008");
+
+    // A harbour lattice wholly on "land" grows until it meets water two rings
+    // out; one farther inland than three rings stays without MLLW.
+    const auto inland = reopened.fetch(chart::vdatumLattice(14, -74.60, 40.49, -74.57, 40.51, true), {});
+    const auto carried = inland.separation(VerticalDatum::navd88(), mllw(), -74.58, 40.5);
+    require(carried && carried->continued && near(carried->meters, -FakeVdatum::mllwZero(40.5), 0.05),
+            "A lattice without water did not take MLLW from the nearest water");
+    require(!reopened.fetch(chart::vdatumLattice(14, -74.95, 40.49, -74.92, 40.51, true), {})
+                 .separation(VerticalDatum::navd88(), mllw(), -74.93, 40.5),
+            "MLLW was carried farther inland than the lattice may grow");
+    unused.urls.clear();
+
+    const auto outside = chart::vdatumLattice(10, -10, 40, -9, 41, true);
+    require(!reopened.fetch(outside, {}).separation(VerticalDatum::egm2008(), mllw(), -9.5, 40.5) &&
+                unused.urls.empty(),
+            "VDatum was asked about a place outside its regions");
+
+    FakeVdatum down;
+    down.unreachable = true;
+    chart::VdatumSeparations failing(directory / "failing", requests, down.transport());
+    bool threw = false;
+    try {
+        (void)failing.fetch(lattice, {});
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    require(threw && !failing.stored(lattice), "An unreachable VDatum was recorded as an answer");
+    chart::VdatumSeparations malformed(directory / "malformed", requests,
+                                        [](const std::string&, std::stop_token) {
+        return std::string(R"({"region":"CONTIGUOUS"})");
+    });
+    threw = false;
+    try {
+        (void)malformed.fetch(lattice, {});
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    require(threw && !malformed.stored(lattice), "An answer without a height was recorded");
+}
+
 // --- The loader ---------------------------------------------------------------
 
 constexpr int fixtureZoom = 10;
@@ -636,14 +781,11 @@ void testLoader(const std::filesystem::path& cache) {
     }
     const auto modelA = std::make_shared<const chart::VerticalDatumModel>(
         constantModel(VerticalDatum::navd88(), VerticalDatum::egm2008(), 0.5, {-75, 35, -65, 45}, "test"));
-    // Same grid name and version, one changed value: a new identity.
-    const auto modelB = std::make_shared<const chart::VerticalDatumModel>(
-        constantModel(VerticalDatum::navd88(), VerticalDatum::egm2008(), 0.51, {-75, 35, -65, 45}, "test"));
 
     chart::WorkerPool pool(2);
     {
         std::counting_semaphore<1024> available{0};
-        chart::ReliefLoader loader(pool, cache, true, true, 0, [&] { available.release(); }, modelA);
+        chart::ReliefLoader loader(pool, cache, true, true, 0, [&] { available.release(); }, {modelA});
         auto run = collect(loader, available);
         require(run.last.meshes.size() == 2 && run.last.datum.text() == "Relief datum EGM2008",
                 "The ETOPO fixture did not produce relief in its EGM2008 frame");
@@ -666,45 +808,17 @@ void testLoader(const std::filesystem::path& cache) {
                     counter(Counter::datumNormalized) == normalized && counter(Counter::datumIdentity) == identity &&
                     counter(Counter::rasterSamples) == samples,
                 "An unchanged viewport renormalized or rebuilt its relief");
-
-        // A new model supersedes every mesh at once: none built with the old
-        // model is shown again, and each tile rebuilds.
-        loader.setDatumModel(modelB);
-        const auto withdrawn = loader.take();
-        require(withdrawn.has_value(), "A datum model change did not update the visible relief");
-        requireModel(*withdrawn, *modelB, "Meshes built with a superseded datum model stayed visible");
-        if (withdrawn->ready) run = {{*withdrawn}, *withdrawn};
-        else run = collect(loader, available);
-        for (const auto& update : run.updates) requireModel(update, *modelB, "A superseded model's mesh was published");
-        require(run.last.meshes.size() == 2 && counter(Counter::meshesBuilt) == built + 2,
-                "A datum model change did not rebuild the visible relief");
     }
     {
-        // A new session with the first model reuses its stored meshes...
+        // A new session with the same model reuses its stored meshes.
         const auto built = counter(Counter::meshesBuilt), hits = counter(Counter::meshCacheHits);
         std::counting_semaphore<1024> available{0};
-        chart::ReliefLoader loader(pool, cache, true, true, 0, [&] { available.release(); }, modelA);
+        chart::ReliefLoader loader(pool, cache, true, true, 0, [&] { available.release(); }, {modelA});
         const auto run = collect(loader, available);
         requireModel(run.last, *modelA, "A stored mesh from another model was reused");
         require(run.last.meshes.size() == 2 && counter(Counter::meshesBuilt) == built &&
                     counter(Counter::meshCacheHits) == hits + 2,
                 "Stored meshes from an identical model were not reused");
-    }
-    {
-        // ...and a model changed while work is in flight never publishes the old one.
-        const auto fresh = cache / "fresh";
-        for (const auto tile : {chart::ReliefTile{fixtureZoom, 309, 378}, chart::ReliefTile{fixtureZoom, 310, 378}}) {
-            writeReliefTile(fresh, tile);
-        }
-        std::counting_semaphore<1024> available{0};
-        chart::ReliefLoader loader(pool, fresh, true, true, 0, [&] { available.release(); }, modelA);
-        bool switched = false;
-        const auto run = collect(loader, available, [&] {
-            loader.setDatumModel(modelB);
-            switched = true;
-        });
-        require(switched && run.last.meshes.size() == 2, "The superseded preparation did not finish");
-        for (const auto& update : run.updates) requireModel(update, *modelB, "Superseded work published a mesh");
     }
     {
         // ETOPO without EGM2008 metadata has no known datum: no relief, and
@@ -714,13 +828,76 @@ void testLoader(const std::filesystem::path& cache) {
             writeReliefTile(unverified, tile, false, 0, {}, false);
         }
         std::counting_semaphore<1024> available{0};
-        chart::ReliefLoader loader(pool, unverified, true, true, 0, [&] { available.release(); }, modelA);
+        chart::ReliefLoader loader(pool, unverified, true, true, 0, [&] { available.release(); }, {modelA});
         const auto run = collect(loader, available);
         require(run.last.meshes.empty() && run.last.datum.omitted == 2 &&
                     run.last.datum.text() ==
                         "Relief datum EGM2008; elevation omitted where no datum model applies (2 tiles)" &&
                     run.last.datum.unavailable == std::vector<std::string>{"ETOPO 2022"},
                 "ETOPO without documented EGM2008 heights was not left out with a status: " +
+                    run.last.datum.text());
+    }
+}
+
+// Without charts a tile's frame is EGM2008: VDatum is asked for EGM2008
+// alone, once per node, and its answers serve later sessions offline.
+void testVdatumLoader(const std::filesystem::path& cache) {
+    using Counter = chart::relief_profile::Counter;
+    const auto writeTiles = [](const std::filesystem::path& root) {
+        for (const auto tile : {chart::ReliefTile{fixtureZoom, 309, 378}, chart::ReliefTile{fixtureZoom, 310, 378}}) {
+            writeReliefTile(root, tile);
+            const auto dem = root / "relief-v1" / "3dep" / std::to_string(tile.zoom) / std::to_string(tile.x) /
+                             (std::to_string(tile.y) + ".tif");
+            writeReliefTile(root, tile, false, 0, dem, false);
+            std::ofstream(dem.string() + ".vdatum") << R"({"features":[{"attributes":{"VerticalDatum":"NAVD 88"}}]})";
+        }
+    };
+    writeTiles(cache);
+    chart::WorkerPool pool(2);
+    std::string model;
+    {
+        FakeVdatum vdatum;
+        std::counting_semaphore<1024> available{0};
+        chart::ReliefLoader loader(pool, cache, false, true, 0, [&] { available.release(); },
+                                   {{}, vdatum.transport()});
+        const auto run = collect(loader, available);
+        require(run.last.meshes.size() == 2 && run.last.datum.text() == "Relief datum EGM2008",
+                "Relief with VDatum on demand did not finish in its EGM2008 frame: " + run.last.datum.text());
+        for (const auto& [id, mesh] : run.last.meshes) {
+            (void)id;
+            require(mesh->frame == "EGM2008" && mesh->model != "none" &&
+                        provenance(*mesh, "USGS 3DEP").status == chart::DatumStatus::transformed,
+                    "3DEP was not moved into EGM2008 with VDatum's answers");
+        }
+        model = run.last.meshes.front().second->model;
+        require(!vdatum.urls.empty() && vdatum.count("s_v_frame=MLLW") == 0 &&
+                    vdatum.urls.size() == std::set(vdatum.urls.begin(), vdatum.urls.end()).size(),
+                "A tile without charts asked VDatum for MLLW, or asked a node twice");
+    }
+    {
+        FakeVdatum unused;
+        const auto hits = counter(Counter::meshCacheHits);
+        std::counting_semaphore<1024> available{0};
+        chart::ReliefLoader loader(pool, cache, true, true, 0, [&] { available.release(); },
+                                   {{}, unused.transport()});
+        const auto run = collect(loader, available);
+        require(unused.urls.empty() && run.last.meshes.size() == 2 && run.last.meshes.front().second->model == model &&
+                    counter(Counter::meshCacheHits) == hits + 2,
+                "An offline session did not reuse VDatum's recorded answers and the meshes built with them");
+    }
+    {
+        // Offline, with no recorded answers: 3DEP is left out, and the status says so.
+        const auto fresh = cache / "fresh";
+        writeTiles(fresh);
+        FakeVdatum unused;
+        std::counting_semaphore<1024> available{0};
+        chart::ReliefLoader loader(pool, fresh, true, true, 0, [&] { available.release(); },
+                                   {{}, unused.transport()});
+        const auto run = collect(loader, available);
+        require(unused.urls.empty() && run.last.datum.unavailable == std::vector<std::string>{"USGS 3DEP"} &&
+                    run.last.datum.text() ==
+                        "Relief datum EGM2008; elevation omitted where no datum model applies (2 tiles)",
+                "Offline relief without VDatum answers did not leave 3DEP out with a status: " +
                     run.last.datum.text());
     }
 }
@@ -936,10 +1113,11 @@ int main() {
         auto temporary = (std::filesystem::temp_directory_path() / "chart-relief-datum-test-XXXXXX").string();
         if (!mkdtemp(temporary.data())) throw std::runtime_error("Cannot create the relief datum test cache");
         cache = temporary;
-        const std::array<std::pair<const char*, std::function<void()>>, 14> tests{{
+        const std::array<std::pair<const char*, std::function<void()>>, 16> tests{{
             {"identity and sign", testIdentityAndSign},
             {"separation grids", testGridModel},
-            {"built-in grids against CO-OPS stations", testStandardModelAgainstStations},
+            {"VDatum lattice", testVdatumLattice},
+            {"VDatum answers, regions and records", [&] { testVdatumAnswers(cache / "vdatum"); }},
             {"constant separations", [&] { testConstantSeparations(cache); }},
             {"varying separation before fusion", [&] { testVaryingSeparationBeforeFusion(cache); }},
             {"unknown datum, missing grid, outside model", [&] { testUnavailableDatums(cache); }},
@@ -948,7 +1126,8 @@ int main() {
             {"order independence", [&] { testOrderIndependence(cache); }},
             {"cache identity", testCacheIdentity},
             {"3DEP catalogue responses", testUsgsCatalogue},
-            {"loader model changes, warm reuse, superseded work", [&] { testLoader(cache / "loader"); }},
+            {"loader warm reuse and unverified ETOPO", [&] { testLoader(cache / "loader"); }},
+            {"loader with VDatum on demand", [&] { testVdatumLoader(cache / "vdatum-loader"); }},
             {"unchanged view skips the source registry", [&] { testSourceScans(cache / "scans"); }},
             {"S-57 sounding datums", testEncSoundingDatums},
         }};

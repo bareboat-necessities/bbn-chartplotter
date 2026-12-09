@@ -37,6 +37,7 @@ enum class Stage : std::uint8_t {
     meshFinish,     // Triangulation, normals and presentation.
     meshCacheWrite,
     viewportUpdate, // ReliefLoader::requestViewport on the interaction thread.
+    datumFetch,     // Waiting for NOAA VDatum to answer a tile's missing nodes.
     count
 };
 
@@ -57,6 +58,7 @@ enum class Counter : std::uint8_t {
     datumUnavailable,  // Sources or observations kept out of fusion.
     sourceScans,       // ENC relief sources visited while updating the viewport.
     viewportUpdates,
+    vdatumRequests,    // Queries sent to NOAA VDatum.
     count
 };
 

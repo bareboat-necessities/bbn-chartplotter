@@ -5,10 +5,8 @@
 #pragma once
 
 #include <compare>
-#include <cstdint>
 #include <memory>
 #include <optional>
-#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -51,23 +49,38 @@ struct DatumSeparation {
     bool continued{};
 };
 
+// The zeros of vertical datums at the nodes of a regular geographic grid,
+// as heights in the grid's pivot datum. Nodes run west to east within a row
+// and rows run north to south.
+struct SeparationGrid {
+    struct Surface {
+        VerticalDatum datum;
+        // A tidal surface is carried over the nodes outside its model.
+        bool tidal{};
+        std::vector<float> zero;        // NaN outside the surface's model.
+        std::vector<float> uncertainty; // One standard deviation; NaN when unstated.
+    };
+
+    std::string name;
+    VerticalDatum pivot;
+    double west{}, south{}, east{}, north{};
+    int columns{}, rows{};
+    std::vector<Surface> surfaces;
+};
+
 // Regional grids that give the zero of each datum as a height in one pivot
 // datum. Two datums are related only inside a grid that holds both; no
 // constant offset stands in for a missing grid.
 class VerticalDatumModel {
 public:
     VerticalDatumModel();
+    // Throws std::invalid_argument for an invalid grid or a repeated name.
+    explicit VerticalDatumModel(std::vector<SeparationGrid> grids);
     ~VerticalDatumModel();
     VerticalDatumModel(const VerticalDatumModel&);
     VerticalDatumModel& operator=(const VerticalDatumModel&);
     VerticalDatumModel(VerticalDatumModel&&) noexcept;
     VerticalDatumModel& operator=(VerticalDatumModel&&) noexcept;
-
-    // Reads BBN-VERTICAL-SEPARATION-GRID text.
-    // Throws std::runtime_error for malformed or repeated grids.
-    [[nodiscard]] static VerticalDatumModel parse(std::span<const std::string_view> grids);
-    // The NOAA VDatum grids built into the chartplotter.
-    [[nodiscard]] static const VerticalDatumModel& standard();
 
     // nullopt when no grid relates the datums at this geographic position.
     // Equal datums are related everywhere with a zero separation.
@@ -76,22 +89,9 @@ public:
     // Whether some grid holds both datums and overlaps the geographic box.
     [[nodiscard]] bool relates(const VerticalDatum& from, const VerticalDatum& to, double west, double south,
                                double east, double north) const;
-    // Names every grid, its model version and a digest of its contents.
-    // Caches built with one model are never reused with another.
+    // Names every grid with a digest of its contents. Caches built with one
+    // model are never reused with another.
     [[nodiscard]] const std::string& identity() const { return identity_; }
-
-    struct Region {
-        std::string name;
-        std::string title;
-        std::string model;
-        std::string version;
-        std::string pivot;
-        double west{}, south{}, east{}, north{};
-        int columns{}, rows{};
-        std::vector<std::string> datums;
-        std::size_t continuedNodes{};
-    };
-    [[nodiscard]] std::vector<Region> regions() const;
 
 private:
     struct Grid;
