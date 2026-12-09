@@ -88,12 +88,19 @@ public:
         // that a detailed shoreline spreads over many cells. A segment is
         // listed in the cells it passes through, not its bounding box; a
         // grid whose lists would exceed the budget is made coarser, down to
-        // 16 x 16. Past that, one cell lists each segment once and a query
-        // scans them all, as GEOS does.
+        // 16 x 16. Past that there are no lists, and a query scans every
+        // segment, as GEOS does.
         constexpr int minSide = 16, maxSide = 1024;
         constexpr std::size_t maxEntries = std::size_t{16} << 20;
+        scanAll_ = false;
         int side = std::clamp(static_cast<int>(std::sqrt(static_cast<double>(segments_.size()))), minSide, maxSide);
-        for (;; side = side > minSide ? std::max(minSide, side / 2) : 1) {
+        for (;; side = side > minSide ? std::max(minSide, side / 2) : 0) {
+            if (side == 0) {
+                scanAll_ = true;
+                start_.clear();
+                items_.clear();
+                return;
+            }
             const double span = std::max({extent.east - extent.west, extent.north - extent.south, 1e-9});
             cell_ = span / side;
             columns_ = std::clamp(static_cast<int>(std::ceil((extent.east - extent.west) / cell_)), 1, side);
@@ -104,9 +111,9 @@ public:
             std::size_t entries = 0;
             for (const auto& segment : segments_) {
                 visit(segment, [&](std::size_t cell) { ++start_[cell + 1]; ++entries; });
-                if (side > 1 && entries > maxEntries) break;
+                if (entries > maxEntries) break;
             }
-            if (side > 1 && entries > maxEntries) continue;
+            if (entries > maxEntries) continue;
             for (std::size_t i = 1; i < start_.size(); ++i) start_[i] += start_[i - 1];
             break;
         }
@@ -122,6 +129,11 @@ public:
     // closer segment can lie beyond them.
     [[nodiscard]] double distance(Point point, double limit) const {
         if (segments_.empty()) return limit;
+        if (scanAll_) {
+            double best = limit;
+            for (const auto& segment : segments_) best = std::min(best, segmentDistance(point, segment));
+            return best;
+        }
         const auto [c0, c1] = range(point.x - limit, point.x + limit, extent_.west, columns_);
         const auto [r0, r1] = range(point.y - limit, point.y + limit, extent_.south, rows_);
         double best = limit;
@@ -202,6 +214,7 @@ private:
     Bounds extent_;
     double cell_{1};
     int columns_{1}, rows_{1};
+    bool scanAll_{};
 };
 
 } // namespace
