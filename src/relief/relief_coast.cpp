@@ -87,20 +87,28 @@ public:
         // About one cell per segment along each axis of a square grid, so
         // that a detailed shoreline spreads over many cells. A segment is
         // listed in the cells it passes through, not its bounding box; a
-        // grid whose lists would exceed the budget is made coarser.
+        // grid whose lists would exceed the budget is made coarser, down to
+        // 16 x 16. Past that, one cell lists each segment once and a query
+        // scans them all, as GEOS does.
         constexpr int minSide = 16, maxSide = 1024;
         constexpr std::size_t maxEntries = std::size_t{16} << 20;
         int side = std::clamp(static_cast<int>(std::sqrt(static_cast<double>(segments_.size()))), minSide, maxSide);
-        for (;; side = std::max(minSide, side / 2)) {
+        for (;; side = side > minSide ? std::max(minSide, side / 2) : 1) {
             const double span = std::max({extent.east - extent.west, extent.north - extent.south, 1e-9});
             cell_ = span / side;
             columns_ = std::clamp(static_cast<int>(std::ceil((extent.east - extent.west) / cell_)), 1, side);
             rows_ = std::clamp(static_cast<int>(std::ceil((extent.north - extent.south) / cell_)), 1, side);
             // Compressed rows: count, then fill each cell's list of segments.
+            // Counting stops once the budget is passed, so it cannot wrap.
             start_.assign(static_cast<std::size_t>(columns_) * rows_ + 1, 0);
-            for (const auto& segment : segments_) visit(segment, [&](std::size_t cell) { ++start_[cell + 1]; });
+            std::size_t entries = 0;
+            for (const auto& segment : segments_) {
+                visit(segment, [&](std::size_t cell) { ++start_[cell + 1]; ++entries; });
+                if (side > 1 && entries > maxEntries) break;
+            }
+            if (side > 1 && entries > maxEntries) continue;
             for (std::size_t i = 1; i < start_.size(); ++i) start_[i] += start_[i - 1];
-            if (start_.back() <= maxEntries || side == minSide) break;
+            break;
         }
         items_.resize(start_.back());
         auto next = start_;
