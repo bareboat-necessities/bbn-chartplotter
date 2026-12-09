@@ -6,6 +6,7 @@
 #include <map>
 #include <stdexcept>
 #include <tuple>
+#include <utility>
 
 namespace chart {
 namespace {
@@ -26,8 +27,39 @@ bool hasArea(Bounds bounds) {
     return bounds.east - bounds.west > edgeTolerance && bounds.north - bounds.south > edgeTolerance;
 }
 
-double area(Bounds bounds) {
-    return (bounds.east - bounds.west) * (bounds.north - bounds.south);
+// Area of the union of the footprints within a region, exact for any number
+// of footprints: a sweep across their west and east edges.
+double coveredArea(Bounds region, std::span<const Bounds> footprints) {
+    std::vector<Bounds> shared;
+    std::vector<double> edges;
+    for (const auto footprint : footprints) {
+        const auto part = intersection(region, footprint);
+        if (!hasArea(part)) continue;
+        shared.push_back(part);
+        edges.push_back(part.west);
+        edges.push_back(part.east);
+    }
+    std::ranges::sort(edges);
+    edges.erase(std::ranges::unique(edges).begin(), edges.end());
+    double total = 0;
+    std::vector<std::pair<double, double>> spans;
+    for (std::size_t edge = 1; edge < edges.size(); ++edge) {
+        const double west = edges[edge - 1];
+        const double east = edges[edge];
+        spans.clear();
+        for (const auto part : shared) {
+            if (part.west <= west && part.east >= east) spans.emplace_back(part.south, part.north);
+        }
+        std::ranges::sort(spans);
+        double covered = 0;
+        double top = -std::numeric_limits<double>::infinity();
+        for (const auto& [south, north] : spans) {
+            covered += std::max(0.0, north - std::max(south, top));
+            top = std::max(top, north);
+        }
+        total += covered * (east - west);
+    }
+    return total;
 }
 
 // Parts of the view no selected chart's rectangle covers yet.
@@ -47,18 +79,9 @@ public:
                 return hasArea(intersection(gap, footprint));
             })) continue;
             any = true;
-            // Gap pieces are disjoint; within one, the union is what subtraction removes.
-            Gaps remaining(gap);
-            remaining.subtract(footprints);
-            total += area(gap) - remaining.totalArea();
+            total += coveredArea(gap, footprints);
         }
         return any ? total : -1.0;
-    }
-
-    [[nodiscard]] double totalArea() const {
-        double total = 0;
-        for (const auto piece : pieces_) total += area(piece);
-        return total;
     }
 
     void subtract(std::span<const Bounds> footprints) {

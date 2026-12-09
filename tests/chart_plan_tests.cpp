@@ -453,6 +453,21 @@ void testMixedScaleCoverage(const fs::path& root) {
         {"US3BASEA", 3, {{0, 0, 10, 9}}}, {"US5WIDEA", 5, {{0, 9, 4, 10}, {4, 9, 8, 10}}}};
     expect(chart::selectCoverage(request, split).charts == Strings{"US3BASEA", "US5WIDEA"},
            "D: disjoint rectangles of one cell did not add up");
+    // A grid of 64 by 63 strips from one cell cuts the gap into more pieces
+    // than gap tracking keeps; the area the cell covers is still exact.
+    std::vector<chart::Bounds> grid;
+    for (int column = 1; column <= 64; ++column) {
+        const double west = column * 10.0 / 65 - 0.05;
+        grid.push_back({west, 9, west + 0.1, 10});
+    }
+    for (int row = 1; row <= 63; ++row) {
+        const double south = 9 + row / 64.0 - 0.0025;
+        grid.push_back({0, south, 10, south + 0.005});
+    }
+    const std::vector<chart::CoverageCandidate> gridded{
+        {"US3BASEA", 3, {{0, 0, 10, 9}}}, {"US5GRIDA", 5, grid}};
+    expect(chart::selectCoverage(request, gridded).charts == Strings{"US3BASEA", "US5GRIDA"},
+           "D: a cell of many rectangles was measured against merged gap pieces");
 
     // Tilt foreshortens gaps on screen: about 100 pixels flat, 50 at 60 degrees.
     const Catalog tilted(root / "tilt", {{"US3BASEB", {-0.3, -0.3, -0.1, 0.3}},
