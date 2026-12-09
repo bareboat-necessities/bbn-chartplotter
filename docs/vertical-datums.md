@@ -55,9 +55,12 @@ above the chart's zero becomes −8 m in the chart datum.
 
 Separations are interpolated bilinearly, and only from nodes where every
 contributing surface is defined. Every source is transformed at its own
-sample positions before interpolation, gradients, fusion, smoothing or the
-land and water classification. Soundings and other ENC controls are
-transformed one by one at their own positions.
+sample positions before interpolation, gradients, fusion or smoothing.
+Soundings and other ENC controls are transformed one by one at their own
+positions. Whether a regional or land-DEM sample counts as land or as seabed
+is decided by its sign in its own datum, which no transformation changes: a
+regional sample 0.5 m below its zero stays seabed where the chart's zero lies
+1.5 m lower, and is drawn at +1.0 m.
 
 ### Built-in grids
 

@@ -277,6 +277,26 @@ void testConstantSeparations(const std::filesystem::path& cache) {
                 "A source in the frame's datum must pass through unchanged");
     require(provenance(identity, "constant-regional").status == chart::DatumStatus::identity,
             "A source in the frame's datum must be recorded as identity");
+
+    // Land or water is judged in each source's own datum. A regional sample
+    // 0.5 m below its zero is seabed in charted water, even though the frame
+    // puts it 1 m above chart datum; a land DEM sample below its own zero is
+    // not taken as charted land.
+    const auto shallow = cache / "shallow-regional.tif";
+    writeElevationFixture(shallow, tile, [](double, double) { return -0.5F; });
+    const auto raise = constantModel(VerticalDatum::egm2008(), mllw(), 1.5);
+    const auto all = encodePolygon(polygon(std::array{
+        chart::Point{-250, -250}, chart::Point{250, -250}, chart::Point{250, 250}, chart::Point{-250, 250}}));
+    const std::array water{chart::ReliefSurfaceMask{{}, all}};
+    const std::array land{chart::ReliefSurfaceMask{all, {}}};
+    const std::array regional{raster(shallow, VerticalDatum::egm2008())};
+    const std::array dem{raster(shallow, VerticalDatum::egm2008(), Kind::landDem, true)};
+    const auto wet = chart::prepareReliefMesh(tile, {mllw(), &raise}, regional, 40, {}, {}, {}, water);
+    require(near(heightAt(wet, {30, 40}), 1.0, 1e-4) && near(physicalAt(wet, {30, 40}), 1.0, 1e-4),
+            "Seabed raised above chart datum by its transformation was dropped from charted water");
+    const auto dry = chart::prepareReliefMesh(tile, {mllw(), &raise}, dem, 40, {}, {}, {}, land);
+    require(near(heightAt(dry, {30, 40}), 0.0, 1e-4),
+            "A land DEM sample below its own zero was taken as charted land");
 }
 
 // A separation with a sharp 4 m peak, on a grid as fine as the mesh.

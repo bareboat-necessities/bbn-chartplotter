@@ -457,6 +457,10 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
     std::vector<float> surveyedLand(count, missing);
     std::vector<float> charted(count, missing);
     std::vector<std::uint8_t> withheldSeabed(count, 0);
+    // Whether a regional sample is above or below zero in its own datum,
+    // which keeps its land or water role whatever the transformation adds.
+    std::vector<std::int8_t> regionalSign(count, 0);
+    std::vector<std::int8_t> sourceSign;
     std::vector<const ReliefRaster*> regionalSource(modulate ? count : 0);
     std::vector<const ReliefRaster*> chartSource(modulate ? count : 0);
     std::size_t missingSurface = count;
@@ -488,6 +492,10 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
         auto elevations = harbor::sampleElevationRasters(input, webMercator, tile.west - halo * step,
             -(tile.north + halo * step), step, width, width);
         relief_profile::count(relief_profile::Counter::rasterSamples);
+        sourceSign.resize(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            sourceSign[i] = elevations[i] > 0 ? 1 : elevations[i] < 0 ? -1 : 0;
+        }
         // Express the samples in the frame before any comparison, fusion or
         // classification. The separation surface is bilinear on a grid of
         // kilometres, so evaluating it at the resampled positions matches
@@ -503,8 +511,9 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
             // A land polygon is stronger evidence than a wet sample from
             // its own resampled grid or from a less detailed chart.
             if (encoded && material[i] == ReliefMaterial::land) continue;
-            if (!std::isfinite(target[i]) && std::abs(value) <= maxElevation && (!landOnly || value >= 0)) {
+            if (!std::isfinite(target[i]) && std::abs(value) <= maxElevation && (!landOnly || sourceSign[i] >= 0)) {
                 target[i] = value;
+                if (&target == &regional) regionalSign[i] = sourceSign[i];
                 if (modulate && !landOnly) (encoded ? chartSource : regionalSource)[i] = &source;
                 normalizer.use(record, source.datum, i);
                 --remaining;
@@ -558,18 +567,19 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
             const auto kind = material[i];
             float height = regional[i];
             if (std::isfinite(depth)) height = depth;
-            else if (std::isfinite(surveyedLand[i]) && (surveyedLand[i] > 0 || !(regional[i] < 0))) {
+            else if (std::isfinite(surveyedLand[i]) && (surveyedLand[i] > 0 || regionalSign[i] >= 0)) {
                 height = surveyedLand[i];
-            } else if (std::isfinite(land[i]) && !(regional[i] < 0)) {
+            } else if (std::isfinite(land[i]) && regionalSign[i] >= 0) {
                 height = land[i];
             }
             float physical = height;
             if (!coast.empty()) {
                 const auto dry = kind == ReliefMaterial::water ? missing :
                     std::isfinite(surveyedLand[i]) ? surveyedLand[i] :
-                    std::isfinite(land[i]) ? land[i] : regional[i] >= 0 ? regional[i] : missing;
-                const auto wet = kind == ReliefMaterial::land ? missing :
-                    std::isfinite(depth) ? depth : regional[i] <= 0 ? regional[i] : missing;
+                    std::isfinite(land[i]) ? land[i] :
+                    std::isfinite(regional[i]) && regionalSign[i] >= 0 ? regional[i] : missing;
+                const auto wet = kind == ReliefMaterial::land ? missing : std::isfinite(depth) ? depth :
+                    std::isfinite(regional[i]) && regionalSign[i] <= 0 ? regional[i] : missing;
                 grid.dry.push_back(dry);
                 grid.wet.push_back(wet);
                 const bool withheld = kind == ReliefMaterial::water && !std::isfinite(wet) && withheldSeabed[i];
