@@ -64,7 +64,7 @@ public:
     VerticalDatumModel& operator=(VerticalDatumModel&&) noexcept;
 
     // Reads BBN-VERTICAL-SEPARATION-GRID text (see docs/vertical-datums.md).
-    // Throws std::runtime_error for malformed or overlapping grids.
+    // Throws std::runtime_error for malformed or repeated grids.
     [[nodiscard]] static VerticalDatumModel parse(std::span<const std::string_view> grids);
     // The NOAA VDatum grids built into the chartplotter.
     [[nodiscard]] static const VerticalDatumModel& standard();

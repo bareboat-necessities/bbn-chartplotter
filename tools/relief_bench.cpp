@@ -190,8 +190,11 @@ int main(int argc, char** argv) {
             const auto before = Clock::now();
             relief.requestViewport(navigation.view(), options.size, chart::Activity::idle, true, sources.cells());
             panUpdate.push_back(seconds(Clock::now() - before) * 1e3);
-            const auto progress = settle(relief, waiter, before);
-            panReady.push_back(progress.ready * 1e3);
+            // A short pan can keep the same tiles, and then nothing new is
+            // published: wait on the loader's own readiness instead.
+            relief.wait();
+            panReady.push_back(seconds(Clock::now() - before) * 1e3);
+            while (relief.take()) {}
         }
         if (!panUpdate.empty()) {
             std::cout << "Pan: count=" << panUpdate.size() << " update_p95_ms=" << percentile(panUpdate, 0.95)
