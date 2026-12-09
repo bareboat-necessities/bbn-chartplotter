@@ -965,7 +965,7 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
         const relief_profile::Scope depthGrid(relief_profile::Stage::encDepthGrid);
         std::optional<harbor::Mesh> mesh;
         try {
-            mesh.emplace(harbor::buildTerrain(base, *step, 0.0, {}, stop));
+            mesh.emplace(harbor::buildChartedWater(base, *step, stop));
         } catch (const std::runtime_error&) {
             // Some cells encode observations but no complete water areas.
             // Their exact ENC controls still complement regional relief.
