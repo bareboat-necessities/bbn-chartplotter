@@ -7,6 +7,7 @@
 #include "core/navigation.hpp"
 #include "downloader/downloads.hpp"
 #include "relief/enc_relief.hpp"
+#include "relief/relief_profile.hpp"
 #include "scheduler/worker_pool.hpp"
 
 #include <algorithm>
@@ -419,6 +420,8 @@ public:
     }
 
     bool request(View view, Point size, Activity charts, bool enabled, std::span<const EncReliefCell> cells) {
+        const relief_profile::Scope timer(relief_profile::Stage::viewportUpdate);
+        relief_profile::count(relief_profile::Counter::viewportUpdates);
         const auto selection = enabled ? selectReliefTiles(view, size, prefetchNm_) : ReliefSelection{};
         std::vector<ReliefTile> ids = selection.visible;
         ids.insert(ids.end(), selection.nearby.begin(), selection.nearby.end());
@@ -472,6 +475,7 @@ public:
         enc_.clear();
         if (enabled) {
             std::vector<std::pair<double, const EncReliefCell*>> candidates;
+            relief_profile::count(relief_profile::Counter::sourceScans, cells.size());
             for (const auto& cell : cells) {
                 if (!cell.bounds.valid() || !std::ranges::any_of(visible_, [&](ReliefTile tile) {
                     return intersects(cell.bounds, tile);
@@ -555,8 +559,18 @@ private:
         }
     };
 
+    static std::int64_t meshBytes(const std::shared_ptr<const ReliefMesh>& mesh) {
+        if (!mesh) return 0;
+        return static_cast<std::int64_t>(mesh->vertices.capacity() * sizeof(ReliefVertex) +
+                                         mesh->indices.capacity() * sizeof(std::uint32_t) +
+                                         mesh->shorelines.capacity() * sizeof(ReliefVertex));
+    }
+
     struct Tile {
         explicit Tile(ReliefTile tile) : id(tile) {}
+        Tile(const Tile&) = delete;
+        Tile& operator=(const Tile&) = delete;
+        ~Tile() { relief_profile::adjust(relief_profile::Gauge::meshBytes, -meshBytes(mesh)); }
         ReliefTile id;
         bool visible{};
         double distance{}; // From the middle of the screen, while visible.
@@ -575,6 +589,11 @@ private:
         std::stop_source stop;
         bool done{};
     };
+
+    static void holdMesh(Tile& tile, std::shared_ptr<const ReliefMesh> mesh) {
+        relief_profile::adjust(relief_profile::Gauge::meshBytes, meshBytes(mesh) - meshBytes(tile.mesh));
+        tile.mesh = std::move(mesh);
+    }
 
     static void stopDownloads(Tile& tile) {
         for (auto& part : tile.parts) part.stop.request_stop();
@@ -878,6 +897,7 @@ private:
         std::vector<ChartCoverage> coverage;
         std::vector<ReliefSurfaceMask> surfaceMasks;
         std::size_t finerCount = 0;
+        std::optional<relief_profile::Scope> timer(std::in_place, relief_profile::Stage::meshSelect);
         for (std::size_t cell = 0; cell < input.enc.size(); ++cell) {
             if (stop.stop_requested()) return {};
             const auto& [resolution, prepared] = input.enc[cell];
@@ -887,6 +907,8 @@ private:
             if (!data.landWkb.empty() || !data.waterWkb.empty()) {
                 surfaceMasks.push_back({data.landWkb, data.waterWkb});
             }
+            relief_profile::count(relief_profile::Counter::controlsConsidered, data.controls.size());
+            relief_profile::count(relief_profile::Counter::shorelineSegments, data.shorelines.size());
             for (auto point : data.controls) {
                 point.position = rebase(point.position);
                 const auto p = point.position;
@@ -907,6 +929,7 @@ private:
                 if (mask) coverage.push_back(std::move(*mask));
             }
         }
+        timer.reset();
         return prepareReliefMesh(reliefTileBounds(tile), input.rasters, meshIntervals(tile), stop,
                                  controls, shorelines, surfaceMasks);
     }
@@ -919,6 +942,7 @@ private:
             // second raster can refine the mesh without building it twice.
             auto input = inputs(tile);
             lock.unlock();
+            std::optional<relief_profile::Scope> timer(std::in_place, relief_profile::Stage::meshPrepare);
             std::shared_ptr<const ReliefMesh> mesh;
             std::string error;
             try {
@@ -927,10 +951,17 @@ private:
                     const auto key = meshCacheKey(tile.id, input);
                     const auto file = key ? cache_ / "relief-mesh-v1" / (encSourcesFingerprint({}, token, *key) + ".mesh")
                                           : fs::path{};
-                    auto stored = file.empty() ? std::nullopt : readReliefMesh(file);
+                    std::optional<ReliefMesh> stored;
+                    if (!file.empty()) {
+                        const relief_profile::Scope reading(relief_profile::Stage::meshCacheRead);
+                        stored = readReliefMesh(file);
+                    }
+                    relief_profile::count(stored ? relief_profile::Counter::meshCacheHits
+                                                 : relief_profile::Counter::meshesBuilt);
                     auto result = stored ? std::move(*stored) : buildMesh(tile.id, input, token);
                     if (!stored && !file.empty() && !token.stop_requested()) {
                         try {
+                            const relief_profile::Scope writing(relief_profile::Stage::meshCacheWrite);
                             writeReliefMesh(file, result);
                         } catch (const std::exception&) {
                             // The mesh cache is optional; keep the mesh that was built.
@@ -943,6 +974,7 @@ private:
             } catch (const std::exception& failure) {
                 error = failure.what();
             }
+            timer.reset();
             lock.lock();
             if (!cancelled_ && !token.stop_requested() && active(tile) && tile.visible) {
                 if (!error.empty() && !warnedMesh_) {
@@ -953,10 +985,15 @@ private:
                 // Keep an existing mesh until a replacement uses those inputs.
                 const bool latest = input == inputs(tile);
                 if (latest || (mesh && !tile.mesh)) {
+                    holdMesh(tile, std::move(mesh));
                     tile.prepared = std::move(input);
-                    tile.mesh = std::move(mesh);
+                    relief_profile::count(relief_profile::Counter::meshesPublished);
                     publish();
+                } else {
+                    relief_profile::count(relief_profile::Counter::meshesDiscarded);
                 }
+            } else {
+                relief_profile::count(relief_profile::Counter::meshesDiscarded);
             }
         }
         preparingTiles_.erase(tile.id);

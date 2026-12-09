@@ -3,6 +3,7 @@
 */
 
 #include "relief/enc_relief.hpp"
+#include "relief/relief_profile.hpp"
 #include "charts/charts.hpp"
 #include "downloader/enc_archive.hpp"
 #include "noaa/noaa_cell.hpp"
@@ -697,18 +698,42 @@ fs::path prepareSource(const fs::path& privateDirectory, std::string_view name, 
 
 } // namespace
 
+namespace {
+
+std::int64_t observationBytes(const EncReliefObservations& data) {
+    return static_cast<std::int64_t>(data.controls.capacity() * sizeof(ReliefControl) +
+                                     data.shorelines.capacity() * sizeof(ReliefContourSegment) +
+                                     data.coverageWkb.capacity() + data.landWkb.capacity() + data.waterWkb.capacity());
+}
+
+} // namespace
+
 struct EncReliefData::Source {
+    Source() = default;
+    Source(const Source&) = delete;
+    Source& operator=(const Source&) = delete;
+    ~Source() { relief_profile::adjust(relief_profile::Gauge::observationBytes, -bytes); }
+
+    void hold(EncReliefObservations value) {
+        relief_profile::adjust(relief_profile::Gauge::observationBytes, -bytes);
+        observations = std::move(value);
+        bytes = observationBytes(*observations);
+        relief_profile::adjust(relief_profile::Gauge::observationBytes, bytes);
+    }
+
     fs::path file;
     std::mutex mutex;
     std::optional<EncReliefObservations> observations;
+    std::int64_t bytes{};
 };
 
 EncReliefData::EncReliefData(EncReliefObservations observations) : source_(std::make_shared<Source>()) {
-    source_->observations = std::move(observations);
+    source_->hold(std::move(observations));
 }
 
 EncReliefData EncReliefData::stored(fs::path file) {
     EncReliefData result;
+    result.source_->hold({});
     result.source_->observations.reset();
     result.source_->file = std::move(file);
     return result;
@@ -718,7 +743,8 @@ const EncReliefObservations& EncReliefData::observations() const {
     const std::lock_guard lock(source_->mutex);
     if (!source_->observations) {
         try {
-            source_->observations = readObservations(source_->file);
+            const relief_profile::Scope timer(relief_profile::Stage::encCacheRead);
+            source_->hold(readObservations(source_->file));
         } catch (const std::exception& error) {
             std::error_code ignored;
             fs::remove_all(source_->file.parent_path(), ignored);
@@ -749,27 +775,38 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     const auto target = cache / (fingerprint + "-" + encSourcesFingerprint({}, stop, selector));
     const auto key = target.filename().string();
     if (auto cached = probeCache(target)) {
+        relief_profile::count(relief_profile::Counter::encCacheHits);
         cached->cacheKey = key;
         return cached;
     }
     if (stop.stop_requested()) return std::nullopt;
+    const relief_profile::Scope timer(relief_profile::Stage::encPrepare);
     registerGdalDrivers();
 
     fs::create_directories(cache);
     const EncStaging temporary(cache);
+    auto reading = std::make_optional<relief_profile::Scope>(relief_profile::Stage::encRead);
     const auto base = prepareSource(temporary.path(), cell, source, files, source.path.extension() == ".000", stop);
     if (base.empty() || stop.stop_requested()) return std::nullopt;
     const auto dataset = openCell(base);
     if (!dataset) return std::nullopt;
     EncReliefObservations observations;
     const auto info = cellInfo(*dataset, stop);
-    const auto coverage = collectCoverage(*dataset, info.longitude, stop);
-    observations.coverageWkb = encodePolygon(coverage, stop);
-    observations.landWkb = encodePolygon(collectSurface(*dataset, {"LNDARE"}, info.longitude, coverage, stop), stop);
-    // Use the charted footprint even for depth ranges that dry at chart datum.
-    observations.waterWkb = encodePolygon(
-        collectSurface(*dataset, {"DEPARE", "DRGARE"}, info.longitude, coverage, stop), stop);
-    collectObservations(*dataset, info, observations, stop);
+    reading.reset();
+    {
+        const relief_profile::Scope geometry(relief_profile::Stage::encGeometry);
+        const auto coverage = collectCoverage(*dataset, info.longitude, stop);
+        observations.coverageWkb = encodePolygon(coverage, stop);
+        observations.landWkb = encodePolygon(collectSurface(*dataset, {"LNDARE"}, info.longitude, coverage, stop),
+                                             stop);
+        // Use the charted footprint even for depth ranges that dry at chart datum.
+        observations.waterWkb = encodePolygon(
+            collectSurface(*dataset, {"DEPARE", "DRGARE"}, info.longitude, coverage, stop), stop);
+    }
+    {
+        const relief_profile::Scope collecting(relief_profile::Stage::encObservations);
+        collectObservations(*dataset, info, observations, stop);
+    }
     if (stop.stop_requested()) return std::nullopt;
 
     const auto bundle = temporary.path() / "ready";
@@ -777,6 +814,7 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     bool hasDepth = false;
     OGRSpatialReference projection;
     if (const auto step = encProjection(info, projection)) {
+        const relief_profile::Scope depthGrid(relief_profile::Stage::encDepthGrid);
         std::optional<harbor::Mesh> mesh;
         try {
             mesh.emplace(harbor::buildTerrain(base, *step, 0.0, {}, stop));
@@ -808,6 +846,7 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
         if (!repair) fs::rename(bundle, target, repair);
         if (repair) throw std::runtime_error("Cannot publish ENC relief cache: " + repair.message());
     }
+    relief_profile::count(relief_profile::Counter::encPrepared);
     EncReliefData data(std::move(observations));
     if (hasDepth) data.rasters.push_back({target / "depth.tif", 0, false, ReliefRasterKind::encDepth});
     data.cacheKey = key;

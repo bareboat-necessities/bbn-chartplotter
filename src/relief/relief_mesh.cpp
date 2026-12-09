@@ -4,6 +4,7 @@
 
 #include "relief/relief_mesh.hpp"
 #include "relief/relief_coast.hpp"
+#include "relief/relief_profile.hpp"
 #include "terrain/elevation_raster.hpp"
 #include "util/cache_file.hpp"
 #include "util/gdal_registration.hpp"
@@ -335,6 +336,7 @@ ElevationGrid sample(Bounds tile, std::span<const ReliefRaster> rasters, int int
         if (remaining == 0) continue;
         std::optional<ConvertedGrid> converted;
         if (source.path.extension() == ".nc") {
+            const relief_profile::Scope timer(relief_profile::Stage::meshNetcdf);
             converted.emplace(netCdfAsGeoTiff(source.path, tile.center().x / metersPerDegree, stop));
         }
         const auto& path = converted ? converted->path() : source.path;
@@ -342,6 +344,7 @@ ElevationGrid sample(Bounds tile, std::span<const ReliefRaster> rasters, int int
         const std::array input{harbor::ElevationRaster{path, source.offsetMeters}};
         const auto elevations = harbor::sampleElevationRasters(input, webMercator, tile.west - halo * step,
             -(tile.north + halo * step), step, width, width);
+        relief_profile::count(relief_profile::Counter::rasterSamples);
         auto& target = encoded ? charted : landDem ? surveyedLand : landOnly ? land : regional;
         for (std::size_t i = 0; i < count; ++i) {
             const float value = elevations[i];
@@ -518,6 +521,7 @@ public:
         for (int cell = 0; cell < side_ * side_; ++cell) {
             if (stop.stop_requested()) return;
             if (!cut[cell]) continue;
+            relief_profile::count(relief_profile::Counter::partitionedCells);
             const auto faces = grid_.faces(cell % side_ + 1, cell / side_ + 1);
             std::vector<Face> pieces;
             for (const auto gridFace : faces) {
@@ -581,6 +585,7 @@ public:
                 }
             }
         }
+        if (!nominalShoreline) relief_profile::count(relief_profile::Counter::controlsInserted);
         if (!existing.empty()) {
             for (const auto index : existing) apply(index, control, nominalShoreline);
             return;
@@ -909,12 +914,16 @@ ReliefMesh prepareReliefMesh(Bounds tile, std::span<const ReliefRaster> rasters,
         throw std::invalid_argument("Invalid Web Mercator relief tile or grid spacing");
     }
     if (stop.stop_requested()) return {};
+    using relief_profile::Stage;
+    std::optional<relief_profile::Scope> timer(std::in_place, Stage::meshCoast);
     const ReliefCoast coast(tile, surfaceMasks, stop);
     if (rasters.empty() && coast.empty()) return shorelineWithoutSurface(tile, shorelines, stop);
     const auto cut = coast.uniformMaterial() == ReliefMaterial::inferred ? coast.cutCells(gridIntervals) :
                      std::vector<bool>{};
+    timer.emplace(Stage::meshSample);
     const auto grid = sample(tile, rasters, gridIntervals, stop, coast, cut);
     if (stop.stop_requested()) return {};
+    timer.emplace(Stage::meshFinish);
     const auto normal = normals(grid, stop);
     if (stop.stop_requested()) return {};
 
@@ -948,12 +957,16 @@ ReliefMesh prepareReliefMesh(Bounds tile, std::span<const ReliefRaster> rasters,
         }
     }
     RefinedSurface surface(mesh, grid);
+    timer.emplace(Stage::meshPartition);
     if (!cut.empty()) surface.partition(coast, cut, stop);
+    timer.emplace(Stage::meshControls);
     for (const auto& control : controls) {
         if (stop.stop_requested()) return {};
         surface.add(control);
     }
+    timer.emplace(Stage::meshShorelines);
     surface.pinShorelines(shorelines, coast, stop);
+    timer.emplace(Stage::meshFinish);
     surface.triangulate(stop);
     if (stop.stop_requested()) return {};
     if (mesh.indices.empty()) return shorelineWithoutSurface(tile, shorelines, stop);

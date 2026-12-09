@@ -15,6 +15,7 @@
 #include "noaa/noaa_raster.hpp"
 #include "portrayal/portrayal_dates.hpp"
 #include "relief/relief_loader.hpp"
+#include "relief/relief_profile.hpp"
 #include "render/renderer.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "util/png_snapshot.hpp"
@@ -845,6 +846,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     bool reportedRasterError = false;
     bool reliefReady = false;
     bool reliefWasActive = false;
+    bool firstReliefLogged = false;
+    const auto launched = std::chrono::steady_clock::now();
     // Without desired charts every resident chart is drawn, so the initial plan is current.
     bool planStale = false;
     std::vector<std::shared_ptr<const chart::ReliefMesh>> reliefMeshes;
@@ -1055,6 +1058,18 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 reliefReady = false;
             }
             if (auto update = relief->take()) {
+                if (options.rendering.profile && reliefActive) {
+                    const std::chrono::duration<double> since = std::chrono::steady_clock::now() - launched;
+                    if (!update->meshes.empty() && !firstReliefLogged) {
+                        std::clog << "Relief first mesh after " << since.count() << " s\n";
+                        firstReliefLogged = true;
+                    }
+                    if (update->ready && !reliefReady) {
+                        std::clog << "Relief ready after " << since.count() << " s ("
+                                  << update->meshes.size() << " tile(s))\n"
+                                  << chart::relief_profile::report(chart::relief_profile::snapshot()) << '\n';
+                    }
+                }
                 std::vector<std::shared_ptr<const chart::ReliefMesh>> meshes;
                 meshes.reserve(update->meshes.size());
                 for (auto& entry : update->meshes) meshes.push_back(std::move(entry.second));
@@ -1226,13 +1241,21 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
                        options.rotation.value_or(0), options.tilt.value_or(0));
         const auto view = navigation.view();
         if (steep) {
+            const auto started = std::chrono::steady_clock::now();
+            chart::relief_profile::reset();
             chart::ReliefLoader relief(preparation, options.sources.cacheDirectory, options.sources.offline, true, 0);
             relief.requestViewport(view, size, chart::Activity::idle, true, reliefSources.cells());
             relief.wait();
+            const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - started;
             if (auto update = relief.take(); update && !update->meshes.empty()) {
                 std::cout << "Prepared " << update->meshes.size() << " relief tile(s)\n";
             } else {
                 std::cerr << "Relief unavailable for the initial view\n";
+            }
+            if (options.rendering.profile) {
+                std::clog << "Relief preparation: " << reliefSources.cells().size() << " ENC source(s), "
+                          << elapsed.count() << " s\n"
+                          << chart::relief_profile::report(chart::relief_profile::snapshot()) << '\n';
             }
         } else {
             // Cache the padded image that a window of this size requests.
