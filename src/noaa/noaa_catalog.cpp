@@ -433,7 +433,11 @@ double minimumGapArea(const NoaaViewport& viewport, Bounds bounds) {
     if (!viewport.view || !(viewport.view->metersPerPixel > 0)) return 0;
     const double latitude = viewport.center ? viewport.center->second : bounds.center().y;
     const double pixel = viewport.view->metersPerPixel / metersPerDegree;
-    return minimumGapPixels * pixel * pixel * std::cos(std::clamp(latitude, -maximumLatitude, maximumLatitude) * radians);
+    // Tilt foreshortens the screen: each pixel spans more ground (1 / determinant).
+    const auto basis = viewBasis(*viewport.view);
+    const double determinant = std::abs(basis.horizontal.x * basis.vertical.y - basis.horizontal.y * basis.vertical.x);
+    return minimumGapPixels * pixel * pixel * std::cos(std::clamp(latitude, -maximumLatitude, maximumLatitude) * radians) /
+           std::max(determinant, 1e-3);
 }
 
 CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds,

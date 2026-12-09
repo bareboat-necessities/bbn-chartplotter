@@ -329,11 +329,23 @@ void testResidencyIndependence(const fs::path& root) {
     }
     expect(large.resident().size() > small.resident().size(), "B: the small budget retired nothing");
     // Resident is not active: the large cache holds charts the view does not draw.
-    for (const auto& cell : large.resident()) {
-        const auto active = planNames(large.plan());
-        if (std::ranges::find(active, cell) == active.end()) return;
-    }
-    throw std::runtime_error("B: every resident chart was drawn");
+    const auto active = planNames(large.plan());
+    expect(std::ranges::any_of(large.resident(), [&](const std::string& cell) {
+        return std::ranges::find(active, cell) == active.end();
+    }), "B: every resident chart was drawn");
+
+    // Reselecting the same view after failures keeps the previous view's
+    // charts, which may be its only fallback, until the view changes.
+    chart::ResidentChartCache cache(tiny);
+    for (const auto* cell : {"US5HARBA", "US2OVERA", "US2OVERB"}) cache.add(cell, 100);
+    cache.show({"US5HARBA"});
+    cache.show({"US2OVERA"});
+    cache.reselect({"US2OVERB"});
+    const auto kept = cache.evict();
+    expect(cache.contains("US5HARBA") && cache.contains("US2OVERB") && kept == Strings{"US2OVERA"},
+           "B: reselecting a view released the previous view's charts");
+    cache.show({"US2OVERB"});
+    expect(cache.evict() == Strings{"US5HARBA"}, "B: a new view did not release the view before last");
 }
 
 // --- C: arrival-order independence -----------------------------------------
@@ -429,6 +441,29 @@ void testMixedScaleCoverage(const fs::path& root) {
            "D: the harbor view selected " + join(desired.charts));
     harbor.loadPending();
     expect(planNames(harbor.plan()) == Strings{"US4APPRB", "US5HARBA"}, "D: the finest chart is not on top");
+
+    // A finer chart needs a minimum gap (here 6 square degrees). Two
+    // overlapping rectangles of one cell count once; disjoint ones add up.
+    const chart::CoverageRequest request{{0, 0, 10, 10}, 3, 6.0};
+    const std::vector<chart::CoverageCandidate> doubled{
+        {"US3BASEA", 3, {{0, 0, 10, 9}}}, {"US5SLIVR", 5, {{0, 9, 4, 10}, {0, 9, 4, 10}}}};
+    expect(chart::selectCoverage(request, doubled).charts == Strings{"US3BASEA"},
+           "D: overlapping rectangles of one cell counted a small gap twice");
+    const std::vector<chart::CoverageCandidate> split{
+        {"US3BASEA", 3, {{0, 0, 10, 9}}}, {"US5WIDEA", 5, {{0, 9, 4, 10}, {4, 9, 8, 10}}}};
+    expect(chart::selectCoverage(request, split).charts == Strings{"US3BASEA", "US5WIDEA"},
+           "D: disjoint rectangles of one cell did not add up");
+
+    // Tilt foreshortens gaps on screen: about 100 pixels flat, 50 at 60 degrees.
+    const Catalog tilted(root / "tilt", {{"US3BASEB", {-0.3, -0.3, -0.1, 0.3}},
+                                         {"US5TINYA", {0.1, 0.0, 0.109, 0.009}}});
+    const auto at = [&](double tilt) {
+        auto view = viewAt(0.0, 0.0, 100.0);
+        view.tilt = tilt;
+        return sorted(chart::noaaCellsForViewport(chart::noaaViewport(view, screen), tilted.root, false, false));
+    };
+    expect(at(0) == Strings{"US3BASEB", "US5TINYA"}, "D: a visible gap did not pull in its finer chart");
+    expect(at(60) == Strings{"US3BASEB"}, "D: tilt did not shrink the gap on screen");
 }
 
 // --- E: exact coverage, holes, SCAMIN and footprints -------------------------

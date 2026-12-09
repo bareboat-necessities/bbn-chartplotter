@@ -20,7 +20,7 @@ A resident chart is drawn only when the active plan includes it.
 
 1. The target band is the display band, or the coarsest usable band in view if every chart there is finer.
 2. Every usable chart of the target band or coarser that overlaps the view is desired.
-3. Finer usable charts are added, nearest the target band first, where they cover a gap of at least 64 screen pixels that the charts already chosen leave.
+3. Finer usable charts are added, nearest the target band first, where they cover a gap of at least 64 square screen pixels that the charts already chosen leave. The threshold follows the view's tilt, because a tilted view squeezes the ground vertically, and charts that overlap each other count their shared area once.
 4. A chart that would cover a remaining gap but cannot be loaded is listed as unavailable. Offline, a chart without a cached ZIP cannot be loaded. Online, neither can a chart that failed recently.
 
 There is no fixed per-view count. More than `maxViewportCharts` (512) charts drops the finest first and marks the view truncated. Prefetch (`--prefetch-nm`, including 0) only adds nearby charts and never limits the view's own charts. Catalog rectangles are used only for this candidate search. Composition uses each chart's exact coverage.
@@ -43,7 +43,7 @@ SCAMIN (`Tile::maxMetersPerPixel`) only hides features within active charts (`Vi
 
 ## Residency
 
-`ResidentChartCache` keeps pinned cells, the current and previous views' charts and the newest desired set. It then retires the least recently shown charts while memory exceeds the budget (an eighth of physical memory, 64 MiB to 1 GiB). Retiring a chart never changes the current view's plan, because those charts are protected. A retired chart that becomes desired again is pending until it reloads from the disk cache.
+`ResidentChartCache` keeps pinned cells, the current and previous views' charts and the newest desired set. It then retires the least recently shown charts while memory exceeds the budget (an eighth of physical memory, 64 MiB to 1 GiB). Retiring a chart never changes the current view's plan, because those charts are protected. When the loader selects the same view again after failures, it calls `reselect`, which keeps the previous view protected; only a new view moves the current charts to the previous slot. A retired chart that becomes desired again is pending until it reloads from the disk cache.
 
 ## Relief
 

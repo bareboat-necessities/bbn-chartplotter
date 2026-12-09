@@ -37,18 +37,28 @@ public:
         if (hasArea(view)) pieces_.push_back(view);
     }
 
+    // Gap area the footprints cover, counting overlapping footprints once.
+    // -1 when they cover no gap at all.
     [[nodiscard]] double overlap(std::span<const Bounds> footprints) const {
         double total = 0;
         bool any = false;
-        for (const auto footprint : footprints) {
-            for (const auto gap : pieces_) {
-                const auto shared = intersection(gap, footprint);
-                if (!hasArea(shared)) continue;
-                any = true;
-                total += area(shared);
-            }
+        for (const auto gap : pieces_) {
+            if (std::ranges::none_of(footprints, [&](Bounds footprint) {
+                return hasArea(intersection(gap, footprint));
+            })) continue;
+            any = true;
+            // Gap pieces are disjoint; within one, the union is what subtraction removes.
+            Gaps remaining(gap);
+            remaining.subtract(footprints);
+            total += area(gap) - remaining.totalArea();
         }
         return any ? total : -1.0;
+    }
+
+    [[nodiscard]] double totalArea() const {
+        double total = 0;
+        for (const auto piece : pieces_) total += area(piece);
+        return total;
     }
 
     void subtract(std::span<const Bounds> footprints) {
@@ -310,8 +320,12 @@ void ResidentChartCache::add(const std::string& cell, std::size_t bytes) {
 }
 
 void ResidentChartCache::show(const std::vector<std::string>& cells) {
-    ++sequence_;
     previous_ = std::move(current_);
+    reselect(cells);
+}
+
+void ResidentChartCache::reselect(const std::vector<std::string>& cells) {
+    ++sequence_;
     current_ = {cells.begin(), cells.end()};
     for (const auto& cell : cells) {
         if (const auto found = entries_.find(cell); found != entries_.end()) found->second.shown = sequence_;

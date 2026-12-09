@@ -175,8 +175,11 @@ public:
     void pin(const std::string& cell);
     void add(const std::string& cell, std::size_t bytes);
     [[nodiscard]] bool contains(const std::string& cell) const { return entries_.contains(cell); }
-    // A new view needs these cells.
+    // A new view needs these cells. The view before it stays protected.
     void show(const std::vector<std::string>& cells);
+    // The same view, selected again (after failures): replaces its cells and
+    // keeps the previous view protected, since its charts may be the fallback.
+    void reselect(const std::vector<std::string>& cells);
     // Cells to retire so the unprotected remainder fits the budget. `keep`
     // protects more cells, such as those of a view selected since show().
     [[nodiscard]] std::vector<std::string> evict(std::span<const std::string> keep = {});

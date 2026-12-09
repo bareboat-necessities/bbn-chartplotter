@@ -336,7 +336,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
                 const std::lock_guard guard(mutex_);
                 stageDesired(view.viewport, *selection);
             }
-            resident.show(selection->visible);
+            resident.reselect(selection->visible);
             if (sources.noaaCells.empty()) break;
         }
         if (!token.stop_requested()) {
