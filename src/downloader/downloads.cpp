@@ -160,6 +160,16 @@ void downloadReliefMetadata(std::string_view url, const fs::path& destination, s
     fetchHttps(std::string(url), destination, 64ULL << 10, stop, 15L, "Accept: application/json");
 }
 
+void downloadVdatumAnswer(std::string_view url, const fs::path& destination, std::stop_token stop) {
+    HttpFetchOptions options;
+    options.timeoutSeconds = 60;
+    options.accept = "Accept: application/json";
+    // VDatum sends nothing until its answer is ready.
+    options.lowSpeedSeconds = 0;
+    HttpFetchResult result;
+    fetchHttps(std::string(url), destination, 64ULL << 10, stop, options, result);
+}
+
 void downloadNoaaDisplayImage(std::string_view query, const fs::path& destination, std::stop_token stop) {
     constexpr std::string_view endpoint = "https://gis.charttools.noaa.gov/arcgis/rest/services/MCS/ENCOnline/"
                                           "MapServer/exts/MaritimeChartService/WMSServer?";

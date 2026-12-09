@@ -76,9 +76,7 @@ double signedArea(std::array<Point, 3> points) {
 }
 
 // The charted shoreline's segments, bucketed on a uniform grid, for exact
-// distances within a short range. GEOS answers a distance query on the
-// shoreline (a geometry collection) by visiting every one of its segments,
-// which dominated zoomed-out tiles with long, detailed coastlines.
+// distances within a short range.
 class SegmentIndex {
 public:
     void build(std::vector<std::array<Point, 2>> segments, Bounds extent) {
@@ -89,7 +87,7 @@ public:
         // listed in the cells it passes through, not its bounding box; a
         // grid whose lists would exceed the budget is made coarser, down to
         // 16 x 16. Past that there are no lists, and a query scans every
-        // segment, as GEOS does.
+        // segment.
         constexpr int minSide = 16, maxSide = 1024;
         constexpr std::size_t maxEntries = std::size_t{16} << 20;
         scanAll_ = false;
@@ -235,7 +233,7 @@ public:
         // single chart encodes overlapping land and water polygons. A chart
         // keeps only what no earlier chart's land or water claimed; only the
         // earlier surfaces it overlaps take part, and each material is
-        // united once at the end rather than after every chart.
+        // united once at the end.
         std::vector<Area> claims;
         std::vector<Geometry> land, water;
         for (const auto& mask : masks) {

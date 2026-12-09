@@ -21,6 +21,8 @@ struct HttpValidator {
 
 struct HttpFetchOptions {
     long timeoutSeconds{300};
+    // Give up when slower than 512 bytes/s for this long; 0 leaves only the timeout.
+    long lowSpeedSeconds{30};
     const char* accept{};
     // Append to the destination from this offset, if the server still has the version ifRange names.
     std::uint64_t resumeFrom{};

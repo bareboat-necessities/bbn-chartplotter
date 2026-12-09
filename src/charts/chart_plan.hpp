@@ -4,7 +4,7 @@
 
 #pragma once
 
-// Chart selection, activation and residency. See docs/chart-activation.md.
+// Chart selection, activation and residency.
 //
 //   desired   Charts the current view needs: chosen from catalog coverage by
 //             display scale and coverage rectangles (selectCoverage).

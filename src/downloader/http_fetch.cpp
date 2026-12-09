@@ -104,8 +104,10 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     curl_easy_setopt(transfer.get(), CURLOPT_FAILONERROR, 1L);
     curl_easy_setopt(transfer.get(), CURLOPT_CONNECTTIMEOUT, 15L);
     curl_easy_setopt(transfer.get(), CURLOPT_TIMEOUT, options.timeoutSeconds);
-    curl_easy_setopt(transfer.get(), CURLOPT_LOW_SPEED_TIME, 30L);
-    curl_easy_setopt(transfer.get(), CURLOPT_LOW_SPEED_LIMIT, 512L);
+    if (options.lowSpeedSeconds > 0) {
+        curl_easy_setopt(transfer.get(), CURLOPT_LOW_SPEED_TIME, options.lowSpeedSeconds);
+        curl_easy_setopt(transfer.get(), CURLOPT_LOW_SPEED_LIMIT, 512L);
+    }
     curl_easy_setopt(transfer.get(), CURLOPT_NOSIGNAL, 1L);
     // A resumed range must continue the stored bytes exactly, so ask for no content coding.
     if (options.resumeFrom == 0) curl_easy_setopt(transfer.get(), CURLOPT_ACCEPT_ENCODING, "");

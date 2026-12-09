@@ -46,18 +46,6 @@ foreach(SHADER chart.vert chart.frag raster.vert raster.frag relief.vert relief.
     list(APPEND SHADER_HEADERS "${HEADER}")
 endforeach()
 
-# NOAA VDatum separation grids built into the relief datum model.
-file(GLOB DATUM_GRIDS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/data/datum/*.vgrid")
-list(SORT DATUM_GRIDS)
-set(DATUM_GRID_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/datum_grids.hpp")
-add_custom_command(
-    OUTPUT "${DATUM_GRID_HEADER}"
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
-    COMMAND "${CMAKE_COMMAND}" "-DINPUTS=${DATUM_GRIDS}" "-DOUTPUT=${DATUM_GRID_HEADER}"
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_datum_grids.cmake"
-    DEPENDS ${DATUM_GRIDS} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_datum_grids.cmake"
-    VERBATIM)
-
 # S-101 portrayal engine: reads S-57 cells and runs the IHO catalogue's rules.
 set(PORTRAYAL_SOURCES
     src/portrayal/chart1_instructions.cpp src/portrayal/chart1_patterns.cpp src/portrayal/chart1_scene.cpp
@@ -80,9 +68,9 @@ add_library(chart-data STATIC
     src/enc/catalogue.cpp src/enc/enc.cpp src/enc/enc_signals.cpp src/enc/enc_text.cpp
     src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/chart_plan.cpp src/charts/charts.cpp
     src/relief/enc_relief.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
-    src/relief/relief_mesh.cpp src/relief/relief_profile.cpp src/relief/vertical_datum.cpp
-    "${DATUM_GRID_HEADER}")
-target_include_directories(chart-data PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    src/relief/relief_mesh.cpp src/relief/relief_profile.cpp src/relief/vdatum.cpp
+    src/relief/vertical_datum.cpp)
+target_include_directories(chart-data PUBLIC src)
 target_link_libraries(chart-data PRIVATE PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto
     Threads::Threads)
 
@@ -129,10 +117,6 @@ string(SHA256 SCENE_VERSION "${SCENE_INPUT_HASHES}")
 add_executable(chart-pdf src/pdf/chart_pdf.cpp)
 target_link_libraries(chart-pdf PRIVATE chart-pdf-export PkgConfig::CHART_DATA)
 target_compile_definitions(chart-pdf PRIVATE "CHART_SCENE_VERSION=\"${SCENE_VERSION}\"")
-
-# Opt-in offline relief benchmark: cmake --build build --target relief-bench
-add_executable(relief-bench EXCLUDE_FROM_ALL tools/relief_bench.cpp)
-target_link_libraries(relief-bench PRIVATE chart-data)
 
 install(TARGETS chartplotter chart-pdf RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(FILES COPYING COPYING.LESSER DESTINATION "${CMAKE_INSTALL_DOCDIR}")
