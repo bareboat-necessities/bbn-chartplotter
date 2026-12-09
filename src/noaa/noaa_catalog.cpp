@@ -3,6 +3,7 @@
 */
 
 #include "noaa/noaa_catalog.hpp"
+#include "charts/chart_plan.hpp"
 #include "core/chart.hpp"
 #include "core/navigation.hpp"
 #include "downloader/downloads.hpp"
@@ -36,7 +37,6 @@ namespace fs = std::filesystem;
 constexpr auto catalogFormat = "NOAA-ENC-COVERAGE-1";
 constexpr std::size_t maxRecords = 100'000;
 constexpr std::uintmax_t maxIndexBytes = 16U << 20;
-constexpr std::size_t maxViewportCells = 32;
 constexpr double radians = 0.017453292519943295;
 constexpr double meanEarthRadius = 6'371'008.8;
 constexpr double metresPerNauticalMile = 1'852.0;
@@ -366,7 +366,8 @@ double coverageScreenDistance(const View& view, Bounds coverage) {
 // Cells nearest the middle of the screen first; equally near cells keep their order.
 void sortByScreenDistance(std::vector<std::string>& cells, const View& view, const std::vector<Record>& records,
                           std::stop_token stop) {
-    std::map<std::string_view, double> distances;
+    // Owned keys: sorting moves the strings, so views into `cells` would change underneath the map.
+    std::map<std::string, double, std::less<>> distances;
     for (const auto& cell : cells) distances.try_emplace(cell, std::numeric_limits<double>::infinity());
     for (const auto& record : records) {
         checkStop(stop);
@@ -431,96 +432,56 @@ bool hasArea(Bounds bounds) {
     return bounds.east - bounds.west > edgeTolerance && bounds.north - bounds.south > edgeTolerance;
 }
 
-void subtractCoverage(std::vector<Bounds>& gaps, Bounds coverage) {
-    std::vector<Bounds> pieces;
-    std::erase_if(gaps, [&](Bounds gap) {
-        const auto overlap = intersection(gap, coverage);
-        if (!hasArea(overlap)) return false;
-        for (const auto piece : {Bounds{gap.west, gap.south, overlap.west, gap.north},
-                                 Bounds{overlap.east, gap.south, gap.east, gap.north},
-                                 Bounds{overlap.west, gap.south, overlap.east, overlap.south},
-                                 Bounds{overlap.west, overlap.north, overlap.east, gap.north}}) {
-            if (hasArea(piece)) pieces.push_back(piece);
-        }
-        return true;
-    });
-    gaps.insert(gaps.end(), pieces.begin(), pieces.end());
+// Square degrees of the smallest gap worth a finer chart at this display scale.
+double minimumGapArea(const NoaaViewport& viewport, Bounds bounds) {
+    if (!viewport.view || !(viewport.view->metersPerPixel > 0)) return 0;
+    const double latitude = viewport.center ? viewport.center->second : bounds.center().y;
+    const double pixel = viewport.view->metersPerPixel / metersPerDegree;
+    // Tilt foreshortens the screen: each pixel spans more ground (1 / determinant).
+    const auto basis = viewBasis(*viewport.view);
+    const double determinant = std::abs(basis.horizontal.x * basis.vertical.y - basis.horizontal.y * basis.vertical.x);
+    return minimumGapPixels * pixel * pixel * std::cos(std::clamp(latitude, -maximumLatitude, maximumLatitude) * radians) /
+           std::max(determinant, 1e-3);
 }
 
-std::vector<std::string> fillOfflineCoverage(const std::vector<std::string>& cells, unsigned band,
-                                              Bounds view, const std::vector<Record>& records,
-                                              std::stop_token stop) {
-    const auto finer = std::ranges::find_if(cells, [&](const auto& cell) {
-        return static_cast<unsigned>(cell[2] - '0') > band;
-    });
-    std::vector<std::string> selected(cells.begin(), finer);
-    if (finer == cells.end() || selected.size() >= maxViewportCells) return selected;
-
-    const std::set<std::string_view> cached(cells.begin(), cells.end());
-    std::map<std::string_view, std::vector<Bounds>> footprints;
-    const double center = view.center().x;
+CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds,
+                               const std::vector<Record>& records, const fs::path& downloadDir,
+                               bool offline, std::span<const std::string> unavailable, std::stop_token stop) {
+    const Point center = bounds.center();
+    const double longitudeScale = std::cos(center.y * radians);
+    std::map<std::string_view, CoverageCandidate> candidates;
     for (const auto& record : records) {
         checkStop(stop);
-        if (!cached.contains(record.cell)) continue;
         const double recordCenter = record.coverage.center().x;
-        const double nearest = center + std::remainder(recordCenter - center, 360.0) - recordCenter;
+        const double delta = std::remainder(recordCenter - center.x, 360.0);
+        const double nearest = center.x + delta - recordCenter;
         for (const auto shift : {nearest, nearest - 360.0, nearest + 360.0}) {
             auto coverage = record.coverage;
             coverage.west += shift;
             coverage.east += shift;
-            const auto clipped = intersection(view, coverage);
-            if (hasArea(clipped)) footprints[record.cell].push_back(clipped);
+            const auto clipped = intersection(bounds, coverage);
+            if (!hasArea(clipped)) continue;
+            const double distance = std::hypot(delta * longitudeScale, record.coverage.center().y - center.y);
+            auto [entry, added] = candidates.try_emplace(record.cell);
+            auto& candidate = entry->second;
+            if (added) {
+                candidate.id = record.cell;
+                candidate.band = static_cast<unsigned>(record.cell[2] - '0');
+                candidate.distance = distance;
+            }
+            candidate.distance = std::min(candidate.distance, distance);
+            candidate.footprints.push_back(clipped);
         }
     }
-
-    // Use indexed coverage rectangles to avoid loading finer copies over areas
-    // already covered by selectably scaled charts. The renderer uses real cell coverage.
-    constexpr std::size_t maxGapPieces = 4096;
-    std::vector<Bounds> gaps{view};
-    const auto visit = [&](std::string_view cell, bool addIfUncovered) {
-        const auto found = footprints.find(cell);
-        if (found == footprints.end()) return true;
-        if (addIfUncovered) {
-            const bool uncovered = std::ranges::any_of(found->second, [&](Bounds footprint) {
-                return std::ranges::any_of(gaps, [&](Bounds gap) { return hasArea(intersection(gap, footprint)); });
-            });
-            if (!uncovered) return true;
-            selected.emplace_back(cell);
-        }
-        for (const auto footprint : found->second) {
-            checkStop(stop);
-            subtractCoverage(gaps, footprint);
-            if (gaps.empty() || gaps.size() > maxGapPieces) return false;
-        }
-        return true;
-    };
-    for (const auto& cell : selected) {
-        if (!visit(cell, false)) return selected;
-    }
-    for (auto it = finer; it != cells.end() && selected.size() < maxViewportCells; ++it) {
+    std::vector<CoverageCandidate> ordered;
+    ordered.reserve(candidates.size());
+    for (auto& [cell, candidate] : candidates) {
         checkStop(stop);
-        if (!visit(*it, true)) break;
+        candidate.usable = std::ranges::find(unavailable, candidate.id) == unavailable.end() &&
+                           (!offline || fs::is_regular_file(downloadDir / (candidate.id + ".zip")));
+        ordered.push_back(std::move(candidate));
     }
-    return selected;
-}
-
-std::vector<std::string> visibleCells(const NoaaViewport& viewport, Bounds bounds,
-                                      const std::vector<Record>& records, const fs::path& downloadDir,
-                                      bool offline, std::stop_token stop) {
-    auto cells = cellsForArea(bounds, records, stop);
-    if (offline) {
-        std::erase_if(cells, [&](const std::string& cell) {
-            checkStop(stop);
-            return !fs::is_regular_file(downloadDir / (cell + ".zip"));
-        });
-    }
-    if (!cells.empty()) {
-        // If NOAA has only detailed coverage in this area, allow its coarsest band.
-        const auto band = std::max(viewport.maxUsageBand, static_cast<unsigned>(cells.front()[2] - '0'));
-        if (offline) return fillOfflineCoverage(cells, band, bounds, records, stop);
-        std::erase_if(cells, [&](const std::string& cell) { return static_cast<unsigned>(cell[2] - '0') > band; });
-    }
-    return cells;
+    return selectCoverage({bounds, viewport.maxUsageBand, minimumGapArea(viewport, bounds)}, ordered, stop);
 }
 
 NoaaViewSelection nearestCells(Point center, const std::vector<Record>& records,
@@ -598,7 +559,7 @@ NoaaViewSelection nearestCells(Point center, const std::vector<Record>& records,
     NoaaViewSelection selection;
     for (const auto& [offScreen, rank, negativeCosineDistance, cell] : ordered) {
         checkStop(stop);
-        if (selection.visible.size() < maxViewportCells && visibleIds.contains(cell)) {
+        if (visibleIds.contains(cell)) {
             selection.visible.emplace_back(cell);
         } else if (prefetchNm != 0 && -negativeCosineDistance >= limit &&
                    (!offline || fs::is_regular_file(downloadDir / (std::string(cell) + ".zip")))) {
@@ -664,23 +625,31 @@ std::vector<std::string> noaaCellsForViewport(const NoaaViewport& viewport, cons
     const auto bounds = areaBounds(viewport.area);
     const auto downloads = cacheDir / "noaa";
     const auto catalog = openCatalog(downloads, refresh, offline, stop);
-    auto cells = visibleCells(viewport, bounds, *catalog, downloads, offline, stop);
+    auto cells = visibleCells(viewport, bounds, *catalog, downloads, offline, {}, stop).charts;
     if (viewport.view) sortByScreenDistance(cells, *viewport.view, *catalog, stop);
-    cells.resize(std::min(cells.size(), maxViewportCells));
     return cells;
 }
 
 NoaaViewSelection noaaCellsForViewportAndNearby(const NoaaViewport& viewport, const fs::path& cacheDir,
                                                 bool refresh, bool offline, std::stop_token stop,
-                                                unsigned prefetchNm, NoaaMotion motion) {
+                                                unsigned prefetchNm, NoaaMotion motion,
+                                                std::span<const std::string> unavailable) {
     const auto bounds = areaBounds(viewport.area);
     const auto downloads = cacheDir / "noaa";
     const auto catalog = openCatalog(downloads, refresh, offline, stop);
     const auto& records = *catalog;
-    const auto visible = visibleCells(viewport, bounds, records, downloads, offline, stop);
+    auto visible = visibleCells(viewport, bounds, records, downloads, offline, unavailable, stop);
     const auto center = viewport.center ? Point{viewport.center->first, viewport.center->second} : bounds.center();
-    return nearestCells(center, records, visible, downloads, offline, stop, prefetchNm, viewport.maxUsageBand,
-                        motion, viewport.view);
+    auto selection = nearestCells(center, records, visible.charts, downloads, offline, stop, prefetchNm,
+                                  viewport.maxUsageBand, motion, viewport.view);
+    // Prefetch skips charts that failed recently, as loading does.
+    std::erase_if(selection.nearby, [&](const std::string& cell) {
+        return std::ranges::find(unavailable, cell) != unavailable.end();
+    });
+    selection.targetBand = visible.targetBand;
+    selection.unavailable = std::move(visible.unavailable);
+    selection.truncated = visible.truncated;
+    return selection;
 }
 
 } // namespace chart

@@ -3,6 +3,7 @@
 */
 
 #include "render/renderer.hpp"
+#include "charts/chart_plan.hpp"
 #include "core/navigation.hpp"
 #include "relief/relief_mesh.hpp"
 
@@ -312,11 +313,6 @@ struct PipelineSet {
     VkPipeline chart{}, raster{}, relief{}, reliefLine{}, reliefFill{};
 };
 
-struct OrderedChart {
-    const Chart* chart{};
-    std::vector<const Tile*> tiles;
-};
-
 struct ChartTransform {
     std::array<float, 2> tileCenter;
     std::array<float, 2> worldToClip;
@@ -418,6 +414,7 @@ public:
     void initialize();
     void addChart(const Chart& chart);
     void removeChart(const Chart& chart);
+    void setActiveCharts(std::span<const Chart* const> charts);
     void setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes);
     void setAtlas(const SymbolAtlas& atlas);
     void setRaster(const Raster& raster);
@@ -485,7 +482,9 @@ private:
     Profile profile_;
     VkQueryPool timestamps_{};
     std::uint32_t timestampBits_{};
-    std::vector<OrderedChart> charts_;
+    // Registered charts, and the ones the active plan draws in paint order.
+    std::unordered_map<const Chart*, ChartTiles> charts_;
+    std::vector<const ChartTiles*> active_;
     VkInstance instance_{};
     VkSurfaceKHR surface_{};
     VkPhysicalDevice physical_{};
@@ -617,27 +616,21 @@ void Renderer::Impl::initialize() {
 }
 
 void Renderer::Impl::addChart(const Chart& chart) {
-    selectedView_.reset();
     if (chart.atlas && !symbolAtlasLoaded_) setAtlas(*chart.atlas);
-    OrderedChart ordered{&chart, {}};
-    ordered.tiles.reserve(chart.tiles.size());
-    for (const auto& tile : chart.tiles) {
-        if (!tile.vertices.empty() && tile.bounds.valid()) {
-            ordered.tiles.push_back(&tile);
-        }
+    charts_.try_emplace(&chart, chartTiles(chart));
+}
+
+void Renderer::Impl::setActiveCharts(std::span<const Chart* const> charts) {
+    std::vector<const ChartTiles*> active;
+    active.reserve(charts.size());
+    for (const auto* chart : charts) {
+        if (const auto found = charts_.find(chart); found != charts_.end()) active.push_back(&found->second);
     }
-    std::ranges::stable_sort(ordered.tiles, {}, &Tile::order);
-    const auto byScale = [](const OrderedChart& left, const OrderedChart& right) {
-        if (left.chart->usageBand != right.chart->usageBand) {
-            return left.chart->usageBand < right.chart->usageBand;
-        }
-        if (left.chart->compilationScale != right.chart->compilationScale) {
-            return left.chart->compilationScale > right.chart->compilationScale;
-        }
-        // Charts arrive as they finish preparing; keep the draw order stable.
-        return left.chart->name < right.chart->name;
-    };
-    charts_.insert(std::ranges::upper_bound(charts_, ordered, byScale), std::move(ordered));
+    if (active == active_) return;
+    // The cached tile selection belongs to the previous plan.
+    active_ = std::move(active);
+    visible_.clear();
+    selectedView_.reset();
 }
 
 void Renderer::Impl::setAtlas(const SymbolAtlas& atlas) {
@@ -651,9 +644,10 @@ void Renderer::Impl::setAtlas(const SymbolAtlas& atlas) {
 }
 
 void Renderer::Impl::removeChart(const Chart& chart) {
-    if (std::erase_if(charts_, [&](const OrderedChart& entry) { return entry.chart == &chart; }) == 0) {
-        return;
-    }
+    const auto registered = charts_.find(&chart);
+    if (registered == charts_.end()) return;
+    std::erase(active_, &registered->second);
+    charts_.erase(registered);
 
     // The last draw has already copied any upload spans into a staging buffer.
     // Keep GPU pages alive until their submission serial completes.
@@ -1661,72 +1655,38 @@ void Renderer::Impl::selectTiles(View view, int width, int height) {
     selectedHeight_ = height;
     visible_.clear();
     reliefAreaCount_ = 0;
-    const Bounds footprint = viewportBounds(view, {static_cast<double>(width), static_cast<double>(height)},
-                                             symbolMargin);
-    const double halfX = (width * 0.5 + symbolMargin) * view.metersPerPixel;
-    const double halfY = (height * 0.5 + symbolMargin) * view.metersPerPixel;
-    const bool oriented = view.rotation != 0.0 || view.tilt != 0.0;
+    const ViewFootprint footprint(view, {static_cast<double>(width), static_cast<double>(height)}, symbolMargin);
     const bool steep = usesRelief(view);
     const bool buoysVisible = steep &&
         view.metersPerPixel / std::cosh(view.center.y / earthRadius) <= reliefBuoyGroundLimit;
     const auto basis = viewBasis(view);
     std::vector<ReliefAnnotation> annotations;
     std::map<std::tuple<ReliefKind, std::size_t, double, double>, std::size_t> byAnchor;
-    for (std::size_t chartIndex = 0; chartIndex < charts_.size(); ++chartIndex) {
-        const auto& ordered = charts_[chartIndex];
-        const auto& chart = *ordered.chart;
-        if (!chart.bounds.valid()) {
-            continue;
+    // Only the active plan's charts, in its paint order.
+    forEachVisibleTile(active_, footprint, [&](std::size_t chartIndex, const Tile& tile, double shift) {
+        if (!steep) {
+            visible_.push_back({&tile, shift, 0, static_cast<std::uint32_t>(tile.vertices.size()), {}});
+            return;
         }
-        const double nearest = std::round((view.center.x - chart.bounds.center().x) / worldWidth);
-        for (int copy = -1; copy <= 1; ++copy) {
-            const double shift = (nearest + copy) * worldWidth;
-            const Bounds visibleBounds{footprint.west - shift, footprint.south,
-                                       footprint.east - shift, footprint.north};
-            const auto intersects = [&](Bounds bounds) {
-                if (!bounds.intersects(visibleBounds)) return false;
-                if (!oriented) return true;
-                const auto center = bounds.center();
-                const Point delta{center.x + shift - view.center.x, center.y - view.center.y};
-                const Point half{(bounds.east - bounds.west) * 0.5, (bounds.north - bounds.south) * 0.5};
-                // Once the world-axis bounds overlap, test the camera axes too.
-                const auto within = [&](Point axis, double span) {
-                    return std::abs(dot(delta, axis)) <= span + std::abs(axis.x) * half.x +
-                                                        std::abs(axis.y) * half.y;
-                };
-                return within(basis.horizontal, halfX) && within(basis.vertical, halfY);
-            };
-            if (!intersects(chart.bounds)) {
+        for (const auto& range : tile.reliefRanges) {
+            if (range.kind == ReliefKind::buoy && !buoysVisible) continue;
+            const VisibleTile draw{&tile, shift, range.firstVertex, range.vertexCount, {}};
+            if (range.kind == ReliefKind::area) {
+                visible_.push_back(draw);
                 continue;
             }
-            for (const auto* tile : ordered.tiles) {
-                if (!intersects(tile->bounds) ||
-                    (tile->maxMetersPerPixel != 0 && view.metersPerPixel > tile->maxMetersPerPixel)) continue;
-                if (!steep) {
-                    visible_.push_back({tile, shift, 0, static_cast<std::uint32_t>(tile->vertices.size()), {}});
-                    continue;
-                }
-                for (const auto& range : tile->reliefRanges) {
-                    if (range.kind == ReliefKind::buoy && !buoysVisible) continue;
-                    const VisibleTile draw{tile, shift, range.firstVertex, range.vertexCount, {}};
-                    if (range.kind == ReliefKind::area) {
-                        visible_.push_back(draw);
-                        continue;
-                    }
-                    const auto& vertex = tile->vertices[range.firstVertex];
-                    const Point anchor{tile->origin.x + shift + vertex.x, tile->origin.y + vertex.y};
-                    const auto [entry, inserted] = byAnchor.try_emplace(
-                        std::tuple{range.kind, chartIndex, anchor.x, anchor.y}, annotations.size());
-                    if (inserted) {
-                        annotations.push_back({range.kind, &chart, anchor, {}, {}});
-                    }
-                    auto& annotation = annotations[entry->second];
-                    annotation.pixels.merge(annotationBounds(draw, view, basis));
-                    annotation.ranges.push_back(draw);
-                }
+            const auto& vertex = tile.vertices[range.firstVertex];
+            const Point anchor{tile.origin.x + shift + vertex.x, tile.origin.y + vertex.y};
+            const auto [entry, inserted] = byAnchor.try_emplace(
+                std::tuple{range.kind, chartIndex, anchor.x, anchor.y}, annotations.size());
+            if (inserted) {
+                annotations.push_back({range.kind, active_[chartIndex]->chart, anchor, {}, {}});
             }
+            auto& annotation = annotations[entry->second];
+            annotation.pixels.merge(annotationBounds(draw, view, basis));
+            annotation.ranges.push_back(draw);
         }
-    }
+    });
     if (!steep) return;
 
     reliefAreaCount_ = visible_.size();
@@ -2281,6 +2241,8 @@ Renderer::~Renderer() = default;
 void Renderer::addChart(const Chart& chart) { impl_->addChart(chart); }
 
 void Renderer::removeChart(const Chart& chart) { impl_->removeChart(chart); }
+
+void Renderer::setActiveCharts(std::span<const Chart* const> charts) { impl_->setActiveCharts(charts); }
 
 void Renderer::setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes) {
     impl_->setRelief(std::move(meshes));

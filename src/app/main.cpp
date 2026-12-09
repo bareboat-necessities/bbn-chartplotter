@@ -3,6 +3,7 @@
 */
 
 #include "app/background_loader.hpp"
+#include "charts/chart_plan.hpp"
 #include "app/noaa_view_loader.hpp"
 #include "app/palette_loader.hpp"
 #include "charts/cache.hpp"
@@ -791,7 +792,11 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     Interaction interaction(window.get(), initialBounds(requestedView), options.view.has_value(),
                             options.view.has_value() && !options.snapshot.empty(), savedHome,
                             options.rotation.value_or(0), options.tilt.value_or(0));
+    // Resident decoded charts. The activation plan decides which are drawn,
+    // and relief keeps every ENC source it has seen.
     std::list<chart::Chart> charts;
+    chart::ChartActivation activation;
+    chart::EncReliefSources reliefSources;
     std::vector<chart::Bounds> bounds;
     chart::Renderer renderer(window.get(), options.rendering);
     std::cout << "Vulkan device " << renderer.deviceName() << std::endl;
@@ -840,9 +845,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     bool reportedRasterError = false;
     bool reliefReady = false;
     bool reliefWasActive = false;
-    // Rebuilt only when the loaded charts change, not on every frame.
-    std::vector<chart::EncReliefCell> encRelief;
-    bool encReliefStale = true;
+    // Without desired charts every resident chart is drawn, so the initial plan is current.
+    bool planStale = false;
     std::vector<std::shared_ptr<const chart::ReliefMesh>> reliefMeshes;
     ChartStats stats;
     chart::LoadProgress progress;
@@ -857,7 +861,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         const auto view = interaction.view();
         const auto viewport = chart::viewportBounds(view, windowSize(window.get()));
         chart::NoaaSession session{view, {}};
-        for (const auto& entry : charts) {
+        // The charts drawn for this view, not fallbacks or other resident charts.
+        for (const auto& [chart, role] : activation.plan().charts) {
+            if (role == chart::ChartRole::fallback) continue;
+            const auto& entry = *chart;
             const auto& bounds = entry.bounds;
             const double shift = std::round((view.center.x - bounds.center().x) / chart::worldWidth) * chart::worldWidth;
             if (viewport.intersects({bounds.west + shift, bounds.south, bounds.east + shift, bounds.north})) {
@@ -952,18 +959,34 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 const auto old = std::ranges::find(charts, cell, &chart::Chart::name);
                 if (old != charts.end()) {
                     renderer.removeChart(*old);
+                    activation.removeResident(*old);
                     stats.remove(*old);
                     charts.erase(old);
                     chartsChanged = true;
-                    encReliefStale = true;
+                    planStale = true;
                 }
             }
             for (auto& entry : update->charts) {
                 stats.add(entry);
                 if (!initialReady) bounds.push_back(entry.bounds);
-                renderer.addChart(charts.emplace_back(std::move(entry)));
+                const auto& added = charts.emplace_back(std::move(entry));
+                renderer.addChart(added);
+                activation.addResident(added);
+                reliefSources.add(added);
                 chartsChanged = true;
-                encReliefStale = true;
+                planStale = true;
+            }
+            if (update->desired) planStale |= activation.setDesired(std::move(*update->desired));
+            for (const auto& [cell, generation] : update->failedCells) {
+                activation.markFailed(cell, generation);
+                planStale = true;
+            }
+            if (planStale) {
+                // The renderer ignores an unchanged list, and a list it lost to
+                // removeChart is restored here even if the plan looks the same.
+                activation.update();
+                renderer.setActiveCharts(activation.plan().drawOrder());
+                planStale = false;
             }
             if (!initialReady && !saved && !requestedView && !update->charts.empty()) {
                 interaction.setHome(chart::combinedBounds(bounds), !moved);
@@ -1027,19 +1050,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             // ENC relief takes a while to prepare, so start it as the view
             // tilts toward the relief threshold rather than once it crosses.
             const bool reliefSoon = reliefActive || view.tilt > chart::reliefTiltThreshold - 15.0;
-            if (reliefSoon && encReliefStale) {
-                encRelief.clear();
-                for (const auto& entry : charts) {
-                    if (!entry.encSource.path.empty()) {
-                        encRelief.push_back({entry.name, entry.bounds, entry.encSource,
-                                             entry.compilationScale, entry.usageBand});
-                    }
-                }
-                encReliefStale = false;
-            }
             if (relief->requestViewport(view, logical, loader.activity(), true,
-                                        reliefSoon ? std::span<const chart::EncReliefCell>(encRelief)
-                                                   : std::span<const chart::EncReliefCell>{})) {
+                                        reliefSoon ? reliefSources.cells() : std::span<const chart::EncReliefCell>{})) {
                 reliefReady = false;
             }
             if (auto update = relief->take()) {
@@ -1121,13 +1133,22 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             else if (reliefReady) label << " | Relief unavailable";
             else label << " | Loading relief";
         }
+        const auto& plan = activation.plan();
         if (!finished) {
             label << " | " << (progress.label.empty() ? "Preparing charts" : progress.label);
             if (progress.total != 0) {
                 label << " (" << progress.completed << '/' << progress.total << " complete)";
             }
+        } else if (!plan.settled()) {
+            // Loading stopped, but the current view's charts are still on their way.
+            label << " | Loading charts";
         } else if (!error.empty()) {
             label << (charts.empty() ? " | Chart loading failed" : " | Some charts could not be loaded");
+        }
+        if (finished && plan.settled()) {
+            // A settled view can still lack coverage; say so rather than look complete.
+            if (!plan.missing.empty()) label << " | " << plan.missing.size() << " chart(s) unavailable";
+            if (plan.truncated) label << " | Chart coverage limited";
         }
         if (title != label.str()) {
             title = label.str();
@@ -1183,17 +1204,14 @@ void show(const Options& options, chart::WorkerPool& preparation) {
 void prepare(const Options& options, chart::WorkerPool& preparation) {
     ChartStats stats;
     std::vector<chart::Bounds> bounds;
-    std::vector<chart::EncReliefCell> encRelief;
+    chart::EncReliefSources reliefSources;
     const bool steep = options.tilt.value_or(0) > chart::reliefTiltThreshold;
     auto sources = options.sources;
     if (!hasSources(sources)) sources.noaaCells.push_back(defaultCell(sources, false));
     chart::streamCharts(sources, [&](chart::Chart entry) {
         stats.add(entry);
         bounds.push_back(entry.bounds);
-        if (steep && !entry.encSource.path.empty()) {
-            encRelief.push_back({entry.name, entry.bounds, std::move(entry.encSource),
-                                 entry.compilationScale, entry.usageBand});
-        }
+        if (steep) reliefSources.add(entry);
     }, {}, {}, &preparation);
     if (stats.cells == 0) {
         throw std::runtime_error("No ENC charts were loaded");
@@ -1209,7 +1227,7 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
         const auto view = navigation.view();
         if (steep) {
             chart::ReliefLoader relief(preparation, options.sources.cacheDirectory, options.sources.offline, true, 0);
-            relief.requestViewport(view, size, chart::Activity::idle, true, encRelief);
+            relief.requestViewport(view, size, chart::Activity::idle, true, reliefSources.cells());
             relief.wait();
             if (auto update = relief.take(); update && !update->meshes.empty()) {
                 std::cout << "Prepared " << update->meshes.size() << " relief tile(s)\n";

@@ -293,7 +293,7 @@ private:
                     }
                     vertices[p] = {static_cast<float>(x), static_cast<float>(y), 0, 0, tint};
                 }
-                tiles.triangle(vertices, 0, true);
+                tiles.triangle(vertices, coverageTileOrder, true);
             }
         } else if (kind == GEOS_MULTIPOLYGON || kind == GEOS_GEOMETRYCOLLECTION) {
             for (int i = 0; i < GEOSGetNumGeometries_r(context_, shape); ++i) {

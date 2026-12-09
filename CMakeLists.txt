@@ -66,7 +66,7 @@ add_library(chart-data STATIC
     src/downloader/http_fetch.cpp
     src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp
     src/enc/catalogue.cpp src/enc/enc.cpp src/enc/enc_signals.cpp src/enc/enc_text.cpp
-    src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/charts.cpp
+    src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/chart_plan.cpp src/charts/charts.cpp
     src/relief/enc_relief.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
     src/relief/relief_mesh.cpp)
 target_include_directories(chart-data PUBLIC src)
@@ -118,12 +118,14 @@ target_link_libraries(chart-pdf PRIVATE chart-pdf-export PkgConfig::CHART_DATA)
 target_compile_definitions(chart-pdf PRIVATE "CHART_SCENE_VERSION=\"${SCENE_VERSION}\"")
 
 install(TARGETS chartplotter chart-pdf RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+install(FILES COPYING COPYING.LESSER DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 
 set(CPACK_GENERATOR DEB)
 set(CPACK_PACKAGE_CONTACT "Bareboat Necessities <mgrouch@users.noreply.github.com>")
 set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
 set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 set(CPACK_DEBIAN_PACKAGE_SECTION science)
+set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/COPYING.LESSER")
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "ca-certificates, fonts-dejavu-core")
 set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "mesa-vulkan-drivers")
@@ -148,4 +150,8 @@ if(BUILD_TESTING)
     target_link_libraries(scheduler-tests PRIVATE chart-data Threads::Threads)
     add_test(NAME scheduler-tests COMMAND scheduler-tests)
     set_tests_properties(scheduler-tests PROPERTIES TIMEOUT 15)
+    add_executable(chart-plan-tests tests/chart_plan_tests.cpp)
+    target_link_libraries(chart-plan-tests PRIVATE chart-data)
+    add_test(NAME chart-plan-tests COMMAND chart-plan-tests)
+    set_tests_properties(chart-plan-tests PROPERTIES TIMEOUT 15)
 endif()

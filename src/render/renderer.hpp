@@ -8,6 +8,7 @@
 
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 struct SDL_Window;
@@ -36,8 +37,12 @@ public:
 
     // The window outlives the renderer. Register immutable charts on the render
     // thread and unregister them before modifying or destroying them.
+    // Registering keeps a chart available; it does not draw it.
     void addChart(const Chart& chart);
     void removeChart(const Chart& chart);
+    // Draw exactly these registered charts, bottom first: the active plan.
+    // Registered charts left out stay available for a later plan.
+    void setActiveCharts(std::span<const Chart* const> charts);
     void setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes);
     // Show charts with this atlas's symbols, palette and background. The first
     // chart with an atlas sets one if none is set. Chart vertices hold palette

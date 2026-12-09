@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "charts/chart_plan.hpp"
 #include "charts/charts.hpp"
 #include "scheduler/scheduler.hpp"
 
@@ -13,16 +14,23 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <utility>
 
 namespace chart {
 
 class WorkerPool;
 
 struct LoadUpdate {
+    // Newly decoded charts. They become resident; the plan decides whether they are drawn.
     std::vector<Chart> charts;
     std::vector<std::string> retiredCells;
+    // The newest selection since the last update, if any.
+    std::optional<DesiredCharts> desired;
+    // Cells that could not be loaded, with the generation current at the time.
+    std::vector<std::pair<std::string, std::uint64_t>> failedCells;
     std::optional<LoadProgress> progress;
     std::string error;
+    // A loading attempt ended. Its coverage can still be incomplete.
     bool finished{};
 };
 
@@ -48,20 +56,33 @@ private:
     };
 
     void wake();
+    // Adds to the pending update. Requires mutex_; returns true if the main loop needs waking.
+    template <class Update>
+    bool stage(Update&& update);
+    template <class Update>
+    void publish(Update&& update);
+    // Starts a new generation of desired charts. Requires mutex_.
+    void stageDesired(const NoaaViewport& viewport, const NoaaViewSelection& selection);
     void load(WorkerPool& preparation, ChartSources sources, std::stop_token stop);
-    // While a view's work runs, react to the next settled request: cancel the
-    // cells it no longer shows, or all prefetch work.
-    void watch(std::stop_token done, const ChartSources& sources, CellCancellation* cells);
+    // While a view's work runs, react to the next settled request: publish
+    // its charts and cancel the cells it no longer shows, or all prefetch work.
+    void watch(std::stop_token done, const ChartSources& sources, CellCancellation* cells,
+               const std::vector<std::string>& unavailable);
 
     const std::uint32_t wakeEvent_;
     const bool followViewport_;
     const bool pinStartupCells_;
+    // Explicitly requested cells: always desired and resident. Set before any watch starts.
+    std::vector<std::string> pinned_;
+    // The newest desired charts, protected from eviction until the loop shows them.
+    std::vector<std::string> desiredCells_;
     mutable std::mutex mutex_;
     std::condition_variable_any changed_;
     std::optional<ViewRequest> viewport_;
     bool viewportPending_{};
     Activity activity_{Activity::visible};
     std::stop_source viewportStop_;
+    std::uint64_t generation_{};
     std::optional<LoadUpdate> updates_;
     std::jthread worker_;
 };

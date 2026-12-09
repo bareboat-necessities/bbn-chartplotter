@@ -8,10 +8,12 @@
 #include "scheduler/scheduler.hpp"
 
 #include <compare>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -47,6 +49,23 @@ struct EncReliefCell {
     EncSource source;
     std::uint32_t compilationScale{};
     std::uint32_t usageBand{};
+};
+
+// ENC sources relief may use, kept apart from the 2D charts. Deactivating a
+// chart for a coarser display band, or evicting its decoded geometry, keeps
+// its source here, so relief keeps the finest ENC seen for an area while its
+// prepared relief data stays on disk. A new edition of a source replaces the old.
+class EncReliefSources {
+public:
+    // Returns true when the sources changed.
+    bool add(const Chart& chart);
+    [[nodiscard]] std::span<const EncReliefCell> cells() const { return cells_; }
+    // Changes only when cells() changes.
+    [[nodiscard]] std::uint64_t generation() const { return generation_; }
+
+private:
+    std::vector<EncReliefCell> cells_;
+    std::uint64_t generation_{};
 };
 
 class ReliefLoader {

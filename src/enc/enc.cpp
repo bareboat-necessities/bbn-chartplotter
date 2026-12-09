@@ -82,6 +82,7 @@ enum class Pass : std::uint32_t {
     coverage, depths, dredged, land, structures, contours, shoreline, routes,
     hazards, soundings, labels, aids, hazardSymbols, lights, signalLabels
 };
+static_assert(static_cast<std::uint32_t>(Pass::coverage) == coverageTileOrder);
 
 enum class Mark {
     none, buoy, beacon, light, rock, wreck, obstruction, landmark, restricted,

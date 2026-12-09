@@ -127,6 +127,8 @@ bool hasColor(const chart::Raster& image, std::uint32_t color) {
 
 void testDecluttering(chart::Renderer& renderer, const chart::Chart& chart) {
     renderer.addChart(chart);
+    const std::array active{&chart};
+    renderer.setActiveCharts(active);
     // Partial DEM coverage puts a symbol in the uncovered area and an isolated
     // buoy on the shaded surface, so either half of the compositing path is tested.
     renderer.setRelief({surface({-155, -2400, 155, 2400}, 10)});
@@ -259,6 +261,8 @@ void testPaletteSwitch(chart::Renderer& renderer) {
     }
     fixture.tiles.push_back(std::move(tile));
     renderer.addChart(fixture);
+    const std::array<const chart::Chart*, 1> active{&fixture};
+    renderer.setActiveCharts(active);
 
     const chart::View view{{0, 0}, 1, 0, 0};
     for (const auto& [tokenColor, background] : {std::pair{chart::color(20, 140, 60), chart::color(200, 210, 220)},

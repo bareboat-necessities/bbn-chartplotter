@@ -208,13 +208,13 @@ void testOfflineCoverage(const fs::path& root) {
         std::ofstream archive(downloads / (std::string(cell) + ".zip"));
     }
     const chart::NoaaViewport viewport{{179, -1, -179, 1}, 4};
-    const std::vector<std::string> normal{"US3WESTA", "US4WESTB"};
-    const std::vector<std::string> offline{"US3WESTA", "US4WESTB", "US5EASTA"};
-    expect(chart::noaaCellsForViewport(viewport, root, false, false) == normal,
-           "Online viewport selection bypassed the requested scale bands");
-    expect(chart::noaaCellsForViewport(viewport, root, false, true) == offline,
+    // Online and offline fill the same gap with the same finer chart.
+    const std::vector<std::string> covered{"US3WESTA", "US4WESTB", "US5EASTA"};
+    expect(chart::noaaCellsForViewport(viewport, root, false, false) == covered,
+           "Online coverage missed the finer chart that is the only coverage of a gap");
+    expect(chart::noaaCellsForViewport(viewport, root, false, true) == covered,
            "Offline coverage missed a cached gap or loaded a redundant detail cell");
-    expect(chart::noaaCellsForViewportAndNearby(viewport, root, false, true).visible == offline,
+    expect(chart::noaaCellsForViewportAndNearby(viewport, root, false, true).visible == covered,
            "Offline viewport tracking lost the cached gap across the antimeridian");
 }
 
