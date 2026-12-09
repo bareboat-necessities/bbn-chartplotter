@@ -15,6 +15,7 @@
 
 #include <cpl_error.h>
 #include <gdal_priv.h>
+#include <ogr_api.h>
 #include <ogr_spatialref.h>
 #include <ogrsf_frmts.h>
 
@@ -167,10 +168,13 @@ public:
                                Geometry(geometry.clone()));
         });
         info_.areas = static_cast<std::uint32_t>(areas.size());
-        // Without DSPM_SDAT, areas that agree on one datum still name it.
+        // Without DSPM_SDAT, areas that agree on one datum name the cell's
+        // datum only if they cover all of its data. Otherwise the cell's
+        // datum stays unknown and each area keeps its own.
         auto fallback = VerticalDatum::unknown(std::string(name));
         if (!sounding && !areas.empty() &&
-            std::ranges::all_of(areas, [&](const auto& area) { return area.first == areas.front().first; })) {
+            std::ranges::all_of(areas, [&](const auto& area) { return area.first == areas.front().first; }) &&
+            coverData(cell, areas, stop)) {
             fallback = areas.front().first;
         }
         info_.soundings.push_back(sounding ? VerticalDatum::s57(*sounding, name) : fallback);
@@ -207,6 +211,30 @@ public:
     [[nodiscard]] const EncReliefDatums& info() const { return info_; }
 
 private:
+    // Whether the areas cover the cell's data coverage (M_COVR, CATCOV 1).
+    static bool coverData(GDALDataset& cell, const std::vector<std::pair<VerticalDatum, Geometry>>& areas,
+                          std::stop_token stop) {
+        const auto add = [](OGRMultiPolygon& target, const OGRGeometry& geometry) {
+            const auto type = wkbFlatten(geometry.getGeometryType());
+            if (type == wkbPolygon) target.addGeometry(&geometry);
+            if (type == wkbMultiPolygon) {
+                for (const auto* part : *geometry.toMultiPolygon()) target.addGeometry(part);
+            }
+        };
+        OGRMultiPolygon data, datums;
+        visitLayer(cell, "M_COVR", stop, [&](const OGRFeature& feature, const OGRGeometry& geometry) {
+            if (number(feature, "CATCOV") == 1.0) add(data, geometry);
+        });
+        for (const auto& area : areas) add(datums, *area.second);
+        if (data.IsEmpty() || datums.IsEmpty() || stop.stop_requested()) return false;
+        const Geometry covered(data.UnionCascaded()), named(datums.UnionCascaded());
+        if (!covered || !named) return false;
+        const Geometry rest(covered->Difference(named.get()));
+        if (!rest) return false;
+        return rest->IsEmpty() ||
+               OGR_G_Area(OGRGeometry::ToHandle(rest.get())) <= 1e-9 * OGR_G_Area(OGRGeometry::ToHandle(covered.get()));
+    }
+
     struct Area {
         std::uint16_t datum;
         Geometry geometry;

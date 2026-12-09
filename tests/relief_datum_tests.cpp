@@ -723,6 +723,19 @@ struct Cell {
         require(layer->CreateFeature(&feature) == OGRERR_NONE, "Cannot write the DSID fixture");
     }
 
+    // Data coverage (M_COVR with CATCOV 1).
+    void coverage(chart::Bounds box) {
+        auto* layer = dataset->CreateLayer("M_COVR", nullptr, wkbPolygon, nullptr);
+        OGRFieldDefn field("CATCOV", OFTInteger);
+        layer->CreateField(&field);
+        OGRFeature feature(layer->GetLayerDefn());
+        feature.SetField("CATCOV", 1);
+        auto area = polygon(std::array{chart::Point{box.west, box.south}, chart::Point{box.east, box.south},
+                                       chart::Point{box.east, box.north}, chart::Point{box.west, box.north}});
+        feature.SetGeometry(&area);
+        require(layer->CreateFeature(&feature) == OGRERR_NONE, "Cannot write the coverage fixture");
+    }
+
     void areas(const char* name, std::span<const std::pair<chart::Bounds, int>> boxes) {
         auto* layer = dataset->CreateLayer(name, nullptr, wkbPolygon, nullptr);
         OGRFieldDefn field("VERDAT", OFTInteger);
@@ -771,14 +784,29 @@ void testEncSoundingDatums() {
                 "A uniform cell must keep one sounding datum");
     }
     {
-        // Without DSPM_SDAT, agreeing M_SDAT areas still name the datum;
+        // Without DSPM_SDAT, M_SDAT areas covering all of the cell's data
+        // name its datum. Areas covering only part of it name theirs alone;
         // with neither, the datum is unknown and never assumed.
+        const std::array<std::pair<chart::Bounds, int>, 1> areas{{{{0, 0, 1, 1}, 23}}};
         Cell cell;
         cell.header(std::nullopt, 16);
-        const std::array<std::pair<chart::Bounds, int>, 1> areas{{{{0, 0, 1, 1}, 23}}};
         cell.areas("M_SDAT", areas);
-        require(chart::readEncSoundingDatums(*cell.dataset, "US5AREA").soundings.front() == lowestAstronomicalTide(),
-                "Agreeing M_SDAT areas did not name the cell's sounding datum");
+        cell.coverage({0, 0, 1, 1});
+        const auto covered = chart::readEncSoundingDatums(*cell.dataset, "US5AREA");
+        require(covered.soundings == std::vector{lowestAstronomicalTide()} &&
+                    covered.depthRaster == lowestAstronomicalTide(),
+                "M_SDAT areas covering the cell's data did not name its sounding datum");
+        Cell partial;
+        partial.header(std::nullopt, 16);
+        partial.areas("M_SDAT", areas);
+        partial.coverage({0, 0, 3, 1});
+        const std::array positions{chart::Point{0.5, 0.5}, chart::Point{2.5, 0.5}};
+        std::vector<std::uint16_t> indices;
+        const auto part = chart::readEncSoundingDatums(*partial.dataset, "US5PART", positions, &indices);
+        require(part.soundings.size() == 2 && !part.soundings[0].known() &&
+                    part.soundings[1] == lowestAstronomicalTide() && indices == std::vector<std::uint16_t>{1, 0} &&
+                    !part.depthRaster.known(),
+                "An M_SDAT area's datum was given to soundings outside it");
         Cell bare;
         bare.header(std::nullopt, 16);
         const auto info = chart::readEncSoundingDatums(*bare.dataset, "US5BARE");

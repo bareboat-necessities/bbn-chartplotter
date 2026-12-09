@@ -15,7 +15,7 @@ All elevations are metres, positive up.
 
 | Source | Vertical datum | Read from |
 | --- | --- | --- |
-| ENC soundings, depth contours, depth areas, least depths, drying heights | The chart's sounding datum | `DSPM_SDAT` in the cell's DSPM record, or `VERDAT` of an `M_SDAT` area where it differs. `VDAT` (the height datum for land features) is never used for depths. |
+| ENC soundings, depth contours, depth areas, least depths, drying heights | The chart's sounding datum | `DSPM_SDAT` in the cell's DSPM record, or `VERDAT` of an `M_SDAT` area where it differs. Without `DSPM_SDAT`, `M_SDAT` areas name the cell's datum only if they cover all of its data (`M_COVR`); elsewhere it is unknown. `VDAT` (the height datum for land features) is never used for depths. |
 | ENC depth grid (prepared from the cell's soundings and depth areas) | The cell's sounding datum | As above. When `M_SDAT` areas give a cell more than one sounding datum, its blended grid has an unknown datum; its soundings and contours keep their own. |
 | NOAA ETOPO 2022 | EGM2008 | The GeoTIFF's metadata must name ETOPO 2022 and EGM2008 heights. Otherwise the tile's datum is unknown. |
 | USGS 3DEP | NAVD 88 in the conterminous US | The `VerticalDatum` that the 3DEP ImageServer reports for the tile, saved beside it as a `.vdatum` file. A tile without that answer has an unknown datum; the loader asks again later. |
