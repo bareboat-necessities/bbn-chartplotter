@@ -768,44 +768,80 @@ void testEncSoundingDatums() {
 } // namespace
 
 // A registry that keeps every ENC seen must not make an unchanged view scan
-// it again: only a new source or new visible tiles do.
+// it again: only a new source or new visible tiles do. Moving within the
+// same tiles reorders the sources there without publishing anything.
 void testSourceScans(const std::filesystem::path& cache) {
     using Counter = chart::relief_profile::Counter;
     for (const auto tile : {chart::ReliefTile{fixtureZoom, 309, 378}, chart::ReliefTile{fixtureZoom, 310, 378}}) {
         writeReliefTile(cache, tile);
     }
-    const auto distant = [](std::string name, double west) {
-        const auto southwest = chart::mercator(west, 10.0), northeast = chart::mercator(west + 0.1, 10.1);
+    const auto west = chart::reliefTileBounds({fixtureZoom, 309, 378});
+    const auto missing = cache / "no-enc";
+    std::filesystem::create_directories(missing);
+    const auto source = [&](std::string name, chart::Bounds bounds) {
         chart::Chart chart;
         chart.name = std::move(name);
-        chart.bounds = {southwest.x, southwest.y, northeast.x, northeast.y};
+        chart.bounds = bounds;
         chart.compilationScale = 22000;
         chart.usageBand = 5;
-        chart.encSource = chart::EncSource{"/nonexistent/" + chart.name + ".000", {}};
+        // No such file: the cell is done without relief data.
+        chart.encSource = chart::EncSource{missing / (chart.name + ".000"), {}};
         return chart;
+    };
+    const auto distant = [&](std::string name, double longitude) {
+        const auto southwest = chart::mercator(longitude, 10.0), northeast = chart::mercator(longitude + 0.1, 10.1);
+        return source(std::move(name), {southwest.x, southwest.y, northeast.x, northeast.y});
     };
     chart::EncReliefSources sources;
     for (int i = 0; i < 40; ++i) sources.add(distant("US5TEST" + std::to_string(i), -60.0 + i * 0.2));
-    const auto west = chart::reliefTileBounds({fixtureZoom, 309, 378});
+    // Two sources on the visible tiles, either side of the middle of the screen.
+    const auto width = west.east - west.west;
+    sources.add(source("US5NEARW", {west.west, west.south, west.east - width / 4, west.north}));
+    sources.add(source("US5NEARE", {west.east + width / 4, west.south, west.east + width, west.north}));
+    const auto registry = sources.cells().size();
     const chart::View view{{west.east, west.center().y}, chart::worldWidth / (1 << fixtureZoom) / 512, 0, 80};
 
     chart::WorkerPool pool(1);
-    chart::ReliefLoader loader(pool, cache, true, true, 0);
+    std::counting_semaphore<1024> available{0};
+    chart::ReliefLoader loader(pool, cache, true, true, 0, [&] { available.release(); });
     const auto before = counter(Counter::sourceScans);
-    for (int i = 0; i < 20; ++i) loader.requestViewport(view, {40, 20}, chart::Activity::idle, true, sources);
-    require(counter(Counter::sourceScans) == before + 40, "An unchanged view scanned its registry again");
+    loader.requestViewport(view, {40, 20}, chart::Activity::idle, true, sources);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    chart::ReliefUpdate ready;
+    for (;;) {
+        if (auto update = loader.take()) {
+            if (update->ready) {
+                ready = std::move(*update);
+                break;
+            }
+        } else if (!available.try_acquire_until(deadline)) {
+            throw std::runtime_error("Relief with registry sources did not finish");
+        }
+    }
+    require(ready.meshes.size() == 2, "The registry sources did not leave the fixture relief in place");
+    for (int i = 0; i < 20; ++i) {
+        auto nearby = view;
+        nearby.center.x += (i % 2 ? 1 : -1) * width / 50; // Swaps the nearer source, keeps both tiles.
+        require(!loader.requestViewport(nearby, {40, 20}, chart::Activity::idle, true, sources),
+                "A small move changed the visible relief tiles");
+        require(!loader.take(), "Reordering the same sources published an update");
+    }
+    require(counter(Counter::sourceScans) == before + registry, "An unchanged view scanned its registry again");
     sources.add(distant("US5TESTX", -40.0));
     loader.requestViewport(view, {40, 20}, chart::Activity::idle, true, sources);
     loader.requestViewport(view, {40, 20}, chart::Activity::idle, true, sources);
-    require(counter(Counter::sourceScans) == before + 81, "A new registry source was not scanned exactly once");
+    require(counter(Counter::sourceScans) == before + 2 * registry + 1,
+            "A new registry source was not scanned exactly once");
+    require(!loader.take(), "A new source away from the view published an update");
     auto moved = view;
-    moved.center.x += 2 * (west.east - west.west);
+    moved.center.x += 2 * width;
     loader.requestViewport(moved, {40, 20}, chart::Activity::idle, true, sources);
-    require(counter(Counter::sourceScans) == before + 122, "New visible tiles did not scan the registry");
+    require(counter(Counter::sourceScans) == before + 3 * registry + 2, "New visible tiles did not scan the registry");
     // Without a registry generation every update scans what it was given.
     loader.requestViewport(moved, {40, 20}, chart::Activity::idle, true, sources.cells());
     loader.requestViewport(moved, {40, 20}, chart::Activity::idle, true, sources.cells());
-    require(counter(Counter::sourceScans) == before + 204, "A plain source list was not scanned on each update");
+    require(counter(Counter::sourceScans) == before + 5 * registry + 4,
+            "A plain source list was not scanned on each update");
     loader.wait();
 }
 

@@ -25,6 +25,7 @@
 #include <map>
 #include <mutex>
 #include <numbers>
+#include <numeric>
 #include <gdal_priv.h>
 #include <ogr_api.h>
 #include <ogr_geometry.h>
@@ -621,45 +622,65 @@ public:
                 if (part.downloading) part.stop.request_stop();
             }
         }
-        const auto oldEnc = enc_;
-        enc_.clear();
-        if (enabled) {
-            if (changed || !generation || generation != scan_.generation || cells.data() != scan_.cells ||
-                cells.size() != scan_.count) {
-                relief_profile::count(relief_profile::Counter::sourceScans, cells.size());
-                scan_ = {cells.data(), cells.size(), generation, {}};
-                for (const auto& cell : cells) {
-                    if (cell.bounds.valid() && std::ranges::any_of(visible_, [&](ReliefTile tile) {
-                        return intersects(cell.bounds, tile);
-                    })) scan_.touching.push_back(&cell);
-                }
+        // Nearer the middle of the screen first, then finer charts.
+        const auto order = [](const std::pair<double, const EncReliefCell*>& item) {
+            const auto& cell = *item.second;
+            return std::tuple<double, decltype(detailRank(cell)), const fs::path&, const std::optional<std::size_t>&>{
+                item.first, detailRank(cell), cell.source.path, cell.source.archiveIndex};
+        };
+        auto oldEnc = std::exchange(enc_, {});
+        bool partsChanged = false;
+        if (enabled && !changed && generation && generation == scan_.generation && cells.data() == scan_.cells &&
+            cells.size() == scan_.count) {
+            // The same sources touch the same tiles: only their order can change.
+            std::vector<std::pair<double, const EncReliefCell*>> parts;
+            parts.reserve(oldEnc.size());
+            for (const auto& part : oldEnc) parts.emplace_back(screenDistance(view, part->cell.bounds), &part->cell);
+            std::vector<std::size_t> sorted(oldEnc.size());
+            std::iota(sorted.begin(), sorted.end(), std::size_t{});
+            std::ranges::sort(sorted, {}, [&](std::size_t i) { return order(parts[i]); });
+            for (const auto i : sorted) {
+                enc_.push_back(oldEnc[i]);
+                enc_.back()->distance = parts[i].first;
             }
+        } else if (enabled) {
+            relief_profile::count(relief_profile::Counter::sourceScans, cells.size());
+            scan_ = {cells.data(), cells.size(), generation};
             std::vector<std::pair<double, const EncReliefCell*>> candidates;
-            candidates.reserve(scan_.touching.size());
-            for (const auto* cell : scan_.touching) candidates.emplace_back(screenDistance(view, cell->bounds), cell);
-            std::ranges::sort(candidates, {}, [](const auto& item) {
-                return std::tuple{item.first, detailRank(*item.second), item.second->source.path,
-                                  item.second->source.archiveIndex};
-            });
+            for (const auto& cell : cells) {
+                if (!cell.bounds.valid() || !std::ranges::any_of(visible_, [&](ReliefTile tile) {
+                    return intersects(cell.bounds, tile);
+                })) continue;
+                candidates.emplace_back(screenDistance(view, cell.bounds), &cell);
+            }
+            std::ranges::sort(candidates, {}, order);
+            std::map<EncReliefKey, std::shared_ptr<EncPart>> retained;
+            for (const auto& part : oldEnc) retained.emplace(part->key, part);
             std::set<EncReliefKey> selected;
+            std::size_t kept = 0;
             for (const auto& [distance, candidate] : candidates) {
                 const auto& cell = *candidate;
-                const auto key = encReliefKey(cell);
+                auto key = encReliefKey(cell);
                 if (!selected.insert(key).second) continue;
-                const auto found = std::ranges::find_if(oldEnc, [&](const auto& retained) {
-                    return retained->key == key;
-                });
-                enc_.push_back(found != oldEnc.end() ? *found : std::make_shared<EncPart>(cell));
+                if (const auto found = retained.find(key); found != retained.end()) {
+                    enc_.push_back(std::move(found->second));
+                    retained.erase(found);
+                    ++kept;
+                } else {
+                    enc_.push_back(std::make_shared<EncPart>(cell));
+                }
                 enc_.back()->distance = distance;
             }
+            for (const auto& [key, part] : retained) part->stop.request_stop();
+            partsChanged = kept != oldEnc.size() || enc_.size() != oldEnc.size();
         } else {
             scan_ = {};
+            for (const auto& part : oldEnc) part->stop.request_stop();
+            partsChanged = !oldEnc.empty();
         }
-        for (const auto& cell : oldEnc) {
-            if (std::ranges::find(enc_, cell) == enc_.end()) cell->stop.request_stop();
-        }
-        if (changed || enc_ != oldEnc) publish();
-        if (changed || enc_ != oldEnc || shownChanged) updateReservation();
+        // Their order only ranks preparation, so only a change of sources publishes.
+        if (changed || partsChanged) publish();
+        if (changed || partsChanged || shownChanged) updateReservation();
         schedulePreparation();
         changed_.notify_all();
         return changed;
@@ -1239,14 +1260,13 @@ private:
     std::map<ReliefTile, std::shared_ptr<Tile>> tiles_;
     std::vector<std::shared_ptr<Tile>> ordered_;
     std::vector<std::shared_ptr<EncPart>> enc_;
-    // The sources that touch the visible tiles. A registry's generation says
-    // when its cells change, so an update that keeps them and the visible
-    // tiles skips the scan over every source it has seen.
+    // The registry enc_ was last selected from. Its generation says when its
+    // cells change, so an update that keeps them and the visible tiles
+    // reorders enc_ instead of scanning every source the registry has seen.
     struct SourceScan {
         const EncReliefCell* cells{};
         std::size_t count{};
         std::optional<std::uint64_t> generation;
-        std::vector<const EncReliefCell*> touching;
     } scan_;
     std::set<ReliefTile> preparingTiles_;
     std::set<EncReliefKey> preparingCells_;
