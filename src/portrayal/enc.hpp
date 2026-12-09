@@ -1,7 +1,3 @@
-/*
-  Copyright (c) 2026 Mikhail Grushinskiy
-*/
-
 #pragma once
 
 #include "portrayal/portrayal_settings.hpp"

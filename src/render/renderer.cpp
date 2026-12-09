@@ -1,7 +1,3 @@
-/*
-  Copyright (c) 2026 Mikhail Grushinskiy
-*/
-
 #include "render/renderer.hpp"
 #include "charts/chart_plan.hpp"
 #include "core/navigation.hpp"

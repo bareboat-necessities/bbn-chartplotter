@@ -1,7 +1,3 @@
-/*
-  Copyright (c) 2026 Mikhail Grushinskiy
-*/
-
 #pragma once
 
 #include "pdf/chart_furniture_data.hpp"

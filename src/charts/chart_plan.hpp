@@ -1,7 +1,3 @@
-/*
-  Copyright (c) 2026 Mikhail Grushinskiy
-*/
-
 #pragma once
 
 // Chart selection, activation and residency. See docs/chart-activation.md.

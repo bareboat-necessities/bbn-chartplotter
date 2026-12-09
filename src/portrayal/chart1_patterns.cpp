@@ -1,7 +1,3 @@
-/*
-  Copyright (c) 2026 Mikhail Grushinskiy
-*/
-
 #include "portrayal/chart1_patterns.hpp"
 #include "portrayal/portrayal.hpp"
 #include "portrayal/portrayal_bundle.hpp"

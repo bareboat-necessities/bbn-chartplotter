@@ -1,7 +1,3 @@
-/*
-  Copyright (c) 2026 Mikhail Grushinskiy
-*/
-
 #include "util/gdal_registration.hpp"
 
 #include <gdal.h>

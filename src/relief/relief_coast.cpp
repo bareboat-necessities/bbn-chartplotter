@@ -1,7 +1,3 @@
-/*
-  Copyright (c) 2026 Mikhail Grushinskiy
-*/
-
 #include "relief/relief_coast.hpp"
 
 #include <geos_c.h>

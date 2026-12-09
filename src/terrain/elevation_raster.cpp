@@ -1,7 +1,3 @@
-/*
-  Copyright (c) 2026 Mikhail Grushinskiy
-*/
-
 #include "terrain/elevation_raster.hpp"
 #include "util/gdal_registration.hpp"
 

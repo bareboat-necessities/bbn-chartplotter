@@ -1,7 +1,3 @@
-/*
-  Copyright (c) 2026 Mikhail Grushinskiy
-*/
-
 #include "scheduler/scheduler.hpp"
 
 #include <algorithm>

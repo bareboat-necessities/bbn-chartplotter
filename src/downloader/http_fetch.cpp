@@ -1,7 +1,3 @@
-/*
-  Copyright (c) 2026 Mikhail Grushinskiy
-*/
-
 #include "downloader/http_fetch.hpp"
 
 #include <curl/curl.h>

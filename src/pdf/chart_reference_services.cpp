@@ -1,7 +1,3 @@
-/*
-  Copyright (c) 2026 Mikhail Grushinskiy
-*/
-
 #include "pdf/chart_reference_services.hpp"
 #include "util/gdal_registration.hpp"
 

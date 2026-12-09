@@ -1,7 +1,3 @@
-/*
-  Copyright (c) 2026 Mikhail Grushinskiy
-*/
-
 #include "terrain/terrain.hpp"
 #include "terrain/elevation_raster.hpp"
 #include "terrain/enc_features.hpp"

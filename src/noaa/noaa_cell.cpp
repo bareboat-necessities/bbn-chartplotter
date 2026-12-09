@@ -1,7 +1,3 @@
-/*
-  Copyright (c) 2026 Mikhail Grushinskiy
-*/
-
 #include "noaa/noaa_cell.hpp"
 
 #include <stdexcept>

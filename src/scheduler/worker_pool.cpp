@@ -1,7 +1,3 @@
-/*
-  Copyright (c) 2026 Mikhail Grushinskiy
-*/
-
 #include "scheduler/worker_pool.hpp"
 #include "util/gdal_registration.hpp"
 

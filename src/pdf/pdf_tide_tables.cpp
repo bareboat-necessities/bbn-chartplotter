@@ -1,7 +1,3 @@
-/*
-  Copyright (c) 2026 Mikhail Grushinskiy
-*/
-
 #include "pdf/pdf_tide_tables.hpp"
 #include "util/gdal_registration.hpp"
 

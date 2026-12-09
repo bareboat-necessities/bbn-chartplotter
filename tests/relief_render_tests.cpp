@@ -1,7 +1,3 @@
-/*
-  Copyright (c) 2026 Mikhail Grushinskiy
-*/
-
 #include "charts/charts.hpp"
 #include "relief/relief_mesh.hpp"
 #include "render/renderer.hpp"

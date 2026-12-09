@@ -1,7 +1,3 @@
-/*
-  Copyright (c) 2026 Mikhail Grushinskiy
-*/
-
 #include "portrayal/portrayal_dates.hpp"
 
 #include <algorithm>

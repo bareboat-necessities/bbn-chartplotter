@@ -1,7 +1,3 @@
-/*
-  Copyright (c) 2026 Mikhail Grushinskiy
-*/
-
 #include "pdf/chart_furniture_data.hpp"
 #include "portrayal/enc.hpp"
 #include "util/gdal_registration.hpp"

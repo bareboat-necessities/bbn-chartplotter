@@ -1,7 +1,3 @@
-/*
-  Copyright (c) 2026 Mikhail Grushinskiy
-*/
-
 #include "util/cache_file.hpp"
 
 #include <fcntl.h>

@@ -1,7 +1,3 @@
-/*
-  Copyright (c) 2026 Mikhail Grushinskiy
-*/
-
 #include "app/noaa_view_loader.hpp"
 #include "noaa/noaa_raster.hpp"
 

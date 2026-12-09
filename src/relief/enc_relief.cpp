@@ -1,7 +1,3 @@
-/*
-  Copyright (c) 2026 Mikhail Grushinskiy
-*/
-
 #include "relief/enc_relief.hpp"
 #include "charts/charts.hpp"
 #include "downloader/enc_archive.hpp"
