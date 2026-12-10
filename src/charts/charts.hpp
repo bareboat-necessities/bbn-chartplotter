@@ -66,8 +66,9 @@ struct LoadProgress {
 
 std::filesystem::path defaultCacheDirectory();
 
-// Input files used by the chart mesh cache, including sibling updates for a
-// loose cell. The fingerprint lets relief reject edits made after chart load.
+// Input files used by the chart mesh cache, including sibling updates and
+// regular TXT supporting documents for a loose cell. The fingerprint lets
+// relief reject edits made after chart load and keeps text editions coherent.
 std::vector<std::filesystem::path> encSourceFiles(const EncSource& source);
 // Stage private reader aliases for a reissued S-57 base that an older GDAL
 // reader cannot update from the original filenames.

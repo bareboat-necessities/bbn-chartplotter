@@ -93,6 +93,7 @@ add_library(chart-data STATIC
     src/enc/enc_text.cpp src/enc/s57_slices.cpp src/enc/tile_spool.cpp
     src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/chart_inventory.cpp src/charts/chart_plan.cpp src/charts/charts.cpp
     src/charts/dataset_generation.cpp src/charts/geographic_coverage.cpp src/charts/inventory_store.cpp
+    src/charts/supporting_text.cpp
     src/charts/world_coastline.cpp
     src/relief/enc_relief.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
     src/relief/relief_mesh.cpp src/relief/relief_profile.cpp src/relief/vdatum.cpp
@@ -126,7 +127,7 @@ target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::
     PRIVATE PkgConfig::CHART_DATA)
 
 add_executable(chartplotter src/app/main.cpp src/app/background_loader.cpp src/app/noaa_view_loader.cpp
-    src/app/palette_loader.cpp src/app/selection_inspector.cpp)
+    src/app/palette_loader.cpp src/app/selection_inspector.cpp src/app/touch_crosshair.cpp)
 target_link_libraries(chartplotter PRIVATE chart-renderer)
 if(TARGET chart-feature-store)
     target_link_libraries(chartplotter PRIVATE chart-feature-store)
@@ -200,6 +201,10 @@ if(BUILD_TESTING)
     add_executable(chart-tests tests/chart_tests.cpp)
     target_link_libraries(chart-tests PRIVATE chart-data)
     add_test(NAME chart-tests COMMAND chart-tests)
+    add_executable(supporting-text-tests tests/supporting_text_tests.cpp)
+    target_link_libraries(supporting-text-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    add_test(NAME supporting-text-tests COMMAND supporting-text-tests)
+    set_tests_properties(supporting-text-tests PROPERTIES TIMEOUT 5)
     add_executable(coordinate-tests tests/coordinate_tests.cpp)
     target_link_libraries(coordinate-tests PRIVATE chart-data)
     add_test(NAME coordinate-tests COMMAND coordinate-tests)
@@ -221,6 +226,15 @@ if(BUILD_TESTING)
     add_executable(screen-layout-tests tests/screen_layout_tests.cpp)
     target_link_libraries(screen-layout-tests PRIVATE chart-renderer)
     add_test(NAME screen-layout-tests COMMAND screen-layout-tests)
+    add_executable(touch-crosshair-tests tests/touch_crosshair_tests.cpp
+        src/app/touch_crosshair.cpp src/app/selection_inspector.cpp)
+    target_link_libraries(touch-crosshair-tests PRIVATE chart-renderer)
+    if(TARGET chart-feature-store)
+        target_link_libraries(touch-crosshair-tests PRIVATE chart-feature-store)
+        target_compile_definitions(touch-crosshair-tests PRIVATE BBN_HAS_FEATURE_DATABASE)
+    endif()
+    add_test(NAME touch-crosshair-tests COMMAND touch-crosshair-tests)
+    set_tests_properties(touch-crosshair-tests PROPERTIES TIMEOUT 5)
     add_executable(scheduler-tests tests/scheduler_tests.cpp)
     target_link_libraries(scheduler-tests PRIVATE chart-data Threads::Threads)
     add_test(NAME scheduler-tests COMMAND scheduler-tests)

@@ -4,6 +4,7 @@
 
 #include "charts/inventory_store.hpp"
 #include "charts/navigation_queries.hpp"
+#include "charts/supporting_text.hpp"
 #include "noaa/freshness.hpp"
 
 #include <array>
@@ -25,6 +26,7 @@ constexpr std::string_view usage =
     "       chart-query DATABASE corridor HALF_WIDTH_NM LON,LAT LON,LAT ... [OPTIONS]\n"
     "       chart-query INVENTORY inventory [COLLECTION [IDENTITY [LIMIT]]]\n"
     "Options: --type CLASS --limit N --candidate-limit N --shallow-metres M --all-pages\n"
+    "         --text [--cache-dir DIRECTORY] (supporting TXTDSC/NTXTDS documents; 64 KiB per object)\n"
     "Use an S-101 class name or an S-57 acronym for TYPE. Quote text with spaces.\n";
 
 constexpr auto issueNames = std::to_array<std::string_view>({
@@ -244,11 +246,36 @@ void print(const chart::NavigationMatch& match) {
     }
 }
 
+void printSupportingText(const chart::NavigationMatch& match, const std::filesystem::path& cache,
+                         const std::filesystem::path& database,
+                         const std::shared_ptr<chart::ResourceManager>& resources) {
+    if (!chart::hasSupportingTextReferences(match.record)) return;
+    const chart::DatasetGeneration generation(cache, match.dataset.version, database);
+    const auto text = chart::readSupportingText(generation, match.dataset.metadata, match.record,
+                                               {.resources = resources});
+    for (const auto& document : text.documents) {
+        std::cout << "{\"supportingText\":";
+        jsonString(document.reference);
+        field("recordId", match.record.sourceId);
+        field("cell", match.dataset.metadata.cell);
+        field("fingerprint", match.dataset.version.fingerprint);
+        field("attribute", document.sourceAttribute);
+        field("status", chart::supportingTextStatusName(document.status));
+        field("encoding", document.encoding);
+        std::cout << ",\"truncated\":" << (document.truncated ? "true" : "false");
+        field("text", document.text);
+        std::cout << "}\n";
+    }
+    if (text.referenceLimit) std::cout << "issue\tsupporting-text-reference-limit\n";
+}
+
 int navigation(const chart::FeatureStore& store, std::string_view command, int argc, char* argv[]) {
     using enum chart::NavigationQueryKind;
     chart::NavigationQuery query;
     query.resources = std::make_shared<chart::ResourceManager>();
     bool allPages = false;
+    bool supportingText = false;
+    auto textCache = std::filesystem::absolute(argv[1]).parent_path();
     int i = 3;
     const auto take = [&] {
         if (i == argc || std::string_view(argv[i]).starts_with("--")) throw std::invalid_argument("Missing query argument");
@@ -270,13 +297,18 @@ int navigation(const chart::FeatureStore& store, std::string_view command, int a
         else if (argument == "--candidate-limit") query.candidateLimit = parseNumber<std::size_t>(take());
         else if (argument == "--shallow-metres") query.shallowDepthMetres = parseNumber<double>(take());
         else if (argument == "--all-pages") allPages = true;
+        else if (argument == "--text") supportingText = true;
+        else if (argument == "--cache-dir" || argument == "--cache") textCache = take();
         else throw std::invalid_argument("Unknown query option: " + std::string(argument));
     }
     std::cout << std::setprecision(12);
     bool complete = true;
     do {
         const auto result = chart::queryNavigation(store, query);
-        for (const auto& match : result.matches) print(match);
+        for (const auto& match : result.matches) {
+            print(match);
+            if (supportingText) printSupportingText(match, textCache, argv[1], query.resources);
+        }
         std::cout << "depth-information\t" << depthNames.at(static_cast<std::size_t>(result.depth)) << '\n';
         const bool more = result.next && allPages &&
             std::ranges::find(result.issues, chart::NavigationQueryIssue::resourcePressure) == result.issues.end();
