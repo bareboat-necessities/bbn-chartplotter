@@ -7,6 +7,7 @@
 #include "charts/spatial_metadata.hpp"
 #include "charts/spatial_partition.hpp"
 #include "enc/chart_observations.hpp"
+#include "relief/enc_relief_constraints.hpp"
 #include "relief/relief_profile.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "terrain/enc_land_sources.hpp"
@@ -18,7 +19,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
-#include <numbers>
+#include <map>
 #include <stdexcept>
 
 namespace chart {
@@ -30,7 +31,6 @@ constexpr std::size_t maxShorelines = 128'000;
 constexpr std::size_t maxPolygonBytes = 8U << 20;
 constexpr std::size_t maxDatums = 64;
 constexpr std::size_t maxPartitionBytes = 32U << 20;
-constexpr double radiansPerDegree = std::numbers::pi / 180.0;
 
 constexpr std::string_view reliefClasses[]{
     "M_COVR", "DataCoverage", "NoDataArea", "UNSARE", "UnsurveyedArea", "LNDARE", "LandArea",
@@ -249,7 +249,7 @@ public:
         if ((dimension == 0 || wkbFlatten(unwrapped->getGeometryType()) == wkbGeometryCollection) && naturalHeight(feature)) {
             if (const auto height = observedNumber(feature, {"ELEVAT", "elevation"})) {
                 const auto applicable = clipped(*unwrapped);
-                if (applicable) measured(*applicable, feature, ReliefControlKind::landElevation, *height, true);
+                if (applicable) measured(*applicable, feature, ordinal, ReliefControlKind::landElevation, *height, true);
             }
         }
         if (dimension != 2) return;
@@ -271,7 +271,7 @@ public:
         }
     }
 
-    void contour(const ChartFeature& feature) {
+    void contour(std::size_t ordinal, const ChartFeature& feature) {
         const bool depth = chartFeatureType(feature, {"DEPCNT", "DepthContour"});
         if (!depth && !naturalHeight(feature)) return;
         const auto value = depth ? observedNumber(feature, {"VALDCO", "valueOfDepthContour"})
@@ -282,7 +282,8 @@ public:
         const auto unwrapped = unwrapSpatialGeometry(*raw, longitude_);
         const auto applicable = unwrapped ? clipped(*unwrapped) : nullptr;
         if (applicable && !applicable->IsEmpty()) {
-            measured(*applicable, feature, depth ? ReliefControlKind::depth : ReliefControlKind::landElevation, *value, false);
+            measured(*applicable, feature, ordinal,
+                     depth ? ReliefControlKind::depth : ReliefControlKind::landElevation, *value, false);
         }
     }
 
@@ -305,6 +306,11 @@ public:
             return;
         }
         filterCoverage(cover.get(), observations);
+        if (const auto* domain = water && !water->IsEmpty() ? water.get() : cover.get(); domain &&
+            (result_.datums.areas || mixedWater_ || (waterDatum_ && !waterDatum_->known()))) {
+            prepareDatumRegions(*domain);
+        }
+        if (!stop_.stop_requested() && !depthAreas_.empty()) prepareDepthRasters(raster, unsurveyed);
         if (waterDatum_ && waterDatum_->known() && (!mixedWater_ || !result_.datums.soundings.front().known())) {
             // The tile center can be outside this cell or over a no-data hole.
             // Prefer the datum of its actual observations when they agree.
@@ -317,13 +323,19 @@ public:
                 }
             }
         }
-        if (stop_.stop_requested() || depthAreas_.empty() || !waterDatum_ || mixedWater_ || !waterDatum_->known()) return;
+    }
 
-        std::vector<harbor::ChartedWaterSample> samples;
-        memory_.add(observations.controls.size() * sizeof(harbor::ChartedWaterSample) * 2);
+private:
+    void prepareDepthRasters(const std::filesystem::path& raster, const Geometry& unsurveyed) {
+        const auto& observations = result_.observations;
+
+        // Do the point grouping once, outside the per-datum raster preparation.
+        std::vector<std::vector<harbor::ChartedWaterSample>> samples(result_.datums.soundings.size());
+        memory_.add(observations.controls.size() * sizeof(harbor::ChartedWaterSample) * 2 +
+                    samples.size() * sizeof(samples.front()));
         for (const auto& control : observations.controls) {
-            if (control.kind != ReliefControlKind::depth) continue;
-            samples.push_back({control.position.x, control.position.y, -control.elevation, true});
+            if (control.kind != ReliefControlKind::depth || !depthAreas_.contains(control.datum)) continue;
+            samples[control.datum].push_back({control.position.x, control.position.y, -control.elevation, true});
         }
         const auto resourceBytes = 6U << 20;
         ResourceReservation working;
@@ -334,12 +346,20 @@ public:
         }
         const relief_profile::Scope timer(relief_profile::Stage::encDepthGrid);
         const auto requested = std::clamp(dataset_.metadata.compilationScale * 0.00028, harbor::minGridMeters, 8.0);
-        result_.datums.depthRaster = *waterDatum_;
-        result_.hasDepth = harbor::writeChartedWaterRaster(raster, requested, observations.coverageWkb,
-            observations.landWkb, encode(unsurveyed), depthAreas_, samples, stop_);
+        const auto notSurveyed = encode(unsurveyed);
+        auto& datums = result_.datums;
+        for (const auto& [index, areas] : depthAreas_) {
+            if (stop_.stop_requested()) return;
+            const auto path = raster.parent_path() / ("depth-" + std::to_string(datums.depthSurfaces.size()) + ".tif");
+            if (harbor::writeChartedWaterRaster(path, requested, observations.coverageWkb, observations.landWkb,
+                                              notSurveyed, areas, samples[index], stop_)) {
+                datums.depthSurfaces.push_back(datums.soundings.at(index));
+            }
+        }
+        result_.hasDepth = !datums.depthSurfaces.empty();
+        if (!mixedWater_ && waterDatum_ && result_.hasDepth) datums.depthRaster = *waterDatum_;
     }
 
-private:
     Point project(double longitude, double latitude) const {
         return mercator(longitude_ + std::remainder(longitude - longitude_, 360.0), latitude);
     }
@@ -445,12 +465,14 @@ private:
         return static_cast<std::uint16_t>(table.size() - 1);
     }
 
-    void add(Point position, double height, ReliefControlKind kind, std::uint16_t datumIndex) {
+    void add(Point position, double height, ReliefControlKind kind, std::uint16_t datumIndex, std::size_t ordinal) {
         if (!std::isfinite(height) || std::abs(height) > 12'000) return;
         auto& controls = result_.observations.controls;
         if (controls.size() == maxControls) throw std::runtime_error("Normalized relief partition exceeded its control limit");
         memory_.add(sizeof(ReliefControl) * 2);
-        controls.push_back({position, static_cast<float>(height), kind, datumIndex});
+        const auto source = static_cast<std::uint32_t>(
+            std::min(ordinal, std::size_t{std::numeric_limits<std::uint32_t>::max()}));
+        controls.push_back({position, static_cast<float>(height), kind, datumIndex, source});
     }
 
     void soundings(const OGRGeometry& geometry, const ChartFeature& feature, std::size_t ordinal) {
@@ -488,12 +510,12 @@ private:
                 }
             }
             observeDepthDatum(reference);
-            add(project(point.getX(), point.getY()), -*metres, kind, index(reference));
+            add(project(point.getX(), point.getY()), -*metres, kind, index(reference), ordinal);
         }, stop_);
     }
 
-    void measured(const OGRGeometry& geometry, const ChartFeature& feature, ReliefControlKind kind, double value,
-                  bool discrete) {
+    void measured(const OGRGeometry& geometry, const ChartFeature& feature, std::size_t ordinal,
+                  ReliefControlKind kind, double value, bool discrete) {
         const MetadataQuery query{.feature = &feature, .depth = kind == ReliefControlKind::depth
             ? std::optional{value} : std::nullopt};
         if (!metadata_.visitGeometry(geometry, [&](const OGRGeometry& piece, const SpatialMetadata& metadata) {
@@ -506,24 +528,15 @@ private:
                 geometryParts(piece, [&](const OGRGeometry& part) {
                     if (discrete && wkbFlatten(part.getGeometryType()) == wkbPoint) {
                         const auto& point = *part.toPoint();
-                        add(project(point.getX(), point.getY()), height, kind, datumIndex);
+                        add(project(point.getX(), point.getY()), height, kind, datumIndex, ordinal);
                     }
-                    if (discrete || wkbFlatten(part.getGeometryType()) != wkbLineString) return;
-                    const auto& line = *part.toLineString();
-                    if (line.getNumPoints() < 2) return;
-                    for (int i = 1; i < line.getNumPoints() && !stop_.stop_requested(); ++i) {
-                        const auto a = project(line.getX(i - 1), line.getY(i - 1));
-                        const auto b = project(line.getX(i), line.getY(i));
-                        if (a == b) continue;
-                        add(a, height, kind, datumIndex);
-                        const auto ground = std::hypot(b.x - a.x, b.y - a.y) * std::cos(line.getY(i) * radiansPerDegree);
-                        for (double distance = spacing_; distance < ground && !stop_.stop_requested(); distance += spacing_) {
-                            const auto fraction = distance / ground;
-                            add({std::lerp(a.x, b.x, fraction), std::lerp(a.y, b.y, fraction)}, height, kind, datumIndex);
-                        }
-                    }
-                    add(project(line.getX(line.getNumPoints() - 1), line.getY(line.getNumPoints() - 1)),
-                        height, kind, datumIndex);
+                    if (discrete) return;
+                    // One extra slot makes hitting the control budget an
+                    // explicit deferral rather than silently dropping the end.
+                    const auto available = maxControls - result_.observations.controls.size();
+                    visitSegmentedContour(part, longitude_, spacing_, available + 1, [&](Point point) {
+                        add(point, height, kind, datumIndex, ordinal);
+                    }, stop_);
                 }, stop_);
             }, query, stop_)) mixedWater_ = true;
     }
@@ -534,6 +547,7 @@ private:
         if (!metadata_.visitGeometry(geometry, [&](const OGRGeometry& piece, const SpatialMetadata& metadata) {
                 const auto resolved = physicalMetadata(metadata, ReliefControlKind::depth);
                 observeDepthDatum(resolved.datum);
+                if (!resolved.datum.known()) return;
                 OGRMultiPolygon projected;
                 polygon(piece, projected);
                 if (projected.IsEmpty()) return;
@@ -541,9 +555,48 @@ private:
                 auto shallow = lower ? chartMetres(*lower, resolved.units) : std::nullopt;
                 auto deep = upper ? chartMetres(*upper, resolved.units) : std::nullopt;
                 if (shallow && deep && *shallow > *deep) { shallow.reset(); deep.reset(); }
-                depthAreas_.push_back({std::move(wkb), shallow, deep,
+                depthAreas_[index(resolved.datum)].push_back({std::move(wkb), shallow, deep,
                     chartFeatureType(feature, {"DRGARE", "DredgedArea"})});
             }, MetadataQuery{.feature = &feature}, stop_)) mixedWater_ = true;
+    }
+
+    void prepareDatumRegions(const OGRGeometry& water) {
+        // Partition the bounded water footprint once. Reusing this partition
+        // for every mesh prevents overlays for each depth area or grid vertex.
+        auto& regions = result_.observations.datumRegions;
+        const auto waterBytes = water.WkbSize();
+        const auto complete = metadata_.visitGeometry(clip_, [&](const OGRGeometry& piece, const SpatialMetadata& meta) {
+            OGRMultiPolygon projected;
+            polygon(piece, projected);
+            if (projected.IsEmpty() || stop_.stop_requested()) return;
+            ResourceReservation workspace;
+            if (resources_) {
+                auto reservation = resources_->tryReserve(ResourceKind::topology, (projected.WkbSize() + waterBytes) * 8);
+                if (!reservation) throw ResourcePressure("ENC relief datum region clipping");
+                workspace = std::move(*reservation);
+            }
+            auto clipped = Geometry(projected.Intersection(&water));
+            if (!clipped) throw std::runtime_error("Cannot clip ENC sounding datum region to charted water");
+            auto wkb = encode(clipped);
+            if (wkb.empty()) return;
+            const auto* field = meta.find(MetadataCategory::soundingDatum);
+            ReliefDatumRegionStorage region;
+            region.wkb = std::move(wkb);
+            if (field && field->value()) region.datum = datum(meta, MetadataCategory::soundingDatum);
+            observeDepthDatum(region.datum);
+            if (field && field->observations.size() == 1 && field->observations.front().ordinal) {
+                region.sourceOrdinal = *field->observations.front().ordinal;
+            }
+            memory_.add(region.wkb.size() * 2 + sizeof(ReliefDatumRegionStorage) * 2);
+            regions.push_back(std::move(region));
+        }, {}, stop_);
+        if (!complete && !stop_.stop_requested()) {
+            regions.clear();
+            auto wkb = encode(Geometry(water.clone()));
+            memory_.add(wkb.size() * 2 + sizeof(ReliefDatumRegionStorage));
+            if (!wkb.empty()) regions.push_back({std::move(wkb), {}});
+            mixedWater_ = true;
+        }
     }
 
     void filterCoverage(OGRGeometry* coverage, EncReliefObservations& data) {
@@ -596,7 +649,7 @@ private:
     std::shared_ptr<ResourceManager> resources_;
     std::stop_token stop_;
     OGRMultiPolygon coverage_, excluded_, land_, water_, unsurveyed_;
-    std::vector<harbor::ChartedWaterArea> depthAreas_;
+    std::map<std::uint16_t, std::vector<harbor::ChartedWaterArea>> depthAreas_;
     std::optional<VerticalDatum> waterDatum_;
     bool mixedWater_{};
 };
@@ -630,7 +683,7 @@ std::optional<NormalizedReliefPartition> readNormalizedReliefPartition(const Dat
         // Refining a mesh is bounded. Let measured positions claim space
         // before generated contour samples, regardless of source order.
         if (!store.visitVersionSpatialRecords(generation.version(), extent, contourClasses,
-                [&](auto, const auto& record) { builder.contour(record); }, stop)) return std::nullopt;
+                [&](auto ordinal, const auto& record) { builder.contour(ordinal, record); }, stop)) return std::nullopt;
     }
     {
         const relief_profile::Scope timer(relief_profile::Stage::encGeometry);

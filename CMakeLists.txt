@@ -94,7 +94,7 @@ add_library(chart-data STATIC
     src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/chart_inventory.cpp src/charts/chart_plan.cpp src/charts/charts.cpp
     src/charts/dataset_generation.cpp src/charts/geographic_coverage.cpp src/charts/inventory_store.cpp
     src/charts/world_coastline.cpp
-    src/relief/enc_relief.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
+    src/relief/enc_relief.cpp src/relief/enc_relief_constraints.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
     src/relief/relief_mesh.cpp src/relief/relief_profile.cpp src/relief/vdatum.cpp
     src/relief/vertical_datum.cpp)
 target_include_directories(chart-data PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -221,6 +221,10 @@ if(BUILD_TESTING)
     add_executable(relief-datum-tests tests/relief_datum_tests.cpp)
     target_link_libraries(relief-datum-tests PRIVATE chart-data PkgConfig::CHART_DATA)
     add_test(NAME relief-datum-tests COMMAND relief-datum-tests)
+    add_executable(relief-constraint-tests tests/relief_constraint_tests.cpp)
+    target_link_libraries(relief-constraint-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    add_test(NAME relief-constraint-tests COMMAND relief-constraint-tests)
+    set_tests_properties(relief-constraint-tests PROPERTIES TIMEOUT 5)
     add_executable(relief-render-tests tests/relief_render_tests.cpp)
     target_link_libraries(relief-render-tests PRIVATE chart-renderer)
     add_executable(screen-layout-tests tests/screen_layout_tests.cpp)
