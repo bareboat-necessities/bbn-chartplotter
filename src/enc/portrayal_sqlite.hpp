@@ -36,10 +36,14 @@ public:
     Statement(const Statement&) = delete;
     Statement& operator=(const Statement&) = delete;
 
-    template<class... Args>
-    void bind(const Args&... args) {
+    void reset() {
         sqlite3_reset(statement_);
         sqlite3_clear_bindings(statement_);
+    }
+
+    template<class... Args>
+    void bind(const Args&... args) {
+        reset();
         int index = 0;
         (bindValue(++index, args), ...);
     }

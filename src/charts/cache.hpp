@@ -26,6 +26,9 @@ struct ChartCacheRead {
     std::size_t residentLimit{std::numeric_limits<std::size_t>::max()};
     ChartCacheReadStatistics* statistics{};
     bool metadataOnly{};
+    bool verifyFrames{};
+    // Transfer an existing temporary reservation from the same resource manager.
+    ResourceReservation* preparation{};
 };
 
 // Validate the directory and read only the selected tile frames.

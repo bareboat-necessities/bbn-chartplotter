@@ -154,6 +154,10 @@ public:
                     if (time && now_ - *time > leftoverAge && !inventory.generationProtected(fingerprint) &&
                         collectIndexedGenerations(inventoryPath, bundle, fingerprint)) {
                         remove(bundle);
+                        std::error_code removed;
+                        if (!fs::exists(bundle, removed) && !removed) {
+                            inventory.forgetGenerationObservations(fingerprint);
+                        }
                     }
                 }
             } catch (...) {

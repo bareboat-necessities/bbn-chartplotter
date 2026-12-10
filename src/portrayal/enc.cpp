@@ -746,6 +746,10 @@ bool underwater_hazard(std::string_view acronym) {
     return acronym == "OBSTRN" || acronym == "UWTROC" || acronym == "WRECKS";
 }
 
+void checkPortrayalStop(std::stop_token stop) {
+    if (stop.stop_requested()) throw std::runtime_error("ENC portrayal canceled");
+}
+
 class VertexBatch {
 public:
     void spillTo(std::filesystem::path path) { path_ = std::move(path); }
@@ -762,8 +766,13 @@ public:
 
     void replay(const std::function<void(std::span<const ChartVertex>)>& consume, std::stop_token stop) {
         if (!consume) return;
+        const auto publish = [&](std::span<const ChartVertex> vertices) {
+            checkPortrayalStop(stop);
+            consume(vertices);
+            checkPortrayalStop(stop);
+        };
         if (!stream_.is_open()) {
-            if (!vertices_.empty()) consume(vertices_);
+            if (!vertices_.empty()) publish(vertices_);
             return;
         }
         stream_.close();
@@ -772,11 +781,11 @@ public:
         const auto written = size_ - vertices_.size();
         std::vector<ChartVertex> batch(batchSize);
         for (std::size_t offset = 0; offset < written; offset += batchSize) {
-            if (stop.stop_requested()) throw std::runtime_error("ENC portrayal canceled");
+            checkPortrayalStop(stop);
             input.read(reinterpret_cast<char*>(batch.data()), batch.size() * sizeof(ChartVertex));
-            consume(batch);
+            publish(batch);
         }
-        if (!vertices_.empty()) consume(vertices_);
+        if (!vertices_.empty()) publish(vertices_);
     }
 
 private:
@@ -799,12 +808,16 @@ private:
 
 class DepthSpool {
 public:
-    DepthSpool(const std::filesystem::path& path, GEOSContextHandle_t context) : context_(context) {
+    DepthSpool(const std::filesystem::path& path, GEOSContextHandle_t context, std::stop_token stop)
+        : context_(context), stop_(stop) {
         sqlite3* database{};
         const auto status = sqlite3_open_v2(path.c_str(), &database, SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE,
                                             nullptr);
         database_.reset(database);
         if (status != SQLITE_OK) fail();
+        sqlite3_progress_handler(database_.get(), 1'000, [](void* context) -> int {
+            return static_cast<const std::stop_token*>(context)->stop_requested();
+        }, &stop_);
         execute("PRAGMA cache_size=-512; PRAGMA temp_store=FILE; PRAGMA journal_mode=OFF;"
                 "CREATE TABLE depths(id INTEGER PRIMARY KEY, depth REAL, wkb BLOB);"
                 "CREATE VIRTUAL TABLE extents USING rtree(id, west, east, south, north);");
@@ -839,6 +852,7 @@ public:
     void completeIndex() { execute("COMMIT"); }
 
     std::optional<double> deepest(const GEOSGeometry* hazard) {
+        checkPortrayalStop(stop_);
         const auto extent = envelope(hazard);
         if (!extent) return {};
         auto* query = query_.get();
@@ -850,6 +864,7 @@ public:
         std::optional<double> depth;
         int status{};
         while ((status = sqlite3_step(query)) == SQLITE_ROW) {
+            checkPortrayalStop(stop_);
             auto* read = readShape_.get();
             check(sqlite3_bind_int64(read, 1, sqlite3_column_int64(query, 0)));
             if (sqlite3_step(read) != SQLITE_ROW) fail();
@@ -867,6 +882,7 @@ public:
         }
         if (status != SQLITE_ROW && status != SQLITE_DONE) fail();
         check(sqlite3_reset(query));
+        checkPortrayalStop(stop_);
         return depth;
     }
 
@@ -874,6 +890,7 @@ private:
     using Statement = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
 
     [[noreturn]] void fail() const {
+        checkPortrayalStop(stop_);
         throw std::runtime_error(std::string("ENC depth workspace: ") +
                                  (database_ ? sqlite3_errmsg(database_.get()) : "cannot open"));
     }
@@ -903,6 +920,7 @@ private:
     }
 
     GEOSContextHandle_t context_;
+    std::stop_token stop_;
     std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database_{nullptr, sqlite3_close};
     Statement writeShape_{nullptr, sqlite3_finalize};
     Statement writeExtent_{nullptr, sqlite3_finalize};
@@ -925,7 +943,9 @@ public:
         }
     }
 
-    void spillTo(const std::filesystem::path& path) { spool_ = std::make_unique<DepthSpool>(path, context_); }
+    void spillTo(const std::filesystem::path& path, std::stop_token stop) {
+        spool_ = std::make_unique<DepthSpool>(path, context_, stop);
+    }
 
     void completeIndex() {
         spool_->completeIndex();
@@ -1038,7 +1058,8 @@ public:
                             const PortrayalSettings& settings, double safety_contour,
                             const ApproximateEdges& approximate_edges, const NodeQualities& node_qualities,
                             const EncSceneConsumer* consumer = nullptr,
-                            const std::filesystem::path& workspace = {}, const EncTopology* topology = nullptr)
+                            const std::filesystem::path& workspace = {}, const EncTopology* topology = nullptr,
+                            std::stop_token stop = {})
         : projection_(projection), surrounding_depths_(geos_.context), layout_(layout),
           patterns_(patterns), metres_per_mm_(metres_per_mm), settings_(settings),
           safety_contour_(safety_contour), approximate_edges_(approximate_edges),
@@ -1052,7 +1073,7 @@ public:
             }
             strokes_.spillTo(workspace / "strokes");
             deferredStrokes_.spillTo(workspace / "hazard-strokes");
-            surrounding_depths_.spillTo(workspace / "depth-areas.sqlite");
+            surrounding_depths_.spillTo(workspace / "depth-areas.sqlite", stop);
         }
     }
 
@@ -1301,17 +1322,23 @@ public:
             layout_->geometry_bounds = geometry_bounds_.frame();
         }
         if (consumer_) {
+            checkPortrayalStop(stop);
             for (std::size_t i = 0; i < triangles_.size(); ++i) {
                 triangles_[i].replay(consumer_->triangles, stop);
                 deferredTriangles_[i].replay(consumer_->triangles, stop);
             }
             strokes_.replay(consumer_->triangles, stop);
             deferredStrokes_.replay(consumer_->triangles, stop);
-            if (consumer_->beginLines) consumer_->beginLines();
+            if (consumer_->beginLines) {
+                checkPortrayalStop(stop);
+                consumer_->beginLines();
+                checkPortrayalStop(stop);
+            }
             for (std::size_t i = 0; i < lines_.size(); ++i) {
                 lines_[i].replay(consumer_->lines, stop);
                 deferredLines_[i].replay(consumer_->lines, stop);
             }
+            checkPortrayalStop(stop);
         } else {
             scene_.triangles = flatten(triangles_, strokes_.take());
             scene_.lines = flatten(lines_);
@@ -2450,7 +2477,7 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
     }
     GeometryReader reader(Projection(origin.longitude, origin.latitude), layout, patterns, metres_per_mm,
                           settings, safety_contour, approximate_edges, node_qualities,
-                          stream ? &*stream : nullptr, workspace, topology.get());
+                          stream ? &*stream : nullptr, workspace, topology.get(), stop);
     if (input && s57 && input->GetLayerByName("NEWOBJ")) {
         if (auto* systems = input->GetLayerByName("M_NSYS")) {
             reader.read_buoyage_systems(*systems);

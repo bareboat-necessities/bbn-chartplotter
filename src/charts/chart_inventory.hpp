@@ -6,6 +6,7 @@
 
 #include "core/chart.hpp"
 
+#include <deque>
 #include <filesystem>
 #include <optional>
 #include <span>
@@ -38,9 +39,18 @@ struct ChartInventoryCell {
     [[nodiscard]] std::string id() const;
 };
 
+struct DeferredLocalChart {
+    std::filesystem::path source;
+    std::filesystem::path base;
+    std::string fingerprint;
+    std::string member;
+    std::optional<std::size_t> archiveIndex;
+};
+
 struct ChartInventory {
     std::vector<ChartInventoryCell> cells;
     std::vector<std::string> errors;
+    std::deque<DeferredLocalChart> deferred;
 
     [[nodiscard]] Bounds projectedBounds() const;
 };
@@ -49,9 +59,17 @@ std::vector<std::filesystem::path> listLocalChartInputs(const std::filesystem::p
                                                         std::stop_token stop = {});
 
 // Discover loose .000 cells and ZIP members, including archives in directories.
-// Invalid sources are reported alongside the cells that remain available.
+// Invalid sources are reported alongside available cells. Cells temporarily
+// denied preparation memory are queued for retry.
 ChartInventory discoverLocalChartInventory(std::span<const std::filesystem::path> inputs,
                                            const std::filesystem::path& cacheDirectory,
                                            std::stop_token stop = {}, const ResourceManager* resources = nullptr);
+
+enum class InventoryRetry { idle, deferred, added, failed };
+
+// Retry the next deferred base cell without rescanning directories or archives.
+// If admission is still blocked, let other deferred cells try next.
+InventoryRetry retryLocalChartInventory(ChartInventory& inventory, const std::filesystem::path& cacheDirectory,
+                                        std::stop_token stop, const ResourceManager* resources);
 
 } // namespace chart

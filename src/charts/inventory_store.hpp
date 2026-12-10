@@ -6,14 +6,46 @@
 
 #include "charts/chart_inventory.hpp"
 #include "charts/geographic_coverage.hpp"
+#include "enc/feature_model.hpp"
 
 #include <memory>
 #include <unordered_set>
+#include <variant>
 
 namespace chart {
 
 enum class InventoryStatus { advertised, prepared, stale, unavailable, withdrawn };
 enum class CoverageQuality { extent, providerPolygon, cellPolygon };
+
+enum class SourceAvailability { advertised, pending, downloading, local, missing, corrupt, failed };
+enum class SourceFreshness { unchecked, current, updateAvailable, outdated, failed, cancelled, superseded };
+enum class IngestionState { notStarted, queued, running, indexed, failed, cancelled };
+enum class PortrayalState { notPrepared, queued, preparing, partial, prepared, failed, invalidated };
+enum class ReliefState { notRequested, pending, partial, prepared, unsupportedDatum, missingSources, failed, invalidated };
+enum class ActivationState { staged, validated, active, retired, failed, collectible };
+enum class AccessState { unrestricted, restricted, authorizationRequired, authorized, expired, unavailable };
+
+using LifecycleState = std::variant<SourceAvailability, SourceFreshness, IngestionState, PortrayalState,
+                                    ReliefState, ActivationState, AccessState>;
+
+[[nodiscard]] std::string_view lifecycleDimension(const LifecycleState& state);
+[[nodiscard]] std::string_view lifecycleStateName(const LifecycleState& state);
+
+struct InventoryGenerationKey {
+    std::string collection;
+    std::string identity;
+    std::string fingerprint; // Empty for a transfer whose version is unknown.
+};
+
+struct InventoryObservation {
+    LifecycleState state;
+    std::string configuration{}; // Required for portrayal, optional for relief.
+    std::string detail{};
+    std::filesystem::path artifact{}; // Relative to the cache directory.
+    std::uint64_t bytes{};
+    std::int64_t retryAfter{}; // Unix seconds, or zero when no retry is scheduled.
+    std::int64_t changed{}; // Unix seconds, assigned by the store.
+};
 
 struct InventoryRevision {
     std::string identity;
@@ -21,6 +53,8 @@ struct InventoryRevision {
     std::vector<CoveragePolygon> polygons;
     std::string producer;
     std::string issueDate;
+    std::string updateDate;
+    std::string qualitySummary;
     std::string statusDetail;
     std::string providerFingerprint;
     std::string standard;
@@ -37,12 +71,21 @@ struct InventoryRevision {
     std::int64_t publication{};
 };
 
+struct InventoryLifecycle {
+    InventoryGenerationKey key;
+    std::optional<InventoryRevision> revision;
+    std::vector<InventoryObservation> observations;
+    std::int64_t lastAccess{};
+    bool withdrawn{};
+};
+
 class InventoryStore {
 public:
     explicit InventoryStore(const std::filesystem::path& database);
     ~InventoryStore();
 
-    [[nodiscard]] std::optional<InventoryRevision> active(std::string_view collection, std::string_view identity) const;
+    [[nodiscard]] std::optional<InventoryRevision> active(std::string_view collection, std::string_view identity,
+                                                          bool includeCoverage = true) const;
     [[nodiscard]] std::vector<InventoryRevision> candidates(std::string_view collection, Bounds view) const;
 
     // Swaps an entire provider catalogue as one transaction. A failed or
@@ -55,7 +98,7 @@ public:
     [[nodiscard]] bool activate(std::string_view collection, const InventoryRevision& revision,
                                 std::string_view expectedFingerprint, std::stop_token stop = {});
     [[nodiscard]] bool activateGeneration(const InventoryRevision& revision, std::int64_t expectedPublication,
-                                          std::stop_token stop = {});
+                                          std::stop_token stop = {}, const CoveragePartSource& coverage = {});
     // Called under the source archive lock after a complete import. Leaves
     // all heads untouched if any surviving member lacks its validated generation.
     [[nodiscard]] bool reconcileLocalArchive(const std::filesystem::path& source, std::string_view fingerprint,
@@ -64,8 +107,22 @@ public:
     [[nodiscard]] bool generationProtected(std::string_view fingerprint) const;
     [[nodiscard]] bool rollback(std::string_view collection, std::string_view identity,
                                 std::string_view failedFingerprint);
+    // Transient tasks hold the existing download or generation lease while
+    // publishing observations. Active and retired status follow the head.
+    void recordState(const InventoryGenerationKey& key, const InventoryObservation& observation);
+    // A successfully decoded cached mesh can restore a configuration whose
+    // last recorded build stopped before marking it prepared.
+    void recordPreparedPortrayal(const InventoryGenerationKey& key, std::string_view configuration,
+                                 const std::filesystem::path& artifact);
+    void recordRelief(const DatasetVersionRef& version, const InventoryObservation& observation);
+    [[nodiscard]] std::vector<InventoryLifecycle> lifecycle(std::string_view collection = {},
+        std::string_view identity = {}, std::size_t limit = 100) const;
+    // The caller must hold the exclusive artifact lease through collection.
+    void forgetGenerationObservations(std::string_view fingerprint);
 
 private:
+    void recordState(const InventoryGenerationKey& key, const InventoryObservation& observation,
+                     bool observedRelief);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

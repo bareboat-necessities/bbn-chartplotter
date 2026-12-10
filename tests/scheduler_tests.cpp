@@ -118,6 +118,15 @@ void testResourceReservations() {
     auto transferred = std::move(*job);
     job.reset();
     expect(memory.snapshot().cpuBytes == 40, "Moving a reservation must preserve its single charge");
+    const auto release = memory.snapshot().releaseSequence;
+    transferred.shrink(35);
+    transferred.shrink(40);
+    expect(transferred.bytes() == 35 && memory.snapshot().temporaryBytes == 35 &&
+               memory.snapshot().releaseSequence == release + 1,
+           "Shrinking must release only the excess and never grow the reservation");
+    auto other = memory.tryReserve(ResourceKind::decompression, 5);
+    expect(other.has_value(), "Shrinking must make the released capacity available");
+    other.reset();
     transferred.reset();
     auto next = memory.reserve(ResourceKind::completedResult, 40, {});
     expect(next && memory.snapshot().cpuBytes == 40, "Retirement must make resources available again");

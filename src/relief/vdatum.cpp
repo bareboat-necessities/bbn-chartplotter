@@ -8,6 +8,8 @@
 #include "util/cache_file.hpp"
 #include "util/xxhash64.hpp"
 
+#include <cpl_json.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -51,6 +53,8 @@ constexpr int widestStep = 256;
 constexpr int widestApiStep = 16; // 1/2 degree, for geodetic surfaces.
 constexpr int widestTidalStep = 8; // 1/4 degree.
 constexpr int continuationDistance = 6; // 6/32 degree, independent of tile zoom.
+constexpr auto maximumLatticeNodes = 4096;
+constexpr auto maximumMemorySamples = 32768;
 int ringsFor(const VdatumLattice& lattice) {
     return std::min(VdatumSeparations::continuationRings, continuationDistance / lattice.step);
 }
@@ -114,7 +118,22 @@ int floorStep(int index, int step) {
     return (index >= 0 ? index / step : -((-index + step - 1) / step)) * step;
 }
 
-std::string_view surfaceName(Surface surface) { return surface == Surface::mllw ? "MLLW" : "EGM2008"; }
+std::string_view surfaceName(Surface surface) {
+    switch (surface) {
+    case Surface::mllw: return "MLLW";
+    case Surface::mlw: return "MLW";
+    case Surface::msl: return "LMSL";
+    case Surface::egm2008: return "EGM2008";
+    }
+    return {};
+}
+
+std::optional<Surface> tidalSurface(const VerticalDatum& frame) {
+    if (frame == VerticalDatum::mllw()) return Surface::mllw;
+    if (frame == VerticalDatum::mlw()) return Surface::mlw;
+    if (frame == VerticalDatum::msl()) return Surface::msl;
+    return std::nullopt;
+}
 
 std::string requestUrl(Surface surface, const Region& region, int column, int row,
                        const VdatumCachePolicy& policy) {
@@ -241,8 +260,17 @@ private:
 } // namespace
 
 VdatumLattice vdatumLattice(int zoom, double west, double south, double east, double north, bool tidal) {
+    return vdatumLattice(zoom, west, south, east, north, tidal ? VerticalDatum::mllw() : VerticalDatum::egm2008());
+}
+
+VdatumLattice vdatumLattice(int zoom, double west, double south, double east, double north,
+                           const VerticalDatum& frame) {
     VdatumLattice lattice;
-    const int step = 1 << std::clamp(13 - zoom, 0, 12);
+    if (!(west >= -360 && west <= east && east <= 360 && south <= north &&
+          std::isfinite(south) && std::isfinite(north))) return lattice;
+    south = std::clamp(south, -90.0, 90.0);
+    north = std::clamp(north, -90.0, 90.0);
+    const int step = 1 << (13 - std::clamp(zoom, 1, 13));
     lattice.step = std::min(step, widestStep);
     lattice.geodetic = std::max(16, lattice.step);
     if (constexpr auto box = coverage();
@@ -252,7 +280,8 @@ VdatumLattice vdatumLattice(int zoom, double west, double south, double east, do
         east = std::min(east, box.east);
         north = std::min(north, box.north);
     }
-    lattice.tidal = tidal;
+    lattice.frame = frame;
+    lattice.tidal = tidalSurface(frame).has_value();
     lattice.west = floorTo(west, lattice.step);
     lattice.south = floorTo(south, lattice.step);
     lattice.east = std::max(ceilTo(east, lattice.step), lattice.west + lattice.step);
@@ -261,14 +290,16 @@ VdatumLattice vdatumLattice(int zoom, double west, double south, double east, do
 }
 
 VdatumSeparations::VdatumSeparations(fs::path directory, unsigned requests, VdatumTransport transport,
-                                     VdatumCachePolicy policy)
+                                     VdatumCachePolicy policy, std::shared_ptr<ResourceManager> resources)
     : directory_(std::move(directory)), identity_(cacheIdentity(policy)), transport_(std::move(transport)),
       requests_(std::clamp(requests, 1U, 32U)), policy_(std::move(policy)),
-      requestInterval_(policy_.requestInterval.value_or(std::chrono::milliseconds(transport_ ? 0 : 125))) {
+      requestInterval_(policy_.requestInterval.value_or(std::chrono::milliseconds(transport_ ? 0 : 125))),
+      resources_(std::move(resources)) {
     const auto validEpoch = [](const std::optional<double>& epoch) {
         return !epoch || (std::isfinite(*epoch) && *epoch >= 1900 && *epoch <= 2200);
     };
     if (policy_.modelVersion.empty() || !policy_.now || policy_.negativeLifetime <= std::chrono::seconds::zero() ||
+        policy_.positiveLifetime <= std::chrono::seconds::zero() ||
         requestInterval_.count() < 0 || !validEpoch(policy_.sourceEpoch) || !validEpoch(policy_.targetEpoch)) {
         throw std::invalid_argument("Invalid VDatum cache policy");
     }
@@ -281,68 +312,261 @@ VdatumSeparations::VdatumSeparations(fs::path directory, unsigned requests, Vdat
 }
 
 bool VdatumSeparations::covers(const VdatumLattice& lattice) {
-    return lattice.step > 0 && lattice.geodetic >= lattice.step && lattice.geodetic <= widestApiStep &&
+    const auto tidal = tidalSurface(lattice.frame);
+    return lattice.tidal == tidal.has_value() &&
+           (tidal || lattice.frame == VerticalDatum::egm2008() || lattice.frame == VerticalDatum::navd88()) &&
+           lattice.step > 0 && lattice.geodetic >= lattice.step && lattice.geodetic <= widestApiStep &&
            (!lattice.tidal || lattice.step <= widestTidalStep) &&
            lattice.west < lattice.east && lattice.south < lattice.north &&
+           lattice.west >= -360 * VdatumLattice::perDegree && lattice.east <= 360 * VdatumLattice::perDegree &&
+           lattice.south >= -90 * VdatumLattice::perDegree && lattice.north <= 90 * VdatumLattice::perDegree &&
+           ((std::int64_t(lattice.east) - lattice.west) / lattice.step + 2) *
+               ((std::int64_t(lattice.north) - lattice.south) / lattice.step + 2) <= maximumLatticeNodes &&
            std::ranges::any_of(regions, [&](const Region& region) {
         return degrees(lattice.west) <= region.east && degrees(lattice.east) >= region.west &&
                degrees(lattice.south) <= region.north && degrees(lattice.north) >= region.south;
     });
 }
 
+DatumTransformResult VdatumSeparations::transform(const DatumTransformRequest& requestInfo) const {
+    using datum_detail::failure;
+    auto input = requestInfo;
+    if (!input.sourceEpoch) input.sourceEpoch = policy_.sourceEpoch;
+    if (!input.destinationEpoch) input.destinationEpoch = policy_.targetEpoch;
+    if (auto result = datum_detail::initialResult(input)) return std::move(*result);
+    const auto supportedFrame = [](std::string_view frame) {
+        constexpr std::array supported{
+            "NAD27", "NAD83_1986", "NAD83_2011", "NAD83_NSRS2007", "NAD83_MARP00", "NAD83_PACP00",
+            "WGS84_TRANSIT", "WGS84_G730", "WGS84_G873", "WGS84_G1150", "WGS84_G1674", "WGS84_G1762",
+            "WGS84_G2139", "WGS84_G2296", "ITRF2000", "ITRF2005", "ITRF2008", "ITRF2014", "ITRF2020",
+            "IGS00", "IGS05", "IGS08", "IGS14", "IGS20",
+        };
+        return std::ranges::find(supported, frame) != supported.end();
+    };
+    const auto verticalFrame = [&](const VerticalDatum& datum) -> std::string_view {
+        if (const auto tide = tidalSurface(datum)) return surfaceName(*tide);
+        if (datum == VerticalDatum::navd88()) return "NAVD88";
+        if (datum == VerticalDatum::egm96()) return "EGM1996";
+        if (datum == VerticalDatum::egm2008()) return "EGM2008";
+        if (datum.id == "regional:NOAA:CRD") return "CRD";
+        if (datum.id == "regional:NOAA:PRVD02") return "PRVD02";
+        constexpr std::string_view ellipsoid = "ellipsoid:";
+        const std::string_view id(datum.id);
+        if (id.starts_with(ellipsoid) && supportedFrame(id.substr(ellipsoid.size()))) return id.substr(ellipsoid.size());
+        return {};
+    };
+    const auto source = verticalFrame(input.source);
+    const auto target = verticalFrame(input.destination);
+    if (source.empty() || target.empty()) {
+        return failure(DatumAvailability::unsupportedPair, "NOAA VDatum does not declare one of these vertical frames");
+    }
+    if (!supportedFrame(input.horizontalFrame)) {
+        return failure(DatumAvailability::incompatibleFrame, "NOAA VDatum requires a named horizontal reference frame");
+    }
+    if ((input.sourceEpoch && (*input.sourceEpoch < 1900 || *input.sourceEpoch > 2200)) ||
+        (input.destinationEpoch && (*input.destinationEpoch < 1900 || *input.destinationEpoch > 2200))) {
+        return failure(DatumAvailability::incompatibleEpoch, "NOAA VDatum coordinate epochs must be within 1900–2200");
+    }
+    constexpr std::string_view license = "https://vdatum.noaa.gov/runapp_agreement.php";
+    if (input.permitsLicense && !input.permitsLicense(license)) {
+        return failure(DatumAvailability::licenseRestricted, "The request excludes the NOAA VDatum terms");
+    }
+    const auto longitude = std::remainder(input.longitude, 360.0);
+    auto result = failure(DatumAvailability::outsideCoverage, "This location is outside the configured NOAA VDatum regions");
+    const auto now = [&] {
+        return std::chrono::duration_cast<std::chrono::seconds>(policy_.now().time_since_epoch()).count();
+    };
+    const auto decode = [&](const Region& region, const std::string& body) {
+        CPLJSONDocument document;
+        if (!document.LoadMemory(body)) return failure(DatumAvailability::providerError, "Malformed NOAA VDatum response");
+        const auto json = document.GetRoot();
+        const auto value = [&](const char* name) { return number(json.GetObj(name).ToString()); };
+        if (const auto error = json.GetObj("errorCode"); error.IsValid()) {
+            if (value("errorCode") == 412) {
+                return failure(DatumAvailability::outsideCoverage, "NOAA VDatum does not serve this pair at this location");
+            }
+            return failure(DatumAvailability::providerError, "NOAA VDatum service returned an error");
+        }
+        const auto height = parse(json.GetObj("t_z").ToString());
+        if (!height) return failure(DatumAvailability::providerError, "NOAA VDatum returned no numeric height");
+        if (!std::isfinite(*height) || *height == -999999) {
+            return failure(DatumAvailability::outsideCoverage, "NOAA VDatum has no model sample at this point");
+        }
+        if (json.GetString("t_v_frame") != target || json.GetString("s_v_frame") != source ||
+            json.GetString("t_h_frame") != input.horizontalFrame || json.GetString("s_h_frame") != input.horizontalFrame ||
+            json.GetString("t_v_unit") != "m" || json.GetString("t_v_elevation") != "height") {
+            return failure(DatumAvailability::providerError, "NOAA VDatum returned a different frame or unit");
+        }
+        const auto uncertainty = value("uncertainty");
+        if (std::abs(*height) > 200 || (std::isfinite(uncertainty) && (uncertainty < 0 || uncertainty > 100))) {
+            return failure(DatumAvailability::providerError, "NOAA VDatum returned an implausible height or uncertainty");
+        }
+        DatumTransformResult found;
+        found.availability = DatumAvailability::available;
+        found.separation = DatumSeparation{*height, uncertainty, false};
+        found.provider = "NOAA VDatum";
+        found.modelVersion = json.GetString("modelVersion", policy_.modelVersion == "web" ? "" : policy_.modelVersion);
+        if (const auto epoch = value("epoch_in"); std::isfinite(epoch) && epoch > 0) found.sourceEpoch = epoch;
+        if (const auto epoch = value("epoch_out"); std::isfinite(epoch) && epoch > 0) found.destinationEpoch = epoch;
+        found.coverage = DatumArea{region.west, region.south, region.east, region.north};
+        found.interpolation = DatumInterpolation::model;
+        found.provenance = "https://vdatum.noaa.gov/docs/services.html#" + std::string(region.name);
+        found.license = license;
+        return found;
+    };
+    for (const auto& region : regions) {
+        if (!region.contains(longitude, input.latitude)) continue;
+        if (input.stop.stop_requested()) return failure(DatumAvailability::cancelled, "Transformation cancelled");
+        const auto geoid = [](std::string_view frame) -> std::string_view {
+            if (frame == "EGM2008") return "egm2008";
+            if (frame == "EGM1996") return "egm1996";
+            return "geoid18";
+        };
+        std::ostringstream url;
+        url.imbue(std::locale::classic());
+        url << std::setprecision(std::numeric_limits<double>::max_digits10)
+            << "https://vdatum.noaa.gov/vdatumweb/api/convert?s_x=" << longitude << "&s_y=" << input.latitude
+            << "&s_z=0&region=" << region.name << "&s_h_frame=" << input.horizontalFrame
+            << "&s_coor=geo&s_v_frame=" << source << "&s_v_unit=m&s_v_elevation=height&s_v_geoid=" << geoid(source)
+            << "&t_h_frame=" << input.horizontalFrame << "&t_coor=geo&t_v_frame=" << target
+            << "&t_v_unit=m&t_v_elevation=height&t_v_geoid=" << geoid(target);
+        if (input.sourceEpoch) url << "&epoch_in=" << *input.sourceEpoch;
+        if (input.destinationEpoch) url << "&epoch_out=" << *input.destinationEpoch;
+        const auto key = url.str();
+        Xxh64 digest;
+        digest.add(key.data(), key.size());
+        std::ostringstream filename;
+        filename << std::hex << digest.value();
+        const auto path = directory_ / "points" / filename.str().substr(0, 2) / filename.str();
+        constexpr std::size_t maximumBody = 32768;
+        const auto cached = [&]() -> std::optional<DatumTransformResult> {
+            std::error_code error;
+            if (!fs::is_regular_file(path, error)) return std::nullopt;
+            std::vector<std::uint8_t> bytes;
+            try {
+                bytes = readWholeFile(path, maximumBody + key.size() + 40);
+            } catch (const std::runtime_error&) {
+                return std::nullopt;
+            }
+            const std::string_view record(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+            const auto newline = record.find('\n');
+            if (newline == std::string_view::npos) return std::nullopt;
+            const auto recorded = number(record.substr(0, newline));
+            const auto contents = record.substr(newline + 1);
+            if (!std::isfinite(recorded) || recorded < 0 || recorded > now() + 86400 ||
+                !contents.starts_with(key) || contents.size() <= key.size() || contents[key.size()] != '\n') return std::nullopt;
+            auto found = decode(region, std::string(contents.substr(key.size() + 1)));
+            const auto lifetime = found.available() ? policy_.positiveLifetime : policy_.negativeLifetime;
+            if (found.availability == DatumAvailability::providerError ||
+                now() - recorded >= lifetime.count()) return std::nullopt;
+            markCacheEntryUsed(path);
+            relief_profile::count(relief_profile::Counter::vdatumDiskHits);
+            return found;
+        };
+        try {
+            ResourceReservation temporary;
+            if (resources_) {
+                auto charge = resources_->tryReserve(ResourceKind::preparation, 4 * maximumBody, Priority::visibleRelief);
+                if (!charge) return failure(DatumAvailability::providerError, "Resource budget cannot hold a VDatum response");
+                temporary = std::move(*charge);
+            }
+            auto answer = cached();
+            if (!answer && input.allowNetwork) {
+                fs::create_directories(directory_ / "locks");
+                const NodeLock claim(directory_ / "locks" / ("point-" + std::to_string(digest.value() % 256)), input.stop);
+                answer = cached();
+                if (!answer) {
+                    const auto body = request(key, input.stop);
+                    if (body.size() > maximumBody) return failure(DatumAvailability::providerError, "NOAA VDatum response is oversized");
+                    answer = decode(region, body);
+                    if (answer->availability != DatumAvailability::providerError) {
+                        const auto encoded = std::to_string(now()) + '\n' + key + '\n' + body;
+                        try {
+                            publishFile(path, {std::span(reinterpret_cast<const std::uint8_t*>(encoded.data()), encoded.size())});
+                        } catch (const std::system_error&) {
+                            // A cache write failure does not invalidate the provider's reply.
+                        }
+                    }
+                }
+            }
+            if (!answer) {
+                if (result.availability != DatumAvailability::accuracyUnavailable) {
+                    result = failure(DatumAvailability::offlineMiss, "No cached NOAA VDatum model sample at this point");
+                }
+                continue;
+            }
+            if (answer->availability == DatumAvailability::providerError) return std::move(*answer);
+            auto checked = datum_detail::checkResult(input, std::move(*answer));
+            if (checked.available() || checked.availability == DatumAvailability::cancelled) return checked;
+            result = std::move(checked);
+        } catch (const std::exception& error) {
+            if (input.stop.stop_requested()) return failure(DatumAvailability::cancelled, "Transformation cancelled");
+            return failure(DatumAvailability::providerError, error.what());
+        }
+    }
+    return result;
+}
+
 std::optional<VerticalDatumModel> VdatumSeparations::stored(const VdatumLattice& lattice) {
     const std::lock_guard lock(mutex_);
-    if (!missing(lattice).empty()) return std::nullopt;
-    return model(lattice);
+    const auto asOf = policy_.now();
+    if (answers_.size() > maximumMemorySamples) answers_.clear();
+    if (!missing(lattice, asOf).empty()) return std::nullopt;
+    return model(lattice, asOf);
 }
 
 VerticalDatumModel VdatumSeparations::partial(const VdatumLattice& lattice) {
     const std::lock_guard lock(mutex_);
-    (void)missing(lattice);
-    return model(lattice);
+    const auto asOf = policy_.now();
+    if (answers_.size() > maximumMemorySamples) answers_.clear();
+    (void)missing(lattice, asOf);
+    return model(lattice, asOf);
 }
 
 VerticalDatumModel VdatumSeparations::fetch(const VdatumLattice& lattice, std::stop_token stop) {
+    // A fetch can take longer than the cache lifetime. Keep nodes valid for
+    // this operation if they were still fresh when it started or arrived later.
+    const auto asOf = policy_.now();
     // Land nodes ask one more ring at a time until they meet water.
     for (;;) {
         if (stop.stop_requested()) throw std::runtime_error("VDatum request canceled");
         std::vector<Key> wanted;
         {
             const std::lock_guard lock(mutex_);
-            wanted = missing(lattice);
+            wanted = missing(lattice, asOf);
             if (wanted.empty()) {
-                auto complete = model(lattice);
-                if (answers_.size() > 32768) answers_.clear();
+                auto complete = model(lattice, asOf);
+                if (answers_.size() > maximumMemorySamples) answers_.clear();
                 return complete;
             }
         }
-        ask(wanted, stop);
+        ask(wanted, asOf, stop);
     }
 }
 
-bool VdatumSeparations::valid(const Answer& answer) const {
-    return std::isfinite(answer.zero) ||
-           policy_.now() - answer.observed < policy_.negativeLifetime;
+bool VdatumSeparations::valid(const Answer& answer, Timestamp asOf) const {
+    const auto lifetime = std::isfinite(answer.zero) ? policy_.positiveLifetime : policy_.negativeLifetime;
+    return asOf - answer.observed < lifetime;
 }
 
-bool VdatumSeparations::known(Surface surface, int column, int row) {
+bool VdatumSeparations::known(Surface surface, int column, int row, Timestamp asOf) {
     if (!reachable(surface, column, row)) return true;
     const Key key{surface, column, row};
-    if (const auto node = answers_.find(key); node != answers_.end() && valid(node->second)) return true;
-    if (auto answer = read(key)) {
-        answers_.insert_or_assign(key, std::move(*answer));
+    if (const auto node = answers_.find(key); node != answers_.end() && valid(node->second, asOf)) return true;
+    if (auto answer = read(key, asOf)) {
+        remember(key, std::move(*answer));
         relief_profile::count(relief_profile::Counter::vdatumDiskHits);
         return true;
     }
     return false;
 }
 
-const VdatumSeparations::Answer* VdatumSeparations::water(int column, int row) const {
-    const auto found = answers_.find({Surface::mllw, column, row});
-    return found != answers_.end() && std::isfinite(found->second.zero) ? &found->second : nullptr;
+const VdatumSeparations::Answer* VdatumSeparations::water(Surface surface, int column, int row, Timestamp asOf) const {
+    const auto found = answers_.find({surface, column, row});
+    return found != answers_.end() && valid(found->second, asOf) && std::isfinite(found->second.zero) ? &found->second : nullptr;
 }
 
-void VdatumSeparations::ask(const std::vector<Key>& wanted, std::stop_token stop) {
+void VdatumSeparations::ask(const std::vector<Key>& wanted, Timestamp asOf, std::stop_token stop) {
     if (wanted.empty()) return;
     const relief_profile::Scope timer(relief_profile::Stage::datumFetch);
     std::stop_source failed;
@@ -355,7 +579,7 @@ void VdatumSeparations::ask(const std::vector<Key>& wanted, std::stop_token stop
             workers.emplace_back([&] {
                 for (auto index = next++; index < wanted.size() && !failed.stop_requested(); index = next++) {
                     try {
-                        resolve(wanted[index], failed.get_token());
+                        resolve(wanted[index], asOf, failed.get_token());
                     } catch (...) {
                         const std::lock_guard lock(mutex_);
                         if (!error) error = std::current_exception();
@@ -376,7 +600,7 @@ fs::path VdatumSeparations::file(const Key& key) const {
     return directory_ / surfaceName(surface) / block / (std::to_string(column) + '_' + std::to_string(row));
 }
 
-std::optional<VdatumSeparations::Answer> VdatumSeparations::read(const Key& key) const {
+std::optional<VdatumSeparations::Answer> VdatumSeparations::read(const Key& key, Timestamp asOf) const {
     std::ifstream input(file(key));
     input.imbue(std::locale::classic());
     std::string region, pivot, zero, spread;
@@ -395,12 +619,12 @@ std::optional<VdatumSeparations::Answer> VdatumSeparations::read(const Key& key)
     }
     auto answer = Answer{*height, *uncertainty, std::move(region), std::move(pivot),
                          std::chrono::system_clock::time_point(std::chrono::seconds(observed))};
-    if (!valid(answer)) return std::nullopt;
+    if (!valid(answer, asOf)) return std::nullopt;
     markCacheEntryUsed(file(key));
     return answer;
 }
 
-void VdatumSeparations::resolve(const Key& key, std::stop_token stop) {
+void VdatumSeparations::resolve(const Key& key, Timestamp asOf, std::stop_token stop) {
     const auto& [surface, column, row] = key;
     const auto stripe = (static_cast<unsigned>(column) * 31U + static_cast<unsigned>(row) * 17U +
                          static_cast<unsigned>(surface)) % 256;
@@ -408,7 +632,7 @@ void VdatumSeparations::resolve(const Key& key, std::stop_token stop) {
     const NodeLock claim(directory_ / "locks" / std::to_string(stripe), stop);
     {
         const std::lock_guard lock(mutex_);
-        if (known(surface, column, row)) {
+        if (known(surface, column, row, asOf)) {
             relief_profile::count(relief_profile::Counter::vdatumRequestsAvoided);
             return;
         }
@@ -417,11 +641,11 @@ void VdatumSeparations::resolve(const Key& key, std::stop_token stop) {
     record(key, answer);
 }
 
-std::vector<VdatumSeparations::Key> VdatumSeparations::missing(const VdatumLattice& lattice) {
+std::vector<VdatumSeparations::Key> VdatumSeparations::missing(const VdatumLattice& lattice, Timestamp asOf) {
     if (!covers(lattice)) return {};
     std::set<Key> result;
     const auto want = [&](Surface surface, int column, int row) {
-        if (!known(surface, column, row)) result.emplace(surface, column, row);
+        if (!known(surface, column, row, asOf)) result.emplace(surface, column, row);
     };
     const int geodetic = lattice.geodetic;
     for (int row = floorStep(lattice.south, geodetic); row <= lattice.north + geodetic - 1; row += geodetic) {
@@ -430,20 +654,22 @@ std::vector<VdatumSeparations::Key> VdatumSeparations::missing(const VdatumLatti
             want(Surface::egm2008, column, row);
         }
     }
-    if (!lattice.tidal || lattice.step > widestTidalStep) return {result.begin(), result.end()};
+    const auto surface = tidalSurface(lattice.frame);
+    if (!surface || lattice.step > widestTidalStep) return {result.begin(), result.end()};
     for (int row = lattice.south; row <= lattice.north; row += lattice.step) {
         for (int column = lattice.west; column <= lattice.east; column += lattice.step) {
-            if (!known(Surface::mllw, column, row)) {
-                want(Surface::mllw, column, row);
+            if (!known(*surface, column, row, asOf)) {
+                want(*surface, column, row);
                 continue;
             }
-            // A land node needs each ring around it up to the first with water.
-            for (int distance = 1; !water(column, row) && distance <= ringsFor(lattice); ++distance) {
+            // Only existing MLLW visualization has a documented inland continuation policy.
+            for (int distance = 1; *surface == Surface::mllw && !water(*surface, column, row, asOf) &&
+                 distance <= ringsFor(lattice); ++distance) {
                 bool complete = true, wet = false;
                 ring(column, row, lattice.step, distance, [&](int c, int r) {
-                    complete &= known(Surface::mllw, c, r);
-                    wet |= water(c, r) != nullptr;
-                    want(Surface::mllw, c, r);
+                    complete &= known(*surface, c, r, asOf);
+                    wet |= water(*surface, c, r, asOf) != nullptr;
+                    want(*surface, c, r);
                 });
                 if (!complete || wet) break;
             }
@@ -481,7 +707,7 @@ VdatumSeparations::Answer VdatumSeparations::query(Surface surface, int column, 
     return absent.value_or(Answer{nan, nan, "-", "-", policy_.now()});
 }
 
-std::string VdatumSeparations::request(const std::string& url, std::stop_token stop) {
+std::string VdatumSeparations::request(const std::string& url, std::stop_token stop) const {
     using Clock = std::chrono::steady_clock;
     std::unique_lock lock(requestMutex_);
     while (!stop.stop_requested()) {
@@ -524,16 +750,36 @@ void VdatumSeparations::record(const Key& key, const Answer& answer) {
     const auto encoded = line.str();
     publishFile(path, {std::span(reinterpret_cast<const std::uint8_t*>(encoded.data()), encoded.size())});
     const std::lock_guard lock(mutex_);
-    answers_.insert_or_assign(key, answer);
+    remember(key, answer);
 }
 
-VerticalDatumModel VdatumSeparations::model(const VdatumLattice& lattice) const {
+void VdatumSeparations::remember(const Key& key, Answer answer) {
+    if (const auto existing = answers_.find(key); existing != answers_.end()) {
+        static_cast<Answer&>(existing->second) = std::move(answer);
+        return;
+    }
+    ResourceReservation charge;
+    if (resources_) {
+        // A std::map node plus its links. Region and pivot names are short.
+        const auto bytes = sizeof(decltype(answers_)::value_type) + 4 * sizeof(void*) +
+                           answer.region.capacity() + answer.pivot.capacity();
+        auto reserved = resources_->tryReserve(ResourceKind::datum, bytes, Priority::visibleRelief);
+        if (!reserved) {
+            answers_.clear(); // Disk remains available for the currently visible tile.
+            throw std::runtime_error("Resource budget cannot hold more VDatum samples");
+        }
+        charge = std::move(*reserved);
+    }
+    answers_.emplace(key, CachedAnswer{std::move(answer), std::move(charge)});
+}
+
+VerticalDatumModel VdatumSeparations::model(const VdatumLattice& lattice, Timestamp asOf) const {
     if (!covers(lattice)) return {};
-    const bool tidal = lattice.tidal && lattice.step <= widestTidalStep;
+    const auto tidal = tidalSurface(lattice.frame);
     const int geodetic = lattice.geodetic;
     const auto find = [&](Surface surface, int column, int row) -> const Answer* {
         const auto answer = answers_.find({surface, column, row});
-        return answer != answers_.end() && valid(answer->second) ? &answer->second : nullptr;
+        return answer != answers_.end() && valid(answer->second, asOf) ? &answer->second : nullptr;
     };
     std::vector<SeparationGrid> grids;
     for (std::size_t at = 0; at < regions.size(); ++at) {
@@ -562,9 +808,10 @@ VerticalDatumModel VdatumSeparations::model(const VdatumLattice& lattice) const 
         };
         struct Tide { double zero, uncertainty; bool continued; };
         const auto tide = [&](int column, int row) -> Tide {
-            if (const auto [value, spread] = zero(Surface::mllw, column, row); std::isfinite(value)) {
+            if (const auto [value, spread] = zero(*tidal, column, row); std::isfinite(value)) {
                 return {value, spread, false};
             }
+            if (*tidal != Surface::mllw) return {nan, nan, false};
             const auto* node = find(Surface::mllw, column, row);
             // A missing answer or a water answer from another region is
             // unavailable, not an inland node suitable for continuation.
@@ -593,6 +840,10 @@ VerticalDatumModel VdatumSeparations::model(const VdatumLattice& lattice) const 
                     std::to_string(lattice.west) + ':' + std::to_string(lattice.south) + ':' +
                     std::to_string(lattice.east) + ':' + std::to_string(lattice.north);
         grid.provenance = identity_ + ':' + region.name;
+        grid.provider = "NOAA VDatum";
+        if (policy_.modelVersion != "web") grid.modelVersion = policy_.modelVersion;
+        grid.license = "https://vdatum.noaa.gov/runapp_agreement.php";
+        grid.nodeInterpolation = DatumInterpolation::model;
         grid.pivot = {region.pivot};
         grid.west = degrees(lattice.west);
         grid.south = degrees(lattice.south);
@@ -601,7 +852,7 @@ VerticalDatumModel VdatumSeparations::model(const VdatumLattice& lattice) const 
         grid.columns = (lattice.east - lattice.west) / lattice.step + 1;
         grid.rows = (lattice.north - lattice.south) / lattice.step + 1;
         grid.surfaces.push_back({VerticalDatum::egm2008(), {}, {}, {}});
-        if (tidal) grid.surfaces.push_back({VerticalDatum::s57(12, "VDatum"), {}, {}, {}});
+        if (tidal) grid.surfaces.push_back({lattice.frame, {}, {}, {}});
         bool any = false;
         for (int row = lattice.north; row >= lattice.south; row -= lattice.step) {
             for (int column = lattice.west; column <= lattice.east; column += lattice.step) {
@@ -619,7 +870,7 @@ VerticalDatumModel VdatumSeparations::model(const VdatumLattice& lattice) const 
         }
         if (any) grids.push_back(std::move(grid));
     }
-    return VerticalDatumModel(std::move(grids));
+    return VerticalDatumModel(std::move(grids), resources_, DatumProviderTier::persistentCache);
 }
 
 } // namespace chart

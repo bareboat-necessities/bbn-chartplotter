@@ -192,6 +192,7 @@ public:
         chart_.bounds.include(world(bounds.max_x, bounds.max_y));
         if (spool_) {
             flush();
+            if (!spilledTile_) throw std::runtime_error("The ENC cell has no drawable catalogue features");
             spool_->replay(sink_, stop_);
             return;
         }
@@ -244,6 +245,7 @@ private:
         checkStop(stop_);
         const auto& batch = entry.second;
         spool_->append(batch, std::get<4>(entry.first), std::get<5>(entry.first));
+        spilledTile_ |= !batch.vertices.empty();
         pendingVertices_ -= batch.vertices.size();
         chart_.bounds.merge(batch.bounds);
     }
@@ -260,6 +262,7 @@ private:
     std::stop_token stop_;
     TileSink sink_;
     std::optional<TileSpool> spool_;
+    bool spilledTile_{};
     std::size_t pendingVertices_{};
     std::uint32_t paintOrder_{};
     std::optional<std::uint32_t> geometryColor_;
@@ -619,6 +622,7 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
     std::optional<Tiles> tiles;
     CatalogueMarkSpool marks(stagingDirectory, stop);
     CoverageSpool coverage(stagingDirectory, stop);
+    const ChartOneLabelSink chartOneLabels = [&](const ChartOneLabel& label) { return marks.appendChartOneLabel(label); };
     MappingStats stats{};
     float compilationScale = 0;
     std::uint32_t layoutGroup = 0;
@@ -632,14 +636,17 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
         },
         .triangles = [&](auto vertices) { impl_->geometry(*tiles, vertices); },
         .beginLines = [&] {
-            marks.forEachBatch(compilationScale, settings.chart_one, [&](EncScene& batch) {
+            marks.forEachBatch(compilationScale, [&](EncScene& batch) {
                 checkStop(stop);
                 if (!settings.chart_one) addFogLabels(batch);
                 auto anchors = reliefAnchors(batch);
                 std::vector<SymbolInstance> symbols;
                 std::vector<std::uint64_t> triangleSources;
+                std::vector<std::int64_t> labelIds;
+                const ChartOneLabelOutput chartOneOutput{chartOneLabels, labelIds};
                 const auto mapping = portray(batch, impl_->engine, symbols, settings, settings.chart_one, true,
-                                             &triangleSources);
+                                             &triangleSources, TopmarkResolution::preResolved,
+                                             settings.chart_one ? &chartOneOutput : nullptr);
                 stats.mapped_points += mapping.mapped_points;
                 stats.unsupported_points += mapping.unsupported_points;
                 stats.rule_errors += mapping.rule_errors;
@@ -660,8 +667,12 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
                 }
                 layoutGroup += maximumGroup;
                 impl_->symbols(symbols, anchors, result.compilationScale, portrayal,
-                               [&](const auto& symbol, auto relief) { marks.appendSymbol(symbol, relief); });
+                               [&](const auto& symbol, auto relief) {
+                                   const auto id = labelIds.empty() ? 0 : labelIds[&symbol - symbols.data()];
+                                   marks.appendSymbol(symbol, relief, id);
+                               });
             }, stop);
+            if (settings.chart_one) marks.placeChartOneLabels(compilationScale, stop);
             marks.replayTriangles([&](auto triangle) { impl_->geometry(*tiles, triangle); }, stop);
         },
         .lines = [&](auto vertices) {

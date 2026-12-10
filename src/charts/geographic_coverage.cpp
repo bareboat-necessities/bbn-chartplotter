@@ -39,7 +39,7 @@ std::vector<Point> ringPoints(const OGRLinearRing& ring) {
     return points;
 }
 
-void appendPolygons(const OGRGeometry& shape, bool exclusion, std::vector<CoveragePolygon>& result) {
+void replayPolygons(const OGRGeometry& shape, bool exclusion, const CoveragePartConsumer& consume) {
     switch (wkbFlatten(shape.getGeometryType())) {
     case wkbPolygon: {
         const auto& polygon = *shape.toPolygon();
@@ -48,13 +48,13 @@ void appendPolygons(const OGRGeometry& shape, bool exclusion, std::vector<Covera
         std::vector<std::vector<Point>> holes;
         holes.reserve(polygon.getNumInteriorRings());
         for (int i = 0; i < polygon.getNumInteriorRings(); ++i) holes.push_back(ringPoints(*polygon.getInteriorRing(i)));
-        auto footprint = geographicPolygon(exterior, holes, exclusion);
-        if (!footprint.wkb.empty()) result.push_back(std::move(footprint));
+        const auto footprint = geographicPolygon(exterior, holes, exclusion);
+        if (!footprint.wkb.empty()) consume(footprint.envelope, footprint.wkb, footprint.exclusion);
         break;
     }
     case wkbMultiPolygon:
     case wkbGeometryCollection:
-        for (const auto* part : *shape.toGeometryCollection()) appendPolygons(*part, exclusion, result);
+        for (const auto* part : *shape.toGeometryCollection()) replayPolygons(*part, exclusion, consume);
         break;
     default:
         break;
@@ -88,8 +88,7 @@ CoveragePolygon geographicPolygon(std::span<const Point> exterior, std::span<con
     return result;
 }
 
-std::vector<CoveragePolygon> datasetCoverage(const ChartRecordSource& dataset) {
-    std::vector<CoveragePolygon> result;
+void replayDatasetCoverage(const ChartRecordSource& dataset, const CoveragePartConsumer& consume) {
     dataset.replay([&](const ChartFeature& record) {
         if (record.kind != RecordKind::feature || record.geometry.empty()) return;
         bool exclusion = false;
@@ -105,9 +104,8 @@ std::vector<CoveragePolygon> datasetCoverage(const ChartRecordSource& dataset) {
         if (OGRGeometryFactory::createFromWkb(record.geometry.data(), nullptr, &decoded,
                                              record.geometry.size(), wkbVariantIso) != OGRERR_NONE) return;
         const std::unique_ptr<OGRGeometry> geometry(decoded);
-        appendPolygons(*geometry, exclusion, result);
+        replayPolygons(*geometry, exclusion, consume);
     });
-    return result;
 }
 
 } // namespace chart

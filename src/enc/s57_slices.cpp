@@ -72,7 +72,7 @@ public:
             const auto length = record_.size() - fieldsAt_;
             const auto read = VSIFReadL(record_.data() + fieldsAt_, 1, length, file_.get());
             if (read == 0 && VSIFEofL(file_.get())) return false;
-            if (read != length) invalidRecord();
+            if (!length || read != length) invalidRecord();
             return true;
         }
         std::array<char, leaderLength> leader;
@@ -284,8 +284,9 @@ public:
             PRAGMA mmap_size=0;
             CREATE TABLE payload(file INTEGER, position INTEGER, name INTEGER, id INTEGER, cost INTEGER, bytes BLOB,
                                  PRIMARY KEY(file, position)) WITHOUT ROWID;
-            CREATE INDEX payload_record ON payload(name,id);
-            CREATE TABLE keys(name INTEGER, id INTEGER, class INTEGER, PRIMARY KEY(name,id)) WITHOUT ROWID;
+            CREATE INDEX payload_record ON payload(name,id,file);
+            CREATE TABLE keys(name INTEGER, id INTEGER, class INTEGER, alive INTEGER,
+                              PRIMARY KEY(name,id)) WITHOUT ROWID;
             CREATE TABLE links(name INTEGER, id INTEGER, child_name INTEGER, child_id INTEGER,
                                PRIMARY KEY(name,id,child_name,child_id)) WITHOUT ROWID;
             CREATE TEMP TABLE roots(name INTEGER, id INTEGER, PRIMARY KEY(name,id)) WITHOUT ROWID;
@@ -299,8 +300,11 @@ public:
     void ingest(const fs::path& base) {
         const auto classes = knownClasses();
         Statement payload(db(), "INSERT INTO payload VALUES(?,?,?,?,?,?)");
-        Statement key(db(), "INSERT INTO keys VALUES(?1,?2,?3) ON CONFLICT(name,id) "
-                            "DO UPDATE SET class=excluded.class WHERE ?4=1");
+        Statement key(db(), R"sql(
+            INSERT INTO keys VALUES(?1,?2,?3,?4<>2) ON CONFLICT(name,id) DO UPDATE SET
+            class=CASE WHEN ?4=1 THEN excluded.class ELSE keys.class END,
+            alive=CASE WHEN ?4 IN (1,2) THEN excluded.alive ELSE keys.alive END
+        )sql");
         Statement link(db(), "INSERT OR IGNORE INTO links VALUES(?,?,?,?)");
         sql(db(), "BEGIN");
         for (unsigned update = 0; update < 1000; ++update) {
@@ -334,7 +338,7 @@ public:
                 if (record.name) {
                     const auto order = record.name == featureName
                         ? (classes.test(objectClass) ? objectClass : 65536U) : 0U;
-                    key.integers(record.name, record.id, order, operation);
+                    key.integers(record.name, record.id, order, update == 0 ? 1 : operation);
                     key.run();
                     input.fields([&](std::string_view name, std::string_view value) {
                         unsigned width{};
@@ -359,12 +363,15 @@ public:
 
     void read(const fs::path& destination, const S57SliceConsumer& consume, bool coverageOnly = false) {
         // 302 is the S-57 object class code for M_COVR.
+        // GDAL emits primitive layers first, then feature classes and the
+        // generic layer. Its record indexes are ordered by RCID within a layer.
         Statement roots(db(), coverageOnly ? "SELECT name,id FROM keys WHERE name=100 AND class=302 ORDER BY id" :
                                             "SELECT name,id FROM keys ORDER BY (name=100),name,class,id");
         Statement addRoot(db(), "INSERT INTO roots VALUES(?,?)");
         std::vector<RecordKey> pending;
         pending.reserve(maxRoots);
         bool visited = false;
+        auto batchSize = maxRoots;
         for (;;) {
             pending.clear();
             while (pending.size() < maxRoots && roots.row()) {
@@ -375,10 +382,15 @@ public:
             std::span<const RecordKey> remaining(pending);
             while (!remaining.empty()) {
                 checkStop(stop_);
-                auto count = remaining.size();
-                while (!select(remaining.first(count), addRoot)) {
+                auto count = std::min(batchSize, remaining.size());
+                auto cost = select(remaining.first(count), addRoot);
+                while (cost > workingBytes_) {
                     if (count == 1) throw ResourcePressure("An S-57 record and its geometry exceed the preparation budget");
                     count /= 2;
+                    cost = select(remaining.first(count), addRoot);
+                }
+                if (count < remaining.size()) {
+                    batchSize = cost <= workingBytes_ / 2 ? std::min(maxRoots, count * 2) : count;
                 }
                 writeSlice(destination);
                 std::vector<RecordKey> output(remaining.begin(), remaining.begin() + count);
@@ -392,7 +404,7 @@ public:
             if (pending.size() < maxRoots) break;
         }
         if (!visited) {
-            if (!select({}, addRoot)) throw ResourcePressure("S-57 metadata exceeds the preparation budget");
+            if (select({}, addRoot) > workingBytes_) throw ResourcePressure("S-57 metadata exceeds the preparation budget");
             writeSlice(destination);
             consume(destination, [](unsigned, std::uint32_t) { return false; });
         }
@@ -411,34 +423,43 @@ private:
         insert.run();
     }
 
-    bool select(std::span<const RecordKey> roots, Statement& addRoot) {
+    std::size_t select(std::span<const RecordKey> roots, Statement& addRoot) {
         sql(db(), "DELETE FROM roots; DELETE FROM selected");
         for (const auto& record : roots) {
             addRoot.integers(record.name, record.id);
             addRoot.run();
         }
+        // A deleted root still needs its record history for GDAL to validate
+        // the update. Its deleted geometry needs no linked records.
         sql(db(), R"sql(
             WITH RECURSIVE closure(name,id) AS (
                 SELECT name,id FROM roots
-                UNION SELECT child_name,child_id FROM links INNER JOIN closure USING(name,id)
+                UNION SELECT l.child_name,l.child_id FROM closure c
+                JOIN keys k ON k.name=c.name AND k.id=c.id AND k.alive
+                JOIN links l ON l.name=c.name AND l.id=c.id
             )
             INSERT INTO selected SELECT name,id FROM closure
         )sql");
         Statement memory(db(), R"sql(
             SELECT (SELECT COALESCE(SUM(p.cost),0) FROM selected s
-                    JOIN payload p ON p.name=s.name AND p.id=s.id)
-                 + (SELECT COALESCE(SUM(cost),0) FROM payload WHERE name=0)
+                    CROSS JOIN payload p INDEXED BY payload_record
+                    WHERE p.name=s.name AND p.id=s.id)
+                 + (SELECT COALESCE(SUM(cost),0) FROM payload INDEXED BY payload_record
+                    WHERE name=0 AND id=0)
         )sql");
-        return memory.row() && static_cast<std::size_t>(memory.integer(0)) <= workingBytes_;
+        if (!memory.row()) throw std::runtime_error("Cannot measure S-57 slice memory");
+        return static_cast<std::size_t>(memory.integer(0));
     }
 
     void writeSlice(const fs::path& base) const {
         Statement contents(db(), R"sql(
             SELECT position,bytes FROM (
                 SELECT p.position,p.bytes FROM selected s
-                JOIN payload p ON p.name=s.name AND p.id=s.id AND p.file=?1
+                CROSS JOIN payload p INDEXED BY payload_record
+                WHERE p.name=s.name AND p.id=s.id AND p.file=?1
                 UNION ALL
-                SELECT position,bytes FROM payload WHERE file=?1 AND name=0
+                SELECT position,bytes FROM payload INDEXED BY payload_record
+                WHERE name=0 AND id=0 AND file=?1
             ) ORDER BY position
         )sql");
         for (unsigned number = 0; number < fileCount_; ++number) {

@@ -777,7 +777,7 @@ struct FeatureStore::Impl {
     std::filesystem::path inventoryPath;
     bool attached{};
 
-    Impl(const std::filesystem::path& path, Mode mode, const Options& options)
+    Impl(const std::filesystem::path& path, Mode mode, const Options& options, bool exactVersionsOnly = false)
         : resources(options.resources), pageCacheKiB(options.pageCacheKiB) {
         if (options.pageCacheKiB == 0 || options.pageCacheKiB > std::numeric_limits<int>::max() ||
             options.pageCacheKiB > std::numeric_limits<std::size_t>::max() / 1024) {
@@ -798,6 +798,7 @@ struct FeatureStore::Impl {
         version = initialize(handle, mode);
         execute(handle, ("PRAGMA cache_size = -" + std::to_string(options.pageCacheKiB)).c_str());
         execute(handle, "PRAGMA temp_store = FILE");
+        if (exactVersionsOnly) return;
         if (version >= 3) {
             const Statement path(handle, "SELECT path FROM generation_inventory_path");
             if (path.row()) inventoryPath = path.text(0);
@@ -1182,7 +1183,8 @@ std::optional<ChartDataset> FeatureStore::dataset(const DatasetVersionRef& versi
                                            version.fingerprint));
 }
 
-std::optional<ChartRecordSource> FeatureStore::records(const DatasetVersionRef& version, std::stop_token stop) const {
+std::optional<ChartRecordSource> FeatureStore::records(const DatasetVersionRef& version, std::stop_token stop,
+                                                      std::size_t reservedCacheKiB) const {
     checkStop(stop);
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
@@ -1190,15 +1192,16 @@ std::optional<ChartRecordSource> FeatureStore::records(const DatasetVersionRef& 
     if (!snapshot.recordCount()) return std::nullopt;
     const auto* filename = sqlite3_db_filename(db, "main");
     if (!filename || !*filename) throw std::logic_error("Record replay requires a file-backed feature store");
-    const Options options{impl_->pageCacheKiB, impl_->resources};
+    const Options options = reservedCacheKiB ? Options{std::min(impl_->pageCacheKiB, reservedCacheKiB), {}}
+                                             : Options{impl_->pageCacheKiB, impl_->resources};
     return ChartRecordSource{snapshot.metadata(),
         [version, stop, path = std::filesystem::path(filename), options](const ChartRecordConsumer& consume) {
             checkStop(stop);
             // Run long record scans on their own bounded read connection. Consumers
             // may stage another generation in the source store during replay.
-            const FeatureStore reader(path, Mode::readOnly, options);
-            const auto db = reader.impl_->database.get();
-            const DatasetSnapshot snapshot(db, reader.impl_->supportsModel(), version.source, version.member,
+            const Impl reader(path, Mode::readOnly, options, true);
+            const auto db = reader.database.get();
+            const DatasetSnapshot snapshot(db, reader.supportsModel(), version.source, version.member,
                                            version.fingerprint);
             const auto count = snapshot.recordCount();
             if (!count) throw std::runtime_error("Chart feature records were retired before replay");

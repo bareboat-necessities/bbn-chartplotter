@@ -104,12 +104,12 @@ if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
     target_link_libraries(chart-data PRIVATE chart-feature-store)
     target_compile_definitions(chart-data PRIVATE BBN_HAS_FEATURE_DATABASE)
     add_executable(chart-query src/app/chart_query.cpp)
-    target_link_libraries(chart-query PRIVATE chart-feature-store)
+    target_link_libraries(chart-query PRIVATE chart-feature-store chart-data)
     install(TARGETS chart-query RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 endif()
 
 # Bump the mesh generation when the stored format, projection or portrayal changes.
-set(CACHE_VERSION "enc-pages-7")
+set(CACHE_VERSION "enc-pages-8")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
 # Bump the relief mesh generation when relief sampling or meshing changes.
 set(RELIEF_MESH_VERSION "relief-mesh-4")

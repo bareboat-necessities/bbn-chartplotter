@@ -1639,6 +1639,7 @@ struct LabelFootprint {
     float rank;
     bool movable;
     LightLabelObstacles light;
+    bool paperCaption{};
 };
 
 struct SymbolOutput {
@@ -1701,7 +1702,7 @@ struct SymbolOutput {
     }
 
     void label_footprint(std::size_t layer, std::size_t first, LabelOrder order, float rank,
-                         bool movable, LightLabelObstacles light = {}) {
+                         bool movable, LightLabelObstacles light = {}, bool paperCaption = false) {
         const auto& instances = layers[layer];
         if (first == instances.size()) {
             return;
@@ -1717,7 +1718,7 @@ struct SymbolOutput {
             offsets.max_y = std::max(offsets.max_y, glyph.height - glyph.anchor_y);
         }
         labels.push_back({offsets, head.x, head.y, head.world_units_per_pixel, head.max_scale,
-                          layer, first, instances.size(), order, rank, movable, light});
+                          layer, first, instances.size(), order, rank, movable, light, paperCaption});
     }
 
     void emit_motif(const EncPoint& point) {
@@ -1938,6 +1939,24 @@ std::optional<PlanePoint> label_offset(LabelFootprint label, const LabelIndex& l
     return std::nullopt;
 }
 
+float shiftChartOneLabel(LabelFootprint& label, const auto& overlaps) {
+    const auto blocked = [&] {
+        return (label.light.flare && label_intersection(label.pixels, *label.light.flare)) ||
+               label_crosses_light_ray(label, label.max_scale) || overlaps();
+    };
+    if (!label.movable || !blocked()) return 0;
+    const auto original = label.pixels;
+    const auto height = original.max_y - original.min_y + 2.0F * label_gap;
+    for (const auto rows : {1.0F, -1.0F, 2.0F, -2.0F, 2.5F, -2.5F}) {
+        const auto shift = rows * height;
+        label.pixels.min_y = original.min_y + shift;
+        label.pixels.max_y = original.max_y + shift;
+        if (!blocked()) return shift;
+    }
+    label.pixels = original;
+    return 0;
+}
+
 void layout_labels(SymbolOutput& output, float compilation_scale, bool chart1) {
     std::ranges::stable_sort(output.labels, [chart1](const auto& a, const auto& b) {
         if (chart1 && a.movable != b.movable) {
@@ -1973,25 +1992,9 @@ void layout_labels(SymbolOutput& output, float compilation_scale, bool chart1) {
         const auto original_scale = label.max_scale;
         if (chart1) {
             label.max_scale = index_scale;
-            const auto blocked = [&] {
-                return (label.light.flare && label_intersection(label.pixels, *label.light.flare)) ||
-                       label_crosses_light_ray(label, label.max_scale) || index.overlaps(label, label.max_scale);
-            };
-            if (label.movable && blocked()) {
-                const auto original = label.pixels;
-                const auto height = original.max_y - original.min_y + 2.0F * label_gap;
-                for (const auto rows : {1.0F, -1.0F, 2.0F, -2.0F, 2.5F, -2.5F}) {
-                    const auto shift = rows * height;
-                    label.pixels.min_y = original.min_y + shift;
-                    label.pixels.max_y = original.max_y + shift;
-                    if (!blocked()) {
-                        for (auto i = label.first; i < label.last; ++i) {
-                            layer[i].anchor_y -= shift;
-                        }
-                        break;
-                    }
-                    label.pixels = original;
-                }
+            const auto shift = shiftChartOneLabel(label, [&] { return index.overlaps(label, label.max_scale); });
+            if (shift != 0) {
+                for (auto i = label.first; i < label.last; ++i) layer[i].anchor_y -= shift;
             }
             index.insert(label);
             continue;
@@ -2043,10 +2046,11 @@ void layout_labels(SymbolOutput& output, float compilation_scale, bool chart1) {
     }
 }
 
-std::uint64_t position_key(const EncPoint& point) {
-    return (static_cast<std::uint64_t>(std::bit_cast<std::uint32_t>(point.x)) << 32U) |
-           std::bit_cast<std::uint32_t>(point.y);
+std::uint64_t position_key(float x, float y) {
+    return (static_cast<std::uint64_t>(std::bit_cast<std::uint32_t>(x)) << 32U) | std::bit_cast<std::uint32_t>(y);
 }
+
+std::uint64_t position_key(const EncPoint& point) { return position_key(point.x, point.y); }
 
 struct LightLocation {
     const EncPoint* first_light{};
@@ -2541,14 +2545,30 @@ PointNames point_names(std::span<const EncPoint> points) {
 
 } // namespace
 
+ChartOnePlacement placeChartOneLabel(const ChartOneLabel& source, float compilationScale,
+                                    const std::function<bool(ChartBounds)>& overlaps) {
+    LabelFootprint label{};
+    label.pixels = source.pixels;
+    label.x = static_cast<float>(source.anchor.x);
+    label.y = static_cast<float>(source.anchor.y);
+    label.world_units_per_pixel = source.worldUnitsPerPixel;
+    label.max_scale = std::max(compilationScale, 1000.0F);
+    label.movable = source.movable;
+    label.light.flare = source.lightFlare;
+    if (source.lightRayEnd) label.light.ray_end = PlanePoint{source.lightRayEnd->x, source.lightRayEnd->y};
+    const auto shift = shiftChartOneLabel(label, [&] { return overlaps(label_bounds(label, label.max_scale)); });
+    return {label_bounds(label, label.max_scale), shift};
+}
+
 MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
                      std::vector<SymbolInstance>& symbols, const PortrayalSettings& settings, bool chart1,
-                     bool runtimeLayers, std::vector<std::uint64_t>* triangleSources) {
+                     bool runtimeLayers, std::vector<std::uint64_t>* triangleSources,
+                     TopmarkResolution topmarkResolution, const ChartOneLabelOutput* chartOneLabels) {
     const auto lease = RulesPool::acquire(prepared_for(atlas), settings);
     auto& rules = *lease;
     SymbolOutput output{atlas, {}, {}, {}};
     std::optional<TopmarkAssociations> topmarks;
-    if (!triangleSources) topmarks.emplace(scene.points);
+    if (topmarkResolution == TopmarkResolution::resolveInScene) topmarks.emplace(scene.points);
     const auto light_sectors = sector_groups(scene.points);
     const auto names = chart1 ? PointNames{} : point_names(scene.points);
     const auto emit_name = [&](const EncPoint& point, float max_scale, PointNames::const_iterator named_point) {
@@ -2803,11 +2823,37 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
                 y -= row_pitch;
                 ++signal;
             } while (signal != paper_signals.end() && signal_key(*signal) == key);
-            output.label_footprint(text_layer, first, LabelOrder::other, 0, true);
+            output.label_footprint(text_layer, first, LabelOrder::other, 0, true, {}, true);
         }
     }
 
-    if (runtimeLayers && !chart1) {
+    if (chart1 && chartOneLabels) {
+        std::array<std::size_t, std::tuple_size_v<decltype(output.layers)>> starts{};
+        auto end = symbols.size();
+        for (std::size_t i = 0; i < starts.size(); ++i) {
+            starts[i] = end;
+            end += output.layers[i].size();
+        }
+        auto& ids = chartOneLabels->ids;
+        ids.resize(end);
+        for (const auto& label : output.labels) {
+            const auto ray = label.light.ray_end;
+            auto& layer = output.layers[label.layer];
+            // Paper captions are appended after regular labels in geographic
+            // anchor order. Ordinary labels retain their source order.
+            const auto order = label.paperCaption ? position_key(label.x, label.y) : layer[label.first].sourceOrder;
+            const auto id = chartOneLabels->save({
+                .pixels = label.pixels, .anchor = {label.x, label.y},
+                .worldUnitsPerPixel = label.world_units_per_pixel,
+                .lightRayEnd = ray ? std::optional(Point{ray->x, ray->y}) : std::nullopt,
+                .lightFlare = label.light.flare, .sourceOrder = order,
+                .rank = label.rank, .order = static_cast<std::uint8_t>(label.order), .movable = label.movable,
+                .paperCaption = label.paperCaption,
+            });
+            const auto start = ids.begin() + starts[label.layer];
+            std::fill(start + label.first, start + label.last, id);
+        }
+    } else if (runtimeLayers && !chart1) {
         output.prepare_view_labels(scene.compilation_scale);
     } else {
         layout_labels(output, scene.compilation_scale, chart1);

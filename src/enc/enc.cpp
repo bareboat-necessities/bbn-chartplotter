@@ -323,6 +323,7 @@ public:
           )sql"),
           sounding_(db_.get(), "INSERT INTO soundings(x,y,depth,limitMpp,uncertain,swept,sourceRecord) VALUES(?,?,?,?,?,?,?)"),
           obstacle_(db_.get(), "INSERT INTO obstacles(x,y,w,s,e,n,cutoff) VALUES(?,?,?,?,?,?,?)"),
+          obstacleIndex_(db_.get(), "INSERT INTO obstacleIndex VALUES(?1,?2,?2,?3,?3)"),
           buoy_(db_.get(), "INSERT OR IGNORE INTO buoys VALUES(?,?)"),
           labelOffset_(db_.get(), "INSERT INTO placedLabels VALUES(?,?,?)"),
           placedLabel_(db_.get(), "SELECT x,y FROM placedLabels WHERE id=?"),
@@ -337,8 +338,12 @@ public:
               WHERE r.e>=?1 AND r.w<=?2 AND r.n>=?3 AND r.s<=?4
                 AND b.e>=?1 AND b.w<=?2 AND b.n>=?3 AND b.s<=?4 LIMIT 1
           )sql"),
+          // CROSS JOIN makes the spatial lookup drive the obstacle row fetches.
           nearbyObstacles_(db_.get(), R"sql(
-              SELECT x,y,w,s,e,n,cutoff FROM obstacles WHERE x BETWEEN ? AND ? AND y BETWEEN ? AND ?
+              SELECT o.x,o.y,o.w,o.s,o.e,o.n,o.cutoff
+              FROM obstacleIndex AS r CROSS JOIN obstacles AS o
+              WHERE r.e>=?1 AND r.w<=?2 AND r.n>=?3 AND r.s<=?4
+                AND o.id=r.id AND o.x BETWEEN ?1 AND ?2 AND o.y BETWEEN ?3 AND ?4
           )sql") {}
 
     void addLabel(const LabelCandidate& label) {
@@ -354,6 +359,7 @@ public:
     void addObstacle(const DepthObstacle& obstacle) {
         const auto [w, s, e, n] = obstacle.offsets;
         obstacle_.run(obstacle.point.x, obstacle.point.y, w, s, e, n, obstacle.cutoff);
+        obstacleIndex_.run(sqlite3_last_insert_rowid(db_.get()), obstacle.point.x, obstacle.point.y);
         maxObstacle_.x = std::max({maxObstacle_.x, std::abs(w), std::abs(e)});
         maxObstacle_.y = std::max({maxObstacle_.y, std::abs(s), std::abs(n)});
     }
@@ -419,12 +425,16 @@ public:
     void soundingCutoff(sqlite3_int64 id, float cutoff) { soundingCutoff_.run(id, cutoff); }
 
     template<class Visit>
+    void obstacles(Visit visit) const {
+        Statement query(db_.get(), "SELECT x,y,w,s,e,n,cutoff FROM obstacles");
+        while (query.next()) visit(readObstacle(query));
+    }
+
+    template<class Visit>
     bool anyObstacle(Bounds search, Visit matches) {
         nearbyObstacles_.bind(search.west, search.east, search.south, search.north);
         while (nearbyObstacles_.next()) {
-            if (matches(DepthObstacle{{nearbyObstacles_.real(0), nearbyObstacles_.real(1)},
-                    {nearbyObstacles_.real(2), nearbyObstacles_.real(3), nearbyObstacles_.real(4),
-                     nearbyObstacles_.real(5)}, static_cast<float>(nearbyObstacles_.real(6))})) return true;
+            if (matches(readObstacle(nearbyObstacles_))) return true;
         }
         return false;
     }
@@ -460,6 +470,11 @@ public:
     }
 
 private:
+    static DepthObstacle readObstacle(const Statement& row) {
+        return {{row.real(0), row.real(1)}, {row.real(2), row.real(3), row.real(4), row.real(5)},
+                static_cast<float>(row.real(6))};
+    }
+
     static constexpr const char* schema() {
         return R"sql(
             BEGIN;
@@ -475,8 +490,8 @@ private:
             );
             CREATE INDEX soundingOrder ON soundings(depth IS NULL, depth, x, y, id);
             CREATE TABLE admittedSoundings(id INTEGER PRIMARY KEY, cutoff REAL);
-            CREATE TABLE obstacles(x REAL, y REAL, w REAL, s REAL, e REAL, n REAL, cutoff REAL);
-            CREATE INDEX obstaclePosition ON obstacles(x,y);
+            CREATE TABLE obstacles(id INTEGER PRIMARY KEY, x REAL, y REAL, w REAL, s REAL, e REAL, n REAL, cutoff REAL);
+            CREATE VIRTUAL TABLE obstacleIndex USING rtree(id,w,e,s,n);
             CREATE TABLE buoys(x REAL, y REAL, PRIMARY KEY(x,y)) WITHOUT ROWID;
             CREATE TABLE occupiedPoints(columnX INTEGER, columnY INTEGER, x REAL, y REAL,
                                         PRIMARY KEY(columnX,columnY)) WITHOUT ROWID;
@@ -487,7 +502,8 @@ private:
 
     portrayal_sqlite::Database db_;
     Point maxObstacle_{};
-    Statement label_, sounding_, obstacle_, buoy_, labelOffset_, placedLabel_, soundingCutoff_, admittedSounding_;
+    Statement label_, sounding_, obstacle_, obstacleIndex_, buoy_, labelOffset_, placedLabel_, soundingCutoff_;
+    Statement admittedSounding_;
     Statement putPoint_, getPoint_;
     Statement putBox_, boxIndex_, testBox_, nearbyObstacles_;
 };
@@ -669,12 +685,9 @@ private:
                 return boundsAt(candidate.point, {offset.x - size.x, offset.y - size.y,
                                                   offset.x + size.x, offset.y + size.y});
             };
-            store_.anyObstacle({-std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(),
-                                std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity()},
-                [&](const DepthObstacle& hazard) {
-                    if (hazard.cutoff >= scale) store_.occupy(boundsAt(hazard.point, hazard.offsets), false);
-                    return false;
-                });
+            store_.obstacles([&](const DepthObstacle& hazard) {
+                if (hazard.cutoff >= scale) store_.occupy(boundsAt(hazard.point, hazard.offsets), false);
+            });
             store_.soundings([&](sqlite3_int64, const Sounding& sounding) {
                 if (sounding.visibleCutoff >= scale) {
                     store_.occupy(boundsAt(sounding.point, soundingTextOffsets(sounding)), false);

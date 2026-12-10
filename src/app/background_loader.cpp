@@ -30,6 +30,8 @@ using Clock = std::chrono::steady_clock;
 constexpr auto selectionSettle = std::chrono::milliseconds(80);
 // Downloads start only after a longer pause; cells already on disk load at once.
 constexpr auto networkSettle = std::chrono::milliseconds(220);
+// Idle discovery retries wait briefly between attempts under sustained pressure.
+constexpr auto inventoryRetryDelay = std::chrono::milliseconds(250);
 // After cells fail, the same view is selected again without them at most this
 // often, so other charts can cover their area.
 constexpr int maxReselections = 2;
@@ -390,14 +392,41 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             return !resident.contains(cell) && !resourceLimited.contains(cell);
         });
     }
-    finish(std::move(initialError));
+    bool awaitingInventory = inventory.cells.empty() && !inventory.deferred.empty() &&
+        !includeNoaa && initialError.empty();
+    if (!awaitingInventory) finish(std::move(initialError));
     if (!followViewport_) return;
 
     sources.area.reset();
     sources.localInputs.clear();
     sources.refresh = false;
     std::unordered_map<std::string, const ChartInventoryCell*> localById;
-    for (const auto& cell : inventory.cells) localById.emplace(cell.id(), &cell);
+    const auto indexLocal = [&] {
+        sources.localCells.clear();
+        localById.clear();
+        for (const auto& cell : inventory.cells) localById.emplace(cell.id(), &cell);
+    };
+    indexLocal();
+    const auto retryInventory = [&](std::stop_token token) {
+        try {
+            const auto result = retryLocalChartInventory(inventory, sources.cacheDirectory, token,
+                                                         sources.resources.get());
+            if (result == InventoryRetry::added) {
+                indexLocal();
+                if (const auto home = inventory.projectedBounds(); home.valid()) {
+                    publish([&](LoadUpdate& update) { update.inventoryBounds = home; });
+                }
+                if (std::exchange(awaitingInventory, false)) finish({});
+            } else if (result == InventoryRetry::failed) {
+                awaitingInventory = false;
+                finish("A local ENC source could not be indexed.\n" + inventory.errors.back());
+            }
+            return result;
+        } catch (const std::exception& failure) {
+            if (!token.stop_requested()) finish(failure.what());
+            return InventoryRetry::deferred;
+        }
+    };
     const auto select = [&](const NoaaViewport& viewport, bool checkRefresh, std::stop_token token, NoaaMotion motion,
                             const std::vector<std::string>& unavailable) {
         const auto selectCells = [&](bool refresh) {
@@ -452,7 +481,30 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         }
     };
     std::unique_lock lock(mutex_);
-    while (changed_.wait(lock, stop, [&] { return viewportPending_; })) {
+    auto retryInventoryAt = Clock::now();
+    while (!stop.stop_requested()) {
+        if (!viewportPending_) {
+            if (inventory.deferred.empty()) {
+                changed_.wait(lock, stop, [&] { return viewportPending_; });
+                continue;
+            }
+            if (changed_.wait_until(lock, stop, retryInventoryAt, [&] { return viewportPending_; }) ||
+                stop.stop_requested()) continue;
+
+            // Run one idle retry at a time so a pending view takes priority.
+            activity_ = Activity::background;
+            viewportStop_ = std::stop_source{};
+            const std::stop_callback cancel(stop, [source = viewportStop_]() mutable { source.request_stop(); });
+            const auto token = viewportStop_.get_token();
+            lock.unlock();
+            const auto retried = retryInventory(token);
+            lock.lock();
+            activity_ = Activity::idle;
+            retryInventoryAt = Clock::now();
+            if (retried == InventoryRetry::deferred) retryInventoryAt += inventoryRetryDelay;
+            if (retried == InventoryRetry::added && viewport_) viewportPending_ = true;
+            continue;
+        }
         const auto view = *viewport_;
         if (changed_.wait_until(lock, stop, view.requested + selectionSettle, [&] { return *viewport_ != view; })) {
             continue;

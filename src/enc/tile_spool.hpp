@@ -18,7 +18,8 @@ using TileSink = std::function<void(const Tile&)>;
 
 // Hold completed tile chunks on disk until they can be emitted in paint order.
 // Each producer bounds its active tiles and emits a chunk only at a primitive
-// boundary. Repeated chunks of the same tile retain their insertion order.
+// boundary. Replay coalesces chunks of the same tile into bounded frames in
+// insertion order, retaining their feature and portrayal ranges.
 class TileSpool {
 public:
     explicit TileSpool(const std::filesystem::path& directory, bool basicOrder = false);

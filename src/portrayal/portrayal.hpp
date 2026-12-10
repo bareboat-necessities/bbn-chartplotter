@@ -9,6 +9,7 @@
 #include "portrayal/scene.hpp"
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -88,8 +89,43 @@ private:
     std::unique_ptr<Implementation> implementation_;
 };
 
+enum class TopmarkResolution { resolveInScene, preResolved };
+
+// A Chart No. 1 label and the obstacles attached to its source mark. Native
+// preparation can stage these independently of the emitted symbol instances.
+struct ChartOneLabel {
+    ChartBounds pixels;
+    Point anchor;
+    float worldUnitsPerPixel{};
+    std::optional<Point> lightRayEnd{};
+    std::optional<ChartBounds> lightFlare{};
+    std::uint64_t sourceOrder{};
+    float rank{};
+    std::uint8_t order{};
+    bool movable{};
+    bool paperCaption{};
+};
+
+struct ChartOnePlacement {
+    ChartBounds bounds;
+    float offsetY{};
+};
+
+using ChartOneLabelSink = std::function<std::int64_t(const ChartOneLabel&)>;
+struct ChartOneLabelOutput {
+    const ChartOneLabelSink& save;
+    // Kept alongside the bounded symbol batch so the PDF scene representation
+    // has no knowledge of temporary SQLite records.
+    std::vector<std::int64_t>& ids;
+};
+
+ChartOnePlacement placeChartOneLabel(const ChartOneLabel& label, float compilationScale,
+                                    const std::function<bool(ChartBounds)>& overlaps);
+
 MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
                      std::vector<SymbolInstance>& symbols, const PortrayalSettings& settings, bool chart1,
-                     bool runtimeLayers = false, std::vector<std::uint64_t>* triangleSources = nullptr);
+                     bool runtimeLayers = false, std::vector<std::uint64_t>* triangleSources = nullptr,
+                     TopmarkResolution topmarkResolution = TopmarkResolution::resolveInScene,
+                     const ChartOneLabelOutput* chartOneLabels = nullptr);
 
 } // namespace chart

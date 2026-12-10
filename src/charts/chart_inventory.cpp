@@ -17,6 +17,7 @@
 #include <chrono>
 #include <set>
 #include <stdexcept>
+#include <tuple>
 
 namespace chart {
 namespace {
@@ -127,6 +128,11 @@ ChartInventoryCell probeStock(const fs::path& base, EncStandard standard, std::s
 
 constexpr std::size_t mebibyte = 1024 * 1024;
 
+class InventoryAdmissionDeferred : public ResourcePressure {
+public:
+    using ResourcePressure::ResourcePressure;
+};
+
 std::optional<std::size_t> stockS57Cost(const fs::path& base, std::size_t budget, std::stop_token stop) {
     // Use the whole-cell reader only where the base and its updates fit the
     // preparation estimate, including the raw record index GDAL retains.
@@ -153,7 +159,7 @@ std::optional<std::size_t> stockS57Cost(const fs::path& base, std::size_t budget
 }
 
 ChartInventoryCell probe(const fs::path& base, const fs::path& cacheDirectory, std::stop_token stop,
-                         const ResourceManager* resources) {
+                         const ResourceManager* resources, std::chrono::milliseconds admissionTimeout) {
     checkStop(stop);
     if (isS101Cell(base)) return probeStock(base, EncStandard::s101, stop);
     constexpr std::size_t defaultBudget = 24 * mebibyte;
@@ -164,17 +170,19 @@ ChartInventoryCell probe(const fs::path& base, const fs::path& cacheDirectory, s
         if (available.sharedBytes) budget = std::min(budget, available.sharedBytes);
     }
     const auto stock = stockS57Cost(base, budget, stop);
+    constexpr std::size_t indexBytes = 2 * mebibyte;
+    if (!stock && budget <= indexBytes) throw ResourcePressure("S-57 inventory preparation budget is too small");
     std::optional<ResourceReservation> reservation;
     if (resources) {
+        // Discovery is needed for visible chart selection. The requested
+        // size fits the configured limits, but other allocations may hold it.
         reservation = resources->reserve(ResourceKind::preparation, stock.value_or(budget), stop,
-                                         currentJobPriority(), std::chrono::milliseconds(350));
+                                         Priority::visibleChart, admissionTimeout);
         checkStop(stop);
-        if (!reservation) throw ResourcePressure("Cannot reserve S-57 inventory preparation memory");
+        if (!reservation) throw InventoryAdmissionDeferred("Cannot reserve S-57 inventory preparation memory");
     }
     if (stock) return probeStock(base, EncStandard::s57, stop);
 
-    constexpr std::size_t indexBytes = 2 * mebibyte;
-    if (budget <= indexBytes) throw ResourcePressure("S-57 inventory preparation budget is too small");
     registerGdalDrivers();
     const auto workspace = cacheDirectory.empty() ? fs::temp_directory_path() : cacheDirectory;
     std::optional<ChartInventoryCell> result;
@@ -191,6 +199,22 @@ ChartInventoryCell probe(const fs::path& base, const fs::path& cacheDirectory, s
     if (result->coverage.empty()) appendCoverage(result->coverage, extent);
     if (result->coverage.empty()) throw std::runtime_error("No geographic coverage in " + base.string());
     return std::move(*result);
+}
+
+std::string sourceFingerprint(const fs::path& source, const fs::path& cacheDirectory, std::stop_token stop) {
+    return encSourcesFingerprint(encSourceFiles({source, std::nullopt}), stop, {}, cacheDirectory);
+}
+
+ChartInventoryCell probeCandidate(const DeferredLocalChart& candidate, const fs::path& cacheDirectory,
+                                  std::stop_token stop, const ResourceManager* resources,
+                                  std::chrono::milliseconds admissionTimeout) {
+    auto cell = probe(candidate.base, cacheDirectory, stop, resources, admissionTimeout);
+    checkStop(stop);
+    cell.source = candidate.source;
+    cell.fingerprint = candidate.fingerprint;
+    cell.member = candidate.member;
+    cell.archiveIndex = candidate.archiveIndex;
+    return cell;
 }
 
 } // namespace
@@ -254,23 +278,55 @@ ChartInventory discoverLocalChartInventory(std::span<const fs::path> inputs, con
         attempt([&] {
             const auto archive = archiveInput(source);
             const auto bases = archive ? listEncArchiveCells(source, stop) : std::vector<fs::path>{source};
-            const auto fingerprint = encSourcesFingerprint(encSourceFiles({source, std::nullopt}), stop, {}, cacheDirectory);
+            const auto fingerprint = sourceFingerprint(source, cacheDirectory, stop);
             const auto root = fs::path("/vsizip/{" + source.string() + '}');
             for (std::size_t index = 0; index < bases.size(); ++index) {
                 attempt([&] {
-                    auto cell = probe(bases[index], cacheDirectory, stop, resources);
-                    cell.source = source;
-                    cell.fingerprint = fingerprint;
+                    DeferredLocalChart candidate{source, bases[index], fingerprint, {}, {}};
                     if (archive) {
-                        cell.member = bases[index].lexically_relative(root).generic_string();
-                        cell.archiveIndex = index;
+                        candidate.member = candidate.base.lexically_relative(root).generic_string();
+                        candidate.archiveIndex = index;
                     }
-                    result.cells.push_back(std::move(cell));
+                    try {
+                        result.cells.push_back(probeCandidate(candidate, cacheDirectory, stop, resources,
+                                                              std::chrono::milliseconds::zero()));
+                    } catch (const InventoryAdmissionDeferred&) {
+                        checkStop(stop);
+                        result.deferred.push_back(std::move(candidate));
+                    }
                 });
             }
         });
     }
     return result;
+}
+
+InventoryRetry retryLocalChartInventory(ChartInventory& inventory, const fs::path& cacheDirectory,
+                                        std::stop_token stop, const ResourceManager* resources) {
+    checkStop(stop);
+    if (inventory.deferred.empty()) return InventoryRetry::idle;
+    const auto& candidate = inventory.deferred.front();
+    try {
+        if (sourceFingerprint(candidate.source, cacheDirectory, stop) != candidate.fingerprint) {
+            throw std::runtime_error("ENC source changed during inventory discovery: " + candidate.source.string());
+        }
+        auto cell = probeCandidate(candidate, cacheDirectory, stop, resources, std::chrono::milliseconds(350));
+        const auto key = [](const ChartInventoryCell& item) { return std::tie(item.source, item.archiveIndex); };
+        const auto position = std::ranges::lower_bound(inventory.cells, key(cell), {}, key);
+        inventory.cells.insert(position, std::move(cell));
+        inventory.deferred.pop_front();
+        return InventoryRetry::added;
+    } catch (const InventoryAdmissionDeferred&) {
+        checkStop(stop);
+        inventory.deferred.push_back(std::move(inventory.deferred.front()));
+        inventory.deferred.pop_front();
+        return InventoryRetry::deferred;
+    } catch (const std::exception& failure) {
+        checkStop(stop);
+        inventory.errors.emplace_back(failure.what());
+        inventory.deferred.pop_front();
+        return InventoryRetry::failed;
+    }
 }
 
 } // namespace chart

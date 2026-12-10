@@ -7,9 +7,12 @@
 
 #include <sqlite3.h>
 
+#include <algorithm>
 #include <cstring>
+#include <optional>
 #include <span>
 #include <stdexcept>
+#include <tuple>
 #include <type_traits>
 
 namespace chart {
@@ -17,6 +20,9 @@ namespace {
 
 using Database = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
 using Statement = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
+
+constexpr std::size_t maxFrameVertices = 6144;
+static_assert(maxFrameVertices % 3 == 0);
 
 void check(int actual, int expected, sqlite3* database) {
     if (actual == expected) return;
@@ -68,6 +74,31 @@ std::vector<T> loadVector(sqlite3_stmt* statement, int column) {
     std::vector<T> values(bytes / sizeof(T));
     copyBytes(statement, column, std::span(values));
     return values;
+}
+
+template <typename Range>
+void appendRanges(std::vector<Range>& output, const std::vector<Range>& ranges, std::size_t offset,
+                  std::size_t count, std::size_t frameOffset) {
+    const auto endVertex = offset + count;
+    const auto rangeEnd = [](const Range& range) { return std::size_t{range.firstVertex} + range.vertexCount; };
+    auto range = std::ranges::upper_bound(ranges, offset, {}, rangeEnd);
+    for (; range != ranges.end() && range->firstVertex < endVertex; ++range) {
+        const auto first = std::max(offset, std::size_t{range->firstVertex});
+        auto part = *range;
+        part.firstVertex = static_cast<std::uint32_t>(frameOffset + first - offset);
+        part.vertexCount = static_cast<std::uint32_t>(std::min(endVertex, rangeEnd(*range)) - first);
+        output.push_back(part);
+    }
+}
+
+void appendGeometry(Tile& frame, const Tile& chunk, std::size_t offset, std::size_t count) {
+    const auto frameOffset = frame.vertices.size();
+    const auto vertices = std::span(chunk.vertices).subspan(offset, count);
+    frame.vertices.insert(frame.vertices.end(), vertices.begin(), vertices.end());
+    frame.bounds.merge(chunk.bounds);
+    appendRanges(frame.reliefRanges, chunk.reliefRanges, offset, count, frameOffset);
+    appendRanges(frame.layoutRanges, chunk.layoutRanges, offset, count, frameOffset);
+    appendRanges(frame.featureRanges, chunk.featureRanges, offset, count, frameOffset);
 }
 
 } // namespace
@@ -132,8 +163,21 @@ void TileSpool::append(const Tile& tile, std::int64_t x, std::int64_t y) {
 void TileSpool::replay(const TileSink& sink, std::stop_token stop) {
     auto* const database = impl_->database.get();
     execute(database, "COMMIT");
-    const auto selected = prepare(database, "SELECT paint,cutoff,layer,unit,origin,bounds,vertices,relief,layout,features "
-                                            "FROM tiles ORDER BY " + impl_->keys);
+    const auto selected = prepare(database, "SELECT paint,cutoff,layer,unit,origin,bounds,vertices,relief,layout,"
+                                            "features,x,y FROM tiles ORDER BY " + impl_->keys);
+    using Key = std::tuple<std::uint32_t, float, ChartLayer, SoundingUnit, Point, std::int64_t, std::int64_t>;
+    std::optional<Key> active;
+    Tile frame;
+    frame.vertices.reserve(maxFrameVertices);
+    const auto flush = [&] {
+        if (frame.vertices.empty()) return;
+        sink(frame);
+        frame.bounds = {};
+        frame.vertices.clear();
+        frame.reliefRanges.clear();
+        frame.layoutRanges.clear();
+        frame.featureRanges.clear();
+    };
     for (;;) {
         if (stop.stop_requested()) throw std::runtime_error("ENC tile staging canceled");
         auto* const row = selected.get();
@@ -151,8 +195,26 @@ void TileSpool::replay(const TileSink& sink, std::stop_token stop) {
         tile.reliefRanges = loadVector<ReliefRange>(row, 7);
         tile.layoutRanges = loadVector<LayoutRange>(row, 8);
         tile.featureRanges = loadVector<FeatureRange>(row, 9);
-        sink(tile);
+        if (tile.vertices.size() % 3 != 0) throw std::runtime_error("Invalid staged ENC triangle count");
+        const Key key{tile.order, tile.maxMetersPerPixel, tile.layer, tile.soundingUnit, tile.origin,
+                      sqlite3_column_int64(row, 10), sqlite3_column_int64(row, 11)};
+        if (active != key) {
+            flush();
+            frame.order = tile.order;
+            frame.maxMetersPerPixel = tile.maxMetersPerPixel;
+            frame.layer = tile.layer;
+            frame.soundingUnit = tile.soundingUnit;
+            frame.origin = tile.origin;
+            active = key;
+        }
+        for (std::size_t offset = 0; offset < tile.vertices.size();) {
+            const auto count = std::min(maxFrameVertices - frame.vertices.size(), tile.vertices.size() - offset);
+            appendGeometry(frame, tile, offset, count);
+            offset += count;
+            if (frame.vertices.size() == maxFrameVertices) flush();
+        }
     }
+    flush();
 }
 
 } // namespace chart

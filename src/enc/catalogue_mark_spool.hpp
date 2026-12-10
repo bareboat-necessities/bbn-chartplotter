@@ -14,6 +14,8 @@
 
 namespace chart {
 
+struct ChartOneLabel;
+
 // Pending points are grouped on disk by exact position. This keeps relayed
 // light sectors, duplicate names, and topmarks in the same portrayal context.
 class CatalogueMarkSpool {
@@ -23,10 +25,12 @@ public:
 
     void append(EncPoint point, bool deferred = false);
     void append(Sounding sounding);
-    void forEachBatch(float compilationScale, bool chartOne, const std::function<void(EncScene&)>& portray,
+    void forEachBatch(float compilationScale, const std::function<void(EncScene&)>& portray,
                       std::stop_token stop);
+    std::int64_t appendChartOneLabel(const ChartOneLabel& label);
+    void placeChartOneLabels(float compilationScale, std::stop_token stop);
     void appendTriangle(std::uint64_t source, std::span<const ChartVertex, 3> vertices);
-    void appendSymbol(const SymbolInstance& symbol, std::optional<ReliefKind> relief);
+    void appendSymbol(const SymbolInstance& symbol, std::optional<ReliefKind> relief, std::int64_t chartOneLabel = 0);
     void replayTriangles(const std::function<void(std::span<const ChartVertex, 3>)>& consume,
                          std::stop_token stop);
     void replaySymbols(const std::function<void(const SymbolInstance&, std::optional<ReliefKind>)>& consume,

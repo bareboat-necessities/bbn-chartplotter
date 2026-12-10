@@ -7,6 +7,7 @@
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
 #include "enc/feature_model.hpp"
+#include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "util/gdal_registration.hpp"
 
@@ -17,6 +18,7 @@
 #include <sqlite3.h>
 
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -578,10 +580,10 @@ void testManagedAdoption(const std::filesystem::path& root) {
             "collection missed the adopted row or deleted an unrelated legacy row");
 }
 
-void writeArchiveCell(const std::filesystem::path& path, double longitude) {
+void writeArchiveCell(const std::filesystem::path& path, double longitude, const char* update = "S57_UPDN=0") {
     auto* driver = GetGDALDriverManager()->GetDriverByName("S57");
     require(driver, "S-57 fixture driver is unavailable");
-    const char* const options[]{"S57_CSCL=14000", nullptr};
+    const char* const options[]{"S57_CSCL=14000", update, nullptr};
     const std::unique_ptr<GDALDataset, decltype(&GDALClose)> dataset(
         driver->Create(path.c_str(), 0, 0, 0, GDT_Unknown, options), GDALClose);
     require(dataset != nullptr, "could not create archive ENC fixture");
@@ -607,6 +609,80 @@ void writeArchiveCell(const std::filesystem::path& path, double longitude) {
     write("IsolatedNode", {{"RCNM", 110}, {"RCID", 1}, {"RVER", 1}, {"RUIN", 1}}, &position);
     write("BOYLAT", {{"RCID", 1}, {"PRIM", 1}, {"GRUP", 2}, {"OBJL", 17}, {"RVER", 1}, {"FIDN", 1},
                      {"FIDS", 1}, {"AGEN", 540}, {"BOYSHP", 1}, {"CATLAM", 1}});
+}
+
+void testReissuedPickReplay(const std::filesystem::path& root) {
+    using namespace chart;
+    namespace fs = std::filesystem;
+    fs::create_directories(root);
+    registerGdalDrivers();
+    const auto input = root / "US5REISS.000";
+    writeArchiveCell(input, -72, "S57_UPDN=2");
+    const auto update = root / "US5REISS.001";
+    {
+        auto* driver = GetGDALDriverManager()->GetDriverByName("S57");
+        const char* const options[]{"S57_EXPP=2", "S57_UPDN=3", nullptr};
+        const std::unique_ptr<GDALDataset, decltype(&GDALClose)> file(
+            driver->Create(update.c_str(), 0, 0, 0, GDT_Unknown, options), GDALClose);
+        require(file != nullptr, "could not create reissued ENC update");
+    }
+    auto installed = readChartDataset(input);
+    require(installed.metadata.update == "3" && installed.features.size() == 2,
+            "reissued fixture must have two normalized records and update three");
+    fs::rename(update, root / "US5REISS.003");
+
+    ChartSources sources;
+    sources.cacheDirectory = root / "cache";
+    sources.featureDatabase = sources.cacheDirectory / "features.sqlite";
+    sources.localInputs = {input};
+    sources.offline = true;
+    const auto authority = sources.cacheDirectory / "chart-inventory.sqlite";
+    InventoryStore inventory(authority);
+    FeatureStore store(sources.featureDatabase);
+    store.bindInventory(authority);
+    const DatasetVersionRef version{input.string(), {}, encSourcesFingerprint(encSourceFiles({input, {}}), {})};
+    // Model an existing index whose ordinals were assigned by a different
+    // preparation pass. A newly portrayed mesh must use those same ordinals.
+    std::ranges::reverse(installed.features);
+    store.stage(version, installed);
+
+    constexpr auto MiB = 1024 * 1024;
+    const auto prepare = [&](bool nearby) {
+        sources.resources = std::make_shared<ResourceManager>(
+            ResourceBudgets{.cpuBytes = 12 * MiB, .temporaryBytes = 8 * MiB});
+        WorkerPool pool(1, sources.resources);
+        ChartLoader loader(pool);
+        std::optional<Chart> result;
+        const auto receive = [&](Chart chart) { result.emplace(std::move(chart)); };
+        if (nearby) {
+            ChartInventoryCell cell;
+            cell.source = input;
+            cell.fingerprint = version.fingerprint;
+            loader.prefetchLocal(sources, {&cell}, receive, {});
+        } else {
+            loader.stream(sources, receive, {}, {});
+        }
+        require(result && result->generation && result->generation->version() == version &&
+                    result->encSource.expectedUpdate == 3,
+                "reissued preparation must use the exact indexed update");
+        bool picked = false;
+        for (const auto& tile : result->tiles) {
+            for (const auto& range : tile.featureRanges) {
+                const auto record = store.recordAtOrdinal(version, range.record - 1);
+                require(record && record->sourceType == "BOYLAT", "reissued mesh used the wrong pick ordinal");
+                picked = true;
+            }
+        }
+        require(picked, "the prepared reissued buoy had no pick range");
+        return result->generation->bundle();
+    };
+    const auto bundle = prepare(false);
+    std::optional<fs::path> mesh;
+    for (const auto& file : fs::recursive_directory_iterator(bundle / "prepared")) {
+        if (file.path().extension() == ".mesh") mesh = file.path();
+    }
+    require(mesh && fs::remove(*mesh), "could not discard the reissued test mesh before re-preparation");
+    require(prepare(true) == bundle, "nearby re-preparation replaced the reissued source generation");
 }
 
 void testArchiveReconciliation(const std::filesystem::path& root) {
@@ -640,6 +716,40 @@ void testArchiveReconciliation(const std::filesystem::path& root) {
     sources.featureDatabase = sources.cacheDirectory / "features.sqlite";
     sources.localInputs = {archive};
     sources.offline = true;
+    replace({kept, broken, dropped});
+    constexpr std::size_t inventoryBytes = 3 * 1024 * 1024;
+    ResourceManager discoveryResources({.temporaryBytes = inventoryBytes});
+    auto held = discoveryResources.tryReserve(ResourceKind::preparation, inventoryBytes);
+    require(held.has_value(), "could not reserve the inventory fixture's working memory");
+    const std::array aliases{archive, archive.parent_path() / "." / archive.filename()};
+    auto local = discoverLocalChartInventory(aliases, sources.cacheDirectory, {}, &discoveryResources);
+    require(local.cells.empty() && local.errors.empty() && local.deferred.size() == 3,
+            "temporary inventory pressure should defer each archive member once");
+    const auto retry = [&](std::stop_token token = {}) {
+        return retryLocalChartInventory(local, sources.cacheDirectory, token, &discoveryResources);
+    };
+    require(retry() == InventoryRetry::deferred && local.deferred.front().member == broken.filename() &&
+            local.deferred.back().member == dropped.filename(),
+            "a blocked chart inventory retry should give other members a turn");
+    std::stop_source stopped;
+    stopped.request_stop();
+    bool discoveryCanceled = false;
+    try {
+        static_cast<void>(retry(stopped.get_token()));
+    } catch (const std::runtime_error&) {
+        discoveryCanceled = true;
+    }
+    require(discoveryCanceled && local.deferred.size() == 3 && local.deferred.front().member == broken.filename() &&
+            local.errors.empty(), "cancellation should preserve deferred discovery without reporting a failure");
+    held.reset();
+    require(retry() == InventoryRetry::failed && local.errors.size() == 1 &&
+            retry() == InventoryRetry::added && retry() == InventoryRetry::added &&
+            retry() == InventoryRetry::idle && local.errors.size() == 1,
+            "discovery retry should recover valid members and discard an invalid member after one decode");
+    require(local.cells.size() == 2 && local.cells[0].member == dropped.filename() &&
+            local.cells[0].archiveIndex == 0 && local.cells[1].member == kept.filename() &&
+            local.cells[1].archiveIndex == 2 && local.cells[0].id() != local.cells[1].id(),
+            "discovery retries should preserve each valid member's identity and archive order");
     replace({dropped, kept});
 
     fs::create_directories(sources.cacheDirectory);
@@ -716,6 +826,7 @@ int main() {
         testLegacyDatabase(root / "legacy.sqlite");
         testManagedPublication(root / "generation-test");
         testStreamedGeneration(root / "streamed-generation-test");
+        testReissuedPickReplay(root / "reissued-pick-replay");
         testArchiveReconciliation(root / "archive-reconciliation");
         testManagedAdoption(root / "adoption-test");
     } catch (const std::exception& error) {

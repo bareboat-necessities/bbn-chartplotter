@@ -4,12 +4,14 @@
 
 #include "enc/catalogue_mark_spool.hpp"
 #include "enc/portrayal_sqlite.hpp"
+#include "portrayal/portrayal.hpp"
 #include "scheduler/resource_manager.hpp"
 
 #include <algorithm>
 #include <bit>
 #include <charconv>
 #include <cstring>
+#include <iterator>
 #include <string_view>
 #include <type_traits>
 
@@ -155,14 +157,22 @@ struct CatalogueMarkSpool::Impl {
                                 "CREATE TABLE triangles (source INTEGER, ordinal INTEGER, payload BLOB,"
                                 " PRIMARY KEY(source,ordinal)) WITHOUT ROWID;"
                                 "CREATE TABLE symbols (priority INTEGER, source INTEGER, ordinal INTEGER,"
-                                " relief INTEGER, payload BLOB, PRIMARY KEY(priority,source,ordinal)) WITHOUT ROWID;"
+                                " relief INTEGER, payload BLOB, chart1Label INTEGER,"
+                                " PRIMARY KEY(priority,source,ordinal)) WITHOUT ROWID;"
+                                "CREATE TABLE chart1Labels (id INTEGER PRIMARY KEY, movable INTEGER, kind INTEGER,"
+                                " rank REAL, paper INTEGER, source INTEGER, payload BLOB);"
+                                "CREATE INDEX chart1LayoutOrder ON chart1Labels(movable,kind,rank,paper,source,id);"
+                                "CREATE TABLE exactLabelBounds (id INTEGER PRIMARY KEY, w REAL, e REAL, s REAL, n REAL,"
+                                " offsetY REAL);"
+                                "CREATE VIRTUAL TABLE placedLabels USING rtree(id,w,e,s,n);"
                   "BEGIN;"),
           points(database.get(), "INSERT INTO points VALUES(?,?,?,?,?,?,?,?,?,?,?)"),
           ids(database.get(), "INSERT OR IGNORE INTO ids VALUES(?,?)"),
           refs(database.get(), "INSERT INTO refs VALUES(?,?,?)"),
           soundings(database.get(), "INSERT INTO soundings VALUES(?,?)"),
           triangles(database.get(), "INSERT INTO triangles VALUES(?,?,?)"),
-          symbols(database.get(), "INSERT INTO symbols VALUES(?,?,?,?,?)") {}
+          symbols(database.get(), "INSERT INTO symbols VALUES(?,?,?,?,?,?)"),
+          chart1Labels(database.get(), "INSERT INTO chart1Labels(movable,kind,rank,paper,source,payload) VALUES(?,?,?,?,?,?)") {}
 
     void resolveTopmarks() {
         execute(database.get(), "INSERT OR IGNORE INTO supports "
@@ -185,11 +195,12 @@ struct CatalogueMarkSpool::Impl {
     }
 
     Database database;
-    Statement points, ids, refs, soundings, triangles, symbols;
+    Statement points, ids, refs, soundings, triangles, symbols, chart1Labels;
     std::int64_t pointSequence{static_cast<std::int64_t>(pointOrderOffset)};
     std::int64_t deferredPointSequence{static_cast<std::int64_t>(deferredPointOrderOffset)};
     std::int64_t soundingSequence{};
     std::int64_t primitiveSequence{};
+    bool hasChartOneLabels{};
 };
 
 CatalogueMarkSpool::CatalogueMarkSpool(const std::filesystem::path& directory, std::stop_token stop)
@@ -229,7 +240,7 @@ void CatalogueMarkSpool::append(Sounding sounding) {
     impl_->soundings.run(sounding.sourceOrder, objectBytes(std::span<const Sounding>(&sounding, 1)));
 }
 
-void CatalogueMarkSpool::forEachBatch(float scale, bool chartOne, const std::function<void(EncScene&)>& portray,
+void CatalogueMarkSpool::forEachBatch(float scale, const std::function<void(EncScene&)>& portray,
                                     std::stop_token stop) {
     auto* database = impl_->database.get();
     impl_->resolveTopmarks();
@@ -241,20 +252,15 @@ void CatalogueMarkSpool::forEachBatch(float scale, bool chartOne, const std::fun
             checkStop(stop);
             auto encoded = soundings.blob(0);
             batch.soundings.push_back(take<Sounding>(encoded));
-            if (chartOne && batch.soundings.size() > 1024) {
-                throw ResourcePressure("Chart No. 1 annotations exceed the portrayal working set");
-            }
-            if (!chartOne && batch.soundings.size() == 128) {
+            if (batch.soundings.size() == 128) {
                 portray(batch);
                 batch.soundings.clear();
             }
         }
-        if (!chartOne) {
-            if (!batch.soundings.empty()) portray(batch);
-            batch.soundings.clear();
-        }
+        if (!batch.soundings.empty()) portray(batch);
+        batch.soundings.clear();
     }
-    if (!chartOne) {
+    {
         // Pattern fragments are clipped independently. Their shared pattern
         // origin does not make them a co-located association or label group.
         // The replayed symbols recover portrayal priority and source order.
@@ -278,31 +284,37 @@ void CatalogueMarkSpool::forEachBatch(float scale, bool chartOne, const std::fun
         if (!batch.points.empty()) portray(batch);
         batch.points.clear();
     }
-    const auto pointOrder = chartOne ? "ORDER BY p.ordinal" : "WHERE p.motif=0 ORDER BY p.x,p.y,p.ordinal";
-    const auto pointSql = std::string("SELECT p.ordinal,p.x,p.y,p.payload,p.source_record,"
+    Statement points(database, "SELECT p.ordinal,p.x,p.y,p.payload,p.source_record,"
         " (SELECT CAST(m.shape AS INTEGER) FROM supports s JOIN points m ON m.ordinal=s.mark WHERE s.support=p.ordinal),"
         " (SELECT m.source_record FROM supports s JOIN points m ON m.ordinal=s.mark WHERE s.support=p.ordinal),"
         " EXISTS(SELECT 1 FROM supports s WHERE s.mark=p.ordinal),"
         " EXISTS(SELECT 1 FROM split_sectors s WHERE s.sector=p.sector AND s.scamin=p.scamin) "
-        "FROM points p ") + pointOrder;
-    Statement points(database, pointSql.c_str());
-    const auto maximumBytes = chartOne ? 4 * maxAnchorBytes : maxAnchorBytes;
-    const auto maximumPoints = chartOne ? 4 * maxAnchorPoints : maxAnchorPoints;
+        "FROM points p WHERE p.motif=0 ORDER BY p.x,p.y,p.ordinal");
     std::pair<std::int64_t, std::int64_t> anchor{};
+    std::vector<EncPoint> anchorPoints;
     std::size_t bytes{};
+    std::size_t batchBytes{};
+    const auto finishAnchor = [&] {
+        if (anchorPoints.empty()) return;
+        if (bytes > maxAnchorBytes - batchBytes || anchorPoints.size() > maxAnchorPoints - batch.points.size()) {
+            portray(batch);
+            batch.points.clear();
+            batchBytes = 0;
+        }
+        batch.points.insert(batch.points.end(), std::make_move_iterator(anchorPoints.begin()),
+                            std::make_move_iterator(anchorPoints.end()));
+        batchBytes += bytes;
+        anchorPoints.clear();
+        bytes = 0;
+    };
     while (points.next()) {
         checkStop(stop);
         const auto next = std::pair{points.integer(1), points.integer(2)};
-        if (!chartOne && !batch.points.empty() && next != anchor) {
-            portray(batch);
-            batch.points.clear();
-            bytes = 0;
-        }
+        if (next != anchor) finishAnchor();
         anchor = next;
         const auto encoded = points.blob(3);
-        if (encoded.size() > maximumBytes - bytes || batch.points.size() == maximumPoints) {
-            throw ResourcePressure(chartOne ? "Chart No. 1 annotations exceed the portrayal working set" :
-                                              "Coincident ENC marks exceed the portrayal working set");
+        if (encoded.size() > maxAnchorBytes - bytes || anchorPoints.size() == maxAnchorPoints) {
+            throw ResourcePressure("Coincident ENC marks exceed the portrayal working set");
         }
         auto point = decode(encoded);
         point.sourceOrder = static_cast<std::uint64_t>(points.integer(0));
@@ -313,10 +325,50 @@ void CatalogueMarkSpool::forEachBatch(float scale, bool chartOne, const std::fun
         if (points.integer(8)) {
             std::erase_if(point.attributes, [](const auto& attr) { return attr.first == "PORTRAYAL_SECTOR_GROUP"; });
         }
-        batch.points.push_back(std::move(point));
+        anchorPoints.push_back(std::move(point));
         bytes += encoded.size();
     }
+    finishAnchor();
     if (!batch.points.empty() || !batch.soundings.empty()) portray(batch);
+    execute(database, "COMMIT");
+}
+
+std::int64_t CatalogueMarkSpool::appendChartOneLabel(const ChartOneLabel& label) {
+    const auto source = std::bit_cast<std::int64_t>(label.sourceOrder ^ (1ULL << 63U));
+    impl_->chart1Labels.run(label.movable, label.order, label.rank, label.paperCaption, source,
+                            objectBytes(std::span(&label, 1)));
+    impl_->hasChartOneLabels = true;
+    return sqlite3_last_insert_rowid(impl_->database.get());
+}
+
+void CatalogueMarkSpool::placeChartOneLabels(float scale, std::stop_token stop) {
+    if (!impl_->hasChartOneLabels) return;
+    auto* database = impl_->database.get();
+    execute(database, "BEGIN");
+    Statement labels(database, "SELECT id,payload FROM chart1Labels ORDER BY movable,kind,rank,paper,source,id");
+    Statement overlaps(database, R"sql(
+        SELECT 1 FROM placedLabels r JOIN exactLabelBounds p ON p.id=r.id
+        WHERE r.w<? AND r.e>? AND r.s<? AND r.n>?
+          AND p.w<? AND p.e>? AND p.s<? AND p.n>? LIMIT 1
+    )sql");
+    Statement exact(database, "INSERT INTO exactLabelBounds VALUES(?,?,?,?,?,?)");
+    Statement index(database, "INSERT INTO placedLabels VALUES(?,?,?,?,?)");
+    while (labels.next()) {
+        checkStop(stop);
+        auto encoded = labels.blob(1);
+        const auto id = labels.integer(0);
+        const auto label = take<ChartOneLabel>(encoded);
+        const auto placed = placeChartOneLabel(label, scale, [&](ChartBounds bounds) {
+            const auto [w, s, e, n] = bounds;
+            overlaps.bind(e, w, n, s, e, w, n, s);
+            const bool collision = overlaps.next();
+            overlaps.reset();
+            return collision;
+        });
+        const auto [w, s, e, n] = placed.bounds;
+        exact.run(id, w, e, s, n, placed.offsetY);
+        index.run(id, w, e, s, n);
+    }
     execute(database, "COMMIT");
 }
 
@@ -324,9 +376,10 @@ void CatalogueMarkSpool::appendTriangle(std::uint64_t source, std::span<const Ch
     impl_->triangles.run(source, impl_->primitiveSequence++, objectBytes(vertices));
 }
 
-void CatalogueMarkSpool::appendSymbol(const SymbolInstance& symbol, std::optional<ReliefKind> relief) {
+void CatalogueMarkSpool::appendSymbol(const SymbolInstance& symbol, std::optional<ReliefKind> relief,
+                                     std::int64_t chartOneLabel) {
     impl_->symbols.run(symbol.portrayalPriority, symbol.sourceOrder, impl_->primitiveSequence++,
-                       relief ? static_cast<int>(*relief) : -1, objectBytes(std::span(&symbol, 1)));
+                       relief ? static_cast<int>(*relief) : -1, objectBytes(std::span(&symbol, 1)), chartOneLabel);
 }
 
 
@@ -343,12 +396,17 @@ void CatalogueMarkSpool::replayTriangles(const std::function<void(std::span<cons
 
 void CatalogueMarkSpool::replaySymbols(const std::function<void(const SymbolInstance&, std::optional<ReliefKind>)>& consume,
                                      std::stop_token stop) {
-    Statement symbols(impl_->database.get(), "SELECT relief,payload FROM symbols ORDER BY priority,source,ordinal");
+    Statement symbols(impl_->database.get(), impl_->hasChartOneLabels
+        ? "SELECT s.relief,s.payload,p.offsetY FROM symbols s LEFT JOIN exactLabelBounds p ON p.id=s.chart1Label"
+          " ORDER BY s.priority,s.source,s.ordinal"
+        : "SELECT relief,payload,0 FROM symbols ORDER BY priority,source,ordinal");
     while (symbols.next()) {
         checkStop(stop);
         auto encoded = symbols.blob(1);
         const auto relief = symbols.integer(0);
-        consume(take<SymbolInstance>(encoded), relief < 0 ? std::nullopt : std::optional(static_cast<ReliefKind>(relief)));
+        auto symbol = take<SymbolInstance>(encoded);
+        symbol.anchor_y -= symbols.real(2);
+        consume(symbol, relief < 0 ? std::nullopt : std::optional(static_cast<ReliefKind>(relief)));
     }
 }
 

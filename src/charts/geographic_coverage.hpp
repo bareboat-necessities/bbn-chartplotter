@@ -7,6 +7,7 @@
 #include "core/chart.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <vector>
 
@@ -26,7 +27,10 @@ struct CoveragePolygon {
 [[nodiscard]] CoveragePolygon geographicPolygon(std::span<const Point> exterior,
     std::span<const std::vector<Point>> holes = {}, bool exclusion = false);
 
-// CATCOV=1/2 for S-57 and DataCoverage for S-101.
-[[nodiscard]] std::vector<CoveragePolygon> datasetCoverage(const ChartRecordSource& dataset);
+using CoveragePartConsumer = std::function<void(Bounds, std::span<const std::uint8_t>, bool exclusion)>;
+using CoveragePartSource = std::function<void(const CoveragePartConsumer&)>;
+
+// CATCOV=1/2 for S-57 and DataCoverage for S-101. WKB is valid for the duration of the callback.
+void replayDatasetCoverage(const ChartRecordSource& dataset, const CoveragePartConsumer& consume);
 
 } // namespace chart

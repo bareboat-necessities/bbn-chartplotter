@@ -170,8 +170,10 @@ public:
     [[nodiscard]] std::optional<ChartDataset> dataset(const DatasetVersionRef& version) const;
     // Replay complete versioned records in source order. Keep the generation pinned
     // across passes to prevent retirement between database snapshots.
+    // Supply a cache limit only when it is already charged to the caller's workspace.
     [[nodiscard]] std::optional<ChartRecordSource> records(const DatasetVersionRef& version,
-                                                           std::stop_token stop = {}) const;
+                                                           std::stop_token stop = {},
+                                                           std::size_t reservedCacheKiB = 0) const;
     [[nodiscard]] std::optional<ChartFeature> record(const DatasetVersionRef& version,
                                                      const ChartRecordKey& key) const;
     // Zero-based normalized record order within this immutable source version.
