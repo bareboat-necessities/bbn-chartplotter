@@ -94,31 +94,33 @@ public:
     static constexpr int continuationRings = 6;
 
 private:
+    using Timestamp = std::chrono::system_clock::time_point;
+
     struct Answer {
         double zero{};
         double uncertainty{};
         std::string region;
         std::string pivot;
-        std::chrono::system_clock::time_point observed;
+        Timestamp observed;
     };
     struct CachedAnswer : Answer {
         ResourceReservation reservation;
     };
     using Key = std::tuple<Surface, int, int>;
 
-    [[nodiscard]] std::vector<Key> missing(const VdatumLattice& lattice);
-    [[nodiscard]] bool known(Surface surface, int column, int row);
-    [[nodiscard]] const Answer* water(Surface surface, int column, int row) const;
-    [[nodiscard]] bool valid(const Answer& answer) const;
-    [[nodiscard]] std::optional<Answer> read(const Key& key) const;
+    [[nodiscard]] std::vector<Key> missing(const VdatumLattice& lattice, Timestamp asOf);
+    [[nodiscard]] bool known(Surface surface, int column, int row, Timestamp asOf);
+    [[nodiscard]] const Answer* water(Surface surface, int column, int row, Timestamp asOf) const;
+    [[nodiscard]] bool valid(const Answer& answer, Timestamp asOf) const;
+    [[nodiscard]] std::optional<Answer> read(const Key& key, Timestamp asOf) const;
     [[nodiscard]] std::filesystem::path file(const Key& key) const;
-    void resolve(const Key& key, std::stop_token stop);
-    void ask(const std::vector<Key>& keys, std::stop_token stop);
+    void resolve(const Key& key, Timestamp asOf, std::stop_token stop);
+    void ask(const std::vector<Key>& keys, Timestamp asOf, std::stop_token stop);
     [[nodiscard]] Answer query(Surface surface, int column, int row, std::stop_token stop);
     [[nodiscard]] std::string request(const std::string& url, std::stop_token stop) const;
     void remember(const Key& key, Answer answer);
     void record(const Key& key, const Answer& answer);
-    [[nodiscard]] VerticalDatumModel model(const VdatumLattice& lattice) const;
+    [[nodiscard]] VerticalDatumModel model(const VdatumLattice& lattice, Timestamp asOf) const;
 
     std::filesystem::path directory_;
     std::string identity_;

@@ -440,7 +440,8 @@ DatumTransformResult VdatumSeparations::transform(const DatumTransformRequest& r
         const auto path = directory_ / "points" / filename.str().substr(0, 2) / filename.str();
         constexpr std::size_t maximumBody = 32768;
         const auto cached = [&]() -> std::optional<DatumTransformResult> {
-            if (!fs::is_regular_file(path)) return std::nullopt;
+            std::error_code error;
+            if (!fs::is_regular_file(path, error)) return std::nullopt;
             std::vector<std::uint8_t> bytes;
             try {
                 bytes = readWholeFile(path, maximumBody + key.size() + 40);
@@ -480,12 +481,18 @@ DatumTransformResult VdatumSeparations::transform(const DatumTransformRequest& r
                     answer = decode(region, body);
                     if (answer->availability != DatumAvailability::providerError) {
                         const auto encoded = std::to_string(now()) + '\n' + key + '\n' + body;
-                        publishFile(path, {std::span(reinterpret_cast<const std::uint8_t*>(encoded.data()), encoded.size())});
+                        try {
+                            publishFile(path, {std::span(reinterpret_cast<const std::uint8_t*>(encoded.data()), encoded.size())});
+                        } catch (const std::system_error&) {
+                            // A cache write failure does not invalidate the provider's reply.
+                        }
                     }
                 }
             }
             if (!answer) {
-                result = failure(DatumAvailability::offlineMiss, "No cached NOAA VDatum model sample at this point");
+                if (result.availability != DatumAvailability::accuracyUnavailable) {
+                    result = failure(DatumAvailability::offlineMiss, "No cached NOAA VDatum model sample at this point");
+                }
                 continue;
             }
             if (answer->availability == DatumAvailability::providerError) return std::move(*answer);
@@ -502,46 +509,51 @@ DatumTransformResult VdatumSeparations::transform(const DatumTransformRequest& r
 
 std::optional<VerticalDatumModel> VdatumSeparations::stored(const VdatumLattice& lattice) {
     const std::lock_guard lock(mutex_);
+    const auto asOf = policy_.now();
     if (answers_.size() > maximumMemorySamples) answers_.clear();
-    if (!missing(lattice).empty()) return std::nullopt;
-    return model(lattice);
+    if (!missing(lattice, asOf).empty()) return std::nullopt;
+    return model(lattice, asOf);
 }
 
 VerticalDatumModel VdatumSeparations::partial(const VdatumLattice& lattice) {
     const std::lock_guard lock(mutex_);
+    const auto asOf = policy_.now();
     if (answers_.size() > maximumMemorySamples) answers_.clear();
-    (void)missing(lattice);
-    return model(lattice);
+    (void)missing(lattice, asOf);
+    return model(lattice, asOf);
 }
 
 VerticalDatumModel VdatumSeparations::fetch(const VdatumLattice& lattice, std::stop_token stop) {
+    // A fetch can take longer than the cache lifetime. Keep nodes valid for
+    // this operation if they were still fresh when it started or arrived later.
+    const auto asOf = policy_.now();
     // Land nodes ask one more ring at a time until they meet water.
     for (;;) {
         if (stop.stop_requested()) throw std::runtime_error("VDatum request canceled");
         std::vector<Key> wanted;
         {
             const std::lock_guard lock(mutex_);
-            wanted = missing(lattice);
+            wanted = missing(lattice, asOf);
             if (wanted.empty()) {
-                auto complete = model(lattice);
+                auto complete = model(lattice, asOf);
                 if (answers_.size() > maximumMemorySamples) answers_.clear();
                 return complete;
             }
         }
-        ask(wanted, stop);
+        ask(wanted, asOf, stop);
     }
 }
 
-bool VdatumSeparations::valid(const Answer& answer) const {
+bool VdatumSeparations::valid(const Answer& answer, Timestamp asOf) const {
     const auto lifetime = std::isfinite(answer.zero) ? policy_.positiveLifetime : policy_.negativeLifetime;
-    return policy_.now() - answer.observed < lifetime;
+    return asOf - answer.observed < lifetime;
 }
 
-bool VdatumSeparations::known(Surface surface, int column, int row) {
+bool VdatumSeparations::known(Surface surface, int column, int row, Timestamp asOf) {
     if (!reachable(surface, column, row)) return true;
     const Key key{surface, column, row};
-    if (const auto node = answers_.find(key); node != answers_.end() && valid(node->second)) return true;
-    if (auto answer = read(key)) {
+    if (const auto node = answers_.find(key); node != answers_.end() && valid(node->second, asOf)) return true;
+    if (auto answer = read(key, asOf)) {
         remember(key, std::move(*answer));
         relief_profile::count(relief_profile::Counter::vdatumDiskHits);
         return true;
@@ -549,12 +561,12 @@ bool VdatumSeparations::known(Surface surface, int column, int row) {
     return false;
 }
 
-const VdatumSeparations::Answer* VdatumSeparations::water(Surface surface, int column, int row) const {
+const VdatumSeparations::Answer* VdatumSeparations::water(Surface surface, int column, int row, Timestamp asOf) const {
     const auto found = answers_.find({surface, column, row});
-    return found != answers_.end() && valid(found->second) && std::isfinite(found->second.zero) ? &found->second : nullptr;
+    return found != answers_.end() && valid(found->second, asOf) && std::isfinite(found->second.zero) ? &found->second : nullptr;
 }
 
-void VdatumSeparations::ask(const std::vector<Key>& wanted, std::stop_token stop) {
+void VdatumSeparations::ask(const std::vector<Key>& wanted, Timestamp asOf, std::stop_token stop) {
     if (wanted.empty()) return;
     const relief_profile::Scope timer(relief_profile::Stage::datumFetch);
     std::stop_source failed;
@@ -567,7 +579,7 @@ void VdatumSeparations::ask(const std::vector<Key>& wanted, std::stop_token stop
             workers.emplace_back([&] {
                 for (auto index = next++; index < wanted.size() && !failed.stop_requested(); index = next++) {
                     try {
-                        resolve(wanted[index], failed.get_token());
+                        resolve(wanted[index], asOf, failed.get_token());
                     } catch (...) {
                         const std::lock_guard lock(mutex_);
                         if (!error) error = std::current_exception();
@@ -588,7 +600,7 @@ fs::path VdatumSeparations::file(const Key& key) const {
     return directory_ / surfaceName(surface) / block / (std::to_string(column) + '_' + std::to_string(row));
 }
 
-std::optional<VdatumSeparations::Answer> VdatumSeparations::read(const Key& key) const {
+std::optional<VdatumSeparations::Answer> VdatumSeparations::read(const Key& key, Timestamp asOf) const {
     std::ifstream input(file(key));
     input.imbue(std::locale::classic());
     std::string region, pivot, zero, spread;
@@ -607,12 +619,12 @@ std::optional<VdatumSeparations::Answer> VdatumSeparations::read(const Key& key)
     }
     auto answer = Answer{*height, *uncertainty, std::move(region), std::move(pivot),
                          std::chrono::system_clock::time_point(std::chrono::seconds(observed))};
-    if (!valid(answer)) return std::nullopt;
+    if (!valid(answer, asOf)) return std::nullopt;
     markCacheEntryUsed(file(key));
     return answer;
 }
 
-void VdatumSeparations::resolve(const Key& key, std::stop_token stop) {
+void VdatumSeparations::resolve(const Key& key, Timestamp asOf, std::stop_token stop) {
     const auto& [surface, column, row] = key;
     const auto stripe = (static_cast<unsigned>(column) * 31U + static_cast<unsigned>(row) * 17U +
                          static_cast<unsigned>(surface)) % 256;
@@ -620,7 +632,7 @@ void VdatumSeparations::resolve(const Key& key, std::stop_token stop) {
     const NodeLock claim(directory_ / "locks" / std::to_string(stripe), stop);
     {
         const std::lock_guard lock(mutex_);
-        if (known(surface, column, row)) {
+        if (known(surface, column, row, asOf)) {
             relief_profile::count(relief_profile::Counter::vdatumRequestsAvoided);
             return;
         }
@@ -629,11 +641,11 @@ void VdatumSeparations::resolve(const Key& key, std::stop_token stop) {
     record(key, answer);
 }
 
-std::vector<VdatumSeparations::Key> VdatumSeparations::missing(const VdatumLattice& lattice) {
+std::vector<VdatumSeparations::Key> VdatumSeparations::missing(const VdatumLattice& lattice, Timestamp asOf) {
     if (!covers(lattice)) return {};
     std::set<Key> result;
     const auto want = [&](Surface surface, int column, int row) {
-        if (!known(surface, column, row)) result.emplace(surface, column, row);
+        if (!known(surface, column, row, asOf)) result.emplace(surface, column, row);
     };
     const int geodetic = lattice.geodetic;
     for (int row = floorStep(lattice.south, geodetic); row <= lattice.north + geodetic - 1; row += geodetic) {
@@ -646,17 +658,17 @@ std::vector<VdatumSeparations::Key> VdatumSeparations::missing(const VdatumLatti
     if (!surface || lattice.step > widestTidalStep) return {result.begin(), result.end()};
     for (int row = lattice.south; row <= lattice.north; row += lattice.step) {
         for (int column = lattice.west; column <= lattice.east; column += lattice.step) {
-            if (!known(*surface, column, row)) {
+            if (!known(*surface, column, row, asOf)) {
                 want(*surface, column, row);
                 continue;
             }
             // Only existing MLLW visualization has a documented inland continuation policy.
-            for (int distance = 1; *surface == Surface::mllw && !water(*surface, column, row) &&
+            for (int distance = 1; *surface == Surface::mllw && !water(*surface, column, row, asOf) &&
                  distance <= ringsFor(lattice); ++distance) {
                 bool complete = true, wet = false;
                 ring(column, row, lattice.step, distance, [&](int c, int r) {
-                    complete &= known(*surface, c, r);
-                    wet |= water(*surface, c, r) != nullptr;
+                    complete &= known(*surface, c, r, asOf);
+                    wet |= water(*surface, c, r, asOf) != nullptr;
                     want(*surface, c, r);
                 });
                 if (!complete || wet) break;
@@ -761,13 +773,13 @@ void VdatumSeparations::remember(const Key& key, Answer answer) {
     answers_.emplace(key, CachedAnswer{std::move(answer), std::move(charge)});
 }
 
-VerticalDatumModel VdatumSeparations::model(const VdatumLattice& lattice) const {
+VerticalDatumModel VdatumSeparations::model(const VdatumLattice& lattice, Timestamp asOf) const {
     if (!covers(lattice)) return {};
     const auto tidal = tidalSurface(lattice.frame);
     const int geodetic = lattice.geodetic;
     const auto find = [&](Surface surface, int column, int row) -> const Answer* {
         const auto answer = answers_.find({surface, column, row});
-        return answer != answers_.end() && valid(answer->second) ? &answer->second : nullptr;
+        return answer != answers_.end() && valid(answer->second, asOf) ? &answer->second : nullptr;
     };
     std::vector<SeparationGrid> grids;
     for (std::size_t at = 0; at < regions.size(); ++at) {

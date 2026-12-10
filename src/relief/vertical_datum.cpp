@@ -34,14 +34,21 @@ constexpr long localDatum = 24;
 
 constexpr float noValue = std::numeric_limits<float>::quiet_NaN();
 
-struct GridRaster {
+struct GridGeometry {
     std::array<double, 4> bounds;
     int columns;
     int rows;
+    bool operator==(const GridGeometry&) const = default;
+};
+
+struct GridRaster {
+    GridGeometry geometry;
     std::vector<float> samples;
 };
 
-GridRaster loadGridRaster(const std::filesystem::path& file) {
+GridRaster loadGridRaster(const std::filesystem::path& file, const std::shared_ptr<ResourceManager>& resources,
+                          ResourceReservation& retained, std::size_t retainedBytesPerNode,
+                          const std::optional<GridGeometry>& alignment) {
     if (!std::filesystem::is_regular_file(file)) throw std::runtime_error("Missing local datum grid " + file.string());
     const char* const drivers[]{"GTiff", nullptr};
     const std::unique_ptr<GDALDataset, decltype(&GDALClose)> raster(
@@ -67,22 +74,51 @@ GridRaster loadGridRaster(const std::filesystem::path& file) {
         band->GetScale() != 1 || band->GetOffset() != 0) {
         throw reject("must contain unscaled values in metres");
     }
-    GridRaster result{{transform[0] + 0.5 * transform[1], transform[3] + (rows - 0.5) * transform[5],
-                       transform[0] + (columns - 0.5) * transform[1], transform[3] + 0.5 * transform[5]},
-                      columns, rows, std::vector<float>(static_cast<std::size_t>(columns) * rows)};
+    const GridGeometry geometry{{transform[0] + 0.5 * transform[1], transform[3] + (rows - 0.5) * transform[5],
+                                 transform[0] + (columns - 0.5) * transform[1], transform[3] + 0.5 * transform[5]},
+                                columns, rows};
+    if (alignment && geometry != *alignment) throw reject("must share the same sampling grid");
+    const auto nodes = static_cast<std::size_t>(columns) * rows;
+    if (!retained.tryGrow(nodes * retainedBytesPerNode, Priority::visibleRelief)) {
+        throw ResourcePressure("Resource budget cannot hold the datum samples in " + file.string());
+    }
+    const auto hasMask = (band->GetMaskFlags() & GMF_ALL_VALID) == 0;
+    const auto maskRows = std::min(rows, 64 * 1024 / columns);
+    const auto maskBytes = hasMask ? static_cast<std::size_t>(columns) * maskRows : 0;
+    ResourceReservation decode;
+    if (resources) {
+        int blockWidth{}, blockHeight{};
+        band->GetBlockSize(&blockWidth, &blockHeight);
+        const auto nativeSampleBytes = GDALGetDataTypeSizeBytes(band->GetRasterDataType()) + (hasMask ? 1 : 0);
+        if (blockWidth <= 0 || blockHeight <= 0 || nativeSampleBytes <= 0 ||
+            static_cast<std::size_t>(blockWidth) > (std::numeric_limits<std::size_t>::max() - maskBytes) /
+                static_cast<std::size_t>(blockHeight) / static_cast<std::size_t>(nativeSampleBytes)) {
+            throw reject("has an invalid raster block size");
+        }
+        const auto decodeBytes = static_cast<std::size_t>(blockWidth) * blockHeight * nativeSampleBytes + maskBytes;
+        auto allowed = resources->tryReserve(ResourceKind::decompression, decodeBytes, Priority::visibleRelief);
+        if (!allowed) throw ResourcePressure("Resource budget cannot decode datum grid " + file.string());
+        decode = std::move(*allowed);
+    }
+    GridRaster result{geometry, std::vector<float>(nodes)};
     if (band->RasterIO(GF_Read, 0, 0, columns, rows, result.samples.data(), columns, rows, GDT_Float32,
                        0, 0, nullptr) != CE_None) {
         throw reject("could not be read");
     }
-    if ((band->GetMaskFlags() & GMF_ALL_VALID) == 0) {
-        std::vector<std::uint8_t> mask(result.samples.size());
+    if (hasMask) {
+        std::vector<std::uint8_t> mask(maskBytes);
         auto* maskBand = band->GetMaskBand();
-        if (!maskBand || maskBand->RasterIO(GF_Read, 0, 0, columns, rows, mask.data(), columns, rows,
-                                            GDT_Byte, 0, 0, nullptr) != CE_None) {
-            throw reject("could not read its coverage mask");
-        }
-        for (std::size_t i = 0; i < result.samples.size(); ++i) {
-            if (!mask[i]) result.samples[i] = noValue;
+        if (!maskBand) throw reject("could not read its coverage mask");
+        for (int row = 0; row < rows; row += maskRows) {
+            const int count = std::min(rows - row, maskRows);
+            if (maskBand->RasterIO(GF_Read, 0, row, columns, count, mask.data(), columns, count,
+                                   GDT_Byte, 0, 0, nullptr) != CE_None) {
+                throw reject("could not read its coverage mask");
+            }
+            const auto begin = static_cast<std::size_t>(row) * columns;
+            for (std::size_t i = 0; i < static_cast<std::size_t>(columns) * count; ++i) {
+                if (!mask[i]) result.samples[begin + i] = noValue;
+            }
         }
     }
     for (auto& value : result.samples) if (!std::isfinite(value)) value = noValue;
@@ -273,8 +309,27 @@ struct VerticalDatumModel::Grid {
     std::optional<double> referenceEpoch;
     DatumInterpolation nodeInterpolation;
 
-    explicit Grid(SeparationGrid grid, const std::shared_ptr<ResourceManager>& resources)
-        : name(std::move(grid.name)), pivot(std::move(grid.pivot)), west(grid.west), south(grid.south),
+    static ResourceReservation reserve(const SeparationGrid& grid, std::size_t surfaceCount,
+                                       const std::shared_ptr<ResourceManager>& resources) {
+        if (!resources) return {};
+        auto bytes = sizeof(Grid) + surfaceCount * sizeof(Surface) + grid.name.capacity() + grid.pivot.id.capacity() +
+                     grid.provider.capacity() + grid.modelVersion.capacity() + grid.modelEpoch.capacity() +
+                     grid.provenance.capacity() + grid.license.capacity() + grid.horizontalFrame.capacity();
+        const auto nodes = static_cast<std::size_t>(std::clamp(grid.columns, 0, 4096)) *
+                           std::clamp(grid.rows, 0, 4096);
+        for (const auto& source : grid.surfaces) {
+            bytes += (source.zero.capacity() + source.uncertainty.capacity()) * sizeof(float) +
+                     std::max(nodes, source.continued.capacity()) + source.datum.id.capacity();
+        }
+        auto charge = resources->tryReserve(ResourceKind::datum, bytes, Priority::visibleRelief);
+        if (!charge) throw ResourcePressure("Resource budget cannot hold datum grid " + grid.name);
+        return std::move(*charge);
+    }
+
+    explicit Grid(SeparationGrid grid, const std::shared_ptr<ResourceManager>& resources,
+                  ResourceReservation admitted = {})
+        : reservation(admitted.bytes() ? std::move(admitted) : reserve(grid, grid.surfaces.size(), resources)),
+          name(std::move(grid.name)), pivot(std::move(grid.pivot)), west(grid.west), south(grid.south),
           east(grid.east), north(grid.north), columns(grid.columns), rows(grid.rows), provider(std::move(grid.provider)),
           modelVersion(std::move(grid.modelVersion)), modelEpoch(std::move(grid.modelEpoch)),
           provenance(std::move(grid.provenance)), license(std::move(grid.license)),
@@ -296,18 +351,7 @@ struct VerticalDatumModel::Grid {
         stepX = (east - west) / (columns - 1);
         stepY = (north - south) / (rows - 1);
         const auto nodes = static_cast<std::size_t>(columns) * rows;
-        if (resources) {
-            auto bytes = sizeof(Grid) + grid.surfaces.size() * sizeof(Surface) +
-                         name.capacity() + provider.capacity() + modelVersion.capacity() + modelEpoch.capacity() +
-                         provenance.capacity() + license.capacity() + horizontalFrame.capacity();
-            for (const auto& source : grid.surfaces) {
-                bytes += (source.zero.capacity() + source.uncertainty.capacity()) * sizeof(float) +
-                         std::max(nodes, source.continued.capacity()) + source.datum.id.capacity();
-            }
-            auto charge = resources->tryReserve(ResourceKind::datum, bytes, Priority::visibleRelief);
-            if (!charge) throw std::runtime_error("Resource budget cannot hold datum grid " + name);
-            reservation = std::move(*charge);
-        }
+        surfaces.reserve(grid.surfaces.size());
         Xxh64 digest;
         const auto hash = [&](const auto& value) { digest.add(&value, sizeof value); };
         const auto hashText = [&](const std::string& text) { digest.add(text.data(), text.size() + 1); };
@@ -417,6 +461,10 @@ VerticalDatumModel& VerticalDatumModel::operator=(VerticalDatumModel&&) noexcept
 VerticalDatumModel::VerticalDatumModel(std::vector<SeparationGrid> grids, std::shared_ptr<ResourceManager> resources,
                                        DatumProviderTier tier) : tier_(tier) {
     for (auto& grid : grids) grids_.push_back(std::make_shared<const Grid>(std::move(grid), resources));
+    finishGrids();
+}
+
+void VerticalDatumModel::finishGrids() {
     // Overlapping grids are consulted in name order, so the answer never
     // depends on the order the grids were supplied in.
     std::ranges::sort(grids_, {}, [](const auto& grid) { return grid->name; });
@@ -544,7 +592,7 @@ std::shared_ptr<const VerticalDatumModel> loadLocalDatumGrids(const std::filesys
     }
     const auto grids = document.GetRoot().GetArray("grids");
     if (grids.Size() == 0) throw std::runtime_error("No vertical datum grids in " + manifest.string());
-    std::vector<SeparationGrid> result;
+    auto result = std::make_shared<VerticalDatumModel>();
     for (const auto& entry : grids) {
         const auto text = [&](const char* key) {
             const auto property = entry.GetObj(key);
@@ -572,38 +620,43 @@ std::shared_ptr<const VerticalDatumModel> loadLocalDatumGrids(const std::filesys
             throw std::runtime_error("Datum grid samples must be metres positive up in the stated pivot");
         }
         const auto surfaces = entry.GetArray("surfaces");
+        auto retained = VerticalDatumModel::Grid::reserve(grid, surfaces.Size(), resources);
+        std::optional<GridGeometry> alignment;
         for (const auto& surface : surfaces) {
             const auto raster = surface.GetString("file");
-            const auto datum = surface.GetString("datum");
+            auto datum = surface.GetString("datum");
             if (raster.empty() || datum.empty()) throw std::runtime_error("Datum grid surface requires file and datum");
-            auto values = loadGridRaster(manifest.parent_path() / raster);
-            if (grid.surfaces.empty()) {
-                grid.west = values.bounds[0];
-                grid.south = values.bounds[1];
-                grid.east = values.bounds[2];
-                grid.north = values.bounds[3];
-                grid.columns = values.columns;
-                grid.rows = values.rows;
-            } else if (values.columns != grid.columns || values.rows != grid.rows ||
-                       values.bounds != std::array{grid.west, grid.south, grid.east, grid.north}) {
-                throw std::runtime_error("Surfaces in " + grid.name + " must share the same sampling grid");
+            if (!retained.tryGrow(datum.capacity(), Priority::visibleRelief)) {
+                throw ResourcePressure("Resource budget cannot hold datum grid " + grid.name);
             }
+            // The surface, its uncertainty and the model's continuation flags all remain resident.
+            constexpr auto retainedBytesPerNode = 2 * sizeof(float) + sizeof(std::uint8_t);
+            auto values = loadGridRaster(manifest.parent_path() / raster, resources, retained,
+                                         retainedBytesPerNode, alignment);
+            alignment = values.geometry;
             std::vector<float> uncertainty;
             if (const auto spread = surface.GetString("uncertainty_file"); !spread.empty()) {
-                auto source = loadGridRaster(manifest.parent_path() / spread);
-                if (source.columns != values.columns || source.rows != values.rows || source.bounds != values.bounds) {
-                    throw std::runtime_error("Uncertainty in " + grid.name + " must share the same sampling grid");
-                }
+                auto source = loadGridRaster(manifest.parent_path() / spread, resources, retained, 0, alignment);
                 uncertainty = std::move(source.samples);
             } else {
                 const auto spreadMetres = surface.GetDouble("uncertainty_m", noValue);
                 uncertainty.assign(values.samples.size(), static_cast<float>(spreadMetres));
             }
-            grid.surfaces.push_back({VerticalDatum{datum}, std::move(values.samples), std::move(uncertainty), {}});
+            grid.surfaces.push_back({VerticalDatum{std::move(datum)}, std::move(values.samples), std::move(uncertainty), {}});
         }
-        result.push_back(std::move(grid));
+        if (alignment) {
+            grid.west = alignment->bounds[0];
+            grid.south = alignment->bounds[1];
+            grid.east = alignment->bounds[2];
+            grid.north = alignment->bounds[3];
+            grid.columns = alignment->columns;
+            grid.rows = alignment->rows;
+        }
+        result->grids_.push_back(std::make_shared<const VerticalDatumModel::Grid>(
+            std::move(grid), resources, std::move(retained)));
     }
-    return std::make_shared<const VerticalDatumModel>(std::move(result), std::move(resources));
+    result->finishGrids();
+    return result;
 }
 
 } // namespace chart

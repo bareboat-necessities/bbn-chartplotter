@@ -190,7 +190,10 @@ public:
     [[nodiscard]] const std::string& identity() const { return identity_; }
 
 private:
+    friend std::shared_ptr<const VerticalDatumModel> loadLocalDatumGrids(
+        const std::filesystem::path&, std::shared_ptr<ResourceManager>);
     struct Grid;
+    void finishGrids();
     void identify();
     std::vector<std::shared_ptr<const Grid>> grids_;
     std::string identity_{"none"};
