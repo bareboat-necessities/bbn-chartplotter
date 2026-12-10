@@ -92,6 +92,15 @@ void testNavigation() {
 
 void testOrientation() {
     const chart::Point viewport{1000, 500};
+    const chart::View world{{0, 0}, chart::worldWidth / 1800.0};
+    auto rotatedWorld = world;
+    rotatedWorld.rotation = 45;
+    expect(chart::usesWorldOverview(world, viewport) && chart::usesWorldOverview(rotatedWorld, viewport),
+           "Rotating the world view changed the overview scale");
+    rotatedWorld.metersPerPixel *= 0.5;
+    expect(!chart::usesWorldOverview(rotatedWorld, viewport),
+           "The regional view did not restore chart presentation");
+
     chart::Navigation navigation;
     navigation.restore({{0, 0}, 1, 90, 60}, viewport);
     const auto right = navigation.worldAt({600, 250});
