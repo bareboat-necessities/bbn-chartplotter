@@ -320,7 +320,7 @@ using WindowHeader = std::array<std::uint64_t, 8>;
 
 WindowHeader windowHeader(const Window& window) {
     const auto& b = window.bounds;
-    return {0x42424e5241535431, std::bit_cast<std::uint64_t>(b.west), std::bit_cast<std::uint64_t>(b.south),
+    return {0x42424e5241535432, std::bit_cast<std::uint64_t>(b.west), std::bit_cast<std::uint64_t>(b.south),
             std::bit_cast<std::uint64_t>(b.east), std::bit_cast<std::uint64_t>(b.north), window.width, window.height, 0};
 }
 
@@ -363,9 +363,24 @@ std::optional<BsbWindow> prepareWindow(const DatasetGeneration& generation, cons
             continue;
         }
         for (std::size_t i = 0; i < page->raster.rgba.size(); i += 4) {
-            if (page->raster.rgba[i + 3]) {
-                std::copy_n(page->raster.rgba.data() + i, 4, composite->raster.rgba.data() + i);
+            const auto* foreground = page->raster.rgba.data() + i;
+            auto* background = composite->raster.rgba.data() + i;
+            const unsigned alpha = foreground[3];
+            if (!alpha) continue;
+            if (alpha == 255 || !background[3]) {
+                std::copy_n(foreground, 4, background);
+                continue;
             }
+            // A partially covered edge still shows the panel underneath.
+            const unsigned foregroundWeight = 255 * alpha;
+            const unsigned backgroundWeight = background[3] * (255 - alpha);
+            const unsigned totalWeight = foregroundWeight + backgroundWeight;
+            for (unsigned channel = 0; channel < 3; ++channel) {
+                background[channel] = static_cast<std::uint8_t>(
+                    (foreground[channel] * foregroundWeight + background[channel] * backgroundWeight +
+                     totalWeight / 2) / totalWeight);
+            }
+            background[3] = static_cast<std::uint8_t>((totalWeight + 127) / 255);
         }
     }
     checkStop(stop);

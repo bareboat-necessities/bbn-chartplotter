@@ -56,7 +56,8 @@ void writeWord(std::ostream& output, std::uint32_t value) {
 
 // An indexed 128 MiB sheet (raw) in two colors. The narrower chart polygon
 // crosses the date line and clips the uncharted printed border.
-void writePanel(const fs::path& path, std::string_view datum = "WGS 84", std::string_view title = "Fixture chart") {
+void writePanel(const fs::path& path, std::string_view datum = "WGS 84", std::string_view title = "Fixture chart",
+                double westCutline = 179.0) {
     constexpr unsigned rows = 8192;
     std::ofstream output(path, std::ios::binary);
     output <<
@@ -74,7 +75,7 @@ void writePanel(const fs::path& path, std::string_view datum = "WGS 84", std::st
         "REF/2,16384,0,2,-178\r\n"
         "REF/3,0,8192,-2,178\r\n"
         "REF/4,16384,8192,-2,-178\r\n"
-        "PLY/1,1,179\r\nPLY/2,1,-179\r\nPLY/3,-1,-179\r\nPLY/4,-1,179\r\n";
+        "PLY/1,1," << westCutline << "\r\nPLY/2,1,-179\r\nPLY/3,-1,-179\r\nPLY/4,-1," << westCutline << "\r\n";
     output.write("\x1a\x00\x02", 3);
 
     std::vector<std::uint32_t> offsets;
@@ -130,6 +131,16 @@ void testBsbWindow() {
 
     auto repeated = panel->readWindow(projected(-181.5, -1.5, -178.5, 1.5), 60, 60);
     require(repeated && repeated->raster.rgba == window->raster.rgba, "Equivalent world copies disagree");
+    auto filtered = panel->readWindow(projected(178.7, -0.1, 181.3, 0.1), 13, 1);
+    require(filtered && pixel(filtered->raster, 0, 0, {0, 0, 0, 0}) &&
+        pixel(filtered->raster, 1, 0, {220, 20, 30, 128}) &&
+        pixel(filtered->raster, 6, 0, {130, 125, 40, 255}),
+        "Downsampling must blend chart ink and retain cutline coverage without darkening its edge");
+    auto enlarged = panel->readWindow(projected(179.99999, -0.00001, 180.00001, 0.00001), 1, 1);
+    require(enlarged && (pixel(enlarged->raster, 0, 0, {220, 20, 30, 255}) ||
+        pixel(enlarged->raster, 0, 0, {40, 230, 50, 255})),
+        "Enlarging a chart must keep the original palette colors");
+
     const auto measured = resources.snapshot();
     require(measured.peakCpuBytes < 3 * 1024 * 1024 && measured.temporaryBytes == 0,
             "A raster window used sheet-sized memory or leaked a reservation");
@@ -156,14 +167,14 @@ void testBsbWindow() {
 }
 
 
-void writePackage(const fs::path& package, const fs::path& panel, std::initializer_list<const char*> members) {
+void writePackage(const fs::path& package, std::initializer_list<std::pair<const char*, fs::path>> members) {
     const std::unique_ptr<archive, decltype(&archive_write_free)> writer(archive_write_new(), archive_write_free);
     require(writer && archive_write_set_format_zip(writer.get()) == ARCHIVE_OK &&
         archive_write_open_filename(writer.get(), package.c_str()) == ARCHIVE_OK, "Cannot create fixture ZIP");
-    std::ifstream input(panel, std::ios::binary);
-    const std::string contents((std::istreambuf_iterator<char>(input)), {});
-    require(!contents.empty(), "Cannot read fixture panel");
-    for (const auto* member : members) {
+    for (const auto& [member, path] : members) {
+        std::ifstream input(path, std::ios::binary);
+        const std::string contents((std::istreambuf_iterator<char>(input)), {});
+        require(!contents.empty(), "Cannot read fixture panel");
         const std::unique_ptr<archive_entry, decltype(&archive_entry_free)> entry(archive_entry_new(), archive_entry_free);
         archive_entry_set_pathname(entry.get(), member);
         archive_entry_set_filetype(entry.get(), AE_IFREG);
@@ -184,8 +195,10 @@ void testRasterGeneration() {
     auto cache = scratch.path / "cache";
     fs::create_directory(cache);
     writePanel(panel);
+    const auto inset = scratch.path / "inset.KAP";
+    writePanel(inset, "WGS 84", "Fixture inset", 179.11);
     const auto package = scratch.path / "sheet.zip";
-    writePackage(package, panel, {"edition-2/base.KAP", "edition-2/inset.kap"});
+    writePackage(package, {{"edition-2/base.KAP", panel}, {"edition-2/00-inset.kap", inset}});
     const ResourceManager resources({.cpuBytes = 24 * 1024 * 1024, .temporaryBytes = 12 * 1024 * 1024});
     validateRasterPackage(package, {}, &resources);
     InventoryStore store(cache / "chart-inventory.sqlite");
@@ -210,6 +223,7 @@ void testRasterGeneration() {
     require(page.raster.bounds == region && page.raster.width < 120 && page.raster.height < 20 &&
         page.requestedMetresPerPixel == 2'000 && chart->managedMemory->bytes() >= page.raster.rgba.size(),
         "Viewport preparation did not bound or account raster sampling");
+    require(page.raster.rgba[3] == 255, "A partial inset cutline erased the opaque panel beneath it");
     const auto active = store.active("installed", cell.id());
     require(active && active->standard == "BSB/KAP" && active->polygons.size() == 2 &&
         active->cell.fingerprint != digest && datasetGenerationFingerprint(active->cell.fingerprint),
@@ -230,12 +244,12 @@ void testRasterGeneration() {
     require(rebuilt && rebuilt->rasterPage->raster.rgba == page.raster.rgba,
         "An offline raster cache miss could not reopen immutable chart panels");
 
-    writePackage(package, panel, {"../outside.KAP"});
+    writePackage(package, {{"../outside.KAP", panel}});
     requireError<std::runtime_error>([&] { validateRasterPackage(package, {}, &resources); },
         "Raster transfer validation accepted traversal in an exchange set");
     const auto broken = scratch.path / "broken.KAP";
     std::ofstream(broken) << "not a chart";
-    writePackage(package, broken, {"edition-3/base.KAP"});
+    writePackage(package, {{"edition-3/base.KAP", broken}});
     const auto invalidDigest = encSourcesFingerprint({package}, {}, {}, cache);
     requireError<std::runtime_error>([&] {
         (void)loadRasterGeneration(cell, package, invalidDigest, cache, store, active, request, false, 3, &resources, {});
