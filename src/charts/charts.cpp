@@ -131,11 +131,22 @@ private:
     int descriptor_{-1};
 };
 
-class ChartMemoryLimit : public std::runtime_error {
+class ChartMemoryLimit : public ResourcePressure {
 public:
     explicit ChartMemoryLimit(const std::string& source)
-        : std::runtime_error("Degraded chart coverage: managed CPU budget exceeded for " + source) {}
+        : ResourcePressure("Degraded chart coverage: managed CPU budget exceeded for " + source) {}
 };
+
+bool memoryLimited(const std::exception_ptr& error) {
+    if (!error) return false;
+    try {
+        std::rethrow_exception(error);
+    } catch (const ResourcePressure&) {
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
 
 struct PreparationResult {
     std::optional<Chart> chart{};
@@ -209,12 +220,13 @@ class NoaaDownloads {
 public:
     // Downloads run at most `ahead` cells beyond those delivered.
     NoaaDownloads(const ChartSources& sources, const std::vector<std::string>& cells, std::size_t ahead,
-                  PreparationBatch& preparation, std::stop_token stop, const CellCancellation* skip = nullptr)
+                  PreparationBatch& preparation, Priority priority, std::stop_token stop,
+                  const CellCancellation* skip = nullptr)
         : directory_(sources.cacheDirectory / "noaa"), cells_(cells), preparation_(preparation), skip_(skip),
           parentStop_(stop, [this] { cancellation_.request_stop(); }),
           policy_(sources.cellRefresh), refresh_(sources.refresh), offline_(sources.offline),
-          resources_(sources.resources),
-          ahead_(ahead), limit_(std::min(ahead_, cells.size())), results_(offline_ ? 0 : cells.size()) {
+          resources_(sources.resources), priority_(priority),
+          ahead_(ahead), limit_(std::min(ahead_, cells.size())) {
         fs::create_directories(directory_);
         if (offline_) return;
         inventory_.emplace(sources.cacheDirectory / "chart-inventory.sqlite");
@@ -229,7 +241,9 @@ public:
     std::optional<DownloadResult> take(std::size_t index) {
         if (offline_) return DownloadResult{};
         const std::lock_guard lock(mutex_);
-        return std::exchange(results_[index], std::nullopt);
+        auto result = results_.extract(index);
+        if (result.empty()) return std::nullopt;
+        return std::move(result.mapped());
     }
 
     void advance(std::size_t completed) {
@@ -271,7 +285,7 @@ private:
                 // The view moved away before this download started.
                 {
                     const std::lock_guard lock(mutex_);
-                    results_[index] = std::move(result);
+                    results_.insert_or_assign(index, std::move(result));
                 }
                 preparation_.wake();
                 continue;
@@ -294,7 +308,8 @@ private:
                 sourceLock = std::make_shared<CacheLock>(saved.string() + ".lock", cellToken);
                 ResourceReservation transfer;
                 if (resources_) {
-                    auto charge = resources_->reserve(ResourceKind::download, 256 * 1024, cellToken);
+                    auto charge = resources_->reserve(ResourceKind::download, 256 * 1024, cellToken, priority_,
+                                                       std::chrono::milliseconds(350));
                     checkStop(cellToken);
                     if (!charge) throw ChartMemoryLimit(cell);
                     transfer = std::move(*charge);
@@ -347,7 +362,7 @@ private:
             sourceLock.reset();
             {
                 const std::lock_guard lock(mutex_);
-                results_[index] = std::move(result);
+                results_.insert_or_assign(index, std::move(result));
             }
             preparation_.wake();
         }
@@ -363,26 +378,45 @@ private:
     const bool refresh_;
     const bool offline_;
     std::shared_ptr<ResourceManager> resources_;
+    Priority priority_;
     const std::size_t ahead_;
     std::size_t limit_;
     std::size_t next_{};
     std::mutex mutex_;
     std::condition_variable_any changed_;
     std::deque<std::size_t> retries_;
-    std::vector<std::optional<DownloadResult>> results_;
+    std::unordered_map<std::size_t, DownloadResult> results_;
     std::optional<InventoryStore> inventory_;
     std::vector<std::jthread> workers_;
 };
 
-std::optional<Chart> cachedChart(const fs::path& file) {
+std::optional<Chart> cachedChart(const fs::path& file, const ResourceManager* resources, std::stop_token stop,
+                                const ChartMeshRequest& request) {
     if (!fs::exists(file)) {
         return std::nullopt;
     }
     try {
-        auto chart = readCache(file);
+        const auto read = [&](std::optional<Bounds> region) {
+            return readCache(file, resources, stop, {region, request.residentLimit});
+        };
+        auto chart = [&] {
+            if (!request.viewport) return read(std::nullopt);
+            const auto& view = *request.viewport;
+            try {
+                return read(view.preferred);
+            } catch (const ResourcePressure&) {
+                checkStop(stop);
+                if (view.required == view.preferred) throw;
+                return read(view.required);
+            }
+        }();
         markCacheEntryUsed(file);
         return chart;
+    } catch (const ResourcePressure&) {
+        checkStop(stop);
+        throw;
     } catch (const std::exception& error) {
+        checkStop(stop);
         std::osyncstream(std::cerr) << file << ": " << error.what() << "\nRebuilding chart cache\n";
         return std::nullopt;
     }
@@ -621,22 +655,23 @@ PortrayalSettings settingsFor(const NativePortrayalOptions& options, const fs::p
     return settings;
 }
 
+std::string updateExtension(unsigned number) {
+    auto text = std::to_string(number);
+    return "." + std::string(3 - text.size(), '0') + text;
+}
+
 class ChartCompiler {
 public:
     ChartCompiler(const ChartSources& sources, std::stop_token stop)
-        : portrayal_(sources.portrayal), cacheDirectory_(fs::weakly_canonical(fs::absolute(sources.cacheDirectory))), resources_(sources.resources),
-          inventory_(cacheDirectory_ / "chart-inventory.sqlite") {
+        : portrayal_(sources.portrayal), cacheDirectory_(fs::weakly_canonical(fs::absolute(sources.cacheDirectory))),
+          resources_(sources.resources), inventory_(cacheDirectory_ / "chart-inventory.sqlite") {
         checkStop(stop);
 #ifdef BBN_HAS_FEATURE_DATABASE
         {
             featureDatabase_ = sources.featureDatabase.empty() ? cacheDirectory_ / "features.sqlite" :
                 fs::absolute(sources.featureDatabase).lexically_normal();
-            if (resources_) {
-                auto charge = resources_->tryReserve(ResourceKind::featureIndex, 2 * 1024 * 1024);
-                if (!charge) throw ChartMemoryLimit("SQLite page cache");
-                pageCache_ = std::move(*charge);
-            }
-            featureStore_.emplace(featureDatabase_);
+            featureStore_.emplace(featureDatabase_, FeatureStore::Mode::readWrite,
+                                  FeatureStore::Options{.resources = resources_});
             featureDatabase_ = fs::canonical(featureDatabase_);
             featureStore_->bindInventory(cacheDirectory_ / "chart-inventory.sqlite");
         }
@@ -656,12 +691,19 @@ public:
             std::cerr << "IHO portrayal unavailable: " << error.what()
                       << "\nUsing basic native portrayal\n";
         }
-        if (catalogue_ && resources_) {
-            const auto atlas = catalogue_->atlas();
-            auto charge = resources_->tryReserve(ResourceKind::atlas,
-                atlas->rgba.capacity() + atlas->palette.capacity() * sizeof(std::uint32_t));
-            if (!charge) throw ChartMemoryLimit("symbol atlas");
-            atlasMemory_ = std::move(*charge);
+        if (catalogue_) {
+            atlas_ = catalogue_->atlas();
+            if (resources_) {
+                auto charge = resources_->tryReserve(ResourceKind::atlas,
+                    atlas_->rgba.capacity() + atlas_->palette.capacity() * sizeof(std::uint32_t));
+                if (!charge) throw ChartMemoryLimit("symbol atlas");
+                struct ManagedAtlas {
+                    ResourceReservation charge;
+                    std::shared_ptr<const SymbolAtlas> atlas;
+                };
+                auto managed = std::make_shared<ManagedAtlas>(ManagedAtlas{std::move(*charge), atlas_});
+                atlas_ = std::shared_ptr<const SymbolAtlas>(std::move(managed), atlas_.get());
+            }
         }
         meshes_ = cache / (catalogue_ ? portrayalKey(sources.portrayal, catalogue_->layoutDigest(), stop)
                                       : "basic");
@@ -673,30 +715,48 @@ public:
     const fs::path& featureDatabase() const { return featureDatabase_; }
     InventoryStore& inventory() const { return inventory_; }
 
-    ResourceReservation reservePreparation(const fs::path& source, const fs::path& mesh, std::stop_token stop) const {
+    ResourceReservation reservePreparation(const fs::path& source, const std::vector<unsigned>& updates,
+                                           std::stop_token stop) const {
         if (!resources_) return {};
         constexpr std::size_t base = 4 * 1024 * 1024;
-        VSIStatBufL info{};
-        const auto sourceBytes = VSIStatL(source.c_str(), &info) == 0 && info.st_size > 0
-            ? static_cast<std::uint64_t>(info.st_size) : 0;
-        const auto chartBytes = mesh.empty() ? 0 : chartCacheReadBytes(mesh);
-        const std::size_t estimate = std::max<std::uint64_t>(chartBytes,
-            base + std::min<std::uint64_t>(sourceBytes, 512ULL << 20) * 6);
-        auto work = resources_->reserve(ResourceKind::preparation, estimate, stop);
+        constexpr std::uint64_t maximumSourceBytes = 512ULL << 20;
+        std::uint64_t sourceBytes = 0;
+        const auto accountSource = [&](const fs::path& input) {
+            VSIStatBufL info{};
+            if (VSIStatL(input.c_str(), &info) == 0 && info.st_size > 0) {
+                sourceBytes += std::min(maximumSourceBytes - sourceBytes, static_cast<std::uint64_t>(info.st_size));
+            }
+        };
+        accountSource(source);
+        for (const auto update : updates) {
+            checkStop(stop);
+            auto input = source;
+            accountSource(input.replace_extension(updateExtension(update)));
+        }
+        const auto estimate = base + static_cast<std::size_t>(sourceBytes * 6);
+        auto work = resources_->reserve(ResourceKind::preparation, estimate, stop,
+                                        currentJobPriority(), std::chrono::milliseconds(350));
         checkStop(stop);
         if (!work) throw ChartMemoryLimit(source.filename().string());
         return std::move(*work);
     }
 
-    void retain(Chart& chart) const {
+    void retain(Chart& chart, const ChartMeshRequest& request) const {
+        const auto bytes = residentBytes(chart);
+        if (bytes > request.residentLimit) throw ChartMemoryLimit(chart.id());
         if (!resources_) return;
-        auto charge = resources_->tryReserve(ResourceKind::decodedChart, residentBytes(chart));
+        if (chart.managedMemory) {
+            const auto charged = chart.managedMemory->bytes();
+            if (bytes > charged && !chart.managedMemory->tryGrow(bytes - charged)) throw ChartMemoryLimit(chart.id());
+            return;
+        }
+        auto charge = resources_->tryReserve(ResourceKind::completedResult, bytes);
         if (!charge) throw ChartMemoryLimit(chart.id());
         chart.managedMemory = std::make_shared<ResourceReservation>(std::move(*charge));
     }
 
-    std::optional<Chart> read(const fs::path& mesh) const {
-        auto result = cachedChart(mesh);
+    std::optional<Chart> read(const fs::path& mesh, std::stop_token stop, const ChartMeshRequest& request) const {
+        auto result = cachedChart(mesh, resources_.get(), stop, request);
         if (result) display(*result);
         return result;
     }
@@ -704,7 +764,7 @@ public:
     // Attaches the symbol atlas to a compiled or cached chart. Its vertex colors
     // stay palette tokens, so the chart suits every palette.
     void display(Chart& chart) const {
-        if (catalogue_) chart.atlas = catalogue_->atlas();
+        chart.atlas = atlas_;
     }
 
     Chart compile(const fs::path& path, std::stop_token stop, const ChartDataset* dataset = nullptr) const {
@@ -712,13 +772,13 @@ public:
         std::osyncstream(std::cerr) << "Preprocessing " << path.filename().string() << '\n';
         if (catalogue_) {
             auto result = catalogue_->compile(path, settingsFor(portrayal_, path), stop, portrayal_, dataset);
-            result.atlas = catalogue_->atlas();
+            display(result);
             return result;
         }
         if ((dataset && dataset->metadata.standard == EncStandard::s101) || (!dataset && isS101Cell(path))) {
             throw std::runtime_error("S-101 charts require the IHO portrayal catalogue");
         }
-        return compileEnc(path, stop);
+        return compileEnc(path, stop, dataset, settingsFor(portrayal_, path));
     }
 
 #ifdef BBN_HAS_FEATURE_DATABASE
@@ -730,8 +790,7 @@ private:
     fs::path cacheDirectory_;
     fs::path featureDatabase_;
     std::shared_ptr<ResourceManager> resources_;
-    ResourceReservation atlasMemory_;
-    ResourceReservation pageCache_;
+    std::shared_ptr<const SymbolAtlas> atlas_;
     mutable InventoryStore inventory_;
     std::optional<CatalogueCompiler> catalogue_;
 #ifdef BBN_HAS_FEATURE_DATABASE
@@ -965,11 +1024,6 @@ ChartDataset readGenerationDataset(const fs::path& base, const std::vector<unsig
     return dataset;
 }
 
-std::string updateExtension(unsigned number) {
-    auto text = std::to_string(number);
-    return "." + std::string(3 - text.size(), '0') + text;
-}
-
 // GDAL 3.10 searches from .001 even for reissued S-57 bases. Private
 // numbered copies let it validate the original embedded edition and UPDN.
 fs::path reissuedDriverPath(const fs::path& base, const std::vector<unsigned>& updates,
@@ -1017,7 +1071,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                                       const fs::path& origin, const fs::path& input, std::string member,
                                       std::optional<std::size_t> archiveIndex, std::string key,
                                       const std::optional<InventoryRevision>& installed, std::stop_token stop,
-                                      bool warmOnly = false, bool preserveActive = false) {
+                                      const ChartMeshRequest& request, bool warmOnly = false, bool preserveActive = false) {
     // NOAA's stable cell ID is its inventory identity, while ZIP member paths
     // stay private to the source manifest.
     const InventoryGenerationKey lifecycle{"installed", identity, key};
@@ -1053,14 +1107,15 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             observe({IngestionState::queued});
             ingesting = true;
         }
-        auto work = compiler.reservePreparation(base, mesh, stop);
-        if (ingesting) observe({IngestionState::running});
-        auto cached = compiler.read(mesh);
+        auto cached = compiler.read(mesh, stop, request);
         std::optional<ChartDataset> dataset;
         std::optional<TemporaryDirectory> driverStaging;
         auto driverPath = base;
+        ResourceReservation work;
         if (!cached || needsIndex || needsPublication) {
             const auto updates = updateFiles(base);
+            work = compiler.reservePreparation(base, updates, stop);
+            if (ingesting) observe({IngestionState::running});
             if (!needsPublication && (updates.empty() || updates.front() == 1)) {
                 dataset = index.read();
             }
@@ -1094,14 +1149,23 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             observe({IngestionState::indexed});
             ingesting = false;
         }
-
         if (!cached) {
             observe({PortrayalState::queued, configName});
             observe({PortrayalState::preparing, configName});
             portraying = true;
         }
         auto result = cached ? std::move(*cached) : compiler.compile(driverPath, stop, &*dataset);
-        if (!cached) writeCache(mesh, result);
+        const auto update = dataset ? updateNumber(dataset->metadata.update) : updateNumber(installed->cell.update);
+        std::optional<InventoryRevision> revision;
+        if (publishing) {
+            revision.emplace(preparedRevision(provider, std::move(identity), input, featureMember, key, *dataset,
+                                              result, archiveIndex));
+            revision->cell.source = origin;
+        }
+        dataset.reset();
+        // The staged index and inventory revision own the records they need.
+        // Release the full model before allocating the mesh encoder's buffers.
+        if (!cached) writeCache(mesh, result, stop);
         try {
             compiler.inventory().recordPreparedPortrayal(lifecycle, configName,
                                                           mesh.lexically_relative(compiler.cacheDirectory()));
@@ -1109,26 +1173,34 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             std::osyncstream(std::cerr) << lifecycle.identity << " lifecycle: " << failure.what() << '\n';
         }
         portraying = false;
-        const auto update = dataset ? updateNumber(dataset->metadata.update) : updateNumber(installed->cell.update);
-        result.encSource = {source, archiveIndex, key, update};
-        result.generation = generation;
-        compiler.display(result);
+        if (warmOnly || (!cached && request.viewport)) {
+            // Cold portrayal prepares the complete artifact. Release its
+            // geometry before reopening just the viewport page.
+            result = {};
+        }
         work.reset();
-        if (!warmOnly) compiler.retain(result);
+        if (!cached && !warmOnly && request.viewport) {
+            auto page = compiler.read(mesh, stop, request);
+            if (!page) throw std::runtime_error("Cannot reopen the newly prepared ENC mesh");
+            result = std::move(*page);
+        }
+        if (!warmOnly) {
+            result.encSource = {source, archiveIndex, key, update};
+            result.generation = generation;
+            compiler.display(result);
+            compiler.retain(result, request);
+        }
         checkStop(stop);
-        if (needsPublication && !preserveActive) {
+        if (revision) {
             if (fingerprint(encSourceFiles({input, archiveIndex, key}), stop, {}, compiler.cacheDirectory()) != key) {
                 throw std::runtime_error("ENC source changed during preprocessing: " + origin.string());
             }
             syncGenerationArtifact(mesh, compiler.cacheDirectory());
-            auto revision = preparedRevision(provider, std::move(identity), input, featureMember, key, *dataset,
-                                             result, archiveIndex);
-            revision.cell.source = origin;
             const auto manifest = prepared / (selector + ".manifest");
             writeGenerationManifest(manifest, *generation, source, mesh, member, compiler.cacheDirectory());
-            revision.generationManifest = manifest.lexically_relative(compiler.cacheDirectory());
-            observe({ActivationState::validated, {}, {}, revision.generationManifest});
-            if (!compiler.inventory().activateGeneration(revision, installed ? installed->publication : 0, stop)) {
+            revision->generationManifest = manifest.lexically_relative(compiler.cacheDirectory());
+            observe({ActivationState::validated, {}, {}, revision->generationManifest});
+            if (!compiler.inventory().activateGeneration(*revision, installed ? installed->publication : 0, stop)) {
                 throw std::runtime_error("A newer chart generation superseded " + origin.string());
             }
             publishing = false;
@@ -1146,7 +1218,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
 }
 
 std::optional<Chart> loadPublished(const ChartCompiler& compiler, const InventoryRevision& revision,
-                                   std::stop_token stop, bool warmOnly = false) {
+                                   std::stop_token stop, const ChartMeshRequest& request, bool warmOnly = false) {
     // The active/rollback reference protects the manifest. Take a lease
     // before reading it so a concurrent refresh may retire this generation.
     const DatasetGeneration pin(compiler.cacheDirectory(),
@@ -1154,7 +1226,7 @@ std::optional<Chart> loadPublished(const ChartCompiler& compiler, const Inventor
     const auto manifest = readGenerationManifest(compiler, revision);
     return prepareGeneration(compiler, revision.cell.provider, revision.identity, revision.cell.source,
                              manifest.source, manifest.member, revision.cell.archiveIndex, revision.cell.fingerprint,
-                             revision, stop, warmOnly, true);
+                             revision, stop, request, warmOnly, true);
 }
 
 std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& compiler, const std::string& cell,
@@ -1167,7 +1239,7 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
     const auto installed = compiler.inventory().active("installed", cell);
     const bool refresh = staged && fs::weakly_canonical(fs::absolute(staged->archive)) != saved;
     if (!refresh && !downloadedAlias && installed && !installed->generationManifest.empty()) {
-        return loadPublished(compiler, *installed, stop, warmOnly);
+        return loadPublished(compiler, *installed, stop, sources.meshRequest, warmOnly);
     }
     const auto input = refresh ? staged->archive : saved;
     if (!fs::is_regular_file(input)) {
@@ -1190,7 +1262,7 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
     const auto archive = fs::path("/vsizip/{" + fs::absolute(input).lexically_normal().string() + '}');
     const auto member = base->lexically_relative(archive).generic_string();
     auto result = prepareGeneration(compiler, ChartProvider::noaa, cell, saved, input, member, {}, key,
-                                    installed, stop, warmOnly);
+                                    installed, stop, sources.meshRequest, warmOnly);
     if (refresh) {
         // The reusable download and its HTTP validators are a convenience
         // after commit. Offline reopening uses the durable manifest even if
@@ -1221,7 +1293,7 @@ fs::path localArchiveLock(const fs::path& lockDir, const fs::path& origin, std::
 
 Chart loadLocalGeneration(const ChartCompiler& compiler, const fs::path& source, const std::string& member,
                           std::optional<std::size_t> archiveIndex, std::string_view expectedFingerprint,
-                          std::stop_token stop) {
+                          std::stop_token stop, const ChartMeshRequest& request) {
     const auto origin = fs::absolute(source).lexically_normal();
     const auto identity = inventoryKey(origin, member);
     const auto lockDir = localLockDirectory(compiler);
@@ -1236,28 +1308,30 @@ Chart loadLocalGeneration(const ChartCompiler& compiler, const fs::path& source,
             throw std::runtime_error("ENC source changed after inventory discovery: " + origin.string());
         }
         return std::move(*prepareGeneration(compiler, ChartProvider::local, identity, origin, origin, member,
-                                            archiveIndex, key, installed, stop));
+                                            archiveIndex, key, installed, stop, request));
     } catch (const std::exception& error) {
         if (stop.stop_requested() || !installed || installed->generationManifest.empty()) throw;
-        auto chart = loadPublished(compiler, *installed, stop);
+        auto chart = loadPublished(compiler, *installed, stop, request);
         std::osyncstream(std::cerr) << "Still using the installed generation of " << origin
                                     << ": " << error.what() << '\n';
         return std::move(*chart);
     }
 }
 
-Chart loadLocalCell(const fs::path& source, const ChartCompiler& compiler, std::stop_token stop) {
-    return loadLocalGeneration(compiler, source, {}, {}, {}, stop);
+Chart loadLocalCell(const fs::path& source, const ChartCompiler& compiler, std::stop_token stop,
+                    const ChartMeshRequest& request) {
+    return loadLocalGeneration(compiler, source, {}, {}, {}, stop, request);
 }
 
-Chart loadInventoryCell(const ChartInventoryCell& cell, const ChartCompiler& compiler, std::stop_token stop) {
-    auto result = loadLocalGeneration(compiler, cell.source, cell.member, cell.archiveIndex, cell.fingerprint, stop);
+Chart loadInventoryCell(const ChartInventoryCell& cell, const ChartCompiler& compiler, std::stop_token stop,
+                        const ChartMeshRequest& request) {
+    auto result = loadLocalGeneration(compiler, cell.source, cell.member, cell.archiveIndex, cell.fingerprint, stop, request);
     result.inventoryId = cell.id();
     return result;
 }
 
 void streamLocalArchive(const fs::path& source, const ChartCompiler& compiler, WorkerPool& pool,
-                        const std::function<void(Chart)>& onChart, std::stop_token stop) {
+                        const std::function<void(Chart)>& onChart, std::stop_token stop, const ChartMeshRequest& request) {
     const auto origin = fs::absolute(source).lexically_normal();
     const auto key = fingerprint({origin}, stop, {}, compiler.cacheDirectory());
     const auto archive = fs::path("/vsizip/{" + origin.string() + '}');
@@ -1267,7 +1341,8 @@ void streamLocalArchive(const fs::path& source, const ChartCompiler& compiler, W
     PreparationBatch batch(pool);
     batch.run(paths.size(), stop, [&](std::size_t index) {
         batch.post(index, Priority::visibleChart, [&, index] {
-            return PreparationResult{.chart = loadLocalGeneration(compiler, origin, paths[index].native(), index, key, stop)};
+            return PreparationResult{.chart = loadLocalGeneration(compiler, origin, paths[index].native(),
+                                                                   index, key, stop, request)};
         });
         return true;
     }, [&](std::size_t, PreparationResult entry) {
@@ -1346,9 +1421,12 @@ void streamCharts(const ChartSources& sources, const std::function<void(Chart)>&
                   const std::function<void(LoadProgress)>& onProgress, std::stop_token stop,
                   WorkerPool* pool) {
     std::optional<WorkerPool> owned;
-    if (!pool) pool = &owned.emplace();
+    if (!pool) pool = &owned.emplace(defaultWorkerCount(), sources.resources);
     ChartLoader loader(*pool);
-    loader.stream(sources, onChart, onProgress, stop);
+    loader.stream(sources, [&](Chart chart) {
+        if (chart.managedMemory) chart.managedMemory->reclassify(ResourceKind::decodedChart);
+        onChart(std::move(chart));
+    }, onProgress, stop);
 }
 
 struct ChartLoader::Impl {
@@ -1372,7 +1450,8 @@ namespace {
 template <class Deliver>
 void prepareLocalCells(WorkerPool& pool, const ChartCompiler& compiler,
                        const std::vector<const ChartInventoryCell*>& cells, Priority priority,
-                       std::stop_token stop, CellCancellation* cancellation, Deliver deliver) {
+                       std::stop_token stop, CellCancellation* cancellation, const ChartMeshRequest& request,
+                       Deliver deliver) {
     PreparationBatch batch(pool);
     batch.run(cells.size(), stop, [&](std::size_t index) {
         batch.post(index, priority, [&, index] {
@@ -1381,7 +1460,7 @@ void prepareLocalCells(WorkerPool& pool, const ChartCompiler& compiler,
             const std::stop_callback batchStop(stop, [&] { either.request_stop(); });
             const std::stop_callback cellStop(cancellation ? cancellation->token(cell.id()) : std::stop_token{},
                                               [&] { either.request_stop(); });
-            return PreparationResult{.chart = loadInventoryCell(cell, compiler, either.get_token())};
+            return PreparationResult{.chart = loadInventoryCell(cell, compiler, either.get_token(), request)};
         });
         return true;
     }, [&](std::size_t index, PreparationResult result) {
@@ -1400,7 +1479,7 @@ void prepareNoaa(WorkerPool& pool, const ChartSources& sources, const std::vecto
     // Refreshes hold a cell lock and a staged archive until preparation commits them.
     const std::size_t ahead = pool.size() + (sources.refresh ? 0 : sources.downloadJobs);
     PreparationBatch batch(pool, ahead);
-    NoaaDownloads downloads(sources, cells, ahead, batch, stop, cancellation);
+    NoaaDownloads downloads(sources, cells, ahead, batch, priority, stop, cancellation);
     const auto& compiler = ensureCompiler(priority);
     std::size_t delivered = 0;
     batch.run(cells.size(), stop, [&](std::size_t index) {
@@ -1435,7 +1514,7 @@ void prepareNoaa(WorkerPool& pool, const ChartSources& sources, const std::vecto
                     if (!installed || installed->generationManifest.empty()) {
                         return PreparationResult{.error = std::move(download.error), .downloadFailed = true};
                     }
-                    auto chart = loadPublished(compiler, *installed, token, warmOnly);
+                    auto chart = loadPublished(compiler, *installed, token, sources.meshRequest, warmOnly);
                     return PreparationResult{.chart = std::move(chart), .warmed = warmOnly,
                                              .refreshFailure = "Using the installed ENC after a download failure"};
                 }
@@ -1481,7 +1560,7 @@ void prepareNoaa(WorkerPool& pool, const ChartSources& sources, const std::vecto
         if (cancellation && cancellation->cancelled(cells[index])) {
             // The view moved away; its chart is no longer wanted.
             result = {};
-        } else if (result.error && !result.downloadFailed && !warmOnly && !sources.offline &&
+        } else if (result.error && !memoryLimited(result.error) && !result.downloadFailed && !warmOnly && !sources.offline &&
             !sources.refresh && !retried[index]) {
             retried[index] = true;
             downloads.replace(index);
@@ -1504,7 +1583,7 @@ void ChartLoader::prefetchLocal(const ChartSources& sources, const std::vector<c
                                 const std::function<void(Chart)>& onChart, std::stop_token stop) {
     if (cells.empty() || stop.stop_requested()) return;
     const auto& compiler = impl_->prepareCompiler(sources, stop, Priority::nearbyChart);
-    prepareLocalCells(impl_->pool, compiler, cells, Priority::nearbyChart, stop, nullptr,
+    prepareLocalCells(impl_->pool, compiler, cells, Priority::nearbyChart, stop, nullptr, sources.meshRequest,
         [&](std::size_t, PreparationResult result) {
             if (result.chart && !stop.stop_requested()) onChart(std::move(*result.chart));
         });
@@ -1623,9 +1702,16 @@ void ChartLoader::stream(const ChartSources& sources, const std::function<void(C
         if (!impl_->compiler) progress(completed, total, "Preparing portrayal catalogue");
         return impl_->prepareCompiler(sources, stop, priority);
     };
-    const auto publish = [&](PreparationResult result) {
+    const auto publish = [&](std::string_view cell, PreparationResult result) {
         if (result.error) {
-            attempt([&] { std::rethrow_exception(result.error); });
+            attempt([&] {
+                try {
+                    std::rethrow_exception(result.error);
+                } catch (const ResourcePressure& error) {
+                    if (sources.resourceLimited) sources.resourceLimited(cell, error.what());
+                    throw;
+                }
+            });
         } else if (result.chart && !stop.stop_requested()) {
             onChart(std::move(*result.chart));
         }
@@ -1635,8 +1721,9 @@ void ChartLoader::stream(const ChartSources& sources, const std::function<void(C
         const auto& compiler = ensureCompiler(Priority::visibleChart);
         progress(completed, total, sources.localCells.front()->cell);
         prepareLocalCells(impl_->pool, compiler, sources.localCells, Priority::visibleChart, stop, cancellation,
+            sources.meshRequest,
             [&](std::size_t index, PreparationResult result) {
-                publish(std::move(result));
+                publish(sources.localCells[index]->id(), std::move(result));
                 if (index + 1 < sources.localCells.size()) progress(completed, total, sources.localCells[index + 1]->cell);
             });
     }
@@ -1648,7 +1735,7 @@ void ChartLoader::stream(const ChartSources& sources, const std::function<void(C
                 return compiler;
             },
             [&](std::size_t index, PreparationResult result) {
-                publish(std::move(result));
+                publish(cells[index], std::move(result));
                 if (index + 1 < cells.size()) progress(completed, total, cells[index + 1]);
             }, cancellation);
     }
@@ -1658,7 +1745,7 @@ void ChartLoader::stream(const ChartSources& sources, const std::function<void(C
         const auto& path = paths[index];
         progress(completed, total, path.filename().string());
         if (path.extension() != ".000") {
-            attempt([&] { streamLocalArchive(path, compiler, impl_->pool, onChart, stop); });
+            attempt([&] { streamLocalArchive(path, compiler, impl_->pool, onChart, stop, sources.meshRequest); });
             ++completed;
             ++index;
             continue;
@@ -1672,11 +1759,11 @@ void ChartLoader::stream(const ChartSources& sources, const std::function<void(C
         PreparationBatch batch(impl_->pool);
         batch.run(count, stop, [&](std::size_t offset) {
             batch.post(offset, Priority::visibleChart, [&, offset] {
-                return PreparationResult{.chart = loadLocalCell(paths[first + offset], compiler, stop)};
+                return PreparationResult{.chart = loadLocalCell(paths[first + offset], compiler, stop, sources.meshRequest)};
             });
             return true;
         }, [&](std::size_t offset, PreparationResult result) {
-            publish(std::move(result));
+            publish(paths[first + offset].string(), std::move(result));
             if (offset + 1 < count) progress(completed, total, paths[first + offset + 1].filename().string());
             return true;
         });

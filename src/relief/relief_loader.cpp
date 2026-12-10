@@ -11,6 +11,7 @@
 #include "relief/enc_relief.hpp"
 #include "relief/relief_profile.hpp"
 #include "scheduler/worker_pool.hpp"
+#include "scheduler/resource_manager.hpp"
 #include "util/gdal_registration.hpp"
 
 #include <algorithm>
@@ -615,7 +616,9 @@ bool ReliefMeshInputs::operator==(const ReliefMeshInputs& other) const {
 }
 
 bool ReliefMeshInputs::sameFrame(const ReliefMeshInputs& other) const {
-    const auto identity = [](const auto& model) { return model ? model->identity() : std::string("none"); };
+    const auto identity = [](const auto& model) -> std::string_view {
+        return model ? std::string_view(model->identity()) : "none";
+    };
     return frame == other.frame && identity(model) == identity(other.model);
 }
 
@@ -646,20 +649,25 @@ std::string ReliefDatumSummary::text() const {
         result += "; elevation omitted where no datum model applies (" + std::to_string(omitted) + " tile" +
                   (omitted == 1 ? ")" : "s)");
     }
+    if (mixedFrameEdges > 0) {
+        result += " | " + std::to_string(mixedFrameEdges) + " shared edge" +
+                  (mixedFrameEdges == 1 ? " uses" : "s use") + " different datum frames";
+    }
     return result;
 }
 
 class ReliefLoader::Impl {
 public:
     Impl(WorkerPool& preparation, fs::path cacheDirectory, bool offline, bool viewportOnly, unsigned prefetchNm,
-         std::function<void()> wake, ReliefDatumSource datums, ReliefRasterSource rasters)
-        : preparation_(preparation), cache_(std::move(cacheDirectory)), offline_(offline), viewportOnly_(viewportOnly),
+         std::function<void()> wake, ReliefDatumSource datums, ReliefRasterSource rasters,
+         std::shared_ptr<ResourceManager> resources)
+        : preparation_(preparation), resources_(std::move(resources)), cache_(std::move(cacheDirectory)), offline_(offline), viewportOnly_(viewportOnly),
           prefetchNm_(viewportOnly ? 0 : prefetchNm), wake_(std::move(wake)), fixedModel_(std::move(datums.fixed)),
           localModel_(std::move(datums.local)), vdatumRetry_(datums.vdatumRetry),
           download_(rasters.download ? std::move(rasters.download) : ReliefDownload(downloadReliefRaster)),
           rasterRetry_(rasters.retry),
           separations_(cache_ / "vdatum-v2", datums.vdatumRequests, std::move(datums.vdatum),
-                       std::move(datums.vdatumPolicy)),
+                       std::move(datums.vdatumPolicy), resources_),
           inventory_(std::make_shared<ReliefInventory>(preparation_, cache_)) {
         for (std::size_t i = 0; i < sources.size(); ++i) {
             downloaders_[i] = std::jthread([this, i](std::stop_token stop) { load(i, stop); });
@@ -677,11 +685,26 @@ public:
                  std::optional<std::uint64_t> generation) {
         const relief_profile::Scope timer(relief_profile::Stage::viewportUpdate);
         relief_profile::count(relief_profile::Counter::viewportUpdates);
+        const auto resources = resources_ ? resources_->snapshot() : ResourceSnapshot{};
+        const bool pressured = resources_ && resources.pressured();
+        const ViewRequest request{view, size, charts, enabled, pressured, cells.data(), cells.size(), generation};
+        {
+            const std::lock_guard lock(mutex_);
+            if (cancelled_) return false;
+            if ((generation || cells.empty()) && lastRequest_ == request) {
+                if (retryBlockedResources(resources)) {
+                    schedulePreparation();
+                    changed_.notify_all();
+                }
+                return false;
+            }
+        }
         const auto selection = enabled ? selectReliefTiles(view, size, prefetchNm_) : ReliefSelection{};
         std::vector<ReliefTile> ids = selection.visible;
         ids.insert(ids.end(), selection.nearby.begin(), selection.nearby.end());
         const std::lock_guard lock(mutex_);
         if (cancelled_) return false;
+        lastRequest_ = request;
         charts_ = charts;
         const bool shown = enabled && usesRelief(view);
         const bool shownChanged = shown != shown_;
@@ -703,6 +726,7 @@ public:
                 const bool onScreen = std::ranges::binary_search(visible, id);
                 if (!onScreen && tile->visible) {
                     tile->prepareStop.request_stop();
+                    stopTransfers(*tile);
                 }
                 tile->visible = onScreen;
                 next.emplace(id, tile);
@@ -719,14 +743,20 @@ public:
             tiles_ = std::move(next);
             ordered_ = std::move(ordered);
         }
+        std::size_t evicted = 0;
         for (const auto& tile : ordered_) {
-            if (tile->visible) tile->distance = screenDistance(view, reliefTileBounds(tile->id));
-            if (mayDownload(*tile)) continue;
-            for (auto& part : tile->parts) {
-                if (part.downloading) part.stop.request_stop();
+            if (tile->visible) {
+                tile->distance = screenDistance(view, reliefTileBounds(tile->id));
+            } else if (pressured && tile->mesh) {
+                holdMesh(*tile, {});
+                tile->prepared = {};
+                tile->datum = {};
+                ++evicted;
             }
-            if (tile->vdatum.phase == Phase::loading) tile->vdatum.stop.request_stop();
+            if (mayDownload(*tile)) continue;
+            stopTransfers(*tile);
         }
+        if (evicted) resources_->recordEvictions(evicted);
         // Nearer the middle of the screen first, then finer charts.
         const auto order = [](const std::pair<double, const EncReliefCell*>& item) {
             const auto& cell = *item.second;
@@ -734,6 +764,7 @@ public:
                 item.first, detailRank(cell), cell.source.path, cell.source.archiveIndex};
         };
         auto oldEnc = std::exchange(enc_, {});
+        std::vector<Bounds> changedEnc;
         bool partsChanged = false;
         if (enabled && !changed && generation && generation == scan_.generation && cells.data() == scan_.cells &&
             cells.size() == scan_.count) {
@@ -774,20 +805,31 @@ public:
                 } else {
                     enc_.push_back(std::make_shared<EncPart>(cell));
                     observeRelief(*enc_.back(), ReliefState::pending, "Viewport relief requested");
+                    changedEnc.push_back(cell.bounds);
                 }
                 enc_.back()->distance = distance;
             }
-            for (const auto& [key, part] : retained) retireRelief(*part);
+            for (const auto& [key, part] : retained) {
+                retireRelief(*part);
+                changedEnc.push_back(part->cell.bounds);
+            }
             partsChanged = kept != oldEnc.size() || enc_.size() != oldEnc.size();
         } else {
             scan_ = {};
             for (const auto& part : oldEnc) retireRelief(*part);
             partsChanged = !oldEnc.empty();
         }
-        for (const auto& tile : ordered_) recheckDatum(*tile);
+        for (const auto& tile : ordered_) {
+            if (!std::ranges::any_of(changedEnc, [&](Bounds bounds) { return intersects(bounds, tile->id); })) {
+                continue;
+            }
+            tile->input.reset();
+            recheckDatum(*tile);
+        }
+        retryBlockedResources(resources);
+        prioritizeCacheProbes();
         // Their order only ranks preparation, so only a change of sources publishes.
         if (changed || partsChanged) publish();
-        if (changed || partsChanged || shownChanged) updateReservation();
         schedulePreparation();
         changed_.notify_all();
         return changed;
@@ -822,11 +864,23 @@ public:
     }
 
 private:
-    enum class Phase { unchecked, missing, loading, done };
+    enum class Phase { unchecked, checking, missing, loading, done };
+
+    struct ViewRequest {
+        View view;
+        Point size;
+        Activity charts;
+        bool enabled;
+        bool pressured;
+        const EncReliefCell* cells;
+        std::size_t count;
+        std::optional<std::uint64_t> generation;
+
+        bool operator==(const ViewRequest&) const = default;
+    };
 
     struct Part {
         Phase phase{Phase::unchecked};
-        bool downloading{};
         // Done without the raster, whose download failed: ask again after the retry delay.
         bool retry{};
         // When the raster was last asked for.
@@ -837,10 +891,10 @@ private:
         std::stop_source stop;
     };
 
-    // The tile's datum model. It is asked for MLLW only once charts touch the tile.
+    // The tile's datum model for its current ENC sounding datum.
     struct DatumPart {
         Phase phase{Phase::unchecked};
-        bool tidal{};
+        VerticalDatum frame;
         // Done without VDatum, which failed: ask again after the retry delay.
         bool retry{};
         // When VDatum was last asked for this tile.
@@ -851,12 +905,35 @@ private:
 
     using MeshInput = ReliefMeshInputs;
 
-    static std::int64_t meshBytes(const std::shared_ptr<const ReliefMesh>& mesh) {
-        if (!mesh) return 0;
-        return static_cast<std::int64_t>(mesh->vertices.capacity() * sizeof(ReliefVertex) +
-                                         mesh->indices.capacity() * sizeof(std::uint32_t) +
-                                         mesh->shorelines.capacity() * sizeof(ReliefVertex));
+    static std::size_t meshBytes(const ReliefMesh& mesh) {
+        return mesh.vertices.capacity() * sizeof(ReliefVertex) + mesh.indices.capacity() * sizeof(std::uint32_t) +
+            mesh.shorelines.capacity() * sizeof(ReliefVertex) + mesh.physical.capacity() * sizeof(float) +
+            mesh.provenance.capacity() * sizeof(ReliefProvenance);
     }
+
+    static std::int64_t meshBytes(const std::shared_ptr<const ReliefMesh>& mesh) {
+        return mesh ? static_cast<std::int64_t>(meshBytes(*mesh)) : 0;
+    }
+
+    struct ResourceBlock {
+        explicit ResourceBlock(const ResourceSnapshot& snapshot, std::size_t meshPeak = 0)
+            : temporary(snapshot.temporaryBytes), resident(snapshot.cpuBytes - snapshot.temporaryBytes),
+              shared(snapshot.budget.sharedBytes ? snapshot.cpuBytes + snapshot.gpuBytes : 0),
+              meshPeak(meshPeak) {}
+
+        bool hasMoreHeadroomThan(const ResourceBlock& blocked, std::size_t sharedBudget) const {
+            if (blocked.meshPeak) {
+                // A mesh residency denial is unaffected by temporary-only releases,
+                // unless they make room for the full job under a shared RAM budget.
+                const auto available = [&](std::size_t used) { return sharedBudget - std::min(used, sharedBudget); };
+                return resident < blocked.resident ||
+                    (blocked.meshPeak > available(blocked.shared) && blocked.meshPeak <= available(shared));
+            }
+            return temporary < blocked.temporary || resident < blocked.resident || shared < blocked.shared;
+        }
+
+        std::size_t temporary, resident, shared, meshPeak;
+    };
 
     struct Tile {
         explicit Tile(ReliefTile tile) : id(tile) {}
@@ -868,10 +945,13 @@ private:
         double distance{}; // From the middle of the screen, while visible.
         std::array<Part, sources.size()> parts;
         DatumPart vdatum;
+        mutable std::optional<MeshInput> input;
         MeshInput prepared;
+        std::optional<MeshInput> rejected;
         std::shared_ptr<const ReliefMesh> mesh;
         ReliefDatumSummary datum; // Of the prepared inputs, with or without a mesh.
         bool preparationFailed{};
+        std::optional<ResourceBlock> resourceBlock;
         std::stop_source prepareStop;
     };
 
@@ -885,6 +965,7 @@ private:
         bool done{};
         bool preparationFailed{};
         std::optional<ReliefState> reported;
+        std::optional<ResourceBlock> resourceBlock;
     };
 
     void observeRelief(EncPart& part, ReliefState state, std::string_view detail) {
@@ -898,6 +979,43 @@ private:
         observeRelief(part, ReliefState::invalidated, "Viewport released this generation's relief");
     }
 
+    void rememberResourceBlock(std::optional<ResourceBlock>& block, std::size_t meshPeak = 0) {
+        const auto snapshot = resources_->snapshot();
+        block.emplace(snapshot, meshPeak);
+        checkedResourceRelease_ = std::min(checkedResourceRelease_.value_or(snapshot.releaseSequence),
+                                           snapshot.releaseSequence);
+    }
+
+    bool retryBlockedResources(const ResourceSnapshot& snapshot) {
+        // Optional relief can be refused before the global pressure threshold.
+        // Retry when more memory is actually free. Another denied mesh may
+        // have changed the release sequence by unwinding its own work buffers.
+        if (!checkedResourceRelease_ || snapshot.releaseSequence <= *checkedResourceRelease_) return false;
+        checkedResourceRelease_.reset();
+        const ResourceBlock usage(snapshot);
+        const auto unblocked = [&](std::optional<ResourceBlock>& block) {
+            if (!block) return false;
+            if (!usage.hasMoreHeadroomThan(*block, snapshot.budget.sharedBytes)) {
+                checkedResourceRelease_ = snapshot.releaseSequence;
+                return false;
+            }
+            block.reset();
+            return true;
+        };
+        bool retry = false;
+        for (const auto& cell : enc_) {
+            if (!unblocked(cell->resourceBlock)) continue;
+            cell->done = false;
+            retry = true;
+        }
+        for (const auto& tile : ordered_) {
+            if (!unblocked(tile->resourceBlock)) continue;
+            tile->rejected.reset();
+            retry |= tile->visible;
+        }
+        return retry;
+    }
+
     static void holdMesh(Tile& tile, std::shared_ptr<const ReliefMesh> mesh) {
         relief_profile::adjust(relief_profile::Gauge::meshBytes, meshBytes(mesh) - meshBytes(tile.mesh));
         tile.mesh = std::move(mesh);
@@ -906,6 +1024,32 @@ private:
     static void stopDownloads(Tile& tile) {
         for (auto& part : tile.parts) part.stop.request_stop();
         tile.vdatum.stop.request_stop();
+    }
+
+    static void stopTransfers(Tile& tile) {
+        for (auto& part : tile.parts) {
+            if (part.phase == Phase::loading) part.stop.request_stop();
+        }
+        if (tile.vdatum.phase == Phase::loading) tile.vdatum.stop.request_stop();
+    }
+
+    void prioritizeCacheProbes() const {
+        // A retained tile's optional transfer must not hold the only source
+        // worker when the new view still needs its local files inspected.
+        const auto prioritize = [&](auto part, auto eligible) {
+            if (!std::ranges::any_of(ordered_, [&](const auto& tile) {
+                    return tile->visible && part(*tile).phase == Phase::unchecked && eligible(*tile);
+                })) return;
+            for (const auto& tile : ordered_) {
+                auto& job = part(*tile);
+                if (job.phase == Phase::loading) job.stop.request_stop();
+            }
+        };
+        for (std::size_t index = 0; index < sources.size(); ++index) {
+            prioritize([index](Tile& tile) -> Part& { return tile.parts[index]; }, [](const Tile&) { return true; });
+        }
+        prioritize([](Tile& tile) -> DatumPart& { return tile.vdatum; },
+                   [&](const Tile& tile) { return !awaitingEnc(tile); });
     }
 
     bool active(const Tile& tile) const {
@@ -925,18 +1069,20 @@ private:
         return tile.intersects({cell.west + shift, cell.south, cell.east + shift, cell.north});
     }
 
-    MeshInput inputs(const Tile& tile) const {
+    static bool detailBefore(const EncPart* left, const EncPart* right) {
+        const auto a = detailRank(left->cell);
+        const auto b = detailRank(right->cell);
+        return a != b ? a < b : left->key < right->key;
+    }
+
+    const MeshInput& inputs(const Tile& tile) const {
+        if (tile.input) return *tile.input;
         MeshInput result;
-        result.model = fixedModel_ ? fixedModel_ : tile.vdatum.model;
         std::vector<const EncPart*> detail;
         for (const auto& cell : enc_) {
             if (cell->data && intersects(cell->cell.bounds, tile.id)) detail.push_back(cell.get());
         }
-        std::ranges::sort(detail, [](const auto* left, const auto* right) {
-            const auto a = detailRank(left->cell);
-            const auto b = detailRank(right->cell);
-            return a != b ? a < b : left->key < right->key;
-        });
+        std::ranges::sort(detail, detailBefore);
         for (const auto* cell : detail) {
             result.enc.push_back({detailResolution(cell->cell), cell->data});
             const auto& rasters = cell->data->rasters;
@@ -951,25 +1097,37 @@ private:
             result.rasters.push_back({etopo.path, false, ReliefRasterKind::regional, etopo.datum, "ETOPO 2022",
                                       etopo.identity});
         }
-        return result;
+        const auto needsConversion = [&](const VerticalDatum& datum) {
+            return datum.known() && datum != result.frame;
+        };
+        result.model = fixedModel_;
+        if (!result.model && (std::ranges::any_of(result.rasters, needsConversion, &ReliefRaster::datum) ||
+            std::ranges::any_of(result.enc, [&](const auto& layer) {
+                return std::ranges::any_of(layer.data->datums.soundings, needsConversion);
+            }))) {
+            result.model = tile.vdatum.model;
+        }
+        return tile.input.emplace(std::move(result));
     }
 
     static bool needsMesh(const Tile& tile, const MeshInput& input) {
-        return tile.prepared != input;
+        return tile.prepared != input && (!tile.rejected || *tile.rejected != input);
+    }
+
+    bool awaitingEnc(const Tile& tile) const {
+        return std::ranges::any_of(enc_, [&](const auto& cell) {
+            return !cell->done && intersects(cell->cell.bounds, tile.id);
+        });
     }
 
     bool canPrepareMesh(const Tile& tile) const {
-        // A tile's datum frame comes from its ENC cells, so wait for them:
-        // a mesh is never built in a frame that a pending cell would change.
-        if (std::ranges::any_of(enc_, [&](const auto& cell) {
-                return !cell->done && intersects(cell->cell.bounds, tile.id);
-            })) {
-            return false;
-        }
+        // Wait for the local ENC frame and cache probes. An outstanding
+        // network transfer is a refinement and never gates a preview.
+        if (awaitingEnc(tile)) return false;
         if (!viewportOnly_) {
-            // Interactive relief can publish a base mesh while remote datum
-            // data is pending. It uses only data already in the ENC's frame
-            // and any supported conversions in the local or partial model.
+            const auto probing = [](Phase phase) { return phase == Phase::unchecked || phase == Phase::checking; };
+            if (probing(tile.vdatum.phase) ||
+                std::ranges::any_of(tile.parts, [&](const auto& part) { return probing(part.phase); })) return false;
             return std::ranges::any_of(enc_, [&](const auto& cell) {
                 return cell->data && intersects(cell->cell.bounds, tile.id);
             }) || std::ranges::any_of(tile.parts, [](const auto& part) { return !part.path.empty(); }) ||
@@ -981,18 +1139,39 @@ private:
         return std::ranges::all_of(tile.parts, [](const auto& part) { return part.phase == Phase::done; });
     }
 
+    // A raster already used by a preview remains valid when a new source
+    // arrives or a finer crop of the same source replaces it. A replacement
+    // at the same path may change both the data and its interpretation.
+    static bool compatiblePreview(const MeshInput& previous, const MeshInput& current) {
+        if (previous.enc != current.enc || previous.frame != current.frame ||
+            (previous.model && !previous.sameFrame(current))) return false;
+        return std::ranges::all_of(previous.rasters, [&](const ReliefRaster& raster) {
+            return std::ranges::any_of(current.rasters, [&](const ReliefRaster& candidate) {
+                return raster == candidate || (raster.path != candidate.path && raster.kind == candidate.kind &&
+                    raster.source == candidate.source && raster.landOnly == candidate.landOnly &&
+                    raster.datum == candidate.datum);
+            });
+        });
+    }
+
     bool ready() const {
         return std::ranges::all_of(enc_, [](const auto& cell) { return cell->done; }) &&
                std::ranges::all_of(visible_, [&](ReliefTile id) {
             const auto& tile = *tiles_.at(id);
+            const auto& input = inputs(tile);
             return std::ranges::all_of(tile.parts, [](const auto& part) { return part.phase == Phase::done; }) &&
-                   tile.vdatum.phase == Phase::done && !needsMesh(tile, inputs(tile));
+                   tile.vdatum.phase == Phase::done &&
+                   ((input.rasters.empty() && input.enc.empty()) || !needsMesh(tile, input));
         });
     }
 
     void reportViewportRelief() {
         for (const auto& part : enc_) {
             if (!part->cell.generation) continue;
+            if (part->resourceBlock) {
+                observeRelief(*part, ReliefState::pending, "ENC relief is waiting for preparation memory");
+                continue;
+            }
             if (!part->done) {
                 observeRelief(*part, ReliefState::pending, "Viewport relief requested");
                 continue;
@@ -1003,7 +1182,7 @@ private:
                 continue;
             }
 
-            bool usable = false, omitted = false, missing = false, failed = false;
+            bool usable = false, omitted = false, missing = false, failed = false, limited = false;
             for (const auto id : visible_) {
                 if (!intersects(part->cell.bounds, id)) continue;
                 const auto& tile = *tiles_.at(id);
@@ -1016,8 +1195,16 @@ private:
                 omitted |= usesGeneration && tile.datum.omitted != 0;
                 failed |= usesGeneration && tile.preparationFailed;
                 missing |= tile.parts[0].path.empty() || (usgsCoverage(id) && tile.parts[1].path.empty());
+                if (tile.resourceBlock) {
+                    limited |= std::ranges::any_of(inputs(tile).enc, [&](const auto& layer) {
+                        return layer.data == part->data;
+                    });
+                }
             }
-            if (!update_->ready) {
+            if (limited) {
+                observeRelief(*part, usable ? ReliefState::partial : ReliefState::pending,
+                              "Visible relief is waiting for preparation memory");
+            } else if (!update_->ready) {
                 observeRelief(*part, usable ? ReliefState::partial : ReliefState::pending,
                               usable ? "Visible relief is refining its inputs" : "Viewport relief requested");
             } else if (failed) {
@@ -1041,16 +1228,35 @@ private:
         update_->ready = ready();
         std::set<std::string> frames, unavailable;
         for (const auto id : visible_) {
-            const auto& tile = *tiles_.at(id);
-            const auto input = inputs(tile);
-            // An ENC-frame mesh prepared without any transform can stay
-            // visible while a transform adds compatible coverage.
-            if (!tile.prepared.sameFrame(input) && (tile.prepared.frame != input.frame || tile.prepared.model)) continue;
+            auto& tile = *tiles_.at(id);
+            const auto& input = inputs(tile);
+            update_->resourceLimited += tile.resourceBlock || std::ranges::any_of(enc_, [&](const auto& part) {
+                return part->resourceBlock && intersects(part->cell.bounds, id);
+            });
+            if (!compatiblePreview(tile.prepared, input)) {
+                if (tile.mesh) {
+                    holdMesh(tile, {});
+                    tile.prepared = {};
+                    tile.datum = {};
+                }
+                continue;
+            }
             if (tile.mesh) update_->meshes.emplace_back(id, tile.mesh);
             frames.insert(tile.datum.frames.begin(), tile.datum.frames.end());
             unavailable.insert(tile.datum.unavailable.begin(), tile.datum.unavailable.end());
             update_->datum.omitted += tile.datum.omitted;
             update_->datum.continued += tile.datum.continued;
+        }
+        for (const auto& [id, mesh] : update_->meshes) {
+            const auto across = (id.x + 1) % (1 << id.zoom);
+            for (const auto adjacent : {ReliefTile{id.zoom, across, id.y}, ReliefTile{id.zoom, id.x, id.y + 1}}) {
+                // At zoom 1 the two columns meet on both sides of the world.
+                const auto other = std::ranges::lower_bound(update_->meshes, adjacent, {},
+                    &decltype(update_->meshes)::value_type::first);
+                if (other != update_->meshes.end() && other->first == adjacent && other->second->frame != mesh->frame) {
+                    ++update_->datum.mixedFrameEdges;
+                }
+            }
         }
         update_->datum.frames.assign(frames.begin(), frames.end());
         update_->datum.unavailable.assign(unavailable.begin(), unavailable.end());
@@ -1088,11 +1294,10 @@ private:
 
     Priority reliefPriority() const { return shown_ ? Priority::shownRelief : Priority::visibleRelief; }
 
-    // While shown relief is incomplete, keep a worker free of chart work so
-    // each of its jobs starts without waiting for a chart to finish. Headless
-    // runs need all of the work before their frame, so they reserve nothing.
+    // Reserve capacity against lower-priority work while visible relief
+    // has CPU jobs. Remote dependencies alone do not hold a worker slot.
     void updateReservation() {
-        const bool reserve = !viewportOnly_ && shown_ && !cancelled_ && !ready();
+        const bool reserve = !viewportOnly_ && shown_ && !cancelled_ && preparing_ > 0;
         if (reserve == reserving_) return;
         reserving_ = reserve;
         preparation_.reserve(Priority::shownRelief, reserve ? 1 : 0);
@@ -1102,18 +1307,26 @@ private:
     // longest ago goes first, so one that keeps failing does not hold back
     // the others.
     std::shared_ptr<Tile> nextPart(std::size_t source, bool retrying) const {
-        for (const auto& tile : ordered_) {
-            if (tile->parts[source].phase == Phase::unchecked) return tile;
-        }
-        std::shared_ptr<Tile> next;
-        for (const auto& tile : ordered_) {
-            const auto& part = tile->parts[source];
-            if ((part.phase == Phase::missing || (retrying && part.phase == Phase::done && part.retry)) &&
-                mayDownload(*tile) && (!next || part.asked < next->parts[source].asked)) {
-                next = tile;
+        return nextTransfer(retrying, [source](const Tile& tile) -> const Part& { return tile.parts[source]; },
+                            [](const Tile&) { return true; });
+    }
+
+    template<class PartOf, class Eligible>
+    std::shared_ptr<Tile> nextTransfer(bool retrying, PartOf partOf, Eligible eligible) const {
+        for (const bool visible : {true, false}) {
+            std::shared_ptr<Tile> next;
+            for (const auto& tile : ordered_) {
+                if (tile->visible != visible || !eligible(*tile)) continue;
+                const auto& part = partOf(*tile);
+                if (part.phase == Phase::unchecked) return tile;
+                if ((part.phase == Phase::missing || (retrying && part.phase == Phase::done && part.retry)) &&
+                    mayDownload(*tile) && (!next || part.asked < partOf(*next).asked)) {
+                    next = tile;
+                }
             }
+            if (next) return next;
         }
-        return next;
+        return {};
     }
 
     void load(std::size_t index, std::stop_token shutdown) {
@@ -1132,8 +1345,7 @@ private:
             if (!picked) continue;
             auto& part = tile->parts[index];
             const bool checking = part.phase == Phase::unchecked;
-            part.phase = Phase::loading;
-            part.downloading = !checking;
+            part.phase = checking ? Phase::checking : Phase::loading;
             part.stop = std::stop_source{};
             const auto token = part.stop.get_token();
             const std::stop_callback cancelJob(shutdown, [source = part.stop]() mutable { source.request_stop(); });
@@ -1165,7 +1377,14 @@ private:
                         }
                     }
                 } else if (fetching) {
-                    path = fetchRaw(cache_, source, requested, download_, token);
+                    std::optional<ResourceReservation> buffer;
+                    if (resources_) buffer = resources_->tryReserve(ResourceKind::download, 256 * 1024,
+                                                                    Priority::visibleRelief);
+                    if (!resources_ || buffer) path = fetchRaw(cache_, source, requested, download_, token);
+                    else {
+                        failed = true;
+                        retryAfter = Clock::now() + rasterRetry_;
+                    }
                 } else {
                     // A download failed moments ago: go ahead without the raster for now.
                     failed = available;
@@ -1186,20 +1405,19 @@ private:
                 }
             }
             lock.lock();
-            part.downloading = false;
             if (shutdown.stop_requested()) return;
             if (!active(*tile)) continue;
-            if (!path.empty()) {
+            if (!path.empty() && (part.path != path || part.datum != datum || part.identity != identity)) {
                 part.path = std::move(path);
                 part.datum = std::move(datum);
                 part.identity = std::move(identity);
+                tile->input.reset();
             }
             const bool missing = available && !offline_ &&
                                  ((checking && (!exact || unverified)) || token.stop_requested());
             part.phase = missing ? Phase::missing : Phase::done;
             part.retry = failed && !missing;
             if (tile->visible && ready()) publish();
-            updateReservation();
             schedulePreparation();
             changed_.notify_all();
         }
@@ -1213,21 +1431,33 @@ private:
         return {};
     }
 
-    bool charted(const Tile& tile) const {
-        return std::ranges::any_of(enc_, [&](const auto& cell) { return intersects(cell->cell.bounds, tile.id); });
+    VerticalDatum datumFrame(const Tile& tile) const {
+        const EncPart* known = nullptr;
+        const EncPart* fallback = nullptr;
+        for (const auto& cell : enc_) {
+            if (!cell->data || cell->data->datums.soundings.empty() || !intersects(cell->cell.bounds, tile.id)) continue;
+            if (!fallback || detailBefore(cell.get(), fallback)) fallback = cell.get();
+            if (cell->data->datums.soundings.front().known() && (!known || detailBefore(cell.get(), known))) {
+                known = cell.get();
+            }
+        }
+        if (known) return known->data->datums.soundings.front();
+        if (fallback) return fallback->data->datums.soundings.front();
+        return VerticalDatum::egm2008();
     }
 
-    VdatumLattice datumLattice(const Tile& tile) const {
+    VdatumLattice datumLattice(const Tile& tile, const VerticalDatum& frame) const {
         const auto box = geographic(requestBounds(tile.id));
-        return vdatumLattice(tile.id.zoom, box.west, box.south, box.east, box.north, charted(tile));
+        return vdatumLattice(tile.id.zoom, box.west, box.south, box.east, box.north, frame);
     }
 
-    // A tile that gains charts after its datum was settled needs MLLW too.
     void recheckDatum(Tile& tile) const {
         auto& part = tile.vdatum;
-        if (!part.tidal && part.phase != Phase::unchecked && part.phase != Phase::loading && charted(tile)) {
-            part.phase = Phase::unchecked;
-        }
+        if (part.phase == Phase::unchecked || part.frame == datumFrame(tile)) return;
+        part.stop.request_stop();
+        part.model.reset();
+        part.phase = Phase::unchecked;
+        tile.input.reset();
     }
 
     // Datums of the visible tiles and their neighbours at the same zoom.
@@ -1235,20 +1465,9 @@ private:
     // without VDatum ask again once `retrying`. The tile asked longest ago
     // goes first, so one that keeps failing does not hold back the others.
     std::shared_ptr<Tile> nextDatum(bool retrying) const {
-        for (const auto& tile : ordered_) {
-            if (tile->vdatum.phase == Phase::unchecked) return tile;
-        }
         const int zoom = visible_.empty() ? -1 : visible_.front().zoom;
-        std::shared_ptr<Tile> next;
-        for (const auto& tile : ordered_) {
-            const auto& part = tile->vdatum;
-            if ((part.phase == Phase::missing || (retrying && part.phase == Phase::done && part.retry)) &&
-                (tile->visible || tile->id.zoom == zoom) && mayDownload(*tile) &&
-                (!next || part.asked < next->vdatum.asked)) {
-                next = tile;
-            }
-        }
-        return next;
+        return nextTransfer(retrying, [](const Tile& tile) -> const DatumPart& { return tile.vdatum; },
+                            [&](const Tile& tile) { return tile.id.zoom == zoom && !awaitingEnc(tile); });
     }
 
     void loadDatums(std::stop_token shutdown) {
@@ -1266,20 +1485,19 @@ private:
             if (!picked) continue;
             auto& part = tile->vdatum;
             const bool checking = part.phase == Phase::unchecked;
-            part.phase = Phase::loading;
+            part.phase = checking ? Phase::checking : Phase::loading;
             part.stop = std::stop_source{};
             const auto token = part.stop.get_token();
             const std::stop_callback cancelJob(shutdown, [source = part.stop]() mutable { source.request_stop(); });
-            const auto lattice = datumLattice(*tile);
-            part.tidal = lattice.tidal;
+            const auto lattice = datumLattice(*tile, datumFrame(*tile));
+            part.frame = lattice.frame;
             const auto box = geographic(tileWithHalo(tile->id));
             lock.unlock();
             const auto coverage = localModel_ ? localModel_->subset(box.west, box.south, box.east, box.north)
                                               : VerticalDatumModel{};
-            const auto frame = lattice.tidal ? VerticalDatum::s57(12, "VDatum") : VerticalDatum::egm2008();
             const bool localComplete =
-                coverage.covers(VerticalDatum::navd88(), frame, box.west, box.south, box.east, box.north) &&
-                coverage.covers(VerticalDatum::egm2008(), frame, box.west, box.south, box.east, box.north);
+                coverage.covers(VerticalDatum::navd88(), lattice.frame, box.west, box.south, box.east, box.north) &&
+                coverage.covers(VerticalDatum::egm2008(), lattice.frame, box.west, box.south, box.east, box.north);
             const bool available = !fixedModel_ && !localComplete && VdatumSeparations::covers(lattice);
             const bool fetching = available && !checking && Clock::now() >= retryAfter;
             std::optional<VerticalDatumModel> model;
@@ -1309,19 +1527,19 @@ private:
             }
             lock.lock();
             if (shutdown.stop_requested()) return;
-            if (!active(*tile)) continue;
+            if (!active(*tile) || part.phase == Phase::unchecked) continue;
             if (fetching) part.asked = Clock::now();
-            if (model || !available) {
+            if (checking || model || !available) {
                 auto merged = model ? coverage.withFallback(*model) : coverage;
                 part.model = merged.identity() == "none" ? nullptr
                     : std::make_shared<const VerticalDatumModel>(std::move(merged));
+                tile->input.reset();
             }
             const bool missing = available && !offline_ && ((checking && !complete) || token.stop_requested());
             part.phase = missing ? Phase::missing : Phase::done;
             part.retry = failed && !missing;
             recheckDatum(*tile);
             if (tile->visible && ready()) publish();
-            updateReservation();
             schedulePreparation();
             changed_.notify_all();
         }
@@ -1358,11 +1576,13 @@ private:
     // A posted job picks its work only when it starts, so work nearer the
     // middle of the screen that becomes due meanwhile still goes first.
     void schedulePreparation() {
-        if (cancelled_ || preparing_ >= preparation_.size()) return;
-        const auto wanted = waiting_ + preparation_.size() - preparing_;
-        for (const auto jobs = pendingWork(wanted); waiting_ < jobs; ++preparing_, ++waiting_) {
-            preparation_.post(reliefPriority(), [this] { prepareNext(); });
+        if (!cancelled_ && preparing_ < preparation_.size()) {
+            const auto wanted = waiting_ + preparation_.size() - preparing_;
+            for (const auto jobs = pendingWork(wanted); waiting_ < jobs; ++preparing_, ++waiting_) {
+                preparation_.post(reliefPriority(), [this] { prepareNext(); });
+            }
         }
+        updateReservation();
     }
 
     // A tile mesh goes before an ENC cell equally near the middle of the
@@ -1390,7 +1610,6 @@ private:
     void preparationFinished() {
         --preparing_;
         changed_.notify_all();
-        updateReservation();
         schedulePreparation();
     }
 
@@ -1398,26 +1617,40 @@ private:
         const auto token = cell->stop.get_token();
         std::optional<EncReliefData> data;
         bool failed = false;
+        bool limited = false;
         try {
             if (!token.stop_requested()) {
                 const auto& source = cell->cell.source;
-                data = source.path.empty() ? prepareEncRelief(cache_, cell->cell.name, token)
-                                           : prepareEncRelief(cache_, cell->cell.name, source, token);
+                data = source.path.empty() ? prepareEncRelief(cache_, cell->cell.name, token, resources_)
+                                           : prepareEncRelief(cache_, cell->cell.name, source, token, resources_);
             }
+        } catch (const ResourcePressure&) {
+            limited = true;
+            data.reset();
         } catch (const std::exception& error) {
             failed = true;
             if (!token.stop_requested()) std::cerr << "ENC relief " << cell->cell.name << ": " << error.what() << '\n';
         }
         const std::lock_guard lock(mutex_);
         if (!cancelled_ && !token.stop_requested() && std::ranges::find(enc_, cell) != enc_.end()) {
-            if (data) cell->data = std::make_shared<const EncReliefData>(std::move(*data));
             cell->preparationFailed = failed;
+            if (limited) rememberResourceBlock(cell->resourceBlock);
+            if (data) {
+                cell->data = std::make_shared<const EncReliefData>(std::move(*data));
+                for (const auto& tile : ordered_) {
+                    if (intersects(cell->cell.bounds, tile->id)) {
+                        tile->input.reset();
+                        recheckDatum(*tile);
+                    }
+                }
+            }
             cell->done = true;
-            if (!cell->data) {
+            if (!limited && !cell->data) {
                 observeRelief(*cell, failed ? ReliefState::failed : ReliefState::missingSources,
                               failed ? "Cannot prepare ENC relief inputs" : "ENC relief inputs unavailable");
             }
-            if (ready()) publish();
+            prioritizeCacheProbes();
+            if (limited || ready()) publish();
         }
         preparingCells_.erase(cell->key);
         preparationFinished();
@@ -1495,8 +1728,24 @@ private:
             std::shared_ptr<const ReliefMesh> mesh;
             ReliefDatumSummary summary;
             std::string error;
+            bool limited = false;
+            std::size_t residencyWorkingSet = 0;
             try {
                 if (!input.rasters.empty() || !input.enc.empty()) {
+                    // Grid work includes warped raster buffers, normals and
+                    // cell masks. ENC refinement is estimated separately.
+                    ResourceReservation rasterWork, topologyWork;
+                    if (resources_) {
+                        const auto side = static_cast<std::size_t>(meshIntervals(tile.id)) + 5;
+                        auto raster = resources_->tryReserve(ResourceKind::elevation,
+                            512 * 1024 + side * side * 128);
+                        if (!raster) throw ResourcePressure("Relief raster working memory");
+                        rasterWork = std::move(*raster);
+                        auto topology = resources_->tryReserve(ResourceKind::topology,
+                            side * side * 96 + input.enc.size() * 512 * 1024);
+                        if (!topology) throw ResourcePressure("Relief topology working memory");
+                        topologyWork = std::move(*topology);
+                    }
                     // Reuse a mesh built from identical inputs in this or an earlier session.
                     const auto key = input.cacheKey(tile.id, meshIntervals(tile.id));
                     const auto file = key ? cache_ / meshCacheDirectory / (encSourcesFingerprint({}, token, *key) +
@@ -1526,9 +1775,27 @@ private:
                     // Even a tile left without a surface reports the sources it left out.
                     summary = summarize(result);
                     if (!result.indices.empty() || !result.shorelines.empty()) {
-                        mesh = std::make_shared<ReliefMesh>(std::move(result));
+                        ResourceReservation charge;
+                        if (resources_) {
+                            const auto bytes = meshBytes(result);
+                            auto admitted = resources_->tryReserve(ResourceKind::relief, bytes);
+                            if (!admitted) {
+                                residencyWorkingSet = bytes + rasterWork.bytes() + topologyWork.bytes();
+                                throw ResourcePressure("Relief mesh residency");
+                            }
+                            charge = std::move(*admitted);
+                        }
+                        struct ManagedMesh {
+                            ResourceReservation charge;
+                            ReliefMesh mesh;
+                        };
+                        auto held = std::make_shared<ManagedMesh>(ManagedMesh{std::move(charge), std::move(result)});
+                        mesh = std::shared_ptr<const ReliefMesh>(held, &held->mesh);
                     }
                 }
+            } catch (const ResourcePressure& failure) {
+                error = failure.what();
+                limited = true;
             } catch (const std::exception& failure) {
                 error = failure.what();
             }
@@ -1543,14 +1810,21 @@ private:
                 // Keep an existing mesh until a replacement uses those inputs.
                 // A mesh in a datum frame or model the newest inputs no longer
                 // use is superseded: it is never published.
-                const auto current = inputs(tile);
+                const auto& current = inputs(tile);
                 const bool latest = input == current;
-                const bool sameFrame = input.sameFrame(current);
-                if (latest || (mesh && sameFrame && (!tile.mesh || !tile.prepared.sameFrame(current)))) {
-                    tile.preparationFailed = !error.empty();
-                    tile.datum = std::move(summary);
-                    holdMesh(tile, std::move(mesh));
-                    tile.prepared = std::move(input);
+                if (latest || (mesh && compatiblePreview(input, current) &&
+                               (!tile.mesh || !compatiblePreview(tile.prepared, current)))) {
+                    if (limited) {
+                        rememberResourceBlock(tile.resourceBlock, residencyWorkingSet);
+                        tile.rejected = std::move(input);
+                    } else {
+                        tile.preparationFailed = !error.empty();
+                        tile.datum = std::move(summary);
+                        holdMesh(tile, std::move(mesh));
+                        tile.prepared = std::move(input);
+                        tile.rejected.reset();
+                        tile.resourceBlock.reset();
+                    }
                     relief_profile::count(relief_profile::Counter::meshesPublished);
                     publish();
                 } else {
@@ -1565,6 +1839,7 @@ private:
     }
 
     WorkerPool& preparation_;
+    std::shared_ptr<ResourceManager> resources_;
     fs::path cache_;
     bool offline_;
     bool viewportOnly_;
@@ -1586,6 +1861,8 @@ private:
     bool warnedMesh_{};
     std::size_t preparing_{};
     std::size_t waiting_{};
+    std::optional<std::uint64_t> checkedResourceRelease_;
+    std::optional<ViewRequest> lastRequest_;
     std::vector<ReliefTile> ids_, visible_;
     std::map<ReliefTile, std::shared_ptr<Tile>> tiles_;
     std::vector<std::shared_ptr<Tile>> ordered_;
@@ -1635,9 +1912,10 @@ bool EncReliefSources::add(const Chart& chart) {
 
 ReliefLoader::ReliefLoader(WorkerPool& preparation, fs::path cacheDirectory,
                            bool offline, bool viewportOnly, unsigned prefetchNm,
-                           std::function<void()> wake, ReliefDatumSource datums, ReliefRasterSource rasters)
+                           std::function<void()> wake, ReliefDatumSource datums, ReliefRasterSource rasters,
+                           std::shared_ptr<ResourceManager> resources)
     : impl_(std::make_unique<Impl>(preparation, std::move(cacheDirectory), offline, viewportOnly, prefetchNm,
-                                  std::move(wake), std::move(datums), std::move(rasters))) {}
+                                  std::move(wake), std::move(datums), std::move(rasters), std::move(resources))) {}
 
 ReliefLoader::~ReliefLoader() = default;
 

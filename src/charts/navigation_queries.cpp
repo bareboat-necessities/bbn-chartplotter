@@ -1,0 +1,1127 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "charts/navigation_queries.hpp"
+#include "util/xxhash64.hpp"
+
+#include <geos_c.h>
+#include <ogr_geometry.h>
+
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <limits>
+#include <map>
+#include <numbers>
+#include <numeric>
+#include <ranges>
+#include <stdexcept>
+#include <thread>
+#include <tuple>
+
+namespace chart {
+namespace {
+
+constexpr double radians = std::numbers::pi / 180.0;
+constexpr double earthRadius = 6'371'008.8;
+constexpr double corridorSectionMetres = 50'000;
+constexpr std::size_t maximumSections = 1'024;
+constexpr std::size_t maximumCoverageSources = 256;
+constexpr std::size_t maximumVertices = 16'384;
+constexpr std::size_t maximumProjectedVertices = 262'144;
+
+using Shape = std::unique_ptr<OGRGeometry>;
+
+struct DestroyShape {
+    GEOSContextHandle_t context;
+    void operator()(GEOSGeometry* geometry) const { GEOSGeom_destroy_r(context, geometry); }
+};
+using GeosShape = std::unique_ptr<GEOSGeometry, DestroyShape>;
+
+class Geos {
+public:
+    Geos() : context_(GEOS_init_r()) {
+        if (!context_) throw std::runtime_error("Cannot initialize GEOS");
+    }
+    ~Geos() { GEOS_finish_r(context_); }
+    Geos(const Geos&) = delete;
+    Geos& operator=(const Geos&) = delete;
+
+    operator GEOSContextHandle_t() const { return context_; }
+    GeosShape own(GEOSGeometry* result) const { return GeosShape(result, {context_}); }
+    GeosShape read(const OGRGeometry& geometry) const { return own(geometry.exportToGEOS(context_)); }
+
+private:
+    GEOSContextHandle_t context_;
+};
+
+bool longitudeValid(GeoPoint point) {
+    return std::abs(point.longitude) <= 180 && std::abs(point.latitude) <= 90;
+}
+
+void validate(const NavigationQuery& query) {
+    const auto verticesValid = [](const auto& points) {
+        return points.size() <= maximumVertices && std::ranges::all_of(points, longitudeValid);
+    };
+    if (!verticesValid(query.points)) throw std::invalid_argument("Invalid WGS84 query vertices");
+    std::size_t vertices = query.points.size();
+    for (const auto& hole : query.holes) {
+        if (!verticesValid(hole) || hole.size() < 3 || hole.size() > maximumVertices - vertices) {
+            throw std::invalid_argument("Invalid WGS84 query polygon holes");
+        }
+        vertices += hole.size();
+    }
+    if (query.kind != NavigationQueryKind::polygon && !query.holes.empty()) {
+        throw std::invalid_argument("Holes require a polygon query");
+    }
+    switch (query.kind) {
+    case NavigationQueryKind::point:
+    case NavigationQueryKind::nearest:
+        if (query.points.size() != 1) throw std::invalid_argument("A point query needs one WGS84 position");
+        break;
+    case NavigationQueryKind::polyline:
+    case NavigationQueryKind::corridor:
+        if (query.points.size() < 2) throw std::invalid_argument("A line query needs at least two WGS84 positions");
+        break;
+    case NavigationQueryKind::polygon:
+        if (query.points.size() < 3) throw std::invalid_argument("A polygon query needs at least three vertices");
+        break;
+    }
+    if ((query.kind == NavigationQueryKind::nearest || query.kind == NavigationQueryKind::corridor) &&
+        !(query.radiusMetres > 0 && query.radiusMetres <= 100'000)) {
+        throw std::invalid_argument("Search distance must be positive and at most 100,000 metres");
+    }
+    if (query.limit == 0 || query.limit > 1'000 || query.candidateLimit == 0 || query.candidateLimit > 1'000'000) {
+        throw std::invalid_argument("Navigation query limits are out of range");
+    }
+    if (query.shallowDepthMetres && !std::isfinite(*query.shallowDepthMetres)) {
+        throw std::invalid_argument("Invalid shallow depth threshold");
+    }
+    if (query.kind == NavigationQueryKind::nearest && query.cursor) {
+        throw std::invalid_argument("Nearest queries return a bounded set ordered by distance");
+    }
+}
+
+std::uint64_t navigationScope(const NavigationQuery& query) {
+    Xxh64 hash;
+    const auto add = [&](const auto& value) { hash.add(&value, sizeof(value)); };
+    const auto addScalar = [&](double value) { add(value == 0 ? 0.0 : value); };
+    const auto addPoints = [&](std::span<const GeoPoint> points) {
+        add(points.size());
+        for (const auto point : points) {
+            addScalar(point.longitude);
+            addScalar(point.latitude);
+        }
+    };
+    add(query.kind);
+    addPoints(query.points);
+    add(query.holes.size());
+    for (const auto& hole : query.holes) addPoints(hole);
+    if (query.kind == NavigationQueryKind::nearest || query.kind == NavigationQueryKind::corridor) {
+        addScalar(query.radiusMetres);
+    }
+    add(query.shallowDepthMetres.has_value());
+    if (query.shallowDepthMetres) addScalar(*query.shallowDepthMetres);
+    if (!query.featureClass.empty()) hash.add(query.featureClass.data(), query.featureClass.size());
+    return hash.value();
+}
+
+double alignedLongitude(double longitude, double reference) {
+    return reference + std::remainder(longitude - reference, 360.0);
+}
+
+double canonicalLongitude(double longitude) {
+    return std::remainder(longitude, 360.0);
+}
+
+FeatureQueryExtent wrappedExtent(FeatureQueryExtent extent) {
+    if (extent.east - extent.west >= 360) return {-180, extent.south, 180, extent.north};
+    const auto west = canonicalLongitude(extent.west);
+    const auto east = canonicalLongitude(extent.east);
+    // Intervals including the seam also include the opposite representation.
+    return {west == -180 ? 180 : west, extent.south, east == 180 ? -180 : east, extent.north};
+}
+
+FeatureQueryExtent metricExtent(GeoPoint centre, double distance) {
+    // Conservative spherical envelope for an ellipsoidal distance.
+    const auto angle = distance * 1.01 / earthRadius;
+    const auto south = std::max(-90.0, centre.latitude - angle / radians);
+    const auto north = std::min(90.0, centre.latitude + angle / radians);
+    if (south == -90 || north == 90) return {centre.longitude - 180, south, centre.longitude + 180, north};
+    const auto delta = std::asin(std::sin(angle) / std::cos(centre.latitude * radians)) / radians;
+    return {centre.longitude - delta, south, centre.longitude + delta, north};
+}
+
+bool overlaps(FeatureQueryExtent a, FeatureQueryExtent b) {
+    if (b.north < a.south || b.south > a.north) return false;
+    if (b.east - b.west > 180 || a.east - a.west > 180) return true;
+    const auto shift = 360.0 * std::round((std::midpoint(a.west, a.east) - std::midpoint(b.west, b.east)) / 360.0);
+    return a.west <= b.east + shift && a.east >= b.west + shift;
+}
+
+class SourceProjectionLimit : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+struct MetricEdgeWorkspace {
+    const ResourceManager* resources;
+    std::stop_token stop;
+    double tolerance;
+    ResourceReservation reservation{};
+    std::size_t sourceVertices{};
+    std::size_t added{};
+
+    void countSourceVertices(std::size_t count) {
+        if (count > maximumProjectedVertices - sourceVertices - added) {
+            throw SourceProjectionLimit("Chart edges exceed the metric vertex limit");
+        }
+        sourceVertices += count;
+    }
+
+    void addVertex() {
+        if (sourceVertices + added == maximumProjectedVertices) {
+            throw SourceProjectionLimit("Chart edges exceed the metric vertex limit");
+        }
+        constexpr std::size_t chunk = 32;
+        // The projected curve, GDAL and GEOS can hold the new coordinate
+        // simultaneously. Include vector growth and topology workspace.
+        constexpr auto bytes = chunk * 128;
+        if (resources && added % chunk == 0) {
+            if (added == 0) {
+                auto reserved = resources->tryReserve(ResourceKind::query, bytes, Priority::visibleChart);
+                if (!reserved) throw ResourcePressure("Cannot reserve metric chart edge vertices");
+                reservation = std::move(*reserved);
+            } else if (!reservation.tryGrow(bytes, Priority::visibleChart)) {
+                throw ResourcePressure("Cannot reserve metric chart edge vertices");
+            }
+        }
+        ++added;
+    }
+};
+
+class Projection {
+public:
+    Projection(GeoPoint centre, bool metric) : centre_(centre), metric_(metric) {}
+
+    Point forward(GeoPoint point) const {
+        if (!metric_) return {point.longitude, point.latitude};
+        const auto geodesic = geodesicInverse(centre_, point);
+        const auto bearing = geodesic.initialBearingDegrees * radians;
+        return {geodesic.distanceMetres * std::sin(bearing), geodesic.distanceMetres * std::cos(bearing)};
+    }
+
+    GeoPoint inverse(Point point) const {
+        if (!metric_) return {canonicalLongitude(point.x), point.y};
+        return geodesicDirect(centre_, std::atan2(point.x, point.y) / radians, std::hypot(point.x, point.y));
+    }
+
+    bool metric() const { return metric_; }
+    Projection shifted(double longitude) const {
+        return {{centre_.longitude + longitude, centre_.latitude}, metric_};
+    }
+
+    bool line(OGRSimpleCurve& line, double reference, MetricEdgeWorkspace* edges) const {
+        if (edges && line.getNumPoints() > 1) return metricLine(line, reference, *edges);
+        double previous = reference;
+        for (int i = 0; i < line.getNumPoints(); ++i) {
+            const auto longitude = alignedLongitude(line.getX(i), previous);
+            previous = longitude;
+            const auto projected = forward({longitude, line.getY(i)});
+            line.setPoint(i, projected.x, projected.y);
+        }
+        return true;
+    }
+
+    bool map(OGRGeometry& geometry, MetricEdgeWorkspace* edges = nullptr) const {
+        switch (wkbFlatten(geometry.getGeometryType())) {
+        case wkbPoint: {
+            if (geometry.IsEmpty()) return true;
+            auto* point = geometry.toPoint();
+            const auto projected = forward({alignedLongitude(point->getX(), centre_.longitude), point->getY()});
+            point->setX(projected.x);
+            point->setY(projected.y);
+            return true;
+        }
+        case wkbLineString:
+            return line(*geometry.toLineString(), centre_.longitude, edges);
+        case wkbPolygon: {
+            auto& polygon = *geometry.toPolygon();
+            auto* exterior = polygon.getExteriorRing();
+            if (!exterior || exterior->IsEmpty()) return true;
+            auto reference = alignedLongitude(exterior->getX(0), centre_.longitude);
+            double west = reference, east = reference;
+            for (int i = 1; i < exterior->getNumPoints(); ++i) {
+                reference = alignedLongitude(exterior->getX(i), reference);
+                west = std::min(west, reference);
+                east = std::max(east, reference);
+            }
+            if (!line(*exterior, centre_.longitude, edges)) return false;
+            for (int i = 0; i < polygon.getNumInteriorRings(); ++i) {
+                if (!line(*polygon.getInteriorRing(i), std::midpoint(west, east), edges)) return false;
+            }
+            return true;
+        }
+        case wkbMultiPoint:
+        case wkbMultiLineString:
+        case wkbMultiPolygon:
+        case wkbGeometryCollection:
+            return std::ranges::all_of(*geometry.toGeometryCollection(), [&](auto* part) { return map(*part, edges); });
+        default:
+            return false;
+        }
+    }
+
+private:
+    Point metricVertex(GeoPoint source) const {
+        const auto point = forward(source);
+        // Near the antipode the projection can flip across the entire map.
+        // Such a source geometry cannot safely participate in this predicate.
+        if (!(std::hypot(point.x, point.y) < 19'000'000)) {
+            throw SourceProjectionLimit("Chart edge approaches the local projection singularity");
+        }
+        return point;
+    }
+
+    bool metricLine(OGRSimpleCurve& line, double reference, MetricEdgeWorkspace& edges) const {
+        const auto count = static_cast<std::size_t>(line.getNumPoints());
+        edges.countSourceVertices(count);
+        std::vector<Point> points;
+        points.reserve(count);
+        GeoPoint previous{alignedLongitude(line.getX(0), reference), line.getY(0)};
+        auto projectedPrevious = metricVertex(previous);
+        points.push_back(projectedPrevious);
+        const auto edge = [&](const auto& split, GeoPoint first, Point a, GeoPoint last, Point b,
+                              unsigned depth) -> bool {
+            if (edges.stop.stop_requested()) return false;
+            const GeoPoint middle{std::midpoint(first.longitude, last.longitude),
+                                  std::midpoint(first.latitude, last.latitude)};
+            const auto midpoint = metricVertex(middle);
+            const auto error = std::hypot(midpoint.x - std::midpoint(a.x, b.x), midpoint.y - std::midpoint(a.y, b.y));
+            const auto span = std::max(std::abs(last.longitude - first.longitude),
+                                       std::abs(last.latitude - first.latitude));
+            // Preserve the source longitude/latitude segment. Limiting the
+            // angular step also prevents accepting large intervals solely
+            // because their projected midpoint happens to lie on the chord.
+            if (span <= 0.25 && error <= edges.tolerance) {
+                points.push_back(b);
+                return true;
+            }
+            if (depth == 24) throw SourceProjectionLimit("Chart edge exceeds the metric refinement limit");
+            edges.addVertex();
+            return split(split, first, a, middle, midpoint, depth + 1) &&
+                   split(split, middle, midpoint, last, b, depth + 1);
+        };
+        for (int i = 1; i < line.getNumPoints(); ++i) {
+            const GeoPoint next{alignedLongitude(line.getX(i), previous.longitude), line.getY(i)};
+            const auto projectedNext = metricVertex(next);
+            if (!edge(edge, previous, projectedPrevious, next, projectedNext, 0)) return false;
+            previous = next;
+            projectedPrevious = projectedNext;
+        }
+        line.setNumPoints(static_cast<int>(points.size()));
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            line.setPoint(static_cast<int>(i), points[i].x, points[i].y);
+        }
+        return true;
+    }
+
+    GeoPoint centre_;
+    bool metric_;
+};
+
+struct CoverageGeometry {
+    GeosShape positive;
+    GeosShape negative;
+};
+
+struct QueryPart {
+    Projection projection;
+    FeatureQueryExtent extent;
+    GeosShape predicate;
+    std::map<std::size_t, CoverageGeometry> coverage;
+    std::optional<double> nearestRadius{};
+    double edgeTolerance{};
+};
+
+Shape parseShape(std::span<const std::uint8_t> geometry) {
+    if (geometry.empty()) return {};
+    OGRGeometry* parsed{};
+    if (OGRGeometryFactory::createFromWkb(geometry.data(), nullptr, &parsed, geometry.size(), wkbVariantIso) != OGRERR_NONE) {
+        return {};
+    }
+    Shape result(parsed);
+    if (result->hasCurveGeometry()) result.reset(result->getLinearGeometry());
+    if (result && result->IsEmpty()) return {};
+    return result;
+}
+
+GeosShape projected(const Geos& geos, const QueryPart& part, const OGRGeometry& shape,
+                    MetricEdgeWorkspace* edges = nullptr) {
+    Shape copy(shape.clone());
+    copy->flattenTo2D();
+    if (!part.projection.map(*copy, edges)) return geos.own(nullptr);
+    return geos.read(*copy);
+}
+
+struct ProjectedCopies {
+    ResourceReservation reservation;
+    std::vector<GeosShape> geometry;
+    bool incomplete{};
+};
+
+ProjectedCopies projectedCopies(const Geos& geos, const QueryPart& part, const OGRGeometry& shape,
+                                const ResourceManager* resources, std::stop_token stop) {
+    ProjectedCopies result;
+    auto& copies = result.geometry;
+    if (part.projection.metric()) {
+        MetricEdgeWorkspace edges{resources, stop, part.edgeTolerance};
+        copies.push_back(projected(geos, part, shape, &edges));
+        result.reservation = std::move(edges.reservation);
+        return result;
+    }
+    Shape unwrapped(shape.clone());
+    unwrapped->flattenTo2D();
+    OGREnvelope bounds;
+    if (part.projection.map(*unwrapped)) unwrapped->getEnvelope(&bounds);
+    if (!bounds.IsInit() || !std::isfinite(bounds.MinX) || !std::isfinite(bounds.MaxX) ||
+        bounds.MaxX - bounds.MinX > 360.0) {
+        copies.push_back(geos.own(nullptr));
+        return result;
+    }
+    // The first vertex determines a continuous representation, not which
+    // world copy intersects the query. Test each translated extent that fits.
+    const auto first = std::ceil((part.extent.west - bounds.MaxX) / 360.0);
+    const auto last = std::floor((part.extent.east - bounds.MinX) / 360.0);
+    for (auto world = first; world <= last; ++world) {
+        if (world == 0) {
+            copies.push_back(geos.read(*unwrapped));
+            continue;
+        }
+        Shape translated(shape.clone());
+        translated->flattenTo2D();
+        const auto projection = part.projection.shifted(world * 360.0);
+        copies.push_back(projection.map(*translated) ? geos.read(*translated) : geos.own(nullptr));
+    }
+    return result;
+}
+
+void addLine(OGRSimpleCurve& line, std::span<const GeoPoint> points) {
+    for (const auto point : points) line.addPoint(point.longitude, point.latitude);
+}
+
+QueryPart geographicPart(const Geos& geos, const NavigationQuery& query) {
+    Shape input;
+    auto longitude = query.points.front().longitude;
+    auto west = longitude, east = longitude;
+    for (const auto point : query.points) {
+        longitude = alignedLongitude(point.longitude, longitude);
+        west = std::min(west, longitude);
+        east = std::max(east, longitude);
+    }
+    if (east - west >= 360) throw std::invalid_argument("Query geometry spans a complete longitude wrap");
+    // Keep the first vertex in the world copy used to compute the extent.
+    const GeoPoint centre{query.points.front().longitude, query.points.front().latitude};
+    if (query.kind == NavigationQueryKind::point) {
+        input = std::make_unique<OGRPoint>(centre.longitude, centre.latitude);
+    } else if (query.kind == NavigationQueryKind::polyline) {
+        auto line = std::make_unique<OGRLineString>();
+        addLine(*line, query.points);
+        input = std::move(line);
+    } else {
+        auto polygon = std::make_unique<OGRPolygon>();
+        OGRLinearRing exterior;
+        addLine(exterior, query.points);
+        exterior.closeRings();
+        polygon->addRing(&exterior);
+        for (const auto& points : query.holes) {
+            OGRLinearRing hole;
+            addLine(hole, points);
+            hole.closeRings();
+            polygon->addRing(&hole);
+        }
+        input = std::move(polygon);
+    }
+    QueryPart part{Projection(centre, false), {}, geos.own(nullptr), {}};
+    if (!part.projection.map(*input)) throw std::invalid_argument("Unsupported WGS84 query geometry");
+    OGREnvelope bounds;
+    input->getEnvelope(&bounds);
+    part.extent = {bounds.MinX, bounds.MinY, bounds.MaxX, bounds.MaxY};
+    // Align candidate polygons with the whole query envelope, including long
+    // continuous-world lines whose first vertex is near an envelope edge.
+    part.projection = Projection({std::midpoint(bounds.MinX, bounds.MaxX), centre.latitude}, false);
+    part.predicate = geos.read(*input);
+    if (!part.predicate || GEOSisValid_r(geos, part.predicate.get()) != 1) {
+        throw std::invalid_argument("Invalid WGS84 query geometry");
+    }
+    return part;
+}
+
+void addMetricPart(const Geos& geos, std::vector<QueryPart>& parts, GeoPoint centre,
+    GeoPoint first, GeoPoint last, double halfLength, double radius, bool nearest) {
+    if (parts.size() >= maximumSections) throw std::invalid_argument("Route exceeds the query section limit");
+    QueryPart part{Projection(centre, true), metricExtent(centre, halfLength + radius),
+                   geos.own(nullptr), {}};
+    if (nearest) part.nearestRadius = radius;
+    part.edgeTolerance = std::clamp(radius * 0.01, 0.0001, 0.10);
+    GeosShape axis = geos.own(nullptr);
+    if (nearest || first == last) {
+        axis = geos.own(GEOSGeom_createPointFromXY_r(geos, 0, 0));
+    } else {
+        const auto a = part.projection.forward(first);
+        const auto b = part.projection.forward(last);
+        OGRLineString line;
+        line.addPoint(a.x, a.y);
+        line.addPoint(b.x, b.y);
+        axis = geos.read(line);
+    }
+    if (!axis) throw std::runtime_error("Cannot construct route segment");
+    part.predicate = geos.own(GEOSBuffer_r(geos, axis.get(), radius, 48));
+    if (!part.predicate) throw std::runtime_error("Cannot construct geographic search corridor");
+    parts.push_back(std::move(part));
+}
+
+std::vector<QueryPart> queryParts(const Geos& geos, const NavigationQuery& query,
+                                  ResourceReservation& working, std::stop_token stop) {
+    std::vector<QueryPart> parts;
+    if (query.kind == NavigationQueryKind::nearest) {
+        addMetricPart(geos, parts, query.points.front(), query.points.front(), query.points.front(),
+                      0, query.radiusMetres, true);
+    } else if (query.kind != NavigationQueryKind::corridor) {
+        parts.push_back(geographicPart(geos, query));
+    } else {
+        double previousLongitude = query.points.front().longitude;
+        for (std::size_t i = 1; i < query.points.size() && !stop.stop_requested(); ++i) {
+            const auto from = query.points[i - 1];
+            const auto to = query.points[i];
+            const auto leg = geodesicInverse(from, to);
+            const auto sections = std::max(1u, static_cast<unsigned>(std::ceil(leg.distanceMetres / corridorSectionMetres)));
+            const auto length = leg.distanceMetres / sections;
+            auto first = from;
+            for (unsigned section = 0; section < sections && !stop.stop_requested(); ++section) {
+                if (!working.tryGrow(16U << 10, Priority::visibleChart)) {
+                    throw ResourcePressure("Cannot reserve route corridor geometry");
+                }
+                const auto midpoint = geodesicDirect(from, leg.initialBearingDegrees, (section + 0.5) * length);
+                const auto last = section + 1 == sections ? to :
+                    geodesicDirect(from, leg.initialBearingDegrees, (section + 1) * length);
+                auto centre = midpoint;
+                centre.longitude = alignedLongitude(midpoint.longitude, previousLongitude);
+                previousLongitude = centre.longitude;
+                addMetricPart(geos, parts, centre, first, last, length / 2, query.radiusMetres, false);
+                first = last;
+            }
+        }
+    }
+    return parts;
+}
+
+FeatureQueryExtent combinedExtent(const std::vector<QueryPart>& parts) {
+    auto extent = parts.front().extent;
+    for (const auto& part : parts) {
+        extent.west = std::min(extent.west, part.extent.west);
+        extent.east = std::max(extent.east, part.extent.east);
+        extent.south = std::min(extent.south, part.extent.south);
+        extent.north = std::max(extent.north, part.extent.north);
+    }
+    return wrappedExtent(extent);
+}
+
+void issue(NavigationQueryResult& result, NavigationQueryIssue issue) {
+    if (std::ranges::find(result.issues, issue) == result.issues.end()) result.issues.push_back(issue);
+}
+
+ProjectedCopies checkProjection(const Geos& geos, const QueryPart& part, const OGRGeometry& shape,
+                                const ResourceManager* resources, NavigationQueryResult& result,
+                                std::stop_token stop) {
+    try {
+        return projectedCopies(geos, part, shape, resources, stop);
+    } catch (const SourceProjectionLimit&) {
+        issue(result, NavigationQueryIssue::metricProjectionLimit);
+    } catch (const ResourcePressure&) {
+        issue(result, NavigationQueryIssue::resourcePressure);
+    } catch (const std::invalid_argument&) {
+        issue(result, NavigationQueryIssue::invalidGeometry);
+    }
+    return {{}, {}, true};
+}
+
+const FeatureAttribute* firstAttribute(const ChartFeature& record,
+    std::initializer_list<std::string_view> codes) {
+    for (const auto code : codes) {
+        for (const auto* attributes : {&record.sourceAttributes, &record.attributes}) {
+            const auto match = std::ranges::find(*attributes, code, &FeatureAttribute::code);
+            if (match != attributes->end() && !std::holds_alternative<std::monostate>(match->value)) return &*match;
+        }
+    }
+    return nullptr;
+}
+
+std::optional<double> number(const FeatureAttribute* attribute) {
+    if (!attribute) return {};
+    if (const auto* value = std::get_if<double>(&attribute->value); value && std::isfinite(*value)) return *value;
+    if (const auto* value = std::get_if<std::int64_t>(&attribute->value)) return static_cast<double>(*value);
+    if (const auto* text = std::get_if<std::string>(&attribute->value)) {
+        double value{};
+        const auto parsed = std::from_chars(text->data(), text->data() + text->size(), value);
+        if (parsed.ec == std::errc{} && parsed.ptr == text->data() + text->size() && std::isfinite(value)) return value;
+    }
+    return {};
+}
+
+bool hasType(const FeatureSearchResult& feature, std::initializer_list<std::string_view> types) {
+    return std::ranges::any_of(types, [&](auto type) { return type == feature.type || type == feature.sourceType; });
+}
+
+bool routeRelevant(const FeatureSearchResult& f) {
+    return hasType(f, {
+        "LNDARE", "LandArea", "DEPARE", "DepthArea", "DRGARE", "DredgedArea", "DEPCNT", "DepthContour",
+        "SOUNDG", "Sounding", "UWTROC", "UnderwaterAwashRock", "WRECKS", "Wreck", "OBSTRN", "Obstruction",
+        "UNSARE", "UnsurveyedArea", "CTNARE", "CautionArea", "RESARE", "RestrictedArea", "RestrictedAreaNavigational",
+        "PRCARE", "PrecautionaryArea", "MIPARE", "MilitaryPracticeArea", "FSHZNE", "FisheryZone",
+        "TSEZNE", "TrafficSeparationZone", "TSSBND", "TrafficSeparationSchemeBoundary",
+        "TSSCRS", "TrafficSeparationSchemeCrossing", "TSSLPT", "TrafficSeparationSchemeLanePart",
+        "TSSRON", "TrafficSeparationSchemeRoundabout", "TSELNE", "TrafficSeparationLine",
+        "FAIRWY", "Fairway", "NAVLNE", "NavigationLine", "ISTZNE", "InshoreTrafficZone",
+        "BRIDGE", "Bridge", "BridgeArea", "CBLOHD", "CableOverhead", "PYLONS", "PylonBridgeSupport",
+        "PIPOHD", "PipelineOverhead", "CONVYR", "Conveyor", "RUNWAY", "Runway", "DRYDOC", "DryDock",
+        "ACHARE", "AnchorageArea", "ACHBRT", "AnchorBerth", "SBDARE", "SeabedArea",
+        "M_QUAL", "QualityOfBathymetricData", "M_ACCY", "QualityOfSurvey", "QualityOfNonBathymetricData",
+        "M_SDAT", "SoundingDatum", "M_VDAT", "VerticalDatum", "M_COVR", "DataCoverage"
+    });
+}
+
+bool bathymetricDanger(const FeatureSearchResult& f) {
+    return hasType(f, {"UWTROC", "UnderwaterAwashRock", "WRECKS", "Wreck", "OBSTRN", "Obstruction"});
+}
+
+template<typename Predicate>
+bool encodedWith(const FeatureAttribute* attribute, const Predicate& predicate) {
+    if (!attribute) return false;
+    if (const auto* codes = std::get_if<std::vector<std::int64_t>>(&attribute->value)) {
+        return std::ranges::any_of(*codes, predicate);
+    }
+    if (const auto* code = std::get_if<std::int64_t>(&attribute->value)) return predicate(*code);
+    // GDAL returns S-57 list fields as either a list or comma-separated text.
+    if (const auto* raw = std::get_if<std::string>(&attribute->value)) {
+        std::string_view remaining(*raw);
+        while (!remaining.empty()) {
+            const auto comma = remaining.find(',');
+            auto token = remaining.substr(0, comma);
+            while (token.starts_with(' ')) token.remove_prefix(1);
+            while (token.ends_with(' ')) token.remove_suffix(1);
+            std::int64_t code{};
+            const auto parsed = std::from_chars(token.data(), token.data() + token.size(), code);
+            if (parsed.ec == std::errc{} && parsed.ptr == token.data() + token.size() && predicate(code)) return true;
+            if (comma == std::string_view::npos) break;
+            remaining.remove_prefix(comma + 1);
+        }
+    }
+    return false;
+}
+
+bool restrictionIncludesProhibition(const FeatureAttribute* restrictions) {
+    return encodedWith(restrictions, [](std::int64_t code) {
+        switch (code) {
+        case 1:  // Anchoring prohibited.
+        case 3:  // Fishing prohibited.
+        case 5:  // Trawling prohibited.
+        case 7:  // Entry prohibited.
+        case 9:  // Dredging prohibited.
+        case 11: // Diving prohibited.
+        case 13: // No wake.
+        case 14: // Area to be avoided.
+        case 16: // Discharging prohibited.
+        case 18: // Industrial or mineral exploration prohibited.
+        case 20: // Drilling prohibited.
+        case 23: // Cargo transhipment prohibited.
+            return true;
+        default:
+            return false;
+        }
+    });
+}
+
+void classify(const NavigationQuery& query, NavigationMatch& match) {
+    using enum NavigationFeatureRole;
+    const auto& feature = match.feature;
+    const auto& record = match.record;
+    const auto* restrictions = firstAttribute(record, {"RESTRN", "restriction"});
+    if (hasType(feature, {"LNDARE", "LandArea"})) match.roles.push_back(land);
+    if (bathymetricDanger(feature)) match.roles.push_back(underwaterDanger);
+    if (restrictions || hasType(feature, {"RESARE", "RestrictedArea", "RestrictedAreaNavigational", "CTNARE", "CautionArea"})) {
+        match.roles.push_back(restrictedArea);
+    }
+    if (restrictionIncludesProhibition(restrictions)) match.roles.push_back(prohibitedArea);
+    if (hasType(feature, {"ACHARE", "AnchorageArea", "ACHBRT", "AnchorBerth"})) match.roles.push_back(anchorage);
+    if (hasType(feature, {"BRIDGE", "Bridge", "BridgeArea", "CBLOHD", "CableOverhead", "PIPOHD", "PipelineOverhead"})) {
+        match.roles.push_back(overhead);
+    }
+    if (hasType(feature, {"TSEZNE", "TSSBND", "TSSCRS", "TSSLPT", "TSSRON", "TSELNE",
+        "TrafficSeparationZone", "TrafficSeparationLine", "TrafficSeparationSchemeBoundary",
+        "TrafficSeparationSchemeCrossing", "TrafficSeparationSchemeLanePart", "TrafficSeparationSchemeRoundabout"})) {
+        match.roles.push_back(trafficSeparation);
+    }
+    if (hasType(feature, {"M_SDAT", "SoundingDatum", "M_VDAT", "VerticalDatum"})) match.roles.push_back(datum);
+    if (hasType(feature, {"M_QUAL", "QualityOfBathymetricData", "M_ACCY", "QualityOfSurvey",
+                         "QualityOfNonBathymetricData", "UNSARE", "UnsurveyedArea"})) match.roles.push_back(quality);
+    const auto waterLevel = number(firstAttribute(record, {"WATLEV", "waterLevelEffect"}));
+    bool drying = waterLevel && (*waterLevel == 4 || *waterLevel == 5);
+    for (const auto& observation : match.chartedValues) {
+        if (observation.kind == ChartedValueKind::depthAreaLimits) {
+            match.roles.push_back(depthArea);
+            drying |= observation.value && *observation.value < 0;
+            if (query.shallowDepthMetres && observation.value && observation.units == "m" &&
+                *observation.value < *query.shallowDepthMetres) match.roles.push_back(shallowDepthArea);
+        }
+    }
+    if (drying) match.roles.push_back(dryingArea);
+    if (match.roles.empty()) match.roles.push_back(other);
+}
+
+bool matchesPoint(const Geos& geos, const QueryPart& part, GeoPoint point) {
+    if (!overlaps(part.extent, {point.longitude, point.latitude, point.longitude, point.latitude})) return false;
+    if (part.nearestRadius) {
+        const auto projected = part.projection.forward(point);
+        return std::hypot(projected.x, projected.y) <= *part.nearestRadius;
+    }
+    auto chartPoint = OGRPoint(point.longitude, point.latitude);
+    const auto position = projected(geos, part, chartPoint);
+    return position && GEOSIntersects_r(geos, part.predicate.get(), position.get()) == 1;
+}
+
+void appendSoundings(const Geos& geos, const std::vector<QueryPart>& parts, const OGRGeometry& geometry,
+    const DatasetMetadata& meta, std::vector<ChartedValue>& values) {
+    switch (wkbFlatten(geometry.getGeometryType())) {
+    case wkbPoint: {
+        const auto& point = *geometry.toPoint();
+        const GeoPoint position{point.getX(), point.getY()};
+        if (std::ranges::none_of(parts, [&](const auto& part) { return matchesPoint(geos, part, position); })) return;
+        const auto known = point.Is3D() && std::isfinite(point.getZ());
+        values.push_back({known ? ChartedValueKind::sounding : ChartedValueKind::unknownDepth,
+            known ? std::optional{point.getZ()} : std::nullopt, {}, position, meta.depthDatum, meta.depthUnits, "Z"});
+        break;
+    }
+    case wkbMultiPoint:
+    case wkbGeometryCollection:
+        for (const auto* part : *geometry.toGeometryCollection()) appendSoundings(geos, parts, *part, meta, values);
+        break;
+    default:
+        break;
+    }
+}
+
+void observations(const Geos& geos, const std::vector<QueryPart>& parts, const OGRGeometry& geometry,
+                  NavigationMatch& match, NavigationQueryResult& result) {
+    const auto& meta = match.dataset.metadata;
+    const auto& feature = match.feature;
+    const auto& record = match.record;
+    const auto* quality = firstAttribute(record, {"QUASOU", "qualityOfVerticalMeasurement"});
+    const auto sourceDepthUncertain = encodedWith(quality, [](auto code) {
+        return code == 2 || code == 3 || code == 4 || code == 7 || code == 9;
+    });
+    auto& values = match.chartedValues;
+    const bool isSounding = hasType(feature, {"SOUNDG", "Sounding"});
+    const auto* soundingDatum = isSounding ? firstAttribute(record, {"sourceVerticalCrs", "VERDAT", "verticalDatum"})
+                                           : firstAttribute(record, {"VERDAT", "verticalDatum"});
+    const auto depthDatum = soundingDatum ? attributeText(soundingDatum->value) : meta.depthDatum;
+    const auto clearanceDatum = soundingDatum ? attributeText(soundingDatum->value) : meta.elevationDatum;
+    if (isSounding) {
+        appendSoundings(geos, parts, geometry, meta, values);
+        for (auto& value : values) value.datum = depthDatum;
+        if (values.empty()) values.push_back({ChartedValueKind::unknownDepth, {}, {}, {}, depthDatum, meta.depthUnits, "Z"});
+    } else if (hasType(feature, {"DEPARE", "DepthArea", "DRGARE", "DredgedArea"})) {
+        const auto* lower = firstAttribute(record, {"DRVAL1", "depthRangeMinimumValue"});
+        const auto* upper = firstAttribute(record, {"DRVAL2", "depthRangeMaximumValue"});
+        values.push_back({ChartedValueKind::depthAreaLimits, number(lower), number(upper), {},
+            depthDatum, meta.depthUnits, lower ? lower->code : "DRVAL1"});
+    } else if (hasType(feature, {"DEPCNT", "DepthContour"})) {
+        const auto* source = firstAttribute(record, {"VALDCO", "valueOfDepthContour"});
+        values.push_back({ChartedValueKind::depthContour, number(source), {}, {},
+            depthDatum, meta.depthUnits, source ? source->code : "VALDCO"});
+    } else if (bathymetricDanger(feature)) {
+        const auto* source = firstAttribute(record, {"VALSOU", "valueOfSounding"});
+        const auto depth = number(source);
+        auto kind = ChartedValueKind::unknownDepth;
+        if (depth) {
+            if (encodedWith(quality, [](auto code) { return code == 7; })) {
+                kind = ChartedValueKind::clearanceAtUnknownLeastDepth;
+            } else if (encodedWith(quality, [](auto code) { return code == 1 || code == 6; }) &&
+                       !sourceDepthUncertain) {
+                kind = ChartedValueKind::leastDepth;
+            } else {
+                kind = ChartedValueKind::reportedDepth;
+            }
+        }
+        values.push_back({kind, depth, {}, {}, depthDatum, meta.depthUnits, source ? source->code : "VALSOU"});
+    }
+    for (const auto& codes : {
+        std::pair{"VERCLR", "verticalClearanceFixed.verticalClearanceValue"},
+        std::pair{"VERCOP", "verticalClearanceOpen.verticalClearanceValue"},
+        std::pair{"VERCCL", "verticalClearanceClosed.verticalClearanceValue"},
+        std::pair{"VERCSA", "verticalClearanceSafe.verticalClearanceValue"}}) {
+        if (const auto* source = firstAttribute(record, {codes.first, codes.second})) {
+            values.push_back({ChartedValueKind::verticalClearance, number(source), {}, {},
+                clearanceDatum, meta.elevationUnits, source->code});
+        }
+    }
+    if (values.empty() && hasType(feature, {"BRIDGE", "Bridge", "CBLOHD", "CableOverhead", "PIPOHD", "PipelineOverhead"})) {
+        values.push_back({ChartedValueKind::verticalClearance, {}, {}, {}, clearanceDatum, meta.elevationUnits, {}});
+    }
+    for (auto& value : values) {
+        value.datumIsDatasetDefault = !soundingDatum && !value.datum.empty();
+        value.uncertain = sourceDepthUncertain || !value.value || value.datum.empty() || value.datum == "0" ||
+            value.units.empty();
+    }
+    if (!match.dataset.recordCount) issue(result, NavigationQueryIssue::incompleteModel);
+    if (std::ranges::any_of(values, [](const auto& value) {
+            return value.uncertain ||
+                (value.kind == ChartedValueKind::depthAreaLimits && !value.upperValue);
+        }) || std::ranges::any_of(match.links, [](const auto& link) { return link.resolution != LinkResolution::resolved; }) ||
+        hasType(feature, {"UNSARE", "UnsurveyedArea"})) {
+        issue(result, NavigationQueryIssue::incompleteAttributes);
+    }
+}
+
+std::optional<GeoPoint> geoPoint(const Geos& geos, const Projection& projection, const GEOSGeometry* point) {
+    double x{}, y{};
+    if (!point || !GEOSGeomGetX_r(geos, point, &x) || !GEOSGeomGetY_r(geos, point, &y)) return {};
+    return projection.inverse({x, y});
+}
+
+GeosShape combine(const Geos& geos, GeosShape previous, const GEOSGeometry* next) {
+    return previous ? geos.own(GEOSUnion_r(geos, previous.get(), next))
+                    : geos.own(GEOSGeom_clone_r(geos, next));
+}
+
+void addCoverage(const Geos& geos, std::vector<QueryPart>& parts, const IndexedFeature& candidate,
+                 NavigationQueryResult& result, ResourceReservation& working, const ResourceManager* resources,
+                 std::stop_token stop) {
+    const auto shape = parseShape(candidate.geometry);
+    if (!shape) {
+        issue(result, NavigationQueryIssue::uncertainCoverage);
+        return;
+    }
+    auto details = candidate.details();
+    if (!details.dataset.recordCount) {
+        issue(result, NavigationQueryIssue::uncertainCoverage);
+        return;
+    }
+    bool exclusion = false;
+    if (candidate.summary.sourceType == "M_COVR") {
+        const auto* source = firstAttribute(details.record, {"CATCOV", "categoryOfCoverage"});
+        const auto category = number(source);
+        if (!category || (*category != 1 && *category != 2)) {
+            issue(result, NavigationQueryIssue::uncertainCoverage);
+            return;
+        }
+        exclusion = *category == 2;
+    }
+    const auto source = std::ranges::find(result.coverageSources, details.dataset.version, &StoredDatasetMetadata::version);
+    auto index = static_cast<std::size_t>(source - result.coverageSources.begin());
+    for (auto& part : parts) {
+        if (stop.stop_requested()) return;
+        if (candidate.summary.extent && !overlaps(part.extent, *candidate.summary.extent)) continue;
+        const auto projected = checkProjection(geos, part, *shape, resources, result, stop);
+        if (stop.stop_requested()) return;
+        if (projected.incomplete) issue(result, NavigationQueryIssue::uncertainCoverage);
+        for (const auto& polygon : projected.geometry) {
+            if (!polygon || GEOSisValid_r(geos, polygon.get()) != 1) {
+                issue(result, NavigationQueryIssue::uncertainCoverage);
+                continue;
+            }
+            const auto intersects = GEOSIntersects_r(geos, part.predicate.get(), polygon.get());
+            if (intersects == 2) issue(result, NavigationQueryIssue::uncertainCoverage);
+            if (intersects != 1) continue;
+            if (index >= maximumCoverageSources) {
+                issue(result, NavigationQueryIssue::uncertainCoverage);
+                return;
+            }
+            if (index == result.coverageSources.size()) result.coverageSources.push_back(std::move(details.dataset));
+            auto [it, _] = part.coverage.try_emplace(index,
+                CoverageGeometry{geos.own(nullptr), geos.own(nullptr)});
+            auto& selected = exclusion ? it->second.negative : it->second.positive;
+            auto clipped = geos.own(GEOSIntersection_r(geos, part.predicate.get(), polygon.get()));
+            if (clipped) {
+                const auto coordinates = GEOSGetNumCoordinates_r(geos, clipped.get());
+                if (coordinates >= 0 && working.tryGrow(static_cast<std::size_t>(coordinates) * 96 + 512, Priority::visibleChart)) {
+                    selected = combine(geos, std::move(selected), clipped.get());
+                } else {
+                    issue(result, NavigationQueryIssue::resourcePressure);
+                    issue(result, NavigationQueryIssue::uncertainCoverage);
+                    continue;
+                }
+            }
+            if (!clipped || !selected) issue(result, NavigationQueryIssue::uncertainCoverage);
+        }
+    }
+}
+
+void finishCoverage(const Geos& geos, const std::vector<QueryPart>& parts, NavigationQueryResult& result,
+                    std::stop_token stop) {
+    bool gap = false, covered = false;
+    std::vector<bool> sourceCovered(result.coverageSources.size());
+    for (const auto& part : parts) {
+        if (stop.stop_requested()) return;
+        auto available = geos.own(nullptr);
+        for (const auto& [index, shapes] : part.coverage) {
+            if (stop.stop_requested()) return;
+            if (!shapes.positive) continue;
+            auto effective = shapes.negative
+                ? geos.own(GEOSDifference_r(geos, shapes.positive.get(), shapes.negative.get()))
+                : geos.own(GEOSGeom_clone_r(geos, shapes.positive.get()));
+            if (!effective) {
+                issue(result, NavigationQueryIssue::uncertainCoverage);
+                continue;
+            }
+            if (GEOSisEmpty_r(geos, effective.get()) == 1) continue;
+            sourceCovered[index] = true;
+            available = combine(geos, std::move(available), effective.get());
+            if (!available) issue(result, NavigationQueryIssue::uncertainCoverage);
+        }
+        covered |= available && GEOSisEmpty_r(geos, available.get()) == 0;
+        const auto missing = available
+            ? geos.own(GEOSDifference_r(geos, part.predicate.get(), available.get()))
+            : geos.own(GEOSGeom_clone_r(geos, part.predicate.get()));
+        if (!missing) {
+            issue(result, NavigationQueryIssue::uncertainCoverage);
+            continue;
+        }
+        if (GEOSisEmpty_r(geos, missing.get()) == 1) continue;
+        gap = true;
+        const auto point = geos.own(GEOSPointOnSurface_r(geos, missing.get()));
+        if (const auto position = geoPoint(geos, part.projection, point.get())) result.coverageGaps.push_back(*position);
+    }
+    for (auto index = result.coverageSources.size(); index > 0; --index) {
+        if (!sourceCovered[index - 1]) result.coverageSources.erase(result.coverageSources.begin() + index - 1);
+    }
+    std::ranges::sort(result.coverageSources, [](const auto& a, const auto& b) {
+        const auto rank = [](const auto& source) {
+            const auto& metadata = source.metadata;
+            return std::tuple{metadata.compilationScale ? metadata.compilationScale : std::numeric_limits<unsigned>::max(),
+                              -static_cast<std::int64_t>(metadata.usageBand), metadata.cell,
+                              source.version.source, source.version.member};
+        };
+        return rank(a) < rank(b);
+    });
+    if (gap) issue(result, NavigationQueryIssue::coverageGap);
+    if (std::ranges::find(result.issues, NavigationQueryIssue::uncertainCoverage) == result.issues.end()) {
+        result.coverage = gap ? (covered ? NavigationCoverageStatus::partial : NavigationCoverageStatus::uncovered)
+                              : NavigationCoverageStatus::covered;
+    }
+}
+
+auto nearestRank(const std::optional<double>& distance, const FeatureSearchResult& feature) {
+    return std::tie(distance, feature.source, feature.member, feature.sourceId);
+}
+
+bool closer(const NavigationMatch& a, const NavigationMatch& b) {
+    return nearestRank(a.distanceMetres, a.feature) < nearestRank(b.distanceMetres, b.feature);
+}
+
+} // namespace
+
+NavigationQueryResult queryNavigation(const FeatureStore& store, const NavigationQuery& query, std::stop_token stop) {
+    validate(query);
+    NavigationQueryResult result;
+    if (stop.stop_requested()) {
+        issue(result, NavigationQueryIssue::cancelled);
+        return result;
+    }
+    if (query.cursor && query.cursor->navigationScope != navigationScope(query)) {
+        issue(result, NavigationQueryIssue::cursorScopeMismatch);
+        return result;
+    }
+    ResourceReservation working;
+    if (query.resources) {
+        const auto estimate = (64U << 10) + query.points.size() * 128;
+        auto reserved = query.resources->tryReserve(ResourceKind::query, estimate, Priority::visibleChart);
+        if (!reserved) {
+            issue(result, NavigationQueryIssue::resourcePressure);
+            return result;
+        }
+        working = std::move(*reserved);
+    }
+    const Geos geos;
+    std::vector<QueryPart> parts;
+    try {
+        parts = queryParts(geos, query, working, stop);
+    } catch (const ResourcePressure&) {
+        issue(result, NavigationQueryIssue::resourcePressure);
+        return result;
+    }
+    if (stop.stop_requested()) {
+        issue(result, NavigationQueryIssue::cancelled);
+        return result;
+    }
+    const auto reserve = [&](std::size_t bytes) -> std::optional<ResourceReservation> {
+        if (!query.resources) return ResourceReservation{};
+        auto reservation = query.resources->tryReserve(ResourceKind::query, bytes, Priority::visibleChart);
+        if (!reservation) issue(result, NavigationQueryIssue::resourcePressure);
+        return reservation;
+    };
+    // GEOS and OGR geometry, WKB, transient SQLite values and overlay
+    // topology can coexist while a predicate runs. WKB size is a lower
+    // bound for those allocations and the estimate includes that overlap.
+    const auto candidateMemory = [&](const IndexedFeature& candidate) {
+        return reserve(candidate.geometry.size() * 16 + (16U << 10));
+    };
+    const auto nearest = query.kind == NavigationQueryKind::nearest;
+    const auto scan = store.visitSpatialCandidates(combinedExtent(parts), query.featureClass, query.cursor,
+        query.candidateLimit, [&](const auto& candidate) {
+            const auto memory = candidateMemory(candidate);
+            if (memory) addCoverage(geos, parts, candidate, result, working, query.resources.get(), stop);
+            else issue(result, NavigationQueryIssue::uncertainCoverage);
+        }, [&](const IndexedFeature& candidate) {
+            const auto memory = candidateMemory(candidate);
+            if (!memory) return false;
+            const auto& summary = candidate.summary;
+            const auto shape = parseShape(candidate.geometry);
+            if (!shape) {
+                issue(result, NavigationQueryIssue::invalidGeometry);
+                return true;
+            }
+            auto distance = std::optional<double>{};
+            auto position = std::optional<GeoPoint>{};
+            bool matched = false;
+            for (const auto& part : parts) {
+                if (stop.stop_requested()) return false;
+                if (summary.extent && !overlaps(part.extent, *summary.extent)) continue;
+                const auto projected = checkProjection(geos, part, *shape, query.resources.get(), result, stop);
+                if (stop.stop_requested()) return false;
+                for (const auto& geometry : projected.geometry) {
+                    if (!geometry || GEOSisValid_r(geos, geometry.get()) != 1) {
+                        issue(result, NavigationQueryIssue::invalidGeometry);
+                        continue;
+                    }
+                    if (nearest) {
+                        const auto origin = geos.own(GEOSGeom_createPointFromXY_r(geos, 0, 0));
+                        double metres{}, x{}, y{};
+                        if (!origin || !GEOSDistance_r(geos, origin.get(), geometry.get(), &metres)) {
+                            issue(result, NavigationQueryIssue::invalidGeometry);
+                            continue;
+                        }
+                        if (metres > query.radiusMetres) continue;
+                        auto* points = GEOSNearestPoints_r(geos, origin.get(), geometry.get());
+                        if (points && GEOSCoordSeq_getXY_r(geos, points, 1, &x, &y)) {
+                            position = part.projection.inverse({x, y});
+                        }
+                        if (points) GEOSCoordSeq_destroy_r(geos, points);
+                        if (!position) {
+                            issue(result, NavigationQueryIssue::invalidGeometry);
+                            continue;
+                        }
+                        distance = metres;
+                        matched = true;
+                        break;
+                    }
+                    const auto intersection = GEOSIntersects_r(geos, part.predicate.get(), geometry.get());
+                    if (intersection == 1) {
+                        matched = true;
+                        break;
+                    }
+                    if (intersection == 2) issue(result, NavigationQueryIssue::invalidGeometry);
+                }
+                if (matched) break;
+            }
+            if (!matched) return true;
+            if (query.kind == NavigationQueryKind::corridor && query.featureClass.empty() && !routeRelevant(summary)) {
+                const auto details = candidate.details();
+                if (!firstAttribute(details.record, {"RESTRN", "restriction", "WATLEV", "waterLevelEffect"})) return true;
+            }
+            if (!nearest && result.matches.size() == query.limit) {
+                issue(result, NavigationQueryIssue::resultLimit);
+                return false;
+            }
+            const bool replaceNearest = nearest && result.matches.size() == query.limit;
+            if (replaceNearest) {
+                issue(result, NavigationQueryIssue::resultLimit);
+                const auto& worst = result.matches.front();
+                if (nearestRank(distance, summary) >= nearestRank(worst.distanceMetres, worst.feature)) return true;
+            }
+            auto details = candidate.details();
+            const auto typedRecords = details.record.attributes.size() + details.record.sourceAttributes.size() +
+                details.dataset.metadata.sourceAttributes.size() + details.links.size();
+            auto retained = reserve(candidate.geometry.size() * 2 + typedRecords * 256 + (4U << 10));
+            if (!retained) return false;
+            NavigationMatch match{summary, std::move(details.dataset), std::move(details.record),
+                                  std::move(details.links), {}, {}, position, distance, std::move(*retained)};
+            observations(geos, parts, *shape, match, result);
+            classify(query, match);
+            if (!nearest) {
+                result.matches.push_back(std::move(match));
+                return true;
+            }
+            if (replaceNearest) {
+                std::ranges::pop_heap(result.matches, closer);
+                result.matches.pop_back();
+            }
+            result.matches.push_back(std::move(match));
+            std::ranges::push_heap(result.matches, closer);
+            return true;
+        }, stop);
+    if (scan.cancelled || stop.stop_requested()) issue(result, NavigationQueryIssue::cancelled);
+    if (scan.candidateLimit) issue(result, NavigationQueryIssue::candidateLimit);
+    if (scan.coverageCandidateLimit) issue(result, NavigationQueryIssue::coverageCandidateLimit);
+    if (scan.catalogueChanged) issue(result, NavigationQueryIssue::catalogueChanged);
+    if (scan.cursorScopeMismatch) issue(result, NavigationQueryIssue::cursorScopeMismatch);
+    if (nearest) std::ranges::sort_heap(result.matches, closer);
+    else if (scan.next) {
+        result.next = scan.next;
+        result.next->navigationScope = query.cursor ? query.cursor->navigationScope : navigationScope(query);
+    }
+    bool haveDepth = false, missingDepth = false;
+    for (const auto& match : result.matches) {
+        for (const auto& observation : match.chartedValues) {
+            if (observation.kind == ChartedValueKind::verticalClearance) continue;
+            haveDepth |= observation.value.has_value();
+            missingDepth |= observation.uncertain ||
+                (observation.kind == ChartedValueKind::depthAreaLimits && !observation.upperValue);
+        }
+    }
+    if (haveDepth) result.depth = missingDepth ? NavigationDepthStatus::incomplete : NavigationDepthStatus::chartedValues;
+    if (scan.coverageCandidateLimit || scan.catalogueChanged || scan.cursorScopeMismatch || scan.cancelled) {
+        issue(result, NavigationQueryIssue::uncertainCoverage);
+    }
+    if (!scan.catalogueChanged && !scan.cursorScopeMismatch && !scan.cancelled && !stop.stop_requested()) {
+        finishCoverage(geos, parts, result, stop);
+    }
+    if (stop.stop_requested()) {
+        issue(result, NavigationQueryIssue::cancelled);
+        result.next.reset();
+        result.coverage = NavigationCoverageStatus::unknown;
+    }
+    return result;
+}
+
+std::future<NavigationQueryResult> queryNavigationAsync(
+    std::shared_ptr<const FeatureStore> store, NavigationQuery query, std::stop_token stop) {
+    if (!store) throw std::invalid_argument("Navigation query requires a feature store");
+    const auto immediate = [](NavigationQueryIssue reason) {
+        NavigationQueryResult result;
+        issue(result, reason);
+        std::promise<NavigationQueryResult> complete;
+        complete.set_value(std::move(result));
+        return complete.get_future();
+    };
+    if (stop.stop_requested()) return immediate(NavigationQueryIssue::cancelled);
+    struct Executor {
+        Scheduler scheduler{1};
+        std::jthread worker{[this](std::stop_token token) { scheduler.work(token); }};
+        ~Executor() { scheduler.close(); }
+    };
+    static Executor executor;
+    auto job = std::make_shared<std::packaged_task<NavigationQueryResult()>>(
+        [store = std::move(store), query = std::move(query), stop] {
+            return queryNavigation(*store, query, stop);
+        });
+    try {
+        executor.scheduler.post(Priority::visibleChart, [job] { (*job)(); });
+    } catch (const std::runtime_error&) {
+        return immediate(NavigationQueryIssue::queryQueueUnavailable);
+    }
+    return job->get_future();
+}
+
+} // namespace chart

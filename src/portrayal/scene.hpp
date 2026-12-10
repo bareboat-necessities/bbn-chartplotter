@@ -23,6 +23,7 @@ struct ChartVertex {
     std::uint32_t color;
     ChartLayer layer{ChartLayer::areas};
     float max_scale{}; // SCAMIN denominator, shared by the vertices of a primitive.
+    std::uint32_t source_record{};
 };
 
 // Both the source feature and a portrayal rule may limit a drawing instruction.
@@ -74,6 +75,7 @@ struct EncPoint {
     double safety_contour{-1};
     std::string s101_type{};
     bool native_s101{};
+    std::uint32_t source_record{};
 };
 
 struct Sounding {
@@ -86,6 +88,7 @@ struct Sounding {
     std::uint32_t vertical_technique{};
     std::uint32_t status{};
     std::uint8_t horizontal_quality{}; // QUAPOS; zero when unknown.
+    std::uint32_t source_record{};
 };
 
 struct FeatureInfo {
@@ -134,6 +137,8 @@ struct SymbolInstance {
     float layout_rank{};
     LayoutKind layout_kind{};
     bool layout_movable{};
+    std::uint32_t source_record{};
+    float sounding_depth{}; // Original observation, before display-unit conversion.
 };
 
 struct AtlasImage {

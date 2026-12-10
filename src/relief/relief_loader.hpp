@@ -24,6 +24,7 @@
 namespace chart {
 
 class WorkerPool;
+class ResourceManager;
 
 // A square in the standard Web Mercator grid. X wraps, Y increases southward.
 struct ReliefTile {
@@ -47,6 +48,7 @@ struct ReliefDatumSummary {
     std::size_t omitted{};           // Visible tiles that left a source out, all or in part.
     std::size_t continued{};         // Visible tiles that continued a tidal datum over land.
     std::vector<std::string> unavailable; // Sources left out, sorted, at most a few.
+    std::size_t mixedFrameEdges{};   // Shared edges whose tiles retain different physical frames.
 
     // One line for a status display, e.g. "Relief datum MLLW" or
     // "Relief datum MLLW; elevation omitted where no datum model applies (3 tiles)".
@@ -58,6 +60,7 @@ struct ReliefUpdate {
     std::vector<ReliefTile> visible;
     std::vector<std::pair<ReliefTile, std::shared_ptr<const ReliefMesh>>> meshes;
     bool ready{};
+    std::size_t resourceLimited{};
     ReliefDatumSummary datum;
 };
 
@@ -154,7 +157,8 @@ public:
     ReliefLoader(WorkerPool& preparation, std::filesystem::path cacheDirectory,
                  bool offline, bool viewportOnly,
                  unsigned prefetchNm, std::function<void()> wake = {},
-                 ReliefDatumSource datums = {}, ReliefRasterSource rasters = {});
+                 ReliefDatumSource datums = {}, ReliefRasterSource rasters = {},
+                 std::shared_ptr<ResourceManager> resources = {});
     ~ReliefLoader();
 
     // Returns true when the set of visible tiles changes. Missing rasters for

@@ -121,6 +121,48 @@ void testResourceReservations() {
     transferred.reset();
     auto next = memory.reserve(ResourceKind::completedResult, 40, {});
     expect(next && memory.snapshot().cpuBytes == 40, "Retirement must make resources available again");
+    next->reclassify(ResourceKind::decodedChart);
+    const auto stats = memory.snapshot();
+    expect(stats.bytes[static_cast<std::size_t>(ResourceKind::completedResult)] == 0 &&
+           stats.bytes[static_cast<std::size_t>(ResourceKind::decodedChart)] == 40 && stats.peakCpuBytes == 105,
+           "Queue-to-resident transfers must preserve one allocation charge and its peak");
+}
+
+void testSharedMemoryAndAdaptiveConcurrency() {
+    using chart::ResourceKind;
+    auto memory = std::make_shared<chart::ResourceManager>(chart::ResourceBudgets{100, 20, 100, 200, 110});
+    auto chart = memory->tryReserve(ResourceKind::decodedChart, 70);
+    expect(chart.has_value(), "An essential chart may use the resident headroom");
+    expect(!memory->tryReserve(ResourceKind::decodedChart, 1, Priority::nearbyChart),
+           "Speculative work must yield the reserved resident headroom");
+    expect(!memory->tryReserve(ResourceKind::gpuTexture, 41),
+           "Unified CPU and Vulkan charges must respect their joint capacity");
+    auto gpu = memory->tryReserve(ResourceKind::gpuTexture, 40);
+    expect(gpu.has_value(), "Joint capacity should admit a fitting texture");
+    expect(!memory->reserve(ResourceKind::preparation, 1, {}, Priority::visibleChart, 1ms),
+           "A timed reservation must finish when resources remain pinned");
+    const WorkerPool pool(4, memory);
+    expect(pool.snapshot().concurrency == std::max(1U, pool.size() / 2),
+           "Pressure must reduce preparation concurrency");
+    chart.reset();
+    gpu.reset();
+    expect(pool.snapshot().concurrency == pool.size(), "Concurrency should recover after release");
+}
+
+void testViewportReprioritization() {
+    const std::vector<std::string> pending{"A", "B", "C", "D"};
+    const std::vector<std::string> zoomed{"C", "A", "B"};
+    const std::vector<std::string> panned{"new", "B", "C"};
+    const std::vector<std::string> residentView{"A"};
+    const auto resident = [](const std::string& cell) { return cell == "A"; };
+    expect(!chart::restartChartBatch(pending, zoomed, 2, resident),
+           "Keep a useful active slot after zooming");
+    expect(chart::restartChartBatch(pending, zoomed, 1, resident),
+           "A low-concurrency worker must reprioritize the new center");
+    expect(chart::restartChartBatch(pending, panned, 3, resident),
+           "A newly visible center must preempt preparation for the old view");
+    expect(!chart::restartChartBatch(pending, residentView, 1, resident),
+           "A fully resident view needs no replacement batch");
 }
 
 } // namespace
@@ -131,6 +173,8 @@ int main() {
         testOverlap();
         testPriority();
         testResourceReservations();
+        testSharedMemoryAndAdaptiveConcurrency();
+        testViewportReprioritization();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

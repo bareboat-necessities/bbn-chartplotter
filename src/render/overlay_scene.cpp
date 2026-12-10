@@ -11,6 +11,7 @@
 #include <cmath>
 #include <numbers>
 #include <stdexcept>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -18,7 +19,7 @@
 namespace chart {
 namespace {
 
-using Shape = std::variant<OverlayPoint, OverlayPolyline, OverlayPolygon>;
+using GeographicShape = std::variant<OverlayPoint, OverlayPolyline, OverlayPolygon>;
 
 bool finite(Point point) { return std::isfinite(point.x) && std::isfinite(point.y); }
 
@@ -41,7 +42,7 @@ std::vector<GeoPoint> geographic(const OGRLineString& line) {
     return points;
 }
 
-void appendShapes(const OGRGeometry& geometry, std::vector<Shape>& shapes) {
+void appendShapes(const OGRGeometry& geometry, std::vector<GeographicShape>& shapes) {
     if (geometry.IsEmpty()) return;
     switch (wkbFlatten(geometry.getGeometryType())) {
     case wkbPoint:
@@ -80,8 +81,9 @@ struct OverlayPaint {
     const OverlayStyle& style;
     const OverlayPolicy& policy;
     const OverlayScene::ElevationSampler& sampleElevation;
-    double worldCenter;
+    double worldShift;
     std::vector<Vertex>& vertices;
+    ResourceReservation& charge;
     Bounds bounds;
 
     [[nodiscard]] Point screen(Point point) const {
@@ -95,11 +97,19 @@ struct OverlayPaint {
         return coordinates.screenAtProjected(point);
     }
 
-    [[nodiscard]] Point projected(GeoPoint point) const {
-        return nearestWorldCopy(toProjected(point), worldCenter);
+    [[nodiscard]] Point projected(Point point) const {
+        return screen({point.x + worldShift, point.y});
     }
 
     void vertex(Point point, std::uint32_t rgba, float u = -1, float v = 0) {
+        if (vertices.size() == vertices.capacity()) {
+            const auto capacity = std::max<std::size_t>(8, vertices.capacity() * 2);
+            const auto priority = policy.safetyCritical ? Priority::criticalOverlay : Priority::visibleChart;
+            if (!charge.tryGrow((capacity - vertices.capacity()) * sizeof(Vertex), priority)) {
+                throw ResourcePressure("Overlay mesh exceeds the managed CPU budget");
+            }
+            vertices.reserve(capacity);
+        }
         bounds.include(point);
         vertices.push_back({static_cast<float>(point.x), static_cast<float>(point.y), 0, 0, rgba, u, v});
     }
@@ -135,15 +145,23 @@ struct OverlayPaint {
         }
     }
 
-    [[nodiscard]] std::vector<Point> path(std::span<const GeoPoint> points, double reference) const {
-        std::vector<Point> result;
-        result.reserve(points.size());
-        for (const auto point : points) {
-            const auto p = nearestWorldCopy(toProjected(point), reference);
-            result.push_back(screen(p));
-            reference = p.x;
+    void strokeGeographic(std::span<const Point> points, bool closed = false) {
+        if (points.size() < 2) return;
+        const auto first = projected(points.front());
+        auto last = first;
+        const auto ink = tint(style.stroke, style.opacity);
+        // Keep all turns on safety-critical paths. At display scale a recorded
+        // track can omit vertices closer than a fraction of a logical pixel.
+        const double step = !closed && !policy.safetyCritical && points.size() > 128 ? 0.4 : 0;
+        for (std::size_t i = 1; i < points.size(); ++i) {
+            const auto next = projected(points[i]);
+            const auto dx = next.x - last.x, dy = next.y - last.y;
+            if (i + 1 == points.size() || dx * dx + dy * dy > step * step) {
+                segment(last, next, ink, style.lineWidthPixels);
+                last = next;
+            }
         }
-        return result;
+        if (closed) segment(last, first, ink, style.lineWidthPixels);
     }
 
     void dot(Point center) {
@@ -157,14 +175,11 @@ struct OverlayPaint {
         for (int i = 0; i < sides; ++i) triangle(center, point(i), point(i + 1), ink);
     }
 
-    void symbol(const OverlaySymbol& glyph) {
-        const auto anchor = projected(glyph.position);
-        const auto forward = nearestWorldCopy(toProjected(geodesicDirect(glyph.position, glyph.bearingDegrees, 100)),
-                                              anchor.x);
-        const auto center = screen(anchor);
+    void symbol(OverlayGlyph glyph, Point anchor, Point forward) {
+        const auto center = projected(anchor);
         // Bearing follows chart rotation and tilt, while the artwork stays a fixed logical size.
-        const auto next = coordinates.screenAtProjected(forward);
-        const auto flat = coordinates.screenAtProjected(anchor);
+        const auto next = coordinates.screenAtProjected({forward.x + worldShift, forward.y});
+        const auto flat = coordinates.screenAtProjected({anchor.x + worldShift, anchor.y});
         const auto angle = std::atan2(next.x - flat.x, flat.y - next.y);
         const auto cosine = std::cos(angle), sine = std::sin(angle);
         const auto point = [&](double x, double y) {
@@ -173,7 +188,7 @@ struct OverlayPaint {
                          center.y + (x * sine + y * cosine) * scale};
         };
         const auto fill = tint(style.fill >> 24U ? style.fill : style.stroke, style.opacity);
-        switch (glyph.glyph) {
+        switch (glyph) {
         case OverlayGlyph::arrow: {
             const std::array contour{point(0, -1), point(0.72, 0.8), point(0, 0.48), point(-0.72, 0.8)};
             triangle(contour[0], contour[1], contour[2], fill);
@@ -195,44 +210,6 @@ struct OverlayPaint {
         }
     }
 
-    void polygon(const OverlayPolygon& area) {
-        OGRPolygon polygon;
-        const double reference = projected(area.rings.front().front()).x;
-        for (const auto& ring : area.rings) {
-            const auto pixels = path(ring, reference);
-            OGRLinearRing boundary;
-            for (const auto point : pixels) boundary.addPoint(point.x, point.y);
-            boundary.closeRings();
-            polygon.addRing(&boundary);
-        }
-        const auto color = tint(style.fill, style.opacity);
-        if (color >> 24U) {
-            const std::unique_ptr<GEOSContextHandle_HS, decltype(&GEOS_finish_r)> context(GEOS_init_r(), GEOS_finish_r);
-            const auto ctx = context.get();
-            if (ctx) {
-                const auto destroy = [ctx](GEOSGeometry* shape) { GEOSGeom_destroy_r(ctx, shape); };
-                using Geometry = std::unique_ptr<GEOSGeometry, decltype(destroy)>;
-                Geometry shape(polygon.exportToGEOS(ctx), destroy);
-                if (shape && GEOSisValid_r(ctx, shape.get()) != 1) shape.reset(GEOSMakeValid_r(ctx, shape.get()));
-                const Geometry mesh(shape ? GEOSConstrainedDelaunayTriangulation_r(ctx, shape.get()) : nullptr, destroy);
-                if (mesh) {
-                    for (int i = 0, count = GEOSGetNumGeometries_r(ctx, mesh.get()); i < count; ++i) {
-                        const auto* face = GEOSGetGeometryN_r(ctx, mesh.get(), i);
-                        const auto* ring = GEOSGetExteriorRing_r(ctx, face);
-                        const auto* coords = ring ? GEOSGeom_getCoordSeq_r(ctx, ring) : nullptr;
-                        std::array<Point, 3> points;
-                        bool valid = coords != nullptr;
-                        for (unsigned j = 0; valid && j < points.size(); ++j) {
-                            valid = GEOSCoordSeq_getXY_r(ctx, coords, j, &points[j].x, &points[j].y) != 0;
-                        }
-                        if (valid) triangle(points[0], points[1], points[2], color);
-                    }
-                }
-            }
-        }
-        for (const auto& ring : area.rings) stroke(path(ring, reference), true);
-    }
-
     void text(Point center, std::span<const TextRun> runs) {
         constexpr double baseSize = 11;
         const auto scale = style.sizePixels / baseSize;
@@ -245,18 +222,88 @@ struct OverlayPaint {
         }
     }
 
-    void raster(const OverlayRaster& raster) {
-        const auto reference = projected(raster.corners.front()).x;
+    void raster(const std::array<Point, 4>& projectedCorners) {
         const auto ink = tint(color(255, 255, 255), style.opacity);
         std::array<Point, 4> corners;
-        for (std::size_t i = 0; i < corners.size(); ++i) {
-            corners[i] = screen(nearestWorldCopy(toProjected(raster.corners[i]), reference));
-        }
+        for (std::size_t i = 0; i < corners.size(); ++i) corners[i] = projected(projectedCorners[i]);
         for (const std::size_t i : {0, 1, 2, 2, 1, 3}) {
             vertex(corners[i], ink, static_cast<float>(i % 2), static_cast<float>(i / 2));
         }
     }
+
 };
+
+std::vector<std::array<Point, 3>> triangulate(const std::vector<std::vector<Point>>& paths) {
+    OGRPolygon polygon;
+    const auto origin = paths.front().front();
+    for (const auto& path : paths) {
+        OGRLinearRing boundary;
+        for (const auto point : path) boundary.addPoint(point.x - origin.x, point.y - origin.y);
+        boundary.closeRings();
+        polygon.addRing(&boundary);
+    }
+    const std::unique_ptr<GEOSContextHandle_HS, decltype(&GEOS_finish_r)> context(GEOS_init_r(), GEOS_finish_r);
+    const auto ctx = context.get();
+    if (!ctx) return {};
+    const auto destroy = [ctx](GEOSGeometry* shape) { GEOSGeom_destroy_r(ctx, shape); };
+    using Geometry = std::unique_ptr<GEOSGeometry, decltype(destroy)>;
+    Geometry shape(polygon.exportToGEOS(ctx), destroy);
+    if (shape && GEOSisValid_r(ctx, shape.get()) != 1) shape.reset(GEOSMakeValid_r(ctx, shape.get()));
+    const Geometry mesh(shape ? GEOSConstrainedDelaunayTriangulation_r(ctx, shape.get()) : nullptr, destroy);
+    if (!mesh) return {};
+    std::vector<std::array<Point, 3>> triangles;
+    for (int i = 0, count = GEOSGetNumGeometries_r(ctx, mesh.get()); i < count; ++i) {
+        const auto* face = GEOSGetGeometryN_r(ctx, mesh.get(), i);
+        const auto* ring = GEOSGetExteriorRing_r(ctx, face);
+        const auto* coords = ring ? GEOSGeom_getCoordSeq_r(ctx, ring) : nullptr;
+        std::array<Point, 3> triangle;
+        bool valid = coords != nullptr;
+        for (unsigned j = 0; valid && j < triangle.size(); ++j) {
+            auto& point = triangle[j];
+            valid = GEOSCoordSeq_getXY_r(ctx, coords, j, &point.x, &point.y) != 0;
+            point.x += origin.x;
+            point.y += origin.y;
+        }
+        if (valid) triangles.push_back(triangle);
+    }
+    return triangles;
+}
+
+// Compare inputs to the mesh independently of draw metadata and image pixels.
+bool meshGeometryEqual(const OverlayGeometry& left, const OverlayGeometry& right) {
+    if (const auto* raster = std::get_if<OverlayRaster>(&left)) {
+        const auto* previous = std::get_if<OverlayRaster>(&right);
+        return previous && raster->corners == previous->corners;
+    }
+    return left == right;
+}
+
+std::string_view labelText(const OverlayGeometry& geometry) {
+    if (const auto* text = std::get_if<OverlayText>(&geometry)) return text->text;
+    if (const auto* label = std::get_if<OverlayAnnotation>(&geometry)) return label->text;
+    return {};
+}
+
+std::size_t sourceBytes(const OverlayGeometry& geometry) {
+    return std::visit([]<class T>(const T& item) -> std::size_t {
+        if constexpr (std::is_same_v<T, OverlayPolyline>) {
+            return item.points.capacity() * sizeof(GeoPoint);
+        } else if constexpr (std::is_same_v<T, OverlayPolygon>) {
+            auto bytes = item.rings.capacity() * sizeof(std::vector<GeoPoint>);
+            for (const auto& ring : item.rings) bytes += ring.capacity() * sizeof(GeoPoint);
+            return bytes;
+        } else if constexpr (std::is_same_v<T, OverlayHighlight>) {
+            return item.geographicWkb.capacity();
+        } else if constexpr (std::is_same_v<T, OverlayText> || std::is_same_v<T, OverlayAnnotation>) {
+            return item.text.capacity();
+        }
+        return 0;
+    }, geometry);
+}
+
+Bounds translated(Bounds bounds, Point offset) {
+    return {bounds.west + offset.x, bounds.south + offset.y, bounds.east + offset.x, bounds.north + offset.y};
+}
 
 bool close(Bounds bounds, Point point, double tolerance) {
     return point.x >= bounds.west - tolerance && point.x <= bounds.east + tolerance &&
@@ -282,18 +329,130 @@ double triangleDistance(std::span<const Vertex, 3> triangle, Point point) {
 
 } // namespace
 
-OverlayScene::Entry OverlayScene::prepare(DynamicOverlay overlay) {
-    const auto& s = overlay.style;
-    require(overlay.id != 0 && std::isfinite(s.lineWidthPixels) && s.lineWidthPixels >= 0 &&
-            std::isfinite(s.sizePixels) && s.sizePixels > 0 && std::isfinite(s.opacity) &&
-            s.opacity >= 0 && s.opacity <= 1 && std::isfinite(overlay.policy.elevationMetres));
-    Entry entry{std::move(overlay), {}, {}};
-    const auto validPoints = [](std::span<const GeoPoint> points) {
-        return std::ranges::all_of(points, [](GeoPoint point) { return geographic(point); });
+std::optional<OverlayScene::Entry> OverlayScene::prepare(DynamicOverlay overlay, const Entry* previous) {
+    Entry entry;
+    entry.overlay = std::move(overlay);
+    const auto& item = entry.overlay;
+    const auto& style = item.style;
+    require(item.id != 0 && std::isfinite(style.lineWidthPixels) && style.lineWidthPixels >= 0 &&
+            std::isfinite(style.sizePixels) && style.sizePixels > 0 && std::isfinite(style.opacity) &&
+            style.opacity >= 0 && style.opacity <= 1 && std::isfinite(item.policy.elevationMetres));
+
+    const auto priority = item.policy.safetyCritical ? Priority::criticalOverlay : Priority::visibleChart;
+    const auto reserve = [&](ResourceReservation& charge, std::size_t bytes, ResourceKind kind) {
+        if (!resources_ || !bytes) return true;
+        auto reservation = resources_->tryReserve(kind, bytes, priority);
+        if (!reservation) return false;
+        charge = std::move(*reservation);
+        return true;
     };
-    std::visit([&]<class T>(const T& geometry) {
+    if (!reserve(entry.sourceCharge, sizeof(Entry) + sourceBytes(item.geometry), ResourceKind::overlayGeometry)) {
+        return std::nullopt;
+    }
+    if (const auto* raster = std::get_if<OverlayRaster>(&item.geometry)) {
+        const auto& image = raster->image;
+        require(image && image->width && image->height && image->rgba.size() % 4 == 0 &&
+                static_cast<std::uint64_t>(image->width) * image->height == image->rgba.size() / 4);
+        entry.imageCharge = imageCharges_[image.get()].lock();
+        if (!entry.imageCharge) {
+            auto shared = std::make_shared<ImageCharge>();
+            if (!reserve(shared->charge, sizeof(OverlayImage) + image->rgba.capacity(), ResourceKind::overlayRaster)) {
+                return std::nullopt;
+            }
+            shared->image = image;
+            entry.imageCharge = shared;
+            imageCharges_[image.get()] = std::move(shared);
+        }
+    }
+    const auto text = labelText(item.geometry);
+    if (previous && text == labelText(previous->overlay.geometry)) {
+        entry.label = previous->label;
+    } else if (!text.empty()) {
+        auto label = std::make_shared<Label>();
+        label->runs = rasterizeEncLabel(text);
+        if (!reserve(label->charge, sizeof(Label) + label->runs.capacity() * sizeof(TextRun),
+                     ResourceKind::overlayGeometry)) return std::nullopt;
+        entry.label = std::move(label);
+    }
+    const bool hasFill = style.fill >> 24U;
+    const bool unchangedGeometry = previous && (!hasFill || previous->geometry->preparedFill) &&
+        meshGeometryEqual(item.geometry, previous->overlay.geometry);
+    if (unchangedGeometry) {
+        entry.geometry = previous->geometry;
+        const auto& old = previous->overlay;
+        if (old.style == style && old.policy.depth == item.policy.depth &&
+            old.policy.elevationMetres == item.policy.elevationMetres &&
+            old.policy.safetyCritical == item.policy.safetyCritical) {
+            entry.mesh = previous->mesh;
+            entry.meshRevision = previous->meshRevision;
+            entry.meshDirty = previous->meshDirty;
+        }
+        return entry;
+    }
+
+    auto prepared = std::make_shared<Geometry>();
+    prepared->preparedFill = hasFill;
+    if (!reserve(prepared->charge, sizeof(Geometry), ResourceKind::overlayGeometry)) return std::nullopt;
+    const auto addPoint = [&](GeoPoint geo, std::optional<double> reference = {}) {
+        require(geographic(geo));
+        const auto project = toProjected(geo);
+        const auto point = reference ? nearestWorldCopy(project, *reference) : project;
+        prepared->bounds.include(point);
+        return point;
+    };
+    // Unwrap each path from its preceding vertex and keep polygon holes in the
+    // exterior's world copy. Panning can then translate an entire object.
+    const auto compilePath = [&](std::span<const GeoPoint> points, std::optional<double> reference = {}) {
+        if (!prepared->charge.tryGrow(points.size() * sizeof(Point), priority)) {
+            throw ResourcePressure("Projected overlay path");
+        }
+        std::vector<Point> path;
+        path.reserve(points.size());
+        for (const auto geo : points) {
+            const auto point = addPoint(geo, reference);
+            path.push_back(point);
+            reference = point.x;
+        }
+        return path;
+    };
+    const auto addShape = [&](Shape shape) {
+        Bounds bounds;
+        std::visit([&]<class T>(const T& part) {
+            if constexpr (std::is_same_v<T, Point>) bounds.include(part);
+            else if constexpr (std::is_same_v<T, std::vector<Point>>) {
+                for (const auto point : part) bounds.include(point);
+            } else {
+                for (const auto& ring : part.paths) {
+                    for (const auto point : ring) bounds.include(point);
+                }
+            }
+        }, shape);
+        prepared->shapes.push_back({std::move(shape), bounds});
+    };
+    const auto compileShape = [&]<class T>(const T& geometry) {
+        if constexpr (std::is_same_v<T, OverlayPoint>) {
+            addShape(addPoint(geometry.position));
+        } else if constexpr (std::is_same_v<T, OverlayPolyline>) {
+            require(geometry.points.size() >= 2);
+            addShape(compilePath(geometry.points));
+        } else {
+            require(!geometry.rings.empty() && geometry.rings.front().size() >= 3);
+            Polygon polygon;
+            const auto reference = toProjected(geometry.rings.front().front()).x;
+            for (const auto& ring : geometry.rings) {
+                require(ring.size() >= 3);
+                polygon.paths.push_back(compilePath(ring, reference));
+            }
+            if (hasFill) polygon.triangles = triangulate(polygon.paths);
+            addShape(std::move(polygon));
+        }
+    };
+    const auto compile = [&]<class T>(const T& geometry) {
         if constexpr (std::is_same_v<T, OverlaySymbol>) {
-            require(geographic(geometry.position) && std::isfinite(geometry.bearingDegrees));
+            require(std::isfinite(geometry.bearingDegrees));
+            prepared->anchor = addPoint(geometry.position);
+            prepared->forward = nearestWorldCopy(toProjected(geodesicDirect(geometry.position, geometry.bearingDegrees, 100)),
+                                                 prepared->anchor.x);
         } else if constexpr (std::is_same_v<T, OverlayCircle>) {
             require(geographic(geometry.center) && std::isfinite(geometry.radiusMetres) && geometry.radiusMetres > 0 &&
                     std::isfinite(geometry.startBearingDegrees) && std::isfinite(geometry.sweepDegrees) &&
@@ -305,23 +464,18 @@ OverlayScene::Entry OverlayScene::prepare(DynamicOverlay overlay) {
                 const auto bearing = geometry.startBearingDegrees + geometry.sweepDegrees * i / steps;
                 path.points.push_back(geodesicDirect(geometry.center, bearing, geometry.radiusMetres));
             }
-            if (std::abs(geometry.sweepDegrees) == 360 && s.fill >> 24U) {
-                entry.geometry.emplace_back(OverlayPolygon{{std::move(path.points)}});
-            } else {
-                entry.geometry.emplace_back(std::move(path));
-            }
-        } else if constexpr (std::is_same_v<T, OverlayText> || std::is_same_v<T, OverlayAnnotation>) {
-            if constexpr (std::is_same_v<T, OverlayText>) {
-                require(geographic(geometry.position) && finite(geometry.offsetPixels));
-            } else {
-                require(finite(geometry.position));
-            }
-            entry.text = rasterizeEncLabel(geometry.text);
+            if (std::abs(geometry.sweepDegrees) == 360) compileShape(OverlayPolygon{{std::move(path.points)}});
+            else compileShape(path);
+        } else if constexpr (std::is_same_v<T, OverlayText>) {
+            require(finite(geometry.offsetPixels));
+            prepared->anchor = addPoint(geometry.position);
+        } else if constexpr (std::is_same_v<T, OverlayAnnotation>) {
+            require(finite(geometry.position));
         } else if constexpr (std::is_same_v<T, OverlayRaster>) {
-            require(validPoints(geometry.corners) && geometry.image && geometry.image->width && geometry.image->height);
-            require(geometry.image->rgba.size() % 4 == 0 &&
-                    static_cast<std::uint64_t>(geometry.image->width) * geometry.image->height ==
-                        geometry.image->rgba.size() / 4);
+            prepared->anchor = addPoint(geometry.corners.front());
+            for (std::size_t i = 0; i < geometry.corners.size(); ++i) {
+                prepared->corners[i] = addPoint(geometry.corners[i], prepared->anchor.x);
+            }
         } else if constexpr (std::is_same_v<T, OverlayHighlight>) {
             OGRGeometry* geometryRaw{};
             const auto status = OGRGeometryFactory::createFromWkb(geometry.geographicWkb.data(), nullptr,
@@ -329,134 +483,345 @@ OverlayScene::Entry OverlayScene::prepare(DynamicOverlay overlay) {
             const std::unique_ptr<OGRGeometry, decltype(&OGRGeometryFactory::destroyGeometry)> shape(
                 geometryRaw, OGRGeometryFactory::destroyGeometry);
             require(status == OGRERR_NONE && shape);
-            appendShapes(*shape, entry.geometry);
+            std::vector<GeographicShape> shapes;
+            appendShapes(*shape, shapes);
+            for (const auto& part : shapes) std::visit(compileShape, part);
         } else {
-            entry.geometry.emplace_back(geometry);
+            compileShape(geometry);
         }
-    }, entry.overlay.geometry);
-    for (const auto& shape : entry.geometry) {
-        std::visit([&]<class T>(const T& geometry) {
-            if constexpr (std::is_same_v<T, OverlayPoint>) require(geographic(geometry.position));
-            else if constexpr (std::is_same_v<T, OverlayPolyline>) require(geometry.points.size() >= 2 && validPoints(geometry.points));
-            else {
-                require(!geometry.rings.empty());
-                for (const auto& ring : geometry.rings) require(ring.size() >= 3 && validPoints(ring));
-            }
-        }, shape);
+    };
+    try {
+        std::visit(compile, item.geometry);
+    } catch (const ResourcePressure&) {
+        return std::nullopt;
     }
+    std::size_t bytes = sizeof(Geometry) + prepared->shapes.capacity() * sizeof(Component);
+    for (const auto& shape : prepared->shapes) {
+        if (const auto* path = std::get_if<std::vector<Point>>(&shape.shape)) {
+            bytes += path->capacity() * sizeof(Point);
+        } else if (const auto* polygon = std::get_if<Polygon>(&shape.shape)) {
+            bytes += polygon->triangles.capacity() * sizeof(std::array<Point, 3>);
+            bytes += polygon->paths.capacity() * sizeof(std::vector<Point>);
+            for (const auto& ring : polygon->paths) bytes += ring.capacity() * sizeof(Point);
+        }
+    }
+    if (!prepared->charge.tryGrow(bytes - std::min(bytes, prepared->charge.bytes()), priority)) return std::nullopt;
+    entry.geometry = std::move(prepared);
     return entry;
 }
 
-void OverlayScene::apply(OverlayBatch batch) {
-    std::map<OverlayId, Entry> staged;
+void OverlayScene::release(std::uint32_t first, std::uint32_t capacity) {
+    if (!capacity) return;
+    auto next = freeVertices_.lower_bound(first);
+    if (next != freeVertices_.begin()) {
+        const auto previous = std::prev(next);
+        if (previous->first + previous->second == first) {
+            first = previous->first;
+            capacity += previous->second;
+            freeVertices_.erase(previous);
+        }
+    }
+    if (next != freeVertices_.end() && first + capacity == next->first) {
+        capacity += next->second;
+        freeVertices_.erase(next);
+    }
+    if (first + capacity == vertexCapacity_) vertexCapacity_ = first;
+    else freeVertices_.emplace(first, capacity);
+}
+
+void OverlayScene::allocate(Entry& entry, std::uint32_t count) {
+    if (count <= entry.capacity) return;
+    release(entry.first, entry.capacity);
+    const auto block = std::ranges::find_if(freeVertices_, [count](const auto& spare) { return spare.second >= count; });
+    if (block == freeVertices_.end()) {
+        if (count > std::numeric_limits<std::uint32_t>::max() - vertexCapacity_) {
+            throw std::runtime_error("Overlay scene exceeds Vulkan's vertex count limit");
+        }
+        entry.first = vertexCapacity_;
+        vertexCapacity_ += count;
+    } else {
+        entry.first = block->first;
+        if (block->second != count) freeVertices_.emplace(block->first + count, block->second - count);
+        freeVertices_.erase(block);
+    }
+    entry.capacity = count;
+    entry.meshRevision = ++nextRevision_;
+}
+
+OverlayBatchResult OverlayScene::apply(OverlayBatch batch) {
+    OverlayBatchResult report;
+    std::map<OverlayId, std::optional<Entry>> staged;
     for (auto& overlay : batch.upsert) {
         const auto id = overlay.id;
-        staged.insert_or_assign(id, prepare(std::move(overlay)));
+        const auto previous = entries_.find(id);
+        staged.insert_or_assign(id, prepare(std::move(overlay), previous == entries_.end() ? nullptr : &previous->second));
     }
-    for (const auto id : batch.remove) entries_.erase(id);
-    while (!staged.empty()) {
-        auto next = staged.extract(staged.begin());
-        entries_.erase(next.key());
-        entries_.insert(std::move(next));
+    for (const auto id : batch.remove) {
+        const auto previous = entries_.find(id);
+        if (previous != entries_.end()) {
+            release(previous->second.first, previous->second.capacity);
+            entries_.erase(previous);
+            orderDirty_ = true;
+        }
+        rejected_.erase(id);
     }
+    for (auto& [id, next] : staged) {
+        if (!next) {
+            rejected_.insert(id);
+            report.rejected.push_back(id);
+            continue;
+        }
+        rejected_.erase(id);
+        const auto previous = entries_.find(id);
+        if (previous == entries_.end()) {
+            // An ID can be removed and upserted in the same batch.
+            next->mesh.reset();
+            next->meshDirty = true;
+            entries_.emplace(id, std::move(*next));
+            orderDirty_ = true;
+        } else {
+            const auto& oldPolicy = previous->second.overlay.policy;
+            const auto& newPolicy = next->overlay.policy;
+            orderDirty_ |= std::tie(oldPolicy.safetyCritical, oldPolicy.priority, oldPolicy.zOrder) !=
+                           std::tie(newPolicy.safetyCritical, newPolicy.priority, newPolicy.zOrder);
+            next->first = previous->second.first;
+            next->capacity = previous->second.capacity;
+            previous->second = std::move(*next);
+        }
+    }
+    std::erase_if(imageCharges_, [](const auto& item) { return item.second.expired(); });
+    return report;
 }
 
 bool OverlayScene::containsImage(const OverlayImage* image) const {
     return std::ranges::any_of(entries_, [&](const auto& entry) {
-        const auto* raster = std::get_if<OverlayRaster>(&entry.second.overlay.geometry);
-        return raster && raster->image.get() == image;
+        return entry.second.imageCharge && entry.second.imageCharge->image.get() == image;
     });
+}
+
+void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, View view, Point size,
+                           const ElevationSampler& sampleElevation) {
+    const auto& item = entry.overlay;
+    const auto& geometry = *entry.geometry;
+    const auto anchor = geometry.bounds.valid() ? geometry.bounds.center() : view.center;
+    const auto shift = nearestWorldCopy(anchor, view.center.x).x - anchor.x;
+    // The previous presentation may still own this mesh for picking.
+    // Build a replacement for the next presentation.
+    entry.mesh.reset();
+    auto mesh = std::make_shared<Mesh>();
+    if (resources_) {
+        const auto priority = item.policy.safetyCritical ? Priority::criticalOverlay : Priority::visibleChart;
+        auto charge = resources_->tryReserve(ResourceKind::overlayGeometry, sizeof(Mesh), priority);
+        if (!charge) return;
+        mesh->charge = std::move(*charge);
+    }
+    OverlayPaint paint{coordinates, item.style, item.policy, sampleElevation, shift, mesh->vertices, mesh->charge, {}};
+    try {
+        for (const auto& shape : geometry.shapes) {
+            const auto centre = shape.bounds.center();
+            paint.worldShift = nearestWorldCopy(centre, view.center.x).x - centre.x;
+            if (geometry.shapes.size() > 1 && item.policy.depth == OverlayDepth::seaLevel) {
+                Bounds pixels;
+                for (const auto x : {shape.bounds.west, shape.bounds.east}) {
+                    for (const auto y : {shape.bounds.south, shape.bounds.north}) {
+                        pixels.include(paint.projected({x, y}));
+                    }
+                }
+                const auto margin = item.style.sizePixels + item.style.lineWidthPixels;
+                if (!pixels.intersects({-margin, -margin, size.x + margin, size.y + margin})) continue;
+            }
+            std::visit([&]<class T>(const T& part) {
+                if constexpr (std::is_same_v<T, Point>) {
+                    paint.dot(paint.projected(part));
+                } else if constexpr (std::is_same_v<T, std::vector<Point>>) {
+                    paint.strokeGeographic(part);
+                } else {
+                    const auto ink = tint(item.style.fill, item.style.opacity);
+                    if (ink >> 24U) {
+                        for (const auto& triangle : part.triangles) {
+                            paint.triangle(paint.projected(triangle[0]), paint.projected(triangle[1]),
+                                           paint.projected(triangle[2]), ink);
+                        }
+                    }
+                    for (const auto& path : part.paths) paint.strokeGeographic(path, true);
+                }
+            }, shape.shape);
+        }
+        paint.worldShift = shift;
+        std::visit([&]<class T>(const T& part) {
+            if constexpr (std::is_same_v<T, OverlaySymbol>) {
+                paint.symbol(part.glyph, geometry.anchor, geometry.forward);
+            } else if constexpr (std::is_same_v<T, OverlayText>) {
+                auto center = paint.projected(geometry.anchor);
+                center.x += part.offsetPixels.x;
+                center.y += part.offsetPixels.y;
+                if (entry.label) paint.text(center, entry.label->runs);
+            } else if constexpr (std::is_same_v<T, OverlayAnnotation>) {
+                if (entry.label) paint.text(part.position, entry.label->runs);
+            } else if constexpr (std::is_same_v<T, OverlayRaster>) {
+                paint.raster(geometry.corners);
+            }
+        }, item.geometry);
+    } catch (const ResourcePressure&) {
+        return;
+    }
+    if (mesh->vertices.size() > std::numeric_limits<std::uint32_t>::max()) {
+        throw std::runtime_error("Overlay object exceeds Vulkan's vertex count limit");
+    }
+    mesh->bounds = paint.bounds;
+    ++rebuiltMeshes_;
+    rebuiltVertices_ += mesh->vertices.size();
+    entry.mesh = std::move(mesh);
+    entry.meshRevision = ++nextRevision_;
+    entry.meshDirty = false;
 }
 
 void OverlayScene::project(const ChartCoordinates& coordinates, View view, Point size,
-                           std::span<const Bounds> occupied, const ElevationSampler& sampleElevation) {
-    vertices_.clear();
+                           std::span<const Bounds> occupied, std::uint64_t terrainRevision,
+                           const ElevationSampler& sampleElevation) {
     draws_.clear();
+    presentationPending_ = true;
+    drawnMeshes_.clear();
+    drawnImages_.clear();
     reserved_.clear();
-    candidates_.clear();
-    for (const auto& [key, entry] : entries_) {
-        if (entry.overlay.policy.visible && entry.overlay.style.opacity > 0) candidates_.push_back(&entry);
+    resourceLimited_.clear();
+    projectionPending_ = false;
+    if (entries_.empty()) return;
+
+    if (orderDirty_) {
+        candidates_.clear();
+        for (auto& [id, entry] : entries_) candidates_.push_back(&entry);
+        std::ranges::sort(candidates_, {}, [](const Entry* entry) {
+            const auto& e = entry->overlay;
+            return std::tuple{e.policy.safetyCritical, e.policy.priority, e.policy.zOrder, e.id};
+        });
+        orderDirty_ = false;
     }
-    if (candidates_.empty()) return;
-    std::ranges::sort(candidates_, {}, [](const Entry* entry) {
-        const auto& e = entry->overlay;
-        return std::tuple{e.policy.safetyCritical, e.policy.priority, e.policy.zOrder, e.id};
-    });
+    const auto referenceAtScreen = referenceView_ ?
+        coordinates.screenAtProjected(nearestWorldCopy(referenceView_->center, view.center.x)) : Point{};
+    const bool resetReference = !referenceView_ || size_ != size || referenceView_->metersPerPixel != view.metersPerPixel ||
+        referenceView_->rotation != view.rotation || referenceView_->tilt != view.tilt ||
+        std::abs(referenceAtScreen.x - size.x * 0.5) > size.x * 4 ||
+        std::abs(referenceAtScreen.y - size.y * 0.5) > size.y * 4;
+    if (resetReference) referenceView_ = view;
+    const ChartCoordinates reference(*referenceView_, size, size);
     const Bounds screen{0, 0, size.x, size.y};
     ScreenLayout layout(screen, occupied);
     for (auto it = candidates_.rbegin(); it != candidates_.rend(); ++it) {
-        const auto& entry = **it;
+        auto& entry = **it;
         const auto& item = entry.overlay;
         const auto& policy = item.policy;
-        const auto first = vertices_.size();
-        OverlayPaint paint{coordinates, item.style, policy, sampleElevation, view.center.x, vertices_, {}};
-        for (const auto& shape : entry.geometry) {
-            std::visit([&]<class T>(const T& geometry) {
-                if constexpr (std::is_same_v<T, OverlayPoint>) paint.dot(paint.screen(paint.projected(geometry.position)));
-                else if constexpr (std::is_same_v<T, OverlayPolyline>) paint.stroke(paint.path(geometry.points, view.center.x));
-                else paint.polygon(geometry);
-            }, shape);
+        const bool geographic = !std::holds_alternative<OverlayAnnotation>(item.geometry);
+        // A multipart highlight can use a different world copy for each
+        // component. Only one shared translation is possible per draw.
+        const bool canTranslate = geographic && policy.depth == OverlayDepth::seaLevel &&
+                                  entry.geometry->shapes.size() <= 1;
+        if (geographic && (canTranslate ? resetReference : view_ != view || size_ != size ||
+                           terrainRevision_ != terrainRevision)) {
+            entry.meshDirty = true;
         }
-        std::shared_ptr<const OverlayImage> image;
-        std::visit([&]<class T>(const T& geometry) {
-            if constexpr (std::is_same_v<T, OverlaySymbol>) {
-                paint.symbol(geometry);
-            } else if constexpr (std::is_same_v<T, OverlayText>) {
-                auto anchor = paint.screen(paint.projected(geometry.position));
-                anchor.x += geometry.offsetPixels.x;
-                anchor.y += geometry.offsetPixels.y;
-                paint.text(anchor, entry.text);
-            } else if constexpr (std::is_same_v<T, OverlayAnnotation>) {
-                paint.text(geometry.position, entry.text);
-            } else if constexpr (std::is_same_v<T, OverlayRaster>) {
-                image = geometry.image;
-                paint.raster(geometry);
+        if (!policy.visible || item.style.opacity == 0) {
+            release(entry.first, entry.capacity);
+            entry.capacity = 0;
+            continue;
+        }
+
+        const auto bounds = entry.geometry->bounds;
+        const auto anchor = bounds.valid() ? bounds.center() : view.center;
+        const auto current = nearestWorldCopy(anchor, view.center.x);
+        // Cull off-screen planar geometry before tessellating it. Labels and
+        // terrain placement need their resulting screen bounds.
+        if (canTranslate && bounds.valid() && !std::holds_alternative<OverlayText>(item.geometry)) {
+            const auto shift = current.x - anchor.x;
+            Bounds pixels;
+            for (const auto x : {bounds.west, bounds.east}) {
+                for (const auto y : {bounds.south, bounds.north}) pixels.include(coordinates.screenAtProjected({x + shift, y}));
             }
-        }, item.geometry);
-        const auto bounds = paint.bounds;
+            const auto margin = item.style.sizePixels + item.style.lineWidthPixels;
+            if (!pixels.intersects({-margin, -margin, size.x + margin, size.y + margin})) continue;
+        }
+        if (entry.meshDirty) {
+            rebuild(entry, canTranslate ? reference : coordinates, canTranslate ? *referenceView_ : view,
+                    size, sampleElevation);
+            if (!entry.mesh) {
+                resourceLimited_.push_back(item.id);
+                projectionPending_ = true;
+                continue;
+            }
+        }
+        if (entry.mesh->vertices.empty()) continue;
+
+        Point offset;
+        if (canTranslate && !resetReference) {
+            const auto previous = nearestWorldCopy(anchor, referenceView_->center.x);
+            const auto worlds = std::round((current.x - previous.x) / worldWidth);
+            const auto origin = coordinates.screenAtProjected(
+                {referenceView_->center.x + worlds * worldWidth, referenceView_->center.y});
+            offset = {origin.x - size.x * 0.5, origin.y - size.y * 0.5};
+        }
+        const auto placed = translated(entry.mesh->bounds, offset);
         const bool reserve = policy.safetyCritical || policy.collision == OverlayCollision::reserve;
         const bool avoid = !reserve && policy.collision == OverlayCollision::avoid;
         const auto kind = reserve ? LayoutKind::aid : LayoutKind::text;
-        if (vertices_.size() == first || !bounds.intersects(screen) ||
-            ((reserve || avoid) && !layout.place(bounds, bounds.center(), kind))) {
-            vertices_.resize(first);
-            continue;
-        }
-        if (reserve || avoid) reserved_.push_back(bounds);
-        if (vertices_.size() > std::numeric_limits<std::uint32_t>::max()) {
-            throw std::runtime_error("Overlay scene exceeds Vulkan's vertex count limit");
-        }
-        draws_.push_back({item.id, bounds, static_cast<std::uint32_t>(first),
-                          static_cast<std::uint32_t>(vertices_.size() - first), policy.pickable, std::move(image)});
+        if (!placed.intersects(screen) || ((reserve || avoid) && !layout.place(placed, placed.center(), kind))) continue;
+        if (reserve || avoid) reserved_.push_back(placed);
+        drawnMeshes_.push_back(entry.mesh);
+        if (entry.imageCharge) drawnImages_.push_back(entry.imageCharge);
+        draws_.push_back({item.id, placed, offset, entry.first,
+                          static_cast<std::uint32_t>(entry.mesh->vertices.size()), entry.meshRevision,
+                          policy.zOrder, policy.priority, policy.safetyCritical, policy.pickable,
+                          entry.imageCharge ? entry.imageCharge->image : nullptr, entry.mesh->vertices});
     }
-    std::ranges::sort(draws_, {}, [&](const OverlayDraw& draw) {
-        const auto& policy = entries_.at(draw.id).overlay.policy;
-        return std::tuple{policy.safetyCritical, policy.zOrder, policy.priority, draw.id};
+    std::ranges::sort(draws_, {}, [](const OverlayDraw& draw) {
+        return std::tuple{draw.safetyCritical, draw.zOrder, draw.priority, draw.id};
     });
-    sortedVertices_.clear();
-    sortedVertices_.reserve(vertices_.size());
+    // Allocate newly visible slots in paint order so contiguous equal-state
+    // objects can share a Vulkan draw. Existing slots remain where they are.
     for (auto& draw : draws_) {
-        const auto first = vertices_.begin() + draw.firstVertex;
-        draw.firstVertex = static_cast<std::uint32_t>(sortedVertices_.size());
-        sortedVertices_.insert(sortedVertices_.end(), first, first + draw.vertexCount);
+        auto& entry = entries_.at(draw.id);
+        allocate(entry, draw.vertexCount);
+        draw.firstVertex = entry.first;
+        draw.meshRevision = entry.meshRevision;
     }
-    vertices_.swap(sortedVertices_);
+    view_ = view;
+    size_ = size;
+    terrainRevision_ = terrainRevision;
 }
 
-std::vector<OverlayHit> OverlayScene::pick(Point point, double tolerance) const {
+namespace {
+std::vector<OverlayHit> pickOverlayDraws(std::span<const OverlayDraw> draws, Point point, double tolerance) {
     if (!finite(point) || !(tolerance >= 0 && std::isfinite(tolerance))) return {};
     std::vector<OverlayHit> hits;
-    for (auto it = draws_.rbegin(); it != draws_.rend(); ++it) {
+    for (auto it = draws.rbegin(); it != draws.rend(); ++it) {
         const auto& draw = *it;
         if (!draw.pickable || !close(draw.bounds, point, tolerance)) continue;
+        const Point local{point.x - draw.translation.x, point.y - draw.translation.y};
         auto distance = std::numeric_limits<double>::infinity();
-        for (auto i = draw.firstVertex; i < draw.firstVertex + draw.vertexCount; i += 3) {
-            distance = std::min(distance, triangleDistance(std::span<const Vertex, 3>(vertices_.data() + i, 3), point));
+        for (std::size_t i = 0; i < draw.vertices.size(); i += 3) {
+            distance = std::min(distance, triangleDistance(std::span<const Vertex, 3>(draw.vertices.data() + i, 3), local));
             if (distance == 0) break;
         }
         if (distance <= tolerance) hits.push_back({draw.id, distance});
     }
     return hits;
+}
+
+} // namespace
+
+std::vector<OverlayHit> OverlayScene::pick(Point point, double tolerance) const {
+    return pickOverlayDraws(draws_, point, tolerance);
+}
+
+void OverlayScene::present() {
+    if (!presentationPending_) return;
+    presentedMeshes_ = drawnMeshes_;
+    presentedImages_ = drawnImages_;
+    presentedDraws_ = draws_;
+    presentationPending_ = false;
+}
+
+std::vector<OverlayHit> OverlayScene::pickPresented(Point point, double tolerance) const {
+    return pickOverlayDraws(presentedDraws_, point, tolerance);
 }
 
 } // namespace chart

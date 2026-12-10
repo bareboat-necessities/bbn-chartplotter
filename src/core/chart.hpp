@@ -51,9 +51,14 @@ struct Bounds {
     [[nodiscard]] bool intersects(Bounds other) const {
         return west <= other.east && east >= other.west && south <= other.north && north >= other.south;
     }
+    [[nodiscard]] bool contains(Bounds other) const {
+        return west <= other.west && other.east <= east && south <= other.south && other.north <= north;
+    }
     [[nodiscard]] Point center() const {
         return {(west + east) * 0.5, (south + north) * 0.5};
     }
+
+    bool operator==(const Bounds&) const = default;
 };
 
 constexpr double worldWidth = 40075016.68557849;
@@ -117,6 +122,15 @@ struct ReliefRange {
     std::uint32_t vertexCount;
 };
 
+// Nonzero record numbers index the exact ingested dataset, in record order.
+// The sounding anchor is the first vertex's projected position.
+struct FeatureRange {
+    std::uint32_t record;
+    std::uint32_t firstVertex;
+    std::uint32_t vertexCount;
+    float soundingDepth;
+};
+
 // Paint order of the tiles that fill a chart's data coverage: M_COVR data
 // coverage less its no-data areas, triangulated and drawn opaque beneath
 // everything else of the chart. Composition uses these as exact coverage.
@@ -136,6 +150,24 @@ struct Tile {
     ChartLayer layer{ChartLayer::areas};
     SoundingUnit soundingUnit{SoundingUnit::metres};
     std::vector<LayoutRange> layoutRanges{};
+    std::vector<FeatureRange> featureRanges{};
+
+    void markFeature(std::uint32_t record, std::uint32_t first, float soundingDepth = 0) {
+        const auto count = static_cast<std::uint32_t>(vertices.size()) - first;
+        if (record == 0 || count == 0) return;
+        if (!featureRanges.empty()) {
+            auto& previous = featureRanges.back();
+            if (previous.record == record && previous.firstVertex + previous.vertexCount == first &&
+                (layer != ChartLayer::soundings ||
+                 (previous.soundingDepth == soundingDepth &&
+                  vertices[previous.firstVertex].x == vertices[first].x &&
+                  vertices[previous.firstVertex].y == vertices[first].y))) {
+                previous.vertexCount += count;
+                return;
+            }
+        }
+        featureRanges.push_back({record, first, count, soundingDepth});
+    }
 
     void markLayout(LayoutRange range) {
         if (!layoutRanges.empty()) {
@@ -195,6 +227,22 @@ struct PortrayalRejections {
     std::uint32_t category{};
 };
 
+// A prepared mesh page retains every tile intersecting this projected region.
+// The complete cell bounds, source identity and feature index are unchanged.
+struct ChartMeshPage {
+    Bounds region;
+    bool hasCoverageTiles{};
+
+    bool operator==(const ChartMeshPage&) const = default;
+};
+
+struct ChartPageRequest {
+    Bounds required; // View and the renderer's chart-symbol margin.
+    Bounds preferred; // Extra space to reuse the same page on small pans.
+
+    bool operator==(const ChartPageRequest&) const = default;
+};
+
 class ResourceReservation;
 class DatasetGeneration;
 
@@ -210,6 +258,7 @@ struct Chart {
     std::string inventoryId{};
     std::shared_ptr<ResourceReservation> managedMemory{};
     std::shared_ptr<const DatasetGeneration> generation{};
+    std::optional<ChartMeshPage> meshPage{};
 
     [[nodiscard]] const std::string& id() const { return inventoryId.empty() ? name : inventoryId; }
 };

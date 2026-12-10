@@ -378,7 +378,8 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
 DesiredCharts desiredCharts(std::uint64_t generation, const NoaaViewport& viewport,
                             const NoaaViewSelection& selection, std::span<const std::string> pinned) {
     DesiredCharts desired{generation, selection.targetBand, viewport.area, selection.visible,
-                          {}, selection.unavailable, selection.truncated};
+                          {}, selection.unavailable, selection.truncated,
+                          viewport.meshViewport ? std::optional{viewport.meshViewport->required} : std::nullopt};
     for (const auto& cell : pinned) {
         if (std::ranges::find(desired.charts, cell) == desired.charts.end()) desired.charts.push_back(cell);
         desired.pinned.push_back(cell);
@@ -444,6 +445,9 @@ bool ChartActivation::update() {
             bool found = false;
             for (const auto* chart : residents_) {
                 if (chart->id() != cell) continue;
+                if (desired.meshViewport && !chartMeshCovers(chart->bounds, chart->meshPage, *desired.meshViewport)) {
+                    continue;
+                }
                 next.charts.push_back({chart, roleFor(*chart, desired)});
                 found = true;
             }
@@ -465,6 +469,9 @@ bool ChartActivation::update() {
                 // Only resident charts are alive: check that before reading one.
                 if (std::ranges::find(residents_, chart) == residents_.end()) continue;
                 if (wanted.contains(chart->id()) || (view.valid() && !overlapsArea(*chart, view))) continue;
+                if (desired.meshViewport && !chartMeshCovers(chart->bounds, chart->meshPage, *desired.meshViewport)) {
+                    continue;
+                }
                 next.charts.push_back({chart, ChartRole::fallback});
             }
         }
@@ -475,13 +482,33 @@ bool ChartActivation::update() {
     return changed;
 }
 
+bool chartMeshCovers(Bounds chartBounds, const std::optional<ChartMeshPage>& page, Bounds viewport) {
+    if (!page) return true;
+    if (!viewport.valid() || !chartBounds.valid()) return false;
+    const auto nearest = std::round((viewport.center().x - chartBounds.center().x) / worldWidth);
+    for (const auto copy : {-1, 0, 1}) {
+        const auto shift = (nearest + copy) * worldWidth;
+        const Bounds overlap{std::max(viewport.west, chartBounds.west + shift),
+                             std::max(viewport.south, chartBounds.south),
+                             std::min(viewport.east, chartBounds.east + shift),
+                             std::min(viewport.north, chartBounds.north)};
+        if (!overlap.valid()) continue;
+        auto region = page->region;
+        const auto pageShift = std::round((overlap.center().x - region.center().x) / worldWidth) * worldWidth;
+        region.west += pageShift;
+        region.east += pageShift;
+        if (!region.contains(overlap)) return false;
+    }
+    return true;
+}
+
 std::size_t residentBytes(const Chart& chart) {
     std::size_t bytes = sizeof(Chart) + chart.tiles.capacity() * sizeof(Tile) + chart.name.capacity() +
         chart.encSource.path.native().capacity() + chart.encSource.fingerprint.capacity() + chart.inventoryId.capacity();
     // The atlas is owned by the portrayal compiler and shared across its charts.
     for (const auto& tile : chart.tiles) {
         bytes += tile.vertices.capacity() * sizeof(Vertex) + tile.reliefRanges.capacity() * sizeof(ReliefRange) +
-            tile.layoutRanges.capacity() * sizeof(LayoutRange);
+            tile.layoutRanges.capacity() * sizeof(LayoutRange) + tile.featureRanges.capacity() * sizeof(FeatureRange);
     }
     return bytes;
 }
@@ -495,6 +522,14 @@ void ResidentChartCache::add(const std::string& cell, std::size_t bytes) {
     total_ = total_ - entry.bytes + bytes;
     entry.bytes = bytes;
     if (current_.contains(cell)) entry.shown = sequence_;
+}
+
+bool ResidentChartCache::retire(const std::string& cell) {
+    const auto entry = entries_.find(cell);
+    if (entry == entries_.end()) return false;
+    total_ -= entry->second.bytes;
+    entries_.erase(entry);
+    return true;
 }
 
 void ResidentChartCache::show(const std::vector<std::string>& cells, std::span<const std::string> predicted) {
@@ -550,6 +585,18 @@ std::vector<std::string> ResidentChartCache::evict() {
     return retired;
 }
 
+std::vector<std::string> ResidentChartCache::evictOffscreen(const std::unordered_set<std::string>& displayed) {
+    std::vector<std::string> retired;
+    std::erase_if(entries_, [&](const auto& entry) {
+        if (current_.contains(entry.first) || pinned_.contains(entry.first) || displayed.contains(entry.first)) return false;
+        retired.push_back(entry.first);
+        total_ -= entry.second.bytes;
+        return true;
+    });
+    std::ranges::sort(retired);
+    return retired;
+}
+
 ChartTiles chartTiles(const Chart& chart) {
     ChartTiles result{&chart, {}};
     result.tiles.reserve(chart.tiles.size());
@@ -587,6 +634,9 @@ bool ViewFootprint::intersects(Bounds bounds, double shift) const {
 
 bool coverageContains(const Chart& chart, Point world) {
     if (!chart.bounds.valid()) return false;
+    if (chart.meshPage && !chartMeshCovers(chart.bounds, chart.meshPage, {world.x, world.y, world.x, world.y})) {
+        return false;
+    }
     const double shift = std::round((world.x - chart.bounds.center().x) / worldWidth) * worldWidth;
     const Point point{world.x - shift, world.y};
     const auto inside = [&](Bounds bounds) {
@@ -605,7 +655,7 @@ bool coverageContains(const Chart& chart, Point world) {
             if (triangleContains({a.x, a.y}, {b.x, b.y}, {c.x, c.y}, local)) return true;
         }
     }
-    return !filled && inside(chart.bounds);
+    return !filled && (!chart.meshPage || !chart.meshPage->hasCoverageTiles) && inside(chart.bounds);
 }
 
 const Chart* chartAt(std::span<const ActiveChart> charts, Point world) {

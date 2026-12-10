@@ -18,6 +18,7 @@ namespace chart {
 
 struct ReliefMesh;
 class ResourceManager;
+class DatasetGeneration;
 
 enum class VisibilityCause { scale, coverage, collision };
 
@@ -38,6 +39,7 @@ struct VisibilityReport {
     std::size_t resourceLimitedTiles{};
     std::size_t resourceLimitedRelief{};
     std::size_t resourceLimitedOverlays{};
+    std::size_t rejectedOverlayUpdates{};
 };
 
 struct RendererOptions {
@@ -55,6 +57,35 @@ struct GeometryActivity {
     std::uint64_t chartUploads{};
     std::uint64_t reliefUploads{};
     std::uint64_t overlayUploads{};
+    std::uint64_t overlayRebuiltMeshes{};
+    std::uint64_t overlayRebuiltVertices{};
+    std::uint64_t overlayVertexUploadBytes{};
+    std::uint64_t overlayImageUploadBytes{};
+    std::uint64_t overlayDrawCalls{};
+    double overlayUpdateMilliseconds{};
+    double overlayProjectionMilliseconds{};
+};
+
+struct SoundingPick {
+    GeoPoint position;
+    std::optional<double> encodedDepth;
+    bool operator==(const SoundingPick&) const = default;
+};
+
+struct ChartFeaturePick {
+    std::shared_ptr<const DatasetGeneration> generation;
+    std::size_t ordinal{};
+    std::optional<SoundingPick> sounding;
+    double distancePixels{};
+};
+
+struct PresentedPick {
+    std::optional<GeoPoint> chartPlane;
+    std::optional<TerrainHit> terrain;
+    std::vector<OverlayHit> overlays;
+    std::vector<ChartFeaturePick> chartFeatures;
+    bool truncated{};
+    bool rasterCoversChart{};
 };
 
 class Renderer {
@@ -69,6 +100,8 @@ public:
     // thread and unregister them before modifying or destroying them.
     // Registering keeps a chart available; it does not draw it.
     void addChart(const Chart& chart);
+    // Keep displayed geometry alive for picking until another frame is presented.
+    void addChart(std::shared_ptr<const Chart> chart);
     void removeChart(const Chart& chart);
     // Draw exactly these registered charts, bottom first: the active plan.
     // Registered charts left out stay available for a later plan.
@@ -86,9 +119,13 @@ public:
     void clearRaster();
     // Submit a batch on the render thread. An upsert replaces the object
     // with the same ID. Pending frames keep their own GPU resources.
-    void applyOverlayBatch(OverlayBatch batch);
+    OverlayBatchResult applyOverlayBatch(OverlayBatch batch);
     // Return visible hits from top to bottom, in the last drawn logical view.
     [[nodiscard]] std::vector<OverlayHit> pickOverlays(Point logicalPixels, double tolerance = 4) const;
+    // Uses the last successfully presented view, including layout, scale, exact
+    // coverage and the geometry that actually acquired a GPU buffer.
+    [[nodiscard]] PresentedPick pick(Point pixel, double logicalTolerance = 4,
+                                     PixelSpace space = PixelSpace::logical) const;
     [[nodiscard]] GeometryActivity geometryActivity() const;
     // Reserve logical window pixels for live overlays, relative to the center
     // with positive Y up. Safety-critical point marks remain visible.
