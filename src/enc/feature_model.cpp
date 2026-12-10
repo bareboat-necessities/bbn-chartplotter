@@ -131,6 +131,28 @@ bool portrayAsString(std::string_view field) {
     return std::ranges::find(linkage, field) == std::end(linkage);
 }
 
+AttributeValue normalizeS57Codes(const AttributeValue& source, bool soundingTechnique) {
+    const auto* text = std::get_if<std::string>(&source);
+    if (!text) return source;
+    std::vector<std::int64_t> codes;
+    std::string_view remaining(*text);
+    if (remaining.empty()) return codes;
+    for (;;) {
+        const auto separator = remaining.find(',');
+        const auto token = remaining.substr(0, separator);
+        std::int64_t code{};
+        const auto parsed = std::from_chars(token.data(), token.data() + token.size(), code);
+        if (parsed.ec != std::errc{} || parsed.ptr != token.data() + token.size() ||
+            code < 0 || code > std::numeric_limits<int>::max()) {
+            // Seabed lists can contain layer separators and positional blanks.
+            return source;
+        }
+        codes.push_back(soundingTechnique ? s101VerticalTechnique(static_cast<int>(code)) : code);
+        if (separator == std::string_view::npos) return codes;
+        remaining.remove_prefix(separator + 1);
+    }
+}
+
 void normalizeS57(ChartFeature& feature) {
     EncPoint conversion{0, 0, feature.sourceType, {}};
     const auto primitive = static_cast<int>(scalar(featureAttribute(feature.sourceAttributes, "PRIM")));
@@ -143,10 +165,8 @@ void normalizeS57(ChartFeature& feature) {
                 const auto code = scalar(&field.value);
                 attribute.value = code >= 1 && code <= 3 ? AttributeValue(code != 2)
                                                          : AttributeValue(std::monostate{});
-            } else if (field.code == "TECSOU") {
-                if (auto* codes = std::get_if<std::vector<std::int64_t>>(&attribute.value)) {
-                    for (auto& code : *codes) code = s101VerticalTechnique(static_cast<int>(code));
-                }
+            } else if (mapped && mapped->kind == ValueKind::list) {
+                attribute.value = normalizeS57Codes(field.value, field.code == "TECSOU");
             }
             feature.attributes.push_back(std::move(attribute));
         }
@@ -531,8 +551,10 @@ GdalChart openChartDataset(const std::filesystem::path& path, EncStandard standa
                                  " vector driver (S-101 requires GDAL 3.14 or newer)");
     }
     const char* const drivers[]{name, nullptr};
+    // GDAL's S-57 list tokenizer discards empty tokens. NATSUR and NATQUA use
+    // positional blanks to align the surface and its qualifier on each layer.
     const char* const s57Options[]{"UPDATES=APPLY", "RECODE_BY_DSSI=ON", "RETURN_LINKAGES=ON",
-        "RETURN_PRIMITIVES=ON", "LNAM_REFS=ON", "PRESERVE_EMPTY_NUMBERS=ON", nullptr};
+        "RETURN_PRIMITIVES=ON", "LNAM_REFS=ON", "PRESERVE_EMPTY_NUMBERS=ON", "LIST_AS_STRING=ON", nullptr};
     const char* const s101Options[]{"UPDATES=APPLY", nullptr};
     const auto* options = standard == EncStandard::s101 ? s101Options : s57Options;
     GdalChart dataset(static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_VECTOR | GDAL_OF_VERBOSE_ERROR,
