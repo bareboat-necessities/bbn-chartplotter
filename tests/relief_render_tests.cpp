@@ -3,6 +3,7 @@
 */
 
 #include "charts/charts.hpp"
+#include "charts/world_coastline.hpp"
 #include "relief/relief_mesh.hpp"
 #include "render/renderer.hpp"
 
@@ -278,6 +279,67 @@ void testPaletteSwitch(chart::Renderer& renderer) {
     renderer.removeChart(fixture);
 }
 
+void testWorldOverview(chart::Renderer& renderer) {
+    constexpr auto background = chart::color(148, 174, 188);
+    constexpr auto coverage = chart::color(65, 165, 210);
+    constexpr std::array<std::uint8_t, 4> rasterPixel{220, 85, 105, 255};
+    constexpr auto rasterInk = chart::color(rasterPixel[0], rasterPixel[1], rasterPixel[2]);
+    renderer.setRelief({});
+    renderer.setAtlas(paletteAtlas(0, background, background));
+
+    // An offshore NOAA overview cell, approximately the width of a region.
+    const auto center = chart::mercator(-142, 25);
+    chart::Chart cell;
+    cell.name = "US1OVR";
+    cell.compilationScale = 3'500'000;
+    cell.usageBand = 1;
+    cell.bounds = {center.x - 800'000, center.y - 500'000, center.x + 800'000, center.y + 500'000};
+    chart::Tile tile;
+    tile.origin = center;
+    tile.bounds = cell.bounds;
+    tile.layer = chart::ChartLayer::coverage;
+    for (const auto point : triangles({-800'000, -500'000, 800'000, 500'000})) {
+        tile.vertices.push_back({static_cast<float>(point.x), static_cast<float>(point.y), 0, 0, coverage});
+    }
+    cell.tiles.push_back(std::move(tile));
+    const std::array<const chart::Chart*, 1> active{&cell};
+
+    constexpr unsigned rasterSize = 4;
+    chart::Raster raster{cell.bounds, rasterSize, rasterSize, {}};
+    for (unsigned pixel = 0; pixel < rasterSize * rasterSize; ++pixel) {
+        raster.rgba.insert(raster.rgba.end(), rasterPixel.begin(), rasterPixel.end());
+    }
+    renderer.addChart(cell);
+    for (const auto rotation : {0.0, 25.0}) {
+        const chart::View overview{{0, 0}, chart::worldWidth / width, rotation, 0};
+        renderer.setActiveCharts({});
+        const auto coastline = snapshot(renderer, overview);
+        expect(hasColor(coastline, chart::worldCoastlineColor(background)),
+               "The world overview must show the coastline");
+        renderer.setActiveCharts(active);
+        expect(snapshot(renderer, overview).rgba == coastline.rgba,
+               "The active offshore ENC must stay out of the world overview when rotated");
+        renderer.setRaster(raster);
+        expect(snapshot(renderer, overview).rgba == coastline.rgba,
+               "A resident NOAA raster must stay out of the world overview when rotated");
+        renderer.clearRaster();
+    }
+
+    const chart::View regional{center, 1'000, 25, 0};
+    expect(hasColor(snapshot(renderer, regional), coverage),
+           "The same ENC coverage must appear in the rotated regional view");
+    renderer.setRaster(raster);
+    expect(hasColor(snapshot(renderer, regional), rasterInk),
+           "The NOAA raster must appear in the rotated regional view");
+    renderer.clearRaster();
+
+    renderer.setChartDisplay({.layers = chart::layerBit(chart::ChartLayer::coverage)});
+    expect(hasColor(snapshot(renderer, {{0, 0}, chart::worldWidth / width, 25, 0}), coverage),
+           "Explicit coverage layer inspection must be available at world scale");
+    renderer.setChartDisplay({});
+    renderer.removeChart(cell);
+}
+
 void testBostonMetadata(const std::filesystem::path& cache) {
     chart::ChartSources sources;
     sources.cacheDirectory = cache;
@@ -322,6 +384,7 @@ int main(int argc, char** argv) {
         testChartedMaterials(renderer);
         testSteepShoreline(renderer);
         testPaletteSwitch(renderer);
+        testWorldOverview(renderer);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

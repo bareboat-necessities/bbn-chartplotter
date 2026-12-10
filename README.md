@@ -93,6 +93,8 @@ Use `--rotation DEGREES` for the initial clockwise chart angle and `--tilt DEGRE
 
 The world coastline appears immediately, including offline, and stays visible wherever chart coverage is missing. It uses generalized land polygons and major islands. Active ENCs draw their own coastline over the base layer within their coverage. The data is [Natural Earth 1:110m land, v5.1.2](https://github.com/nvkelso/natural-earth-vector/blob/v5.1.2/geojson/ne_110m_land.geojson), which Natural Earth releases into the [public domain](https://www.naturalearthdata.com/about/terms-of-use/).
 
+When the longest edge of the viewport spans at least half the projected world, the normal view shows the world coastline. ENC portrayal resumes at regional zooms. Use the layer inspection keys to inspect ENC layers at any zoom.
+
 ## Search chart objects
 
 Pass `--feature-db` when opening or preparing charts to build a searchable SQLite file. The index also works with charts whose meshes are already cached. Searches run independently of chart visibility, scale, and the Vulkan renderer.

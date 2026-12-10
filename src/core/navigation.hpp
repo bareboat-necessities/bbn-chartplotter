@@ -32,6 +32,8 @@ struct ViewBasis {
 };
 
 [[nodiscard]] ViewBasis viewBasis(View view);
+// The longest visible chart edge spans at least half the projected world.
+[[nodiscard]] bool usesWorldOverview(View view, Point viewport);
 // Bounding box of the visible footprint, in the world copy around view.center.
 [[nodiscard]] Bounds viewportBounds(View view, Point viewport, double pixelMargin = 0.0);
 // Logical pixels from the screen center to the nearest point of bounds, zero

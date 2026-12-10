@@ -465,7 +465,13 @@ public:
     [[nodiscard]] std::string deviceName() const { return deviceProperties_.deviceName; }
 
 private:
-    [[nodiscard]] bool showsRelief(View view) const { return !display_.inspecting() && usesRelief(view); }
+    [[nodiscard]] bool showsWorldOverview(View view, int width, int height) const {
+        return !display_.inspecting() && usesWorldOverview(
+            view, {static_cast<double>(width), static_cast<double>(height)});
+    }
+    [[nodiscard]] bool showsRelief(View view, int width, int height) const {
+        return !display_.inspecting() && usesRelief(view) && !showsWorldOverview(view, width, height);
+    }
     void createInstance();
     void selectDevice();
     void createDevice();
@@ -1584,7 +1590,7 @@ void Renderer::Impl::setRelief(std::vector<std::shared_ptr<const ReliefMesh>> me
 void Renderer::Impl::prepareRelief(View view, int width, int height) {
     std::erase_if(retiredRelief_, [this](const auto& geometry) { return geometry->lastUse <= completedSerial_; });
     visibleRelief_.clear();
-    if (!showsRelief(view) || !reliefPipeline_) return;
+    if (!showsRelief(view, width, height) || !reliefPipeline_) return;
 
     const auto radians = view.tilt * std::numbers::pi / 180.0;
     const double sine = std::sin(radians), cosine = std::cos(radians);
@@ -1820,10 +1826,6 @@ void Renderer::Impl::selectTiles(View view, int width, int height) {
     reliefAreaCount_ = 0;
     visibilityReport_ = {};
     visibilityFindings_.clear();
-    for (const auto* chart : active_) {
-        visibilityReport_.dateFeatures += chart->chart->rejected.date;
-        visibilityReport_.categoryFeatures += chart->chart->rejected.category;
-    }
     const ViewFootprint footprint(view, {static_cast<double>(width), static_cast<double>(height)}, symbolMargin);
     if (display_.shows(ChartLayer::coastline)) {
         const std::array base{&coastline_};
@@ -1831,10 +1833,18 @@ void Renderer::Impl::selectTiles(View view, int width, int height) {
             visible_.push_back({&tile, shift, 0, static_cast<std::uint32_t>(tile.vertices.size()), {}});
         });
     }
+    if (showsWorldOverview(view, width, height)) {
+        visibilityProbe_.reset();
+        return;
+    }
+    for (const auto* chart : active_) {
+        visibilityReport_.dateFeatures += chart->chart->rejected.date;
+        visibilityReport_.categoryFeatures += chart->chart->rejected.category;
+    }
     const bool buoysVisible = view.metersPerPixel / std::cosh(view.center.y / earthRadius) <= reliefBuoyGroundLimit;
     const auto basis = viewBasis(view);
     const Bounds screen{-width * 0.5, -height * 0.5, width * 0.5, height * 0.5};
-    if (!showsRelief(view)) {
+    if (!showsRelief(view, width, height)) {
         selectFlatTiles(footprint, basis, screen);
         inspectScale(view, width, height);
         visibilityProbe_.reset();
@@ -2134,12 +2144,14 @@ std::size_t Renderer::Impl::recordChart(VkCommandBuffer commands, std::uint32_t 
     const auto basis = viewBasis(view);
     const auto native = std::span<const VisibleTile>{visible_};
     std::size_t draws{};
-    if (showsRelief(view)) {
+    if (showsRelief(view, width, height)) {
         draws += recordRelief(commands, view, basis, width, height, native.first(reliefAreaCount_));
         draws += recordNative(commands, view, basis, width, height, native.subspan(reliefAreaCount_), true);
     } else {
         draws = recordNative(commands, view, basis, width, height, native);
-        if (!display_.inspecting()) recordRaster(commands, view, basis, width, height);
+        if (!display_.inspecting() && !showsWorldOverview(view, width, height)) {
+            recordRaster(commands, view, basis, width, height);
+        }
     }
     vkCmdEndRenderPass(commands);
     return draws;
@@ -2305,7 +2317,7 @@ bool Renderer::Impl::draw(View view) {
         (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED)) {
         return false;
     }
-    const bool needRelief = showsRelief(view);
+    const bool needRelief = showsRelief(view, width, height);
     if (needRelief != reliefEnabled_ && (needRelief || options_.samples == 0)) {
         reliefEnabled_ = needRelief;
         attachmentsDirty_ = true;
