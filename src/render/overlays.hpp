@@ -27,6 +27,8 @@ struct OverlayStyle {
     double lineWidthPixels{2};
     double sizePixels{14};
     double opacity{1};
+
+    bool operator==(const OverlayStyle&) const = default;
 };
 
 struct OverlayPolicy {
@@ -42,32 +44,47 @@ struct OverlayPolicy {
     // above chart/relief surfaces, with terrain placement at the mesh elevation.
     OverlayDepth depth{OverlayDepth::seaLevel};
     double elevationMetres{};
+
+    bool operator==(const OverlayPolicy&) const = default;
 };
 
-struct OverlayPoint { GeoPoint position; };
+struct OverlayPoint {
+    GeoPoint position;
+    bool operator==(const OverlayPoint&) const = default;
+};
 struct OverlaySymbol {
     GeoPoint position;
     double bearingDegrees{};
     OverlayGlyph glyph{OverlayGlyph::arrow};
+    bool operator==(const OverlaySymbol&) const = default;
 };
-struct OverlayPolyline { std::vector<GeoPoint> points; };
+struct OverlayPolyline {
+    std::vector<GeoPoint> points;
+    bool operator==(const OverlayPolyline&) const = default;
+};
 // Rings contain one exterior followed by its holes. Closing vertices are optional.
-struct OverlayPolygon { std::vector<std::vector<GeoPoint>> rings; };
+struct OverlayPolygon {
+    std::vector<std::vector<GeoPoint>> rings;
+    bool operator==(const OverlayPolygon&) const = default;
+};
 struct OverlayCircle {
     GeoPoint center;
     double radiusMetres{};
     double startBearingDegrees{};
     double sweepDegrees{360};
+    bool operator==(const OverlayCircle&) const = default;
 };
 struct OverlayText {
     GeoPoint position;
     std::string text;
     Point offsetPixels{};
+    bool operator==(const OverlayText&) const = default;
 };
 struct OverlayAnnotation {
     // Position and offsets use SDL logical pixels, measured from the upper left.
     Point position;
     std::string text;
+    bool operator==(const OverlayAnnotation&) const = default;
 };
 struct OverlayImage {
     std::uint32_t width{};
@@ -78,10 +95,12 @@ struct OverlayRaster {
     // Keep pixels immutable while referenced. Replacing this pointer updates the texture.
     std::shared_ptr<const OverlayImage> image;
     std::array<GeoPoint, 4> corners; // NW, NE, SW, SE texel corners, in that order.
+    bool operator==(const OverlayRaster&) const = default;
 };
 struct OverlayHighlight {
     // WGS 84 WKB, for example the geometry returned by FeatureStore::feature().
     std::vector<std::uint8_t> geographicWkb;
+    bool operator==(const OverlayHighlight&) const = default;
 };
 
 using OverlayGeometry = std::variant<OverlayPoint, OverlaySymbol, OverlayPolyline, OverlayPolygon,
@@ -98,6 +117,10 @@ struct DynamicOverlay {
 struct OverlayBatch {
     std::vector<DynamicOverlay> upsert;
     std::vector<OverlayId> remove;
+};
+
+struct OverlayBatchResult {
+    std::vector<OverlayId> rejected;
 };
 
 struct OverlayHit {

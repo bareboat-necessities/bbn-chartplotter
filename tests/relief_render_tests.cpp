@@ -11,6 +11,7 @@
 #include <SDL.h>
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -421,6 +422,19 @@ void testDynamicOverlays(chart::Renderer& renderer, const chart::Chart& fixture,
     expect(resources.snapshot().gpuBytes > account.gpuBytes && renderer.visibilityReport().resourceLimitedOverlays == 0,
            "Overlay buffers should be charged to the managed GPU budget after pressure is released");
 
+    const auto resident = resources.snapshot();
+    auto cpuPressure = resources.tryReserve(ResourceKind::overlayGeometry,
+        resident.budget.cpuBytes - resident.budget.temporaryBytes - (resident.cpuBytes - resident.temporaryBytes),
+        Priority::criticalOverlay);
+    expect(cpuPressure.has_value(), "Fixture must be able to exhaust the CPU overlay budget");
+    const auto rejected = renderer.applyOverlayBatch({{{501, OverlaySymbol{position, 20}, style, critical}}, {}});
+    expect(rejected.rejected == std::vector<OverlayId>{501}, "Rejected overlay replacement must be reported");
+    snapshot(renderer, view);
+    hits = renderer.pickOverlays(coordinates.screenAtGeo(moved));
+    expect(!hits.empty() && hits.front().id == 501 && renderer.visibilityReport().rejectedOverlayUpdates == 1,
+           "The still-visible overlay must remain pickable after rejection");
+    cpuPressure.reset();
+
     snapshot(renderer, view);
     const auto rasterBytes = resources.snapshot();
     auto image = std::make_shared<OverlayImage>(OverlayImage{4, 4, std::vector<std::uint8_t>(64, 255)});
@@ -439,11 +453,117 @@ void testDynamicOverlays(chart::Renderer& renderer, const chart::Chart& fixture,
     hits = renderer.pickOverlays(rasterCenter);
     expect(hits.size() == 1 && hits.front().id == 504, "A recovered raster must be pickable");
 
-    renderer.applyOverlayBatch({{}, {501, 504}});
+    OverlayPolyline track;
+    for (int i = 0; i < 2000; ++i) track.points.push_back(toGeographic({-300 + i * 0.3, -150.}));
+    renderer.applyOverlayBatch({{
+        {505, std::move(track), {purple}, {.pickable = false}},
+        {506, OverlaySymbol{toGeographic({150, 160}), 35}, style, {}}
+    }, {}});
+    snapshot(renderer, view);
+    snapshot(renderer, view);
+    const auto warm = renderer.geometryActivity();
+    const auto relocated = toGeographic({180, -65});
+    renderer.applyOverlayBatch({{{501, OverlaySymbol{relocated, 90}, style, critical}}, {}});
+    snapshot(renderer, view);
+    const auto single = renderer.geometryActivity();
+    expect(single.overlayRebuiltMeshes == warm.overlayRebuiltMeshes + 1 && single.overlayRebuiltVertices > warm.overlayRebuiltVertices &&
+               single.overlayVertexUploadBytes - warm.overlayVertexUploadBytes ==
+                   (single.overlayRebuiltVertices - warm.overlayRebuiltVertices) * sizeof(Vertex),
+           "Moving one symbol should rebuild and upload just that object's vertices");
+    expect(single.chartUploads == warm.chartUploads && single.reliefUploads == warm.reliefUploads,
+           "A standalone overlay move must leave chart and relief uploads unchanged");
+    snapshot(renderer, view);
+
+    auto changedRaster = raster;
+    changedRaster.image = std::make_shared<OverlayImage>(OverlayImage{4, 4, std::vector<std::uint8_t>(64, 144)});
+    renderer.applyOverlayBatch({{{504, std::move(changedRaster), {}, {}}}, {}});
+    const auto beforeRasterUpdates = renderer.geometryActivity();
+    snapshot(renderer, view);
+    const auto rasterOnly = renderer.geometryActivity();
+    expect(rasterOnly.overlayRebuiltMeshes == beforeRasterUpdates.overlayRebuiltMeshes &&
+               rasterOnly.overlayVertexUploadBytes == beforeRasterUpdates.overlayVertexUploadBytes &&
+               rasterOnly.overlayImageUploadBytes == beforeRasterUpdates.overlayImageUploadBytes + 64,
+           "Replacing raster pixels should upload only the image");
+
+    auto panned = view;
+    panned.center = {45, -24};
+    snapshot(renderer, panned);
+    const ChartCoordinates afterPan(panned, size, size);
+    hits = renderer.pickOverlays(afterPan.screenAtGeo(relocated));
+    const auto pan = renderer.geometryActivity();
+    expect(pan.overlayRebuiltMeshes == rasterOnly.overlayRebuiltMeshes &&
+               pan.overlayVertexUploadBytes == rasterOnly.overlayVertexUploadBytes &&
+               !hits.empty() && hits.front().id == 501,
+           "A planar pan should translate cached vertices and preserve picking in a rotated, tilted view");
+
+    renderer.applyOverlayBatch({{}, {501, 504, 505, 506}});
     expect(snapshot(renderer, view).rgba == before.rgba, "Removing overlays must restore the original frame");
     renderer.setActiveCharts({});
     renderer.removeChart(fixture);
     renderer.setRelief({});
+}
+
+void testMultipartHighlightAtDateline(chart::Renderer& renderer) {
+    using namespace chart;
+    std::vector<std::uint8_t> wkb{1, 4, 0, 0, 0, 2, 0, 0, 0}; // MultiPoint, two members.
+    const auto appendCoordinate = [&](double value) {
+        const auto bits = std::bit_cast<std::uint64_t>(value);
+        for (unsigned shift = 0; shift < 64; shift += 8) wkb.push_back(static_cast<std::uint8_t>(bits >> shift));
+    };
+    for (const auto longitude : {179.995, -179.995}) {
+        wkb.insert(wkb.end(), {1, 1, 0, 0, 0}); // Point.
+        appendCoordinate(longitude);
+        appendCoordinate(0.0);
+    }
+    renderer.applyOverlayBatch({{{510, OverlayHighlight{std::move(wkb)}, {}, {}}}, {}});
+    const Point size{width, height};
+    for (const auto longitude : {179.999, -179.999}) {
+        const View view{mercator(longitude, 0), 4, 25, 65};
+        snapshot(renderer, view);
+        const ChartCoordinates coordinates(view, size, size);
+        for (const auto member : {179.995, -179.995}) {
+            const auto hits = renderer.pickOverlays(coordinates.screenAtGeo({member, 0}));
+            expect(!hits.empty() && hits.front().id == 510, "Both dateline highlight members must remain visible and pickable");
+        }
+    }
+    renderer.applyOverlayBatch({{}, {510}});
+}
+
+void testCriticalRasterAdmission(chart::Renderer& renderer, const chart::ResourceManager& resources) {
+    using namespace chart;
+    const View view{{0, 0}, 2, 0, 0};
+    const Point size{width, height};
+    const ChartCoordinates coordinates(view, size, size);
+    const auto raster = [](double x) {
+        auto image = std::make_shared<OverlayImage>(OverlayImage{4, 4, std::vector<std::uint8_t>(64, 255)});
+        return OverlayRaster{std::move(image), {toGeographic({x - 35, 35}), toGeographic({x + 35, 35}),
+                                               toGeographic({x - 35, -35}), toGeographic({x + 35, -35})}};
+    };
+    renderer.applyOverlayBatch({{{511, OverlayPoint{toGeographic({0, 150})}, {}, {}}}, {}});
+    for (int i = 0; i < 3; ++i) snapshot(renderer, view);
+    const auto geometry = resources.snapshot();
+
+    renderer.applyOverlayBatch({{{512, raster(-150), {}, {}}}, {}});
+    snapshot(renderer, view);
+    const auto withTexture = resources.snapshot();
+    expect(withTexture.gpuBytes > geometry.gpuBytes, "The fixture must measure a Vulkan texture allocation");
+    renderer.applyOverlayBatch({{}, {512}});
+    for (int i = 0; i < 2; ++i) snapshot(renderer, view);
+    expect(resources.snapshot().gpuBytes == geometry.gpuBytes, "The fixture must drain retired texture allocations");
+
+    auto pressure = resources.tryReserve(ResourceKind::gpuOther, geometry.budget.gpuBytes - withTexture.gpuBytes);
+    expect(pressure.has_value(), "The fixture must leave room for exactly one overlay texture");
+    renderer.applyOverlayBatch({{
+        {512, raster(-150), {}, {}},
+        {513, raster(150), {}, {.safetyCritical = true}}
+    }, {}});
+    snapshot(renderer, view);
+    const auto criticalHits = renderer.pickOverlays(coordinates.screenAtProjected({150, 0}));
+    expect(renderer.visibilityReport().resourceLimitedOverlays == 1 &&
+               renderer.pickOverlays(coordinates.screenAtProjected({-150, 0})).empty() &&
+               criticalHits.size() == 1 && criticalHits.front().id == 513,
+           "When only one raster texture fits, the safety-critical overlay must draw and receive hits");
+    renderer.applyOverlayBatch({{}, {511, 512, 513}});
 }
 
 } // namespace
@@ -467,6 +587,8 @@ int main(int argc, char** argv) {
         testPaletteSwitch(renderer);
         testWorldOverview(renderer);
         testDynamicOverlays(renderer, fixture, *resources);
+        testMultipartHighlightAtDateline(renderer);
+        testCriticalRasterAdmission(renderer, *resources);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
