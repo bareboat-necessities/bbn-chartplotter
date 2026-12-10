@@ -98,6 +98,8 @@ chartplotter --cell US5BOSCD --touch-crosshair --no-relief
 
 The center target uses the same presented-frame picking and logical-pixel tolerance as direct inspection, including rotated and tilted charts. Object details and referenced chart notes can be read on screen in this mode. Press `C` again to return to direct tap/click inspection.
 
+Details text and the center target use antialiasing at the display's actual pixel density, including fractional scaling. Their appearance stays smooth with `--msaa 1` and in relief mode.
+
 ## Choose charts and prepare the cache
 
 ```sh

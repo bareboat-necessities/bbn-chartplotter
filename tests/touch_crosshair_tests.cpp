@@ -99,6 +99,58 @@ void pagination() {
     expect(huge.lines.size() == 8 && huge.pages > 800, "Large note was dropped or all pages were allocated");
 }
 
+void unavailableControls() {
+    using namespace chart;
+    const TouchCrosshair enabled(true), disabled(false);
+    expect(enabled.waiting() && !enabled.controlsReady(),
+           "Touch controls were active before their first successful presentation");
+    expect(!disabled.waiting() && !disabled.controlsReady(),
+           "Disabled touch controls requested presentation retries");
+
+    const CrosshairLayout layout({800, 600});
+    CrosshairPointer pointer;
+    const auto inspect = layout.inspect.center();
+    auto result = pointer.handle(finger(SDL_FINGERDOWN, 7, inspect, layout.size), layout, false, true);
+    expect(result.consumed, "The ready toolbar did not capture its touch");
+    // A failed presentation cancels the command without handing either finger
+    // back to navigation while that captured gesture is still in progress.
+    pointer.cancelActivation();
+    expect(pointer.handle(finger(SDL_FINGERDOWN, 8, layout.center, layout.size), layout, false, false).consumed,
+           "Memory pressure released a second captured finger to navigation");
+    result = pointer.handle(finger(SDL_FINGERUP, 7, inspect, layout.size), layout, false, false);
+    expect(result.consumed && result.activated == CrosshairButton::none,
+           "An unavailable label allowed its captured touch to activate");
+    expect(pointer.handle(finger(SDL_FINGERMOTION, 8, layout.center, layout.size), layout, false, true).consumed,
+           "Recovery prematurely released the remaining captured finger");
+    result = pointer.handle(finger(SDL_FINGERUP, 8, inspect, layout.size), layout, false, true);
+    expect(result.consumed && result.activated == CrosshairButton::none,
+           "A cancelled touch activated when labels recovered");
+
+    result = pointer.handle(finger(SDL_FINGERDOWN, 9, inspect, layout.size), layout, false, false);
+    expect(result.consumed && result.activated == CrosshairButton::none,
+           "An unavailable control leaked its touch-down to navigation");
+    result = pointer.handle(finger(SDL_FINGERUP, 9, inspect, layout.size), layout, false, true);
+    expect(result.consumed && result.activated == CrosshairButton::none,
+           "A press begun without a label became a deferred action after recovery");
+    pointer.handle(finger(SDL_FINGERDOWN, 10, inspect, layout.size), layout, false, true);
+    result = pointer.handle(finger(SDL_FINGERUP, 10, inspect, layout.size), layout, false, true);
+    expect(result.consumed && result.activated == CrosshairButton::inspect,
+           "A fresh touch remained disabled after label recovery");
+
+    SDL_Event mouse{};
+    mouse.type = SDL_MOUSEBUTTONDOWN;
+    mouse.button.type = SDL_MOUSEBUTTONDOWN;
+    mouse.button.button = SDL_BUTTON_LEFT;
+    mouse.button.x = static_cast<int>(inspect.x);
+    mouse.button.y = static_cast<int>(inspect.y);
+    expect(pointer.handle(mouse, layout, false, false).consumed,
+           "Unavailable mouse control did not capture the pointer sequence");
+    mouse.type = mouse.button.type = SDL_MOUSEBUTTONUP;
+    result = pointer.handle(mouse, layout, false, true);
+    expect(result.consumed && result.activated == CrosshairButton::none,
+           "Mouse-up after recovery activated a press begun without a label");
+}
+
 void fixedScreenGeometry() {
     using namespace chart;
     OverlayScene scene;
@@ -123,11 +175,18 @@ void fixedScreenGeometry() {
     scene.present();
     expect(scene.pickPresented({400, 300}, 5).empty(), "Reticle incorrectly became a picked chart object");
     const View moved{{300000, 900000}, 350, 125, 76};
-    scene.project(ChartCoordinates(moved, size, {2400, 1500}), moved, size, {}, 0);
+    scene.project(ChartCoordinates(moved, size, {1600, 1200}), moved, size, {}, 0);
     expect(scene.rebuiltMeshes() == before, "Camera move rebuilt fixed UI geometry");
     const auto after = scene.draws()[0].bounds;
     expect(bounds.west == after.west && bounds.east == after.east && bounds.south == after.south &&
-           bounds.north == after.north, "Rotation, tilt or HiDPI moved a screen-space reticle");
+           bounds.north == after.north, "Rotation or tilt moved a screen-space reticle");
+    scene.project(ChartCoordinates(moved, size, {2400, 1500}), moved, size, {}, 0);
+    expect(scene.rebuiltMeshes() == before + 2,
+           "A framebuffer scale change did not refresh the screen text and stroke masks");
+    const auto dpiBounds = scene.draws()[0].bounds;
+    expect(std::abs(bounds.center().x - dpiBounds.center().x) < 1 &&
+           std::abs(bounds.center().y - dpiBounds.center().y) < 1,
+           "HiDPI refresh moved the screen-space reticle");
 }
 
 } // namespace
@@ -136,6 +195,7 @@ int main() {
     try {
         layoutAndPointers();
         pagination();
+        unavailableControls();
         fixedScreenGeometry();
         std::cout << "Touch crosshair layout, capture, paging and screen geometry passed\n";
         return 0;

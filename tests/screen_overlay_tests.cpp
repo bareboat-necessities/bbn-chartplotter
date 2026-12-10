@@ -1,0 +1,302 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "render/overlay_scene.hpp"
+#include "render/screen_overlay.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <iostream>
+#include <numbers>
+#include <set>
+#include <stdexcept>
+#include <utility>
+
+namespace {
+
+using namespace chart;
+
+void expect(bool value, const char* message) {
+    if (!value) throw std::runtime_error(message);
+}
+
+bool close(double left, double right, double tolerance = 1e-6) {
+    return std::abs(left - right) <= tolerance;
+}
+
+std::uint8_t alpha(const OverlayImage& image, int x, int y) {
+    if (x < 0 || y < 0 || x >= static_cast<int>(image.width) || y >= static_cast<int>(image.height)) return 0;
+    return image.rgba[(static_cast<std::size_t>(y) * image.width + x) * 4 + 3];
+}
+
+void checkRaster(const ScreenOverlayRaster& raster, Point scale) {
+    expect(raster.image && raster.bounds.valid(), "Screen coverage image is missing");
+    const auto& image = *raster.image;
+    expect(image.width > 0 && image.height > 0 &&
+           image.rgba.size() == static_cast<std::size_t>(image.width) * image.height * 4,
+           "Screen coverage image has an invalid extent");
+    expect(close(raster.bounds.west * scale.x, std::round(raster.bounds.west * scale.x)) &&
+           close(raster.bounds.south * scale.y, std::round(raster.bounds.south * scale.y)),
+           "Screen image origin falls between physical pixels");
+    expect(close((raster.bounds.east - raster.bounds.west) * scale.x, image.width) &&
+           close((raster.bounds.north - raster.bounds.south) * scale.y, image.height),
+           "Screen image is stretched instead of mapping one texel to one physical pixel");
+    for (std::size_t pixel = 0; pixel < image.rgba.size(); pixel += 4) {
+        if (image.rgba[pixel + 3] == 0) continue;
+        expect(image.rgba[pixel] == 255 && image.rgba[pixel + 1] == 255 && image.rgba[pixel + 2] == 255,
+               "Coverage mask contains premultiplied or tinted RGB");
+    }
+}
+
+void fontCoverage() {
+    const OverlayAnnotation note{{37.3, 49.7}, "NOAA ENC: café, Agyp 15 m — keep clear.", true, 350};
+    std::array<unsigned, 3> heights{};
+    std::size_t index{};
+    for (const auto scale : {Point{1, 1}, Point{2, 2}, Point{1.25, 1.5}}) {
+        const auto raster = rasterizeScreenText(note, 15, scale, nullptr, Priority::visibleChart);
+        checkRaster(raster, scale);
+        heights[index++] = raster.image->height;
+        std::set<std::uint8_t> levels;
+        for (std::size_t pixel = 3; pixel < raster.image->rgba.size(); pixel += 4) {
+            levels.insert(raster.image->rgba[pixel]);
+        }
+        expect(levels.size() > 16, "Font coverage was quantized back to a few opacity levels");
+        expect(raster.bounds.east - raster.bounds.west <= note.maxWidthPixels + 4 / scale.x,
+               "Font escaped its requested panel width");
+        expect(std::abs(raster.bounds.west - note.position.x) <= 3 / scale.x,
+               "Left-aligned text moved away from its requested anchor");
+    }
+    expect(heights[1] > heights[0] * 1.6 && heights[1] < heights[0] * 2.4,
+           "HiDPI font reused the low-resolution bitmap");
+    expect(heights[2] > heights[0], "Fractional display scale did not increase font raster resolution");
+
+    const auto bounded = rasterizeScreenText({{60, 80}, std::string(100, 'W'), true, 180},
+                                             15, {2, 2}, nullptr, Priority::visibleChart);
+    checkRaster(bounded, {2, 2});
+    expect(bounded.bounds.east - bounded.bounds.west <= 182,
+           "A wide line overran the details panel after rasterization");
+    const auto empty = rasterizeScreenText({{20, 20}, "", true, 100}, 15, {1, 1},
+                                           nullptr, Priority::visibleChart);
+    expect(!empty.image, "Empty text allocated a visible screen image");
+}
+
+OverlayScreenPath ring() {
+    OverlayScreenPath result{{}, true};
+    for (int point = 0; point < 32; ++point) {
+        const auto angle = point * 2 * std::numbers::pi / 32;
+        result.points.push_back({100 + 13 * std::cos(angle), 100 + 13 * std::sin(angle)});
+    }
+    return result;
+}
+
+void strokeCoverage() {
+    for (const auto scale : {Point{1, 1}, Point{2, 2}, Point{1.25, 1.5}}) {
+        const auto raster = rasterizeScreenStroke(ring(), 2, scale, nullptr, Priority::visibleChart);
+        checkRaster(raster, scale);
+        const auto& image = *raster.image;
+        unsigned partial{};
+        double coverage{}, difference{};
+        const auto centerX = (100 - raster.bounds.west) * scale.x;
+        const auto centerY = (100 - raster.bounds.south) * scale.y;
+        for (int y = 0; y < static_cast<int>(image.height); ++y) {
+            for (int x = 0; x < static_cast<int>(image.width); ++x) {
+                const auto a = alpha(image, x, y);
+                partial += a != 0 && a != 255;
+                coverage += a;
+                // The chosen scales leave the ring center on an integral
+                // framebuffer coordinate, so opposite pixel centers pair up.
+                const auto oppositeX = static_cast<int>(std::lround(2 * centerX - 1 - x));
+                const auto oppositeY = static_cast<int>(std::lround(2 * centerY - 1 - y));
+                difference += std::abs(static_cast<int>(a) - alpha(image, oppositeX, oppositeY));
+            }
+        }
+        expect(partial >= 16, "Crosshair ring has hard edges without coverage antialiasing");
+        expect(coverage > 0 && difference < coverage * .08,
+               "Joined crosshair stroke has asymmetrical gaps or corners");
+
+        // At the middle of a straight arm, only the two edge rows may have
+        // partial coverage. A scaled low-resolution mask broadens this fringe.
+        const OverlayScreenPath arm{{{80, 100.25}, {120, 100.25}}, false};
+        const auto line = rasterizeScreenStroke(arm, 2, scale, nullptr, Priority::visibleChart);
+        checkRaster(line, scale);
+        const auto column = static_cast<int>(std::floor((100 - line.bounds.west) * scale.x));
+        unsigned partialRows{}, nonzeroRows{};
+        for (int row = 0; row < static_cast<int>(line.image->height); ++row) {
+            const auto value = alpha(*line.image, column, row);
+            partialRows += value != 0 && value != 255;
+            nonzeroRows += value != 0;
+        }
+        expect(partialRows > 0 && partialRows <= 2,
+               "Stroke antialiasing spread across more than one physical pixel per edge");
+        expect(nonzeroRows >= std::floor(2 * scale.y) && nonzeroRows <= std::ceil(2 * scale.y) + 1,
+               "Stroke changed its logical thickness at another display density");
+    }
+}
+
+void rasterBudgets() {
+    ResourceManager resources({.cpuBytes = 4U << 20, .temporaryBytes = 1U << 20});
+    {
+        const auto raster = rasterizeScreenText({{20, 20}, "Bounded coverage memory", true, 350},
+                                                15, {2, 2}, &resources, Priority::visibleChart);
+        const auto snapshot = resources.snapshot();
+        expect(raster.image && raster.charge.bytes() >= raster.image->rgba.size(),
+               "Retained text pixels have no managed memory charge");
+        expect(snapshot.cpuBytes >= raster.image->rgba.size() && snapshot.temporaryBytes == 0 &&
+               snapshot.peakTemporaryBytes > 0, "Cairo text working memory was not admitted and released");
+    }
+    expect(resources.snapshot().cpuBytes == 0, "Text raster charge survived its allocation");
+    {
+        const auto raster = rasterizeScreenStroke(ring(), 5, {2, 2}, &resources, Priority::visibleChart);
+        const auto snapshot = resources.snapshot();
+        expect(raster.image && raster.charge.bytes() >= raster.image->rgba.size() && snapshot.temporaryBytes == 0,
+               "Crosshair pixels or temporary raster memory escaped accounting");
+    }
+    expect(resources.snapshot().cpuBytes == 0, "Stroke raster charge survived its allocation");
+
+    ResourceManager limited({.cpuBytes = 128, .temporaryBytes = 64});
+    bool deniedText{}, deniedStroke{};
+    try {
+        static_cast<void>(rasterizeScreenText({{0, 0}, "Too much for this budget", true, 350},
+                                             15, {2, 2}, &limited, Priority::visibleChart));
+    } catch (const ResourcePressure&) { deniedText = true; }
+    try {
+        static_cast<void>(rasterizeScreenStroke(ring(), 5, {2, 2}, &limited, Priority::visibleChart));
+    } catch (const ResourcePressure&) { deniedStroke = true; }
+    expect(deniedText && deniedStroke && limited.snapshot().cpuBytes == 0,
+           "Screen raster exceeded its budget or retained a failed allocation");
+}
+
+void sceneCaching() {
+    const auto resources = std::make_shared<ResourceManager>();
+    OverlayScene scene(resources);
+    const Point size{800, 600};
+    const View view{{100, 200}, 20, 0, 0};
+    const OverlayPolicy policy{.pickable = false, .zOrder = 100};
+    auto label = DynamicOverlay{1, OverlayAnnotation{{20, 40}, "NOAA object details", true, 300},
+                                {color(255, 255, 255), 0, 1, 15}, policy};
+    const DynamicOverlay cursor{2, ring(), {color(255, 255, 220), 0, 2}, policy};
+    expect(scene.apply({{label, cursor}, {}}).rejected.empty(), "Small screen UI was rejected");
+    scene.project(ChartCoordinates(view, size, size), view, size, {}, 0);
+    expect(scene.draws().size() == 2, "Screen UI was missing after projection");
+    std::array<std::weak_ptr<const OverlayImage>, 2> original;
+    for (std::size_t i = 0; i < scene.draws().size(); ++i) {
+        const auto& draw = scene.draws()[i];
+        expect(draw.image && draw.vertexCount == 6, "Screen image became a per-pixel triangle mesh");
+        original[i] = draw.image;
+    }
+    scene.present();
+    const auto before = scene.rebuiltMeshes();
+    const View moved{{300000, 900000}, 350, 125, 76};
+    scene.project(ChartCoordinates(moved, size, size), moved, size, {}, 0);
+    expect(scene.rebuiltMeshes() == before, "Chart movement rerasterized fixed UI");
+    for (std::size_t i = 0; i < scene.draws().size(); ++i) {
+        expect(original[i].lock() == scene.draws()[i].image, "Chart movement replaced a cached coverage image");
+    }
+
+    scene.project(ChartCoordinates(moved, size, {1600, 1200}), moved, size, {}, 0);
+    expect(scene.rebuiltMeshes() == before + 2, "DPI-only change did not rerasterize the fixed UI");
+    for (std::size_t i = 0; i < scene.draws().size(); ++i) {
+        expect(!original[i].expired() && original[i].lock() != scene.draws()[i].image,
+               "Presented image lifetime was lost or low-DPI image was reused");
+    }
+    scene.present();
+    expect(original[0].expired() && original[1].expired(), "Retired presentation kept obsolete coverage images");
+    const auto highDpi = scene.rebuiltMeshes();
+    scene.project(ChartCoordinates(moved, size, {1600, 1200}), moved, size, {}, 0);
+    expect(scene.rebuiltMeshes() == highDpi, "Unchanged HiDPI UI rerasterized every frame");
+
+    std::get<OverlayAnnotation>(label.geometry).text = "Updated object details";
+    scene.apply({{label}, {}});
+    scene.project(ChartCoordinates(moved, size, {1600, 1200}), moved, size, {}, 0);
+    expect(scene.rebuiltMeshes() == highDpi + 1, "A changed note reused stale pixels or rebuilt the reticle");
+    scene.present();
+    scene.apply({{}, {1, 2}});
+    scene.project(ChartCoordinates(moved, size, {1600, 1200}), moved, size, {}, 0);
+    scene.present();
+    expect(resources->snapshot().cpuBytes == 0, "Removed screen UI retained its managed raster allocations");
+}
+
+void coveragePicking() {
+    const Point size{800, 600};
+    const View view{{0, 0}, 1, 0, 0};
+    for (const auto scale : {Point{1, 1}, Point{2, 2}, Point{1.25, 1.5}}) {
+        OverlayScene scene;
+        const ChartCoordinates coordinates(view, size, {size.x * scale.x, size.y * scale.y});
+        scene.apply({{
+            {1, ring(), {color(255, 255, 255), 0, 2}, {}},
+            {2, OverlayAnnotation{{200, 100}, "I     I", true, 300}, {color(255, 255, 255), 0, 1, 24}, {}},
+            {3, OverlayAnnotation{{400, 100}, "Invisible", true, 200}, {color(255, 255, 255, 0), 0, 1, 24}, {}}
+        }, {}});
+        scene.project(coordinates, view, size, {}, 0);
+        expect(scene.draws().size() == 2, "Transparent screen ink emitted a pickable image quad");
+        scene.present();
+        expect(scene.pickPresented({100, 100}, 5).empty(), "A ring's empty center became a coverage hit");
+        const auto stroke = scene.pickPresented({113, 100}, 0);
+        expect(stroke.size() == 1 && stroke[0].id == 1 && stroke[0].distancePixels == 0,
+               "A visible stroke texel did not remain pickable");
+        expect(scene.pickPresented({115.5, 100}, 1).empty(), "Picking included a transparent stroke gutter");
+        const auto nearby = scene.pickPresented({115.5, 100}, 2);
+        expect(nearby.size() == 1 && nearby[0].id == 1 && nearby[0].distancePixels > 0 &&
+               nearby[0].distancePixels <= 2, "Stroke picking lost its logical distance tolerance");
+
+        const auto label = std::ranges::find(scene.draws(), OverlayId{2}, &OverlayDraw::id);
+        expect(label != scene.draws().end() && label->image, "Pickable text mask is missing");
+        const auto gap = label->bounds.center();
+        expect(scene.pickPresented(gap, 1).empty(), "Whitespace between glyphs became a label hit");
+        Point ink;
+        bool found{};
+        for (std::uint32_t y = 0; y < label->image->height && !found; ++y) {
+            for (std::uint32_t x = 0; x < label->image->width; ++x) {
+                if (!alpha(*label->image, x, y)) continue;
+                ink = {label->bounds.west + (x + .5) / scale.x,
+                       label->bounds.south + (y + .5) / scale.y};
+                found = true;
+                break;
+            }
+        }
+        const auto letter = scene.pickPresented(ink, 0);
+        expect(found && letter.size() == 1 && letter[0].id == 2,
+               "A visible glyph texel did not remain pickable");
+
+        auto relocated = ring();
+        for (auto& point : relocated.points) point.x += 400;
+        scene.apply({{{1, std::move(relocated), {color(255, 255, 255), 0, 2}, {}}}, {}});
+        scene.project(coordinates, view, size, {}, 0);
+        expect(!scene.pickPresented({113, 100}, 0).empty() && scene.pickPresented({513, 100}, 0).empty(),
+               "An unpresented mask replaced the image used for picking");
+        scene.present();
+        expect(scene.pickPresented({113, 100}, 0).empty() && !scene.pickPresented({513, 100}, 0).empty(),
+               "The presented mask kept obsolete picking coordinates");
+        expect(scene.pickPresented({400, 100}, 20).empty(), "Transparent text remained pickable");
+
+        // Ordinary OverlayRaster keeps its established geographic-quad pick
+        // semantics; only generated stroke/text masks use covered texels.
+        auto image = std::make_shared<OverlayImage>(OverlayImage{2, 2, std::vector<std::uint8_t>(16, 0)});
+        const OverlayRaster raster{image, {coordinates.geoAtScreen({600, 80}), coordinates.geoAtScreen({650, 80}),
+                                           coordinates.geoAtScreen({600, 120}), coordinates.geoAtScreen({650, 120})}};
+        scene.apply({{{4, raster, {}, {}}}, {}});
+        scene.project(coordinates, view, size, {}, 0);
+        scene.present();
+        const auto ordinary = scene.pickPresented({625, 100}, 0);
+        expect(ordinary.size() == 1 && ordinary[0].id == 4, "Ordinary raster picking changed with screen masks");
+    }
+}
+
+} // namespace
+
+int main() {
+    try {
+        fontCoverage();
+        strokeCoverage();
+        rasterBudgets();
+        sceneCaching();
+        coveragePicking();
+        std::cout << "Native-DPI screen text, stroke coverage, memory and cache tests passed\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

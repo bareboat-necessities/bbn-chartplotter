@@ -124,7 +124,8 @@ set(RELIEF_MESH_VERSION "relief-mesh-7")
 target_compile_definitions(chart-data PRIVATE "RELIEF_MESH_VERSION=\"${RELIEF_MESH_VERSION}\"")
 
 add_library(chart-renderer STATIC
-    src/render/overlay_scene.cpp src/render/renderer.cpp src/render/screen_layout.cpp ${SHADER_HEADERS})
+    src/render/overlay_scene.cpp src/render/renderer.cpp src/render/screen_layout.cpp
+    src/render/screen_text.cpp src/render/screen_stroke.cpp ${SHADER_HEADERS})
 target_include_directories(chart-renderer PRIVATE "${SHADER_DIR}")
 target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::Vulkan PkgConfig::SDL
     PRIVATE PkgConfig::CHART_DATA)
@@ -246,6 +247,10 @@ if(BUILD_TESTING)
     add_executable(screen-layout-tests tests/screen_layout_tests.cpp)
     target_link_libraries(screen-layout-tests PRIVATE chart-renderer)
     add_test(NAME screen-layout-tests COMMAND screen-layout-tests)
+    add_executable(screen-overlay-tests tests/screen_overlay_tests.cpp)
+    target_link_libraries(screen-overlay-tests PRIVATE chart-renderer)
+    add_test(NAME screen-overlay-tests COMMAND screen-overlay-tests)
+    set_tests_properties(screen-overlay-tests PROPERTIES TIMEOUT 5)
     add_executable(touch-crosshair-tests tests/touch_crosshair_tests.cpp
         src/app/touch_crosshair.cpp src/app/selection_inspector.cpp)
     target_link_libraries(touch-crosshair-tests PRIVATE chart-renderer)

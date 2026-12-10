@@ -286,6 +286,9 @@ struct Texture {
     VkDescriptorSet descriptor{};
     VkExtent2D extent{};
     std::shared_ptr<const PickAlpha> pickAlpha;
+    // Validate the original ownership generation before reusing a raw-address
+    // cache key. A newly allocated image can occupy a retired image's address.
+    std::weak_ptr<const OverlayImage> overlaySource;
     Bounds bounds;
     Buffer staging;
     // The token colors of a symbol atlas's palette, written once.
@@ -672,6 +675,9 @@ public:
         return hits;
     }
     [[nodiscard]] GeometryActivity geometryActivity() const { return geometryActivity_; }
+    [[nodiscard]] std::span<const OverlayId> unavailableOverlays() const {
+        return presentedView_.limitedOverlays;
+    }
     [[nodiscard]] PresentedPick pick(Point pixel, double logicalTolerance, PixelSpace space) const;
     void setLayoutObstacles(std::span<const Bounds> pixels) {
         layoutObstacles_.assign(pixels.begin(), pixels.end());
@@ -735,6 +741,7 @@ private:
     void inspectScale(View view, int width, int height);
     void prepareGeometry(Frame& frame);
     void projectOverlays(View view, int width, int height, Point drawable);
+    void retireUnusedOverlayTextures();
     void prepareOverlays(Frame& frame);
     void uploadOverlayImages(const Frame& frame);
     ResidentTile uploadTile(const Tile& tile, Frame& frame);
@@ -742,6 +749,7 @@ private:
     void releaseUnusedPages();
     void recordUploads(Frame& frame);
     void releaseCompletedTextures();
+    bool waitForRetiredTextures();
     void uploadTexture(VkCommandBuffer commands, Texture& texture) const;
     void uploadRaster(VkCommandBuffer commands);
     std::size_t prepareRelief(View view, int width, int height);
@@ -833,6 +841,7 @@ private:
     OverlayScene overlays_;
     std::optional<View> overlayView_;
     Point overlaySize_;
+    Point overlayDrawable_;
     std::vector<std::pair<const ReliefMesh*, double>> overlayTerrain_;
     std::uint64_t overlayTerrainRevision_{};
     std::uint64_t overlayGeneration_{};
@@ -1873,16 +1882,20 @@ OverlayBatchResult Renderer::Impl::applyOverlayBatch(OverlayBatch batch) {
     }
     auto report = overlays_.apply(std::move(batch));
     overlayView_.reset();
+    retireUnusedOverlayTextures();
+    geometryActivity_.overlayUpdateMilliseconds += millis(Clock::now() - started);
+    return report;
+}
+
+void Renderer::Impl::retireUnusedOverlayTextures() {
     for (auto it = overlayTextures_.begin(); it != overlayTextures_.end();) {
-        if (overlays_.containsImage(it->first)) {
+        if (!it->second->overlaySource.expired() && overlays_.containsImage(it->first)) {
             ++it;
         } else {
             retiredTextures_.push_back(std::move(it->second));
             it = overlayTextures_.erase(it);
         }
     }
-    geometryActivity_.overlayUpdateMilliseconds += millis(Clock::now() - started);
-    return report;
 }
 
 void Renderer::Impl::setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes) {
@@ -1919,7 +1932,8 @@ void Renderer::Impl::projectOverlays(View view, int width, int height, Point dra
         ++overlayTerrainRevision_;
         overlayView_.reset();
     }
-    if (overlayView_ == view && overlaySize_ == logical && !overlays_.projectionPending()) return;
+    if (overlayView_ == view && overlaySize_ == logical && overlayDrawable_ == drawable &&
+        !overlays_.projectionPending()) return;
     const auto started = Clock::now();
     const ChartCoordinates coordinates(view, logical, drawable);
     overlayObstacles_.clear();
@@ -1941,11 +1955,15 @@ void Renderer::Impl::projectOverlays(View view, int width, int height, Point dra
         return 0.0;
     };
     overlays_.project(coordinates, view, logical, overlayObstacles_, overlayTerrainRevision_, terrain);
+    // DPI-only changes can replace generated UI masks without an overlay batch.
+    // Retire the superseded textures through the normal in-flight frame fence.
+    retireUnusedOverlayTextures();
     geometryActivity_.overlayProjectionMilliseconds += millis(Clock::now() - started);
     geometryActivity_.overlayRebuiltMeshes = overlays_.rebuiltMeshes();
     geometryActivity_.overlayRebuiltVertices = overlays_.rebuiltVertices();
     overlayView_ = view;
     overlaySize_ = logical;
+    overlayDrawable_ = drawable;
     ++overlayGeneration_;
 
     overlayObstacles_.assign(layoutObstacles_.begin(), layoutObstacles_.end());
@@ -2039,12 +2057,26 @@ void Renderer::Impl::prepareOverlays(Frame& frame) {
         }
         if (!draw.image || overlayTextures_.contains(draw.image.get())) continue;
         const auto& image = *draw.image;
-        try {
-            const auto priority = draw.safetyCritical ? Priority::criticalOverlay : Priority::visibleChart;
-            auto texture = createTexture({image.width, image.height}, image.rgba, &unusedPalette, priority);
-            overlayTextures_.emplace(draw.image.get(), std::move(texture));
-        } catch (const GpuBudgetExceeded&) {
-            limitedOverlays_.push_back(draw.id);
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            try {
+                const auto priority = draw.safetyCritical ? Priority::criticalOverlay : Priority::visibleChart;
+                auto texture = createTexture({image.width, image.height}, image.rgba, &unusedPalette, priority);
+                texture->overlaySource = draw.image;
+                overlayTextures_.emplace(draw.image.get(), std::move(texture));
+                break;
+            } catch (const GpuBudgetExceeded&) {
+                // A DPI replacement may fit by itself but not alongside the
+                // previous texture. Reclaim completed work first, then wait
+                // only an older submitted frame if its retirement is blocking
+                // admission. Normal frames never take this extra fence wait.
+                if (attempt == 0) {
+                    releaseCompletedTextures();
+                    continue;
+                }
+                if (attempt == 1 && waitForRetiredTextures()) continue;
+                limitedOverlays_.push_back(draw.id);
+                break;
+            }
         }
     }
     if (written) {
@@ -2690,6 +2722,23 @@ void Renderer::Impl::releaseCompletedTextures() {
     }
 }
 
+bool Renderer::Impl::waitForRetiredTextures() {
+    std::uint64_t lastUse{};
+    for (const auto& texture : retiredTextures_) lastUse = std::max(lastUse, texture->lastUse);
+    if (lastUse <= completedSerial_ || lastUse >= serial_) return false;
+    const Frame* pending{};
+    for (const auto& frame : frames_) {
+        if (frame.serial >= lastUse && frame.serial < serial_ &&
+            (!pending || frame.serial < pending->serial)) pending = &frame;
+    }
+    if (!pending) return false;
+    check(vkWaitForFences(device_, 1, &pending->ready, VK_TRUE, waitForever),
+          "Vulkan retired texture frame wait");
+    completedSerial_ = std::max(completedSerial_, pending->serial);
+    releaseCompletedTextures();
+    return true;
+}
+
 void Renderer::Impl::uploadTexture(VkCommandBuffer commands, Texture& texture) const {
     auto barrier = vkInfo<VkImageMemoryBarrier>(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER);
     barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -3215,6 +3264,8 @@ PresentedPick Renderer::pick(Point pixel, double tolerance, PixelSpace space) co
 }
 
 GeometryActivity Renderer::geometryActivity() const { return impl_->geometryActivity(); }
+
+std::span<const OverlayId> Renderer::unavailableOverlays() const { return impl_->unavailableOverlays(); }
 
 void Renderer::setLayoutObstacles(std::span<const Bounds> pixels) { impl_->setLayoutObstacles(pixels); }
 
