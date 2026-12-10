@@ -95,6 +95,14 @@ The world coastline appears immediately, including offline, and stays visible wh
 
 When the longest edge of the viewport spans at least half the projected world, the normal view shows the world coastline. ENC portrayal resumes at regional zooms. Use the layer inspection keys to inspect ENC layers at any zoom.
 
+### Chart inventory and updates
+
+`chart-inventory.sqlite` keeps NOAA catalogue entries distinct from installed revisions. `InventoryStore` exposes current revisions and R-tree viewport candidates. Validated NOAA and local charts record their source fingerprint, datum and scale metadata, and ENC coverage. Remote records use NOAA coverage polygons when available. Legacy rectangular catalogue entries remain usable offline until refreshed. Selection measures polygon intersections against uncovered space and accounts for holes and separate no-data polygons.
+
+`--refresh` checks NOAA cells encountered during the session. Use `--cell-max-age HOURS` and `--catalogue-max-age HOURS` for age-based checks. Zero disables that policy. Installed archives use conditional HTTP when validators are present. Last attempt, last success, and failure details are recorded beside the cached object. The most recent failure imposes a five-minute retry backoff. `--offline` skips network checks. The previous archive remains usable when the refresh download or preparation fails.
+
+SQLite catalogue imports and inventory-head changes are transactional. Prepared archive, feature database and mesh publication still span separate files. Interrupted publication across those files is a remaining limitation. A newer inventory generation rejects an older job's compare-and-swap. The advertised NOAA inventory and installed records have separate coverage quality fields so callers can identify approximate extents.
+
 ## Search chart objects
 
 Pass `--feature-db` when opening or preparing charts to build a searchable SQLite file. The index also works with charts whose meshes are already cached. Searches run independently of chart visibility, scale, and the Vulkan renderer.

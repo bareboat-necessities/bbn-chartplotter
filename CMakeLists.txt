@@ -14,6 +14,7 @@ include(GNUInstallDirs)
 find_package(PkgConfig REQUIRED)
 find_package(Vulkan REQUIRED)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+find_package(SQLite3 REQUIRED)
 find_package(Threads REQUIRED)
 find_program(GLSLANG_VALIDATOR glslangValidator REQUIRED)
 pkg_check_modules(CHART_DATA REQUIRED IMPORTED_TARGET
@@ -24,9 +25,6 @@ pkg_check_modules(PDF REQUIRED IMPORTED_TARGET cairo-pdf)
 pkg_check_modules(ZSTD REQUIRED IMPORTED_TARGET libzstd)
 
 option(BBN_FEATURE_DATABASE "Build the SQLite chart feature database when SQLite3 is available" ON)
-if(BBN_FEATURE_DATABASE)
-    find_package(SQLite3 QUIET)
-endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -75,15 +73,16 @@ add_library(chart-data STATIC
     src/scheduler/scheduler.cpp src/scheduler/worker_pool.cpp
     src/downloader/downloads.cpp src/downloader/enc_archive.cpp src/downloader/enc_sources.cpp
     src/downloader/http_fetch.cpp
-    src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp
+    src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp src/noaa/freshness.cpp
     src/enc/catalogue.cpp src/enc/enc.cpp src/enc/enc_signals.cpp src/enc/enc_text.cpp
     src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/chart_inventory.cpp src/charts/chart_plan.cpp src/charts/charts.cpp
+    src/charts/geographic_coverage.cpp src/charts/inventory_store.cpp
     src/charts/world_coastline.cpp
     src/relief/enc_relief.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
     src/relief/relief_mesh.cpp src/relief/relief_profile.cpp src/relief/vdatum.cpp
     src/relief/vertical_datum.cpp)
 target_include_directories(chart-data PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(chart-data PRIVATE PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto
+target_link_libraries(chart-data PRIVATE PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto SQLite::SQLite3
     Threads::Threads)
 
 if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
@@ -196,6 +195,9 @@ if(BUILD_TESTING)
     target_link_libraries(chart-plan-tests PRIVATE chart-data)
     add_test(NAME chart-plan-tests COMMAND chart-plan-tests)
     set_tests_properties(chart-plan-tests PROPERTIES TIMEOUT 15)
+    add_executable(chart-inventory-tests tests/chart_inventory_tests.cpp)
+    target_link_libraries(chart-inventory-tests PRIVATE chart-data)
+    add_test(NAME chart-inventory-tests COMMAND chart-inventory-tests)
     add_executable(world-coastline-tests tests/world_coastline_tests.cpp)
     target_link_libraries(world-coastline-tests PRIVATE chart-data)
     add_test(NAME world-coastline-tests COMMAND world-coastline-tests)

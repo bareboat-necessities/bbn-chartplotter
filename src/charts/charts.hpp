@@ -7,6 +7,7 @@
 #include "core/chart.hpp"
 #include "enc/native_portrayal_options.hpp"
 #include "noaa/noaa_catalog.hpp"
+#include "noaa/freshness.hpp"
 
 #include <filesystem>
 #include <functional>
@@ -30,6 +31,9 @@ struct ChartSources {
     std::vector<const ChartInventoryCell*> localCells; // Immutable viewport-selected sources.
     bool refresh{};
     bool offline{};
+    RefreshPolicy cellRefresh;
+    RefreshPolicy catalogueRefresh;
+    std::function<void(std::string, RefreshStatus)> refreshStatus;
     unsigned downloadJobs{4};
     unsigned prefetchNm{200};
     std::optional<NoaaArea> area;

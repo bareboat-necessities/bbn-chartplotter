@@ -167,6 +167,10 @@ std::optional<LoadUpdate> BackgroundLoader::take() {
 void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::stop_token stop) {
     ChartLoader loader(preparation);
     ResidentChartCache resident(cacheBytes_);
+    std::unordered_map<std::string, std::string> residentFingerprints;
+    sources.refreshStatus = [this](std::string key, RefreshStatus status) {
+        publish([&](LoadUpdate& update) { update.refresh.insert_or_assign(std::move(key), std::move(status)); });
+    };
     if (pinStartupCells_) {
         for (const auto& cell : sources.noaaCells) {
             try {
@@ -194,12 +198,18 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         if (!changed_.wait(lock, token, [&] { return !updates_ || updates_->charts.size() < pendingChartLimit; }) ||
             token.stop_requested()) return;
         syncResidency();
-        if (followViewport_ && resident.contains(chart.id())) return;
-        resident.add(chart.id(), residentBytes(chart));
+        const auto id = chart.id();
+        const auto prior = residentFingerprints.find(id);
+        if (followViewport_ && prior != residentFingerprints.end() && prior->second == chart.encSource.fingerprint) {
+            return;
+        }
+        const bool replacing = resident.contains(id);
+        resident.add(id, residentBytes(chart));
         const auto retired = followViewport_ ? resident.evict() : std::vector<std::string>{};
         const bool notify = stage([&](LoadUpdate& update) {
             for (const auto& cell : retired) {
-                if (cell != chart.id()) {
+                residentFingerprints.erase(cell);
+                if (cell != id || replacing) {
                     std::erase_if(update.charts, [&](const auto& entry) { return entry.id() == cell; });
                     update.retiredCells.push_back(cell);
                 }
@@ -207,8 +217,13 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
                     if (resourceLimited.insert(cell).second) update.resourceLimitedCells.emplace_back(cell, generation_);
                 }
             }
-            if (resident.contains(chart.id())) {
-                resourceLimited.erase(chart.id());
+            if (resident.contains(id)) {
+                if (replacing) {
+                    std::erase_if(update.charts, [&](const auto& entry) { return entry.id() == id; });
+                    update.retiredCells.push_back(id);
+                }
+                residentFingerprints[id] = chart.encSource.fingerprint;
+                resourceLimited.erase(id);
                 update.charts.push_back(std::move(chart));
             }
             if (followViewport_) update.memory = ChartMemoryStatus{resident.bytes(), resident.budget(), resourceLimited.size()};
@@ -278,17 +293,24 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
     finish(std::move(initialError));
     if (!followViewport_) return;
 
-    bool refreshCatalog = sources.refresh && !sources.area;
     sources.area.reset();
     sources.localInputs.clear();
     sources.refresh = false;
     std::unordered_map<std::string, const ChartInventoryCell*> localById;
     for (const auto& cell : inventory.cells) localById.emplace(cell.id(), &cell);
-    const auto select = [&](const NoaaViewport& viewport, bool refresh, std::stop_token token, NoaaMotion motion,
+    const auto select = [&](const NoaaViewport& viewport, bool checkRefresh, std::stop_token token, NoaaMotion motion,
                             const std::vector<std::string>& unavailable) {
-        try {
+        const auto selectCells = [&](bool refresh) {
             return chartCellsForViewportAndNearby(viewport, inventory.cells, sources.cacheDirectory, includeNoaa,
                                                   refresh, sources.offline, token, sources.prefetchNm, motion, unavailable);
+        };
+        try {
+            if (!checkRefresh || !includeNoaa) return selectCells(false);
+            return withNoaaCatalogueRefresh(sources.cacheDirectory, sources.catalogueRefresh, sources.offline,
+                token, selectCells, [&](std::string) {
+                    sources.refreshStatus("NOAA catalogue",
+                        readRefreshStatus(sources.cacheDirectory / "noaa" / "catalog-v1.txt"));
+                });
         } catch (const std::exception& failure) {
             if (inventory.cells.empty() || token.stop_requested()) throw;
             std::osyncstream(std::cerr) << "NOAA catalog: " << failure.what() << '\n';
@@ -311,7 +333,9 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
     const auto missing = [&](const NoaaViewSelection& selection) {
         std::vector<std::string> cells;
         for (const auto& cell : selection.visible) {
-            if (!resident.contains(cell)) cells.push_back(cell);
+            const auto archive = sources.cacheDirectory / "noaa" / (cell + ".zip");
+            if (!resident.contains(cell) || (!sources.offline && !localById.contains(cell) &&
+                readRefreshStatus(archive).due(sources.cellRefresh, refreshNow()))) cells.push_back(cell);
         }
         return cells;
     };
@@ -358,8 +382,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         }
         try {
             // Cells that failed recently are left out, so other charts cover their area.
-            selection = select(view.viewport, refreshCatalog, stop, motion, unavailable());
-            refreshCatalog = false;
+            selection = select(view.viewport, true, stop, motion, unavailable());
             needed = missing(*selection);
         } catch (const std::exception& failure) {
             if (stop.stop_requested()) return;
@@ -368,7 +391,9 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         assign(needed);
         const bool needsNetwork = !sources.offline && std::ranges::any_of(sources.noaaCells, [&](const auto& cell) {
             std::error_code ignored;
-            return !std::filesystem::is_regular_file(sources.cacheDirectory / "noaa" / (cell + ".zip"), ignored);
+            const auto archive = sources.cacheDirectory / "noaa" / (cell + ".zip");
+            return !std::filesystem::is_regular_file(archive, ignored) ||
+                readRefreshStatus(archive).due(sources.cellRefresh, refreshNow());
         });
 
         lock.lock();

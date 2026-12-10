@@ -11,6 +11,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -39,6 +40,7 @@ struct LoadUpdate {
     std::optional<ChartMemoryStatus> memory;
     std::optional<LoadProgress> progress;
     std::optional<Bounds> inventoryBounds;
+    std::map<std::string, RefreshStatus, std::less<>> refresh;
     std::string error;
     // A loading attempt ended. Its coverage can still be incomplete.
     bool finished{};

@@ -5,6 +5,7 @@
 #include "charts/charts.hpp"
 #include "charts/cache.hpp"
 #include "charts/chart_plan.hpp"
+#include "charts/inventory_store.hpp"
 #include "downloader/downloads.hpp"
 #include "downloader/enc_archive.hpp"
 #include "enc/catalogue.hpp"
@@ -136,6 +137,7 @@ struct PreparationResult {
     std::exception_ptr error{};
     bool warmed{};
     bool downloadFailed{};
+    std::string refreshFailure{};
 };
 
 using PreparationBatch = JobWindow<PreparationResult>;
@@ -182,6 +184,8 @@ struct StagedNoaaCell {
 struct DownloadResult {
     std::shared_ptr<const StagedNoaaCell> staged;
     std::exception_ptr error;
+    bool checked{};
+    std::string refreshFailure;
 };
 
 // Network operations run separately from the shared CPU workers. Refreshes
@@ -193,7 +197,8 @@ public:
                   PreparationBatch& preparation, std::stop_token stop, const CellCancellation* skip = nullptr)
         : directory_(sources.cacheDirectory / "noaa"), cells_(cells), preparation_(preparation), skip_(skip),
           parentStop_(stop, [this] { cancellation_.request_stop(); }),
-          refresh_(sources.refresh), offline_(sources.offline), resources_(sources.resources),
+          policy_(sources.cellRefresh), refresh_(sources.refresh), offline_(sources.offline),
+          resources_(sources.resources),
           ahead_(ahead), limit_(std::min(ahead_, cells.size())), results_(offline_ ? 0 : cells.size()) {
         fs::create_directories(directory_);
         if (offline_) return;
@@ -255,9 +260,9 @@ private:
                 preparation_.wake();
                 continue;
             }
+            const auto& cell = cells_[index];
+            const auto saved = directory_ / (cell + ".zip");
             try {
-                const auto& cell = cells_[index];
-                const auto saved = directory_ / (cell + ".zip");
                 // Leaving the view stops this cell's transfer as well as the
                 // batch's. A stopped transfer resumes from its partial file.
                 std::stop_source either;
@@ -273,15 +278,27 @@ private:
                     if (!charge) throw ChartMemoryLimit(cell);
                     transfer = std::move(*charge);
                 }
-                if (refresh && fs::is_regular_file(saved)) {
+                const bool existed = fs::is_regular_file(saved);
+                if (existed && (replace || (refresh && policy_.manualSince == RefreshTime{}) ||
+                                readRefreshStatus(saved).due(policy_, refreshNow()))) {
+                    result.checked = true;
                     result.staged = std::make_shared<StagedNoaaCell>(directory_, cell, std::move(lock), cellToken,
                                                                      !replace);
                 } else {
                     // Keep the first validated download if movement cancels preparation.
+                    result.checked = !existed;
                     downloadNoaaCell(cell, directory_, false, cellToken);
                 }
-            } catch (...) {
-                result.error = std::current_exception();
+            } catch (const std::exception& failure) {
+                std::error_code ignored;
+                if (result.checked && !token.stop_requested() && (!skip_ || !skip_->cancelled(cell))) {
+                    noteRefresh(saved, failure.what());
+                }
+                if (result.checked && !replace && fs::is_regular_file(saved, ignored)) {
+                    result.refreshFailure = failure.what();
+                } else {
+                    result.error = std::current_exception();
+                }
             }
             {
                 const std::lock_guard lock(mutex_);
@@ -297,6 +314,7 @@ private:
     const CellCancellation* skip_;
     std::stop_source cancellation_;
     std::stop_callback<std::function<void()>> parentStop_;
+    RefreshPolicy policy_;
     const bool refresh_;
     const bool offline_;
     std::shared_ptr<ResourceManager> resources_;
@@ -560,7 +578,8 @@ PortrayalSettings settingsFor(const NativePortrayalOptions& options, const fs::p
 class ChartCompiler {
 public:
     ChartCompiler(const ChartSources& sources, std::stop_token stop)
-        : portrayal_(sources.portrayal), cacheDirectory_(sources.cacheDirectory), resources_(sources.resources) {
+        : portrayal_(sources.portrayal), cacheDirectory_(sources.cacheDirectory), resources_(sources.resources),
+          inventory_(sources.cacheDirectory / "chart-inventory.sqlite") {
         checkStop(stop);
         if (!sources.featureDatabase.empty()) {
 #ifdef BBN_HAS_FEATURE_DATABASE
@@ -599,6 +618,7 @@ public:
 
     const fs::path& meshes() const { return meshes_; }
     const fs::path& cacheDirectory() const { return cacheDirectory_; }
+    InventoryStore& inventory() const { return inventory_; }
 
     ResourceReservation reservePreparation(const fs::path& source, const fs::path& mesh, std::stop_token stop) const {
         if (!resources_) return {};
@@ -658,6 +678,7 @@ private:
     std::shared_ptr<ResourceManager> resources_;
     ResourceReservation atlasMemory_;
     ResourceReservation pageCache_;
+    mutable InventoryStore inventory_;
     std::optional<CatalogueCompiler> catalogue_;
 #ifdef BBN_HAS_FEATURE_DATABASE
     mutable std::optional<FeatureStore> featureStore_;
@@ -690,6 +711,50 @@ struct ChartIndex {
     }
 };
 
+std::string inventoryKey(const fs::path& path, const std::string& member) {
+    const auto source = path.generic_string();
+    return std::to_string(source.size()) + ':' + source + member;
+}
+
+InventoryRevision preparedRevision(ChartProvider provider, std::string identity, const fs::path& source,
+                                   const std::string& member, const std::string& key,
+                                   const ChartDataset& dataset, const Chart& chart,
+                                   std::optional<std::size_t> archiveIndex = {}) {
+    InventoryRevision revision;
+    auto& cell = revision.cell;
+    const auto& metadata = dataset.metadata;
+    revision.identity = std::move(identity);
+    revision.status = InventoryStatus::prepared;
+    revision.producer = metadata.producer;
+    revision.standard = metadata.standard == EncStandard::s57 ? "S-57" : "S-101";
+    revision.horizontalCrs = metadata.horizontalCrs;
+    revision.soundingDatum = metadata.depthDatum;
+    revision.elevationDatum = metadata.elevationDatum;
+    revision.soundingUnits = metadata.depthUnits;
+    revision.elevationUnits = metadata.elevationUnits;
+    const auto* issue = featureAttribute(metadata.sourceAttributes, "DSID_ISDT");
+    if (issue) revision.issueDate = attributeText(*issue);
+    std::error_code error;
+    const auto bytes = fs::file_size(source, error);
+    if (!error) revision.sourceBytes = bytes;
+    cell.provider = provider;
+    cell.source = source;
+    cell.member = member;
+    cell.cell = metadata.cell.empty() ? chart.name : metadata.cell;
+    cell.edition = metadata.edition;
+    cell.update = metadata.update;
+    cell.fingerprint = key;
+    cell.compilationScale = metadata.compilationScale ? metadata.compilationScale : chart.compilationScale;
+    cell.usageBand = metadata.usageBand ? metadata.usageBand : chart.usageBand;
+    cell.archiveIndex = archiveIndex;
+    revision.polygons = datasetCoverage(dataset);
+    for (const auto& polygon : revision.polygons) {
+        if (!polygon.exclusion) cell.coverage.push_back(polygon.envelope);
+    }
+    if (!cell.coverage.empty()) revision.quality = CoverageQuality::cellPolygon;
+    return revision;
+}
+
 std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& compiler, const std::string& cell,
                               std::stop_token stop, const StagedNoaaCell* staged = nullptr, bool warmOnly = false) {
     const auto& meshes = compiler.meshes();
@@ -708,6 +773,9 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
     const auto key = fingerprint({zip}, stop, {}, sources.cacheDirectory);
     const ChartIndex index{compiler, saved.string(), {}, key};
     const bool needsIndex = index.needed();
+    auto& inventory = compiler.inventory();
+    const auto installed = inventory.active("installed", cell);
+    const bool needsInventory = !installed || installed->cell.fingerprint != key;
     std::optional<ChartDataset> dataset;
     // A refresh that NOAA answered as unchanged keeps the cached archive, so its mesh still applies.
     const bool unchanged = staged && staged->archive == saved;
@@ -716,9 +784,9 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
     auto prepare = [&]() -> std::optional<Chart> {
         std::optional<Chart> cached;
         if (!sources.refresh || unchanged) {
-            if (warmOnly && !needsIndex && fs::is_regular_file(mesh)) return std::nullopt;
+            if (warmOnly && !needsIndex && !needsInventory && fs::is_regular_file(mesh)) return std::nullopt;
             cached = compiler.read(mesh);
-            if (cached && !needsIndex) return cached;
+            if (cached && !needsIndex && !needsInventory) return cached;
         }
         const auto paths = listEncArchiveCells(zip, stop);
         const auto base = std::ranges::find_if(paths, [&](const fs::path& path) {
@@ -727,7 +795,7 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
         if (base == paths.end()) {
             throw std::runtime_error("NOAA archive did not contain " + cell + ".000");
         }
-        if (needsIndex) dataset.emplace(readChartDataset(*base, stop));
+        if (needsIndex || needsInventory) dataset.emplace(readChartDataset(*base, stop));
         if (cached) return cached;
         auto result = compiler.compile(*base, stop, dataset ? &*dataset : nullptr);
         writeCache(mesh, result);
@@ -736,12 +804,22 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
     };
     auto result = prepare();
     checkStop(stop);
+    std::optional<InventoryRevision> revision;
+    if (needsInventory && result && dataset) {
+        revision = preparedRevision(ChartProvider::noaa, cell, zip, {}, key, *dataset, *result);
+        revision->cell.source = saved;
+    }
+    // Validate and write the feature database before replacing the archive.
+    if (needsIndex && dataset) index.write(*dataset, stop);
     // An unchanged refresh returns the cached archive itself.
     if (staged && staged->archive != saved) {
         commitNoaaCell(staged->archive, saved);
         renamedSource(staged->archive, saved, key, sources.cacheDirectory);
     }
-    if (dataset) index.write(*dataset, stop);
+    if (revision && !inventory.activate("installed", *revision,
+                                        installed ? installed->cell.fingerprint : std::string{}, stop)) {
+        throw std::runtime_error("A newer chart generation superseded " + cell);
+    }
     if (result) {
         result->encSource = {saved, std::nullopt, key};
         work.reset();
@@ -758,20 +836,29 @@ Chart loadLocalCell(const fs::path& source, const ChartCompiler& compiler, std::
     auto cached = compiler.read(mesh);
     const ChartIndex index{compiler, source.string(), {}, key};
     const auto needsIndex = index.needed();
-    if (cached && !needsIndex) {
+    const auto identity = inventoryKey(source, {});
+    auto& inventory = compiler.inventory();
+    const auto installed = inventory.active("installed", identity);
+    const bool needsInventory = !installed || installed->cell.fingerprint != key;
+    if (cached && !needsIndex && !needsInventory) {
         cached->encSource = {source, std::nullopt, key};
         work.reset();
         compiler.retain(*cached);
         return std::move(*cached);
     }
     std::optional<ChartDataset> dataset;
-    if (needsIndex) dataset.emplace(readChartDataset(source, stop));
+    if (needsIndex || needsInventory) dataset.emplace(readChartDataset(source, stop));
     auto result = cached ? std::move(*cached) : compiler.compile(source, stop, dataset ? &*dataset : nullptr);
     if (fingerprint(localCellUpdates(source), stop, {}, compiler.cacheDirectory()) != key) {
         throw std::runtime_error("ENC cell changed during preprocessing: " + source.string());
     }
     if (!cached) writeCache(mesh, result);
-    if (dataset) index.write(*dataset, stop);
+    if (needsIndex && dataset) index.write(*dataset, stop);
+    if (needsInventory && !inventory.activate("installed",
+            preparedRevision(ChartProvider::local, identity, source, {}, key, *dataset, result),
+            installed ? installed->cell.fingerprint : std::string{}, stop)) {
+        throw std::runtime_error("A newer chart generation superseded " + source.string());
+    }
     result.encSource = {source, std::nullopt, key};
     work.reset();
     compiler.retain(result);
@@ -801,15 +888,26 @@ Chart loadInventoryCell(const ChartInventoryCell& cell, const ChartCompiler& com
     verify();
     auto work = compiler.reservePreparation(path, mesh, stop);
     auto cached = compiler.read(mesh);
+    const auto needsIndex = index.needed();
+    const auto identity = inventoryKey(cell.source, cell.member);
+    auto& inventory = compiler.inventory();
+    const auto installed = inventory.active("installed", identity);
+    const bool needsInventory = !installed || installed->cell.fingerprint != cell.fingerprint;
     std::optional<ChartDataset> dataset;
-    if (index.needed()) dataset.emplace(readChartDataset(path, stop));
+    if (needsIndex || needsInventory) dataset.emplace(readChartDataset(path, stop));
     auto result = cached ? std::move(*cached) : compiler.compile(path, stop, dataset ? &*dataset : nullptr);
     verify();
     if (!cached) {
         fs::create_directories(group);
         writeCache(mesh, result);
     }
-    if (dataset) index.write(*dataset, stop);
+    if (needsIndex && dataset) index.write(*dataset, stop);
+    if (needsInventory && !inventory.activate("installed",
+            preparedRevision(ChartProvider::local, identity, cell.source, cell.member, cell.fingerprint,
+                             *dataset, result, cell.archiveIndex),
+            installed ? installed->cell.fingerprint : std::string{}, stop)) {
+        throw std::runtime_error("A newer chart generation superseded " + cell.member);
+    }
     markCacheEntryUsed(group);
     result.encSource = {cell.source, cell.archiveIndex, cell.fingerprint};
     result.inventoryId = cell.id();
@@ -845,6 +943,20 @@ void streamLocalArchive(const fs::path& source, const ChartCompiler& compiler, W
             auto work = compiler.reservePreparation(paths[delivered], mesh, stop);
             auto cached = compiler.read(mesh);
             if (!cached) return false;
+            const auto member = paths[delivered].lexically_relative(archiveRoot).generic_string();
+            const auto identity = inventoryKey(source, member);
+            auto& inventory = compiler.inventory();
+            const auto installed = inventory.active("installed", identity);
+            if (!installed || installed->cell.fingerprint != key) {
+                const auto dataset = readChartDataset(paths[delivered], stop);
+                verifySource();
+                const auto revision = preparedRevision(ChartProvider::local, identity, source, member, key,
+                                                        dataset, *cached, delivered);
+                if (!inventory.activate("installed", revision,
+                                        installed ? installed->cell.fingerprint : std::string{}, stop)) {
+                    throw std::runtime_error("A newer chart generation superseded " + member);
+                }
+            }
             cached->encSource = {source, delivered, key};
             work.reset();
             compiler.retain(*cached);
@@ -1033,27 +1145,34 @@ void prepareNoaa(WorkerPool& pool, const ChartSources& sources, const std::vecto
             batch.complete(index, {.error = std::move(source->error), .downloadFailed = true});
             return true;
         }
-        batch.post(index, priority, [&, index, staged = std::move(source->staged)] {
+        batch.post(index, priority, [&, index, download = std::move(*source)]() mutable {
             checkStop(stop);
             const auto& cell = cells[index];
-            if (warmOnly && !fs::is_regular_file(sources.cacheDirectory / "noaa" / (cell + ".zip"))) {
+            const auto saved = sources.cacheDirectory / "noaa" / (cell + ".zip");
+            if (warmOnly && !fs::is_regular_file(saved)) {
                 return PreparationResult{};
-            }
-            if (!cancellation) {
-                return PreparationResult{.chart = loadNoaa(sources, compiler, cell, stop, staged.get(), warmOnly),
-                                         .warmed = warmOnly};
             }
             // Stop with the batch or when the view no longer shows this cell.
             std::stop_source either;
             const std::stop_callback batchStop(stop, [&] { either.request_stop(); });
-            const std::stop_callback cellStop(cancellation->token(cell), [&] { either.request_stop(); });
+            std::optional<std::stop_callback<std::function<void()>>> cellStop;
+            if (cancellation) cellStop.emplace(cancellation->token(cell), [&] { either.request_stop(); });
+            const auto token = either.get_token();
             try {
-                return PreparationResult{
-                    .chart = loadNoaa(sources, compiler, cell, either.get_token(), staged.get(), warmOnly),
-                    .warmed = warmOnly};
-            } catch (...) {
-                if (!stop.stop_requested() && cancellation->cancelled(cell)) return PreparationResult{};
-                throw;
+                auto chart = loadNoaa(sources, compiler, cell, token, download.staged.get(), warmOnly);
+                if (download.checked && download.refreshFailure.empty() && !token.stop_requested()) noteRefresh(saved);
+                return PreparationResult{.chart = std::move(chart), .warmed = warmOnly,
+                                         .refreshFailure = std::move(download.refreshFailure)};
+            } catch (const std::exception& failure) {
+                if (token.stop_requested()) {
+                    if (!stop.stop_requested()) return PreparationResult{};
+                    throw;
+                }
+                if (download.checked) noteRefresh(saved, failure.what());
+                if (!download.staged || download.staged->archive == saved) throw;
+                download.staged.reset(); // Release the source lock before opening the current generation.
+                auto chart = loadNoaa(sources, compiler, cell, token, nullptr, warmOnly);
+                return PreparationResult{.chart = std::move(chart), .warmed = warmOnly, .refreshFailure = failure.what()};
             }
         });
         return true;
@@ -1066,6 +1185,11 @@ void prepareNoaa(WorkerPool& pool, const ChartSources& sources, const std::vecto
             retried[index] = true;
             downloads.replace(index);
             return false;
+        }
+        if (sources.refreshStatus && (!result.refreshFailure.empty() || result.error)) {
+            const auto saved = sources.cacheDirectory / "noaa" / (cells[index] + ".zip");
+            const auto status = readRefreshStatus(saved);
+            if (!status.failure.empty()) sources.refreshStatus(cells[index], status);
         }
         deliver(index, std::move(result));
         downloads.advance(++delivered);
@@ -1163,14 +1287,19 @@ void ChartLoader::stream(const ChartSources& sources, const std::function<void(C
     if (sources.area) {
         progress(0, 0, "Finding NOAA cells for this area");
         attempt([&] {
-            std::vector<std::string> matches;
-            if (sources.areaView) {
-                auto viewport = *sources.areaView;
-                viewport.area = *sources.area;
-                matches = noaaCellsForViewport(viewport, sources.cacheDirectory, sources.refresh, sources.offline, stop);
-            } else {
-                matches = noaaCellsForArea(*sources.area, sources.cacheDirectory, sources.refresh, sources.offline, stop);
-            }
+            const auto index = sources.cacheDirectory / "noaa" / "catalog-v1.txt";
+            auto matches = withNoaaCatalogueRefresh(sources.cacheDirectory, sources.catalogueRefresh,
+                sources.offline, stop, [&](bool refresh) {
+                    refresh |= sources.refresh && sources.catalogueRefresh.manualSince == RefreshTime{};
+                    if (!sources.areaView) {
+                        return noaaCellsForArea(*sources.area, sources.cacheDirectory, refresh, sources.offline, stop);
+                    }
+                    auto viewport = *sources.areaView;
+                    viewport.area = *sources.area;
+                    return noaaCellsForViewport(viewport, sources.cacheDirectory, refresh, sources.offline, stop);
+                }, [&](std::string) {
+                    if (sources.refreshStatus) sources.refreshStatus("NOAA catalogue", readRefreshStatus(index));
+                });
             if (matches.empty() && !stop.stop_requested()) {
                 throw std::runtime_error("No NOAA ENC cells overlap the requested area");
             }

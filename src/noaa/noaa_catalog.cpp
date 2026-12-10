@@ -4,6 +4,8 @@
 
 #include "noaa/noaa_catalog.hpp"
 #include "charts/chart_plan.hpp"
+#include "charts/charts.hpp"
+#include "charts/inventory_store.hpp"
 #include "core/chart.hpp"
 #include "core/navigation.hpp"
 #include "downloader/downloads.hpp"
@@ -24,6 +26,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <stdexcept>
 #include <system_error>
@@ -34,9 +37,11 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr auto catalogFormat = "NOAA-ENC-COVERAGE-1";
+constexpr auto oldCatalogFormat = "NOAA-ENC-COVERAGE-1";
+constexpr auto catalogFormat = "NOAA-ENC-COVERAGE-2";
+constexpr auto catalogCollection = "NOAA provider catalogue";
 constexpr std::size_t maxRecords = 100'000;
-constexpr std::uintmax_t maxIndexBytes = 16U << 20;
+constexpr std::uintmax_t maxIndexBytes = 64U << 20;
 constexpr double radians = 0.017453292519943295;
 constexpr double meanEarthRadius = 6'371'008.8;
 constexpr double metresPerNauticalMile = 1'852.0;
@@ -44,19 +49,29 @@ constexpr double metresPerNauticalMile = 1'852.0;
 struct Record {
     std::string cell;
     Bounds coverage;
+    CoveragePolygon polygon;
+    std::string edition;
+    std::string issueDate;
+    std::string status;
+    unsigned compilationScale{};
     unsigned localBand{}; // On NOAA records the band is in the cell name.
 
     [[nodiscard]] unsigned band() const {
         return localBand ? localBand : static_cast<unsigned>(cell[2] - '0');
     }
-    [[nodiscard]] bool available(const fs::path& downloadDir, bool offline) const {
-        return localBand || !offline || fs::is_regular_file(downloadDir / (cell + ".zip"));
-    }
 };
+
+bool withdrawn(std::string_view status) {
+    return status == "obsolete" || status == "withdrawn" || status == "cancelled" || status == "canceled";
+}
 
 unsigned bandForScale(double scale) {
     constexpr std::array bandScales{2'000'000.0, 700'000.0, 200'000.0, 65'000.0, 15'000.0};
     return 1U + static_cast<unsigned>(std::ranges::count_if(bandScales, [&](double limit) { return scale <= limit; }));
+}
+
+unsigned localBand(const ChartInventoryCell& cell) {
+    return cell.usageBand >= 1 && cell.usageBand <= 6 ? cell.usageBand : bandForScale(cell.compilationScale);
 }
 
 class TemporaryCatalog {
@@ -126,12 +141,30 @@ bool validCoverage(Bounds bounds) {
            bounds.south >= -90.0 && bounds.north <= 90.0 && bounds.south < bounds.north;
 }
 
-Bounds normalizeCoverage(Bounds bounds) {
-    const double center = bounds.center().x;
-    const double shift = std::remainder(center, 360.0) - center;
-    bounds.west += shift;
-    bounds.east += shift;
-    return bounds;
+std::vector<std::uint8_t> fromHex(std::string_view input) {
+    if (input == "-") return {};
+    if (input.size() % 2 != 0) throw std::runtime_error("Odd-length NOAA coverage polygon");
+    std::vector<std::uint8_t> bytes;
+    bytes.reserve(input.size() / 2);
+    while (!input.empty()) {
+        unsigned decoded{};
+        const auto parsed = std::from_chars(input.data(), input.data() + 2, decoded, 16);
+        if (parsed.ec != std::errc{} || parsed.ptr != input.data() + 2) {
+            throw std::runtime_error("Invalid NOAA coverage polygon");
+        }
+        bytes.push_back(static_cast<std::uint8_t>(decoded));
+        input.remove_prefix(2);
+    }
+    return bytes;
+}
+
+void toHex(std::ostream& output, std::span<const std::uint8_t> bytes) {
+    if (bytes.empty()) {
+        output << '-';
+        return;
+    }
+    constexpr std::string_view digits = "0123456789abcdef";
+    for (const auto byte : bytes) output << digits[byte >> 4] << digits[byte & 0xf];
 }
 
 std::vector<Record> readIndex(const fs::path& path, std::stop_token stop) {
@@ -142,7 +175,8 @@ std::vector<Record> readIndex(const fs::path& path, std::stop_token stop) {
     input.imbue(std::locale::classic());
     std::string format;
     std::size_t count{};
-    if (!(input >> format >> count) || format != catalogFormat || count == 0 || count > maxRecords) {
+    if (!(input >> format >> count) || (format != catalogFormat && format != oldCatalogFormat) ||
+        count == 0 || count > maxRecords) {
         throw std::runtime_error("Cannot read the cached NOAA ENC catalog");
     }
     std::vector<Record> records;
@@ -154,6 +188,15 @@ std::vector<Record> readIndex(const fs::path& path, std::stop_token stop) {
         if (!(input >> record.cell >> bounds.west >> bounds.south >> bounds.east >> bounds.north) ||
             !validCoverage(bounds) || normalizeNoaaCell(record.cell) != record.cell) {
             throw std::runtime_error("Invalid coverage in the cached NOAA ENC catalog");
+        }
+        if (format == catalogFormat) {
+            std::string hex;
+            bool exclusion{};
+            if (!(input >> std::quoted(record.edition) >> std::quoted(record.issueDate) >> std::quoted(record.status) >>
+                  record.compilationScale >> exclusion >> hex)) {
+                throw std::runtime_error("Invalid geometry metadata in the cached NOAA ENC catalog");
+            }
+            record.polygon = {bounds, fromHex(hex), exclusion};
         }
         records.push_back(std::move(record));
     }
@@ -172,8 +215,11 @@ void writeIndex(const fs::path& path, const std::vector<Record>& records, std::s
     for (const auto& record : records) {
         checkStop(stop);
         const auto& bounds = record.coverage;
-        output << record.cell << ' ' << bounds.west << ' ' << bounds.south << ' '
-               << bounds.east << ' ' << bounds.north << '\n';
+        output << record.cell << ' ' << bounds.west << ' ' << bounds.south << ' ' << bounds.east << ' ' << bounds.north
+               << ' ' << std::quoted(record.edition) << ' ' << std::quoted(record.issueDate) << ' '
+               << std::quoted(record.status) << ' ' << record.compilationScale << ' ' << record.polygon.exclusion << ' ';
+        toHex(output, record.polygon.wkb);
+        output << '\n';
     }
     output.close();
 }
@@ -227,6 +273,7 @@ private:
         const auto name = xmlName(reader);
         if (name == "MD_DataIdentification" && !xmlTextReaderIsEmptyElement(reader)) {
             identification_ = depth;
+            firstRecord_ = records_.size();
         } else if (identification_ >= 0 && depth == identification_ + 3 && name == "title" &&
                    cell_.empty()) {
             const XmlText value(xmlTextReaderReadString(reader));
@@ -235,17 +282,38 @@ private:
                 id.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") == std::string_view::npos) {
                 cell_ = id;
             }
-        } else if (!cell_.empty()) {
+        } else if (!cell_.empty() && identification_ >= 0) {
+            if (name == "edition" || name == "Date" || name == "denominator" || name == "MD_ProgressCode") {
+                const XmlText value(xmlTextReaderReadString(reader));
+                auto text = xmlValue(value);
+                if (name == "edition") edition_ = text;
+                if (name == "Date" && text.size() == 10 && text > std::string_view(issueDate_)) issueDate_ = text;
+                if (name == "MD_ProgressCode") status_ = text;
+                if (name == "denominator") {
+                    if (const auto scale = readNumber(text); scale && *scale > 0 && *scale <= std::numeric_limits<unsigned>::max()) {
+                        compilationScale_ = static_cast<unsigned>(*scale);
+                    }
+                }
+            }
             readCoverage(reader, name, depth);
         }
     }
 
     void readCoverage(xmlTextReaderPtr reader, std::string_view name, int depth) {
-        if (name == "exterior" && !xmlTextReaderIsEmptyElement(reader)) {
-            exterior_ = depth;
-            bounds_ = {};
-            previousLongitude_.reset();
-        } else if (exterior_ >= 0 && (name == "pos" || name == "posList")) {
+        if (name == "EX_BoundingPolygon") {
+            extent_ = depth;
+            exclusion_ = false;
+        } else if (extent_ >= 0 && name == "extentTypeCode") {
+            const XmlText value(xmlTextReaderReadString(reader));
+            const auto type = xmlValue(value);
+            exclusion_ = type == "false" || type == "0";
+        } else if (extent_ >= 0 && name == "Polygon" && !xmlTextReaderIsEmptyElement(reader)) {
+            polygon_ = depth;
+            rings_.clear();
+        } else if (polygon_ >= 0 && (name == "exterior" || name == "interior") && !xmlTextReaderIsEmptyElement(reader)) {
+            ring_ = depth;
+            rings_.emplace_back();
+        } else if (ring_ >= 0 && (name == "pos" || name == "posList")) {
             const XmlText value(xmlTextReaderReadString(reader));
             auto coordinates = xmlValue(value);
             addCoordinates(coordinates);
@@ -260,38 +328,55 @@ private:
             if (!latitude || !longitude || std::abs(*latitude) > 90.0 || std::abs(*longitude) > 360.0) {
                 throw std::runtime_error("Invalid geographic coordinates in the NOAA ENC product catalog");
             }
-            const double continuous = previousLongitude_
-                ? *previousLongitude_ + std::remainder(*longitude - *previousLongitude_, 360.0)
-                : *longitude;
-            previousLongitude_ = continuous;
-            bounds_.include({continuous, *latitude});
+            rings_.back().push_back({*longitude, *latitude});
             coordinates = trim(coordinates);
         }
     }
 
     void end(int depth) {
-        if (depth == exterior_) {
-            if (bounds_.valid()) {
-                const auto coverage = normalizeCoverage(bounds_);
-                if (validCoverage(coverage)) {
-                    if (records_.size() == maxRecords) {
-                        throw std::runtime_error("NOAA ENC product catalog exceeds the coverage record limit");
-                    }
-                    records_.push_back({cell_, coverage});
+        if (depth == ring_) {
+            ring_ = -1;
+        } else if (depth == polygon_) {
+            if (records_.size() == maxRecords) throw std::runtime_error("NOAA ENC product catalog exceeds the coverage record limit");
+            if (!rings_.empty()) {
+                auto polygon = geographicPolygon(rings_.front(), std::span(rings_).subspan(1), exclusion_);
+                if (!polygon.wkb.empty() && validCoverage(polygon.envelope)) {
+                    const auto envelope = polygon.envelope;
+                    records_.push_back({cell_, envelope, std::move(polygon), {}, {}, {}});
                 }
             }
-            exterior_ = -1;
+            polygon_ = -1;
+        } else if (depth == extent_) {
+            extent_ = -1;
         } else if (depth == identification_) {
             identification_ = -1;
+            for (auto i = firstRecord_; i < records_.size(); ++i) {
+                auto& record = records_[i];
+                record.edition = edition_;
+                record.issueDate = issueDate_;
+                record.status = status_;
+                record.compilationScale = compilationScale_;
+            }
             cell_.clear();
+            edition_.clear();
+            issueDate_.clear();
+            status_.clear();
+            compilationScale_ = 0;
         }
     }
 
     int identification_{-1};
-    int exterior_{-1};
-    Bounds bounds_;
-    std::optional<double> previousLongitude_;
+    int extent_{-1};
+    int polygon_{-1};
+    int ring_{-1};
+    std::size_t firstRecord_{};
+    bool exclusion_{};
+    std::vector<std::vector<Point>> rings_;
     std::string cell_;
+    std::string edition_;
+    std::string issueDate_;
+    std::string status_;
+    unsigned compilationScale_{};
     std::vector<Record> records_;
 };
 
@@ -332,16 +417,55 @@ std::vector<Record> loadCatalog(const fs::path& directory, bool refresh, bool of
     return records;
 }
 
-// Every viewport change selects cells, so keep the parsed index in memory
-// until its file changes. With --refresh, download the catalog once per
-// process rather than on every viewport change.
-std::shared_ptr<const std::vector<Record>> openCatalog(const fs::path& directory, bool refresh, bool offline,
-                                                       std::stop_token stop) {
+struct Catalog {
+    std::vector<Record> records;
+    InventoryStore inventory;
+    std::string fingerprint;
+};
+
+std::vector<InventoryRevision> inventoryRecords(const std::vector<Record>& records, const fs::path& directory,
+                                                std::string_view fingerprint) {
+    std::map<std::string, InventoryRevision, std::less<>> cells;
+    for (const auto& record : records) {
+        auto [item, inserted] = cells.try_emplace(record.cell);
+        auto& revision = item->second;
+        auto& cell = revision.cell;
+        if (inserted) {
+            revision.identity = record.cell;
+            revision.producer = "NOAA";
+            revision.standard = "S-57";
+            revision.issueDate = record.issueDate;
+            revision.statusDetail = record.status;
+            revision.providerFingerprint = fingerprint;
+            revision.status = withdrawn(record.status) ? InventoryStatus::withdrawn : InventoryStatus::advertised;
+            cell.provider = ChartProvider::noaa;
+            cell.source = directory / (record.cell + ".zip");
+            cell.cell = record.cell;
+            cell.edition = record.edition;
+            cell.fingerprint = fingerprint;
+            cell.compilationScale = record.compilationScale;
+            cell.usageBand = static_cast<unsigned>(record.cell[2] - '0');
+        }
+        if (!record.polygon.exclusion) cell.coverage.push_back(record.coverage);
+        if (!record.polygon.wkb.empty()) {
+            revision.quality = CoverageQuality::providerPolygon;
+            revision.polygons.push_back(record.polygon);
+        }
+    }
+    std::vector<InventoryRevision> result;
+    result.reserve(cells.size());
+    for (auto& [_, revision] : cells) result.push_back(std::move(revision));
+    return result;
+}
+
+// Retain the parsed prefetch catalogue in memory. A refresh call rechecks the
+// provider even when this process already holds a catalogue snapshot.
+std::shared_ptr<const Catalog> openCatalog(const fs::path& directory, bool refresh, bool offline,
+                                          std::stop_token stop) {
     struct Loaded {
         std::uintmax_t size{};
         fs::file_time_type modified{};
-        bool refreshed{};
-        std::shared_ptr<const std::vector<Record>> records;
+        std::shared_ptr<const Catalog> catalogue;
     };
     static std::mutex mutex;
     static std::map<fs::path, Loaded> loaded;
@@ -357,16 +481,20 @@ std::shared_ptr<const std::vector<Record>> openCatalog(const fs::path& directory
     const bool download = refresh && !offline;
     const std::scoped_lock lock(mutex);
     auto& entry = loaded[index];
-    if (const auto current = identity(); entry.records && current &&
-        *current == std::pair{entry.size, entry.modified} && (!download || entry.refreshed)) {
-        return entry.records;
+    if (const auto current = identity(); entry.catalogue && current &&
+        *current == std::pair{entry.size, entry.modified} && !download) {
+        return entry.catalogue;
     }
-    auto records = std::make_shared<const std::vector<Record>>(
-        loadCatalog(directory, download && !entry.refreshed, offline, stop));
+    auto records = loadCatalog(directory, download, offline, stop);
+    const auto fingerprint = encSourcesFingerprint({index}, stop, catalogFormat);
+    auto catalogue = std::shared_ptr<Catalog>(new Catalog{std::move(records),
+        InventoryStore(directory.parent_path() / "chart-inventory.sqlite"), fingerprint});
+    const auto revisions = inventoryRecords(catalogue->records, directory, fingerprint);
+    catalogue->inventory.replaceCatalogue(catalogCollection, fingerprint, revisions, stop);
     if (const auto current = identity()) {
-        entry = {current->first, current->second, entry.refreshed || download, records};
+        entry = {current->first, current->second, catalogue};
     }
-    return records;
+    return catalogue;
 }
 
 // Coverage is in degrees.
@@ -405,6 +533,7 @@ std::vector<std::string> cellsForArea(Bounds request, const std::vector<Record>&
     std::map<std::string, double> distances;
     for (const auto& record : records) {
         checkStop(stop);
+        if (record.polygon.exclusion || withdrawn(record.status)) continue;
         const auto& bounds = record.coverage;
         const auto chartCenter = bounds.center();
         const double delta = std::remainder(chartCenter.x - center.x, 360.0);
@@ -457,47 +586,73 @@ double minimumGapArea(const NoaaViewport& viewport, Bounds bounds) {
            std::max(determinant, 1e-3);
 }
 
-CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds,
-                               const std::vector<Record>& records, const fs::path& downloadDir,
+CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, const Catalog* catalogue,
+                               std::span<const ChartInventoryCell> local, const fs::path& downloadDir,
                                bool offline, std::span<const std::string> unavailable, std::stop_token stop) {
     const Point center = bounds.center();
     const double longitudeScale = std::cos(center.y * radians);
-    std::map<std::string_view, CoverageCandidate> candidates;
-    for (const auto& record : records) {
-        checkStop(stop);
-        const double recordCenter = record.coverage.center().x;
-        const double delta = std::remainder(recordCenter - center.x, 360.0);
-        const double nearest = center.x + delta - recordCenter;
-        for (const auto shift : {nearest, nearest - 360.0, nearest + 360.0}) {
-            auto coverage = record.coverage;
-            coverage.west += shift;
-            coverage.east += shift;
-            const auto clipped = intersection(bounds, coverage);
-            if (!hasArea(clipped)) continue;
-            const double distance = std::hypot(delta * longitudeScale, record.coverage.center().y - center.y);
-            auto [entry, added] = candidates.try_emplace(record.cell);
-            auto& candidate = entry->second;
-            if (added) {
-                candidate.id = record.cell;
-                candidate.band = record.band();
-                candidate.distance = distance;
-                candidate.usable = record.available(downloadDir, offline);
-            }
-            candidate.distance = std::min(candidate.distance, distance);
-            candidate.footprints.push_back(clipped);
+    const auto advertised = catalogue ? catalogue->inventory.candidates(catalogCollection, bounds)
+                                      : std::vector<InventoryRevision>{};
+    std::optional<InventoryStore> localInventory;
+    const auto inventoryPath = downloadDir.parent_path() / "chart-inventory.sqlite";
+    if (!catalogue && !local.empty() && fs::is_regular_file(inventoryPath)) localInventory.emplace(inventoryPath);
+    const auto installed = catalogue ? catalogue->inventory.candidates("installed", bounds)
+        : localInventory ? localInventory->candidates("installed", bounds)
+                         : std::vector<InventoryRevision>{};
+    std::map<std::string, const InventoryRevision*, std::less<>> exact;
+    for (const auto& revision : installed) {
+        if (revision.quality == CoverageQuality::cellPolygon) {
+            exact.emplace(revision.cell.id(), &revision);
         }
     }
     std::vector<CoverageCandidate> ordered;
-    ordered.reserve(candidates.size());
-    for (auto& [cell, candidate] : candidates) {
+    ordered.reserve(advertised.size() + local.size());
+    const auto add = [&](std::string id, unsigned band, bool available, std::span<const Bounds> coverage,
+                         const std::vector<CoveragePolygon>& polygons) {
         checkStop(stop);
-        candidate.usable = candidate.usable && std::ranges::find(unavailable, candidate.id) == unavailable.end();
+        CoverageCandidate candidate;
+        candidate.id = std::move(id);
+        candidate.band = band;
+        candidate.distance = std::numeric_limits<double>::infinity();
+        for (const auto box : coverage) {
+            const auto recordCenter = box.center();
+            const double delta = std::remainder(recordCenter.x - center.x, 360.0);
+            const double nearest = center.x + delta - recordCenter.x;
+            for (const auto shift : {nearest, nearest - 360.0, nearest + 360.0}) {
+                const auto clipped = intersection(bounds, {box.west + shift, box.south, box.east + shift, box.north});
+                if (!hasArea(clipped)) continue;
+                const double distance = std::hypot(delta * longitudeScale, recordCenter.y - center.y);
+                candidate.distance = std::min(candidate.distance, distance);
+                candidate.footprints.push_back(clipped);
+            }
+        }
+        if (candidate.footprints.empty()) return;
+        candidate.polygons = polygons;
+        candidate.usable = available && std::ranges::find(unavailable, candidate.id) == unavailable.end();
         ordered.push_back(std::move(candidate));
+    };
+    for (const auto& record : advertised) {
+        if (record.status == InventoryStatus::withdrawn) continue;
+        const auto it = exact.find(record.identity);
+        const auto* prepared = it != exact.end() && it->second->cell.edition == record.cell.edition
+            ? it->second : nullptr;
+        add(record.cell.cell, record.cell.usageBand,
+            !offline || fs::is_regular_file(downloadDir / (record.cell.cell + ".zip")),
+            prepared ? prepared->cell.coverage : record.cell.coverage, prepared ? prepared->polygons : record.polygons);
+    }
+    const std::vector<CoveragePolygon> noPolygons;
+    for (const auto& cell : local) {
+        const auto id = cell.id();
+        const auto it = exact.find(id);
+        const auto* prepared = it != exact.end() && it->second->cell.fingerprint == cell.fingerprint
+            ? it->second : nullptr;
+        add(id, localBand(cell), true, prepared ? prepared->cell.coverage : cell.coverage,
+            prepared ? prepared->polygons : noPolygons);
     }
     return selectCoverage({bounds, viewport.maxUsageBand, minimumGapArea(viewport, bounds)}, ordered, stop);
 }
 
-NoaaViewSelection nearestCells(Point center, const std::vector<Record>& records,
+NoaaViewSelection nearestCells(Point center, std::span<const std::span<const Record>> sources,
                                const std::vector<std::string>& visible, const fs::path& downloadDir,
                                bool offline, std::stop_token stop, unsigned prefetchNm,
                                unsigned band = 0, NoaaMotion motion = {}, const std::optional<View>& view = {}) {
@@ -514,8 +669,9 @@ NoaaViewSelection nearestCells(Point center, const std::vector<Record>& records,
     };
     std::map<std::string_view, Candidate> distances;
     std::map<std::string_view, double> onScreenDistances;
-    for (const auto& record : records) {
+    for (const auto& record : sources | std::views::join) {
         checkStop(stop);
+        if (record.polygon.exclusion || withdrawn(record.status)) continue;
         const auto& bounds = record.coverage;
         const bool onScreen = visibleIds.contains(record.cell);
         if (onScreen && view) {
@@ -609,7 +765,7 @@ NoaaArea parseNoaaArea(std::string_view coordinates) {
 std::vector<std::string> noaaCellsForArea(const NoaaArea& area, const fs::path& cacheDir, bool refresh,
                                          bool offline, std::stop_token stop) {
     const auto bounds = areaBounds(area);
-    return cellsForArea(bounds, *openCatalog(cacheDir / "noaa", refresh, offline, stop), stop);
+    return cellsForArea(bounds, openCatalog(cacheDir / "noaa", refresh, offline, stop)->records, stop);
 }
 
 NoaaViewport noaaViewport(View view, Point logicalSize) {
@@ -637,8 +793,8 @@ std::vector<std::string> noaaCellsForViewport(const NoaaViewport& viewport, cons
     const auto bounds = areaBounds(viewport.area);
     const auto downloads = cacheDir / "noaa";
     const auto catalog = openCatalog(downloads, refresh, offline, stop);
-    auto cells = visibleCells(viewport, bounds, *catalog, downloads, offline, {}, stop).charts;
-    if (viewport.view) sortByScreenDistance(cells, *viewport.view, *catalog, stop);
+    auto cells = visibleCells(viewport, bounds, catalog.get(), {}, downloads, offline, {}, stop).charts;
+    if (viewport.view) sortByScreenDistance(cells, *viewport.view, catalog->records, stop);
     return cells;
 }
 
@@ -657,21 +813,21 @@ NoaaViewSelection chartCellsForViewportAndNearby(const NoaaViewport& viewport,
                                                  std::span<const std::string> unavailable) {
     const auto bounds = areaBounds(viewport.area);
     const auto downloads = cacheDir / "noaa";
-    std::shared_ptr<const std::vector<Record>> catalog;
-    if (includeNoaa) catalog = openCatalog(downloads, refresh, offline, stop);
-    std::vector<Record> combined;
-    if (catalog && !local.empty()) combined = *catalog;
+    const auto catalog = includeNoaa ? openCatalog(downloads, refresh, offline, stop) : nullptr;
+    std::vector<Record> localRecords;
     for (const auto& cell : local) {
         checkStop(stop);
-        const unsigned band = cell.usageBand >= 1 && cell.usageBand <= 6 ? cell.usageBand
-                                                                       : bandForScale(cell.compilationScale);
+        const auto band = localBand(cell);
         const auto id = cell.id();
-        for (const auto coverage : cell.coverage) combined.push_back({id, coverage, band});
+        for (const auto coverage : cell.coverage) {
+            localRecords.push_back({id, coverage, {}, {}, {}, {}, cell.compilationScale, band});
+        }
     }
-    const auto& records = catalog && local.empty() ? *catalog : combined;
-    auto visible = visibleCells(viewport, bounds, records, downloads, offline, unavailable, stop);
+    const std::array sources{catalog ? std::span<const Record>{catalog->records} : std::span<const Record>{},
+                             std::span<const Record>{localRecords}};
+    auto visible = visibleCells(viewport, bounds, catalog.get(), local, downloads, offline, unavailable, stop);
     const auto center = viewport.center ? Point{viewport.center->first, viewport.center->second} : bounds.center();
-    auto selection = nearestCells(center, records, visible.charts, downloads, offline, stop, prefetchNm,
+    auto selection = nearestCells(center, sources, visible.charts, downloads, offline, stop, prefetchNm,
                                   viewport.maxUsageBand, motion, viewport.view);
     // Prefetch skips charts that failed recently, as loading does.
     std::erase_if(selection.nearby, [&](const std::string& cell) {
@@ -688,8 +844,9 @@ std::vector<ChartInventoryCell> noaaChartInventory(const fs::path& cacheDir, boo
     const auto downloads = cacheDir / "noaa";
     const auto catalog = openCatalog(downloads, refresh, offline, stop);
     std::map<std::string_view, ChartInventoryCell> byCell;
-    for (const auto& record : *catalog) {
+    for (const auto& record : catalog->records) {
         checkStop(stop);
+        if (record.polygon.exclusion || withdrawn(record.status)) continue;
         auto [entry, inserted] = byCell.try_emplace(record.cell);
         auto& cell = entry->second;
         if (inserted) {
@@ -697,6 +854,8 @@ std::vector<ChartInventoryCell> noaaChartInventory(const fs::path& cacheDir, boo
             cell.source = downloads / (record.cell + ".zip");
             cell.cell = record.cell;
             cell.usageBand = record.band();
+            cell.edition = record.edition;
+            cell.compilationScale = record.compilationScale;
         }
         cell.coverage.push_back(record.coverage);
     }
