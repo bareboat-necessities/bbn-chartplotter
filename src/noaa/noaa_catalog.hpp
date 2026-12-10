@@ -5,6 +5,7 @@
 #pragma once
 
 #include "core/chart.hpp"
+#include "charts/chart_inventory.hpp"
 
 #include <filesystem>
 #include <optional>
@@ -74,5 +75,17 @@ NoaaViewSelection noaaCellsForViewportAndNearby(const NoaaViewport& viewport,
                                                 bool refresh, bool offline, std::stop_token stop = {},
                                                 unsigned prefetchNm = 200, NoaaMotion motion = {},
                                                 std::span<const std::string> unavailable = {});
+
+// Share the scale, coverage and prediction rules across local and NOAA sources.
+NoaaViewSelection chartCellsForViewportAndNearby(const NoaaViewport& viewport,
+                                                 std::span<const ChartInventoryCell> local,
+                                                 const std::filesystem::path& cacheDir,
+                                                 bool includeNoaa, bool refresh, bool offline,
+                                                 std::stop_token stop = {}, unsigned prefetchNm = 200,
+                                                 NoaaMotion motion = {},
+                                                 std::span<const std::string> unavailable = {});
+
+std::vector<ChartInventoryCell> noaaChartInventory(const std::filesystem::path& cacheDir, bool refresh, bool offline,
+                                                  std::stop_token stop = {});
 
 } // namespace chart

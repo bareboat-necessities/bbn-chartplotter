@@ -172,6 +172,65 @@ void testRoundTrip(const std::filesystem::path& path) {
     requireQueryableLink(path);
 }
 
+void testSemanticReads(const std::filesystem::path& path) {
+    using namespace chart;
+    auto original = completeDataset();
+    const OGRPoint far(-176, 43);
+    original.features.push_back(feature("far", "Remote feature", &far));
+    original.features.front().links.push_back({RecordKind::feature, "ACHARE", "far", "Equipment", "supports"});
+    original.features.front().links.push_back({RecordKind::information, {}, "1", {}, "appearsIn"});
+    original.features[1].links.front().targetLayer = "ACHARE"; // Feedback edge tests traversal cycles.
+    auto otherInformation = original.features[1];
+    otherInformation.sourceType = "otherInformation";
+    original.features.push_back(std::move(otherInformation));
+    const DatasetVersionRef version{"semantic", "first.000", "edition-4-update-7"};
+    const ChartRecordKey key{RecordKind::feature, "1", "ACHARE"};
+    FeatureStore writer(path);
+    writer.replace(version.source, version.member, version.fingerprint, original);
+    const FeatureStore reader(path, FeatureStore::Mode::readOnly, {.pageCacheKiB = 64});
+    const auto meta = reader.metadata(version.source, version.member);
+    require(meta && meta->version == version && meta->recordCount == original.features.size() &&
+            sameAttributes(meta->metadata.sourceAttributes, original.metadata.sourceAttributes),
+            "metadata query lost source identity or typed metadata");
+    const auto complete = reader.dataset(version);
+    require(complete.has_value(), "a valid pinned generation was unavailable through dataset()");
+    requireSameDataset(original, *complete);
+    const auto search = reader.search({"Indexed Anchorage", {}, {}});
+    require(search.size() == 1 && search.front().datasetVersion() == version,
+            "feature search result did not include its source version");
+    const auto object = reader.record(version, key);
+    require(object.has_value(), "typed feature read did not find its exact record kind");
+    requireSameDataset({original.metadata, {original.features.front()}}, {meta->metadata, {*object}});
+    const auto information = reader.record(version, {RecordKind::information, "1", "informationType"});
+    require(information && information->type == "ContactDetails" &&
+            !reader.record(version, {RecordKind::information, "1", {}}),
+            "source identifiers were not scoped by record kind and layer");
+    const auto links = reader.resolveLinks(version, key);
+    require(links && links->size() == 5 && (*links)[0].link.role == "providesInformation" &&
+            (*links)[0].target == ChartRecordKey{RecordKind::information, "1", "informationType"} &&
+            (*links)[1].link.role == "forward" &&
+            (*links)[1].target == ChartRecordKey{RecordKind::spatial, "Point3D:2", "Point3D"} &&
+            (*links)[2].resolution == LinkResolution::missing && !(*links)[2].target &&
+            (*links)[3].target == ChartRecordKey{RecordKind::feature, "far", "ACHARE"} &&
+            (*links)[4].resolution == LinkResolution::ambiguous && !(*links)[4].target,
+            "link resolution changed record namespaces, direction, roles, or recorded order");
+
+    const auto subset = reader.subset(version, {-180, 42.49, -179.95, 42.51}, 1);
+    auto selected = original;
+    selected.features.pop_back(); // The ambiguous association does not resolve the second information record.
+    require(subset.has_value(), "spatial subset did not find a valid version");
+    requireSameDataset(selected, *subset);
+    const auto empty = reader.subset(version, {-180, 42.49, -179.95, 42.51}, 0);
+    require(empty && empty->features.empty(), "zero spatial result limit included records");
+
+    writer.replace(version.source, version.member, "edition-5", original);
+    const auto replaced = reader.metadata(version.source, version.member);
+    require(replaced && replaced->version.fingerprint == "edition-5" && !reader.dataset(version) &&
+            !reader.record(version, key) && !reader.resolveLinks(version, key) &&
+            !reader.subset(version, {-180, 42.49, -179.95, 42.51}),
+            "old version key resolved records from a replacement dataset");
+}
+
 void createLegacyDatabase(const std::filesystem::path& path) {
     sqlite3* raw{};
     const auto status = sqlite3_open(path.c_str(), &raw);
@@ -217,6 +276,9 @@ void testLegacyDatabase(const std::filesystem::path& path) {
     const FeatureStore legacy(path, FeatureStore::Mode::readOnly);
     require(legacy.search({"Legacy Anchorage", {}, {}}).size() == 1, "legacy read-only search failed");
     require(!legacy.dataset("charts", "test.000"), "legacy projection was presented as a complete model");
+    const auto legacyMetadata = legacy.metadata("charts", "test.000");
+    require(legacyMetadata && legacyMetadata->version.fingerprint == "same-fingerprint" &&
+            !legacyMetadata->recordCount, "legacy metadata presented a partial search index as a full cell");
     const auto original = completeDataset();
     {
         FeatureStore upgraded(path);
@@ -235,6 +297,38 @@ void testLegacyDatabase(const std::filesystem::path& path) {
     const auto liveReader = legacy.dataset("charts", "test.000");
     require(liveReader.has_value(), "an open reader did not see the committed schema upgrade and backfill");
     requireSameDataset(original, *liveReader);
+}
+
+void testExactSpatialGeometry(const std::filesystem::path& path) {
+    using namespace chart;
+    OGRLineString crossing;
+    crossing.addPoint(-179.99, 0);
+    crossing.addPoint(179.99, 0);
+    OGRPolygon polygon;
+    for (const auto halfWidth : {2., 1.}) {
+        OGRLinearRing ring;
+        ring.addPoint(-halfWidth, 10 - halfWidth);
+        ring.addPoint(halfWidth, 10 - halfWidth);
+        ring.addPoint(halfWidth, 10 + halfWidth);
+        ring.addPoint(-halfWidth, 10 + halfWidth);
+        ring.closeRings();
+        require(polygon.addRing(&ring) == OGRERR_NONE, "could not make a test polygon ring");
+    }
+    ChartDataset cell;
+    cell.metadata.cell = "EXACT";
+    cell.features.push_back(feature("line", "Dateline crossing", &crossing));
+    cell.features.push_back(feature("area", "Area with a hole", &polygon));
+    FeatureStore store(path);
+    const DatasetVersionRef version{"source", "", "exact"};
+    store.replace(version.source, version.member, version.fingerprint, cell);
+    const auto dateline = store.subset(version, {179.98, -0.01, -179.98, 0.01});
+    const auto greenwich = store.subset(version, {-0.01, -0.01, 0.01, 0.01});
+    const auto hole = store.subset(version, {0, 10, 0, 10});
+    const auto surface = store.subset(version, {0, 11.5, 0, 11.5});
+    require(dateline && dateline->features.size() == 1 && greenwich && greenwich->features.empty(),
+            "exact spatial query stretched dateline-crossing geometry around the world");
+    require(hole && hole->features.empty() && surface && surface->features.size() == 1,
+            "exact spatial query ignored polygon holes or point extents");
 }
 
 void run(const std::filesystem::path& path) {
@@ -261,6 +355,9 @@ void run(const std::filesystem::path& path) {
     require(store.search({"\" OR (", {}, {}}).empty(), "search interpreted SQL or FTS syntax");
     require(store.search({{}, {}, FeatureQueryExtent{179.95, -0.01, -179.95, 0.01}}).size() == 3,
             "antimeridian extent query missed an indexed feature");
+    const auto subset = store.subset({"archive", "test.000", "before"}, {179.95, -0.01, -179.95, 0.01});
+    require(subset && subset->features.size() == 2 && subset->features[0].sourceId == "1" &&
+            subset->features[1].sourceId == "2", "exact subset did not reject an overlapping but disjoint envelope");
     const auto matches = store.nearby(179.998, 0, 3, "AnchorageArea");
     require(matches.size() == 2 && matches.front().feature.sourceId == "1" && matches.back().feature.sourceId == "2",
             "nearby query missed the antimeridian or measured against the bounds");
@@ -289,6 +386,9 @@ void run(const std::filesystem::path& path) {
     }
     require(rejectedDuplicate && store.contains("archive", "test.000", "before") &&
             store.search({"anchorage", {}, {}}).size() == 3, "failed transaction damaged the previous index");
+    require(store.record({"archive", "test.000", "before"}, {RecordKind::feature, "1", "ACHARE"}).has_value() &&
+            !store.record({"archive", "test.000", "after"}, {RecordKind::feature, "1", "ACHARE"}),
+            "failed replacement changed the pinned semantic generation");
     cell.features.pop_back();
     cell.features.erase(cell.features.begin());
     store.replace("archive", "retired.000", "before", cell);
@@ -310,6 +410,8 @@ int main() {
         const std::filesystem::path root(directory);
         run(root / "features.sqlite");
         testRoundTrip(root / "roundtrip.sqlite");
+        testSemanticReads(root / "semantic.sqlite");
+        testExactSpatialGeometry(root / "exact.sqlite");
         testLegacyDatabase(root / "legacy.sqlite");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

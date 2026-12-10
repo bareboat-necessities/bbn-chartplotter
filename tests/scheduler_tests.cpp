@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 
 #include <sched.h>
@@ -92,6 +93,36 @@ void testPriority() {
            "Preparation should run visible charts first and preserve FIFO within each priority");
 }
 
+void testResourceReservations() {
+    using chart::ResourceKind;
+    chart::ResourceManager memory({105, 40, 60, 200});
+    auto chart = memory.tryReserve(ResourceKind::decodedChart, 65);
+    auto job = memory.tryReserve(ResourceKind::preparation, 40);
+    auto texture = memory.tryReserve(ResourceKind::gpuTexture, 60);
+    auto disk = memory.tryReserve(ResourceKind::disk, 150);
+    expect(chart && job && texture && disk, "Separate budget domains should admit allocations");
+    expect(!memory.tryReserve(ResourceKind::decodedChart, 1), "Decoded charts must leave preparation headroom");
+    expect(!memory.tryReserve(ResourceKind::download, 1), "Temporary memory also consumes CPU budget");
+    expect(!memory.tryReserve(ResourceKind::gpuStaging, 1), "Staging shares the Vulkan budget");
+    expect(!memory.tryReserve(ResourceKind::disk, 51), "Disk cache should respect its own budget");
+    expect(memory.snapshot().temporaryBytes == 40 && memory.snapshot().rejected == 4,
+           "Resource status should explain rejected allocations");
+
+    std::stop_source stop;
+    stop.request_stop();
+    expect(!memory.reserve(ResourceKind::completedResult, 1, stop.get_token()),
+           "Cancelled work must not block waiting for memory");
+    expect(!memory.reserve(ResourceKind::preparation, 41, {}), "An oversized job must fail promptly");
+    chart.reset();
+    expect(!memory.tryReserve(ResourceKind::decompression, 6), "Temporary work should respect its own cap");
+    auto transferred = std::move(*job);
+    job.reset();
+    expect(memory.snapshot().cpuBytes == 40, "Moving a reservation must preserve its single charge");
+    transferred.reset();
+    auto next = memory.reserve(ResourceKind::completedResult, 40, {});
+    expect(next && memory.snapshot().cpuBytes == 40, "Retirement must make resources available again");
+}
+
 } // namespace
 
 int main() {
@@ -99,6 +130,7 @@ int main() {
         testWorkerCap();
         testOverlap();
         testPriority();
+        testResourceReservations();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

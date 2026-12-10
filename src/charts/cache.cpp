@@ -374,6 +374,16 @@ std::span<const std::uint8_t> asBytes(const T& value) {
 
 } // namespace
 
+std::size_t chartCacheReadBytes(const fs::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    std::array<char, cacheMagic.size()> magic{};
+    FileHeader header{};
+    if (!input.read(magic.data(), magic.size()) || magic != cacheMagic ||
+        !input.read(reinterpret_cast<char*>(&header), sizeof(header)) ||
+        header.frameBytes > maxCacheBytes || header.payloadBytes > maxCacheBytes) return 0;
+    return header.frameBytes + header.payloadBytes * 2;
+}
+
 Chart readCache(const fs::path& path) {
     const auto contents = readWholeFile(path, maxCacheBytes);
     const std::span<const std::uint8_t> bytes(contents);

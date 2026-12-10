@@ -18,6 +18,7 @@
 #include "relief/relief_profile.hpp"
 #include "render/renderer.hpp"
 #include "scheduler/worker_pool.hpp"
+#include "scheduler/resource_manager.hpp"
 #include "util/png_snapshot.hpp"
 
 #include <SDL.h>
@@ -28,6 +29,7 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -64,15 +66,31 @@ struct Options {
     int frames{};
     std::optional<unsigned> preparationJobs;
     unsigned chartCacheMiB{};
+    unsigned preparationMiB{};
+    unsigned gpuMemoryMiB{};
+    unsigned managedCpuMiB{};
+    unsigned diskCacheMiB{2048};
     chart::ReliefDatumSource reliefDatums;
     bool prepareOnly{};
     bool prepareRelief{};
     bool prepareCatalogue{};
     bool pruneCache{};
+    bool overlayDemo{};
     bool help{};
     bool explicitSize{};
     bool showSoundings{true};
 };
+
+std::optional<std::size_t> processResidentKiB() {
+    std::ifstream status("/proc/self/status");
+    for (std::string line; std::getline(status, line);) {
+        if (!line.starts_with("VmRSS:")) continue;
+        std::istringstream quantity(line.substr(6));
+        std::size_t kib{};
+        if (quantity >> kib) return kib;
+    }
+    return {};
+}
 
 constexpr std::array inspectionLayers{
     std::pair{chart::ChartLayer::areas, std::string_view{"areas"}},
@@ -98,6 +116,8 @@ constexpr std::string_view usage =
     "--view frames longitude/latitude bounds without adding a margin or selecting cells.\n"
     "Charts are downloaded and prepared in the background, then shown as they become ready.\n"
     "Repeat --cell to select multiple NOAA cells. --refresh downloads their latest ZIPs.\n"
+    "--cell-max-age HOURS and --catalogue-max-age HOURS enable conditional refresh on use.\n"
+    "A value of zero (default) disables age-based refresh. --refresh checks encountered NOAA inputs once.\n"
     "Vulkan draws prepared ENC vectors by default.\n"
     "--portrayal noaa enables downloads of rendered NOAA ENC Viewer images.\n"
     "--portrayal native requires the IHO catalogue for vector portrayal.\n"
@@ -112,6 +132,7 @@ constexpr std::string_view usage =
     "--relief-radius LON,LAT,NM prepares the bounding area of a geographic radius.\n"
     "--datum-grids FILE prefers local vertical datum grids from a manifest.\n"
     "--snapshot writes a PNG of the rendered Vulkan frame after chart preparation and exits.\n"
+    "--overlay-demo shows simulated vessels, a route and range rings over the bundled coastline.\n"
     "Drag to pan, scroll or pinch to zoom, Home to fit, F11 for fullscreen and Esc to exit.\n"
     "F9 reports chart visibility and inspects hidden native objects around the pointer.\n"
     "Q/E rotate, W/S tilt, and R returns to a level north-up view. P cycles the day, dusk and night palettes.\n"
@@ -136,6 +157,10 @@ constexpr std::string_view usage =
     "  --msaa 1|2|4              Maximum sample count (automatic defaults to 4 for charts, 1 for relief)\n"
     "  --gpu-cache-mib MIB       GPU geometry cache target (default 128)\n"
     "  --chart-cache-mib MIB     Decoded chart memory budget for viewport loading (default automatic)\n"
+    "  --prepare-memory-mib MIB  Temporary chart preparation budget (default automatic)\n"
+    "  --managed-cpu-mib MIB     Total managed CPU memory (default automatic)\n"
+    "  --gpu-memory-mib MIB      Total managed Vulkan allocations (default automatic)\n"
+    "  --disk-cache-mib MIB      Budget for disposable prepared chart meshes (default 2048)\n"
     "  --present fifo|mailbox    Queue frames in order (default) or show the newest at each refresh\n"
     "  --download-jobs COUNT     Concurrent NOAA downloads (1–8, default 4)\n"
     "  --vdatum-jobs COUNT       Concurrent NOAA VDatum requests for relief datums (1–8, default 8)\n"
@@ -366,6 +391,14 @@ Options parse(int argc, char** argv) {
             options.rendering.cacheMiB = integer(next(), argument, 8, 2048);
         } else if (argument == "--chart-cache-mib") {
             options.chartCacheMiB = integer(next(), argument, 8, 2048);
+        } else if (argument == "--prepare-memory-mib") {
+            options.preparationMiB = integer(next(), argument, 8, 1024);
+        } else if (argument == "--managed-cpu-mib") {
+            options.managedCpuMiB = integer(next(), argument, 32, 3072);
+        } else if (argument == "--gpu-memory-mib") {
+            options.gpuMemoryMiB = integer(next(), argument, 24, 3072);
+        } else if (argument == "--disk-cache-mib") {
+            options.diskCacheMiB = integer(next(), argument, 32, 2048);
         } else if (argument == "--present") {
             const auto mode = next();
             if (mode == "mailbox") {
@@ -390,6 +423,12 @@ Options parse(int argc, char** argv) {
             options.sources.prefetchNm = integer(next(), argument, 0, 500);
         } else if (argument == "--refresh") {
             options.sources.refresh = true;
+            options.sources.cellRefresh.manualSince = chart::refreshNow();
+            options.sources.catalogueRefresh.manualSince = options.sources.cellRefresh.manualSince;
+        } else if (argument == "--cell-max-age") {
+            options.sources.cellRefresh.maxAge = std::chrono::hours(integer(next(), argument, 0, 8760));
+        } else if (argument == "--catalogue-max-age") {
+            options.sources.catalogueRefresh.maxAge = std::chrono::hours(integer(next(), argument, 0, 8760));
         } else if (argument == "--offline") {
             options.sources.offline = true;
         } else if (argument == "--prepare-only") {
@@ -405,6 +444,8 @@ Options parse(int argc, char** argv) {
             options.prepareCatalogue = true;
         } else if (argument == "--prune-cache") {
             options.pruneCache = true;
+        } else if (argument == "--overlay-demo") {
+            options.overlayDemo = true;
         } else if (argument == "--frames") {
             options.frames = integer(next(), argument, 1, 100000);
         } else if (argument == "--snapshot") {
@@ -451,6 +492,10 @@ Options parse(int argc, char** argv) {
     }
     if (options.prepareOnly && !options.snapshot.empty()) {
         throw std::invalid_argument("--snapshot cannot be used with --prepare-only");
+    }
+    if (options.overlayDemo && (hasSources(options.sources) || options.prepareOnly || options.prepareCatalogue ||
+                                options.pruneCache || options.sources.refresh || options.portrayal == Portrayal::noaa)) {
+        throw std::invalid_argument("--overlay-demo uses the bundled coastline and simulated targets");
     }
     if (options.prepareRelief && options.tilt && *options.tilt <= chart::reliefTiltThreshold) {
         throw std::invalid_argument("--prepare-relief requires a tilt above 60 degrees");
@@ -854,6 +899,94 @@ RasterViewport rasterViewport(chart::View view, Point logical, int drawableWidth
             static_cast<std::uint32_t>(std::max(1.0, std::floor(imageHeight * scale)))};
 }
 
+void showOverlayDemo(const Options& options) {
+    using namespace chart;
+    const Sdl sdl;
+    using Window = std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)>;
+    Window window(SDL_CreateWindow("BBN Chartplotter | Simulated overlay demo",
+        SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, options.width, options.height,
+        SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI), SDL_DestroyWindow);
+    if (!window) throw std::runtime_error(SDL_GetError());
+    Renderer renderer(window.get(), options.rendering);
+    const NoaaArea bay{-122.61, 37.72, -122.25, 37.89};
+    Interaction interaction(window.get(), initialBounds(options.view.value_or(bay)), options.view.has_value(),
+                            !options.snapshot.empty(), {}, options.rotation.value_or(0), options.tilt.value_or(0));
+
+    const GeoPoint harbor{-122.425, 37.822};
+    const std::array waypoints{GeoPoint{-122.526, 37.816}, harbor, GeoPoint{-122.355, 37.843}};
+    const OverlayStyle route{color(90, 37, 153), color(90, 37, 153), 2, 9, 0.92};
+    const OverlayStyle ring{color(0, 94, 110), 0, 1.25, 12, 0.75};
+    OverlayBatch setup;
+    setup.upsert = {
+        {1, OverlayPolyline{{waypoints.begin(), waypoints.end()}}, route, {}},
+        {2, OverlaySymbol{waypoints[0], 0, OverlayGlyph::diamond}, route, {}},
+        {3, OverlaySymbol{waypoints[1], 0, OverlayGlyph::diamond}, route, {}},
+        {4, OverlaySymbol{waypoints[2], 0, OverlayGlyph::diamond}, route, {}},
+        {5, OverlayText{waypoints[0], "WP 1", {8, -13}}, route, {}},
+        {6, OverlayText{waypoints[2], "WP 3", {8, -13}}, route, {}},
+        {7, OverlayAnnotation{{90, 24}, "SIMULATED TRAFFIC"}, {color(35, 49, 57)},
+             {.pickable = false, .zOrder = 4, .collision = OverlayCollision::reserve}}
+    };
+    renderer.applyOverlayBatch(std::move(setup));
+
+    const auto started = std::chrono::steady_clock::now();
+    const bool batchMode = options.frames != 0 || !options.snapshot.empty();
+    const int targetFrames = std::max(1, options.frames);
+    int presented = 0;
+    while (true) {
+        SDL_Event event{};
+        while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT) {
+                const auto hits = renderer.pickOverlays({static_cast<double>(event.button.x),
+                                                        static_cast<double>(event.button.y)});
+                if (!hits.empty()) std::cout << "Overlay " << hits.front().id << '\n';
+            }
+            const auto action = interaction.handle(event);
+            if (action == Interaction::Action::quit) return;
+            if (action == Interaction::Action::resize) renderer.resize();
+        }
+        if (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED) {
+            SDL_Delay(32);
+            continue;
+        }
+        const double elapsed = batchMode ? presented * 0.5 :
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        const double heading = std::fmod(85 + 12 * elapsed, 360);
+        const auto ownship = geodesicDirect(harbor, heading, 1300);
+        const auto targetA = geodesicDirect(harbor, std::fmod(190 + 9 * elapsed, 360), 3000);
+        const auto targetB = geodesicDirect(harbor, std::fmod(310 - 6 * elapsed, 360), 4250);
+        const OverlayStyle ownshipStyle{color(7, 63, 135), color(21, 134, 230), 2, 22};
+        const OverlayStyle traffic{color(142, 49, 16), color(230, 128, 45), 2, 16};
+        const OverlayPolicy ownshipPolicy{.zOrder = 3, .priority = 100, .safetyCritical = true};
+        const OverlayPolicy targetPolicy{.zOrder = 2, .priority = 30, .collision = OverlayCollision::avoid};
+        const OverlayPolicy targetLabelPolicy{.zOrder = 2, .priority = 20, .collision = OverlayCollision::avoid};
+        OverlayBatch movement;
+        movement.upsert = {
+            {10, OverlayCircle{ownship, 1852}, ring, {.pickable = false}},
+            {11, OverlayCircle{ownship, 3704}, ring, {.pickable = false}},
+            {12, OverlayPolyline{{ownship, geodesicDirect(ownship, heading, 900)}}, ownshipStyle, ownshipPolicy},
+            {13, OverlaySymbol{ownship, heading}, ownshipStyle, ownshipPolicy},
+            {14, OverlaySymbol{targetA, 280 + 9 * elapsed}, traffic, targetPolicy},
+            {15, OverlaySymbol{targetB, 220 - 6 * elapsed}, traffic, targetPolicy},
+            {16, OverlayText{targetA, "AIS 1", {14, -21}}, traffic, targetLabelPolicy},
+            {17, OverlayText{targetB, "AIS 2", {14, -21}}, traffic, targetLabelPolicy}
+        };
+        renderer.applyOverlayBatch(std::move(movement));
+        const bool capture = batchMode && presented + 1 == targetFrames && !options.snapshot.empty();
+        if (capture) renderer.requestSnapshot();
+        if (renderer.draw(interaction.view()) && batchMode && ++presented == targetFrames) {
+            if (capture) {
+                const auto snapshot = renderer.takeSnapshot();
+                if (!snapshot) throw std::runtime_error("Vulkan did not return the overlay snapshot");
+                writePngSnapshot(options.snapshot, *snapshot);
+            }
+            std::cout << "Presented " << presented << " overlay demo frame(s)\n";
+            return;
+        }
+        if (!batchMode) SDL_Delay(32);
+    }
+}
+
 void show(const Options& options, chart::WorkerPool& preparation) {
     const Sdl sdl;
     int width = options.width;
@@ -908,8 +1041,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     auto display = options.display;
     renderer.setChartDisplay(display);
     std::cout << "Vulkan device " << renderer.deviceName() << std::endl;
-    const bool followViewport = !batchMode && options.sources.localInputs.empty() &&
-        (!options.sources.offline || cachedCatalog);
+    const bool followViewport = !batchMode && (!options.sources.localInputs.empty() ||
+        !options.sources.offline || cachedCatalog);
     if (saved && (cachedCatalog || startupSources.noaaCells.empty())) {
         startupSources.area = chart::noaaViewport(interaction.view(), windowSize(window.get())).area;
     }
@@ -977,6 +1110,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     std::string title;
     auto lastSaved = saved;
     bool reportedSaveError = false;
+    bool discoveredInventory = false;
     const auto rememberView = [&] {
         if (!nativeSession || charts.empty()) return;
         const auto view = interaction.view();
@@ -1108,8 +1242,11 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         }
         if (auto update = loader.take()) {
             dirty = true;
+            for (const auto& [item, status] : update->refresh) {
+                if (!status.failure.empty()) std::clog << item << " refresh failed: " << status.failure << '\n';
+            }
             for (const auto& cell : update->retiredCells) {
-                const auto old = std::ranges::find(charts, cell, &chart::Chart::name);
+                const auto old = std::ranges::find(charts, cell, &chart::Chart::id);
                 if (old != charts.end()) {
                     renderer.removeChart(*old);
                     activation.removeResident(*old);
@@ -1145,6 +1282,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             if (!initialReady && !saved && !requestedView && !update->charts.empty()) {
                 interaction.setHome(chart::combinedBounds(bounds), !moved);
             }
+            if (update->inventoryBounds) {
+                discoveredInventory = true;
+                if (!requestedView && !saved) interaction.setHome(*update->inventoryBounds, !moved);
+            }
             if (update->progress) {
                 progress = std::move(*update->progress);
                 finished = false;
@@ -1161,7 +1302,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                     activeStats.print();
                     activeChartsChanged = false;
                     reportedGeneration = plan.generation;
-                } else if (!coastlineSnapshot && !initialReady && charts.empty() && error.empty()) {
+                } else if (!coastlineSnapshot && !discoveredInventory && !initialReady && charts.empty() && error.empty()) {
                     error = "No ENC charts were loaded";
                 }
                 initialReady = true;
@@ -1376,8 +1517,11 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             renderer.requestSnapshot();
         }
         if (renderer.draw(view)) {
+            const auto report = renderer.visibilityReport();
+            if (batchFrame && (!plan.resourceLimited.empty() || report.resourceLimitedTiles)) {
+                throw std::runtime_error("Degraded chart coverage under the configured memory budgets");
+            }
             if (std::exchange(inspectingVisibility, false)) {
-                const auto report = renderer.visibilityReport();
                 std::clog << "Native visibility at " << view.metersPerPixel << " projected m/px"
                           << " | target band " << plan.targetBand << " | scale " << report.scaleTiles << " tiles"
                           << " | layers " << report.layerTiles << " tiles"
@@ -1385,9 +1529,19 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                           << " | collision " << report.collidingAnnotations << " annotations"
                           << " | date " << report.dateFeatures << " features"
                           << " | category " << report.categoryFeatures << " features"
-                          << " | resource pressure " << plan.resourceLimited.size() << " cells\n";
+                          << " | resource pressure " << plan.resourceLimited.size() << " cells, "
+                          << report.resourceLimitedTiles << " GPU tiles, " << report.resourceLimitedRelief
+                          << " GPU relief meshes, " << report.resourceLimitedOverlays << " GPU overlays\n";
                 for (const auto& cell : plan.resourceLimited) {
                     std::clog << "  " << cell << " resource pressure\n";
+                }
+                if (options.sources.resources) {
+                    const auto managed = options.sources.resources->snapshot();
+                    std::clog << "Managed memory " << managed.cpuBytes / 1024 << " KiB CPU, "
+                              << managed.temporaryBytes / 1024 << " KiB preparation, "
+                              << managed.gpuBytes / 1024 << " KiB Vulkan";
+                    if (const auto rss = processResidentKiB()) std::clog << " | process RSS " << *rss << " KiB";
+                    std::clog << '\n';
                 }
                 for (const auto& finding : renderer.visibilityFindings()) {
                     std::clog << "  " << finding.cell << ' ';
@@ -1541,14 +1695,36 @@ int main(int argc, char** argv) {
             reportPruned(chart::pruneCache(options.sources.cacheDirectory));
             return 0;
         }
+        constexpr std::size_t mebibyte = 1024 * 1024;
+        const auto decoded = chart::decodedChartBudget(options.chartCacheMiB);
+        const auto temporary = options.preparationMiB ? options.preparationMiB * mebibyte :
+            std::clamp(decoded / 2, 32 * mebibyte, 192 * mebibyte);
+        const auto cpu = options.managedCpuMiB ? options.managedCpuMiB * mebibyte :
+            decoded + temporary + 64 * mebibyte;
+        if (cpu <= temporary) {
+            throw std::invalid_argument("Managed CPU memory must allow room for decoded charts as well as preparation");
+        }
+        const auto gpu = (options.gpuMemoryMiB ? options.gpuMemoryMiB : options.rendering.cacheMiB + 256) * mebibyte;
+        options.sources.resources = std::make_shared<chart::ResourceManager>(chart::ResourceBudgets{
+            cpu, temporary, gpu, options.diskCacheMiB * mebibyte
+        });
+        options.rendering.resources = options.sources.resources;
+        if (options.overlayDemo) {
+            showOverlayDemo(options);
+            return 0;
+        }
         if (!options.datumGridManifest.empty()) {
             options.reliefDatums.local = chart::loadLocalDatumGrids(options.datumGridManifest);
         }
         pruneDaily(options.sources.cacheDirectory);
-        chart::WorkerPool preparation(options.preparationJobs.value_or(chart::defaultWorkerCount()));
+        const auto maximumWorkers = chart::defaultWorkerCount();
+        chart::WorkerPool preparation(std::min(maximumWorkers, options.preparationJobs.value_or(maximumWorkers)));
         if (options.rendering.profile) std::clog << "Preparation workers: " << preparation.size() << '\n';
         if (options.prepareOnly) {
             prepare(options, preparation);
+            const auto disk = chart::trimPreparedCharts(options.sources.cacheDirectory,
+                                                         options.sources.resources->snapshot().budget.diskBytes);
+            if (disk.overBudget) std::clog << "Prepared chart cache exceeds its quota while entries are in use\n";
         } else {
             show(options, preparation);
         }

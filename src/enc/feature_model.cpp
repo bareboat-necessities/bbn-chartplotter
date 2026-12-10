@@ -598,6 +598,10 @@ ChartDataset readChartDataset(const std::filesystem::path& path, std::stop_token
     return readChartDataset(*input, path, standard, stop);
 }
 
+DatasetMetadata readChartMetadata(GDALDataset& dataset, const std::filesystem::path& path, EncStandard standard) {
+    return readMetadata(dataset, path, standard);
+}
+
 std::string_view portrayalAcronym(const ChartFeature& feature, EncStandard standard) {
     return standard == EncStandard::s101 ? s101FeatureAcronym(feature.type) : std::string_view(feature.sourceType);
 }

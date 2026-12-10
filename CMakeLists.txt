@@ -14,19 +14,17 @@ include(GNUInstallDirs)
 find_package(PkgConfig REQUIRED)
 find_package(Vulkan REQUIRED)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+find_package(SQLite3 REQUIRED)
 find_package(Threads REQUIRED)
 find_program(GLSLANG_VALIDATOR glslangValidator REQUIRED)
 pkg_check_modules(CHART_DATA REQUIRED IMPORTED_TARGET
-    gdal>=3.6 geos>=3.10 libcurl>=7.68 libarchive libxml-2.0 cairo libpng)
+    gdal>=3.6 geos>=3.10 proj libcurl>=7.68 libarchive libxml-2.0 cairo libpng)
 pkg_check_modules(SDL REQUIRED IMPORTED_TARGET sdl2>=2.0.18)
 pkg_check_modules(CATALOGUE REQUIRED IMPORTED_TARGET librsvg-2.0 lua5.4)
 pkg_check_modules(PDF REQUIRED IMPORTED_TARGET cairo-pdf)
 pkg_check_modules(ZSTD REQUIRED IMPORTED_TARGET libzstd)
 
 option(BBN_FEATURE_DATABASE "Build the SQLite chart feature database when SQLite3 is available" ON)
-if(BBN_FEATURE_DATABASE)
-    find_package(SQLite3 QUIET)
-endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -70,20 +68,21 @@ set(TERRAIN_SOURCES
 add_library(chart-data STATIC
     ${PORTRAYAL_SOURCES}
     ${TERRAIN_SOURCES}
-    src/core/navigation.cpp
+    src/core/navigation.cpp src/core/coordinates.cpp
     src/util/cache_file.cpp src/util/gdal_registration.cpp src/util/png_snapshot.cpp src/util/zstd_codec.cpp
     src/scheduler/scheduler.cpp src/scheduler/worker_pool.cpp
     src/downloader/downloads.cpp src/downloader/enc_archive.cpp src/downloader/enc_sources.cpp
     src/downloader/http_fetch.cpp
-    src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp
+    src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp src/noaa/freshness.cpp
     src/enc/catalogue.cpp src/enc/enc.cpp src/enc/enc_signals.cpp src/enc/enc_text.cpp
-    src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/chart_plan.cpp src/charts/charts.cpp
+    src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/chart_inventory.cpp src/charts/chart_plan.cpp src/charts/charts.cpp
+    src/charts/geographic_coverage.cpp src/charts/inventory_store.cpp
     src/charts/world_coastline.cpp
     src/relief/enc_relief.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
     src/relief/relief_mesh.cpp src/relief/relief_profile.cpp src/relief/vdatum.cpp
     src/relief/vertical_datum.cpp)
 target_include_directories(chart-data PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(chart-data PRIVATE PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto
+target_link_libraries(chart-data PRIVATE PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto SQLite::SQLite3
     Threads::Threads)
 
 if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
@@ -104,9 +103,11 @@ target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VER
 set(RELIEF_MESH_VERSION "relief-mesh-4")
 target_compile_definitions(chart-data PRIVATE "RELIEF_MESH_VERSION=\"${RELIEF_MESH_VERSION}\"")
 
-add_library(chart-renderer STATIC src/render/renderer.cpp src/render/screen_layout.cpp ${SHADER_HEADERS})
+add_library(chart-renderer STATIC
+    src/render/overlay_scene.cpp src/render/renderer.cpp src/render/screen_layout.cpp ${SHADER_HEADERS})
 target_include_directories(chart-renderer PRIVATE "${SHADER_DIR}")
-target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::Vulkan PkgConfig::SDL)
+target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::Vulkan PkgConfig::SDL
+    PRIVATE PkgConfig::CHART_DATA)
 
 add_executable(chartplotter src/app/main.cpp src/app/background_loader.cpp src/app/noaa_view_loader.cpp
     src/app/palette_loader.cpp)
@@ -165,6 +166,10 @@ if(BUILD_TESTING)
     add_executable(chart-tests tests/chart_tests.cpp)
     target_link_libraries(chart-tests PRIVATE chart-data)
     add_test(NAME chart-tests COMMAND chart-tests)
+    add_executable(coordinate-tests tests/coordinate_tests.cpp)
+    target_link_libraries(coordinate-tests PRIVATE chart-data)
+    add_test(NAME coordinate-tests COMMAND coordinate-tests)
+    set_tests_properties(coordinate-tests PROPERTIES TIMEOUT 5)
     add_executable(enc-signals-tests tests/enc_signals_tests.cpp)
     target_link_libraries(enc-signals-tests PRIVATE chart-data PkgConfig::CHART_DATA)
     add_test(NAME enc-signals-tests COMMAND enc-signals-tests)
@@ -190,6 +195,9 @@ if(BUILD_TESTING)
     target_link_libraries(chart-plan-tests PRIVATE chart-data)
     add_test(NAME chart-plan-tests COMMAND chart-plan-tests)
     set_tests_properties(chart-plan-tests PROPERTIES TIMEOUT 15)
+    add_executable(chart-inventory-tests tests/chart_inventory_tests.cpp)
+    target_link_libraries(chart-inventory-tests PRIVATE chart-data)
+    add_test(NAME chart-inventory-tests COMMAND chart-inventory-tests)
     add_executable(world-coastline-tests tests/world_coastline_tests.cpp)
     target_link_libraries(world-coastline-tests PRIVATE chart-data)
     add_test(NAME world-coastline-tests COMMAND world-coastline-tests)

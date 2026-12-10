@@ -18,6 +18,7 @@
 
 #include "core/chart.hpp"
 #include "core/navigation.hpp"
+#include "charts/geographic_coverage.hpp"
 #include "noaa/noaa_catalog.hpp"
 
 #include <array>
@@ -53,6 +54,9 @@ struct CoverageCandidate {
     double distance{};
     // False when it cannot be loaded now: not cached while offline, or failed recently.
     bool usable{true};
+    // Original polygons in their own WGS84 copies. Coverage holes and excluded
+    // polygons are honored when available. Legacy rectangles are approximate.
+    std::vector<CoveragePolygon> polygons{};
 };
 
 struct CoverageRequest {
@@ -63,6 +67,7 @@ struct CoverageRequest {
     // In square degrees. Smaller gaps do not pull in finer charts.
     double minimumGapArea{};
     std::size_t maxCharts{maxViewportCharts};
+    std::optional<CoveragePolygon> viewportPolygon{};
 };
 
 struct CoverageSelection {
@@ -78,7 +83,7 @@ struct CoverageSelection {
 };
 
 // The same rule online and offline; only candidate usability differs.
-// Rectangles serve this candidate search. Composition uses exact coverage.
+// Polygon coverage is refined after candidate search in the view's world copy.
 [[nodiscard]] CoverageSelection selectCoverage(const CoverageRequest& request,
                                                std::span<const CoverageCandidate> candidates,
                                                std::stop_token stop = {});

@@ -5,6 +5,7 @@
 #pragma once
 
 #include "core/raster.hpp"
+#include "render/overlays.hpp"
 
 #include <memory>
 #include <optional>
@@ -16,6 +17,7 @@ struct SDL_Window;
 namespace chart {
 
 struct ReliefMesh;
+class ResourceManager;
 
 enum class VisibilityCause { scale, coverage, collision };
 
@@ -33,6 +35,9 @@ struct VisibilityReport {
     std::size_t collidingAnnotations{};
     std::size_t dateFeatures{};
     std::size_t categoryFeatures{};
+    std::size_t resourceLimitedTiles{};
+    std::size_t resourceLimitedRelief{};
+    std::size_t resourceLimitedOverlays{};
 };
 
 struct RendererOptions {
@@ -43,6 +48,13 @@ struct RendererOptions {
     // supports it, instead of queueing frames in order.
     bool mailbox{};
     bool profile{};
+    std::shared_ptr<ResourceManager> resources{};
+};
+
+struct GeometryActivity {
+    std::uint64_t chartUploads{};
+    std::uint64_t reliefUploads{};
+    std::uint64_t overlayUploads{};
 };
 
 class Renderer {
@@ -72,6 +84,12 @@ public:
     // Copy the north-up RGBA image and present it over the native charts.
     void setRaster(const Raster& raster);
     void clearRaster();
+    // Submit a batch on the render thread. An upsert replaces the object
+    // with the same ID. Pending frames keep their own GPU resources.
+    void applyOverlayBatch(OverlayBatch batch);
+    // Return visible hits from top to bottom, in the last drawn logical view.
+    [[nodiscard]] std::vector<OverlayHit> pickOverlays(Point logicalPixels, double tolerance = 4) const;
+    [[nodiscard]] GeometryActivity geometryActivity() const;
     // Reserve logical window pixels for live overlays, relative to the center
     // with positive Y up. Safety-critical point marks remain visible.
     void setLayoutObstacles(std::span<const Bounds> pixels);

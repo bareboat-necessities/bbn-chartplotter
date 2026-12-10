@@ -4,10 +4,13 @@
 
 #include "charts/chart_plan.hpp"
 
+#include <geos_c.h>
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -117,10 +120,119 @@ private:
     std::vector<Bounds> pieces_;
 };
 
+class PolygonGaps {
+public:
+    struct Deleter {
+        GEOSContextHandle_t context;
+        void operator()(GEOSGeometry* value) const { if (value) GEOSGeom_destroy_r(context, value); }
+    };
+    using Geometry = std::unique_ptr<GEOSGeometry, Deleter>;
+
+    explicit PolygonGaps(const CoverageRequest& request)
+        : context_(GEOS_init_r(), GEOS_finish_r), view_(request.view),
+          viewport_(request.viewportPolygon
+              ? translated(decode(*request.viewportPolygon).get(), longitudeShift(request.viewportPolygon->envelope))
+              : rectangle(view_)),
+          gaps_(handle(GEOSGeom_clone_r(context_.get(), viewport_.get()))) {}
+
+    Geometry footprint(const CoverageCandidate& candidate) const {
+        auto covered = handle();
+        auto excluded = handle();
+        if (candidate.polygons.empty()) {
+            for (const auto bounds : candidate.footprints) {
+                merge(covered, handle(GEOSIntersection_r(context_.get(), rectangle(bounds).get(), viewport_.get())));
+            }
+        } else {
+            for (const auto& polygon : candidate.polygons) {
+                auto shape = decode(polygon);
+                const auto closest = longitudeShift(polygon.envelope);
+                for (const auto shift : {closest, closest - 360.0, closest + 360.0}) {
+                    auto box = polygon.envelope;
+                    box.west += shift;
+                    box.east += shift;
+                    if (!hasArea(intersection(box, view_))) continue;
+                    auto positioned = translated(shape.get(), shift);
+                    merge(polygon.exclusion ? excluded : covered,
+                          handle(GEOSIntersection_r(context_.get(), positioned.get(), viewport_.get())));
+                }
+            }
+        }
+        if (covered && excluded) {
+            covered = handle(GEOSDifference_r(context_.get(), covered.get(), excluded.get()));
+        }
+        if (!covered || area(covered.get()) <= edgeTolerance) return handle();
+        return covered;
+    }
+
+    double overlap(const GEOSGeometry* shape) const {
+        const auto shared = handle(GEOSIntersection_r(context_.get(), gaps_.get(), shape));
+        const auto value = area(shared.get());
+        return value > edgeTolerance ? value : -1;
+    }
+
+    void subtract(const GEOSGeometry* shape) {
+        gaps_ = handle(GEOSDifference_r(context_.get(), gaps_.get(), shape));
+    }
+
+private:
+    using Context = std::unique_ptr<GEOSContextHandle_HS, decltype(&GEOS_finish_r)>;
+
+    Geometry handle(GEOSGeometry* value = nullptr) const { return Geometry(value, Deleter{context_.get()}); }
+
+    Geometry rectangle(Bounds bounds) const {
+        if (!context_) throw std::runtime_error("Cannot initialize chart coverage geometry");
+        return handle(GEOSGeom_createRectangle_r(context_.get(), bounds.west, bounds.south, bounds.east, bounds.north));
+    }
+
+    Geometry decode(const CoveragePolygon& polygon) const {
+        auto shape = handle(GEOSGeomFromWKB_buf_r(context_.get(), polygon.wkb.data(), polygon.wkb.size()));
+        if (shape && GEOSisValid_r(context_.get(), shape.get()) != 1) {
+            shape = handle(GEOSMakeValid_r(context_.get(), shape.get()));
+        }
+        if (!shape) throw std::runtime_error("Cannot decode exact chart coverage");
+        return shape;
+    }
+
+    Geometry translated(const GEOSGeometry* shape, double shift) const {
+        return shift ? handle(GEOSGeom_transformXY_r(context_.get(), shape,
+            [](double* x, double*, void* value) {
+                *x += *static_cast<const double*>(value);
+                return 1;
+            }, &shift)) : handle(GEOSGeom_clone_r(context_.get(), shape));
+    }
+
+    void merge(Geometry& total, Geometry part) const {
+        if (!part) throw std::runtime_error("Cannot intersect exact chart coverage");
+        if (total) {
+            total = handle(GEOSUnion_r(context_.get(), total.get(), part.get()));
+            if (!total) throw std::runtime_error("Cannot combine exact chart coverage");
+        } else {
+            total = std::move(part);
+        }
+    }
+
+    double longitudeShift(Bounds bounds) const {
+        return std::round((view_.center().x - bounds.center().x) / 360.0) * 360.0;
+    }
+
+    double area(const GEOSGeometry* shape) const {
+        double result{};
+        if (!shape || !GEOSArea_r(context_.get(), shape, &result)) {
+            throw std::runtime_error("Cannot measure exact chart coverage");
+        }
+        return result;
+    }
+
+    Context context_;
+    Bounds view_;
+    Geometry viewport_;
+    Geometry gaps_;
+};
+
 ChartRole roleFor(const Chart& chart, const DesiredCharts& desired) {
     const unsigned target = desired.targetBand;
     if (target == 0 || chart.usageBand == 0 || chart.usageBand <= target ||
-        std::ranges::find(desired.pinned, chart.name) != desired.pinned.end()) {
+        std::ranges::find(desired.pinned, chart.id()) != desired.pinned.end()) {
         return ChartRole::preferred;
     }
     return ChartRole::fill;
@@ -189,9 +301,24 @@ double dot(Point a, Point b) {
 CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const CoverageCandidate> candidates,
                                  std::stop_token stop) {
     std::vector<const CoverageCandidate*> ordered;
+    std::optional<PolygonGaps> exact;
+    if (request.viewportPolygon || std::ranges::any_of(candidates, [](const auto& candidate) {
+        return !candidate.polygons.empty();
+    })) {
+        exact.emplace(request);
+    }
+    std::map<const CoverageCandidate*, PolygonGaps::Geometry> exactFootprints;
     ordered.reserve(candidates.size());
     for (const auto& candidate : candidates) {
-        if (!candidate.footprints.empty()) ordered.push_back(&candidate);
+        checkStop(stop);
+        if (exact) {
+            auto shape = exact->footprint(candidate);
+            if (!shape) continue;
+            exactFootprints.emplace(&candidate, std::move(shape));
+        } else if (candidate.footprints.empty()) {
+            continue;
+        }
+        ordered.push_back(&candidate);
     }
     std::ranges::sort(ordered, {}, [](const CoverageCandidate* candidate) {
         return std::tuple{candidate->band, candidate->distance, std::string_view(candidate->id)};
@@ -207,8 +334,12 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
 
     Gaps gaps(request.view);
     const auto fillsGap = [&](const CoverageCandidate& candidate) {
-        const auto overlap = gaps.overlap(candidate.footprints);
+        const auto overlap = exact ? exact->overlap(exactFootprints.at(&candidate).get()) : gaps.overlap(candidate.footprints);
         return overlap >= 0 && overlap >= request.minimumGapArea;
+    };
+    const auto claim = [&](const CoverageCandidate& candidate) {
+        if (exact) exact->subtract(exactFootprints.at(&candidate).get());
+        else gaps.subtract(candidate.footprints);
     };
     // Every preferred chart, whatever finer coverage exists: finer preferred
     // charts paint over coarser ones within their exact coverage.
@@ -216,7 +347,7 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
         checkStop(stop);
         if (candidate->usable && candidate->band <= result.targetBand) {
             result.charts.push_back(candidate->id);
-            gaps.subtract(candidate->footprints);
+            claim(*candidate);
         }
     }
     // Finer charts where they supply the only usable coverage, nearest the
@@ -225,7 +356,7 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
         checkStop(stop);
         if (candidate->usable && candidate->band > result.targetBand && fillsGap(*candidate)) {
             result.charts.push_back(candidate->id);
-            gaps.subtract(candidate->footprints);
+            claim(*candidate);
         }
     }
     // What is left uncovered and could have been covered.
@@ -233,7 +364,7 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
         checkStop(stop);
         if (!candidate->usable && fillsGap(*candidate)) {
             result.unavailable.push_back(candidate->id);
-            gaps.subtract(candidate->footprints);
+            claim(*candidate);
         }
     }
     if (result.charts.size() > request.maxCharts) {
@@ -264,8 +395,8 @@ std::vector<const Chart*> ActivePlan::drawOrder() const {
 
 void ChartActivation::addResident(const Chart& chart) {
     if (std::ranges::find(residents_, &chart) == residents_.end()) residents_.push_back(&chart);
-    failures_.erase(chart.name);
-    resourceLimits_.erase(chart.name);
+    failures_.erase(chart.id());
+    resourceLimits_.erase(chart.id());
 }
 
 void ChartActivation::removeResident(const Chart& chart) {
@@ -312,7 +443,7 @@ bool ChartActivation::update() {
             if (!wanted.insert(cell).second) continue;
             bool found = false;
             for (const auto* chart : residents_) {
-                if (chart->name != cell) continue;
+                if (chart->id() != cell) continue;
                 next.charts.push_back({chart, roleFor(*chart, desired)});
                 found = true;
             }
@@ -333,7 +464,7 @@ bool ChartActivation::update() {
             for (const auto* chart : previous_) {
                 // Only resident charts are alive: check that before reading one.
                 if (std::ranges::find(residents_, chart) == residents_.end()) continue;
-                if (wanted.contains(chart->name) || (view.valid() && !overlapsArea(*chart, view))) continue;
+                if (wanted.contains(chart->id()) || (view.valid() && !overlapsArea(*chart, view))) continue;
                 next.charts.push_back({chart, ChartRole::fallback});
             }
         }
@@ -346,7 +477,7 @@ bool ChartActivation::update() {
 
 std::size_t residentBytes(const Chart& chart) {
     std::size_t bytes = sizeof(Chart) + chart.tiles.capacity() * sizeof(Tile) + chart.name.capacity() +
-        chart.encSource.path.native().capacity() + chart.encSource.fingerprint.capacity();
+        chart.encSource.path.native().capacity() + chart.encSource.fingerprint.capacity() + chart.inventoryId.capacity();
     // The atlas is owned by the portrayal compiler and shared across its charts.
     for (const auto& tile : chart.tiles) {
         bytes += tile.vertices.capacity() * sizeof(Vertex) + tile.reliefRanges.capacity() * sizeof(ReliefRange) +
