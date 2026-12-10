@@ -160,7 +160,16 @@ jobs:
             --label-scale 50 --soundings off --cell US5BOSCD --cache-dir "$cache" --frames 4 \
             2>&1 | tee "$work_dir/vulkan-reduced.log"
           grep -Fq 'msaa_peak_mib=0 ' "$work_dir/vulkan-reduced.log"
-          grep -Fq ' and 0 soundings (' "$work_dir/vulkan-reduced.log"
+          # Soundings now stay in the prepared mesh when disabled in the view.
+          # Exercise the renderer with a close-up that has charted soundings.
+          detail=(--offline --cell US5BOSCD --cache-dir "$cache" --size 640x400
+            --view=-71.023,42.340,-71.011,42.351 --rotation 20 --tilt 25)
+          timeout 30s xvfb-run -a "$plotter" "${detail[@]}" --soundings off --snapshot "$work_dir/without-soundings.png"
+          timeout 30s xvfb-run -a "$plotter" "${detail[@]}" --snapshot "$work_dir/with-soundings.png"
+          if cmp -s "$work_dir/without-soundings.png" "$work_dir/with-soundings.png"; then
+            printf '%s\n' '--soundings off did not change the displayed chart.'
+            exit 1
+          fi
           timeout 60s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' \
             build/relief-render-tests "$cache" 2>&1 | tee "$work_dir/vulkan-relief.log"
           if grep -Eq 'Validation Error|VUID-[^ ]+|SYNC-HAZARD' "$work_dir/"*.log; then
