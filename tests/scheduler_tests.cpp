@@ -118,6 +118,15 @@ void testResourceReservations() {
     auto transferred = std::move(*job);
     job.reset();
     expect(memory.snapshot().cpuBytes == 40, "Moving a reservation must preserve its single charge");
+    const auto release = memory.snapshot().releaseSequence;
+    transferred.shrink(35);
+    transferred.shrink(40);
+    expect(transferred.bytes() == 35 && memory.snapshot().temporaryBytes == 35 &&
+               memory.snapshot().releaseSequence == release + 1,
+           "Shrinking must release only the excess and never grow the reservation");
+    auto other = memory.tryReserve(ResourceKind::decompression, 5);
+    expect(other.has_value(), "Shrinking must make the released capacity available");
+    other.reset();
     transferred.reset();
     auto next = memory.reserve(ResourceKind::completedResult, 40, {});
     expect(next && memory.snapshot().cpuBytes == 40, "Retirement must make resources available again");
@@ -149,6 +158,22 @@ void testSharedMemoryAndAdaptiveConcurrency() {
     expect(pool.snapshot().concurrency == pool.size(), "Concurrency should recover after release");
 }
 
+void testViewportReprioritization() {
+    const std::vector<std::string> pending{"A", "B", "C", "D"};
+    const std::vector<std::string> zoomed{"C", "A", "B"};
+    const std::vector<std::string> panned{"new", "B", "C"};
+    const std::vector<std::string> residentView{"A"};
+    const auto resident = [](const std::string& cell) { return cell == "A"; };
+    expect(!chart::restartChartBatch(pending, zoomed, 2, resident),
+           "Keep a useful active slot after zooming");
+    expect(chart::restartChartBatch(pending, zoomed, 1, resident),
+           "A low-concurrency worker must reprioritize the new center");
+    expect(chart::restartChartBatch(pending, panned, 3, resident),
+           "A newly visible center must preempt preparation for the old view");
+    expect(!chart::restartChartBatch(pending, residentView, 1, resident),
+           "A fully resident view needs no replacement batch");
+}
+
 } // namespace
 
 int main() {
@@ -158,6 +183,7 @@ int main() {
         testPriority();
         testResourceReservations();
         testSharedMemoryAndAdaptiveConcurrency();
+        testViewportReprioritization();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

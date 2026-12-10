@@ -315,11 +315,74 @@ void run(const std::filesystem::path& path) {
     require(match(queryNavigation(*store, spanning), "long-line").feature.source == "world",
             "Changing query direction changed the relevant world copy");
 
+    ChartDataset ranked;
+    ranked.metadata.depthDatum = "MLLW";
+    ranked.metadata.depthUnits = "m";
+    const GeoPoint centre{1, 1};
+    const auto danger = [&](std::string id, double distance) {
+        const auto location = geodesicDirect(centre, 0, distance);
+        return feature(std::move(id), "UnderwaterAwashRock", "UWTROC", OGRPoint(location.longitude, location.latitude));
+    };
+    ranked.features.push_back(danger("twenty-metres", 20));
+    auto farther = danger("forty-metres", 40);
+    for (unsigned i = 0; i < 512; ++i) {
+        farther.sourceAttributes.push_back({"extra-" + std::to_string(i), std::int64_t{i}});
+    }
+    ranked.features.push_back(std::move(farther));
+    ranked.features.push_back(danger("five-metres", 5));
+
+    // This lies between two GEOS buffer vertices near the true radius.
+    const auto edge = geodesicDirect(centre, 1.875, 59.995);
+    auto sounding = feature("near-radius-sounding", "Sounding", "SOUNDG", OGRPoint(edge.longitude, edge.latitude, 5.6));
+    sounding.attributes.push_back({"sourceVerticalCrs", std::string{"LAT"}});
+    ranked.features.push_back(std::move(sounding));
+    writer->replace("ranked", "ranked.000", "r-1-0", ranked);
+
+    NavigationQuery rankedSearch;
+    rankedSearch.kind = NavigationQueryKind::nearest;
+    rankedSearch.points = {centre};
+    rankedSearch.radiusMetres = 60;
+    rankedSearch.limit = 1;
+    rankedSearch.featureClass = "UWTROC";
+    rankedSearch.resources = std::make_shared<ResourceManager>(ResourceBudgets{
+        .cpuBytes = 192 * 1024, .temporaryBytes = 96 * 1024});
+    const auto rankedResults = queryNavigation(*store, rankedSearch);
+    require(match(rankedResults, "five-metres").distanceMetres.has_value() &&
+        std::ranges::find(rankedResults.issues, NavigationQueryIssue::resourcePressure) == rankedResults.issues.end(),
+        "A farther candidate exhausted the heap budget before the closest one was examined");
+
+    rankedSearch.featureClass = "SOUNDG";
+    const auto edgeResults = queryNavigation(*store, rankedSearch);
+    const auto& observation = match(edgeResults, "near-radius-sounding").chartedValues.front();
+    require(observation.kind == ChartedValueKind::sounding && observation.value == 5.6 &&
+        observation.datum == "LAT" && !observation.datumIsDatasetDefault,
+        "The true radius or per-sounding datum was replaced by a query approximation");
+
     std::stop_source source;
     source.request_stop();
     const auto cancelled = queryNavigation(*store, query, source.get_token());
     require(cancelled.matches.empty() && cancelled.issues == std::vector{NavigationQueryIssue::cancelled},
             "A cancelled query returned a complete result");
+
+    std::stop_source queuedStop;
+    std::vector<std::future<NavigationQueryResult>> pending;
+    const auto lockScan = store->visitSpatialCandidates({-180, -90, 180, 90}, {}, {}, 1, [](const auto&) {},
+        [&](const auto&) {
+            NavigationQuery request;
+            request.points = {{179.9, 0.05}};
+            for (unsigned i = 0; i < 25; ++i) {
+                pending.push_back(queryNavigationAsync(store, request, queuedStop.get_token()));
+            }
+            return false;
+        });
+    require(lockScan.next.has_value() && pending.size() == 25, "The saturation fixture must hold the query connection");
+    queuedStop.request_stop();
+    std::size_t rejected{};
+    for (auto& task : pending) {
+        const auto result = task.get();
+        rejected += std::ranges::find(result.issues, NavigationQueryIssue::queryQueueUnavailable) != result.issues.end();
+    }
+    require(rejected > 0, "Query saturation spawned more workers or accepted an unbounded queue");
 }
 
 } // namespace

@@ -17,7 +17,7 @@ enum class NavigationCoverageStatus { covered, partial, uncovered, unknown };
 enum class NavigationQueryIssue {
     cancelled, candidateLimit, resultLimit, catalogueChanged, invalidGeometry,
     incompleteModel, coverageGap, uncertainCoverage, incompleteAttributes, resourcePressure,
-    coverageCandidateLimit, metricProjectionLimit, cursorScopeMismatch
+    coverageCandidateLimit, queryQueueUnavailable, metricProjectionLimit, cursorScopeMismatch
 };
 
 struct NavigationQuery {
@@ -93,6 +93,7 @@ struct NavigationQueryResult {
 // Results retain their source observations, datums and quality attributes.
 [[nodiscard]] NavigationQueryResult queryNavigation(const FeatureStore& store,
     const NavigationQuery& query, std::stop_token stop = {});
+// One background query worker uses the existing bounded scheduler. Saturation is reported in issues.
 [[nodiscard]] std::future<NavigationQueryResult> queryNavigationAsync(
     std::shared_ptr<const FeatureStore> store, NavigationQuery query, std::stop_token stop = {});
 

@@ -4,27 +4,42 @@
 
 #include "charts/chart_plan.hpp"
 #include "charts/charts.hpp"
+#include "charts/inventory_store.hpp"
+#include "enc/catalogue_mark_spool.hpp"
+#include "enc/coverage_spool.hpp"
 #include "enc/enc.hpp"
 #include "enc/feature_model.hpp"
+#include "enc/feature_model_codec.hpp"
+#include "enc/s57_slices.hpp"
 #include "portrayal/enc.hpp"
+#include "portrayal/portrayal.hpp"
+#include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "terrain/enc_features.hpp"
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <future>
+#include <fstream>
 #include <initializer_list>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <set>
 #include <stdexcept>
+#include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include <gdal_priv.h>
 #include <ogrsf_frmts.h>
+#include <sys/resource.h>
 
 namespace {
 
@@ -74,70 +89,249 @@ void addPoint(OGRLayer& layer, double x, double north, NumericFields fields,
     addFeature(layer, &point, fields, quality);
 }
 
+void writeS57Feature(GDALDataset& dataset, const char* name, const OGRGeometry* geometry,
+                     NumericFields fields, int edgeId = 0, StringListFields lists = {}) {
+    auto* layer = dataset.GetLayerByName(name);
+    require(layer != nullptr, "No S-57 fixture layer");
+    Feature feature(OGRFeature::CreateFeature(layer->GetLayerDefn()), &OGRFeature::DestroyFeature);
+    for (const auto& [field, value] : fields) feature->SetField(field, value);
+    for (const auto& [field, value] : lists) feature->SetField(field, value);
+    if (geometry) require(feature->SetGeometry(geometry) == OGRERR_NONE, "Cannot set S-57 fixture geometry");
+    if (edgeId) {
+        for (const auto& [field, value] : std::initializer_list<std::pair<const char*, int>>{
+            {"NAME_RCNM", 130}, {"NAME_RCID", edgeId}, {"ORNT", 1}, {"USAG", 1}, {"MASK", 2},
+        }) {
+            feature->SetField(field, 1, &value);
+        }
+    }
+    require(layer->CreateFeature(feature.get()) == OGRERR_NONE, "Cannot write S-57 fixture record");
+}
+
+void writeS57Node(GDALDataset& dataset, int id, const OGRPoint& point) {
+    writeS57Feature(dataset, "ConnectedNode", &point, {{"RCNM", 120}, {"RCID", id}, {"RVER", 1}, {"RUIN", 1}});
+}
+
+void writeS57Edge(GDALDataset& dataset, int id, int firstNode, int lastNode, const OGRLineString& edge) {
+    writeS57Feature(dataset, "Edge", &edge, {
+        {"RCNM", 130}, {"RCID", id}, {"RVER", 1}, {"RUIN", 1},
+        {"NAME_RCNM_0", 120}, {"NAME_RCID_0", firstNode}, {"ORNT_0", 255}, {"USAG_0", 255},
+        {"TOPI_0", 1}, {"MASK_0", 255}, {"NAME_RCNM_1", 120}, {"NAME_RCID_1", lastNode},
+        {"ORNT_1", 255}, {"USAG_1", 255}, {"TOPI_1", 2}, {"MASK_1", 255},
+    });
+}
+
+struct ScratchDirectory {
+    std::filesystem::path path;
+
+    explicit ScratchDirectory(std::string_view prefix) {
+        auto name = (std::filesystem::temp_directory_path() / (std::string(prefix) + "-XXXXXX")).string();
+        require(mkdtemp(name.data()) != nullptr, "Cannot create ENC fixture directory");
+        path = std::move(name);
+    }
+    ~ScratchDirectory() {
+        std::error_code ignored;
+        std::filesystem::remove_all(path, ignored);
+    }
+};
+
+std::string iso8211Record(char type, std::initializer_list<std::pair<std::string_view, std::string>> fields = {}) {
+    const auto decimal = [](std::size_t number) {
+        auto digits = std::to_string(number);
+        return std::string(5 - digits.size(), '0') + digits;
+    };
+    constexpr char fieldTerminator = '\x1e';
+    std::string directory, payload;
+    for (const auto& [tag, value] : fields) {
+        directory += tag;
+        directory += decimal(value.size() + 1);
+        directory += decimal(payload.size());
+        payload += value;
+        payload += fieldTerminator;
+    }
+    directory += fieldTerminator;
+    std::string leader(24, ' ');
+    leader.replace(0, 5, decimal(leader.size() + directory.size() + payload.size()));
+    leader[6] = type;
+    leader.replace(12, 5, decimal(leader.size() + directory.size()));
+    leader.replace(20, 4, "5504");
+    return leader + directory + payload;
+}
+
+void testS57SliceUpdates() {
+    const ScratchDirectory scratch("s57-slice-updates");
+    const auto base = scratch.path / "DELETED.000";
+    auto update = base;
+    update.replace_extension(".001");
+    const auto descriptor = iso8211Record('L');
+    std::string areaKey(12, '\0');
+    areaKey[0] = 100;
+    areaKey[1] = 7;
+    areaKey[5] = 3;
+    areaKey[7] = 46;
+    areaKey[8] = 1; // S-57 M_COVR object class 302.
+    areaKey[9] = 1;
+    areaKey[11] = 1;
+    std::string pointers;
+    for (const unsigned char id : {1, 2, 3}) {
+        std::string pointer(8, '\0');
+        pointer[0] = static_cast<char>(130);
+        pointer[1] = static_cast<char>(id);
+        pointers += pointer;
+    }
+    const auto geometry = iso8211Record('D', {{"FRID", areaKey}, {"FSPT", pointers}});
+    {
+        std::ofstream input(base, std::ios::binary);
+        input.exceptions(std::ios::failbit | std::ios::badbit);
+        input << descriptor << geometry;
+        for (const unsigned char id : {1, 2, 3}) {
+            std::string edgeKey(8, '\0');
+            edgeKey[0] = static_cast<char>(130);
+            edgeKey[1] = static_cast<char>(id);
+            edgeKey[5] = 1;
+            edgeKey[7] = 1;
+            input << iso8211Record('D', {{"VRID", edgeKey}, {"SG2D", std::string(1500, '\0')}});
+        }
+    }
+    areaKey[9] = 2;
+    areaKey[11] = 2;
+    const auto deletion = iso8211Record('D', {{"FRID", areaKey}});
+    {
+        std::ofstream input(update, std::ios::binary);
+        input.exceptions(std::ios::failbit | std::ios::badbit);
+        input << descriptor << deletion;
+    }
+    const auto contents = [](const std::filesystem::path& path) {
+        std::ifstream input(path, std::ios::binary);
+        require(static_cast<bool>(input), "Cannot read S-57 fixture slice");
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    const auto checkDeletion = [&](const std::filesystem::path& slice) {
+        auto updateSlice = slice;
+        updateSlice.replace_extension(".001");
+        require(contents(slice) == descriptor + geometry && contents(updateSlice) == descriptor + deletion,
+                "A deleted S-57 root must preserve update validation without its geometry closure");
+    };
+    constexpr auto budget = 24 * 1024;
+    bool checked = false;
+    chart::visitS57Slices(base, scratch.path, budget, {}, [&](const auto& slice, const auto& selected) {
+        if (selected(100, 7)) {
+            checkDeletion(slice);
+            checked = true;
+        }
+    });
+    require(checked, "The deleted S-57 root was skipped during update validation");
+    bool checkedCoverage = false;
+    chart::visitS57InventorySlices(base, scratch.path, budget, {}, [&](const auto& slice, auto pass) {
+        if (pass == chart::S57InventoryPass::coverage) {
+            checkDeletion(slice);
+            checkedCoverage = true;
+        }
+        return false;
+    });
+    require(checkedCoverage, "The deleted S-57 coverage root was skipped during update validation");
+}
+
+void testEmptyS57ReuseRecord() {
+    const ScratchDirectory scratch("s57-empty-reuse");
+    const auto base = scratch.path / "REUSE.000";
+    {
+        std::ofstream input(base, std::ios::binary);
+        input << iso8211Record('L') << iso8211Record('R') << 'x';
+    }
+    std::stop_source stop;
+    // A future parsing regression must fail this test without growing the
+    // temporary SQLite file indefinitely.
+    const std::jthread watchdog([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        stop.request_stop();
+    });
+    try {
+        chart::visitS57Slices(base, scratch.path, 64 * 1024, stop.get_token(), [](const auto&, const auto&) {});
+    } catch (const std::runtime_error& error) {
+        require(std::string_view(error.what()).starts_with("Invalid ISO 8211"),
+                "A zero-length S-57 reuse record did not fail promptly");
+        return;
+    }
+    throw std::runtime_error("An invalid S-57 reuse record was accepted");
+}
+
 void testGeometryScale() {
     struct TempCell {
         const std::filesystem::path path = std::string(CPLGenerateTempFilename("feature-scale")) + ".000";
         ~TempCell() { VSIUnlink(path.c_str()); }
     } cell;
     constexpr int denominator = 23'000;
-    const auto write_feature = [](GDALDataset& dataset, const char* name, const OGRGeometry* geometry,
-                                  NumericFields fields, int edge_id = 0, StringListFields lists = {}) {
-        auto* layer = dataset.GetLayerByName(name);
-        require(layer != nullptr, "No S-57 fixture layer");
-        Feature feature(OGRFeature::CreateFeature(layer->GetLayerDefn()), &OGRFeature::DestroyFeature);
-        for (const auto& [field, value] : fields) feature->SetField(field, value);
-        for (const auto& [field, value] : lists) feature->SetField(field, value);
-        if (geometry) require(feature->SetGeometry(geometry) == OGRERR_NONE, "Cannot set S-57 fixture geometry");
-        if (edge_id) {
-            for (const auto& [field, value] : std::initializer_list<std::pair<const char*, int>>{
-                {"NAME_RCNM", 130}, {"NAME_RCID", edge_id}, {"ORNT", 1}, {"USAG", 1}, {"MASK", 2},
-            }) {
-                feature->SetField(field, 1, &value);
-            }
-        }
-        require(layer->CreateFeature(feature.get()) == OGRERR_NONE, "Cannot write S-57 fixture record");
-    };
     {
         auto* driver = GetGDALDriverManager()->GetDriverByName("S57");
         require(driver != nullptr, "GDAL S-57 driver unavailable");
         const char* options[]{"S57_CSCL=14000", nullptr};
         const Dataset dataset(driver->Create(cell.path.c_str(), 0, 0, 0, GDT_Unknown, options), &GDALClose);
         require(dataset != nullptr, "Cannot create S-57 scale cell");
-        const OGRPoint start(0.0, 0.0);
-        const OGRPoint end(0.02, 0.0);
-        write_feature(*dataset, "ConnectedNode", &start, {{"RCNM", 120}, {"RCID", 1}, {"RVER", 1}, {"RUIN", 1}});
-        write_feature(*dataset, "ConnectedNode", &end, {{"RCNM", 120}, {"RCID", 2}, {"RVER", 1}, {"RUIN", 1}});
-        const auto write_edge = [&](int id, int last_node, const OGRLineString& edge) {
-            write_feature(*dataset, "Edge", &edge, {
-                {"RCNM", 130}, {"RCID", id}, {"RVER", 1}, {"RUIN", 1},
-                {"NAME_RCNM_0", 120}, {"NAME_RCID_0", 1}, {"ORNT_0", 255}, {"USAG_0", 255},
-                {"TOPI_0", 1}, {"MASK_0", 255}, {"NAME_RCNM_1", 120}, {"NAME_RCID_1", last_node},
-                {"ORNT_1", 255}, {"USAG_1", 255}, {"TOPI_1", 2}, {"MASK_1", 255},
-            });
-        };
+        writeS57Node(*dataset, 1, OGRPoint(0.0, 0.0));
+        writeS57Node(*dataset, 2, OGRPoint(0.02, 0.0));
+        // Make the small budget split the record stream and put some RCIDs
+        // in the opposite order from their binary file positions.
+        for (int id = 40; id > 2; --id) writeS57Node(*dataset, id, OGRPoint(0.0, 0.0));
         OGRLineString edge;
         edge.addPoint(0.01, 0.005);
-        write_edge(1, 2, edge);
+        writeS57Edge(*dataset, 1, 1, 2, edge);
         edge.empty();
         edge.addPoint(0.02, 0.0);
         edge.addPoint(0.02, 0.02);
         edge.addPoint(0.0, 0.02);
-        write_edge(2, 1, edge);
-        write_feature(*dataset, "DEPCNT", nullptr,
+        writeS57Edge(*dataset, 2, 1, 1, edge);
+        writeS57Feature(*dataset, "DEPCNT", nullptr,
             {{"RCID", 1}, {"PRIM", 2}, {"GRUP", 2}, {"OBJL", 43}, {"RVER", 1},
              {"FIDN", 1}, {"FIDS", 1}, {"AGEN", 540}, {"VALDCO", 10}, {"SCAMIN", denominator}}, 1);
-        write_feature(*dataset, "BUAARE", nullptr,
+        writeS57Feature(*dataset, "BUAARE", nullptr,
             {{"RCID", 2}, {"PRIM", 3}, {"GRUP", 2}, {"OBJL", 13}, {"RVER", 1},
              {"FIDN", 2}, {"FIDS", 1}, {"AGEN", 540}, {"SCAMIN", denominator}}, 2);
         const char* const qualifiers[]{"1", "", "4", nullptr};
         const char* const surfaces[]{"4", "1", "17", nullptr};
-        write_feature(*dataset, "SBDARE", nullptr,
+        writeS57Feature(*dataset, "SBDARE", nullptr,
             {{"RCID", 3}, {"PRIM", 3}, {"GRUP", 2}, {"OBJL", 121}, {"RVER", 1},
              {"FIDN", 3}, {"FIDS", 1}, {"AGEN", 540}, {"SCAMIN", denominator}}, 2,
             {{"NATQUA", qualifiers}, {"NATSUR", surfaces}});
+        writeS57Feature(*dataset, "LNDARE", nullptr,
+            {{"RCID", 4}, {"PRIM", 3}, {"GRUP", 2}, {"OBJL", 71}, {"RVER", 1},
+             {"FIDN", 4}, {"FIDS", 1}, {"AGEN", 540}, {"SCAMIN", denominator}}, 2);
     }
 
     const auto model = chart::readChartDataset(cell.path);
+    const auto sliceWorkspace = std::filesystem::absolute(cell.path).parent_path();
+    auto previousSliceCount = std::numeric_limits<std::size_t>::max();
+    for (const auto budget : {40 * 1024, 256 * 1024}) {
+        std::size_t sliceCount = 0;
+        chart::visitS57Slices(cell.path, sliceWorkspace, budget, {},
+                             [&](const auto&, const auto&) { ++sliceCount; });
+        require(sliceCount < previousSliceCount, "S-57 ordinal fixture must exercise different slice groupings");
+        previousSliceCount = sliceCount;
+        const auto paged = chart::spoolS57ChartDataset(cell.path, sliceWorkspace, budget);
+        require(paged.metadata.cell == model.metadata.cell && paged.metadata.edition == model.metadata.edition &&
+                paged.metadata.update == model.metadata.update &&
+                paged.metadata.compilationScale == model.metadata.compilationScale,
+                "Bounded S-57 preparation changed the dataset metadata");
+        std::size_t next = 0;
+        paged.replay([&](const chart::ChartFeature& actual) {
+            const auto& expected = model.features.at(next++);
+            const auto linkKey = [](const chart::FeatureLink& link) {
+                return std::tie(link.kind, link.targetLayer, link.targetId, link.association, link.role);
+            };
+            require(actual.kind == expected.kind && actual.sourceId == expected.sourceId &&
+                    actual.sourceType == expected.sourceType && actual.type == expected.type &&
+                    actual.conversion == expected.conversion && actual.geometry == expected.geometry &&
+                    chart::feature_model_codec::encode(actual) == chart::feature_model_codec::encode(expected) &&
+                    std::ranges::equal(actual.links, expected.links, {}, linkKey, linkKey),
+                    "Bounded S-57 preparation changed a source record or its ordinal");
+        });
+        require(next == model.features.size(), "Bounded S-57 preparation changed the record count");
+    }
+    chart::ResourceManager inventoryBudget({.temporaryBytes = 3 * 1024 * 1024});
+    const std::array inputs{cell.path};
+    const auto inventory = chart::discoverLocalChartInventory(inputs, {}, {}, &inventoryBudget);
+    require(inventory.errors.empty() && inventory.cells.size() == 1 &&
+            inventory.cells.front().cell == model.metadata.cell && !inventory.cells.front().coverage.empty(),
+            "Bounded local discovery must recover the feature extent when the cell has no coverage features");
     const auto seabed = std::ranges::find(model.features, "SBDARE", &chart::ChartFeature::sourceType);
     require(seabed != model.features.end(), "S-57 seabed feature did not reach the feature model");
     const auto* sourceQualifiers = chart::featureAttribute(seabed->sourceAttributes, "NATQUA");
@@ -154,6 +348,13 @@ void testGeometryScale() {
             return vertex.max_scale == denominator;
         }), "S-57 general geometry lost its feature scale denominator");
     }
+    const auto firstStructure = std::ranges::find(scene.triangles, chart::rgba(141, 100, 46), &chart::ChartVertex::color);
+    require(firstStructure != scene.triangles.begin() && firstStructure != scene.triangles.end() &&
+            std::ranges::all_of(scene.triangles.begin(), firstStructure, [](const auto& vertex) {
+                return vertex.color == chart::rgba(191, 190, 143);
+            }) && std::ranges::none_of(firstStructure, scene.triangles.end(), [](const auto& vertex) {
+                return vertex.color == chart::rgba(191, 190, 143);
+            }), "Land and structure triangles changed paint order");
 
     const auto chart_data = chart::compileEnc(cell.path);
     const auto tiles = chart::chartTiles(chart_data);
@@ -166,35 +367,466 @@ void testGeometryScale() {
         &scale_rejections);
     require(visible == 0 && scale_rejections > 0, "General geometry remained visible beyond its SCAMIN");
 
+    const auto root = std::filesystem::absolute(cell.path.string() + ".cache");
     struct TempCache {
         const std::filesystem::path path;
         ~TempCache() {
             std::error_code ignored;
             std::filesystem::remove_all(path, ignored);
         }
-    } cache{std::filesystem::absolute(cell.path.string() + ".cache")};
-    std::filesystem::create_directories(cache.path / "storage");
-    std::filesystem::create_directory_symlink("storage", cache.path / "cache-link");
+    } cache{root};
+    const auto workspace = root / "streamed-portrayal";
+    std::filesystem::create_directories(workspace);
+    const auto records = chart::spoolChartDataset(cell.path, workspace);
+    std::vector<chart::ChartVertex> streamedTriangles;
+    std::vector<chart::ChartVertex> streamedLines;
+    const auto streamed = chart::read_enc_streamed(cell.path, nullptr, nullptr, {}, records, workspace,
+        {
+            .triangles = [&](std::span<const chart::ChartVertex> batch) {
+                streamedTriangles.insert(streamedTriangles.end(), batch.begin(), batch.end());
+            },
+            .lines = [&](std::span<const chart::ChartVertex> batch) {
+                streamedLines.insert(streamedLines.end(), batch.begin(), batch.end());
+            },
+            .point = [](chart::EncPoint) {},
+            .sounding = [](chart::Sounding) {},
+        });
+    const auto vertexFields = [](const chart::ChartVertex& vertex) {
+        return std::tuple(vertex.x, vertex.y, vertex.color, vertex.layer, vertex.max_scale);
+    };
+    require(streamed.origin == scene.origin && streamed.compilation_scale == scene.compilation_scale &&
+            streamed.triangles.empty() && streamed.lines.empty() &&
+            std::ranges::equal(streamedTriangles, scene.triangles, {}, vertexFields, vertexFields) &&
+            std::ranges::equal(streamedLines, scene.lines, {}, vertexFields, vertexFields),
+            "Streaming ENC portrayal changed the source paint order or scale");
+    const auto cancelledWorkspace = root / "cancelled-portrayal";
+    std::filesystem::create_directories(cancelledWorkspace);
+    std::stop_source stopPortrayal;
+    bool stoppedAtCallback = false;
+    try {
+        static_cast<void>(chart::read_enc_streamed(cell.path, nullptr, nullptr, {}, records, cancelledWorkspace,
+            {
+                .beginLines = [&] { stopPortrayal.request_stop(); },
+                .point = [](chart::EncPoint) {},
+                .sounding = [](chart::Sounding) {},
+            }, stopPortrayal.get_token()));
+    } catch (const std::runtime_error& error) {
+        stoppedAtCallback = stopPortrayal.stop_requested() &&
+            std::string_view(error.what()) == "ENC portrayal canceled";
+    }
+    require(stoppedAtCallback, "A final streamed portrayal callback may request cancellation");
+    std::filesystem::create_directories(root / "storage");
+    std::filesystem::create_directory_symlink("storage", root / "cache-link");
     chart::ChartSources sources;
-    sources.cacheDirectory = (cache.path / "cache-link").lexically_relative(std::filesystem::current_path());
+    sources.cacheDirectory = (root / "cache-link").lexically_relative(std::filesystem::current_path());
     sources.localInputs.push_back(cell.path);
     sources.offline = true;
     chart::WorkerPool workers(1);
-    chart::ChartLoader loader(workers);
     std::size_t charts{};
-    const auto receive = [&](chart::Chart loaded) {
-        require(loaded.portrayalRevision == sources.portrayalRevision, "Loaded chart used a stale revision");
-        ++charts;
+    chart::streamCharts(sources, [&](chart::Chart) { ++charts; }, {}, {}, &workers);
+    require(charts == 1, "A symlinked cache root prevented chart publication");
+    const auto prepared = std::ranges::count_if(
+        std::filesystem::recursive_directory_iterator(root / "storage" / "dataset-generations"),
+        [](const auto& entry) { return entry.path().extension() == ".mesh" && entry.path().parent_path().filename() == "basic"; });
+    require(prepared == 1, "The relative cache root lost the published portrayal configuration");
+
+    sources.meshRequest.residentLimit = 1;
+    std::string limitReason;
+    sources.resourceLimited = [&](std::string_view source, std::string_view reason) {
+        if (std::filesystem::equivalent(std::filesystem::path(source), cell.path)) limitReason = reason;
     };
-    loader.stream(sources, receive, {}, {});
+    bool limited = false;
+    try {
+        chart::streamCharts(sources, [&](chart::Chart) { ++charts; }, {}, {}, &workers);
+    } catch (const std::runtime_error&) {
+        limited = true;
+    }
+    require(limited && charts == 1 && limitReason.find("residency budget") != std::string::npos,
+            "A cached chart over budget must report resource-limited coverage");
+    sources.meshRequest = {};
+    chart::streamCharts(sources, [&](chart::Chart) { ++charts; }, {}, {}, &workers);
+    require(charts == 2, "Raising available residency must allow the same cached chart to load");
+
+    chart::ChartLoader loader(workers);
+    sources.meshRequest.viewport = chart::ChartPageRequest{chart_data.bounds, chart_data.bounds};
+    const auto loadPortrayal = [&] {
+        std::optional<chart::Chart> loaded;
+        loader.stream(sources, [&](chart::Chart chart) { loaded = std::move(chart); }, {}, {});
+        require(loaded && loaded->portrayalRevision == sources.portrayalRevision,
+                "The chart loader returned a stale safety revision");
+        return std::move(*loaded);
+    };
+    const auto hasSafetyContour = [](const chart::Chart& chart) {
+        return std::ranges::any_of(chart.tiles, [](const chart::Tile& tile) {
+            return tile.layer == chart::ChartLayer::contours && std::ranges::any_of(tile.vertices, [](const auto& vertex) {
+                return vertex.rgba == chart::color(25, 46, 56);
+            });
+        });
+    };
+    const auto initial = loadPortrayal();
     sources.portrayal.safety_contour = 10;
     ++sources.portrayalRevision;
-    loader.stream(sources, receive, {}, {});
-    require(charts == 2, "Initial and changed safety configurations must both publish a chart");
-    const auto configuredMeshes = std::ranges::count_if(
-        std::filesystem::recursive_directory_iterator(cache.path / "storage" / "meshes"),
-        [](const auto& entry) { return entry.path().extension() == ".mesh"; });
-    require(configuredMeshes == 1, "Relative cache path reused the original safety contour mesh");
+    const auto changed = loadPortrayal();
+    require(!hasSafetyContour(initial) && hasSafetyContour(changed) &&
+            initial.encSource.fingerprint == changed.encSource.fingerprint,
+            "Editing a contour should reportray the existing ENC generation");
+    sources.portrayal.safety_contour.reset();
+    ++sources.portrayalRevision;
+    require(!hasSafetyContour(loadPortrayal()), "Switching back should reuse the original contour portrayal");
+}
+
+constexpr std::size_t MiB = 1024 * 1024;
+constexpr int contoursPerZone = 32;
+constexpr int interiorPoints = 96;
+constexpr double zoneSpacing = 0.08;
+
+void writeLargeS57Cell(const std::filesystem::path& path, int zonesPerSide) {
+    auto* driver = GetGDALDriverManager()->GetDriverByName("S57");
+    require(driver != nullptr, "GDAL S-57 driver unavailable");
+    const char* const options[]{"S57_CSCL=14000", nullptr};
+    const Dataset dataset(driver->Create(path.c_str(), 0, 0, 0, GDT_Unknown, options), &GDALClose);
+    require(dataset != nullptr, "Cannot create oversized S-57 fixture");
+    int record = 0;
+    for (int row = 0; row < zonesPerSide; ++row) {
+        for (int column = 0; column < zonesPerSide; ++column) {
+            const double west = 1.0 + column * zoneSpacing;
+            for (int contour = 0; contour < contoursPerZone; ++contour) {
+                const double latitude = 1.0 + row * zoneSpacing + contour * 0.00018;
+                const int id = ++record;
+                const int start = id * 2 - 1;
+                const int end = id * 2;
+                writeS57Node(*dataset, start, OGRPoint(west, latitude));
+                writeS57Node(*dataset, end, OGRPoint(west + 0.01, latitude));
+                OGRLineString edge;
+                for (int point = 1; point <= interiorPoints; ++point) {
+                    edge.addPoint(west + 0.01 * point / (interiorPoints + 1),
+                                  latitude + 0.00004 * (point % 2));
+                }
+                writeS57Edge(*dataset, id, start, end, edge);
+                writeS57Feature(*dataset, "DEPCNT", nullptr,
+                    {{"RCID", id}, {"PRIM", 2}, {"GRUP", 2}, {"OBJL", 43}, {"RVER", 1},
+                     {"FIDN", id}, {"FIDS", 1}, {"AGEN", 540}, {"VALDCO", 7}}, id);
+            }
+        }
+    }
+}
+
+chart::Bounds zoneBounds(int row, int column) {
+    const double west = 1.0 + column * zoneSpacing;
+    const double south = 1.0 + row * zoneSpacing;
+    const auto lower = chart::mercator(west - 0.001, south - 0.001);
+    const auto upper = chart::mercator(west + 0.011, south + 0.007);
+    return {lower.x, lower.y, upper.x, upper.y};
+}
+
+void testCoincidentMotifBatches(const std::filesystem::path& scratch) {
+    chart::CatalogueMarkSpool marks(scratch, {});
+    constexpr std::size_t motifCount = 512;
+    const auto appendLight = [&](const char* name) {
+        marks.append(chart::EncPoint{12, 34, "LIGHTS", {{"OBJNAM", name}}});
+    };
+    appendLight("One");
+    for (std::size_t i = 0; i < motifCount; ++i) {
+        if (i == motifCount / 2) appendLight("Two");
+        auto motif = chart::EncPoint{12, 34, "NEWOBJ", {}, chart::EncMotif{"RCKLDG01P", 4, 0, {}}};
+        motif.source_record = static_cast<std::uint32_t>(i + 1);
+        marks.append(std::move(motif));
+    }
+    appendLight("Three");
+    constexpr std::size_t distinctLights = 300;
+    for (std::size_t i = 0; i < distinctLights; ++i) {
+        marks.append(chart::EncPoint{static_cast<float>(20 + i), 34, "LIGHTS", {{"OBJNAM", "Distinct"}}});
+    }
+
+    std::vector<std::uint64_t> motifOrder;
+    std::size_t totalLights = 0;
+    std::size_t ordinaryBatches = 0;
+    marks.forEachBatch(14'000, [&](chart::EncScene& batch) {
+        require(batch.points.size() < motifCount, "Coincident fill motifs must be split into bounded batches");
+        std::size_t lights = 0;
+        for (const auto& point : batch.points) {
+            if (point.motif) {
+                require(point.motif->glyph == "RCKLDG01P", "Cold motif staging lost its symbol");
+                require(point.source_record == motifOrder.size() + 1,
+                        "Cold motif staging lost the originating ENC record");
+                motifOrder.push_back(point.sourceOrder);
+            } else {
+                require(point.acronym == "LIGHTS", "Cold motif staging changed a coincident mark");
+                if (point.x == 12) ++lights;
+                ++totalLights;
+            }
+        }
+        require(lights == 0 || lights == 3, "Coincident ordinary marks must share one portrayal batch");
+        ordinaryBatches += !batch.points.empty() && !batch.points.front().motif;
+    }, {});
+    require(motifOrder.size() == motifCount && std::ranges::is_sorted(motifOrder) &&
+                std::adjacent_find(motifOrder.begin(), motifOrder.end()) == motifOrder.end() &&
+                totalLights == distinctLights + 3,
+            "Cold motif staging changed pick order or dropped a coincident mark");
+    require(ordinaryBatches > 1 && ordinaryBatches < 10,
+            "Distinct ENC anchor groups should share bounded portrayal batches");
+}
+
+void testSoundingObstacleLookup(const std::filesystem::path& scratch) {
+    chart::ChartDataset fixture;
+    fixture.metadata.compilationScale = 14'000;
+    fixture.metadata.usageBand = 5;
+    const auto add = [&](std::string_view type, double latitude, double depth) {
+        constexpr double longitude = 179.75;
+        const OGRPoint point(longitude, latitude, depth);
+        auto& feature = fixture.features.emplace_back();
+        feature.sourceId = std::to_string(fixture.features.size());
+        feature.sourceType = type;
+        feature.bounds = chart::FeatureBounds{longitude, latitude, longitude, latitude};
+        feature.geometry.resize(point.WkbSize());
+        require(static_cast<const OGRGeometry&>(point).exportToWkb(wkbNDR, feature.geometry.data(), wkbVariantIso)
+                    == OGRERR_NONE, "Cannot encode sounding obstacle fixture");
+        if (type == "OBSTRN") feature.sourceAttributes.push_back({"VALSOU", depth});
+    };
+    add("OBSTRN", 45.0, 3.0);
+    add("OBSTRN", 46.0, 5.0);
+    add("SOUNDG", 45.0, 4.0);
+    add("SOUNDG", 45.5, 6.0);
+    std::set<std::uint32_t> drawnSoundings;
+    chart::compileEnc(scratch / "TESTDEPT.000", chart::chartRecords(fixture), [&](const chart::Tile& tile) {
+        if (tile.layer == chart::ChartLayer::soundings) {
+            for (const auto& range : tile.featureRanges) drawnSoundings.insert(range.record);
+        }
+    }, scratch, {});
+    require(drawnSoundings == std::set<std::uint32_t>{4},
+            "Obstacle lookup must hide colliding soundings and retain clear soundings at the same longitude");
+}
+
+void testCoverageSubdivision(const std::filesystem::path& scratch) {
+    chart::CoverageSpool coverage(scratch, {});
+    const std::unique_ptr<std::remove_pointer_t<GEOSContextHandle_t>, decltype(&GEOS_finish_r)>
+        context(GEOS_init_r(), GEOS_finish_r);
+    require(context != nullptr, "Cannot initialize coverage fixture");
+    const auto ctx = context.get();
+    const auto addRectangle = [&](bool included, double west, double south, double east, double north) {
+        const auto destroy = [ctx](GEOSGeometry* geometry) { GEOSGeom_destroy_r(ctx, geometry); };
+        const std::unique_ptr<GEOSGeometry, decltype(destroy)> rectangle(
+            GEOSGeom_createRectangle_r(ctx, west, south, east, north), destroy);
+        require(rectangle != nullptr, "Cannot create coverage fixture rectangle");
+        coverage.add(included, ctx, rectangle.get());
+    };
+    addRectangle(true, 0, 0, 32, 32);
+    addRectangle(true, 16, 0, 48, 32);
+    // Place enough independent holes in the first block to exceed the
+    // coordinate limit before triangulation, even though each input is small.
+    constexpr int holesPerSide = 21;
+    for (int y = 1; y <= holesPerSide; ++y) {
+        for (int x = 1; x <= holesPerSide; ++x) {
+            addRectangle(false, x, y, x + 0.5, y + 0.5);
+        }
+    }
+    std::size_t parts{};
+    double area{};
+    coverage.replay(32, [&](auto partContext, const auto* geometry) {
+        require(GEOSGetNumCoordinates_r(partContext, geometry) < holesPerSide * holesPerSide * 5,
+                "Dense ENC coverage reached triangulation without subdivision");
+        double partArea{};
+        require(GEOSArea_r(partContext, geometry, &partArea) == 1,
+                "Cannot measure the area of a subdivided ENC coverage block");
+        area += partArea;
+        ++parts;
+    });
+    constexpr double expected = 48 * 32 - holesPerSide * holesPerSide * 0.25;
+    require(parts > 2 && std::abs(area - expected) < 1e-8,
+            "Coverage subdivision must preserve the union of inclusions minus all exclusions");
+}
+
+void testChartOneLabelSpool(const std::filesystem::path& scratch) {
+    const auto workspace = scratch / "chart-one-label-layout";
+    std::filesystem::create_directory(workspace);
+    chart::CatalogueMarkSpool marks(workspace, {});
+    // Distinct marks and soundings used to hit limits on the full Chart 1 cell.
+    constexpr std::size_t observations = 1'050;
+    for (std::size_t i = 0; i < observations; ++i) {
+        const auto x = static_cast<float>(i + 10);
+        marks.append(chart::EncPoint{x, 0, "MORFAC", {}});
+        marks.append(chart::Sounding{x, 0, 5});
+    }
+    const auto appendLabel = [&](std::uint64_t source, double x, bool movable) {
+        const auto id = marks.appendChartOneLabel({
+            .pixels = {-5, -5, 5, 5}, .anchor = {x, 0}, .worldUnitsPerPixel = 1,
+            .sourceOrder = source, .movable = movable,
+        });
+        chart::SymbolInstance symbol{};
+        symbol.sourceOrder = source;
+        marks.appendSymbol(symbol, std::nullopt, id);
+    };
+    // The second movable label is staged first. Global placement must honor
+    // the immovable label and then both movable labels in source order.
+    appendLabel(30, 2, true);
+    appendLabel(10, 1, true);
+    appendLabel(40, 0, false);
+    std::size_t points{};
+    std::size_t soundings{};
+    std::size_t batches{};
+    marks.forEachBatch(14'000, [&](chart::EncScene& batch) {
+        require(batch.points.size() <= 256 && batch.soundings.size() <= 128,
+                "Chart 1 portrayal exceeded the bounded mark batch");
+        points += batch.points.size();
+        soundings += batch.soundings.size();
+        ++batches;
+    }, {});
+    require(points == observations && soundings == observations && batches > 2,
+            "A large Chart 1 cell must replay every distinct point and sounding");
+    marks.placeChartOneLabels(14'000, {});
+    std::vector<std::pair<std::uint64_t, float>> positions;
+    marks.replaySymbols([&](const chart::SymbolInstance& symbol, auto) {
+        positions.emplace_back(symbol.sourceOrder, symbol.anchor_y);
+    }, {});
+    require(positions == std::vector<std::pair<std::uint64_t, float>>{{10, -13}, {30, 13}, {40, 0}},
+            "Chart 1 global layout changed cross-anchor displacement or source order");
+}
+
+void testColdPreparation(int zonesPerSide, bool benchmark = false) {
+    const ScratchDirectory scratch("cold-enc");
+    const auto input = scratch.path / "TESTCOLD.000";
+    writeLargeS57Cell(input, zonesPerSide);
+    const auto size = std::filesystem::file_size(input);
+    constexpr std::size_t temporaryLimit = 8 * MiB;
+    constexpr std::size_t pageLimit = 2 * MiB;
+    require(4 * MiB + 6 * size > temporaryLimit, "Cold ENC fixture must exceed the old admission estimate");
+
+    chart::ChartSources sources;
+    sources.cacheDirectory = scratch.path / "prepared";
+    sources.localInputs.push_back(input);
+    sources.offline = true;
+    sources.meshRequest.residentLimit = pageLimit;
+    sources.resources = std::make_shared<chart::ResourceManager>(
+        chart::ResourceBudgets{.cpuBytes = 24 * MiB, .temporaryBytes = temporaryLimit});
+    chart::WorkerPool workers(1, sources.resources);
+    auto page = [&](chart::Bounds view) {
+        sources.meshRequest.viewport = chart::ChartPageRequest{view, view};
+        std::optional<chart::Chart> loaded;
+        chart::streamCharts(sources, [&](chart::Chart chart) { loaded.emplace(std::move(chart)); }, {}, {}, &workers);
+        require(loaded && loaded->meshPage && !loaded->tiles.empty(),
+                "Oversized ENC preparation must return its requested page");
+        require(chart::residentBytes(*loaded) < pageLimit, "Oversized ENC page exceeds its residency budget");
+        require(chart::chartMeshCovers(loaded->bounds, loaded->meshPage, view),
+                "Oversized ENC page does not cover its requested viewport");
+        return std::move(*loaded);
+    };
+    const auto started = std::chrono::steady_clock::now();
+    const auto first = page(zoneBounds(0, 0));
+    const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started);
+    const auto usage = sources.resources->snapshot();
+    const auto vertices = [](const chart::Chart& loaded) {
+        return std::accumulate(loaded.tiles.begin(), loaded.tiles.end(), std::size_t{},
+            [](std::size_t total, const chart::Tile& tile) { return total + tile.vertices.size(); });
+    };
+    // The source has two endpoint nodes and the interior coordinates per line.
+    constexpr auto regionVertices = 6 * contoursPerZone * (interiorPoints + 1);
+    require(vertices(first) == regionVertices, "First cold page lost contour segments");
+    require(usage.peakTemporaryBytes > 0 && usage.peakTemporaryBytes <= temporaryLimit &&
+                usage.bytes[static_cast<std::size_t>(chart::ResourceKind::preparation)] == 0,
+            "Cold ENC preparation must release its working reservation and stay within budget");
+    if (benchmark) {
+        struct rusage memory{};
+        require(getrusage(RUSAGE_SELF, &memory) == 0, "Cannot read cold ENC process memory");
+        // Count the exact mesh produced by the measured run without decoding it.
+        sources.meshRequest = {.viewport = {}, .residentLimit = pageLimit, .metadataOnly = true};
+        std::optional<chart::ChartGeometryCounts> geometry;
+        chart::streamCharts(sources, [&](chart::Chart entry) { geometry = entry.geometryCounts; }, {}, {}, &workers);
+        require(geometry && geometry->triangles * 3 == regionVertices * zonesPerSide * zonesPerSide,
+                "The complete prepared mesh lost contour segments");
+        std::cout << "zones=" << zonesPerSide * zonesPerSide << " source_bytes=" << size
+                  << " complete_vertices=" << geometry->triangles * 3
+                  << " page_vertices=" << vertices(first) << " page_bytes=" << chart::residentBytes(first)
+                  << " peak_temporary_bytes=" << usage.peakTemporaryBytes << " peak_rss_kib=" << memory.ru_maxrss
+                  << " elapsed_s=" << elapsed.count() << '\n';
+        return;
+    }
+    const auto second = page(zoneBounds(zonesPerSide - 1, zonesPerSide - 1));
+    require(vertices(second) == regionVertices && first.bounds == second.bounds &&
+                first.encSource.fingerprint == second.encSource.fingerprint && first.meshPage != second.meshPage,
+            "Cold preparation must preserve distant geometry in the published mesh");
+    const auto original = chart::readChartDataset(input);
+    const auto checkPicks = [&](const chart::Chart& page, chart::Bounds view) {
+        std::set<std::uint32_t> picked;
+        std::size_t attributedVertices = 0;
+        for (const auto& tile : page.tiles) {
+            for (const auto& range : tile.featureRanges) {
+                require(range.record > 0 && range.record <= original.features.size(),
+                        "Streamed geometry used an invalid record number");
+                const auto& feature = original.features[range.record - 1];
+                require(feature.kind == chart::RecordKind::feature && feature.sourceType == "DEPCNT" && feature.bounds,
+                        "Streamed picking must count spatial records in source order");
+                const auto& extent = *feature.bounds;
+                const auto lower = chart::mercator(extent.minX, extent.minY);
+                const auto upper = chart::mercator(extent.maxX, extent.maxY);
+                require(view.contains({lower.x, lower.y, upper.x, upper.y}),
+                        "Streamed mesh attributed the viewport to a different contour");
+                attributedVertices += range.vertexCount;
+                picked.insert(range.record);
+            }
+        }
+        require(picked.size() == contoursPerZone && attributedVertices == regionVertices,
+                "A cold or reopened page lost pick attribution");
+    };
+    checkPicks(first, zoneBounds(0, 0));
+    checkPicks(second, zoneBounds(zonesPerSide - 1, zonesPerSide - 1));
+
+    // The headless prepare-only operation has no viewport from which to page.
+    // Give it an empty cache so it must compile every tile with the same limit.
+    sources.cacheDirectory = scratch.path / "prepare-only";
+    sources.meshRequest = {.residentLimit = pageLimit, .metadataOnly = true};
+    std::optional<chart::Chart> summary;
+    chart::streamCharts(sources, [&](chart::Chart chart) { summary.emplace(std::move(chart)); }, {}, {}, &workers);
+    require(summary && summary->tiles.empty() && summary->geometryCounts && summary->geometryCounts->tiles > 0 &&
+                summary->geometryCounts->triangles ==
+                    static_cast<std::size_t>(regionVertices / 3 * zonesPerSide * zonesPerSide) &&
+                summary->bounds == first.bounds && summary->encSource.fingerprint == first.encSource.fingerprint,
+            "Cold prepare-only must report the complete mesh without decoding its tiles");
+
+    sources.cacheDirectory = scratch.path / "cancelled";
+    std::stop_source cancellation;
+    std::stop_source stopHoldingWorker;
+    std::future<bool> blocker;
+    const auto filename = input.filename().string();
+    const auto holdWorker = [&](const chart::LoadProgress& progress) {
+        if (blocker.valid() || progress.label != filename) return;
+        // The compiler is initialized by this point. Hold the sole worker
+        // ahead of the job this progress notification is about to queue.
+        blocker = workers.submit(chart::Priority::criticalOverlay, [&] {
+            constexpr auto priority = static_cast<std::size_t>(chart::Priority::visibleChart);
+            while (!stopHoldingWorker.stop_requested()) {
+                if (workers.snapshot().queued[priority] != 0) {
+                    cancellation.request_stop();
+                    return true;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            return false;
+        });
+    };
+    const auto finishBlocker = [&] {
+        stopHoldingWorker.request_stop();
+        return blocker.valid() && blocker.get();
+    };
+    bool returnedChart = false;
+    try {
+        chart::streamCharts(sources, [&](chart::Chart) { returnedChart = true; }, holdWorker,
+                           cancellation.get_token(), &workers);
+    } catch (...) {
+        finishBlocker();
+        throw;
+    }
+    require(finishBlocker() && !returnedChart, "Cancelling a queued cold ENC must prevent chart publication");
+    chart::InventoryStore inventory(sources.cacheDirectory / "chart-inventory.sqlite");
+    require(!inventory.generationProtected(first.encSource.fingerprint),
+            "Cancelling a cold ENC must leave its generation unpublished");
+    require(std::ranges::none_of(
+                std::filesystem::recursive_directory_iterator(sources.cacheDirectory),
+                [](const auto& entry) { return entry.path().extension() == ".mesh"; }),
+            "Cancelling a cold ENC must leave no published mesh");
+    testCoincidentMotifBatches(scratch.path);
+    testSoundingObstacleLookup(scratch.path);
+    testCoverageSubdivision(scratch.path);
+    testChartOneLabelSpool(scratch.path);
 }
 
 void populate(GDALDataset& dataset, OGRSpatialReference& srs) {
@@ -361,10 +993,22 @@ bool hasSymbolAtLocation(const harbor::Mesh& mesh, float x, float z, harbor::Ver
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     try {
         GDALAllRegister();
+        if (argc != 1) {
+            if (argc != 3 || std::string_view(argv[1]) != "--benchmark-cold-enc") {
+                throw std::invalid_argument("Usage: enc-features-tests [--benchmark-cold-enc ZONES_PER_SIDE]");
+            }
+            const auto zones = std::stoi(argv[2]);
+            if (zones < 6 || zones > 24) throw std::invalid_argument("Use 6 through 24 zones per side");
+            testColdPreparation(zones, true);
+            return EXIT_SUCCESS;
+        }
+        testEmptyS57ReuseRecord();
+        testS57SliceUpdates();
         testGeometryScale();
+        testColdPreparation(6);
         auto* driver = GetGDALDriverManager()->GetDriverByName("Memory");
         require(driver != nullptr, "GDAL Memory driver unavailable");
         const Dataset fixture(driver->Create("", 0, 0, 0, GDT_Unknown, nullptr), &GDALClose);

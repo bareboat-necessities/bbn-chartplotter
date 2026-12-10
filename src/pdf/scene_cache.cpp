@@ -24,7 +24,7 @@ namespace fs = std::filesystem;
 namespace chart {
 namespace {
 
-constexpr std::array<char, 8> magic{'C', 'H', 'A', 'R', 'T', '2', '\0', '\7'};
+constexpr std::array<char, 8> magic{'C', 'H', 'A', 'R', 'T', '2', '\0', '\x08'};
 using Checksum = std::array<unsigned char, 32>;
 using Counts = std::array<std::uint64_t, 4>;
 constexpr std::uint64_t max_cache_bytes = 512ULL * 1024 * 1024;
@@ -33,7 +33,7 @@ constexpr std::uint64_t minimum_feature_bytes = sizeof(ChartBounds) + sizeof(flo
     5 * sizeof(std::uint32_t);
 static_assert(std::endian::native == std::endian::little);
 static_assert(std::numeric_limits<float>::is_iec559 && sizeof(float) == 4);
-static_assert(sizeof(ChartBounds) == 16 && sizeof(ChartVertex) == 24 && sizeof(SymbolInstance) == 88);
+static_assert(sizeof(ChartBounds) == 16 && sizeof(ChartVertex) == 24 && sizeof(SymbolInstance) == 104);
 static_assert(std::numeric_limits<double>::is_iec559 && sizeof(EncOrigin) == 16);
 
 class Digest {

@@ -3,6 +3,7 @@
 */
 
 #include "charts/charts.hpp"
+#include "charts/cache.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/world_coastline.hpp"
 #include "relief/relief_mesh.hpp"
@@ -506,6 +507,32 @@ void testDynamicOverlays(chart::Renderer& renderer, const chart::Chart& fixture,
     renderer.setRelief({});
 }
 
+void testMultipartHighlightAtDateline(chart::Renderer& renderer) {
+    using namespace chart;
+    std::vector<std::uint8_t> wkb{1, 4, 0, 0, 0, 2, 0, 0, 0}; // MultiPoint, two members.
+    const auto appendCoordinate = [&](double value) {
+        const auto bits = std::bit_cast<std::uint64_t>(value);
+        for (unsigned shift = 0; shift < 64; shift += 8) wkb.push_back(static_cast<std::uint8_t>(bits >> shift));
+    };
+    for (const auto longitude : {179.995, -179.995}) {
+        wkb.insert(wkb.end(), {1, 1, 0, 0, 0}); // Point.
+        appendCoordinate(longitude);
+        appendCoordinate(0.0);
+    }
+    renderer.applyOverlayBatch({{{510, OverlayHighlight{std::move(wkb)}, {}, {}}}, {}});
+    const Point size{width, height};
+    for (const auto longitude : {179.999, -179.999}) {
+        const View view{mercator(longitude, 0), 4, 25, 65};
+        snapshot(renderer, view);
+        const ChartCoordinates coordinates(view, size, size);
+        for (const auto member : {179.995, -179.995}) {
+            const auto hits = renderer.pickOverlays(coordinates.screenAtGeo({member, 0}));
+            expect(!hits.empty() && hits.front().id == 510, "Both dateline highlight members must remain visible and pickable");
+        }
+    }
+    renderer.applyOverlayBatch({{}, {510}});
+}
+
 void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
     using namespace chart;
     auto temporary = (std::filesystem::temp_directory_path() / "chart-pick-XXXXXX").string();
@@ -518,10 +545,11 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
         }
     } cleanup{temporary};
 
-    const auto fixture = std::make_shared<Chart>(testChart());
-    fixture->bounds = {worldWidth * 0.5 - 400, -400, worldWidth * 0.5 + 400, 400};
-    fixture->tiles.clear();
-    fixture->generation = std::make_shared<DatasetGeneration>(temporary,
+    auto source = testChart();
+    source.name = "PAGED1";
+    source.bounds = {worldWidth * 0.5 - 400, -400, worldWidth * 0.5 + 6400, 400};
+    source.tiles.clear();
+    const auto generation = std::make_shared<DatasetGeneration>(temporary,
         DatasetVersionRef{"synthetic", "cell", std::string(64, 'd')}, "fixture.sqlite");
     Tile soundings;
     soundings.origin = {worldWidth * 0.5, 0};
@@ -533,7 +561,23 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
     soundings.markFeature(26, 6, 9.2F);
     soundings.bounds.west += soundings.origin.x;
     soundings.bounds.east += soundings.origin.x;
-    fixture->tiles.push_back(std::move(soundings));
+    auto distal = soundings;
+    distal.origin.x += 6000;
+    distal.bounds.west += 6000;
+    distal.bounds.east += 6000;
+    distal.featureRanges.front().record = 27;
+    source.tiles.push_back(std::move(soundings));
+    source.tiles.push_back(std::move(distal));
+    const auto cache = std::filesystem::path(temporary) / "fixture.mesh";
+    writeCache(cache, source);
+    const auto readPage = [&](double centre) {
+        auto page = std::make_shared<Chart>(readCache(cache, nullptr, {},
+            {.region = Bounds{centre - 2000, -2000, centre + 2000, 2000}}));
+        page->generation = generation;
+        expect(page->meshPage.has_value() && page->tiles.size() == 1, "Fixture must produce a viewport mesh page");
+        return page;
+    };
+    auto fixture = readPage(worldWidth * 0.5);
     renderer.addChart(fixture);
     renderer.setActiveCharts(std::array<const Chart*, 1>{fixture.get()});
     const Point logicalSize{width, height};
@@ -562,7 +606,7 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
     renderer.setChartDisplay({});
 
     const auto upper = std::make_shared<Chart>();
-    upper->bounds = fixture->bounds;
+    upper->bounds = {worldWidth * 0.5 - 400, -400, worldWidth * 0.5 + 400, 400};
     Tile fill;
     fill.origin = {worldWidth * 0.5, 0};
     fill.bounds = upper->bounds;
@@ -594,38 +638,65 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
     renderer.clearRaster();
     snapshot(renderer, view);
 
+    const auto previousPage = std::weak_ptr<const Chart>(fixture);
     renderer.removeChart(*fixture);
-    expect(!renderer.pick(cursor).chartFeatures.empty(), "Chart removal keeps the last presented frame inspectable");
-    snapshot(renderer, view);
-    expect(renderer.pick(cursor).chartFeatures.empty(), "A new presentation retires the previous pick scene");
+    fixture.reset();
+    const auto nextPage = readPage(worldWidth * 0.5 + 6000);
+    renderer.addChart(nextPage);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{nextPage.get()});
+    expect(!previousPage.expired() && !renderer.pick(cursor).chartFeatures.empty(),
+           "Page replacement keeps the last presented frame inspectable");
+    auto nextView = view;
+    nextView.center.x += 6000;
+    snapshot(renderer, nextView);
+    expect(previousPage.expired(), "A new presentation should release the previous geometry page");
+    const ChartCoordinates nextCoordinates(nextView, logicalSize,
+        {static_cast<double>(drawableWidth), static_cast<double>(drawableHeight)});
+    const auto nextPoint = toGeographic({worldWidth * 0.5 + 6020, 10});
+    const auto pickedPage = renderer.pick(nextCoordinates.screenAtGeo(nextPoint));
+    expect(pickedPage.chartFeatures.size() == 1 && pickedPage.chartFeatures.front().ordinal == 26 &&
+           pickedPage.chartFeatures.front().generation == first.chartFeatures.front().generation,
+           "Picking must use the new page's record ordinal while retaining the dataset generation");
+    renderer.removeChart(*nextPage);
     expect(first.chartFeatures.front().generation->version().source == "synthetic",
            "A pick should pin its generation after chart removal");
 }
 
-void testMultipartHighlightAtDateline(chart::Renderer& renderer) {
+void testCriticalRasterAdmission(chart::Renderer& renderer, const chart::ResourceManager& resources) {
     using namespace chart;
-    std::vector<std::uint8_t> wkb{1, 4, 0, 0, 0, 2, 0, 0, 0}; // MultiPoint, two members.
-    const auto appendCoordinate = [&](double value) {
-        const auto bits = std::bit_cast<std::uint64_t>(value);
-        for (unsigned shift = 0; shift < 64; shift += 8) wkb.push_back(static_cast<std::uint8_t>(bits >> shift));
-    };
-    for (const auto longitude : {179.995, -179.995}) {
-        wkb.insert(wkb.end(), {1, 1, 0, 0, 0}); // Point.
-        appendCoordinate(longitude);
-        appendCoordinate(0.0);
-    }
-    renderer.applyOverlayBatch({{{510, OverlayHighlight{std::move(wkb)}, {}, {}}}, {}});
+    const View view{{0, 0}, 2, 0, 0};
     const Point size{width, height};
-    for (const auto longitude : {179.999, -179.999}) {
-        const View view{mercator(longitude, 0), 4, 25, 65};
-        snapshot(renderer, view);
-        const ChartCoordinates coordinates(view, size, size);
-        for (const auto member : {179.995, -179.995}) {
-            const auto hits = renderer.pickOverlays(coordinates.screenAtGeo({member, 0}));
-            expect(!hits.empty() && hits.front().id == 510, "Both dateline highlight members must remain visible and pickable");
-        }
-    }
-    renderer.applyOverlayBatch({{}, {510}});
+    const ChartCoordinates coordinates(view, size, size);
+    const auto raster = [](double x) {
+        auto image = std::make_shared<OverlayImage>(OverlayImage{4, 4, std::vector<std::uint8_t>(64, 255)});
+        return OverlayRaster{std::move(image), {toGeographic({x - 35, 35}), toGeographic({x + 35, 35}),
+                                               toGeographic({x - 35, -35}), toGeographic({x + 35, -35})}};
+    };
+    renderer.applyOverlayBatch({{{511, OverlayPoint{toGeographic({0, 150})}, {}, {}}}, {}});
+    for (int i = 0; i < 3; ++i) snapshot(renderer, view);
+    const auto geometry = resources.snapshot();
+
+    renderer.applyOverlayBatch({{{512, raster(-150), {}, {}}}, {}});
+    snapshot(renderer, view);
+    const auto withTexture = resources.snapshot();
+    expect(withTexture.gpuBytes > geometry.gpuBytes, "The fixture must measure a Vulkan texture allocation");
+    renderer.applyOverlayBatch({{}, {512}});
+    for (int i = 0; i < 2; ++i) snapshot(renderer, view);
+    expect(resources.snapshot().gpuBytes == geometry.gpuBytes, "The fixture must drain retired texture allocations");
+
+    auto pressure = resources.tryReserve(ResourceKind::gpuOther, geometry.budget.gpuBytes - withTexture.gpuBytes);
+    expect(pressure.has_value(), "The fixture must leave room for exactly one overlay texture");
+    renderer.applyOverlayBatch({{
+        {512, raster(-150), {}, {}},
+        {513, raster(150), {}, {.safetyCritical = true}}
+    }, {}});
+    snapshot(renderer, view);
+    const auto criticalHits = renderer.pickOverlays(coordinates.screenAtProjected({150, 0}));
+    expect(renderer.visibilityReport().resourceLimitedOverlays == 1 &&
+               renderer.pickOverlays(coordinates.screenAtProjected({-150, 0})).empty() &&
+               criticalHits.size() == 1 && criticalHits.front().id == 513,
+           "When only one raster texture fits, the safety-critical overlay must draw and receive hits");
+    renderer.applyOverlayBatch({{}, {511, 512, 513}});
 }
 
 } // namespace
@@ -651,6 +722,7 @@ int main(int argc, char** argv) {
         testPresentedPicking(renderer, window.get());
         testDynamicOverlays(renderer, fixture, *resources);
         testMultipartHighlightAtDateline(renderer);
+        testCriticalRasterAdmission(renderer, *resources);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

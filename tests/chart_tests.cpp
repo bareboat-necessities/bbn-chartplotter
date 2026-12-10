@@ -5,11 +5,14 @@
 #include "charts/cache.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "charts/chart_inventory.hpp"
+#include "charts/chart_plan.hpp"
 #include "charts/cache_pruning.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
 #include "core/navigation.hpp"
 #include "enc/catalogue.hpp"
+#include "enc/catalogue_mark_spool.hpp"
+#include "enc/tile_spool.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "noaa/noaa_raster.hpp"
 #include "portrayal/portrayal.hpp"
@@ -27,11 +30,13 @@
 #include <numbers>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 
 namespace {
 
@@ -298,6 +303,388 @@ void testNoaaSession(const fs::path& root) {
     expect(!chart::readNoaaSession(root), "Accepted an unsupported NOAA session format");
 }
 
+void flipCacheByte(const fs::path& path, std::streamoff offset, std::ios::seekdir base = std::ios::beg) {
+    std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+    file.seekg(offset, base);
+    const auto value = file.get();
+    expect(value != std::char_traits<char>::eof(), "Could not read the cache byte to corrupt");
+    file.seekp(offset, base);
+    file.put(static_cast<char>(value ^ 1));
+    file.close();
+    expect(static_cast<bool>(file), "Could not corrupt cache fixture");
+}
+
+void testMeshPaging(const fs::path& path) {
+    const auto makeTile = [](double x, std::uint32_t order, std::size_t triangles) {
+        chart::Tile tile{.origin = {x, 0}, .bounds = {x, 0, x + 10, 10}, .order = order, .vertices = {}};
+        for (std::size_t i = 0; i < triangles; ++i) {
+            tile.vertices.push_back({0, 0});
+            tile.vertices.push_back({10, 0});
+            tile.vertices.push_back({0, 10});
+        }
+        return tile;
+    };
+    const auto chartBounds = chart::Bounds{0, 0, 310, 10};
+    chart::Chart source{.name = "US5CACH\xc3\x89", .bounds = chartBounds, .tiles = {
+        makeTile(0, chart::coverageTileOrder, 1), makeTile(0, 1, 200), makeTile(100, 1, 200),
+        makeTile(200, 1, 200), makeTile(300, chart::coverageTileOrder, 1), makeTile(300, 1, 200)}};
+    for (std::size_t i = 0; i < source.tiles.size(); ++i) {
+        source.tiles[i].markFeature(static_cast<std::uint32_t>(i + 1), 0);
+    }
+    chart::writeCache(path, source);
+    constexpr std::size_t budget = 24 * 1024;
+    bool limited = false;
+    try {
+        static_cast<void>(chart::readCache(path, nullptr, {}, {.residentLimit = budget}));
+    } catch (const chart::ResourcePressure&) {
+        limited = true;
+    }
+    expect(limited, "The fixture must exceed the cell's residency budget");
+    chart::ResourceManager resources({2 * 1024 * 1024, 1024 * 1024, 0, 0});
+    const chart::Bounds west{-5, -5, 15, 15};
+    const chart::Bounds east{295, -5, 315, 15};
+    const chart::Bounds gap{95, -5, 115, 15};
+    chart::ChartCacheReadStatistics wholeRead{};
+    const auto whole = chart::readCache(path, nullptr, {}, {.statistics = &wholeRead});
+    expect(whole.tiles.size() == source.tiles.size() && !whole.meshPage &&
+           wholeRead.tileFramesRead == source.tiles.size(), "A complete read must verify every tile frame");
+    {
+        chart::ChartCacheReadStatistics metadataRead{};
+        const auto metadata = chart::readCache(path, &resources, {},
+            {.residentLimit = 1024, .statistics = &metadataRead, .metadataOnly = true});
+        expect(metadata.tiles.empty() && metadata.geometryCounts && metadata.geometryCounts->tiles == 6 &&
+               metadata.geometryCounts->triangles == 802 && metadataRead.compressedBytesRead == 0,
+               "Cache preparation must be able to report geometry counts without loading tiles");
+    }
+    {
+        chart::ChartCacheReadStatistics pageRead{};
+        const auto first = chart::readCache(path, &resources, {},
+            {.region = west, .residentLimit = budget, .statistics = &pageRead});
+        expect(first.name == source.name && first.bounds == chartBounds && first.meshPage && first.tiles.size() == 2,
+               "The viewport must retain all intersecting buffers without retaining the cell");
+        expect(pageRead.tileFramesRead == 2 && pageRead.compressedBytesRead > 0 &&
+               pageRead.compressedBytesRead < wholeRead.compressedBytesRead,
+               "The viewport should read only its intersecting frames");
+        expect(first.tiles.back().vertices.size() == 600 && first.tiles.back().vertices[2].y == 10,
+               "Paging changed visible mesh geometry");
+        expect(first.tiles.front().featureRanges.size() == 1 && first.tiles.front().featureRanges.front().record == 1 &&
+               first.tiles.back().featureRanges.size() == 1 && first.tiles.back().featureRanges.front().record == 2,
+               "A page must retain the selected geometry's source record ordinals");
+        const auto expectedBytes = sizeof(chart::Chart) + first.name.size() +
+            first.tiles.capacity() * sizeof(chart::Tile) + 603 * sizeof(chart::Vertex) +
+            2 * sizeof(chart::FeatureRange);
+        expect(resources.snapshot().cpuBytes == expectedBytes &&
+               resources.snapshot().cpuBytes <= budget && resources.snapshot().temporaryBytes == 0,
+               "A page must account for its resident feature ranges and release decompression memory");
+        expect(chart::coverageContains(first, {1, 1}) && !chart::coverageContains(first, {301, 1}) &&
+               !chart::coverageContains(first, {9, 9}), "Coverage must remain exact within the resident page");
+
+        chart::ChartActivation activation;
+        activation.addResident(first);
+        chart::DesiredCharts view;
+        view.generation = 1;
+        view.charts = {first.id()};
+        view.meshViewport = west;
+        expect(activation.setDesired(view) &&
+               activation.update() && activation.plan().complete(), "A loaded page should activate for its view");
+        view.generation = 2;
+        view.meshViewport = east;
+        expect(activation.setDesired(view) &&
+               activation.update() && !activation.plan().complete() && activation.plan().charts.empty() &&
+               activation.plan().pending == std::vector<std::string>{first.id()},
+               "A pan outside a page must schedule reload and avoid painting incomplete geometry");
+        activation.markResourceLimited(first.id(), 2);
+        activation.update();
+        expect(activation.plan().settled() && !activation.plan().complete() &&
+               activation.plan().resourceLimited == std::vector<std::string>{first.id()},
+               "A page that cannot be admitted must report resource-limited coverage");
+
+        const auto second = chart::readCache(path, nullptr, {}, {.region = east, .residentLimit = budget});
+        expect(second.tiles.front().featureRanges.size() == 1 && second.tiles.front().featureRanges.front().record == 5 &&
+               second.tiles.back().featureRanges.size() == 1 && second.tiles.back().featureRanges.front().record == 6,
+               "Skipping earlier attributed tiles must preserve cached source ordinals");
+        activation.removeResident(first);
+        activation.addResident(second);
+        expect(activation.update() && activation.plan().complete() && chart::coverageContains(second, {301, 1}),
+               "A replacement page must retain coverage and clear previous resource limits");
+        const auto noCoverage = chart::readCache(path, nullptr, {}, {.region = gap, .residentLimit = budget});
+        expect(noCoverage.tiles.size() == 1 && !chart::coverageContains(noCoverage, {101, 1}),
+               "Skipping all exact coverage tiles must not imply coverage across the cell bounds");
+        auto wrap = west;
+        wrap.west += chart::worldWidth;
+        wrap.east += chart::worldWidth;
+        const auto wrapped = chart::readCache(path, nullptr, {}, {.region = wrap, .residentLimit = budget});
+        expect(wrapped.tiles.size() == first.tiles.size() &&
+               chart::chartMeshCovers(wrapped.bounds, wrapped.meshPage, west) &&
+               chart::coverageContains(wrapped, {chart::worldWidth + 1, 1}),
+               "The same page must work across the antimeridian wrap");
+    }
+    expect(resources.snapshot().cpuBytes == 0, "Retiring the page must release its managed reservation");
+
+    const chart::Bounds outside{400, 0, 410, 10};
+    chart::ChartCacheReadStatistics emptyRead{};
+    const auto empty = chart::readCache(path, nullptr, {}, {.region = outside, .statistics = &emptyRead});
+    expect(empty.tiles.empty() && empty.meshPage && emptyRead.tileFramesRead == 0 &&
+           emptyRead.compressedBytesRead == 0, "An empty viewport must skip all compressed frames");
+
+    std::stop_source cancel;
+    cancel.request_stop();
+    chart::ChartCacheReadStatistics cancelledRead{};
+    bool cancelled = false;
+    try {
+        static_cast<void>(chart::readCache(path, &resources, cancel.get_token(),
+            {.region = west, .statistics = &cancelledRead}));
+    } catch (const std::runtime_error& error) {
+        cancelled = std::string_view(error.what()).find("cancel") != std::string_view::npos;
+    }
+    expect(cancelled && cancelledRead.tileFramesRead == 0 && resources.snapshot().cpuBytes == 0,
+           "Cancellation must leave the cache and its managed reservations intact");
+
+    const auto rejects = [&](chart::ChartCacheRead options) {
+        try {
+            static_cast<void>(chart::readCache(path, &resources, {}, options));
+            return false;
+        } catch (const chart::ResourcePressure&) {
+            throw;
+        } catch (const std::runtime_error&) {
+            return resources.snapshot().cpuBytes == 0;
+        }
+    };
+    constexpr std::size_t directoryEntryBytes = 104, orderOffset = 52;
+    const auto directoryBytes = static_cast<std::streamoff>(
+        source.name.size() + source.tiles.size() * directoryEntryBytes + sizeof(std::uint64_t));
+    const auto lastFrameByte = -directoryBytes - 1;
+    flipCacheByte(path, lastFrameByte, std::ios::end);
+    expect(chart::readCache(path, &resources, {}, {.region = west}).tiles.size() == 2,
+           "An offscreen frame checksum must not affect the west viewport");
+    expect(rejects({.region = east}) && rejects({}), "East and full reads must reject the corrupt selected frame");
+    expect(rejects({.metadataOnly = true, .verifyFrames = true}) &&
+           rejects({.region = west, .verifyFrames = true}),
+           "Cache reuse for preparation or first publication must reject a corrupt offscreen frame");
+    flipCacheByte(path, lastFrameByte, std::ios::end);
+    {
+        chart::ChartCacheReadStatistics verified{};
+        const auto metadata = chart::readCache(path, &resources, {},
+            {.residentLimit = 1024, .statistics = &verified, .metadataOnly = true, .verifyFrames = true});
+        expect(metadata.tiles.empty() && metadata.geometryCounts && verified.tileFramesRead == source.tiles.size(),
+               "Validation should verify all frames without decoding a resident chart");
+    }
+
+    // Corrupt the otherwise valid draw order of the last, offscreen entry.
+    const auto lastOrderOffset = static_cast<std::streamoff>(
+        source.name.size() + (source.tiles.size() - 1) * directoryEntryBytes + orderOffset);
+    flipCacheByte(path, -directoryBytes + lastOrderOffset, std::ios::end);
+    expect(rejects({.region = west}) && rejects({.region = east}) && rejects({}),
+           "Every read must validate the complete tile directory");
+
+    chart::writeCache(path, source);
+    {
+        std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+        constexpr std::string_view obsoleteMagic = "ENCMESH6";
+        file.write(obsoleteMagic.data(), obsoleteMagic.size());
+        file.close();
+        expect(static_cast<bool>(file), "Could not replace the mesh cache signature");
+    }
+    bool unsupported = false;
+    try {
+        static_cast<void>(chart::readCache(path, &resources, {}, {.region = west}));
+    } catch (const std::runtime_error& error) {
+        unsupported = std::string_view(error.what()).find("Unsupported") != std::string_view::npos;
+    }
+    expect(unsupported && resources.snapshot().cpuBytes == 0,
+           "An obsolete mesh cache signature must be rejected before decoding");
+}
+
+void testStreamedMeshPublication(const fs::path& path) {
+    const chart::Chart metadata{.name = "ENC-STREAM", .bounds = {0, 0, 10, 10}, .tiles = {}};
+    const chart::Tile tile{.origin = {0, 0}, .bounds = metadata.bounds, .order = 1,
+                           .vertices = {{1, 1}, {1, 1, 1}, {1, 1, 0, 1},
+                                        {2, 2}, {2, 2, 1}, {2, 2, 0, 1}},
+                           .layer = chart::ChartLayer::soundings,
+                           .featureRanges = {{7, 0, 3, 4.5F}, {7, 3, 3, 9.75F}}};
+    chart::ResourceManager resources({.diskBytes = 1024 * 1024});
+    {
+        chart::TileSpool spool(path.parent_path());
+        spool.append(tile, 0, 0);
+        chart::ChartCacheWriter writer(path, {}, &resources);
+        spool.replay([&](const chart::Tile& part) { writer.append(part); }, {});
+        expect(!fs::exists(path) && resources.snapshot().diskBytes > 0,
+               "Partially written tiles must remain private and reserve staging disk space");
+        writer.finish(metadata);
+        expect(chart::readCache(path).tiles.size() == 1,
+               "The published file must be readable immediately after finishing");
+    }
+    const auto restored = chart::readCache(path);
+    expect(resources.snapshot().diskBytes == 0 && restored.tiles.size() == 1,
+           "Publishing a streamed mesh must release its staging reservation");
+    const auto& ranges = restored.tiles.front().featureRanges;
+    expect(ranges.size() == 2 && ranges[0].record == 7 && ranges[1].record == 7 &&
+           ranges[0].firstVertex == 0 && ranges[1].firstVertex == 3 &&
+           ranges[0].soundingDepth == 4.5F && ranges[1].soundingDepth == 9.75F,
+           "Streamed mesh must preserve distinct sounding picks from the same record");
+
+    const auto meshBytes = fs::file_size(path);
+    chart::ResourceManager constrained({.diskBytes = meshBytes + 128});
+    {
+        chart::ChartCacheWriter writer(path, {}, &constrained);
+        writer.append(tile);
+        writer.finish(metadata);
+    }
+    expect(constrained.snapshot().peakDiskBytes < 2 * meshBytes &&
+           constrained.snapshot().diskBytes == 0 && chart::readCache(path).tiles.size() == 1,
+           "Mesh publication needs staging space for only one complete copy plus the directory entries");
+
+    std::stop_source stop;
+    bool canceled = false;
+    try {
+        chart::ChartCacheWriter writer(path, stop.get_token(), &resources);
+        writer.append(tile);
+        writer.append(tile);
+        stop.request_stop();
+        writer.finish(metadata);
+    } catch (const std::runtime_error& error) {
+        canceled = std::string_view(error.what()).find("cancel") != std::string_view::npos;
+    }
+    expect(canceled && resources.snapshot().diskBytes == 0 && chart::readCache(path).tiles.size() == 1,
+           "Canceling mesh publication must preserve the previous cache");
+}
+
+void testTileSpoolCoalescing(const fs::path& directory) {
+    constexpr std::size_t tiles = 129;
+    constexpr std::size_t fragments = 4;
+    constexpr std::size_t frameLimit = 6144;
+    chart::Tile part{.origin = {}, .bounds = {0, 0, 1, 1}, .order = 1,
+                     .vertices = std::vector<chart::Vertex>(3, {.u = 0}),
+                     .reliefRanges = {{chart::ReliefKind::buoy, 0, 3}},
+                     .layer = chart::ChartLayer::symbols,
+                     .layoutRanges = {{1, 0, 3, 0, chart::LayoutKind::symbol, false}},
+                     .featureRanges = {{3, 0, 3, 7.25F}}};
+    for (const bool basicOrder : {false, true}) {
+        chart::TileSpool spool(directory, basicOrder);
+        for (std::size_t source = 0; source < fragments; ++source) {
+            for (std::size_t x = 0; x < tiles; ++x) {
+                part.origin = {static_cast<double>(x), 0};
+                part.bounds = {part.origin.x, 0, part.origin.x + 1, static_cast<double>(source + 1)};
+                part.vertices.front().rgba = static_cast<std::uint32_t>(source);
+                spool.append(part, x, 0);
+            }
+        }
+        part.origin = {5, 6};
+        part.bounds = {5, 6, 6, 7};
+        spool.append(part, 0, 0);
+        std::size_t frames = 0;
+        spool.replay([&](const chart::Tile& tile) {
+            if (frames++ == 1) {
+                expect(tile.vertices.size() == 3 && tile.origin == chart::Point{5, 6} && tile.bounds == part.bounds,
+                       "A different local origin must retain its own frame and bounds");
+                return;
+            }
+            const auto x = static_cast<double>(frames == 1 ? 0 : frames - 2);
+            expect(tile.vertices.size() == fragments * 3 && tile.origin == chart::Point{x, 0} &&
+                       tile.bounds == chart::Bounds{x, 0, x + 1, fragments},
+                   "Interleaved fragments must coalesce in spatial order and retain their combined bounds");
+            expect(tile.reliefRanges.size() == fragments && tile.layoutRanges.size() == fragments &&
+                       tile.featureRanges.size() == fragments,
+                   "Coalesced frames must retain the original portrayal and pick ranges");
+            for (std::size_t source = 0; source < fragments; ++source) {
+                const auto first = source * 3;
+                expect(tile.vertices[first].rgba == source && tile.reliefRanges[source].firstVertex == first &&
+                           tile.layoutRanges[source].firstVertex == first &&
+                           tile.featureRanges[source].firstVertex == first &&
+                           tile.featureRanges[source].soundingDepth == 7.25F,
+                       "Coalescing must retain vertex paint order and rebase each range to the frame");
+            }
+        }, {});
+        expect(frames == tiles + 1, "Each interleaved tile origin must produce just one frame");
+    }
+
+    chart::TileSpool dense(directory);
+    dense.append(part, 0, 0);
+    part.vertices.resize(frameLimit + 6, {.u = 0});
+    part.reliefRanges.front().vertexCount = static_cast<std::uint32_t>(part.vertices.size());
+    part.layoutRanges.front().vertexCount = part.reliefRanges.front().vertexCount;
+    part.featureRanges.front().vertexCount = part.reliefRanges.front().vertexCount;
+    dense.append(part, 0, 0);
+    std::size_t frames = 0;
+    dense.replay([&](const chart::Tile& tile) {
+        const bool first = frames++ == 0;
+        const auto count = first ? frameLimit : 9;
+        const std::size_t offset = first ? 3 : 0;
+        expect(tile.vertices.size() == count && tile.bounds == part.bounds &&
+                   tile.reliefRanges.back().firstVertex == offset && tile.reliefRanges.back().vertexCount == count - offset &&
+                   tile.layoutRanges.back().firstVertex == offset && tile.layoutRanges.back().vertexCount == count - offset &&
+                   tile.featureRanges.back().firstVertex == offset && tile.featureRanges.back().vertexCount == count - offset,
+               "A large fragment must split on a triangle boundary and preserve all intersecting range pieces");
+    }, {});
+    expect(frames == 2, "A dense tile must occupy just the number of bounded frames its vertices require");
+}
+
+void testStagedCatalogueAttribution(const fs::path& directory) {
+    chart::CatalogueMarkSpool spool(directory, {});
+    spool.append(chart::EncPoint{.x = 1, .y = 1, .acronym = "BOYSPP",
+                                .attributes = {{"LNAM_REFS", "mark"}}, .source_record = 17});
+    spool.append(chart::EncPoint{.x = 2, .y = 2, .acronym = "TOPMAR",
+                                .attributes = {{"LNAM", "mark"}, {"TOPSHP", "3"}}, .source_record = 41});
+    std::size_t replayed = 0;
+    spool.forEachBatch(10'000, [&](const chart::EncScene& batch) {
+        for (const auto& point : batch.points) {
+            if (point.acronym == "BOYSPP") {
+                expect(point.source_record == 17 && point.resolvedTopmark == 3 && point.resolvedTopmarkRecord == 41,
+                       "Streamed buoy symbol must keep its linked topmark's own record");
+            } else {
+                expect(point.source_record == 41 && point.attachedTopmark,
+                       "Streamed topmark record must retain its identity and attachment");
+            }
+            ++replayed;
+        }
+    }, {});
+    expect(replayed == 2, "Streamed mark staging must replay both linked records");
+}
+
+void benchmarkMeshPaging(std::string_view mode, const fs::path& path) {
+    if (mode == "write") {
+        if (fs::exists(path)) throw std::runtime_error("Benchmark mesh already exists");
+        chart::Chart source{.name = "SYNTHETIC", .bounds = {0, 0, 799, 799}, .tiles = {}};
+        std::uint32_t state = 1234567;
+        const auto coordinate = [&] {
+            state = state * 1664525U + 1013904223U;
+            return static_cast<float>((state >> 8U) % 9'000) * 0.01F;
+        };
+        for (unsigned row = 0; row < 8; ++row) {
+            for (unsigned column = 0; column < 8; ++column) {
+                const chart::Point origin{column * 100.0, row * 100.0};
+                auto& tile = source.tiles.emplace_back();
+                tile.origin = origin;
+                tile.bounds = {origin.x, origin.y, origin.x + 90, origin.y + 90};
+                tile.order = 1;
+                tile.vertices.reserve(60'000);
+                for (unsigned vertex = 0; vertex < 60'000; ++vertex) {
+                    tile.vertices.push_back({coordinate(), coordinate()});
+                }
+            }
+        }
+        chart::writeCache(path, source);
+        std::cout << "cache_bytes=" << fs::file_size(path) << '\n';
+        return;
+    }
+    if (mode != "full" && mode != "viewport") throw std::runtime_error("Invalid mesh benchmark mode");
+    chart::ResourceManager resources({256U << 20U, 32U << 20U, 0, 0});
+    chart::ChartCacheReadStatistics io{};
+    chart::ChartCacheRead options{.statistics = &io};
+    if (mode == "viewport") options.region = chart::Bounds{-1, -1, 193, 193};
+    const auto start = std::chrono::steady_clock::now();
+    const auto resident = chart::readCache(path, &resources, {}, options);
+    const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - start;
+    expect(resident.tiles.size() == (mode == "viewport" ? 4U : 64U), "Unexpected benchmark mesh tile count");
+    const auto managed = resources.snapshot();
+    struct rusage statistics {};
+    if (getrusage(RUSAGE_SELF, &statistics) != 0) throw std::runtime_error("Cannot measure peak RSS");
+    std::cout << "mode=" << mode << " tiles=" << resident.tiles.size() << " resident_bytes=" << managed.cpuBytes
+              << " peak_managed_bytes=" << managed.peakCpuBytes << " peak_rss_kib=" << statistics.ru_maxrss
+              << " compressed_bytes_read=" << io.compressedBytesRead << " tile_frames_read=" << io.tileFramesRead
+              << " decode_ms=" << elapsed.count() << '\n';
+}
+
 void testCache(const fs::path& path) {
     const std::array<chart::Vertex, 6> vertices{{
         {0, 0, 0, 0, chart::color(70, 20, 200)},
@@ -337,12 +724,39 @@ void testCache(const fs::path& path) {
         ranges.back().kind == chart::ReliefKind::buoy && ranges.back().firstVertex == 3 &&
         ranges.back().vertexCount == 3, "Cached steep relief feature ranges changed");
     expect(!restored.atlas, "The source loader must attach the shared atlas after reading each chart");
+    std::size_t decodeBytes;
     {
         chart::ResourceManager resources({1024 * 1024, 600 * 1024, 0, 0});
         const auto managed = chart::readCache(path, &resources);
         const auto snapshot = resources.snapshot();
         expect(managed.managedMemory && snapshot.temporaryBytes == 0 && snapshot.cpuBytes > 0,
                "A streamed cache must retain only the resident chart charge");
+        decodeBytes = snapshot.peakTemporaryBytes;
+    }
+    // Keep other work charged while a completed preparation passes its
+    // capacity to the whole-chart decoder. An unshared charge cannot fit.
+    for (const auto inherited : {decodeBytes, decodeBytes / 2}) {
+        constexpr auto otherBytes = 64 * 1024;
+        const auto limit = decodeBytes + otherBytes;
+        chart::ResourceManager resources({.cpuBytes = 1024 * 1024, .temporaryBytes = limit});
+        const auto other = resources.tryReserve(chart::ResourceKind::preparation, otherBytes);
+        auto preparation = resources.tryReserve(chart::ResourceKind::preparation, inherited);
+        expect(other && preparation, "Cannot reserve scratch for the cache handoff fixture");
+        if (inherited == decodeBytes) {
+            bool rejected = false;
+            try {
+                static_cast<void>(chart::readCache(path, &resources));
+            } catch (const chart::ResourcePressure&) {
+                rejected = true;
+            }
+            expect(rejected, "A cache read without a workspace handoff unexpectedly fit");
+        }
+        const auto managed = chart::readCache(path, &resources, {}, {.preparation = &*preparation});
+        const auto snapshot = resources.snapshot();
+        expect(managed.managedMemory && managed.tiles.size() == source.tiles.size() &&
+               !preparation->bytes() && snapshot.temporaryBytes == otherBytes &&
+               snapshot.peakTemporaryBytes == limit,
+               "Cache handoff must reuse temporary memory and release the combined workspace");
     }
     {
         chart::ResourceManager resources({8 * 1024, 4 * 1024, 0, 0});
@@ -416,15 +830,7 @@ void testCache(const fs::path& path) {
         }
     };
 
-    {
-        std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
-        file.seekg(-8, std::ios::end);
-        char byte{};
-        file.get(byte);
-        file.seekp(-1, std::ios::cur);
-        file.put(static_cast<char>(byte ^ 1));
-        expect(static_cast<bool>(file), "Could not corrupt cache fixture");
-    }
+    flipCacheByte(path, -8, std::ios::end);
     expect(rejects(), "Accepted corrupt mesh");
 
     chart::writeCache(path, source);
@@ -679,7 +1085,20 @@ void testHardlinkedQuota(const fs::path& root) {
            "Unlinking an alias must not report the remaining file's bytes as freed");
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc != 1) {
+        if (argc != 4 || std::string_view(argv[1]) != "--benchmark-mesh") {
+            std::cerr << "Usage: chart-tests [--benchmark-mesh write|full|viewport FILE]\n";
+            return 1;
+        }
+        try {
+            benchmarkMeshPaging(argv[2], argv[3]);
+            return 0;
+        } catch (const std::exception& error) {
+            std::cerr << error.what() << '\n';
+            return 1;
+        }
+    }
     std::string temp = (fs::temp_directory_path() / "chart-tests-XXXXXX").string();
     if (::mkdtemp(temp.data()) == nullptr) {
         return 1;
@@ -694,6 +1113,10 @@ int main() {
         testNoaaSession(fs::path(temp) / "session");
         fs::create_directory(fs::path(temp) / "cache");
         testCache(fs::path(temp) / "cache" / "cache.mesh");
+        testMeshPaging(fs::path(temp) / "cache" / "paged.mesh");
+        testStreamedMeshPublication(fs::path(temp) / "cache" / "streamed.mesh");
+        testTileSpoolCoalescing(fs::path(temp) / "cache");
+        testStagedCatalogueAttribution(fs::path(temp) / "cache");
         testSharedVertices(fs::path(temp) / "shared.mesh");
         testNoaaArea(fs::path(temp));
         testLocalViewportInventory(fs::path(temp) / "local");

@@ -11,7 +11,9 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <stop_token>
+#include <string>
 
 namespace chart {
 
@@ -39,6 +41,12 @@ enum class Activity : unsigned char { idle, background, visible };
 [[nodiscard]] constexpr bool transferMayRun(Activity transfer, Activity charts) noexcept {
     return charts < transfer;
 }
+
+// Keep an active batch when it can already finish the incoming view's first
+// missing chart. Otherwise admit a new batch in the incoming screen order.
+[[nodiscard]] bool restartChartBatch(std::span<const std::string> pending,
+    std::span<const std::string> visible, std::size_t activeSlots,
+    const std::function<bool(const std::string&)>& resident);
 
 // Runs queued jobs on the threads that call work(), most urgent first and
 // first in first out within a priority. A queued job never waits behind a

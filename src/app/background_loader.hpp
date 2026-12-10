@@ -57,7 +57,6 @@ public:
     void cancel() { worker_.request_stop(); }
 
     void requestViewport(NoaaViewport viewport);
-    // Reportray cells needed by this viewport with a new safety profile.
     void requestSafety(std::optional<double> depth, std::optional<double> contour, std::uint64_t revision);
     void protectDisplayedCharts(std::span<const ActiveChart> charts);
     std::optional<LoadUpdate> take();
@@ -68,6 +67,7 @@ private:
     struct ViewRequest {
         NoaaViewport viewport;
         std::chrono::steady_clock::time_point requested;
+        std::uint64_t portrayalRevision{};
 
         bool operator==(const ViewRequest&) const = default;
     };
@@ -83,9 +83,10 @@ private:
     void load(WorkerPool& preparation, ChartSources sources, std::stop_token stop);
     // While a view's work runs, react to the next settled request: publish
     // its charts and cancel the cells it no longer shows, or all prefetch work.
-    void watch(std::stop_token done, const ChartSources& sources, CellCancellation* cells,
+    void watch(std::stop_token done, const ChartSources& sources, CellCancellation& cells,
                const std::vector<std::string>& unavailable, std::span<const ChartInventoryCell> local,
-               bool includeNoaa);
+               bool includeNoaa, std::span<const std::string> pending, std::size_t activeSlots,
+               const std::function<bool(const std::string&, const NoaaViewport&)>& resident);
 
     const std::uint32_t wakeEvent_;
     const bool followViewport_;
@@ -102,15 +103,14 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable_any changed_;
     std::optional<ViewRequest> viewport_;
-    bool viewportPending_{};
-    Activity activity_{Activity::visible};
-    std::stop_source viewportStop_;
     struct SafetyRequest {
         std::optional<double> depth;
         std::optional<double> contour;
         std::uint64_t revision{};
-    };
-    SafetyRequest safety_;
+    } safety_;
+    bool viewportPending_{};
+    Activity activity_{Activity::visible};
+    std::stop_source viewportStop_;
     std::uint64_t generation_{};
     std::optional<LoadUpdate> updates_;
     std::jthread worker_;

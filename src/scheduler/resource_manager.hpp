@@ -225,6 +225,17 @@ public:
         return true;
     }
 
+    void shrink(std::size_t bytes) {
+        if (!state_ || bytes >= bytes_) return;
+        {
+            const std::lock_guard lock(state_->mutex);
+            state_->account(kind_, bytes_ - bytes, false);
+            bytes_ = bytes;
+            ++state_->snapshot.releaseSequence;
+        }
+        state_->changed.notify_all();
+    }
+
     // Reclassify an allocation already charged to the same budget domain.
     void reclassify(ResourceKind kind) {
         if (!state_ || kind >= ResourceKind::count || resource_detail::domain(kind) != resource_detail::domain(kind_)) {

@@ -65,6 +65,10 @@ set(PORTRAYAL_SOURCES
 set(TERRAIN_SOURCES
     src/terrain/elevation_raster.cpp src/terrain/enc_features.cpp src/terrain/terrain.cpp)
 
+add_library(chart-scheduler STATIC src/scheduler/scheduler.cpp)
+target_include_directories(chart-scheduler PUBLIC src)
+target_link_libraries(chart-scheduler PUBLIC Threads::Threads)
+
 add_library(chart-geodesics STATIC src/core/geodesics.cpp)
 target_include_directories(chart-geodesics PUBLIC src)
 target_link_libraries(chart-geodesics PRIVATE PkgConfig::CHART_DATA)
@@ -77,11 +81,12 @@ add_library(chart-data STATIC
     ${TERRAIN_SOURCES}
     src/core/navigation.cpp src/core/coordinates.cpp
     src/util/cache_file.cpp src/util/gdal_registration.cpp src/util/png_snapshot.cpp src/util/zstd_codec.cpp
-    src/scheduler/scheduler.cpp src/scheduler/worker_pool.cpp
+    src/scheduler/worker_pool.cpp
     src/downloader/downloads.cpp src/downloader/enc_archive.cpp src/downloader/enc_sources.cpp
     src/downloader/http_fetch.cpp
     src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp src/noaa/freshness.cpp
-    src/enc/catalogue.cpp src/enc/enc.cpp src/enc/enc_signals.cpp src/enc/enc_text.cpp
+    src/enc/catalogue.cpp src/enc/catalogue_mark_spool.cpp src/enc/enc.cpp src/enc/enc_signals.cpp
+    src/enc/enc_text.cpp src/enc/s57_slices.cpp src/enc/tile_spool.cpp
     src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/chart_inventory.cpp src/charts/chart_plan.cpp src/charts/charts.cpp
     src/charts/dataset_generation.cpp src/charts/geographic_coverage.cpp src/charts/inventory_store.cpp
     src/charts/world_coastline.cpp
@@ -89,22 +94,22 @@ add_library(chart-data STATIC
     src/relief/relief_mesh.cpp src/relief/relief_profile.cpp src/relief/vdatum.cpp
     src/relief/vertical_datum.cpp)
 target_include_directories(chart-data PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(chart-data PRIVATE chart-geodesics chart-feature-attributes PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto SQLite::SQLite3
+target_link_libraries(chart-data PRIVATE chart-scheduler chart-geodesics chart-feature-attributes PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto SQLite::SQLite3
     Threads::Threads)
 
 if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
     add_library(chart-feature-store STATIC src/charts/feature_store.cpp src/charts/navigation_queries.cpp)
     target_include_directories(chart-feature-store PUBLIC src)
-    target_link_libraries(chart-feature-store PRIVATE chart-geodesics chart-feature-attributes Threads::Threads SQLite::SQLite3 PkgConfig::CHART_DATA)
+    target_link_libraries(chart-feature-store PRIVATE chart-scheduler chart-geodesics chart-feature-attributes Threads::Threads SQLite::SQLite3 PkgConfig::CHART_DATA)
     target_link_libraries(chart-data PRIVATE chart-feature-store)
     target_compile_definitions(chart-data PRIVATE BBN_HAS_FEATURE_DATABASE)
     add_executable(chart-query src/app/chart_query.cpp)
-    target_link_libraries(chart-query PRIVATE chart-feature-store)
+    target_link_libraries(chart-query PRIVATE chart-feature-store chart-data)
     install(TARGETS chart-query RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 endif()
 
 # Bump the mesh generation when the stored format, projection or portrayal changes.
-set(CACHE_VERSION "feature-picking-3")
+set(CACHE_VERSION "enc-pages-8")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
 # Bump the relief mesh generation when relief sampling or meshing changes.
 set(RELIEF_MESH_VERSION "relief-mesh-4")

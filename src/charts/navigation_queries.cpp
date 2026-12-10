@@ -17,6 +17,7 @@
 #include <numeric>
 #include <ranges>
 #include <stdexcept>
+#include <thread>
 #include <tuple>
 
 namespace chart {
@@ -1097,9 +1098,30 @@ NavigationQueryResult queryNavigation(const FeatureStore& store, const Navigatio
 std::future<NavigationQueryResult> queryNavigationAsync(
     std::shared_ptr<const FeatureStore> store, NavigationQuery query, std::stop_token stop) {
     if (!store) throw std::invalid_argument("Navigation query requires a feature store");
-    return std::async(std::launch::async, [store = std::move(store), query = std::move(query), stop] {
-        return queryNavigation(*store, query, stop);
-    });
+    const auto immediate = [](NavigationQueryIssue reason) {
+        NavigationQueryResult result;
+        issue(result, reason);
+        std::promise<NavigationQueryResult> complete;
+        complete.set_value(std::move(result));
+        return complete.get_future();
+    };
+    if (stop.stop_requested()) return immediate(NavigationQueryIssue::cancelled);
+    struct Executor {
+        Scheduler scheduler{1};
+        std::jthread worker{[this](std::stop_token token) { scheduler.work(token); }};
+        ~Executor() { scheduler.close(); }
+    };
+    static Executor executor;
+    auto job = std::make_shared<std::packaged_task<NavigationQueryResult()>>(
+        [store = std::move(store), query = std::move(query), stop] {
+            return queryNavigation(*store, query, stop);
+        });
+    try {
+        executor.scheduler.post(Priority::visibleChart, [job] { (*job)(); });
+    } catch (const std::runtime_error&) {
+        return immediate(NavigationQueryIssue::queryQueueUnavailable);
+    }
+    return job->get_future();
 }
 
 } // namespace chart

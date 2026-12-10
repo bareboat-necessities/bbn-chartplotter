@@ -5,6 +5,7 @@
 #include "app/background_loader.hpp"
 #include "charts/cache_pruning.hpp"
 #include "scheduler/resource_manager.hpp"
+#include "scheduler/worker_pool.hpp"
 #include "noaa/noaa_cell.hpp"
 
 #include <SDL.h>
@@ -29,6 +30,8 @@ using Clock = std::chrono::steady_clock;
 constexpr auto selectionSettle = std::chrono::milliseconds(80);
 // Downloads start only after a longer pause; cells already on disk load at once.
 constexpr auto networkSettle = std::chrono::milliseconds(220);
+// Idle discovery retries wait briefly between attempts under sustained pressure.
+constexpr auto inventoryRetryDelay = std::chrono::milliseconds(250);
 // After cells fail, the same view is selected again without them at most this
 // often, so other charts can cover their area.
 constexpr int maxReselections = 2;
@@ -68,6 +71,7 @@ BackgroundLoader::BackgroundLoader(WorkerPool& preparation, ChartSources sources
       pinStartupCells_(pinStartupCells),
       cacheBytes_(decodedChartBudget(cacheMiB)),
       resources_(sources.resources),
+      safety_{sources.portrayal.safety_depth, sources.portrayal.safety_contour, sources.portrayalRevision},
       worker_([this, &preparation, sources = std::move(sources)](std::stop_token stop) mutable {
           load(preparation, std::move(sources), stop);
       }) {}
@@ -78,8 +82,9 @@ void BackgroundLoader::requestViewport(NoaaViewport viewport) {
     if (viewport_ && viewport_->viewport == viewport) return;
     // Work for the previous view continues until this one settles. Then only
     // cells it no longer shows are cancelled.
-    viewport_ = {viewport, Clock::now()};
+    viewport_ = {viewport, Clock::now(), safety_.revision};
     viewportPending_ = true;
+    if (activity_ == Activity::background) viewportStop_.request_stop();
     changed_.notify_all();
 }
 
@@ -87,10 +92,11 @@ void BackgroundLoader::requestSafety(std::optional<double> depth, std::optional<
                                      std::uint64_t revision) {
     if (!followViewport_) return;
     const std::lock_guard lock(mutex_);
+    if (revision <= safety_.revision) return;
     safety_ = {depth, contour, revision};
     viewportStop_.request_stop();
     if (viewport_) {
-        viewport_->requested = Clock::now();
+        viewport_ = {viewport_->viewport, Clock::now(), revision};
         viewportPending_ = true;
     }
     changed_.notify_all();
@@ -104,9 +110,10 @@ void BackgroundLoader::protectDisplayedCharts(std::span<const ActiveChart> chart
     }
 }
 
-void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, CellCancellation* cells,
+void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, CellCancellation& cells,
                              const std::vector<std::string>& unavailable, std::span<const ChartInventoryCell> local,
-                             bool includeNoaa) {
+                             bool includeNoaa, std::span<const std::string> pending, std::size_t activeSlots,
+                             const std::function<bool(const std::string&, const NoaaViewport&)>& resident) {
     std::unique_lock lock(mutex_);
     std::optional<ViewRequest> examined;
     while (changed_.wait(lock, done, [&] { return viewportPending_ && viewport_ != examined; })) {
@@ -116,23 +123,34 @@ void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, 
         }
         if (done.stop_requested()) return;
         examined = next;
-        if (!cells) {
-            // Prefetch yields to the new view.
-            viewportStop_.request_stop();
-            return;
-        }
         lock.unlock();
         std::optional<NoaaViewSelection> selection;
         try {
             selection = chartCellsForViewportAndNearby(next.viewport, local, sources.cacheDirectory, includeNoaa,
                                                        false, sources.offline, done, 0, {}, unavailable);
-            cells->keepOnly(selection->visible);
         } catch (const std::exception&) {
             // The main loop reports selection errors when it handles this view.
         }
         lock.lock();
         // Show the new view's charts at once, without waiting for this batch.
-        if (selection && *viewport_ == next) stageDesired(next.viewport, *selection);
+        if (selection && *viewport_ == next) {
+            stageDesired(next.viewport, *selection);
+            auto visible = std::move(selection->visible);
+            for (const auto& cell : pinned_) {
+                if (std::ranges::find(visible, cell) == visible.end()) visible.push_back(cell);
+            }
+            cells.keepOnly(visible);
+            const auto ready = [&](const std::string& cell) { return resident(cell, next.viewport); };
+            const auto& loading = sources.meshRequest.viewport;
+            const auto& required = next.viewport.meshViewport;
+            const bool leavesPage = loading && required &&
+                !chartMeshCovers(required->required, ChartMeshPage{loading->preferred}, required->required);
+            if ((leavesPage && !std::ranges::all_of(visible, ready)) ||
+                restartChartBatch(pending, visible, activeSlots, ready)) {
+                viewportStop_.request_stop();
+                return;
+            }
+        }
     }
 }
 
@@ -197,11 +215,22 @@ std::optional<LoadUpdate> BackgroundLoader::take() {
 void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::stop_token stop) {
     ChartLoader loader(preparation);
     ResidentChartCache resident(cacheBytes_);
-    struct ResidentVersion {
+    struct ResidentChart {
         std::string fingerprint;
-        std::uint64_t portrayalRevision{};
+        Bounds bounds;
+        std::optional<ChartMeshPage> page;
+        std::uint64_t portrayalRevision;
     };
-    std::unordered_map<std::string, ResidentVersion> residentVersions;
+    std::unordered_map<std::string, ResidentChart> residentCharts;
+    if (followViewport_) sources.meshRequest.residentLimit = cacheBytes_;
+    const auto covers = [](const ResidentChart& chart, const NoaaViewport& view) {
+        return !view.meshViewport || chartMeshCovers(chart.bounds, chart.page, view.meshViewport->required);
+    };
+    const auto current = [&](const std::string& cell, const NoaaViewport& view) {
+        const auto found = residentCharts.find(cell);
+        return found != residentCharts.end() && found->second.portrayalRevision == sources.portrayalRevision &&
+            covers(found->second, view);
+    };
     sources.refreshStatus = [this](std::string key, RefreshStatus status) {
         publish([&](LoadUpdate& update) { update.refresh.insert_or_assign(std::move(key), std::move(status)); });
     };
@@ -218,6 +247,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
     }
     std::uint64_t memoryGeneration{};
     std::unordered_set<std::string> resourceLimited;
+    std::unordered_set<std::string> supersededPages;
     // Only the loading thread owns the cache. The mutex synchronizes it with
     // the latest desired generation and the UI's pending updates.
     const auto syncResidency = [&] {
@@ -228,16 +258,25 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         resourceLimited.clear();
     };
     const auto retire = [&](LoadUpdate& update, const std::string& cell) {
-        residentVersions.erase(cell);
+        residentCharts.erase(cell);
         const auto removed = std::erase_if(update.charts, [&](const auto& entry) { return entry.id() == cell; });
         if (removed != 0 || std::ranges::find(update.retiredCells, cell) == update.retiredCells.end()) {
             update.retiredCells.push_back(cell);
         }
     };
-    const auto evictOptional = [&] {
+    const auto evictOptional = [&](bool stalePages = false) {
         const std::lock_guard lock(mutex_);
         syncResidency();
         auto retired = resident.evictOffscreen(displayedCharts_);
+        if (stalePages && viewport_ && viewport_->viewport.meshViewport) {
+            // Free the obsolete page's charge only after its replacement
+            // failed admission. Both pages need not fit at the same time.
+            for (const auto& cell : resourceLimited) {
+                const auto found = residentCharts.find(cell);
+                if (found != residentCharts.end() && !covers(found->second, viewport_->viewport) &&
+                    resident.retire(cell)) retired.push_back(cell);
+            }
+        }
         if (retired.empty()) return false;
         if (sources.resources) sources.resources->recordEvictions(retired.size());
         if (stage([&](LoadUpdate& update) {
@@ -247,12 +286,10 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
     };
     sources.resourceLimited = [&](std::string_view cell, std::string_view reason) {
         const std::lock_guard lock(mutex_);
+        if (followViewport_ && sources.portrayalRevision != safety_.revision) return;
         syncResidency();
         const std::string id(cell);
-        if (followViewport_ && sources.portrayalRevision != safety_.revision) return;
-        const auto existing = residentVersions.find(id);
-        if ((existing != residentVersions.end() &&
-             existing->second.portrayalRevision == sources.portrayalRevision) ||
+        if ((viewport_ ? current(id, viewport_->viewport) : resident.contains(id)) ||
             !resourceLimited.insert(id).second) return;
         if (stage([&](LoadUpdate& update) {
             update.resourceLimitedCells.emplace_back(id, generation_);
@@ -263,12 +300,20 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         std::unique_lock lock(mutex_);
         if (!changed_.wait(lock, token, [&] { return !updates_ || updates_->charts.size() < pendingChartLimit; }) ||
             token.stop_requested()) return;
+        if (followViewport_ && chart.portrayalRevision != safety_.revision) return;
         syncResidency();
         const auto id = chart.id();
-        const auto prior = residentVersions.find(id);
-        if (followViewport_ && (chart.portrayalRevision != safety_.revision ||
-            (prior != residentVersions.end() && prior->second.fingerprint == chart.encSource.fingerprint &&
-             prior->second.portrayalRevision == chart.portrayalRevision))) {
+        if (chart.meshPage && viewport_ && viewport_->viewport.meshViewport &&
+            !chartMeshCovers(chart.bounds, chart.meshPage, viewport_->viewport.meshViewport->required)) {
+            // The latest view still needs this cell. Do not classify an old
+            // page as a download failure and defer the replacement.
+            supersededPages.insert(id);
+            return;
+        }
+        const auto prior = residentCharts.find(id);
+        if (followViewport_ && prior != residentCharts.end() && prior->second.fingerprint == chart.encSource.fingerprint &&
+            prior->second.portrayalRevision == chart.portrayalRevision &&
+            (!prior->second.page || prior->second.page == chart.meshPage)) {
             return;
         }
         const bool replacing = resident.contains(id);
@@ -290,7 +335,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
                     std::erase_if(update.charts, [&](const auto& entry) { return entry.id() == id; });
                     update.retiredCells.push_back(id);
                 }
-                residentVersions[id] = {chart.encSource.fingerprint, chart.portrayalRevision};
+                residentCharts[id] = {chart.encSource.fingerprint, chart.bounds, chart.meshPage, chart.portrayalRevision};
                 resourceLimited.erase(id);
                 update.resourceLimits.erase(id);
                 std::erase_if(update.resourceLimitedCells, [&](const auto& entry) { return entry.first == id; });
@@ -345,7 +390,8 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
     try {
         if (followViewport_ && !sources.localInputs.empty()) {
             publish([](LoadUpdate& update) { update.progress = LoadProgress{0, 0, "Finding local ENC cells"}; });
-            inventory = discoverLocalChartInventory(sources.localInputs, sources.cacheDirectory, stop);
+            inventory = discoverLocalChartInventory(sources.localInputs, sources.cacheDirectory, stop,
+                                                    sources.resources.get());
             sources.localInputs.clear();
             if (const auto home = inventory.projectedBounds(); home.valid()) {
                 publish([&](LoadUpdate& update) { update.inventoryBounds = home; });
@@ -366,16 +412,45 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         activity_ = Activity::idle;
         // An explicit cell that did not load is reported now; later views
         // neither wait for it nor retry it.
-        std::erase_if(pinned_, [&](const std::string& cell) { return !resident.contains(cell); });
+        std::erase_if(pinned_, [&](const std::string& cell) {
+            return !resident.contains(cell) && !resourceLimited.contains(cell);
+        });
     }
-    finish(std::move(initialError));
+    bool awaitingInventory = inventory.cells.empty() && !inventory.deferred.empty() &&
+        !includeNoaa && initialError.empty();
+    if (!awaitingInventory) finish(std::move(initialError));
     if (!followViewport_) return;
 
     sources.area.reset();
     sources.localInputs.clear();
     sources.refresh = false;
     std::unordered_map<std::string, const ChartInventoryCell*> localById;
-    for (const auto& cell : inventory.cells) localById.emplace(cell.id(), &cell);
+    const auto indexLocal = [&] {
+        sources.localCells.clear();
+        localById.clear();
+        for (const auto& cell : inventory.cells) localById.emplace(cell.id(), &cell);
+    };
+    indexLocal();
+    const auto retryInventory = [&](std::stop_token token) {
+        try {
+            const auto result = retryLocalChartInventory(inventory, sources.cacheDirectory, token,
+                                                         sources.resources.get());
+            if (result == InventoryRetry::added) {
+                indexLocal();
+                if (const auto home = inventory.projectedBounds(); home.valid()) {
+                    publish([&](LoadUpdate& update) { update.inventoryBounds = home; });
+                }
+                if (std::exchange(awaitingInventory, false)) finish({});
+            } else if (result == InventoryRetry::failed) {
+                awaitingInventory = false;
+                finish("A local ENC source could not be indexed.\n" + inventory.errors.back());
+            }
+            return result;
+        } catch (const std::exception& failure) {
+            if (!token.stop_requested()) finish(failure.what());
+            return InventoryRetry::deferred;
+        }
+    };
     const auto select = [&](const NoaaViewport& viewport, bool checkRefresh, std::stop_token token, NoaaMotion motion,
                             const std::vector<std::string>& unavailable) {
         const auto selectCells = [&](bool refresh) {
@@ -408,22 +483,16 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         return cells;
     };
     // The view's charts that still need loading.
-    const auto currentPortrayal = [&](const std::string& cell) {
-        const auto residentVersion = residentVersions.find(cell);
-        return residentVersion != residentVersions.end() &&
-               residentVersion->second.portrayalRevision == sources.portrayalRevision;
-    };
-    const auto missing = [&](const NoaaViewSelection& selection) {
+    const auto missing = [&](const NoaaViewSelection& selection, const NoaaViewport& view) {
         std::vector<std::string> cells;
         for (const auto& cell : selection.visible) {
             const auto archive = sources.cacheDirectory / "noaa" / (cell + ".zip");
-            if (!currentPortrayal(cell) || (!sources.offline && !localById.contains(cell) &&
+            if (!current(cell, view) || (!sources.offline && !localById.contains(cell) &&
                 readRefreshStatus(archive).due(sources.cellRefresh, refreshNow()))) cells.push_back(cell);
         }
         for (const auto& cell : pinned_) {
-            if (resident.contains(cell) && !currentPortrayal(cell) && std::ranges::find(cells, cell) == cells.end()) {
-                cells.push_back(cell);
-            }
+            if (!current(cell, view) && !retryAfter.contains(cell) &&
+                std::ranges::find(cells, cell) == cells.end()) cells.push_back(cell);
         }
         return cells;
     };
@@ -436,7 +505,30 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         }
     };
     std::unique_lock lock(mutex_);
-    while (changed_.wait(lock, stop, [&] { return viewportPending_; })) {
+    auto retryInventoryAt = Clock::now();
+    while (!stop.stop_requested()) {
+        if (!viewportPending_) {
+            if (inventory.deferred.empty()) {
+                changed_.wait(lock, stop, [&] { return viewportPending_; });
+                continue;
+            }
+            if (changed_.wait_until(lock, stop, retryInventoryAt, [&] { return viewportPending_; }) ||
+                stop.stop_requested()) continue;
+
+            // Run one idle retry at a time so a pending view takes priority.
+            activity_ = Activity::background;
+            viewportStop_ = std::stop_source{};
+            const std::stop_callback cancel(stop, [source = viewportStop_]() mutable { source.request_stop(); });
+            const auto token = viewportStop_.get_token();
+            lock.unlock();
+            const auto retried = retryInventory(token);
+            lock.lock();
+            activity_ = Activity::idle;
+            retryInventoryAt = Clock::now();
+            if (retried == InventoryRetry::deferred) retryInventoryAt += inventoryRetryDelay;
+            if (retried == InventoryRetry::added && viewport_) viewportPending_ = true;
+            continue;
+        }
         const auto view = *viewport_;
         if (changed_.wait_until(lock, stop, view.requested + selectionSettle, [&] { return *viewport_ != view; })) {
             continue;
@@ -447,6 +539,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             sources.portrayal.safety_depth = safety_.depth;
             sources.portrayal.safety_contour = safety_.contour;
             retryAfter.clear();
+            warmed.clear();
         }
         lock.unlock();
 
@@ -477,12 +570,13 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         try {
             // Cells that failed recently are left out, so other charts cover their area.
             selection = select(view.viewport, true, stop, motion, unavailable());
-            needed = missing(*selection);
+            needed = missing(*selection, view.viewport);
         } catch (const std::exception& failure) {
             if (stop.stop_requested()) return;
             error = failure.what();
         }
         assign(needed);
+        sources.meshRequest.viewport = view.viewport.meshViewport;
         const bool needsNetwork = !sources.offline && std::ranges::any_of(sources.noaaCells, [&](const auto& cell) {
             std::error_code ignored;
             const auto archive = sources.cacheDirectory / "noaa" / (cell + ".zip");
@@ -515,11 +609,13 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         }
         bool retriedResources = false;
         for (int round = 0;; ++round) {
+            supersededPages.clear();
             CellCancellation cancelled(needed);
             if (selection && !needed.empty()) {
                 const auto skipped = unavailable();
                 const std::jthread monitor([&](std::stop_token done) {
-                    watch(done, sources, &cancelled, skipped, inventory.cells, includeNoaa);
+                    watch(done, sources, cancelled, skipped, inventory.cells, includeNoaa,
+                          needed, preparation.snapshot().concurrency, current);
                 });
                 try {
                     loadBatch(token, &cancelled);
@@ -530,9 +626,11 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             if (token.stop_requested()) break;
             if (sources.resources && !retriedResources && !resourceLimited.empty()) {
                 const auto before = sources.resources->snapshot().releaseSequence;
-                if (evictOptional()) {
+                if (evictOptional(true)) {
                     static_cast<void>(sources.resources->waitForRelease(before, token, networkSettle));
-                    std::erase_if(needed, [&](const auto& cell) { return currentPortrayal(cell) || cancelled.cancelled(cell); });
+                    std::erase_if(needed, [&](const auto& cell) {
+                        return current(cell, view.viewport) || cancelled.cancelled(cell);
+                    });
                     if (!needed.empty() && !token.stop_requested()) {
                         retriedResources = true;
                         assign(needed);
@@ -544,7 +642,8 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             const auto retry = Clock::now() + std::chrono::seconds(5);
             std::vector<std::string> failed;
             for (const auto& cell : needed) {
-                if (!resident.contains(cell) && !cancelled.cancelled(cell) && !resourceLimited.contains(cell)) {
+                if (!current(cell, view.viewport) && !cancelled.cancelled(cell) && !resourceLimited.contains(cell) &&
+                    !supersededPages.contains(cell)) {
                     retryAfter.insert_or_assign(cell, retry);
                     failed.push_back(cell);
                 }
@@ -568,7 +667,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
                 if (!token.stop_requested()) error = failure.what();
                 break;
             }
-            needed = missing(*selection);
+            needed = missing(*selection, view.viewport);
             assign(needed);
             {
                 const std::lock_guard guard(mutex_);
@@ -587,7 +686,10 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             if (canPrefetch()) {
                 const auto predictions = std::span{nearby}.first(std::min(decodedPrefetchCells, nearby.size()));
                 for (const auto& cell : predictions) {
-                    if (!currentPortrayal(cell)) decodeNearby.push_back(cell);
+                    const auto found = residentCharts.find(cell);
+                    if (found == residentCharts.end() || found->second.portrayalRevision != sources.portrayalRevision) {
+                        decodeNearby.push_back(cell);
+                    }
                 }
             }
             if (!canPrefetch()) nearby.clear();
@@ -603,11 +705,10 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             lock.unlock();
             finish(std::move(error));
             if (!nearby.empty()) {
-                const std::jthread monitor([&](std::stop_token done) {
-                    watch(done, sources, nullptr, {}, inventory.cells, includeNoaa);
-                });
                 try {
                     assign(decodeNearby);
+                    // A nearby cell is not needed in the current page.
+                    sources.meshRequest.viewport.reset();
                     loader.prefetchLocal(sources, sources.localCells, [&](Chart chart) {
                         admit(std::move(chart), token);
                     }, token);

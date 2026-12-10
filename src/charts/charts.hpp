@@ -11,6 +11,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -23,6 +24,13 @@ namespace chart {
 
 class WorkerPool;
 class ResourceManager;
+
+struct ChartMeshRequest {
+    std::optional<ChartPageRequest> viewport;
+    std::size_t residentLimit{std::numeric_limits<std::size_t>::max()};
+    bool metadataOnly{};
+    bool verifyFrames{};
+};
 
 struct ChartSources {
     std::filesystem::path cacheDirectory;
@@ -40,8 +48,9 @@ struct ChartSources {
     // The view `area` was taken from: limits its usage band and loads its
     // cells from the middle of the screen outward.
     std::optional<NoaaViewport> areaView;
+    ChartMeshRequest meshRequest;
     NativePortrayalOptions portrayal;
-    std::uint64_t portrayalRevision{}; // Session-local safety setting revision.
+    std::uint64_t portrayalRevision{};
     std::filesystem::path catalogue;
     std::filesystem::path featureDatabase;
     bool allowBasicPortrayal{true};

@@ -51,9 +51,14 @@ struct Bounds {
     [[nodiscard]] bool intersects(Bounds other) const {
         return west <= other.east && east >= other.west && south <= other.north && north >= other.south;
     }
+    [[nodiscard]] bool contains(Bounds other) const {
+        return west <= other.west && other.east <= east && south <= other.south && other.north <= north;
+    }
     [[nodiscard]] Point center() const {
         return {(west + east) * 0.5, (south + north) * 0.5};
     }
+
+    bool operator==(const Bounds&) const = default;
 };
 
 constexpr double worldWidth = 40075016.68557849;
@@ -222,8 +227,29 @@ struct PortrayalRejections {
     std::uint32_t category{};
 };
 
+// A prepared mesh page retains every tile intersecting this projected region.
+// The complete cell bounds, source identity and feature index are unchanged.
+struct ChartMeshPage {
+    Bounds region;
+    bool hasCoverageTiles{};
+
+    bool operator==(const ChartMeshPage&) const = default;
+};
+
+struct ChartPageRequest {
+    Bounds required; // View and the renderer's chart-symbol margin.
+    Bounds preferred; // Extra space to reuse the same page on small pans.
+
+    bool operator==(const ChartPageRequest&) const = default;
+};
+
 class ResourceReservation;
 class DatasetGeneration;
+
+struct ChartGeometryCounts {
+    std::size_t tiles{};
+    std::size_t triangles{};
+};
 
 struct Chart {
     std::string name;
@@ -237,6 +263,8 @@ struct Chart {
     std::string inventoryId{};
     std::shared_ptr<ResourceReservation> managedMemory{};
     std::shared_ptr<const DatasetGeneration> generation{};
+    std::optional<ChartMeshPage> meshPage{};
+    std::optional<ChartGeometryCounts> geometryCounts{}; // Metadata-only cache reads.
     std::uint64_t portrayalRevision{};
 
     [[nodiscard]] const std::string& id() const { return inventoryId.empty() ? name : inventoryId; }

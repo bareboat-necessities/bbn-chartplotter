@@ -3,8 +3,11 @@
 */
 
 #include "enc/feature_model_gdal.hpp"
+#include "enc/feature_model_codec.hpp"
 #include "enc/s57_crosswalk.hpp"
+#include "enc/s57_slices.hpp"
 #include "portrayal/scene.hpp"
+#include "util/cache_file.hpp"
 #include "util/gdal_registration.hpp"
 
 #include <cpl_conv.h>
@@ -14,6 +17,7 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <fstream>
 #include <iomanip>
 #include <limits>
 #include <ranges>
@@ -355,8 +359,9 @@ DatasetMetadata readMetadata(GDALDataset& dataset, const std::filesystem::path& 
     return metadata;
 }
 
-void readLayer(ChartDataset& result, OGRLayer& layer, std::stop_token stop) {
-    const auto standard = result.metadata.standard;
+template<class Consume>
+void readLayer(DatasetMetadata& metadata, OGRLayer& layer, std::stop_token stop, const Consume& consume) {
+    const auto standard = metadata.standard;
     const std::string_view name = layer.GetName();
     if (name == "DSID") return;
     const auto kind = recordKind(name, standard);
@@ -402,7 +407,7 @@ void readLayer(ChartDataset& result, OGRLayer& layer, std::stop_token stop) {
                 if (scale <= 0) scale = scalar(featureAttribute(feature.attributes, "maximumDisplayScale"));
                 if (std::isfinite(scale) && scale > 0 && scale <= std::numeric_limits<unsigned>::max()) {
                     const auto candidate = static_cast<unsigned>(scale);
-                    auto& previous = result.metadata.compilationScale;
+                    auto& previous = metadata.compilationScale;
                     previous = previous ? std::min(previous, candidate) : candidate;
                 }
             }
@@ -425,10 +430,131 @@ void readLayer(ChartDataset& result, OGRLayer& layer, std::stop_token stop) {
                 }
             }
         }
-        result.features.push_back(std::move(feature));
+        consume(std::move(feature));
     }
     layer.ResetReading();
 }
+
+template<class Consume>
+DatasetMetadata readDatasetRecords(GDALDataset& input, const std::filesystem::path& path, EncStandard standard,
+                                   std::stop_token stop, const Consume& consume) {
+    struct UniformDatum {
+        std::string value;
+        bool mixed{};
+        void observe(const ChartFeature& record) {
+            if (mixed) return;
+            auto datum = valueText(record.attributes, "verticalDatum");
+            if (datum.empty()) return;
+            if (value.empty()) value = std::move(datum);
+            else if (value != datum) {
+                mixed = true;
+                value.clear();
+            }
+        }
+    };
+    UniformDatum sounding;
+    UniformDatum elevation;
+    auto metadata = readMetadata(input, path, standard);
+    for (int index{}; index < input.GetLayerCount(); ++index) {
+        if (stop.stop_requested()) throw std::runtime_error("ENC ingestion canceled");
+        if (auto* layer = input.GetLayer(index)) {
+            readLayer(metadata, *layer, stop, [&](ChartFeature record) {
+                if (standard == EncStandard::s101) {
+                    if (record.type == "SoundingDatum") sounding.observe(record);
+                    if (record.type == "VerticalDatumOfData") elevation.observe(record);
+                }
+                consume(std::move(record));
+            });
+        }
+    }
+    if (standard == EncStandard::s101) {
+        metadata.depthDatum = std::move(sounding.value);
+        metadata.elevationDatum = std::move(elevation.value);
+    }
+    return metadata;
+}
+
+class NormalizedSpool {
+public:
+    explicit NormalizedSpool(const std::filesystem::path& workspace) : file_(workspace / "records") {}
+
+    template<class Read>
+    DatasetMetadata write(const Read& read) {
+        std::ofstream output(file_.path(), std::ios::binary);
+        output.exceptions(std::ios::badbit | std::ios::failbit);
+        auto metadata = read([&](const ChartFeature& record) {
+            using namespace feature_model_codec;
+            ModelWriter writer;
+            writer.byte(static_cast<std::uint8_t>(record.kind));
+            writer.string(record.sourceId);
+            writer.string(record.sourceType);
+            writer.string(record.type);
+            writer.string(record.conversion);
+            writeFeatureModel(writer, record);
+            writer.list(record.links, [&](const FeatureLink& link) {
+                writer.byte(static_cast<std::uint8_t>(link.kind));
+                writer.string(link.targetLayer);
+                writer.string(link.targetId);
+                writer.string(link.association);
+                writer.string(link.role);
+            });
+            writer.bytes(record.geometry);
+            const auto payload = std::move(writer).take();
+            const auto length = static_cast<std::uint64_t>(payload.size());
+            output.write(reinterpret_cast<const char*>(&length), sizeof(length));
+            output.write(reinterpret_cast<const char*>(payload.data()), payload.size());
+            largestRecord_ = std::max(largestRecord_, length);
+            ++count_;
+        });
+        output.close();
+        return metadata;
+    }
+
+    void read(const ChartRecordConsumer& consume, std::stop_token stop) const {
+        std::ifstream input(file_.path(), std::ios::binary);
+        if (!input) throw std::runtime_error("Cannot open the normalized ENC record file");
+        using namespace feature_model_codec;
+        Bytes payload;
+        const auto kind = [](ModelReader& reader) {
+            const auto value = reader.byte();
+            if (value > static_cast<std::uint8_t>(RecordKind::spatial)) invalidModel();
+            return static_cast<RecordKind>(value);
+        };
+        for (std::size_t index = 0; index < count_; ++index) {
+            if (stop.stop_requested()) throw std::runtime_error("ENC record replay canceled");
+            std::uint64_t length{};
+            if (!input.read(reinterpret_cast<char*>(&length), sizeof(length)) || length > largestRecord_) {
+                throw std::runtime_error("Invalid normalized ENC record length");
+            }
+            payload.resize(static_cast<std::size_t>(length));
+            if (!input.read(reinterpret_cast<char*>(payload.data()), payload.size())) {
+                throw std::runtime_error("Truncated normalized ENC record");
+            }
+            ModelReader reader(payload);
+            ChartFeature record;
+            record.kind = kind(reader);
+            record.sourceId = reader.string();
+            record.sourceType = reader.string();
+            record.type = reader.string();
+            record.conversion = reader.string();
+            readFeatureModel(reader, record);
+            record.links = reader.list([&] {
+                return FeatureLink{kind(reader), reader.string(), reader.string(), reader.string(), reader.string()};
+            });
+            record.geometry = reader.bytes();
+            reader.finish();
+            consume(record);
+        }
+        if (input.peek() != std::char_traits<char>::eof()) {
+            throw std::runtime_error("Unexpected data after the normalized ENC records");
+        }
+    }
+
+private:
+    StagedFile file_;
+    std::uint64_t largestRecord_{};
+    std::size_t count_{};
+};
 
 OGRFieldType gdalType(const AttributeValue& value, bool numericListsAsString) {
     return std::visit([&]<typename T>(const T&) {
@@ -541,26 +667,9 @@ GdalChart openChartDataset(const std::filesystem::path& path, EncStandard standa
 ChartDataset readChartDataset(GDALDataset& input, const std::filesystem::path& path, EncStandard standard,
                               std::stop_token stop) {
     ChartDataset dataset;
-    dataset.metadata = readMetadata(input, path, standard);
-    for (int index{}; index < input.GetLayerCount(); ++index) {
-        if (stop.stop_requested()) throw std::runtime_error("ENC ingestion canceled");
-        if (auto* layer = input.GetLayer(index)) readLayer(dataset, *layer, stop);
-    }
-    if (standard == EncStandard::s101) {
-        const auto uniformDatum = [&](std::string_view type) -> std::string {
-            std::string datum;
-            for (const auto& feature : dataset.features) {
-                if (feature.type != type) continue;
-                auto encoded = valueText(feature.attributes, "verticalDatum");
-                if (encoded.empty()) continue;
-                if (datum.empty()) datum = std::move(encoded);
-                else if (datum != encoded) return {};
-            }
-            return datum;
-        };
-        dataset.metadata.depthDatum = uniformDatum("SoundingDatum");
-        dataset.metadata.elevationDatum = uniformDatum("VerticalDatumOfData");
-    }
+    dataset.metadata = readDatasetRecords(input, path, standard, stop, [&](ChartFeature record) {
+        dataset.features.push_back(std::move(record));
+    });
     return dataset;
 }
 
@@ -568,6 +677,51 @@ ChartDataset readChartDataset(const std::filesystem::path& path, std::stop_token
     const auto standard = isS101Cell(path) ? EncStandard::s101 : EncStandard::s57;
     auto input = openChartDataset(path, standard);
     return readChartDataset(*input, path, standard, stop);
+}
+
+ChartRecordSource spoolChartDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,
+                                   std::stop_token stop) {
+    if (stop.stop_requested()) throw std::runtime_error("ENC ingestion canceled");
+    const auto standard = isS101Cell(path) ? EncStandard::s101 : EncStandard::s57;
+    auto input = openChartDataset(path, standard);
+    auto spool = std::make_shared<NormalizedSpool>(workspace);
+    auto metadata = spool->write([&](const auto& append) {
+        return readDatasetRecords(*input, path, standard, stop, append);
+    });
+    return {std::move(metadata), [spool = std::move(spool), stop](const ChartRecordConsumer& consume) {
+        spool->read(consume, stop);
+    }};
+}
+
+ChartRecordSource spoolS57ChartDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,
+                                      std::size_t workingBytes, std::stop_token stop) {
+    registerGdalDrivers();
+    auto spool = std::make_shared<NormalizedSpool>(workspace);
+    auto metadata = spool->write([&](const auto& append) {
+        std::optional<DatasetMetadata> metadata;
+        visitS57Slices(path, workspace, workingBytes, stop,
+                       [&](const auto& slice, const S57SliceSelection& selected) {
+            auto input = openChartDataset(slice, EncStandard::s57);
+            auto fields = readDatasetRecords(*input, slice, EncStandard::s57, stop, [&](const ChartFeature& record) {
+                const auto id = featureAttribute(record.sourceAttributes, "RCID");
+                if (!id) throw std::runtime_error("Missing S-57 record ID");
+                auto kind = 100U;
+                if (record.kind == RecordKind::spatial) {
+                    kind = static_cast<unsigned>(scalar(featureAttribute(record.sourceAttributes, "RCNM")));
+                }
+                if (selected(kind, static_cast<std::uint32_t>(scalar(id)))) append(record);
+            });
+            if (!metadata) metadata.emplace(std::move(fields));
+            else if (metadata->edition != fields.edition || metadata->update != fields.update) {
+                throw std::runtime_error("Inconsistent update sequence between S-57 preparation slices");
+            }
+        });
+        if (!metadata) throw std::runtime_error("No metadata returned by S-57 preparation");
+        return std::move(*metadata);
+    });
+    return {std::move(metadata), [spool = std::move(spool), stop](const ChartRecordConsumer& consume) {
+        spool->read(consume, stop);
+    }};
 }
 
 DatasetMetadata readChartMetadata(GDALDataset& dataset, const std::filesystem::path& path, EncStandard standard) {
@@ -578,7 +732,7 @@ std::string_view portrayalAcronym(const ChartFeature& feature, EncStandard stand
     return standard == EncStandard::s101 ? s101FeatureAcronym(feature.type) : std::string_view(feature.sourceType);
 }
 
-PortrayalRecord makePortrayalRecord(const ChartFeature& feature, EncStandard standard, GDALDataset& input) {
+PortrayalRecord makePortrayalRecord(const ChartFeature& feature, EncStandard standard, GDALDataset* input) {
     OGRGeometry* raw{};
     if (!feature.geometry.empty() &&
         OGRGeometryFactory::createFromWkb(feature.geometry.data(), nullptr, &raw, feature.geometry.size(),
@@ -591,7 +745,8 @@ PortrayalRecord makePortrayalRecord(const ChartFeature& feature, EncStandard sta
                                                    : std::vector<FeatureAttribute>{};
     const auto& fields = standard == EncStandard::s101 ? synthetic : feature.sourceAttributes;
     PortrayalRecord row(nullptr, OGRFeature::DestroyFeature);
-    if (const auto layer = input.GetLayerByName(feature.sourceType.c_str()); layer && standard == EncStandard::s57) {
+    auto* layer = input && standard == EncStandard::s57 ? input->GetLayerByName(feature.sourceType.c_str()) : nullptr;
+    if (layer) {
         row.reset(OGRFeature::CreateFeature(layer->GetLayerDefn()));
     } else {
         auto* definition = new OGRFeatureDefn(feature.sourceType.c_str());

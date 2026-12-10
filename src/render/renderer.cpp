@@ -49,7 +49,6 @@ constexpr auto waitForever = std::numeric_limits<std::uint64_t>::max();
 constexpr std::size_t framesInFlight = 2;
 constexpr VkDeviceSize mebibyte = 1024U * 1024;
 constexpr VkDeviceSize pageBytes = 2 * mebibyte;
-constexpr double symbolMargin = 96.0;
 constexpr double reliefBuoyGroundLimit = 4.0;
 constexpr double earthRadius = worldWidth / (2.0 * std::numbers::pi);
 constexpr VkFormat textureFormat = VK_FORMAT_R8G8B8A8_UNORM;
@@ -725,12 +724,13 @@ private:
     void createBuffer(Buffer& buffer, VkDeviceSize capacity, BufferPurpose purpose,
                       Priority priority = currentJobPriority()) const;
     [[nodiscard]] std::unique_ptr<Texture> createTexture(VkExtent2D extent, std::span<const std::uint8_t> rgba,
-                                                        const SymbolAtlas* symbols = nullptr) const;
+                                                        const SymbolAtlas* symbols = nullptr,
+                                                        Priority priority = currentJobPriority()) const;
     [[nodiscard]] std::optional<std::uint32_t> memoryType(std::uint32_t allowed,
                                                           VkMemoryPropertyFlags flags) const;
     void selectTiles(View view, int width, int height);
     void selectFlatTiles(const ViewFootprint& footprint, ViewBasis basis, Bounds screen);
-    [[nodiscard]] bool coveredByHigherChart(std::size_t chartIndex, Point anchor) const;
+    [[nodiscard]] bool coveredByHigherChart(std::size_t chartIndex, Point anchor, Bounds viewport) const;
     void inspectAnnotation(const Chart& chart, LayoutKind kind, Bounds bounds, VisibilityCause cause);
     void inspectScale(View view, int width, int height);
     void prepareGeometry(Frame& frame);
@@ -1745,7 +1745,7 @@ void Renderer::Impl::createBuffer(Buffer& target, VkDeviceSize capacity, BufferP
 }
 
 std::unique_ptr<Texture> Renderer::Impl::createTexture(VkExtent2D extent, std::span<const std::uint8_t> rgba,
-                                                       const SymbolAtlas* symbols) const {
+                                                       const SymbolAtlas* symbols, Priority priority) const {
     const auto limit = deviceProperties_.limits.maxImageDimension2D;
     if (extent.width == 0 || extent.height == 0 || extent.width > limit || extent.height > limit ||
         static_cast<std::size_t>(extent.width) > std::numeric_limits<std::size_t>::max() / 4 / extent.height ||
@@ -1774,7 +1774,7 @@ std::unique_ptr<Texture> Renderer::Impl::createTexture(VkExtent2D extent, std::s
     auto allocate = vkInfo<VkMemoryAllocateInfo>(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
     allocate.allocationSize = requirements.size;
     allocate.memoryTypeIndex = *type;
-    texture->reservation = reserveGpu(options_, ResourceKind::gpuTexture, requirements.size);
+    texture->reservation = reserveGpu(options_, ResourceKind::gpuTexture, requirements.size, priority);
     check(vkAllocateMemory(device_, &allocate, nullptr, &texture->memory), "Vulkan chart texture memory allocation");
     check(vkBindImageMemory(device_, texture->image, texture->memory, 0), "Vulkan chart texture memory binding");
 
@@ -1814,7 +1814,7 @@ std::unique_ptr<Texture> Renderer::Impl::createTexture(VkExtent2D extent, std::s
             colors[index] = index < symbols->palette.size() ? symbols->palette[index] : paletteToken(index);
         }
         colors[worldCoastlinePaletteIndex] = worldCoastlineColor(symbols->background);
-        createBuffer(texture->palette, sizeof(colors), BufferPurpose::uniform);
+        createBuffer(texture->palette, sizeof(colors), BufferPurpose::uniform, priority);
         if (!texture->palette.mapped) throw std::runtime_error("No host-visible memory for the Vulkan palette");
         std::memcpy(texture->palette.mapped, colors.data(), sizeof(colors));
         palette = {texture->palette.buffer, 0, sizeof(colors)};
@@ -1827,7 +1827,7 @@ std::unique_ptr<Texture> Renderer::Impl::createTexture(VkExtent2D extent, std::s
     }
     vkUpdateDescriptorSets(device_, symbols ? 2U : 1U, writes.data(), 0, nullptr);
 
-    createBuffer(texture->staging, rgba.size(), BufferPurpose::upload);
+    createBuffer(texture->staging, rgba.size(), BufferPurpose::upload, priority);
     std::memcpy(texture->staging.mapped, rgba.data(), rgba.size());
     return texture;
 }
@@ -2020,7 +2020,9 @@ void Renderer::Impl::prepareOverlays(Frame& frame) {
     }
     const SymbolAtlas unusedPalette;
     std::uint64_t written{};
-    for (const auto& draw : draws) {
+    // Admit safety-critical raster textures first. Their paint order remains unchanged.
+    for (auto it = draws.rbegin(); it != draws.rend(); ++it) {
+        const auto& draw = *it;
         const auto start = overlayVertexStart(frame, draw);
         if (!start) {
             limitedOverlays_.push_back(draw.id);
@@ -2037,7 +2039,8 @@ void Renderer::Impl::prepareOverlays(Frame& frame) {
         if (!draw.image || overlayTextures_.contains(draw.image.get())) continue;
         const auto& image = *draw.image;
         try {
-            auto texture = createTexture({image.width, image.height}, image.rgba, &unusedPalette);
+            const auto priority = draw.safetyCritical ? Priority::criticalOverlay : Priority::visibleChart;
+            auto texture = createTexture({image.width, image.height}, image.rgba, &unusedPalette, priority);
             overlayTextures_.emplace(draw.image.get(), std::move(texture));
         } catch (const GpuBudgetExceeded&) {
             limitedOverlays_.push_back(draw.id);
@@ -2191,9 +2194,10 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
     return terrainDraws + fillDraws + shorelineDraws;
 }
 
-bool Renderer::Impl::coveredByHigherChart(std::size_t chartIndex, Point anchor) const {
+bool Renderer::Impl::coveredByHigherChart(std::size_t chartIndex, Point anchor, Bounds viewport) const {
     for (auto i = active_.size(); i > chartIndex + 1; --i) {
         const auto& chart = *active_[i - 1]->chart;
+        if (!chartMeshCovers(chart.bounds, chart.meshPage, viewport)) continue;
         const auto shift = std::round((anchor.x - chart.bounds.center().x) / worldWidth) * worldWidth;
         const Point local{anchor.x - shift, anchor.y};
         if (chart.bounds.west <= local.x && local.x <= chart.bounds.east &&
@@ -2279,7 +2283,7 @@ void Renderer::Impl::selectFlatTiles(const ViewFootprint& footprint, ViewBasis b
     for (auto i : order) {
         const auto& candidate = candidates[i];
         if (!candidate.pixels.intersects(screen)) continue;
-        if (coveredByHigherChart(candidate.chartIndex, candidate.anchor)) {
+        if (coveredByHigherChart(candidate.chartIndex, candidate.anchor, footprint.bounds())) {
             ++visibilityReport_.coveredAnnotations;
             inspectAnnotation(*active_[candidate.chartIndex]->chart, candidate.kind, candidate.pixels,
                               VisibilityCause::coverage);
@@ -2315,7 +2319,7 @@ void Renderer::Impl::selectTiles(View view, int width, int height) {
     reliefAreaCount_ = 0;
     visibilityReport_ = {};
     visibilityFindings_.clear();
-    const ViewFootprint footprint(view, {static_cast<double>(width), static_cast<double>(height)}, symbolMargin);
+    const ViewFootprint footprint(view, {static_cast<double>(width), static_cast<double>(height)}, chartSymbolMarginPixels);
     if (display_.shows(ChartLayer::coastline)) {
         const std::array base{&coastline_};
         forEachVisibleTile(base, footprint, [&](std::size_t, const Tile& tile, double shift) {
@@ -2383,7 +2387,7 @@ void Renderer::Impl::selectTiles(View view, int width, int height) {
     ScreenLayout layout(screen, chartLayoutObstacles_);
     for (const auto& annotation : annotations) {
         const auto kind = annotation.kind == ReliefKind::geographicLabel ? LayoutKind::name : LayoutKind::symbol;
-        if (coveredByHigherChart(annotation.chartIndex, annotation.anchor)) {
+        if (coveredByHigherChart(annotation.chartIndex, annotation.anchor, footprint.bounds())) {
             ++visibilityReport_.coveredAnnotations;
             inspectAnnotation(*annotation.chart, kind, annotation.pixels, VisibilityCause::coverage);
             continue;
@@ -2495,7 +2499,7 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
         const auto& chart = *frame.charts[index];
         if (!chart.generation) continue;
         const auto& tile = *draw.tile;
-        const ViewFootprint nearProbe(probeView, {0, 0}, tolerance + symbolMargin +
+        const ViewFootprint nearProbe(probeView, {0, 0}, tolerance + chartSymbolMarginPixels +
             std::max(std::abs(draw.layoutOffset.x), std::abs(draw.layoutOffset.y)));
         if (!nearProbe.intersects(tile.bounds, draw.shift)) continue;
         const auto origin = Point{tile.origin.x + draw.shift, tile.origin.y};

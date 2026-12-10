@@ -6,6 +6,7 @@
 
 #include "core/chart.hpp"
 #include "enc/native_portrayal_options.hpp"
+#include "enc/tile_spool.hpp"
 #include "portrayal/palette.hpp"
 #include "portrayal/portrayal_settings.hpp"
 
@@ -19,6 +20,7 @@
 namespace chart {
 
 struct ChartDataset;
+struct ChartRecordSource;
 
 // Download the pinned IHO catalogue if it is missing, then build its compiled
 // rules and every palette's atlas in the cache. Later runs then need no
@@ -47,6 +49,10 @@ public:
     Chart compile(const std::filesystem::path& base, const PortrayalSettings& settings,
                   std::stop_token stop, const NativePortrayalOptions& portrayal,
                   const ChartDataset* ingested = nullptr) const;
+    Chart compileStreamed(const std::filesystem::path& base, const PortrayalSettings& settings,
+                          std::stop_token stop, const NativePortrayalOptions& portrayal,
+                          const ChartRecordSource& records, const std::filesystem::path& stagingDirectory,
+                          const TileSink& sink) const;
     [[nodiscard]] std::shared_ptr<const SymbolAtlas> atlas() const;
     [[nodiscard]] std::string_view layoutDigest() const;
 

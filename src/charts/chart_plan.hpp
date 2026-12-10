@@ -106,6 +106,7 @@ struct DesiredCharts {
     // Coverage the selection could not supply: offline cache misses or failures.
     std::vector<std::string> unavailable;
     bool truncated{};
+    std::optional<Bounds> meshViewport;
 };
 
 [[nodiscard]] DesiredCharts desiredCharts(std::uint64_t generation, const NoaaViewport& viewport,
@@ -178,6 +179,9 @@ private:
 // Residency
 
 [[nodiscard]] std::size_t residentBytes(const Chart& chart);
+// True when all geometry in the chart's intersection with the requested
+// viewport is resident. Compare every visible copy in wrapped world space.
+[[nodiscard]] bool chartMeshCovers(Bounds chartBounds, const std::optional<ChartMeshPage>& page, Bounds viewport);
 
 // Which decoded charts stay in memory. Pinned inputs stay resident. Remaining
 // space goes to the current view in selection order, predicted pan/zoom cells,
@@ -188,6 +192,8 @@ public:
 
     void pin(const std::string& cell);
     void add(const std::string& cell, std::size_t bytes);
+    // Drop a superseded viewport page before a pressure retry.
+    bool retire(const std::string& cell);
     [[nodiscard]] bool contains(const std::string& cell) const { return entries_.contains(cell); }
     void show(const std::vector<std::string>& cells, std::span<const std::string> predicted = {});
     // Replacing the same view's selection preserves its fallback candidates.
@@ -239,6 +245,7 @@ public:
         return tile.maxMetersPerPixel == 0 || view_.metersPerPixel <= tile.maxMetersPerPixel;
     }
     [[nodiscard]] const View& view() const { return view_; }
+    [[nodiscard]] const Bounds& bounds() const { return footprint_; }
 
 private:
     View view_;
@@ -257,7 +264,7 @@ void forEachVisibleTile(std::span<const ChartTiles* const> charts, const ViewFoo
     for (std::size_t index = 0; index < charts.size(); ++index) {
         const auto& entry = *charts[index];
         const auto& bounds = entry.chart->bounds;
-        if (!bounds.valid()) continue;
+        if (!bounds.valid() || !chartMeshCovers(bounds, entry.chart->meshPage, footprint.bounds())) continue;
         for (const double shift : footprint.shifts(bounds)) {
             if (!footprint.intersects(bounds, shift)) continue;
             for (const auto* tile : entry.tiles) {

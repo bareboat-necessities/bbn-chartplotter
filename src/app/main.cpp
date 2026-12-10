@@ -188,7 +188,7 @@ constexpr std::string_view usage =
     "\nNative portrayal options\n"
     "  --palette day|dusk|night  Initial palette (default day)\n"
     "  --safety-depth M --safety-contour M --shallow-contour M --deep-contour M\n"
-    "  F7 edits the safety contour and F8 edits the safety depth in the viewer (metres).\n"
+    "  In the native viewer, F7 edits safety contour and F8 edits safety depth (metres).\n"
     "  --depth-shades 2|4 --shallow-pattern on|off --contour-labels on|off\n"
     "  --symbols traditional|simplified (default traditional)\n"
     "  --boundaries symbolized|plain\n"
@@ -946,6 +946,11 @@ struct ChartStats {
 
     void add(const chart::Chart& entry) {
         ++cells;
+        if (entry.geometryCounts) {
+            batches += entry.geometryCounts->tiles;
+            triangles += entry.geometryCounts->triangles;
+            return;
+        }
         batches += entry.tiles.size();
         for (const auto& tile : entry.tiles) {
             triangles += tile.vertices.size() / 3;
@@ -1055,9 +1060,7 @@ void runOverlayBenchmark(chart::Renderer& renderer, const Options& options, char
         for (;;) {
             SDL_Event event{};
             while (SDL_PollEvent(&event)) {
-                if (event.type == SDL_QUIT || (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE)) {
-                    return false;
-                }
+                if (event.type == SDL_QUIT || (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE)) return false;
             }
             if (renderer.draw(camera)) return true;
             SDL_Delay(10);
@@ -1128,6 +1131,7 @@ void showOverlayDemo(const Options& options) {
     const NoaaArea bay{-122.61, 37.72, -122.25, 37.89};
     Interaction interaction(window.get(), initialBounds(options.view.value_or(bay)), options.view.has_value(),
                             !options.snapshot.empty(), {}, options.rotation.value_or(0), options.tilt.value_or(0));
+
     if (options.overlayBenchmark) {
         runOverlayBenchmark(renderer, options, interaction.view());
         return;
@@ -1262,7 +1266,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     auto display = options.display;
     renderer.setChartDisplay(display);
     std::cout << "Vulkan device " << renderer.deviceName() << std::endl;
-    const bool followViewport = !batchMode;
+    const bool followViewport = !batchMode && (!options.sources.localInputs.empty() ||
+        !options.sources.offline || cachedCatalog || !options.sources.noaaCells.empty());
     if (saved && (cachedCatalog || startupSources.noaaCells.empty())) {
         startupSources.area = chart::noaaViewport(interaction.view(), windowSize(window.get())).area;
     }
@@ -1273,12 +1278,13 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     } else if (!hasSources(startupSources)) {
         startupSources.noaaCells.push_back(defaultCell(startupSources, resume));
     }
-    if (followViewport && startupSources.area) {
-        startupSources.areaView = chart::noaaViewport(interaction.view(), windowSize(window.get()));
+    if (followViewport && (requestedView || saved)) {
+        const auto startupView = chart::noaaViewport(interaction.view(), windowSize(window.get()));
+        if (startupSources.area) startupSources.areaView = startupView;
+        startupSources.meshRequest.viewport = startupView.meshViewport;
     }
     chart::BackgroundLoader loader(preparation, std::move(startupSources), followViewport,
-                                  !options.sources.noaaCells.empty() || (options.sources.offline && !cachedCatalog),
-                                  options.chartCacheMiB);
+                                  !options.sources.noaaCells.empty(), options.chartCacheMiB);
     std::optional<chart::ReliefLoader> relief;
     const auto startReliefLoader = [&] {
         const auto type = SDL_RegisterEvents(1);
@@ -1409,58 +1415,57 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     };
     auto safetyDepth = options.sources.portrayal.safety_depth;
     auto safetyContour = options.sources.portrayal.safety_contour;
+    enum class SafetyField { contour, depth };
+    std::optional<SafetyField> safetyInput;
     std::uint64_t safetyRevision{};
-    enum class SafetyInput { contour, depth };
-    std::optional<SafetyInput> safetyInput;
-    std::string safetyText;
-    std::string safetyError;
+    std::string safetyText, safetyError;
+    const auto safetyLabel = [](SafetyField field) {
+        return field == SafetyField::contour ? "Safety contour" : "Safety depth";
+    };
     const auto handleSafetyInput = [&](const SDL_Event& event) {
-        if (initialReady && followViewport && event.type == SDL_KEYDOWN && !event.key.repeat &&
-            (event.key.keysym.sym == SDLK_F7 || event.key.keysym.sym == SDLK_F8)) {
-            safetyInput = event.key.keysym.sym == SDLK_F7 ? SafetyInput::contour : SafetyInput::depth;
+        const auto key = event.type == SDL_KEYDOWN ? event.key.keysym.sym : SDLK_UNKNOWN;
+        if (initialReady && followViewport && options.portrayal != Portrayal::noaa &&
+            (key == SDLK_F7 || key == SDLK_F8) && !event.key.repeat) {
+            safetyInput = key == SDLK_F7 ? SafetyField::contour : SafetyField::depth;
             safetyText.clear();
             safetyError.clear();
             SDL_StartTextInput();
-            dirty = true;
-            return true;
-        }
-        if (!safetyInput) return false;
-        if (event.type == SDL_TEXTINPUT) {
+        } else if (!safetyInput) {
+            return false;
+        } else if (event.type == SDL_TEXTINPUT) {
             for (const char character : std::string_view(event.text.text)) {
                 if (safetyText.size() < 20 && ((character >= '0' && character <= '9') || character == '.')) {
                     safetyText.push_back(character);
                 }
             }
             safetyError.clear();
-        } else if (event.type == SDL_KEYDOWN) {
-            const auto key = event.key.keysym.sym;
-            if (key == SDLK_BACKSPACE && !safetyText.empty()) safetyText.pop_back();
-            if (key == SDLK_ESCAPE) {
+        } else if (key == SDLK_ESCAPE) {
+            safetyInput.reset();
+            SDL_StopTextInput();
+        } else if (key == SDLK_BACKSPACE) {
+            if (!safetyText.empty()) safetyText.pop_back();
+            safetyError.clear();
+        } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
+            try {
+                const auto field = *safetyInput;
+                const auto value = depth(safetyText, safetyLabel(field));
+                const auto& portrayal = options.sources.portrayal;
+                if (field == SafetyField::contour && !portrayal.two_shades.value_or(true) &&
+                    (value < portrayal.shallow_contour.value_or(0) ||
+                     value > portrayal.deep_contour.value_or(std::numeric_limits<double>::infinity()))) {
+                    throw std::invalid_argument("Safety contour must be between the shallow and deep contours");
+                }
+                auto& current = field == SafetyField::contour ? safetyContour : safetyDepth;
+                if (current != value) {
+                    current = value;
+                    loader.requestSafety(safetyDepth, safetyContour, ++safetyRevision);
+                }
                 safetyInput.reset();
                 SDL_StopTextInput();
+            } catch (const std::invalid_argument& failure) {
+                safetyError = failure.what();
             }
-            if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
-                const bool contour = *safetyInput == SafetyInput::contour;
-                try {
-                    const auto value = depth(safetyText, contour ? "Safety contour" : "Safety depth");
-                    const auto& portrayal = options.sources.portrayal;
-                    if (contour && !portrayal.two_shades.value_or(true) &&
-                        (value < portrayal.shallow_contour.value_or(0) ||
-                         value > portrayal.deep_contour.value_or(std::numeric_limits<double>::infinity()))) {
-                        throw std::invalid_argument("Safety contour must be between the configured shallow and deep contours");
-                    }
-                    auto& current = contour ? safetyContour : safetyDepth;
-                    if (current != value) {
-                        current = value;
-                        loader.requestSafety(safetyDepth, safetyContour, ++safetyRevision);
-                    }
-                    safetyInput.reset();
-                    SDL_StopTextInput();
-                } catch (const std::invalid_argument& failure) {
-                    safetyError = failure.what();
-                }
-            }
-        } else {
+        } else if (key == SDLK_UNKNOWN) {
             return false;
         }
         dirty = true;
@@ -1523,7 +1528,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         // The worker wakes this loop when a chart or progress update is ready.
         const bool visible = (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED) == 0;
         if (!dirty || !visible) {
-            if (!finished || rasterPending || (batchMode && relief && !reliefReady)) {
+            if (!finished || rasterPending || reliefLimited || (batchMode && relief && !reliefReady)) {
                 if (SDL_WaitEventTimeout(&event, 250)) {
                     handle(event);
                 }
@@ -1541,6 +1546,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         }
         if (auto update = loader.take()) {
             dirty = true;
+            const bool firstChart = bounds.empty() && !discoveredInventory && !update->charts.empty();
             for (const auto& [item, status] : update->refresh) {
                 if (!status.failure.empty()) std::clog << item << " refresh failed: " << status.failure << '\n';
             }
@@ -1556,7 +1562,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 }
             }
             for (auto& entry : update->charts) {
-                if (!initialReady) bounds.push_back(entry.bounds);
+                if (!initialReady || firstChart) bounds.push_back(entry.bounds);
                 const auto& added = charts.emplace_back(std::make_shared<const chart::Chart>(std::move(entry)));
                 renderer.addChart(added);
                 activation.addResident(*added);
@@ -1585,7 +1591,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 renderer.setActiveCharts(activation.plan().drawOrder());
                 planStale = false;
             }
-            if (!initialReady && !saved && !requestedView && !update->charts.empty()) {
+            if ((!initialReady || firstChart) && !saved && !requestedView && !update->charts.empty()) {
                 interaction.setHome(chart::combinedBounds(bounds), !moved);
             }
             if (update->inventoryBounds) {
@@ -1783,28 +1789,23 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             if (!reliefMeshes.empty()) {
                 label << " | Shaded relief";
                 if (const auto datum = reliefDatum.text(); !datum.empty()) label << " | " << datum;
-            } else if (reliefReady) {
-                label << " | Relief unavailable";
-            } else {
-                label << " | Loading relief";
             }
+            else if (reliefReady) label << " | Relief unavailable";
             if (reliefLimited) label << " | " << reliefLimited << " relief tile(s) limited by memory";
+            else if (!reliefReady) label << " | Loading relief";
         }
         const auto& plan = activation.plan();
         if (safetyInput) {
-            label << " | "
-                  << (*safetyInput == SafetyInput::contour ? "Safety contour" : "Safety depth")
-                  << " (m) " << safetyText << "_";
+            label << " | " << safetyLabel(*safetyInput) << " (m) " << safetyText << '_';
             if (!safetyError.empty()) label << " | " << safetyError;
-        } else if (safetyRevision || safetyContour || safetyDepth) {
-            label << std::defaultfloat << std::setprecision(6) << " | Requested safety contour "
-                  << safetyContour.value_or(30) << " m / depth " << safetyDepth.value_or(30) << " m";
-            if (safetyRevision) {
-                const auto pending = std::ranges::count_if(plan.charts, [&](const auto& active) {
-                    return active.chart->portrayalRevision != safetyRevision;
-                });
-                if (pending) label << " | " << pending << " ENC(s) using previous safety settings";
-            }
+        } else if (safetyRevision) {
+            label << std::defaultfloat << std::setprecision(6);
+            if (safetyContour) label << " | Requested contour " << *safetyContour << " m";
+            if (safetyDepth) label << " | Requested safety depth " << *safetyDepth << " m";
+            const auto pending = std::ranges::count_if(plan.charts, [&](const auto& active) {
+                return active.chart->portrayalRevision != safetyRevision;
+            });
+            if (pending) label << " | " << pending << " ENC(s) using previous safety settings";
         }
         if (!finished) {
             label << " | " << (progress.label.empty() ? "Preparing charts" : progress.label);
@@ -1920,6 +1921,7 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
     chart::EncReliefSources reliefSources;
     const bool steep = options.tilt.value_or(0) > chart::reliefTiltThreshold;
     auto sources = options.sources;
+    sources.meshRequest.metadataOnly = true;
     if (!hasSources(sources)) sources.noaaCells.push_back(defaultCell(sources, false));
     chart::streamCharts(sources, [&](chart::Chart entry) {
         stats.add(entry);
@@ -2035,7 +2037,8 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (!options.datumGridManifest.empty()) {
-            options.reliefDatums.local = chart::loadLocalDatumGrids(options.datumGridManifest, options.sources.resources);
+            options.reliefDatums.local = chart::loadLocalDatumGrids(options.datumGridManifest,
+                                                                  options.sources.resources);
         }
         pruneDaily(options.sources.cacheDirectory);
         const auto maximumWorkers = chart::defaultWorkerCount();
