@@ -19,6 +19,7 @@
 namespace chart {
 
 class WorkerPool;
+std::size_t decodedChartBudget(unsigned cacheMiB);
 
 struct ChartMemoryStatus {
     std::size_t bytes{};
@@ -37,6 +38,7 @@ struct LoadUpdate {
     std::vector<std::pair<std::string, std::uint64_t>> resourceLimitedCells;
     std::optional<ChartMemoryStatus> memory;
     std::optional<LoadProgress> progress;
+    std::optional<Bounds> inventoryBounds;
     std::string error;
     // A loading attempt ended. Its coverage can still be incomplete.
     bool finished{};
@@ -76,7 +78,8 @@ private:
     // While a view's work runs, react to the next settled request: publish
     // its charts and cancel the cells it no longer shows, or all prefetch work.
     void watch(std::stop_token done, const ChartSources& sources, CellCancellation* cells,
-               const std::vector<std::string>& unavailable);
+               const std::vector<std::string>& unavailable, std::span<const ChartInventoryCell> local,
+               bool includeNoaa);
 
     const std::uint32_t wakeEvent_;
     const bool followViewport_;

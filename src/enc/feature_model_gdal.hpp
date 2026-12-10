@@ -17,6 +17,7 @@ using GdalChart = std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
 using PortrayalRecord = std::unique_ptr<OGRFeature, decltype(&OGRFeature::DestroyFeature)>;
 
 GdalChart openChartDataset(const std::filesystem::path& path, EncStandard standard);
+DatasetMetadata readChartMetadata(GDALDataset& dataset, const std::filesystem::path& path, EncStandard standard);
 ChartDataset readChartDataset(GDALDataset& input, const std::filesystem::path& path, EncStandard standard,
                               std::stop_token stop);
 

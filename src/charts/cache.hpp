@@ -11,6 +11,9 @@
 
 namespace chart {
 
+// Peak estimate for reading a compressed render cache and its decoded geometry.
+[[nodiscard]] std::size_t chartCacheReadBytes(const std::filesystem::path& path);
+
 Chart readCache(const std::filesystem::path& path);
 void writeCache(const std::filesystem::path& path, const Chart& chart);
 
