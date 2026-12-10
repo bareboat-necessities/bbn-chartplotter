@@ -52,7 +52,7 @@ jobs:
       - name: Build and run unit tests
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build --parallel 2
+          cmake --build build --parallel 4
           ctest --test-dir build --output-on-failure
           shopt -s globstar nullglob
           shaders=(build/**/*.spv)
