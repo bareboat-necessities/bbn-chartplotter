@@ -136,18 +136,19 @@ constexpr FieldAlias additionalAliases[]{
 struct InlandObject {
     unsigned code;
     std::string_view type;
-    std::string_view geometryFallback{};
+    std::string_view portrayalFallback{};
 };
 
 constexpr InlandObject inlandObjects[]{
     {17003, "DepthArea", "DEPARE"},
-    {17004, "DistanceMark"},
+    {17004, "DistanceMark", "DISMAR"},
     {17005, "RestrictedArea"},
     {17010, "Berth"},
     {17011, "Bridge", "BRIDGE"},
     {17012, "CableOverhead", "CBLOHD"},
     {17016, "LockBasin", "LOKBSN"},
     {17018, "NavigationalSystemOfMarks"},
+    {17021, "Pontoon", "PONTON"},
     {17022, "SoundingDatum"},
     {17023, "VerticalDatum"},
     {17024, "PipelineOverhead"},
@@ -156,8 +157,10 @@ constexpr InlandObject inlandObjects[]{
     {17030, "Crane"},
     {17031, "Gate"},
     {17032, "ShorelineConstruction"},
-    {17050, "NoticeMark"},
-    {17052, "WaterwayProfile"},
+    {17050, "NoticeMark", "NOTMRK"},
+    {17051, "WaterwayAxis", "WTWAXS"},
+    {17052, "WaterwayProfile", "WTWPRF"},
+    {17056, "HarbourBasin", "HRBBSN"},
     {17058, "LockBasinPart"},
     {17066, "WaterwayArea"},
     {17067, "WaterwayGauge"},
@@ -250,9 +253,9 @@ void normalizeS57(ChartFeature& feature, bool inland, bool inland24) {
         }
         if (const auto* object = inlandObject(feature)) {
             feature.type = object->type;
-            feature.conversion = object->geometryFallback.empty()
+            feature.conversion = object->portrayalFallback.empty()
                 ? "Inland ENC 2.4 feature identification only"
-                : "Inland ENC 2.4 feature with shared geometry portrayal";
+                : "Inland ENC 2.4 feature with supported portrayal";
         }
     }
     const auto* objectCode = featureAttribute(feature.sourceAttributes, "OBJL");
@@ -802,12 +805,13 @@ DatasetMetadata readChartMetadata(GDALDataset& dataset, const std::filesystem::p
     return readMetadata(dataset, path, standard);
 }
 
-std::string_view portrayalAcronym(const ChartFeature& feature, EncStandard standard) {
+std::string_view portrayalAcronym(const ChartFeature& feature, EncStandard standard, bool inland24) {
     if (standard == EncStandard::s101) return s101FeatureAcronym(feature.type);
-    // The semantic normalization must recognize the profile and object before
-    // selecting a compatible fallback for its geometry.
-    if (const auto* object = inlandObject(feature); object && object->type == feature.type) {
-        return object->geometryFallback;
+    // The stored type proves that ingestion identified the Inland profile.
+    // Placeholder records from existing indexes retain the original OBJL.
+    if (const auto* object = inlandObject(feature);
+        object && (object->type == feature.type || (inland24 && feature.type.starts_with("InlandEncObject:")))) {
+        return object->portrayalFallback;
     }
     if (feature.type.starts_with("InlandEncObject:")) return {};
     return feature.sourceType;

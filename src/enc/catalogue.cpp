@@ -3,6 +3,7 @@
 */
 
 #include "enc/catalogue.hpp"
+#include "enc/feature_model.hpp"
 #include "downloader/downloads.hpp"
 #include "enc/catalogue_mark_spool.hpp"
 #include "enc/coverage_spool.hpp"
@@ -638,6 +639,7 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
         .beginLines = [&] {
             marks.forEachBatch(compilationScale, [&](EncScene& batch) {
                 checkStop(stop);
+                batch.inland = isInlandEnc(records.metadata);
                 if (!settings.chart_one) addFogLabels(batch);
                 auto anchors = reliefAnchors(batch);
                 std::vector<SymbolInstance> symbols;

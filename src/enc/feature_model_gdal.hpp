@@ -23,7 +23,8 @@ ChartDataset readChartDataset(GDALDataset& input, const std::filesystem::path& p
 
 // The S-52 geometry fallbacks use the legacy OGR field names. Construct a
 // disposable view from a chart object for those call sites.
-std::string_view portrayalAcronym(const ChartFeature& feature, EncStandard standard);
+std::string_view portrayalAcronym(const ChartFeature& feature, EncStandard standard,
+                                  bool inland24 = false);
 PortrayalRecord makePortrayalRecord(const ChartFeature& feature, EncStandard standard, GDALDataset* input = nullptr);
 inline PortrayalRecord makePortrayalRecord(const ChartFeature& feature, EncStandard standard, GDALDataset& input) {
     return makePortrayalRecord(feature, standard, &input);
