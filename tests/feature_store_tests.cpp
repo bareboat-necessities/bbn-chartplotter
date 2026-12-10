@@ -439,7 +439,15 @@ void testManagedPublication(const std::filesystem::path& root) {
         revision.cell.fingerprint = version.fingerprint;
     };
 
-    stage(first);
+    {
+        sqlite3* connection{};
+        const auto opened = sqlite3_open_v2(authority.c_str(), &connection, SQLITE_OPEN_READWRITE, nullptr);
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> inventoryWriter(connection, sqlite3_close);
+        require(opened == SQLITE_OK && sqlite3_exec(inventoryWriter.get(), "BEGIN IMMEDIATE", nullptr, nullptr,
+                                                   nullptr) == SQLITE_OK,
+                "could not reserve independent inventory writer");
+        stage(first);
+    }
     require(reader.search({}).empty() && beforeBind.search({}).empty() &&
             !beforeBind.feature(first.source, first.member, "mark") &&
             !beforeBind.metadata(first.source, first.member),
