@@ -260,6 +260,17 @@ public:
 
     SpatialMetadata finish() && {
         for (auto& field : result_.fields) {
+            if (field.category == chartCoverage) {
+                // An ENC no-coverage polygon excludes an area even when a
+                // positive footprint also surrounds it. Keep both records.
+                const auto exclusion = std::ranges::find_if(field.observations, [](const auto& observation) {
+                    return attributeText(observation.value) == "2";
+                });
+                if (exclusion != field.observations.end()) {
+                    std::rotate(field.observations.begin(), exclusion, exclusion + 1);
+                    continue;
+                }
+            }
             const auto& first = field.observations.front();
             field.ambiguous = std::ranges::any_of(field.observations, [&](const auto& observation) {
                 if (!sameValue(first.value, observation.value)) return true;

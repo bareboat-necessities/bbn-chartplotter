@@ -99,6 +99,8 @@ ChartDataset s57Dataset() {
         area("narrow", "M_SDAT", {4.01, -4, 4.02, -2}, {{"VERDAT", std::int64_t{23}}}),
         area("antimeridian", "M_SDAT", {179, -2, -179, 2}, {{"VERDAT", std::int64_t{23}}}),
         area("decimal-vertices", "M_SDAT", {0.1, -2, 0.2, -1}, {{"VERDAT", std::int64_t{23}}}),
+        area("coverage", "M_COVR", {-4, -3, -1, 2}, {{"CATCOV", std::int64_t{1}}}),
+        area("excluded", "M_COVR", {-3, -1, -2, 1}, {{"CATCOV", std::int64_t{2}}}),
     };
     return fixture;
 }
@@ -115,6 +117,10 @@ void testS57(FeatureStore& store) {
     require(value(defaultResult, elevationDatum) == "3" && value(defaultResult, depthUnits) == "m" &&
             value(defaultResult, clearanceUnits) == "m" && value(defaultResult, horizontalCrs) == "EPSG:4326",
             "dataset datum, unit and CRS defaults must remain distinct");
+    require(value(resolver.at({-3.5, 0}), chartCoverage) == "1" &&
+            value(resolver.at({-2.5, 0}), chartCoverage) == "2" &&
+            field(resolver.at({-2.5, 0}), chartCoverage).observations.size() == 2,
+            "No-data exclusions must win over the footprint and retain both source records");
     const auto tightBudget = std::make_shared<ResourceManager>(ResourceBudgets{.temporaryBytes = 1024});
     const SpatialMetadataResolver deferred(store, *store.metadata(first), window, tightBudget);
     const auto incomplete = deferred.at({2, 2});

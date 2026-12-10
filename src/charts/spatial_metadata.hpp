@@ -111,7 +111,8 @@ public:
         std::stop_token stop = {}) const;
     [[nodiscard]] const std::vector<SpatialMetadataRegion>& regions() const;
     [[nodiscard]] bool complete() const;
-    // The callback borrows each exact WGS84 piece and its metadata only for the call.
+    // Supply geometry clipped to the resolver window. The callback borrows
+    // each exact WGS84 piece and its metadata only for the call.
     // A false return reports truncation, cancellation or unresolved geometry.
     [[nodiscard]] bool visitGeometry(const OGRGeometry& geometry,
         const std::function<void(const OGRGeometry&, const SpatialMetadata&)>& consume, MetadataQuery query = {},
