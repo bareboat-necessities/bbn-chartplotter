@@ -98,6 +98,7 @@ ChartDataset s57Dataset() {
             {"SUREND", std::string{"20250314"}}, {"SURATH", std::string{"Test survey office"}}}),
         area("narrow", "M_SDAT", {4.01, -4, 4.02, -2}, {{"VERDAT", std::int64_t{23}}}),
         area("antimeridian", "M_SDAT", {179, -2, -179, 2}, {{"VERDAT", std::int64_t{23}}}),
+        area("wide-antimeridian", "M_SDAT", {160, -6, -160, -5}, {{"VERDAT", std::int64_t{23}}}),
         area("decimal-vertices", "M_SDAT", {0.1, -2, 0.2, -1}, {{"VERDAT", std::int64_t{23}}}),
         area("coverage", "M_COVR", {-4, -3, -1, 2}, {{"CATCOV", std::int64_t{1}}}),
         area("excluded", "M_COVR", {-3, -1, -2, 1}, {{"CATCOV", std::int64_t{2}}}),
@@ -134,6 +135,14 @@ void testS57(FeatureStore& store) {
     const SpatialMetadataResolver decimalEdge(store, *store.metadata(first), {0, -2, 2, -1});
     require(decimalEdge.complete() && value(decimalEdge.at({0.15, -1.5}), soundingDatum) == "23",
             "longitude normalization must preserve the closure of ordinary decimal-coordinate polygons");
+    const SpatialMetadataResolver easternSeam(store, *store.metadata(first), {178.9, -5.6, 179.1, -5.4});
+    const SpatialMetadataResolver westernSeam(store, *store.metadata(first), {-179.1, -5.6, -178.9, -5.4});
+    const SpatialMetadataResolver greenwich(store, *store.metadata(first), {-0.1, -5.6, 0.1, -5.4});
+    require(easternSeam.complete() && westernSeam.complete() && greenwich.complete() &&
+            value(easternSeam.at({179, -5.5}), soundingDatum) == "23" &&
+            value(westernSeam.at({-179, -5.5}), soundingDatum) == "23" &&
+            value(greenwich.at({0, -5.5}), soundingDatum) == "12" && greenwich.regions().empty(),
+            "a wide dateline polygon must be admitted in either local seam window, outside Greenwich");
 
     const auto conflict = resolver.at({7, 7});
     const auto& datums = field(conflict, soundingDatum);

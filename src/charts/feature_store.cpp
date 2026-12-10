@@ -3,6 +3,7 @@
 */
 
 #include "charts/feature_store.hpp"
+#include "charts/spatial_partition.hpp"
 #include "enc/feature_model_codec.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "util/xxhash64.hpp"
@@ -27,6 +28,7 @@
 #include <limits>
 #include <mutex>
 #include <numbers>
+#include <numeric>
 #include <span>
 #include <stdexcept>
 #include <system_error>
@@ -759,8 +761,18 @@ std::unique_ptr<OGRGeometry> extentGeometry(FeatureQueryExtent extent) {
 
 class GeometryExtent {
 public:
-    explicit GeometryExtent(FeatureQueryExtent extent) {
+    enum class Longitude { wrapped, continuous };
+
+    explicit GeometryExtent(FeatureQueryExtent extent, Longitude longitude = Longitude::wrapped) {
         if (!OGRGeometryFactory::haveGEOS()) throw std::runtime_error("Exact spatial queries require GDAL with GEOS");
+        if (longitude == Longitude::continuous) {
+            if (extent.west > extent.east) extent.east += 360;
+            longitudeReference_ = std::midpoint(extent.west, extent.east);
+            first_ = extentGeometry(extent);
+            second_ = extentGeometry({extent.west - 360, extent.south, extent.east - 360, extent.north});
+            third_ = extentGeometry({extent.west + 360, extent.south, extent.east + 360, extent.north});
+            return;
+        }
         if (extent.west <= extent.east) {
             first_ = extentGeometry(extent);
         } else {
@@ -778,6 +790,13 @@ public:
             candidate.reset(candidate->getLinearGeometry());
             if (!candidate) return std::nullopt;
         }
+        if (longitudeReference_) {
+            // Match the partition's shortest-edge unwrapping and adjacent world copies.
+            const auto aligned = unwrapSpatialGeometry(*candidate, *longitudeReference_);
+            if (!aligned) return std::nullopt;
+            return first_->Intersects(aligned.get()) || second_->Intersects(aligned.get()) ||
+                third_->Intersects(aligned.get());
+        }
         OGREnvelope bounds;
         candidate->getEnvelope(&bounds);
         if (bounds.MinX < -170 && bounds.MaxX > 170) {
@@ -789,8 +808,10 @@ public:
     }
 
 private:
+    std::optional<double> longitudeReference_;
     std::unique_ptr<OGRGeometry> first_;
     std::unique_ptr<OGRGeometry> second_;
+    std::unique_ptr<OGRGeometry> third_;
     CPLStringList wrapOptions_;
     OGRGeometryFactory::TransformWithOptionsCache wrapCache_;
 };
@@ -1421,7 +1442,7 @@ bool FeatureStore::visitVersionSpatialRecords(const DatasetVersionRef& version, 
     candidates.bind(7, snapshot.id());
     for (std::size_t i = 0; i < types.size(); ++i) candidates.bind(static_cast<int>(i + 8), types[i]);
     const RecordLookup lookup(db, snapshot.id());
-    GeometryExtent shape(extent);
+    GeometryExtent shape(extent, GeometryExtent::Longitude::continuous);
     bool complete = true;
     while (candidates.row()) {
         checkStop(stop);
