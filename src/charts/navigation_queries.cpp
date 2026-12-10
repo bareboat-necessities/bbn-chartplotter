@@ -3,6 +3,7 @@
 */
 
 #include "charts/navigation_queries.hpp"
+#include "util/xxhash64.hpp"
 
 #include <geos_c.h>
 #include <ogr_geometry.h>
@@ -100,6 +101,30 @@ void validate(const NavigationQuery& query) {
     if (query.kind == NavigationQueryKind::nearest && query.cursor) {
         throw std::invalid_argument("Nearest queries return a bounded set ordered by distance");
     }
+}
+
+std::uint64_t navigationScope(const NavigationQuery& query) {
+    Xxh64 hash;
+    const auto add = [&](const auto& value) { hash.add(&value, sizeof(value)); };
+    const auto addScalar = [&](double value) { add(value == 0 ? 0.0 : value); };
+    const auto addPoints = [&](std::span<const GeoPoint> points) {
+        add(points.size());
+        for (const auto point : points) {
+            addScalar(point.longitude);
+            addScalar(point.latitude);
+        }
+    };
+    add(query.kind);
+    addPoints(query.points);
+    add(query.holes.size());
+    for (const auto& hole : query.holes) addPoints(hole);
+    if (query.kind == NavigationQueryKind::nearest || query.kind == NavigationQueryKind::corridor) {
+        addScalar(query.radiusMetres);
+    }
+    add(query.shallowDepthMetres.has_value());
+    if (query.shallowDepthMetres) addScalar(*query.shallowDepthMetres);
+    if (!query.featureClass.empty()) hash.add(query.featureClass.data(), query.featureClass.size());
+    return hash.value();
 }
 
 double alignedLongitude(double longitude, double reference) {
@@ -900,6 +925,14 @@ bool closer(const NavigationMatch& a, const NavigationMatch& b) {
 NavigationQueryResult queryNavigation(const FeatureStore& store, const NavigationQuery& query, std::stop_token stop) {
     validate(query);
     NavigationQueryResult result;
+    if (stop.stop_requested()) {
+        issue(result, NavigationQueryIssue::cancelled);
+        return result;
+    }
+    if (query.cursor && query.cursor->navigationScope != navigationScope(query)) {
+        issue(result, NavigationQueryIssue::cursorScopeMismatch);
+        return result;
+    }
     ResourceReservation working;
     if (query.resources) {
         const auto estimate = (64U << 10) + query.points.size() * 128;
@@ -1032,8 +1065,12 @@ NavigationQueryResult queryNavigation(const FeatureStore& store, const Navigatio
     if (scan.candidateLimit) issue(result, NavigationQueryIssue::candidateLimit);
     if (scan.coverageCandidateLimit) issue(result, NavigationQueryIssue::coverageCandidateLimit);
     if (scan.catalogueChanged) issue(result, NavigationQueryIssue::catalogueChanged);
+    if (scan.cursorScopeMismatch) issue(result, NavigationQueryIssue::cursorScopeMismatch);
     if (nearest) std::ranges::sort_heap(result.matches, closer);
-    else result.next = scan.next;
+    else if (scan.next) {
+        result.next = scan.next;
+        result.next->navigationScope = query.cursor ? query.cursor->navigationScope : navigationScope(query);
+    }
     bool haveDepth = false, missingDepth = false;
     for (const auto& match : result.matches) {
         for (const auto& observation : match.chartedValues) {
@@ -1044,10 +1081,12 @@ NavigationQueryResult queryNavigation(const FeatureStore& store, const Navigatio
         }
     }
     if (haveDepth) result.depth = missingDepth ? NavigationDepthStatus::incomplete : NavigationDepthStatus::chartedValues;
-    if (scan.coverageCandidateLimit || scan.catalogueChanged || scan.cancelled) {
+    if (scan.coverageCandidateLimit || scan.catalogueChanged || scan.cursorScopeMismatch || scan.cancelled) {
         issue(result, NavigationQueryIssue::uncertainCoverage);
     }
-    if (!scan.catalogueChanged && !scan.cancelled && !stop.stop_requested()) finishCoverage(geos, parts, result, stop);
+    if (!scan.catalogueChanged && !scan.cursorScopeMismatch && !scan.cancelled && !stop.stop_requested()) {
+        finishCoverage(geos, parts, result, stop);
+    }
     if (stop.stop_requested()) {
         issue(result, NavigationQueryIssue::cancelled);
         result.next.reset();

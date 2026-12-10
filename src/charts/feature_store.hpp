@@ -90,13 +90,15 @@ struct ResolvedFeatureLink {
     std::optional<ChartRecordKey> target;
 };
 
-// An opaque, connection-scoped keyset cursor. Publication invalidates it.
+// An opaque keyset cursor tied to the originating connection and query scope.
 struct SpatialQueryCursor {
     std::uint64_t connection{};
     std::int64_t databaseRevision{};
     std::int64_t inventoryRevision{};
     std::int64_t writes{};
     std::int64_t after{};
+    std::uint64_t candidateScope{};
+    std::uint64_t navigationScope{};
 };
 
 struct IndexedFeatureDetails {
@@ -118,6 +120,7 @@ struct SpatialCandidateScan {
     bool candidateLimit{};
     bool coverageCandidateLimit{};
     bool catalogueChanged{};
+    bool cursorScopeMismatch{};
 };
 
 // A file-backed catalogue with indexed geographic and text queries, independent
@@ -183,6 +186,8 @@ public:
 
     // Scan coverage records and candidates within a single read snapshot. A
     // visitor returns false to leave its current candidate for the next page.
+    // Reuse a cursor only for the same extent and feature class. If the scope
+    // or catalogue changed, restart with an empty cursor.
     // Visitors must not reenter this FeatureStore connection.
     [[nodiscard]] SpatialCandidateScan visitSpatialCandidates(FeatureQueryExtent extent,
         std::string_view type, const std::optional<SpatialQueryCursor>& cursor, std::size_t candidateLimit,
