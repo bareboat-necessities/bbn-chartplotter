@@ -90,7 +90,7 @@ add_library(chart-data STATIC
     src/enc/enc_text.cpp src/enc/s57_slices.cpp src/enc/tile_spool.cpp
     src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/chart_inventory.cpp src/charts/chart_plan.cpp src/charts/charts.cpp
     src/charts/dataset_generation.cpp src/charts/geographic_coverage.cpp src/charts/inventory_store.cpp
-    src/charts/supporting_text.cpp
+    src/charts/safety_preparation.cpp src/charts/supporting_text.cpp
     src/charts/world_coastline.cpp
     src/raster/bsb_chart.cpp
     src/relief/enc_relief.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
@@ -112,7 +112,7 @@ if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
 endif()
 
 # Bump the mesh generation when the stored format, projection or portrayal changes.
-set(CACHE_VERSION "enc-pages-9")
+set(CACHE_VERSION "enc-pages-10")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
 # Bump the relief mesh generation when relief sampling or meshing changes.
 set(RELIEF_MESH_VERSION "relief-mesh-4")
@@ -205,8 +205,8 @@ if(BUILD_TESTING)
     add_executable(enc-signals-tests tests/enc_signals_tests.cpp)
     target_link_libraries(enc-signals-tests PRIVATE chart-data PkgConfig::CHART_DATA)
     add_test(NAME enc-signals-tests COMMAND enc-signals-tests)
-    add_executable(enc-features-tests tests/enc_features_tests.cpp)
-    target_link_libraries(enc-features-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    add_executable(enc-features-tests tests/enc_features_tests.cpp src/app/background_loader.cpp)
+    target_link_libraries(enc-features-tests PRIVATE chart-data PkgConfig::CHART_DATA PkgConfig::SDL)
     add_test(NAME enc-features-tests COMMAND enc-features-tests)
     add_executable(relief-tests tests/relief_tests.cpp)
     target_link_libraries(relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)

@@ -785,13 +785,10 @@ public:
     // The compiler is reused between batches. Keep the shared atlas and
     // feature index, and select the cache for this safety profile.
     void updateSafety(const ChartSources& sources, std::stop_token stop) {
-        if (meshes_.empty() || portrayal_.safety_depth != sources.portrayal.safety_depth ||
-            portrayal_.safety_contour != sources.portrayal.safety_contour) {
-            auto portrayal = portrayal_;
-            portrayal.safety_depth = sources.portrayal.safety_depth;
-            portrayal.safety_contour = sources.portrayal.safety_contour;
+        if (meshes_.empty() || portrayal_ != sources.portrayal) {
+            auto portrayal = sources.portrayal;
             auto configuration = catalogue_ ? portrayalKey(portrayal, catalogue_->layoutDigest(), stop) : "basic";
-            if (!catalogue_ && (portrayal.safety_depth || portrayal.safety_contour)) {
+            if (!catalogue_ && portrayal != NativePortrayalOptions{}) {
                 configuration += '-' + portrayalKey(portrayal, {}, stop);
             }
             auto meshes = cacheDirectory_ / "meshes" / CHART_CACHE_VERSION / configuration;
@@ -1709,6 +1706,17 @@ struct ChartLoader::Impl {
 
 ChartLoader::ChartLoader(WorkerPool& pool) : impl_(std::make_unique<Impl>(pool)) {}
 ChartLoader::~ChartLoader() = default;
+
+bool ChartLoader::isCurrentGeneration(const Chart& chart) const {
+    if (!impl_->compiler || !chart.generation) return false;
+    const auto& version = chart.generation->version();
+    const auto matches = [&](std::string_view identity) {
+        const auto head = impl_->compiler->inventory().active("installed", identity, false);
+        return head && DatasetVersionRef{head->cell.source.string(),
+            head->cell.provider == ChartProvider::noaa ? std::string{} : head->cell.member, head->cell.fingerprint} == version;
+    };
+    return matches(chart.id()) || matches(inventoryKey(version.source, version.member));
+}
 
 namespace {
 

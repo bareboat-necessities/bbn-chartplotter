@@ -344,6 +344,11 @@ void testNoaaSession(const fs::path& root) {
     expect(!chart::readNoaaSession(root), "Accepted a malformed NOAA session");
     std::ofstream(root / "last-noaa-view") << "NOAA-INTERACTIVE-VIEW-1\n-7900000 5200000 3 1\nUS5BOSCD\n";
     expect(!chart::readNoaaSession(root), "Accepted an unsupported NOAA session format");
+
+    chart::writeNoaaSession(root, {source.view, {}});
+    const auto inland = chart::readNoaaSession(root);
+    expect(inland && inland->cells.empty() && inland->view.metersPerPixel == source.view.metersPerPixel,
+           "An inland view without NOAA chart IDs could not be restored");
 }
 
 void flipCacheByte(const fs::path& path, std::streamoff offset, std::ios::seekdir base = std::ios::beg) {

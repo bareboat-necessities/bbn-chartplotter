@@ -251,6 +251,14 @@ struct ChartGeometryCounts {
     std::size_t triangles{};
 };
 
+struct CellSafetyPortrayal {
+    double depth{};
+    double requestedContour{};
+    std::optional<double> effectiveContour;
+
+    bool operator==(const CellSafetyPortrayal&) const = default;
+};
+
 struct Chart {
     std::string name;
     Bounds bounds;
@@ -267,6 +275,7 @@ struct Chart {
     std::optional<ChartGeometryCounts> geometryCounts{}; // Metadata-only cache reads.
     std::uint64_t portrayalRevision{};
     std::string sourcePackageVersion{};
+    std::optional<CellSafetyPortrayal> safetyPortrayal{};
 
     [[nodiscard]] const std::string& id() const { return inventoryId.empty() ? name : inventoryId; }
 };

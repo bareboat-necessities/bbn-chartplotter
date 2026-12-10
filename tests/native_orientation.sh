@@ -83,13 +83,21 @@ open_plotter() {
     "$plotter" --offline --size 640x400 --cache-dir "$cache" "$@" > "$work/$name.log" 2>&1 &
     plotter_pid=$!
     wait_for 'the prepared chart' grep -Fq 'Ready with 1 ENC cell(s)' "$work/$name.log"
-    window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^NOAA ENC Chartplotter')
+    window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^BBN Chartplotter')
     xdotool windowfocus --sync "$window"
 }
 
 title_matches() {
     local title
     title=$(xdotool getwindowname "$window") && [[ $title =~ $1 ]]
+}
+
+saved_steep_view() {
+    local session="$cache/last-noaa-view"
+    [[ -s $session ]] && LC_ALL=C awk '
+        NR == 2 { saved = (sprintf("%.0f", $4) == "24" && $5 == 80 && $6 > 0) }
+        END { exit !saved }
+    ' "$session"
 }
 
 close_plotter() {
@@ -121,6 +129,8 @@ xdotool mousemove --sync --window "$window" 364 160 mouseup 3
 wait_for 'the rotated and tilted mouse view' title_matches ' \| Rotation 24° \| Tilt 18°$'
 xdotool key --repeat 20 w
 wait_for 'keyboard tilt clamped at 80 degrees' title_matches ' \| Rotation 24° \| Tilt 80°'
+# The title follows input immediately. Session publication waits for prepared chart coverage.
+wait_for 'the saved chart coverage at 80 degrees' saved_steep_view
 close_plotter
 
 open_plotter restart

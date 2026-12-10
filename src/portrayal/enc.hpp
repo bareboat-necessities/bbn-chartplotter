@@ -29,6 +29,7 @@ struct EncCellLayout {
     ChartBounds geometry_bounds;
     double metres_per_mm{};
     unsigned usage_band{};
+    CellSafetyPortrayal safety{};
     std::vector<std::vector<std::uint8_t>> data_coverage;
     std::vector<std::vector<std::uint8_t>> no_data_coverage;
 };

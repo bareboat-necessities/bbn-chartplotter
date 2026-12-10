@@ -2412,8 +2412,10 @@ private:
     Associations ranges_;
 };
 
-std::pair<EncOrigin, double> scanEncRecords(const ChartRecordSource& source, std::optional<EncOrigin> origin,
-                                           double requested, std::stop_token stop) {
+std::pair<EncOrigin, std::optional<double>> scanEncRecords(const ChartRecordSource& source,
+                                                          std::optional<EncOrigin> origin,
+                                                          const PortrayalSettings& settings, std::stop_token stop) {
+    const auto requested = settings.safety_contour;
     std::optional<FeatureBounds> coverage, drawable;
     const auto inland24 = inlandEncProfileVersion(source.metadata) == "2.4";
     double best = std::numeric_limits<double>::infinity();
@@ -2428,14 +2430,16 @@ std::pair<EncOrigin, double> scanEncRecords(const ChartRecordSource& source, std
                 drawable = object.bounds;
             }
         }
-        if (object.type != "DepthContour" || best == requested) return;
+        if (object.kind != RecordKind::feature || object.type != "DepthContour" || object.geometry.empty() ||
+            best == requested) return;
         const auto* attribute = featureAttribute(object.attributes, "valueOfDepthContour");
         if (!attribute) return;
         double depth{};
         if (const auto* real = std::get_if<double>(attribute)) depth = *real;
         else if (const auto* integer = std::get_if<std::int64_t>(attribute)) depth = *integer;
         else return;
-        if (depth >= requested && depth < best) best = depth;
+        if (depth >= requested && depth < best && (!settings.date_range ||
+            visible_on_dates(*makePortrayalRecord(object, source.metadata.standard), settings.date_range))) best = depth;
     });
     if (!origin) {
         const auto bounds = coverage ? coverage : drawable;
@@ -2443,7 +2447,7 @@ std::pair<EncOrigin, double> scanEncRecords(const ChartRecordSource& source, std
         origin = EncOrigin{bounds->maxX - bounds->minX > 180 ? bounds->maxX : (bounds->minX + bounds->maxX) / 2,
                            (bounds->minY + bounds->maxY) / 2};
     }
-    return {*origin, std::isfinite(best) ? best : requested};
+    return {*origin, std::isfinite(best) ? std::optional{best} : std::nullopt};
 }
 
 EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Chart1Patterns* patterns,
@@ -2453,8 +2457,8 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
     const auto standard = records.metadata.standard;
     const auto& cell_id = records.metadata.cell;
     const auto s57 = standard == EncStandard::s57;
-    const auto [origin, safety_contour] = scanEncRecords(records, layout ? layout->origin : std::nullopt,
-                                                         settings.safety_contour, stop);
+    const auto [origin, contour] = scanEncRecords(records, layout ? layout->origin : std::nullopt, settings, stop);
+    const auto safety_contour = contour.value_or(settings.safety_contour);
     const auto scale = records.metadata.compilationScale;
     const auto inland = isInlandEnc(records.metadata);
     const auto inland24 = inlandEncProfileVersion(records.metadata) == "2.4";
@@ -2471,6 +2475,7 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
         layout->no_data_coverage.clear();
         layout->metres_per_mm = metres_per_mm;
         layout->usage_band = displayBand;
+        layout->safety = {settings.safety_depth, settings.safety_contour, contour};
     }
     if (output && output->begin) output->begin(origin, metres_per_mm, displayBand);
     if (safety_contour != settings.safety_contour) {

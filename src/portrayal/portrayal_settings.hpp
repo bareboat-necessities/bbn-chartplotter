@@ -12,6 +12,8 @@ namespace chart {
 struct PortrayalDateRange {
     std::chrono::sys_days first;
     std::chrono::sys_days last;
+
+    bool operator==(const PortrayalDateRange&) const = default;
 };
 
 struct PortrayalSettings {

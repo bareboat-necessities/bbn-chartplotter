@@ -126,6 +126,8 @@ public:
                        const std::function<void(Chart)>& onChart, std::stop_token stop);
     void warmRemote(const ChartSources& sources, const std::vector<std::string>& cells,
                   const std::function<void(const std::string&)>& onWarmed, std::stop_token stop);
+    // Validate a prepared chart against the installation head on the loading thread.
+    [[nodiscard]] bool isCurrentGeneration(const Chart& chart) const;
 
 private:
     struct Impl;
