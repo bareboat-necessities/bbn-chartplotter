@@ -759,14 +759,6 @@ struct ChartStats {
         }
     }
 
-    void remove(const chart::Chart& entry) {
-        --cells;
-        batches -= entry.tiles.size();
-        for (const auto& tile : entry.tiles) {
-            triangles -= tile.vertices.size() / 3;
-        }
-    }
-
     void print() const {
         std::cout << "Ready with " << cells << " ENC cell(s), " << batches
                   << " render batches and " << triangles << " triangles" << std::endl;
@@ -909,7 +901,6 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     bool moved = false;
     bool finished = false;
     bool initialReady = false;
-    bool chartsChanged = false;
     bool rasterPending = false;
     bool official = false;
     bool reportedRasterError = false;
@@ -922,7 +913,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     // Without desired charts every resident chart is drawn, so the initial plan is current.
     bool planStale = false;
     std::vector<std::shared_ptr<const chart::ReliefMesh>> reliefMeshes;
-    ChartStats stats;
+    std::optional<std::uint64_t> reportedGeneration;
+    bool activeChartsChanged = false;
     chart::LoadProgress progress;
     chart::ChartMemoryStatus chartMemory;
     std::string error;
@@ -1067,20 +1059,16 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 if (old != charts.end()) {
                     renderer.removeChart(*old);
                     activation.removeResident(*old);
-                    stats.remove(*old);
                     charts.erase(old);
-                    chartsChanged = true;
                     planStale = true;
                 }
             }
             for (auto& entry : update->charts) {
-                stats.add(entry);
                 if (!initialReady) bounds.push_back(entry.bounds);
                 const auto& added = charts.emplace_back(std::move(entry));
                 renderer.addChart(added);
                 activation.addResident(added);
                 reliefSources.add(added);
-                chartsChanged = true;
                 planStale = true;
             }
             if (update->desired) planStale |= activation.setDesired(std::move(*update->desired));
@@ -1096,7 +1084,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             if (planStale) {
                 // The renderer ignores an unchanged list, and a list it lost to
                 // removeChart is restored here even if the plan looks the same.
-                activation.update();
+                activeChartsChanged |= activation.update();
                 renderer.setActiveCharts(activation.plan().drawOrder());
                 planStale = false;
             }
@@ -1111,12 +1099,17 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 finished = true;
                 error = std::move(update->error);
                 rememberView();
-                if (stats.cells != 0 && chartsChanged) {
-                    stats.print();
-                } else if (!coastlineSnapshot && !initialReady && stats.cells == 0 && error.empty()) {
+                const auto& plan = activation.plan();
+                if (plan.settled() && !plan.charts.empty() &&
+                    (activeChartsChanged || reportedGeneration != plan.generation)) {
+                    ChartStats activeStats;
+                    for (const auto& entry : plan.charts) activeStats.add(*entry.chart);
+                    activeStats.print();
+                    activeChartsChanged = false;
+                    reportedGeneration = plan.generation;
+                } else if (!coastlineSnapshot && !initialReady && charts.empty() && error.empty()) {
                     error = "No ENC charts were loaded";
                 }
-                chartsChanged = false;
                 initialReady = true;
                 if (!error.empty()) {
                     if (batchMode) {
@@ -1261,7 +1254,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             }
             if (display.layers == 0) label << "hidden";
         }
-        if (!reliefActive && !official && display.shows(chart::ChartLayer::soundings, display.soundingUnit)) {
+        if (!reliefActive && !official && display.shows(chart::ChartLayer::soundings, display.soundingUnit) &&
+            (display.inspecting() || display.soundingUnit != chart::SoundingUnit::metres)) {
             label << " | Soundings in " << soundingUnitLabel(display.soundingUnit);
         }
         if (view.rotation != 0 || view.tilt != 0) {
