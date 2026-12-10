@@ -150,6 +150,175 @@ void testRouteMetadata(FeatureStore& writer, const FeatureStore& store) {
         });
     };
     require(hasDatum("12") && hasDatum("23"), "Route skipped the narrow datum region or lost geographic CATZOC");
+
+    cell.features.erase(cell.features.begin() + 2);
+    auto survey = feature("doubtful-sounding", "QualityOfSurvey", "M_SREL", rectangle(-3.993, 50, -3.988, 50.02));
+    survey.sourceAttributes = {{"QUASOU", std::int64_t{4}}};
+    cell.features.push_back(std::move(survey));
+    writer.replace("datum-route", "datum-route.000", "dr-1-1", cell);
+    const auto affected = queryNavigation(store, query);
+    const auto& observation = match(affected, "cross-datum-depth").chartedValues.front();
+    require(observation.datum == "12" && observation.uncertain && affected.depth == NavigationDepthStatus::incomplete,
+        "Doubtful quality in one part of a shared datum should affect the whole route observation");
+}
+
+void testUnknownHazardEvidence(FeatureStore& writer, const FeatureStore& store) {
+    ChartDataset dataset;
+    dataset.metadata.depthDatum = "12";
+    dataset.metadata.depthUnits = "m";
+    const OGRPoint position(-25, 40);
+    auto wreck = feature("unmeasured-wreck", "Wreck", "WRECKS", position);
+    wreck.sourceAttributes = {{"QUASOU", std::int64_t{5}}, {"VALSOU", 5.0}};
+    dataset.features.push_back(std::move(wreck));
+    writer.replace("unmeasured", "unmeasured.000", "um-1-0", dataset);
+
+    NavigationQuery query;
+    query.points = {{position.getX(), position.getY()}};
+    const auto result = queryNavigation(store, query);
+    const auto& value = match(result, "unmeasured-wreck").chartedValues.front();
+    require(value.kind == ChartedValueKind::unknownDepth && value.value == 5.0 && value.uncertain &&
+        result.depth == NavigationDepthStatus::unknown, "A raw hazard number became a known charted depth");
+}
+
+void testRepeatedCorridorAndLocalDatums(FeatureStore& writer, const FeatureStore& store) {
+    ChartDataset cell;
+    cell.metadata.depthDatum = "12";
+    cell.metadata.depthUnits = "m";
+    cell.features.push_back(coverage("repeat-coverage", rectangle(9, 40, 9.02, 40.02)));
+    auto depth = feature("repeat-depth", "DepthArea", "DEPARE", rectangle(9, 40, 9.02, 40.02));
+    depth.sourceAttributes = {{"DRVAL1", 2.0}, {"DRVAL2", 5.0}};
+    cell.features.push_back(std::move(depth));
+    writer.replace("repeat-route", "repeat-route.000", "rr-1-0", cell);
+
+    NavigationQuery query;
+    query.kind = NavigationQueryKind::corridor;
+    query.radiusMetres = 10;
+    query.shallowDepthMetres = 3;
+    query.featureClass = "DepthArea";
+    for (unsigned i = 0; i < 71; ++i) {
+        query.points.push_back({i % 2 ? 9.018 : 9.002, 40.01});
+    }
+    const auto repeated = queryNavigation(store, query);
+    const auto& same = match(repeated, "repeat-depth");
+    require(same.metadataRegions.size() == 1 && same.chartedValues.front().datum == "12" &&
+            same.chartedValues.front().units == "m" && !same.chartedValues.front().uncertain &&
+            std::ranges::find(same.roles, NavigationFeatureRole::shallowDepthArea) != same.roles.end(),
+            "Repeated route legs consumed the distinct metadata piece budget");
+
+    const auto local = [](std::string id, double west, double east) {
+        auto featureRecord = feature(std::move(id), "SoundingDatum", "M_SDAT", rectangle(west, 40, east, 40.02));
+        featureRecord.sourceAttributes = {{"VERDAT", std::int64_t{24}}};
+        return featureRecord;
+    };
+    cell.features.push_back(local("local-west", 9, 9.011));
+    cell.features.push_back(local("local-east", 9.011, 9.02));
+    auto survey = feature("local-survey", "QualityOfSurvey", "M_SREL", rectangle(9.004, 40, 9.005, 40.02));
+    survey.sourceAttributes = {{"QUASOU", std::int64_t{1}}};
+    cell.features.push_back(std::move(survey));
+    writer.replace("repeat-route", "repeat-route.000", "rr-1-1", cell);
+
+    query.points = {{9.002, 40.01}, {9.018, 40.01}};
+    const auto crossed = queryNavigation(store, query);
+    const auto& distinct = match(crossed, "repeat-depth");
+    require(distinct.metadataRegions.size() >= 2 && distinct.chartedValues.front().datum.empty() &&
+            distinct.chartedValues.front().units == "m" && distinct.chartedValues.front().uncertain,
+            "Two unrelated local datum records were aggregated into one reference");
+
+    query.points.back().longitude = 9.009;
+    const auto within = queryNavigation(store, query);
+    const auto& singleSource = match(within, "repeat-depth");
+    require(singleSource.metadataRegions.size() >= 2 && singleSource.chartedValues.front().datum == "24" &&
+            !singleSource.chartedValues.front().uncertain,
+            "Several pieces of the same local datum lost their common source reference");
+}
+
+void testLinkedQuality(FeatureStore& writer, const FeatureStore& store) {
+    ChartDataset cell;
+    cell.metadata.depthDatum = "12";
+    cell.metadata.depthUnits = "m";
+    const OGRPoint first(179.995, 30.01, 4.5);
+    const OGRPoint second(-179.995, 30.02, 5.5);
+    OGRMultiPoint points;
+    points.addGeometry(&first);
+    points.addGeometry(&second);
+    auto soundings = feature("linked-soundings", "Sounding", "SOUNDG", points);
+    soundings.links = {{RecordKind::spatial, "IsolatedNode", "first-node", {}, {}},
+                       {RecordKind::spatial, "IsolatedNode", "second-node", {}, {}}};
+    cell.features.push_back(std::move(soundings));
+    auto firstNode = feature("first-node", "IsolatedNode", "IsolatedNode", first);
+    firstNode.kind = RecordKind::spatial;
+    firstNode.sourceAttributes = {{"QUAPOS", std::int64_t{1}}};
+    cell.features.push_back(std::move(firstNode));
+    auto secondNode = feature("second-node", "IsolatedNode", "IsolatedNode", second);
+    secondNode.kind = RecordKind::spatial;
+    secondNode.sourceAttributes = {{"QUAPOS", std::int64_t{4}}, {"QUASOU", std::int64_t{4}}};
+    cell.features.push_back(std::move(secondNode));
+
+    auto capped = feature("capped-sounding", "Sounding", "SOUNDG", OGRPoint(10, 20, 6));
+    for (int i = 0; i < 9; ++i) {
+        const auto id = "quality-" + std::to_string(i);
+        capped.links.push_back({RecordKind::information, "SpatialQuality", id, "SpatialAssociation", {}});
+        ChartFeature information;
+        information.kind = RecordKind::information;
+        information.sourceId = id;
+        information.sourceType = "SpatialQuality";
+        information.type = "SpatialQuality";
+        information.attributes = {{"qualityOfVerticalMeasurement", std::int64_t{i == 8 ? 4 : 1}}};
+        cell.features.push_back(std::move(information));
+    }
+    cell.features.push_back(std::move(capped));
+    auto missing = feature("missing-quality", "Sounding", "SOUNDG", OGRPoint(11, 20, 7));
+    missing.links.push_back({RecordKind::information, "SpatialQuality", "missing-target", "SpatialAssociation", {}});
+    cell.features.push_back(std::move(missing));
+    auto limited = feature("oversize-quality", "Sounding", "SOUNDG", OGRPoint(12, 20, 7.5));
+    limited.links.push_back({RecordKind::information, "SpatialQuality", "oversize-target", "SpatialAssociation", {}});
+    cell.features.push_back(std::move(limited));
+    ChartFeature oversized;
+    oversized.kind = RecordKind::information;
+    oversized.sourceId = "oversize-target";
+    oversized.sourceType = "SpatialQuality";
+    oversized.type = "SpatialQuality";
+    oversized.attributes = {{"information", std::string(70 * 1024, 'a')}};
+    cell.features.push_back(std::move(oversized));
+    writer.replace("linked-quality", "linked-quality.000", "lq-1-0", cell);
+
+    NavigationQuery query;
+    query.featureClass = "SOUNDG";
+    query.kind = NavigationQueryKind::polygon;
+    query.points = {{179.99, 30}, {-179.99, 30}, {-179.99, 30.03}, {179.99, 30.03}};
+    const auto polygon = queryNavigation(store, query);
+    const auto& observations = match(polygon, "linked-soundings").chartedValues;
+    require(observations.size() == 2, "Both selected sounding coordinates must be present");
+    for (const auto& observed : observations) {
+        const bool first = observed.value == 4.5;
+        const auto* quality = observed.metadata ? observed.metadata->find(MetadataCategory::horizontalMeasurementQuality)
+                                                : nullptr;
+        require(quality && quality->value() && attributeText(*quality->value()) == (first ? "1" : "4") &&
+            quality->observations.front().record &&
+            quality->observations.front().record->sourceId == (first ? "first-node" : "second-node") &&
+            observed.uncertain == !first, "Selected sounding used quality from the wrong spatial primitive");
+    }
+
+    query.kind = NavigationQueryKind::point;
+    query.points = {{10, 20}};
+    const auto truncated = queryNavigation(store, query);
+    const auto& cappedValue = match(truncated, "capped-sounding").chartedValues.front();
+    require(cappedValue.value == 6 && cappedValue.datum == "12" && cappedValue.uncertain &&
+        cappedValue.metadata && cappedValue.metadata->incomplete &&
+        truncated.depth == NavigationDepthStatus::incomplete,
+        "Truncated association work erased evidence or claimed a certain depth");
+
+    query.points = {{11, 20}};
+    const auto broken = queryNavigation(store, query);
+    require(match(broken, "missing-quality").chartedValues.front().uncertain &&
+        broken.depth == NavigationDepthStatus::incomplete,
+        "An unresolved applicable quality link left the depth apparently certain");
+
+    query.points = {{12, 20}};
+    const auto resourceLimited = queryNavigation(store, query);
+    require(match(resourceLimited, "oversize-quality").chartedValues.front().uncertain &&
+        std::ranges::find(resourceLimited.issues, NavigationQueryIssue::resourcePressure) != resourceLimited.issues.end(),
+        "A linked metadata payload over the query limit did not report pressure and uncertainty");
 }
 
 void testMetricSourceEdges(FeatureStore& writer, const FeatureStore& store) {
@@ -249,7 +418,10 @@ void run(const std::filesystem::path& path) {
     writer->replace("coarse", "coarse.000", "c-3-9", coarseCell());
     writer->replace("fine", "fine.000", "f-3-9", fineCell());
     const auto store = std::make_shared<FeatureStore>(path, FeatureStore::Mode::readOnly);
+    testUnknownHazardEvidence(*writer, *store);
     testRouteMetadata(*writer, *store);
+    testRepeatedCorridorAndLocalDatums(*writer, *store);
+    testLinkedQuality(*writer, *store);
     testMetricSourceEdges(*writer, *store);
     testCursorScope(*store);
 

@@ -70,6 +70,15 @@ jobs:
           test -r "$VK_DRIVER_FILES"
           timeout 45s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' \
             build/relief-render-tests 2>&1 | tee "$work_dir/vulkan.log"
+          # The CLI must clamp an initially steep view while keeping the touch
+          # controls visible. The demo has no downloads and deterministic frames.
+          for tilt in 60 75; do
+            timeout 30s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' \
+              build/chartplotter --overlay-demo --touch-crosshair --no-relief \
+              --tilt "$tilt" --size 640x400 --frames 2 \
+              --snapshot "$work_dir/crosshair-$tilt.png" 2>&1 | tee -a "$work_dir/vulkan.log"
+          done
+          cmp "$work_dir/crosshair-60.png" "$work_dir/crosshair-75.png"
           if grep -Eq 'Validation Error|VUID-[^ ]+|SYNC-HAZARD' "$work_dir/vulkan.log"; then
             exit 1
           fi
