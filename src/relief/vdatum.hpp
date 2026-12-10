@@ -7,6 +7,8 @@
 #include "relief/vertical_datum.hpp"
 
 #include <filesystem>
+#include <chrono>
+#include <condition_variable>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -20,6 +22,16 @@ namespace chart {
 
 // Returns the body of the answer to one NOAA VDatum convert request.
 using VdatumTransport = std::function<std::string(const std::string& url, std::stop_token stop)>;
+
+struct VdatumCachePolicy {
+    // Bump when NOAA publishes a different model for this service.
+    std::string modelVersion{"web"};
+    std::optional<double> sourceEpoch;
+    std::optional<double> targetEpoch;
+    std::chrono::seconds negativeLifetime{std::chrono::hours(24)};
+    std::optional<std::chrono::milliseconds> requestInterval;
+    std::function<std::chrono::system_clock::time_point()> now{std::chrono::system_clock::now};
+};
 
 // Geographic nodes a relief tile's datum zeros are taken at. Indices count
 // 1/32 degree steps from 0° longitude and latitude, so tiles of one zoom
@@ -50,7 +62,8 @@ public:
     // Keeps up to `requests` queries in flight; each is small, but VDatum may
     // take seconds to answer one. An empty transport asks vdatum.noaa.gov
     // over HTTPS.
-    VdatumSeparations(std::filesystem::path directory, unsigned requests, VdatumTransport transport = {});
+    VdatumSeparations(std::filesystem::path directory, unsigned requests, VdatumTransport transport = {},
+                      VdatumCachePolicy policy = {});
 
     // Whether some VDatum region may reach the lattice.
     [[nodiscard]] static bool covers(const VdatumLattice& lattice);
@@ -59,6 +72,9 @@ public:
     // continuationRings lattice steps away, so the rings around a land node
     // are needed up to the first with water.
     [[nodiscard]] std::optional<VerticalDatumModel> stored(const VdatumLattice& lattice);
+    // Use compatible cached nodes while the remaining nodes are fetched, or
+    // in an offline area whose complete lattice has not been prepared.
+    [[nodiscard]] VerticalDatumModel partial(const VdatumLattice& lattice);
     // Asks for the nodes without a recorded answer, then gives the model.
     // Throws when VDatum cannot be reached or gives a malformed answer; the
     // answers received until then are kept.
@@ -71,25 +87,37 @@ private:
     struct Answer {
         double zero{};
         double uncertainty{};
-        std::string pivot; // Empty where no region answered.
+        std::string region;
+        std::string pivot;
+        std::chrono::system_clock::time_point observed;
     };
     using Key = std::tuple<Surface, int, int>;
 
-    void load();
-    [[nodiscard]] std::vector<Key> missing(const VdatumLattice& lattice) const;
-    [[nodiscard]] bool known(Surface surface, int column, int row) const;
+    [[nodiscard]] std::vector<Key> missing(const VdatumLattice& lattice);
+    [[nodiscard]] bool known(Surface surface, int column, int row);
     [[nodiscard]] const Answer* water(int column, int row) const;
+    [[nodiscard]] bool valid(const Answer& answer) const;
+    [[nodiscard]] std::optional<Answer> read(const Key& key) const;
+    [[nodiscard]] std::filesystem::path file(const Key& key) const;
+    void resolve(const Key& key, std::stop_token stop);
     void ask(const std::vector<Key>& keys, std::stop_token stop);
     [[nodiscard]] Answer query(Surface surface, int column, int row, std::stop_token stop);
+    [[nodiscard]] std::string request(const std::string& url, std::stop_token stop);
     void record(const Key& key, const Answer& answer);
     [[nodiscard]] VerticalDatumModel model(const VdatumLattice& lattice) const;
 
     std::filesystem::path directory_;
+    std::string identity_;
     VdatumTransport transport_;
     unsigned requests_;
+    const VdatumCachePolicy policy_;
+    const std::chrono::milliseconds requestInterval_;
     std::mutex mutex_;
-    bool loaded_{};
     std::map<Key, Answer> answers_;
+    std::mutex requestMutex_;
+    std::condition_variable_any requestChanged_;
+    unsigned activeRequests_{};
+    std::chrono::steady_clock::time_point nextRequest_{};
 };
 
 } // namespace chart

@@ -133,6 +133,8 @@ struct ReliefDatumSource {
     unsigned vdatumRequests{8}; // VDatum queries in flight at once.
     // How long after VDatum fails to ask again for the tiles left without it.
     std::chrono::steady_clock::duration vdatumRetry{std::chrono::seconds(30)};
+    std::shared_ptr<const VerticalDatumModel> local{};
+    VdatumCachePolicy vdatumPolicy{};
 };
 
 // Writes the elevation raster a request names to `destination`.

@@ -44,7 +44,7 @@ namespace {
 
 namespace fs = std::filesystem;
 constexpr double radians = std::numbers::pi / 180.0;
-constexpr auto meshCacheDirectory = "relief-mesh-v3";
+constexpr auto meshCacheDirectory = "relief-mesh-v4";
 constexpr double earthRadius = 6371008.8;
 constexpr std::size_t maxVisible = 24;
 
@@ -53,7 +53,9 @@ int meshIntervals(ReliefTile tile) {
     // scale. ENC rings and observations refine it independently.
     if (tile.zoom >= 17) return 128;
     if (tile.zoom >= 14) return 96;
-    return 64;
+    if (tile.zoom >= 10) return 64;
+    if (tile.zoom >= 7) return 48;
+    return 32;
 }
 
 using EncReliefKey = std::tuple<std::string, fs::path, std::optional<std::size_t>, std::string>;
@@ -571,10 +573,11 @@ public:
          std::function<void()> wake, ReliefDatumSource datums, ReliefRasterSource rasters)
         : preparation_(preparation), cache_(std::move(cacheDirectory)), offline_(offline), viewportOnly_(viewportOnly),
           prefetchNm_(viewportOnly ? 0 : prefetchNm), wake_(std::move(wake)), fixedModel_(std::move(datums.fixed)),
-          vdatumRetry_(datums.vdatumRetry),
+          localModel_(std::move(datums.local)), vdatumRetry_(datums.vdatumRetry),
           download_(rasters.download ? std::move(rasters.download) : ReliefDownload(downloadReliefRaster)),
           rasterRetry_(rasters.retry),
-          separations_(cache_ / "vdatum-v1", datums.vdatumRequests, std::move(datums.vdatum)) {
+          separations_(cache_ / "vdatum-v2", datums.vdatumRequests, std::move(datums.vdatum),
+                       std::move(datums.vdatumPolicy)) {
         for (std::size_t i = 0; i < sources.size(); ++i) {
             downloaders_[i] = std::jthread([this, i](std::stop_token stop) { load(i, stop); });
         }
@@ -862,12 +865,17 @@ private:
             })) {
             return false;
         }
-        // Without its datum model a mesh would leave out every source in another datum.
+        if (!viewportOnly_) {
+            // Interactive relief can publish a base mesh while remote datum
+            // data is pending. It uses only data already in the ENC's frame
+            // and any supported conversions in the local or partial model.
+            return std::ranges::any_of(enc_, [&](const auto& cell) {
+                return cell->data && intersects(cell->cell.bounds, tile.id);
+            }) || std::ranges::any_of(tile.parts, [](const auto& part) { return !part.path.empty(); }) ||
+                tile.vdatum.phase == Phase::done;
+        }
+        // Snapshots and offline preparation consume the final mesh.
         if (tile.vdatum.phase != Phase::done) return false;
-        // Headless preparation and snapshots consume the final mesh. Let
-        // chart loading and independent tile downloads settle first so the
-        // same mesh does not have to be built once per source.
-        if (!viewportOnly_) return true;
         if (charts_ != Activity::idle) return false;
         return std::ranges::all_of(tile.parts, [](const auto& part) { return part.phase == Phase::done; });
     }
@@ -889,10 +897,10 @@ private:
         std::set<std::string> frames, unavailable;
         for (const auto id : visible_) {
             const auto& tile = *tiles_.at(id);
-            // A mesh in a frame or model the tile's inputs no longer use is
-            // withdrawn until its replacement is built, so visible relief
-            // never mixes datum frames or models.
-            if (!tile.prepared.sameFrame(inputs(tile))) continue;
+            const auto input = inputs(tile);
+            // An ENC-frame mesh prepared without any transform can stay
+            // visible while a transform adds compatible coverage.
+            if (!tile.prepared.sameFrame(input) && (tile.prepared.frame != input.frame || tile.prepared.model)) continue;
             if (tile.mesh) update_->meshes.emplace_back(id, tile.mesh);
             frames.insert(tile.datum.frames.begin(), tile.datum.frames.end());
             unavailable.insert(tile.datum.unavailable.begin(), tile.datum.unavailable.end());
@@ -1118,17 +1126,27 @@ private:
             const std::stop_callback cancelJob(shutdown, [source = part.stop]() mutable { source.request_stop(); });
             const auto lattice = datumLattice(*tile);
             part.tidal = lattice.tidal;
-            const bool available = !fixedModel_ && VdatumSeparations::covers(lattice);
-            const bool fetching = available && !checking && Clock::now() >= retryAfter;
-            if (fetching) part.asked = Clock::now();
+            const auto box = geographic(tileWithHalo(tile->id));
             lock.unlock();
+            const auto coverage = localModel_ ? localModel_->subset(box.west, box.south, box.east, box.north)
+                                              : VerticalDatumModel{};
+            const auto frame = lattice.tidal ? VerticalDatum::s57(12, "VDatum") : VerticalDatum::egm2008();
+            const bool localComplete =
+                coverage.covers(VerticalDatum::navd88(), frame, box.west, box.south, box.east, box.north) &&
+                coverage.covers(VerticalDatum::egm2008(), frame, box.west, box.south, box.east, box.north);
+            const bool available = !fixedModel_ && !localComplete && VdatumSeparations::covers(lattice);
+            const bool fetching = available && !checking && Clock::now() >= retryAfter;
             std::optional<VerticalDatumModel> model;
+            bool complete = !available;
             bool failed = false;
             try {
                 if (available && checking) {
                     model = separations_.stored(lattice);
+                    complete = model.has_value();
+                    if (!complete) model = separations_.partial(lattice);
                 } else if (fetching) {
                     model = separations_.fetch(lattice, token);
+                    complete = true;
                 } else {
                     // VDatum failed moments ago: go ahead without it for now.
                     failed = available;
@@ -1146,9 +1164,13 @@ private:
             lock.lock();
             if (shutdown.stop_requested()) return;
             if (!active(*tile)) continue;
-            if (model) part.model = std::make_shared<const VerticalDatumModel>(std::move(*model));
-            if (!available) part.model.reset();
-            const bool missing = available && !offline_ && ((checking && !model) || token.stop_requested());
+            if (fetching) part.asked = Clock::now();
+            if (model || !available) {
+                auto merged = model ? coverage.withFallback(*model) : coverage;
+                part.model = merged.identity() == "none" ? nullptr
+                    : std::make_shared<const VerticalDatumModel>(std::move(merged));
+            }
+            const bool missing = available && !offline_ && ((checking && !complete) || token.stop_requested());
             part.phase = missing ? Phase::missing : Phase::done;
             part.retry = failed && !missing;
             recheckDatum(*tile);
@@ -1395,6 +1417,7 @@ private:
     unsigned prefetchNm_;
     std::function<void()> wake_;
     std::shared_ptr<const VerticalDatumModel> fixedModel_;
+    std::shared_ptr<const VerticalDatumModel> localModel_;
     std::chrono::steady_clock::duration vdatumRetry_;
     ReliefDownload download_;
     std::chrono::steady_clock::duration rasterRetry_;

@@ -56,9 +56,11 @@ struct Options {
     chart::ChartDisplay display;
     std::optional<Portrayal> portrayal;
     std::optional<chart::NoaaArea> view;
+    std::optional<chart::NoaaArea> reliefRadiusArea;
     std::optional<double> rotation;
     std::optional<double> tilt;
     std::filesystem::path snapshot;
+    std::filesystem::path datumGridManifest;
     int width{1280};
     int height{800};
     int frames{};
@@ -70,6 +72,7 @@ struct Options {
     unsigned diskCacheMiB{2048};
     chart::ReliefDatumSource reliefDatums;
     bool prepareOnly{};
+    bool prepareRelief{};
     bool prepareCatalogue{};
     bool pruneCache{};
     bool overlayDemo{};
@@ -125,6 +128,9 @@ constexpr std::string_view usage =
     "--prune-cache removes cached data unused in the last 30 days of use, then exits.\n"
     "--offline uses downloaded charts and local inputs without network access.\n"
     "--prepare-only builds the cache without opening a window.\n"
+    "--prepare-relief also prepares relief for the supplied --view, --area or local charts.\n"
+    "--relief-radius LON,LAT,NM prepares the bounding area of a geographic radius.\n"
+    "--datum-grids FILE prefers local vertical datum grids from a manifest.\n"
     "--snapshot writes a PNG of the rendered Vulkan frame after chart preparation and exits.\n"
     "--overlay-demo shows simulated vessels, a route and range rings over the bundled coastline.\n"
     "Drag to pan, scroll or pinch to zoom, Home to fit, F11 for fullscreen and Esc to exit.\n"
@@ -188,6 +194,33 @@ double angle(std::string_view input, std::string_view option) {
         throw std::invalid_argument(std::string(option) + " requires a finite angle in degrees");
     }
     return result;
+}
+
+chart::NoaaArea reliefRadius(std::string_view input) {
+    constexpr std::string_view flag = "--relief-radius";
+    std::array<double, 3> components{};
+    for (std::size_t index = 0; index < components.size(); ++index) {
+        const auto comma = input.find(',');
+        if ((comma == std::string_view::npos) != (index == components.size() - 1)) {
+            throw std::invalid_argument("--relief-radius requires longitude,latitude,nautical-miles");
+        }
+        components[index] = angle(input.substr(0, comma), flag);
+        if (comma != std::string_view::npos) input.remove_prefix(comma + 1);
+    }
+    const auto [longitude, latitude, nauticalMiles] = components;
+    if (std::abs(longitude) > 180 || std::abs(latitude) > 85 || nauticalMiles <= 0 || nauticalMiles > 500) {
+        throw std::invalid_argument("--relief-radius requires a map center and a radius from 0 to 500 NM");
+    }
+    constexpr double radians = std::numbers::pi / 180;
+    constexpr double earthRadiusMetres = 6'371'008.8;
+    const double radius = nauticalMiles * 1852 / earthRadiusMetres;
+    const double latitudeSpan = radius / radians;
+    if (std::abs(latitude) + latitudeSpan >= 90) {
+        return {-180, std::max(-90.0, latitude - latitudeSpan), 180, std::min(90.0, latitude + latitudeSpan)};
+    }
+    const double longitudeSpan = std::asin(std::sin(radius) / std::cos(latitude * radians)) / radians;
+    return {std::remainder(longitude - longitudeSpan, 360.0), latitude - latitudeSpan,
+            std::remainder(longitude + longitudeSpan, 360.0), latitude + latitudeSpan};
 }
 
 bool selection(std::string_view input, std::string_view option, std::string_view enabled = "on",
@@ -381,6 +414,9 @@ Options parse(int argc, char** argv) {
             options.sources.downloadJobs = integer(next(), argument, 1, 8);
         } else if (argument == "--vdatum-jobs") {
             options.reliefDatums.vdatumRequests = integer(next(), argument, 1, 8);
+        } else if (argument == "--datum-grids") {
+            options.datumGridManifest = next();
+            if (options.datumGridManifest.empty()) throw std::invalid_argument("--datum-grids requires a manifest");
         } else if (argument == "--prepare-jobs") {
             options.preparationJobs = integer(next(), argument, 1, std::numeric_limits<int>::max());
         } else if (argument == "--prefetch-nm") {
@@ -397,6 +433,13 @@ Options parse(int argc, char** argv) {
             options.sources.offline = true;
         } else if (argument == "--prepare-only") {
             options.prepareOnly = true;
+        } else if (argument == "--prepare-relief") {
+            options.prepareOnly = true;
+            options.prepareRelief = true;
+        } else if (argument == "--relief-radius") {
+            options.reliefRadiusArea = reliefRadius(next());
+            options.prepareOnly = true;
+            options.prepareRelief = true;
         } else if (argument == "--prepare-catalogue") {
             options.prepareCatalogue = true;
         } else if (argument == "--prune-cache") {
@@ -427,6 +470,13 @@ Options parse(int argc, char** argv) {
         }
     }
 
+    if (options.reliefRadiusArea) {
+        if (options.view || options.sources.area) {
+            throw std::invalid_argument("Choose one of --relief-radius, --view, and --area for relief preparation");
+        }
+        if (!hasSources(options.sources)) options.sources.area = options.reliefRadiusArea;
+        options.view = options.reliefRadiusArea;
+    }
     if (options.sources.refresh && options.sources.offline) {
         throw std::invalid_argument("Choose one of --refresh and --offline");
     }
@@ -447,6 +497,10 @@ Options parse(int argc, char** argv) {
                                 options.pruneCache || options.sources.refresh || options.portrayal == Portrayal::noaa)) {
         throw std::invalid_argument("--overlay-demo uses the bundled coastline and simulated targets");
     }
+    if (options.prepareRelief && options.tilt && *options.tilt <= chart::reliefTiltThreshold) {
+        throw std::invalid_argument("--prepare-relief requires a tilt above 60 degrees");
+    }
+    if (options.prepareRelief && !options.tilt) options.tilt = 70;
     if (nativeOptions) {
         if (options.portrayal == Portrayal::noaa) {
             throw std::invalid_argument("Native portrayal settings require --portrayal native");
@@ -1578,6 +1632,8 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
                     std::cout << (i ? ", " : " — left out: ") << update->datum.unavailable[i];
                 }
                 std::cout << '\n';
+            } else if (options.prepareRelief) {
+                throw std::runtime_error("Relief unavailable for the preparation area");
             } else {
                 std::cerr << "Relief unavailable for the initial view\n";
             }
@@ -1656,6 +1712,9 @@ int main(int argc, char** argv) {
         if (options.overlayDemo) {
             showOverlayDemo(options);
             return 0;
+        }
+        if (!options.datumGridManifest.empty()) {
+            options.reliefDatums.local = chart::loadLocalDatumGrids(options.datumGridManifest);
         }
         pruneDaily(options.sources.cacheDirectory);
         const auto maximumWorkers = chart::defaultWorkerCount();

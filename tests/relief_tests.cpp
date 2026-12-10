@@ -8,6 +8,7 @@
 #include "relief/enc_relief.hpp"
 #include "relief/relief_coast.hpp"
 #include "relief/relief_loader.hpp"
+#include "relief/relief_profile.hpp"
 #include "scheduler/worker_pool.hpp"
 
 #include <gdal_priv.h>
@@ -608,17 +609,19 @@ void testTileSelection() {
     }
 }
 
-chart::ReliefUpdate prepareTilePair(const std::filesystem::path& cache, unsigned workers, bool reenter) {
+chart::ReliefUpdate prepareTilePair(const std::filesystem::path& cache, unsigned workers, bool reenter,
+                                  chart::ReliefTile left = {fixtureZoom, 309, 378}) {
     chart::WorkerPool pool(workers);
     std::binary_semaphore available{0};
     chart::ReliefLoader loader(pool, cache, true, true, 0, [&] { available.release(); });
-    const auto west = chart::reliefTileBounds({fixtureZoom, 309, 378});
-    const chart::View view{{west.east, west.center().y}, tileSize / 512, 0, 80};
+    const auto west = chart::reliefTileBounds(left);
+    const auto span = west.east - west.west;
+    const chart::View view{{west.east, west.center().y}, span / 512, 0, 80};
     const chart::Point viewport{40, 20};
     loader.requestViewport(view, viewport, chart::Activity::idle, true);
     if (reenter) {
         auto distant = view;
-        distant.center.x += tileSize * 3;
+        distant.center.x += span * 3;
         loader.requestViewport(distant, viewport, chart::Activity::visible, true);
         loader.requestViewport(view, viewport, chart::Activity::idle, true);
     }
@@ -632,6 +635,23 @@ chart::ReliefUpdate prepareTilePair(const std::filesystem::path& cache, unsigned
         }
     }
     throw std::runtime_error("Relief preparation did not finish after returning to the viewport");
+}
+
+void benchmarkRelief(const std::filesystem::path& cache) {
+    for (const auto tile : {chart::ReliefTile{6, 19, 23}, chart::ReliefTile{10, 309, 378}}) {
+        writeReliefTile(cache, tile);
+        writeReliefTile(cache, {tile.zoom, tile.x + 1, tile.y});
+        for (const auto label : {"cold", "warm"}) {
+            chart::relief_profile::reset();
+            const auto start = std::chrono::steady_clock::now();
+            const auto result = prepareTilePair(cache, 2, false, tile);
+            const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start);
+            if (result.meshes.size() != 2) throw std::runtime_error("Expected both benchmark terrain tiles");
+            std::cout << label << " zoom " << tile.zoom << " | " << result.meshes.size() << " tiles | "
+                      << elapsed.count() << " ms\n" << chart::relief_profile::report(chart::relief_profile::snapshot())
+                      << '\n';
+        }
+    }
 }
 
 void testParallelPreparation(const std::filesystem::path& cache) {
@@ -796,8 +816,9 @@ int main(int argc, char** argv) {
             return 0;
         }
         const bool checkEnc = argc == 3 && std::string_view(argv[1]) == "--check-enc";
-        if (argc != 1 && !checkEnc) {
-            std::cerr << "Usage: relief-tests [--write-boston-dem CACHE_DIR | --check-enc SEED_CACHE]\n";
+        const bool benchmark = argc == 2 && std::string_view(argv[1]) == "--benchmark";
+        if (argc != 1 && !checkEnc && !benchmark) {
+            std::cerr << "Usage: relief-tests [--write-boston-dem CACHE_DIR | --check-enc SEED_CACHE | --benchmark]\n";
             return 2;
         }
         auto temporary = (std::filesystem::temp_directory_path() / "chart-relief-test-XXXXXX").string();
@@ -805,6 +826,8 @@ int main(int argc, char** argv) {
         cache = temporary;
         if (checkEnc) {
             testBusyEncRelief(cache, argv[2]);
+        } else if (benchmark) {
+            benchmarkRelief(cache);
         } else {
             testMesh(cache);
             testChartedLandPriority(cache);
