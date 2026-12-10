@@ -76,6 +76,10 @@ target_link_libraries(chart-geodesics PRIVATE PkgConfig::CHART_DATA)
 add_library(chart-feature-attributes STATIC src/enc/feature_attributes.cpp)
 target_include_directories(chart-feature-attributes PUBLIC src)
 
+add_library(chart-spatial-partition STATIC src/charts/spatial_partition.cpp)
+target_include_directories(chart-spatial-partition PUBLIC src)
+target_link_libraries(chart-spatial-partition PRIVATE chart-scheduler PkgConfig::CHART_DATA)
+
 add_library(chart-data STATIC
     ${PORTRAYAL_SOURCES}
     ${TERRAIN_SOURCES}
@@ -93,17 +97,18 @@ add_library(chart-data STATIC
     src/charts/safety_preparation.cpp src/charts/supporting_text.cpp
     src/charts/world_coastline.cpp
     src/raster/bsb_chart.cpp
-    src/relief/enc_relief.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
-    src/relief/relief_mesh.cpp src/relief/relief_profile.cpp src/relief/vdatum.cpp
+    src/relief/enc_relief.cpp src/relief/enc_relief_constraints.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
+    src/relief/relief_mesh.cpp src/relief/relief_stitch.cpp src/relief/relief_profile.cpp src/relief/vdatum.cpp
     src/relief/vertical_datum.cpp)
 target_include_directories(chart-data PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(chart-data PRIVATE chart-scheduler chart-geodesics chart-feature-attributes PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto SQLite::SQLite3
+target_link_libraries(chart-data PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto SQLite::SQLite3
     Threads::Threads)
 
 if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
-    add_library(chart-feature-store STATIC src/charts/feature_store.cpp src/charts/navigation_queries.cpp)
+    target_sources(chart-data PRIVATE src/relief/enc_relief_model.cpp)
+    add_library(chart-feature-store STATIC src/charts/feature_store.cpp src/charts/navigation_queries.cpp src/charts/spatial_metadata.cpp)
     target_include_directories(chart-feature-store PUBLIC src)
-    target_link_libraries(chart-feature-store PRIVATE chart-scheduler chart-geodesics chart-feature-attributes Threads::Threads SQLite::SQLite3 PkgConfig::CHART_DATA)
+    target_link_libraries(chart-feature-store PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition Threads::Threads SQLite::SQLite3 PkgConfig::CHART_DATA)
     target_link_libraries(chart-data PRIVATE chart-feature-store)
     target_compile_definitions(chart-data PRIVATE BBN_HAS_FEATURE_DATABASE)
     add_executable(chart-query src/app/chart_query.cpp)
@@ -115,7 +120,7 @@ endif()
 set(CACHE_VERSION "enc-pages-10")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
 # Bump the relief mesh generation when relief sampling or meshing changes.
-set(RELIEF_MESH_VERSION "relief-mesh-4")
+set(RELIEF_MESH_VERSION "relief-mesh-7")
 target_compile_definitions(chart-data PRIVATE "RELIEF_MESH_VERSION=\"${RELIEF_MESH_VERSION}\"")
 
 add_library(chart-renderer STATIC
@@ -128,6 +133,7 @@ add_executable(chartplotter src/app/main.cpp src/app/background_loader.cpp src/a
     src/app/palette_loader.cpp src/app/selection_inspector.cpp src/app/touch_crosshair.cpp)
 target_link_libraries(chartplotter PRIVATE chart-renderer)
 if(TARGET chart-feature-store)
+    target_sources(chart-data PRIVATE src/charts/feature_inspection.cpp)
     target_link_libraries(chartplotter PRIVATE chart-feature-store)
     target_compile_definitions(chartplotter PRIVATE BBN_HAS_FEATURE_DATABASE)
 endif()
@@ -177,6 +183,11 @@ set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "mesa-vulkan-drivers")
 include(CPack)
 
 if(BUILD_TESTING)
+    add_executable(spatial-partition-tests tests/spatial_partition_tests.cpp)
+    target_link_libraries(spatial-partition-tests PRIVATE chart-spatial-partition PkgConfig::CHART_DATA)
+    add_test(NAME spatial-partition-tests COMMAND spatial-partition-tests)
+    set_tests_properties(spatial-partition-tests PROPERTIES TIMEOUT 5)
+
     if(TARGET chart-feature-store)
         add_executable(feature-store-tests tests/feature_store_tests.cpp)
         target_link_libraries(feature-store-tests PRIVATE chart-data chart-feature-store PkgConfig::CHART_DATA SQLite::SQLite3)
@@ -185,7 +196,19 @@ if(BUILD_TESTING)
         target_link_libraries(navigation-query-tests PRIVATE chart-feature-store PkgConfig::CHART_DATA)
         add_test(NAME navigation-query-tests COMMAND navigation-query-tests)
         set_tests_properties(navigation-query-tests PROPERTIES TIMEOUT 10)
+        add_executable(spatial-metadata-tests tests/spatial_metadata_tests.cpp)
+        target_link_libraries(spatial-metadata-tests PRIVATE chart-feature-store PkgConfig::CHART_DATA)
+        add_test(NAME spatial-metadata-tests COMMAND spatial-metadata-tests)
+        set_tests_properties(spatial-metadata-tests PROPERTIES TIMEOUT 10)
+        add_executable(feature-inspection-tests tests/feature_inspection_tests.cpp)
+        target_link_libraries(feature-inspection-tests PRIVATE chart-data chart-feature-store PkgConfig::CHART_DATA)
+        add_test(NAME feature-inspection-tests COMMAND feature-inspection-tests)
+        set_tests_properties(feature-inspection-tests PROPERTIES TIMEOUT 10)
 
+        add_executable(normalized-relief-tests tests/normalized_relief_tests.cpp)
+        target_link_libraries(normalized-relief-tests PRIVATE chart-data chart-feature-store PkgConfig::CHART_DATA)
+        add_test(NAME normalized-relief-tests COMMAND normalized-relief-tests)
+        set_tests_properties(normalized-relief-tests PROPERTIES TIMEOUT 10)
     endif()
     add_executable(chart-tests tests/chart_tests.cpp)
     target_link_libraries(chart-tests PRIVATE chart-data)
@@ -214,6 +237,10 @@ if(BUILD_TESTING)
     add_executable(relief-datum-tests tests/relief_datum_tests.cpp)
     target_link_libraries(relief-datum-tests PRIVATE chart-data PkgConfig::CHART_DATA)
     add_test(NAME relief-datum-tests COMMAND relief-datum-tests)
+    add_executable(relief-constraint-tests tests/relief_constraint_tests.cpp)
+    target_link_libraries(relief-constraint-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    add_test(NAME relief-constraint-tests COMMAND relief-constraint-tests)
+    set_tests_properties(relief-constraint-tests PROPERTIES TIMEOUT 5)
     add_executable(relief-render-tests tests/relief_render_tests.cpp)
     target_link_libraries(relief-render-tests PRIVATE chart-renderer)
     add_executable(screen-layout-tests tests/screen_layout_tests.cpp)

@@ -3,13 +3,14 @@
 */
 
 #include "charts/navigation_queries.hpp"
+#include "charts/spatial_partition.hpp"
+#include "enc/chart_observations.hpp"
 #include "util/xxhash64.hpp"
 
 #include <geos_c.h>
 #include <ogr_geometry.h>
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -547,29 +548,6 @@ ProjectedCopies checkProjection(const Geos& geos, const QueryPart& part, const O
     return {{}, {}, true};
 }
 
-const FeatureAttribute* firstAttribute(const ChartFeature& record,
-    std::initializer_list<std::string_view> codes) {
-    for (const auto code : codes) {
-        for (const auto* attributes : {&record.sourceAttributes, &record.attributes}) {
-            const auto match = std::ranges::find(*attributes, code, &FeatureAttribute::code);
-            if (match != attributes->end() && !std::holds_alternative<std::monostate>(match->value)) return &*match;
-        }
-    }
-    return nullptr;
-}
-
-std::optional<double> number(const FeatureAttribute* attribute) {
-    if (!attribute) return {};
-    if (const auto* value = std::get_if<double>(&attribute->value); value && std::isfinite(*value)) return *value;
-    if (const auto* value = std::get_if<std::int64_t>(&attribute->value)) return static_cast<double>(*value);
-    if (const auto* text = std::get_if<std::string>(&attribute->value)) {
-        double value{};
-        const auto parsed = std::from_chars(text->data(), text->data() + text->size(), value);
-        if (parsed.ec == std::errc{} && parsed.ptr == text->data() + text->size() && std::isfinite(value)) return value;
-    }
-    return {};
-}
-
 bool hasType(const FeatureSearchResult& feature, std::initializer_list<std::string_view> types) {
     return std::ranges::any_of(types, [&](auto type) { return type == feature.type || type == feature.sourceType; });
 }
@@ -596,35 +574,10 @@ bool bathymetricDanger(const FeatureSearchResult& f) {
     return hasType(f, {"UWTROC", "UnderwaterAwashRock", "WRECKS", "Wreck", "OBSTRN", "Obstruction"});
 }
 
-template<typename Predicate>
-bool encodedWith(const FeatureAttribute* attribute, const Predicate& predicate) {
-    if (!attribute) return false;
-    if (const auto* codes = std::get_if<std::vector<std::int64_t>>(&attribute->value)) {
-        return std::ranges::any_of(*codes, predicate);
-    }
-    if (const auto* code = std::get_if<std::int64_t>(&attribute->value)) return predicate(*code);
-    // GDAL returns S-57 list fields as either a list or comma-separated text.
-    if (const auto* raw = std::get_if<std::string>(&attribute->value)) {
-        std::string_view remaining(*raw);
-        while (!remaining.empty()) {
-            const auto comma = remaining.find(',');
-            auto token = remaining.substr(0, comma);
-            while (token.starts_with(' ')) token.remove_prefix(1);
-            while (token.ends_with(' ')) token.remove_suffix(1);
-            std::int64_t code{};
-            const auto parsed = std::from_chars(token.data(), token.data() + token.size(), code);
-            if (parsed.ec == std::errc{} && parsed.ptr == token.data() + token.size() && predicate(code)) return true;
-            if (comma == std::string_view::npos) break;
-            remaining.remove_prefix(comma + 1);
-        }
-    }
-    return false;
-}
-
 bool restrictionIncludesProhibition(const FeatureAttribute* restrictions, bool inland) {
-    return encodedWith(restrictions, [inland](std::int64_t code) {
+    return encodedObservationCode(restrictions ? &restrictions->value : nullptr, [inland](std::int64_t code) {
         if (inland) {
-            // IEHG 2.4 uses its own enumeration for the lowercase restrn attribute.
+            // Inland ENC 2.4 defines a separate enumeration for lowercase restrn.
             switch (code) {
             case 1: case 7: case 13: case 14: case 28: case 29: case 30:
             case 31: case 33: case 35: case 38:
@@ -657,8 +610,8 @@ void classify(const NavigationQuery& query, NavigationMatch& match) {
     using enum NavigationFeatureRole;
     const auto& feature = match.feature;
     const auto& record = match.record;
-    const auto* restrictions = firstAttribute(record, {"RESTRN", "restriction"});
-    const auto* inlandRestrictions = firstAttribute(record, {"restrn", "inlandRestrictionCode"});
+    const auto* restrictions = chartAttribute(record, {"RESTRN", "restriction"});
+    const auto* inlandRestrictions = chartAttribute(record, {"restrn", "inlandRestrictionCode"});
     if (hasType(feature, {"LNDARE", "LandArea"})) match.roles.push_back(land);
     if (bathymetricDanger(feature)) match.roles.push_back(underwaterDanger);
     if (restrictions || inlandRestrictions ||
@@ -682,14 +635,15 @@ void classify(const NavigationQuery& query, NavigationMatch& match) {
     if (hasType(feature, {"M_SDAT", "SoundingDatum", "M_VDAT", "VerticalDatum"})) match.roles.push_back(datum);
     if (hasType(feature, {"M_QUAL", "QualityOfBathymetricData", "M_ACCY", "QualityOfSurvey",
                          "QualityOfNonBathymetricData", "UNSARE", "UnsurveyedArea"})) match.roles.push_back(quality);
-    const auto waterLevel = number(firstAttribute(record, {"WATLEV", "waterLevelEffect"}));
+    const auto waterLevel = chartNumber(chartAttribute(record, {"WATLEV", "waterLevelEffect"}));
     bool drying = waterLevel && (*waterLevel == 4 || *waterLevel == 5);
     for (const auto& observation : match.chartedValues) {
         if (observation.kind == ChartedValueKind::depthAreaLimits) {
             match.roles.push_back(depthArea);
             drying |= observation.value && *observation.value < 0;
-            if (query.shallowDepthMetres && observation.value && observation.units == "m" &&
-                *observation.value < *query.shallowDepthMetres) match.roles.push_back(shallowDepthArea);
+            if (query.shallowDepthMetres && observation.value &&
+                chartMetres(*observation.value, observation.units).value_or(std::numeric_limits<double>::infinity()) <
+                    *query.shallowDepthMetres) match.roles.push_back(shallowDepthArea);
         }
     }
     if (drying) match.roles.push_back(dryingArea);
@@ -708,7 +662,7 @@ bool matchesPoint(const Geos& geos, const QueryPart& part, GeoPoint point) {
 }
 
 void appendSoundings(const Geos& geos, const std::vector<QueryPart>& parts, const OGRGeometry& geometry,
-    const DatasetMetadata& meta, std::vector<ChartedValue>& values) {
+    std::vector<ChartedValue>& values) {
     switch (wkbFlatten(geometry.getGeometryType())) {
     case wkbPoint: {
         const auto& point = *geometry.toPoint();
@@ -716,12 +670,12 @@ void appendSoundings(const Geos& geos, const std::vector<QueryPart>& parts, cons
         if (std::ranges::none_of(parts, [&](const auto& part) { return matchesPoint(geos, part, position); })) return;
         const auto known = point.Is3D() && std::isfinite(point.getZ());
         values.push_back({known ? ChartedValueKind::sounding : ChartedValueKind::unknownDepth,
-            known ? std::optional{point.getZ()} : std::nullopt, {}, position, meta.depthDatum, meta.depthUnits, "Z"});
+            known ? std::optional{point.getZ()} : std::nullopt, {}, position, {}, {}, "Z", false, true, {}});
         break;
     }
     case wkbMultiPoint:
     case wkbGeometryCollection:
-        for (const auto* part : *geometry.toGeometryCollection()) appendSoundings(geos, parts, *part, meta, values);
+        for (const auto* part : *geometry.toGeometryCollection()) appendSoundings(geos, parts, *part, values);
         break;
     default:
         break;
@@ -729,85 +683,49 @@ void appendSoundings(const Geos& geos, const std::vector<QueryPart>& parts, cons
 }
 
 void observations(const Geos& geos, const std::vector<QueryPart>& parts, const OGRGeometry& geometry,
-                  NavigationMatch& match, NavigationQueryResult& result) {
-    const auto& meta = match.dataset.metadata;
+                  NavigationMatch& match) {
     const auto& feature = match.feature;
     const auto& record = match.record;
-    const auto* quality = firstAttribute(record, {"QUASOU", "qualityOfVerticalMeasurement"});
-    const auto sourceDepthUncertain = encodedWith(quality, [](auto code) {
-        return code == 2 || code == 3 || code == 4 || code == 7 || code == 9;
-    });
     auto& values = match.chartedValues;
-    const bool isSounding = hasType(feature, {"SOUNDG", "Sounding"});
-    const bool inland = isInlandEnc(meta);
-    const auto* soundingDatum = isSounding ? firstAttribute(record, {"sourceVerticalCrs", "VERDAT", "verticalDatum"})
-                                           : firstAttribute(record, {"VERDAT", "verticalDatum"});
-    const auto depthDatum = soundingDatum ? attributeText(soundingDatum->value) : meta.depthDatum;
-    const auto clearanceDatum = soundingDatum ? attributeText(soundingDatum->value)
-                                               : inland ? std::string{} : meta.elevationDatum;
-    if (isSounding) {
-        appendSoundings(geos, parts, geometry, meta, values);
-        for (auto& value : values) value.datum = depthDatum;
-        if (values.empty()) values.push_back({ChartedValueKind::unknownDepth, {}, {}, {}, depthDatum, meta.depthUnits, "Z"});
+    const auto append = [&](ChartedValueKind kind, std::optional<double> value, std::optional<double> upper,
+                            std::string source) {
+        values.push_back({kind, value, upper, {}, {}, {}, std::move(source), false, true, {}});
+    };
+    if (hasType(feature, {"SOUNDG", "Sounding"})) {
+        appendSoundings(geos, parts, geometry, values);
+        if (values.empty()) append(ChartedValueKind::unknownDepth, {}, {}, "Z");
     } else if (hasType(feature, {"DEPARE", "DepthArea", "DRGARE", "DredgedArea"})) {
-        const auto* lower = firstAttribute(record, {"DRVAL1", "depthRangeMinimumValue"});
-        const auto* upper = firstAttribute(record, {"DRVAL2", "depthRangeMaximumValue"});
-        values.push_back({ChartedValueKind::depthAreaLimits, number(lower), number(upper), {},
-            depthDatum, meta.depthUnits, lower ? lower->code : "DRVAL1"});
+        const auto* lower = chartAttribute(record, {"DRVAL1", "depthRangeMinimumValue"});
+        const auto* upper = chartAttribute(record, {"DRVAL2", "depthRangeMaximumValue"});
+        append(ChartedValueKind::depthAreaLimits, chartNumber(lower), chartNumber(upper), lower ? lower->code : "DRVAL1");
     } else if (hasType(feature, {"DEPCNT", "DepthContour"})) {
-        const auto* source = firstAttribute(record, {"VALDCO", "valueOfDepthContour"});
-        values.push_back({ChartedValueKind::depthContour, number(source), {}, {},
-            depthDatum, meta.depthUnits, source ? source->code : "VALDCO"});
+        const auto* source = chartAttribute(record, {"VALDCO", "valueOfDepthContour"});
+        append(ChartedValueKind::depthContour, chartNumber(source), {}, source ? source->code : "VALDCO");
     } else if (bathymetricDanger(feature)) {
-        const auto* source = firstAttribute(record, {"VALSOU", "valueOfSounding"});
-        const auto depth = number(source);
+        const auto* source = chartAttribute(record, {"VALSOU", "valueOfSounding"});
+        const auto* quality = chartAttribute(record, {"QUASOU", "qualityOfVerticalMeasurement"});
+        const auto depth = chartNumber(source);
         auto kind = ChartedValueKind::unknownDepth;
-        if (depth) {
-            if (encodedWith(quality, [](auto code) { return code == 7; })) {
-                kind = ChartedValueKind::clearanceAtUnknownLeastDepth;
-            } else if (encodedWith(quality, [](auto code) { return code == 1 || code == 6; }) &&
-                       !sourceDepthUncertain) {
-                kind = ChartedValueKind::leastDepth;
-            } else {
-                kind = ChartedValueKind::reportedDepth;
-            }
+        switch (chartedHazardDepthKind(depth, quality ? &quality->value : nullptr)) {
+        case ChartedHazardDepth::leastDepth: kind = ChartedValueKind::leastDepth; break;
+        case ChartedHazardDepth::clearance: kind = ChartedValueKind::clearanceAtUnknownLeastDepth; break;
+        case ChartedHazardDepth::reported: kind = ChartedValueKind::reportedDepth; break;
+        case ChartedHazardDepth::unknown: break;
         }
-        values.push_back({kind, depth, {}, {}, depthDatum, meta.depthUnits, source ? source->code : "VALSOU"});
+        append(kind, depth, {}, source ? source->code : "VALSOU");
     }
     for (const auto& codes : {
         std::pair{"VERCLR", "verticalClearanceFixed.verticalClearanceValue"},
         std::pair{"VERCOP", "verticalClearanceOpen.verticalClearanceValue"},
         std::pair{"VERCCL", "verticalClearanceClosed.verticalClearanceValue"},
         std::pair{"VERCSA", "verticalClearanceSafe.verticalClearanceValue"}}) {
-        if (const auto* source = firstAttribute(record, {codes.first, codes.second})) {
-            values.push_back({ChartedValueKind::verticalClearance, number(source), {}, {},
-                clearanceDatum, meta.elevationUnits, source->code});
+        if (const auto* source = chartAttribute(record, {codes.first, codes.second})) {
+            append(ChartedValueKind::verticalClearance, chartNumber(source), {}, source->code);
         }
     }
-    if (values.empty() && hasType(feature, {"BRIDGE", "Bridge", "CBLOHD", "CableOverhead", "PIPOHD", "PipelineOverhead"})) {
-        values.push_back({ChartedValueKind::verticalClearance, {}, {}, {}, clearanceDatum, meta.elevationUnits, {}});
-    }
-    for (auto& value : values) {
-        value.datumIsDatasetDefault = !soundingDatum && !value.datum.empty();
-        value.uncertain = sourceDepthUncertain || !value.value || value.datum.empty() || value.datum == "0" ||
-            value.units.empty();
-        if (inland) {
-            // A river reference level is a local surface. Retain the charted
-            // number/code without asserting compatibility with water-level data.
-            unsigned code{};
-            const auto answer = std::from_chars(value.datum.data(), value.datum.data() + value.datum.size(), code);
-            const auto localLevel = answer.ec == std::errc{} &&
-                answer.ptr == value.datum.data() + value.datum.size() && code >= 31;
-            value.uncertain |= localLevel || value.kind == ChartedValueKind::verticalClearance;
-        }
-    }
-    if (!match.dataset.recordCount) issue(result, NavigationQueryIssue::incompleteModel);
-    if (std::ranges::any_of(values, [](const auto& value) {
-            return value.uncertain ||
-                (value.kind == ChartedValueKind::depthAreaLimits && !value.upperValue);
-        }) || std::ranges::any_of(match.links, [](const auto& link) { return link.resolution != LinkResolution::resolved; }) ||
-        hasType(feature, {"UNSARE", "UnsurveyedArea"})) {
-        issue(result, NavigationQueryIssue::incompleteAttributes);
+    if (values.empty() && hasType(feature, {"BRIDGE", "Bridge", "SpanFixed", "SpanOpening",
+        "CBLOHD", "CableOverhead", "PIPOHD", "PipelineOverhead"})) {
+        append(ChartedValueKind::verticalClearance, {}, {}, {});
     }
 }
 
@@ -837,8 +755,8 @@ void addCoverage(const Geos& geos, std::vector<QueryPart>& parts, const IndexedF
     }
     bool exclusion = false;
     if (candidate.summary.sourceType == "M_COVR") {
-        const auto* source = firstAttribute(details.record, {"CATCOV", "categoryOfCoverage"});
-        const auto category = number(source);
+        const auto* source = chartAttribute(details.record, {"CATCOV", "categoryOfCoverage"});
+        const auto category = chartNumber(source);
         if (!category || (*category != 1 && *category != 2)) {
             issue(result, NavigationQueryIssue::uncertainCoverage);
             return;
@@ -942,6 +860,389 @@ void finishCoverage(const Geos& geos, const std::vector<QueryPart>& parts, Navig
     if (std::ranges::find(result.issues, NavigationQueryIssue::uncertainCoverage) == result.issues.end()) {
         result.coverage = gap ? (covered ? NavigationCoverageStatus::partial : NavigationCoverageStatus::uncovered)
                               : NavigationCoverageStatus::covered;
+    }
+}
+
+bool invertMetricGeometry(OGRGeometry& shape, const Projection& projection) {
+    const auto inverseCurve = [&](OGRSimpleCurve& line) {
+        for (int i = 0; i < line.getNumPoints(); ++i) {
+            const auto point = projection.inverse({line.getX(i), line.getY(i)});
+            line.setPoint(i, point.longitude, point.latitude);
+        }
+    };
+    switch (wkbFlatten(shape.getGeometryType())) {
+    case wkbPoint: {
+        auto* point = shape.toPoint();
+        const auto geo = projection.inverse({point->getX(), point->getY()});
+        point->setX(geo.longitude);
+        point->setY(geo.latitude);
+        return true;
+    }
+    case wkbLineString:
+        inverseCurve(*shape.toLineString());
+        return true;
+    case wkbPolygon: {
+        auto* polygon = shape.toPolygon();
+        if (auto* ring = polygon->getExteriorRing()) inverseCurve(*ring);
+        for (int i = 0; i < polygon->getNumInteriorRings(); ++i) inverseCurve(*polygon->getInteriorRing(i));
+        return true;
+    }
+    case wkbMultiPoint:
+    case wkbMultiLineString:
+    case wkbMultiPolygon:
+    case wkbGeometryCollection:
+        return std::ranges::all_of(*shape.toGeometryCollection(), [&](auto* part) {
+            return invertMetricGeometry(*part, projection);
+        });
+    default:
+        return false;
+    }
+}
+
+bool metadataAssociation(const ResolvedFeatureLink& link) {
+    const auto& input = link.link;
+    const std::string_view layer = link.target ? link.target->sourceType : input.targetLayer;
+    return input.kind == RecordKind::spatial ||
+        (input.kind == RecordKind::information && (input.association == "SpatialAssociation" || layer == "SpatialQuality")) ||
+        (input.kind == RecordKind::feature && (layer == "QualityOfSurvey" || layer == "M_SREL"));
+}
+
+struct MetadataAssociations {
+    // Direct quality records occupy a prefix. The remaining records correspond
+    // to spatial primitives in shapes and may be inherited only through one key.
+    std::vector<ChartFeature> records;
+    std::vector<GeosShape> shapes;
+    std::size_t direct{};
+    double reference{};
+    bool complete{true};
+
+    bool select(const Geos& geos, const OGRGeometry& subject, MetadataQuery& query) const {
+        query.associated = std::span(records).first(direct);
+        query.spatialRecord.reset();
+        if (shapes.empty()) return complete;
+        const auto unwrapped = unwrapSpatialGeometry(subject, reference);
+        const auto geometry = unwrapped ? geos.read(*unwrapped) : geos.own(nullptr);
+        if (!geometry) return false;
+        std::optional<std::size_t> selected;
+        bool partial{};
+        const auto dimension = subject.getDimension();
+        for (std::size_t i = 0; i < shapes.size(); ++i) {
+            if (!shapes[i]) continue;
+            const auto covers = GEOSCovers_r(geos, shapes[i].get(), geometry.get());
+            if (covers == 2) return false;
+            if (covers == 1) {
+                if (selected) return false;
+                selected = i;
+            } else if (dimension > 0 && GEOSGeom_getDimensions_r(geos, shapes[i].get()) >= dimension) {
+                // A partial line/area overlap cannot describe the entire
+                // subject. A line merely touching a boundary vertex does not
+                // qualify the rest of that subject.
+                const auto relation = GEOSRelatePattern_r(geos, shapes[i].get(), geometry.get(),
+                                                          dimension == 1 ? "1********" : "2********");
+                partial |= relation != 0;
+            }
+        }
+        if (!selected) return complete && !partial;
+        const auto& record = records[direct + *selected];
+        query.associated = records;
+        query.spatialRecord = ChartRecordKey{record.kind, record.sourceId, record.sourceType};
+        return complete && !partial;
+    }
+};
+
+MetadataAssociations metadataAssociations(const Geos& geos, const FeatureStore& store, const NavigationMatch& match,
+    FeatureQueryExtent extent, ResourceReservation& scratch, NavigationQueryResult& result, std::stop_token stop) {
+    constexpr std::size_t limit = 8;
+    MetadataAssociations associated;
+    associated.reference = std::midpoint(extent.west, extent.west <= extent.east ? extent.east : extent.east + 360);
+    std::vector<ChartRecordKey> seen;
+    for (const auto& link : match.links) {
+        if (stop.stop_requested()) {
+            associated.complete = false;
+            break;
+        }
+        if (!metadataAssociation(link)) continue;
+        if (link.resolution != LinkResolution::resolved || !link.target) {
+            associated.complete = false;
+            continue;
+        }
+        if (std::ranges::find(seen, *link.target) != seen.end()) continue;
+        if (seen.size() == limit) {
+            associated.complete = false;
+            break;
+        }
+        seen.push_back(*link.target);
+        try {
+            if (auto record = store.metadataRecord(match.dataset.version, *link.target, scratch, stop)) {
+                associated.records.push_back(std::move(*record));
+            } else {
+                associated.complete = false;
+            }
+        } catch (const ResourcePressure&) {
+            issue(result, NavigationQueryIssue::resourcePressure);
+            associated.complete = false;
+        } catch (const std::runtime_error&) {
+            associated.complete = false;
+        }
+    }
+    const auto split = std::stable_partition(associated.records.begin(), associated.records.end(), [](const auto& record) {
+        return record.kind != RecordKind::spatial;
+    });
+    associated.direct = static_cast<std::size_t>(split - associated.records.begin());
+    for (auto record = split; record != associated.records.end(); ++record) {
+        const auto geometry = parseShape(record->geometry);
+        const auto unwrapped = geometry ? unwrapSpatialGeometry(*geometry, associated.reference) : nullptr;
+        auto shape = unwrapped ? geos.read(*unwrapped) : geos.own(nullptr);
+        associated.complete &= static_cast<bool>(shape);
+        associated.shapes.push_back(std::move(shape));
+    }
+    if (!associated.complete) issue(result, NavigationQueryIssue::incompleteAttributes);
+    return associated;
+}
+
+bool addGeometryMetadata(const Geos& geos, const std::vector<QueryPart>& parts, const OGRGeometry& shape,
+    const SpatialMetadataResolver& resolver, MetadataQuery metadata, const MetadataAssociations& associated,
+    bool& associationsComplete, const NavigationQuery& query, NavigationMatch& match, NavigationQueryResult& result,
+    std::stop_token stop) {
+    if (query.kind == NavigationQueryKind::point || match.nearestPoint) {
+        const auto point = match.nearestPoint ? *match.nearestPoint : query.points.front();
+        const OGRPoint subject(point.longitude, point.latitude);
+        associationsComplete = associated.select(geos, subject, metadata);
+        auto resolved = resolver.at(point, metadata);
+        resolved.incomplete |= !associationsComplete;
+        if (!match.reservation.tryGrow(spatialMetadataBytes(resolved))) {
+            issue(result, NavigationQueryIssue::resourcePressure);
+            return false;
+        }
+        match.metadataRegions.push_back({{}, std::move(resolved)});
+        return true;
+    }
+
+    bool complete = true;
+    const auto visit = [&](const OGRGeometry& geographic) {
+        const bool selected = associated.select(geos, geographic, metadata);
+        associationsComplete &= selected;
+        return resolver.visitGeometry(geographic, [&](const OGRGeometry& piece, const SpatialMetadata& resolved) {
+            constexpr std::size_t maximumPieces = 64;
+            if (match.metadataRegions.size() == maximumPieces) {
+                complete = false;
+                return;
+            }
+            if (!match.reservation.tryGrow(spatialMetadataBytes(resolved) + piece.WkbSize())) {
+                issue(result, NavigationQueryIssue::resourcePressure);
+                complete = false;
+                return;
+            }
+            std::vector<std::uint8_t> wkb(piece.WkbSize());
+            if (piece.exportToWkb(wkbNDR, wkb.data(), wkbVariantIso) == OGRERR_NONE) {
+                auto& saved = match.metadataRegions.emplace_back(NavigationMetadataRegion{std::move(wkb), resolved});
+                saved.metadata.incomplete |= !selected;
+            } else {
+                complete = false;
+            }
+        }, metadata, stop);
+    };
+    // A corridor describes a geographic footprint, which can include the
+    // same water on several legs. Dissolve the overlaps before partitioning
+    // it into metadata pieces. Keep each section's local metric predicate.
+    const bool mergeSections = query.kind == NavigationQueryKind::corridor && parts.size() > 1;
+    const auto extent = combinedExtent(parts);
+    const double longitude = std::midpoint(extent.west, extent.east + (extent.west > extent.east ? 360 : 0));
+    std::vector<GeosShape> sections;
+    std::size_t sectionVertices{};
+    ResourceReservation workspace;
+    if (mergeSections && query.resources) {
+        auto admitted = query.resources->tryReserve(ResourceKind::query, 1, Priority::visibleChart);
+        if (!admitted) {
+            issue(result, NavigationQueryIssue::resourcePressure);
+            return false;
+        }
+        workspace = std::move(*admitted);
+    }
+    for (const auto& part : parts) {
+        if (stop.stop_requested()) return false;
+        if (match.feature.extent && !overlaps(part.extent, *match.feature.extent)) continue;
+        const auto projected = checkProjection(geos, part, shape, query.resources.get(), result, stop);
+        complete &= !projected.incomplete;
+        for (const auto& geometry : projected.geometry) {
+            if (!geometry || GEOSisValid_r(geos, geometry.get()) != 1) continue;
+            const auto clipped = geos.own(GEOSIntersection_r(geos, part.predicate.get(), geometry.get()));
+            if (!clipped) {
+                complete = false;
+                continue;
+            }
+            if (GEOSisEmpty_r(geos, clipped.get()) == 1) continue;
+            const Shape geographic(OGRGeometryFactory::createFromGEOS(geos, clipped.get()));
+            if (!geographic || (part.projection.metric() && !invertMetricGeometry(*geographic, part.projection))) {
+                complete = false;
+                continue;
+            }
+            if (!mergeSections) {
+                complete = visit(*geographic) && complete;
+                continue;
+            }
+            const auto coordinates = GEOSGetNumCoordinates_r(geos, clipped.get());
+            if (coordinates < 0 || static_cast<std::size_t>(coordinates) > maximumProjectedVertices - sectionVertices) {
+                return false;
+            }
+            // Retain the geographic copy and reserve temporary union work.
+            if (!workspace.tryGrow(512 + 256 * static_cast<std::size_t>(coordinates), Priority::visibleChart)) {
+                issue(result, NavigationQueryIssue::resourcePressure);
+                return false;
+            }
+            sectionVertices += static_cast<std::size_t>(coordinates);
+            const auto aligned = unwrapSpatialGeometry(*geographic, longitude);
+            auto retained = aligned ? geos.read(*aligned) : geos.own(nullptr);
+            if (retained) sections.push_back(std::move(retained));
+            else complete = false;
+        }
+    }
+    if (mergeSections && !sections.empty() && !stop.stop_requested()) {
+        std::vector<GEOSGeometry*> owned;
+        owned.reserve(sections.size());
+        for (auto& section : sections) owned.push_back(section.release());
+        const auto collection = geos.own(GEOSGeom_createCollection_r(geos, GEOS_GEOMETRYCOLLECTION,
+                                                                    owned.data(), owned.size()));
+        const auto dissolved = geos.own(collection ? GEOSUnaryUnion_r(geos, collection.get()) : nullptr);
+        const Shape geographic(dissolved ? OGRGeometryFactory::createFromGEOS(geos, dissolved.get()) : nullptr);
+        if (!geographic) return false;
+        complete = visit(*geographic) && complete;
+    }
+    return complete && !match.metadataRegions.empty();
+}
+
+void applyMetadata(const Geos& geos, const FeatureStore& store, const std::vector<QueryPart>& parts,
+    const NavigationQuery& query, NavigationQueryResult& result, std::stop_token stop) {
+    std::vector<std::size_t> order(result.matches.size());
+    std::iota(order.begin(), order.end(), 0);
+    const auto versionOrder = [&](std::size_t index) {
+        const auto& version = result.matches[index].dataset.version;
+        return std::tie(version.source, version.member, version.fingerprint);
+    };
+    std::ranges::sort(order, {}, versionOrder);
+
+    const auto setValue = [](ChartedValue& value, const SpatialMetadata* first,
+                             std::span<const NavigationMetadataRegion> regions, bool complete,
+                             bool associationsComplete, bool inland) {
+        const bool clearance = value.kind == ChartedValueKind::verticalClearance;
+        const auto localDatum = [inland](const AttributeValue* datum) {
+            return encodedObservationCode(datum, [inland](auto code) { return code == 24 || (inland && code >= 31); });
+        };
+        const auto datumCategory = clearance ? MetadataCategory::clearanceDatum : MetadataCategory::soundingDatum;
+        const auto unitCategory = clearance ? MetadataCategory::clearanceUnits : MetadataCategory::depthUnits;
+        const auto copyIfCommon = [&](MetadataCategory category) {
+            const auto* encoded = first ? first->value(category) : nullptr;
+            if (!encoded || !complete) return std::string{};
+            const auto text = attributeText(*encoded);
+            const auto* origin = category == datumCategory && localDatum(encoded)
+                ? &first->find(category)->observations.front() : nullptr;
+            for (const auto& region : regions) {
+                const auto* candidate = region.metadata.value(category);
+                if (!candidate || text != attributeText(*candidate)) return std::string{};
+                if (origin) {
+                    const auto& other = region.metadata.find(category)->observations.front();
+                    if (region.metadata.generation != first->generation || other.method != origin->method ||
+                        other.ordinal != origin->ordinal || other.record != origin->record) return std::string{};
+                }
+            }
+            return text;
+        };
+        value.datum = copyIfCommon(datumCategory);
+        value.units = copyIfCommon(unitCategory);
+        const auto* datum = first ? first->find(datumCategory) : nullptr;
+        value.datumIsDatasetDefault = datum && datum->usesDatasetDefault() && !value.datum.empty() &&
+            std::ranges::all_of(regions, [&](const auto& region) {
+                const auto* field = region.metadata.find(datumCategory);
+                return field && field->usesDatasetDefault();
+            });
+        const auto doubtful = [](const SpatialMetadata& metadata) {
+            const auto* quality = metadata.find(MetadataCategory::verticalMeasurementQuality);
+            return quality && (quality->incomplete || encodedObservationCode(quality->value(),
+                [](auto code) { return code == 2 || code == 3 || code == 4 || code == 5 || code == 7 || code == 9; }));
+        };
+        const bool uncertainDepth = value.kind == ChartedValueKind::reportedDepth ||
+            value.kind == ChartedValueKind::clearanceAtUnknownLeastDepth ||
+            (!clearance && ((first && doubtful(*first)) || std::ranges::any_of(regions, [&](const auto& region) {
+                return doubtful(region.metadata);
+            })));
+        value.uncertain = value.kind == ChartedValueKind::unknownDepth || !value.value || value.datum.empty() ||
+            value.units.empty() || uncertainDepth || !associationsComplete;
+        // An Inland ENC reference level can be charted without a known relationship
+        // to a live water level or a common vertical datum.
+        if (inland && (clearance || localDatum(first ? first->value(datumCategory) : nullptr))) value.uncertain = true;
+    };
+
+    std::unique_ptr<SpatialMetadataResolver> resolver;
+    const StoredDatasetMetadata* last = nullptr;
+    for (const auto index : order) {
+        auto& match = result.matches[index];
+        if (!match.dataset.recordCount) issue(result, NavigationQueryIssue::incompleteModel);
+        if (!stop.stop_requested()) {
+            if (!last || last->version != match.dataset.version) {
+                resolver.reset();
+                resolver = std::make_unique<SpatialMetadataResolver>(store, match.dataset, combinedExtent(parts),
+                    query.resources, stop);
+                last = &match.dataset;
+            }
+            ResourceReservation associationWorkspace;
+            MetadataAssociations associated;
+            if (std::ranges::any_of(match.links, metadataAssociation)) {
+                auto scratch = query.resources ? query.resources->tryReserve(ResourceKind::query, 2048,
+                    Priority::visibleChart) : std::optional{ResourceReservation{}};
+                if (scratch) {
+                    associated = metadataAssociations(geos, store, match, combinedExtent(parts), *scratch, result, stop);
+                    // Keep the decoded associated records and GEOS primitives charged through resolution.
+                    associationWorkspace = std::move(*scratch);
+                } else {
+                    associated.complete = false;
+                    issue(result, NavigationQueryIssue::resourcePressure);
+                }
+            }
+            auto metadata = MetadataQuery{&match.record, {}, {}, false, {}};
+            const auto scalarDepth = std::ranges::find_if(match.chartedValues, [](const auto& observation) {
+                return observation.kind == ChartedValueKind::depthContour || observation.kind == ChartedValueKind::leastDepth;
+            });
+            if (scalarDepth != match.chartedValues.end()) metadata.depth = scalarDepth->value;
+
+            const bool soundingFeature = hasType(match.feature, {"SOUNDG", "Sounding"});
+            const bool inland = isInlandEnc(match.dataset.metadata);
+            bool geometryComplete = false;
+            bool associationsComplete = associated.complete;
+            if (!soundingFeature) {
+                if (const auto shape = parseShape(match.record.geometry)) {
+                    geometryComplete = addGeometryMetadata(geos, parts, *shape, *resolver, metadata, associated,
+                        associationsComplete, query, match, result, stop);
+                }
+                if (!geometryComplete || !associationsComplete) issue(result, NavigationQueryIssue::incompleteAttributes);
+            }
+
+            for (auto& value : match.chartedValues) {
+                if (soundingFeature && value.position) {
+                    metadata.soundingCoordinate = true;
+                    metadata.depth = value.value;
+                    const OGRPoint point(value.position->longitude, value.position->latitude);
+                    const bool selected = associated.select(geos, point, metadata);
+                    auto resolved = resolver->at(*value.position, metadata);
+                    resolved.incomplete |= !selected;
+                    if (match.reservation.tryGrow(spatialMetadataBytes(resolved))) value.metadata = std::move(resolved);
+                    else issue(result, NavigationQueryIssue::resourcePressure);
+                    setValue(value, value.metadata ? &*value.metadata : nullptr, {}, value.metadata.has_value(),
+                        selected, inland);
+                } else {
+                    const auto* first = match.metadataRegions.empty() ? nullptr : &match.metadataRegions.front().metadata;
+                    setValue(value, first, match.metadataRegions, geometryComplete, associationsComplete, inland);
+                }
+            }
+            if (resolver->resourcePressure()) issue(result, NavigationQueryIssue::resourcePressure);
+        }
+        classify(query, match);
+        if (std::ranges::any_of(match.chartedValues, [](const auto& value) {
+                return value.uncertain || (value.kind == ChartedValueKind::depthAreaLimits && !value.upperValue);
+            }) || std::ranges::any_of(match.links, [](const auto& link) {
+                return link.resolution != LinkResolution::resolved;
+            }) || hasType(match.feature, {"UNSARE", "UnsurveyedArea"})) {
+            issue(result, NavigationQueryIssue::incompleteAttributes);
+        }
     }
 }
 
@@ -1061,7 +1362,8 @@ NavigationQueryResult queryNavigation(const FeatureStore& store, const Navigatio
             if (!matched) return true;
             if (query.kind == NavigationQueryKind::corridor && query.featureClass.empty() && !routeRelevant(summary)) {
                 const auto details = candidate.details();
-                if (!firstAttribute(details.record, {"RESTRN", "restriction", "WATLEV", "waterLevelEffect"})) return true;
+                if (!chartAttribute(details.record, {"RESTRN", "restriction", "restrn", "inlandRestrictionCode",
+                                                     "WATLEV", "waterLevelEffect"})) return true;
             }
             if (!nearest && result.matches.size() == query.limit) {
                 issue(result, NavigationQueryIssue::resultLimit);
@@ -1079,9 +1381,8 @@ NavigationQueryResult queryNavigation(const FeatureStore& store, const Navigatio
             auto retained = reserve(candidate.geometry.size() * 2 + typedRecords * 256 + (4U << 10));
             if (!retained) return false;
             NavigationMatch match{summary, std::move(details.dataset), std::move(details.record),
-                                  std::move(details.links), {}, {}, position, distance, std::move(*retained)};
-            observations(geos, parts, *shape, match, result);
-            classify(query, match);
+                                  std::move(details.links), {}, {}, position, distance, std::move(*retained), {}};
+            observations(geos, parts, *shape, match);
             if (!nearest) {
                 result.matches.push_back(std::move(match));
                 return true;
@@ -1104,11 +1405,12 @@ NavigationQueryResult queryNavigation(const FeatureStore& store, const Navigatio
         result.next = scan.next;
         result.next->navigationScope = query.cursor ? query.cursor->navigationScope : navigationScope(query);
     }
+    applyMetadata(geos, store, parts, query, result, stop);
     bool haveDepth = false, missingDepth = false;
     for (const auto& match : result.matches) {
         for (const auto& observation : match.chartedValues) {
             if (observation.kind == ChartedValueKind::verticalClearance) continue;
-            haveDepth |= observation.value.has_value();
+            haveDepth |= observation.kind != ChartedValueKind::unknownDepth && observation.value.has_value();
             missingDepth |= observation.uncertain ||
                 (observation.kind == ChartedValueKind::depthAreaLimits && !observation.upperValue);
         }

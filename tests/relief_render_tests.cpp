@@ -212,6 +212,23 @@ void testChartedMaterials(chart::Renderer& renderer) {
            "A charted drying area above zero should keep the shallow seabed color");
 }
 
+void testInferredCoastlineAfterNormalization(chart::Renderer& renderer) {
+    // The target frame puts the whole rectangle above zero. In the source
+    // frame both triangles cross zero through the middle of the rectangle.
+    auto translated = surface({-200, -160, 200, 160}, 8);
+    for (auto& vertex : translated->vertices) vertex.classificationElevation = vertex.x * 0.05F;
+    renderer.setRelief({translated});
+    const auto image = snapshot(renderer, {{0, 0}, 2, 0, 80});
+    const auto center = static_cast<int>(surfaceRow(image, width / 2));
+    for (int row : {center - 4, center + 4}) {
+        const auto water = pixel(image, width / 2 - 40, row);
+        const auto land = pixel(image, width / 2 + 40, row);
+        expect(water != pixel(image, 0, 0) && land != pixel(image, 0, 0) && water != land &&
+               ((water >> 16) & 0xffU) > (water & 0xffU) && (land & 0xffU) > ((land >> 16) & 0xffU),
+               "An inferred coastline must cross triangle interiors in the source elevation frame");
+    }
+}
+
 void testSteepShoreline(chart::Renderer& renderer) {
     const chart::Bounds bounds{-280, -180, 280, 180};
     const chart::View standardView{{0, 0}, 2, 0, 60};
@@ -599,6 +616,20 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
            first.chartFeatures.front().sounding->encodedDepth == 4.6F &&
            second.chartFeatures.front().sounding->encodedDepth == 9.2F,
            "A multipoint source record should expose individual displayed depth observations");
+    expect(first.chartFeatures.front().position == first.chartFeatures.front().sounding->position &&
+           second.chartFeatures.front().position == second.chartFeatures.front().sounding->position,
+           "The visible marker should use the plotted sounding anchor in either pixel space");
+    const auto beforeHighlight = renderer.geometryActivity();
+    constexpr OverlayId selectionId = 801;
+    renderer.applyOverlayBatch({{{selectionId, OverlayPaths{{{first.chartFeatures.front().position, secondPoint}}},
+        {color(216, 29, 143), 0, 3, 15}, {.pickable = false, .zOrder = 50}}}, {}});
+    snapshot(renderer, view);
+    const auto afterHighlight = renderer.geometryActivity();
+    expect(afterHighlight.chartUploads == beforeHighlight.chartUploads &&
+           afterHighlight.overlayUploads > beforeHighlight.overlayUploads &&
+           renderer.pick(coordinates.screenAtGeo(firstPoint)).overlays.empty(),
+           "Selection feedback should update the overlay without regenerating chart geometry or intercepting picks");
+    renderer.applyOverlayBatch({{}, {selectionId}});
     renderer.setChartDisplay({.layers = allChartLayers & ~layerBit(ChartLayer::soundings)});
     snapshot(renderer, view);
     expect(renderer.pick(coordinates.screenAtGeo(firstPoint)).chartFeatures.empty(),
@@ -716,6 +747,7 @@ int main(int argc, char** argv) {
         testDecluttering(renderer, fixture);
         testExaggeration(renderer);
         testChartedMaterials(renderer);
+        testInferredCoastlineAfterNormalization(renderer);
         testSteepShoreline(renderer);
         testPaletteSwitch(renderer);
         testWorldOverview(renderer);

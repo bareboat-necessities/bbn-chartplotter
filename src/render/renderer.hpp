@@ -77,6 +77,7 @@ struct ChartFeaturePick {
     std::size_t ordinal{};
     std::optional<SoundingPick> sounding;
     double distancePixels{};
+    GeoPoint position; // Plotted anchor where present, otherwise the chart-plane pick.
 };
 
 struct PresentedPick {

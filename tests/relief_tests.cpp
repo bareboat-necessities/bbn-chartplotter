@@ -10,6 +10,7 @@
 #include "relief/relief_loader.hpp"
 #include "relief/relief_profile.hpp"
 #include "scheduler/worker_pool.hpp"
+#include "scheduler/resource_manager.hpp"
 
 #include <gdal_priv.h>
 #include <ogr_spatialref.h>
@@ -675,6 +676,167 @@ void testParallelPreparation(const std::filesystem::path& cache) {
     }
 }
 
+void testStitchedSeams(const std::filesystem::path& cache, bool benchmark = false) {
+    constexpr chart::Bounds left{-200, -100, 0, 100}, right{0, -100, 200, 100};
+    const auto westRaster = cache / "stitch-west.tif";
+    const auto eastRaster = cache / "stitch-east.tif";
+    writeElevationFixture(westRaster, left, [](double, double) { return -9.0F; });
+    writeElevationFixture(eastRaster, right, [](double, double) { return -15.0F; });
+    const auto island = polygon(std::array{chart::Point{-55, 23}, chart::Point{20, 30},
+        chart::Point{32, 53}, chart::Point{-36, 63}});
+    const auto surrounding = polygon(std::array{chart::Point{-245, -143}, chart::Point{245, -143},
+        chart::Point{245, 143}, chart::Point{-245, 143}});
+    const auto land = encodePolygon(island);
+    const auto water = encodePolygon(surrounding);
+    const std::array masks{chart::ReliefSurfaceMask{land, water}};
+    const auto prepare = [&](chart::Bounds bounds, const chart::ReliefFrame& frame,
+                             const std::filesystem::path& path, int intervals,
+                             std::span<const chart::ReliefControl> controls = {}) {
+        const std::array sources{raster(path, chart::ReliefRasterKind::encDepth, false, frame.datum)};
+        return std::make_shared<const chart::ReliefMesh>(
+            chart::prepareReliefMesh(bounds, frame, sources, intervals, {}, controls, {}, masks));
+    };
+    constexpr chart::Point shoal{0, -16};
+    constexpr chart::Point drying{0, -62};
+    const std::array constraints{
+        chart::ReliefControl{shoal, -2.2F, chart::ReliefControlKind::depthLimit},
+        chart::ReliefControl{drying, 0.36F, chart::ReliefControlKind::depth}};
+    auto leftMesh = prepare(left, chartFrame(), westRaster, 12);
+    auto rightMesh = prepare(right, chartFrame(), eastRaster, 25, constraints);
+    const std::array input{leftMesh, rightMesh};
+    auto resources = std::make_shared<chart::ResourceManager>();
+    const auto started = std::chrono::steady_clock::now();
+    const auto joined = chart::stitchReliefMeshes(input, {}, resources);
+    const auto finished = std::chrono::steady_clock::now();
+    if (joined.tiles.size() != 2 || !joined.issues.empty()) {
+        throw std::runtime_error("A common-datum shoreline with unlike LODs did not stitch");
+    }
+    const auto& a = *joined.tiles[0].mesh;
+    const auto& b = *joined.tiles[1].mesh;
+    const auto edge = [](const chart::ReliefMesh& mesh, double x) {
+        using Segment = std::tuple<double, double, float, float, float, float, chart::ReliefMaterial>;
+        std::vector<Segment> segments;
+        for (std::size_t i = 0; i < mesh.indices.size(); i += 3) {
+            for (std::size_t j = 0; j < 3; ++j) {
+                auto u = mesh.indices[i + j], v = mesh.indices[i + (j + 1) % 3];
+                const auto position = [&](auto index) {
+                    const auto& vertex = mesh.vertices[index];
+                    return chart::Point{mesh.origin.x + vertex.x, mesh.origin.y + vertex.y};
+                };
+                if (std::abs(position(u).x - x) > 1e-5 || std::abs(position(v).x - x) > 1e-5) continue;
+                if (position(u).y > position(v).y) std::swap(u, v);
+                if (position(v).y - position(u).y < 1e-5) continue;
+                segments.emplace_back(position(u).y, position(v).y, mesh.vertices[u].elevation,
+                    mesh.vertices[v].elevation, mesh.physical[u], mesh.physical[v],
+                    mesh.vertices[mesh.indices[i]].material);
+            }
+        }
+        std::ranges::sort(segments, {}, [](const Segment& item) { return std::get<0>(item); });
+        return segments;
+    };
+    const auto aa = edge(a, 0);
+    const auto bb = edge(b, 0);
+    const auto matched = [](const auto& p, const auto& q) {
+        const auto equivalent = [](auto x, auto y) {
+            return std::abs(x - y) < 0.00005 || (std::isnan(x) && std::isnan(y));
+        };
+        return equivalent(std::get<0>(p), std::get<0>(q)) && equivalent(std::get<1>(p), std::get<1>(q)) &&
+            equivalent(std::get<2>(p), std::get<2>(q)) && equivalent(std::get<3>(p), std::get<3>(q)) &&
+            equivalent(std::get<4>(p), std::get<4>(q)) && equivalent(std::get<5>(p), std::get<5>(q)) &&
+            std::get<6>(p) == std::get<6>(q);
+    };
+    if (aa.size() < 30 || !std::ranges::equal(aa, bb, matched)) {
+        throw std::runtime_error("Both tiles must use the same boundary topology, elevations and materials");
+    }
+    if (std::abs(physicalAt(a, shoal) - constraints.front().elevation) > 0.001F ||
+        std::abs(physicalAt(a, drying) - constraints.back().elevation) > 0.001F) {
+        throw std::runtime_error("A stitched edge lost the charted least depth or drying observation");
+    }
+    expectSurface(a, {-0.5, 47}, chart::ReliefMaterial::land, 0, 0);
+    expectSurface(b, {0.5, 47}, chart::ReliefMaterial::land, 0, 0);
+    const auto reused = chart::stitchReliefMeshes(input, joined.tiles);
+    if (reused.tiles[0].mesh != joined.tiles[0].mesh || reused.tiles[1].mesh != joined.tiles[1].mesh) {
+        throw std::runtime_error("Stable edge inputs rebuilt an already compatible mesh");
+    }
+    if (benchmark) {
+        const auto ms = [](auto span) { return std::chrono::duration<double, std::milli>(span).count(); };
+        const auto peak = resources->snapshot().peakCpuBytes;
+        std::cout << "Mixed LOD island edge | " << aa.size() << " shared segments | " << ms(finished - started)
+                  << " ms to stitch | " << peak << " bytes peak managed CPU across edge preparation\n";
+        return;
+    }
+    const auto south = prepare({0, -100, 100, 0}, chartFrame(), eastRaster, 23, constraints);
+    const auto north = prepare({0, 0, 100, 100}, chartFrame(), eastRaster, 21);
+    const auto quadtree = chart::stitchReliefMeshes(std::array{leftMesh, south, north});
+    if (quadtree.tiles.size() != 3 || !quadtree.issues.empty()) {
+        throw std::runtime_error("A coarse tile's edge did not stitch to two fine neighbors");
+    }
+    auto pieces = edge(*quadtree.tiles[1].mesh, 0);
+    const auto northern = edge(*quadtree.tiles[2].mesh, 0);
+    pieces.insert(pieces.end(), northern.begin(), northern.end());
+    if (!std::ranges::equal(edge(*quadtree.tiles[0].mesh, 0), pieces, matched)) {
+        throw std::runtime_error("A coarse tile's edge differs from its two fine neighbors");
+    }
+    auto conflictingPin = constraints.back();
+    conflictingPin.elevation = -3.5F;
+    const auto conflicting = prepare(left, chartFrame(), westRaster, 12, std::span(&conflictingPin, 1));
+    const auto disagreement = chart::stitchReliefMeshes(std::array{conflicting, rightMesh});
+    if (disagreement.tiles[0].mesh != conflicting || disagreement.tiles[1].mesh != rightMesh ||
+        std::ranges::none_of(disagreement.issues, [](const auto& edge) {
+            return edge.status == chart::ReliefBoundaryStatus::conflictingObservations;
+        })) {
+        throw std::runtime_error("Independent conflicting survey measurements were modified during stitching");
+    }
+    const auto unknown = chart::VerticalDatum::unknown("unrelated fixture");
+    const auto separate = prepare(right, {unknown}, eastRaster, 25);
+    const auto unresolved = chart::stitchReliefMeshes(std::array{leftMesh, separate}, joined.tiles);
+    if (unresolved.tiles[0].mesh != leftMesh || unresolved.tiles[1].mesh != separate ||
+        unresolved.issues.size() != 1 ||
+        unresolved.issues.front().status != chart::ReliefBoundaryStatus::unrelatedDatums) {
+        throw std::runtime_error("An unknown datum was treated as a compatible terrain frame");
+    }
+    const auto restricted = std::make_shared<chart::ResourceManager>(
+        chart::ResourceBudgets{.cpuBytes = 1024, .temporaryBytes = 1024});
+    const auto deferred = chart::stitchReliefMeshes(input, {}, restricted);
+    if (deferred.tiles[0].mesh != leftMesh || deferred.tiles[1].mesh != rightMesh ||
+        deferred.issues.size() != 1 ||
+        deferred.issues.front().status != chart::ReliefBoundaryStatus::resourceLimited) {
+        throw std::runtime_error("Resource pressure displayed a partially stitched boundary");
+    }
+}
+
+void testUnavailableWater(const std::filesystem::path& cache) {
+    constexpr chart::Bounds tile{-200, -200, 200, 200};
+    const auto path = cache / "unavailable-water.tif";
+    writeElevationFixture(path, tile, [](double, double) { return -6.0F; });
+    const std::array sources{raster(path)};
+    const auto box = [](double x0, double y0, double x1, double y1) {
+        return polygon(std::array{chart::Point{x0, y0}, chart::Point{x1, y0},
+                                   chart::Point{x1, y1}, chart::Point{x0, y1}});
+    };
+    const auto county = encodePolygon(box(-220, -220, 220, 220));
+    const auto coveredByFinerChart = encodePolygon(box(-10, -70, 30, -30));
+    auto unsupported = box(1, -190, 3, 190);
+    const auto validHole = box(1.4, 38, 2.6, 63);
+    if (unsupported.addRing(validHole.getExteriorRing()) != OGRERR_NONE || !unsupported.IsValid()) {
+        throw std::runtime_error("Cannot create exact unresolved datum fixture");
+    }
+    const auto conflict = encodePolygon(unsupported);
+    const std::array surfaces{chart::ReliefSurfaceMask{{}, county}};
+    const std::array datumMasks{chart::ReliefSurfaceMask{{}, coveredByFinerChart},
+                                chart::ReliefSurfaceMask{conflict, county}};
+
+    const auto mesh = chart::prepareReliefMesh(tile, chartFrame(), sources, 12, {}, {}, {}, surfaces, datumMasks);
+    if (surfaceAt(mesh, {2, 188}) || surfaceAt(mesh, {2, 110}) || surfaceAt(mesh, {2, -100}) ||
+        surfaceAt(mesh, {1.1, 50})) {
+        throw std::runtime_error("A mesh crossed a narrow unresolved datum region");
+    }
+    for (const auto point : {chart::Point{0, 100}, chart::Point{4, 100}, chart::Point{2, -50},
+                             chart::Point{2, 50}}) {
+        expectSurface(mesh, point, chart::ReliefMaterial::water, -6.001F, -5.999F);
+    }
+}
+
 void testOriginalShoreline(const std::filesystem::path& archive,
                            std::span<const chart::ReliefContourSegment> shoreline) {
     const auto files = chart::listEncArchiveCells(archive);
@@ -828,6 +990,7 @@ int main(int argc, char** argv) {
             testBusyEncRelief(cache, argv[2]);
         } else if (benchmark) {
             benchmarkRelief(cache);
+            testStitchedSeams(cache, true);
         } else {
             testMesh(cache);
             testChartedLandPriority(cache);
@@ -841,6 +1004,8 @@ int main(int argc, char** argv) {
             testObliqueShoreline(cache);
             testTileSelection();
             testParallelPreparation(cache);
+            testStitchedSeams(cache);
+            testUnavailableWater(cache);
         }
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

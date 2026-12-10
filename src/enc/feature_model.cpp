@@ -406,14 +406,12 @@ DatasetMetadata readMetadata(GDALDataset& dataset, const std::filesystem::path& 
         metadata.usageBand = unsignedField(field("DSID_INTU"));
         metadata.depthDatum = field("DSPM_SDAT");
         metadata.elevationDatum = field("DSPM_VDAT");
-        const auto units = [](const std::string& code) -> std::string {
-            if (code == "1") return "m";
-            if (code == "2") return "ft";
-            if (code == "3") return "fathom";
-            return {};
-        };
-        metadata.depthUnits = units(field("DSPM_DUNI"));
-        metadata.elevationUnits = units(field("DSPM_HUNI"));
+        const auto depthUnits = field("DSPM_DUNI");
+        const auto heightUnits = field("DSPM_HUNI");
+        // ENC requires metres. Preserve raw non-conforming values in DSPM
+        // and decode feet only where the source code denotes scalar feet.
+        metadata.depthUnits = depthUnits == "1" ? "m" : depthUnits == "3" ? "ft" : "";
+        metadata.elevationUnits = heightUnits == "1" ? "m" : heightUnits == "2" ? "ft" : "";
     } else {
         for (auto fields = dataset.GetMetadata(); fields && *fields; ++fields) {
             const std::string_view entry(*fields);

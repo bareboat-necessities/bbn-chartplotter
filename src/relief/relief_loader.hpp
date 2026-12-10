@@ -5,6 +5,7 @@
 #pragma once
 
 #include "relief/relief_mesh.hpp"
+#include "relief/relief_stitch.hpp"
 #include "relief/vdatum.hpp"
 #include "scheduler/scheduler.hpp"
 
@@ -49,6 +50,7 @@ struct ReliefDatumSummary {
     std::size_t continued{};         // Visible tiles that continued a tidal datum over land.
     std::vector<std::string> unavailable; // Sources left out, sorted, at most a few.
     std::size_t mixedFrameEdges{};   // Shared edges whose tiles retain different physical frames.
+    std::vector<ReliefBoundaryIssue> boundaries{};
 
     // One line for a status display, e.g. "Relief datum MLLW" or
     // "Relief datum MLLW; elevation omitted where no datum model applies (3 tiles)".

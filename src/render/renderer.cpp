@@ -549,7 +549,7 @@ enum class DrawPass { chart, raster, relief, reliefLine, reliefFill };
 static_assert(sizeof(ChartTransform) == 64);
 static_assert(sizeof(RasterTransform) == 32);
 static_assert(sizeof(ReliefTransform) == 64);
-static_assert(sizeof(ReliefVertex) == 28);
+static_assert(sizeof(ReliefVertex) == 32);
 static_assert(static_cast<std::uint32_t>(ReliefMaterial::inferred) == 0);
 static_assert(static_cast<std::uint32_t>(ReliefMaterial::land) == 1);
 static_assert(static_cast<std::uint32_t>(ReliefMaterial::water) == 2);
@@ -1344,10 +1344,11 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
         {3, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, u)},
         {4, 0, VK_FORMAT_R32_SFLOAT, offsetof(Vertex, offsetScale)},
     }};
-    const std::array<VkVertexInputAttributeDescription, 3> reliefAttributes{{
+    const std::array<VkVertexInputAttributeDescription, 4> reliefAttributes{{
         {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ReliefVertex, x)},
         {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ReliefVertex, nx)},
         {2, 0, VK_FORMAT_R32_UINT, offsetof(ReliefVertex, material)},
+        {3, 0, VK_FORMAT_R32_SFLOAT, offsetof(ReliefVertex, classificationElevation)},
     }};
     auto vertexInput = vkInfo<VkPipelineVertexInputStateCreateInfo>(
         VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO);
@@ -2518,6 +2519,7 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
             const auto first = std::max(range->firstVertex, draw.firstVertex);
             const auto end = std::min(range->firstVertex + range->vertexCount, drawEnd);
             double best = std::numeric_limits<double>::infinity();
+            Point position = projected;
             for (auto vertex = end; vertex > first && best > 0;) {
                 vertex -= 3;
                 const auto* triangle = tile.vertices.data() + vertex;
@@ -2534,6 +2536,7 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
                     if (!*pointVisible[index]) continue;
                 }
                 best = distance;
+                position = anchored ? anchor(triangle[0]) : projected;
             }
             if (!std::isfinite(best)) continue;
             const auto ordinal = static_cast<std::size_t>(range->record - 1);
@@ -2550,7 +2553,7 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
                 result.truncated = true;
                 return result;
             }
-            result.chartFeatures.push_back({chart.generation, ordinal, sounding, best});
+            result.chartFeatures.push_back({chart.generation, ordinal, sounding, best, toGeographic(position)});
         }
     }
     return result;
