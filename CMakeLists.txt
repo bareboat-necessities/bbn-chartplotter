@@ -97,7 +97,7 @@ if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
 endif()
 
 # Bump the mesh generation when the stored format, projection or portrayal changes.
-set(CACHE_VERSION "feature-layers-2")
+set(CACHE_VERSION "enc-pages-6")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
 # Bump the relief mesh generation when relief sampling or meshing changes.
 set(RELIEF_MESH_VERSION "relief-mesh-4")
