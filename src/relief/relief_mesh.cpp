@@ -727,7 +727,7 @@ std::vector<ReliefControl> normalizeControls(const ReliefFrame& frame, std::span
                                                                       control.position.x / metersPerDegree,
                                                                       mercatorLatitude(control.position.y))
                                             : std::nullopt;
-        if (!separation || separation->continued) {
+        if (!separation || (separation->continued && control.kind != ReliefControlKind::landElevation)) {
             ++record.omitted;
             continue;
         }
@@ -816,10 +816,12 @@ public:
         auto hits = locate(position);
         if (hits.empty()) return withheldAt(position) ? Placement::withheld : Placement::skipped;
         if (!nominalShoreline) {
-            // Soundings and depth contours belong to the seabed, including
-            // charted drying heights. A water observation cannot deform land.
+            // Drying heights remain water observations. Natural heights may
+            // only constrain the charted land within their own footprint.
             std::erase_if(hits, [&](const Hit& hit) {
-                return mesh_.vertices[hit.face.front()].material == ReliefMaterial::land;
+                const auto material = mesh_.vertices[hit.face.front()].material;
+                return control.kind == ReliefControlKind::landElevation ? material != ReliefMaterial::land
+                                                                        : material == ReliefMaterial::land;
             });
         }
         if (hits.empty()) return Placement::skipped;

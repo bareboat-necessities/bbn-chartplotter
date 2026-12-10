@@ -5,8 +5,11 @@
 #pragma once
 
 #include <filesystem>
+#include <cstdint>
+#include <optional>
 #include <span>
 #include <stop_token>
+#include <vector>
 
 #include "terrain/elevation_raster.hpp"
 #include "terrain/mesh.hpp"
@@ -28,5 +31,24 @@ Mesh buildTerrain(const std::filesystem::path& cell, double gridMeters,
 // chart features; water triangles match buildTerrain's unless a land height
 // falls inside a charted water face, which buildTerrain would split.
 Mesh buildChartedWater(const std::filesystem::path& cell, double gridMeters, std::stop_token stop = {});
+
+// Bounded, normalized inputs in the same local copy of Web Mercator.
+// All numeric values must already use the same sounding datum and metres.
+struct ChartedWaterArea {
+    std::vector<std::uint8_t> geometry;
+    std::optional<double> shallow;
+    std::optional<double> deep;
+    bool dredged{};
+};
+
+struct ChartedWaterSample {
+    double x, y, depth;
+    bool sounding{};
+};
+
+bool writeChartedWaterRaster(const std::filesystem::path& path, double gridMetres,
+    std::span<const std::uint8_t> coverage, std::span<const std::uint8_t> land,
+    std::span<const std::uint8_t> unsurveyed, std::span<const ChartedWaterArea> areas,
+    std::span<const ChartedWaterSample> observations, std::stop_token stop = {});
 
 } // namespace harbor

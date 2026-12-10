@@ -85,7 +85,7 @@ struct ReliefRaster {
     bool operator==(const ReliefRaster&) const = default;
 };
 
-enum class ReliefControlKind { depth, depthLimit };
+enum class ReliefControlKind { depth, depthLimit, landElevation };
 
 // Positions are global Web Mercator coordinates. Elevations are signed
 // metres in the datum of ReliefFrame::observations[datum].

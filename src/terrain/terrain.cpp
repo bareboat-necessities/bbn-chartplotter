@@ -1566,4 +1566,90 @@ Mesh buildChartedWater(const std::filesystem::path& cell, double gridMeters, std
     return build(cell, gridMeters, 0.0, {}, true, stop);
 }
 
+bool writeChartedWaterRaster(const std::filesystem::path& path, double gridMetres,
+    std::span<const std::uint8_t> coverage, std::span<const std::uint8_t> land,
+    std::span<const std::uint8_t> unsurveyed, std::span<const ChartedWaterArea> areas,
+    std::span<const ChartedWaterSample> observations, std::stop_token stop) {
+    if (coverage.empty() || areas.empty()) return false;
+    chart::registerGdalDrivers();
+    const auto decode = [](std::span<const std::uint8_t> wkb) {
+        OGRGeometry* geometry{};
+        if (OGRGeometryFactory::createFromWkb(wkb.data(), nullptr, &geometry, wkb.size(), wkbVariantIso) != OGRERR_NONE) {
+            throw std::runtime_error("Cannot read normalized charted-water geometry");
+        }
+        return Geometry(geometry);
+    };
+    Bathymetry bathymetry;
+    bathymetry.coverage.push_back(decode(coverage));
+    if (!land.empty()) bathymetry.land.push_back(decode(land));
+    if (!unsurveyed.empty()) bathymetry.exclusions.push_back(decode(unsurveyed));
+    OGREnvelope footprint;
+    for (const auto& area : areas) {
+        checkStop(stop);
+        auto shape = decode(area.geometry);
+        OGREnvelope extent;
+        shape->getEnvelope(&extent);
+        footprint.Merge(extent);
+        bathymetry.depthAreas.push_back({std::move(shape), {area.shallow, area.deep},
+            (extent.MaxX - extent.MinX) * (extent.MaxY - extent.MinY), area.dredged});
+    }
+    if (!footprint.IsInit()) return false;
+    std::stable_sort(bathymetry.depthAreas.begin(), bathymetry.depthAreas.end(),
+        [](const DepthArea& a, const DepthArea& b) { return a.dredged == b.dredged ? a.area > b.area : !a.dredged; });
+
+    // Align the lattice to a global origin. The same partition at the same
+    // resolution should not move its raster sample positions when bounds change.
+    constexpr int maxSide = 256;
+    const auto span = std::max(footprint.MaxX - footprint.MinX, footprint.MaxY - footprint.MinY);
+    const auto step = std::max(gridMetres, std::exp2(std::ceil(std::log2(span / (maxSide - 3)))));
+    if (!std::isfinite(step) || step < minGridMeters || step > maxGridMeters) return false;
+    const auto x0 = std::floor(footprint.MinX / step) * step;
+    const auto y0 = std::ceil(footprint.MaxY / step) * step;
+    const Grid grid{x0, -y0, step, static_cast<int>(std::ceil((footprint.MaxX - x0) / step)) + 1,
+                    static_cast<int>(std::ceil((y0 - footprint.MinY) / step)) + 1};
+    if (grid.width < 2 || grid.height < 2 || grid.width > maxSide || grid.height > maxSide) return false;
+    const auto masks = rasterize(bathymetry, grid, stop);
+    std::vector<Sample> points;
+    points.reserve(observations.size());
+    for (const auto& observation : observations) {
+        appendSample(points, {observation.x, -observation.y, observation.depth, observation.sounding});
+    }
+    const SampleTree samples(std::move(points));
+    constexpr float missing = -32768;
+    bool found = false;
+    std::vector<float> heights(grid.size(), missing);
+    for (int y = 0; y < grid.height; ++y) {
+        checkStop(stop);
+        for (int x = 0; x < grid.width; ++x) {
+            const auto i = grid.index(x, y);
+            if (!masks.isWater(i)) continue;
+            const auto& area = bathymetry.depthAreas[static_cast<std::size_t>(masks.water[i] - 1)];
+            if (const auto depth = samples.depthAt(grid, masks, area, grid.x(x), grid.z(y))) {
+                heights[i] = -static_cast<float>(*depth);
+                found = true;
+            }
+        }
+    }
+    if (!found) return false;
+
+    auto* driver = GetGDALDriverManager()->GetDriverByName("GTiff");
+    if (!driver) throw std::runtime_error("GeoTIFF driver for ENC relief is unavailable");
+    const char* options[]{"COMPRESS=DEFLATE", "PREDICTOR=3", nullptr};
+    Dataset raster(driver->Create(path.c_str(), grid.width, grid.height, 1, GDT_Float32, options), &GDALClose);
+    OGRSpatialReference reference;
+    reference.importFromEPSG(3857);
+    double transform[]{grid.x0 - step * 0.5, step, 0, -grid.z0 + step * 0.5, 0, -step};
+    auto* band = raster ? raster->GetRasterBand(1) : nullptr;
+    if (!band || raster->SetSpatialRef(&reference) != CE_None || raster->SetGeoTransform(transform) != CE_None ||
+        band->SetUnitType("m") != CE_None || band->SetNoDataValue(missing) != CE_None ||
+        band->RasterIO(GF_Write, 0, 0, grid.width, grid.height, heights.data(), grid.width, grid.height,
+                       GDT_Float32, 0, 0, nullptr) != CE_None) {
+        throw std::runtime_error("Cannot write normalized charted-water raster");
+    }
+    CPLErrorReset();
+    raster.reset();
+    if (CPLGetLastErrorType() >= CE_Failure) throw std::runtime_error("Cannot close normalized charted-water raster");
+    return true;
+}
+
 } // namespace harbor
