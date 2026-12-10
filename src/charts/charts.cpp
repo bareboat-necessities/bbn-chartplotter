@@ -281,6 +281,8 @@ private:
             const InventoryGenerationKey attempt{"installed", cell, {}};
             const auto observe = [&](InventoryObservation state) { observeLifecycle(*inventory_, attempt, state); };
             bool startedTransfer = false;
+            // Serialize failure reporting with the next process's transfer.
+            std::shared_ptr<CacheLock> sourceLock;
             try {
                 // Leaving the view stops this cell's transfer as well as the
                 // batch's. A stopped transfer resumes from its partial file.
@@ -289,7 +291,7 @@ private:
                 std::optional<std::stop_callback<std::function<void()>>> cellStop;
                 if (skip_) cellStop.emplace(skip_->token(cell), [&either] { either.request_stop(); });
                 const auto cellToken = either.get_token();
-                auto lock = std::make_shared<CacheLock>(saved.string() + ".lock", cellToken);
+                sourceLock = std::make_shared<CacheLock>(saved.string() + ".lock", cellToken);
                 ResourceReservation transfer;
                 if (resources_) {
                     auto charge = resources_->reserve(ResourceKind::download, 256 * 1024, cellToken);
@@ -307,8 +309,7 @@ private:
                 }
                 if (refreshDue) {
                     result.checked = true;
-                    result.staged = std::make_shared<StagedNoaaCell>(directory_, cell, std::move(lock), cellToken,
-                                                                     !replace);
+                    result.staged = std::make_shared<StagedNoaaCell>(directory_, cell, sourceLock, cellToken, !replace);
                 } else {
                     // Keep the first validated download if movement cancels preparation.
                     result.checked = !existed;
@@ -343,6 +344,7 @@ private:
                     result.error = std::current_exception();
                 }
             }
+            sourceLock.reset();
             {
                 const std::lock_guard lock(mutex_);
                 results_[index] = std::move(result);
