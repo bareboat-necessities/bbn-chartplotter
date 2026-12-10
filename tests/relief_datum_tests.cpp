@@ -11,6 +11,7 @@
 #include "relief/vdatum.hpp"
 #include "relief/vertical_datum.hpp"
 #include "relief_fixtures.hpp"
+#include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 
 #include <gdal_priv.h>
@@ -1287,6 +1288,85 @@ void testVdatumLoader(const std::filesystem::path& cache) {
     }
 }
 
+void testReliefResourceRecovery(const std::filesystem::path& cache) {
+    const chart::ReliefTile id{fixtureZoom, 309, 378};
+    writeReliefTile(cache, id);
+    const auto bounds = chart::reliefTileBounds(id);
+    const chart::View view{bounds.center(), (bounds.east - bounds.west) / 512, 0, 80};
+    const chart::Point viewport{40, 20};
+    const auto encPath = cache / "US5PRESS.000";
+    {
+        auto* driver = GetGDALDriverManager()->GetDriverByName("S57");
+        require(driver, "S-57 fixture driver is unavailable");
+        const char* options[]{"S57_CSCL=14000", "S57_SDAT=12", nullptr};
+        const std::unique_ptr<GDALDataset, decltype(&GDALClose)> cell(
+            driver->Create(encPath.c_str(), 0, 0, 0, GDT_Unknown, options), GDALClose);
+        require(cell != nullptr, "Cannot create an ENC relief pressure fixture");
+        const auto write = [&](const char* name, std::initializer_list<std::pair<const char*, int>> fields,
+                               const OGRPoint* geometry = nullptr) {
+            auto* layer = cell->GetLayerByName(name);
+            require(layer, "Cannot find an ENC relief pressure fixture layer");
+            const std::unique_ptr<OGRFeature, decltype(&OGRFeature::DestroyFeature)> feature(
+                OGRFeature::CreateFeature(layer->GetLayerDefn()), OGRFeature::DestroyFeature);
+            for (const auto& [field, value] : fields) feature->SetField(field, value);
+            if (geometry) require(feature->SetGeometry(geometry) == OGRERR_NONE, "Cannot add fixture sounding geometry");
+            else {
+                const auto link = [&](const char* field, int value) { feature->SetField(field, 1, &value); };
+                link("NAME_RCNM", 110);
+                link("NAME_RCID", 1);
+                link("ORNT", 255);
+                link("USAG", 255);
+                link("MASK", 255);
+            }
+            require(layer->CreateFeature(feature.get()) == OGRERR_NONE, "Cannot write fixture sounding");
+        };
+        const OGRPoint point(longitudeOf(view.center.x), latitudeOf(view.center.y));
+        write("IsolatedNode", {{"RCNM", 110}, {"RCID", 1}, {"RVER", 1}, {"RUIN", 1}}, &point);
+        write("WRECKS", {{"RCID", 1}, {"PRIM", 1}, {"GRUP", 2}, {"OBJL", 159}, {"RVER", 1}, {"FIDN", 1},
+                         {"FIDS", 1}, {"AGEN", 540}, {"VALSOU", 5}});
+    }
+    const auto model = std::make_shared<const chart::VerticalDatumModel>(
+        constantModel(VerticalDatum::egm2008(), mllw(), 1.0, {-75, 35, -65, 45}));
+    for (bool encBlocked : {false, true}) {
+        constexpr auto MiB = 1U << 20;
+        auto resources = std::make_shared<chart::ResourceManager>(chart::ResourceBudgets{
+            .cpuBytes = 32 * MiB, .temporaryBytes = 16 * MiB});
+        auto busy = resources->tryReserve(encBlocked ? chart::ResourceKind::preparation : chart::ResourceKind::decodedChart,
+                                          (encBlocked ? 9 : 12) * MiB);
+        require(busy && !resources->snapshot().pressured(), "The resource fixture must be below global pressure");
+        chart::EncReliefSources enc;
+        if (encBlocked) {
+            chart::Chart cell;
+            cell.name = "US5PRESS";
+            cell.bounds = bounds;
+            cell.encSource.path = encPath;
+            enc.add(cell);
+        }
+        chart::WorkerPool pool(1);
+        std::counting_semaphore<1024> available{0};
+        chart::ReliefLoader loader(pool, cache, true, false, 0, [&] { available.release(); }, {model}, {}, resources);
+        const auto receive = [&](const auto& wanted) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            for (;;) {
+                if (auto update = loader.take(); update && wanted(*update)) return std::move(*update);
+                require(available.try_acquire_until(deadline), "Relief did not finish after a resource change");
+            }
+        };
+        loader.requestViewport(view, viewport, chart::Activity::idle, true, enc);
+        const auto limited = receive([](const auto& update) { return update.ready && update.resourceLimited != 0; });
+        require(encBlocked ? limited.meshes.size() == 1 && limited.meshes.front().second->frame == VerticalDatum::egm2008().id
+                           : limited.meshes.empty(),
+                "Relief did not retain the expected fallback while resources were reserved");
+        busy.reset();
+        require(!loader.requestViewport(view, viewport, chart::Activity::idle, true, enc),
+                "Releasing resources changed the stationary tile selection");
+        const auto recovered = receive([](const auto& update) { return update.ready && update.resourceLimited == 0; });
+        const auto frame = encBlocked ? mllw() : VerticalDatum::egm2008();
+        require(recovered.meshes.size() == 1 && recovered.meshes.front().second->frame == frame.id,
+                "Released reservations did not restore the expected relief datum frame");
+    }
+}
+
 // ETOPO downloads fail at first: relief goes ahead with 3DEP alone, and each
 // tile downloads ETOPO again once the retry delay has passed. A tile whose
 // downloads keep failing does not hold back the other.
@@ -1554,7 +1634,7 @@ int main() {
         auto temporary = (std::filesystem::temp_directory_path() / "chart-relief-datum-test-XXXXXX").string();
         if (!mkdtemp(temporary.data())) throw std::runtime_error("Cannot create the relief datum test cache");
         cache = temporary;
-        const std::array<std::pair<const char*, std::function<void()>>, 21> tests{{
+        const std::array<std::pair<const char*, std::function<void()>>, 22> tests{{
             {"identity and sign", testIdentityAndSign},
             {"separation grids", testGridModel},
             {"offline local datum grids", [&] { testLocalDatumGrids(cache / "grids"); }},
@@ -1573,6 +1653,7 @@ int main() {
             {"3DEP catalogue responses", testUsgsCatalogue},
             {"loader warm reuse and unverified ETOPO", [&] { testLoader(cache / "loader"); }},
             {"loader with VDatum on demand", [&] { testVdatumLoader(cache / "vdatum-loader"); }},
+            {"stationary relief recovers as reservations are released", [&] { testReliefResourceRecovery(cache / "pressure"); }},
             {"loader retries failed raster downloads", [&] { testRasterRetry(cache / "raster-retry"); }},
             {"unchanged view skips the source registry", [&] { testSourceScans(cache / "scans"); }},
             {"S-57 sounding datums", testEncSoundingDatums},
