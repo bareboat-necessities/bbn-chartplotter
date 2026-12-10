@@ -596,6 +596,7 @@ public:
                 pageCache_ = std::move(*charge);
             }
             featureStore_.emplace(featureDatabase_);
+            featureDatabase_ = fs::canonical(featureDatabase_);
             featureStore_->bindInventory(cacheDirectory_ / "chart-inventory.sqlite");
         }
 #else
@@ -603,7 +604,7 @@ public:
             throw std::runtime_error("This build has no SQLite chart feature database support");
         }
 #endif
-        const auto cache = sources.cacheDirectory / "meshes" / CHART_CACHE_VERSION;
+        const auto cache = cacheDirectory_ / "meshes" / CHART_CACHE_VERSION;
         try {
             catalogue_.emplace(sources.cacheDirectory, sources.catalogue, sources.offline, sources.portrayal.palette,
                                stop);
@@ -707,7 +708,7 @@ struct ChartIndex {
     [[nodiscard]] bool needed() const {
 #ifdef BBN_HAS_FEATURE_DATABASE
         auto* store = compiler.featureStore();
-        return store && !store->contains(source, member, fingerprint);
+        return store && !store->containsManaged({source, member, fingerprint});
 #else
         return false;
 #endif
@@ -990,7 +991,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
     auto driverPath = base;
     if (!cached || needsIndex || needsPublication) {
         const auto updates = updateFiles(base);
-        if (!needsIndex && !needsPublication && (updates.empty() || updates.front() == 1)) {
+        if (!needsPublication && (updates.empty() || updates.front() == 1)) {
             dataset = index.read();
         }
         if (!dataset) {
@@ -1015,8 +1016,12 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                 syncGenerationArtifact(ledger, compiler.cacheDirectory());
             }
             index.write(*dataset, stop);
-            syncGenerationArtifact(generation->featureDatabase(), generation->featureDatabase().parent_path());
         }
+    }
+    if ((needsIndex || needsPublication) && !generation->featureDatabase().empty()) {
+        // A retried publication can reuse a committed index whose previous
+        // filesystem sync did not finish.
+        syncGenerationArtifact(generation->featureDatabase(), generation->featureDatabase().parent_path());
     }
 
     auto result = cached ? std::move(*cached) : compiler.compile(driverPath, stop, &*dataset);
@@ -1062,7 +1067,8 @@ std::optional<Chart> loadPublished(const ChartCompiler& compiler, const Inventor
 }
 
 std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& compiler, const std::string& cell,
-                              std::stop_token stop, const StagedNoaaCell* staged = nullptr, bool warmOnly = false) {
+                              std::stop_token stop, std::string& refreshFailure,
+                              const StagedNoaaCell* staged = nullptr, bool warmOnly = false) {
     const auto saved = compiler.cacheDirectory() / "noaa" / (cell + ".zip");
     std::optional<CacheLock> lock;
     if (!staged) lock.emplace(saved.string() + ".lock", stop);
@@ -1089,8 +1095,9 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
             commitNoaaCell(staged->archive, saved);
             renamedSource(staged->archive, saved, key, sources.cacheDirectory);
         } catch (const std::exception& error) {
-            std::osyncstream(std::cerr) << "Chart activated, but the NOAA download alias could not be updated: "
-                                        << error.what() << '\n';
+            refreshFailure = "Chart activated, but the NOAA download alias could not be updated: " +
+                std::string(error.what());
+            std::osyncstream(std::cerr) << refreshFailure << '\n';
         }
     }
     return result;
@@ -1296,8 +1303,9 @@ void prepareNoaa(WorkerPool& pool, const ChartSources& sources, const std::vecto
                     return PreparationResult{.chart = std::move(chart), .warmed = warmOnly,
                                              .refreshFailure = "Using the installed ENC after a download failure"};
                 }
-                auto chart = loadNoaa(sources, compiler, cell, token, download.staged.get(), warmOnly);
-                if (download.checked && download.refreshFailure.empty() && !token.stop_requested()) noteRefresh(saved);
+                auto chart = loadNoaa(sources, compiler, cell, token, download.refreshFailure,
+                                      download.staged.get(), warmOnly);
+                if (download.checked && !token.stop_requested()) noteRefresh(saved, download.refreshFailure);
                 return PreparationResult{.chart = std::move(chart), .warmed = warmOnly,
                                          .refreshFailure = std::move(download.refreshFailure)};
             } catch (const std::exception& failure) {
@@ -1308,7 +1316,7 @@ void prepareNoaa(WorkerPool& pool, const ChartSources& sources, const std::vecto
                 if (download.checked) noteRefresh(saved, failure.what());
                 if (!download.staged || download.staged->archive == saved) throw;
                 download.staged.reset(); // Release the source lock before opening the current generation.
-                auto chart = loadNoaa(sources, compiler, cell, token, nullptr, warmOnly);
+                auto chart = loadNoaa(sources, compiler, cell, token, download.refreshFailure, nullptr, warmOnly);
                 return PreparationResult{.chart = std::move(chart), .warmed = warmOnly, .refreshFailure = failure.what()};
             }
         });

@@ -169,35 +169,44 @@ public:
 private:
     static bool collectIndexedGenerations(const fs::path& inventory, const fs::path& bundle,
                                           const std::string& fingerprint) {
-#ifdef BBN_HAS_FEATURE_DATABASE
-        const auto databases = entries(bundle / "feature-stores");
+        std::vector<fs::path> databases;
+        std::error_code error;
+        fs::directory_iterator item(bundle / "feature-stores", error);
+        if (error == std::errc::no_such_file_or_directory) return true;
+        if (error) return false;
+        for (const fs::directory_iterator end; !error && item != end; item.increment(error)) {
+            if (datasetGenerationFingerprint(item->path().filename().string())) databases.push_back(item->path());
+        }
+        if (error) return false;
         if (databases.empty()) return true;
+#ifdef BBN_HAS_FEATURE_DATABASE
         const auto descriptor = ::open((inventory.string() + ".read.lock").c_str(),
                                        O_CREAT | O_RDONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
         if (descriptor < 0) return false;
         bool collected = false;
         try {
             if (::flock(descriptor, LOCK_EX | LOCK_NB) == 0) {
+                collected = true;
                 for (const auto& entry : databases) {
-                    if (!datasetGenerationFingerprint(entry.filename().string())) continue;
                     const auto bytes = readWholeFile(entry, 16 * 1024);
                     const auto database = fs::path(std::string(bytes.begin(), bytes.end()));
-                    if (database.is_absolute() && fs::is_regular_file(database)) {
-                        FeatureStore(database).collectRetired(fingerprint);
+                    if (!database.is_absolute() || !fs::is_regular_file(database)) {
+                        collected = false;
+                        continue;
                     }
+                    FeatureStore(database).collectRetired(fingerprint);
                 }
-                collected = true;
             }
         } catch (const std::exception&) {
             // A busy/moved database can be collected on the next pass.
+            collected = false;
         }
         ::close(descriptor);
         return collected;
 #else
         static_cast<void>(inventory);
-        static_cast<void>(bundle);
         static_cast<void>(fingerprint);
-        return true;
+        return false;
 #endif
     }
 
