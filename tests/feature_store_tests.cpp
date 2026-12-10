@@ -342,6 +342,79 @@ void testExactSpatialGeometry(const std::filesystem::path& path) {
             "exact spatial query ignored polygon holes or point extents");
 }
 
+void testSharedS57FeatureName(const std::filesystem::path& path) {
+    using namespace chart;
+    // NOAA US1GLBEA has two M_COVR records with this LNAM and different RCIDs.
+    const std::string longName = "0226FF5C4A3B639B";
+    const auto coverage = [&](double west, std::int64_t rcid) {
+        OGRPolygon polygon;
+        OGRLinearRing ring;
+        ring.addPoint(west, 42);
+        ring.addPoint(west + 1, 42);
+        ring.addPoint(west + 1, 43);
+        ring.addPoint(west, 43);
+        ring.closeRings();
+        require(polygon.addRing(&ring) == OGRERR_NONE, "could not make a test coverage polygon");
+        auto result = feature(longName, "", &polygon);
+        result.sourceType = "M_COVR";
+        result.type = "DataCoverage";
+        result.sourceAttributes = {{"LNAM", longName}, {"RCID", rcid}};
+        return result;
+    };
+    ChartDataset cell;
+    cell.metadata.cell = "US1GLBEA";
+    cell.features = {coverage(-73, 2619), coverage(-71, 2620), feature("origin", "", nullptr)};
+    cell.features[1].links.push_back({RecordKind::feature, "ACHARE", "origin", {}, {}});
+    cell.features.back().links.push_back({RecordKind::feature, {}, longName, {}, {}});
+
+    const DatasetVersionRef version{"coverage", "US1GLBEA.000", "edition-1"};
+    {
+        FeatureStore writer(path);
+        writer.replace(version.source, version.member, version.fingerprint, cell);
+    }
+    const FeatureStore store(path, FeatureStore::Mode::readOnly);
+    const auto replayed = store.dataset(version);
+    require(replayed.has_value(), "dataset with a shared S-57 feature name was unavailable");
+    requireSameDataset(cell, *replayed);
+    for (std::size_t index = 0; index < 2; ++index) {
+        const auto record = store.recordAtOrdinal(version, index);
+        require(record && record->geometry == cell.features[index].geometry &&
+                    sameAttributes(record->sourceAttributes, cell.features[index].sourceAttributes),
+                "a feature bearing the shared name lost its exact source record ordinal");
+    }
+    require(store.search({{}, "M_COVR", {}}).size() == 2 &&
+                !store.feature(version.source, version.member, longName) &&
+                !store.record(version, {RecordKind::feature, longName, "M_COVR"}),
+            "shared feature names should index both records without resolving an ambiguous lookup");
+    const auto links = store.resolveLinks(version, {RecordKind::feature, "origin", "ACHARE"});
+    require(links && links->size() == 1 && links->front().resolution == LinkResolution::ambiguous &&
+                !links->front().target,
+            "a link to the shared name chose an arbitrary target");
+    const auto firstLinks = store.resolveLinks(version, std::size_t{0});
+    const auto secondLinks = store.resolveLinks(version, std::size_t{1});
+    require(firstLinks && firstLinks->empty() && secondLinks && secondLinks->size() == 1 &&
+                secondLinks->front().target == ChartRecordKey{RecordKind::feature, "origin", "ACHARE"},
+            "picking either coverage feature did not resolve its own outgoing links");
+
+    std::size_t coverageCount = 0;
+    std::size_t candidateCount = 0;
+    const auto checkCandidate = [&](std::size_t& count, const IndexedFeature& candidate) {
+        const auto details = candidate.details();
+        const auto& expected = cell.features.at(count++);
+        require(details.record.sourceId == longName && details.record.geometry == expected.geometry &&
+                    sameAttributes(details.record.sourceAttributes, expected.sourceAttributes),
+                "spatial lookup did not return details for the exact matching coverage feature");
+    };
+    const auto scan = store.visitSpatialCandidates({-73, 42, -70, 43}, "M_COVR", {}, 10,
+        [&](const IndexedFeature& candidate) { checkCandidate(coverageCount, candidate); },
+        [&](const IndexedFeature& candidate) {
+            checkCandidate(candidateCount, candidate);
+            return true;
+        });
+    require(!scan.next && coverageCount == 2 && candidateCount == 2,
+            "spatial lookup did not visit both coverage polygons");
+}
+
 void run(const std::filesystem::path& path) {
     using namespace chart;
     const OGRPoint close(-179.99, 0);
@@ -388,14 +461,24 @@ void run(const std::filesystem::path& path) {
         cancellationReported = true;
     }
     require(cancellationReported && store.contains("archive", "test.000", "before"), "canceled write changed data");
-    cell.features.push_back(cell.features.front());
-    bool rejectedDuplicate = false;
+    {
+        sqlite3* raw{};
+        const auto status = sqlite3_open(path.c_str(), &raw);
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+        require(status == SQLITE_OK && sqlite3_exec(db.get(), R"sql(
+            CREATE TRIGGER reject_test_feature BEFORE INSERT ON feature
+            WHEN new.source_id = 'rejected'
+            BEGIN SELECT RAISE(ABORT, 'test feature insert failure'); END
+        )sql", nullptr, nullptr, nullptr) == SQLITE_OK, "could not install a failing feature insert");
+    }
+    cell.features.push_back(feature("rejected", "", nullptr));
+    bool rejectedWrite = false;
     try {
         store.replace("archive", "test.000", "after", cell);
     } catch (const std::exception&) {
-        rejectedDuplicate = true;
+        rejectedWrite = true;
     }
-    require(rejectedDuplicate && store.contains("archive", "test.000", "before") &&
+    require(rejectedWrite && store.contains("archive", "test.000", "before") &&
             store.search({"anchorage", {}, {}}).size() == 3, "failed transaction damaged the previous index");
     require(store.record({"archive", "test.000", "before"}, {RecordKind::feature, "1", "ACHARE"}).has_value() &&
             !store.record({"archive", "test.000", "after"}, {RecordKind::feature, "1", "ACHARE"}),
@@ -823,6 +906,7 @@ int main() {
         testRoundTrip(root / "roundtrip.sqlite");
         testSemanticReads(root / "semantic.sqlite");
         testExactSpatialGeometry(root / "exact.sqlite");
+        testSharedS57FeatureName(root / "shared-s57-name.sqlite");
         testLegacyDatabase(root / "legacy.sqlite");
         testManagedPublication(root / "generation-test");
         testStreamedGeneration(root / "streamed-generation-test");

@@ -181,6 +181,8 @@ public:
                                                               std::size_t ordinal) const;
     [[nodiscard]] std::optional<std::vector<ResolvedFeatureLink>> resolveLinks(const DatasetVersionRef& version,
                                                                                const ChartRecordKey& key) const;
+    [[nodiscard]] std::optional<std::vector<ResolvedFeatureLink>> resolveLinks(const DatasetVersionRef& version,
+                                                                              std::size_t ordinal) const;
     // Intersect actual WGS 84 feature geometry after the R*Tree extent filter.
     // The limit applies to the direct matches. Include their transitive links
     // within this dataset, preserving source order and unresolved links.

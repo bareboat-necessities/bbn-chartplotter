@@ -40,7 +40,7 @@ namespace chart {
 namespace {
 
 constexpr int applicationId = 0x42424E46; // BBNF
-constexpr int schemaVersion = 3;
+constexpr int schemaVersion = 4;
 static_assert(static_cast<int>(RecordKind::feature) == 0 && static_cast<int>(RecordKind::information) == 1 &&
               static_cast<int>(RecordKind::spatial) == 2);
 constexpr double radians = std::numbers::pi / 180;
@@ -150,8 +150,8 @@ int initialize(sqlite3* db, FeatureStore::Mode mode) {
     if (mode == FeatureStore::Mode::readOnly) {
         return readSchemaVersion(db);
     }
-    // Replacing the dataset table's uniqueness constraint must preserve the
-    // row IDs referenced by the model, feature, R-tree and full-text tables.
+    // Schema migrations preserve the row IDs shared by the dataset model,
+    // feature table, R-tree and full-text index.
     execute(db, "PRAGMA foreign_keys = OFF");
     {
         Transaction transaction(db);
@@ -226,8 +226,26 @@ int initialize(sqlite3* db, FeatureStore::Mode mode) {
                 CREATE TABLE generation_inventory_path (path TEXT NOT NULL);
                 PRAGMA user_version = 3;
             )sql");
+        }
+        if (readSchemaVersion(db) == 3) {
+            execute(db, R"sql(
+                CREATE TABLE feature_v4 (
+                    id INTEGER PRIMARY KEY, dataset_id INTEGER NOT NULL REFERENCES dataset(id) ON DELETE CASCADE,
+                    source_id TEXT NOT NULL, type TEXT NOT NULL, source_type TEXT NOT NULL, name TEXT NOT NULL,
+                    attributes TEXT NOT NULL, source_attributes TEXT NOT NULL, geometry BLOB,
+                    scale_minimum REAL NOT NULL, scale_maximum REAL NOT NULL,
+                    west REAL, south REAL, east REAL, north REAL
+                );
+                INSERT INTO feature_v4 SELECT * FROM feature;
+                DROP TABLE feature;
+                ALTER TABLE feature_v4 RENAME TO feature;
+                CREATE INDEX feature_type ON feature (type);
+                CREATE INDEX feature_source_type ON feature (source_type);
+                CREATE INDEX feature_source_id ON feature (dataset_id, source_id);
+                PRAGMA user_version = 4;
+            )sql");
             const Statement check(db, "PRAGMA foreign_key_check");
-            if (check.row()) throw std::runtime_error("Invalid chart feature references during generation migration");
+            if (check.row()) throw std::runtime_error("Invalid chart feature references during schema migration");
         }
         transaction.commit();
     }
@@ -675,6 +693,21 @@ public:
             result.push_back(readLink(links_));
         }
         links_.reset();
+        return result;
+    }
+
+    ResolvedFeatureLink resolveLink(FeatureLink link) const {
+        const auto found = locate(link.kind, link.targetId, link.targetLayer);
+        std::optional<ChartRecordKey> target;
+        if (found.resolution == LinkResolution::resolved) target = {link.kind, link.targetId, found.sourceType};
+        return {std::move(link), found.resolution, std::move(target)};
+    }
+
+    std::vector<ResolvedFeatureLink> resolveLinks(sqlite3_int64 ordinal) const {
+        auto outgoing = links(ordinal);
+        std::vector<ResolvedFeatureLink> result;
+        result.reserve(outgoing.size());
+        for (auto& link : outgoing) result.push_back(resolveLink(std::move(link)));
         return result;
     }
 
@@ -1145,12 +1178,14 @@ std::optional<StoredFeature> FeatureStore::feature(std::string_view source, std:
     const auto active = impl_->beginVisibleRead();
     const Statement row(impl_->database.get(), "SELECT " + std::string(summaries) +
         ", f.attributes, f.source_attributes, f.geometry, f.scale_minimum, f.scale_maximum" + std::string(features) +
-        " JOIN visible_dataset v ON v.id=d.id WHERE d.source = ?1 AND d.member = ?2 AND f.source_id = ?3");
+        " JOIN visible_dataset v ON v.id=d.id WHERE d.source = ?1 AND d.member = ?2 AND f.source_id = ?3 LIMIT 2");
     row.bind(1, source);
     row.bind(2, member);
     row.bind(3, sourceId);
     if (!row.row()) return std::nullopt;
-    return StoredFeature{summary(row), row.text(12), row.text(13), row.blob(14), row.real(15), row.real(16)};
+    StoredFeature result{summary(row), row.text(12), row.text(13), row.blob(14), row.real(15), row.real(16)};
+    if (row.row()) return std::nullopt;
+    return result;
 }
 
 std::optional<ChartDataset> FeatureStore::dataset(std::string_view source, std::string_view member) const {
@@ -1238,14 +1273,17 @@ std::optional<std::vector<ResolvedFeatureLink>> FeatureStore::resolveLinks(const
     const RecordLookup lookup(db, snapshot.id());
     const auto source = lookup.locate(key.kind, key.sourceId, key.sourceType);
     if (source.resolution != LinkResolution::resolved) return std::nullopt;
-    std::vector<ResolvedFeatureLink> result;
-    for (auto& link : lookup.links(source.ordinal)) {
-        const auto found = lookup.locate(link.kind, link.targetId, link.targetLayer);
-        std::optional<ChartRecordKey> target;
-        if (found.resolution == LinkResolution::resolved) target = {link.kind, link.targetId, found.sourceType};
-        result.push_back({std::move(link), found.resolution, std::move(target)});
-    }
-    return result;
+    return lookup.resolveLinks(source.ordinal);
+}
+
+std::optional<std::vector<ResolvedFeatureLink>> FeatureStore::resolveLinks(const DatasetVersionRef& version,
+                                                                          std::size_t ordinal) const {
+    const std::lock_guard lock(impl_->mutex);
+    const auto db = impl_->database.get();
+    const DatasetSnapshot snapshot(db, impl_->supportsModel(), version.source, version.member, version.fingerprint);
+    const auto count = snapshot.recordCount();
+    if (!count || ordinal >= *count) return std::nullopt;
+    return RecordLookup(db, snapshot.id()).resolveLinks(static_cast<sqlite3_int64>(ordinal));
 }
 
 std::optional<ChartDataset> FeatureStore::subset(const DatasetVersionRef& version, FeatureQueryExtent extent,
@@ -1452,14 +1490,20 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
                         details.record.geometry.assign(candidate.geometry.begin(), candidate.geometry.end());
                         return details;
                     }
+                    // Source IDs can be shared. Read the exact record belonging
+                    // to this spatial index hit through its feature row ID.
+                    const Statement recordOrdinal(db,
+                        "SELECT ordinal FROM dataset_record WHERE feature_id = ?1 AND dataset_id = ?2 LIMIT 2");
+                    recordOrdinal.bind(1, rows.integer(12));
+                    recordOrdinal.bind(2, snapshot.id());
+                    if (!recordOrdinal.row()) invalidModel();
+                    const auto ordinal = recordOrdinal.integer(0);
+                    if (recordOrdinal.row()) invalidModel();
                     const RecordLookup lookup(db, snapshot.id());
-                    const auto loc = lookup.locate(RecordKind::feature, summary.sourceId, summary.sourceType);
-                    if (loc.resolution != LinkResolution::resolved) invalidModel();
-                    details.record = lookup.record(loc.ordinal);
+                    details.record = lookup.record(ordinal);
+                    details.links.reserve(details.record.links.size());
                     for (const auto& link : details.record.links) {
-                        const auto target = lookup.locate(link.kind, link.targetId, link.targetLayer);
-                        details.links.push_back({link, target.resolution, target.resolution == LinkResolution::resolved
-                            ? std::optional{ChartRecordKey{link.kind, link.targetId, target.sourceType}} : std::nullopt});
+                        details.links.push_back(lookup.resolveLink(link));
                     }
                     return details;
                 };
