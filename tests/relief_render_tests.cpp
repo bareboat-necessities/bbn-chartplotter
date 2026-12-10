@@ -662,6 +662,43 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
            "A pick should pin its generation after chart removal");
 }
 
+void testCriticalRasterAdmission(chart::Renderer& renderer, const chart::ResourceManager& resources) {
+    using namespace chart;
+    const View view{{0, 0}, 2, 0, 0};
+    const Point size{width, height};
+    const ChartCoordinates coordinates(view, size, size);
+    const auto raster = [](double x) {
+        auto image = std::make_shared<OverlayImage>(OverlayImage{4, 4, std::vector<std::uint8_t>(64, 255)});
+        return OverlayRaster{std::move(image), {toGeographic({x - 35, 35}), toGeographic({x + 35, 35}),
+                                               toGeographic({x - 35, -35}), toGeographic({x + 35, -35})}};
+    };
+    renderer.applyOverlayBatch({{{511, OverlayPoint{toGeographic({0, 150})}, {}, {}}}, {}});
+    for (int i = 0; i < 3; ++i) snapshot(renderer, view);
+    const auto geometry = resources.snapshot();
+
+    renderer.applyOverlayBatch({{{512, raster(-150), {}, {}}}, {}});
+    snapshot(renderer, view);
+    const auto withTexture = resources.snapshot();
+    expect(withTexture.gpuBytes > geometry.gpuBytes, "The fixture must measure a Vulkan texture allocation");
+    renderer.applyOverlayBatch({{}, {512}});
+    for (int i = 0; i < 2; ++i) snapshot(renderer, view);
+    expect(resources.snapshot().gpuBytes == geometry.gpuBytes, "The fixture must drain retired texture allocations");
+
+    auto pressure = resources.tryReserve(ResourceKind::gpuOther, geometry.budget.gpuBytes - withTexture.gpuBytes);
+    expect(pressure.has_value(), "The fixture must leave room for exactly one overlay texture");
+    renderer.applyOverlayBatch({{
+        {512, raster(-150), {}, {}},
+        {513, raster(150), {}, {.safetyCritical = true}}
+    }, {}});
+    snapshot(renderer, view);
+    const auto criticalHits = renderer.pickOverlays(coordinates.screenAtProjected({150, 0}));
+    expect(renderer.visibilityReport().resourceLimitedOverlays == 1 &&
+               renderer.pickOverlays(coordinates.screenAtProjected({-150, 0})).empty() &&
+               criticalHits.size() == 1 && criticalHits.front().id == 513,
+           "When only one raster texture fits, the safety-critical overlay must draw and receive hits");
+    renderer.applyOverlayBatch({{}, {511, 512, 513}});
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -685,6 +722,7 @@ int main(int argc, char** argv) {
         testPresentedPicking(renderer, window.get());
         testDynamicOverlays(renderer, fixture, *resources);
         testMultipartHighlightAtDateline(renderer);
+        testCriticalRasterAdmission(renderer, *resources);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

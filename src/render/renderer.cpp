@@ -724,7 +724,8 @@ private:
     void createBuffer(Buffer& buffer, VkDeviceSize capacity, BufferPurpose purpose,
                       Priority priority = currentJobPriority()) const;
     [[nodiscard]] std::unique_ptr<Texture> createTexture(VkExtent2D extent, std::span<const std::uint8_t> rgba,
-                                                        const SymbolAtlas* symbols = nullptr) const;
+                                                        const SymbolAtlas* symbols = nullptr,
+                                                        Priority priority = currentJobPriority()) const;
     [[nodiscard]] std::optional<std::uint32_t> memoryType(std::uint32_t allowed,
                                                           VkMemoryPropertyFlags flags) const;
     void selectTiles(View view, int width, int height);
@@ -1744,7 +1745,7 @@ void Renderer::Impl::createBuffer(Buffer& target, VkDeviceSize capacity, BufferP
 }
 
 std::unique_ptr<Texture> Renderer::Impl::createTexture(VkExtent2D extent, std::span<const std::uint8_t> rgba,
-                                                       const SymbolAtlas* symbols) const {
+                                                       const SymbolAtlas* symbols, Priority priority) const {
     const auto limit = deviceProperties_.limits.maxImageDimension2D;
     if (extent.width == 0 || extent.height == 0 || extent.width > limit || extent.height > limit ||
         static_cast<std::size_t>(extent.width) > std::numeric_limits<std::size_t>::max() / 4 / extent.height ||
@@ -1773,7 +1774,7 @@ std::unique_ptr<Texture> Renderer::Impl::createTexture(VkExtent2D extent, std::s
     auto allocate = vkInfo<VkMemoryAllocateInfo>(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
     allocate.allocationSize = requirements.size;
     allocate.memoryTypeIndex = *type;
-    texture->reservation = reserveGpu(options_, ResourceKind::gpuTexture, requirements.size);
+    texture->reservation = reserveGpu(options_, ResourceKind::gpuTexture, requirements.size, priority);
     check(vkAllocateMemory(device_, &allocate, nullptr, &texture->memory), "Vulkan chart texture memory allocation");
     check(vkBindImageMemory(device_, texture->image, texture->memory, 0), "Vulkan chart texture memory binding");
 
@@ -1813,7 +1814,7 @@ std::unique_ptr<Texture> Renderer::Impl::createTexture(VkExtent2D extent, std::s
             colors[index] = index < symbols->palette.size() ? symbols->palette[index] : paletteToken(index);
         }
         colors[worldCoastlinePaletteIndex] = worldCoastlineColor(symbols->background);
-        createBuffer(texture->palette, sizeof(colors), BufferPurpose::uniform);
+        createBuffer(texture->palette, sizeof(colors), BufferPurpose::uniform, priority);
         if (!texture->palette.mapped) throw std::runtime_error("No host-visible memory for the Vulkan palette");
         std::memcpy(texture->palette.mapped, colors.data(), sizeof(colors));
         palette = {texture->palette.buffer, 0, sizeof(colors)};
@@ -1826,7 +1827,7 @@ std::unique_ptr<Texture> Renderer::Impl::createTexture(VkExtent2D extent, std::s
     }
     vkUpdateDescriptorSets(device_, symbols ? 2U : 1U, writes.data(), 0, nullptr);
 
-    createBuffer(texture->staging, rgba.size(), BufferPurpose::upload);
+    createBuffer(texture->staging, rgba.size(), BufferPurpose::upload, priority);
     std::memcpy(texture->staging.mapped, rgba.data(), rgba.size());
     return texture;
 }
@@ -2019,7 +2020,9 @@ void Renderer::Impl::prepareOverlays(Frame& frame) {
     }
     const SymbolAtlas unusedPalette;
     std::uint64_t written{};
-    for (const auto& draw : draws) {
+    // Admit safety-critical raster textures first. Their paint order remains unchanged.
+    for (auto it = draws.rbegin(); it != draws.rend(); ++it) {
+        const auto& draw = *it;
         const auto start = overlayVertexStart(frame, draw);
         if (!start) {
             limitedOverlays_.push_back(draw.id);
@@ -2036,7 +2039,8 @@ void Renderer::Impl::prepareOverlays(Frame& frame) {
         if (!draw.image || overlayTextures_.contains(draw.image.get())) continue;
         const auto& image = *draw.image;
         try {
-            auto texture = createTexture({image.width, image.height}, image.rgba, &unusedPalette);
+            const auto priority = draw.safetyCritical ? Priority::criticalOverlay : Priority::visibleChart;
+            auto texture = createTexture({image.width, image.height}, image.rgba, &unusedPalette, priority);
             overlayTextures_.emplace(draw.image.get(), std::move(texture));
         } catch (const GpuBudgetExceeded&) {
             limitedOverlays_.push_back(draw.id);
