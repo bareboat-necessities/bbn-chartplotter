@@ -135,6 +135,9 @@ void testGeometryScale() {
             {{"RCID", 3}, {"PRIM", 3}, {"GRUP", 2}, {"OBJL", 121}, {"RVER", 1},
              {"FIDN", 3}, {"FIDS", 1}, {"AGEN", 540}, {"SCAMIN", denominator}}, 2,
             {{"NATQUA", qualifiers}, {"NATSUR", surfaces}});
+        write_feature(*dataset, "LNDARE", nullptr,
+            {{"RCID", 4}, {"PRIM", 3}, {"GRUP", 2}, {"OBJL", 71}, {"RVER", 1},
+             {"FIDN", 4}, {"FIDS", 1}, {"AGEN", 540}, {"SCAMIN", denominator}}, 2);
     }
 
     const auto model = chart::readChartDataset(cell.path);
@@ -154,6 +157,13 @@ void testGeometryScale() {
             return vertex.max_scale == denominator;
         }), "S-57 general geometry lost its feature scale denominator");
     }
+    const auto firstStructure = std::ranges::find(scene.triangles, chart::rgba(141, 100, 46), &chart::ChartVertex::color);
+    require(firstStructure != scene.triangles.begin() && firstStructure != scene.triangles.end() &&
+            std::ranges::all_of(scene.triangles.begin(), firstStructure, [](const auto& vertex) {
+                return vertex.color == chart::rgba(191, 190, 143);
+            }) && std::ranges::none_of(firstStructure, scene.triangles.end(), [](const auto& vertex) {
+                return vertex.color == chart::rgba(191, 190, 143);
+            }), "Land and structure triangles changed paint order");
 
     const auto chart_data = chart::compileEnc(cell.path);
     const auto tiles = chart::chartTiles(chart_data);
