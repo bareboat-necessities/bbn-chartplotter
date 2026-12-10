@@ -44,7 +44,20 @@ constexpr double metresPerNauticalMile = 1'852.0;
 struct Record {
     std::string cell;
     Bounds coverage;
+    unsigned localBand{}; // On NOAA records the band is in the cell name.
+
+    [[nodiscard]] unsigned band() const {
+        return localBand ? localBand : static_cast<unsigned>(cell[2] - '0');
+    }
+    [[nodiscard]] bool available(const fs::path& downloadDir, bool offline) const {
+        return localBand || !offline || fs::is_regular_file(downloadDir / (cell + ".zip"));
+    }
 };
+
+unsigned bandForScale(double scale) {
+    constexpr std::array bandScales{2'000'000.0, 700'000.0, 200'000.0, 65'000.0, 15'000.0};
+    return 1U + static_cast<unsigned>(std::ranges::count_if(bandScales, [&](double limit) { return scale <= limit; }));
+}
 
 class TemporaryCatalog {
 public:
@@ -466,8 +479,9 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds,
             auto& candidate = entry->second;
             if (added) {
                 candidate.id = record.cell;
-                candidate.band = static_cast<unsigned>(record.cell[2] - '0');
+                candidate.band = record.band();
                 candidate.distance = distance;
+                candidate.usable = record.available(downloadDir, offline);
             }
             candidate.distance = std::min(candidate.distance, distance);
             candidate.footprints.push_back(clipped);
@@ -477,8 +491,7 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds,
     ordered.reserve(candidates.size());
     for (auto& [cell, candidate] : candidates) {
         checkStop(stop);
-        candidate.usable = std::ranges::find(unavailable, candidate.id) == unavailable.end() &&
-                           (!offline || fs::is_regular_file(downloadDir / (candidate.id + ".zip")));
+        candidate.usable = candidate.usable && std::ranges::find(unavailable, candidate.id) == unavailable.end();
         ordered.push_back(std::move(candidate));
     }
     return selectCoverage({bounds, viewport.maxUsageBand, minimumGapArea(viewport, bounds)}, ordered, stop);
@@ -497,6 +510,7 @@ NoaaViewSelection nearestCells(Point center, const std::vector<Record>& records,
     struct Candidate {
         double negativeCosineDistance;
         double rank;
+        bool local;
     };
     std::map<std::string_view, Candidate> distances;
     std::map<std::string_view, double> onScreenDistances;
@@ -536,11 +550,12 @@ NoaaViewSelection nearestCells(Point center, const std::vector<Record>& records,
                     rank *= 1.0 - 0.5 * (east * motion.east + north * motion.north) / (length * heading);
                 }
             }
-            const auto cellBand = static_cast<unsigned>(record.cell[2] - '0');
+            const auto cellBand = record.band();
             if ((motion.zoom > 0 && cellBand > band) || (motion.zoom < 0 && cellBand < band)) rank *= 0.6;
-            const auto [entry, inserted] = distances.try_emplace(record.cell, Candidate{-cosineDistance, rank});
+            const Candidate candidate{-cosineDistance, rank, record.localBand != 0};
+            const auto [entry, inserted] = distances.try_emplace(record.cell, candidate);
             if (!inserted && -cosineDistance < entry->second.negativeCosineDistance) {
-                entry->second = {-cosineDistance, rank};
+                entry->second = candidate;
             }
         }
     }
@@ -562,7 +577,7 @@ NoaaViewSelection nearestCells(Point center, const std::vector<Record>& records,
         if (visibleIds.contains(cell)) {
             selection.visible.emplace_back(cell);
         } else if (prefetchNm != 0 && -negativeCosineDistance >= limit &&
-                   (!offline || fs::is_regular_file(downloadDir / (std::string(cell) + ".zip")))) {
+                   (distances.at(cell).local || !offline || fs::is_regular_file(downloadDir / (std::string(cell) + ".zip")))) {
             selection.nearby.emplace_back(cell);
         }
     }
@@ -613,11 +628,8 @@ NoaaViewport noaaViewport(View view, Point logicalSize) {
 
     // Promote progressively from overview to berthing as display scale approaches
     // each NOAA usage band, using ground distance and the ENC display pixel size.
-    constexpr std::array bandScales{2'000'000.0, 700'000.0, 200'000.0, 65'000.0, 15'000.0};
     const double scale = view.metersPerPixel / (std::cosh(view.center.y / radius) * metresPerDisplayPixel);
-    const auto band = 1U + static_cast<unsigned>(std::ranges::count_if(bandScales,
-        [&](double limit) { return scale <= limit; }));
-    return {area, band, std::pair{longitude(view.center.x), latitude(view.center.y)}, view};
+    return {area, bandForScale(scale), std::pair{longitude(view.center.x), latitude(view.center.y)}, view};
 }
 
 std::vector<std::string> noaaCellsForViewport(const NoaaViewport& viewport, const fs::path& cacheDir,
@@ -634,10 +646,29 @@ NoaaViewSelection noaaCellsForViewportAndNearby(const NoaaViewport& viewport, co
                                                 bool refresh, bool offline, std::stop_token stop,
                                                 unsigned prefetchNm, NoaaMotion motion,
                                                 std::span<const std::string> unavailable) {
+    return chartCellsForViewportAndNearby(viewport, {}, cacheDir, true, refresh, offline, stop, prefetchNm,
+                                         motion, unavailable);
+}
+
+NoaaViewSelection chartCellsForViewportAndNearby(const NoaaViewport& viewport,
+                                                 std::span<const ChartInventoryCell> local, const fs::path& cacheDir,
+                                                 bool includeNoaa, bool refresh, bool offline, std::stop_token stop,
+                                                 unsigned prefetchNm, NoaaMotion motion,
+                                                 std::span<const std::string> unavailable) {
     const auto bounds = areaBounds(viewport.area);
     const auto downloads = cacheDir / "noaa";
-    const auto catalog = openCatalog(downloads, refresh, offline, stop);
-    const auto& records = *catalog;
+    std::shared_ptr<const std::vector<Record>> catalog;
+    if (includeNoaa) catalog = openCatalog(downloads, refresh, offline, stop);
+    std::vector<Record> combined;
+    if (catalog && !local.empty()) combined = *catalog;
+    for (const auto& cell : local) {
+        checkStop(stop);
+        const unsigned band = cell.usageBand >= 1 && cell.usageBand <= 6 ? cell.usageBand
+                                                                       : bandForScale(cell.compilationScale);
+        const auto id = cell.id();
+        for (const auto coverage : cell.coverage) combined.push_back({id, coverage, band});
+    }
+    const auto& records = catalog && local.empty() ? *catalog : combined;
     auto visible = visibleCells(viewport, bounds, records, downloads, offline, unavailable, stop);
     const auto center = viewport.center ? Point{viewport.center->first, viewport.center->second} : bounds.center();
     auto selection = nearestCells(center, records, visible.charts, downloads, offline, stop, prefetchNm,
@@ -650,6 +681,29 @@ NoaaViewSelection noaaCellsForViewportAndNearby(const NoaaViewport& viewport, co
     selection.unavailable = std::move(visible.unavailable);
     selection.truncated = visible.truncated;
     return selection;
+}
+
+std::vector<ChartInventoryCell> noaaChartInventory(const fs::path& cacheDir, bool refresh, bool offline,
+                                                   std::stop_token stop) {
+    const auto downloads = cacheDir / "noaa";
+    const auto catalog = openCatalog(downloads, refresh, offline, stop);
+    std::map<std::string_view, ChartInventoryCell> byCell;
+    for (const auto& record : *catalog) {
+        checkStop(stop);
+        auto [entry, inserted] = byCell.try_emplace(record.cell);
+        auto& cell = entry->second;
+        if (inserted) {
+            cell.provider = ChartProvider::noaa;
+            cell.source = downloads / (record.cell + ".zip");
+            cell.cell = record.cell;
+            cell.usageBand = record.band();
+        }
+        cell.coverage.push_back(record.coverage);
+    }
+    std::vector<ChartInventoryCell> result;
+    result.reserve(byCell.size());
+    for (auto& [name, cell] : byCell) result.push_back(std::move(cell));
+    return result;
 }
 
 } // namespace chart

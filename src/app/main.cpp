@@ -18,6 +18,7 @@
 #include "relief/relief_profile.hpp"
 #include "render/renderer.hpp"
 #include "scheduler/worker_pool.hpp"
+#include "scheduler/resource_manager.hpp"
 #include "util/png_snapshot.hpp"
 
 #include <SDL.h>
@@ -28,6 +29,7 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -62,6 +64,10 @@ struct Options {
     int frames{};
     std::optional<unsigned> preparationJobs;
     unsigned chartCacheMiB{};
+    unsigned preparationMiB{};
+    unsigned gpuMemoryMiB{};
+    unsigned managedCpuMiB{};
+    unsigned diskCacheMiB{2048};
     chart::ReliefDatumSource reliefDatums;
     bool prepareOnly{};
     bool prepareCatalogue{};
@@ -71,6 +77,17 @@ struct Options {
     bool explicitSize{};
     bool showSoundings{true};
 };
+
+std::optional<std::size_t> processResidentKiB() {
+    std::ifstream status("/proc/self/status");
+    for (std::string line; std::getline(status, line);) {
+        if (!line.starts_with("VmRSS:")) continue;
+        std::istringstream quantity(line.substr(6));
+        std::size_t kib{};
+        if (quantity >> kib) return kib;
+    }
+    return {};
+}
 
 constexpr std::array inspectionLayers{
     std::pair{chart::ChartLayer::areas, std::string_view{"areas"}},
@@ -132,6 +149,10 @@ constexpr std::string_view usage =
     "  --msaa 1|2|4              Maximum sample count (automatic defaults to 4 for charts, 1 for relief)\n"
     "  --gpu-cache-mib MIB       GPU geometry cache target (default 128)\n"
     "  --chart-cache-mib MIB     Decoded chart memory budget for viewport loading (default automatic)\n"
+    "  --prepare-memory-mib MIB  Temporary chart preparation budget (default automatic)\n"
+    "  --managed-cpu-mib MIB     Total managed CPU memory (default automatic)\n"
+    "  --gpu-memory-mib MIB      Total managed Vulkan allocations (default automatic)\n"
+    "  --disk-cache-mib MIB      Budget for disposable prepared chart meshes (default 2048)\n"
     "  --present fifo|mailbox    Queue frames in order (default) or show the newest at each refresh\n"
     "  --download-jobs COUNT     Concurrent NOAA downloads (1–8, default 4)\n"
     "  --vdatum-jobs COUNT       Concurrent NOAA VDatum requests for relief datums (1–8, default 8)\n"
@@ -335,6 +356,14 @@ Options parse(int argc, char** argv) {
             options.rendering.cacheMiB = integer(next(), argument, 8, 2048);
         } else if (argument == "--chart-cache-mib") {
             options.chartCacheMiB = integer(next(), argument, 8, 2048);
+        } else if (argument == "--prepare-memory-mib") {
+            options.preparationMiB = integer(next(), argument, 8, 1024);
+        } else if (argument == "--managed-cpu-mib") {
+            options.managedCpuMiB = integer(next(), argument, 32, 3072);
+        } else if (argument == "--gpu-memory-mib") {
+            options.gpuMemoryMiB = integer(next(), argument, 24, 3072);
+        } else if (argument == "--disk-cache-mib") {
+            options.diskCacheMiB = integer(next(), argument, 32, 2048);
         } else if (argument == "--present") {
             const auto mode = next();
             if (mode == "mailbox") {
@@ -950,8 +979,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     auto display = options.display;
     renderer.setChartDisplay(display);
     std::cout << "Vulkan device " << renderer.deviceName() << std::endl;
-    const bool followViewport = !batchMode && options.sources.localInputs.empty() &&
-        (!options.sources.offline || cachedCatalog);
+    const bool followViewport = !batchMode && (!options.sources.localInputs.empty() ||
+        !options.sources.offline || cachedCatalog);
     if (saved && (cachedCatalog || startupSources.noaaCells.empty())) {
         startupSources.area = chart::noaaViewport(interaction.view(), windowSize(window.get())).area;
     }
@@ -1019,6 +1048,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     std::string title;
     auto lastSaved = saved;
     bool reportedSaveError = false;
+    bool discoveredInventory = false;
     const auto rememberView = [&] {
         if (!nativeSession || charts.empty()) return;
         const auto view = interaction.view();
@@ -1151,7 +1181,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         if (auto update = loader.take()) {
             dirty = true;
             for (const auto& cell : update->retiredCells) {
-                const auto old = std::ranges::find(charts, cell, &chart::Chart::name);
+                const auto old = std::ranges::find(charts, cell, &chart::Chart::id);
                 if (old != charts.end()) {
                     renderer.removeChart(*old);
                     activation.removeResident(*old);
@@ -1187,6 +1217,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             if (!initialReady && !saved && !requestedView && !update->charts.empty()) {
                 interaction.setHome(chart::combinedBounds(bounds), !moved);
             }
+            if (update->inventoryBounds) {
+                discoveredInventory = true;
+                if (!requestedView && !saved) interaction.setHome(*update->inventoryBounds, !moved);
+            }
             if (update->progress) {
                 progress = std::move(*update->progress);
                 finished = false;
@@ -1203,7 +1237,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                     activeStats.print();
                     activeChartsChanged = false;
                     reportedGeneration = plan.generation;
-                } else if (!coastlineSnapshot && !initialReady && charts.empty() && error.empty()) {
+                } else if (!coastlineSnapshot && !discoveredInventory && !initialReady && charts.empty() && error.empty()) {
                     error = "No ENC charts were loaded";
                 }
                 initialReady = true;
@@ -1418,8 +1452,11 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             renderer.requestSnapshot();
         }
         if (renderer.draw(view)) {
+            const auto report = renderer.visibilityReport();
+            if (batchFrame && (!plan.resourceLimited.empty() || report.resourceLimitedTiles)) {
+                throw std::runtime_error("Degraded chart coverage under the configured memory budgets");
+            }
             if (std::exchange(inspectingVisibility, false)) {
-                const auto report = renderer.visibilityReport();
                 std::clog << "Native visibility at " << view.metersPerPixel << " projected m/px"
                           << " | target band " << plan.targetBand << " | scale " << report.scaleTiles << " tiles"
                           << " | layers " << report.layerTiles << " tiles"
@@ -1427,9 +1464,19 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                           << " | collision " << report.collidingAnnotations << " annotations"
                           << " | date " << report.dateFeatures << " features"
                           << " | category " << report.categoryFeatures << " features"
-                          << " | resource pressure " << plan.resourceLimited.size() << " cells\n";
+                          << " | resource pressure " << plan.resourceLimited.size() << " cells, "
+                          << report.resourceLimitedTiles << " GPU tiles, " << report.resourceLimitedRelief
+                          << " GPU relief meshes, " << report.resourceLimitedOverlays << " GPU overlays\n";
                 for (const auto& cell : plan.resourceLimited) {
                     std::clog << "  " << cell << " resource pressure\n";
+                }
+                if (options.sources.resources) {
+                    const auto managed = options.sources.resources->snapshot();
+                    std::clog << "Managed memory " << managed.cpuBytes / 1024 << " KiB CPU, "
+                              << managed.temporaryBytes / 1024 << " KiB preparation, "
+                              << managed.gpuBytes / 1024 << " KiB Vulkan";
+                    if (const auto rss = processResidentKiB()) std::clog << " | process RSS " << *rss << " KiB";
+                    std::clog << '\n';
                 }
                 for (const auto& finding : renderer.visibilityFindings()) {
                     std::clog << "  " << finding.cell << ' ';
@@ -1563,13 +1610,9 @@ void pruneDaily(const std::filesystem::path& cacheDirectory) {
 
 int main(int argc, char** argv) {
     try {
-        const auto options = parse(argc, argv);
+        auto options = parse(argc, argv);
         if (options.help) {
             std::cout << usage;
-            return 0;
-        }
-        if (options.overlayDemo) {
-            showOverlayDemo(options);
             return 0;
         }
         if (options.prepareCatalogue) {
@@ -1585,11 +1628,33 @@ int main(int argc, char** argv) {
             reportPruned(chart::pruneCache(options.sources.cacheDirectory));
             return 0;
         }
+        constexpr std::size_t mebibyte = 1024 * 1024;
+        const auto decoded = chart::decodedChartBudget(options.chartCacheMiB);
+        const auto temporary = options.preparationMiB ? options.preparationMiB * mebibyte :
+            std::clamp(decoded / 2, 32 * mebibyte, 192 * mebibyte);
+        const auto cpu = options.managedCpuMiB ? options.managedCpuMiB * mebibyte :
+            decoded + temporary + 64 * mebibyte;
+        if (cpu <= temporary) {
+            throw std::invalid_argument("Managed CPU memory must allow room for decoded charts as well as preparation");
+        }
+        const auto gpu = (options.gpuMemoryMiB ? options.gpuMemoryMiB : options.rendering.cacheMiB + 256) * mebibyte;
+        options.sources.resources = std::make_shared<chart::ResourceManager>(chart::ResourceBudgets{
+            cpu, temporary, gpu, options.diskCacheMiB * mebibyte
+        });
+        options.rendering.resources = options.sources.resources;
+        if (options.overlayDemo) {
+            showOverlayDemo(options);
+            return 0;
+        }
         pruneDaily(options.sources.cacheDirectory);
-        chart::WorkerPool preparation(options.preparationJobs.value_or(chart::defaultWorkerCount()));
+        const auto maximumWorkers = chart::defaultWorkerCount();
+        chart::WorkerPool preparation(std::min(maximumWorkers, options.preparationJobs.value_or(maximumWorkers)));
         if (options.rendering.profile) std::clog << "Preparation workers: " << preparation.size() << '\n';
         if (options.prepareOnly) {
             prepare(options, preparation);
+            const auto disk = chart::trimPreparedCharts(options.sources.cacheDirectory,
+                                                         options.sources.resources->snapshot().budget.diskBytes);
+            if (disk.overBudget) std::clog << "Prepared chart cache exceeds its quota while entries are in use\n";
         } else {
             show(options, preparation);
         }

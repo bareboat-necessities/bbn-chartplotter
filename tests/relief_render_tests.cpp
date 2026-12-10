@@ -6,6 +6,7 @@
 #include "charts/world_coastline.hpp"
 #include "relief/relief_mesh.hpp"
 #include "render/renderer.hpp"
+#include "scheduler/resource_manager.hpp"
 
 #include <SDL.h>
 
@@ -366,7 +367,8 @@ void testBostonMetadata(const std::filesystem::path& cache) {
            "The Boston ENC should omit soundings and other chart content from its relief metadata");
 }
 
-void testDynamicOverlays(chart::Renderer& renderer, const chart::Chart& fixture) {
+void testDynamicOverlays(chart::Renderer& renderer, const chart::Chart& fixture,
+                         const chart::ResourceManager& resources) {
     using namespace chart;
     const std::array<const Chart*, 1> active{&fixture};
     renderer.addChart(fixture);
@@ -375,6 +377,7 @@ void testDynamicOverlays(chart::Renderer& renderer, const chart::Chart& fixture)
     const View view{{0, 0}, 2, 37, 72};
     const Point size{width, height};
     const ChartCoordinates coordinates(view, size, size);
+    snapshot(renderer, view);
     const auto before = snapshot(renderer, view);
     const auto baseline = renderer.geometryActivity();
     constexpr auto cyan = color(9, 233, 215);
@@ -387,6 +390,17 @@ void testDynamicOverlays(chart::Renderer& renderer, const chart::Chart& fixture)
         {502, OverlayPoint{position}, {purple, purple, 2, 28}, {.zOrder = 800}},
         {503, OverlayCircle{position, 52}, {color(30, 85, 194)}, {.pickable = false}}
     }, {}});
+    const auto account = resources.snapshot();
+    auto pressure = resources.tryReserve(ResourceKind::gpuOther, account.budget.gpuBytes - account.gpuBytes);
+    expect(pressure.has_value(), "The fixture must be able to occupy all available GPU budget");
+    expect(snapshot(renderer, view).rgba == before.rgba && renderer.visibilityReport().resourceLimitedOverlays == 3,
+           "Budget-rejected overlay buffers should leave the chart visible and report the degradation");
+    expect(renderer.pickOverlays(coordinates.screenAtGeo(position)).empty(),
+           "A budget-rejected overlay must not register a hit");
+    expect(renderer.geometryActivity().overlayUploads == baseline.overlayUploads,
+           "No overlay geometry should be uploaded when its buffer cannot be reserved");
+    pressure.reset();
+
     const auto first = snapshot(renderer, view);
     expect(first.rgba != before.rgba && hasColor(first, cyan),
            "Safety-critical overlays must paint over regular overlays and steep terrain");
@@ -404,7 +418,28 @@ void testDynamicOverlays(chart::Renderer& renderer, const chart::Chart& fixture)
     expect(end.chartUploads == baseline.chartUploads && end.reliefUploads == baseline.reliefUploads &&
                end.overlayUploads == baseline.overlayUploads + 2,
            "Dynamic updates must upload only the overlay buffer");
-    renderer.applyOverlayBatch({{}, {501}});
+    expect(resources.snapshot().gpuBytes > account.gpuBytes && renderer.visibilityReport().resourceLimitedOverlays == 0,
+           "Overlay buffers should be charged to the managed GPU budget after pressure is released");
+
+    snapshot(renderer, view);
+    const auto rasterBytes = resources.snapshot();
+    auto image = std::make_shared<OverlayImage>(OverlayImage{4, 4, std::vector<std::uint8_t>(64, 255)});
+    const OverlayRaster raster{image, {toGeographic({-360, 230}), toGeographic({-230, 230}),
+                                      toGeographic({-360, 100}), toGeographic({-230, 100})}};
+    const auto rasterCenter = coordinates.screenAtGeo(toGeographic({-295, 165}));
+    renderer.applyOverlayBatch({{{504, raster, {}, {}}}, {}});
+    pressure = resources.tryReserve(ResourceKind::gpuOther, rasterBytes.budget.gpuBytes - rasterBytes.gpuBytes);
+    expect(pressure.has_value(), "The fixture must be able to exhaust the budget before the texture upload");
+    expect(snapshot(renderer, view).rgba == second.rgba && renderer.visibilityReport().resourceLimitedOverlays == 1,
+           "Budget-rejected raster textures should leave other overlays visible");
+    expect(renderer.pickOverlays(rasterCenter).empty(), "A budget-rejected raster must not receive a hit");
+    pressure.reset();
+    expect(snapshot(renderer, view).rgba != second.rgba && renderer.visibilityReport().resourceLimitedOverlays == 0,
+           "Raster textures should upload after releasing GPU budget");
+    hits = renderer.pickOverlays(rasterCenter);
+    expect(hits.size() == 1 && hits.front().id == 504, "A recovered raster must be pickable");
+
+    renderer.applyOverlayBatch({{}, {501, 504}});
     expect(snapshot(renderer, view).rgba == before.rgba, "Removing overlays must restore the original frame");
     renderer.setActiveCharts({});
     renderer.removeChart(fixture);
@@ -423,14 +458,15 @@ int main(int argc, char** argv) {
                              width, height, SDL_WINDOW_VULKAN), SDL_DestroyWindow);
         if (!window) throw std::runtime_error(SDL_GetError());
         const auto fixture = testChart();
-        chart::Renderer renderer(window.get(), {.samples = 1});
+        const auto resources = std::make_shared<chart::ResourceManager>();
+        chart::Renderer renderer(window.get(), {.samples = 1, .resources = resources});
         testDecluttering(renderer, fixture);
         testExaggeration(renderer);
         testChartedMaterials(renderer);
         testSteepShoreline(renderer);
         testPaletteSwitch(renderer);
         testWorldOverview(renderer);
-        testDynamicOverlays(renderer, fixture);
+        testDynamicOverlays(renderer, fixture, *resources);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

@@ -10,6 +10,7 @@
 #include "core/navigation.hpp"
 #include "relief/relief_mesh.hpp"
 #include "render/screen_layout.hpp"
+#include "scheduler/resource_manager.hpp"
 
 #include "chart_frag_spv.hpp"
 #include "chart_vert_spv.hpp"
@@ -178,6 +179,7 @@ struct Buffer {
     VkDeviceMemory memory{};
     std::byte* mapped{};
     VkDeviceSize capacity{};
+    ResourceReservation reservation;
 
     Buffer() = default;
     Buffer(const Buffer&) = delete;
@@ -198,15 +200,39 @@ struct Buffer {
         memory = {};
         mapped = nullptr;
         capacity = 0;
+        reservation.reset();
+    }
+
+    void swap(Buffer& other) noexcept {
+        std::swap(device, other.device);
+        std::swap(buffer, other.buffer);
+        std::swap(memory, other.memory);
+        std::swap(mapped, other.mapped);
+        std::swap(capacity, other.capacity);
+        std::swap(reservation, other.reservation);
     }
 };
 
 enum class BufferPurpose { geometry, overlay, relief, upload, readback, uniform };
 
+class GpuBudgetExceeded : public std::runtime_error {
+public:
+    GpuBudgetExceeded() : std::runtime_error("Vulkan managed memory budget exhausted") {}
+};
+
+ResourceReservation reserveGpu(const RendererOptions& options, ResourceKind kind, VkDeviceSize bytes) {
+    if (!options.resources) return {};
+    if (bytes > std::numeric_limits<std::size_t>::max()) throw GpuBudgetExceeded{};
+    auto reservation = options.resources->tryReserve(kind, static_cast<std::size_t>(bytes));
+    if (!reservation) throw GpuBudgetExceeded{};
+    return std::move(*reservation);
+}
+
 struct Texture {
     VkDevice device;
     VkImage image{};
     VkDeviceMemory memory{};
+    ResourceReservation reservation;
     VkImageView view{};
     VkDescriptorPool descriptors{};
     VkDescriptorSet descriptor{};
@@ -312,6 +338,7 @@ struct AttachmentImage {
     VkDeviceMemory memory{};
     VkImageView view{};
     VkDeviceSize bytes{};
+    ResourceReservation reservation;
 };
 
 using Clock = std::chrono::steady_clock;
@@ -495,7 +522,13 @@ public:
     void clearRaster();
     void applyOverlayBatch(OverlayBatch batch);
     [[nodiscard]] std::vector<OverlayHit> pickOverlays(Point point, double tolerance) const {
-        return overlays_.pick(point, tolerance);
+        auto hits = overlays_.pick(point, tolerance);
+        if (!limitedOverlays_.empty()) {
+            std::erase_if(hits, [this](const OverlayHit& hit) {
+                return std::ranges::find(limitedOverlays_, hit.id) != limitedOverlays_.end();
+            });
+        }
+        return hits;
     }
     [[nodiscard]] GeometryActivity geometryActivity() const { return geometryActivity_; }
     void setLayoutObstacles(std::span<const Bounds> pixels) {
@@ -556,18 +589,18 @@ private:
     [[nodiscard]] bool coveredByHigherChart(std::size_t chartIndex, Point anchor) const;
     void inspectAnnotation(const Chart& chart, LayoutKind kind, Bounds bounds, VisibilityCause cause);
     void inspectScale(View view, int width, int height);
-    void prepareGeometry();
+    void prepareGeometry(Frame& frame);
     void projectOverlays(View view, int width, int height, Point drawable);
     void prepareOverlays(Frame& frame);
-    void uploadOverlayImages(VkCommandBuffer commands);
-    ResidentTile uploadTile(const Tile& tile);
-    Page* recyclePage(VkDeviceSize size);
+    void uploadOverlayImages(const Frame& frame);
+    ResidentTile uploadTile(const Tile& tile, Frame& frame);
+    Page* recyclePage(VkDeviceSize size, bool atLimit = false);
     void releaseUnusedPages();
     void recordUploads(Frame& frame);
     void releaseCompletedTextures();
     void uploadTexture(VkCommandBuffer commands, Texture& texture) const;
     void uploadRaster(VkCommandBuffer commands);
-    void prepareRelief(View view, int width, int height);
+    std::size_t prepareRelief(View view, int width, int height);
     std::size_t recordRelief(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
                              std::span<const VisibleTile> fills) const;
     void recordRaster(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height) const;
@@ -657,6 +690,7 @@ private:
     Point overlaySize_;
     std::uint64_t overlayGeneration_{};
     GeometryActivity geometryActivity_;
+    std::vector<OverlayId> limitedOverlays_;
     std::unordered_map<const OverlayImage*, std::unique_ptr<Texture>> overlayTextures_;
     VisibilityReport visibilityReport_;
     std::optional<Point> visibilityProbe_;
@@ -756,7 +790,13 @@ void Renderer::Impl::setActiveCharts(std::span<const Chart* const> charts) {
 void Renderer::Impl::setAtlas(const SymbolAtlas& atlas) {
     // Chart geometry holds palette tokens, so a palette change replaces only
     // this texture and its token colors. Resident vertex buffers stay as they are.
-    auto texture = createTexture({atlas.width, atlas.height}, atlas.rgba, &atlas);
+    std::unique_ptr<Texture> texture;
+    try {
+        texture = createTexture({atlas.width, atlas.height}, atlas.rgba, &atlas);
+    } catch (const GpuBudgetExceeded&) {
+        std::clog << "Chart symbol atlas exceeds available managed Vulkan memory\n";
+        return;
+    }
     retiredTextures_.push_back(std::move(symbolTexture_));
     symbolTexture_ = std::move(texture);
     symbolAtlasLoaded_ = true;
@@ -1371,6 +1411,11 @@ bool Renderer::Impl::createAttachment(AttachmentImage& attachment, VkFormat form
     auto allocation = vkInfo<VkMemoryAllocateInfo>(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
     allocation.allocationSize = requirements.size;
     allocation.memoryTypeIndex = *type;
+    try {
+        attachment.reservation = reserveGpu(options_, ResourceKind::gpuOther, requirements.size);
+    } catch (const GpuBudgetExceeded&) {
+        return false;
+    }
     if (!available(vkAllocateMemory(device_, &allocation, nullptr, &attachment.memory),
                    "Vulkan transient chart allocation")) {
         return false;
@@ -1461,8 +1506,8 @@ std::optional<std::uint32_t> Renderer::Impl::memoryType(std::uint32_t allowed,
     return std::nullopt;
 }
 
-void Renderer::Impl::createBuffer(Buffer& buffer, VkDeviceSize capacity, BufferPurpose purpose) const {
-    buffer.reset();
+void Renderer::Impl::createBuffer(Buffer& target, VkDeviceSize capacity, BufferPurpose purpose) const {
+    Buffer buffer;
     buffer.device = device_;
     auto info = vkInfo<VkBufferCreateInfo>(VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO);
     info.size = capacity;
@@ -1517,6 +1562,16 @@ void Renderer::Impl::createBuffer(Buffer& buffer, VkDeviceSize capacity, BufferP
     auto allocate = vkInfo<VkMemoryAllocateInfo>(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
     allocate.allocationSize = requirements.size;
     allocate.memoryTypeIndex = *type;
+    ResourceKind kind = ResourceKind::gpuOther;
+    switch (purpose) {
+    case BufferPurpose::geometry:
+    case BufferPurpose::overlay:
+    case BufferPurpose::relief: kind = ResourceKind::gpuGeometry; break;
+    case BufferPurpose::upload:
+    case BufferPurpose::readback: kind = ResourceKind::gpuStaging; break;
+    case BufferPurpose::uniform: break;
+    }
+    buffer.reservation = reserveGpu(options_, kind, requirements.size);
     check(vkAllocateMemory(device_, &allocate, nullptr, &buffer.memory), "Vulkan chart buffer memory allocation");
     check(vkBindBufferMemory(device_, buffer.buffer, buffer.memory, 0), "Vulkan chart buffer memory binding");
     const auto flags = memoryProperties_.memoryTypes[*type].propertyFlags;
@@ -1526,6 +1581,7 @@ void Renderer::Impl::createBuffer(Buffer& buffer, VkDeviceSize capacity, BufferP
         buffer.mapped = static_cast<std::byte*>(mapped);
     }
     buffer.capacity = capacity;
+    target.swap(buffer);
 }
 
 std::unique_ptr<Texture> Renderer::Impl::createTexture(VkExtent2D extent, std::span<const std::uint8_t> rgba,
@@ -1558,6 +1614,7 @@ std::unique_ptr<Texture> Renderer::Impl::createTexture(VkExtent2D extent, std::s
     auto allocate = vkInfo<VkMemoryAllocateInfo>(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
     allocate.allocationSize = requirements.size;
     allocate.memoryTypeIndex = *type;
+    texture->reservation = reserveGpu(options_, ResourceKind::gpuTexture, requirements.size);
     check(vkAllocateMemory(device_, &allocate, nullptr, &texture->memory), "Vulkan chart texture memory allocation");
     check(vkBindImageMemory(device_, texture->image, texture->memory, 0), "Vulkan chart texture memory binding");
 
@@ -1620,7 +1677,13 @@ void Renderer::Impl::setRaster(const Raster& raster) {
         raster.bounds.south == raster.bounds.north) {
         throw std::invalid_argument("Invalid NOAA raster bounds");
     }
-    auto texture = createTexture({raster.width, raster.height}, raster.rgba);
+    std::unique_ptr<Texture> texture;
+    try {
+        texture = createTexture({raster.width, raster.height}, raster.rgba);
+    } catch (const GpuBudgetExceeded&) {
+        std::clog << "Chart raster exceeds available managed Vulkan memory\n";
+        return;
+    }
     texture->bounds = raster.bounds;
     if (renderPass_ && !rasterPipeline_) {
         createDrawPipeline(format_, DrawPass::raster, rasterPipeline_);
@@ -1721,13 +1784,19 @@ void Renderer::Impl::projectOverlays(View view, int width, int height, Point dra
 }
 
 void Renderer::Impl::prepareOverlays(Frame& frame) {
+    limitedOverlays_.clear();
     const auto vertices = overlays_.vertices();
     if (vertices.empty()) return;
     if (frame.overlayGeneration != overlayGeneration_) {
         if (frame.overlayVertices.capacity < vertices.size_bytes()) {
             constexpr VkDeviceSize chunk = 64 * 1024;
             const auto capacity = ((vertices.size_bytes() - 1) / chunk + 1) * chunk;
-            createBuffer(frame.overlayVertices, capacity, BufferPurpose::overlay);
+            try {
+                createBuffer(frame.overlayVertices, capacity, BufferPurpose::overlay);
+            } catch (const GpuBudgetExceeded&) {
+                for (const auto& draw : overlays_.draws()) limitedOverlays_.push_back(draw.id);
+                return;
+            }
         }
         std::memcpy(frame.overlayVertices.mapped, vertices.data(), vertices.size_bytes());
         frame.overlayGeneration = overlayGeneration_;
@@ -1737,25 +1806,33 @@ void Renderer::Impl::prepareOverlays(Frame& frame) {
     for (const auto& draw : overlays_.draws()) {
         if (!draw.image || overlayTextures_.contains(draw.image.get())) continue;
         const auto& image = *draw.image;
-        auto texture = createTexture({image.width, image.height}, image.rgba, &unusedPalette);
-        overlayTextures_.emplace(draw.image.get(), std::move(texture));
+        try {
+            auto texture = createTexture({image.width, image.height}, image.rgba, &unusedPalette);
+            overlayTextures_.emplace(draw.image.get(), std::move(texture));
+        } catch (const GpuBudgetExceeded&) {
+            limitedOverlays_.push_back(draw.id);
+        }
     }
 }
 
-void Renderer::Impl::uploadOverlayImages(VkCommandBuffer commands) {
+void Renderer::Impl::uploadOverlayImages(const Frame& frame) {
+    if (frame.overlayGeneration != overlayGeneration_) return;
     for (const auto& draw : overlays_.draws()) {
         if (!draw.image) continue;
-        auto& texture = *overlayTextures_.at(draw.image.get());
-        if (texture.uploadSerial == 0) uploadTexture(commands, texture);
+        const auto found = overlayTextures_.find(draw.image.get());
+        if (found == overlayTextures_.end()) continue;
+        auto& texture = *found->second;
+        if (texture.uploadSerial == 0) uploadTexture(frame.commands, texture);
         texture.lastUse = serial_;
     }
 }
 
-void Renderer::Impl::prepareRelief(View view, int width, int height) {
+std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
     std::erase_if(retiredRelief_, [this](const auto& geometry) { return geometry->lastUse <= completedSerial_; });
     visibleRelief_.clear();
-    if (!showsRelief(view, width, height) || !reliefPipeline_) return;
+    if (!showsRelief(view, width, height) || !reliefPipeline_) return 0;
 
+    std::size_t resourceLimited{};
     const auto& projection = reliefProjection_.emplace(view, height);
     const double sine = projection.sine, cosine = projection.cosine;
     const auto basis = viewBasis(view);
@@ -1785,7 +1862,12 @@ void Renderer::Impl::prepareRelief(View view, int width, int height) {
                 const auto uploadStart = Clock::now();
                 const auto offset = shorelineBufferOffset(mesh);
                 const auto shorelines = mesh.shorelines.size() * sizeof(ReliefVertex);
-                createBuffer(item->buffer, offset + shorelines, BufferPurpose::relief);
+                try {
+                    createBuffer(item->buffer, offset + shorelines, BufferPurpose::relief);
+                } catch (const GpuBudgetExceeded&) {
+                    ++resourceLimited;
+                    break;
+                }
                 ++geometryActivity_.reliefUploads;
                 if (offset) {
                     const auto vertices = mesh.vertices.size() * sizeof(ReliefVertex);
@@ -1808,6 +1890,7 @@ void Renderer::Impl::prepareRelief(View view, int width, int height) {
             visibleRelief_.push_back({item.get(), shift});
         }
     }
+    return resourceLimited;
 }
 
 std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, ViewBasis basis,
@@ -2074,9 +2157,10 @@ void Renderer::Impl::selectTiles(View view, int width, int height) {
     visibilityProbe_.reset();
 }
 
-void Renderer::Impl::prepareGeometry() {
+void Renderer::Impl::prepareGeometry(Frame& frame) {
     uploads_.clear();
     uploadBytes_ = 0;
+    visibilityReport_.resourceLimitedTiles = 0;
     // Mark existing pages first so trimming cannot remove one needed later this frame.
     for (auto& draw : visible_) {
         draw.geometry = {};
@@ -2090,13 +2174,17 @@ void Renderer::Impl::prepareGeometry() {
     for (auto& draw : visible_) {
         if (!draw.geometry.page) {
             const auto existing = resident_.find(draw.tile);
-            draw.geometry = existing == resident_.end() ? uploadTile(*draw.tile) : existing->second;
+            try {
+                draw.geometry = existing == resident_.end() ? uploadTile(*draw.tile, frame) : existing->second;
+            } catch (const GpuBudgetExceeded&) {
+                ++visibilityReport_.resourceLimitedTiles;
+            }
         }
     }
     releaseUnusedPages();
 }
 
-ResidentTile Renderer::Impl::uploadTile(const Tile& tile) {
+ResidentTile Renderer::Impl::uploadTile(const Tile& tile, Frame& frame) {
     if (tile.vertices.size() > std::numeric_limits<std::uint32_t>::max()) {
         throw std::runtime_error("Cached chart tile exceeds Vulkan's draw count limit");
     }
@@ -2108,13 +2196,25 @@ ResidentTile Renderer::Impl::uploadTile(const Tile& tile) {
     }
     if (!page) {
         auto next = std::make_unique<Page>();
-        createBuffer(next->geometry, std::max(pageBytes, size), BufferPurpose::geometry);
-        cachedBytes_ += next->geometry.capacity;
-        page = pages_.emplace_back(std::move(next)).get();
+        try {
+            createBuffer(next->geometry, std::max(pageBytes, size), BufferPurpose::geometry);
+        } catch (const GpuBudgetExceeded&) {
+            page = recyclePage(size, true);
+            if (!page) throw;
+        }
+        if (!page) {
+            cachedBytes_ += next->geometry.capacity;
+            page = pages_.emplace_back(std::move(next)).get();
+        }
     }
     if (page->geometry.mapped) {
         std::memcpy(page->geometry.mapped + page->used, tile.vertices.data(), size);
     } else {
+        const auto required = uploadBytes_ + size;
+        if (frame.staging.capacity < required) {
+            const VkDeviceSize capacity = ((required - 1) / pageBytes + 1) * pageBytes;
+            createBuffer(frame.staging, capacity, BufferPurpose::upload);
+        }
         uploads_.push_back({page, tile.vertices, {uploadBytes_, page->used, size}});
         uploadBytes_ += size;
     }
@@ -2128,10 +2228,10 @@ ResidentTile Renderer::Impl::uploadTile(const Tile& tile) {
     return geometry;
 }
 
-Page* Renderer::Impl::recyclePage(VkDeviceSize size) {
+Page* Renderer::Impl::recyclePage(VkDeviceSize size, bool atLimit) {
     // At the cache budget, refill the least recently drawn page that the GPU
     // has finished with, instead of freeing one page and allocating another.
-    if (cachedBytes_ + std::max(pageBytes, size) <= options_.cacheMiB * mebibyte) {
+    if (!atLimit && cachedBytes_ + std::max(pageBytes, size) <= options_.cacheMiB * mebibyte) {
         return nullptr;
     }
     const auto oldest = std::ranges::min_element(pages_, {}, [&](const auto& page) {
@@ -2177,10 +2277,6 @@ void Renderer::Impl::releaseUnusedPages() {
 void Renderer::Impl::recordUploads(Frame& frame) {
     if (uploads_.empty()) {
         return;
-    }
-    if (frame.staging.capacity < uploadBytes_) {
-        const VkDeviceSize capacity = ((uploadBytes_ - 1) / pageBytes + 1) * pageBytes;
-        createBuffer(frame.staging, capacity, BufferPurpose::upload);
     }
     Page* activePage{};
     VkBufferCopy activeCopy{};
@@ -2291,7 +2387,7 @@ void Renderer::Impl::recordRaster(VkCommandBuffer commands, View view, ViewBasis
 
 std::size_t Renderer::Impl::recordOverlays(const Frame& frame, int width, int height) const {
     const auto objects = overlays_.draws();
-    if (objects.empty()) return 0;
+    if (objects.empty() || frame.overlayGeneration != overlayGeneration_) return 0;
     const auto commands = frame.commands;
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     constexpr VkDeviceSize offset{};
@@ -2305,7 +2401,12 @@ std::size_t Renderer::Impl::recordOverlays(const Frame& frame, int width, int he
     std::size_t calls{};
     for (std::size_t i = 0; i < objects.size();) {
         const auto& object = objects[i++];
-        const auto* texture = object.image ? overlayTextures_.at(object.image.get()).get() : symbolTexture_.get();
+        const auto* texture = symbolTexture_.get();
+        if (object.image) {
+            const auto found = overlayTextures_.find(object.image.get());
+            if (found == overlayTextures_.end()) continue;
+            texture = found->second.get();
+        }
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_,
                                 0, 1, &texture->descriptor, 0, nullptr);
         auto count = object.vertexCount;
@@ -2372,6 +2473,7 @@ std::size_t Renderer::Impl::recordNative(VkCommandBuffer commands, View view, Vi
     std::size_t drawCount{};
     for (std::size_t index = 0; index < draws.size();) {
         const auto& draw = draws[index++];
+        if (!draw.geometry.page) continue;
         const auto firstVertex = draw.geometry.firstVertex + draw.firstVertex;
         auto count = draw.vertexCount;
         // Contiguous tiles with identical transforms can share a draw without changing paint order.
@@ -2560,11 +2662,13 @@ bool Renderer::Impl::draw(View view) {
     }
     ++serial_;
     const auto acquiredAt = Clock::now();
-    prepareRelief(view, width, height);
+    const auto limitedRelief = prepareRelief(view, width, height);
     projectOverlays(view, width, height, {static_cast<double>(drawableWidth), static_cast<double>(drawableHeight)});
     selectTiles(view, width, height);
-    prepareGeometry();
+    visibilityReport_.resourceLimitedRelief = limitedRelief;
+    prepareGeometry(frame);
     prepareOverlays(frame);
+    visibilityReport_.resourceLimitedOverlays = limitedOverlays_.size();
     const auto geometryAt = Clock::now();
     check(vkResetCommandBuffer(frame.commands, 0), "Vulkan command buffer reset");
     auto begin = vkInfo<VkCommandBufferBeginInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO);
@@ -2579,7 +2683,7 @@ bool Renderer::Impl::draw(View view) {
     if (activeRaster_) {
         activeRaster_->lastUse = serial_;
     }
-    uploadOverlayImages(frame.commands);
+    uploadOverlayImages(frame);
     const auto& image = images_[index];
     const auto firstQuery = static_cast<std::uint32_t>(2 * frameIndex_);
     if (timestamps_) {

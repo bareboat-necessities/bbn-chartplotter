@@ -17,6 +17,16 @@ struct CachePruneResult {
     std::uintmax_t bytes{};
 };
 
+struct ChartCacheQuota {
+    CachePruneResult removed;
+    std::uintmax_t retainedBytes{};
+    bool overBudget{};
+};
+
+// Trim disposable prepared chart meshes, oldest use first. Active file
+// locks, source ENC, and downloaded elevation/datum inputs are preserved.
+ChartCacheQuota trimPreparedCharts(const std::filesystem::path& cacheDirectory, std::uintmax_t limit);
+
 // Removes prepared entries unused during the last 30 days of cache use,
 // superseded NOAA meshes, staging leftovers and orphaned locks. Keeps downloads.
 CachePruneResult pruneCache(const std::filesystem::path& cacheDirectory,

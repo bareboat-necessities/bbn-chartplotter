@@ -18,6 +18,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace chart {
@@ -209,6 +210,59 @@ void writeActivity(const fs::path& file, const std::vector<std::int64_t>& days) 
 }
 
 } // namespace
+
+ChartCacheQuota trimPreparedCharts(const fs::path& cacheDirectory, std::uintmax_t limit) {
+    struct Candidate {
+        fs::path path;
+        fs::path lock;
+        Clock::time_point time;
+        std::uintmax_t bytes;
+    };
+    ChartCacheQuota result;
+    std::vector<Candidate> entries;
+    std::error_code error;
+    for (fs::recursive_directory_iterator it(cacheDirectory / "meshes", error), end;
+         !error && it != end; it.increment(error)) {
+        const auto type = it->symlink_status(error);
+        if (fs::is_directory(type) && leftoverName(it->path().filename().string())) {
+            it.disable_recursion_pending();
+        }
+        if (!fs::is_regular_file(type) || it->path().extension() != ".mesh") continue;
+        const auto path = it->path();
+        const auto time = modified(path);
+        const auto bytes = fs::file_size(path, error);
+        if (error || !time) {
+            error.clear();
+            continue;
+        }
+        auto lock = fs::path(path.string() + ".lock");
+        if (const auto cell = noaaCell(path.filename().string())) {
+            lock = cacheDirectory / "noaa" / (*cell + ".zip.lock");
+        } else if (path.parent_path().filename().string().starts_with("archive-")) {
+            lock = path.parent_path().string() + ".lock";
+        }
+        result.retainedBytes += bytes;
+        entries.push_back({path, std::move(lock), *time, bytes});
+    }
+    std::ranges::sort(entries, {}, [](const Candidate& entry) { return std::tie(entry.time, entry.path); });
+    for (const auto& entry : entries) {
+        if (result.retainedBytes <= limit) break;
+        const int descriptor = ::open(entry.lock.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0666);
+        if (descriptor < 0) continue;
+        struct stat held{}, current{};
+        if (::flock(descriptor, LOCK_EX | LOCK_NB) == 0 && ::fstat(descriptor, &held) == 0 &&
+            ::lstat(entry.lock.c_str(), &current) == 0 && held.st_ino == current.st_ino &&
+            held.st_dev == current.st_dev && modified(entry.path) == entry.time &&
+            fs::remove(entry.path, error)) {
+            result.retainedBytes -= entry.bytes;
+            ++result.removed.entries;
+            result.removed.bytes += entry.bytes;
+        }
+        ::close(descriptor);
+    }
+    result.overBudget = result.retainedBytes > limit;
+    return result;
+}
 
 CachePruneResult pruneCache(const fs::path& cacheDirectory, Clock::time_point now) {
     std::error_code error;

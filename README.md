@@ -197,7 +197,7 @@ Keep `.001`, `.002` and other update files beside their `.000` base cell when im
 
 Open an unencrypted S-101 cell with `chartplotter FILE.000` using a GDAL build with the S101 vector driver (GDAL 3.14 or newer). Debian 13's packaged GDAL supports S-57. S-101 display uses the native catalogue. Chart-constrained 3D relief currently reads S-57 sources. [GDAL S-101 driver](https://gdal.org/en/latest/drivers/vector/s101.html)
 
-For a Raspberry Pi, start with the cells that cover your area. State and district ZIPs can contain hundreds of cells. Memory usage grows with the total size of the decoded chart meshes.
+Interactive local files, directories and exchange-set ZIPs use viewport-based paging. The loader discovers their member coverage, then prepares and activates cells in view and a small set of predicted neighboring cells. ZIP members reopen from their individual prepared meshes. Discovery holds inventory metadata rather than each member's chart mesh. With `--offline`, local collections use the same view and pan/zoom selection without contacting NOAA.
 
 Use `1` through `6` to inspect areas, contours and boundaries, symbols and labels, soundings, ENC coverage, or the world coastline. Hold `Shift` with a layer key to toggle it independently. Press `0` to restore the normal view. Layer inspection uses the chart's current rotation, tilt, and scale.
 
@@ -218,12 +218,18 @@ Overlay vertices use persistent buffers per frame in flight. The renderer batche
 | `--msaa 1\|2\|4` | Limit Vulkan multisampling. The automatic setting uses up to 4 samples for the chart and 1 for steep relief. Set 4 explicitly to retain multisampling in relief. Atlas glyph filtering also works with 1 sample. |
 | `--gpu-cache-mib MIB` | Target size of the Vulkan geometry cache. Defaults to 128 MiB. Geometry needed by the current view or in-flight frames can exceed the target. |
 | `--chart-cache-mib MIB` | Decoded chart memory budget for viewport loading. Defaults to one eighth of physical memory, clamped to 64–1,024 MiB. Visible charts take precedence over predicted pan and zoom targets. Explicitly pinned NOAA cells stay loaded. |
+| `--prepare-memory-mib MIB` | Budget for concurrent chart preparation reservations. The automatic range is 32–192 MiB. |
+| `--managed-cpu-mib MIB` | Combined estimated chart residency and preparation budget. Temporary allocations retain headroom inside the total. |
+| `--gpu-memory-mib MIB` | Total budget for tracked Vulkan allocations. Defaults to the geometry cache target plus 256 MiB for attachments, staging and textures. Allocations stay charged until their owning GPU work retires. |
+| `--disk-cache-mib MIB` | Quota for disposable prepared chart meshes. Defaults to 2,048 MiB. Eviction skips locked meshes and preserves source charts. |
 | `--present fifo\|mailbox` | Choose Vulkan presentation. The default, `fifo`, shows every frame in order at the display's refresh. `mailbox` shows the newest finished frame at each refresh, which can reduce the lag while dragging but renders frames that are never shown. Falls back to `fifo` when the display does not support it. |
 | `--download-jobs COUNT` | Concurrent downloads for missing NOAA cells, from 1 to 8. Defaults to 4. The download queue gives priority to the visible area. |
 | `--vdatum-jobs COUNT` | Concurrent NOAA VDatum requests for relief datums, from 1 to 8. Defaults to 8. Each request is small, but VDatum can take seconds to answer one. |
 | `--prepare-jobs COUNT` | Lower the shared CPU worker limit for ENC and relief preparation. By default it uses every logical CPU available to the process except one, with a minimum of one worker. |
 | `--prefetch-nm RADIUS` | Radius for nearby ENC and relief downloads. Defaults to 200 NM. Set 0 to fetch only the visible area. |
 | `--profile` | Report the preparation worker count, average and slowest Vulkan frame times and draw counts, peak geometry, staging and multisample allocations, and the device wait time at shutdown. Reports GPU render time when the queue supports timestamps. |
+
+F9 reports managed CPU, temporary preparation and Vulkan bytes, and process RSS on Linux. Chart reservations estimate ingestion and portrayal memory from source and cached geometry sizes. Vulkan reservations use allocation requirements. Managed memory covers the tracked allocations. Process RSS also includes library, driver and other application allocations. Very large cells can exceed the per-job budget. The chart status reports incomplete coverage, and a frame requested for batch export fails if it cannot include essential chart geometry.
 
 For example, to benchmark a cached area at a fixed window size:
 

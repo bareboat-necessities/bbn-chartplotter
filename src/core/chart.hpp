@@ -194,6 +194,8 @@ struct PortrayalRejections {
     std::uint32_t category{};
 };
 
+class ResourceReservation;
+
 struct Chart {
     std::string name;
     Bounds bounds;
@@ -203,6 +205,10 @@ struct Chart {
     std::shared_ptr<const SymbolAtlas> atlas{};
     EncSource encSource{}; // Attached by the source loader after cache reads.
     PortrayalRejections rejected{};
+    std::string inventoryId{};
+    std::shared_ptr<ResourceReservation> managedMemory{};
+
+    [[nodiscard]] const std::string& id() const { return inventoryId.empty() ? name : inventoryId; }
 };
 
 struct View {
