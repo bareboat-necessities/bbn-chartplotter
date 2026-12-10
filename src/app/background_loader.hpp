@@ -57,6 +57,7 @@ public:
     void cancel() { worker_.request_stop(); }
 
     void requestViewport(NoaaViewport viewport);
+    void protectDisplayedCharts(std::span<const ActiveChart> charts);
     std::optional<LoadUpdate> take();
     // Visible while a view is settling or its charts load, background while
     // nearby charts are warmed.
@@ -83,7 +84,7 @@ private:
     void watch(std::stop_token done, const ChartSources& sources, CellCancellation& cells,
                const std::vector<std::string>& unavailable, std::span<const ChartInventoryCell> local,
                bool includeNoaa, std::span<const std::string> pending, std::size_t activeSlots,
-               const std::function<bool(const std::string&)>& resident);
+               const std::function<bool(const std::string&, const NoaaViewport&)>& resident);
 
     const std::uint32_t wakeEvent_;
     const bool followViewport_;
@@ -95,6 +96,7 @@ private:
     // The newest desired charts lead the residency order, even if a prior batch is finishing.
     std::vector<std::string> desiredCells_;
     std::vector<std::string> predictedCells_;
+    std::unordered_set<std::string> displayedCharts_;
     bool desiredReselected_{};
     mutable std::mutex mutex_;
     std::condition_variable_any changed_;

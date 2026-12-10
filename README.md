@@ -93,6 +93,22 @@ While navigating NOAA charts, the viewer loads ENC cells for the current view an
 
 The decoded chart cache budgets one eighth of physical memory by default, between 64 MiB and 1 GiB. It gives visible charts priority, followed by nearby charts predicted for the next pan or zoom. Evicted charts reload from disk when you return. The window title reports when the budget limits chart coverage.
 
+The interactive viewport loads only the prepared mesh tiles it can display, with a margin for symbols and short pans. The full cell and exact coverage remain in the inventory. A larger pan or zoom requests a new page, and areas that exceed the memory budget are reported as incomplete. Paging reuses existing ENCMESH6 files and checks the entire compressed frame on each page load. Cold portrayal still prepares the complete artifact. A single visible tile that exceeds the budget still reports a resource limit.
+
+Measure prepared mesh paging with the optional offline benchmark in `chart-tests`. It writes a deterministic fixture with 64 tiles and 60,000 vertices per tile. The viewport reads four tiles. Run each read in a fresh process so peak RSS is measured separately, and compare it with the resource manager's accounting.
+
+```bash
+paging_fixture_dir=$(mktemp -d)
+build/chart-tests --benchmark-mesh write "$paging_fixture_dir/cell.mesh"
+for run in 1 2 3 4 5; do
+    build/chart-tests --benchmark-mesh full "$paging_fixture_dir/cell.mesh"
+    build/chart-tests --benchmark-mesh viewport "$paging_fixture_dir/cell.mesh"
+done
+rm -r -- "$paging_fixture_dir"
+```
+
+On Debian Trixie amd64 in a Release build, the 21.9 MiB fixture's managed resident memory fell from 117.2 MiB to 7.3 MiB. Median process peak RSS fell from 160.7 MiB to 50.5 MiB, and median warm decode time fell from 108.7 ms to 49.6 ms across five reads of each mode. The measurements cover prepared mesh reads on this synthetic workload.
+
 Launch without `--area`, `--cell`, `--view`, or a local input to restore the last native NOAA view, including zoom, rotation, and tilt. `--offline` reopens its cached cells and prepared meshes. Supplied chart locations override the saved view. Local-only imports and batch snapshots use the supplied inputs.
 
 Use `--rotation DEGREES` for the initial clockwise chart angle and `--tilt DEGREES` for the initial tilt from overhead (0–80°).
@@ -107,7 +123,7 @@ When the longest edge of the viewport spans at least half the projected world, t
 
 `--refresh` checks NOAA cells encountered during the session. Use `--cell-max-age HOURS` and `--catalogue-max-age HOURS` for age-based checks. Zero disables that policy. Installed archives use conditional HTTP when validators are present. Last attempt, last success, and failure details are recorded beside the cached object. The most recent failure imposes a five-minute retry backoff. `--offline` skips network checks. The previous archive remains usable when the refresh download or preparation fails.
 
-Each installed chart has one authoritative SQLite inventory head. The loader validates the update chain from a private, content-addressed copy of the source, stages its feature index, and flushes the prepared mesh and manifest to disk before committing the new head. A crash before that commit leaves the previous revision active. A crash after it still permits offline reopening from the manifest. Chart handles and relief jobs retain a lease on their exact source generation. The collector keeps active generations, their rollback revisions, and any generation with a live lease. Cached NOAA downloads and existing local files can seed this store.
+Each installed chart has one authoritative SQLite inventory head. The loader validates the update chain from a private, content-addressed copy of the source, stages its feature index, and flushes the prepared mesh and manifest to disk before committing the new head. A crash before that commit leaves the previous revision active. After commit, offline viewport selection can reopen the published manifest even if the reusable NOAA ZIP alias is absent. Chart handles and relief jobs retain a lease on their exact source generation. The collector keeps active generations, their rollback revisions, and any generation with a live lease. Cached NOAA downloads and existing local files can seed this store.
 
 ## Search chart objects
 
@@ -129,7 +145,7 @@ chart-query boston.sqlite polygon -71.06,42.34 -71.02,42.34 -71.02,42.37 -71.06,
 chart-query boston.sqlite corridor 0.1 -71.05,42.35 -71.02,42.36 --shallow-metres 4 --all-pages
 ```
 
-A corridor width is the nautical-mile distance on each side of the route. The C++ `queryNavigation` and `queryNavigationAsync` APIs return exact-predicate matches, charted depth and clearance evidence, and structured coverage and completeness. The query uses a local azimuthal-equidistant projection for each bounded route section. Routes use geodesic samples, and buffered boundaries are approximated at the query's spatial resolution. Polygon holes are supported by the C++ API. Nearest searches rank within a supplied radius and report the closest geometry point.
+A corridor width is the nautical-mile distance on each side of the route. The C++ `queryNavigation` and `queryNavigationAsync` APIs return exact-predicate matches, charted depth and clearance evidence, and structured coverage and completeness. The query uses a local azimuthal-equidistant projection for each bounded route section. Routes use geodesic samples, and buffered boundaries are approximated at the query's spatial resolution. The metric projection subdivides chart edges in source coordinates with a midpoint tolerance of up to 10 cm and a quarter-degree maximum step. A projection near its antipode, an exceeded subdivision limit, or insufficient projection memory makes the result incomplete. Polygon holes are supported by the C++ API. Nearest searches rank within a supplied radius and report the closest geometry point.
 
 Coverage reports the finest applicable source first, while retaining potentially relevant observations from all intersecting active sources. Each observation keeps its source record and available datum and units. Limits can leave coverage or hazard results incomplete. Use feature pagination to continue a bounded scan. A dataset activation invalidates older page cursors. A route result describes available chart evidence, and an empty match list gives no assurance of navigability.
 

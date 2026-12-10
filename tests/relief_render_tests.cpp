@@ -3,6 +3,7 @@
 */
 
 #include "charts/charts.hpp"
+#include "charts/cache.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/world_coastline.hpp"
 #include "relief/relief_mesh.hpp"
@@ -544,10 +545,11 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
         }
     } cleanup{temporary};
 
-    const auto fixture = std::make_shared<Chart>(testChart());
-    fixture->bounds = {worldWidth * 0.5 - 400, -400, worldWidth * 0.5 + 400, 400};
-    fixture->tiles.clear();
-    fixture->generation = std::make_shared<DatasetGeneration>(temporary,
+    auto source = testChart();
+    source.name = "PAGED1";
+    source.bounds = {worldWidth * 0.5 - 400, -400, worldWidth * 0.5 + 6400, 400};
+    source.tiles.clear();
+    const auto generation = std::make_shared<DatasetGeneration>(temporary,
         DatasetVersionRef{"synthetic", "cell", std::string(64, 'd')}, "fixture.sqlite");
     Tile soundings;
     soundings.origin = {worldWidth * 0.5, 0};
@@ -559,7 +561,23 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
     soundings.markFeature(26, 6, 9.2F);
     soundings.bounds.west += soundings.origin.x;
     soundings.bounds.east += soundings.origin.x;
-    fixture->tiles.push_back(std::move(soundings));
+    auto distal = soundings;
+    distal.origin.x += 6000;
+    distal.bounds.west += 6000;
+    distal.bounds.east += 6000;
+    distal.featureRanges.front().record = 27;
+    source.tiles.push_back(std::move(soundings));
+    source.tiles.push_back(std::move(distal));
+    const auto cache = std::filesystem::path(temporary) / "fixture.mesh";
+    writeCache(cache, source);
+    const auto readPage = [&](double centre) {
+        auto page = std::make_shared<Chart>(readCache(cache, nullptr, {},
+            {.region = Bounds{centre - 2000, -2000, centre + 2000, 2000}}));
+        page->generation = generation;
+        expect(page->meshPage.has_value() && page->tiles.size() == 1, "Fixture must produce a viewport mesh page");
+        return page;
+    };
+    auto fixture = readPage(worldWidth * 0.5);
     renderer.addChart(fixture);
     renderer.setActiveCharts(std::array<const Chart*, 1>{fixture.get()});
     const Point logicalSize{width, height};
@@ -588,7 +606,7 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
     renderer.setChartDisplay({});
 
     const auto upper = std::make_shared<Chart>();
-    upper->bounds = fixture->bounds;
+    upper->bounds = {worldWidth * 0.5 - 400, -400, worldWidth * 0.5 + 400, 400};
     Tile fill;
     fill.origin = {worldWidth * 0.5, 0};
     fill.bounds = upper->bounds;
@@ -620,10 +638,26 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
     renderer.clearRaster();
     snapshot(renderer, view);
 
+    const auto previousPage = std::weak_ptr<const Chart>(fixture);
     renderer.removeChart(*fixture);
-    expect(!renderer.pick(cursor).chartFeatures.empty(), "Chart removal keeps the last presented frame inspectable");
-    snapshot(renderer, view);
-    expect(renderer.pick(cursor).chartFeatures.empty(), "A new presentation retires the previous pick scene");
+    fixture.reset();
+    const auto nextPage = readPage(worldWidth * 0.5 + 6000);
+    renderer.addChart(nextPage);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{nextPage.get()});
+    expect(!previousPage.expired() && !renderer.pick(cursor).chartFeatures.empty(),
+           "Page replacement keeps the last presented frame inspectable");
+    auto nextView = view;
+    nextView.center.x += 6000;
+    snapshot(renderer, nextView);
+    expect(previousPage.expired(), "A new presentation should release the previous geometry page");
+    const ChartCoordinates nextCoordinates(nextView, logicalSize,
+        {static_cast<double>(drawableWidth), static_cast<double>(drawableHeight)});
+    const auto nextPoint = toGeographic({worldWidth * 0.5 + 6020, 10});
+    const auto pickedPage = renderer.pick(nextCoordinates.screenAtGeo(nextPoint));
+    expect(pickedPage.chartFeatures.size() == 1 && pickedPage.chartFeatures.front().ordinal == 26 &&
+           pickedPage.chartFeatures.front().generation == first.chartFeatures.front().generation,
+           "Picking must use the new page's record ordinal while retaining the dataset generation");
+    renderer.removeChart(*nextPage);
     expect(first.chartFeatures.front().generation->version().source == "synthetic",
            "A pick should pin its generation after chart removal");
 }

@@ -75,9 +75,11 @@ private:
 // contour segments also remain available at their original chart positions.
 std::optional<EncReliefData> prepareEncRelief(const std::filesystem::path& cacheDirectory,
                                               std::string_view cell, const EncSource& source,
-                                              std::stop_token stop = {});
+                                              std::stop_token stop = {},
+                                              std::shared_ptr<ResourceManager> resources = {});
 std::optional<EncReliefData> prepareEncRelief(const std::filesystem::path& cacheDirectory,
-                                              std::string_view cell, std::stop_token stop = {});
+                                              std::string_view cell, std::stop_token stop = {},
+                                              std::shared_ptr<ResourceManager> resources = {});
 
 // The sounding datums an opened S-57 cell declares (DSID and M_SDAT) and,
 // for each geographic position (x longitude, y latitude), the index into

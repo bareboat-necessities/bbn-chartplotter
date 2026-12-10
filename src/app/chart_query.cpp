@@ -26,7 +26,7 @@ constexpr std::string_view usage =
 constexpr auto issueNames = std::to_array<std::string_view>({
     "cancelled", "candidate-limit", "result-limit", "catalogue-changed", "invalid-geometry",
     "incomplete-model", "coverage-gap", "uncertain-coverage", "incomplete-attributes", "resource-pressure",
-    "coverage-candidate-limit", "query-queue-unavailable"
+    "coverage-candidate-limit", "query-queue-unavailable", "metric-projection-limit"
 });
 constexpr auto coverageNames = std::to_array<std::string_view>({"covered", "partial", "uncovered", "unknown"});
 constexpr auto valueNames = std::to_array<std::string_view>({

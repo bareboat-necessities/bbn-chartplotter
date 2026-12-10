@@ -249,7 +249,9 @@ void setDatasetView(sqlite3* db, bool attached) {
         ) OR (d.managed <> 1 AND NOT EXISTS (
             SELECT 1 FROM generation_inventory.head h JOIN generation_inventory.revision r ON h.active = r.id
             WHERE h.collection = 'installed' AND r.source = d.source AND r.member = d.member
-        ))
+        ) AND (d.member='' OR NOT EXISTS (
+            SELECT 1 FROM generation_inventory.catalogue c WHERE c.collection='local-archive:' || d.source
+        )))
     )sql");
 }
 
@@ -1043,6 +1045,9 @@ void FeatureStore::write(const DatasetVersionRef& version, const ChartDataset& d
     const auto& [source, member, fingerprint] = version;
     auto* db = impl_->database.get();
     Transaction transaction(db, false);
+    // Start the main WAL write before reading completeness. BEGIN IMMEDIATE
+    // would also reserve a writer on the attached inventory during indexing.
+    execute(db, "UPDATE main.dataset SET managed=managed WHERE 0");
     if (completeGeneration(db, source, member, fingerprint)) {
         if (managed) {
             // Adopt exact legacy rows without hiding previously visible data
@@ -1206,7 +1211,7 @@ void FeatureStore::removeOlderMembers(std::string_view source, std::string_view 
     transaction.commit();
 }
 
-void FeatureStore::collectRetired(std::string_view fingerprint) {
+bool FeatureStore::collectRetired(std::string_view fingerprint) {
     const std::lock_guard lock(impl_->mutex);
     if (!impl_->attached) throw std::logic_error("A generation inventory is required to collect indexed charts");
     auto* db = impl_->database.get();
@@ -1216,8 +1221,17 @@ void FeatureStore::collectRetired(std::string_view fingerprint) {
         ON r.id=h.active OR r.id=h.previous WHERE h.collection='installed' AND r.fingerprint=?1 LIMIT 1
     )sql");
     keep.bind(1, fingerprint);
-    if (keep.row()) return;
-    const std::string selected = "SELECT id FROM dataset WHERE managed<>0 AND fingerprint=?1";
+    if (keep.row()) return false;
+    // An adopted legacy dataset remains a usable fallback until its first
+    // managed successor becomes active, even if that preparation is abandoned.
+    const std::string selected = R"sql(
+        SELECT d.id FROM dataset d WHERE d.fingerprint=?1 AND (d.managed=1 OR (d.managed=2 AND (EXISTS (
+            SELECT 1 FROM generation_inventory.head h JOIN generation_inventory.revision r ON h.active=r.id
+            WHERE h.collection='installed' AND r.source=d.source AND r.member=d.member
+        ) OR (d.member<>'' AND EXISTS (
+            SELECT 1 FROM generation_inventory.catalogue c WHERE c.collection='local-archive:' || d.source
+        )))))
+    )sql";
     const std::string records = "SELECT id FROM feature WHERE dataset_id IN (" + selected + ')';
     for (const auto& sql : {"DELETE FROM feature_extent WHERE id IN (" + records + ')',
                            "DELETE FROM feature_text WHERE rowid IN (" + records + ')',
@@ -1226,7 +1240,11 @@ void FeatureStore::collectRetired(std::string_view fingerprint) {
         remove.bind(1, fingerprint);
         remove.run();
     }
+    const Statement remaining(db, "SELECT 1 FROM dataset WHERE managed<>0 AND fingerprint=?1 LIMIT 1");
+    remaining.bind(1, fingerprint);
+    const bool collected = !remaining.row();
     transaction.commit();
+    return collected;
 }
 
 std::vector<FeatureSearchResult> FeatureStore::search(const FeatureSearch& query) const {

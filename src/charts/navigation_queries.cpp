@@ -28,6 +28,7 @@ constexpr double corridorSectionMetres = 50'000;
 constexpr std::size_t maximumSections = 1'024;
 constexpr std::size_t maximumCoverageSources = 256;
 constexpr std::size_t maximumVertices = 16'384;
+constexpr std::size_t maximumProjectedVertices = 262'144;
 
 using Shape = std::unique_ptr<OGRGeometry>;
 
@@ -134,6 +135,47 @@ bool overlaps(FeatureQueryExtent a, FeatureQueryExtent b) {
     return a.west <= b.east + shift && a.east >= b.west + shift;
 }
 
+class SourceProjectionLimit : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+struct MetricEdgeWorkspace {
+    const ResourceManager* resources;
+    std::stop_token stop;
+    double tolerance;
+    ResourceReservation reservation{};
+    std::size_t sourceVertices{};
+    std::size_t added{};
+
+    void countSourceVertices(std::size_t count) {
+        if (count > maximumProjectedVertices - sourceVertices - added) {
+            throw SourceProjectionLimit("Chart edges exceed the metric vertex limit");
+        }
+        sourceVertices += count;
+    }
+
+    void addVertex() {
+        if (sourceVertices + added == maximumProjectedVertices) {
+            throw SourceProjectionLimit("Chart edges exceed the metric vertex limit");
+        }
+        constexpr std::size_t chunk = 32;
+        // The projected curve, GDAL and GEOS can hold the new coordinate
+        // simultaneously. Include vector growth and topology workspace.
+        constexpr auto bytes = chunk * 128;
+        if (resources && added % chunk == 0) {
+            if (added == 0) {
+                auto reserved = resources->tryReserve(ResourceKind::query, bytes, Priority::visibleChart);
+                if (!reserved) throw ResourcePressure("Cannot reserve metric chart edge vertices");
+                reservation = std::move(*reserved);
+            } else if (!reservation.tryGrow(bytes, Priority::visibleChart)) {
+                throw ResourcePressure("Cannot reserve metric chart edge vertices");
+            }
+        }
+        ++added;
+    }
+};
+
 class Projection {
 public:
     Projection(GeoPoint centre, bool metric) : centre_(centre), metric_(metric) {}
@@ -155,7 +197,8 @@ public:
         return {{centre_.longitude + longitude, centre_.latitude}, metric_};
     }
 
-    void line(OGRSimpleCurve& line, double reference) const {
+    bool line(OGRSimpleCurve& line, double reference, MetricEdgeWorkspace* edges) const {
+        if (edges && line.getNumPoints() > 1) return metricLine(line, reference, *edges);
         double previous = reference;
         for (int i = 0; i < line.getNumPoints(); ++i) {
             const auto longitude = alignedLongitude(line.getX(i), previous);
@@ -163,9 +206,10 @@ public:
             const auto projected = forward({longitude, line.getY(i)});
             line.setPoint(i, projected.x, projected.y);
         }
+        return true;
     }
 
-    bool map(OGRGeometry& geometry) const {
+    bool map(OGRGeometry& geometry, MetricEdgeWorkspace* edges = nullptr) const {
         switch (wkbFlatten(geometry.getGeometryType())) {
         case wkbPoint: {
             if (geometry.IsEmpty()) return true;
@@ -176,8 +220,7 @@ public:
             return true;
         }
         case wkbLineString:
-            line(*geometry.toLineString(), centre_.longitude);
-            return true;
+            return line(*geometry.toLineString(), centre_.longitude, edges);
         case wkbPolygon: {
             auto& polygon = *geometry.toPolygon();
             auto* exterior = polygon.getExteriorRing();
@@ -189,9 +232,9 @@ public:
                 west = std::min(west, reference);
                 east = std::max(east, reference);
             }
-            line(*exterior, centre_.longitude);
+            if (!line(*exterior, centre_.longitude, edges)) return false;
             for (int i = 0; i < polygon.getNumInteriorRings(); ++i) {
-                line(*polygon.getInteriorRing(i), std::midpoint(west, east));
+                if (!line(*polygon.getInteriorRing(i), std::midpoint(west, east), edges)) return false;
             }
             return true;
         }
@@ -199,13 +242,66 @@ public:
         case wkbMultiLineString:
         case wkbMultiPolygon:
         case wkbGeometryCollection:
-            return std::ranges::all_of(*geometry.toGeometryCollection(), [&](auto* part) { return map(*part); });
+            return std::ranges::all_of(*geometry.toGeometryCollection(), [&](auto* part) { return map(*part, edges); });
         default:
             return false;
         }
     }
 
 private:
+    Point metricVertex(GeoPoint source) const {
+        const auto point = forward(source);
+        // Near the antipode the projection can flip across the entire map.
+        // Such a source geometry cannot safely participate in this predicate.
+        if (!(std::hypot(point.x, point.y) < 19'000'000)) {
+            throw SourceProjectionLimit("Chart edge approaches the local projection singularity");
+        }
+        return point;
+    }
+
+    bool metricLine(OGRSimpleCurve& line, double reference, MetricEdgeWorkspace& edges) const {
+        const auto count = static_cast<std::size_t>(line.getNumPoints());
+        edges.countSourceVertices(count);
+        std::vector<Point> points;
+        points.reserve(count);
+        GeoPoint previous{alignedLongitude(line.getX(0), reference), line.getY(0)};
+        auto projectedPrevious = metricVertex(previous);
+        points.push_back(projectedPrevious);
+        const auto edge = [&](const auto& split, GeoPoint first, Point a, GeoPoint last, Point b,
+                              unsigned depth) -> bool {
+            if (edges.stop.stop_requested()) return false;
+            const GeoPoint middle{std::midpoint(first.longitude, last.longitude),
+                                  std::midpoint(first.latitude, last.latitude)};
+            const auto midpoint = metricVertex(middle);
+            const auto error = std::hypot(midpoint.x - std::midpoint(a.x, b.x), midpoint.y - std::midpoint(a.y, b.y));
+            const auto span = std::max(std::abs(last.longitude - first.longitude),
+                                       std::abs(last.latitude - first.latitude));
+            // Preserve the source longitude/latitude segment. Limiting the
+            // angular step also prevents accepting large intervals solely
+            // because their projected midpoint happens to lie on the chord.
+            if (span <= 0.25 && error <= edges.tolerance) {
+                points.push_back(b);
+                return true;
+            }
+            if (depth == 24) throw SourceProjectionLimit("Chart edge exceeds the metric refinement limit");
+            edges.addVertex();
+            return split(split, first, a, middle, midpoint, depth + 1) &&
+                   split(split, middle, midpoint, last, b, depth + 1);
+        };
+        for (int i = 1; i < line.getNumPoints(); ++i) {
+            const GeoPoint next{alignedLongitude(line.getX(i), previous.longitude), line.getY(i)};
+            const auto projectedNext = metricVertex(next);
+            if (!edge(edge, previous, projectedPrevious, next, projectedNext, 0)) return false;
+            previous = next;
+            projectedPrevious = projectedNext;
+        }
+        line.setNumPoints(static_cast<int>(points.size()));
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            line.setPoint(static_cast<int>(i), points[i].x, points[i].y);
+        }
+        return true;
+    }
+
     GeoPoint centre_;
     bool metric_;
 };
@@ -221,6 +317,7 @@ struct QueryPart {
     GeosShape predicate;
     std::map<std::size_t, CoverageGeometry> coverage;
     std::optional<double> nearestRadius{};
+    double edgeTolerance{};
 };
 
 Shape parseShape(std::span<const std::uint8_t> geometry) {
@@ -235,18 +332,29 @@ Shape parseShape(std::span<const std::uint8_t> geometry) {
     return result;
 }
 
-GeosShape projected(const Geos& geos, const QueryPart& part, const OGRGeometry& shape) {
+GeosShape projected(const Geos& geos, const QueryPart& part, const OGRGeometry& shape,
+                    MetricEdgeWorkspace* edges = nullptr) {
     Shape copy(shape.clone());
     copy->flattenTo2D();
-    if (!part.projection.map(*copy)) return geos.own(nullptr);
+    if (!part.projection.map(*copy, edges)) return geos.own(nullptr);
     return geos.read(*copy);
 }
 
-std::vector<GeosShape> projectedCopies(const Geos& geos, const QueryPart& part, const OGRGeometry& shape) {
-    std::vector<GeosShape> copies;
+struct ProjectedCopies {
+    ResourceReservation reservation;
+    std::vector<GeosShape> geometry;
+    bool incomplete{};
+};
+
+ProjectedCopies projectedCopies(const Geos& geos, const QueryPart& part, const OGRGeometry& shape,
+                                const ResourceManager* resources, std::stop_token stop) {
+    ProjectedCopies result;
+    auto& copies = result.geometry;
     if (part.projection.metric()) {
-        copies.push_back(projected(geos, part, shape));
-        return copies;
+        MetricEdgeWorkspace edges{resources, stop, part.edgeTolerance};
+        copies.push_back(projected(geos, part, shape, &edges));
+        result.reservation = std::move(edges.reservation);
+        return result;
     }
     Shape unwrapped(shape.clone());
     unwrapped->flattenTo2D();
@@ -255,7 +363,7 @@ std::vector<GeosShape> projectedCopies(const Geos& geos, const QueryPart& part, 
     if (!bounds.IsInit() || !std::isfinite(bounds.MinX) || !std::isfinite(bounds.MaxX) ||
         bounds.MaxX - bounds.MinX > 360.0) {
         copies.push_back(geos.own(nullptr));
-        return copies;
+        return result;
     }
     // The first vertex determines a continuous representation, not which
     // world copy intersects the query. Test each translated extent that fits.
@@ -271,7 +379,7 @@ std::vector<GeosShape> projectedCopies(const Geos& geos, const QueryPart& part, 
         const auto projection = part.projection.shifted(world * 360.0);
         copies.push_back(projection.map(*translated) ? geos.read(*translated) : geos.own(nullptr));
     }
-    return copies;
+    return result;
 }
 
 void addLine(OGRSimpleCurve& line, std::span<const GeoPoint> points) {
@@ -331,6 +439,7 @@ void addMetricPart(const Geos& geos, std::vector<QueryPart>& parts, GeoPoint cen
     QueryPart part{Projection(centre, true), metricExtent(centre, halfLength + radius),
                    geos.own(nullptr), {}};
     if (nearest) part.nearestRadius = radius;
+    part.edgeTolerance = std::clamp(radius * 0.01, 0.0001, 0.10);
     GeosShape axis = geos.own(nullptr);
     if (nearest || first == last) {
         axis = geos.own(GEOSGeom_createPointFromXY_r(geos, 0, 0));
@@ -396,6 +505,21 @@ FeatureQueryExtent combinedExtent(const std::vector<QueryPart>& parts) {
 
 void issue(NavigationQueryResult& result, NavigationQueryIssue issue) {
     if (std::ranges::find(result.issues, issue) == result.issues.end()) result.issues.push_back(issue);
+}
+
+ProjectedCopies checkProjection(const Geos& geos, const QueryPart& part, const OGRGeometry& shape,
+                                const ResourceManager* resources, NavigationQueryResult& result,
+                                std::stop_token stop) {
+    try {
+        return projectedCopies(geos, part, shape, resources, stop);
+    } catch (const SourceProjectionLimit&) {
+        issue(result, NavigationQueryIssue::metricProjectionLimit);
+    } catch (const ResourcePressure&) {
+        issue(result, NavigationQueryIssue::resourcePressure);
+    } catch (const std::invalid_argument&) {
+        issue(result, NavigationQueryIssue::invalidGeometry);
+    }
+    return {{}, {}, true};
 }
 
 const FeatureAttribute* firstAttribute(const ChartFeature& record,
@@ -647,7 +771,8 @@ GeosShape combine(const Geos& geos, GeosShape previous, const GEOSGeometry* next
 }
 
 void addCoverage(const Geos& geos, std::vector<QueryPart>& parts, const IndexedFeature& candidate,
-                 NavigationQueryResult& result, ResourceReservation& working, std::stop_token stop) {
+                 NavigationQueryResult& result, ResourceReservation& working, const ResourceManager* resources,
+                 std::stop_token stop) {
     const auto shape = parseShape(candidate.geometry);
     if (!shape) {
         issue(result, NavigationQueryIssue::uncertainCoverage);
@@ -673,7 +798,10 @@ void addCoverage(const Geos& geos, std::vector<QueryPart>& parts, const IndexedF
     for (auto& part : parts) {
         if (stop.stop_requested()) return;
         if (candidate.summary.extent && !overlaps(part.extent, *candidate.summary.extent)) continue;
-        for (const auto& polygon : projectedCopies(geos, part, *shape)) {
+        const auto projected = checkProjection(geos, part, *shape, resources, result, stop);
+        if (stop.stop_requested()) return;
+        if (projected.incomplete) issue(result, NavigationQueryIssue::uncertainCoverage);
+        for (const auto& polygon : projected.geometry) {
             if (!polygon || GEOSisValid_r(geos, polygon.get()) != 1) {
                 issue(result, NavigationQueryIssue::uncertainCoverage);
                 continue;
@@ -810,7 +938,7 @@ NavigationQueryResult queryNavigation(const FeatureStore& store, const Navigatio
     const auto scan = store.visitSpatialCandidates(combinedExtent(parts), query.featureClass, query.cursor,
         query.candidateLimit, [&](const auto& candidate) {
             const auto memory = candidateMemory(candidate);
-            if (memory) addCoverage(geos, parts, candidate, result, working, stop);
+            if (memory) addCoverage(geos, parts, candidate, result, working, query.resources.get(), stop);
             else issue(result, NavigationQueryIssue::uncertainCoverage);
         }, [&](const IndexedFeature& candidate) {
             const auto memory = candidateMemory(candidate);
@@ -827,7 +955,9 @@ NavigationQueryResult queryNavigation(const FeatureStore& store, const Navigatio
             for (const auto& part : parts) {
                 if (stop.stop_requested()) return false;
                 if (summary.extent && !overlaps(part.extent, *summary.extent)) continue;
-                for (const auto& geometry : projectedCopies(geos, part, *shape)) {
+                const auto projected = checkProjection(geos, part, *shape, query.resources.get(), result, stop);
+                if (stop.stop_requested()) return false;
+                for (const auto& geometry : projected.geometry) {
                     if (!geometry || GEOSisValid_r(geos, geometry.get()) != 1) {
                         issue(result, NavigationQueryIssue::invalidGeometry);
                         continue;
