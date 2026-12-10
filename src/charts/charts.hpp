@@ -38,6 +38,7 @@ struct ChartSources {
     std::vector<std::string> noaaCells;
     bool enableNoaa{true};
     std::vector<ChartProvider> providers;
+    bool automaticRegionalProviders{};
     std::shared_ptr<const ProviderCatalogue> providerCatalogue;
     std::vector<std::string> remoteCells;
     std::vector<std::filesystem::path> localInputs;
@@ -106,8 +107,11 @@ private:
 };
 
 // Keep the compiler and atlas for successive loads with the same cache and portrayal settings.
-// Opens each configured provider independently, retaining cached catalogues when refresh fails.
-std::shared_ptr<const ProviderCatalogue> loadProviderCatalogues(const ChartSources& sources, std::stop_token stop);
+[[nodiscard]] std::vector<ChartProvider> requestedProviderCatalogues(const ChartSources& sources);
+[[nodiscard]] bool noaaCatalogueForView(const ChartSources& sources, bool regional);
+// Refresh selected origins independently, retaining their last good catalogues and the other providers.
+std::shared_ptr<const ProviderCatalogue> loadProviderCatalogues(const ChartSources& sources,
+    std::span<const ChartProvider> providers, std::stop_token stop);
 std::filesystem::path remoteChartArchive(const ChartSources& sources, const std::string& id);
 
 class ChartLoader {

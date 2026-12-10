@@ -105,6 +105,7 @@ private:
     std::optional<ViewRequest> viewport_;
     SafetyConfiguration safety_;
     bool viewportPending_{};
+    bool selectingViewport_{};
     Activity activity_{Activity::visible};
     std::stop_source viewportStop_;
     std::uint64_t generation_{};

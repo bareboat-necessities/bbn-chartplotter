@@ -3,6 +3,13 @@
 */
 
 #include "raster/bsb_chart.hpp"
+#include "raster/raster_generation.hpp"
+#include "charts/charts.hpp"
+#include "charts/dataset_generation.hpp"
+#include "charts/inventory_store.hpp"
+
+#include <archive.h>
+#include <archive_entry.h>
 
 #include <cstdlib>
 #include <fstream>
@@ -49,12 +56,13 @@ void writeWord(std::ostream& output, std::uint32_t value) {
 
 // An indexed 128 MiB sheet (raw) in two colors. The narrower chart polygon
 // crosses the date line and clips the uncharted printed border.
-void writePanel(const fs::path& path, std::string_view datum = "WGS 84") {
+void writePanel(const fs::path& path, std::string_view datum = "WGS 84", std::string_view title = "Fixture chart",
+                double westCutline = 179.0) {
     constexpr unsigned rows = 8192;
     std::ofstream output(path, std::ios::binary);
     output <<
         "VER/3.0\r\n"
-        "BSB/NA=Fixture chart,NU=42,RA=16384,8192,DU=200\r\n"
+        "BSB/NA=" << title << ",NU=42,RA=16384,8192,DU=200\r\n"
         "KNP/SC=10000,GD=" << datum << ",PR=MERCATOR,PP=0.0\r\n"
         "    UN=METRES,SD=Test water reference\r\n"
         "CED/SE=2,RE=3,ED=01/05/2022\r\n"
@@ -67,7 +75,7 @@ void writePanel(const fs::path& path, std::string_view datum = "WGS 84") {
         "REF/2,16384,0,2,-178\r\n"
         "REF/3,0,8192,-2,178\r\n"
         "REF/4,16384,8192,-2,-178\r\n"
-        "PLY/1,1,179\r\nPLY/2,1,-179\r\nPLY/3,-1,-179\r\nPLY/4,-1,179\r\n";
+        "PLY/1,1," << westCutline << "\r\nPLY/2,1,-179\r\nPLY/3,-1,-179\r\nPLY/4,-1," << westCutline << "\r\n";
     output.write("\x1a\x00\x02", 3);
 
     std::vector<std::uint32_t> offsets;
@@ -123,6 +131,19 @@ void testBsbWindow() {
 
     auto repeated = panel->readWindow(projected(-181.5, -1.5, -178.5, 1.5), 60, 60);
     require(repeated && repeated->raster.rgba == window->raster.rgba, "Equivalent world copies disagree");
+    auto filtered = panel->readWindow(projected(178.7, -0.1, 181.3, 0.1), 13, 1);
+    require(filtered && pixel(filtered->raster, 0, 0, {0, 0, 0, 0}) &&
+        pixel(filtered->raster, 1, 0, {220, 20, 30, 128}) &&
+        pixel(filtered->raster, 6, 0, {130, 125, 40, 255}),
+        "Downsampling must blend chart ink and retain cutline coverage without darkening its edge");
+    auto decimated = panel->readWindow(projected(179.96, -0.1, 180.2, 0.1), 1, 1);
+    require(decimated && pixel(decimated->raster, 0, 0, {85, 178, 45, 255}),
+        "A heavily downsampled pixel lost ink near the edge of its source footprint");
+    auto enlarged = panel->readWindow(projected(179.99999, -0.00001, 180.00001, 0.00001), 1, 1);
+    require(enlarged && (pixel(enlarged->raster, 0, 0, {220, 20, 30, 255}) ||
+        pixel(enlarged->raster, 0, 0, {40, 230, 50, 255})),
+        "Enlarging a chart must keep the original palette colors");
+
     const auto measured = resources.snapshot();
     require(measured.peakCpuBytes < 3 * 1024 * 1024 && measured.temporaryBytes == 0,
             "A raster window used sheet-sized memory or leaked a reservation");
@@ -138,16 +159,131 @@ void testBsbWindow() {
         (void)panel->readWindow(window->raster.bounds, 2048, 1024);
     }, "Raster allocation ignored the resource manager");
 
+    const auto latin1 = scratch.path / "latin1.KAP";
+    writePanel(latin1, "WGS 84", "Bah\xED" "a");
+    require(chart::BsbChart::open(latin1)->metadata().title == "Bahía", "KAP title was not converted to UTF-8");
+
     const auto unknown = scratch.path / "unknown.KAP";
     writePanel(unknown, "CORREGO ALEGRE");
     requireError<std::runtime_error>([&] { (void)chart::BsbChart::open(unknown); },
                                      "Unsupported datum was treated as WGS84");
 }
 
+
+void writePackage(const fs::path& package, std::initializer_list<std::pair<const char*, fs::path>> members) {
+    const std::unique_ptr<archive, decltype(&archive_write_free)> writer(archive_write_new(), archive_write_free);
+    require(writer && archive_write_set_format_zip(writer.get()) == ARCHIVE_OK &&
+        archive_write_open_filename(writer.get(), package.c_str()) == ARCHIVE_OK, "Cannot create fixture ZIP");
+    for (const auto& [member, path] : members) {
+        std::ifstream input(path, std::ios::binary);
+        const std::string contents((std::istreambuf_iterator<char>(input)), {});
+        require(!contents.empty(), "Cannot read fixture panel");
+        const std::unique_ptr<archive_entry, decltype(&archive_entry_free)> entry(archive_entry_new(), archive_entry_free);
+        archive_entry_set_pathname(entry.get(), member);
+        archive_entry_set_filetype(entry.get(), AE_IFREG);
+        archive_entry_set_perm(entry.get(), 0644);
+        archive_entry_set_size(entry.get(), contents.size());
+        require(archive_write_header(writer.get(), entry.get()) == ARCHIVE_OK &&
+            archive_write_data(writer.get(), contents.data(), contents.size()) ==
+                static_cast<la_ssize_t>(contents.size()) &&
+            archive_write_finish_entry(writer.get()) == ARCHIVE_OK, "Cannot write fixture archive member");
+    }
+    require(archive_write_close(writer.get()) == ARCHIVE_OK, "Cannot close fixture ZIP");
+}
+
+void testRasterGeneration() {
+    using namespace chart;
+    const Scratch scratch;
+    const auto panel = scratch.path / "fixture.KAP";
+    auto cache = scratch.path / "cache";
+    fs::create_directory(cache);
+    writePanel(panel);
+    const auto inset = scratch.path / "inset.KAP";
+    writePanel(inset, "WGS 84", "Fixture inset", 179.11);
+    const auto package = scratch.path / "sheet.zip";
+    writePackage(package, {{"edition-2/base.KAP", panel}, {"edition-2/00-inset.kap", inset}});
+    const ResourceManager resources({.cpuBytes = 24 * 1024 * 1024, .temporaryBytes = 12 * 1024 * 1024});
+    validateRasterPackage(package, {}, &resources);
+    InventoryStore store(cache / "chart-inventory.sqlite");
+    ProviderCell cell;
+    cell.cell = "42";
+    cell.title = "Test sheet";
+    cell.producer = "Test hydrographic office";
+    cell.packageId = "42";
+    cell.packageVersion = "package-1";
+    cell.coverage = {{179, -1, 181, 1}};
+    cell.provider = ChartProvider::peru;
+    const auto region = projected(179.1, -0.1, 180.9, 0.1);
+    const ChartMeshRequest request{ChartPageRequest{region, region, 2'000}};
+    const auto digest = encSourcesFingerprint({package}, {}, {}, cache);
+    auto chart = loadRasterGeneration(cell, package, digest, cache, store, {}, request, false, 2, &resources, {});
+    require(chart && chart->generation && chart->rasterPage && chart->encSource.path.empty() && chart->tiles.empty(),
+        "A raster publication reported ENC features or lacked a raster page or lease");
+    const auto& page = *chart->rasterPage;
+    require(page.title == "Test sheet" && page.producer == cell.producer && page.edition == "2" &&
+        page.revision == "3" && page.publicationDate == "01/05/2022" && !page.notice.empty() && !page.terms.empty(),
+        "Raster publication dropped publisher or edition metadata");
+    require(page.raster.bounds.contains(region) && page.raster.width < 120 && page.raster.height < 20 &&
+        page.metresPerPixel == 2'000 && page.requestedMetresPerPixel == 2'000 &&
+        chart->managedMemory->bytes() >= page.raster.rgba.size(),
+        "Viewport preparation did not bound or account raster sampling");
+    require(page.raster.rgba[3] == 255, "A partial inset cutline erased the opaque panel beneath it");
+    const auto active = store.active("installed", cell.id());
+    require(active && active->standard == "BSB/KAP" && active->polygons.size() == 2 &&
+        active->cell.fingerprint != digest && datasetGenerationFingerprint(active->cell.fingerprint),
+        "Raster generation did not publish exact panel coverage or immutable identity");
+    require(fs::remove(package), "Could not remove downloaded package alias");
+
+    ChartMeshRequest tightBudget = request;
+    tightBudget.viewport->preferred = projected(179.0, -0.2, 181.0, 0.2);
+    tightBudget.residentLimit = 5'000;
+    const auto smallerPage = loadPublishedRaster(*active, cache, tightBudget, false, 3, &resources, {});
+    require(smallerPage && smallerPage->rasterPage->raster.bounds == page.raster.bounds &&
+        smallerPage->rasterPage->raster.rgba == page.raster.rgba,
+        "Raster paging downsampled the visible pixel grid to retain speculative margins");
+
+    auto published = loadPublishedRaster(*active, cache, request, false, 3, &resources, {});
+    require(published && published->portrayalRevision == 3 &&
+        published->rasterPage->raster.rgba == page.raster.rgba,
+        "An offline reopen depended on the downloaded alias or changed pixels");
+    auto physicalGrid = request;
+    const Point origin{region.west + 500, region.north - 750};
+    physicalGrid.viewport->rasterGridOrigin = origin;
+    const auto aligned = loadPublishedRaster(*active, cache, physicalGrid, false, 3, &resources, {});
+    require(aligned && aligned->rasterPage->raster.bounds.contains(region) &&
+        aligned->rasterPage->raster.bounds.west == origin.x - 2'000 &&
+        aligned->rasterPage->raster.bounds.north == origin.y + 2'000,
+        "Raster pages must retain the physical viewport pixel phase across clipped bounds");
+
+    require(fs::remove(published->generation->bundle() / "raster-window.cache"), "Raster page was not cached");
+    ChartMeshRequest metadataOnly;
+    metadataOnly.metadataOnly = true;
+    auto metadata = loadPublishedRaster(*active, cache, metadataOnly, false, 3, &resources, {});
+    require(metadata && metadata->rasterPage && metadata->rasterPage->raster.rgba.empty() &&
+        metadata->rasterPage->producer == cell.producer, "Metadata-only reopen decoded pixels or lost raster status");
+    auto rebuilt = loadPublishedRaster(*active, cache, request, false, 3, &resources, {});
+    require(rebuilt && rebuilt->rasterPage->raster.rgba == page.raster.rgba,
+        "An offline raster cache miss could not reopen immutable chart panels");
+
+    writePackage(package, {{"../outside.KAP", panel}});
+    requireError<std::runtime_error>([&] { validateRasterPackage(package, {}, &resources); },
+        "Raster transfer validation accepted traversal in an exchange set");
+    const auto broken = scratch.path / "broken.KAP";
+    std::ofstream(broken) << "not a chart";
+    writePackage(package, {{"edition-3/base.KAP", broken}});
+    const auto invalidDigest = encSourcesFingerprint({package}, {}, {}, cache);
+    requireError<std::runtime_error>([&] {
+        (void)loadRasterGeneration(cell, package, invalidDigest, cache, store, active, request, false, 3, &resources, {});
+    }, "Raster publication accepted a malformed panel");
+    require(store.active("installed", cell.id())->cell.fingerprint == active->cell.fingerprint,
+        "Raster refresh failure replaced the usable published generation");
+}
+
 } // namespace
 
 int main() try {
     testBsbWindow();
+    testRasterGeneration();
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

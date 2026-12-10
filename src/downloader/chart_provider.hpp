@@ -5,8 +5,10 @@
 #pragma once
 
 #include "charts/chart_inventory.hpp"
+#include "charts/chart_viewport.hpp"
 #include "noaa/freshness.hpp"
 
+#include <array>
 #include <memory>
 #include <unordered_map>
 
@@ -35,11 +37,26 @@ struct ProviderDescriptor {
     std::uint64_t catalogLimit, transferLimit;
     unsigned perOrigin;
     std::vector<ProviderCell> (*readCatalogue)(const std::filesystem::path&, std::stop_token);
+    std::string_view catalogueFile{"catalog-v1.xml"};
+    std::string_view archiveExtension{".zip"};
+    bool (*overlapsCoverageHint)(Bounds){};
 };
 
 using ProviderCatalogue = std::unordered_map<std::string, ProviderCell>;
 
+inline constexpr std::array activeChartProviders{ChartProvider::noaa, ChartProvider::usace,
+    ChartProvider::elwis, ChartProvider::brasil, ChartProvider::peru};
+inline constexpr std::array automaticChartProviders{ChartProvider::elwis, ChartProvider::brasil, ChartProvider::peru};
+
+[[nodiscard]] constexpr bool isRasterProvider(ChartProvider provider) {
+    return provider == ChartProvider::brasil || provider == ChartProvider::peru;
+}
+
 [[nodiscard]] const ProviderDescriptor& chartProvider(ChartProvider provider);
+[[nodiscard]] std::optional<ChartProvider> chartProviderById(std::string_view id);
+[[nodiscard]] bool providerCoverageIntersects(Bounds footprint, Bounds view);
+[[nodiscard]] std::vector<ChartProvider> chartProvidersForView(std::span<const ChartProvider> enabled,
+                                                             const ChartViewport& viewport);
 [[nodiscard]] std::filesystem::path providerPackagePath(const std::filesystem::path& cache,
                                                         const ProviderCell& cell);
 [[nodiscard]] std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(

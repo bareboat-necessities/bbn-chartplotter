@@ -5,9 +5,11 @@
 #include "downloader/chart_provider.hpp"
 #include "charts/charts.hpp"
 #include "charts/inventory_store.hpp"
+#include "downloader/brazil_raster_catalog.hpp"
 #include "downloader/downloads.hpp"
 #include "downloader/enc_archive.hpp"
 #include "downloader/elwis_catalog.hpp"
+#include "downloader/peru_raster_catalog.hpp"
 #include "downloader/usace_catalog.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "util/cache_file.hpp"
@@ -29,7 +31,16 @@ constexpr ProviderDescriptor usace{ChartProvider::usace, "usace", "ienc-2.4", "U
 
 constexpr ProviderDescriptor elwis{ChartProvider::elwis, "elwis", "ienc-2.4", "ELWIS Inland ENC",
     elwisProducer, elwisTermsUrl, elwisCatalogueUrl, ProductProfile::inlandEnc24, DeliveryProtection::none,
-    elwisCatalogueBytes, 128ULL << 20, 2, readElwisCatalogue};
+    elwisCatalogueBytes, 128ULL << 20, 2, readElwisCatalogue, "catalog-v1.xml", ".zip", elwisCoverageIntersects};
+
+constexpr ProviderDescriptor brasil{ChartProvider::brasil, "brasil", "bsb-kap", "Brazil DHN/CHM raster",
+    brazilRasterProducer, brazilRasterCatalogueUrl, brazilRasterCatalogueUrl,
+    ProductProfile::rasterBsb, DeliveryProtection::none, brazilRasterCatalogueBytes, 128ULL << 20, 2,
+    readBrazilRasterCatalogue, "catalog-v1.html", ".zip", brazilRasterCoverageIntersects};
+constexpr ProviderDescriptor peru{ChartProvider::peru, "peru", "bsb-kap", "Peru DIHIDRONAV raster",
+    peruRasterProducer, peruRasterTermsUrl, peruRasterCatalogueUrl, ProductProfile::rasterBsb,
+    DeliveryProtection::none, peruRasterCatalogueBytes, 128ULL << 20, 2,
+    readPeruRasterCatalogue, "catalog-v1.html", ".rar", peruRasterCoverageIntersects};
 
 bool safeIdentifier(std::string_view value) {
     return !value.empty() && value.size() < 128 && value.find_first_not_of(
@@ -82,8 +93,46 @@ const ProviderDescriptor& chartProvider(ChartProvider provider) {
     case ChartProvider::noaa: return noaa;
     case ChartProvider::usace: return usace;
     case ChartProvider::elwis: return elwis;
+    case ChartProvider::brasil: return brasil;
+    case ChartProvider::peru: return peru;
     default: throw std::invalid_argument("Unsupported chart provider");
     }
+}
+
+std::optional<ChartProvider> chartProviderById(std::string_view id) {
+    for (const auto provider : activeChartProviders) {
+        if (chartProvider(provider).id == id) return provider;
+    }
+    return std::nullopt;
+}
+
+bool providerCoverageIntersects(Bounds footprint, Bounds view) {
+    if (footprint.east < footprint.west) footprint.east += 360.0;
+    if (!footprint.valid() || !view.valid() || footprint.south >= view.north || footprint.north <= view.south) {
+        return false;
+    }
+    const auto alignment = 360.0 * std::round((view.center().x - footprint.center().x) / 360.0);
+    for (const auto shift : {alignment - 360.0, alignment, alignment + 360.0}) {
+        if (footprint.west + shift < view.east && footprint.east + shift > view.west) return true;
+    }
+    return false;
+}
+
+std::vector<ChartProvider> chartProvidersForView(std::span<const ChartProvider> enabled,
+                                                const ChartViewport& viewport) {
+    const auto& area = viewport.area;
+    Bounds view{area.west, area.south, area.east, area.north};
+    if (view.east < view.west) view.east += 360.0;
+    if (!view.valid() || viewport.maxUsageBand <= 1 || view.north - view.south > 20.0 ||
+        view.east - view.west > 40.0) return {};
+    std::vector<ChartProvider> result;
+    for (const auto provider : enabled) {
+        const auto& descriptor = chartProvider(provider);
+        if (descriptor.readCatalogue && (!descriptor.overlapsCoverageHint || descriptor.overlapsCoverageHint(view))) {
+            result.push_back(provider);
+        }
+    }
+    return result;
 }
 
 std::string ProviderCell::id() const {
@@ -105,11 +154,13 @@ ChartInventoryCell ProviderCell::inventoryCell(const fs::path& cache) const {
 
 fs::path providerPackagePath(const fs::path& cache, const ProviderCell& cell) {
     if (!safeIdentifier(cell.packageId)) throw std::invalid_argument("Invalid chart package ID");
-    return cache / "providers" / chartProvider(cell.provider).id / "packages" / (cell.packageId + ".zip");
+    const auto& provider = chartProvider(cell.provider);
+    return cache / "providers" / provider.id / "packages" / (cell.packageId + std::string(provider.archiveExtension));
 }
 
 fs::path providerCataloguePath(const fs::path& cache, ChartProvider provider) {
-    return cache / "providers" / chartProvider(provider).id / "catalog-v1.xml";
+    const auto& product = chartProvider(provider);
+    return cache / "providers" / product.id / product.catalogueFile;
 }
 
 std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(ChartProvider provider, const fs::path& cache,

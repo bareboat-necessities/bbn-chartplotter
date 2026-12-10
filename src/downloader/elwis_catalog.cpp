@@ -148,6 +148,12 @@ ElwisPackage finishEntry(const Entry& entry) {
 
 } // namespace
 
+bool elwisCoverageIntersects(Bounds view) {
+    return std::ranges::any_of(footprints, [&](const auto& entry) {
+        return providerCoverageIntersects(entry.bounds, view);
+    });
+}
+
 std::vector<ElwisPackage> readElwisPackages(const std::filesystem::path& path, std::stop_token stop) {
     bool rootSeen{};
     Entry entry;

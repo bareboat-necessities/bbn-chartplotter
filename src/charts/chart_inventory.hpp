@@ -18,7 +18,7 @@ namespace chart {
 
 class ResourceManager;
 
-enum class ChartProvider { noaa, local, usace, elwis, euris };
+enum class ChartProvider { noaa, local, usace, elwis, euris, brasil, peru };
 
 // A discoverable base cell. This record owns no decoded features or meshes.
 // Coverage boxes are candidate hints in WGS84 degrees, with unwrapped east

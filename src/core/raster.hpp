@@ -16,4 +16,18 @@ struct Raster {
     std::vector<std::uint8_t> rgba;
 };
 
+// One prepared Web Mercator window of an immutable chart generation.
+struct ChartRasterPage {
+    Raster raster;
+    double metresPerPixel{};
+    double requestedMetresPerPixel{};
+    std::string title;
+    std::string producer;
+    std::string edition;
+    std::string revision;
+    std::string publicationDate;
+    std::string notice;
+    std::string terms;
+};
+
 } // namespace chart

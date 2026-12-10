@@ -228,6 +228,22 @@ ResourceReservation reserveGpu(const RendererOptions& options, ResourceKind kind
     return std::move(*reservation);
 }
 
+// Match the atlas and raster samplers: linear filtering and a single clamped mip level.
+template<class ReadAlpha>
+double sampledAlpha(VkExtent2D extent, double u, double v, ReadAlpha readAlpha) {
+    const auto position = [](double coordinate, std::uint32_t size) {
+        return std::clamp(coordinate * size - 0.5, 0.0, static_cast<double>(size - 1));
+    };
+    const double x = position(u, extent.width), y = position(v, extent.height);
+    const auto x0 = static_cast<std::size_t>(x), y0 = static_cast<std::size_t>(y);
+    const auto x1 = std::min<std::size_t>(x0 + 1, extent.width - 1);
+    const auto y1 = std::min<std::size_t>(y0 + 1, extent.height - 1);
+    const auto row = [&](std::size_t i) {
+        return std::lerp(readAlpha(i * extent.width + x0), readAlpha(i * extent.width + x1), x - x0);
+    };
+    return std::lerp(row(y0), row(y1), y - y0);
+}
+
 struct PickAlpha {
     VkExtent2D extent{};
     ResourceReservation reservation;
@@ -235,22 +251,10 @@ struct PickAlpha {
     bool opaque{};
 
     [[nodiscard]] double sample(double u, double v) const {
-        if (opaque) return 255;
-        const auto position = [](double coordinate, std::uint32_t size) {
-            return std::clamp(coordinate * size - 0.5, 0.0, static_cast<double>(size - 1));
-        };
-        const double x = position(u, extent.width), y = position(v, extent.height);
-        const auto x0 = static_cast<std::size_t>(x), y0 = static_cast<std::size_t>(y);
-        const auto x1 = std::min<std::size_t>(x0 + 1, extent.width - 1);
-        const auto y1 = std::min<std::size_t>(y0 + 1, extent.height - 1);
-        const auto row = [&](std::size_t i) {
-            return std::lerp(texels[i * extent.width + x0], texels[i * extent.width + x1], x - x0);
-        };
-        return std::lerp(row(y0), row(y1), y - y0);
+        return opaque ? 255 : sampledAlpha(extent, u, v, [&](std::size_t index) { return texels[index]; });
     }
 };
 
-// Match the atlas and raster samplers: linear filtering and a single clamped mip level.
 std::shared_ptr<const PickAlpha> makePickAlpha(VkExtent2D extent, std::span<const std::uint8_t> rgba,
                                                const RendererOptions& options, ResourceKind kind) {
     const auto pixels = rgba.size() / 4;
@@ -352,6 +356,7 @@ struct PresentedView {
     bool relief{};
     std::optional<Bounds> raster;
     std::shared_ptr<const PickAlpha> rasterAlpha;
+    std::vector<std::shared_ptr<const Chart>> chartRasters;
     std::shared_ptr<const PickAlpha> atlasAlpha;
     std::vector<std::shared_ptr<const Chart>> charts;
     std::vector<VisibleTile> tiles;
@@ -752,10 +757,13 @@ private:
     bool waitForRetiredTextures();
     void uploadTexture(VkCommandBuffer commands, Texture& texture) const;
     void uploadRaster(VkCommandBuffer commands);
+    void prepareChartRasters(View view, int width, int height);
+    void uploadChartRasters(VkCommandBuffer commands);
     std::size_t prepareRelief(View view, int width, int height);
     std::size_t recordRelief(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
                              std::span<const VisibleTile> fills) const;
-    void recordRaster(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height) const;
+    std::size_t recordRaster(VkCommandBuffer commands, const Texture& texture, View view, ViewBasis basis,
+                             int width, int height) const;
     std::size_t recordNative(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
                              std::span<const VisibleTile> draws, bool uprightOffsets = false,
                              bool reliefFill = false) const;
@@ -822,6 +830,8 @@ private:
     std::uint32_t background_{color(218, 226, 226)};
     std::unique_ptr<Texture> pendingRaster_;
     std::unique_ptr<Texture> activeRaster_;
+    std::unordered_map<const Chart*, std::unique_ptr<Texture>> chartRasterTextures_;
+    std::vector<std::pair<const Chart*, Texture*>> chartRasterDraws_;
     std::vector<std::unique_ptr<Texture>> retiredTextures_;
     std::vector<SwapImage> images_;
     AttachmentImage multisampleColor_;
@@ -883,6 +893,7 @@ Renderer::Impl::~Impl() {
         symbolTexture_.reset();
         pendingRaster_.reset();
         activeRaster_.reset();
+        chartRasterTextures_.clear();
         overlayTextures_.clear();
         retiredTextures_.clear();
         vkDestroyDescriptorSetLayout(device_, textureDescriptors_, nullptr);
@@ -994,6 +1005,9 @@ void Renderer::Impl::removeChart(const Chart& chart) {
         resident_.at(last).pageIndex = index;
         pageTiles.pop_back();
         resident_.erase(entry);
+    }
+    if (auto raster = chartRasterTextures_.extract(&chart)) {
+        retiredTextures_.push_back(std::move(raster.mapped()));
     }
     chartOwners_.erase(&chart);
 }
@@ -2230,6 +2244,7 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
 bool Renderer::Impl::coveredByHigherChart(std::size_t chartIndex, Point anchor, Bounds viewport) const {
     for (auto i = active_.size(); i > chartIndex + 1; --i) {
         const auto& chart = *active_[i - 1]->chart;
+        if (chart.rasterPage) continue;
         if (!chartMeshCovers(chart.bounds, chart.meshPage, viewport)) continue;
         const auto shift = std::round((anchor.x - chart.bounds.center().x) / worldWidth) * worldWidth;
         const Point local{anchor.x - shift, anchor.y};
@@ -2506,24 +2521,27 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
     auto probeView = frame.camera;
     probeView.center = projected;
     std::vector<std::optional<bool>> pointVisible(frame.charts.size());
-    const auto covered = [&](std::size_t index, Point point) {
-        if (!coverageContains(*frame.charts[index], point)) return true;
-        for (const auto& fill : frame.tiles) {
-            if (*fill.chartIndex <= index || fill.tile->order != coverageTileOrder) continue;
-            const auto& tile = *fill.tile;
-            const Point local{point.x - tile.origin.x - fill.shift, point.y - tile.origin.y};
-            const Point unshifted{point.x - fill.shift, point.y};
-            if (unshifted.x < tile.bounds.west || unshifted.x > tile.bounds.east ||
-                unshifted.y < tile.bounds.south || unshifted.y > tile.bounds.north) continue;
-            const auto end = fill.firstVertex + fill.vertexCount;
-            for (auto vertex = fill.firstVertex; vertex < end; vertex += 3) {
-                const auto* triangle = tile.vertices.data() + vertex;
-                const std::array<Point, 3> corners{{{triangle[0].x, triangle[0].y},
-                    {triangle[1].x, triangle[1].y}, {triangle[2].x, triangle[2].y}}};
-                if (triangleDistance(corners, triangle, local, 0, nullptr) == 0) return true;
-            }
+    const auto fillAt = [](const VisibleTile& fill, Point point) {
+        if (fill.tile->order != coverageTileOrder) return false;
+        const auto& tile = *fill.tile;
+        const Point local{point.x - tile.origin.x - fill.shift, point.y - tile.origin.y};
+        const Point unshifted{point.x - fill.shift, point.y};
+        if (unshifted.x < tile.bounds.west || unshifted.x > tile.bounds.east ||
+            unshifted.y < tile.bounds.south || unshifted.y > tile.bounds.north) return false;
+        const auto end = fill.firstVertex + fill.vertexCount;
+        for (auto vertex = fill.firstVertex; vertex < end; vertex += 3) {
+            const auto* triangle = tile.vertices.data() + vertex;
+            const std::array<Point, 3> corners{{{triangle[0].x, triangle[0].y},
+                {triangle[1].x, triangle[1].y}, {triangle[2].x, triangle[2].y}}};
+            if (triangleDistance(corners, triangle, local, 0, nullptr) == 0) return true;
         }
         return false;
+    };
+    const auto covered = [&](std::size_t index, Point point) {
+        if (!coverageContains(*frame.charts[index], point)) return true;
+        return std::ranges::any_of(frame.tiles, [&](const VisibleTile& fill) {
+            return *fill.chartIndex > index && fillAt(fill, point);
+        });
     };
     for (std::size_t i = frame.tiles.size(); i > 0; --i) {
         const auto& draw = frame.tiles[i - 1];
@@ -2586,6 +2604,20 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
                 return result;
             }
             result.chartFeatures.push_back({chart.generation, ordinal, sounding, best, toGeographic(position)});
+        }
+    }
+    if (result.chartFeatures.empty() && !frame.chartRasters.empty() &&
+        std::ranges::none_of(frame.tiles, [&](const VisibleTile& fill) { return fillAt(fill, projected); })) {
+        for (auto chart = frame.chartRasters.rbegin(); chart != frame.chartRasters.rend(); ++chart) {
+            const auto& raster = (*chart)->rasterPage->raster;
+            const auto bounds = raster.bounds;
+            const auto point = nearestWorldCopy(projected, bounds.center().x);
+            if (point.x < bounds.west || point.x > bounds.east || point.y < bounds.south || point.y > bounds.north) continue;
+            const auto alpha = sampledAlpha({raster.width, raster.height}, (point.x - bounds.west) / (bounds.east - bounds.west),
+                (bounds.north - point.y) / (bounds.north - bounds.south), [&](std::size_t index) { return raster.rgba[4 * index + 3]; });
+            if (alpha <= 0) continue;
+            result.rasterChart = *chart;
+            break;
         }
     }
     return result;
@@ -2720,6 +2752,9 @@ void Renderer::Impl::releaseCompletedTextures() {
     for (const auto& [image, texture] : overlayTextures_) {
         if (texture->uploadSerial != 0 && texture->uploadSerial <= completedSerial_) texture->staging.reset();
     }
+    for (const auto& [chart, texture] : chartRasterTextures_) {
+        if (texture->uploadSerial != 0 && texture->uploadSerial <= completedSerial_) texture->staging.reset();
+    }
 }
 
 bool Renderer::Impl::waitForRetiredTextures() {
@@ -2776,26 +2811,73 @@ void Renderer::Impl::uploadRaster(VkCommandBuffer commands) {
     activeRaster_ = std::move(pendingRaster_);
 }
 
-void Renderer::Impl::recordRaster(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height) const {
-    if (!activeRaster_) {
-        return;
+void Renderer::Impl::prepareChartRasters(View view, int width, int height) {
+    chartRasterDraws_.clear();
+    visibilityReport_.resourceLimitedRasterPages = 0;
+    std::vector<const Chart*> needed;
+    if (!display_.inspecting() && !showsRelief(view, width, height) && !showsWorldOverview(view, width, height)) {
+        const ViewFootprint footprint(view, {static_cast<double>(width), static_cast<double>(height)});
+        for (const auto* entry : active_) {
+            if (!entry->chart->rasterPage) continue;
+            const auto bounds = entry->chart->rasterPage->raster.bounds;
+            if (std::ranges::any_of(footprint.shifts(bounds), [&](double shift) {
+                return footprint.intersects(bounds, shift);
+            })) needed.push_back(entry->chart);
+        }
     }
-    const auto& bounds = activeRaster_->bounds;
+    for (auto item = chartRasterTextures_.begin(); item != chartRasterTextures_.end();) {
+        if (std::ranges::find(needed, item->first) != needed.end()) {
+            ++item;
+            continue;
+        }
+        if (item->second->lastUse > completedSerial_) retiredTextures_.push_back(std::move(item->second));
+        item = chartRasterTextures_.erase(item);
+    }
+    // Admit the raster pages higher in the plan first. Paint in the original order.
+    const auto prepare = [&](const Chart* chart) {
+        const auto existing = chartRasterTextures_.find(chart);
+        if (existing != chartRasterTextures_.end()) return existing->second.get();
+        const auto& raster = chart->rasterPage->raster;
+        try {
+            auto texture = createTexture({raster.width, raster.height}, raster.rgba, nullptr, Priority::visibleChart);
+            texture->bounds = raster.bounds;
+            return chartRasterTextures_.emplace(chart, std::move(texture)).first->second.get();
+        } catch (const GpuBudgetExceeded&) {
+            ++visibilityReport_.resourceLimitedRasterPages;
+            return static_cast<Texture*>(nullptr);
+        }
+    };
+    for (auto chart = needed.rbegin(); chart != needed.rend(); ++chart) {
+        if (auto* texture = prepare(*chart)) chartRasterDraws_.emplace_back(*chart, texture);
+    }
+    std::ranges::reverse(chartRasterDraws_);
+    if (!chartRasterDraws_.empty() && !rasterPipeline_) createDrawPipeline(format_, DrawPass::raster, rasterPipeline_);
+}
+
+void Renderer::Impl::uploadChartRasters(VkCommandBuffer commands) {
+    for (const auto& [chart, texture] : chartRasterDraws_) {
+        if (texture->uploadSerial == 0) uploadTexture(commands, *texture);
+        texture->lastUse = serial_;
+    }
+}
+
+std::size_t Renderer::Impl::recordRaster(VkCommandBuffer commands, const Texture& texture, View view,
+                                         ViewBasis basis, int width, int height) const {
+    const auto& bounds = texture.bounds;
     const auto footprint = viewportBounds(view, {static_cast<double>(width), static_cast<double>(height)});
     const double scaleX = 2.0 / (width * view.metersPerPixel);
     const double scaleY = -2.0 / (height * view.metersPerPixel);
     const double nearest = std::round((view.center.x - bounds.center().x) / worldWidth);
-    bool bound = false;
+    std::size_t draws{};
     for (int copy = -1; copy <= 1; ++copy) {
         const double shift = (nearest + copy) * worldWidth;
         if (!Bounds{bounds.west + shift, bounds.south, bounds.east + shift, bounds.north}.intersects(footprint)) {
             continue;
         }
-        if (!bound) {
+        if (draws == 0) {
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, rasterPipeline_);
             vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, rasterLayout_,
-                                    0, 1, &activeRaster_->descriptor, 0, nullptr);
-            bound = true;
+                                    0, 1, &texture.descriptor, 0, nullptr);
         }
         const auto corner = [&](double x, double y) {
             const Point delta{x + (shift - view.center.x), y - view.center.y};
@@ -2806,7 +2888,9 @@ void Renderer::Impl::recordRaster(VkCommandBuffer commands, View view, ViewBasis
                                          corner(bounds.west, bounds.south), corner(bounds.east, bounds.south)}};
         vkCmdPushConstants(commands, rasterLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), &transform);
         vkCmdDraw(commands, 4, 1, 0, 0);
+        ++draws;
     }
+    return draws;
 }
 
 std::size_t Renderer::Impl::recordOverlays(const Frame& frame, int width, int height) const {
@@ -2883,9 +2967,19 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
         draws += recordRelief(commands, view, basis, width, height, native.first(reliefAreaCount_));
         draws += recordNative(commands, view, basis, width, height, native.subspan(reliefAreaCount_), true);
     } else {
-        draws = recordNative(commands, view, basis, width, height, native);
-        if (!display_.inspecting() && !showsWorldOverview(view, width, height)) {
-            recordRaster(commands, view, basis, width, height);
+        auto chartTiles = native;
+        if (!chartRasterDraws_.empty()) {
+            const auto firstChart = std::ranges::find_if(native, [](const VisibleTile& tile) { return tile.chartIndex.has_value(); });
+            const auto coastlineTiles = static_cast<std::size_t>(firstChart - native.begin());
+            draws += recordNative(commands, view, basis, width, height, native.first(coastlineTiles));
+            for (const auto& [chart, texture] : chartRasterDraws_) {
+                draws += recordRaster(commands, *texture, view, basis, width, height);
+            }
+            chartTiles = native.subspan(coastlineTiles);
+        }
+        draws += recordNative(commands, view, basis, width, height, chartTiles);
+        if (activeRaster_ && !display_.inspecting() && !showsWorldOverview(view, width, height)) {
+            recordRaster(commands, *activeRaster_, view, basis, width, height);
         }
     }
     const auto overlayDraws = recordOverlays(frame, width, height);
@@ -3105,6 +3199,7 @@ bool Renderer::Impl::draw(View view) {
     visibilityReport_.resourceLimitedRelief = limitedRelief;
     prepareGeometry(frame);
     prepareOverlays(frame);
+    prepareChartRasters(view, width, height);
     visibilityReport_.resourceLimitedOverlays = limitedOverlays_.size();
     visibilityReport_.rejectedOverlayUpdates = overlays_.rejectedUpdates();
     const auto geometryAt = Clock::now();
@@ -3121,6 +3216,7 @@ bool Renderer::Impl::draw(View view) {
     if (activeRaster_) {
         activeRaster_->lastUse = serial_;
     }
+    uploadChartRasters(frame.commands);
     uploadOverlayImages(frame);
     const auto& image = images_[index];
     const auto firstQuery = static_cast<std::uint32_t>(2 * frameIndex_);
@@ -3191,6 +3287,12 @@ bool Renderer::Impl::draw(View view) {
     if (activeRaster_ && !needRelief && !display_.inspecting() && !showsWorldOverview(view, width, height)) {
         presentedView_.raster = activeRaster_->bounds;
         presentedView_.rasterAlpha = activeRaster_->pickAlpha;
+    }
+    presentedView_.chartRasters.clear();
+    for (const auto& [chart, texture] : chartRasterDraws_) {
+        if (const auto owner = chartOwners_.find(chart); owner != chartOwners_.end()) {
+            presentedView_.chartRasters.push_back(owner->second);
+        }
     }
     if (presentedGeometryDirty_) {
         presentedView_.charts.resize(active_.size());

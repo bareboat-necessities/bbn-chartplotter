@@ -31,11 +31,37 @@ constexpr std::size_t stripHeight = 32;
 
 using Dataset = std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
 using Transformer = std::unique_ptr<void, decltype(&GDALDestroyGenImgProjTransformer)>;
+using ApproxTransformer = std::unique_ptr<void, decltype(&GDALDestroyApproxTransformer)>;
 
 struct Sample {
     unsigned row;
     unsigned column;
     std::uint32_t destination;
+};
+
+struct Sampling {
+    unsigned horizontal{1};
+    unsigned vertical{1};
+
+    [[nodiscard]] unsigned count() const { return horizontal * vertical; }
+};
+
+struct PixelSum {
+    std::array<unsigned, 3> color{};
+    unsigned alpha{};
+
+    void add(const std::array<std::uint8_t, 4>& sample) {
+        for (std::size_t i = 0; i < color.size(); ++i) color[i] += sample[i] * sample[3];
+        alpha += sample[3];
+    }
+
+    void write(std::uint8_t* rgba, unsigned count) const {
+        if (!alpha) return;
+        for (std::size_t i = 0; i < color.size(); ++i) {
+            rgba[i] = static_cast<std::uint8_t>((color[i] + alpha / 2) / alpha);
+        }
+        rgba[3] = static_cast<std::uint8_t>((alpha + count / 2) / count);
+    }
 };
 
 class ThreadGdalOption {
@@ -74,6 +100,14 @@ std::string normalized(std::string_view name) {
         if (std::isalnum(character)) result.push_back(static_cast<char>(std::tolower(character)));
     }
     return result;
+}
+
+std::string headerText(std::string_view value) {
+    if (value.empty() || CPLIsUTF8(value.data(), static_cast<int>(value.size()))) return std::string(value);
+    // Older publisher charts carry Western European single-byte text.
+    const std::unique_ptr<char, decltype(&VSIFree)> converted(
+        CPLRecode(std::string(value).c_str(), CPL_ENC_ISO8859_1, CPL_ENC_UTF8), &VSIFree);
+    return converted ? std::string(converted.get()) : std::string{};
 }
 
 bool kapExtension(const std::filesystem::path& path) {
@@ -118,7 +152,7 @@ void readRecord(std::string_view record, Header& header) {
     auto& m = header.metadata;
     if (record.starts_with("BSB/")) {
         if (m.columns) throw std::runtime_error("Duplicate BSB panel header");
-        m.title = field(record.substr(4), "NA");
+        m.title = headerText(field(record.substr(4), "NA"));
         m.chartNumber = field(record.substr(4), "NU");
         const auto dimensions = record.find(",RA=");
         if (dimensions == std::string_view::npos) throw std::runtime_error("BSB panel has no dimensions");
@@ -133,13 +167,13 @@ void readRecord(std::string_view record, Header& header) {
         if (!scale.empty()) m.compilationScale = readNumber<unsigned>(scale);
         m.horizontalDatum = field(record.substr(4), "GD");
         m.projection = field(record.substr(4), "PR");
-        m.soundingDatum = field(record.substr(4), "SD");
+        m.soundingDatum = headerText(field(record.substr(4), "SD"));
     } else if (record.starts_with("CED/")) {
         m.edition = field(record.substr(4), "SE");
         m.revision = field(record.substr(4), "RE");
         m.editionDate = field(record.substr(4), "ED");
     } else if (record.starts_with("NTM/")) {
-        m.notice = field(record.substr(4), "NE");
+        m.notice = headerText(field(record.substr(4), "NE"));
         m.noticeDate = field(record.substr(4), "ND");
     } else if (record.starts_with("PLY/")) {
         const auto first = record.find(',');
@@ -240,6 +274,37 @@ void cutlineCrossings(std::span<const Point> cutline, double latitude, std::vect
     std::ranges::sort(intersections);
 }
 
+Sampling windowSampling(void* transformer, Bounds bounds, Bounds footprint, double pixelWidth, double pixelHeight) {
+    // Measure local scale using the same inverse projection as the samples.
+    // Work near the panel even if the page includes several distant panels.
+    auto origin = bounds.center();
+    const auto panelCentre = footprint.center();
+    const auto shift = std::round((origin.x - panelCentre.x * metersPerDegree) / worldWidth) * worldWidth;
+    origin.x = std::clamp(origin.x, footprint.west * metersPerDegree + shift,
+                         footprint.east * metersPerDegree + shift);
+    origin.x = std::remainder(origin.x, worldWidth);
+    origin.y = std::clamp(origin.y, mercator(0, footprint.south).y, mercator(0, footprint.north).y);
+    // Probe towards the middle of the projected world so neither offset
+    // crosses a world seam or the projected latitude limit.
+    const auto deltaX = std::min(pixelWidth, 1'000.0);
+    const auto deltaY = std::min(pixelHeight, 1'000.0);
+    std::array x{origin.x, origin.x - std::copysign(deltaX, origin.x), origin.x};
+    std::array y{origin.y, origin.y, origin.y - std::copysign(deltaY, origin.y)};
+    std::array<int, 3> valid{};
+    if (!GDALGenImgProjTransform(transformer, true, 3, x.data(), y.data(), nullptr, valid.data()) || !valid[0]) {
+        return {};
+    }
+    const auto taps = [&](std::size_t axis, double step, double pixel) {
+        const auto sourceDistance = std::hypot(x[axis] - x[0], y[axis] - y[0]);
+        if (!valid[axis]) return 1U;
+        const auto ratio = sourceDistance * (pixel / step);
+        if (ratio > 3.0) return 4U;
+        if (ratio > 2.0) return 3U;
+        return ratio > 1.2 ? 2U : 1U;
+    };
+    return {taps(1, deltaX, pixelWidth), taps(2, deltaY, pixelHeight)};
+}
+
 } // namespace
 
 struct BsbChart::Impl {
@@ -315,62 +380,96 @@ std::optional<BsbWindow> BsbChart::readWindow(Bounds bounds, std::uint32_t width
     if (!supportedWindow(bounds, width, height)) throw std::invalid_argument("Invalid BSB viewport or window size");
 
     const auto& m = impl_->metadata;
-    const auto pixelCount = static_cast<std::size_t>(width) * height;
-    auto memory = reserve(impl_->manager(), ResourceKind::decodedChart, pixelCount * 4);
-    const auto sampleLimit = static_cast<std::size_t>(width) * std::min<std::size_t>(height, stripHeight);
-    const auto workBytes = sampleLimit * sizeof(Sample) + m.columns + impl_->cutline.size() * sizeof(double) +
-        width * (sizeof(double) * 2 + sizeof(int) + sizeof(std::uint32_t));
-    const auto workMemory = reserve(impl_->manager(), ResourceKind::preparation, workBytes);
-    BsbWindow result{std::move(memory), {bounds, width, height, std::vector<std::uint8_t>(pixelCount * 4)}};
-
-    std::vector<Sample> samples;
-    samples.reserve(sampleLimit);
-    std::vector<std::uint8_t> scanline(m.columns);
-    std::vector<double> x(width), y(width), intersections;
-    intersections.reserve(impl_->cutline.size());
-    std::vector<int> success(width);
-    std::vector<std::uint32_t> column(width);
     const auto& footprint = m.coverage.envelope;
     const auto centre = footprint.center().x;
     const auto pixelWidth = (bounds.east - bounds.west) / width;
     const auto pixelHeight = (bounds.north - bounds.south) / height;
+    const auto sampling = windowSampling(impl_->transformer.get(), bounds, footprint, pixelWidth, pixelHeight);
+    const auto taps = sampling.count();
+    const auto rowsPerStrip = static_cast<std::uint32_t>(stripHeight / taps);
+    const auto stripPixels = static_cast<std::size_t>(width) * std::min(height, rowsPerStrip);
+    const auto samplesPerRow = static_cast<std::size_t>(width) * sampling.horizontal;
+    const auto pixelCount = static_cast<std::size_t>(width) * height;
+    auto memory = reserve(impl_->manager(), ResourceKind::decodedChart, pixelCount * 4);
+    // Thinner strips keep the sample list bounded as filtering adds taps.
+    const auto workBytes = stripPixels * (taps * sizeof(Sample) + (taps > 1 ? sizeof(PixelSum) : 0)) +
+        m.columns + impl_->cutline.size() * sizeof(double) +
+        samplesPerRow * (sizeof(double) * 5 + sizeof(int));
+    const auto workMemory = reserve(impl_->manager(), ResourceKind::preparation, workBytes);
+    BsbWindow result{std::move(memory), {bounds, width, height, std::vector<std::uint8_t>(pixelCount * 4)}};
+
+    std::vector<Sample> samples;
+    samples.reserve(stripPixels * taps);
+    std::vector<PixelSum> sums(taps > 1 ? stripPixels : 0);
+    std::vector<std::uint8_t> scanline(m.columns);
+    std::vector<double> x(samplesPerRow), y(samplesPerRow), projectedX(samplesPerRow), longitude(samplesPerRow);
+    std::vector<double> z(samplesPerRow), intersections;
+    intersections.reserve(impl_->cutline.size());
+    std::vector<int> success(samplesPerRow);
+    for (std::size_t i = 0; i < samplesPerRow; ++i) {
+        const auto easting = bounds.west + (i + 0.5) * (pixelWidth / sampling.horizontal);
+        projectedX[i] = std::remainder(easting, worldWidth);
+        longitude[i] = centre + std::remainder(easting / metersPerDegree - centre, 360.0);
+    }
+    // GDAL checks a scanline's interpolation error in source pixels and
+    // subdivides when needed. Keep unfiltered samples exact at native scale.
+    const auto transformer = impl_->transformer.get();
+    const ApproxTransformer approximate(taps > 1 ?
+        GDALCreateApproxTransformer(GDALGenImgProjTransform, transformer, 0.075) : nullptr,
+        GDALDestroyApproxTransformer);
     auto& band = *impl_->dataset->GetRasterBand(1);
 
-    for (std::uint32_t firstRow = 0; firstRow < height; firstRow += stripHeight) {
+    for (std::uint32_t firstRow = 0; firstRow < height; firstRow += rowsPerStrip) {
         samples.clear();
-        const auto end = std::min(height, firstRow + static_cast<std::uint32_t>(stripHeight));
+        const auto end = std::min(height, firstRow + rowsPerStrip);
         for (auto outputRow = firstRow; outputRow < end; ++outputRow) {
-            if (stop.stop_requested()) return std::nullopt;
-            const auto northing = bounds.north - (outputRow + 0.5) * pixelHeight;
-            const auto latitude = toGeographic({0.0, northing}).latitude;
-            if (latitude < footprint.south || latitude > footprint.north) continue;
-            cutlineCrossings(impl_->cutline, latitude, intersections);
-            if (intersections.empty()) continue;
+            for (unsigned subRow = 0; subRow < sampling.vertical; ++subRow) {
+                if (stop.stop_requested()) return std::nullopt;
+                const auto northing = bounds.north - (outputRow + (subRow + 0.5) / sampling.vertical) * pixelHeight;
+                const auto latitude = toGeographic({0.0, northing}).latitude;
+                if (latitude < footprint.south || latitude > footprint.north) continue;
+                cutlineCrossings(impl_->cutline, latitude, intersections);
+                if (intersections.empty()) continue;
 
-            int count = 0;
-            for (std::uint32_t outputColumn = 0; outputColumn < width; ++outputColumn) {
-                const auto easting = bounds.west + (outputColumn + 0.5) * pixelWidth;
-                const auto longitude = centre + std::remainder(easting / metersPerDegree - centre, 360.0);
-                const auto edges = std::upper_bound(intersections.begin(), intersections.end(), longitude);
-                if ((edges - intersections.begin()) % 2 == 0) continue;
-                x[count] = std::remainder(easting, worldWidth);
-                y[count] = northing;
-                column[count++] = outputColumn;
-            }
-            if (count == 0) continue;
-            if (!GDALGenImgProjTransform(impl_->transformer.get(), true, count, x.data(), y.data(), nullptr,
-                                        success.data())) continue;
-            for (int index = 0; index < count; ++index) {
-                if (success[index] && x[index] >= 0 && x[index] < m.columns && y[index] >= 0 && y[index] < m.rows) {
-                    samples.push_back({static_cast<unsigned>(y[index]), static_cast<unsigned>(x[index]),
-                                       outputRow * width + column[index]});
+                const auto inside = [&](std::size_t i) {
+                    const auto edges = std::upper_bound(intersections.begin(), intersections.end(), longitude[i]);
+                    return (edges - intersections.begin()) % 2 != 0;
+                };
+                for (std::size_t first = 0; first < samplesPerRow;) {
+                    if (!inside(first)) {
+                        ++first;
+                        continue;
+                    }
+                    auto last = first + 1;
+                    // Approximate only continuous runs on one side of the
+                    // antimeridian. The cutline itself is tested exactly.
+                    while (last < samplesPerRow && projectedX[last] >= projectedX[last - 1] && inside(last)) ++last;
+                    const auto count = last - first;
+                    std::copy_n(projectedX.data() + first, count, x.data());
+                    std::fill_n(y.data(), count, northing);
+                    if (approximate) std::fill_n(z.data(), count, 0.0);
+                    const auto ok = approximate
+                        ? GDALApproxTransform(approximate.get(), true, count, x.data(), y.data(), z.data(), success.data())
+                        : GDALGenImgProjTransform(transformer, true, count, x.data(), y.data(), nullptr, success.data());
+                    if (ok) {
+                        for (std::size_t i = 0; i < count; ++i) {
+                            if (success[i] && x[i] >= 0 && x[i] < m.columns && y[i] >= 0 && y[i] < m.rows) {
+                                const auto column = static_cast<unsigned>((first + i) / sampling.horizontal);
+                                samples.push_back({static_cast<unsigned>(y[i]), static_cast<unsigned>(x[i]),
+                                                   (outputRow - firstRow) * width + column});
+                            }
+                        }
+                    }
+                    first = last;
                 }
             }
         }
 
-        // A BSB block is one scanline. Read each needed block directly so a
-        // tiny viewport uses bounded memory and cannot fill GDAL's global cache.
+        // Read only the source scanlines sampled by this strip, even for
+        // highly decimated windows that span the whole chart.
         std::ranges::sort(samples, {}, &Sample::row);
+        std::ranges::fill(sums, PixelSum{});
+        auto* pixels = result.raster.rgba.data() + static_cast<std::size_t>(firstRow) * width * 4;
         auto sourceRow = m.rows;
         for (const auto sample : samples) {
             if (sourceRow != sample.row) {
@@ -381,7 +480,13 @@ std::optional<BsbWindow> BsbChart::readWindow(Bounds bounds, std::uint32_t width
                 }
             }
             const auto& color = impl_->palette[scanline[sample.column]];
-            std::ranges::copy(color, result.raster.rgba.begin() + sample.destination * 4);
+            if (taps == 1) std::ranges::copy(color, pixels + sample.destination * 4);
+            else sums[sample.destination].add(color);
+        }
+        // Missing taps contribute transparent coverage. Average in
+        // premultiplied alpha, then restore the renderer's straight RGBA.
+        for (std::size_t i = 0; i < sums.size() && i < static_cast<std::size_t>(end - firstRow) * width; ++i) {
+            sums[i].write(pixels + i * 4, taps);
         }
     }
     if (stop.stop_requested()) return std::nullopt;

@@ -2127,7 +2127,7 @@ private:
 };
 
 bool EncReliefSources::add(const Chart& chart) {
-    if (chart.encSource.path.empty() && !chart.generation) return false;
+    if (chart.rasterPage || (chart.encSource.path.empty() && !chart.generation)) return false;
     EncReliefCell cell{chart.name, chart.bounds, chart.encSource, chart.compilationScale, chart.usageBand,
                        chart.generation};
     const auto key = [](const EncReliefCell& entry) {

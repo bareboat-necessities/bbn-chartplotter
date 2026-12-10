@@ -239,12 +239,15 @@ struct ChartMeshPage {
 struct ChartPageRequest {
     Bounds required; // View and the renderer's chart-symbol margin.
     Bounds preferred; // Extra space to reuse the same page on small pans.
+    double metresPerPixel{};
+    std::optional<Point> rasterGridOrigin{}; // World coordinates of the north-up drawable's upper-left corner.
 
     bool operator==(const ChartPageRequest&) const = default;
 };
 
 class ResourceReservation;
 class DatasetGeneration;
+struct ChartRasterPage;
 
 struct ChartGeometryCounts {
     std::size_t tiles{};
@@ -276,6 +279,7 @@ struct Chart {
     std::uint64_t portrayalRevision{};
     std::string sourcePackageVersion{};
     std::optional<CellSafetyPortrayal> safetyPortrayal{};
+    std::shared_ptr<const ChartRasterPage> rasterPage{};
 
     [[nodiscard]] const std::string& id() const { return inventoryId.empty() ? name : inventoryId; }
 };

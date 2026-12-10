@@ -1,12 +1,14 @@
 # BBN Chartplotter
 
-BBN Chartplotter is a C++20 Vulkan chartplotter for NOAA S-57 Electronic Navigational Charts. It downloads selected cells, preprocesses their geometry into a disk cache, and lets you pan, zoom, rotate, and tilt the chart. It targets Debian 13 Trixie on PCs and 64-bit Raspberry Pi 4 and 5 desktops.
+BBN Chartplotter is a C++20 Vulkan chartplotter for vector ENCs and BSB/KAP raster charts. It downloads and prepares selected charts for offline use and lets you pan, zoom, rotate, and tilt the chart. It targets Debian 13 Trixie on PCs and 64-bit Raspberry Pi 4 and 5 desktops.
 
 ## Additional official Inland ENCs
 
-NOAA marine ENC remains the default. Select USACE or ELWIS with
-`--chart-provider`. Repeat the option to enable several providers. Use the
-same option on later launches to use those providers' cached charts.
+NOAA marine ENC is enabled by default. Zoom into a supported German waterway
+to load its ELWIS Inland ENC automatically. Select USACE with
+`--chart-provider usace`. Explicit `--chart-provider` options replace the
+default provider set. Repeat the option to enable several providers, or use
+`--chart-provider noaa` for NOAA alone.
 
 ```sh
 chartplotter --chart-provider usace --area=-79.965,40.455,-79.928,40.483
@@ -27,6 +29,30 @@ Inland portrayal and inspection cover a subset of the Inland ENC 2.4 profile.
 Navigation queries mark Inland coverage incomplete while feature recognition,
 presentation rules, and reference-level transformations remain incomplete.
 See [provider access and limitations](docs/chart-provider-access.md).
+
+## Brazil and Peru raster charts
+
+Zoom into charted Brazilian or Peruvian waters to load DHN/CHM or DIHIDRONAV
+charts automatically. The plotter uses built-in coverage hints to open the
+relevant publisher catalog at chart scale, then downloads and caches visible
+ZIP or RAR packages. Overview zooms leave regional packages unrequested.
+`--offline` reopens installed charts and uses cached packages without a
+network connection. `--chart-cell` can request a chart by its publisher number.
+
+```sh
+chartplotter --chart-provider brasil --chart-cell brasil:1501 --view=-43.21,-22.94,-43.10,-22.87
+chartplotter --chart-provider peru --area=-77.173,-12.064,-77.123,-12.035
+chartplotter --chart-provider peru --offline --chart-cell peru:2235 --view=-77.173,-12.064,-77.123,-12.035
+```
+
+The renderer reads bounded, georeferenced windows and draws them beneath
+vector chart coverage. At north-up chart scale it aligns raster pixels to the
+display where the page budget permits, and filters downsampled pages to
+preserve small labels and linework. Raster sheets expose their producer, edition and
+notice in chart inspection. ENC objects, safety queries, and seabed
+constraints come from vector data. Use `--cell-max-age` and
+`--catalogue-max-age` for periodic checks. See [product access, freshness,
+and reuse terms](docs/chart-provider-access.md#brazil-and-peru-raster-charts).
 
 ## Install on Debian 13 Trixie
 
@@ -383,10 +409,10 @@ Overlay vertices use persistent buffers per frame in flight. The renderer batche
 | `--gpu-memory-mib MIB` | Total budget for tracked Vulkan allocations. Defaults to the geometry cache target plus 256 MiB for attachments, staging and textures. Allocations stay charged until their owning GPU work retires. |
 | `--disk-cache-mib MIB` | Quota for disposable prepared chart meshes. Defaults to 2,048 MiB. Eviction skips locked meshes and preserves source charts. |
 | `--present fifo\|mailbox` | Choose Vulkan presentation. The default, `fifo`, shows every frame in order at the display's refresh. `mailbox` shows the newest finished frame at each refresh, which can reduce the lag while dragging but renders frames that are never shown. Falls back to `fifo` when the display does not support it. |
-| `--download-jobs COUNT` | Concurrent downloads for missing NOAA cells, from 1 to 8. Defaults to 4. The download queue gives priority to the visible area. |
+| `--download-jobs COUNT` | Concurrent chart package downloads across providers, from 1 to 8. Defaults to 4. The download queue gives priority to the visible area. |
 | `--vdatum-jobs COUNT` | Concurrent NOAA VDatum requests for relief datums, from 1 to 8. Defaults to 8. Each request is small, but VDatum can take seconds to answer one. |
 | `--prepare-jobs COUNT` | Lower the shared CPU worker limit for ENC and relief preparation. By default it uses every logical CPU available to the process except one, with a minimum of one worker. |
-| `--prefetch-nm RADIUS` | Radius for nearby ENC and relief downloads. Defaults to 200 NM. Set 0 to fetch only the visible area. |
+| `--prefetch-nm RADIUS` | Radius for nearby vector chart, raster chart, and relief downloads. Defaults to 200 NM. Set 0 to fetch only the visible area. |
 | `--profile` | Report the preparation worker count, average and slowest Vulkan frame times and draw counts, peak geometry, staging and multisample allocations, and the device wait time at shutdown. Reports GPU render time when the queue supports timestamps. |
 
 F9 reports managed CPU, temporary preparation and Vulkan bytes, and process RSS on Linux. S-57 preparation reserves a working set per job, and the cached viewport reserves geometry for the tiles it loads. Vulkan reservations use allocation requirements. Process RSS also includes library, driver and other application allocations. A topology group or visible page can exceed its working budget. The chart status reports incomplete coverage, and a frame requested for batch export fails if it cannot include essential chart geometry.
@@ -458,6 +484,26 @@ Reference imagery from the [USACE IENCCloud GIS service](https://doi.org/10.2194
 ![Peene River at Anklam, native Vulkan and WSV Inland ENC WMS](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/inland/elwis/peene-anklam-comparison.png)
 
 Reference imagery from the [WSV Inland ENC WMS](https://via.bund.de/wsv/ienc/wms?service=WMS&request=GetCapabilities), licensed under [Data Licence Germany Zero 2.0](https://www.govdata.de/dl-de/zero-2-0).
+
+## Compare Brazil and Peru raster charts
+
+Generate four same-area, north-up 1200 × 800 comparisons with
+[`tools/compare_raster_portrayal.py`](tools/compare_raster_portrayal.py).
+Brazil compares Baía de Guanabara (1501) and Porto de Santos, north (1712),
+against the [official DHN/CHM WMS](https://idem.marinha.mil.br/geoserver/carta_nautica/wms?service=WMS&request=GetCapabilities).
+Peru compares Puerto del Callao (2235) and Bahía Ancón (2231) against
+independent GDAL renders of the [official DIHIDRONAV KAP files](https://www.dhn.mil.pe/portal/cartas-raster).
+
+```sh
+sudo apt install curl gdal-bin libarchive-tools python3-pil xvfb
+xvfb-run -a python3 tools/compare_raster_portrayal.py build/chartplotter \
+  "$HOME/bbn-raster-comparisons" --cache-dir "$HOME/.cache/bbn-raster-comparisons"
+```
+
+Use `--provider brasil` or `--provider peru` to run one source. The
+manifest records both extents, publisher attribution, chart editions and
+image checksums. The publisher terms restrict commercial reuse. The script
+writes comparison images to a private directory for local review.
 
 ## Export a vector PDF
 

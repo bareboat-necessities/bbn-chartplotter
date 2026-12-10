@@ -97,7 +97,7 @@ void print(const chart::InventoryLifecycle& entry) {
         std::string_view provider = "unknown";
         if (cell.provider == chart::ChartProvider::noaa) provider = "NOAA";
         else if (cell.provider == chart::ChartProvider::local) provider = "local";
-        else if (cell.provider == chart::ChartProvider::usace || cell.provider == chart::ChartProvider::elwis) {
+        else if (std::ranges::find(chart::activeChartProviders, cell.provider) != chart::activeChartProviders.end()) {
             provider = chart::chartProvider(cell.provider).id;
         }
         field("provider", provider);

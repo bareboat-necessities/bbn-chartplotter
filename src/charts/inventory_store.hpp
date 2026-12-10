@@ -18,7 +18,9 @@ enum class InventoryStatus { advertised, prepared, stale, unavailable, withdrawn
 enum class CoverageQuality { extent, providerPolygon, cellPolygon };
 
 enum class SourceAvailability { advertised, pending, downloading, local, missing, corrupt, failed };
-enum class SourceFreshness { unchecked, current, updateAvailable, outdated, failed, cancelled, superseded };
+enum class SourceFreshness {
+    unchecked, current, updateAvailable, outdated, failed, cancelled, superseded, publisherCurrencyUnknown
+};
 enum class IngestionState { notStarted, queued, running, indexed, failed, cancelled };
 enum class PortrayalState { notPrepared, queued, preparing, partial, prepared, failed, invalidated };
 enum class ReliefState { notRequested, pending, partial, prepared, unsupportedDatum, missingSources, failed, invalidated };

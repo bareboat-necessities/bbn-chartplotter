@@ -741,6 +741,64 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
            "A pick should pin its generation after chart removal");
 }
 
+void testChartRasterPages(chart::Renderer& renderer) {
+    using namespace chart;
+    const double edge = worldWidth * 0.5;
+    const Bounds bounds{edge - 250, -170, edge + 250, 170};
+    const auto panel = [&](std::string id, std::uint32_t columns, std::vector<std::uint8_t> rgba) {
+        auto data = std::make_shared<ChartRasterPage>();
+        data->raster = {bounds, columns, 1, std::move(rgba)};
+        data->metresPerPixel = 1;
+        data->producer = "Fixture hydrographic office";
+        auto chart = std::make_shared<Chart>();
+        chart->inventoryId = std::move(id);
+        chart->bounds = bounds;
+        chart->rasterPage = std::move(data);
+        renderer.addChart(chart);
+        return chart;
+    };
+    const auto coarse = panel("test:coarse", 1, {29, 101, 185, 255});
+    auto fine = panel("test:fine", 2, {232, 76, 40, 255, 0, 0, 0, 0});
+    const auto vector = std::make_shared<Chart>();
+    vector->bounds = {edge - 50, -80, edge + 50, 80};
+    Tile fill;
+    fill.bounds = vector->bounds;
+    fill.origin = {edge, 0};
+    fill.layer = ChartLayer::coverage;
+    for (const auto point : triangles({-50, -80, 50, 80})) {
+        fill.vertices.push_back({static_cast<float>(point.x), static_cast<float>(point.y), 0, 0, areaColor});
+    }
+    vector->tiles.push_back(std::move(fill));
+    renderer.addChart(vector);
+    renderer.setActiveCharts(std::array<const Chart*, 3>{vector.get(), coarse.get(), fine.get()});
+
+    const View view{{-edge, 0}, 1};
+    const auto image = snapshot(renderer, view);
+    constexpr Point left{width / 2 - 150, height / 2};
+    constexpr Point right{width / 2 + 150, height / 2};
+    constexpr Point centre{width / 2, height / 2};
+    expect(pixel(image, static_cast<int>(left.x), static_cast<int>(left.y)) == color(232, 76, 40) &&
+           pixel(image, static_cast<int>(right.x), static_cast<int>(right.y)) == color(29, 101, 185) &&
+           pixel(image, static_cast<int>(centre.x), static_cast<int>(centre.y)) == areaColor,
+           "Raster pages must paint in order through their cutlines beneath vector coverage");
+    const auto selected = renderer.pick(right);
+    expect(renderer.pick(left).rasterChart == fine && selected.rasterChart == coarse &&
+           selected.chartFeatures.empty() && !selected.rasterCoversChart &&
+           !renderer.pick(centre).rasterChart && !renderer.pick({5, 5}).rasterChart,
+           "Raster picks must follow visible alpha and ENC priority without exposing vector features");
+
+    const std::weak_ptr<const Chart> prior = fine;
+    renderer.removeChart(*fine);
+    fine.reset();
+    expect(!prior.expired() && renderer.pick(left).rasterChart == prior.lock(),
+           "Removing raster residency must preserve the last presented chart for picking");
+    snapshot(renderer, view);
+    expect(prior.expired() && renderer.pick(left).rasterChart == coarse,
+           "Presenting the replacement must release the retired raster and pick the visible chart");
+    renderer.removeChart(*vector);
+    renderer.removeChart(*coarse);
+}
+
 void testCriticalRasterAdmission(chart::Renderer& renderer, const chart::ResourceManager& resources) {
     using namespace chart;
     const View view{{0, 0}, 2, 0, 0};
@@ -897,6 +955,7 @@ int main(int argc, char** argv) {
         testPaletteSwitch(renderer);
         testWorldOverview(renderer);
         testPresentedPicking(renderer, window.get());
+        testChartRasterPages(renderer);
         testDynamicOverlays(renderer, fixture, *resources);
         testMultipartHighlightAtDateline(renderer);
         testCriticalRasterAdmission(renderer, *resources);

@@ -31,7 +31,8 @@ constexpr std::array<std::string_view, 7> dimensions{
     "source", "freshness", "ingestion", "portrayal", "relief", "activation", "access"};
 constexpr std::string_view names[][8] = {
     {"advertised", "download-pending", "downloading", "available-locally", "missing", "corrupt", "download-failed"},
-    {"unchecked", "current", "update-available", "outdated", "check-failed", "cancelled", "superseded"},
+    {"unchecked", "current", "update-available", "outdated", "check-failed", "cancelled", "superseded",
+     "publisher-currency-unknown"},
     {"not-started", "queued", "in-progress", "indexed", "failed", "cancelled"},
     {"not-prepared", "queued", "preparing", "partially-prepared", "prepared", "failed", "invalidated"},
     {"not-requested", "pending", "partial", "prepared", "unsupported-datum", "missing-sources", "failed", "invalidated"},
@@ -940,7 +941,8 @@ std::vector<InventoryLifecycle> InventoryStore::lifecycle(std::string_view colle
                     return std::holds_alternative<SourceFreshness>(item.state);
                 });
                 if (seen == entry.observations.end()) setDefault(SourceFreshness::outdated);
-                else if (std::get<SourceFreshness>(seen->state) == SourceFreshness::current) {
+                else if (oneOf(std::get<SourceFreshness>(seen->state),
+                               {SourceFreshness::current, SourceFreshness::publisherCurrencyUnknown})) {
                     seen->state = SourceFreshness::outdated;
                 }
             } else if (!entry.withdrawn && updateAvailable) {
@@ -949,7 +951,8 @@ std::vector<InventoryLifecycle> InventoryStore::lifecycle(std::string_view colle
                 });
                 if (seen == entry.observations.end()) setDefault(SourceFreshness::updateAvailable);
                 else if (oneOf(std::get<SourceFreshness>(seen->state),
-                               {SourceFreshness::unchecked, SourceFreshness::current, SourceFreshness::outdated})) {
+                               {SourceFreshness::unchecked, SourceFreshness::current, SourceFreshness::outdated,
+                                SourceFreshness::publisherCurrencyUnknown})) {
                     seen->state = SourceFreshness::updateAvailable;
                 }
             }

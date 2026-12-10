@@ -253,6 +253,22 @@ bool has(const InventoryLifecycle& result, const LifecycleState& state, std::str
     });
 }
 
+void testUnknownPublisherCurrency(const std::filesystem::path& root) {
+    const auto path = root / "raster-lifecycle.sqlite";
+    const InventoryGenerationKey request{"installed", "peru:2235", {}};
+    {
+        InventoryStore inventory(path);
+        inventory.recordState(request, {SourceFreshness::updateAvailable});
+        inventory.recordState(request, {SourceFreshness::publisherCurrencyUnknown, {},
+                                        "The publisher catalogue does not report chart currency"});
+    }
+    InventoryStore inventory(path);
+    const auto records = inventory.lifecycle(request.collection, request.identity);
+    expect(records.size() == 1 && has(records.front(), SourceFreshness::publisherCurrencyUnknown) &&
+           lifecycleStateName(SourceFreshness::publisherCurrencyUnknown) == "publisher-currency-unknown",
+           "A checked and installed raster source can still have unknown publisher currency");
+}
+
 void testLifecycle(const std::filesystem::path& root) {
     const auto database = root / "lifecycle.sqlite";
     InventoryStore store(database);
@@ -405,6 +421,7 @@ int main() {
         testOfflineManifest(std::filesystem::path(directory) / "offline");
         testArtifactPath(directory);
         testFreshness(directory);
+        testUnknownPublisherCurrency(directory);
         testLifecycle(directory);
     } catch (const std::exception& failure) {
         std::cerr << failure.what() << '\n';
