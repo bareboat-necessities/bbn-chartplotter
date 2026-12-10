@@ -183,7 +183,7 @@ void SelectionInspector::describe(Renderer& renderer) {
         attributes(std::cout, "Source attributes", feature->sourceAttributes);
         attributes(std::cout, "Dataset attributes", chart.sourceAttributes);
         std::cout << "Associated records\n";
-        const auto links = store.resolveLinks(version, {feature->kind, feature->sourceId, feature->sourceType});
+        const auto links = store.resolveLinks(version, hit.ordinal);
         if (links) {
             for (const auto& link : *links) {
                 const auto& association = link.link;
