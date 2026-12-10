@@ -2,10 +2,13 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "charts/inventory_store.hpp"
 #include "charts/navigation_queries.hpp"
+#include "noaa/freshness.hpp"
 
 #include <array>
 #include <charconv>
+#include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <stdexcept>
@@ -20,6 +23,7 @@ constexpr std::string_view usage =
     "       chart-query DATABASE polyline LON,LAT LON,LAT ... [OPTIONS]\n"
     "       chart-query DATABASE polygon LON,LAT LON,LAT LON,LAT ... [OPTIONS]\n"
     "       chart-query DATABASE corridor HALF_WIDTH_NM LON,LAT LON,LAT ... [OPTIONS]\n"
+    "       chart-query INVENTORY inventory [COLLECTION [IDENTITY [LIMIT]]]\n"
     "Options: --type CLASS --limit N --candidate-limit N --shallow-metres M --all-pages\n"
     "Use an S-101 class name or an S-57 acronym for TYPE. Quote text with spaces.\n";
 
@@ -53,6 +57,101 @@ chart::GeoPoint point(std::string_view value) {
     const auto comma = value.find(',');
     if (comma == std::string_view::npos) throw std::invalid_argument("Expected LONGITUDE,LATITUDE");
     return {parseNumber<double>(value.substr(0, comma)), parseNumber<double>(value.substr(comma + 1))};
+}
+
+void jsonString(std::string_view value) {
+    constexpr std::string_view digits = "0123456789abcdef";
+    std::cout << '"';
+    for (const unsigned char ch : value) {
+        if (ch == '"' || ch == '\\') std::cout << '\\' << static_cast<char>(ch);
+        else if (ch < 32) std::cout << "\\u00" << digits[ch >> 4] << digits[ch & 15];
+        else std::cout << static_cast<char>(ch);
+    }
+    std::cout << '"';
+}
+
+void field(std::string_view name, std::string_view value) {
+    std::cout << ',';
+    jsonString(name);
+    std::cout << ':';
+    jsonString(value);
+}
+
+void boundsJson(chart::Bounds bounds) {
+    std::cout << '[' << bounds.west << ',' << bounds.south << ',' << bounds.east << ',' << bounds.north << ']';
+}
+
+void print(const chart::InventoryLifecycle& entry) {
+    std::cout << "{\"collection\":";
+    jsonString(entry.key.collection);
+    field("identity", entry.key.identity);
+    field("fingerprint", entry.key.fingerprint);
+    std::cout << ",\"withdrawn\":" << (entry.withdrawn ? "true" : "false") << ",\"lastAccess\":" << entry.lastAccess;
+    if (const auto& revision = entry.revision) {
+        const auto& cell = revision->cell;
+        const auto status = chart::readRefreshStatus(cell.source);
+        constexpr std::array qualities{"extent", "provider-polygon", "cell-polygon"};
+        field("provider", cell.provider == chart::ChartProvider::noaa ? "NOAA" : "local");
+        field("source", cell.source.generic_string());
+        field("member", cell.member);
+        field("cell", cell.cell);
+        field("standard", revision->standard);
+        field("edition", cell.edition);
+        field("update", cell.update);
+        field("producer", revision->producer);
+        field("publicationDate", revision->issueDate);
+        field("updateDate", revision->updateDate);
+        field("qualitySummary", revision->qualitySummary);
+        field("providerFingerprint", revision->providerFingerprint);
+        field("catalogueStatusDetail", revision->statusDetail);
+        field("horizontalCrs", revision->horizontalCrs);
+        field("soundingDatum", revision->soundingDatum);
+        field("elevationDatum", revision->elevationDatum);
+        field("soundingUnits", revision->soundingUnits);
+        field("elevationUnits", revision->elevationUnits);
+        field("generationManifest", revision->generationManifest.generic_string());
+        field("coverageQuality", qualities.at(static_cast<std::size_t>(revision->quality)));
+        field("refreshFailure", status.failure);
+        std::cout << ",\"compilationScale\":" << cell.compilationScale << ",\"usageBand\":" << cell.usageBand
+                  << ",\"sourceBytes\":" << revision->sourceBytes << ",\"publication\":" << revision->publication
+                  << ",\"lastRefreshAttempt\":" << status.lastAttempt.time_since_epoch().count()
+                  << ",\"lastRefreshSuccess\":" << status.lastSuccess.time_since_epoch().count()
+                  << ",\"coverage\":[";
+        bool first = true;
+        if (revision->polygons.empty()) {
+            for (const auto& box : cell.coverage) {
+                if (!std::exchange(first, false)) std::cout << ',';
+                std::cout << "{\"bounds\":";
+                boundsJson(box);
+                std::cout << '}';
+            }
+        } else {
+            constexpr std::string_view digits = "0123456789abcdef";
+            for (const auto& polygon : revision->polygons) {
+                if (!std::exchange(first, false)) std::cout << ',';
+                std::cout << "{\"bounds\":";
+                boundsJson(polygon.envelope);
+                std::cout << ",\"excluded\":" << (polygon.exclusion ? "true" : "false") << ",\"wkb\":\"";
+                for (const auto byte : polygon.wkb) std::cout << digits[byte >> 4] << digits[byte & 15];
+                std::cout << "\"}";
+            }
+        }
+        std::cout << ']';
+    }
+    std::cout << ",\"observations\":[";
+    bool first = true;
+    for (const auto& item : entry.observations) {
+        if (!std::exchange(first, false)) std::cout << ',';
+        std::cout << "{\"dimension\":";
+        jsonString(chart::lifecycleDimension(item.state));
+        field("state", chart::lifecycleStateName(item.state));
+        field("configuration", item.configuration);
+        field("detail", item.detail);
+        field("artifact", item.artifact.generic_string());
+        std::cout << ",\"bytes\":" << item.bytes << ",\"changed\":" << item.changed
+                  << ",\"retryAfter\":" << item.retryAfter << '}';
+    }
+    std::cout << "]}\n";
 }
 
 void print(const chart::FeatureSearchResult& feature) {
@@ -165,11 +264,23 @@ int main(int argc, char* argv[]) {
     const bool nearby = command == "nearby" && argc >= 6 && argc <= 7;
     const bool analytical = command == "point" || command == "polyline" || command == "polygon" ||
                             command == "corridor" || command == "nearest";
-    if (!search && !nearby && !analytical) {
+    const bool inventory = command == "inventory" && argc <= 6;
+    if (!search && !nearby && !analytical && !inventory) {
         std::cerr << usage;
         return 2;
     }
     try {
+        if (inventory) {
+            const std::filesystem::path path(argv[1]);
+            if (!std::filesystem::is_regular_file(path)) throw std::runtime_error("Chart inventory does not exist");
+            const chart::InventoryStore store(path);
+            const auto limit = argc == 6 ? parseNumber<std::size_t>(argv[5]) : 100;
+            std::cout << std::setprecision(17);
+            for (const auto& entry : store.lifecycle(argc >= 4 ? argv[3] : "", argc >= 5 ? argv[4] : "", limit)) {
+                print(entry);
+            }
+            return 0;
+        }
         const chart::FeatureStore store(argv[1], chart::FeatureStore::Mode::readOnly);
         if (analytical) return navigation(store, command, argc, argv);
         if (search) {

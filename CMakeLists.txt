@@ -103,7 +103,7 @@ if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
     target_link_libraries(chart-data PRIVATE chart-feature-store)
     target_compile_definitions(chart-data PRIVATE BBN_HAS_FEATURE_DATABASE)
     add_executable(chart-query src/app/chart_query.cpp)
-    target_link_libraries(chart-query PRIVATE chart-feature-store)
+    target_link_libraries(chart-query PRIVATE chart-feature-store chart-data)
     install(TARGETS chart-query RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 endif()
 

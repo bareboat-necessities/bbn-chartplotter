@@ -125,6 +125,16 @@ When the longest edge of the viewport spans at least half the projected world, t
 
 Each installed chart has one authoritative SQLite inventory head. The loader validates the update chain from a private, content-addressed copy of the source, stages its feature index, and flushes the prepared mesh and manifest to disk before committing the new head. A crash before that commit leaves the previous revision active. After commit, offline viewport selection can reopen the published manifest even if the reusable NOAA ZIP alias is absent. Chart handles and relief jobs retain a lease on their exact source generation. The collector keeps active generations, their rollback revisions, and any generation with a live lease. Cached NOAA downloads and existing local files can seed this store.
 
+Inspect the chart lifecycle as newline-delimited JSON with the same `chart-query` binary used for object searches.
+
+```sh
+chart-query ~/.cache/bbn-chartplotter/chart-inventory.sqlite inventory installed US5BOSCD
+```
+
+Omit the collection and identity to list catalogue and installed entries together. The optional final argument bounds the number of records. Output separates source availability, freshness, ingestion, portrayal, relief, activation, and access. A failed portrayal configuration can coexist with an active generation whose other configurations remain usable. Coverage labels distinguish approximate extents, provider polygons, and chart polygons. Chart polygons include hexadecimal WKB for shells, holes, and explicit exclusions.
+
+The inventory rejects out-of-order transitions. Preparation progresses from queued to running and records its outcome. The validated generation becomes active in the same transaction that swaps the installed head. Process interruption changes abandoned work to a recoverable state on inspection. Cached artifact inspection reports an evicted mesh as invalidated. A successful cache read restores the prepared state. Relief records the current viewport outcome for each exact ENC generation, including partial results, missing sources, datum limits, and retirement. A bounded queue writes these observations at low priority. Rapid viewport changes may coalesce intermediate states before they reach disk. The status index retains at most 64 settled configurations per generation and dimension. Artifact and generation retention follow their own cache policies. Access states are available for providers to report authorization decisions.
+
 ## Search chart objects
 
 The default searchable index is `features.sqlite` under the cache directory. Pass `--feature-db` to choose a separate path. The index also works with charts whose meshes are already cached. Searches run independently of chart visibility, scale, and the Vulkan renderer.

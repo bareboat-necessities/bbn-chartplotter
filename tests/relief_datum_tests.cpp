@@ -6,6 +6,8 @@
 // synthetic rasters, separation grids and a stand-in for NOAA VDatum.
 
 #include "relief/enc_relief.hpp"
+#include "charts/dataset_generation.hpp"
+#include "charts/inventory_store.hpp"
 #include "relief/relief_loader.hpp"
 #include "relief/relief_profile.hpp"
 #include "relief/vdatum.hpp"
@@ -1807,6 +1809,41 @@ void testSourceScans(const std::filesystem::path& cache) {
     loader.wait();
 }
 
+void testReliefLifecycle(const std::filesystem::path& cache) {
+    const chart::ReliefTile tile{fixtureZoom, 309, 378};
+    const auto bounds = chart::reliefTileBounds(tile);
+    const chart::View view{bounds.center(), chart::worldWidth / (1 << fixtureZoom) / 512, 0, 74};
+    const auto sources = cache / "sources";
+    std::filesystem::create_directories(sources);
+    chart::InventoryRevision revision;
+    revision.identity = revision.cell.cell = "US5TEST";
+    revision.cell.source = sources / "US5TEST.000";
+    revision.cell.fingerprint.assign(64, 'a');
+    revision.status = chart::InventoryStatus::prepared;
+    revision.generationManifest = "fixture.manifest";
+    chart::InventoryStore inventory(cache / "chart-inventory.sqlite");
+    require(inventory.activateGeneration(revision, 0), "Publish the test ENC generation");
+    const auto pin = std::make_shared<chart::DatasetGeneration>(cache,
+        chart::DatasetVersionRef{revision.cell.source.string(), {}, revision.cell.fingerprint},
+        std::filesystem::path{});
+    const std::array cells{chart::EncReliefCell{"US5TEST", bounds, {revision.cell.source, {}}, 22000, 5, pin}};
+
+    const auto has = [&](chart::ReliefState state) {
+        const auto result = inventory.lifecycle("installed", revision.identity);
+        return result.size() == 1 && std::ranges::any_of(result.front().observations, [&](const auto& item) {
+            return item.configuration == "viewport" && item.state == chart::LifecycleState{state};
+        });
+    };
+    chart::WorkerPool pool(1);
+    chart::ReliefLoader loader(pool, cache, true, true, 0);
+    loader.requestViewport(view, {40, 20}, chart::Activity::idle, true, cells);
+    loader.wait();
+    require(has(chart::ReliefState::missingSources), "A live relief loader must report unavailable ENC inputs");
+    loader.requestViewport(view, {40, 20}, chart::Activity::idle, false, cells);
+    loader.wait();
+    require(has(chart::ReliefState::invalidated), "Retiring relief must report the exact released generation");
+}
+
 int main(int argc, char** argv) {
     std::filesystem::path cache;
     int result = 0;
@@ -1817,7 +1854,7 @@ int main(int argc, char** argv) {
         cache = temporary;
         const bool benchmark = argc == 2 && std::string_view(argv[1]) == "--progressive-benchmark";
         if (argc != 1 && !benchmark) throw std::invalid_argument("Usage: relief-datum-tests [--progressive-benchmark]");
-        const std::array<std::pair<const char*, std::function<void()>>, 23> tests{{
+        const std::array<std::pair<const char*, std::function<void()>>, 24> tests{{
             {"identity and sign", testIdentityAndSign},
             {"separation grids", testGridModel},
             {"offline local datum grids", [&] { testLocalDatumGrids(cache / "grids"); }},
@@ -1841,6 +1878,7 @@ int main(int argc, char** argv) {
             {"loader retries failed raster downloads", [&] { testRasterRetry(cache / "raster-retry"); }},
             {"unchanged view skips the source registry", [&] { testSourceScans(cache / "scans"); }},
             {"S-57 sounding datums", testEncSoundingDatums},
+            {"live inventory lifecycle", [&] { testReliefLifecycle(cache / "lifecycle"); }},
         }};
         if (benchmark) {
             testProgressiveLoader(cache / "progressive", true);
