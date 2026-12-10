@@ -395,7 +395,8 @@ private:
                              error ? 0 : bytes});
                     const bool changed = changedPackage || (result.staged && result.staged->archive != saved);
                     if (!changed && provider && provider->provider == ChartProvider::peru) {
-                        observe({SourceFreshness::unchecked, {}, "The publisher catalogue does not report chart currency"});
+                        observe({SourceFreshness::publisherCurrencyUnknown, {},
+                                 "The publisher catalogue does not report chart currency"});
                     } else {
                         observe({changed ? SourceFreshness::updateAvailable : SourceFreshness::current});
                     }
@@ -1513,7 +1514,8 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
                 const InventoryGenerationKey generation{"installed", cell.id(), result->generation->version().fingerprint};
                 if (!sources.offline) {
                     const auto fresh = cell.provider == ChartProvider::peru
-                        ? InventoryObservation{SourceFreshness::unchecked, {}, "The publisher catalogue does not report chart currency"}
+                        ? InventoryObservation{SourceFreshness::publisherCurrencyUnknown, {},
+                                               "The publisher catalogue does not report chart currency"}
                         : InventoryObservation{SourceFreshness::current};
                     observeLifecycle(compiler.inventory(), {"installed", cell.id(), {}}, fresh);
                     observeLifecycle(compiler.inventory(), generation, fresh);
