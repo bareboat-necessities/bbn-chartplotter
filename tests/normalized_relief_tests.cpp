@@ -96,6 +96,8 @@ ChartDataset fixture(EncStandard standard, double leastDepth = 2.0) {
          {normalized ? "depthRangeMaximumValue" : "DRVAL2", 10.0}});
     add("DEPCNT", "DepthContour", "contour", "LINESTRING (.0008 -.003,.0008 .003)",
         {{normalized ? "valueOfDepthContour" : "VALDCO", 4.0}});
+    add("LNDELV", "ElevationContour", "height-contour", "LINESTRING (-.0016 -.003,-.0016 .003)",
+        {{normalized ? "elevation" : "ELEVAT", 7.0}});
     add("SOUNDG", "Sounding", "spots", "MULTIPOINT Z ((.002 -.001 8),(.0003 .001 -.5),(.0013 .0013 99),(.0035 .001 101))",
         normalized ? std::vector<FeatureAttribute>{{"sourceVerticalCrs", std::string("MLLW")}} :
                      std::vector<FeatureAttribute>{});
@@ -170,9 +172,20 @@ void testRecords(const EncReliefData& data) {
     require(containsControl(data, mercator(.0003, .001), .5, ReliefControlKind::depth), "drying Z lost its sign");
     require(containsControl(data, mercator(.002, -.0005), -2, ReliefControlKind::depthLimit), "least depth was lost");
     require(containsControl(data, mercator(-.001, 0), 6, ReliefControlKind::landElevation), "natural height was lost");
-    require(std::ranges::any_of(observations.controls, [](const auto& control) {
+    const auto depthContour = std::ranges::find_if(observations.controls, [](const auto& control) {
         return control.kind == ReliefControlKind::depth && control.elevation == -4;
-    }), "depth contour was lost");
+    });
+    const auto heightContour = std::ranges::find_if(observations.controls, [](const auto& control) {
+        return control.kind == ReliefControlKind::landElevation && control.elevation == 7;
+    });
+    require(depthContour != observations.controls.end() && heightContour != observations.controls.end(), "missing contour samples");
+    const auto firstContour = std::min(depthContour, heightContour);
+    const std::span discrete(observations.controls.begin(), firstContour);
+    require(std::ranges::any_of(discrete, [](const auto& control) { return control.elevation == -8; }) &&
+            std::ranges::any_of(discrete, [](const auto& control) { return control.kind == ReliefControlKind::depthLimit; }) &&
+            std::ranges::any_of(discrete, [](const auto& control) {
+                return control.kind == ReliefControlKind::landElevation && control.elevation == 6;
+            }), "source-ordered contour samples preceded discrete soundings, hazards or spot heights");
     require(std::ranges::none_of(observations.controls, [](const auto& control) {
         return control.elevation == -99 || control.elevation == -101 || control.elevation == -5000 ||
                control.elevation == -1 || control.elevation == 81;
@@ -237,6 +250,18 @@ void testCacheAndVersions(const fs::path& path, EncStandard standard, bool bench
         (void)prepareEncRelief(path, "TEST", pin, uncached, {}, capped);
     } catch (const ResourcePressure&) { limited = true; }
     require(limited && capped->snapshot().temporaryBytes == 0, "denied partition leaked a partial reservation");
+
+    auto held = resources->tryReserve(ResourceKind::preparation, measured.budget.temporaryBytes - 2048);
+    require(held.has_value(), "could not establish temporary metadata pressure");
+    bool metadataLimited = false;
+    try {
+        (void)prepareEncRelief(path, "TEST", pin, uncached, {}, resources);
+    } catch (const ResourcePressure&) { metadataLimited = true; }
+    require(metadataLimited, "incomplete metadata under pressure did not signal a retryable denial");
+    held.reset();
+    const auto retried = prepareEncRelief(path, "TEST", pin, uncached, {}, resources);
+    require(retried && retried->datums.soundings.front() == VerticalDatum::mllw(),
+            "retry after metadata pressure lost the named chart datum");
 
     if (benchmark) {
         rusage usage{};

@@ -985,7 +985,7 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     const std::array edges{partition.west, partition.south, partition.east, partition.north};
     selector.add(edges.data(), sizeof(edges));
     const auto key = version.fingerprint + '-' + std::to_string(selector.value());
-    const auto cache = cacheDirectory / "relief-enc-v9";
+    const auto cache = cacheDirectory / "relief-enc-v10";
     const auto target = cache / key;
     const auto open = [&]() -> std::optional<EncReliefData> {
         auto cached = probeCache(target, cell);

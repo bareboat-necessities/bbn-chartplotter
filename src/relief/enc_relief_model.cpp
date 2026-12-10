@@ -34,10 +34,14 @@ constexpr double radiansPerDegree = std::numbers::pi / 180.0;
 
 constexpr std::string_view reliefClasses[]{
     "M_COVR", "DataCoverage", "NoDataArea", "UNSARE", "UnsurveyedArea", "LNDARE", "LandArea",
-    "COALNE", "Coastline", "SLCONS", "ShorelineConstruction", "LNDELV", "LandElevation", "ElevationContour",
+    "COALNE", "Coastline", "SLCONS", "ShorelineConstruction", "LNDELV", "LandElevation",
     "SLOTOP", "SlopeTopline", "VEGATN", "Vegetation", "DEPARE", "DepthArea", "DRGARE", "DredgedArea",
-    "DryingArea", "WaterArea", "DEPCNT", "DepthContour", "SOUNDG", "Sounding",
+    "DryingArea", "WaterArea", "SOUNDG", "Sounding",
     "UWTROC", "UnderwaterAwashRock", "WRECKS", "Wreck", "OBSTRN", "Obstruction",
+};
+constexpr std::string_view contourClasses[]{
+    "DEPCNT", "DepthContour", "ElevationContour", "LNDELV", "LandElevation", "COALNE", "Coastline",
+    "SLOTOP", "SlopeTopline", "VEGATN", "Vegetation",
 };
 
 Geometry decode(std::span<const std::uint8_t> wkb) {
@@ -200,6 +204,7 @@ public:
           spacing_(std::max(8.0, (geographic.east - geographic.west) * metersPerDegree / 400.0)),
           memory_(resources), resources_(std::move(resources)), stop_(stop) {
         auto effective = metadata_.at({longitude_, geographic.center().y});
+        if (effective.resourcePressure) throw ResourcePressure("Normalized relief metadata lookup");
         if (const auto* field = effective.find(MetadataCategory::soundingDatum); field && field->ambiguous) {
             result_.datums.soundings.push_back(VerticalDatum::unknown(scope_ + "#unresolved"));
         } else {
@@ -240,21 +245,16 @@ public:
             const auto level = observedNumber(feature, {"WATLEV", "waterLevelEffect"});
             if (level != 3 && level != 4 && level != 5 && level != 7) shoreline(*unwrapped);
         }
-        if (naturalHeight(feature)) {
+        const auto dimension = unwrapped->getDimension();
+        if ((dimension == 0 || wkbFlatten(unwrapped->getGeometryType()) == wkbGeometryCollection) && naturalHeight(feature)) {
             if (const auto height = observedNumber(feature, {"ELEVAT", "elevation"})) {
                 const auto applicable = clipped(*unwrapped);
-                if (applicable) measured(*applicable, feature, ReliefControlKind::landElevation, *height);
+                if (applicable) measured(*applicable, feature, ReliefControlKind::landElevation, *height, true);
             }
         }
+        if (dimension != 2) return;
         auto applicable = clipped(*unwrapped);
-        if (!applicable || applicable->IsEmpty()) return;
-        if (chartFeatureType(feature, {"DEPCNT", "DepthContour"})) {
-            if (const auto depth = observedNumber(feature, {"VALDCO", "valueOfDepthContour"})) {
-                measured(*applicable, feature, ReliefControlKind::depth, *depth);
-            }
-            return;
-        }
-        if (applicable->getDimension() != 2) return;
+        if (!applicable || applicable->IsEmpty() || applicable->getDimension() != 2) return;
         if (chartFeatureType(feature, {"M_COVR", "DataCoverage", "NoDataArea"})) {
             const auto category = observedNumber(feature, {"CATCOV", "categoryOfCoverage"});
             if (chartFeatureType(feature, {"NoDataArea"}) || category == 2) polygon(*applicable, excluded_);
@@ -268,6 +268,21 @@ public:
             depthArea(*applicable, feature);
         } else if (chartFeatureType(feature, {"WaterArea"})) {
             polygon(*applicable, water_);
+        }
+    }
+
+    void contour(const ChartFeature& feature) {
+        const bool depth = chartFeatureType(feature, {"DEPCNT", "DepthContour"});
+        if (!depth && !naturalHeight(feature)) return;
+        const auto value = depth ? observedNumber(feature, {"VALDCO", "valueOfDepthContour"})
+                                 : observedNumber(feature, {"ELEVAT", "elevation"});
+        if (!value || stop_.stop_requested()) return;
+        const auto raw = decode(feature.geometry);
+        if (!raw || raw->getDimension() == 0) return;
+        const auto unwrapped = unwrapSpatialGeometry(*raw, longitude_);
+        const auto applicable = unwrapped ? clipped(*unwrapped) : nullptr;
+        if (applicable && !applicable->IsEmpty()) {
+            measured(*applicable, feature, depth ? ReliefControlKind::depth : ReliefControlKind::landElevation, *value, false);
         }
     }
 
@@ -454,14 +469,20 @@ private:
             const auto encoded = depth.value_or(point.getZ());
             const MetadataQuery query{.feature = &feature, .depth = encoded,
                 .soundingCoordinate = dataset_.metadata.standard == EncStandard::s101 && !depth};
-            const auto local = metadata_.soundingAt({point.getX(), point.getY()}, query);
-            if (!local.units) return;
+            const GeoPoint position{point.getX(), point.getY()};
+            const auto local = metadata_.soundingAt(position, query);
+            if (!local.units) {
+                if (metadata_.at(position, query).resourcePressure) throw ResourcePressure("Normalized relief metadata lookup");
+                return;
+            }
             const auto metres = chartMetres(encoded, attributeText(*local.units));
             if (!metres) return;
             auto reference = verticalReference(local.datum ? &*local.datum : nullptr, {});
             if (!reference.known()) {
                 // Resolve record-level provenance only for unknown/uncommon datums.
-                reference = datum(metadata_.at({point.getX(), point.getY()}, query), MetadataCategory::soundingDatum);
+                const auto full = metadata_.at(position, query);
+                if (full.resourcePressure) throw ResourcePressure("Normalized relief metadata lookup");
+                reference = datum(full, MetadataCategory::soundingDatum);
                 if (query.soundingCoordinate && !local.datum) {
                     reference = VerticalDatum::unknown(scope_ + "#unresolved-crs:" + std::to_string(ordinal));
                 }
@@ -471,7 +492,8 @@ private:
         }, stop_);
     }
 
-    void measured(const OGRGeometry& geometry, const ChartFeature& feature, ReliefControlKind kind, double value) {
+    void measured(const OGRGeometry& geometry, const ChartFeature& feature, ReliefControlKind kind, double value,
+                  bool discrete) {
         const MetadataQuery query{.feature = &feature, .depth = kind == ReliefControlKind::depth
             ? std::optional{value} : std::nullopt};
         if (!metadata_.visitGeometry(geometry, [&](const OGRGeometry& piece, const SpatialMetadata& metadata) {
@@ -482,11 +504,11 @@ private:
                 const auto datumIndex = index(resolved.datum);
                 const auto height = kind == ReliefControlKind::landElevation ? *metres : -*metres;
                 geometryParts(piece, [&](const OGRGeometry& part) {
-                    if (wkbFlatten(part.getGeometryType()) == wkbPoint) {
+                    if (discrete && wkbFlatten(part.getGeometryType()) == wkbPoint) {
                         const auto& point = *part.toPoint();
                         add(project(point.getX(), point.getY()), height, kind, datumIndex);
                     }
-                    if (wkbFlatten(part.getGeometryType()) != wkbLineString) return;
+                    if (discrete || wkbFlatten(part.getGeometryType()) != wkbLineString) return;
                     const auto& line = *part.toLineString();
                     if (line.getNumPoints() < 2) return;
                     for (int i = 1; i < line.getNumPoints() && !stop_.stop_requested(); ++i) {
@@ -594,13 +616,21 @@ std::optional<NormalizedReliefPartition> readNormalizedReliefPartition(const Dat
     const SpatialMetadataResolver metadata(store, *dataset, extent, resources, stop);
     reading.reset();
     if (stop.stop_requested()) return std::nullopt;
-    if (!metadata.complete()) throw std::runtime_error("Normalized relief metadata partition is incomplete");
+    if (!metadata.complete()) {
+        const auto centre = bounds.center();
+        if (metadata.at({centre.x, centre.y}).resourcePressure) throw ResourcePressure("Normalized relief metadata partition");
+        throw std::runtime_error("Normalized relief metadata partition is incomplete");
+    }
     NormalizedReliefPartition result;
     ReliefPartitionBuilder builder(result, bounds, *dataset, metadata, resources, stop);
     {
         const relief_profile::Scope timer(relief_profile::Stage::encObservations);
         if (!store.visitVersionSpatialRecords(generation.version(), extent, reliefClasses,
                 [&](auto ordinal, const auto& record) { builder.record(ordinal, record); }, stop)) return std::nullopt;
+        // Refining a mesh is bounded. Let measured positions claim space
+        // before generated contour samples, regardless of source order.
+        if (!store.visitVersionSpatialRecords(generation.version(), extent, contourClasses,
+                [&](auto, const auto& record) { builder.contour(record); }, stop)) return std::nullopt;
     }
     {
         const relief_profile::Scope timer(relief_profile::Stage::encGeometry);
