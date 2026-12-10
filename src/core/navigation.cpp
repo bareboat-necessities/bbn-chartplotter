@@ -42,6 +42,12 @@ ViewBasis viewBasis(View view) {
     return {{cosine, sine}, {-sine * foreshortening, cosine * foreshortening}};
 }
 
+bool usesWorldOverview(View view, Point viewport) {
+    constexpr double radians = std::numbers::pi / 180.0;
+    const double chartHeight = viewport.y / std::cos(view.tilt * radians);
+    return view.metersPerPixel * std::max(viewport.x, chartHeight) >= worldWidth * 0.5;
+}
+
 Bounds viewportBounds(View view, Point viewport, double pixelMargin) {
     const double halfWidth = (viewport.x * 0.5 + pixelMargin) * view.metersPerPixel;
     const double halfHeight = (viewport.y * 0.5 + pixelMargin) * view.metersPerPixel;

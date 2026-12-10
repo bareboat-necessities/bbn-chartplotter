@@ -1146,7 +1146,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         }
         const chart::View view = interaction.view();
         const auto logical = windowSize(window.get());
-        const bool reliefActive = !display.inspecting() && chart::usesRelief(view);
+        const bool worldOverview = !display.inspecting() && chart::usesWorldOverview(view, logical);
+        const bool reliefActive = !worldOverview && !display.inspecting() && chart::usesRelief(view);
         if (reliefActive && !relief) startReliefLoader();
         if (followViewport && initialReady) {
             loader.requestViewport(chart::noaaViewport(view, logical));
@@ -1155,7 +1156,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             bool meshesChanged = reliefActive != reliefWasActive;
             // ENC relief takes a while to prepare, so start it as the view
             // tilts toward the relief threshold rather than once it crosses.
-            const bool reliefSoon = !display.inspecting() && view.tilt > chart::reliefTiltThreshold - 15.0;
+            const bool reliefSoon = !worldOverview && !display.inspecting() &&
+                                    view.tilt > chart::reliefTiltThreshold - 15.0;
             const bool tilesChanged = reliefSoon
                 ? relief->requestViewport(view, logical, loader.activity(), true, reliefSources)
                 : relief->requestViewport(view, logical, loader.activity(), true);
@@ -1200,7 +1202,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             }
             reliefWasActive = reliefActive;
         }
-        if (noaa && (reliefActive || display.inspecting())) {
+        if (noaa && (worldOverview || reliefActive || display.inspecting())) {
             noaa->suspend();
             if (official) renderer.clearRaster();
             rasterPending = false;
@@ -1244,6 +1246,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                                                                     chart::worldWidth);
         std::ostringstream label;
         label << "NOAA ENC Chartplotter | " << std::setprecision(3) << groundMeters << " m/px";
+        if (worldOverview) label << " | World coastline";
         if (display.inspecting()) {
             label << " | Layers ";
             auto separator = "";
@@ -1254,7 +1257,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             }
             if (display.layers == 0) label << "hidden";
         }
-        if (!reliefActive && !official && display.shows(chart::ChartLayer::soundings, display.soundingUnit) &&
+        if (!worldOverview && !reliefActive && !official &&
+            display.shows(chart::ChartLayer::soundings, display.soundingUnit) &&
             (display.inspecting() || display.soundingUnit != chart::SoundingUnit::metres)) {
             label << " | Soundings in " << soundingUnitLabel(display.soundingUnit);
         }
@@ -1311,7 +1315,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         const bool batchFrame = finished && !rasterPending && batchMode && (!reliefActive || reliefReady);
         const bool capturing = batchFrame && presented + 1 == targetFrames && !options.snapshot.empty();
         if (capturing) {
-            if (options.portrayal == Portrayal::noaa && !reliefActive && !official && !display.inspecting()) {
+            if (options.portrayal == Portrayal::noaa && !worldOverview && !reliefActive && !official &&
+                !display.inspecting()) {
                 throw std::runtime_error("Official NOAA portrayal is unavailable for the requested snapshot");
             }
             renderer.requestSnapshot();
