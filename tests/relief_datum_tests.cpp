@@ -138,6 +138,164 @@ void testIdentityAndSign() {
             "Local, missing and invalid VERDAT codes must be unknown datums of their own source");
 }
 
+void testDatumProviders(const std::filesystem::path& directory) {
+    using chart::DatumAvailability;
+    constexpr auto noaaAnswer = R"({"s_v_frame":"EGM1996","t_v_frame":"MLW","s_h_frame":"WGS84_G1674",
+        "t_h_frame":"WGS84_G1674","t_v_unit":"m","t_v_elevation":"height","t_z":1.25,"uncertainty":"0.04",
+        "epoch_in":"2010","epoch_out":"2011","modelVersion":"synthetic-1"})";
+    const auto makeGrid = [](std::string name, double uncertainty, std::string provider) {
+        const std::array<std::string, 1> surfaces{VerticalDatum::lat().id};
+        auto grid = separationGrid(name, {-76, 40, -72, 44}, 2, 2, surfaces,
+                                   [](std::size_t, double, double) { return -1.5; });
+        grid.surfaces[0].uncertainty.assign(4, static_cast<float>(uncertainty));
+        grid.provider = std::move(provider);
+        grid.license = "permitted-test-license";
+        grid.modelVersion = "2024.1";
+        grid.modelEpoch = "2001–2019";
+        grid.referenceEpoch = 2010;
+        return grid;
+    };
+    auto overlap = makeGrid("overlap", 0.03, "overlapping local grid");
+    overlap.horizontalFrame = "WGS84_G1674";
+    overlap.surfaces.front().datum = VerticalDatum::mlw();
+    auto local = std::make_shared<const chart::VerticalDatumModel>(std::vector{
+        makeGrid("alpha", 0.2, "coarse local grid"), makeGrid("beta", 0.03, "precise local grid"), std::move(overlap)});
+    unsigned sent{};
+    const auto online = std::make_shared<chart::VdatumSeparations>(directory, 2,
+        [&](const std::string& url, std::stop_token) -> std::string {
+            ++sent;
+            if (url.find("s_v_frame=NAVD88") != std::string::npos) {
+                require(url.find("t_v_frame=MLW") != std::string::npos &&
+                        url.find("s_h_frame=WGS84_G1674") != std::string::npos &&
+                        url.find("epoch_in=2010") != std::string::npos &&
+                        url.find("epoch_out=2010") != std::string::npos,
+                        "The overlapping fixture must serve the local request");
+                return R"({"s_v_frame":"NAVD88","t_v_frame":"MLW","s_h_frame":"WGS84_G1674","t_h_frame":"WGS84_G1674",
+                    "t_v_unit":"m","t_v_elevation":"height","t_z":1.4,"uncertainty":0.04,
+                    "epoch_in":"2010","epoch_out":"2010"})";
+            }
+            require(url.find("s_v_frame=EGM1996") != std::string::npos &&
+                    url.find("t_v_frame=MLW") != std::string::npos &&
+                    url.find("s_h_frame=WGS84_G1674") != std::string::npos &&
+                    url.find("epoch_in=2010") != std::string::npos &&
+                    url.find("epoch_out=2011") != std::string::npos,
+                    "NOAA must receive distinct requested datums, a specific frame and epochs");
+            return noaaAnswer;
+        });
+    const chart::VerticalDatumService service({online, local});
+    chart::DatumTransformRequest request{};
+    request.source = VerticalDatum::navd88();
+    request.destination = VerticalDatum::lat();
+    request.longitude = -74.2;
+    request.latitude = 42.1;
+    request.sourceEpoch = request.destinationEpoch = 2010;
+    request.maximumUncertainty = 0.05;
+    request.permitsLicense = [](std::string_view license) { return license == "permitted-test-license"; };
+    auto result = service.transform(request);
+    require(result.available() && result.provider == "precise local grid" && result.modelVersion == "2024.1" &&
+            result.modelEpoch == "2001–2019" && result.interpolation == chart::DatumInterpolation::bilinear &&
+            result.coverage && near(result.separation->meters, 1.5, 1e-6) && sent == 0,
+            "The local model must meet required uncertainty and report provenance");
+    request.sourceEpoch = 2011;
+    require(service.transform(request).availability == DatumAvailability::incompatibleEpoch && sent == 0,
+            "A local model must not claim verification at another reference epoch");
+    request.sourceEpoch = 2010;
+    request.permitsLicense = [](std::string_view) { return false; };
+    require(service.transform(request).availability == DatumAvailability::licenseRestricted,
+            "A source whose terms are not permitted must be rejected");
+    request.permitsLicense = {};
+    auto overlappingRequest = request;
+    overlappingRequest.destination = VerticalDatum::mlw();
+    overlappingRequest.horizontalFrame = "WGS84_G1674";
+    overlappingRequest.allowNetwork = true;
+    result = service.transform(overlappingRequest);
+    require(result.available() && result.provider == "overlapping local grid" && sent == 0,
+            "Service must prefer the local grid even when NOAA can answer the same request");
+    request.source = VerticalDatum::egm96();
+    request.destination = VerticalDatum::mlw();
+    request.horizontalFrame = "WGS84_G1674";
+    request.destinationEpoch = 2011;
+    request.allowNetwork = false;
+    require(service.transform(request).availability == DatumAvailability::offlineMiss && sent == 0,
+            "Offline transformation must never send a NOAA request");
+    request.allowNetwork = true;
+    result = service.transform(request);
+    require(result.available() && result.provider == "NOAA VDatum" && result.modelVersion == "synthetic-1" &&
+            result.sourceEpoch == 2010 && result.destinationEpoch == 2011 &&
+            near(result.separation->meters, 1.25, 1e-6) && sent == 1,
+            "The signed NOAA height at source zero is the exact point's shift");
+    chart::VdatumSeparations reopened(directory, 1, [&](const std::string&, std::stop_token) -> std::string {
+        throw std::runtime_error("Unexpected network request");
+    });
+    request.allowNetwork = false;
+    require(reopened.transform(request).available(), "Offline NOAA lookup must reuse the durable cached sample");
+    request.maximumUncertainty = 0.01;
+    require(reopened.transform(request).availability == DatumAvailability::accuracyUnavailable,
+            "A cached reply must still meet the current uncertainty requirement");
+
+    auto regional = request;
+    regional.longitude = -76;
+    regional.latitude = 38;
+    regional.allowNetwork = true;
+    regional.maximumUncertainty = 0.05;
+    require(online->transform(regional).available() && sent == 2, "Expected one applicable regional reply");
+    regional.allowNetwork = false;
+    regional.maximumUncertainty = 0.01;
+    const auto rejected = reopened.transform(regional);
+    require(rejected.availability == DatumAvailability::accuracyUnavailable &&
+            rejected.provenance.ends_with("#chesapeak_delaware"),
+            "A later cache miss must preserve an earlier regional accuracy rejection");
+
+    const auto blockedPath = directory / "blocked";
+    chart::VdatumSeparations blocked(blockedPath, 1, [&](const std::string&, std::stop_token) {
+        // The identity directory already exists after acquiring the request lock.
+        const auto identity = std::filesystem::directory_iterator(blockedPath)->path();
+        std::ofstream denied(identity / "points");
+        require(static_cast<bool>(denied), "Could not block the publication directory");
+        return std::string(noaaAnswer);
+    });
+    regional.allowNetwork = true;
+    regional.maximumUncertainty = 0.05;
+    const auto uncached = blocked.transform(regional);
+    require(uncached.available() && near(uncached.separation->meters, 1.25, 1e-6),
+            "A valid online conversion must survive a cache publication failure");
+
+    request.destination = VerticalDatum::lat();
+    require(reopened.transform(request).availability == DatumAvailability::unsupportedPair,
+            "The NOAA adapter must reject unadvertised tidal frames");
+    std::stop_source stop;
+    stop.request_stop();
+    request.stop = stop.get_token();
+    require(reopened.transform(request).availability == DatumAvailability::cancelled,
+            "A cancelled request must be reported before accessing a provider");
+
+    std::atomic<unsigned> mlwSamples{}, mslSamples{};
+    chart::VdatumSeparations tiles(directory, 2, [&](const std::string& url, std::stop_token) {
+        if (url.find("s_v_frame=MLW&") != std::string::npos) {
+            ++mlwSamples;
+            return std::string(R"({"t_z":"-1.3","uncertainty":"0.05"})");
+        }
+        if (url.find("s_v_frame=LMSL&") != std::string::npos) {
+            ++mslSamples;
+            return std::string(R"({"t_z":"-0.5","uncertainty":"0.05"})");
+        }
+        require(url.find("s_v_frame=EGM2008&") != std::string::npos, "A tile requested the wrong surface");
+        return std::string(R"({"t_z":"1","uncertainty":"0.03"})");
+    });
+    const auto tileLattice = [](const VerticalDatum& frame) {
+        return chart::vdatumLattice(13, -74.25, 42.125, -74.20, 42.15, frame);
+    };
+    for (const auto& [frame, expected] : std::array{std::pair{VerticalDatum::mlw(), 2.3},
+                                                   std::pair{VerticalDatum::msl(), 1.5}}) {
+        const auto model = tiles.fetch(tileLattice(frame), {});
+        const auto separation = model.separation(VerticalDatum::egm2008(), frame, -74.22, 42.14);
+        require(separation && near(separation->meters, expected, 1e-6) && !separation->continued,
+                "A tile must use the actual requested datum and its sign");
+    }
+    require(mlwSamples > 0 && mslSamples > 0 && !chart::VdatumSeparations::covers(tileLattice(VerticalDatum::lat())),
+            "A tile must request each supported frame separately and decline unsupported frames");
+}
+
 void testGridModel() {
     // Spatially varying zeros are interpolated bilinearly: exact for planes.
     const std::array<std::string, 2> surfaces{"EGM2008", "S57:12"};
@@ -663,13 +821,59 @@ void testLocalDatumGrids(const std::filesystem::path& directory) {
             "pivot":"NAVD88","units":"m","positive":"up","surfaces":[
             {"datum":"S57:12","file":"zeros.tif","uncertainty_m":0.12}]}]})";
     }
-    const auto model = chart::loadLocalDatumGrids(manifest);
+    auto resources = std::make_shared<chart::ResourceManager>(chart::ResourceBudgets{64 * 1024, 16 * 1024});
+    auto model = chart::loadLocalDatumGrids(manifest, resources);
     const auto shift = model->separation(VerticalDatum::navd88(), mllw(), -74.35, 40.65);
     require(shift && near(shift->meters, 1.25, 1e-6) && near(shift->uncertainty, 0.12, 1e-6),
             "Local zero grids must preserve the direction and uncertainty of the transformation");
     require(!model->separation(VerticalDatum::navd88(), mllw(), -74.1, 40.65) &&
             !model->separation(VerticalDatum::navd88(), lowestAstronomicalTide(), -74.35, 40.65),
             "Local grids must report missing regions and unsupported datums");
+    const auto loaded = resources->snapshot();
+    const auto datum = static_cast<std::size_t>(chart::ResourceKind::datum);
+    require(loaded.bytes[datum] >= 9 * (2 * sizeof(float) + 1) && loaded.bytes[datum] == loaded.peakBytes[datum] &&
+            loaded.temporaryBytes == 0 && loaded.peakTemporaryBytes > 0,
+            "Local grids must keep one retained charge and release their decode workspace");
+    model.reset();
+    require(resources->snapshot().cpuBytes == 0, "Destroying a datum model must release its sample charge");
+
+    {
+        const std::unique_ptr<GDALDataset, decltype(&GDALClose)> dataset(
+            driver->Create(rasterPath.c_str(), 128, 128, 1, GDT_Float32, nullptr), GDALClose);
+        OGRSpatialReference reference;
+        double transform[]{-74.5, 0.001, 0, 40.8, 0, -0.001};
+        require(dataset && reference.importFromEPSG(4326) == OGRERR_NONE &&
+                dataset->SetSpatialRef(&reference) == CE_None && dataset->SetGeoTransform(transform) == CE_None,
+                "Could not georeference the oversized zero surface");
+    }
+    auto limited = std::make_shared<chart::ResourceManager>(chart::ResourceBudgets{64 * 1024, 16 * 1024});
+    bool rejectedBeforeDecode = false;
+    try {
+        (void)chart::loadLocalDatumGrids(manifest, limited);
+    } catch (const chart::ResourcePressure&) {
+        const auto budget = limited->snapshot();
+        rejectedBeforeDecode = budget.peakTemporaryBytes == 0 && budget.cpuBytes == 0;
+    }
+    require(rejectedBeforeDecode, "Grid dimensions must reject an oversized sample allocation before decoding");
+}
+
+void testVdatumFetchLifetime(const std::filesystem::path& directory) {
+    const auto lattice = chart::vdatumLattice(13, -72.75, 41.25, -72.70, 41.30, false);
+    const auto epoch = std::chrono::system_clock::time_point(std::chrono::seconds(1'700'000'000));
+    std::atomic<int> sent{};
+    chart::VdatumCachePolicy policy;
+    policy.positiveLifetime = std::chrono::seconds(1);
+    policy.now = [&] { return epoch + std::chrono::seconds(2 * sent.load()); };
+    chart::VdatumSeparations separation(directory, 1, [&](const std::string&, std::stop_token) {
+        require(++sent <= 16, "A single lattice fetch repeatedly requested its own expired nodes");
+        return std::string(R"({"t_z":"1.2","uncertainty":"0.03"})");
+    }, policy);
+    const auto model = separation.fetch(lattice, {});
+    const auto shift = model.separation(VerticalDatum::egm2008(), VerticalDatum::navd88(), -72.73, 41.27);
+    require(shift && near(shift->meters, 1.2, 1e-6),
+            "All samples admitted to one lattice fetch must survive slow requests");
+    require(sent == 4, "A slow fetch must not re-request its samples (sent " + std::to_string(sent.load()) + ")");
+    require(!separation.stored(lattice), "Expired samples must be checked again on the next fetch");
 }
 
 void testConcurrentVdatum(const std::filesystem::path& directory) {
@@ -1450,11 +1654,13 @@ int main() {
         auto temporary = (std::filesystem::temp_directory_path() / "chart-relief-datum-test-XXXXXX").string();
         if (!mkdtemp(temporary.data())) throw std::runtime_error("Cannot create the relief datum test cache");
         cache = temporary;
-        const std::array<std::pair<const char*, std::function<void()>>, 20> tests{{
+        const std::array<std::pair<const char*, std::function<void()>>, 22> tests{{
             {"identity and sign", testIdentityAndSign},
             {"separation grids", testGridModel},
             {"offline local datum grids", [&] { testLocalDatumGrids(cache / "grids"); }},
+            {"datum provider selection and persistent point transformations", [&] { testDatumProviders(cache / "point-datums"); }},
             {"VDatum lattice", testVdatumLattice},
+            {"VDatum active fetch lifetime", [&] { testVdatumFetchLifetime(cache / "lattice-lifetime"); }},
             {"concurrent and multiresolution VDatum cache", [&] { testConcurrentVdatum(cache / "shared-vdatum"); }},
             {"VDatum answers, regions and records", [&] { testVdatumAnswers(cache / "vdatum"); }},
             {"constant separations", [&] { testConstantSeparations(cache); }},
