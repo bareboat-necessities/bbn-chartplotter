@@ -11,6 +11,7 @@
 #include <SDL.h>
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -421,6 +422,19 @@ void testDynamicOverlays(chart::Renderer& renderer, const chart::Chart& fixture,
     expect(resources.snapshot().gpuBytes > account.gpuBytes && renderer.visibilityReport().resourceLimitedOverlays == 0,
            "Overlay buffers should be charged to the managed GPU budget after pressure is released");
 
+    const auto resident = resources.snapshot();
+    auto cpuPressure = resources.tryReserve(ResourceKind::overlayGeometry,
+        resident.budget.cpuBytes - resident.budget.temporaryBytes - (resident.cpuBytes - resident.temporaryBytes),
+        Priority::criticalOverlay);
+    expect(cpuPressure.has_value(), "Fixture must be able to exhaust the CPU overlay budget");
+    const auto rejected = renderer.applyOverlayBatch({{{501, OverlaySymbol{position, 20}, style, critical}}, {}});
+    expect(rejected.rejected == std::vector<OverlayId>{501}, "Rejected overlay replacement must be reported");
+    snapshot(renderer, view);
+    hits = renderer.pickOverlays(coordinates.screenAtGeo(moved));
+    expect(!hits.empty() && hits.front().id == 501 && renderer.visibilityReport().rejectedOverlayUpdates == 1,
+           "The still-visible overlay must remain pickable after rejection");
+    cpuPressure.reset();
+
     snapshot(renderer, view);
     const auto rasterBytes = resources.snapshot();
     auto image = std::make_shared<OverlayImage>(OverlayImage{4, 4, std::vector<std::uint8_t>(64, 255)});
@@ -489,6 +503,32 @@ void testDynamicOverlays(chart::Renderer& renderer, const chart::Chart& fixture,
     renderer.setRelief({});
 }
 
+void testMultipartHighlightAtDateline(chart::Renderer& renderer) {
+    using namespace chart;
+    std::vector<std::uint8_t> wkb{1, 4, 0, 0, 0, 2, 0, 0, 0}; // MultiPoint, two members.
+    const auto appendCoordinate = [&](double value) {
+        const auto bits = std::bit_cast<std::uint64_t>(value);
+        for (unsigned shift = 0; shift < 64; shift += 8) wkb.push_back(static_cast<std::uint8_t>(bits >> shift));
+    };
+    for (const auto longitude : {179.995, -179.995}) {
+        wkb.insert(wkb.end(), {1, 1, 0, 0, 0}); // Point.
+        appendCoordinate(longitude);
+        appendCoordinate(0.0);
+    }
+    renderer.applyOverlayBatch({{{510, OverlayHighlight{std::move(wkb)}, {}, {}}}, {}});
+    const Point size{width, height};
+    for (const auto longitude : {179.999, -179.999}) {
+        const View view{mercator(longitude, 0), 4, 25, 65};
+        snapshot(renderer, view);
+        const ChartCoordinates coordinates(view, size, size);
+        for (const auto member : {179.995, -179.995}) {
+            const auto hits = renderer.pickOverlays(coordinates.screenAtGeo({member, 0}));
+            expect(!hits.empty() && hits.front().id == 510, "Both dateline highlight members must remain visible and pickable");
+        }
+    }
+    renderer.applyOverlayBatch({{}, {510}});
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -510,6 +550,7 @@ int main(int argc, char** argv) {
         testPaletteSwitch(renderer);
         testWorldOverview(renderer);
         testDynamicOverlays(renderer, fixture, *resources);
+        testMultipartHighlightAtDateline(renderer);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

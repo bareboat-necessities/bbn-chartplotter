@@ -1003,12 +1003,14 @@ void runOverlayBenchmark(chart::Renderer& renderer, const Options& options, char
     renderer.applyOverlayBatch(std::move(setup));
 
     const auto present = [&](View camera) {
-        SDL_Event event{};
-        while (SDL_PollEvent(&event)) {
-            if (event.type == SDL_QUIT || (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE)) return false;
+        for (;;) {
+            SDL_Event event{};
+            while (SDL_PollEvent(&event)) {
+                if (event.type == SDL_QUIT || (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE)) return false;
+            }
+            if (renderer.draw(camera)) return true;
+            SDL_Delay(10);
         }
-        while (!renderer.draw(camera)) SDL_Delay(10);
-        return true;
     };
     const auto frames = options.frames ? options.frames : 60;
     constexpr std::array phases{"ownship", "one_ais_target", "raster", "pan"};

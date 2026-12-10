@@ -37,7 +37,7 @@ public:
 
     explicit OverlayScene(std::shared_ptr<ResourceManager> resources = {}) : resources_(std::move(resources)) {}
 
-    void apply(OverlayBatch batch);
+    OverlayBatchResult apply(OverlayBatch batch);
     void project(const ChartCoordinates& coordinates, View view, Point size,
                  std::span<const Bounds> occupied, std::uint64_t terrainRevision,
                  const ElevationSampler& sampleElevation = {});
@@ -47,6 +47,7 @@ public:
     [[nodiscard]] std::span<const OverlayDraw> draws() const { return draws_; }
     [[nodiscard]] std::span<const Bounds> reservations() const { return reserved_; }
     [[nodiscard]] std::span<const OverlayId> resourceLimited() const { return resourceLimited_; }
+    [[nodiscard]] std::size_t rejectedUpdates() const { return rejected_.size(); }
     [[nodiscard]] bool projectionPending() const { return projectionPending_; }
     [[nodiscard]] std::uint64_t rebuiltMeshes() const { return rebuiltMeshes_; }
     [[nodiscard]] std::uint64_t rebuiltVertices() const { return rebuiltVertices_; }
@@ -57,8 +58,12 @@ private:
         std::vector<std::array<Point, 3>> triangles;
     };
     using Shape = std::variant<Point, std::vector<Point>, Polygon>;
+    struct Component {
+        Shape shape;
+        Bounds bounds;
+    };
     struct Geometry {
-        std::vector<Shape> shapes;
+        std::vector<Component> shapes;
         Bounds bounds;
         Point anchor;
         Point forward;
@@ -93,7 +98,8 @@ private:
     };
 
     [[nodiscard]] std::optional<Entry> prepare(DynamicOverlay overlay, const Entry* previous);
-    void rebuild(Entry& entry, const ChartCoordinates& coordinates, View view, const ElevationSampler& sampleElevation);
+    void rebuild(Entry& entry, const ChartCoordinates& coordinates, View view, Point size,
+                 const ElevationSampler& sampleElevation);
     void release(std::uint32_t first, std::uint32_t capacity);
     void allocate(Entry& entry, std::uint32_t vertices);
 

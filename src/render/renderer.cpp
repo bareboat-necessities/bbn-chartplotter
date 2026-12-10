@@ -534,7 +534,7 @@ public:
     void setAtlas(const SymbolAtlas& atlas);
     void setRaster(const Raster& raster);
     void clearRaster();
-    void applyOverlayBatch(OverlayBatch batch);
+    OverlayBatchResult applyOverlayBatch(OverlayBatch batch);
     [[nodiscard]] std::vector<OverlayHit> pickOverlays(Point point, double tolerance) const {
         auto hits = overlays_.pick(point, tolerance);
         if (!limitedOverlays_.empty()) {
@@ -1716,8 +1716,8 @@ void Renderer::Impl::clearRaster() {
     releaseCompletedTextures();
 }
 
-void Renderer::Impl::applyOverlayBatch(OverlayBatch batch) {
-    if (batch.upsert.empty() && batch.remove.empty()) return;
+OverlayBatchResult Renderer::Impl::applyOverlayBatch(OverlayBatch batch) {
+    if (batch.upsert.empty() && batch.remove.empty()) return {};
     const auto started = Clock::now();
     const auto limit = deviceProperties_.limits.maxImageDimension2D;
     for (const auto& overlay : batch.upsert) {
@@ -1726,7 +1726,7 @@ void Renderer::Impl::applyOverlayBatch(OverlayBatch batch) {
             throw std::invalid_argument("Overlay image exceeds the Vulkan device image size");
         }
     }
-    overlays_.apply(std::move(batch));
+    auto report = overlays_.apply(std::move(batch));
     overlayView_.reset();
     for (auto it = overlayTextures_.begin(); it != overlayTextures_.end();) {
         if (overlays_.containsImage(it->first)) {
@@ -1737,6 +1737,7 @@ void Renderer::Impl::applyOverlayBatch(OverlayBatch batch) {
         }
     }
     geometryActivity_.overlayUpdateMilliseconds += millis(Clock::now() - started);
+    return report;
 }
 
 void Renderer::Impl::setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes) {
@@ -1827,25 +1828,39 @@ void Renderer::Impl::prepareOverlays(Frame& frame) {
         return;
     }
     const auto bytes = static_cast<VkDeviceSize>(overlays_.vertexCapacity()) * sizeof(Vertex);
+    const auto allocate = [&](VkDeviceSize capacity, Priority priority = Priority::visibleChart) {
+        try {
+            createBuffer(frame.overlayVertices, capacity, BufferPurpose::overlay, priority);
+            frame.overlayMeshRevisions.clear();
+            return true;
+        } catch (const GpuBudgetExceeded&) {
+            return false;
+        }
+    };
     if (frame.overlayVertices.capacity < bytes) {
         constexpr VkDeviceSize chunk = 64 * 1024;
-        const auto capacity = ((bytes - 1) / chunk + 1) * chunk;
-        try {
-            createBuffer(frame.overlayVertices, capacity, BufferPurpose::overlay);
-            frame.overlayMeshRevisions.clear();
-        } catch (const GpuBudgetExceeded&) {}
+        allocate(((bytes - 1) / chunk + 1) * chunk);
     }
     const auto wasPacked = std::exchange(frame.packedOverlays, frame.overlayVertices.capacity < bytes);
     if (wasPacked || frame.packedOverlays) frame.overlayMeshRevisions.clear();
     if (frame.packedOverlays) {
         // Under pressure, use the space available in this frame for essential
         // overlays first. Keep the independent paint order when recording.
-        VkDeviceSize criticalBytes{};
-        for (const auto& draw : draws) if (draw.safetyCritical) criticalBytes += draw.vertices.size_bytes();
-        if (frame.overlayVertices.capacity < criticalBytes) {
-            try {
-                createBuffer(frame.overlayVertices, criticalBytes, BufferPurpose::overlay, Priority::criticalOverlay);
-            } catch (const GpuBudgetExceeded&) {}
+        VkDeviceSize criticalBytes{}, visibleBytes{};
+        for (const auto& draw : draws) {
+            visibleBytes += draw.vertices.size_bytes();
+            if (draw.safetyCritical) criticalBytes += draw.vertices.size_bytes();
+        }
+        const auto previous = frame.overlayVertices.capacity;
+        if (previous < visibleBytes && !allocate(visibleBytes)) {
+            // The frame fence has completed. Its old allocation is safe to
+            // release, and must not block admission for the replacement.
+            frame.overlayVertices.reset();
+            if (!allocate(visibleBytes) &&
+                !(criticalBytes && allocate(std::max(criticalBytes, previous), Priority::criticalOverlay)) &&
+                !(criticalBytes && allocate(criticalBytes, Priority::criticalOverlay)) && previous) {
+                allocate(previous, Priority::criticalOverlay);
+            }
         }
         frame.packedOverlayOffsets.clear();
         std::uint32_t used{};
@@ -2761,6 +2776,7 @@ bool Renderer::Impl::draw(View view) {
     prepareGeometry(frame);
     prepareOverlays(frame);
     visibilityReport_.resourceLimitedOverlays = limitedOverlays_.size();
+    visibilityReport_.rejectedOverlayUpdates = overlays_.rejectedUpdates();
     const auto geometryAt = Clock::now();
     check(vkResetCommandBuffer(frame.commands, 0), "Vulkan command buffer reset");
     auto begin = vkInfo<VkCommandBufferBeginInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO);
@@ -2865,7 +2881,9 @@ void Renderer::setRaster(const Raster& raster) { impl_->setRaster(raster); }
 
 void Renderer::clearRaster() { impl_->clearRaster(); }
 
-void Renderer::applyOverlayBatch(OverlayBatch batch) { impl_->applyOverlayBatch(std::move(batch)); }
+OverlayBatchResult Renderer::applyOverlayBatch(OverlayBatch batch) {
+    return impl_->applyOverlayBatch(std::move(batch));
+}
 
 std::vector<OverlayHit> Renderer::pickOverlays(Point logicalPixels, double tolerance) const {
     return impl_->pickOverlays(logicalPixels, tolerance);
