@@ -147,6 +147,15 @@ struct PreparationResult {
 
 using PreparationBatch = JobWindow<PreparationResult>;
 
+void observeLifecycle(InventoryStore& inventory, const InventoryGenerationKey& key,
+                      const InventoryObservation& state) {
+    try {
+        inventory.recordState(key, state);
+    } catch (const std::exception& failure) {
+        std::osyncstream(std::cerr) << key.identity << " lifecycle: " << failure.what() << '\n';
+    }
+}
+
 // A refresh downloads into <cell>.refresh beside the cached archive, under the
 // cell's lock. An interrupted transfer leaves its partial file there for the
 // next refresh to resume. An archive staged there is removed unless committed.
@@ -207,6 +216,7 @@ public:
           ahead_(ahead), limit_(std::min(ahead_, cells.size())), results_(offline_ ? 0 : cells.size()) {
         fs::create_directories(directory_);
         if (offline_) return;
+        inventory_.emplace(sources.cacheDirectory / "chart-inventory.sqlite");
         const auto count = std::min<std::size_t>(std::max(1u, sources.downloadJobs), cells.size());
         workers_.reserve(count);
         for (std::size_t i = 0; i < count; ++i) {
@@ -267,6 +277,9 @@ private:
             }
             const auto& cell = cells_[index];
             const auto saved = directory_ / (cell + ".zip");
+            const InventoryGenerationKey attempt{"installed", cell, {}};
+            const auto observe = [&](InventoryObservation state) { observeLifecycle(*inventory_, attempt, state); };
+            bool startedTransfer = false;
             try {
                 // Leaving the view stops this cell's transfer as well as the
                 // batch's. A stopped transfer resumes from its partial file.
@@ -284,8 +297,14 @@ private:
                     transfer = std::move(*charge);
                 }
                 const bool existed = fs::is_regular_file(saved);
-                if (existed && (replace || (refresh && policy_.manualSince == RefreshTime{}) ||
-                                readRefreshStatus(saved).due(policy_, refreshNow()))) {
+                const bool refreshDue = existed && (replace || (refresh && policy_.manualSince == RefreshTime{}) ||
+                                                    readRefreshStatus(saved).due(policy_, refreshNow()));
+                if (refreshDue || !existed) {
+                    observe({SourceAvailability::pending});
+                    observe({SourceAvailability::downloading});
+                    startedTransfer = true;
+                }
+                if (refreshDue) {
                     result.checked = true;
                     result.staged = std::make_shared<StagedNoaaCell>(directory_, cell, std::move(lock), cellToken,
                                                                      !replace);
@@ -294,7 +313,24 @@ private:
                     result.checked = !existed;
                     downloadNoaaCell(cell, directory_, false, cellToken);
                 }
+                if (startedTransfer) {
+                    const auto path = result.staged ? result.staged->archive : saved;
+                    std::error_code error;
+                    const auto bytes = fs::file_size(path, error);
+                    observe({SourceAvailability::local, {}, {}, fs::path("noaa") / (cell + ".zip"), error ? 0 : bytes});
+                    const bool changed = result.staged && result.staged->archive != saved;
+                    observe({changed ? SourceFreshness::updateAvailable : SourceFreshness::current});
+                }
             } catch (const std::exception& failure) {
+                if (startedTransfer) {
+                    const bool cancelled = token.stop_requested() || (skip_ && skip_->cancelled(cell));
+                    std::error_code error;
+                    observe({fs::is_regular_file(saved, error) ? SourceAvailability::local : SourceAvailability::failed,
+                             {}, failure.what()});
+                    const auto retry = cancelled ? 0 : (refreshNow() + policy_.retryAfter).time_since_epoch().count();
+                    observe({cancelled ? SourceFreshness::cancelled : SourceFreshness::failed,
+                             {}, failure.what(), {}, 0, retry});
+                }
                 std::error_code ignored;
                 if (result.checked && !token.stop_requested() && (!skip_ || !skip_->cancelled(cell))) {
                     noteRefresh(saved, failure.what());
@@ -330,6 +366,7 @@ private:
     std::condition_variable_any changed_;
     std::deque<std::size_t> retries_;
     std::vector<std::optional<DownloadResult>> results_;
+    std::optional<InventoryStore> inventory_;
     std::vector<std::jthread> workers_;
 };
 
@@ -755,6 +792,21 @@ InventoryRevision preparedRevision(ChartProvider provider, std::string identity,
     revision.elevationUnits = metadata.elevationUnits;
     const auto* issue = featureAttribute(metadata.sourceAttributes, "DSID_ISDT");
     if (issue) revision.issueDate = attributeText(*issue);
+    if (const auto* update = featureAttribute(metadata.sourceAttributes, "DSID_UADT")) {
+        revision.updateDate = attributeText(*update);
+    }
+    // Keep a bounded source-quality summary. Spatial quality records remain
+    // in the normalized feature index and retain their own geometry.
+    for (const auto& feature : dataset.features) {
+        if (revision.qualitySummary.size() >= 1024) break;
+        if (feature.kind != RecordKind::feature ||
+            (feature.sourceType != "M_QUAL" && feature.type != "QualityOfBathymetricData")) continue;
+        const auto* quality = featureAttribute(feature.sourceAttributes, "CATZOC");
+        if (!quality) quality = featureAttribute(feature.attributes, "categoryOfZoneOfConfidenceInData");
+        if (!quality) continue;
+        if (!revision.qualitySummary.empty()) revision.qualitySummary += ';';
+        revision.qualitySummary += feature.sourceId + '=' + attributeText(*quality);
+    }
     std::error_code error;
     const auto bytes = fs::file_size(source, error);
     if (!error) revision.sourceBytes = bytes;
@@ -964,94 +1016,131 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                                       bool warmOnly = false, bool preserveActive = false) {
     // NOAA's stable cell ID is its inventory identity, while ZIP member paths
     // stay private to the source manifest.
-    const auto featureMember = provider == ChartProvider::noaa ? std::string{} : member;
-    auto generation = std::make_shared<DatasetGeneration>(compiler.cacheDirectory(),
-        DatasetVersionRef{origin.string(), featureMember, key}, compiler.featureDatabase(), stop);
-    auto files = encSourceFiles({input, archiveIndex, key});
-    if (files.empty()) throw std::runtime_error("Missing chart inputs for " + origin.string());
-    const auto source = stageGenerationInputs(compiler, *generation, input, files, stop);
-    const auto base = member.empty() ? source : fs::path("/vsizip/{" + source.string() + '}') / member;
-    const auto configuration = compiler.meshes().lexically_relative(compiler.cacheDirectory() / "meshes");
-    const auto prepared = generation->bundle() / "prepared" / configuration;
-    const auto selector = fingerprint({}, stop, member);
-    const ChartIndex index{compiler, origin.string(), featureMember, key};
-    const auto needsIndex = index.needed();
+    const InventoryGenerationKey lifecycle{"installed", identity, key};
     const auto needsPublication = !installed || installed->cell.fingerprint != key ||
                                   installed->generationManifest.empty();
-    const auto requiredMesh = prepared / (selector + ".mesh");
-    const auto mesh = needsPublication || fs::is_regular_file(requiredMesh) ? requiredMesh :
-        compiler.meshes() / (key + '-' + selector + ".mesh");
-    fs::create_directories(mesh.parent_path());
-    const CacheLock meshLock(mesh.string() + ".lock", stop);
-    if (warmOnly && !needsIndex && !needsPublication && fs::is_regular_file(mesh)) return std::nullopt;
-    auto work = compiler.reservePreparation(base, mesh, stop);
-    auto cached = compiler.read(mesh);
-    std::optional<ChartDataset> dataset;
-    std::optional<TemporaryDirectory> driverStaging;
-    auto driverPath = base;
-    if (!cached || needsIndex || needsPublication) {
-        const auto updates = updateFiles(base);
-        if (!needsPublication && (updates.empty() || updates.front() == 1)) {
-            dataset = index.read();
-        }
-        if (!dataset) {
-            try {
-                dataset = readGenerationDataset(base, updates, stop);
-            } catch (const std::exception&) {
-                checkStop(stop);
-                if (updates.empty() || updates.front() == 1 || isS101Cell(base)) throw;
-                driverStaging.emplace(generation->bundle());
-                driverPath = reissuedDriverPath(base, updates, driverStaging->path(), stop);
-                dataset = readGenerationDataset(driverPath, updates, stop);
-            }
-        }
-        if (installed && installed->cell.fingerprint != key && olderEdition(dataset->metadata, *installed)) {
-            throw std::runtime_error("Superseded ENC edition or update for " + origin.string());
-        }
+    const auto configuration = compiler.meshes().lexically_relative(compiler.cacheDirectory() / "meshes");
+    const auto configName = configuration.generic_string();
+    const auto observe = [&](InventoryObservation state) { observeLifecycle(compiler.inventory(), lifecycle, state); };
+    bool publishing = needsPublication && !preserveActive;
+    bool ingesting = false;
+    bool portraying = false;
+    try {
+        const auto featureMember = provider == ChartProvider::noaa ? std::string{} : member;
+        auto generation = std::make_shared<DatasetGeneration>(compiler.cacheDirectory(),
+            DatasetVersionRef{origin.string(), featureMember, key}, compiler.featureDatabase(), stop);
+        if (publishing) observe({ActivationState::staged});
+        auto files = encSourceFiles({input, archiveIndex, key});
+        if (files.empty()) throw std::runtime_error("Missing chart inputs for " + origin.string());
+        const auto source = stageGenerationInputs(compiler, *generation, input, files, stop);
+        if (publishing) observe({SourceAvailability::local});
+        const auto base = member.empty() ? source : fs::path("/vsizip/{" + source.string() + '}') / member;
+        const auto prepared = generation->bundle() / "prepared" / configuration;
+        const auto selector = fingerprint({}, stop, member);
+        const ChartIndex index{compiler, origin.string(), featureMember, key};
+        const auto needsIndex = index.needed();
+        const auto requiredMesh = prepared / (selector + ".mesh");
+        const auto mesh = needsPublication || fs::is_regular_file(requiredMesh) ? requiredMesh :
+            compiler.meshes() / (key + '-' + selector + ".mesh");
+        fs::create_directories(mesh.parent_path());
+        const CacheLock meshLock(mesh.string() + ".lock", stop);
+        if (warmOnly && !needsIndex && !needsPublication && fs::is_regular_file(mesh)) return std::nullopt;
         if (needsIndex) {
-            const auto database = generation->featureDatabase().string();
-            const auto ledger = generation->bundle() / "feature-stores" / fingerprint({}, stop, database);
-            if (!fs::is_regular_file(ledger)) {
-                publishFile(ledger, {std::span(reinterpret_cast<const std::uint8_t*>(database.data()), database.size())});
-                syncGenerationArtifact(ledger, compiler.cacheDirectory());
+            observe({IngestionState::queued});
+            ingesting = true;
+        }
+        auto work = compiler.reservePreparation(base, mesh, stop);
+        if (ingesting) observe({IngestionState::running});
+        auto cached = compiler.read(mesh);
+        std::optional<ChartDataset> dataset;
+        std::optional<TemporaryDirectory> driverStaging;
+        auto driverPath = base;
+        if (!cached || needsIndex || needsPublication) {
+            const auto updates = updateFiles(base);
+            if (!needsPublication && (updates.empty() || updates.front() == 1)) {
+                dataset = index.read();
             }
-            index.write(*dataset, stop);
+            if (!dataset) {
+                try {
+                    dataset = readGenerationDataset(base, updates, stop);
+                } catch (const std::exception&) {
+                    checkStop(stop);
+                    if (updates.empty() || updates.front() == 1 || isS101Cell(base)) throw;
+                    driverStaging.emplace(generation->bundle());
+                    driverPath = reissuedDriverPath(base, updates, driverStaging->path(), stop);
+                    dataset = readGenerationDataset(driverPath, updates, stop);
+                }
+            }
+            if (installed && installed->cell.fingerprint != key && olderEdition(dataset->metadata, *installed)) {
+                observe({SourceFreshness::superseded});
+                throw std::runtime_error("Superseded ENC edition or update for " + origin.string());
+            }
+            if (needsIndex) {
+                const auto database = generation->featureDatabase().string();
+                const auto ledger = generation->bundle() / "feature-stores" / fingerprint({}, stop, database);
+                if (!fs::is_regular_file(ledger)) {
+                    publishFile(ledger, {std::span(reinterpret_cast<const std::uint8_t*>(database.data()), database.size())});
+                    syncGenerationArtifact(ledger, compiler.cacheDirectory());
+                }
+                index.write(*dataset, stop);
+            }
         }
-    }
-    if ((needsIndex || needsPublication) && !generation->featureDatabase().empty()) {
-        // A retried publication can reuse a committed index whose previous
-        // filesystem sync did not finish.
-        syncGenerationArtifact(generation->featureDatabase(), generation->featureDatabase().parent_path());
-    }
+        if ((needsIndex || needsPublication) && !generation->featureDatabase().empty()) {
+            // A retried publication can reuse a committed index whose previous
+            // filesystem sync did not finish.
+            syncGenerationArtifact(generation->featureDatabase(), generation->featureDatabase().parent_path());
+            observe({IngestionState::indexed});
+            ingesting = false;
+        }
 
-    auto result = cached ? std::move(*cached) : compiler.compile(driverPath, stop, &*dataset);
-    if (!cached) {
-        writeCache(mesh, result);
-    }
-    const auto update = dataset ? updateNumber(dataset->metadata.update) : updateNumber(installed->cell.update);
-    result.encSource = {source, archiveIndex, key, update};
-    result.generation = generation;
-    compiler.display(result);
-    work.reset();
-    if (!warmOnly) compiler.retain(result);
-    checkStop(stop);
-    if (needsPublication && !preserveActive) {
-        if (fingerprint(encSourceFiles({input, archiveIndex, key}), stop, {}, compiler.cacheDirectory()) != key) {
-            throw std::runtime_error("ENC source changed during preprocessing: " + origin.string());
+        if (!cached) {
+            observe({PortrayalState::queued, configName});
+            observe({PortrayalState::preparing, configName});
+            portraying = true;
         }
-        syncGenerationArtifact(mesh, compiler.cacheDirectory());
-        auto revision = preparedRevision(provider, std::move(identity), input, featureMember, key, *dataset,
-                                         result, archiveIndex);
-        revision.cell.source = origin;
-        const auto manifest = prepared / (selector + ".manifest");
-        writeGenerationManifest(manifest, *generation, source, mesh, member, compiler.cacheDirectory());
-        revision.generationManifest = manifest.lexically_relative(compiler.cacheDirectory());
-        if (!compiler.inventory().activateGeneration(revision, installed ? installed->publication : 0, stop)) {
-            throw std::runtime_error("A newer chart generation superseded " + origin.string());
+        auto result = cached ? std::move(*cached) : compiler.compile(driverPath, stop, &*dataset);
+        if (!cached) writeCache(mesh, result);
+        if (!cached || publishing) {
+            std::error_code error;
+            const auto bytes = fs::file_size(mesh, error);
+            observe({PortrayalState::prepared, configName, {}, mesh.lexically_relative(compiler.cacheDirectory()),
+                     error ? 0 : bytes});
+            portraying = false;
         }
+        const auto update = dataset ? updateNumber(dataset->metadata.update) : updateNumber(installed->cell.update);
+        result.encSource = {source, archiveIndex, key, update};
+        result.generation = generation;
+        compiler.display(result);
+        work.reset();
+        if (!warmOnly) compiler.retain(result);
+        checkStop(stop);
+        if (needsPublication && !preserveActive) {
+            if (fingerprint(encSourceFiles({input, archiveIndex, key}), stop, {}, compiler.cacheDirectory()) != key) {
+                throw std::runtime_error("ENC source changed during preprocessing: " + origin.string());
+            }
+            syncGenerationArtifact(mesh, compiler.cacheDirectory());
+            auto revision = preparedRevision(provider, std::move(identity), input, featureMember, key, *dataset,
+                                             result, archiveIndex);
+            revision.cell.source = origin;
+            const auto manifest = prepared / (selector + ".manifest");
+            writeGenerationManifest(manifest, *generation, source, mesh, member, compiler.cacheDirectory());
+            revision.generationManifest = manifest.lexically_relative(compiler.cacheDirectory());
+            observe({ActivationState::validated, {}, {}, revision.generationManifest});
+            if (!compiler.inventory().activateGeneration(revision, installed ? installed->publication : 0, stop)) {
+                throw std::runtime_error("A newer chart generation superseded " + origin.string());
+            }
+            publishing = false;
+        }
+        if (warmOnly) return std::nullopt;
+        return result;
+    } catch (const std::exception& failure) {
+        if (ingesting) observe({stop.stop_requested() ? IngestionState::cancelled : IngestionState::failed,
+                                {}, failure.what()});
+        if (portraying) observe({stop.stop_requested() ? PortrayalState::invalidated : PortrayalState::failed,
+                                 configName, failure.what()});
+        if (publishing) observe({ActivationState::failed, {}, failure.what()});
+        throw;
     }
-    if (warmOnly) return std::nullopt;
-    return result;
 }
 
 std::optional<Chart> loadPublished(const ChartCompiler& compiler, const InventoryRevision& revision,
@@ -1078,11 +1167,23 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
         return loadPublished(compiler, *installed, stop, warmOnly);
     }
     const auto input = refresh ? staged->archive : saved;
-    if (!fs::is_regular_file(input)) throw std::runtime_error("No cached NOAA cell to prepare for " + cell);
+    if (!fs::is_regular_file(input)) {
+        observeLifecycle(compiler.inventory(), {"installed", cell, {}}, {SourceAvailability::missing});
+        throw std::runtime_error("No cached NOAA cell to prepare for " + cell);
+    }
     const auto key = fingerprint({input}, stop, {}, compiler.cacheDirectory());
-    const auto paths = listEncArchiveCells(input, stop);
+    std::vector<fs::path> paths;
+    try {
+        paths = listEncArchiveCells(input, stop);
+        if (std::ranges::none_of(paths, [&](const fs::path& path) { return path.stem() == cell; })) {
+            throw std::runtime_error("NOAA archive did not contain " + cell + ".000");
+        }
+    } catch (const std::exception& error) {
+        if (!stop.stop_requested()) observeLifecycle(compiler.inventory(), {"installed", cell, key},
+                                                     {SourceAvailability::corrupt, {}, error.what()});
+        throw;
+    }
     const auto base = std::ranges::find_if(paths, [&](const fs::path& path) { return path.stem() == cell; });
-    if (base == paths.end()) throw std::runtime_error("NOAA archive did not contain " + cell + ".000");
     const auto archive = fs::path("/vsizip/{" + fs::absolute(input).lexically_normal().string() + '}');
     const auto member = base->lexically_relative(archive).generic_string();
     auto result = prepareGeneration(compiler, ChartProvider::noaa, cell, saved, input, member, {}, key,
@@ -1094,6 +1195,8 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
         try {
             commitNoaaCell(staged->archive, saved);
             renamedSource(staged->archive, saved, key, sources.cacheDirectory);
+            observeLifecycle(compiler.inventory(), {"installed", cell, {}}, {SourceFreshness::current});
+            observeLifecycle(compiler.inventory(), {"installed", cell, key}, {SourceFreshness::current});
         } catch (const std::exception& error) {
             refreshFailure = "Chart activated, but the NOAA download alias could not be updated: " +
                 std::string(error.what());
@@ -1305,10 +1408,26 @@ void prepareNoaa(WorkerPool& pool, const ChartSources& sources, const std::vecto
                 }
                 auto chart = loadNoaa(sources, compiler, cell, token, download.refreshFailure,
                                       download.staged.get(), warmOnly);
-                if (download.checked && !token.stop_requested()) noteRefresh(saved, download.refreshFailure);
+                if (download.checked && !token.stop_requested()) {
+                    noteRefresh(saved, download.refreshFailure);
+                    if (!download.refreshFailure.empty()) {
+                        observeLifecycle(compiler.inventory(), {"installed", cell, {}},
+                                         {SourceFreshness::failed, {}, download.refreshFailure});
+                    } else if (chart && chart->generation) {
+                        observeLifecycle(compiler.inventory(), {"installed", cell, chart->generation->version().fingerprint},
+                                         {SourceFreshness::current});
+                    }
+                }
                 return PreparationResult{.chart = std::move(chart), .warmed = warmOnly,
                                          .refreshFailure = std::move(download.refreshFailure)};
             } catch (const std::exception& failure) {
+                if (download.checked) {
+                    const bool cancelled = token.stop_requested();
+                    const auto retry = cancelled ? 0 : (refreshNow() + sources.cellRefresh.retryAfter).time_since_epoch().count();
+                    observeLifecycle(compiler.inventory(), {"installed", cell, {}},
+                                     {cancelled ? SourceFreshness::cancelled : SourceFreshness::failed,
+                                      {}, failure.what(), {}, 0, retry});
+                }
                 if (token.stop_requested()) {
                     if (!stop.stop_requested()) return PreparationResult{};
                     throw;

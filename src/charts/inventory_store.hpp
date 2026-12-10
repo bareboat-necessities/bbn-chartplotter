@@ -6,13 +6,45 @@
 
 #include "charts/chart_inventory.hpp"
 #include "charts/geographic_coverage.hpp"
+#include "enc/feature_model.hpp"
 
 #include <memory>
+#include <variant>
 
 namespace chart {
 
 enum class InventoryStatus { advertised, prepared, stale, unavailable, withdrawn };
 enum class CoverageQuality { extent, providerPolygon, cellPolygon };
+
+enum class SourceAvailability { advertised, pending, downloading, local, missing, corrupt, failed };
+enum class SourceFreshness { unchecked, current, updateAvailable, outdated, failed, cancelled, superseded };
+enum class IngestionState { notStarted, queued, running, indexed, failed, cancelled };
+enum class PortrayalState { notPrepared, queued, preparing, partial, prepared, failed, invalidated };
+enum class ReliefState { notRequested, pending, partial, prepared, unsupportedDatum, missingSources, failed, invalidated };
+enum class ActivationState { staged, validated, active, retired, failed, collectible };
+enum class AccessState { unrestricted, restricted, authorizationRequired, authorized, expired, unavailable };
+
+using LifecycleState = std::variant<SourceAvailability, SourceFreshness, IngestionState, PortrayalState,
+                                    ReliefState, ActivationState, AccessState>;
+
+[[nodiscard]] std::string_view lifecycleDimension(const LifecycleState& state);
+[[nodiscard]] std::string_view lifecycleStateName(const LifecycleState& state);
+
+struct InventoryGenerationKey {
+    std::string collection;
+    std::string identity;
+    std::string fingerprint; // Empty for a transfer whose version is unknown.
+};
+
+struct InventoryObservation {
+    LifecycleState state;
+    std::string configuration{}; // Required for portrayal, optional for relief.
+    std::string detail{};
+    std::filesystem::path artifact{}; // Relative to the cache directory.
+    std::uint64_t bytes{};
+    std::int64_t retryAfter{}; // Unix seconds, or zero when no retry is scheduled.
+    std::int64_t changed{}; // Unix seconds, assigned by the store.
+};
 
 struct InventoryRevision {
     std::string identity;
@@ -20,6 +52,8 @@ struct InventoryRevision {
     std::vector<CoveragePolygon> polygons;
     std::string producer;
     std::string issueDate;
+    std::string updateDate;
+    std::string qualitySummary;
     std::string statusDetail;
     std::string providerFingerprint;
     std::string standard;
@@ -34,6 +68,14 @@ struct InventoryRevision {
     // Relative to the cache root. A legacy revision has no durable manifest.
     std::filesystem::path generationManifest;
     std::int64_t publication{};
+};
+
+struct InventoryLifecycle {
+    InventoryGenerationKey key;
+    std::optional<InventoryRevision> revision;
+    std::vector<InventoryObservation> observations;
+    std::int64_t lastAccess{};
+    bool withdrawn{};
 };
 
 class InventoryStore {
@@ -59,6 +101,14 @@ public:
     [[nodiscard]] bool generationProtected(std::string_view fingerprint) const;
     [[nodiscard]] bool rollback(std::string_view collection, std::string_view identity,
                                 std::string_view failedFingerprint);
+    // Transient tasks hold the existing download or generation lease while
+    // publishing observations. Active and retired status follow the head.
+    void recordState(const InventoryGenerationKey& key, const InventoryObservation& observation);
+    void recordRelief(const DatasetVersionRef& version, const InventoryObservation& observation);
+    [[nodiscard]] std::vector<InventoryLifecycle> lifecycle(std::string_view collection = {},
+        std::string_view identity = {}, std::size_t limit = 100) const;
+    // The caller must hold the exclusive artifact lease through collection.
+    void forgetGenerationObservations(std::string_view fingerprint);
 
 private:
     struct Impl;

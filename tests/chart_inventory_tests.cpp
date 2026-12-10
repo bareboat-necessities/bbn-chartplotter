@@ -14,6 +14,8 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <sys/wait.h>
+#include <unistd.h>
 
 namespace {
 
@@ -200,6 +202,124 @@ void testArtifactPath(const std::filesystem::path& root) {
     expect(rejected, "A generation artifact must not escape its cache root");
 }
 
+bool has(const InventoryLifecycle& result, const LifecycleState& state, std::string_view configuration = {}) {
+    return std::ranges::any_of(result.observations, [&](const auto& item) {
+        return item.state == state && item.configuration == configuration;
+    });
+}
+
+void testLifecycle(const std::filesystem::path& root) {
+    const auto database = root / "lifecycle.sqlite";
+    InventoryStore store(database);
+    InventoryRevision initial;
+    initial.identity = initial.cell.cell = "US5LIFE";
+    initial.cell.provider = ChartProvider::noaa;
+    initial.cell.source = root / "source.zip";
+    initial.cell.fingerprint.assign(64, 'a');
+    initial.cell.edition = "1";
+    initial.status = InventoryStatus::prepared;
+    initial.generationManifest = "generation/manifest";
+    initial.updateDate = "20260401";
+    initial.qualitySummary = "ENC001=2";
+    const InventoryGenerationKey first{"installed", initial.identity, initial.cell.fingerprint};
+    store.recordState(first, {ActivationState::staged});
+    store.recordState(first, {IngestionState::queued});
+    store.recordState(first, {IngestionState::running});
+    store.recordState(first, {IngestionState::indexed});
+    store.recordState(first, {PortrayalState::queued, "day"});
+    store.recordState(first, {PortrayalState::preparing, "day"});
+    std::ofstream(root / "day.mesh").put('\n');
+    store.recordState(first, {PortrayalState::prepared, "day", {}, "day.mesh", 1});
+    store.recordState(first, {PortrayalState::queued, "night"});
+    store.recordState(first, {PortrayalState::failed, "night", "Source color table missing"});
+    store.recordState(first, {AccessState::authorizationRequired});
+    store.recordState(first, {AccessState::authorized});
+    try {
+        store.recordState(first, {IngestionState::running});
+        throw std::logic_error("A completed ingestion cannot go straight back to running");
+    } catch (const std::invalid_argument&) {
+    }
+    try {
+        static_cast<void>(store.activateGeneration(initial, 0));
+        throw std::runtime_error("A merely staged chart must not activate");
+    } catch (const std::logic_error&) {
+    }
+    store.recordState(first, {ActivationState::validated});
+    expect(store.activateGeneration(initial, 0), "Activate a validated lifecycle generation");
+    const auto publication = store.active(first.collection, first.identity)->publication;
+    const DatasetVersionRef version{initial.cell.source.string(), {}, first.fingerprint};
+    store.recordRelief(version, {ReliefState::pending, "tile"});
+    store.recordRelief(version, {ReliefState::partial, "tile"});
+    auto status = store.lifecycle(first.collection, first.identity);
+    expect(status.size() == 1 && status.front().revision->updateDate == initial.updateDate &&
+        status.front().revision->qualitySummary == initial.qualitySummary && has(status.front(), ActivationState::active) &&
+        has(status.front(), IngestionState::indexed) && has(status.front(), PortrayalState::prepared, "day") &&
+        has(status.front(), PortrayalState::failed, "night") && has(status.front(), ReliefState::partial, "tile") &&
+        has(status.front(), AccessState::authorized), "Independent states and portrayal variants survive publication");
+    std::filesystem::remove(root / "day.mesh");
+    expect(has(store.lifecycle(first.collection, first.identity).front(), PortrayalState::invalidated, "day"),
+           "A pruned portrayal must no longer appear prepared");
+
+    auto withdrawn = initial;
+    withdrawn.status = InventoryStatus::withdrawn;
+    withdrawn.cell.fingerprint = "provider-notice";
+    store.replaceCatalogue("provider", withdrawn.cell.fingerprint, std::array{withdrawn});
+    expect(store.lifecycle("provider", first.identity).front().withdrawn &&
+           store.lifecycle(first.collection, first.identity).front().withdrawn &&
+           store.active(first.collection, first.identity)->publication == publication,
+           "A provider withdrawal leaves the installed version intact");
+
+    auto replacement = initial;
+    replacement.cell.fingerprint.assign(64, 'b');
+    replacement.cell.edition = "2";
+    const InventoryGenerationKey second{first.collection, first.identity, replacement.cell.fingerprint};
+    store.recordState(second, {ActivationState::staged});
+    store.recordState(second, {ActivationState::validated});
+    expect(!store.activateGeneration(replacement, 0), "Reject a stale writer");
+    expect(store.activateGeneration(replacement, publication), "Publish the replacement version");
+    status = store.lifecycle(first.collection, first.identity);
+    expect(status.size() == 2 && has(status.front(), ActivationState::retired) &&
+           has(status.back(), ActivationState::active), "Publication must retire the old version atomically");
+    expect(store.rollback(first.collection, first.identity, second.fingerprint), "Restore the previous publication");
+    status = store.lifecycle(first.collection, first.identity);
+    expect(has(status.front(), ActivationState::active) && has(status.back(), ActivationState::failed),
+           "Rollback must restore the old status and mark the failed publication");
+
+    const auto child = ::fork();
+    if (child == 0) {
+        try {
+            InventoryStore interrupted(database);
+            interrupted.recordState(second, {ActivationState::staged});
+            interrupted.recordState(second, {IngestionState::queued});
+            interrupted.recordState(second, {IngestionState::running});
+            ::_exit(0);
+        } catch (...) {
+            ::_exit(1);
+        }
+    }
+    int exitStatus{};
+    expect(child > 0 && ::waitpid(child, &exitStatus, 0) == child && WIFEXITED(exitStatus) && WEXITSTATUS(exitStatus) == 0,
+           "Simulate interruption before chart publication");
+    status = store.lifecycle(first.collection, first.identity);
+    expect(has(status.front(), ActivationState::active) && has(status.back(), ActivationState::failed) &&
+           has(status.back(), IngestionState::cancelled), "Recover abandoned work without changing the active chart");
+    {
+        const DatasetGeneration held(root, {version.source, {}, second.fingerprint}, {});
+        expect(has(store.lifecycle(second.collection, second.identity).back(), ActivationState::failed),
+               "An abandoned generation may still have readers");
+    }
+    expect(has(store.lifecycle(second.collection, second.identity).back(), ActivationState::collectible),
+           "Only an unreferenced, unleased generation is collectible");
+    store.recordState(second, {IngestionState::queued});
+    store.recordState(second, {IngestionState::running});
+    store.recordState(second, {IngestionState::indexed});
+    store.forgetGenerationObservations(first.fingerprint);
+    store.forgetGenerationObservations(second.fingerprint);
+    status = store.lifecycle(first.collection, first.identity);
+    expect(status.size() == 1 && has(status.front(), IngestionState::indexed),
+           "Collection must retain the active generation's observations");
+}
+
 } // namespace
 
 int main() {
@@ -213,6 +333,7 @@ int main() {
         testOfflineManifest(std::filesystem::path(directory) / "offline");
         testArtifactPath(directory);
         testFreshness(directory);
+        testLifecycle(directory);
     } catch (const std::exception& failure) {
         std::cerr << failure.what() << '\n';
         status = 1;
