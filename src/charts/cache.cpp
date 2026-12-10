@@ -15,7 +15,6 @@
 #include <array>
 #include <bit>
 #include <cstdlib>
-#include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <locale>
@@ -30,7 +29,7 @@ namespace {
 namespace fs = std::filesystem;
 
 // Advance the little-endian format signature whenever this layout changes.
-constexpr std::array<char, 8> cacheMagic{'E', 'N', 'C', 'M', 'E', 'S', 'H', '6'};
+constexpr std::array<char, 8> pageMagic{'E', 'N', 'C', 'P', 'A', 'G', 'E', '6'};
 constexpr std::size_t maxCacheBytes = 512ULL * 1024 * 1024;
 constexpr std::size_t maxNameBytes = 1024;
 constexpr std::size_t maxTiles = 250'000;
@@ -174,6 +173,12 @@ struct TileHeader {
 };
 static_assert(sizeof(TileHeader) == 80);
 
+struct PageEntry {
+    TileHeader tile;
+    FileHeader frame;
+};
+static_assert(sizeof(PageEntry) == 96);
+
 // Untextured vertices: only position and colour are stored.
 bool plainSolid(const Vertex& vertex) {
     return std::bit_cast<std::uint32_t>(vertex.offsetX) == 0 && std::bit_cast<std::uint32_t>(vertex.offsetY) == 0 &&
@@ -220,14 +225,17 @@ private:
     std::vector<std::uint8_t> bytes_;
 };
 
-// The file format keeps one frame and a checksum of its compressed bytes.
+using Decoder = std::unique_ptr<ZSTD_DStream, decltype(&ZSTD_freeDStream)>;
+
+// Consume one length-bounded frame and its checksum, reusing the decoder
+// across independently readable frames.
 class Cursor {
 public:
-    Cursor(std::istream& file, FileHeader header, Xxh64 checksum, std::stop_token stop)
+    Cursor(std::istream& file, FileHeader header, Xxh64 checksum, ZSTD_DStream* decoder, std::stop_token stop)
         : file_(file), checksum_(checksum), stop_(stop), frameLeft_(header.frameBytes),
-          remaining_(header.payloadBytes), decoder_(ZSTD_createDStream(), ZSTD_freeDStream) {
-        if (!decoder_ || ZSTD_isError(ZSTD_initDStream(decoder_.get())) ||
-            ZSTD_isError(ZSTD_DCtx_setParameter(decoder_.get(), ZSTD_d_windowLogMax, 23))) fail();
+          remaining_(header.payloadBytes), decoder_(decoder) {
+        if (!decoder_ || ZSTD_isError(ZSTD_initDStream(decoder_)) ||
+            ZSTD_isError(ZSTD_DCtx_setParameter(decoder_, ZSTD_d_windowLogMax, 23))) fail();
         fill();
         if (ZSTD_getFrameContentSize(buffer_.data(), incoming_.size) != header.payloadBytes) fail();
     }
@@ -258,17 +266,6 @@ public:
         return values;
     }
 
-    void skip(std::size_t bytes) {
-        std::array<std::uint8_t, 16 * 1024> scratch;
-        while (bytes != 0) {
-            const auto count = std::min(bytes, scratch.size());
-            take(scratch.data(), count);
-            bytes -= count;
-        }
-    }
-
-    [[nodiscard]] std::size_t remaining() const { return remaining_; }
-
     void finish() {
         if (remaining_ != 0) fail();
         std::uint8_t extra{};
@@ -280,7 +277,7 @@ public:
         std::uint64_t trailer{};
         if (frameLeft_ != 0 || incoming_.pos != incoming_.size ||
             !file_.read(reinterpret_cast<char*>(&trailer), sizeof(trailer)) ||
-            trailer != checksum_.value() || file_.peek() != std::char_traits<char>::eof()) fail();
+            trailer != checksum_.value()) fail();
     }
 
 private:
@@ -302,7 +299,7 @@ private:
         if (incoming_.pos == incoming_.size && frameLeft_ != 0) fill();
         const auto before = outgoing.pos;
         const auto consumed = incoming_.pos;
-        const auto result = ZSTD_decompressStream(decoder_.get(), &outgoing, &incoming_);
+        const auto result = ZSTD_decompressStream(decoder_, &outgoing, &incoming_);
         if (ZSTD_isError(result) || (result != 0 && consumed == incoming_.pos && before == outgoing.pos)) fail();
         ended_ = result == 0;
     }
@@ -312,13 +309,13 @@ private:
     std::stop_token stop_;
     std::size_t frameLeft_;
     std::size_t remaining_;
-    std::unique_ptr<ZSTD_DStream, decltype(&ZSTD_freeDStream)> decoder_;
-    std::array<std::uint8_t, 64 * 1024> buffer_{};
+    ZSTD_DStream* decoder_;
+    std::array<std::uint8_t, 64 * 1024> buffer_;
     ZSTD_inBuffer incoming_{};
     bool ended_{};
 };
 
-void encodeTile(Payload& payload, const Tile& geometry) {
+TileHeader encodeTile(Payload& payload, const Tile& geometry, std::stop_token stop) {
     std::unordered_map<std::array<std::uint32_t, 3>, std::uint32_t, BitsHash<3>> plainIndex;
     std::unordered_map<std::array<std::uint32_t, 8>, std::uint32_t, BitsHash<8>> fullIndex;
     std::vector<float> xs, ys;
@@ -329,6 +326,9 @@ void encodeTile(Payload& payload, const Tile& geometry) {
     std::vector<std::uint32_t> indices;
     indices.reserve(geometry.vertices.size());
     for (const auto& vertex : geometry.vertices) {
+        if (indices.size() % 4096 == 0 && stop.stop_requested()) {
+            throw std::runtime_error("Chart preparation cancelled");
+        }
         if (plainSolid(vertex)) {
             const std::array key{std::bit_cast<std::uint32_t>(vertex.x), std::bit_cast<std::uint32_t>(vertex.y),
                                  vertex.rgba};
@@ -350,12 +350,6 @@ void encodeTile(Payload& payload, const Tile& geometry) {
     for (auto& index : indices) {
         if (index & fullBit) index = plainCount + (index & ~fullBit);
     }
-    payload.put(TileHeader{geometry.origin, geometry.bounds,
-                                  static_cast<std::uint32_t>(geometry.vertices.size()), geometry.order,
-                                  geometry.maxMetersPerPixel, plainCount, static_cast<std::uint32_t>(full.size()),
-                                  static_cast<std::uint32_t>(geometry.reliefRanges.size()),
-                                  static_cast<std::uint32_t>(geometry.layoutRanges.size()),
-                                  geometry.layer, geometry.soundingUnit});
     payload.putAll(xs);
     payload.putAll(ys);
     payload.putAll(colors);
@@ -373,6 +367,10 @@ void encodeTile(Payload& payload, const Tile& geometry) {
         payload.put(LayoutRangeHeader{range.group, range.firstVertex, range.vertexCount, range.rank,
             static_cast<std::uint32_t>(range.kind) | (range.movable ? movableFlag : 0U)});
     }
+    return {geometry.origin, geometry.bounds, static_cast<std::uint32_t>(geometry.vertices.size()), geometry.order,
+            geometry.maxMetersPerPixel, plainCount, static_cast<std::uint32_t>(full.size()),
+            static_cast<std::uint32_t>(geometry.reliefRanges.size()),
+            static_cast<std::uint32_t>(geometry.layoutRanges.size()), geometry.layer, geometry.soundingUnit};
 }
 
 std::size_t tilePayloadBytes(const TileHeader& tile) {
@@ -466,89 +464,195 @@ std::span<const std::uint8_t> asBytes(const T& value) {
     return {reinterpret_cast<const std::uint8_t*>(&value), sizeof(T)};
 }
 
+void checkCacheCancellation(std::stop_token stop) {
+    if (stop.stop_requested()) throw std::runtime_error("Chart preparation cancelled");
+}
+
+ResourceReservation reserveDecoder(const ResourceManager* resources, std::size_t payload, std::stop_token stop) {
+    if (!resources || payload == 0) return {};
+    // The accepted Zstd window is capped at 8 MiB, plus small codec and I/O buffers.
+    const auto estimate = std::min<std::size_t>(payload, 8 * 1024 * 1024) + 512 * 1024;
+    auto scratch = resources->reserve(ResourceKind::decompression, estimate, stop, currentJobPriority(),
+                                      std::chrono::milliseconds(350));
+    if (!scratch) throw ResourcePressure("Chart cache decoder");
+    return std::move(*scratch);
+}
+
+class ChartReader {
+    void claim(std::size_t bytes) {
+        if (used_ > options_.residentLimit || bytes > options_.residentLimit - used_ || !resident_.tryGrow(bytes)) {
+            throw ResourcePressure(options_.region ? "Visible ENC mesh page exceeds the residency budget" :
+                                                     "Decoded ENC mesh exceeds the residency budget");
+        }
+        used_ += bytes;
+    }
+
+    ChartCacheRead options_;
+    const ResourceManager* resources_;
+    std::size_t tileCount_;
+    ResourceReservation resident_;
+    std::size_t used_{sizeof(Chart)};
+
+public:
+    ChartReader(const ChartHeader& header, ChartCacheRead options, const ResourceManager* resources)
+        : options_(options), resources_(resources), tileCount_(header.tileCount) {
+        if (resources_) {
+            auto charge = resources_->tryReserve(ResourceKind::completedResult, sizeof(Chart));
+            if (!charge) throw ResourcePressure("Decoded chart residency");
+            resident_ = std::move(*charge);
+        }
+        chart.bounds = header.bounds;
+        chart.compilationScale = header.compilationScale;
+        chart.usageBand = header.usageBand;
+        chart.rejected = header.rejected;
+        claim(header.nameBytes);
+        chart.name.resize(header.nameBytes);
+    }
+
+    void reserveTiles(std::size_t count) {
+        claim(count * sizeof(Tile));
+        chart.tiles.reserve(count);
+    }
+
+    void append(const TileHeader& tile, std::size_t payload, Cursor& cursor) {
+        claim(tileResidentBytes(tile));
+        decodeTile(cursor, tile, payload, chart.tiles.emplace_back(), resources_);
+    }
+
+    Chart finish(bool hasCoverageTiles) {
+        if (options_.region && chart.tiles.size() != tileCount_) {
+            chart.meshPage = ChartMeshPage{*options_.region, hasCoverageTiles};
+        }
+        if (resources_) chart.managedMemory = std::make_shared<ResourceReservation>(std::move(resident_));
+        return std::move(chart);
+    }
+
+    Chart chart;
+};
+
+void recordFrame(ChartCacheRead options, const FileHeader& file) {
+    if (options.statistics) {
+        options.statistics->compressedBytesRead += file.frameBytes;
+        ++options.statistics->tileFramesRead;
+    }
+}
+
+std::size_t directorySize(const ChartHeader& header) {
+    return pageMagic.size() + sizeof(ChartHeader) + header.nameBytes +
+           static_cast<std::size_t>(header.tileCount) * sizeof(PageEntry) + sizeof(std::uint64_t);
+}
+
+struct FrameLocation {
+    PageEntry entry;
+    std::size_t offset;
+};
+
+Chart readPaged(std::istream& input, const ResourceManager* resources, std::stop_token stop,
+                ChartCacheRead options) {
+    const auto fail = [] { throw std::runtime_error("Invalid ENC mesh page directory or file length"); };
+    input.seekg(0, std::ios::end);
+    const auto fileEnd = input.tellg();
+    if (fileEnd < 0) fail();
+    input.seekg(static_cast<std::streamoff>(pageMagic.size()));
+    ChartHeader header{};
+    if (!input.read(reinterpret_cast<char*>(&header), sizeof(header)) || !validHeader(header)) fail();
+    const auto directoryBytes = directorySize(header);
+    if (directoryBytes > static_cast<std::uint64_t>(fileEnd)) fail();
+    ChartReader reader(header, options, resources);
+    if (!input.read(reader.chart.name.data(), reader.chart.name.size())) fail();
+
+    Xxh64 checksum;
+    checksum.add(pageMagic.data(), pageMagic.size());
+    checksum.add(&header, sizeof(header));
+    checksum.add(reader.chart.name.data(), reader.chart.name.size());
+
+    ResourceReservation directoryMemory;
+    std::vector<FrameLocation> selected;
+    const auto reserveDirectory = [&](std::size_t count) {
+        const auto extra = (count - selected.capacity()) * sizeof(FrameLocation);
+        if (resources && !directoryMemory.bytes()) {
+            auto charge = resources->tryReserve(ResourceKind::decompression, extra);
+            if (!charge) throw ResourcePressure("ENC mesh page directory");
+            directoryMemory = std::move(*charge);
+        } else if (!directoryMemory.tryGrow(extra)) {
+            throw ResourcePressure("ENC mesh page directory");
+        }
+        selected.reserve(count);
+    };
+    if (!options.region) reserveDirectory(header.tileCount);
+
+    std::size_t offset = directoryBytes;
+    std::size_t remainingPayload = maxCacheBytes - sizeof(ChartHeader) - header.nameBytes;
+    std::size_t remainingFrames = maxCacheBytes;
+    std::size_t largestPayload = 0;
+    bool hasCoverageTiles = false;
+    for (std::uint32_t i = 0; i < header.tileCount; ++i) {
+        checkCacheCancellation(stop);
+        PageEntry entry{};
+        if (!input.read(reinterpret_cast<char*>(&entry), sizeof(entry))) fail();
+        checksum.add(&entry, sizeof(entry));
+        const auto payload = tilePayloadBytes(entry.tile);
+        if (entry.frame.payloadBytes != payload || payload + sizeof(TileHeader) > remainingPayload ||
+            entry.frame.frameBytes == 0 || entry.frame.frameBytes > remainingFrames) fail();
+        remainingPayload -= payload + sizeof(TileHeader);
+        remainingFrames -= entry.frame.frameBytes;
+        hasCoverageTiles |= entry.tile.order == coverageTileOrder;
+        if (!options.region || intersectsPage(*options.region, entry.tile.bounds)) {
+            if (selected.size() == selected.capacity()) {
+                reserveDirectory(std::min<std::size_t>(header.tileCount, std::max<std::size_t>(1, selected.capacity() * 2)));
+            }
+            selected.push_back({entry, offset});
+            largestPayload = std::max(largestPayload, payload);
+        }
+        offset += static_cast<std::size_t>(entry.frame.frameBytes) + sizeof(std::uint64_t);
+    }
+    std::uint64_t trailer{};
+    if (!input.read(reinterpret_cast<char*>(&trailer), sizeof(trailer)) ||
+        trailer != checksum.value() || offset != static_cast<std::uint64_t>(fileEnd)) fail();
+
+    reader.reserveTiles(selected.size());
+    auto working = reserveDecoder(resources, largestPayload, stop);
+    const Decoder decoder(selected.empty() ? nullptr : ZSTD_createDStream(), ZSTD_freeDStream);
+    auto next = directoryBytes;
+    for (const auto& location : selected) {
+        checkCacheCancellation(stop);
+        if (location.offset != next && !input.seekg(static_cast<std::streamoff>(location.offset))) fail();
+        Xxh64 frameChecksum;
+        frameChecksum.add(&location.entry, sizeof(location.entry));
+        Cursor cursor(input, location.entry.frame, frameChecksum, decoder.get(), stop);
+        reader.append(location.entry.tile, location.entry.frame.payloadBytes, cursor);
+        cursor.finish();
+        recordFrame(options, location.entry.frame);
+        next = location.offset + location.entry.frame.frameBytes + sizeof(std::uint64_t);
+    }
+    return reader.finish(hasCoverageTiles);
+}
+
+void validateTileForWrite(const Tile& geometry) {
+    if (!validTile(geometry.origin, geometry.bounds, geometry.vertices.size(), geometry.maxMetersPerPixel) ||
+        geometry.vertices.size() > maxCacheBytes / sizeof(Vertex) ||
+        !validVertices(geometry.vertices) || !validReliefRanges(geometry) || !validLayoutRanges(geometry) ||
+        !validLayer(geometry.layer, geometry.soundingUnit)) {
+        throw std::runtime_error("Cannot cache invalid ENC tile");
+    }
+}
+
 } // namespace
 
 Chart readCache(const fs::path& path, const ResourceManager* resources, std::stop_token stop, ChartCacheRead options) {
+    if (options.statistics) *options.statistics = {};
     if (options.region && !options.region->valid()) throw std::invalid_argument("Invalid ENC mesh page region");
+    checkCacheCancellation(stop);
     std::ifstream input(path, std::ios::binary);
-    std::array<char, cacheMagic.size()> magic{};
-    FileHeader file{};
-    if (!input.read(magic.data(), magic.size()) || magic != cacheMagic ||
-        !input.read(reinterpret_cast<char*>(&file), sizeof(file)) ||
-        file.frameBytes > maxCacheBytes || file.payloadBytes > maxCacheBytes) {
+    std::array<char, pageMagic.size()> magic{};
+    if (!input.read(magic.data(), magic.size()) || magic != pageMagic) {
         throw std::runtime_error("Unsupported or truncated ENC render cache");
     }
-    ResourceReservation working, resident;
-    if (resources) {
-        // The accepted Zstd window is capped at 8 MiB, plus small codec and I/O buffers.
-        const auto estimate = std::min<std::size_t>(file.payloadBytes, 8 * 1024 * 1024) + 512 * 1024;
-        auto scratch = resources->reserve(ResourceKind::decompression, estimate, stop, currentJobPriority(),
-                                          std::chrono::milliseconds(350));
-        if (!scratch) throw ResourcePressure("Chart cache decoder");
-        working = std::move(*scratch);
-        auto charge = resources->tryReserve(ResourceKind::completedResult, sizeof(Chart));
-        if (!charge) throw ResourcePressure("Decoded chart residency");
-        resident = std::move(*charge);
-    }
-    Xxh64 checksum;
-    checksum.add(magic.data(), magic.size());
-    checksum.add(&file, sizeof(file));
-    Cursor cursor(input, file, checksum, stop);
-    const auto header = cursor.take<ChartHeader>();
-    if (!validHeader(header) || header.tileCount > cursor.remaining() / sizeof(TileHeader)) {
-        throw std::runtime_error("Invalid ENC render cache header");
-    }
-    std::size_t used = sizeof(Chart);
-    const auto claim = [&](std::size_t bytes) {
-        if (used > options.residentLimit || bytes > options.residentLimit - used || !resident.tryGrow(bytes)) {
-            throw ResourcePressure(options.region ? "Visible ENC mesh page exceeds the residency budget" :
-                                                    "Decoded ENC mesh exceeds the residency budget");
-        }
-        used += bytes;
-    };
-    Chart result;
-    result.bounds = header.bounds;
-    result.compilationScale = header.compilationScale;
-    result.usageBand = header.usageBand;
-    result.rejected = header.rejected;
-    claim(header.nameBytes);
-    result.name.resize(header.nameBytes);
-    cursor.take(result.name.data(), result.name.size());
-    if (!options.region) {
-        claim(static_cast<std::size_t>(header.tileCount) * sizeof(Tile));
-        result.tiles.reserve(header.tileCount);
-    }
-    bool hasCoverageTiles = false;
-    for (std::uint32_t index = 0; index < header.tileCount; ++index) {
-        const auto tile = cursor.take<TileHeader>();
-        const auto payload = tilePayloadBytes(tile);
-        if (payload > cursor.remaining()) throw std::runtime_error("Truncated ENC render cache tile");
-        hasCoverageTiles |= tile.order == coverageTileOrder;
-        if (options.region && !intersectsPage(*options.region, tile.bounds)) {
-            cursor.skip(payload);
-            continue;
-        }
-        if (result.tiles.size() == result.tiles.capacity()) {
-            const auto capacity = result.tiles.capacity();
-            const auto remaining = (options.residentLimit - used) / sizeof(Tile);
-            const auto growth = std::min({std::max<std::size_t>(1, capacity),
-                static_cast<std::size_t>(header.tileCount) - capacity, remaining});
-            if (growth == 0) throw ResourcePressure("Visible ENC mesh page exceeds the residency budget");
-            claim(growth * sizeof(Tile));
-            result.tiles.reserve(capacity + growth);
-        }
-        claim(tileResidentBytes(tile));
-        decodeTile(cursor, tile, payload, result.tiles.emplace_back(), resources);
-    }
-    cursor.finish();
-    if (options.region && result.tiles.size() != header.tileCount) {
-        result.meshPage = ChartMeshPage{*options.region, hasCoverageTiles};
-    }
-    if (resources) result.managedMemory = std::make_shared<ResourceReservation>(std::move(resident));
-    return result;
+    return readPaged(input, resources, stop, options);
 }
 
-void writeCache(const fs::path& path, const Chart& chart) {
+void writeCache(const fs::path& path, const Chart& chart, std::stop_token stop) {
+    checkCacheCancellation(stop);
     if (chart.meshPage) throw std::invalid_argument("Cannot persist an incomplete ENC mesh page as a chart");
     if (chart.name.size() > maxNameBytes || chart.tiles.size() > maxTiles) {
         throw std::runtime_error("ENC render cache metadata exceeds size limits");
@@ -556,29 +660,55 @@ void writeCache(const fs::path& path, const Chart& chart) {
     const ChartHeader header{chart.bounds, chart.compilationScale, chart.usageBand,
                              static_cast<std::uint32_t>(chart.name.size()),
                              static_cast<std::uint32_t>(chart.tiles.size()), chart.rejected};
-    if (!validHeader(header)) {
-        throw std::runtime_error("Cannot cache invalid or empty ENC geometry");
-    }
-    Payload payload;
-    payload.put(header);
-    payload.put(chart.name.data(), chart.name.size());
+    if (!validHeader(header)) throw std::runtime_error("Cannot cache invalid or empty ENC geometry");
+
+    StagedFile staged(path);
+    std::ofstream output(staged.path(), std::ios::binary);
+    output.exceptions(std::ios::failbit | std::ios::badbit);
+    output.seekp(static_cast<std::streamoff>(directorySize(header)));
+    std::vector<PageEntry> directory;
+    directory.reserve(chart.tiles.size());
+    std::size_t remainingPayload = maxCacheBytes - sizeof(ChartHeader) - header.nameBytes;
+    std::size_t remainingFrames = maxCacheBytes;
+    const auto write = [&](std::span<const std::uint8_t> bytes) {
+        output.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    };
     for (const auto& geometry : chart.tiles) {
-        if (!validTile(geometry.origin, geometry.bounds, geometry.vertices.size(), geometry.maxMetersPerPixel) ||
-            geometry.vertices.size() > maxCacheBytes / sizeof(Vertex) ||
-            !validVertices(geometry.vertices) || !validReliefRanges(geometry) || !validLayoutRanges(geometry) ||
-            !validLayer(geometry.layer, geometry.soundingUnit)) {
-            throw std::runtime_error("Cannot cache invalid ENC tile");
-        }
-        encodeTile(payload, geometry);
+        checkCacheCancellation(stop);
+        validateTileForWrite(geometry);
+        Payload payload;
+        const auto tile = encodeTile(payload, geometry, stop);
+        const auto data = payload.bytes();
+        const auto recordBytes = data.size() + sizeof(tile);
+        if (recordBytes > remainingPayload) throw std::runtime_error("ENC render cache exceeds 512 MiB per cell");
+        remainingPayload -= recordBytes;
+        const auto frame = zstdCompress(data);
+        if (frame.size() > remainingFrames) throw std::runtime_error("Compressed ENC cache exceeds 512 MiB per cell");
+        remainingFrames -= frame.size();
+        const auto& entry = directory.emplace_back(PageEntry{tile, {data.size(), frame.size()}});
+        Xxh64 checksum;
+        checksum.add(&entry, sizeof(entry));
+        checksum.add(frame.data(), frame.size());
+        write(frame);
+        write(asBytes(checksum.value()));
     }
-    const auto frame = zstdCompress(payload.bytes());
-    const FileHeader file{payload.bytes().size(), frame.size()};
+    // Durable generation publication synchronizes this artifact and its
+    // directory before making the manifest active.
+    checkCacheCancellation(stop);
+    output.seekp(0);
     Xxh64 checksum;
-    checksum.add(cacheMagic.data(), cacheMagic.size());
-    checksum.add(&file, sizeof(file));
-    checksum.add(frame.data(), frame.size());
-    const auto trailer = checksum.value();
-    publishFile(path, {asBytes(cacheMagic), asBytes(file), frame, asBytes(trailer)});
+    const auto writeDirectory = [&](std::span<const std::uint8_t> bytes) {
+        write(bytes);
+        checksum.add(bytes.data(), bytes.size());
+    };
+    writeDirectory(asBytes(pageMagic));
+    writeDirectory(asBytes(header));
+    writeDirectory({reinterpret_cast<const std::uint8_t*>(chart.name.data()), chart.name.size()});
+    writeDirectory({reinterpret_cast<const std::uint8_t*>(directory.data()), directory.size() * sizeof(PageEntry)});
+    write(asBytes(checksum.value()));
+    output.close();
+    checkCacheCancellation(stop);
+    staged.publish();
 }
 
 std::optional<NoaaSession> readNoaaSession(const fs::path& cacheDirectory) {
