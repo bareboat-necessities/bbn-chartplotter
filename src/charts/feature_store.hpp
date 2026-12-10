@@ -21,6 +21,7 @@
 namespace chart {
 
 class ResourceManager;
+class ResourceReservation;
 
 struct FeatureQueryExtent {
     double west;
@@ -176,6 +177,10 @@ public:
                                                            std::size_t reservedCacheKiB = 0) const;
     [[nodiscard]] std::optional<ChartFeature> record(const DatasetVersionRef& version,
                                                      const ChartRecordKey& key) const;
+    // Read one linked metadata record without its outgoing association list.
+    // Preflight the decoded payload and geometry against a bounded workspace.
+    [[nodiscard]] std::optional<ChartFeature> metadataRecord(const DatasetVersionRef& version,
+        const ChartRecordKey& key, ResourceReservation& workspace, std::stop_token stop = {}) const;
     // Zero-based normalized record order within this immutable source version.
     [[nodiscard]] std::optional<ChartFeature> recordAtOrdinal(const DatasetVersionRef& version,
                                                               std::size_t ordinal) const;
@@ -192,7 +197,8 @@ public:
     // Empty types selects every feature class. It matches either normalized or
     // source classes. Records and their outgoing link identifiers are borrowed
     // during the visitor call. Hold the generation lease and do not reenter
-    // this connection during the scan. Returns false if no complete model exists.
+    // this connection during the scan. Returns false when no complete model
+    // exists or an indexed candidate has unreadable geometry.
     bool visitVersionSpatialRecords(const DatasetVersionRef& version, FeatureQueryExtent extent,
         std::span<const std::string_view> types,
         const std::function<void(std::size_t, const ChartFeature&)>& visitor, std::stop_token stop = {}) const;

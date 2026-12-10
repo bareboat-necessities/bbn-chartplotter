@@ -217,8 +217,21 @@ void print(const chart::NavigationMatch& match) {
         std::cout << '\n';
         if (value.metadata) print(*value.metadata, "observation", index);
     }
+    constexpr std::string_view hex = "0123456789abcdef";
     for (std::size_t index = 0; index < match.metadataRegions.size(); ++index) {
-        print(match.metadataRegions[index].metadata, "region", index);
+        const auto& region = match.metadataRegions[index];
+        std::cout << "region\t" << index << '\t';
+        if (region.geometry.empty()) {
+            std::cout << "point";
+            if (match.nearestPoint) {
+                std::cout << '\t' << match.nearestPoint->longitude << '\t' << match.nearestPoint->latitude;
+            }
+        } else {
+            std::cout << "wkb\t";
+            for (const auto byte : region.geometry) std::cout << hex[byte >> 4] << hex[byte & 15];
+        }
+        std::cout << '\n';
+        print(region.metadata, "region", index);
     }
     for (const auto& field : match.record.sourceAttributes) {
         std::cout << "source-attribute\t" << field.code << '\t' << std::quoted(chart::attributeText(field.value)) << '\n';

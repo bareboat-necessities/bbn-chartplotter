@@ -126,6 +126,9 @@ void testS57(FeatureStore& store) {
     const auto incomplete = deferred.at({2, 2});
     require(!deferred.complete() && incomplete.incomplete && incomplete.resourcePressure &&
             !incomplete.value(soundingDatum), "resource pressure must not substitute a default for unread regions");
+    const OGRPoint deniedPoint(2, 2);
+    require(!deferred.visitGeometry(deniedPoint, [](const OGRGeometry&, const SpatialMetadata&) {}) &&
+            deferred.resourcePressure(), "failed initial admission must be visible without a region callback");
     require(value(resolver.at({4, 4}), soundingDatum) == "12", "a polygon hole must exclude its sounding override");
     require(value(resolver.at({0, 0}), soundingDatum) == "23", "a point on a metadata edge must be covered");
     const SpatialMetadataResolver decimalEdge(store, *store.metadata(first), {0, -2, 2, -1});
@@ -234,6 +237,66 @@ void testS101(FeatureStore& store) {
             "native contour depths inherit covering metadata and may not extend it to uncovered areas");
 }
 
+void testIncompleteWorkingSet(FeatureStore& store) {
+    auto fixture = s57Dataset();
+    fixture.features.resize(1);
+    const DatasetVersionRef disjoint{"offline", "disjoint", std::string(64, 'e')};
+    const SpatialMetadataResolver hole(store, storeVersion(store, disjoint, fixture), {3.5, 3.5, 4.5, 4.5});
+    require(hole.complete() && value(hole.at({4, 4}), soundingDatum) == "12",
+            "successful non-intersection through a hole should preserve the dataset default");
+
+    fixture.features.front().geometry = {1, 3, 0, 0, 0, 1, 0, 0};
+    const DatasetVersionRef invalid{"offline", "unreadable", std::string(64, 'f')};
+    const SpatialMetadataResolver unreadable(store, storeVersion(store, invalid, fixture), {3.5, 3.5, 4.5, 4.5});
+    require(!unreadable.complete() && unreadable.at({4, 4}).incomplete && !unreadable.resourcePressure() &&
+            value(unreadable.at({4, 4}), soundingDatum).empty(),
+            "unreadable indexed WKB cannot establish that a spatial override is absent");
+
+    auto withPayload = s57Dataset();
+    withPayload.features.resize(1);
+    auto& rich = withPayload.features.front();
+    rich.attributes.push_back({"encodedText", std::vector<std::string>{std::string(96U << 10, 'A'),
+                                                                       std::string(96U << 10, 'B')}});
+    rich.sourceAttributes.push_back({"numbers", std::vector<std::int64_t>(4096, 7)});
+    rich.links.push_back({RecordKind::information, "NauticalInformation", std::string(96U << 10, 'L'), {}, {}});
+    withPayload.features.push_back(rich);
+    withPayload.features.back().sourceId = "second-payload";
+    const DatasetVersionRef payload{"offline", "payload", std::string(64, '1')};
+    auto resources = std::make_shared<ResourceManager>(ResourceBudgets{.temporaryBytes = 512U << 10});
+    const SpatialMetadataResolver bounded(store, storeVersion(store, payload, withPayload), {0, 0, 8, 8}, resources);
+    require(!bounded.complete() && bounded.resourcePressure() && bounded.regions().size() == 1,
+            "retained vectors, strings and links must be charged against the resident working set");
+}
+
+void testLinearSurveyWorkingSet(FeatureStore& store) {
+    auto fixture = s57Dataset();
+    fixture.features.resize(1);
+    OGRLineString survey;
+    for (int i = 0; i < 1100; ++i) survey.addPoint(i / 200.0, 2.0);
+    ChartFeature passage;
+    passage.sourceType = "M_SREL";
+    passage.bounds = FeatureBounds{0, 2, 5.495, 2};
+    passage.geometry.resize(survey.WkbSize());
+    require(static_cast<const OGRGeometry&>(survey).exportToWkb(wkbNDR, passage.geometry.data(), wkbVariantIso) == OGRERR_NONE,
+            "cannot encode a passage survey line");
+    for (unsigned i = 0; i < 4; ++i) {
+        passage.sourceId = "survey-" + std::to_string(i);
+        fixture.features.insert(fixture.features.begin(), passage);
+    }
+    const DatasetVersionRef version{"offline", "passage-survey", std::string(64, '2')};
+    auto resources = std::make_shared<ResourceManager>(ResourceBudgets{.temporaryBytes = 1024U << 10});
+    const SpatialMetadataResolver resolver(store, storeVersion(store, version, fixture), {0, 0, 8, 8}, resources);
+    require(resolver.complete() && !resolver.resourcePressure() && resolver.regions().size() == 1 &&
+            value(resolver.at({2, 2}), soundingDatum) == "23",
+            "skipped passage surveys must release working memory before the following polygon");
+
+    const auto budget = resources->snapshot();
+    auto held = resources->tryReserve(ResourceKind::query, budget.budget.temporaryBytes - budget.temporaryBytes);
+    require(held.has_value(), "could not exhaust the geometry working budget for the fixture");
+    require(!resolver.visitGeometry(survey, [](const OGRGeometry&, const SpatialMetadata&) {}) &&
+            resolver.resourcePressure(), "partition admission failure must be visible without a region callback");
+}
+
 void benchmark(FeatureStore& store, const std::shared_ptr<ResourceManager>& resources) {
     using Clock = std::chrono::steady_clock;
     constexpr int side = 20;
@@ -306,6 +369,8 @@ int main(int argc, char** argv) {
             require(argc == 1, "usage: spatial-metadata-tests [--benchmark]");
             testS57(store);
             testS101(store);
+            testIncompleteWorkingSet(store);
+            testLinearSurveyWorkingSet(store);
         }
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

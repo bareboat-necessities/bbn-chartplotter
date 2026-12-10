@@ -111,6 +111,8 @@ public:
         std::stop_token stop = {}) const;
     [[nodiscard]] const std::vector<SpatialMetadataRegion>& regions() const;
     [[nodiscard]] bool complete() const;
+    // An admission failure occurred while loading or querying this working set.
+    [[nodiscard]] bool resourcePressure() const;
     // Supply geometry clipped to the resolver window. The callback borrows
     // each exact WGS84 piece and its metadata only for the call.
     // A false return reports truncation, cancellation or unresolved geometry.
