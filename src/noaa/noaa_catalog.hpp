@@ -33,6 +33,7 @@ struct NoaaViewport {
     unsigned maxUsageBand;
     std::optional<std::pair<double, double>> center{}; // Longitude and latitude in degrees.
     std::optional<View> view{}; // Orders visible cells from the middle of the screen outward.
+    std::optional<ChartPageRequest> meshViewport{};
 
     bool operator==(const NoaaViewport&) const = default;
 };

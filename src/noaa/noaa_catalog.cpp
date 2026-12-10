@@ -599,11 +599,9 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
     const auto installed = catalogue ? catalogue->inventory.candidates("installed", bounds)
         : localInventory ? localInventory->candidates("installed", bounds)
                          : std::vector<InventoryRevision>{};
-    std::map<std::string, const InventoryRevision*, std::less<>> exact;
+    std::map<std::string, const InventoryRevision*, std::less<>> installedById;
     for (const auto& revision : installed) {
-        if (revision.quality == CoverageQuality::cellPolygon) {
-            exact.emplace(revision.cell.id(), &revision);
-        }
+        installedById.emplace(revision.cell.id(), &revision);
     }
     std::vector<CoverageCandidate> ordered;
     ordered.reserve(advertised.size() + local.size());
@@ -633,19 +631,24 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
     };
     for (const auto& record : advertised) {
         if (record.status == InventoryStatus::withdrawn) continue;
-        const auto it = exact.find(record.identity);
-        const auto* prepared = it != exact.end() && it->second->cell.edition == record.cell.edition
-            ? it->second : nullptr;
+        const auto it = installedById.find(record.identity);
+        const auto* active = it == installedById.end() ? nullptr : it->second;
+        const bool manifestAvailable = offline && active && !active->generationManifest.empty() &&
+            fs::is_regular_file(downloadDir.parent_path() / active->generationManifest);
+        // An offline copy can be older than the advertised edition. Use its
+        // actual coverage when it can be opened through the published manifest.
+        const auto* prepared = active && active->quality == CoverageQuality::cellPolygon &&
+            (manifestAvailable || active->cell.edition == record.cell.edition) ? active : nullptr;
         add(record.cell.cell, record.cell.usageBand,
-            !offline || fs::is_regular_file(downloadDir / (record.cell.cell + ".zip")),
+            !offline || manifestAvailable || fs::is_regular_file(downloadDir / (record.cell.cell + ".zip")),
             prepared ? prepared->cell.coverage : record.cell.coverage, prepared ? prepared->polygons : record.polygons);
     }
     const std::vector<CoveragePolygon> noPolygons;
     for (const auto& cell : local) {
         const auto id = cell.id();
-        const auto it = exact.find(id);
-        const auto* prepared = it != exact.end() && it->second->cell.fingerprint == cell.fingerprint
-            ? it->second : nullptr;
+        const auto it = installedById.find(id);
+        const auto* prepared = it != installedById.end() && it->second->quality == CoverageQuality::cellPolygon &&
+            it->second->cell.fingerprint == cell.fingerprint ? it->second : nullptr;
         add(id, localBand(cell), true, prepared ? prepared->cell.coverage : cell.coverage,
             prepared ? prepared->polygons : noPolygons);
     }
@@ -785,7 +788,10 @@ NoaaViewport noaaViewport(View view, Point logicalSize) {
     // Promote progressively from overview to berthing as display scale approaches
     // each NOAA usage band, using ground distance and the ENC display pixel size.
     const double scale = view.metersPerPixel / (std::cosh(view.center.y / radius) * metresPerDisplayPixel);
-    return {area, bandForScale(scale), std::pair{longitude(view.center.x), latitude(view.center.y)}, view};
+    const auto margin = chartSymbolMarginPixels + 0.25 * std::min(logicalSize.x, logicalSize.y);
+    return {area, bandForScale(scale), std::pair{longitude(view.center.x), latitude(view.center.y)}, view,
+            ChartPageRequest{viewportBounds(view, logicalSize, chartSymbolMarginPixels),
+                             viewportBounds(view, logicalSize, margin)}};
 }
 
 std::vector<std::string> noaaCellsForViewport(const NoaaViewport& viewport, const fs::path& cacheDir,

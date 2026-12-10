@@ -407,6 +407,7 @@ void testManagedPublication(const std::filesystem::path& root) {
     const auto index = root / "features.sqlite";
     InventoryStore inventory(authority);
     FeatureStore writer(index);
+    const FeatureStore beforeBind(index, FeatureStore::Mode::readOnly);
     writer.bindInventory(authority);
     const FeatureStore reader(index, FeatureStore::Mode::readOnly);
     DatasetVersionRef first{"/test/chart.zip", "TEST.000", std::string(64, 'a')};
@@ -431,10 +432,15 @@ void testManagedPublication(const std::filesystem::path& root) {
     };
 
     stage(first);
-    require(reader.search({}).empty(), "an unpublished dataset leaked into feature search");
+    require(reader.search({}).empty() && beforeBind.search({}).empty() &&
+            !beforeBind.feature(first.source, first.member, "mark") &&
+            !beforeBind.metadata(first.source, first.member),
+            "an unpublished dataset leaked into an existing feature connection");
+    require(beforeBind.metadata(first).has_value(), "a pinned prepublication read stopped seeing staged rows");
     require(inventory.activateGeneration(revision, 0), "initial generation could not be activated");
     const auto initial = inventory.active("installed", "test")->publication;
-    require(reader.search({}).front().datasetVersion() == first, "first generation did not activate");
+    require(reader.search({}).front().datasetVersion() == first &&
+            beforeBind.search({}).front().datasetVersion() == first, "first generation did not activate");
 
     cell.features.front() = feature("mark", "Replacement seamark", &position);
     stage(second);
@@ -463,6 +469,31 @@ void testManagedPublication(const std::filesystem::path& root) {
             reader.search({}).front().datasetVersion() == third, "collector removed a live generation or kept retired rows");
 }
 
+void testManagedAdoption(const std::filesystem::path& root) {
+    using namespace chart;
+    const auto authority = root / "chart-inventory.sqlite";
+    const auto index = root / "features.sqlite";
+    InventoryStore inventory(authority);
+    FeatureStore writer(index);
+    const DatasetVersionRef legacy{"/fixture.000", "", std::string(64, 'a')};
+    const DatasetVersionRef unrelated{"/another.000", "", legacy.fingerprint};
+    ChartDataset cell;
+    cell.metadata.cell = "FIXTURE";
+    const OGRPoint position(0, 0);
+    cell.features.push_back(feature("mark", "Legacy seamark", &position));
+    writer.replace(legacy.source, legacy.member, legacy.fingerprint, cell);
+    writer.replace(unrelated.source, unrelated.member, unrelated.fingerprint, cell);
+    const FeatureStore reader(index, FeatureStore::Mode::readOnly);
+    writer.bindInventory(authority);
+    require(!writer.containsManaged(legacy), "a standalone version was already enrolled in collection");
+    writer.stage(legacy, cell);
+    require(writer.containsManaged(legacy) && reader.metadata(legacy.source, legacy.member).has_value(),
+            "adoption did not retain visible legacy rows");
+    writer.collectRetired(legacy.fingerprint);
+    require(!reader.metadata(legacy).has_value() && reader.metadata(unrelated).has_value(),
+            "collection missed the adopted row or deleted an unrelated legacy row");
+}
+
 } // namespace
 
 int main() {
@@ -477,6 +508,7 @@ int main() {
         testExactSpatialGeometry(root / "exact.sqlite");
         testLegacyDatabase(root / "legacy.sqlite");
         testManagedPublication(root / "generation-test");
+        testManagedAdoption(root / "adoption-test");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         code = 1;

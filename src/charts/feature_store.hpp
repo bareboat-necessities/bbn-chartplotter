@@ -109,6 +109,7 @@ public:
     // exchange sets. Fingerprints identify complete source versions.
     [[nodiscard]] bool contains(std::string_view source, std::string_view member,
                                 std::string_view fingerprint) const;
+    [[nodiscard]] bool containsManaged(const DatasetVersionRef& version) const;
     void replace(std::string_view source, std::string_view member, std::string_view fingerprint,
                  const ChartDataset& dataset, std::stop_token stop = {});
     void removeOlderMembers(std::string_view source, std::string_view fingerprint);

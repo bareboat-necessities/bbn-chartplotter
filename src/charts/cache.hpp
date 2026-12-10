@@ -7,6 +7,7 @@
 #include "core/chart.hpp"
 
 #include <filesystem>
+#include <limits>
 #include <optional>
 #include <stop_token>
 
@@ -14,10 +15,16 @@ namespace chart {
 
 class ResourceManager;
 
+struct ChartCacheRead {
+    std::optional<Bounds> region{};
+    std::size_t residentLimit{std::numeric_limits<std::size_t>::max()};
+};
+
 // Stream tile records from the compressed payload into the chart. Temporary
-// memory covers the decoder and one tile, independently of total cell size.
+// memory covers the decoder and one tile. A page still validates the whole
+// compressed file but never allocates the skipped tiles.
 Chart readCache(const std::filesystem::path& path, const ResourceManager* resources = nullptr,
-                std::stop_token stop = {});
+                std::stop_token stop = {}, ChartCacheRead options = {});
 void writeCache(const std::filesystem::path& path, const Chart& chart);
 
 struct NoaaSession {

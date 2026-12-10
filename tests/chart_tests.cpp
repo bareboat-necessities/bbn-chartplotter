@@ -5,6 +5,7 @@
 #include "charts/cache.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "charts/chart_inventory.hpp"
+#include "charts/chart_plan.hpp"
 #include "charts/cache_pruning.hpp"
 #include "core/navigation.hpp"
 #include "enc/catalogue.hpp"
@@ -294,6 +295,99 @@ void testNoaaSession(const fs::path& root) {
     expect(!chart::readNoaaSession(root), "Accepted a malformed NOAA session");
     std::ofstream(root / "last-noaa-view") << "NOAA-INTERACTIVE-VIEW-1\n-7900000 5200000 3 1\nUS5BOSCD\n";
     expect(!chart::readNoaaSession(root), "Accepted an unsupported NOAA session format");
+}
+
+void testMeshPaging(const fs::path& path) {
+    const auto makeTile = [](double x, std::uint32_t order, std::size_t triangles) {
+        chart::Tile tile{.origin = {x, 0}, .bounds = {x, 0, x + 10, 10}, .order = order, .vertices = {}};
+        for (std::size_t i = 0; i < triangles; ++i) {
+            tile.vertices.push_back({0, 0});
+            tile.vertices.push_back({10, 0});
+            tile.vertices.push_back({0, 10});
+        }
+        return tile;
+    };
+    const auto chartBounds = chart::Bounds{0, 0, 310, 10};
+    chart::Chart source{.name = "US5CACHE", .bounds = chartBounds, .tiles = {
+        makeTile(0, chart::coverageTileOrder, 1), makeTile(0, 1, 200), makeTile(100, 1, 200),
+        makeTile(200, 1, 200), makeTile(300, chart::coverageTileOrder, 1), makeTile(300, 1, 200)}};
+    chart::writeCache(path, source);
+    constexpr std::size_t budget = 24 * 1024;
+    bool limited = false;
+    try {
+        static_cast<void>(chart::readCache(path, nullptr, {}, {.residentLimit = budget}));
+    } catch (const chart::ResourcePressure&) {
+        limited = true;
+    }
+    expect(limited, "The fixture must exceed the cell's residency budget");
+    chart::ResourceManager resources({2 * 1024 * 1024, 1024 * 1024, 0, 0});
+    const chart::Bounds west{-5, -5, 15, 15};
+    const chart::Bounds east{295, -5, 315, 15};
+    const chart::Bounds gap{95, -5, 115, 15};
+    {
+        const auto first = chart::readCache(path, &resources, {}, {.region = west, .residentLimit = budget});
+        expect(first.bounds == chartBounds && first.meshPage && first.tiles.size() == 2,
+               "The viewport must retain all intersecting buffers without retaining the cell");
+        expect(first.tiles.back().vertices.size() == 600 && first.tiles.back().vertices[2].y == 10,
+               "Paging changed visible mesh geometry");
+        expect(resources.snapshot().cpuBytes <= budget && resources.snapshot().temporaryBytes == 0,
+               "A page must release decompression memory after loading");
+        expect(chart::coverageContains(first, {1, 1}) && !chart::coverageContains(first, {301, 1}) &&
+               !chart::coverageContains(first, {9, 9}), "Coverage must remain exact within the resident page");
+
+        chart::ChartActivation activation;
+        activation.addResident(first);
+        chart::DesiredCharts view;
+        view.generation = 1;
+        view.charts = {first.id()};
+        view.meshViewport = west;
+        expect(activation.setDesired(view) &&
+               activation.update() && activation.plan().complete(), "A loaded page should activate for its view");
+        view.generation = 2;
+        view.meshViewport = east;
+        expect(activation.setDesired(view) &&
+               activation.update() && !activation.plan().complete() && activation.plan().charts.empty() &&
+               activation.plan().pending == std::vector<std::string>{first.id()},
+               "A pan outside a page must schedule reload and avoid painting incomplete geometry");
+        activation.markResourceLimited(first.id(), 2);
+        activation.update();
+        expect(activation.plan().settled() && !activation.plan().complete() &&
+               activation.plan().resourceLimited == std::vector<std::string>{first.id()},
+               "A page that cannot be admitted must report resource-limited coverage");
+
+        const auto second = chart::readCache(path, nullptr, {}, {.region = east, .residentLimit = budget});
+        activation.removeResident(first);
+        activation.addResident(second);
+        expect(activation.update() && activation.plan().complete() && chart::coverageContains(second, {301, 1}),
+               "A replacement page must retain coverage and clear previous resource limits");
+        const auto noCoverage = chart::readCache(path, nullptr, {}, {.region = gap, .residentLimit = budget});
+        expect(noCoverage.tiles.size() == 1 && !chart::coverageContains(noCoverage, {101, 1}),
+               "Skipping all exact coverage tiles must not imply coverage across the cell bounds");
+        auto wrap = west;
+        wrap.west += chart::worldWidth;
+        wrap.east += chart::worldWidth;
+        const auto wrapped = chart::readCache(path, nullptr, {}, {.region = wrap, .residentLimit = budget});
+        expect(wrapped.tiles.size() == first.tiles.size() &&
+               chart::chartMeshCovers(wrapped.bounds, wrapped.meshPage, west) &&
+               chart::coverageContains(wrapped, {chart::worldWidth + 1, 1}),
+               "The same page must work across the antimeridian wrap");
+    }
+    expect(resources.snapshot().cpuBytes == 0, "Retiring the page must release its managed reservation");
+
+    auto corrupt = std::fstream(path, std::ios::binary | std::ios::in | std::ios::out);
+    corrupt.seekg(-1, std::ios::end);
+    const auto last = corrupt.get();
+    corrupt.seekp(-1, std::ios::end);
+    corrupt.put(static_cast<char>(last ^ 1));
+    corrupt.close();
+    bool rejected = false;
+    try {
+        static_cast<void>(chart::readCache(path, &resources, {}, {.region = west, .residentLimit = budget}));
+    } catch (const std::runtime_error&) {
+        rejected = true;
+    }
+    expect(rejected && resources.snapshot().cpuBytes == 0,
+           "Paging must still validate the complete frame checksum and release rejected pages");
 }
 
 void testCache(const fs::path& path) {
@@ -640,6 +734,17 @@ void testPreparedCacheQuota(const fs::path& root) {
            "Quota trimming should remove the oldest unlocked mesh and keep source files");
 }
 
+void testHardlinkedQuota(const fs::path& root) {
+    fs::create_directories(root / "meshes");
+    const auto mesh = root / "meshes" / "chart.mesh";
+    const auto source = root / "retained";
+    std::ofstream(mesh) << "abcd";
+    fs::create_hard_link(mesh, source);
+    const auto result = chart::trimChartCacheToBudget(root, 3);
+    expect(result.overBudget && result.retainedBytes == 4 && result.removed.bytes == 0 && fs::exists(source),
+           "Unlinking an alias must not report the remaining file's bytes as freed");
+}
+
 int main() {
     std::string temp = (fs::temp_directory_path() / "chart-tests-XXXXXX").string();
     if (::mkdtemp(temp.data()) == nullptr) {
@@ -655,12 +760,14 @@ int main() {
         testNoaaSession(fs::path(temp) / "session");
         fs::create_directory(fs::path(temp) / "cache");
         testCache(fs::path(temp) / "cache" / "cache.mesh");
+        testMeshPaging(fs::path(temp) / "cache" / "paged.mesh");
         testSharedVertices(fs::path(temp) / "shared.mesh");
         testNoaaArea(fs::path(temp));
         testLocalViewportInventory(fs::path(temp) / "local");
         testNoaaPrefetch(fs::path(temp) / "prefetch");
         testOfflineCoverage(fs::path(temp) / "offline");
         testCachePruning(fs::path(temp) / "pruning");
+        testHardlinkedQuota(fs::path(temp) / "hardlinks");
         testPreparedCacheQuota(fs::path(temp) / "quota");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
