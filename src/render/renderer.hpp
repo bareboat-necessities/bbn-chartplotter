@@ -39,6 +39,7 @@ struct VisibilityReport {
     std::size_t resourceLimitedTiles{};
     std::size_t resourceLimitedRelief{};
     std::size_t resourceLimitedOverlays{};
+    std::size_t rejectedOverlayUpdates{};
 };
 
 struct RendererOptions {
@@ -99,6 +100,8 @@ public:
     // thread and unregister them before modifying or destroying them.
     // Registering keeps a chart available; it does not draw it.
     void addChart(const Chart& chart);
+    // Keep displayed geometry alive for picking until another frame is presented.
+    void addChart(std::shared_ptr<const Chart> chart);
     void removeChart(const Chart& chart);
     // Draw exactly these registered charts, bottom first: the active plan.
     // Registered charts left out stay available for a later plan.
@@ -116,7 +119,7 @@ public:
     void clearRaster();
     // Submit a batch on the render thread. An upsert replaces the object
     // with the same ID. Pending frames keep their own GPU resources.
-    void applyOverlayBatch(OverlayBatch batch);
+    OverlayBatchResult applyOverlayBatch(OverlayBatch batch);
     // Return visible hits from top to bottom, in the last drawn logical view.
     [[nodiscard]] std::vector<OverlayHit> pickOverlays(Point logicalPixels, double tolerance = 4) const;
     // Uses the last successfully presented view, including layout, scale, exact

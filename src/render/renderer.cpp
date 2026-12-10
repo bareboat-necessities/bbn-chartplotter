@@ -229,6 +229,54 @@ ResourceReservation reserveGpu(const RendererOptions& options, ResourceKind kind
     return std::move(*reservation);
 }
 
+struct PickAlpha {
+    VkExtent2D extent{};
+    ResourceReservation reservation;
+    std::vector<std::uint8_t> texels;
+    bool opaque{};
+
+    [[nodiscard]] double sample(double u, double v) const {
+        if (opaque) return 255;
+        const auto position = [](double coordinate, std::uint32_t size) {
+            return std::clamp(coordinate * size - 0.5, 0.0, static_cast<double>(size - 1));
+        };
+        const double x = position(u, extent.width), y = position(v, extent.height);
+        const auto x0 = static_cast<std::size_t>(x), y0 = static_cast<std::size_t>(y);
+        const auto x1 = std::min<std::size_t>(x0 + 1, extent.width - 1);
+        const auto y1 = std::min<std::size_t>(y0 + 1, extent.height - 1);
+        const auto row = [&](std::size_t i) {
+            return std::lerp(texels[i * extent.width + x0], texels[i * extent.width + x1], x - x0);
+        };
+        return std::lerp(row(y0), row(y1), y - y0);
+    }
+};
+
+// Match the atlas and raster samplers: linear filtering and a single clamped mip level.
+std::shared_ptr<const PickAlpha> makePickAlpha(VkExtent2D extent, std::span<const std::uint8_t> rgba,
+                                               const RendererOptions& options, ResourceKind kind) {
+    const auto pixels = rgba.size() / 4;
+    if (!pixels) return {};
+    auto alpha = std::make_shared<PickAlpha>();
+    alpha->extent = extent;
+    alpha->opaque = true;
+    for (std::size_t i = 3; i < rgba.size(); i += 4) {
+        if (rgba[i] != 255) {
+            alpha->opaque = false;
+            break;
+        }
+    }
+    if (!alpha->opaque) {
+        if (options.resources) {
+            auto reserved = options.resources->tryReserve(kind, pixels, Priority::visibleChart);
+            if (!reserved) return {};
+            alpha->reservation = std::move(*reserved);
+        }
+        alpha->texels.resize(pixels);
+        for (std::size_t i = 0; i < pixels; ++i) alpha->texels[i] = rgba[4 * i + 3];
+    }
+    return alpha;
+}
+
 struct Texture {
     VkDevice device;
     VkImage image{};
@@ -238,6 +286,7 @@ struct Texture {
     VkDescriptorPool descriptors{};
     VkDescriptorSet descriptor{};
     VkExtent2D extent{};
+    std::shared_ptr<const PickAlpha> pickAlpha;
     Bounds bounds;
     Buffer staging;
     // The token colors of a symbol atlas's palette, written once.
@@ -300,7 +349,13 @@ struct PresentedView {
     Point framebuffer;
     bool relief{};
     std::optional<Bounds> raster;
+    std::shared_ptr<const PickAlpha> rasterAlpha;
+    std::shared_ptr<const PickAlpha> atlasAlpha;
+    std::vector<std::shared_ptr<const Chart>> charts;
+    std::vector<VisibleTile> tiles;
+    std::size_t reliefAreaCount{};
     std::vector<std::shared_ptr<const ReliefMesh>> meshes;
+    std::vector<OverlayId> limitedOverlays;
 };
 
 struct ScreenAnnotation {
@@ -532,7 +587,7 @@ Point minus(Point a, Point b) {
 }
 
 double triangleDistance(const std::array<Point, 3>& corners, const Vertex* vertices,
-                        Point probe, double tolerance, const SymbolAtlas* atlas) {
+                        Point probe, double tolerance, const PickAlpha* atlas) {
     const auto noHit = std::numeric_limits<double>::infinity();
     Bounds bounds;
     for (Point corner : corners) bounds.include(corner);
@@ -544,7 +599,7 @@ double triangleDistance(const std::array<Point, 3>& corners, const Vertex* verti
     if (std::abs(area) < 1e-10) return noHit;
     if (((vertices[0].rgba | vertices[1].rgba | vertices[2].rgba) >> 24U) == 0) return noHit;
     const bool textured = vertices[0].u >= 0;
-    if (textured && (!atlas || !atlas->width || !atlas->height || atlas->rgba.empty())) return noHit;
+    if (textured && !atlas) return noHit;
     const auto painted = [&](Point sample) {
         const auto offset = minus(sample, corners[0]);
         const double w1 = cross(offset, b) / area;
@@ -554,10 +609,7 @@ double triangleDistance(const std::array<Point, 3>& corners, const Vertex* verti
         if (!textured) return true;
         const double u = w0 * vertices[0].u + w1 * vertices[1].u + w2 * vertices[2].u;
         const double v = w0 * vertices[0].v + w1 * vertices[1].v + w2 * vertices[2].v;
-        const auto x = std::min(atlas->width - 1, static_cast<unsigned>(std::clamp(u, 0.0, 1.0) * atlas->width));
-        const auto y = std::min(atlas->height - 1, static_cast<unsigned>(std::clamp(v, 0.0, 1.0) * atlas->height));
-        const auto texel = (static_cast<std::size_t>(y) * atlas->width + x) * 4 + 3;
-        return texel < atlas->rgba.size() && atlas->rgba[texel] > 0;
+        return atlas->sample(u, v) > 0;
     };
     if (painted(probe)) return 0;
     double distance = noHit;
@@ -596,6 +648,7 @@ public:
 
     void initialize();
     void addChart(const Chart& chart);
+    void addChart(std::shared_ptr<const Chart> chart);
     void removeChart(const Chart& chart);
     void setActiveCharts(std::span<const Chart* const> charts);
     void setChartDisplay(ChartDisplay display) {
@@ -608,12 +661,13 @@ public:
     void setAtlas(const SymbolAtlas& atlas);
     void setRaster(const Raster& raster);
     void clearRaster();
-    void applyOverlayBatch(OverlayBatch batch);
+    OverlayBatchResult applyOverlayBatch(OverlayBatch batch);
     [[nodiscard]] std::vector<OverlayHit> pickOverlays(Point point, double tolerance) const {
-        auto hits = overlays_.pick(point, tolerance);
-        if (!limitedOverlays_.empty()) {
-            std::erase_if(hits, [this](const OverlayHit& hit) {
-                return std::ranges::find(limitedOverlays_, hit.id) != limitedOverlays_.end();
+        auto hits = overlays_.pickPresented(point, tolerance);
+        const auto& limited = presentedView_.limitedOverlays;
+        if (!limited.empty()) {
+            std::erase_if(hits, [&](const OverlayHit& hit) {
+                return std::ranges::find(limited, hit.id) != limited.end();
             });
         }
         return hits;
@@ -713,6 +767,7 @@ private:
     std::uint32_t timestampBits_{};
     // Registered charts, and the ones the active plan draws in paint order.
     std::unordered_map<const Chart*, ChartTiles> charts_;
+    std::unordered_map<const Chart*, std::shared_ptr<const Chart>> chartOwners_;
     std::vector<const ChartTiles*> active_;
     const ChartTiles coastline_{chartTiles(worldCoastline())};
     VkInstance instance_{};
@@ -791,6 +846,7 @@ private:
     std::optional<View> selectedView_;
     PresentedView presentedView_;
     bool hasPresentedView_{};
+    bool presentedGeometryDirty_{true};
     int selectedWidth_{}, selectedHeight_{};
     std::vector<std::unique_ptr<Page>> pages_;
     std::unordered_map<const Tile*, ResidentTile> resident_;
@@ -868,6 +924,13 @@ void Renderer::Impl::addChart(const Chart& chart) {
     charts_.try_emplace(&chart, chartTiles(chart));
 }
 
+void Renderer::Impl::addChart(std::shared_ptr<const Chart> chart) {
+    if (!chart) return;
+    addChart(*chart);
+    const auto* reference = chart.get();
+    presentedGeometryDirty_ |= chartOwners_.try_emplace(reference, std::move(chart)).second;
+}
+
 void Renderer::Impl::setActiveCharts(std::span<const Chart* const> charts) {
     std::vector<const ChartTiles*> active;
     active.reserve(charts.size());
@@ -878,7 +941,6 @@ void Renderer::Impl::setActiveCharts(std::span<const Chart* const> charts) {
     // The cached tile selection belongs to the previous plan.
     active_ = std::move(active);
     visible_.clear();
-    hasPresentedView_ = false;
     selectedView_.reset();
 }
 
@@ -888,6 +950,7 @@ void Renderer::Impl::setAtlas(const SymbolAtlas& atlas) {
     std::unique_ptr<Texture> texture;
     try {
         texture = createTexture({atlas.width, atlas.height}, atlas.rgba, &atlas);
+        texture->pickAlpha = makePickAlpha(texture->extent, atlas.rgba, options_, ResourceKind::atlas);
     } catch (const GpuBudgetExceeded&) {
         std::clog << "Chart symbol atlas exceeds available managed Vulkan memory\n";
         return;
@@ -907,7 +970,6 @@ void Renderer::Impl::removeChart(const Chart& chart) {
     // The last draw has already copied any upload spans into a staging buffer.
     // Keep GPU pages alive until their submission serial completes.
     visible_.clear();
-    hasPresentedView_ = false;
     selectedView_.reset();
     uploads_.clear();
     uploadBytes_ = 0;
@@ -924,6 +986,7 @@ void Renderer::Impl::removeChart(const Chart& chart) {
         pageTiles.pop_back();
         resident_.erase(entry);
     }
+    chartOwners_.erase(&chart);
 }
 
 void Renderer::Impl::createInstance() {
@@ -1092,6 +1155,7 @@ void Renderer::Impl::createTextureResources() {
     blank.width = blank.height = 1;
     blank.background = background_;
     symbolTexture_ = createTexture({1, 1}, blank.rgba, &blank);
+    symbolTexture_->pickAlpha = makePickAlpha(symbolTexture_->extent, blank.rgba, options_, ResourceKind::atlas);
 }
 
 VkSampleCountFlagBits Renderer::Impl::sampleCount(VkFormat format, VkExtent2D extent) const {
@@ -1776,6 +1840,7 @@ void Renderer::Impl::setRaster(const Raster& raster) {
     std::unique_ptr<Texture> texture;
     try {
         texture = createTexture({raster.width, raster.height}, raster.rgba);
+        texture->pickAlpha = makePickAlpha(texture->extent, raster.rgba, options_, ResourceKind::overlayRaster);
     } catch (const GpuBudgetExceeded&) {
         std::clog << "Chart raster exceeds available managed Vulkan memory\n";
         return;
@@ -1795,8 +1860,8 @@ void Renderer::Impl::clearRaster() {
     releaseCompletedTextures();
 }
 
-void Renderer::Impl::applyOverlayBatch(OverlayBatch batch) {
-    if (batch.upsert.empty() && batch.remove.empty()) return;
+OverlayBatchResult Renderer::Impl::applyOverlayBatch(OverlayBatch batch) {
+    if (batch.upsert.empty() && batch.remove.empty()) return {};
     const auto started = Clock::now();
     const auto limit = deviceProperties_.limits.maxImageDimension2D;
     for (const auto& overlay : batch.upsert) {
@@ -1805,7 +1870,7 @@ void Renderer::Impl::applyOverlayBatch(OverlayBatch batch) {
             throw std::invalid_argument("Overlay image exceeds the Vulkan device image size");
         }
     }
-    overlays_.apply(std::move(batch));
+    auto report = overlays_.apply(std::move(batch));
     overlayView_.reset();
     for (auto it = overlayTextures_.begin(); it != overlayTextures_.end();) {
         if (overlays_.containsImage(it->first)) {
@@ -1816,6 +1881,7 @@ void Renderer::Impl::applyOverlayBatch(OverlayBatch batch) {
         }
     }
     geometryActivity_.overlayUpdateMilliseconds += millis(Clock::now() - started);
+    return report;
 }
 
 void Renderer::Impl::setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes) {
@@ -1906,25 +1972,39 @@ void Renderer::Impl::prepareOverlays(Frame& frame) {
         return;
     }
     const auto bytes = static_cast<VkDeviceSize>(overlays_.vertexCapacity()) * sizeof(Vertex);
+    const auto allocate = [&](VkDeviceSize capacity, Priority priority = Priority::visibleChart) {
+        try {
+            createBuffer(frame.overlayVertices, capacity, BufferPurpose::overlay, priority);
+            frame.overlayMeshRevisions.clear();
+            return true;
+        } catch (const GpuBudgetExceeded&) {
+            return false;
+        }
+    };
     if (frame.overlayVertices.capacity < bytes) {
         constexpr VkDeviceSize chunk = 64 * 1024;
-        const auto capacity = ((bytes - 1) / chunk + 1) * chunk;
-        try {
-            createBuffer(frame.overlayVertices, capacity, BufferPurpose::overlay);
-            frame.overlayMeshRevisions.clear();
-        } catch (const GpuBudgetExceeded&) {}
+        allocate(((bytes - 1) / chunk + 1) * chunk);
     }
     const auto wasPacked = std::exchange(frame.packedOverlays, frame.overlayVertices.capacity < bytes);
     if (wasPacked || frame.packedOverlays) frame.overlayMeshRevisions.clear();
     if (frame.packedOverlays) {
         // Under pressure, use the space available in this frame for essential
         // overlays first. Keep the independent paint order when recording.
-        VkDeviceSize criticalBytes{};
-        for (const auto& draw : draws) if (draw.safetyCritical) criticalBytes += draw.vertices.size_bytes();
-        if (frame.overlayVertices.capacity < criticalBytes) {
-            try {
-                createBuffer(frame.overlayVertices, criticalBytes, BufferPurpose::overlay, Priority::criticalOverlay);
-            } catch (const GpuBudgetExceeded&) {}
+        VkDeviceSize criticalBytes{}, visibleBytes{};
+        for (const auto& draw : draws) {
+            visibleBytes += draw.vertices.size_bytes();
+            if (draw.safetyCritical) criticalBytes += draw.vertices.size_bytes();
+        }
+        const auto previous = frame.overlayVertices.capacity;
+        if (previous < visibleBytes && !allocate(visibleBytes)) {
+            // The frame fence has completed. Its old allocation is safe to
+            // release, and must not block admission for the replacement.
+            frame.overlayVertices.reset();
+            if (!allocate(visibleBytes) &&
+                !(criticalBytes && allocate(std::max(criticalBytes, previous), Priority::criticalOverlay)) &&
+                !(criticalBytes && allocate(criticalBytes, Priority::criticalOverlay)) && previous) {
+                allocate(previous, Priority::criticalOverlay);
+            }
         }
         frame.packedOverlayOffsets.clear();
         std::uint32_t used{};
@@ -2228,6 +2308,7 @@ void Renderer::Impl::selectTiles(View view, int width, int height) {
         selectedView_->metersPerPixel == view.metersPerPixel && selectedView_->rotation == view.rotation &&
         selectedView_->tilt == view.tilt) return;
     selectedView_ = view;
+    presentedGeometryDirty_ = true;
     selectedWidth_ = width;
     selectedHeight_ = height;
     visible_.clear();
@@ -2324,8 +2405,10 @@ void Renderer::Impl::prepareGeometry(Frame& frame) {
     visibilityReport_.resourceLimitedTiles = 0;
     // Mark existing pages first so trimming cannot remove one needed later this frame.
     for (auto& draw : visible_) {
+        const bool hadGeometry = draw.geometry.page != nullptr;
         draw.geometry = {};
         const auto entry = resident_.find(draw.tile);
+        presentedGeometryDirty_ |= hadGeometry != (entry != resident_.end());
         if (entry != resident_.end()) {
             draw.geometry = entry->second;
             draw.geometry.page->lastUse = serial_;
@@ -2337,6 +2420,7 @@ void Renderer::Impl::prepareGeometry(Frame& frame) {
             const auto existing = resident_.find(draw.tile);
             try {
                 draw.geometry = existing == resident_.end() ? uploadTile(*draw.tile, frame) : existing->second;
+                presentedGeometryDirty_ = true;
             } catch (const GpuBudgetExceeded&) {
                 ++visibilityReport_.resourceLimitedTiles;
             }
@@ -2366,8 +2450,16 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
     if (frame.raster) {
         const auto bounds = *frame.raster;
         const auto point = nearestWorldCopy(projected, bounds.center().x);
-        result.rasterCoversChart = bounds.west <= point.x && point.x <= bounds.east &&
-            bounds.south <= point.y && point.y <= bounds.north;
+        if (bounds.west <= point.x && point.x <= bounds.east &&
+            bounds.south <= point.y && point.y <= bounds.north) {
+            if (!frame.rasterAlpha) {
+                result.truncated = true;
+                return result;
+            }
+            result.rasterCoversChart = frame.rasterAlpha->sample(
+                (point.x - bounds.west) / (bounds.east - bounds.west),
+                (bounds.north - point.y) / (bounds.north - bounds.south)) >= 255;
+        }
         if (result.rasterCoversChart) return result;
     }
 
@@ -2376,24 +2468,38 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
     const auto basis = viewBasis(frame.camera);
     auto probeView = frame.camera;
     probeView.center = projected;
-    std::vector<std::optional<bool>> pointVisible(active_.size());
+    std::vector<std::optional<bool>> pointVisible(frame.charts.size());
     const auto covered = [&](std::size_t index, Point point) {
-        const auto& chart = *active_[index]->chart;
-        return !coverageContains(chart, point) || coveredByHigherChart(index, point);
+        if (!coverageContains(*frame.charts[index], point)) return true;
+        for (const auto& fill : frame.tiles) {
+            if (*fill.chartIndex <= index || fill.tile->order != coverageTileOrder) continue;
+            const auto& tile = *fill.tile;
+            const Point local{point.x - tile.origin.x - fill.shift, point.y - tile.origin.y};
+            const Point unshifted{point.x - fill.shift, point.y};
+            if (unshifted.x < tile.bounds.west || unshifted.x > tile.bounds.east ||
+                unshifted.y < tile.bounds.south || unshifted.y > tile.bounds.north) continue;
+            const auto end = fill.firstVertex + fill.vertexCount;
+            for (auto vertex = fill.firstVertex; vertex < end; vertex += 3) {
+                const auto* triangle = tile.vertices.data() + vertex;
+                const std::array<Point, 3> corners{{{triangle[0].x, triangle[0].y},
+                    {triangle[1].x, triangle[1].y}, {triangle[2].x, triangle[2].y}}};
+                if (triangleDistance(corners, triangle, local, 0, nullptr) == 0) return true;
+            }
+        }
+        return false;
     };
-    for (std::size_t i = visible_.size(); i > 0; --i) {
-        const auto& draw = visible_[i - 1];
-        if (!draw.chartIndex || !draw.geometry.page || draw.tile->featureRanges.empty() ||
-            (result.terrain && i <= reliefAreaCount_)) continue;
+    for (std::size_t i = frame.tiles.size(); i > 0; --i) {
+        const auto& draw = frame.tiles[i - 1];
+        if (draw.tile->featureRanges.empty() || (result.terrain && i <= frame.reliefAreaCount)) continue;
         const auto index = *draw.chartIndex;
-        const auto& chart = *active_[index]->chart;
+        const auto& chart = *frame.charts[index];
         if (!chart.generation) continue;
         const auto& tile = *draw.tile;
         const ViewFootprint nearProbe(probeView, {0, 0}, tolerance + symbolMargin +
             std::max(std::abs(draw.layoutOffset.x), std::abs(draw.layoutOffset.y)));
         if (!nearProbe.intersects(tile.bounds, draw.shift)) continue;
         const auto origin = Point{tile.origin.x + draw.shift, tile.origin.y};
-        const bool upright = frame.relief && i > reliefAreaCount_;
+        const bool upright = frame.relief && i > frame.reliefAreaCount;
         const auto at = [&](const Vertex& vertex) {
             const auto p = annotationPixel(vertex, origin, frame.camera, basis, upright);
             return Point{p.x + draw.layoutOffset.x, p.y + draw.layoutOffset.y};
@@ -2411,8 +2517,9 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
             for (auto vertex = end; vertex > first && best > 0;) {
                 vertex -= 3;
                 const auto* triangle = tile.vertices.data() + vertex;
+                if (triangle[0].u >= 0 && !frame.atlasAlpha) result.truncated = true;
                 const auto distance = triangleDistance({at(triangle[0]), at(triangle[1]), at(triangle[2])},
-                    triangle, centered, tolerance, chart.atlas.get());
+                    triangle, centered, tolerance, frame.atlasAlpha.get());
                 if (distance >= best) continue;
                 const bool anchored = triangle[0].x == triangle[1].x && triangle[0].x == triangle[2].x &&
                     triangle[0].y == triangle[1].y && triangle[0].y == triangle[2].y;
@@ -2935,7 +3042,6 @@ bool Renderer::Impl::draw(View view) {
         check(acquired, "Vulkan swapchain image acquisition");
     }
     ++serial_;
-    hasPresentedView_ = false;
     const auto acquiredAt = Clock::now();
     const auto limitedRelief = prepareRelief(view, width, height);
     projectOverlays(view, width, height, {static_cast<double>(drawableWidth), static_cast<double>(drawableHeight)});
@@ -2944,6 +3050,7 @@ bool Renderer::Impl::draw(View view) {
     prepareGeometry(frame);
     prepareOverlays(frame);
     visibilityReport_.resourceLimitedOverlays = limitedOverlays_.size();
+    visibilityReport_.rejectedOverlayUpdates = overlays_.rejectedUpdates();
     const auto geometryAt = Clock::now();
     check(vkResetCommandBuffer(frame.commands, 0), "Vulkan command buffer reset");
     auto begin = vkInfo<VkCommandBufferBeginInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO);
@@ -3022,9 +3129,29 @@ bool Renderer::Impl::draw(View view) {
     presentedView_.logical = {static_cast<double>(width), static_cast<double>(height)};
     presentedView_.framebuffer = {static_cast<double>(drawableWidth), static_cast<double>(drawableHeight)};
     presentedView_.relief = needRelief;
+    presentedView_.atlasAlpha = symbolTexture_->pickAlpha;
+    presentedView_.rasterAlpha.reset();
     presentedView_.raster.reset();
     if (activeRaster_ && !needRelief && !display_.inspecting() && !showsWorldOverview(view, width, height)) {
         presentedView_.raster = activeRaster_->bounds;
+        presentedView_.rasterAlpha = activeRaster_->pickAlpha;
+    }
+    if (presentedGeometryDirty_) {
+        presentedView_.charts.resize(active_.size());
+        for (std::size_t i = 0; i < active_.size(); ++i) {
+            const auto owner = chartOwners_.find(active_[i]->chart);
+            presentedView_.charts[i] = owner == chartOwners_.end() ? nullptr : owner->second;
+        }
+        presentedView_.tiles.clear();
+        presentedView_.reliefAreaCount = 0;
+        for (std::size_t i = 0; i < visible_.size(); ++i) {
+            const auto& draw = visible_[i];
+            if (!draw.geometry.page || !draw.chartIndex || !presentedView_.charts[*draw.chartIndex]) continue;
+            auto& selected = presentedView_.tiles.emplace_back(draw);
+            selected.geometry = {};
+            if (i < reliefAreaCount_) ++presentedView_.reliefAreaCount;
+        }
+        presentedGeometryDirty_ = false;
     }
     presentedView_.meshes.clear();
     for (const auto& visible : visibleRelief_) {
@@ -3033,6 +3160,8 @@ bool Renderer::Impl::draw(View view) {
             presentedView_.meshes.push_back(mesh);
         }
     }
+    overlays_.present();
+    presentedView_.limitedOverlays = limitedOverlays_;
     hasPresentedView_ = true;
     if (capture) {
         completeSnapshot(frame, view, width, height);
@@ -3047,6 +3176,8 @@ Renderer::Renderer(SDL_Window* window, RendererOptions options) : impl_(std::mak
 Renderer::~Renderer() = default;
 
 void Renderer::addChart(const Chart& chart) { impl_->addChart(chart); }
+
+void Renderer::addChart(std::shared_ptr<const Chart> chart) { impl_->addChart(std::move(chart)); }
 
 void Renderer::removeChart(const Chart& chart) { impl_->removeChart(chart); }
 
@@ -3064,7 +3195,9 @@ void Renderer::setRaster(const Raster& raster) { impl_->setRaster(raster); }
 
 void Renderer::clearRaster() { impl_->clearRaster(); }
 
-void Renderer::applyOverlayBatch(OverlayBatch batch) { impl_->applyOverlayBatch(std::move(batch)); }
+OverlayBatchResult Renderer::applyOverlayBatch(OverlayBatch batch) {
+    return impl_->applyOverlayBatch(std::move(batch));
+}
 
 std::vector<OverlayHit> Renderer::pickOverlays(Point logicalPixels, double tolerance) const {
     return impl_->pickOverlays(logicalPixels, tolerance);

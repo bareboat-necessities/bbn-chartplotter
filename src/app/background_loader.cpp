@@ -96,6 +96,14 @@ void BackgroundLoader::requestSafety(std::optional<double> depth, std::optional<
     changed_.notify_all();
 }
 
+void BackgroundLoader::protectDisplayedCharts(std::span<const ActiveChart> charts) {
+    const std::lock_guard lock(mutex_);
+    displayedCharts_.clear();
+    for (const auto& entry : charts) {
+        displayedCharts_.insert(entry.chart->id());
+    }
+}
+
 void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, CellCancellation* cells,
                              const std::vector<std::string>& unavailable, std::span<const ChartInventoryCell> local,
                              bool includeNoaa) {
@@ -229,7 +237,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
     const auto evictOptional = [&] {
         const std::lock_guard lock(mutex_);
         syncResidency();
-        auto retired = resident.evictOffscreen();
+        auto retired = resident.evictOffscreen(displayedCharts_);
         if (retired.empty()) return false;
         if (sources.resources) sources.resources->recordEvictions(retired.size());
         if (stage([&](LoadUpdate& update) {
@@ -241,7 +249,11 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         const std::lock_guard lock(mutex_);
         syncResidency();
         const std::string id(cell);
-        if (resident.contains(id) || !resourceLimited.insert(id).second) return;
+        if (followViewport_ && sources.portrayalRevision != safety_.revision) return;
+        const auto existing = residentVersions.find(id);
+        if ((existing != residentVersions.end() &&
+             existing->second.portrayalRevision == sources.portrayalRevision) ||
+            !resourceLimited.insert(id).second) return;
         if (stage([&](LoadUpdate& update) {
             update.resourceLimitedCells.emplace_back(id, generation_);
             update.resourceLimits.insert_or_assign(id, reason);

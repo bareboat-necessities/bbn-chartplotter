@@ -550,10 +550,10 @@ std::vector<std::string> ResidentChartCache::evict() {
     return retired;
 }
 
-std::vector<std::string> ResidentChartCache::evictOffscreen() {
+std::vector<std::string> ResidentChartCache::evictOffscreen(const std::unordered_set<std::string>& displayed) {
     std::vector<std::string> retired;
     std::erase_if(entries_, [&](const auto& entry) {
-        if (current_.contains(entry.first) || pinned_.contains(entry.first)) return false;
+        if (current_.contains(entry.first) || pinned_.contains(entry.first) || displayed.contains(entry.first)) return false;
         retired.push_back(entry.first);
         total_ -= entry.second.bytes;
         return true;

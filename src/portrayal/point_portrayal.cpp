@@ -2168,11 +2168,9 @@ public:
 
     [[nodiscard]] bool attached(const EncPoint& point) const { return attached_.contains(&point); }
 
-    [[nodiscard]] std::optional<int> shape(const EncPoint& point) const {
-        if (const auto found = supports_.find(&point); found != supports_.end()) {
-            return number<int>(get(*found->second, "TOPSHP")).value_or(0);
-        }
-        return std::nullopt;
+    [[nodiscard]] const EncPoint* mark(const EncPoint& point) const {
+        const auto found = supports_.find(&point);
+        return found != supports_.end() ? found->second : nullptr;
     }
 
 private:
@@ -2627,12 +2625,19 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
         if (topmarks.attached(point)) {
             continue;
         }
-        const auto topmark = topmarks.shape(point);
+        const auto* attachedTopmark = topmarks.mark(point);
+        std::optional<int> topmark;
+        if (attachedTopmark) topmark.emplace(number<int>(get(*attachedTopmark, "TOPSHP")).value_or(0));
         const bool light = point.acronym == "LIGHTS";
         std::span<const EncPoint* const> additional_sectors;
         if (light) {
             const auto group = light_sectors.find(sector_key(point));
-            if (group != light_sectors.end() && std::ranges::find(group->second, &point) != group->second.end()) {
+            // The combined catalogue rule emits no record identity with
+            // each arc or ray. Render indexed sectors as individual records
+            // so each displayed component can open its originating object.
+            if (group != light_sectors.end() &&
+                std::ranges::none_of(group->second, [](const auto* sector) { return sector->source_record != 0; }) &&
+                std::ranges::find(group->second, &point) != group->second.end()) {
                 if (group->second.front() != &point) {
                     emit_name(point, max_scale, named_point);
                     continue;
@@ -2657,7 +2662,11 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
         const auto mark_kind = safety_mark(point.acronym) ? LayoutKind::aid : LayoutKind::symbol;
         const auto emit = [&](std::string_view list) {
             instructions(list, placement, max_scale, [&](auto symbol, const auto& options) {
+                if (attachedTopmark && symbol.starts_with("TOPMAR")) {
+                    output.source_record = attachedTopmark->source_record;
+                }
                 const bool drawn = output.emit(symbol, point.x, point.y, options);
+                output.source_record = point.source_record;
                 if (drawn && point.world_units_per_pixel <= 0) {
                     output.mark(static_cast<std::size_t>(options.priority), mark_group, mark_kind);
                 }

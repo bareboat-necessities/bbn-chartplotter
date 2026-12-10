@@ -98,9 +98,13 @@ void SelectionInspector::toggleTerrain(Renderer& renderer) {
 }
 
 void SelectionInspector::highlight(Renderer& renderer, OverlayGeometry geometry, OverlayDepth placement) {
-    renderer.applyOverlayBatch({{{highlightId, std::move(geometry),
+    const auto admission = renderer.applyOverlayBatch({{{highlightId, std::move(geometry),
         {color(216, 29, 143), color(216, 29, 143, 38), 3, 15},
         {.pickable = false, .zOrder = 50, .depth = placement}}}, {}});
+    if (std::ranges::find(admission.rejected, highlightId) != admission.rejected.end()) {
+        label_ += " | Highlight unavailable under memory pressure";
+        std::cout << "Highlight unavailable under memory pressure" << std::endl;
+    }
 }
 
 void SelectionInspector::describe(Renderer& renderer) {
@@ -126,6 +130,7 @@ void SelectionInspector::describe(Renderer& renderer) {
     if (!count) {
         label_ = "Chart plane " + location(*selection_.chartPlane);
         if (selection_.rasterCoversChart) label_ += " | NOAA raster covering ENC objects";
+        if (selection_.truncated) label_ += " | ENC pick incomplete";
         std::cout << label_ << std::endl;
         return;
     }

@@ -119,6 +119,10 @@ struct OverlayBatch {
     std::vector<OverlayId> remove;
 };
 
+struct OverlayBatchResult {
+    std::vector<OverlayId> rejected;
+};
+
 struct OverlayHit {
     OverlayId id{};
     double distancePixels{};

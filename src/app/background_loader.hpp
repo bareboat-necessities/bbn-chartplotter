@@ -59,6 +59,7 @@ public:
     void requestViewport(NoaaViewport viewport);
     // Reportray cells needed by this viewport with a new safety profile.
     void requestSafety(std::optional<double> depth, std::optional<double> contour, std::uint64_t revision);
+    void protectDisplayedCharts(std::span<const ActiveChart> charts);
     std::optional<LoadUpdate> take();
     // Visible while a view is settling or its charts load, background while
     // nearby charts are warmed.
@@ -96,6 +97,7 @@ private:
     // The newest desired charts lead the residency order, even if a prior batch is finishing.
     std::vector<std::string> desiredCells_;
     std::vector<std::string> predictedCells_;
+    std::unordered_set<std::string> displayedCharts_;
     bool desiredReselected_{};
     mutable std::mutex mutex_;
     std::condition_variable_any changed_;

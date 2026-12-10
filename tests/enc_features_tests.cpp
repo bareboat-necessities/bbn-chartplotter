@@ -3,9 +3,11 @@
 */
 
 #include "charts/chart_plan.hpp"
+#include "charts/charts.hpp"
 #include "enc/enc.hpp"
 #include "enc/feature_model.hpp"
 #include "portrayal/enc.hpp"
+#include "scheduler/worker_pool.hpp"
 #include "terrain/enc_features.hpp"
 
 #include <algorithm>
@@ -163,6 +165,36 @@ void testGeometryScale() {
         [&](std::size_t, const chart::Tile& tile, double) { visible += tile.order != chart::coverageTileOrder; },
         &scale_rejections);
     require(visible == 0 && scale_rejections > 0, "General geometry remained visible beyond its SCAMIN");
+
+    struct TempCache {
+        const std::filesystem::path path;
+        ~TempCache() {
+            std::error_code ignored;
+            std::filesystem::remove_all(path, ignored);
+        }
+    } cache{std::filesystem::absolute(cell.path.string() + ".cache")};
+    std::filesystem::create_directories(cache.path / "storage");
+    std::filesystem::create_directory_symlink("storage", cache.path / "cache-link");
+    chart::ChartSources sources;
+    sources.cacheDirectory = (cache.path / "cache-link").lexically_relative(std::filesystem::current_path());
+    sources.localInputs.push_back(cell.path);
+    sources.offline = true;
+    chart::WorkerPool workers(1);
+    chart::ChartLoader loader(workers);
+    std::size_t charts{};
+    const auto receive = [&](chart::Chart loaded) {
+        require(loaded.portrayalRevision == sources.portrayalRevision, "Loaded chart used a stale revision");
+        ++charts;
+    };
+    loader.stream(sources, receive, {}, {});
+    sources.portrayal.safety_contour = 10;
+    ++sources.portrayalRevision;
+    loader.stream(sources, receive, {}, {});
+    require(charts == 2, "Initial and changed safety configurations must both publish a chart");
+    const auto configuredMeshes = std::ranges::count_if(
+        std::filesystem::recursive_directory_iterator(cache.path / "storage" / "meshes"),
+        [](const auto& entry) { return entry.path().extension() == ".mesh"; });
+    require(configuredMeshes == 1, "Relative cache path reused the original safety contour mesh");
 }
 
 void populate(GDALDataset& dataset, OGRSpatialReference& srs) {

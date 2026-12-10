@@ -6,6 +6,8 @@
 #include "scheduler/resource_manager.hpp"
 #include "charts/chart_inventory.hpp"
 #include "charts/cache_pruning.hpp"
+#include "charts/dataset_generation.hpp"
+#include "charts/inventory_store.hpp"
 #include "core/navigation.hpp"
 #include "enc/catalogue.hpp"
 #include "noaa/noaa_catalog.hpp"
@@ -621,6 +623,24 @@ void testCachePruning(const fs::path& root) {
     expect(days == 30, "The cache activity list does not hold the last 30 days of use");
 }
 
+void testPendingGenerationCollection(const fs::path& root) {
+    fs::create_directories(root);
+    chart::InventoryStore inventory(root / "chart-inventory.sqlite");
+    const auto bundles = root / chart::generationDirectory;
+    const auto pending = bundles / std::string(64, '1');
+    const auto unindexed = bundles / std::string(64, '2');
+    const auto ledger = pending / "feature-stores" / std::string(64, '3');
+    fs::create_directories(ledger.parent_path());
+    std::ofstream(ledger) << (root / "missing-features.sqlite").string();
+    fs::create_directories(unindexed);
+    const auto stale = fs::file_time_type::clock::now() - std::chrono::hours(48);
+    fs::last_write_time(pending, stale);
+    fs::last_write_time(unindexed, stale);
+    chart::pruneCache(root);
+    expect(fs::is_regular_file(ledger), "An unavailable feature database lost its collection ledger");
+    expect(!fs::exists(unindexed), "An abandoned bundle without indexed features was retained");
+}
+
 void testPreparedCacheQuota(const fs::path& root) {
     const auto meshes = root / "meshes" / "variant";
     fs::create_directories(meshes);
@@ -648,6 +668,17 @@ void testPreparedCacheQuota(const fs::path& root) {
            "Quota trimming should remove the oldest unlocked mesh and keep source files");
 }
 
+void testHardlinkedQuota(const fs::path& root) {
+    fs::create_directories(root / "meshes");
+    const auto mesh = root / "meshes" / "chart.mesh";
+    const auto source = root / "retained";
+    std::ofstream(mesh) << "abcd";
+    fs::create_hard_link(mesh, source);
+    const auto result = chart::trimChartCacheToBudget(root, 3);
+    expect(result.overBudget && result.retainedBytes == 4 && result.removed.bytes == 0 && fs::exists(source),
+           "Unlinking an alias must not report the remaining file's bytes as freed");
+}
+
 int main() {
     std::string temp = (fs::temp_directory_path() / "chart-tests-XXXXXX").string();
     if (::mkdtemp(temp.data()) == nullptr) {
@@ -669,7 +700,9 @@ int main() {
         testNoaaPrefetch(fs::path(temp) / "prefetch");
         testOfflineCoverage(fs::path(temp) / "offline");
         testCachePruning(fs::path(temp) / "pruning");
+        testHardlinkedQuota(fs::path(temp) / "hardlinks");
         testPreparedCacheQuota(fs::path(temp) / "quota");
+        testPendingGenerationCollection(fs::path(temp) / "pending-collection");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         result = 1;

@@ -200,8 +200,26 @@ void run(const std::filesystem::path& path) {
     query.cursor.reset();
     query.candidateLimit = 1;
     const auto bounded = queryNavigation(*store, query);
-    require(bounded.next && std::ranges::find(bounded.issues, NavigationQueryIssue::candidateLimit) != bounded.issues.end(),
-        "A candidate limit left results apparently complete");
+    require(bounded.next && std::ranges::find(bounded.issues, NavigationQueryIssue::candidateLimit) != bounded.issues.end() &&
+        std::ranges::find(bounded.issues, NavigationQueryIssue::coverageCandidateLimit) != bounded.issues.end(),
+        "Feature paging and incomplete coverage must be distinguishable");
+
+    ChartDataset world;
+    OGRLineString pathAcrossWorld;
+    pathAcrossWorld.addPoint(0, 0);
+    pathAcrossWorld.addPoint(100, 0);
+    pathAcrossWorld.addPoint(-160, 0);
+    world.features.push_back(feature("long-line", "NavigationLine", "NAVLNE", pathAcrossWorld));
+    writer->replace("world", "world.000", "w-1-0", world);
+    NavigationQuery spanning;
+    spanning.kind = NavigationQueryKind::polyline;
+    spanning.featureClass = "NAVLNE";
+    spanning.points = {{-90, -1}, {0, 0}};
+    require(match(queryNavigation(*store, spanning), "long-line").feature.source == "world",
+            "Exact intersection lost the overlapping copy of an unwrapped line");
+    std::ranges::reverse(spanning.points);
+    require(match(queryNavigation(*store, spanning), "long-line").feature.source == "world",
+            "Changing query direction changed the relevant world copy");
 
     std::stop_source source;
     source.request_stop();

@@ -87,12 +87,18 @@ void StagedFile::publish() {
     published_ = true;
 }
 
-void publishFile(const fs::path& destination, std::initializer_list<std::span<const std::uint8_t>> parts) {
+void publishFile(const fs::path& destination, std::initializer_list<std::span<const std::uint8_t>> parts,
+                 bool syncBeforeRename) {
     StagedFile staged(destination);
     {
         const Descriptor file(::open(staged.path().c_str(), O_WRONLY | O_TRUNC | O_CLOEXEC));
         if (file.get() < 0) throw std::system_error(errno, std::generic_category(), "Open " + staged.path().string());
         for (const auto part : parts) writeAll(file.get(), part, staged.path());
+        while (syncBeforeRename && ::fsync(file.get()) != 0) {
+            if (errno != EINTR) {
+                throw std::system_error(errno, std::generic_category(), "Sync " + staged.path().string());
+            }
+        }
     }
     staged.publish();
 }

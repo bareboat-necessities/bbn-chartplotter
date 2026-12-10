@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -424,6 +425,19 @@ void testDynamicOverlays(chart::Renderer& renderer, const chart::Chart& fixture,
     expect(resources.snapshot().gpuBytes > account.gpuBytes && renderer.visibilityReport().resourceLimitedOverlays == 0,
            "Overlay buffers should be charged to the managed GPU budget after pressure is released");
 
+    const auto resident = resources.snapshot();
+    auto cpuPressure = resources.tryReserve(ResourceKind::overlayGeometry,
+        resident.budget.cpuBytes - resident.budget.temporaryBytes - (resident.cpuBytes - resident.temporaryBytes),
+        Priority::criticalOverlay);
+    expect(cpuPressure.has_value(), "Fixture must be able to exhaust the CPU overlay budget");
+    const auto rejected = renderer.applyOverlayBatch({{{501, OverlaySymbol{position, 20}, style, critical}}, {}});
+    expect(rejected.rejected == std::vector<OverlayId>{501}, "Rejected overlay replacement must be reported");
+    snapshot(renderer, view);
+    hits = renderer.pickOverlays(coordinates.screenAtGeo(moved));
+    expect(!hits.empty() && hits.front().id == 501 && renderer.visibilityReport().rejectedOverlayUpdates == 1,
+           "The still-visible overlay must remain pickable after rejection");
+    cpuPressure.reset();
+
     snapshot(renderer, view);
     const auto rasterBytes = resources.snapshot();
     auto image = std::make_shared<OverlayImage>(OverlayImage{4, 4, std::vector<std::uint8_t>(64, 255)});
@@ -504,10 +518,10 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
         }
     } cleanup{temporary};
 
-    auto fixture = testChart();
-    fixture.bounds = {worldWidth * 0.5 - 400, -400, worldWidth * 0.5 + 400, 400};
-    fixture.tiles.clear();
-    fixture.generation = std::make_shared<DatasetGeneration>(temporary,
+    const auto fixture = std::make_shared<Chart>(testChart());
+    fixture->bounds = {worldWidth * 0.5 - 400, -400, worldWidth * 0.5 + 400, 400};
+    fixture->tiles.clear();
+    fixture->generation = std::make_shared<DatasetGeneration>(temporary,
         DatasetVersionRef{"synthetic", "cell", std::string(64, 'd')}, "fixture.sqlite");
     Tile soundings;
     soundings.origin = {worldWidth * 0.5, 0};
@@ -519,9 +533,9 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
     soundings.markFeature(26, 6, 9.2F);
     soundings.bounds.west += soundings.origin.x;
     soundings.bounds.east += soundings.origin.x;
-    fixture.tiles.push_back(std::move(soundings));
+    fixture->tiles.push_back(std::move(soundings));
     renderer.addChart(fixture);
-    renderer.setActiveCharts(std::array<const Chart*, 1>{&fixture});
+    renderer.setActiveCharts(std::array<const Chart*, 1>{fixture.get()});
     const Point logicalSize{width, height};
     int drawableWidth{}, drawableHeight{};
     SDL_Vulkan_GetDrawableSize(window, &drawableWidth, &drawableHeight);
@@ -537,6 +551,7 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
     expect(first.chartFeatures.size() == 1 && second.chartFeatures.size() == 1,
            "Picking should use the drawn world copy and coordinate space");
     expect(first.chartFeatures.front().ordinal == 25 && second.chartFeatures.front().ordinal == 25 &&
+           first.chartFeatures.front().sounding && second.chartFeatures.front().sounding &&
            first.chartFeatures.front().sounding->encodedDepth == 4.6F &&
            second.chartFeatures.front().sounding->encodedDepth == 9.2F,
            "A multipoint source record should expose individual displayed depth observations");
@@ -545,10 +560,72 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
     expect(renderer.pick(coordinates.screenAtGeo(firstPoint)).chartFeatures.empty(),
            "The visible-object picker should honor the selected sounding layer");
     renderer.setChartDisplay({});
-    renderer.removeChart(fixture);
-    fixture.generation.reset();
+
+    const auto upper = std::make_shared<Chart>();
+    upper->bounds = fixture->bounds;
+    Tile fill;
+    fill.origin = {worldWidth * 0.5, 0};
+    fill.bounds = upper->bounds;
+    fill.layer = ChartLayer::coverage;
+    for (const auto sample : triangles({-400, -400, 400, 400})) {
+        fill.vertices.push_back({static_cast<float>(sample.x), static_cast<float>(sample.y), 0, 0, color(34, 56, 78)});
+    }
+    upper->tiles.push_back(std::move(fill));
+    renderer.addChart(upper);
+    renderer.setActiveCharts(std::array<const Chart*, 2>{fixture.get(), upper.get()});
+    const auto cursor = coordinates.screenAtGeo(firstPoint);
+    snapshot(renderer, view);
+    expect(renderer.pick(cursor).chartFeatures.empty(), "An upper chart's painted fill occludes lower features");
+    renderer.setChartDisplay({.layers = allChartLayers & ~layerBit(ChartLayer::coverage)});
+    snapshot(renderer, view);
+    expect(!renderer.pick(cursor).chartFeatures.empty(), "Hidden coverage must not block visible lower geometry");
+    renderer.setChartDisplay({});
+    renderer.removeChart(*upper);
+
+    Raster raster{fixture->bounds, 1, 1, {255, 31, 27, 0}};
+    renderer.setRaster(raster);
+    snapshot(renderer, view);
+    expect(!renderer.pick(cursor).chartFeatures.empty(), "A transparent NOAA raster pixel allows native picking");
+    raster.rgba.back() = 255;
+    renderer.setRaster(raster);
+    snapshot(renderer, view);
+    const auto rasterHit = renderer.pick(cursor);
+    expect(rasterHit.rasterCoversChart && rasterHit.chartFeatures.empty(), "An opaque raster pixel occludes chart picks");
+    renderer.clearRaster();
+    snapshot(renderer, view);
+
+    renderer.removeChart(*fixture);
+    expect(!renderer.pick(cursor).chartFeatures.empty(), "Chart removal keeps the last presented frame inspectable");
+    snapshot(renderer, view);
+    expect(renderer.pick(cursor).chartFeatures.empty(), "A new presentation retires the previous pick scene");
     expect(first.chartFeatures.front().generation->version().source == "synthetic",
            "A pick should pin its generation after chart removal");
+}
+
+void testMultipartHighlightAtDateline(chart::Renderer& renderer) {
+    using namespace chart;
+    std::vector<std::uint8_t> wkb{1, 4, 0, 0, 0, 2, 0, 0, 0}; // MultiPoint, two members.
+    const auto appendCoordinate = [&](double value) {
+        const auto bits = std::bit_cast<std::uint64_t>(value);
+        for (unsigned shift = 0; shift < 64; shift += 8) wkb.push_back(static_cast<std::uint8_t>(bits >> shift));
+    };
+    for (const auto longitude : {179.995, -179.995}) {
+        wkb.insert(wkb.end(), {1, 1, 0, 0, 0}); // Point.
+        appendCoordinate(longitude);
+        appendCoordinate(0.0);
+    }
+    renderer.applyOverlayBatch({{{510, OverlayHighlight{std::move(wkb)}, {}, {}}}, {}});
+    const Point size{width, height};
+    for (const auto longitude : {179.999, -179.999}) {
+        const View view{mercator(longitude, 0), 4, 25, 65};
+        snapshot(renderer, view);
+        const ChartCoordinates coordinates(view, size, size);
+        for (const auto member : {179.995, -179.995}) {
+            const auto hits = renderer.pickOverlays(coordinates.screenAtGeo({member, 0}));
+            expect(!hits.empty() && hits.front().id == 510, "Both dateline highlight members must remain visible and pickable");
+        }
+    }
+    renderer.applyOverlayBatch({{}, {510}});
 }
 
 } // namespace
@@ -573,6 +650,7 @@ int main(int argc, char** argv) {
         testWorldOverview(renderer);
         testPresentedPicking(renderer, window.get());
         testDynamicOverlays(renderer, fixture, *resources);
+        testMultipartHighlightAtDateline(renderer);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

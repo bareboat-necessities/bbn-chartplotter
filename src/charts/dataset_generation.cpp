@@ -73,8 +73,8 @@ void syncPath(const fs::path& path, int flags) {
 } // namespace
 
 void syncGenerationArtifact(const fs::path& artifact, const fs::path& cacheRoot) {
-    const auto relative = artifact.lexically_relative(cacheRoot);
-    if (relative.empty() || relative.native().starts_with("..")) {
+    const auto relative = artifact.lexically_normal().lexically_relative(cacheRoot.lexically_normal());
+    if (relative.empty() || *relative.begin() == "..") {
         throw std::invalid_argument("Generation artifact outside chart cache");
     }
     syncPath(artifact, 0);

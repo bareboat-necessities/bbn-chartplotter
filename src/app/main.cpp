@@ -1052,12 +1052,16 @@ void runOverlayBenchmark(chart::Renderer& renderer, const Options& options, char
     renderer.applyOverlayBatch(std::move(setup));
 
     const auto present = [&](View camera) {
-        SDL_Event event{};
-        while (SDL_PollEvent(&event)) {
-            if (event.type == SDL_QUIT || (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE)) return false;
+        for (;;) {
+            SDL_Event event{};
+            while (SDL_PollEvent(&event)) {
+                if (event.type == SDL_QUIT || (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE)) {
+                    return false;
+                }
+            }
+            if (renderer.draw(camera)) return true;
+            SDL_Delay(10);
         }
-        while (!renderer.draw(camera)) SDL_Delay(10);
-        return true;
     };
     const auto frames = options.frames ? options.frames : 60;
     constexpr std::array phases{"ownship", "one_ais_target", "raster", "pan"};
@@ -1249,7 +1253,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                             options.rotation.value_or(0), options.tilt.value_or(0));
     // Resident decoded charts. The activation plan decides which are drawn,
     // and relief keeps every ENC source it has seen.
-    std::list<chart::Chart> charts;
+    std::list<std::shared_ptr<const chart::Chart>> charts;
     chart::ChartActivation activation;
     chart::EncReliefSources reliefSources;
     std::vector<chart::Bounds> bounds;
@@ -1541,20 +1545,22 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 if (!status.failure.empty()) std::clog << item << " refresh failed: " << status.failure << '\n';
             }
             for (const auto& cell : update->retiredCells) {
-                const auto old = std::ranges::find(charts, cell, &chart::Chart::id);
+                const auto old = std::ranges::find(charts, cell, [](const auto& entry) {
+                    return entry->id();
+                });
                 if (old != charts.end()) {
-                    renderer.removeChart(*old);
-                    activation.removeResident(*old);
+                    renderer.removeChart(**old);
+                    activation.removeResident(**old);
                     charts.erase(old);
                     planStale = true;
                 }
             }
             for (auto& entry : update->charts) {
                 if (!initialReady) bounds.push_back(entry.bounds);
-                const auto& added = charts.emplace_back(std::move(entry));
+                const auto& added = charts.emplace_back(std::make_shared<const chart::Chart>(std::move(entry)));
                 renderer.addChart(added);
-                activation.addResident(added);
-                reliefSources.add(added);
+                activation.addResident(*added);
+                reliefSources.add(*added);
                 planStale = true;
             }
             if (update->desired) {
@@ -1575,6 +1581,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 // The renderer ignores an unchanged list, and a list it lost to
                 // removeChart is restored here even if the plan looks the same.
                 activeChartsChanged |= activation.update();
+                loader.protectDisplayedCharts(activation.plan().charts);
                 renderer.setActiveCharts(activation.plan().drawOrder());
                 planStale = false;
             }
@@ -1618,10 +1625,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             update && update->palette == pendingPalette) {
             pendingPalette.reset();
             dirty = true;
-            const auto prepared = std::ranges::find_if(charts, [](const chart::Chart& entry) {
-                return entry.atlas != nullptr;
+            const auto prepared = std::ranges::find_if(charts, [](const auto& entry) {
+                return entry->atlas != nullptr;
             });
-            if (update->atlas && prepared != charts.end() && prepared->atlas->layout != update->atlas->layout) {
+            if (update->atlas && prepared != charts.end() && (*prepared)->atlas->layout != update->atlas->layout) {
                 update->error = "its symbol layout does not match the prepared charts";
             } else if (update->atlas && !charts.empty() && prepared == charts.end()) {
                 update->error = "the charts use basic portrayal, which has no palettes";
@@ -1776,10 +1783,12 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             if (!reliefMeshes.empty()) {
                 label << " | Shaded relief";
                 if (const auto datum = reliefDatum.text(); !datum.empty()) label << " | " << datum;
+            } else if (reliefReady) {
+                label << " | Relief unavailable";
+            } else {
+                label << " | Loading relief";
             }
-            else if (reliefReady) label << " | Relief unavailable";
             if (reliefLimited) label << " | " << reliefLimited << " relief tile(s) limited by memory";
-            else label << " | Loading relief";
         }
         const auto& plan = activation.plan();
         if (safetyInput) {

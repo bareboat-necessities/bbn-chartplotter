@@ -392,6 +392,7 @@ std::optional<OverlayScene::Entry> OverlayScene::prepare(DynamicOverlay overlay,
 
     auto prepared = std::make_shared<Geometry>();
     prepared->preparedFill = hasFill;
+    if (!reserve(prepared->charge, sizeof(Geometry), ResourceKind::overlayGeometry)) return std::nullopt;
     const auto addPoint = [&](GeoPoint geo, std::optional<double> reference = {}) {
         require(geographic(geo));
         const auto project = toProjected(geo);
@@ -402,6 +403,9 @@ std::optional<OverlayScene::Entry> OverlayScene::prepare(DynamicOverlay overlay,
     // Unwrap each path from its preceding vertex and keep polygon holes in the
     // exterior's world copy. Panning can then translate an entire object.
     const auto compilePath = [&](std::span<const GeoPoint> points, std::optional<double> reference = {}) {
+        if (!prepared->charge.tryGrow(points.size() * sizeof(Point), priority)) {
+            throw ResourcePressure("Projected overlay path");
+        }
         std::vector<Point> path;
         path.reserve(points.size());
         for (const auto geo : points) {
@@ -411,12 +415,26 @@ std::optional<OverlayScene::Entry> OverlayScene::prepare(DynamicOverlay overlay,
         }
         return path;
     };
+    const auto addShape = [&](Shape shape) {
+        Bounds bounds;
+        std::visit([&]<class T>(const T& part) {
+            if constexpr (std::is_same_v<T, Point>) bounds.include(part);
+            else if constexpr (std::is_same_v<T, std::vector<Point>>) {
+                for (const auto point : part) bounds.include(point);
+            } else {
+                for (const auto& ring : part.paths) {
+                    for (const auto point : ring) bounds.include(point);
+                }
+            }
+        }, shape);
+        prepared->shapes.push_back({std::move(shape), bounds});
+    };
     const auto compileShape = [&]<class T>(const T& geometry) {
         if constexpr (std::is_same_v<T, OverlayPoint>) {
-            prepared->shapes.emplace_back(addPoint(geometry.position));
+            addShape(addPoint(geometry.position));
         } else if constexpr (std::is_same_v<T, OverlayPolyline>) {
             require(geometry.points.size() >= 2);
-            prepared->shapes.emplace_back(compilePath(geometry.points));
+            addShape(compilePath(geometry.points));
         } else {
             require(!geometry.rings.empty() && geometry.rings.front().size() >= 3);
             Polygon polygon;
@@ -426,10 +444,10 @@ std::optional<OverlayScene::Entry> OverlayScene::prepare(DynamicOverlay overlay,
                 polygon.paths.push_back(compilePath(ring, reference));
             }
             if (hasFill) polygon.triangles = triangulate(polygon.paths);
-            prepared->shapes.emplace_back(std::move(polygon));
+            addShape(std::move(polygon));
         }
     };
-    std::visit([&]<class T>(const T& geometry) {
+    const auto compile = [&]<class T>(const T& geometry) {
         if constexpr (std::is_same_v<T, OverlaySymbol>) {
             require(std::isfinite(geometry.bearingDegrees));
             prepared->anchor = addPoint(geometry.position);
@@ -471,18 +489,23 @@ std::optional<OverlayScene::Entry> OverlayScene::prepare(DynamicOverlay overlay,
         } else {
             compileShape(geometry);
         }
-    }, item.geometry);
-    std::size_t bytes = sizeof(Geometry) + prepared->shapes.capacity() * sizeof(Shape);
+    };
+    try {
+        std::visit(compile, item.geometry);
+    } catch (const ResourcePressure&) {
+        return std::nullopt;
+    }
+    std::size_t bytes = sizeof(Geometry) + prepared->shapes.capacity() * sizeof(Component);
     for (const auto& shape : prepared->shapes) {
-        if (const auto* path = std::get_if<std::vector<Point>>(&shape)) {
+        if (const auto* path = std::get_if<std::vector<Point>>(&shape.shape)) {
             bytes += path->capacity() * sizeof(Point);
-        } else if (const auto* polygon = std::get_if<Polygon>(&shape)) {
+        } else if (const auto* polygon = std::get_if<Polygon>(&shape.shape)) {
             bytes += polygon->triangles.capacity() * sizeof(std::array<Point, 3>);
             bytes += polygon->paths.capacity() * sizeof(std::vector<Point>);
             for (const auto& ring : polygon->paths) bytes += ring.capacity() * sizeof(Point);
         }
     }
-    if (!reserve(prepared->charge, bytes, ResourceKind::overlayGeometry)) return std::nullopt;
+    if (!prepared->charge.tryGrow(bytes - std::min(bytes, prepared->charge.bytes()), priority)) return std::nullopt;
     entry.geometry = std::move(prepared);
     return entry;
 }
@@ -525,7 +548,8 @@ void OverlayScene::allocate(Entry& entry, std::uint32_t count) {
     entry.meshRevision = ++nextRevision_;
 }
 
-void OverlayScene::apply(OverlayBatch batch) {
+OverlayBatchResult OverlayScene::apply(OverlayBatch batch) {
+    OverlayBatchResult report;
     std::map<OverlayId, std::optional<Entry>> staged;
     for (auto& overlay : batch.upsert) {
         const auto id = overlay.id;
@@ -544,6 +568,7 @@ void OverlayScene::apply(OverlayBatch batch) {
     for (auto& [id, next] : staged) {
         if (!next) {
             rejected_.insert(id);
+            report.rejected.push_back(id);
             continue;
         }
         rejected_.erase(id);
@@ -565,6 +590,7 @@ void OverlayScene::apply(OverlayBatch batch) {
         }
     }
     std::erase_if(imageCharges_, [](const auto& item) { return item.second.expired(); });
+    return report;
 }
 
 bool OverlayScene::containsImage(const OverlayImage* image) const {
@@ -573,14 +599,14 @@ bool OverlayScene::containsImage(const OverlayImage* image) const {
     });
 }
 
-void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, View view,
+void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, View view, Point size,
                            const ElevationSampler& sampleElevation) {
     const auto& item = entry.overlay;
     const auto& geometry = *entry.geometry;
     const auto anchor = geometry.bounds.valid() ? geometry.bounds.center() : view.center;
     const auto shift = nearestWorldCopy(anchor, view.center.x).x - anchor.x;
-    // The previous frame may still own its GPU buffer, while the previous CPU
-    // meshes were already released when the new layout began.
+    // The previous presentation may still own this mesh for picking.
+    // Build a replacement for the next presentation.
     entry.mesh.reset();
     auto mesh = std::make_shared<Mesh>();
     if (resources_) {
@@ -592,6 +618,18 @@ void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, Vi
     OverlayPaint paint{coordinates, item.style, item.policy, sampleElevation, shift, mesh->vertices, mesh->charge, {}};
     try {
         for (const auto& shape : geometry.shapes) {
+            const auto centre = shape.bounds.center();
+            paint.worldShift = nearestWorldCopy(centre, view.center.x).x - centre.x;
+            if (geometry.shapes.size() > 1 && item.policy.depth == OverlayDepth::seaLevel) {
+                Bounds pixels;
+                for (const auto x : {shape.bounds.west, shape.bounds.east}) {
+                    for (const auto y : {shape.bounds.south, shape.bounds.north}) {
+                        pixels.include(paint.projected({x, y}));
+                    }
+                }
+                const auto margin = item.style.sizePixels + item.style.lineWidthPixels;
+                if (!pixels.intersects({-margin, -margin, size.x + margin, size.y + margin})) continue;
+            }
             std::visit([&]<class T>(const T& part) {
                 if constexpr (std::is_same_v<T, Point>) {
                     paint.dot(paint.projected(part));
@@ -607,8 +645,9 @@ void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, Vi
                     }
                     for (const auto& path : part.paths) paint.strokeGeographic(path, true);
                 }
-            }, shape);
+            }, shape.shape);
         }
+        paint.worldShift = shift;
         std::visit([&]<class T>(const T& part) {
             if constexpr (std::is_same_v<T, OverlaySymbol>) {
                 paint.symbol(part.glyph, geometry.anchor, geometry.forward);
@@ -641,10 +680,11 @@ void OverlayScene::project(const ChartCoordinates& coordinates, View view, Point
                            std::span<const Bounds> occupied, std::uint64_t terrainRevision,
                            const ElevationSampler& sampleElevation) {
     draws_.clear();
+    presentationPending_ = true;
     drawnMeshes_.clear();
     drawnImages_.clear();
     reserved_.clear();
-    resourceLimited_.assign(rejected_.begin(), rejected_.end());
+    resourceLimited_.clear();
     projectionPending_ = false;
     if (entries_.empty()) return;
 
@@ -672,7 +712,10 @@ void OverlayScene::project(const ChartCoordinates& coordinates, View view, Point
         const auto& item = entry.overlay;
         const auto& policy = item.policy;
         const bool geographic = !std::holds_alternative<OverlayAnnotation>(item.geometry);
-        const bool canTranslate = geographic && policy.depth == OverlayDepth::seaLevel;
+        // A multipart highlight can use a different world copy for each
+        // component. Only one shared translation is possible per draw.
+        const bool canTranslate = geographic && policy.depth == OverlayDepth::seaLevel &&
+                                  entry.geometry->shapes.size() <= 1;
         if (geographic && (canTranslate ? resetReference : view_ != view || size_ != size ||
                            terrainRevision_ != terrainRevision)) {
             entry.meshDirty = true;
@@ -698,7 +741,8 @@ void OverlayScene::project(const ChartCoordinates& coordinates, View view, Point
             if (!pixels.intersects({-margin, -margin, size.x + margin, size.y + margin})) continue;
         }
         if (entry.meshDirty) {
-            rebuild(entry, canTranslate ? reference : coordinates, canTranslate ? *referenceView_ : view, sampleElevation);
+            rebuild(entry, canTranslate ? reference : coordinates, canTranslate ? *referenceView_ : view,
+                    size, sampleElevation);
             if (!entry.mesh) {
                 resourceLimited_.push_back(item.id);
                 projectionPending_ = true;
@@ -744,10 +788,11 @@ void OverlayScene::project(const ChartCoordinates& coordinates, View view, Point
     terrainRevision_ = terrainRevision;
 }
 
-std::vector<OverlayHit> OverlayScene::pick(Point point, double tolerance) const {
+namespace {
+std::vector<OverlayHit> pickOverlayDraws(std::span<const OverlayDraw> draws, Point point, double tolerance) {
     if (!finite(point) || !(tolerance >= 0 && std::isfinite(tolerance))) return {};
     std::vector<OverlayHit> hits;
-    for (auto it = draws_.rbegin(); it != draws_.rend(); ++it) {
+    for (auto it = draws.rbegin(); it != draws.rend(); ++it) {
         const auto& draw = *it;
         if (!draw.pickable || !close(draw.bounds, point, tolerance)) continue;
         const Point local{point.x - draw.translation.x, point.y - draw.translation.y};
@@ -759,6 +804,24 @@ std::vector<OverlayHit> OverlayScene::pick(Point point, double tolerance) const 
         if (distance <= tolerance) hits.push_back({draw.id, distance});
     }
     return hits;
+}
+
+} // namespace
+
+std::vector<OverlayHit> OverlayScene::pick(Point point, double tolerance) const {
+    return pickOverlayDraws(draws_, point, tolerance);
+}
+
+void OverlayScene::present() {
+    if (!presentationPending_) return;
+    presentedMeshes_ = drawnMeshes_;
+    presentedImages_ = drawnImages_;
+    presentedDraws_ = draws_;
+    presentationPending_ = false;
+}
+
+std::vector<OverlayHit> OverlayScene::pickPresented(Point point, double tolerance) const {
+    return pickOverlayDraws(presentedDraws_, point, tolerance);
 }
 
 } // namespace chart

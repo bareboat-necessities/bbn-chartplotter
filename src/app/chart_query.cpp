@@ -25,7 +25,8 @@ constexpr std::string_view usage =
 
 constexpr auto issueNames = std::to_array<std::string_view>({
     "cancelled", "candidate-limit", "result-limit", "catalogue-changed", "invalid-geometry",
-    "incomplete-model", "coverage-gap", "uncertain-coverage", "incomplete-attributes", "resource-pressure"
+    "incomplete-model", "coverage-gap", "uncertain-coverage", "incomplete-attributes", "resource-pressure",
+    "coverage-candidate-limit"
 });
 constexpr auto coverageNames = std::to_array<std::string_view>({"covered", "partial", "uncovered", "unknown"});
 constexpr auto valueNames = std::to_array<std::string_view>({
@@ -142,7 +143,8 @@ int navigation(const chart::FeatureStore& store, std::string_view command, int a
             }
         }
         for (const auto issue : result.issues) {
-            if (more && issue == chart::NavigationQueryIssue::resultLimit) continue;
+            if (more && (issue == chart::NavigationQueryIssue::resultLimit ||
+                         issue == chart::NavigationQueryIssue::candidateLimit)) continue;
             complete = false;
             std::cout << "issue\t" << issueNames.at(static_cast<std::size_t>(issue)) << '\n';
         }

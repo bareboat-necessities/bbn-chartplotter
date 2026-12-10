@@ -90,7 +90,7 @@ private:
 // Retaken if pruning unlinked the lock file meanwhile.
 class CacheLock {
 public:
-    explicit CacheLock(const fs::path& file, std::stop_token stop) {
+    explicit CacheLock(const fs::path& file, std::stop_token stop, int operation = LOCK_EX) {
         for (;;) {
             checkStop(stop);
             descriptor_ = ::open(file.c_str(), O_RDONLY | O_CREAT | O_CLOEXEC, 0600);
@@ -98,7 +98,7 @@ public:
                 throw std::system_error(errno, std::generic_category(), "Open chart cache lock");
             }
             try {
-                const int mode = stop.stop_possible() ? LOCK_EX | LOCK_NB : LOCK_EX;
+                const int mode = operation | (stop.stop_possible() ? LOCK_NB : 0);
                 // Retry quickly at first: most holders finish a cache read within a few milliseconds.
                 auto delay = std::chrono::microseconds(500);
                 while (::flock(descriptor_, mode) != 0) {
@@ -201,6 +201,7 @@ struct DownloadResult {
     std::shared_ptr<const StagedNoaaCell> staged;
     std::exception_ptr error;
     bool checked{};
+    bool downloadedAlias{};
     std::string refreshFailure;
 };
 
@@ -308,6 +309,7 @@ private:
                     // Keep the first validated download if movement cancels preparation.
                     result.checked = !existed;
                     downloadNoaaCell(cell, directory_, false, cellToken);
+                    result.downloadedAlias = !existed;
                 }
             } catch (const std::exception& failure) {
                 std::error_code ignored;
@@ -601,7 +603,7 @@ PortrayalSettings settingsFor(const NativePortrayalOptions& options, const fs::p
 class ChartCompiler {
 public:
     ChartCompiler(const ChartSources& sources, std::stop_token stop)
-        : portrayal_(sources.portrayal), cacheDirectory_(fs::absolute(sources.cacheDirectory).lexically_normal()),
+        : portrayal_(sources.portrayal), cacheDirectory_(fs::weakly_canonical(fs::absolute(sources.cacheDirectory))),
           resources_(sources.resources), inventory_(cacheDirectory_ / "chart-inventory.sqlite") {
         checkStop(stop);
 #ifdef BBN_HAS_FEATURE_DATABASE
@@ -610,6 +612,7 @@ public:
                 fs::absolute(sources.featureDatabase).lexically_normal();
             featureStore_.emplace(featureDatabase_, FeatureStore::Mode::readWrite,
                                   FeatureStore::Options{.resources = resources_});
+            featureDatabase_ = fs::canonical(featureDatabase_);
             featureStore_->bindInventory(cacheDirectory_ / "chart-inventory.sqlite");
         }
 #else
@@ -617,7 +620,7 @@ public:
             throw std::runtime_error("This build has no SQLite chart feature database support");
         }
 #endif
-        const auto cache = sources.cacheDirectory / "meshes" / CHART_CACHE_VERSION;
+        const auto cache = cacheDirectory_ / "meshes" / CHART_CACHE_VERSION;
         try {
             catalogue_.emplace(sources.cacheDirectory, sources.catalogue, sources.offline, sources.portrayal.palette,
                                stop);
@@ -749,7 +752,7 @@ struct ChartIndex {
     [[nodiscard]] bool needed() const {
 #ifdef BBN_HAS_FEATURE_DATABASE
         auto* store = compiler.featureStore();
-        return store && !store->contains(source, member, fingerprint);
+        return store && !store->containsManaged({source, member, fingerprint});
 #else
         return false;
 #endif
@@ -851,7 +854,7 @@ void writeGenerationManifest(const fs::path& path, const DatasetGeneration& gene
              << std::quoted(mesh.lexically_relative(generation.bundle()).generic_string()) << '\n'
              << std::quoted(std::string(member)) << '\n';
     const auto bytes = std::move(manifest).str();
-    publishFile(path, {std::span(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size())});
+    publishFile(path, {std::span(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size())}, true);
     syncGenerationArtifact(path, cacheRoot);
 }
 
@@ -1033,7 +1036,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
     if (!cached || needsIndex || needsPublication) {
         work = compiler.reservePreparation(base, stop);
         const auto updates = updateFiles(base);
-        if (!needsIndex && !needsPublication && (updates.empty() || updates.front() == 1)) {
+        if (!needsPublication && (updates.empty() || updates.front() == 1)) {
             dataset = index.read();
         }
         if (!dataset) {
@@ -1050,16 +1053,18 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         if (installed && installed->cell.fingerprint != key && olderEdition(dataset->metadata, *installed)) {
             throw std::runtime_error("Superseded ENC edition or update for " + origin.string());
         }
-        if (needsIndex) {
-            const auto database = generation->featureDatabase().string();
-            const auto ledger = generation->bundle() / "feature-stores" / fingerprint({}, stop, database);
-            if (!fs::is_regular_file(ledger)) {
-                publishFile(ledger, {std::span(reinterpret_cast<const std::uint8_t*>(database.data()), database.size())});
-                syncGenerationArtifact(ledger, compiler.cacheDirectory());
-            }
-            index.write(*dataset, stop);
-            syncGenerationArtifact(generation->featureDatabase(), generation->featureDatabase().parent_path());
+    }
+    if ((needsIndex || needsPublication) && !generation->featureDatabase().empty()) {
+        const auto database = generation->featureDatabase().string();
+        const auto ledger = generation->bundle() / "feature-stores" / fingerprint({}, stop, database);
+        if (!fs::is_regular_file(ledger)) {
+            publishFile(ledger, {std::span(reinterpret_cast<const std::uint8_t*>(database.data()), database.size())}, true);
         }
+        // A retried publication can reuse files whose previous sync did not finish.
+        syncGenerationArtifact(ledger, compiler.cacheDirectory());
+        // SQLite commits the staged index with WAL and synchronous=FULL.
+        // Opening and closing the database directly would release process locks.
+        if (needsIndex) index.write(*dataset, stop);
     }
 
     auto result = cached ? std::move(*cached) : compiler.compile(driverPath, stop, &*dataset);
@@ -1106,13 +1111,15 @@ std::optional<Chart> loadPublished(const ChartCompiler& compiler, const Inventor
 }
 
 std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& compiler, const std::string& cell,
-                              std::stop_token stop, const StagedNoaaCell* staged = nullptr, bool warmOnly = false) {
+                              std::stop_token stop, std::string& refreshFailure,
+                              const StagedNoaaCell* staged = nullptr, bool warmOnly = false,
+                              bool downloadedAlias = false) {
     const auto saved = compiler.cacheDirectory() / "noaa" / (cell + ".zip");
     std::optional<CacheLock> lock;
     if (!staged) lock.emplace(saved.string() + ".lock", stop);
     const auto installed = compiler.inventory().active("installed", cell);
-    const bool refresh = staged && fs::absolute(staged->archive).lexically_normal() != saved;
-    if (!refresh && installed && !installed->generationManifest.empty()) {
+    const bool refresh = staged && fs::weakly_canonical(fs::absolute(staged->archive)) != saved;
+    if (!refresh && !downloadedAlias && installed && !installed->generationManifest.empty()) {
         return loadPublished(compiler, *installed, stop, warmOnly);
     }
     const auto input = refresh ? staged->archive : saved;
@@ -1133,11 +1140,22 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
             commitNoaaCell(staged->archive, saved);
             renamedSource(staged->archive, saved, key, sources.cacheDirectory);
         } catch (const std::exception& error) {
-            std::osyncstream(std::cerr) << "Chart activated, but the NOAA download alias could not be updated: "
-                                        << error.what() << '\n';
+            refreshFailure = "Chart activated, but the NOAA download alias could not be updated: " +
+                std::string(error.what());
+            std::osyncstream(std::cerr) << refreshFailure << '\n';
         }
     }
     return result;
+}
+
+fs::path localLockDirectory(const ChartCompiler& compiler) {
+    const auto lockDir = compiler.cacheDirectory() / generationDirectory / "local-locks";
+    fs::create_directories(lockDir);
+    return lockDir;
+}
+
+fs::path localArchiveLock(const fs::path& lockDir, const fs::path& origin, std::stop_token stop) {
+    return lockDir / ("archive-" + fingerprint({}, stop, origin.generic_string()));
 }
 
 Chart loadLocalGeneration(const ChartCompiler& compiler, const fs::path& source, const std::string& member,
@@ -1145,8 +1163,9 @@ Chart loadLocalGeneration(const ChartCompiler& compiler, const fs::path& source,
                           std::stop_token stop) {
     const auto origin = fs::absolute(source).lexically_normal();
     const auto identity = inventoryKey(origin, member);
-    const auto lockDir = compiler.cacheDirectory() / generationDirectory / "local-locks";
-    fs::create_directories(lockDir);
+    const auto lockDir = localLockDirectory(compiler);
+    std::optional<CacheLock> archiveLock;
+    if (archiveIndex) archiveLock.emplace(localArchiveLock(lockDir, origin, stop), stop, LOCK_SH);
     const CacheLock lock(lockDir / fingerprint({}, stop, identity), stop);
     const auto installed = compiler.inventory().active("installed", identity);
     try {
@@ -1181,19 +1200,30 @@ void streamLocalArchive(const fs::path& source, const ChartCompiler& compiler, W
     const auto origin = fs::absolute(source).lexically_normal();
     const auto key = fingerprint({origin}, stop, {}, compiler.cacheDirectory());
     const auto archive = fs::path("/vsizip/{" + origin.string() + '}');
-    const auto paths = listEncArchiveCells(origin, stop);
+    auto paths = listEncArchiveCells(origin, stop);
+    for (auto& path : paths) path = path.lexically_relative(archive);
+    bool complete = true;
     PreparationBatch batch(pool);
     batch.run(paths.size(), stop, [&](std::size_t index) {
         batch.post(index, Priority::visibleChart, [&, index] {
-            const auto member = paths[index].lexically_relative(archive).generic_string();
-            return PreparationResult{.chart = loadLocalGeneration(compiler, origin, member, index, key, stop)};
+            return PreparationResult{.chart = loadLocalGeneration(compiler, origin, paths[index].native(), index, key, stop)};
         });
         return true;
     }, [&](std::size_t, PreparationResult entry) {
         if (entry.error) std::rethrow_exception(entry.error);
+        complete &= entry.chart && entry.chart->encSource.fingerprint == key;
         if (entry.chart) onChart(std::move(*entry.chart));
         return true;
     });
+    if (!complete || stop.stop_requested()) return;
+    std::unordered_set<std::string_view> members;
+    members.reserve(paths.size());
+    for (const auto& path : paths) members.insert(path.native());
+    const CacheLock archiveLock(localArchiveLock(localLockDirectory(compiler), origin, stop), stop);
+    if (fingerprint({origin}, stop, {}, compiler.cacheDirectory()) != key ||
+        !compiler.inventory().reconcileLocalArchive(origin, key, members, stop)) {
+        throw std::runtime_error("ENC archive changed during preprocessing: " + origin.string());
+    }
 }
 
 } // namespace
@@ -1319,9 +1349,12 @@ void prepareNoaa(WorkerPool& pool, const ChartSources& sources, const std::vecto
     batch.run(cells.size(), stop, [&](std::size_t index) {
         auto source = downloads.take(index);
         if (!source) return false;
-        if (source->error && !compiler.inventory().active("installed", cells[index])) {
-            batch.complete(index, {.error = std::move(source->error), .downloadFailed = true});
-            return true;
+        if (source->error) {
+            const auto installed = compiler.inventory().active("installed", cells[index]);
+            if (!installed || installed->generationManifest.empty()) {
+                batch.complete(index, {.error = std::move(source->error), .downloadFailed = true});
+                return true;
+            }
         }
         batch.post(index, priority, [&, index, download = std::move(*source)]() mutable {
             checkStop(stop);
@@ -1338,14 +1371,20 @@ void prepareNoaa(WorkerPool& pool, const ChartSources& sources, const std::vecto
             const auto token = either.get_token();
             try {
                 if (download.error) {
+                    // Take the same cross-process cell lock used for publication
+                    // before resolving the head and opening its generation lease.
+                    const CacheLock lock(saved.string() + ".lock", token);
                     const auto installed = compiler.inventory().active("installed", cell);
-                    if (!installed || installed->generationManifest.empty()) std::rethrow_exception(download.error);
+                    if (!installed || installed->generationManifest.empty()) {
+                        return PreparationResult{.error = std::move(download.error), .downloadFailed = true};
+                    }
                     auto chart = loadPublished(compiler, *installed, token, warmOnly);
                     return PreparationResult{.chart = std::move(chart), .warmed = warmOnly,
                                              .refreshFailure = "Using the installed ENC after a download failure"};
                 }
-                auto chart = loadNoaa(sources, compiler, cell, token, download.staged.get(), warmOnly);
-                if (download.checked && download.refreshFailure.empty() && !token.stop_requested()) noteRefresh(saved);
+                auto chart = loadNoaa(sources, compiler, cell, token, download.refreshFailure,
+                                      download.staged.get(), warmOnly, download.downloadedAlias);
+                if (download.checked && !token.stop_requested()) noteRefresh(saved, download.refreshFailure);
                 return PreparationResult{.chart = std::move(chart), .warmed = warmOnly,
                                          .refreshFailure = std::move(download.refreshFailure)};
             } catch (const std::exception& failure) {
@@ -1354,9 +1393,13 @@ void prepareNoaa(WorkerPool& pool, const ChartSources& sources, const std::vecto
                     throw;
                 }
                 if (download.checked) noteRefresh(saved, failure.what());
-                if (!download.staged || download.staged->archive == saved) throw;
+                if (!download.staged || download.staged->archive == saved) {
+                    if (!download.downloadedAlias) throw;
+                    const auto installed = compiler.inventory().active("installed", cell);
+                    if (!installed || installed->generationManifest.empty()) throw;
+                }
                 download.staged.reset(); // Release the source lock before opening the current generation.
-                auto chart = loadNoaa(sources, compiler, cell, token, nullptr, warmOnly);
+                auto chart = loadNoaa(sources, compiler, cell, token, download.refreshFailure, nullptr, warmOnly);
                 return PreparationResult{.chart = std::move(chart), .warmed = warmOnly, .refreshFailure = failure.what()};
             }
         });
