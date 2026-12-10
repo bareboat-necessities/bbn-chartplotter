@@ -403,6 +403,34 @@ The native renderer places encoded channel, anchorage, lighthouse, island and br
 
 ![Golden Gate, native Vulkan and NOAA ENC Viewer](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/noaa/golden-gate-comparison.png)
 
+## Compare Inland ENC portrayal
+
+The native Vulkan panel is on the left. Each publisher panel uses the same north-up EPSG:3857 extent and 1200 × 800 pixels. The USACE reference is the agency's IENCCloud GIS map. The ELWIS reference is the WSV Inland ENC WMS visualization. Display rules, data editions, and coverage shown by the services can differ. The [inland comparison manifest](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/inland/manifest.json) records exact extents, native cell editions, source requests, and checksums. The [comparison workflow](.github/workflows/native-portrayal-comparison.yml) refreshes these views and archives both original panels.
+
+### USACE Inland ENC
+
+#### Allegheny River near Harmar
+
+![Allegheny River near Harmar, native Vulkan and USACE IENCCloud GIS map](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/inland/usace/allegheny-harmar-comparison.png)
+
+#### Monongahela River at Braddock
+
+![Monongahela River at Braddock, native Vulkan and USACE IENCCloud GIS map](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/inland/usace/monongahela-braddock-comparison.png)
+
+Reference imagery from the [USACE IENCCloud GIS service](https://doi.org/10.21949/1528017), credited to USACE, US Army Geospatial Center, US Coast Guard, and IIC Technologies.
+
+### ELWIS Inland ENC
+
+#### Lahn River at Lahnstein
+
+![Lahn River at Lahnstein, native Vulkan and WSV Inland ENC WMS](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/inland/elwis/lahn-lahnstein-comparison.png)
+
+#### Peene River at Anklam
+
+![Peene River at Anklam, native Vulkan and WSV Inland ENC WMS](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/inland/elwis/peene-anklam-comparison.png)
+
+Reference imagery from the [WSV Inland ENC WMS](https://via.bund.de/wsv/ienc/wms?service=WMS&request=GetCapabilities), licensed under [Data Licence Germany Zero 2.0](https://www.govdata.de/dl-de/zero-2-0).
+
 ## Export a vector PDF
 
 `chart-pdf` draws an S-57 chart with the same S-101 portrayal as vector PDF pages. Get the latest PDFs generated from the corrected IHO ECDIS Chart 1 exchange set.
