@@ -26,6 +26,7 @@ struct ProviderCell {
     ChartProvider provider{ChartProvider::usace};
 
     [[nodiscard]] std::string id() const;
+    [[nodiscard]] bool installedOnly() const { return packageUrl.empty(); }
     [[nodiscard]] ChartInventoryCell inventoryCell(const std::filesystem::path& cache) const;
 };
 
@@ -62,6 +63,8 @@ inline constexpr std::array automaticChartProviders{ChartProvider::elwis, ChartP
 [[nodiscard]] std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(
     ChartProvider provider, const std::filesystem::path& cache, RefreshPolicy policy, bool offline,
     std::stop_token stop, const ResourceManager* resources = nullptr);
+[[nodiscard]] std::shared_ptr<ProviderCatalogue> openInstalledBrazilRasterCatalogue(
+    const std::filesystem::path& cache, std::stop_token stop = {});
 [[nodiscard]] std::filesystem::path providerCataloguePath(const std::filesystem::path& cache, ChartProvider provider);
 
 } // namespace chart

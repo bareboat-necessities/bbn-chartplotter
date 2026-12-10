@@ -365,6 +365,7 @@ void SelectionInspector::describe(Renderer& renderer, bool full) {
             label_ = "Raster " + chart.id() + " | " + page.producer;
             if (!page.edition.empty()) label_ += " | Edition " + page.edition;
             if (!page.revision.empty()) label_ += " rev " + page.revision;
+            if (!page.publicationDate.empty()) label_ += " | Edition date " + page.publicationDate;
             if (!page.notice.empty()) label_ += " | Notice " + page.notice;
             label_ += " | Vector queries unavailable";
             return;

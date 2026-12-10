@@ -306,8 +306,10 @@ private:
                 }
             }
             DownloadResult result;
-            if (skip_ && skip_->cancelled(cells_[index])) {
-                // The view moved away before this download started.
+            const auto& cell = cells_[index];
+            const auto* provider = remoteProviderCell(sources_, cell);
+            if ((skip_ && skip_->cancelled(cell)) || (provider && provider->installedOnly())) {
+                // No transfer is needed for a cancelled request or an imported raster.
                 {
                     const std::lock_guard lock(mutex_);
                     results_.insert_or_assign(index, std::move(result));
@@ -315,8 +317,6 @@ private:
                 preparation_.wake();
                 continue;
             }
-            const auto& cell = cells_[index];
-            const auto* provider = remoteProviderCell(sources_, cell);
             const auto saved = remoteArchive(sources_, cell);
             const InventoryGenerationKey attempt{"installed", cell, {}};
             const auto observe = [&](InventoryObservation state) { observeLifecycle(*inventory_, attempt, state); };
@@ -1506,8 +1506,11 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
     fs::create_directories(saved.parent_path());
     const CacheLock cellLock(saved.parent_path() / (cell.id() + ".cell.lock"), stop);
     const auto installed = compiler.inventory().active("installed", cell.id(), /*includeCoverage=*/false);
+    if (cell.installedOnly() && (!installed || installed->generationManifest.empty())) {
+        throw std::runtime_error("No installed raster chart for " + cell.id());
+    }
     if (installed && !installed->generationManifest.empty() &&
-        (sources.offline || !refreshFailure.empty())) {
+        (cell.installedOnly() || sources.offline || !refreshFailure.empty())) {
         return loadPublished(compiler, *installed, stop, sources.meshRequest, warmOnly);
     }
     std::optional<CacheLock> packageLock;
@@ -1524,6 +1527,7 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
                 compiler.retain(*result, sources.meshRequest);
                 const InventoryGenerationKey generation{"installed", cell.id(), result->generation->version().fingerprint};
                 if (!sources.offline && refreshFailure.empty() && !available.packageVersion.empty() &&
+                    result->sourcePackageVersion == available.packageVersion &&
                     available.packageVersion == cell.packageVersion) {
                     const auto fresh = cell.provider == ChartProvider::peru
                         ? InventoryObservation{SourceFreshness::publisherCurrencyUnknown, {},
@@ -1990,6 +1994,8 @@ void ChartLoader::warmRemote(const ChartSources& sources, const std::vector<std:
                            const std::function<void(const std::string&)>& onWarmed, std::stop_token stop) {
     if (cells.empty() || stop.stop_requested()) return;
     if (!impl_->compiler && sources.offline && std::ranges::none_of(cells, [&](const auto& cell) {
+        const auto* provider = remoteProviderCell(sources, cell);
+        if (provider && provider->installedOnly()) return true;
         return fs::is_regular_file(remoteArchive(sources, cell));
     })) return;
     bool reportedFailure = false;

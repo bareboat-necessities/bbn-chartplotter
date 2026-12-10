@@ -16,6 +16,8 @@
 #include "noaa/noaa_cell.hpp"
 #include "noaa/noaa_raster.hpp"
 #include "portrayal/portrayal_dates.hpp"
+#include "raster/brazil_chart_import.hpp"
+#include "raster/brazil_chart_inputs.hpp"
 #include "relief/relief_loader.hpp"
 #include "relief/relief_profile.hpp"
 #include "render/renderer.hpp"
@@ -64,6 +66,7 @@ struct Options {
     std::optional<double> tilt;
     std::filesystem::path snapshot;
     std::filesystem::path datumGridManifest;
+    std::filesystem::path brazilRasterDirectory;
     int width{1280};
     int height{800};
     int frames{};
@@ -79,6 +82,7 @@ struct Options {
     bool prepareRelief{};
     bool reliefEnabled{true};
     bool prepareCatalogue{};
+    bool downloadBrazilRasterSnapshot{};
     bool listChartProviders{};
     bool pruneCache{};
     bool touchCrosshair{};
@@ -156,6 +160,8 @@ constexpr std::string_view usage =
     "                    [--catalogue FILE] [--prepare-catalogue] [--prune-cache]\n"
     "                    [--prepare-only] [--size WIDTHxHEIGHT] [--frames N] [--snapshot FILE.png]\n"
     "                    [INPUT.000 | INPUT.zip | DIRECTORY]...\n"
+    "       chartplotter --download-brazil-raster-snapshot [--cache-dir DIR]\n"
+    "       chartplotter --import-brazil-raster DIR [--cache-dir DIR]\n"
     "\n"
     "An interactive launch without chart inputs reopens the last chart view, if saved.\n"
     "The initial default cell is US5NYCBG (New York Lower Bay).\n"
@@ -178,6 +184,8 @@ constexpr std::string_view usage =
     "--prepare-catalogue downloads the IHO catalogue if needed, compiles its rules and\n"
     "  builds every palette's symbol atlas, then exits. Later runs need no network for portrayal.\n"
     "--prune-cache removes cached data unused in the last 30 days of use, then exits.\n"
+    "--download-brazil-raster-snapshot installs the dated OpenCPN Brazil BSB/KAP archive and exits.\n"
+    "--import-brazil-raster DIR installs local Brazil BSB/KAP charts (including OpenCPN folders) and exits.\n"
     "--offline uses downloaded charts and local inputs without network access.\n"
     "--prepare-only builds the cache without opening a window.\n"
     "--prepare-relief also prepares relief for the supplied --view, --area or local charts.\n"
@@ -524,6 +532,13 @@ Options parse(int argc, char** argv) {
             options.prepareRelief = true;
         } else if (argument == "--prepare-catalogue") {
             options.prepareCatalogue = true;
+        } else if (argument == "--download-brazil-raster-snapshot") {
+            options.downloadBrazilRasterSnapshot = true;
+        } else if (argument == "--import-brazil-raster") {
+            if (!options.brazilRasterDirectory.empty()) {
+                throw std::invalid_argument("--import-brazil-raster takes one folder");
+            }
+            options.brazilRasterDirectory = next();
         } else if (argument == "--prune-cache") {
             options.pruneCache = true;
         } else if (argument == "--touch-crosshair") {
@@ -585,6 +600,15 @@ Options parse(int argc, char** argv) {
     }
     if (options.sources.refresh && options.sources.offline) {
         throw std::invalid_argument("Choose one of --refresh and --offline");
+    }
+    if (options.downloadBrazilRasterSnapshot && (options.sources.offline || !options.brazilRasterDirectory.empty())) {
+        throw std::invalid_argument("--download-brazil-raster-snapshot requires online access and its own command");
+    }
+    if ((options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty()) &&
+        (hasSources(options.sources) || options.view || options.prepareCatalogue || options.prepareOnly ||
+         options.pruneCache || options.listChartProviders || options.sources.refresh ||
+         options.overlayDemo || options.frames || !options.snapshot.empty())) {
+        throw std::invalid_argument("Brazil raster installation is a separate headless command");
     }
     if (options.prepareCatalogue &&
         (hasSources(options.sources) || options.prepareOnly || !options.snapshot.empty() || options.sources.refresh)) {
@@ -1345,15 +1369,23 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     const bool coastlineSnapshot = batchMode && options.display.layers == chart::layerBit(chart::ChartLayer::coastline);
     const bool nativeSession = !batchMode && options.sources.localInputs.empty() && options.portrayal != Portrayal::noaa;
     const bool resume = nativeSession && !hasSources(options.sources) && !options.view;
+    auto startupSources = options.sources;
+    if (std::ranges::find(startupSources.providers, chart::ChartProvider::brasil) != startupSources.providers.end()) {
+        try {
+            const auto imported = chart::openInstalledBrazilRasterCatalogue(startupSources.cacheDirectory);
+            if (!imported->empty()) startupSources.providerCatalogue = imported;
+        } catch (const std::exception& error) {
+            std::clog << "Brazil raster inventory: " << error.what() << '\n';
+        }
+    }
     std::error_code catalogError;
-    const bool cachedCatalog = (options.sources.enableNoaa && std::filesystem::is_regular_file(
+    const bool cachedCatalog = startupSources.providerCatalogue || (options.sources.enableNoaa && std::filesystem::is_regular_file(
         options.sources.cacheDirectory / "noaa" / "catalog-v1.txt", catalogError)) ||
         std::ranges::any_of(options.sources.providers, [&](const auto provider) {
             return std::filesystem::is_regular_file(chart::providerCataloguePath(options.sources.cacheDirectory, provider),
                                                     catalogError);
         });
     auto saved = resume ? chart::readNoaaSession(options.sources.cacheDirectory) : std::nullopt;
-    auto startupSources = options.sources;
     if (saved) {
         for (const auto& cell : saved->cells) {
             if (options.sources.enableNoaa && cachedNoaaArchive(options.sources.cacheDirectory, cell)) startupSources.noaaCells.push_back(cell);
@@ -2326,6 +2358,20 @@ int main(int argc, char** argv) {
         options.sources.resources = std::make_shared<chart::ResourceManager>(chart::ResourceBudgets{
             cpu, temporary, gpu, options.diskCacheMiB * mebibyte, sharedPhysicalBudget()
         });
+        if (options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty()) {
+            if (options.downloadBrazilRasterSnapshot) {
+                std::cout << "OpenCPN Brazil raster snapshot " << chart::brazilRasterSnapshotDate << std::endl;
+            }
+            const auto installed = options.downloadBrazilRasterSnapshot
+                ? chart::importBrazilRasterSnapshot(options.sources.cacheDirectory, std::cout,
+                                                   options.sources.resources.get())
+                : chart::importBrazilRasterCharts(chart::discoverBrazilRasterSheets(options.brazilRasterDirectory),
+                                                 options.sources.cacheDirectory, std::cout,
+                                                 options.sources.resources.get());
+            std::cout << "Brazil raster sheets | installed " << installed.imported
+                      << " | retained " << installed.retained << " | rejected " << installed.rejected << '\n';
+            return installed.imported || installed.retained ? 0 : 1;
+        }
         options.rendering.resources = options.sources.resources;
         if (options.overlayDemo) {
             showOverlayDemo(options);

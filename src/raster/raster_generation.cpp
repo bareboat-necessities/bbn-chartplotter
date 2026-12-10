@@ -8,6 +8,8 @@
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
 #include "downloader/enc_archive.hpp"
+#include "raster/brazil_chart_inputs.hpp"
+#include "raster/brazil_chart_import.hpp"
 #include "raster/bsb_chart.hpp"
 #include "util/cache_file.hpp"
 #include "util/cache_lock.hpp"
@@ -17,10 +19,14 @@
 #include <array>
 #include <bit>
 #include <cctype>
+#include <charconv>
+#include <chrono>
+#include <compare>
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <locale>
+#include <ostream>
 #include <ranges>
 #include <set>
 #include <sstream>
@@ -35,6 +41,7 @@ namespace fs = std::filesystem;
 
 constexpr std::string_view manifestVersion = "BBN-RASTER-1";
 constexpr std::string_view manifestName = "raster.manifest";
+constexpr std::string_view importedVersionPrefix = "local-raster:";
 constexpr std::size_t maxManifestBytes = 512 * 1024;
 constexpr std::size_t maxPanels = 64;
 constexpr unsigned maxWindowEdge = 1536;
@@ -44,7 +51,7 @@ struct Panel {
     fs::path member;
     Bounds bounds;
     unsigned scale{};
-    std::string number, title, edition, revision, publicationDate, notice;
+    std::string number, title, edition, revision, publicationDate, notice, noticeDate;
 };
 
 struct Sheet {
@@ -65,8 +72,8 @@ ResourceReservation reserve(const ResourceManager* resources, ResourceKind kind,
 
 class StagingDirectory {
 public:
-    explicit StagingDirectory(const fs::path& parent) {
-        auto pattern = (parent / ".raster-staging-XXXXXX").string();
+    explicit StagingDirectory(const fs::path& parent, std::string_view prefix = ".raster-staging-") {
+        auto pattern = (parent / (std::string(prefix) + "XXXXXX")).string();
         if (!::mkdtemp(pattern.data())) {
             throw std::system_error(errno, std::generic_category(), "Create raster staging directory");
         }
@@ -81,6 +88,35 @@ public:
 
     fs::path path;
 };
+
+std::optional<unsigned> number(std::string_view value) {
+    if (value.empty()) return {};
+    unsigned result{};
+    const auto end = value.data() + value.size();
+    if (const auto parsed = std::from_chars(value.data(), end, result);
+        parsed.ec == std::errc{} && parsed.ptr == end) return result;
+    return {};
+}
+
+std::optional<std::chrono::sys_days> bsbDate(std::string_view value) {
+    if (value.size() != 10) return {};
+    const bool iso = value[4] == '-' && value[7] == '-';
+    if (!iso && (value[2] != '/' || value[5] != '/')) return {};
+    const auto year = number(value.substr(iso ? 0 : 6, 4));
+    const auto month = number(value.substr(iso ? 5 : 0, 2));
+    const auto day = number(value.substr(iso ? 8 : 3, 2));
+    if (!year || !month || !day) return {};
+    const std::chrono::year_month_day date{std::chrono::year(static_cast<int>(*year)),
+                                           std::chrono::month(*month), std::chrono::day(*day)};
+    if (!date.ok()) return {};
+    return std::chrono::sys_days(date);
+}
+
+std::string noticeDateFromManifest(std::string_view notice) {
+    const auto separator = notice.rfind(" | ");
+    const auto date = separator == notice.npos ? notice : notice.substr(separator + 3);
+    return bsbDate(date) ? std::string(date) : std::string{};
+}
 
 template<class T>
 std::span<const std::uint8_t> bytes(std::span<const T> data) {
@@ -155,6 +191,7 @@ Sheet readManifest(const DatasetGeneration& generation, const ResourceManager* r
             throw std::runtime_error("Invalid KAP member in raster generation manifest");
         }
         panel.member = *safe;
+        panel.noticeDate = noticeDateFromManifest(panel.notice);
         if (!fs::is_regular_file(fs::symlink_status(generation.bundle() / "source" / panel.member))) {
             throw std::runtime_error("Missing KAP member from raster generation");
         }
@@ -207,17 +244,15 @@ std::vector<fs::path> packageMembers(const ChartArchiveManifest& manifest, std::
     return members;
 }
 
-Sheet stageSheet(const ProviderCell& advertised, const fs::path& package, const fs::path& cache,
-                 const DatasetGeneration& generation, InventoryRevision& revision, ResourceReservation& metadataMemory,
-                 const ResourceManager* resources, std::stop_token stop) {
-    const auto manifest = readChartArchiveManifest(package, stop, maxChartArchiveExpandedBytes, resources);
-    const auto members = packageMembers(manifest, stop);
-    const auto target = generation.bundle() / "source";
-    const StagingDirectory temporary(generation.bundle());
-    // A prior attempt can stop after renaming its durable source directory.
-    // The source is keyed by the package digest and has already been checked.
-    const auto source = fs::is_directory(target) ? target : temporary.path / "source";
-    if (source != target) extractChartArchiveFiles(package, manifest, source, members, stop, resources);
+std::string commonPanelValue(const Sheet& sheet, std::string Panel::*field) {
+    const auto& first = sheet.panels.front().*field;
+    if (std::ranges::all_of(sheet.panels, [&](const Panel& panel) { return panel.*field == first; })) return first;
+    return {};
+}
+
+Sheet inspectSheet(const ProviderCell& advertised, const fs::path& source, std::span<const fs::path> members,
+                   InventoryRevision& revision, ResourceReservation& metadataMemory,
+                   const ResourceManager* resources, std::stop_token stop) {
     Sheet sheet{advertised.title, {}};
     revision.cell.coverage.clear();
     unsigned decodedScale{};
@@ -226,6 +261,7 @@ Sheet stageSheet(const ProviderCell& advertised, const fs::path& package, const 
         if (extension(member) != ".kap") continue;
         auto panel = BsbChart::open(source / member, resources, stop);
         checkStop(stop);
+        if (!panel) throw std::runtime_error("Cannot open KAP panel " + member.string());
         const auto& metadata = panel->metadata();
         const auto bounds = projected(metadata.coverage.envelope);
         if (!validPanelBounds(bounds)) throw std::runtime_error("Invalid KAP panel bounds");
@@ -243,26 +279,26 @@ Sheet stageSheet(const ProviderCell& advertised, const fs::path& package, const 
         }
         const auto retainedBytes = sizeof(Panel) + sizeof(CoveragePolygon) + sizeof(Bounds) +
             metadata.coverage.wkb.size() + member.native().size() + metadata.chartNumber.size() + metadata.title.size() +
-            metadata.edition.size() + metadata.revision.size() + metadata.editionDate.size() + notice.size();
+            metadata.edition.size() + metadata.revision.size() + metadata.editionDate.size() + notice.size() +
+            metadata.noticeDate.size();
         if (!metadataMemory.tryGrow(retainedBytes)) {
             throw ResourcePressure("Raster chart metadata exceeds the preparation memory budget");
         }
         sheet.panels.push_back({member, bounds, metadata.compilationScale, metadata.chartNumber, metadata.title,
-                                metadata.edition, metadata.revision, metadata.editionDate, std::move(notice)});
+                                metadata.edition, metadata.revision, metadata.editionDate, std::move(notice),
+                                metadata.noticeDate});
         decodedScale = std::max(decodedScale, metadata.compilationScale);
         if (revision.soundingDatum.empty()) revision.soundingDatum = metadata.soundingDatum;
         revision.cell.coverage.push_back(metadata.coverage.envelope);
         revision.polygons.push_back(metadata.coverage);
     }
-    const auto common = [&](std::string Panel::*field, std::string& target) {
-        const auto& first = sheet.panels.front().*field;
-        if (!first.empty() && std::ranges::all_of(sheet.panels, [&](const Panel& p) { return p.*field == first; })) {
-            target = first;
-        }
+    const auto assignCommon = [&](std::string Panel::*field, std::string& target) {
+        if (auto value = commonPanelValue(sheet, field); !value.empty()) target = std::move(value);
     };
-    common(&Panel::edition, revision.cell.edition);
-    common(&Panel::revision, revision.cell.update);
-    common(&Panel::publicationDate, revision.issueDate);
+    assignCommon(&Panel::edition, revision.cell.edition);
+    assignCommon(&Panel::revision, revision.cell.update);
+    assignCommon(&Panel::publicationDate, revision.issueDate);
+    assignCommon(&Panel::noticeDate, revision.updateDate);
     if (sheet.title.empty()) sheet.title = sheet.panels.front().title;
     if (decodedScale) revision.cell.compilationScale = decodedScale;
     if (revision.cell.compilationScale) revision.cell.usageBand = chartBandForScale(revision.cell.compilationScale);
@@ -271,16 +307,29 @@ Sheet stageSheet(const ProviderCell& advertised, const fs::path& package, const 
             return coverage.valid() && hasArea(intersect(panel.bounds, aligned(projected(coverage), panel.bounds.center().x)));
         });
     })) throw std::runtime_error("KAP panels do not overlap the advertised chart area");
-    checkStop(stop);
-    if (source != target) {
-        for (const auto& member : members) {
-            checkStop(stop);
-            syncGenerationArtifact(source / member, cache);
-        }
-        fs::rename(source, target);
-        syncGenerationArtifact(target / sheet.panels.front().member, cache);
-    }
     return sheet;
+}
+
+bool newerRasterRevision(const InventoryRevision& candidate, const Sheet& candidateSheet,
+                        const InventoryRevision& current, const fs::path& cache, const ResourceManager* resources,
+                        std::stop_token stop) {
+    const DatasetGeneration currentGeneration(cache,
+        {current.cell.source.string(), current.cell.member, current.cell.fingerprint}, {}, stop);
+    const auto currentSheet = readManifest(currentGeneration, resources);
+    const auto compare = [](const auto& candidate, const auto& current) {
+        return candidate && current ? *candidate <=> *current : std::strong_ordering::equal;
+    };
+    // A sheet can have insets with different notice dates. The latest notice
+    // on one inset alone cannot establish that a different sheet is newer.
+    for (const auto order : {
+        compare(number(candidate.cell.edition), number(current.cell.edition)),
+        compare(bsbDate(commonPanelValue(candidateSheet, &Panel::publicationDate)),
+                bsbDate(commonPanelValue(currentSheet, &Panel::publicationDate))),
+        compare(bsbDate(candidate.updateDate), bsbDate(commonPanelValue(currentSheet, &Panel::noticeDate))),
+        compare(number(candidate.cell.update), number(current.cell.update))}) {
+        if (order != 0) return order > 0;
+    }
+    return false;
 }
 
 struct Window {
@@ -448,6 +497,7 @@ std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generat
     page->edition = revision.cell.edition;
     page->revision = revision.cell.update;
     page->publicationDate = revision.issueDate;
+    page->notice = commonPanelValue(sheet, &Panel::notice);
     page->terms = chartProvider(revision.cell.provider).terms;
     if (request.metadataOnly) return chart;
     const auto window = chooseWindow(chart.bounds, request);
@@ -490,6 +540,182 @@ std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generat
     return chart;
 }
 
+struct RasterInstallResult {
+    std::optional<Chart> chart;
+    bool installed{};
+};
+
+template<class Stage>
+RasterInstallResult installRasterGeneration(const ProviderCell& cell, const fs::path& sourceName,
+    std::uint64_t sourceBytes, std::string_view sourceFingerprint, const fs::path& cache, InventoryStore& inventory,
+    const std::optional<InventoryRevision>& installed, const ChartMeshRequest& request, bool warmOnly,
+    std::uint64_t portrayalRevision, const ResourceManager* resources, std::stop_token stop, Stage stage) {
+    if (!datasetGenerationFingerprint(sourceFingerprint)) throw std::invalid_argument("Invalid raster source fingerprint");
+    const auto identity = cell.id();
+    const auto fingerprint = encSourcesFingerprint({}, stop,
+        std::string(manifestVersion) + '\n' + identity + '\n' + std::string(sourceFingerprint));
+    const auto reopen = [&](const InventoryRevision& previous) {
+        return RasterInstallResult{loadPublishedRaster(previous, cache, request, warmOnly, portrayalRevision, resources, stop)};
+    };
+    if (installed && installed->cell.fingerprint == fingerprint) {
+        auto result = reopen(*installed);
+        if (result.chart) result.chart->sourcePackageVersion = cell.packageVersion;
+        return result;
+    }
+
+    InventoryRevision revision;
+    revision.identity = identity;
+    revision.cell = cell.inventoryCell(cache);
+    revision.cell.fingerprint = fingerprint;
+    revision.producer = cell.producer.empty() ? std::string(chartProvider(cell.provider).producer) : cell.producer;
+    revision.issueDate = cell.issueDate;
+    revision.providerFingerprint = cell.packageVersion;
+    revision.standard = "BSB/KAP";
+    revision.horizontalCrs = "EPSG:4326";
+    revision.sourceBytes = sourceBytes;
+    revision.quality = CoverageQuality::cellPolygon;
+    revision.status = InventoryStatus::prepared;
+
+    const bool imported = isImportedBrazilRaster(revision);
+    revision.cell.source = imported ? cache / generationDirectory / fingerprint / "source" : sourceName;
+    auto generation = std::make_shared<DatasetGeneration>(cache,
+        DatasetVersionRef{revision.cell.source.string(), {}, fingerprint}, fs::path{}, stop);
+    fs::create_directories(generation->bundle());
+    const CacheLock lock(generation->bundle() / ".raster-install.lock", stop);
+    const auto current = inventory.active("installed", identity, false);
+    if (current && current->cell.fingerprint == fingerprint) return reopen(*current);
+    const auto expectedPublication = installed ? installed->publication : 0;
+    if ((current ? current->publication : 0) != expectedPublication) {
+        throw std::runtime_error("A newer raster generation superseded " + identity);
+    }
+    const InventoryGenerationKey state{"installed", identity, fingerprint};
+    if (!imported) inventory.recordState(state, {ActivationState::staged});
+    try {
+        const StagingDirectory temporary(generation->bundle());
+        const auto target = generation->bundle() / "source";
+        // A prior attempt may have published complete source files before its manifest.
+        const bool needsCopy = !fs::is_directory(target);
+        const auto source = needsCopy ? temporary.path / "source" : target;
+        auto sourceDisk = ResourceReservation{};
+        const auto members = stage(source, needsCopy, sourceDisk);
+        auto metadataMemory = reserve(resources, ResourceKind::preparation, maxManifestBytes);
+        const auto sheet = inspectSheet(cell, source, members, revision, metadataMemory, resources, stop);
+        if (current && !current->generationManifest.empty() && (imported || isImportedBrazilRaster(*current)) &&
+            !newerRasterRevision(revision, sheet, *current, cache, resources, stop)) {
+            return reopen(*current);
+        }
+
+        if (imported) inventory.recordState(state, {ActivationState::staged});
+        if (needsCopy) {
+            for (const auto& member : members) {
+                checkStop(stop);
+                syncGenerationArtifact(source / member, cache);
+            }
+            fs::rename(source, target);
+            syncGenerationArtifact(target / sheet.panels.front().member, cache);
+        }
+        // A new visible generation must produce its first page successfully
+        // before publication. Headless imports validate sampled panels.
+        auto result = warmOnly ? std::optional<Chart>{} :
+            buildChart(generation, revision, sheet, request, portrayalRevision, resources, stop);
+        checkStop(stop);
+        writeManifest(*generation, sheet, cache);
+        revision.generationManifest = (generation->bundle() / manifestName).lexically_relative(cache);
+        inventory.recordState(state, {SourceAvailability::local});
+        inventory.recordState(state, {ActivationState::validated, {}, {}, revision.generationManifest});
+        if (imported) inventory.recordState(state, {SourceFreshness::publisherCurrencyUnknown});
+        if (!inventory.activateGeneration(revision, expectedPublication, stop)) {
+            throw std::runtime_error("A newer raster generation superseded " + identity);
+        }
+        return {std::move(result), true};
+    } catch (const std::exception& failure) {
+        try {
+            inventory.recordState(state, {ActivationState::failed, {}, failure.what()});
+        } catch (const std::exception&) {
+        }
+        throw;
+    }
+}
+
+void stageImportedMember(const fs::path& original, const fs::path& staged, bool linkSnapshotFiles,
+                         ResourceReservation& disk) {
+    if (linkSnapshotFiles) {
+        // The snapshot is extracted into private staging in this cache. Link
+        // its immutable bytes into the generation before removing staging.
+        std::error_code error;
+        fs::create_hard_link(original, staged, error);
+        if (!error) return;
+        if (error != std::errc::cross_device_link && error != std::errc::operation_not_supported &&
+            error != std::errc::operation_not_permitted && error != std::errc::too_many_links) {
+            throw fs::filesystem_error("Link snapshot chart into generation", original, staged, error);
+        }
+        if (!disk.tryGrow(fs::file_size(original))) {
+            throw ResourcePressure("Raster chart exceeds the available disk budget");
+        }
+    }
+    fs::copy_file(original, staged);
+}
+
+RasterInstallResult importRasterSheet(const BrazilRasterSheetInputs& sheet, const fs::path& cache,
+    InventoryStore& inventory, const ResourceManager* resources, std::stop_token stop, bool linkSnapshotFiles) {
+    ProviderCell cell;
+    cell.provider = ChartProvider::brasil;
+    cell.cell = sheet.chartNumber;
+    cell.packageId = sheet.chartNumber;
+    const auto package = providerPackagePath(cache, cell);
+    fs::create_directories(package.parent_path());
+    const CacheLock cellLock(package.parent_path() / (cell.id() + ".cell.lock"), stop);
+    const auto installed = inventory.active("installed", cell.id(), false);
+
+    std::vector<fs::path> files = sheet.files;
+    std::ranges::sort(files, {}, &fs::path::filename);
+    std::vector<fs::path> members;
+    std::set<fs::path> unique;
+    std::size_t panels{};
+    std::uint64_t sourceBytes{};
+    for (const auto& file : files) {
+        checkStop(stop);
+        const auto member = chartArchiveMemberPath(file.filename().generic_string());
+        if (!member || member->has_parent_path() || !unique.insert(*member).second ||
+            !fs::is_regular_file(fs::symlink_status(file))) {
+            throw std::runtime_error("Invalid local raster member " + file.string());
+        }
+        const auto suffix = extension(*member);
+        const auto size = fs::file_size(file);
+        if ((suffix != ".kap" && suffix != ".bsb") || size == 0 || size > maxEncArchiveBytes ||
+            (suffix == ".bsb" && size > 256 * 1024) || size > maxChartArchiveExpandedBytes - sourceBytes ||
+            members.size() >= 256) {
+            throw std::runtime_error("Invalid local raster member size or type for " + file.string());
+        }
+        if (suffix == ".kap" && ++panels > maxPanels) throw std::runtime_error("Too many panels in a raster sheet");
+        sourceBytes += size;
+        members.push_back(*member);
+    }
+    if (!panels) throw std::runtime_error("Raster sheet contains no KAP panel");
+
+    const auto fingerprint = encSourcesFingerprint(files, stop, importedVersionPrefix, cache);
+    cell.packageVersion = std::string(importedVersionPrefix) + fingerprint;
+    return installRasterGeneration(cell, package, sourceBytes, fingerprint, cache, inventory, installed,
+        {}, true, 0, resources, stop,
+        [&](const fs::path& source, bool needsCopy, ResourceReservation& disk) {
+            if (needsCopy) {
+                disk = reserve(resources, ResourceKind::disk, linkSnapshotFiles ? 0 : sourceBytes);
+                fs::create_directory(source);
+            }
+            std::vector<fs::path> copies;
+            for (std::size_t i = 0; i < files.size(); ++i) {
+                checkStop(stop);
+                const auto copy = source / members[i];
+                if (needsCopy) stageImportedMember(files[i], copy, linkSnapshotFiles, disk);
+                copies.push_back(copy);
+            }
+            if (encSourcesFingerprint(copies, stop, importedVersionPrefix) != fingerprint) {
+                throw std::runtime_error("Local raster source changed during import");
+            }
+            return members;
+        });
+}
+
 } // namespace
 
 void validateRasterPackage(const fs::path& package, std::stop_token stop, const ResourceManager* resources) {
@@ -516,68 +742,78 @@ std::optional<Chart> loadRasterGeneration(const ProviderCell& cell, const fs::pa
     std::string_view packageFingerprint, const fs::path& cache, InventoryStore& inventory,
     const std::optional<InventoryRevision>& installed, const ChartMeshRequest& request, bool warmOnly,
     std::uint64_t portrayalRevision, const ResourceManager* resources, std::stop_token stop) {
-    if (!datasetGenerationFingerprint(packageFingerprint)) throw std::invalid_argument("Invalid raster package fingerprint");
-    const auto identity = cell.id();
-    const auto fingerprint = encSourcesFingerprint({}, stop,
-        std::string(manifestVersion) + '\n' + identity + '\n' + std::string(packageFingerprint));
-    if (installed && installed->cell.fingerprint == fingerprint) {
-        auto result = loadPublishedRaster(*installed, cache, request, warmOnly, portrayalRevision, resources, stop);
-        if (result) result->sourcePackageVersion = cell.packageVersion;
-        return result;
-    }
-    InventoryRevision revision;
-    revision.identity = identity;
-    revision.cell = cell.inventoryCell(cache);
-    revision.cell.source = saved;
-    revision.cell.fingerprint = fingerprint;
-    revision.producer = cell.producer.empty() ? std::string(chartProvider(cell.provider).producer) : cell.producer;
-    revision.issueDate = cell.issueDate;
-    revision.providerFingerprint = cell.packageVersion;
-    revision.standard = "BSB/KAP";
-    revision.horizontalCrs = "EPSG:4326";
-    revision.sourceBytes = fs::file_size(saved);
-    revision.quality = CoverageQuality::cellPolygon;
-    revision.status = InventoryStatus::prepared;
+    return installRasterGeneration(cell, saved, fs::file_size(saved), packageFingerprint, cache, inventory, installed,
+        request, warmOnly, portrayalRevision, resources, stop,
+        [&](const fs::path& source, bool needsCopy, ResourceReservation&) {
+            const auto manifest = readChartArchiveManifest(saved, stop, maxChartArchiveExpandedBytes, resources);
+            auto members = packageMembers(manifest, stop);
+            if (needsCopy) extractChartArchiveFiles(saved, manifest, source, members, stop, resources);
+            if (encSourcesFingerprint({saved}, stop, {}, cache) != packageFingerprint) {
+                throw std::runtime_error("Raster package changed during preparation");
+            }
+            return members;
+        }).chart;
+}
 
-    auto generation = std::make_shared<DatasetGeneration>(cache,
-        DatasetVersionRef{saved.string(), {}, fingerprint}, fs::path{}, stop);
-    fs::create_directories(generation->bundle());
-    const CacheLock lock(generation->bundle() / ".raster-install.lock", stop);
-    const auto current = inventory.active("installed", identity, false);
-    if (current && current->cell.fingerprint == fingerprint) {
-        return loadPublishedRaster(*current, cache, request, warmOnly, portrayalRevision, resources, stop);
-    }
-    const auto expectedPublication = installed ? installed->publication : 0;
-    if ((current ? current->publication : 0) != expectedPublication) {
-        throw std::runtime_error("A newer raster generation superseded " + identity);
-    }
-    const InventoryGenerationKey state{"installed", identity, fingerprint};
-    inventory.recordState(state, {ActivationState::staged});
-    try {
-        auto metadataMemory = reserve(resources, ResourceKind::preparation, maxManifestBytes);
-        const auto sheet = stageSheet(cell, saved, cache, *generation, revision, metadataMemory, resources, stop);
-        const auto actual = encSourcesFingerprint({saved}, stop, {}, cache);
-        if (actual != packageFingerprint) throw std::runtime_error("Raster package changed during preparation");
-        // A new visible generation must produce its first page successfully
-        // before publication. Background prefetch validates sampled panels.
-        auto result = warmOnly ? std::optional<Chart>{} :
-            buildChart(generation, revision, sheet, request, portrayalRevision, resources, stop);
+bool isImportedBrazilRaster(const InventoryRevision& revision) {
+    return revision.cell.provider == ChartProvider::brasil && revision.standard == "BSB/KAP" &&
+        revision.providerFingerprint.starts_with(importedVersionPrefix);
+}
+
+static BrazilRasterImportSummary importBrazilRasterSheets(std::span<const BrazilRasterSheetInputs> sheets,
+    const fs::path& cache, std::ostream& report, const ResourceManager* resources, std::stop_token stop,
+    bool linkSnapshotFiles) {
+    if (sheets.empty()) throw std::runtime_error("No Brazilian BSB/KAP sheets to import");
+    fs::create_directories(cache);
+    InventoryStore inventory(cache / "chart-inventory.sqlite");
+    BrazilRasterImportSummary summary;
+    for (const auto& sheet : sheets) {
         checkStop(stop);
-        writeManifest(*generation, sheet, cache);
-        revision.generationManifest = (generation->bundle() / manifestName).lexically_relative(cache);
-        inventory.recordState(state, {SourceAvailability::local});
-        inventory.recordState(state, {ActivationState::validated, {}, {}, revision.generationManifest});
-        if (!inventory.activateGeneration(revision, expectedPublication, stop)) {
-            throw std::runtime_error("A newer raster generation superseded " + identity);
-        }
-        return result;
-    } catch (const std::exception& failure) {
+        const auto id = "brasil:" + sheet.chartNumber;
         try {
-            inventory.recordState(state, {ActivationState::failed, {}, failure.what()});
-        } catch (const std::exception&) {
+            const auto result = importRasterSheet(sheet, cache, inventory, resources, stop, linkSnapshotFiles);
+            const auto active = inventory.active("installed", id, false);
+            if (!active) throw std::runtime_error("Raster generation could not be reopened");
+            if (result.installed) ++summary.imported;
+            else ++summary.retained;
+            const auto known = [](const std::string& value) { return value.empty() ? "unknown" : value.c_str(); };
+            report << id << " | " << (result.installed ? "installed" : "installed chart retained")
+                << " | edition=" << known(active->cell.edition) << " | revision=" << known(active->cell.update)
+                << " | edition date=" << known(active->issueDate) << " | notice date=" << known(active->updateDate)
+                << '\n';
+        } catch (const std::exception& failure) {
+            checkStop(stop);
+            const auto* systemError = dynamic_cast<const std::system_error*>(&failure);
+            if (systemError && systemError->code() == std::errc::no_space_on_device) throw;
+            ++summary.rejected;
+            report << id << " | rejected | " << failure.what() << '\n';
         }
-        throw;
     }
+    return summary;
+}
+
+BrazilRasterImportSummary importBrazilRasterCharts(std::span<const BrazilRasterSheetInputs> sheets,
+    const fs::path& cache, std::ostream& report, const ResourceManager* resources, std::stop_token stop) {
+    return importBrazilRasterSheets(sheets, cache, report, resources, stop, false);
+}
+
+BrazilRasterImportSummary importBrazilRasterSnapshot(const fs::path& cache, std::ostream& report,
+    const ResourceManager* resources, std::stop_token stop) {
+    const auto archive = downloadBrazilRasterSnapshot(cache, stop);
+    constexpr std::string_view stagingPrefix = ".snapshot-staging-";
+    const auto directory = archive.parent_path();
+    const CacheLock importLock(directory / ".snapshot-import.lock", stop);
+    for (const auto& entry : fs::directory_iterator(directory)) {
+        checkStop(stop);
+        if (entry.path().filename().native().starts_with(stagingPrefix) &&
+            fs::is_directory(entry.symlink_status())) {
+            fs::remove_all(entry.path());
+        }
+    }
+    const StagingDirectory temporary(directory, stagingPrefix);
+    const auto charts = temporary.path / "charts";
+    extractBrazilRasterSnapshot(archive, charts, stop);
+    return importBrazilRasterSheets(discoverBrazilRasterSheets(charts, stop), cache, report, resources, stop, true);
 }
 
 } // namespace chart

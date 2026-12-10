@@ -550,6 +550,11 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         std::ranges::sort(cells);
         return cells;
     };
+    const auto installedOnly = [&](const auto& id) {
+        if (!sources.providerCatalogue) return false;
+        const auto found = sources.providerCatalogue->find(id);
+        return found != sources.providerCatalogue->end() && found->second.installedOnly();
+    };
     // The view's charts that still need loading.
     const auto missing = [&](const NoaaViewSelection& selection, const NoaaViewport& view) {
         std::vector<std::string> cells;
@@ -558,7 +563,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
                 cells.push_back(cell);
                 continue;
             }
-            if (sources.offline || localById.contains(cell)) continue;
+            if (sources.offline || localById.contains(cell) || installedOnly(cell)) continue;
             const auto archive = remoteChartArchive(sources, cell);
             const auto status = readRefreshStatus(archive);
             bool advertisedUpdate = false;
@@ -766,7 +771,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         assign(sources, needed);
         sources.meshRequest.viewport = view.viewport.meshViewport;
         const bool needsNetwork = !sources.offline && std::ranges::any_of(needed, [&](const auto& cell) {
-            if (localById.contains(cell)) return false;
+            if (localById.contains(cell) || installedOnly(cell)) return false;
             std::error_code ignored;
             const auto archive = remoteChartArchive(sources, cell);
             return !std::filesystem::is_regular_file(archive, ignored) ||
