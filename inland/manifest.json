@@ -1,0 +1,272 @@
+{
+  "revision": "8bc199b4a250b1b0f794fc3092644ad9d22fafff",
+  "plotter_sha256": "8c624329276358b0d8f5675567149eff0d46db97320b0a5ae0346d39747cd7bf",
+  "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
+  "native_profile": [
+    "--palette",
+    "day",
+    "--symbols",
+    "traditional",
+    "--no-relief",
+    "--prefetch-nm",
+    "0"
+  ],
+  "inland_comparisons": [
+    {
+      "id": "allegheny-harmar",
+      "title": "Allegheny River near Harmar",
+      "provider": "usace",
+      "crs": "EPSG:3857",
+      "image_size": [
+        1200,
+        800
+      ],
+      "view_lonlat": [
+        -79.86056462096651,
+        40.52394091522268,
+        -79.82283537903349,
+        40.54305772125869
+      ],
+      "bbox_epsg_3857": [
+        -8890037.388069311,
+        4942374.627289996,
+        -8885837.388069311,
+        4945174.627289996
+      ],
+      "projected_metres_per_pixel": 3.5,
+      "cells": [
+        {
+          "id": "U37AG001",
+          "producer": "U.S. Army Corps of Engineers",
+          "edition": "22",
+          "update": "16",
+          "compilation_scale": 5000,
+          "package": "U37AG001.zip",
+          "package_version": "22.16@2026-06-30T09:40",
+          "package_sha256": "7a302d4382602b6a1ccfaf8acd6857f0e9438641dede0373c2fa4cb5621560ac"
+        }
+      ],
+      "retrieved_utc": "2026-12-10T19:23:05.119858+00:00",
+      "native": {
+        "path": "usace/allegheny-harmar-native.png",
+        "sha256": "a04c0869da6334436ca6bcebc87c4e3eb60233c45f218c467e05ee4f76fae9db"
+      },
+      "reference": {
+        "url": "https://ienccloud.us/arcgis/rest/services/IENC/USACE_IENC_Master_Service/MapServer/export?bbox=-8890037.3880693112%2C4942374.6272899956%2C-8885837.3880693112%2C4945174.6272899956&bboxSR=3857&imageSR=3857&size=1200%2C800&format=png32&dpi=96&transparent=false&f=json",
+        "title": "USACE IENCCloud GIS map",
+        "source": "https://doi.org/10.21949/1528017",
+        "credit": "USACE, US Army Geospatial Center, US Coast Guard, IIC Technologies",
+        "bbox_epsg_3857": [
+          -8890037.388069311,
+          4942374.627289996,
+          -8885837.388069311,
+          4945174.627289996
+        ],
+        "path": "usace/allegheny-harmar-reference.png",
+        "sha256": "be81cf3efe490ba1595bfdaf6eeaa18103e1702325f3117fe93fe2fcdc53ecb3"
+      },
+      "comparison": "usace/allegheny-harmar-comparison.png",
+      "comparison_sha256": "7df402b8f028ef1dc7dc25958716777ac7d38fc771d61133ffd25fdbd55dc769"
+    },
+    {
+      "id": "monongahela-braddock",
+      "title": "Monongahela River at Braddock",
+      "provider": "usace",
+      "crs": "EPSG:3857",
+      "image_size": [
+        1200,
+        800
+      ],
+      "view_lonlat": [
+        -79.88116967511415,
+        40.38378930607284,
+        -79.84883032488585,
+        40.40020969294834
+      ],
+      "bbox_epsg_3857": [
+        -8892331.132204795,
+        4921871.239568123,
+        -8888731.132204795,
+        4924271.239568123
+      ],
+      "projected_metres_per_pixel": 3,
+      "cells": [
+        {
+          "id": "U37MN001",
+          "producer": "U.S. Army Corps of Engineers",
+          "edition": "29",
+          "update": "0",
+          "compilation_scale": 5000,
+          "package": "U37MN001.zip",
+          "package_version": "29.0@2026-09-16T09:40",
+          "package_sha256": "ecf2246699ddaecb9b0d4e7d0a44df6f437c62e47c0c910d3ce6a190ca537cb7"
+        }
+      ],
+      "retrieved_utc": "2026-12-10T19:23:12.622032+00:00",
+      "native": {
+        "path": "usace/monongahela-braddock-native.png",
+        "sha256": "e17f8b4403027d46499bbb50264841ddc04434351c52fe4c57306319da3a44d2"
+      },
+      "reference": {
+        "url": "https://ienccloud.us/arcgis/rest/services/IENC/USACE_IENC_Master_Service/MapServer/export?bbox=-8892331.1322047953%2C4921871.2395681227%2C-8888731.1322047953%2C4924271.2395681227&bboxSR=3857&imageSR=3857&size=1200%2C800&format=png32&dpi=96&transparent=false&f=json",
+        "title": "USACE IENCCloud GIS map",
+        "source": "https://doi.org/10.21949/1528017",
+        "credit": "USACE, US Army Geospatial Center, US Coast Guard, IIC Technologies",
+        "bbox_epsg_3857": [
+          -8892331.132204795,
+          4921871.239568121,
+          -8888731.132204795,
+          4924271.239568121
+        ],
+        "path": "usace/monongahela-braddock-reference.png",
+        "sha256": "6368d92d7f627b747a8beabdf529c7c467a0fb6916e4b40b9e202f2172737608"
+      },
+      "comparison": "usace/monongahela-braddock-comparison.png",
+      "comparison_sha256": "010ba56f088c54f0e775ba65418fb23ab8575502ebd51dbee512be528dc7e72c"
+    },
+    {
+      "id": "lahn-lahnstein",
+      "title": "Lahn River at Lahnstein",
+      "provider": "elwis",
+      "crs": "EPSG:3857",
+      "image_size": [
+        1200,
+        800
+      ],
+      "view_lonlat": [
+        7.598050541476414,
+        50.297524489278025,
+        7.651949458523585,
+        50.320472742095696
+      ],
+      "bbox_epsg_3857": [
+        845811.1172987103,
+        6497962.170403585,
+        851811.1172987117,
+        6501962.170403585
+      ],
+      "projected_metres_per_pixel": 5,
+      "cells": [
+        {
+          "id": "1W7LA130",
+          "producer": "Wasserstra\u00dfen- und Schifffahrtsverwaltung des Bundes",
+          "edition": "4",
+          "update": "0",
+          "compilation_scale": 1000000,
+          "package": "WW28.zip",
+          "package_version": "WW28_2024-12-17_130_137",
+          "package_sha256": "d01ba634946d1dd4d93b39ac54b3edeaccfb0f36e463af44a2183376bc9941ea"
+        },
+        {
+          "id": "1W7MO000",
+          "producer": "Wasserstra\u00dfen- und Schifffahrtsverwaltung des Bundes",
+          "edition": "13",
+          "update": "0",
+          "compilation_scale": 2000,
+          "package": "WW29.zip",
+          "package_version": "WW29_2026-08-02_0_242",
+          "package_sha256": "d1183e7298d7ba04a7af263469d22a25dd77115320b6db775be39e6c01f95519"
+        },
+        {
+          "id": "1W7RH580",
+          "producer": "Wasserstra\u00dfen- und Schifffahrtsverwaltung des Bundes",
+          "edition": "11",
+          "update": "0",
+          "compilation_scale": 2000,
+          "package": "WW31.zip",
+          "package_version": "WW31_2026-07-30_310_866",
+          "package_sha256": "e440112ec47ecc5306c41b4b1e801dc1277758b6718814d622d0bc47b7bc09e7"
+        }
+      ],
+      "retrieved_utc": "2026-12-10T19:23:41.690154+00:00",
+      "native": {
+        "path": "elwis/lahn-lahnstein-native.png",
+        "sha256": "730dd078d983e7bf70e4c0a8dc02a68c5610f975a06067bb37f993ce2ef6c5bf"
+      },
+      "reference": {
+        "url": "https://via.bund.de/wsv/ienc/wms?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=IENC&STYLES=&CRS=EPSG%3A3857&BBOX=845811.11729871028%2C6497962.1704035848%2C851811.11729871167%2C6501962.1704035848&WIDTH=1200&HEIGHT=800&FORMAT=image%2Fpng&TRANSPARENT=FALSE",
+        "title": "WSV Inland ENC WMS",
+        "source": "https://via.bund.de/wsv/ienc/wms?service=WMS&request=GetCapabilities",
+        "credit": "Wasserstra\u00dfen- und Schifffahrtsverwaltung des Bundes (WSV)",
+        "license": "https://www.govdata.de/dl-de/zero-2-0",
+        "bbox_epsg_3857": [
+          845811.1172987103,
+          6497962.170403585,
+          851811.1172987117,
+          6501962.170403585
+        ],
+        "path": "elwis/lahn-lahnstein-reference.png",
+        "sha256": "41119a992490e856123bd6f13d35026b64b266be717181545cc77b7a962ba85f"
+      },
+      "comparison": "elwis/lahn-lahnstein-comparison.png",
+      "comparison_sha256": "41217c64ff4bff94ceb2c4f212da1de84179d3b8671387c6b4f0a56f2ce84bf9"
+    },
+    {
+      "id": "peene-anklam",
+      "title": "Peene River at Anklam",
+      "provider": "elwis",
+      "crs": "EPSG:3857",
+      "image_size": [
+        1200,
+        800
+      ],
+      "view_lonlat": [
+        13.64427075806698,
+        53.84216216737164,
+        13.71972924193302,
+        53.87183257335517
+      ],
+      "bbox_epsg_3857": [
+        1518873.273033569,
+        7140320.188424112,
+        1527273.273033569,
+        7145920.188424112
+      ],
+      "projected_metres_per_pixel": 7,
+      "cells": [
+        {
+          "id": "1W7PE080",
+          "producer": "Wasserstra\u00dfen- und Schifffahrtsverwaltung des Bundes",
+          "edition": "2",
+          "update": "0",
+          "compilation_scale": 2000,
+          "package": "WW155.zip",
+          "package_version": "WW155_2025-03-28_30_98",
+          "package_sha256": "d18bdf9976d348dbe6641f89b592ba40f06d1bbcc6152cda5973a90f692f16f7"
+        },
+        {
+          "id": "1W7PE090",
+          "producer": "Wasserstra\u00dfen- und Schifffahrtsverwaltung des Bundes",
+          "edition": "2",
+          "update": "0",
+          "compilation_scale": 2000,
+          "package": "WW155.zip",
+          "package_version": "WW155_2025-03-28_30_98",
+          "package_sha256": "d18bdf9976d348dbe6641f89b592ba40f06d1bbcc6152cda5973a90f692f16f7"
+        }
+      ],
+      "retrieved_utc": "2026-12-10T19:23:54.125637+00:00",
+      "native": {
+        "path": "elwis/peene-anklam-native.png",
+        "sha256": "0d57864382a38675c227fd462d36840403d6925fc755c5a71770d45b1a06eb6d"
+      },
+      "reference": {
+        "url": "https://via.bund.de/wsv/ienc/wms?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=IENC&STYLES=&CRS=EPSG%3A3857&BBOX=1518873.2730335691%2C7140320.1884241123%2C1527273.2730335691%2C7145920.1884241123&WIDTH=1200&HEIGHT=800&FORMAT=image%2Fpng&TRANSPARENT=FALSE",
+        "title": "WSV Inland ENC WMS",
+        "source": "https://via.bund.de/wsv/ienc/wms?service=WMS&request=GetCapabilities",
+        "credit": "Wasserstra\u00dfen- und Schifffahrtsverwaltung des Bundes (WSV)",
+        "license": "https://www.govdata.de/dl-de/zero-2-0",
+        "bbox_epsg_3857": [
+          1518873.273033569,
+          7140320.188424112,
+          1527273.273033569,
+          7145920.188424112
+        ],
+        "path": "elwis/peene-anklam-reference.png",
+        "sha256": "78155d5bb01f211b1c0e1dae80bd9dc8a2f1fb7d918688fbf8f742f291c6715b"
+      },
+      "comparison": "elwis/peene-anklam-comparison.png",
+      "comparison_sha256": "e36a85e130558d1522c57d775bb83cf2afe16a50695d426804477809d419d24b"
+    }
+  ]
+}
