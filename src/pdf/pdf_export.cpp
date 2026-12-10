@@ -186,6 +186,7 @@ void set_color(cairo_t* context, std::uint32_t rgba_color) {
 }
 
 void draw_triangles(cairo_t* context, const Page& page, const std::vector<ChartVertex>& vertices) {
+    const auto scale_denominator = 1.0 / (page.scale * metres_per_point);
     for (std::size_t index = 0; index < vertices.size();) {
         const auto color = vertices[index].color;
         set_color(context, color);
@@ -193,6 +194,8 @@ void draw_triangles(cairo_t* context, const Page& page, const std::vector<ChartV
             const auto& a = vertices[index];
             const auto& b = vertices[index + 1];
             const auto& c = vertices[index + 2];
+            index += 3;
+            if (a.max_scale > 0 && scale_denominator > a.max_scale) continue;
             const auto winding = (static_cast<double>(b.x) - a.x) * (static_cast<double>(c.y) - a.y) -
                                  (static_cast<double>(b.y) - a.y) * (static_cast<double>(c.x) - a.x);
             const auto& second = winding < 0 ? c : b;
@@ -201,7 +204,6 @@ void draw_triangles(cairo_t* context, const Page& page, const std::vector<ChartV
             cairo_line_to(context, page.x(second.x), page.y(second.y));
             cairo_line_to(context, page.x(third.x), page.y(third.y));
             cairo_close_path(context);
-            index += 3;
         } while (index < vertices.size() && vertices[index].color == color);
         // Combine adjacent faces to avoid hairline seams along shared triangle edges.
         cairo_fill(context);
@@ -209,6 +211,7 @@ void draw_triangles(cairo_t* context, const Page& page, const std::vector<ChartV
 }
 
 void draw_lines(cairo_t* context, const Page& page, const std::vector<ChartVertex>& vertices) {
+    const auto scale_denominator = 1.0 / (page.scale * metres_per_point);
     cairo_set_line_width(context, points_per_display_pixel);
     for (std::size_t index = 0; index < vertices.size();) {
         const auto color = vertices[index].color;
@@ -216,9 +219,10 @@ void draw_lines(cairo_t* context, const Page& page, const std::vector<ChartVerte
         do {
             const auto& a = vertices[index];
             const auto& b = vertices[index + 1];
+            index += 2;
+            if (a.max_scale > 0 && scale_denominator > a.max_scale) continue;
             cairo_move_to(context, page.x(a.x), page.y(a.y));
             cairo_line_to(context, page.x(b.x), page.y(b.y));
-            index += 2;
         } while (index < vertices.size() && vertices[index].color == color);
         cairo_stroke(context);
     }

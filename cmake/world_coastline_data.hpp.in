@@ -1,0 +1,9 @@
+#pragma once
+
+namespace chart {
+
+inline constexpr char worldCoastlineGeoJson[] = R"naturalearth(
+@WORLD_COASTLINE_GEOJSON@
+)naturalearth";
+
+} // namespace chart

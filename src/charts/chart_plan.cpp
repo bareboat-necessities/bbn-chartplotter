@@ -265,6 +265,7 @@ std::vector<const Chart*> ActivePlan::drawOrder() const {
 void ChartActivation::addResident(const Chart& chart) {
     if (std::ranges::find(residents_, &chart) == residents_.end()) residents_.push_back(&chart);
     failures_.erase(chart.name);
+    resourceLimits_.erase(chart.name);
 }
 
 void ChartActivation::removeResident(const Chart& chart) {
@@ -277,12 +278,22 @@ void ChartActivation::removeResident(const Chart& chart) {
 bool ChartActivation::setDesired(DesiredCharts desired) {
     if (desired_ && desired.generation <= desired_->generation) return false;
     previous_ = plan_.drawOrder();
+    const auto stale = [&](const auto& entry) { return entry.second < desired.generation; };
+    std::erase_if(failures_, stale);
+    std::erase_if(resourceLimits_, stale);
     desired_ = std::move(desired);
     return true;
 }
 
 void ChartActivation::markFailed(const std::string& cell, std::uint64_t generation) {
+    if (desired_ && generation < desired_->generation) return;
     auto& stamp = failures_[cell];
+    stamp = std::max(stamp, generation);
+}
+
+void ChartActivation::markResourceLimited(const std::string& cell, std::uint64_t generation) {
+    if (desired_ && generation < desired_->generation) return;
+    auto& stamp = resourceLimits_[cell];
     stamp = std::max(stamp, generation);
 }
 
@@ -306,13 +317,18 @@ bool ChartActivation::update() {
                 found = true;
             }
             if (found) continue;
+            if (const auto limited = resourceLimits_.find(cell);
+                limited != resourceLimits_.end() && limited->second >= desired.generation) {
+                next.resourceLimited.push_back(cell);
+                continue;
+            }
             const auto failed = failures_.find(cell);
             (failed != failures_.end() && failed->second >= desired.generation ? next.missing : next.pending)
                 .push_back(cell);
         }
         // Keep what was shown beneath the new charts until they cover the view,
         // or while some coverage cannot be shown at all.
-        if (!next.pending.empty() || !next.missing.empty()) {
+        if (!next.pending.empty() || !next.missing.empty() || !next.resourceLimited.empty()) {
             const Bounds view = desired.view ? mercatorArea(*desired.view) : Bounds{};
             for (const auto* chart : previous_) {
                 // Only resident charts are alive: check that before reading one.
@@ -329,9 +345,12 @@ bool ChartActivation::update() {
 }
 
 std::size_t residentBytes(const Chart& chart) {
-    std::size_t bytes = sizeof(Chart);
+    std::size_t bytes = sizeof(Chart) + chart.tiles.capacity() * sizeof(Tile) + chart.name.capacity() +
+        chart.encSource.path.native().capacity() + chart.encSource.fingerprint.capacity();
+    // The atlas is owned by the portrayal compiler and shared across its charts.
     for (const auto& tile : chart.tiles) {
-        bytes += sizeof(Tile) + tile.vertices.size() * sizeof(Vertex) + tile.reliefRanges.size() * sizeof(ReliefRange);
+        bytes += tile.vertices.capacity() * sizeof(Vertex) + tile.reliefRanges.capacity() * sizeof(ReliefRange) +
+            tile.layoutRanges.capacity() * sizeof(LayoutRange);
     }
     return bytes;
 }
@@ -343,38 +362,59 @@ void ResidentChartCache::pin(const std::string& cell) {
 void ResidentChartCache::add(const std::string& cell, std::size_t bytes) {
     auto& entry = entries_[cell];
     total_ = total_ - entry.bytes + bytes;
-    entry = {bytes, sequence_};
+    entry.bytes = bytes;
+    if (current_.contains(cell)) entry.shown = sequence_;
 }
 
-void ResidentChartCache::show(const std::vector<std::string>& cells) {
+void ResidentChartCache::show(const std::vector<std::string>& cells, std::span<const std::string> predicted) {
     previous_ = std::move(current_);
-    reselect(cells);
+    reselect(cells, predicted);
 }
 
-void ResidentChartCache::reselect(const std::vector<std::string>& cells) {
+void ResidentChartCache::reselect(const std::vector<std::string>& cells, std::span<const std::string> predicted) {
     ++sequence_;
-    current_ = {cells.begin(), cells.end()};
-    for (const auto& cell : cells) {
-        if (const auto found = entries_.find(cell); found != entries_.end()) found->second.shown = sequence_;
+    current_.clear();
+    for (std::size_t rank = 0; rank < cells.size(); ++rank) {
+        current_.try_emplace(cells[rank], rank);
+        if (const auto found = entries_.find(cells[rank]); found != entries_.end()) found->second.shown = sequence_;
     }
+    predicted_.clear();
+    for (std::size_t rank = 0; rank < predicted.size(); ++rank) predicted_.try_emplace(predicted[rank], rank);
 }
 
-std::vector<std::string> ResidentChartCache::evict(std::span<const std::string> keep) {
-    const std::unordered_set<std::string_view> kept(keep.begin(), keep.end());
-    std::vector<std::pair<std::uint64_t, std::string>> candidates;
-    for (const auto& [cell, entry] : entries_) {
-        if (!pinned_.contains(cell) && !current_.contains(cell) && !previous_.contains(cell) &&
-            !kept.contains(cell)) {
-            candidates.emplace_back(entry.shown, cell);
-        }
-    }
-    std::ranges::sort(candidates);
+std::vector<std::string> ResidentChartCache::evict() {
     std::vector<std::string> retired;
-    for (auto& [shown, cell] : candidates) {
-        if (total_ <= budget_) break;
-        total_ -= entries_.at(cell).bytes;
-        entries_.erase(cell);
-        retired.push_back(std::move(cell));
+    if (total_ <= budget_) return retired;
+
+    using Rank = std::tuple<unsigned, std::size_t, std::uint64_t, std::string_view>;
+    struct Candidate {
+        Rank rank;
+        decltype(entries_)::iterator entry;
+    };
+    const auto rankOf = [&](const std::string& cell, const Entry& entry) -> Rank {
+        if (const auto current = current_.find(cell); current != current_.end()) return {0, current->second, 0, cell};
+        if (const auto next = predicted_.find(cell); next != predicted_.end()) return {1, next->second, 0, cell};
+        if (const auto previous = previous_.find(cell); previous != previous_.end()) return {2, previous->second, 0, cell};
+        return {3, 0, sequence_ - entry.shown, cell};
+    };
+    std::vector<Candidate> candidates;
+    candidates.reserve(entries_.size());
+    std::size_t room = budget_;
+    for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+        const auto& [cell, entry] = *it;
+        if (pinned_.contains(cell)) room -= std::min(room, entry.bytes);
+        else candidates.push_back({rankOf(cell, entry), it});
+    }
+    std::ranges::sort(candidates, {}, &Candidate::rank);
+    for (const auto& candidate : candidates) {
+        const auto& [cell, entry] = *candidate.entry;
+        if (entry.bytes <= room) {
+            room -= entry.bytes;
+        } else {
+            total_ -= entry.bytes;
+            retired.push_back(cell);
+            entries_.erase(candidate.entry);
+        }
     }
     return retired;
 }

@@ -26,6 +26,7 @@ layout(push_constant) uniform Transform {
     uint oriented;
     uint uprightOffsets;
     uint reliefFill;
+    vec2 layoutOffset;
 } transform;
 
 vec3 toLinear(vec3 srgb) {
@@ -69,7 +70,7 @@ void main() {
         depth = 1.0;
     }
     gl_Position = vec4(transform.tileCenter + projected * transform.worldToClip +
-                       offset * transform.pixelToClip, depth, 1.0);
+                       (offset + transform.layoutOffset) * transform.pixelToClip, depth, 1.0);
     color = vec4(srgbTarget ? toLinear(ink) : ink, display.a);
     texturePosition = uv;
     usesAtlas = uv.x >= 0.0 ? 1u : 0u;

@@ -2,6 +2,9 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "charts/chart_plan.hpp"
+#include "enc/enc.hpp"
+#include "portrayal/enc.hpp"
 #include "terrain/enc_features.hpp"
 
 #include <algorithm>
@@ -65,6 +68,81 @@ void addPoint(OGRLayer& layer, double x, double north, NumericFields fields,
               const char* quality = nullptr) {
     const OGRPoint point(x, north);
     addFeature(layer, &point, fields, quality);
+}
+
+void testGeometryScale() {
+    struct TempCell {
+        const std::filesystem::path path = std::string(CPLGenerateTempFilename("feature-scale")) + ".000";
+        ~TempCell() { VSIUnlink(path.c_str()); }
+    } cell;
+    constexpr int denominator = 23'000;
+    const auto write_feature = [](GDALDataset& dataset, const char* name, const OGRGeometry* geometry,
+                                  NumericFields fields, int edge_id = 0) {
+        auto* layer = dataset.GetLayerByName(name);
+        require(layer != nullptr, "No S-57 fixture layer");
+        Feature feature(OGRFeature::CreateFeature(layer->GetLayerDefn()), &OGRFeature::DestroyFeature);
+        for (const auto& [field, value] : fields) feature->SetField(field, value);
+        if (geometry) require(feature->SetGeometry(geometry) == OGRERR_NONE, "Cannot set S-57 fixture geometry");
+        if (edge_id) {
+            for (const auto& [field, value] : std::initializer_list<std::pair<const char*, int>>{
+                {"NAME_RCNM", 130}, {"NAME_RCID", edge_id}, {"ORNT", 1}, {"USAG", 1}, {"MASK", 2},
+            }) {
+                feature->SetField(field, 1, &value);
+            }
+        }
+        require(layer->CreateFeature(feature.get()) == OGRERR_NONE, "Cannot write S-57 fixture record");
+    };
+    {
+        auto* driver = GetGDALDriverManager()->GetDriverByName("S57");
+        require(driver != nullptr, "GDAL S-57 driver unavailable");
+        const char* options[]{"S57_CSCL=14000", nullptr};
+        const Dataset dataset(driver->Create(cell.path.c_str(), 0, 0, 0, GDT_Unknown, options), &GDALClose);
+        require(dataset != nullptr, "Cannot create S-57 scale cell");
+        const OGRPoint start(0.0, 0.0);
+        const OGRPoint end(0.02, 0.0);
+        write_feature(*dataset, "ConnectedNode", &start, {{"RCNM", 120}, {"RCID", 1}, {"RVER", 1}, {"RUIN", 1}});
+        write_feature(*dataset, "ConnectedNode", &end, {{"RCNM", 120}, {"RCID", 2}, {"RVER", 1}, {"RUIN", 1}});
+        const auto write_edge = [&](int id, int last_node, const OGRLineString& edge) {
+            write_feature(*dataset, "Edge", &edge, {
+                {"RCNM", 130}, {"RCID", id}, {"RVER", 1}, {"RUIN", 1},
+                {"NAME_RCNM_0", 120}, {"NAME_RCID_0", 1}, {"ORNT_0", 255}, {"USAG_0", 255},
+                {"TOPI_0", 1}, {"MASK_0", 255}, {"NAME_RCNM_1", 120}, {"NAME_RCID_1", last_node},
+                {"ORNT_1", 255}, {"USAG_1", 255}, {"TOPI_1", 2}, {"MASK_1", 255},
+            });
+        };
+        OGRLineString edge;
+        edge.addPoint(0.01, 0.005);
+        write_edge(1, 2, edge);
+        edge.empty();
+        edge.addPoint(0.02, 0.0);
+        edge.addPoint(0.02, 0.02);
+        edge.addPoint(0.0, 0.02);
+        write_edge(2, 1, edge);
+        write_feature(*dataset, "DEPCNT", nullptr,
+            {{"RCID", 1}, {"PRIM", 2}, {"GRUP", 2}, {"OBJL", 43}, {"RVER", 1},
+             {"FIDN", 1}, {"FIDS", 1}, {"AGEN", 540}, {"VALDCO", 10}, {"SCAMIN", denominator}}, 1);
+        write_feature(*dataset, "BUAARE", nullptr,
+            {{"RCID", 2}, {"PRIM", 3}, {"GRUP", 2}, {"OBJL", 13}, {"RVER", 1},
+             {"FIDN", 2}, {"FIDS", 1}, {"AGEN", 540}, {"SCAMIN", denominator}}, 2);
+    }
+
+    const auto scene = chart::read_enc(cell.path, nullptr, nullptr, {});
+    for (const auto* vertices : {&scene.lines, &scene.triangles}) {
+        require(!vertices->empty() && std::ranges::all_of(*vertices, [](const auto& vertex) {
+            return vertex.max_scale == denominator;
+        }), "S-57 general geometry lost its feature scale denominator");
+    }
+
+    const auto chart_data = chart::compileEnc(cell.path);
+    const auto tiles = chart::chartTiles(chart_data);
+    const std::array<const chart::ChartTiles*, 1> active{&tiles};
+    std::size_t scale_rejections{};
+    std::size_t visible{};
+    const auto view = chart::View{chart_data.bounds.center(), denominator * (0.0254 / 96.0) * 1.1};
+    chart::forEachVisibleTile(active, chart::ViewFootprint(view, {1000, 1000}),
+        [&](std::size_t, const chart::Tile& tile, double) { visible += tile.order != chart::coverageTileOrder; },
+        &scale_rejections);
+    require(visible == 0 && scale_rejections > 0, "General geometry remained visible beyond its SCAMIN");
 }
 
 void populate(GDALDataset& dataset, OGRSpatialReference& srs) {
@@ -234,6 +312,7 @@ bool hasSymbolAtLocation(const harbor::Mesh& mesh, float x, float z, harbor::Ver
 int main() {
     try {
         GDALAllRegister();
+        testGeometryScale();
         auto* driver = GetGDALDriverManager()->GetDriverByName("Memory");
         require(driver != nullptr, "GDAL Memory driver unavailable");
         const Dataset fixture(driver->Create("", 0, 0, 0, GDT_Unknown, nullptr), &GDALClose);

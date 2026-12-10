@@ -101,7 +101,7 @@ std::unique_ptr<VRTDataset> sourceWithMask(GDALRasterBand& elevation, std::array
     // The warp core can consume an alpha band. Expose the GDAL validity mask
     // as alpha without materializing the source image or opening an on-disk VRT.
     auto proxy = std::make_unique<VRTDataset>(elevation.GetXSize(), elevation.GetYSize());
-    if (proxy->SetGeoTransform(transform.data()) != CE_None ||
+    if (GDALSetGeoTransform(proxy.get(), transform.data()) != CE_None ||
         proxy->AddBand(elevation.GetRasterDataType(), nullptr) != CE_None ||
         proxy->AddBand(GDT_Byte, nullptr) != CE_None) {
         throw std::runtime_error("Cannot create elevation source mask");

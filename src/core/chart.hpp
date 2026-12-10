@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include "core/chart_layers.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -57,6 +59,7 @@ struct Bounds {
 constexpr double worldWidth = 40075016.68557849;
 constexpr double metersPerDegree = worldWidth / 360.0;
 constexpr double maximumLatitude = 85.0511287798066;
+constexpr double metresPerDisplayPixel = 0.00028;
 
 inline Point mercator(double longitude, double latitude) {
     constexpr double radians = 0.017453292519943295;
@@ -97,6 +100,17 @@ constexpr std::uint32_t paletteToken(std::uint32_t index, std::uint32_t alpha = 
 
 enum class ReliefKind : std::uint8_t { area, geographicLabel, buoy };
 
+enum class LayoutKind : std::uint8_t { none, aid, symbol, navigationText, sounding, name, berthName, text };
+
+struct LayoutRange {
+    std::uint32_t group{};
+    std::uint32_t firstVertex{};
+    std::uint32_t vertexCount{};
+    float rank{};
+    LayoutKind kind{};
+    bool movable{};
+};
+
 struct ReliefRange {
     ReliefKind kind;
     std::uint32_t firstVertex;
@@ -119,6 +133,21 @@ struct Tile {
     // Ordered, disjoint subsets of the existing triangles. Point ranges
     // share an anchor and leave the ordinary chart's vertex order intact.
     std::vector<ReliefRange> reliefRanges{};
+    ChartLayer layer{ChartLayer::areas};
+    SoundingUnit soundingUnit{SoundingUnit::metres};
+    std::vector<LayoutRange> layoutRanges{};
+
+    void markLayout(LayoutRange range) {
+        if (!layoutRanges.empty()) {
+            auto& previous = layoutRanges.back();
+            if (previous.group == range.group &&
+                previous.firstVertex + previous.vertexCount == range.firstVertex) {
+                previous.vertexCount += range.vertexCount;
+                return;
+            }
+        }
+        layoutRanges.push_back(range);
+    }
 
     void markRelief(ReliefKind kind, std::uint32_t first) {
         const auto count = static_cast<std::uint32_t>(vertices.size()) - first;
@@ -160,6 +189,11 @@ struct EncSource {
     bool operator==(const EncSource&) const = default;
 };
 
+struct PortrayalRejections {
+    std::uint32_t date{};
+    std::uint32_t category{};
+};
+
 struct Chart {
     std::string name;
     Bounds bounds;
@@ -168,6 +202,7 @@ struct Chart {
     std::vector<Tile> tiles;
     std::shared_ptr<const SymbolAtlas> atlas{};
     EncSource encSource{}; // Attached by the source loader after cache reads.
+    PortrayalRejections rejected{};
 };
 
 struct View {

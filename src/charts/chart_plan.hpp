@@ -38,7 +38,7 @@ namespace chart {
 
 // More charts than this for one view are reported as truncated coverage. The
 // finest bands go first, so what remains still covers the view where coarser
-// charts exist. Preparation and memory limits only order and pace loading.
+// charts exist. Preparation and residency limits are applied after selection.
 inline constexpr std::size_t maxViewportCharts = 512;
 // A finer chart is only added for a gap at least this many screen pixels in area.
 inline constexpr double minimumGapPixels = 64.0;
@@ -128,11 +128,15 @@ struct ActivePlan {
     std::vector<std::string> pending;
     // Needed coverage that cannot be shown: failed, or unavailable when selected.
     std::vector<std::string> missing;
+    // Desired charts dropped by the decoded chart memory manager.
+    std::vector<std::string> resourceLimited;
     bool truncated{};
 
     // Loading has finished for this generation. Coverage may still be incomplete.
     [[nodiscard]] bool settled() const { return pending.empty(); }
-    [[nodiscard]] bool complete() const { return pending.empty() && missing.empty() && !truncated; }
+    [[nodiscard]] bool complete() const {
+        return settled() && missing.empty() && resourceLimited.empty() && !truncated;
+    }
     [[nodiscard]] std::vector<const Chart*> drawOrder() const;
 };
 
@@ -148,6 +152,7 @@ public:
     bool setDesired(DesiredCharts desired);
     // Loading the cell failed while `generation` was current.
     void markFailed(const std::string& cell, std::uint64_t generation);
+    void markResourceLimited(const std::string& cell, std::uint64_t generation);
     // Recomputes the plan. Returns true when the drawn charts or their order changed.
     bool update();
 
@@ -158,6 +163,7 @@ private:
     std::vector<const Chart*> residents_;
     std::optional<DesiredCharts> desired_;
     std::unordered_map<std::string, std::uint64_t> failures_;
+    std::unordered_map<std::string, std::uint64_t> resourceLimits_;
     // Charts active when the current generation began.
     std::vector<const Chart*> previous_;
     ActivePlan plan_;
@@ -168,10 +174,9 @@ private:
 
 [[nodiscard]] std::size_t residentBytes(const Chart& chart);
 
-// Which decoded charts stay in memory. Charts of the current and previous
-// view and pinned cells are kept; others are retired least recently shown
-// first once the cache exceeds its budget. Retiring never changes the plan of
-// the current view, which only draws desired charts.
+// Which decoded charts stay in memory. Pinned inputs stay resident. Remaining
+// space goes to the current view in selection order, predicted pan/zoom cells,
+// previous view and recently shown cells, in that order.
 class ResidentChartCache {
 public:
     explicit ResidentChartCache(std::size_t budgetBytes) : budget_(budgetBytes) {}
@@ -179,14 +184,12 @@ public:
     void pin(const std::string& cell);
     void add(const std::string& cell, std::size_t bytes);
     [[nodiscard]] bool contains(const std::string& cell) const { return entries_.contains(cell); }
-    // A new view needs these cells. The view before it stays protected.
-    void show(const std::vector<std::string>& cells);
-    // The same view, selected again (after failures): replaces its cells and
-    // keeps the previous view protected, since its charts may be the fallback.
-    void reselect(const std::vector<std::string>& cells);
-    // Cells to retire so the unprotected remainder fits the budget. `keep`
-    // protects more cells, such as those of a view selected since show().
-    [[nodiscard]] std::vector<std::string> evict(std::span<const std::string> keep = {});
+    void show(const std::vector<std::string>& cells, std::span<const std::string> predicted = {});
+    // Replacing the same view's selection preserves its fallback candidates.
+    void reselect(const std::vector<std::string>& cells, std::span<const std::string> predicted = {});
+    // Keep at most the budget, or the size of the pinned inputs if larger.
+    [[nodiscard]] std::vector<std::string> evict();
+    [[nodiscard]] std::size_t budget() const { return budget_; }
     [[nodiscard]] std::size_t bytes() const { return total_; }
     [[nodiscard]] std::size_t size() const { return entries_.size(); }
 
@@ -200,7 +203,8 @@ private:
     std::size_t total_{};
     std::uint64_t sequence_{};
     std::unordered_map<std::string, Entry> entries_;
-    std::unordered_set<std::string> pinned_, current_, previous_;
+    std::unordered_set<std::string> pinned_;
+    std::unordered_map<std::string, std::size_t> current_, previous_, predicted_;
 };
 
 // ---------------------------------------------------------------------------
@@ -241,7 +245,8 @@ private:
 // paint order: charts bottom first, then each chart's world copies and tiles.
 // The renderer draws exactly these.
 template <class Visit>
-void forEachVisibleTile(std::span<const ChartTiles* const> charts, const ViewFootprint& footprint, Visit&& visit) {
+void forEachVisibleTile(std::span<const ChartTiles* const> charts, const ViewFootprint& footprint, Visit&& visit,
+                        std::size_t* culledAtScale = nullptr) {
     for (std::size_t index = 0; index < charts.size(); ++index) {
         const auto& entry = *charts[index];
         const auto& bounds = entry.chart->bounds;
@@ -249,8 +254,11 @@ void forEachVisibleTile(std::span<const ChartTiles* const> charts, const ViewFoo
         for (const double shift : footprint.shifts(bounds)) {
             if (!footprint.intersects(bounds, shift)) continue;
             for (const auto* tile : entry.tiles) {
-                if (footprint.intersects(tile->bounds, shift) && footprint.showsAtScale(*tile)) {
+                if (!footprint.intersects(tile->bounds, shift)) continue;
+                if (footprint.showsAtScale(*tile)) {
                     visit(index, *tile, shift);
+                } else if (culledAtScale) {
+                    ++*culledAtScale;
                 }
             }
         }

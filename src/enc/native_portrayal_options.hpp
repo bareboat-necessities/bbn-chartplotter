@@ -26,7 +26,6 @@ struct NativePortrayalOptions {
     std::optional<bool> shallow_water_dangers;
     std::optional<PortrayalDateRange> date_range;
     unsigned labelScale{100};
-    bool showSoundings{true};
 };
 
 } // namespace chart

@@ -614,7 +614,7 @@ NoaaViewport noaaViewport(View view, Point logicalSize) {
     // Promote progressively from overview to berthing as display scale approaches
     // each NOAA usage band, using ground distance and the ENC display pixel size.
     constexpr std::array bandScales{2'000'000.0, 700'000.0, 200'000.0, 65'000.0, 15'000.0};
-    const double scale = view.metersPerPixel / (std::cosh(view.center.y / radius) * 0.00028);
+    const double scale = view.metersPerPixel / (std::cosh(view.center.y / radius) * metresPerDisplayPixel);
     const auto band = 1U + static_cast<unsigned>(std::ranges::count_if(bandScales,
         [&](double limit) { return scale <= limit; }));
     return {area, band, std::pair{longitude(view.center.x), latitude(view.center.y)}, view};

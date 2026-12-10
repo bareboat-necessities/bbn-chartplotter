@@ -358,7 +358,7 @@ VerticalDatum etopoDatum(const fs::path& raster) {
                                              nullptr, nullptr)), &GDALClose);
     bool etopo = false, egm2008 = false;
     if (dataset) {
-        for (auto** item = dataset->GetMetadata(); item && *item; ++item) {
+        for (auto item = dataset->GetMetadata(); item && *item; ++item) {
             const std::string_view entry(*item);
             etopo |= entry.find("ETOPO 2022") != std::string_view::npos;
             egm2008 |= entry.find("EGM2008 height") != std::string_view::npos;

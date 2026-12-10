@@ -23,6 +23,11 @@ pkg_check_modules(CATALOGUE REQUIRED IMPORTED_TARGET librsvg-2.0 lua5.4)
 pkg_check_modules(PDF REQUIRED IMPORTED_TARGET cairo-pdf)
 pkg_check_modules(ZSTD REQUIRED IMPORTED_TARGET libzstd)
 
+option(BBN_FEATURE_DATABASE "Build the SQLite chart feature database when SQLite3 is available" ON)
+if(BBN_FEATURE_DATABASE)
+    find_package(SQLite3 QUIET)
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -46,8 +51,14 @@ foreach(SHADER chart.vert chart.frag raster.vert raster.frag relief.vert relief.
     list(APPEND SHADER_HEADERS "${HEADER}")
 endforeach()
 
-# S-101 portrayal engine: reads S-57 cells and runs the IHO catalogue's rules.
+set(WORLD_COASTLINE_ASSET "${CMAKE_CURRENT_SOURCE_DIR}/assets/ne_110m_land.geojson")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${WORLD_COASTLINE_ASSET}")
+file(READ "${WORLD_COASTLINE_ASSET}" WORLD_COASTLINE_GEOJSON)
+configure_file(cmake/world_coastline_data.hpp.in generated/world_coastline_data.hpp @ONLY)
+
+# ENC ingest and the IHO S-101 portrayal engine.
 set(PORTRAYAL_SOURCES
+    src/enc/feature_model.cpp
     src/portrayal/chart1_instructions.cpp src/portrayal/chart1_patterns.cpp src/portrayal/chart1_scene.cpp
     src/portrayal/enc.cpp
     src/portrayal/feature_info.cpp src/portrayal/palette.cpp src/portrayal/point_portrayal.cpp
@@ -67,21 +78,33 @@ add_library(chart-data STATIC
     src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp
     src/enc/catalogue.cpp src/enc/enc.cpp src/enc/enc_signals.cpp src/enc/enc_text.cpp
     src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/chart_plan.cpp src/charts/charts.cpp
+    src/charts/world_coastline.cpp
     src/relief/enc_relief.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
     src/relief/relief_mesh.cpp src/relief/relief_profile.cpp src/relief/vdatum.cpp
     src/relief/vertical_datum.cpp)
-target_include_directories(chart-data PUBLIC src)
+target_include_directories(chart-data PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(chart-data PRIVATE PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto
     Threads::Threads)
 
+if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
+    add_library(chart-feature-store STATIC src/charts/feature_store.cpp)
+    target_include_directories(chart-feature-store PUBLIC src)
+    target_link_libraries(chart-feature-store PRIVATE SQLite::SQLite3 PkgConfig::CHART_DATA)
+    target_link_libraries(chart-data PRIVATE chart-feature-store)
+    target_compile_definitions(chart-data PRIVATE BBN_HAS_FEATURE_DATABASE)
+    add_executable(chart-query src/app/chart_query.cpp)
+    target_link_libraries(chart-query PRIVATE chart-feature-store)
+    install(TARGETS chart-query RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+endif()
+
 # Bump the mesh generation when the stored format, projection or portrayal changes.
-set(CACHE_VERSION "s57-catalogue-4")
+set(CACHE_VERSION "feature-layers-1")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
 # Bump the relief mesh generation when relief sampling or meshing changes.
 set(RELIEF_MESH_VERSION "relief-mesh-3")
 target_compile_definitions(chart-data PRIVATE "RELIEF_MESH_VERSION=\"${RELIEF_MESH_VERSION}\"")
 
-add_library(chart-renderer STATIC src/render/renderer.cpp ${SHADER_HEADERS})
+add_library(chart-renderer STATIC src/render/renderer.cpp src/render/screen_layout.cpp ${SHADER_HEADERS})
 target_include_directories(chart-renderer PRIVATE "${SHADER_DIR}")
 target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::Vulkan PkgConfig::SDL)
 
@@ -100,6 +123,7 @@ target_link_libraries(chart-pdf-export
 
 # Prepared PDF scenes are reused while the sources that build them are unchanged.
 set(SCENE_INPUTS
+    src/enc/feature_model.cpp src/enc/feature_model.hpp src/enc/s57_crosswalk.hpp
     src/portrayal/scene.hpp src/portrayal/enc.cpp src/portrayal/feature_names.hpp
     src/portrayal/chart_projection.hpp src/portrayal/chart1_scene.cpp src/portrayal/safety_edges.cpp
     src/portrayal/safety_edges.hpp src/portrayal/point_portrayal.cpp src/portrayal/chart1_instructions.cpp
@@ -133,6 +157,11 @@ set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "mesa-vulkan-drivers")
 include(CPack)
 
 if(BUILD_TESTING)
+    if(TARGET chart-feature-store)
+        add_executable(feature-store-tests tests/feature_store_tests.cpp)
+        target_link_libraries(feature-store-tests PRIVATE chart-feature-store PkgConfig::CHART_DATA)
+        add_test(NAME feature-store-tests COMMAND feature-store-tests)
+    endif()
     add_executable(chart-tests tests/chart_tests.cpp)
     target_link_libraries(chart-tests PRIVATE chart-data)
     add_test(NAME chart-tests COMMAND chart-tests)
@@ -150,6 +179,9 @@ if(BUILD_TESTING)
     add_test(NAME relief-datum-tests COMMAND relief-datum-tests)
     add_executable(relief-render-tests tests/relief_render_tests.cpp)
     target_link_libraries(relief-render-tests PRIVATE chart-renderer)
+    add_executable(screen-layout-tests tests/screen_layout_tests.cpp)
+    target_link_libraries(screen-layout-tests PRIVATE chart-renderer)
+    add_test(NAME screen-layout-tests COMMAND screen-layout-tests)
     add_executable(scheduler-tests tests/scheduler_tests.cpp)
     target_link_libraries(scheduler-tests PRIVATE chart-data Threads::Threads)
     add_test(NAME scheduler-tests COMMAND scheduler-tests)
@@ -158,4 +190,7 @@ if(BUILD_TESTING)
     target_link_libraries(chart-plan-tests PRIVATE chart-data)
     add_test(NAME chart-plan-tests COMMAND chart-plan-tests)
     set_tests_properties(chart-plan-tests PROPERTIES TIMEOUT 15)
+    add_executable(world-coastline-tests tests/world_coastline_tests.cpp)
+    target_link_libraries(world-coastline-tests PRIVATE chart-data)
+    add_test(NAME world-coastline-tests COMMAND world-coastline-tests)
 endif()

@@ -41,6 +41,26 @@ bool close(double a, double b) {
     return std::abs(a - b) < 1e-7;
 }
 
+void testChartDisplay() {
+    using chart::ChartLayer;
+    using chart::SoundingUnit;
+    chart::ChartDisplay display;
+    expect(close(chart::displaySoundingDepth(1.8288, SoundingUnit::feet), 6) &&
+           close(chart::displaySoundingDepth(-1.8288, SoundingUnit::fathoms), -1) &&
+           close(chart::displaySoundingDepth(1.8288, SoundingUnit::metres), 1.8288),
+           "Alternate sounding numerals did not preserve source magnitude and sign");
+    expect(display.shows(ChartLayer::soundings) && !display.shows(ChartLayer::soundings, SoundingUnit::feet),
+           "Default display included alternate sounding numerals");
+    display.layers &= ~chart::layerBit(ChartLayer::soundings);
+    expect(!display.inspecting() && !display.shows(ChartLayer::soundings) && display.shows(ChartLayer::contours),
+           "Hiding soundings also disabled ordinary chart presentation");
+    display.layers = chart::layerBit(ChartLayer::soundings);
+    display.soundingUnit = SoundingUnit::feet;
+    expect(display.inspecting() && display.shows(ChartLayer::soundings, SoundingUnit::feet) &&
+           !display.shows(ChartLayer::soundings) && !display.shows(ChartLayer::symbols) &&
+           !display.shows(ChartLayer::areas), "Sounding isolation showed another layer or unit");
+}
+
 void testNavigation() {
     chart::Navigation navigation;
     navigation.fit({-4000, -2000, 4000, 2000}, {1000, 500});
@@ -247,18 +267,22 @@ void testCache(const fs::path& path) {
         {0, 0, 0, 2, chart::color(255, 255, 255), 0.25F, 1.0F, -3.0F}
     }};
     const chart::Bounds bounds{100.0, 200.0, 104.0, 204.0};
+    const chart::Tile alternateSoundings{.origin = {100.0, 200.0}, .bounds = bounds, .order = 8,
+        .vertices = {vertices.begin() + 3, vertices.end()}, .layer = chart::ChartLayer::soundings,
+        .soundingUnit = chart::SoundingUnit::fathoms,
+        .layoutRanges = {{1, 0, 3, 4.5F, chart::LayoutKind::sounding, false}}};
     const chart::Chart source{
         "US5CACHE", bounds, 25000, 5,
         {{{100.0, 200.0}, bounds, 7, 12.0F, {vertices.begin(), vertices.end()},
-            {{chart::ReliefKind::area, 0, 3}, {chart::ReliefKind::buoy, 3, 3}}}},
-        std::make_shared<const chart::SymbolAtlas>(chart::SymbolAtlas{{0, 0, 0, 255}, 1, 1})
+            {{chart::ReliefKind::area, 0, 3}, {chart::ReliefKind::buoy, 3, 3}}}, alternateSoundings},
+        std::make_shared<const chart::SymbolAtlas>(chart::SymbolAtlas{{0, 0, 0, 255}, 1, 1}), {}, {2, 3}
     };
     chart::writeCache(path, source);
     const auto restored = chart::readCache(path);
     expect(restored.name == source.name && restored.compilationScale == source.compilationScale &&
         restored.usageBand == source.usageBand && restored.bounds.north == source.bounds.north,
         "Cached chart metadata changed");
-    expect(restored.tiles.size() == 1 && restored.tiles.front().vertices.size() == vertices.size() &&
+    expect(restored.tiles.size() == 2 && restored.tiles.front().vertices.size() == vertices.size() &&
         restored.tiles.front().vertices[2].offsetY == vertices[2].offsetY &&
         restored.tiles.front().vertices[2].rgba == vertices[2].rgba, "Cached chart vertices changed");
     const auto& solid = restored.tiles.front().vertices.front();
@@ -271,6 +295,14 @@ void testCache(const fs::path& path) {
         ranges.back().kind == chart::ReliefKind::buoy && ranges.back().firstVertex == 3 &&
         ranges.back().vertexCount == 3, "Cached steep relief feature ranges changed");
     expect(!restored.atlas, "The source loader must attach the shared atlas after reading each chart");
+    expect(restored.tiles.back().layer == chart::ChartLayer::soundings &&
+           restored.tiles.back().soundingUnit == chart::SoundingUnit::fathoms,
+           "Cached sounding layer or unit changed");
+    const auto& layout = restored.tiles.back().layoutRanges;
+    expect(layout.size() == 1 && layout.front().group == 1 && layout.front().vertexCount == 3 &&
+           layout.front().rank == 4.5F && layout.front().kind == chart::LayoutKind::sounding &&
+           restored.rejected.date == 2 && restored.rejected.category == 3,
+           "Cached layout or visibility diagnostics changed");
 
     auto invalid = source;
     auto& vertex = invalid.tiles.front().vertices.back();
@@ -302,6 +334,9 @@ void testCache(const fs::path& path) {
     range.kind = chart::ReliefKind::geographicLabel;
     vertex.x += 1;
     expect(rejectsWrite(), "Accepted a relief label with inconsistent anchors");
+    invalid = source;
+    invalid.tiles.back().layer = chart::ChartLayer::contours;
+    expect(rejectsWrite(), "Accepted alternate sounding units on a contour tile");
     expect(chart::readCache(path).tiles.front().vertices.back().u == vertices.back().u,
         "Failed cache writes replaced the previous mesh");
 
@@ -528,6 +563,7 @@ int main() {
     }
     int result = 0;
     try {
+        testChartDisplay();
         testNavigation();
         testOrientation();
         testNoaaRasterPadding();

@@ -18,6 +18,8 @@
 
 namespace chart {
 
+struct ChartDataset;
+
 // Download the pinned IHO catalogue if it is missing, then build its compiled
 // rules and every palette's atlas in the cache. Later runs then need no
 // network access for portrayal. Returns the number of atlases built.
@@ -43,7 +45,8 @@ public:
 
     // Vertex colors are palette tokens, which the renderer resolves.
     Chart compile(const std::filesystem::path& base, const PortrayalSettings& settings,
-                  std::stop_token stop, const NativePortrayalOptions& portrayal) const;
+                  std::stop_token stop, const NativePortrayalOptions& portrayal,
+                  const ChartDataset* ingested = nullptr) const;
     [[nodiscard]] std::shared_ptr<const SymbolAtlas> atlas() const;
     [[nodiscard]] std::string_view layoutDigest() const;
 

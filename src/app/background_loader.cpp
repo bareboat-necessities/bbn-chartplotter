@@ -30,16 +30,19 @@ constexpr auto networkSettle = std::chrono::milliseconds(220);
 // After cells fail, the same view is selected again without them at most this
 // often, so other charts can cover their area.
 constexpr int maxReselections = 2;
+// The rest of the ranked prefetch area is warmed on disk.
+constexpr std::size_t decodedPrefetchCells = 8;
+// Backpressure keeps a busy or suspended window from accumulating decoded results.
+constexpr std::size_t pendingChartLimit = 2;
+constexpr std::size_t mebibyte = 1024 * 1024;
 
-// Prepared charts stay resident beyond the current and previous view until
-// this budget is reached, so returning to a recent area costs no I/O.
-std::size_t residentChartBudget() {
+std::size_t residentChartBudget(unsigned cacheMiB) {
+    if (cacheMiB != 0) return cacheMiB * mebibyte;
     const long pages = ::sysconf(_SC_PHYS_PAGES);
     const long pageSize = ::sysconf(_SC_PAGESIZE);
-    constexpr std::size_t mebibyte = 1024 * 1024;
     if (pages <= 0 || pageSize <= 0) return 256 * mebibyte;
-    const auto physical = static_cast<std::size_t>(pages) * static_cast<std::size_t>(pageSize);
-    return std::clamp(physical / 8, 64 * mebibyte, 1024 * mebibyte);
+    const auto physical = static_cast<std::uint64_t>(pages) * static_cast<std::uint64_t>(pageSize);
+    return static_cast<std::size_t>(std::clamp<std::uint64_t>(physical / 8, 64 * mebibyte, 1024 * mebibyte));
 }
 
 std::uint32_t registerWakeEvent() {
@@ -53,10 +56,11 @@ std::uint32_t registerWakeEvent() {
 } // namespace
 
 BackgroundLoader::BackgroundLoader(WorkerPool& preparation, ChartSources sources, bool followViewport,
-                                   bool pinStartupCells)
+                                   bool pinStartupCells, unsigned cacheMiB)
     : wakeEvent_(registerWakeEvent()),
       followViewport_(followViewport),
       pinStartupCells_(pinStartupCells),
+      cacheBytes_(residentChartBudget(cacheMiB)),
       worker_([this, &preparation, sources = std::move(sources)](std::stop_token stop) mutable {
           load(preparation, std::move(sources), stop);
       }) {}
@@ -132,22 +136,30 @@ void BackgroundLoader::publish(Update&& update) {
     if (notify) wake();
 }
 
-void BackgroundLoader::stageDesired(const NoaaViewport& viewport, const NoaaViewSelection& selection) {
+void BackgroundLoader::stageDesired(const NoaaViewport& viewport, const NoaaViewSelection& selection, bool reselect) {
     ++generation_;
     desiredCells_ = selection.visible;
-    if (stage([&](LoadUpdate& update) { update.desired = desiredCharts(generation_, viewport, selection, pinned_); })) {
+    const auto predictions = std::span{selection.nearby}.first(std::min(decodedPrefetchCells, selection.nearby.size()));
+    predictedCells_.assign(predictions.begin(), predictions.end());
+    desiredReselected_ = reselect;
+    if (stage([&](LoadUpdate& update) {
+        update.desired = desiredCharts(generation_, viewport, selection, pinned_);
+        update.resourceLimitedCells.clear();
+    })) {
         wake();
     }
 }
 
 std::optional<LoadUpdate> BackgroundLoader::take() {
     const std::lock_guard lock(mutex_);
-    return std::exchange(updates_, std::nullopt);
+    auto update = std::exchange(updates_, std::nullopt);
+    changed_.notify_all();
+    return update;
 }
 
 void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::stop_token stop) {
     ChartLoader loader(preparation);
-    ResidentChartCache resident(residentChartBudget());
+    ResidentChartCache resident(cacheBytes_);
     if (pinStartupCells_) {
         for (const auto& cell : sources.noaaCells) {
             try {
@@ -159,13 +171,46 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             }
         }
     }
+    std::uint64_t memoryGeneration{};
+    std::unordered_set<std::string> resourceLimited;
+    // Only the loading thread owns the cache. The mutex synchronizes it with
+    // the latest desired generation and the UI's pending updates.
+    const auto syncResidency = [&] {
+        if (memoryGeneration == generation_) return;
+        if (desiredReselected_) resident.reselect(desiredCells_, predictedCells_);
+        else resident.show(desiredCells_, predictedCells_);
+        memoryGeneration = generation_;
+        resourceLimited.clear();
+    };
+    const auto admit = [&](Chart chart, std::stop_token token) {
+        std::unique_lock lock(mutex_);
+        if (!changed_.wait(lock, token, [&] { return !updates_ || updates_->charts.size() < pendingChartLimit; }) ||
+            token.stop_requested()) return;
+        syncResidency();
+        if (followViewport_ && resident.contains(chart.name)) return;
+        resident.add(chart.name, residentBytes(chart));
+        const auto retired = followViewport_ ? resident.evict() : std::vector<std::string>{};
+        const bool notify = stage([&](LoadUpdate& update) {
+            for (const auto& cell : retired) {
+                if (cell != chart.name) {
+                    std::erase_if(update.charts, [&](const auto& entry) { return entry.name == cell; });
+                    update.retiredCells.push_back(cell);
+                }
+                if (generation_ == 0 || std::ranges::find(desiredCells_, cell) != desiredCells_.end()) {
+                    if (resourceLimited.insert(cell).second) update.resourceLimitedCells.emplace_back(cell, generation_);
+                }
+            }
+            if (resident.contains(chart.name)) {
+                resourceLimited.erase(chart.name);
+                update.charts.push_back(std::move(chart));
+            }
+            if (followViewport_) update.memory = ChartMemoryStatus{resident.bytes(), resident.budget(), resourceLimited.size()};
+        });
+        lock.unlock();
+        if (notify) wake();
+    };
     const auto loadBatch = [&](std::stop_token token, CellCancellation* cells = nullptr) {
-        loader.stream(sources,
-            [&](Chart chart) {
-                // Resident from now on; whether it is drawn is the plan's decision.
-                resident.add(chart.name, residentBytes(chart));
-                publish([&](LoadUpdate& update) { update.charts.push_back(std::move(chart)); });
-            },
+        loader.stream(sources, [&](Chart chart) { admit(std::move(chart), token); },
             [&](LoadProgress progress) {
                 publish([&](LoadUpdate& update) {
                     update.progress.emplace(std::move(progress));
@@ -173,12 +218,10 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
                 });
             }, token, cells);
     };
-    const auto finish = [&](std::string error, const std::vector<std::string>& retired = {}) {
+    const auto finish = [&](std::string error) {
         publish([&](LoadUpdate& update) {
-            for (const auto& cell : retired) {
-                std::erase_if(update.charts, [&](const auto& chart) { return chart.name == cell; });
-                update.retiredCells.push_back(cell);
-            }
+            syncResidency();
+            if (followViewport_) update.memory = ChartMemoryStatus{resident.bytes(), resident.budget(), resourceLimited.size()};
             update.error = std::move(error);
             update.finished = true;
         });
@@ -289,9 +332,9 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         viewportStop_ = std::stop_source{};
         const std::stop_callback cancel(stop, [source = viewportStop_]() mutable { source.request_stop(); });
         const auto token = viewportStop_.get_token();
+        syncResidency();
         lock.unlock();
         previousView = view.viewport;
-        if (selection) resident.show(selection->visible);
 
         for (int round = 0;; ++round) {
             CellCancellation cancelled(sources.noaaCells);
@@ -309,7 +352,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             const auto retry = Clock::now() + std::chrono::seconds(5);
             std::vector<std::string> failed;
             for (const auto& cell : sources.noaaCells) {
-                if (!resident.contains(cell) && !cancelled.cancelled(cell)) {
+                if (!resident.contains(cell) && !cancelled.cancelled(cell) && !resourceLimited.contains(cell)) {
                     retryAfter.insert_or_assign(cell, retry);
                     failed.push_back(cell);
                 }
@@ -338,35 +381,40 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             sources.noaaCells = missing(*selection);
             {
                 const std::lock_guard guard(mutex_);
-                stageDesired(view.viewport, *selection);
+                stageDesired(view.viewport, *selection, true);
+                syncResidency();
             }
-            resident.reselect(selection->visible);
             if (sources.noaaCells.empty()) break;
         }
         if (!token.stop_requested()) {
-            std::vector<std::string> retired;
             std::vector<std::string> nearby;
-            if (selection) {
-                // Keep the current and previous views resident, then the most
-                // recently shown charts up to the memory budget. A view the
-                // watcher selected meanwhile keeps its charts too.
-                std::vector<std::string> selected;
-                {
-                    const std::lock_guard guard(mutex_);
-                    selected = desiredCells_;
+            std::vector<std::string> decodeNearby;
+            if (selection) nearby = std::move(selection->nearby);
+            if (resourceLimited.empty()) {
+                const auto predictions = std::span{nearby}.first(std::min(decodedPrefetchCells, nearby.size()));
+                for (const auto& cell : predictions) {
+                    if (!resident.contains(cell)) decodeNearby.push_back(cell);
                 }
-                retired = resident.evict(selected);
-                nearby = selection->nearby;
             }
-            std::erase_if(nearby, [&](const auto& cell) { return resident.contains(cell) || warmed.contains(cell); });
             // Before finish() wakes the main loop, so relief sees that only prefetch remains.
             lock.lock();
+            if (viewportPending_) {
+                lock.unlock();
+                finish(std::move(error));
+                lock.lock();
+                continue;
+            }
             activity_ = nearby.empty() ? Activity::idle : Activity::background;
             lock.unlock();
-            finish(std::move(error), retired);
+            finish(std::move(error));
             if (!nearby.empty()) {
                 const std::jthread monitor([&](std::stop_token done) { watch(done, sources, nullptr, {}); });
                 try {
+                    loader.prefetchNoaa(sources, decodeNearby, [&](Chart chart) {
+                        warmed.insert(chart.name);
+                        admit(std::move(chart), token);
+                    }, token);
+                    std::erase_if(nearby, [&](const auto& cell) { return resident.contains(cell) || warmed.contains(cell); });
                     loader.warmNoaa(sources, nearby, [&](const std::string& cell) { warmed.insert(cell); }, token);
                 } catch (const std::exception& failure) {
                     if (!token.stop_requested()) {
