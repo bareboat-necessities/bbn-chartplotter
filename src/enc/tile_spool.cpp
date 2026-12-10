@@ -1,0 +1,158 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "enc/tile_spool.hpp"
+#include "util/cache_file.hpp"
+
+#include <sqlite3.h>
+
+#include <cstring>
+#include <span>
+#include <stdexcept>
+#include <type_traits>
+
+namespace chart {
+namespace {
+
+using Database = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
+using Statement = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
+
+void check(int actual, int expected, sqlite3* database) {
+    if (actual == expected) return;
+    throw std::runtime_error(std::string("ENC tile staging: ") + sqlite3_errmsg(database));
+}
+
+Database open(const std::filesystem::path& path) {
+    sqlite3* raw{};
+    const auto status = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READWRITE | SQLITE_OPEN_PRIVATECACHE, nullptr);
+    Database database(raw, sqlite3_close);
+    check(status, SQLITE_OK, raw);
+    return database;
+}
+
+Statement prepare(sqlite3* database, const std::string& sql) {
+    sqlite3_stmt* raw{};
+    const auto status = sqlite3_prepare_v2(database, sql.c_str(), -1, &raw, nullptr);
+    Statement statement(raw, sqlite3_finalize);
+    check(status, SQLITE_OK, database);
+    return statement;
+}
+
+void execute(sqlite3* database, const std::string& sql) {
+    check(sqlite3_exec(database, sql.c_str(), nullptr, nullptr, nullptr), SQLITE_OK, database);
+}
+
+template <typename T>
+void bindBytes(sqlite3_stmt* statement, int index, std::span<const T> values) {
+    static_assert(std::is_trivially_copyable_v<T>);
+    const auto result = values.empty() ? sqlite3_bind_zeroblob(statement, index, 0) :
+        sqlite3_bind_blob64(statement, index, values.data(), values.size_bytes(), SQLITE_STATIC);
+    check(result, SQLITE_OK, sqlite3_db_handle(statement));
+}
+
+template <typename T>
+void copyBytes(sqlite3_stmt* statement, int column, std::span<T> values) {
+    const auto* blob = sqlite3_column_blob(statement, column);
+    if (values.empty()) return;
+    if (!blob || values.size_bytes() != static_cast<std::size_t>(sqlite3_column_bytes(statement, column))) {
+        throw std::runtime_error("Invalid staged ENC tile");
+    }
+    std::memcpy(values.data(), blob, values.size_bytes());
+}
+
+template <typename T>
+std::vector<T> loadVector(sqlite3_stmt* statement, int column) {
+    const auto bytes = static_cast<std::size_t>(sqlite3_column_bytes(statement, column));
+    if (bytes % sizeof(T) != 0) throw std::runtime_error("Invalid staged ENC tile");
+    std::vector<T> values(bytes / sizeof(T));
+    copyBytes(statement, column, std::span(values));
+    return values;
+}
+
+} // namespace
+
+struct TileSpool::Impl {
+    static constexpr std::string_view nativeKeys = "paint,cutoff,layer,unit,x,y,sequence";
+    static constexpr std::string_view basicKeys = "paint,cutoff,x,y,layer,unit,sequence";
+
+    Impl(const std::filesystem::path& directory, bool basicOrder)
+        : staging(directory / "tiles.sqlite"), database(open(staging.path())),
+          keys(basicOrder ? basicKeys : nativeKeys) {
+        // This private scratch store never becomes part of a published generation.
+        // A small spillable page cache keeps its RAM use independent of the cell.
+        execute(database.get(), "PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; "
+                                "PRAGMA cache_size=-512; PRAGMA cache_spill=ON; PRAGMA mmap_size=0;"
+                                "CREATE TABLE tiles (paint INTEGER, cutoff REAL, layer INTEGER, unit INTEGER,"
+                                " x INTEGER, y INTEGER, sequence INTEGER, origin BLOB, bounds BLOB,"
+                                " vertices BLOB, relief BLOB, layout BLOB, features BLOB,"
+                                " PRIMARY KEY (" + keys + ")) WITHOUT ROWID;"
+                                "BEGIN;");
+        insert = prepare(database.get(), "INSERT INTO tiles VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)");
+    }
+
+    StagedFile staging;
+    Database database;
+    std::string keys;
+    Statement insert{nullptr, sqlite3_finalize};
+    std::int64_t sequence{};
+};
+
+TileSpool::TileSpool(const std::filesystem::path& directory, bool basicOrder)
+    : impl_(std::make_unique<Impl>(directory, basicOrder)) {}
+
+TileSpool::~TileSpool() = default;
+
+void TileSpool::append(const Tile& tile, std::int64_t x, std::int64_t y) {
+    if (tile.vertices.empty()) return;
+    auto* const statement = impl_->insert.get();
+    auto* const database = impl_->database.get();
+    const auto integer = [&](int index, auto value) {
+        check(sqlite3_bind_int64(statement, index, static_cast<sqlite3_int64>(value)), SQLITE_OK, database);
+    };
+    integer(1, tile.order);
+    check(sqlite3_bind_double(statement, 2, tile.maxMetersPerPixel), SQLITE_OK, database);
+    integer(3, tile.layer);
+    integer(4, tile.soundingUnit);
+    integer(5, x);
+    integer(6, y);
+    integer(7, impl_->sequence++);
+    bindBytes(statement, 8, std::span(&tile.origin, 1));
+    bindBytes(statement, 9, std::span(&tile.bounds, 1));
+    bindBytes(statement, 10, std::span(tile.vertices));
+    bindBytes(statement, 11, std::span(tile.reliefRanges));
+    bindBytes(statement, 12, std::span(tile.layoutRanges));
+    bindBytes(statement, 13, std::span(tile.featureRanges));
+    const auto status = sqlite3_step(statement);
+    sqlite3_reset(statement);
+    sqlite3_clear_bindings(statement);
+    check(status, SQLITE_DONE, database);
+}
+
+void TileSpool::replay(const TileSink& sink, std::stop_token stop) {
+    auto* const database = impl_->database.get();
+    execute(database, "COMMIT");
+    const auto selected = prepare(database, "SELECT paint,cutoff,layer,unit,origin,bounds,vertices,relief,layout,features "
+                                            "FROM tiles ORDER BY " + impl_->keys);
+    for (;;) {
+        if (stop.stop_requested()) throw std::runtime_error("ENC tile staging canceled");
+        auto* const row = selected.get();
+        const auto status = sqlite3_step(row);
+        if (status == SQLITE_DONE) break;
+        check(status, SQLITE_ROW, database);
+        Tile tile;
+        tile.order = static_cast<std::uint32_t>(sqlite3_column_int64(row, 0));
+        tile.maxMetersPerPixel = static_cast<float>(sqlite3_column_double(row, 1));
+        tile.layer = static_cast<ChartLayer>(sqlite3_column_int(row, 2));
+        tile.soundingUnit = static_cast<SoundingUnit>(sqlite3_column_int(row, 3));
+        copyBytes(row, 4, std::span(&tile.origin, 1));
+        copyBytes(row, 5, std::span(&tile.bounds, 1));
+        tile.vertices = loadVector<Vertex>(row, 6);
+        tile.reliefRanges = loadVector<ReliefRange>(row, 7);
+        tile.layoutRanges = loadVector<LayoutRange>(row, 8);
+        tile.featureRanges = loadVector<FeatureRange>(row, 9);
+        sink(tile);
+    }
+}
+
+} // namespace chart

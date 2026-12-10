@@ -151,6 +151,7 @@ public:
     // see them only after the inventory publishes the corresponding revision.
     void bindInventory(const std::filesystem::path& inventory);
     void stage(const DatasetVersionRef& version, const ChartDataset& dataset, std::stop_token stop = {});
+    void stage(const DatasetVersionRef& version, const ChartRecordSource& source, std::stop_token stop = {});
     // Called by the cache collector holding the exclusive bundle lease and
     // the inventory snapshot lock. Returns true when no managed rows still
     // need the collection ledger, including any retained legacy fallbacks.
@@ -167,6 +168,10 @@ public:
     [[nodiscard]] std::optional<StoredDatasetMetadata> metadata(const DatasetVersionRef& version) const;
     // Managed source versions remain available after a new one is activated.
     [[nodiscard]] std::optional<ChartDataset> dataset(const DatasetVersionRef& version) const;
+    // Replay complete versioned records in source order. Keep the generation pinned
+    // across passes to prevent retirement between database snapshots.
+    [[nodiscard]] std::optional<ChartRecordSource> records(const DatasetVersionRef& version,
+                                                           std::stop_token stop = {}) const;
     [[nodiscard]] std::optional<ChartFeature> record(const DatasetVersionRef& version,
                                                      const ChartRecordKey& key) const;
     // Zero-based normalized record order within this immutable source version.
@@ -195,7 +200,7 @@ public:
         const std::function<bool(const IndexedFeature&)>& visitor, std::stop_token stop = {}) const;
 
 private:
-    void write(const DatasetVersionRef& version, const ChartDataset& dataset, bool managed, std::stop_token stop);
+    void write(const DatasetVersionRef& version, const ChartRecordSource& records, bool managed, std::stop_token stop);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

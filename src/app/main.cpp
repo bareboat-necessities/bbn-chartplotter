@@ -945,6 +945,11 @@ struct ChartStats {
 
     void add(const chart::Chart& entry) {
         ++cells;
+        if (entry.geometryCounts) {
+            batches += entry.geometryCounts->tiles;
+            triangles += entry.geometryCounts->triangles;
+            return;
+        }
         batches += entry.tiles.size();
         for (const auto& tile : entry.tiles) {
             triangles += tile.vertices.size() / 3;
@@ -1844,6 +1849,7 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
     chart::EncReliefSources reliefSources;
     const bool steep = options.tilt.value_or(0) > chart::reliefTiltThreshold;
     auto sources = options.sources;
+    sources.meshRequest.metadataOnly = true;
     if (!hasSources(sources)) sources.noaaCells.push_back(defaultCell(sources, false));
     chart::streamCharts(sources, [&](chart::Chart entry) {
         stats.add(entry);

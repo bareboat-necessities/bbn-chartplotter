@@ -364,7 +364,8 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
     try {
         if (followViewport_ && !sources.localInputs.empty()) {
             publish([](LoadUpdate& update) { update.progress = LoadProgress{0, 0, "Finding local ENC cells"}; });
-            inventory = discoverLocalChartInventory(sources.localInputs, sources.cacheDirectory, stop);
+            inventory = discoverLocalChartInventory(sources.localInputs, sources.cacheDirectory, stop,
+                                                    sources.resources.get());
             sources.localInputs.clear();
             if (const auto home = inventory.projectedBounds(); home.valid()) {
                 publish([&](LoadUpdate& update) { update.inventoryBounds = home; });

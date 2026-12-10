@@ -3,14 +3,19 @@
 */
 
 #include "enc/enc.hpp"
-#include "enc/feature_model.hpp"
+#include "enc/enc_codes.hpp"
+#include "enc/coverage_spool.hpp"
+#include "enc/portrayal_sqlite.hpp"
 #include "enc/enc_text.hpp"
+#include "enc/feature_model_gdal.hpp"
+#include "enc/tile_spool.hpp"
 #include "util/gdal_registration.hpp"
 
 #include <cairo.h>
 #include <gdal_priv.h>
 #include <geos_c.h>
 #include <ogrsf_frmts.h>
+#include <sqlite3.h>
 
 #include <array>
 #include <charconv>
@@ -22,7 +27,6 @@
 #include <numbers>
 #include <numeric>
 #include <optional>
-#include <set>
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -113,8 +117,7 @@ Style styleFor(std::string_view name, const OGRFeature& feature, double safetyCo
         return {Pass::depths, depthColor(feature, safetyContour)};
     }
     if (name == "DRGARE") {
-        return {Pass::dredged, depthColor(feature, safetyContour), depthContour, 1.0F, Mark::none, false,
-                LinePattern::dashed};
+        return {Pass::dredged, depthColor(feature, safetyContour), depthContour, 1.0F, Mark::none, false, LinePattern::dashed};
     }
     if (name == "DEPCNT") {
         const auto depth = number(feature, "VALDCO");
@@ -280,16 +283,231 @@ std::uint32_t usageBand(const std::string& name, double intu) {
 
 constexpr std::array<double, 7> defaultScales{20'000, 3'000'000, 700'000, 180'000, 45'000, 15'000, 5'000};
 
+struct LabelCandidate {
+    Point point;
+    EncLabel label;
+    double cutoff{};
+    std::optional<Point> offset;
+    bool geographic{};
+    std::uint32_t sourceRecord{};
+};
+
+struct DepthObstacle {
+    Point point;
+    Bounds offsets;
+    float cutoff{};
+};
+
+struct Sounding {
+    Point point;
+    std::optional<double> depth;
+    double scaleLimit;
+    bool uncertain;
+    bool swept;
+    float visibleCutoff{};
+    std::uint32_t sourceRecord{};
+};
+
+// File-backed scratch tables keep ordered label and sounding passes exact.
+// All casts to the R*Tree's float coordinates are used only for coarse
+// searches. The final intersection uses the original double bounds.
+class BasicPortrayalSpool {
+    using Statement = portrayal_sqlite::Statement;
+
+public:
+    explicit BasicPortrayalSpool(const std::filesystem::path& directory, std::stop_token stop)
+        : db_(directory / "basic-portrayal.sqlite", stop, schema()),
+          label_(db_.get(), R"sql(
+              INSERT INTO labels(x,y,text,priority,beside,kind,cutoff,geographic,sourceRecord) VALUES(?,?,?,?,?,?,?,?,?)
+              ON CONFLICT(x,y,text) WHERE kind<>0 DO UPDATE SET cutoff=max(cutoff,excluded.cutoff)
+          )sql"),
+          sounding_(db_.get(), "INSERT INTO soundings(x,y,depth,limitMpp,uncertain,swept,sourceRecord) VALUES(?,?,?,?,?,?,?)"),
+          obstacle_(db_.get(), "INSERT INTO obstacles(x,y,w,s,e,n,cutoff) VALUES(?,?,?,?,?,?,?)"),
+          buoy_(db_.get(), "INSERT OR IGNORE INTO buoys VALUES(?,?)"),
+          labelOffset_(db_.get(), "INSERT INTO placedLabels VALUES(?,?,?)"),
+          placedLabel_(db_.get(), "SELECT x,y FROM placedLabels WHERE id=?"),
+          soundingCutoff_(db_.get(), "INSERT INTO admittedSoundings VALUES(?,?)"),
+          admittedSounding_(db_.get(), "SELECT cutoff FROM admittedSoundings WHERE id=?"),
+          putPoint_(db_.get(), "INSERT OR IGNORE INTO occupiedPoints VALUES(?,?,?,?)"),
+          getPoint_(db_.get(), "SELECT x,y FROM occupiedPoints WHERE columnX=? AND columnY=?"),
+          putBox_(db_.get(), "INSERT INTO occupiedBoxes(w,s,e,n) VALUES(?,?,?,?)"),
+          boxIndex_(db_.get(), "INSERT INTO occupiedIndex VALUES(?,?,?,?,?)"),
+          testBox_(db_.get(), R"sql(
+              SELECT 1 FROM occupiedIndex AS r JOIN occupiedBoxes AS b ON r.id=b.id
+              WHERE r.e>=?1 AND r.w<=?2 AND r.n>=?3 AND r.s<=?4
+                AND b.e>=?1 AND b.w<=?2 AND b.n>=?3 AND b.s<=?4 LIMIT 1
+          )sql"),
+          nearbyObstacles_(db_.get(), R"sql(
+              SELECT x,y,w,s,e,n,cutoff FROM obstacles WHERE x BETWEEN ? AND ? AND y BETWEEN ? AND ?
+          )sql") {}
+
+    void addLabel(const LabelCandidate& label) {
+        label_.run(label.point.x, label.point.y, label.label.text, label.label.priority,
+                   label.label.besideMark, static_cast<int>(label.label.kind), label.cutoff, label.geographic, label.sourceRecord);
+    }
+
+    void addSounding(const Sounding& sounding) {
+        sounding_.run(sounding.point.x, sounding.point.y, sounding.depth, sounding.scaleLimit,
+                      sounding.uncertain, sounding.swept, sounding.sourceRecord);
+    }
+
+    void addObstacle(const DepthObstacle& obstacle) {
+        const auto [w, s, e, n] = obstacle.offsets;
+        obstacle_.run(obstacle.point.x, obstacle.point.y, w, s, e, n, obstacle.cutoff);
+        maxObstacle_.x = std::max({maxObstacle_.x, std::abs(w), std::abs(e)});
+        maxObstacle_.y = std::max({maxObstacle_.y, std::abs(s), std::abs(n)});
+    }
+
+    [[nodiscard]] Point maxObstacle() const { return maxObstacle_; }
+
+    bool firstBuoy(Point point) {
+        buoy_.run(point.x, point.y);
+        return sqlite3_changes(db_.get()) != 0;
+    }
+
+    [[nodiscard]] bool hasLabels() const {
+        Statement query(db_.get(), "SELECT 1 FROM labels LIMIT 1");
+        return query.next();
+    }
+
+    template<class Visit>
+    void labels(Visit visit) {
+        Statement query(db_.get(), "SELECT id,x,y,text,priority,beside,kind,cutoff,geographic,sourceRecord "
+                                   "FROM labels ORDER BY priority,id");
+        while (query.next()) {
+            LabelCandidate candidate{{query.real(1), query.real(2)},
+                {query.text(3), static_cast<int>(query.integer(4)), 0, query.integer(5) != 0,
+                 static_cast<EncLabelKind>(query.integer(6))}, query.real(7), {}, query.integer(8) != 0,
+                static_cast<std::uint32_t>(query.integer(9))};
+            const auto id = query.integer(0);
+            placedLabel_.bind(id);
+            if (placedLabel_.next()) {
+                candidate.offset = Point{placedLabel_.real(0), placedLabel_.real(1)};
+                placedLabel_.next();
+            }
+            visit(id, std::move(candidate));
+        }
+    }
+
+    void labelOffset(sqlite3_int64 id, Point offset) { labelOffset_.run(id, offset.x, offset.y); }
+
+    [[nodiscard]] std::size_t soundingCount() const {
+        Statement query(db_.get(), "SELECT count(*) FROM soundings");
+        query.next();
+        return static_cast<std::size_t>(query.integer(0));
+    }
+
+    template<class Visit>
+    void soundings(Visit visit) {
+        Statement query(db_.get(), "SELECT id,x,y,depth,limitMpp,uncertain,swept,sourceRecord "
+                                   "FROM soundings ORDER BY depth IS NULL, depth, x, y, id");
+        while (query.next()) {
+            const auto id = query.integer(0);
+            float cutoff = 0;
+            admittedSounding_.bind(id);
+            if (admittedSounding_.next()) {
+                cutoff = static_cast<float>(admittedSounding_.real(0));
+                admittedSounding_.next();
+            }
+            visit(id, Sounding{{query.real(1), query.real(2)},
+                query.isNull(3) ? std::nullopt : std::optional{query.real(3)},
+                query.real(4), query.integer(5) != 0, query.integer(6) != 0, cutoff,
+                static_cast<std::uint32_t>(query.integer(7))});
+        }
+    }
+
+    void soundingCutoff(sqlite3_int64 id, float cutoff) { soundingCutoff_.run(id, cutoff); }
+
+    template<class Visit>
+    bool anyObstacle(Bounds search, Visit matches) {
+        nearbyObstacles_.bind(search.west, search.east, search.south, search.north);
+        while (nearbyObstacles_.next()) {
+            if (matches(DepthObstacle{{nearbyObstacles_.real(0), nearbyObstacles_.real(1)},
+                    {nearbyObstacles_.real(2), nearbyObstacles_.real(3), nearbyObstacles_.real(4),
+                     nearbyObstacles_.real(5)}, static_cast<float>(nearbyObstacles_.real(6))})) return true;
+        }
+        return false;
+    }
+
+    void clearPoints() { portrayal_sqlite::execute(db_.get(), "DELETE FROM occupiedPoints"); }
+
+    void putPoint(std::int64_t x, std::int64_t y, Point point) { putPoint_.run(x, y, point.x, point.y); }
+
+    std::optional<Point> pointAt(std::int64_t x, std::int64_t y) {
+        getPoint_.bind(x, y);
+        if (!getPoint_.next()) return std::nullopt;
+        const Point point{getPoint_.real(0), getPoint_.real(1)};
+        getPoint_.next();
+        return point;
+    }
+
+    void clearBoxes() { portrayal_sqlite::execute(db_.get(), "DELETE FROM occupiedIndex; DELETE FROM occupiedBoxes"); }
+
+    bool occupy(Bounds bounds, bool checkOverlap) {
+        const auto [w, s, e, n] = bounds;
+        if (checkOverlap) {
+            testBox_.bind(w, e, s, n);
+            const bool collision = testBox_.next();
+            if (collision) {
+                // Finish reading before changing the R*Tree.
+                testBox_.next();
+                return false;
+            }
+        }
+        putBox_.run(w, s, e, n);
+        boxIndex_.run(sqlite3_last_insert_rowid(db_.get()), w, e, s, n);
+        return true;
+    }
+
+private:
+    static constexpr const char* schema() {
+        return R"sql(
+            BEGIN;
+            CREATE TABLE labels(
+                id INTEGER PRIMARY KEY, x REAL, y REAL, text TEXT, priority INTEGER, beside INTEGER, kind INTEGER,
+                cutoff REAL, geographic INTEGER, sourceRecord INTEGER
+            );
+            CREATE UNIQUE INDEX signalLabels ON labels(x,y,text) WHERE kind<>0;
+            CREATE INDEX labelOrder ON labels(priority,id);
+            CREATE TABLE placedLabels(id INTEGER PRIMARY KEY, x REAL, y REAL);
+            CREATE TABLE soundings(
+                id INTEGER PRIMARY KEY, x REAL, y REAL, depth REAL, limitMpp REAL, uncertain INTEGER, swept INTEGER, sourceRecord INTEGER
+            );
+            CREATE INDEX soundingOrder ON soundings(depth IS NULL, depth, x, y, id);
+            CREATE TABLE admittedSoundings(id INTEGER PRIMARY KEY, cutoff REAL);
+            CREATE TABLE obstacles(x REAL, y REAL, w REAL, s REAL, e REAL, n REAL, cutoff REAL);
+            CREATE INDEX obstaclePosition ON obstacles(x,y);
+            CREATE TABLE buoys(x REAL, y REAL, PRIMARY KEY(x,y)) WITHOUT ROWID;
+            CREATE TABLE occupiedPoints(columnX INTEGER, columnY INTEGER, x REAL, y REAL,
+                                        PRIMARY KEY(columnX,columnY)) WITHOUT ROWID;
+            CREATE TABLE occupiedBoxes(id INTEGER PRIMARY KEY, w REAL, s REAL, e REAL, n REAL);
+            CREATE VIRTUAL TABLE occupiedIndex USING rtree(id,w,e,s,n);
+        )sql";
+    }
+
+    portrayal_sqlite::Database db_;
+    Point maxObstacle_{};
+    Statement label_, sounding_, obstacle_, buoy_, labelOffset_, placedLabel_, soundingCutoff_, admittedSounding_;
+    Statement putPoint_, getPoint_;
+    Statement putBox_, boxIndex_, testBox_, nearbyObstacles_;
+};
+
 class MeshBuilder {
 public:
-    MeshBuilder(Chart chart, Point reference, std::stop_token stop, double safetyDepth, double safetyContour)
-        : chart_(std::move(chart)), stop_(std::move(stop)), safetyDepth_(safetyDepth),
-          safetyContour_(safetyContour), longitude_(reference.x),
+    MeshBuilder(Chart chart, Point reference, std::stop_token stop, const std::filesystem::path& workspace,
+                double safetyDepth, double safetyContour, const TileSink& sink = {})
+        : chart_(std::move(chart)), stop_(stop), safetyDepth_(safetyDepth), safetyContour_(safetyContour),
+          longitude_(reference.x),
           projectedPixel_(metresPerDisplayPixel / std::cos(std::clamp(reference.y, -maximumLatitude, maximumLatitude) *
                                           (std::numbers::pi / 180.0))),
           nativePixel_(projectedPixel_ *
               (chart_.compilationScale ? chart_.compilationScale : defaultScales[chart_.usageBand])),
-          tileSize_(std::clamp(512 * nativePixel_, 1024.0, 128'000.0)) {}
+          tileSize_(std::clamp(512 * nativePixel_, 1024.0, 128'000.0)), store_(workspace, stop), sink_(sink) {
+        if (sink_) {
+            tileSpool_.emplace(workspace, true);
+            coverageSpool_.emplace(workspace, stop);
+        }
+    }
 
     void read(std::string_view name, const OGRFeature& feature, std::uint32_t sourceRecord) {
         selectFeature(sourceRecord);
@@ -313,7 +531,11 @@ public:
     Chart finish() {
         checkStop(stop_);
         selectFeature(0);
-        if (coverage_) {
+        if (tileSpool_) {
+            coverageSpool_->replay(8 * tileSize_, [&](GEOSContextHandle_t, const GEOSGeometry* geometry) {
+                fill(geometry, Pass::coverage, covered, 0);
+            });
+        } else if (coverage_) {
             if (excluded_) {
                 auto difference = shape(GEOSDifference_r(geos_.handle, coverage_.get(), excluded_.get()));
                 if (!difference) {
@@ -326,13 +548,25 @@ public:
         drawSoundings();
         drawLabels();
         selectFeature(0);
-        chart_.tiles.reserve(tiles_.size());
-        for (auto& [key, tile] : tiles_) {
-            checkStop(stop_);
-            chart_.bounds.merge(tile.bounds);
-            chart_.tiles.push_back(std::move(tile));
+        bool drew = false;
+        if (tileSpool_) {
+            while (!tiles_.empty()) spillTile(tiles_.begin());
+            tileSpool_->replay([&](const Tile& tile) {
+                chart_.bounds.merge(tile.bounds);
+                sink_(tile);
+                drew = true;
+            }, stop_);
+        } else {
+            chart_.tiles.reserve(tiles_.size());
+            for (auto& [key, tile] : tiles_) {
+                checkStop(stop_);
+                if (tile.vertices.empty()) continue;
+                chart_.bounds.merge(tile.bounds);
+                chart_.tiles.push_back(std::move(tile));
+                drew = true;
+            }
         }
-        if (chart_.tiles.empty()) {
+        if (!drew) {
             throw std::runtime_error("The S-57 cell has no supported drawable features");
         }
         if (failedPolygons_) {
@@ -343,21 +577,6 @@ public:
     }
 
 private:
-    struct LabelCandidate {
-        Point point;
-        EncLabel label;
-        double cutoff{};
-        std::optional<Point> offset;
-        bool geographic{};
-        std::uint32_t sourceRecord{};
-    };
-
-    struct DepthObstacle {
-        Point point;
-        Bounds offsets;
-        float cutoff{};
-    };
-
     std::optional<Point> labelAnchor(const OGRGeometry& geometry) {
         switch (wkbFlatten(geometry.getGeometryType())) {
         case wkbPoint: {
@@ -424,56 +643,17 @@ private:
             const double scamin = number(feature, "SCAMIN").value_or(0);
             const double naturalLimit = nativePixel_ * label->scaleFactor;
             const auto cutoff = scamin > 0 ? std::min(naturalLimit, scamin * projectedPixel_) : naturalLimit;
-            if (label->kind != EncLabelKind::feature) {
-                const auto [entry, inserted] = signalLabels_.try_emplace(
-                    std::tuple{point->x, point->y, label->text}, labels_.size());
-                if (!inserted) {
-                    auto& earlier = labels_[entry->second];
-                    earlier.cutoff = std::max(earlier.cutoff, cutoff);
-                    return;
-                }
-            }
-            labels_.push_back({*point, std::move(*label), cutoff, std::nullopt, reliefGeographicClass(name),
-                sourceRecord_});
+            store_.addLabel({*point, std::move(*label), cutoff, std::nullopt, reliefGeographicClass(name),
+                             sourceRecord_});
         }
     }
 
     void drawLabels() {
-        if (labels_.empty()) {
-            return;
-        }
-        std::ranges::stable_sort(labels_, {}, [](const auto& candidate) { return candidate.label.priority; });
+        if (!store_.hasLabels()) return;
         constexpr std::array factors{2.0, 1.25, 0.8, 0.5, 0.32, 0.2, 0.12, 0.07};
-
         for (double factor : factors) {
             const double scale = std::max(0.025, factor * nativePixel_);
-            const double gridSize = scale * 96;
-            using Cell = std::pair<std::int64_t, std::int64_t>;
-            std::map<Cell, std::vector<Bounds>> occupied;
-            const auto column = [gridSize](double value) { return static_cast<std::int64_t>(std::floor(value / gridSize)); };
-            auto reserve = [&](Bounds area, bool checkOverlap) {
-                const auto west = column(area.west);
-                const auto east = column(area.east);
-                const auto south = column(area.south);
-                const auto north = column(area.north);
-                if (checkOverlap) {
-                    for (auto y = south; y <= north; ++y) {
-                        for (auto x = west; x <= east; ++x) {
-                            const auto existing = occupied.find({x, y});
-                            if (existing != occupied.end() &&
-                                std::ranges::any_of(existing->second, [&](Bounds other) { return area.intersects(other); })) {
-                                return false;
-                            }
-                        }
-                    }
-                }
-                for (auto y = south; y <= north; ++y) {
-                    for (auto x = west; x <= east; ++x) {
-                        occupied[{x, y}].push_back(area);
-                    }
-                }
-                return true;
-            };
+            store_.clearBoxes();
             const auto boundsAt = [scale](Point point, Bounds offsets) {
                 return Bounds{point.x + offsets.west * scale, point.y + offsets.south * scale,
                               point.x + offsets.east * scale, point.y + offsets.north * scale};
@@ -489,32 +669,29 @@ private:
                 return boundsAt(candidate.point, {offset.x - size.x, offset.y - size.y,
                                                   offset.x + size.x, offset.y + size.y});
             };
-
-            for (const auto& hazard : depthObstacles_) {
-                if (hazard.cutoff >= scale) {
-                    reserve(boundsAt(hazard.point, hazard.offsets), false);
-                }
-            }
-            for (const auto& sounding : soundings_) {
+            store_.anyObstacle({-std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(),
+                                std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity()},
+                [&](const DepthObstacle& hazard) {
+                    if (hazard.cutoff >= scale) store_.occupy(boundsAt(hazard.point, hazard.offsets), false);
+                    return false;
+                });
+            store_.soundings([&](sqlite3_int64, const Sounding& sounding) {
                 if (sounding.visibleCutoff >= scale) {
-                    reserve(boundsAt(sounding.point, soundingTextOffsets(sounding)), false);
+                    store_.occupy(boundsAt(sounding.point, soundingTextOffsets(sounding)), false);
                 }
-            }
-            for (const auto& candidate : labels_) {
+            });
+            store_.labels([&](sqlite3_int64, const LabelCandidate& candidate) {
                 if (candidate.label.kind != EncLabelKind::feature && candidate.cutoff >= scale) {
-                    reserve(boundsAt(candidate.point, {-9, -9, 12, 11}), false);
+                    store_.occupy(boundsAt(candidate.point, {-9, -9, 12, 11}), false);
                 }
-            }
-
-            for (const auto& candidate : labels_) {
                 if (candidate.offset) {
-                    reserve(labelBounds(candidate, *candidate.offset, labelSize(candidate.label)), false);
+                    store_.occupy(labelBounds(candidate, *candidate.offset, labelSize(candidate.label)), false);
                 }
-            }
-            for (auto& candidate : labels_) {
+            });
+            store_.labels([&](sqlite3_int64 id, LabelCandidate candidate) {
                 checkStop(stop_);
                 if (candidate.offset || candidate.cutoff < scale) {
-                    continue;
+                    return;
                 }
                 const auto size = labelSize(candidate.label);
                 constexpr std::array<Point, 6> lightOffsets{{{0, -19}, {0, -36}, {0, 24}, {0, 42}, {0, -53}, {0, 57}}};
@@ -523,7 +700,7 @@ private:
                 const auto offsets = candidate.label.kind == EncLabelKind::light ? std::span<const Point>(lightOffsets) :
                     candidate.label.kind == EncLabelKind::fogSignal ? std::span<const Point>(fogOffsets) :
                     std::span<const Point>(featureOffset);
-                const auto fits = [&](Point offset) { return reserve(labelBounds(candidate, offset, size), true); };
+                const auto fits = [&](Point offset) { return store_.occupy(labelBounds(candidate, offset, size), true); };
                 if (const auto place = std::ranges::find_if(offsets, fits); place != offsets.end()) {
                     candidate.offset = *place;
                 } else if (candidate.label.kind != EncLabelKind::feature && size.x <= 40) {
@@ -533,8 +710,9 @@ private:
                     }
                 }
                 if (!candidate.offset) {
-                    continue;
+                    return;
                 }
+                store_.labelOffset(id, *candidate.offset);
                 selectFeature(candidate.sourceRecord);
                 const auto pass = candidate.label.kind == EncLabelKind::feature ? Pass::labels : Pass::signalLabels;
                 auto& tile = tileFor(pass, static_cast<float>(scale), candidate.point, ChartLayer::symbols);
@@ -548,7 +726,7 @@ private:
                          {right, top}, {right, top - 1}, text);
                 }
                 if (candidate.geographic) tile.markRelief(ReliefKind::geographicLabel, first);
-            }
+            });
         }
     }
 
@@ -561,16 +739,6 @@ private:
         SoundingUnit soundingUnit;
         auto operator<=>(const TileKey&) const = default;
     };
-    struct Sounding {
-        Point point;
-        std::optional<double> depth;
-        double scaleLimit;
-        bool uncertain;
-        bool swept;
-        float visibleCutoff{};
-        std::uint32_t sourceRecord{};
-    };
-
     std::optional<Point> project(double longitude, double latitude) const {
         if (!std::isfinite(longitude) || !std::isfinite(latitude) || std::abs(latitude) > 90) {
             return std::nullopt;
@@ -607,11 +775,29 @@ private:
         return std::isfinite(cutoff) ? static_cast<float>(cutoff) : 0;
     }
 
+    void spillTile(std::map<TileKey, Tile>::iterator entry) {
+        checkStop(stop_);
+        if (sourceTile_ == &entry->second) finishFeatureRange();
+        if (!entry->second.vertices.empty()) tileSpool_->append(entry->second, entry->first.x, entry->first.y);
+        tiles_.erase(entry);
+    }
+
     Tile& tileFor(Pass pass, float cutoff, Point center, ChartLayer layer,
                   SoundingUnit unit = SoundingUnit::metres) {
         const int x = static_cast<int>(std::floor(center.x / tileSize_));
         const int y = static_cast<int>(std::floor(center.y / tileSize_));
-        auto [entry, created] = tiles_.try_emplace({pass, cutoff, x, y, layer, unit});
+        const TileKey key{pass, cutoff, x, y, layer, unit};
+        if (tileSpool_) {
+            constexpr std::size_t workTiles = 24;
+            constexpr std::size_t verticesPerChunk = 4096;
+            auto entry = tiles_.find(key);
+            if (entry != tiles_.end() && entry->second.vertices.size() >= verticesPerChunk) {
+                spillTile(entry);
+            } else if (entry == tiles_.end() && tiles_.size() == workTiles) {
+                spillTile(tiles_.begin());
+            }
+        }
+        auto [entry, created] = tiles_.try_emplace(key);
         auto& tile = entry->second;
         if (created) {
             tile.origin = {(x + 0.5) * tileSize_, (y + 0.5) * tileSize_};
@@ -808,6 +994,10 @@ private:
         }
         if (!area) {
             throw std::runtime_error("Cannot read an S-57 coverage polygon");
+        }
+        if (coverageSpool_) {
+            coverageSpool_->add(category == 1, geos_.handle, area.get());
+            return;
         }
         auto& combined = category == 1 ? coverage_ : excluded_;
         if (combined) {
@@ -1145,7 +1335,7 @@ private:
         const auto positionQuality = number(feature, "QUAPOS");
         bool uncertain = hasCode(feature, "STATUS", 18) ||
             (positionQuality && *positionQuality >= 2 && *positionQuality <= 9);
-        forEachCode(feature, "QUASOU", [&](int code) {
+        enc_codes::fieldCodes(feature, "QUASOU", [&](int code) {
             if (code == 2) {
                 depth.reset();
             }
@@ -1155,176 +1345,86 @@ private:
             depth.reset();
         }
         const bool swept = hasCode(feature, "TECSOU", 4) || hasCode(feature, "TECSOU", 6);
-        soundings_.push_back({projected, depth, scaleLimit(feature), uncertain, swept,
-            0, sourceRecord_});
+        store_.addSounding({projected, depth, scaleLimit(feature), uncertain, swept, 0, sourceRecord_});
     }
 
     void drawSoundings() {
-        if (soundings_.empty()) {
-            return;
-        }
-        std::ranges::sort(soundings_, [](const Sounding& a, const Sounding& b) {
-            const auto unknown = std::numeric_limits<double>::infinity();
-            return std::tuple{a.depth.value_or(unknown), a.point.x, a.point.y} <
-                   std::tuple{b.depth.value_or(unknown), b.point.x, b.point.y};
-        });
         // Admit shallower values first, retaining earlier choices when a finer
-        // band adds detail. Preserve each feature's exact SCAMIN threshold
-        // inside a band instead of rounding it to a power of two.
-        std::vector<float> cutoffs(soundings_.size());
-        std::unordered_map<std::uint64_t, Point> occupied;
-        occupied.reserve(soundings_.size());
-        const auto key = [](int x, int y) {
-            return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32) |
-                static_cast<std::uint32_t>(y);
-        };
-        double obstacleX{};
-        double obstacleY{};
-        for (const auto& item : depthObstacles_) {
-            obstacleX = std::max({obstacleX, std::abs(item.offsets.west), std::abs(item.offsets.east)});
-            obstacleY = std::max({obstacleY, std::abs(item.offsets.south), std::abs(item.offsets.north)});
-        }
-        std::vector<Bounds> footprints;
-        if (!depthObstacles_.empty()) {
-            footprints.reserve(soundings_.size());
-            for (const auto& sounding : soundings_) {
-                footprints.push_back(soundingTextOffsets(sounding));
-            }
-        }
-        std::unordered_multimap<std::uint64_t, const DepthObstacle*> obstacles;
-        obstacles.reserve(depthObstacles_.size());
+        // band adds detail. Preserve exact SCAMIN within each band.
         constexpr double closest = 0.025;
         const double initial = std::max(nativePixel_ * 1.6, closest);
-        std::size_t remaining = soundings_.size();
+        const auto obstacle = store_.maxObstacle();
+        auto remaining = store_.soundingCount();
         for (double mpp = initial; remaining != 0;) {
+            checkStop(stop_);
             const double next = std::max(mpp / std::numbers::sqrt2, closest);
             const double spacingX = 19 * mpp;
             const double spacingY = 15 * mpp;
             const auto cell = [&](Point point) {
-                return std::pair{static_cast<int>(std::floor(point.x / spacingX)),
-                                 static_cast<int>(std::floor(point.y / spacingY))};
+                return std::pair{static_cast<std::int64_t>(std::floor(point.x / spacingX)),
+                                 static_cast<std::int64_t>(std::floor(point.y / spacingY))};
             };
-            const auto obstacleCell = [size = 64 * mpp](double position) {
-                return static_cast<int>(std::floor(position / size));
-            };
-            obstacles.clear();
-            for (const auto& item : depthObstacles_) {
-                obstacles.emplace(key(obstacleCell(item.point.x), obstacleCell(item.point.y)), &item);
-            }
-            const auto collidesWithObstacle = [&](const Sounding& sounding, std::size_t index) {
-                if (obstacles.empty()) {
-                    return false;
+            store_.clearPoints();
+            store_.soundings([&](sqlite3_int64, const Sounding& sounding) {
+                if (sounding.visibleCutoff > 0.0F) {
+                    const auto [x, y] = cell(sounding.point);
+                    store_.putPoint(x, y, sounding.point);
                 }
-                const auto& rect = footprints[index];
-                const double xMargin = (rect.east + obstacleX) * mpp;
-                const double yMargin = (std::max(-rect.south, rect.north) + obstacleY) * mpp;
-                const int west = obstacleCell(sounding.point.x - xMargin);
-                const int east = obstacleCell(sounding.point.x + xMargin);
-                const int south = obstacleCell(sounding.point.y - yMargin);
-                const int north = obstacleCell(sounding.point.y + yMargin);
-                for (int y = south; y <= north; ++y) {
-                    for (int x = west; x <= east; ++x) {
-                        const auto [first, last] = obstacles.equal_range(key(x, y));
-                        for (auto item = first; item != last; ++item) {
-                            const auto& obstacle = *item->second;
-                            const double cutoff = obstacle.cutoff > 0 ? obstacle.cutoff : mpp;
-                            const double farthest = std::min({cutoff, mpp, sounding.scaleLimit});
-                            if (depthTextCollision(sounding.point, rect, obstacle.point, obstacle.offsets,
-                                                   farthest, closest)) {
-                                return true;
-                            }
+            });
+            store_.soundings([&](sqlite3_int64 id, const Sounding& sounding) {
+                checkStop(stop_);
+                if (sounding.visibleCutoff != 0.0F || sounding.scaleLimit < next) return;
+                const auto [x, y] = cell(sounding.point);
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (const auto neighbor = store_.pointAt(x + dx, y + dy); neighbor &&
+                            std::abs(sounding.point.x - neighbor->x) < spacingX &&
+                            std::abs(sounding.point.y - neighbor->y) < spacingY) {
+                            return;
                         }
                     }
                 }
-                return false;
-            };
-            occupied.clear();
-            for (std::size_t index = 0; index < soundings_.size(); ++index) {
-                if (cutoffs[index] > 0.0F) {
-                    const auto point = soundings_[index].point;
-                    const auto [x, y] = cell(point);
-                    occupied.emplace(key(x, y), point);
+                if (obstacle.x != 0) {
+                    const auto rect = soundingTextOffsets(sounding);
+                    const double xMargin = (rect.east + obstacle.x) * mpp;
+                    const double yMargin = (std::max(-rect.south, rect.north) + obstacle.y) * mpp;
+                    const Bounds search{sounding.point.x - xMargin, sounding.point.y - yMargin,
+                                        sounding.point.x + xMargin, sounding.point.y + yMargin};
+                    if (store_.anyObstacle(search, [&](const DepthObstacle& item) {
+                        const double cutoff = item.cutoff > 0 ? item.cutoff : mpp;
+                        const double farthest = std::min({cutoff, mpp, sounding.scaleLimit});
+                        return depthTextCollision(sounding.point, rect, item.point, item.offsets, farthest, closest);
+                    })) return;
                 }
-            }
-            for (std::size_t index = 0; index < soundings_.size(); ++index) {
-                checkStop(stop_);
-                const auto& sounding = soundings_[index];
-                if (cutoffs[index] != 0.0F || sounding.scaleLimit < next) {
-                    continue;
-                }
-                const auto [x, y] = cell(sounding.point);
-                bool collision = false;
-                for (int dy = -1; dy <= 1 && !collision; ++dy) {
-                    for (int dx = -1; dx <= 1 && !collision; ++dx) {
-                        const auto neighbor = occupied.find(key(x + dx, y + dy));
-                        collision = neighbor != occupied.end() &&
-                            std::abs(sounding.point.x - neighbor->second.x) < spacingX &&
-                            std::abs(sounding.point.y - neighbor->second.y) < spacingY;
-                    }
-                }
-                if (!collision && !collidesWithObstacle(sounding, index)) {
-                    cutoffs[index] = static_cast<float>(std::min(sounding.scaleLimit, mpp));
-                    occupied.emplace(key(x, y), sounding.point);
-                    --remaining;
-                }
-            }
-            if (mpp == closest) {
-                break;
-            }
+                store_.soundingCutoff(id, static_cast<float>(std::min(sounding.scaleLimit, mpp)));
+                store_.putPoint(x, y, sounding.point);
+                --remaining;
+            });
+            if (mpp == closest) break;
             mpp = next;
         }
-        for (std::size_t index = 0; index < soundings_.size(); ++index) {
-            if (cutoffs[index] != 0.0F) {
-                checkStop(stop_);
-                auto& sounding = soundings_[index];
-                sounding.visibleCutoff = cutoffs[index];
-                selectFeature(sounding.sourceRecord, sounding.depth
-                    ? static_cast<float>(*sounding.depth) : std::numeric_limits<float>::quiet_NaN());
-                for (const auto unit : {SoundingUnit::metres, SoundingUnit::feet, SoundingUnit::fathoms}) {
-                    auto& tile = tileFor(Pass::soundings, sounding.visibleCutoff, sounding.point,
-                                         ChartLayer::soundings, unit);
-                    drawSounding(tile, sounding);
-                }
+        store_.soundings([&](sqlite3_int64, const Sounding& sounding) {
+            if (sounding.visibleCutoff == 0.0F) return;
+            checkStop(stop_);
+            selectFeature(sounding.sourceRecord, sounding.depth ? static_cast<float>(*sounding.depth)
+                                                                 : std::numeric_limits<float>::quiet_NaN());
+            for (const auto unit : {SoundingUnit::metres, SoundingUnit::feet, SoundingUnit::fathoms}) {
+                auto& tile = tileFor(Pass::soundings, sounding.visibleCutoff, sounding.point,
+                                     ChartLayer::soundings, unit);
+                drawSounding(tile, sounding);
             }
-        }
-    }
-
-    template <class Visit>
-    static void forEachCode(const OGRFeature& feature, const char* field, Visit visit) {
-        const int index = feature.GetFieldIndex(field);
-        if (index < 0 || !feature.IsFieldSetAndNotNull(index)) {
-            return;
-        }
-        const auto type = feature.GetFieldDefnRef(index)->GetType();
-        if (type == OFTStringList) {
-            for (auto entry = feature.GetFieldAsStringList(index); entry && *entry; ++entry) {
-                const std::string_view value(*entry);
-                int code{};
-                const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), code);
-                if (error == std::errc{} && end == value.data() + value.size()) {
-                    visit(code);
-                }
-            }
-        } else if (type == OFTIntegerList) {
-            int count{};
-            const auto values = feature.GetFieldAsIntegerList(index, &count);
-            for (int i = 0; i < count; ++i) {
-                visit(values[i]);
-            }
-        } else if (type == OFTInteger) {
-            visit(feature.GetFieldAsInteger(index));
-        }
+        });
     }
 
     static bool hasCode(const OGRFeature& feature, const char* field, int expected) {
         bool found = false;
-        forEachCode(feature, field, [&](int code) { found |= code == expected; });
+        enc_codes::fieldCodes(feature, field, [&](int code) { found |= code == expected; });
         return found;
     }
 
     static int firstCode(const OGRFeature& feature, const char* field) {
         std::optional<int> first;
-        forEachCode(feature, field, [&](int code) {
+        enc_codes::fieldCodes(feature, field, [&](int code) {
             if (!first) {
                 first = code;
             }
@@ -1340,7 +1440,7 @@ private:
             color(242, 127, 35), color(179, 41, 159), color(230, 127, 173),
         };
         std::vector<Color> result;
-        forEachCode(feature, "COLOUR", [&](int code) {
+        enc_codes::fieldCodes(feature, "COLOUR", [&](int code) {
             if (code > 0 && static_cast<unsigned>(code) < colors.size()) {
                 result.push_back(colors[static_cast<unsigned>(code)]);
             }
@@ -1792,7 +1892,7 @@ private:
         case Mark::none: break;
         }
         const bool buoy = mark == Mark::buoy || (mark == Mark::mooring && firstCode(feature, "CATMOR") == 7);
-        if (buoy && reliefBuoys_.emplace(point.x, point.y).second) {
+        if (buoy && store_.firstBuoy(point)) {
             tile.markRelief(ReliefKind::buoy, first);
         }
         if (hazardous) {
@@ -1802,23 +1902,14 @@ private:
                 const auto width = depthText(label, point, *depth, -15, ink);
                 if (width > 0) {
                     const double extent = width * 0.5 + 1.5;
-                    depthObstacles_.push_back({point, {-extent, -19, extent, -3}, cutoff});
+                    store_.addObstacle({point, {-extent, -19, extent, -3}, cutoff});
                 }
             }
         }
     }
 
     static std::optional<double> hazardDepth(const OGRFeature& feature) {
-        const int index = feature.GetFieldIndex("QUASOU");
-        if (index >= 0 && feature.IsFieldSetAndNotNull(index)) {
-            const auto qualities = feature.GetFieldAsStringList(index);
-            for (auto value = qualities; value && *value; ++value) {
-                const std::string_view code(*value);
-                if (code == "2" || code == "5") {
-                    return std::nullopt;
-                }
-            }
-        }
+        if (hasCode(feature, "QUASOU", 2) || hasCode(feature, "QUASOU", 5)) return std::nullopt;
         return number(feature, "VALSOU");
     }
 
@@ -1906,10 +1997,6 @@ private:
     }
 
     Chart chart_;
-    std::vector<LabelCandidate> labels_;
-    std::set<std::pair<double, double>> reliefBuoys_;
-    std::map<std::tuple<double, double, std::string>, std::size_t> signalLabels_;
-    std::vector<DepthObstacle> depthObstacles_;
     std::stop_token stop_;
     GeosContext geos_;
     const double safetyDepth_;
@@ -1921,11 +2008,14 @@ private:
     Shape coverage_{nullptr, GeosDeleter{geos_.handle}};
     Shape excluded_{nullptr, GeosDeleter{geos_.handle}};
     std::map<TileKey, Tile> tiles_;
+    BasicPortrayalSpool store_;
+    TileSink sink_;
+    std::optional<TileSpool> tileSpool_;
+    std::optional<CoverageSpool> coverageSpool_;
     Tile* sourceTile_{};
     std::uint32_t sourceRecord_{};
     std::uint32_t firstSourceVertex_{};
     float sourceDepth_{};
-    std::vector<Sounding> soundings_;
     std::size_t failedPolygons_{};
 };
 
@@ -1971,8 +2061,8 @@ Chart compileEnc(const std::filesystem::path& baseCell, std::stop_token stop, co
         }
     }
     if (!std::isfinite(safetyContour)) safetyContour = settings.safety_contour;
-    MeshBuilder builder(std::move(chart), referenceCoordinates(*dataset, stop), stop, settings.safety_depth,
-                        safetyContour);
+    MeshBuilder builder(std::move(chart), referenceCoordinates(*dataset, stop), stop,
+                        std::filesystem::temp_directory_path(), settings.safety_depth, safetyContour);
     std::map<std::pair<std::string_view, std::string_view>, std::uint32_t> sourceRecords;
     if (ingested) {
         if (ingested->features.size() > std::numeric_limits<std::uint32_t>::max()) {
@@ -2008,6 +2098,64 @@ Chart compileEnc(const std::filesystem::path& baseCell, std::stop_token stop, co
             builder.read(name, *feature, record == sourceRecords.end() ? 0 : record->second);
         }
     }
+    return builder.finish();
+}
+
+Chart compileEnc(const std::filesystem::path& baseCell, const ChartRecordSource& records,
+                 const TileSink& sink, const std::filesystem::path& workspace, std::stop_token stop,
+                 const PortrayalSettings& settings) {
+    checkStop(stop);
+    auto safetyContour = std::numeric_limits<double>::infinity();
+    std::optional<Point> fallback;
+    std::optional<Point> coverage;
+    records.replay([&](const ChartFeature& feature) {
+        checkStop(stop);
+        if (feature.kind != RecordKind::feature) return;
+        const auto name = std::string_view(feature.sourceType);
+        if (name == "DEPCNT" && safetyContour > settings.safety_contour) {
+            if (const auto* attribute = featureAttribute(feature.sourceAttributes, "VALDCO")) {
+                auto contour = std::numeric_limits<double>::infinity();
+                if (const auto* value = std::get_if<double>(attribute)) contour = *value;
+                if (const auto* value = std::get_if<std::int64_t>(attribute)) contour = static_cast<double>(*value);
+                if (contour >= settings.safety_contour) safetyContour = std::min(safetyContour, contour);
+            }
+        }
+        if (!feature.bounds || coverage) return;
+        if (name == "M_COVR") {
+            const auto* category = featureAttribute(feature.sourceAttributes, "CATCOV");
+            if (category && attributeText(*category) != "1") return;
+        } else if (fallback || (!renderedLayer(name) && name != "SOUNDG")) {
+            return;
+        }
+        const auto [minX, minY, maxX, maxY] = *feature.bounds;
+        const double longitude = maxX - minX > 180 ? maxX : (minX + maxX) * 0.5;
+        const double latitude = (minY + maxY) * 0.5;
+        if (std::isfinite(longitude) && std::isfinite(latitude)) {
+            (name == "M_COVR" ? coverage : fallback) = Point{longitude, latitude};
+        }
+    });
+    if (!coverage && !fallback) throw std::runtime_error("The S-57 cell contains no geographic geometry");
+
+    Chart chart;
+    chart.name = baseCell.stem().string();
+    chart.usageBand = usageBand(chart.name, records.metadata.usageBand);
+    chart.compilationScale = records.metadata.compilationScale;
+    if (!std::isfinite(safetyContour)) safetyContour = settings.safety_contour;
+    MeshBuilder builder(std::move(chart), coverage ? *coverage : *fallback, stop, workspace,
+                        settings.safety_depth, safetyContour, sink);
+    std::uint32_t sourceRecord = 0;
+    records.replay([&](const ChartFeature& feature) {
+        checkStop(stop);
+        if (sourceRecord == std::numeric_limits<std::uint32_t>::max()) {
+            throw std::runtime_error("ENC dataset has too many records for portrayal");
+        }
+        ++sourceRecord;
+        const auto name = std::string_view(feature.sourceType);
+        if (feature.kind != RecordKind::feature || feature.geometry.empty() ||
+            (!renderedLayer(name) && name != "M_COVR" && name != "SOUNDG")) return;
+        const auto row = makePortrayalRecord(feature, EncStandard::s57);
+        builder.read(name, *row, sourceRecord);
+    });
     return builder.finish();
 }
 

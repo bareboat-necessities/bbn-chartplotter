@@ -1,0 +1,42 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#pragma once
+
+#include "portrayal/scene.hpp"
+
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <span>
+#include <stop_token>
+
+namespace chart {
+
+// Pending points are grouped on disk by exact position. This keeps relayed
+// light sectors, duplicate names, and topmarks in the same portrayal context.
+class CatalogueMarkSpool {
+public:
+    CatalogueMarkSpool(const std::filesystem::path& directory, std::stop_token stop);
+    ~CatalogueMarkSpool();
+
+    void append(EncPoint point, bool deferred = false);
+    void append(Sounding sounding);
+    void forEachBatch(float compilationScale, bool chartOne, const std::function<void(EncScene&)>& portray,
+                      std::stop_token stop);
+    void appendTriangle(std::uint64_t source, std::span<const ChartVertex, 3> vertices);
+    void appendSymbol(const SymbolInstance& symbol, std::optional<ReliefKind> relief);
+    void replayTriangles(const std::function<void(std::span<const ChartVertex, 3>)>& consume,
+                         std::stop_token stop);
+    void replaySymbols(const std::function<void(const SymbolInstance&, std::optional<ReliefKind>)>& consume,
+                       std::stop_token stop);
+
+    static constexpr std::uint64_t fogOrderOffset = 1ULL << 61;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace chart

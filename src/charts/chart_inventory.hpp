@@ -15,6 +15,8 @@
 
 namespace chart {
 
+class ResourceManager;
+
 enum class ChartProvider { noaa, local };
 
 // A discoverable base cell. This record owns no decoded features or meshes.
@@ -50,6 +52,6 @@ std::vector<std::filesystem::path> listLocalChartInputs(const std::filesystem::p
 // Invalid sources are reported alongside the cells that remain available.
 ChartInventory discoverLocalChartInventory(std::span<const std::filesystem::path> inputs,
                                            const std::filesystem::path& cacheDirectory,
-                                           std::stop_token stop = {});
+                                           std::stop_token stop = {}, const ResourceManager* resources = nullptr);
 
 } // namespace chart

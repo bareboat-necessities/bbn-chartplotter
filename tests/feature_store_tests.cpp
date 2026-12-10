@@ -487,6 +487,59 @@ void testManagedPublication(const std::filesystem::path& root) {
             reader.search({}).front().datasetVersion() == third, "collector removed a live generation or kept retired rows");
 }
 
+void testStreamedGeneration(const std::filesystem::path& root) {
+    using namespace chart;
+    const auto authority = root / "chart-inventory.sqlite";
+    InventoryStore inventory(authority);
+    FeatureStore writer(root / "features.sqlite");
+    writer.bindInventory(authority);
+    const DatasetVersionRef first{"/test/streamed.zip", "TEST.000", std::string(64, 'a')};
+    const DatasetVersionRef second{first.source, first.member, std::string(64, 'b')};
+    const auto expected = completeDataset();
+
+    std::size_t yielded = 0;
+    const ChartRecordSource source{expected.metadata, [&](const ChartRecordConsumer& consume) {
+        for (const auto& record : expected.features) {
+            consume(record);
+            ++yielded;
+        }
+    }};
+    writer.stage(first, source);
+    const auto staged = writer.metadata(first);
+    require(yielded == expected.features.size() && writer.containsManaged(first) &&
+            staged && staged->recordCount == expected.features.size() && writer.search({}).empty(),
+            "streaming changed the count or publication status of staged records");
+
+    const auto replay = writer.records(first);
+    require(replay.has_value(), "a complete generation was unavailable for ordered replay");
+    for (int pass = 0; pass < 2; ++pass) {
+        ChartDataset restored{replay->metadata, {}};
+        replay->replay([&](const ChartFeature& record) { restored.features.push_back(record); });
+        requireSameDataset(expected, restored);
+    }
+
+    std::stop_source stop;
+    const ChartRecordSource canceled{expected.metadata, [&](const ChartRecordConsumer& consume) {
+        consume(expected.features.front());
+        stop.request_stop();
+    }};
+    bool canceledWrite = false;
+    try {
+        writer.stage(second, canceled, stop.get_token());
+    } catch (const std::runtime_error&) {
+        canceledWrite = true;
+    }
+    require(canceledWrite && !writer.metadata(second) && !writer.records(second) && writer.containsManaged(first),
+            "an interrupted record stream left a partial generation");
+
+    // Replaying from the same store uses a read connection independent of
+    // the staged write and must not deadlock or see the destination records.
+    writer.stage(second, *replay);
+    const auto restored = writer.dataset(second);
+    require(restored.has_value(), "restaging a streamed generation failed");
+    requireSameDataset(expected, *restored);
+}
+
 void testManagedAdoption(const std::filesystem::path& root) {
     using namespace chart;
     const auto authority = root / "chart-inventory.sqlite";
@@ -662,6 +715,7 @@ int main() {
         testExactSpatialGeometry(root / "exact.sqlite");
         testLegacyDatabase(root / "legacy.sqlite");
         testManagedPublication(root / "generation-test");
+        testStreamedGeneration(root / "streamed-generation-test");
         testArchiveReconciliation(root / "archive-reconciliation");
         testManagedAdoption(root / "adoption-test");
     } catch (const std::exception& error) {

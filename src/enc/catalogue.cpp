@@ -4,6 +4,8 @@
 
 #include "enc/catalogue.hpp"
 #include "downloader/downloads.hpp"
+#include "enc/catalogue_mark_spool.hpp"
+#include "enc/coverage_spool.hpp"
 #include "enc/enc_signals.hpp"
 #include "enc/enc_text.hpp"
 #include "portrayal/chart1_patterns.hpp"
@@ -74,21 +76,26 @@ std::shared_ptr<const SymbolAtlas> symbolAtlas(PortrayalAtlas& atlas) {
 
 class Tiles {
 public:
-    Tiles(Chart& chart, EncOrigin origin, std::stop_token stop)
+    Tiles(Chart& chart, EncOrigin origin, std::stop_token stop,
+          const std::filesystem::path& stagingDirectory = {}, const TileSink& sink = {})
         : chart_(chart), origin_(mercator(origin.longitude, origin.latitude)),
           stretch_(1 / std::cos(std::clamp(origin.latitude, -maximumLatitude, maximumLatitude) * radians)),
           size_(std::clamp(512 * metresPerDisplayPixel * stretch_ * chart.compilationScale, 1024., 128000.)),
-          stop_(stop) {}
+          stop_(stop), sink_(sink) {
+        if (sink_) spool_.emplace(stagingDirectory);
+    }
 
     [[nodiscard]] Point world(double x, double y) const {
         return {origin_.x + x * stretch_, origin_.y + y * stretch_};
     }
 
+    [[nodiscard]] double coverageBlockSize() const { return 8 * size_; }
+
     void triangle(const std::array<Vertex, 3>& vertices, std::uint32_t order, ChartLayer layer,
                   float maxScale, bool reliefArea = false, std::uint32_t sourceRecord = 0) {
         checkStop(stop_);
         const Point anchor = world(vertices[0].x, vertices[0].y);
-        auto& batch = tile(anchor, order, cutoff(maxScale), layer);
+        auto& batch = tile(anchor, order, cutoff(maxScale), layer, SoundingUnit::metres, vertices.size());
         const auto first = static_cast<std::uint32_t>(batch.vertices.size());
         for (auto vertex : vertices) {
             const auto position = world(vertex.x, vertex.y);
@@ -135,8 +142,9 @@ public:
     void symbol(const SymbolInstance& symbol, std::optional<ReliefKind> relief) {
         checkStop(stop_);
         const auto position = world(symbol.x, symbol.y);
+        const bool clipped = symbol.clip_triangle != SymbolClipTriangle{};
         auto& batch = tile(position, std::numeric_limits<std::uint32_t>::max(), cutoff(symbol.max_scale),
-                           symbol.layer, symbol.soundingUnit);
+                           symbol.layer, symbol.soundingUnit, clipped ? 3 : 6);
         const auto first = static_cast<std::uint32_t>(batch.vertices.size());
         const auto localX = static_cast<float>(position.x - batch.origin.x);
         const auto localY = static_cast<float>(position.y - batch.origin.y);
@@ -157,7 +165,7 @@ public:
             batch.vertices.push_back({localX, localY, dx, dy, color(255, 255, 255),
                 std::lerp(symbol.u0, symbol.u1, u), std::lerp(symbol.v0, symbol.v1, v), scale});
         };
-        if (symbol.clip_triangle != SymbolClipTriangle{}) {
+        if (clipped) {
             for (std::size_t i = 0; i < symbol.clip_triangle.size(); i += 2) {
                 add(symbol.clip_triangle[i] / static_cast<float>(symbol_clip_extent),
                     symbol.clip_triangle[i + 1] / static_cast<float>(symbol_clip_extent));
@@ -182,6 +190,11 @@ public:
     void publish(ChartBounds bounds) {
         chart_.bounds.include(world(bounds.min_x, bounds.min_y));
         chart_.bounds.include(world(bounds.max_x, bounds.max_y));
+        if (spool_) {
+            flush();
+            spool_->replay(sink_, stop_);
+            return;
+        }
         chart_.tiles.reserve(tiles_.size());
         for (auto& entry : tiles_) {
             chart_.bounds.merge(entry.second.bounds);
@@ -190,15 +203,33 @@ public:
     }
 
 private:
+    using Key = std::tuple<std::uint32_t, float, ChartLayer, SoundingUnit, std::int64_t, std::int64_t>;
+    using Batches = std::map<Key, Tile>;
+    static constexpr std::size_t maxChunkVertices = 6144;
+    static constexpr std::size_t maxPendingVertices = 8 * maxChunkVertices;
+    static constexpr std::size_t maxPendingTiles = 128;
+
     [[nodiscard]] float cutoff(float scaleDenominator) const {
         return scaleDenominator > 0 ? static_cast<float>(scaleDenominator * metresPerDisplayPixel * stretch_) : 0;
     }
 
     Tile& tile(Point position, std::uint32_t order, float cutoff, ChartLayer layer,
-               SoundingUnit unit = SoundingUnit::metres) {
+               SoundingUnit unit, std::size_t vertices) {
         const auto x = static_cast<std::int64_t>(std::floor(position.x / size_));
         const auto y = static_cast<std::int64_t>(std::floor(position.y / size_));
-        auto [entry, added] = tiles_.try_emplace({order, cutoff, layer, unit, x, y});
+        const Key key{order, cutoff, layer, unit, x, y};
+        if (spool_) {
+            const auto entry = tiles_.find(key);
+            if (pendingVertices_ + vertices > maxPendingVertices ||
+                (entry == tiles_.end() && tiles_.size() >= maxPendingTiles)) {
+                flush();
+            } else if (entry != tiles_.end() && entry->second.vertices.size() + vertices > maxChunkVertices) {
+                spill(*entry);
+                tiles_.erase(entry);
+            }
+            pendingVertices_ += vertices;
+        }
+        auto [entry, added] = tiles_.try_emplace(key);
         if (added) {
             entry->second.origin = {x * size_, y * size_};
             entry->second.order = order;
@@ -209,14 +240,30 @@ private:
         return entry->second;
     }
 
+    void spill(const Batches::value_type& entry) {
+        checkStop(stop_);
+        const auto& batch = entry.second;
+        spool_->append(batch, std::get<4>(entry.first), std::get<5>(entry.first));
+        pendingVertices_ -= batch.vertices.size();
+        chart_.bounds.merge(batch.bounds);
+    }
+
+    void flush() {
+        for (const auto& entry : tiles_) spill(entry);
+        tiles_.clear();
+    }
+
     Chart& chart_;
     Point origin_;
     double stretch_;
     double size_;
     std::stop_token stop_;
+    TileSink sink_;
+    std::optional<TileSpool> spool_;
+    std::size_t pendingVertices_{};
     std::uint32_t paintOrder_{};
     std::optional<std::uint32_t> geometryColor_;
-    std::map<std::tuple<std::uint32_t, float, ChartLayer, SoundingUnit, std::int64_t, std::int64_t>, Tile> tiles_;
+    Batches tiles_;
 };
 
 class Coverage {
@@ -243,7 +290,7 @@ public:
                 throw std::runtime_error("Cannot subtract the ENC coverage exclusions");
             }
         }
-        triangulate(include.get(), tiles, tint);
+        triangulate(context_, include.get(), tiles, tint);
     }
 
 private:
@@ -287,21 +334,22 @@ private:
         return combined;
     }
 
-    void triangulate(const GEOSGeometry* shape, Tiles& tiles, std::uint32_t tint) {
-        const auto kind = GEOSGeomTypeId_r(context_, shape);
-        if (kind == GEOS_POLYGON && GEOSisEmpty_r(context_, shape) == 0) {
-            const auto faces = handle(GEOSConstrainedDelaunayTriangulation_r(context_, shape));
+public:
+    static void triangulate(GEOSContextHandle_t context, const GEOSGeometry* shape, Tiles& tiles, std::uint32_t tint) {
+        const auto kind = GEOSGeomTypeId_r(context, shape);
+        if (kind == GEOS_POLYGON && GEOSisEmpty_r(context, shape) == 0) {
+            const Geometry faces(GEOSConstrainedDelaunayTriangulation_r(context, shape), Deleter{context});
             if (!faces) {
                 throw std::runtime_error("Cannot triangulate the ENC coverage");
             }
-            for (int i = 0; i < GEOSGetNumGeometries_r(context_, faces.get()); ++i) {
-                const auto* face = GEOSGetGeometryN_r(context_, faces.get(), i);
-                const auto* ring = GEOSGetExteriorRing_r(context_, face);
-                const auto* coords = ring ? GEOSGeom_getCoordSeq_r(context_, ring) : nullptr;
+            for (int i = 0; i < GEOSGetNumGeometries_r(context, faces.get()); ++i) {
+                const auto* face = GEOSGetGeometryN_r(context, faces.get(), i);
+                const auto* ring = GEOSGetExteriorRing_r(context, face);
+                const auto* coords = ring ? GEOSGeom_getCoordSeq_r(context, ring) : nullptr;
                 std::array<Vertex, 3> vertices{};
                 for (unsigned p = 0; p < vertices.size(); ++p) {
                     double x{}, y{};
-                    if (!coords || !GEOSCoordSeq_getXY_r(context_, coords, p, &x, &y) ||
+                    if (!coords || !GEOSCoordSeq_getXY_r(context, coords, p, &x, &y) ||
                         !std::isfinite(x) || !std::isfinite(y)) {
                         throw std::runtime_error("Invalid coordinate in triangulated ENC coverage");
                     }
@@ -310,12 +358,13 @@ private:
                 tiles.triangle(vertices, coverageTileOrder, ChartLayer::coverage, 0, true);
             }
         } else if (kind == GEOS_MULTIPOLYGON || kind == GEOS_GEOMETRYCOLLECTION) {
-            for (int i = 0; i < GEOSGetNumGeometries_r(context_, shape); ++i) {
-                triangulate(GEOSGetGeometryN_r(context_, shape, i), tiles, tint);
+            for (int i = 0; i < GEOSGetNumGeometries_r(context, shape); ++i) {
+                triangulate(context, GEOSGetGeometryN_r(context, shape, i), tiles, tint);
             }
         }
     }
 
+private:
     GEOSContextHandle_t context_;
 };
 
@@ -331,6 +380,7 @@ void addFogLabels(EncScene& scene) {
         }
         EncPoint label{point.x, point.y, "NEWOBJ", {}};
         label.source_record = point.source_record;
+        if (point.sourceOrder != 0) label.sourceOrder = point.sourceOrder + CatalogueMarkSpool::fogOrderOffset;
         std::string escaped;
         for (const auto character : description) {
             if (character == '\'') {
@@ -403,6 +453,54 @@ struct CatalogueCompiler::Impl {
         }
         for (const auto* name : {"LANDA", "LANDF", "DEPIT", "DEPVS", "DEPMS", "DEPMD", "DEPDW"}) {
             if (const auto fill = engine.colors.color(name)) reliefFills.insert(fill);
+        }
+    }
+
+    void geometry(Tiles& tiles, std::span<const ChartVertex> vertices) const {
+        for (std::size_t i = 0; i + 2 < vertices.size(); i += 3) {
+            const auto vertex = [&](std::size_t j) {
+                const auto& point = vertices[i + j];
+                return Vertex{point.x, point.y, 0, 0, point.color};
+            };
+            const std::array triangle{vertex(0), vertex(1), vertex(2)};
+            // Keep the ordinary land and water background where relief has gaps.
+            // Point portrayal appends light sectors and other marks.
+            const auto layer = vertices[i].layer;
+            const bool reliefArea = layer == ChartLayer::areas && std::ranges::all_of(triangle, [&](const auto& point) {
+                return reliefFills.contains(point.rgba);
+            });
+            tiles.geometry(triangle, layer, vertices[i].max_scale, reliefArea, vertices[i].source_record);
+        }
+    }
+
+    void symbols(std::span<SymbolInstance> marks, std::map<std::pair<float, float>, ReliefAnchor>& anchors,
+                 std::uint32_t compilationScale, const NativePortrayalOptions& portrayal,
+                 const std::function<void(const SymbolInstance&, std::optional<ReliefKind>)>& emit) const {
+        for (auto& symbol : marks) {
+            const auto glyph = std::pair{symbol.u0, symbol.v0};
+            const bool text = labels.contains(glyph);
+            if (portrayal.labelScale != 100 && text) {
+                if (portrayal.labelScale == 0) continue;
+                const auto original = symbol.max_scale > 0 ? symbol.max_scale : static_cast<float>(compilationScale);
+                symbol.max_scale = original * (static_cast<float>(portrayal.labelScale) / 100.0F);
+            }
+            std::optional<ReliefKind> relief;
+            if (const auto anchor = anchors.find({symbol.x, symbol.y});
+                symbol.layer == ChartLayer::symbols && anchor != anchors.end()) {
+                auto& candidate = anchor->second;
+                if (text && candidate.geographic && !candidate.otherText) {
+                    relief = ReliefKind::geographicLabel;
+                } else if (candidate.buoy && !candidate.bodyMarked && buoyBodies.contains(glyph)) {
+                    candidate.bodyMarked = true;
+                    relief = ReliefKind::buoy;
+                } else if (candidate.buoy && candidate.topmarkSupports == 1 && !candidate.topmarkMarked &&
+                           topmarks.contains(glyph)) {
+                    // Keep an optional topmark only when its support is unambiguous.
+                    candidate.topmarkMarked = true;
+                    relief = ReliefKind::buoy;
+                }
+            }
+            emit(symbol, relief);
         }
     }
 
@@ -486,56 +584,103 @@ Chart CatalogueCompiler::compile(const std::filesystem::path& base, const Portra
     result.rejected = scene.rejected;
     Tiles tiles(result, *layout.origin, stop);
     Coverage().paint(std::move(layout), tiles, impl_->engine.colors.color("NODTA"), stop);
-    for (std::size_t i = 0; i + 2 < scene.triangles.size(); i += 3) {
-        const auto vertex = [&](std::size_t j) {
-            const auto& point = scene.triangles[i + j];
-            return Vertex{point.x, point.y, 0, 0, point.color};
-        };
-        const std::array triangle{vertex(0), vertex(1), vertex(2)};
-        // Keep the ordinary land and water background where relief has gaps.
-        // Point portrayal appends light sectors and other marks to the scene.
-        const auto layer = scene.triangles[i].layer;
-        const bool reliefArea = layer == ChartLayer::areas && std::ranges::all_of(triangle, [&](const auto& point) {
-            return impl_->reliefFills.contains(point.rgba);
-        });
-        tiles.geometry(triangle, layer, scene.triangles[i].max_scale, reliefArea, scene.triangles[i].source_record);
-    }
+    impl_->geometry(tiles, scene.triangles);
     scene.triangles = std::vector<ChartVertex>{};
     for (std::size_t i = 0; i + 1 < scene.lines.size(); i += 2) {
         tiles.line(scene.lines[i], scene.lines[i + 1]);
     }
     scene.lines = std::vector<ChartVertex>{};
-    for (auto& symbol : symbols) {
-        const auto glyph = std::pair{symbol.u0, symbol.v0};
-        const bool text = impl_->labels.contains(glyph);
-        if (portrayal.labelScale != 100 && text) {
-            if (portrayal.labelScale == 0) continue;
-            const auto original = symbol.max_scale > 0 ? symbol.max_scale : static_cast<float>(result.compilationScale);
-            symbol.max_scale = original * (static_cast<float>(portrayal.labelScale) / 100.0F);
-        }
-        std::optional<ReliefKind> relief;
-        if (const auto anchor = anchors.find({symbol.x, symbol.y});
-            symbol.layer == ChartLayer::symbols && anchor != anchors.end()) {
-            auto& candidate = anchor->second;
-            if (text && candidate.geographic && !candidate.otherText) {
-                relief = ReliefKind::geographicLabel;
-            } else if (candidate.buoy && !candidate.bodyMarked && impl_->buoyBodies.contains(glyph)) {
-                candidate.bodyMarked = true;
-                relief = ReliefKind::buoy;
-            } else if (candidate.buoy && candidate.topmarkSupports == 1 && !candidate.topmarkMarked &&
-                       impl_->topmarks.contains(glyph)) {
-                // The shared engine lays out one body per record. Keep an
-                // optional topmark only when its support is unambiguous.
-                candidate.topmarkMarked = true;
-                relief = ReliefKind::buoy;
-            }
-        }
+    impl_->symbols(symbols, anchors, result.compilationScale, portrayal, [&](const auto& symbol, auto relief) {
         tiles.symbol(symbol, relief);
-    }
+    });
     tiles.publish(scene.bounds);
     if (result.tiles.empty()) {
         throw std::runtime_error("The ENC cell has no drawable catalogue features");
     }
+    std::osyncstream(std::clog) << result.name << ": S-101 mapped " << stats.mapped_points << " points and "
+              << stats.sounding_labels << " soundings (" << stats.unsupported_points << " unsupported points, "
+              << stats.rule_errors << " rule errors, " << stats.missing_symbols << " missing symbols)\n";
+    return result;
+}
+
+Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, const PortrayalSettings& settings,
+                                         std::stop_token stop, const NativePortrayalOptions& portrayal,
+                                         const ChartRecordSource& records, const std::filesystem::path& stagingDirectory,
+                                         const TileSink& sink) const {
+    checkStop(stop);
+    if (!sink) throw std::invalid_argument("Streamed ENC portrayal requires a tile sink");
+    auto patterns = read_chart1_patterns(impl_->engine, settings);
+    patterns.palette = impl_->engine.colors;
+    patterns.symbol_atlas = &impl_->engine;
+    Chart result;
+    result.name = base.stem().string();
+    result.atlas = atlas();
+    EncCellLayout layout;
+    std::optional<Tiles> tiles;
+    CatalogueMarkSpool marks(stagingDirectory, stop);
+    CoverageSpool coverage(stagingDirectory, stop);
+    MappingStats stats{};
+    float compilationScale = 0;
+    std::uint32_t layoutGroup = 0;
+    const EncSceneConsumer consumer{
+        .begin = [&](EncOrigin origin, double metresPerMm, unsigned usageBand) {
+            result.usageBand = usageBand;
+            compilationScale = static_cast<float>(metresPerMm * 1000);
+            result.compilationScale = static_cast<std::uint32_t>(
+                std::clamp(static_cast<double>(compilationScale), 1.0, 1'000'000'000.0));
+            tiles.emplace(result, origin, stop, stagingDirectory, sink);
+        },
+        .triangles = [&](auto vertices) { impl_->geometry(*tiles, vertices); },
+        .beginLines = [&] {
+            marks.forEachBatch(compilationScale, settings.chart_one, [&](EncScene& batch) {
+                checkStop(stop);
+                if (!settings.chart_one) addFogLabels(batch);
+                auto anchors = reliefAnchors(batch);
+                std::vector<SymbolInstance> symbols;
+                std::vector<std::uint64_t> triangleSources;
+                const auto mapping = portray(batch, impl_->engine, symbols, settings, settings.chart_one, true,
+                                             &triangleSources);
+                stats.mapped_points += mapping.mapped_points;
+                stats.unsupported_points += mapping.unsupported_points;
+                stats.rule_errors += mapping.rule_errors;
+                stats.missing_symbols += mapping.missing_symbols;
+                stats.sounding_labels += mapping.sounding_labels;
+                for (std::size_t i = 0; i < triangleSources.size(); ++i) {
+                    marks.appendTriangle(triangleSources[i], std::span<const ChartVertex, 3>(batch.triangles.data() + i * 3, 3));
+                }
+                batch.triangles.clear();
+                std::uint32_t maximumGroup = 0;
+                for (auto& symbol : symbols) {
+                    if (!symbol.layout_group) continue;
+                    maximumGroup = std::max(maximumGroup, symbol.layout_group);
+                    if (symbol.layout_group > std::numeric_limits<std::uint32_t>::max() - layoutGroup) {
+                        throw std::runtime_error("Too many ENC annotation groups");
+                    }
+                    symbol.layout_group += layoutGroup;
+                }
+                layoutGroup += maximumGroup;
+                impl_->symbols(symbols, anchors, result.compilationScale, portrayal,
+                               [&](const auto& symbol, auto relief) { marks.appendSymbol(symbol, relief); });
+            }, stop);
+            marks.replayTriangles([&](auto triangle) { impl_->geometry(*tiles, triangle); }, stop);
+        },
+        .lines = [&](auto vertices) {
+            for (std::size_t i = 0; i + 1 < vertices.size(); i += 2) tiles->line(vertices[i], vertices[i + 1]);
+        },
+        .point = [&](EncPoint point) { marks.append(std::move(point)); },
+        .sounding = [&](Sounding sounding) { marks.append(sounding); },
+        .coverage = [&](bool included, auto geometry) { coverage.add(included, geometry); },
+        .deferredPoint = [&](EncPoint point) { marks.append(std::move(point), true); },
+    };
+    const auto scene = read_enc_streamed(base, &layout, &patterns, settings, records, stagingDirectory, consumer, stop);
+    if (!tiles) throw std::runtime_error("The catalogue compiler did not establish an ENC projection");
+    result.rejected = scene.rejected;
+    const auto tint = impl_->engine.colors.color("NODTA");
+    coverage.replay(tiles->coverageBlockSize(), [&](auto context, const auto* shape) {
+        Coverage::triangulate(context, shape, *tiles, tint);
+    });
+    marks.replaySymbols([&](const auto& symbol, auto relief) { tiles->symbol(symbol, relief); }, stop);
+    tiles->publish(scene.bounds);
     std::osyncstream(std::clog) << result.name << ": S-101 mapped " << stats.mapped_points << " points and "
               << stats.sounding_labels << " soundings (" << stats.unsupported_points << " unsupported points, "
               << stats.rule_errors << " rule errors, " << stats.missing_symbols << " missing symbols)\n";

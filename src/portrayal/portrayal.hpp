@@ -90,6 +90,6 @@ private:
 
 MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
                      std::vector<SymbolInstance>& symbols, const PortrayalSettings& settings, bool chart1,
-                     bool runtimeLayers = false);
+                     bool runtimeLayers = false, std::vector<std::uint64_t>* triangleSources = nullptr);
 
 } // namespace chart

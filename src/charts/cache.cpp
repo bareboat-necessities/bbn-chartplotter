@@ -543,7 +543,7 @@ public:
     }
 
     Chart finish(bool hasCoverageTiles) {
-        if (options_.region && chart.tiles.size() != tileCount_) {
+        if (!options_.metadataOnly && options_.region && chart.tiles.size() != tileCount_) {
             chart.meshPage = ChartMeshPage{*options_.region, hasCoverageTiles};
         }
         if (resources_) chart.managedMemory = std::make_shared<ResourceReservation>(std::move(resident_));
@@ -602,12 +602,13 @@ Chart readPaged(std::istream& input, const ResourceManager* resources, std::stop
         }
         selected.reserve(count);
     };
-    if (!options.region) reserveDirectory(header.tileCount);
+    if (!options.region && !options.metadataOnly) reserveDirectory(header.tileCount);
 
     std::size_t offset = directoryBytes;
     std::size_t remainingPayload = maxCacheBytes - sizeof(ChartHeader) - header.nameBytes;
     std::size_t remainingFrames = maxCacheBytes;
     std::size_t largestPayload = 0;
+    std::size_t triangles = 0;
     bool hasCoverageTiles = false;
     for (std::uint32_t i = 0; i < header.tileCount; ++i) {
         checkCacheCancellation(stop);
@@ -620,7 +621,8 @@ Chart readPaged(std::istream& input, const ResourceManager* resources, std::stop
         remainingPayload -= payload + sizeof(TileHeader);
         remainingFrames -= entry.frame.frameBytes;
         hasCoverageTiles |= entry.tile.order == coverageTileOrder;
-        if (!options.region || intersectsPage(*options.region, entry.tile.bounds)) {
+        triangles += entry.tile.vertexCount / 3;
+        if (!options.metadataOnly && (!options.region || intersectsPage(*options.region, entry.tile.bounds))) {
             if (selected.size() == selected.capacity()) {
                 reserveDirectory(std::min<std::size_t>(header.tileCount, std::max<std::size_t>(1, selected.capacity() * 2)));
             }
@@ -633,6 +635,10 @@ Chart readPaged(std::istream& input, const ResourceManager* resources, std::stop
     if (!input.read(reinterpret_cast<char*>(&trailer), sizeof(trailer)) ||
         trailer != checksum.value() || offset != static_cast<std::uint64_t>(fileEnd)) fail();
 
+    if (options.metadataOnly) {
+        reader.chart.geometryCounts = ChartGeometryCounts{header.tileCount, triangles};
+        return reader.finish(hasCoverageTiles);
+    }
     reader.reserveTiles(selected.size());
     auto working = reserveDecoder(resources, largestPayload, stop);
     const Decoder decoder(selected.empty() ? nullptr : ZSTD_createDStream(), ZSTD_freeDStream);
@@ -674,64 +680,134 @@ Chart readCache(const fs::path& path, const ResourceManager* resources, std::sto
     return readPaged(input, resources, stop, options);
 }
 
-void writeCache(const fs::path& path, const Chart& chart, std::stop_token stop) {
-    checkCacheCancellation(stop);
-    if (chart.meshPage) throw std::invalid_argument("Cannot persist an incomplete ENC mesh page as a chart");
-    if (chart.name.size() > maxNameBytes || chart.tiles.size() > maxTiles) {
-        throw std::runtime_error("ENC render cache metadata exceeds size limits");
-    }
-    const ChartHeader header{chart.bounds, chart.compilationScale, chart.usageBand,
-                             static_cast<std::uint32_t>(chart.name.size()),
-                             static_cast<std::uint32_t>(chart.tiles.size()), chart.rejected};
-    if (!validHeader(header)) throw std::runtime_error("Cannot cache invalid or empty ENC geometry");
-
-    StagedFile staged(path);
-    std::ofstream output(staged.path(), std::ios::binary);
-    output.exceptions(std::ios::failbit | std::ios::badbit);
-    output.seekp(static_cast<std::streamoff>(directorySize(header)));
-    std::vector<PageEntry> directory;
-    directory.reserve(chart.tiles.size());
-    std::size_t remainingPayload = maxCacheBytes - sizeof(ChartHeader) - header.nameBytes;
-    std::size_t remainingFrames = maxCacheBytes;
-    const auto write = [&](std::span<const std::uint8_t> bytes) {
-        output.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-    };
-    for (const auto& geometry : chart.tiles) {
+struct ChartCacheWriter::Impl {
+    Impl(const fs::path& path, std::stop_token token, const ResourceManager* resources)
+        : destination(path), stop(token), directoryFile(path), frameFile(path),
+          directory(directoryFile.path(), std::ios::binary), frames(frameFile.path(), std::ios::binary) {
         checkCacheCancellation(stop);
+        directory.exceptions(std::ios::failbit | std::ios::badbit);
+        frames.exceptions(std::ios::failbit | std::ios::badbit);
+        if (resources) {
+            auto charge = resources->tryReserve(ResourceKind::disk, 0);
+            if (!charge) throw ResourcePressure("ENC mesh staging disk space");
+            disk = std::move(*charge);
+        }
+    }
+
+    static void write(std::ostream& output, std::span<const std::uint8_t> bytes) {
+        output.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    }
+
+    void copy(const fs::path& file, std::size_t size, std::ostream& output, Xxh64* checksum = nullptr) const {
+        std::ifstream input(file, std::ios::binary);
+        input.exceptions(std::ios::failbit | std::ios::badbit);
+        std::array<std::uint8_t, 64 * 1024> buffer;
+        while (size) {
+            checkCacheCancellation(stop);
+            const auto count = std::min(buffer.size(), size);
+            input.read(reinterpret_cast<char*>(buffer.data()), count);
+            write(output, std::span(buffer).first(count));
+            if (checksum) checksum->add(buffer.data(), count);
+            size -= count;
+        }
+    }
+
+    void append(const Tile& geometry) {
+        checkCacheCancellation(stop);
+        if (!frames.is_open()) throw std::logic_error("Cannot append to a finished ENC mesh");
+        if (tileCount == maxTiles) throw std::runtime_error("ENC render cache has too many tiles");
         validateTileForWrite(geometry);
         Payload payload;
         const auto tile = encodeTile(payload, geometry, stop);
         const auto data = payload.bytes();
         const auto recordBytes = data.size() + sizeof(tile);
-        if (recordBytes > remainingPayload) throw std::runtime_error("ENC render cache exceeds 512 MiB per cell");
-        remainingPayload -= recordBytes;
+        if (recordBytes > maxCacheBytes - payloadBytes) {
+            throw std::runtime_error("ENC render cache exceeds 512 MiB per cell");
+        }
         const auto frame = zstdCompress(data);
-        if (frame.size() > remainingFrames) throw std::runtime_error("Compressed ENC cache exceeds 512 MiB per cell");
-        remainingFrames -= frame.size();
-        const auto& entry = directory.emplace_back(PageEntry{tile, {data.size(), frame.size()}});
+        if (frame.size() > maxCacheBytes - frameBytes) {
+            throw std::runtime_error("Compressed ENC cache exceeds 512 MiB per cell");
+        }
+        const PageEntry entry{tile, {data.size(), frame.size()}};
+        if (!disk.tryGrow(sizeof(entry) + frame.size() + sizeof(std::uint64_t))) {
+            throw ResourcePressure("ENC mesh staging disk space");
+        }
         Xxh64 checksum;
         checksum.add(&entry, sizeof(entry));
         checksum.add(frame.data(), frame.size());
-        write(frame);
-        write(asBytes(checksum.value()));
+        write(directory, asBytes(entry));
+        write(frames, frame);
+        write(frames, asBytes(checksum.value()));
+        payloadBytes += recordBytes;
+        frameBytes += frame.size();
+        ++tileCount;
     }
-    // Durable generation publication synchronizes this artifact and its
-    // directory before making the manifest active.
-    checkCacheCancellation(stop);
-    output.seekp(0);
-    Xxh64 checksum;
-    const auto writeDirectory = [&](std::span<const std::uint8_t> bytes) {
-        write(bytes);
-        checksum.add(bytes.data(), bytes.size());
-    };
-    writeDirectory(asBytes(pageMagic));
-    writeDirectory(asBytes(header));
-    writeDirectory({reinterpret_cast<const std::uint8_t*>(chart.name.data()), chart.name.size()});
-    writeDirectory({reinterpret_cast<const std::uint8_t*>(directory.data()), directory.size() * sizeof(PageEntry)});
-    write(asBytes(checksum.value()));
-    output.close();
-    checkCacheCancellation(stop);
-    staged.publish();
+
+    void finish(const Chart& chart) {
+        checkCacheCancellation(stop);
+        if (chart.meshPage) throw std::invalid_argument("Cannot persist an incomplete ENC mesh page as a chart");
+        if (chart.name.size() > maxNameBytes) throw std::runtime_error("ENC render cache metadata exceeds size limits");
+        const ChartHeader header{chart.bounds, chart.compilationScale, chart.usageBand,
+                                 static_cast<std::uint32_t>(chart.name.size()), tileCount, chart.rejected};
+        if (!validHeader(header)) throw std::runtime_error("Cannot cache invalid or empty ENC geometry");
+        if (payloadBytes > maxCacheBytes - sizeof(header) - header.nameBytes) {
+            throw std::runtime_error("ENC render cache exceeds 512 MiB per cell");
+        }
+        const auto frameFileBytes = frameBytes + static_cast<std::size_t>(tileCount) * sizeof(std::uint64_t);
+        if (!disk.tryGrow(directorySize(header) + frameFileBytes)) {
+            throw ResourcePressure("ENC mesh publication disk space");
+        }
+        directory.close();
+        frames.close();
+
+        StagedFile staged(destination);
+        std::ofstream output(staged.path(), std::ios::binary);
+        output.exceptions(std::ios::failbit | std::ios::badbit);
+        Xxh64 checksum;
+        const auto writeDirectory = [&](std::span<const std::uint8_t> bytes) {
+            write(output, bytes);
+            checksum.add(bytes.data(), bytes.size());
+        };
+        writeDirectory(asBytes(pageMagic));
+        writeDirectory(asBytes(header));
+        writeDirectory({reinterpret_cast<const std::uint8_t*>(chart.name.data()), chart.name.size()});
+        copy(directoryFile.path(), static_cast<std::size_t>(tileCount) * sizeof(PageEntry), output, &checksum);
+        write(output, asBytes(checksum.value()));
+        copy(frameFile.path(), frameFileBytes, output);
+        output.close();
+        // The generation publisher synchronizes this artifact before activating it.
+        checkCacheCancellation(stop);
+        staged.publish();
+    }
+
+    fs::path destination;
+    std::stop_token stop;
+    ResourceReservation disk;
+    StagedFile directoryFile, frameFile;
+    std::ofstream directory, frames;
+    std::size_t payloadBytes{};
+    std::size_t frameBytes{};
+    std::uint32_t tileCount{};
+};
+
+ChartCacheWriter::ChartCacheWriter(const fs::path& path, std::stop_token stop, const ResourceManager* resources)
+    : impl_(std::make_unique<Impl>(path, stop, resources)) {}
+
+ChartCacheWriter::~ChartCacheWriter() = default;
+
+void ChartCacheWriter::append(const Tile& tile) {
+    impl_->append(tile);
+}
+
+void ChartCacheWriter::finish(const Chart& chart) {
+    impl_->finish(chart);
+}
+
+void writeCache(const fs::path& path, const Chart& chart, std::stop_token stop) {
+    if (chart.meshPage) throw std::invalid_argument("Cannot persist an incomplete ENC mesh page as a chart");
+    ChartCacheWriter writer(path, stop);
+    for (const auto& tile : chart.tiles) writer.append(tile);
+    writer.finish(chart);
 }
 
 std::optional<NoaaSession> readNoaaSession(const fs::path& cacheDirectory) {

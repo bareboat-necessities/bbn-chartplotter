@@ -3,6 +3,7 @@
 */
 
 #include "charts/feature_store.hpp"
+#include "enc/feature_model_codec.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "util/xxhash64.hpp"
 
@@ -375,169 +376,16 @@ std::string attributesJson(const std::vector<FeatureAttribute>& attributes) {
     return result;
 }
 
-// Model payloads use little-endian lengths, tagged attribute values and exact
-// IEEE floating point bits. The SQL search projection can round bounds and
-// omit non-geographic records independently of the retained source model.
-using Bytes = std::vector<std::uint8_t>;
-
-enum class AttributeTag : std::uint8_t {
-    absent = 0, integer = 1, number = 2, flag = 3, text = 4, integers = 5, numbers = 6, strings = 7,
-};
-
-class ModelWriter {
-public:
-    void byte(std::uint8_t value) { output_.push_back(value); }
-    void word(std::uint64_t value) {
-        for (unsigned shift = 0; shift < 64; shift += 8) byte(static_cast<std::uint8_t>(value >> shift));
-    }
-    void number(double value) { word(std::bit_cast<std::uint64_t>(value)); }
-    void integer(std::int64_t value) { word(std::bit_cast<std::uint64_t>(value)); }
-    void string(std::string_view value) {
-        word(value.size());
-        output_.insert(output_.end(), value.begin(), value.end());
-    }
-    template<class T, class Write>
-    void list(const std::vector<T>& values, Write write) {
-        word(values.size());
-        for (const auto& value : values) write(value);
-    }
-    void attributes(const std::vector<FeatureAttribute>& values) {
-        list(values, [&](const FeatureAttribute& item) {
-            string(item.code);
-            std::visit([&](const auto& value) { attribute(value); }, item.value);
-        });
-    }
-    Bytes take() && { return std::move(output_); }
-
-private:
-    void tag(AttributeTag value) { byte(static_cast<std::uint8_t>(value)); }
-    void attribute(std::monostate) { tag(AttributeTag::absent); }
-    void attribute(std::int64_t value) {
-        tag(AttributeTag::integer);
-        integer(value);
-    }
-    void attribute(double value) {
-        tag(AttributeTag::number);
-        number(value);
-    }
-    void attribute(bool value) {
-        tag(AttributeTag::flag);
-        byte(value);
-    }
-    void attribute(const std::string& value) {
-        tag(AttributeTag::text);
-        string(value);
-    }
-    void attribute(const std::vector<std::int64_t>& values) {
-        tag(AttributeTag::integers);
-        list(values, [&](std::int64_t value) { integer(value); });
-    }
-    void attribute(const std::vector<double>& values) {
-        tag(AttributeTag::numbers);
-        list(values, [&](double value) { number(value); });
-    }
-    void attribute(const std::vector<std::string>& values) {
-        tag(AttributeTag::strings);
-        list(values, [&](const std::string& value) { string(value); });
-    }
-
-    Bytes output_;
-};
-
-[[noreturn]] void invalidModel() {
-    throw std::runtime_error("Invalid chart dataset model in feature database");
-}
+using feature_model_codec::Bytes;
+using feature_model_codec::ModelReader;
+using feature_model_codec::ModelWriter;
+using feature_model_codec::decode;
+using feature_model_codec::encode;
+using feature_model_codec::invalidModel;
 
 RecordKind recordKind(sqlite3_int64 value) {
     if (value < 0 || value > static_cast<sqlite3_int64>(RecordKind::spatial)) invalidModel();
     return static_cast<RecordKind>(value);
-}
-
-class ModelReader {
-public:
-    explicit ModelReader(const Bytes& bytes) : input_(bytes) {}
-
-    std::uint8_t byte() { return take(1).front(); }
-    std::uint64_t word() {
-        std::uint64_t value{};
-        const auto bytes = take(8);
-        for (unsigned i = 0; i < bytes.size(); ++i) value |= static_cast<std::uint64_t>(bytes[i]) << (8 * i);
-        return value;
-    }
-    bool flag() {
-        const auto value = byte();
-        if (value > 1) invalidModel();
-        return value != 0;
-    }
-    double number() { return std::bit_cast<double>(word()); }
-    std::int64_t integer() { return std::bit_cast<std::int64_t>(word()); }
-    std::string string() {
-        const auto bytes = take(word());
-        return std::string(bytes.begin(), bytes.end());
-    }
-    template<class Read>
-    auto list(Read read) {
-        const auto count = word();
-        if (count > input_.size()) invalidModel();
-        std::vector<decltype(read())> values;
-        for (std::uint64_t i = 0; i < count; ++i) values.push_back(read());
-        return values;
-    }
-    std::vector<FeatureAttribute> attributes() {
-        return list([&] { return FeatureAttribute{string(), attribute()}; });
-    }
-    void finish() const { if (!input_.empty()) invalidModel(); }
-
-private:
-    std::span<const std::uint8_t> take(std::uint64_t size) {
-        if (size > input_.size()) invalidModel();
-        const auto chunk = input_.first(static_cast<std::size_t>(size));
-        input_ = input_.subspan(chunk.size());
-        return chunk;
-    }
-    AttributeValue attribute() {
-        switch (static_cast<AttributeTag>(byte())) {
-            case AttributeTag::absent: return std::monostate{};
-            case AttributeTag::integer: return integer();
-            case AttributeTag::number: return number();
-            case AttributeTag::flag: return flag();
-            case AttributeTag::text: return string();
-            case AttributeTag::integers: return list([&] { return integer(); });
-            case AttributeTag::numbers: return list([&] { return number(); });
-            case AttributeTag::strings: return list([&] { return string(); });
-            default: invalidModel();
-        }
-    }
-
-    std::span<const std::uint8_t> input_;
-};
-
-Bytes encode(const ChartFeature& feature) {
-    ModelWriter writer;
-    writer.attributes(feature.attributes);
-    writer.attributes(feature.sourceAttributes);
-    writer.byte(feature.bounds.has_value());
-    if (feature.bounds) {
-        writer.number(feature.bounds->minX);
-        writer.number(feature.bounds->minY);
-        writer.number(feature.bounds->maxX);
-        writer.number(feature.bounds->maxY);
-    }
-    writer.number(feature.scaleMinimum);
-    writer.number(feature.scaleMaximum);
-    return std::move(writer).take();
-}
-
-void decode(ChartFeature& feature, const Bytes& payload) {
-    ModelReader reader(payload);
-    feature.attributes = reader.attributes();
-    feature.sourceAttributes = reader.attributes();
-    if (reader.flag()) {
-        feature.bounds = FeatureBounds{reader.number(), reader.number(), reader.number(), reader.number()};
-    }
-    feature.scaleMinimum = reader.number();
-    feature.scaleMaximum = reader.number();
-    reader.finish();
 }
 
 std::string nameOf(const ChartFeature& feature) {
@@ -749,26 +597,42 @@ constexpr std::string_view linksSelect = R"sql(
     FROM dataset_link WHERE dataset_id = ?1
 )sql";
 
+template <class Consume>
+void replayRecords(sqlite3* db, const DatasetSnapshot& snapshot, std::size_t count,
+                   const Consume& consume, std::stop_token stop = {}) {
+    checkStop(stop);
+    const Statement records(db, std::string(recordSelect) + " ORDER BY r.ordinal");
+    records.bind(1, snapshot.id());
+    const Statement links(db, std::string(linksSelect) + " ORDER BY record_ordinal, ordinal");
+    links.bind(1, snapshot.id());
+    bool hasLink = links.row();
+    std::size_t ordinal = 0;
+    while (records.row()) {
+        checkStop(stop);
+        if (ordinal >= count || records.integer(0) != static_cast<sqlite3_int64>(ordinal)) invalidModel();
+        const auto recordOrdinal = records.integer(0);
+        auto record = readRecord(records);
+        while (hasLink && links.integer(0) == recordOrdinal) {
+            checkStop(stop);
+            if (links.integer(1) != static_cast<sqlite3_int64>(record.links.size())) invalidModel();
+            record.links.push_back(readLink(links));
+            hasLink = links.row();
+        }
+        if (hasLink && links.integer(0) < recordOrdinal) invalidModel();
+        consume(std::move(record));
+        ++ordinal;
+    }
+    checkStop(stop);
+    if (ordinal != count || hasLink) invalidModel();
+}
+
 std::optional<ChartDataset> loadDataset(sqlite3* db, const DatasetSnapshot& snapshot) {
     const auto count = snapshot.recordCount();
     if (!count) return std::nullopt;
     ChartDataset dataset{snapshot.metadata(), {}};
-    const Statement records(db, std::string(recordSelect) + " ORDER BY r.ordinal");
-    records.bind(1, snapshot.id());
-    while (records.row()) {
-        if (records.integer(0) != static_cast<sqlite3_int64>(dataset.features.size())) invalidModel();
-        dataset.features.push_back(readRecord(records));
-    }
-    if (*count != dataset.features.size()) invalidModel();
-    const Statement links(db, std::string(linksSelect) + " ORDER BY record_ordinal, ordinal");
-    links.bind(1, snapshot.id());
-    while (links.row()) {
-        const auto ordinal = links.integer(0);
-        if (ordinal < 0 || static_cast<std::uint64_t>(ordinal) >= dataset.features.size()) invalidModel();
-        auto& recordLinks = dataset.features[static_cast<std::size_t>(ordinal)].links;
-        if (links.integer(1) != static_cast<sqlite3_int64>(recordLinks.size())) invalidModel();
-        recordLinks.push_back(readLink(links));
-    }
+    replayRecords(db, snapshot, *count, [&](ChartFeature&& record) {
+        dataset.features.push_back(std::move(record));
+    });
     return dataset;
 }
 
@@ -905,6 +769,7 @@ struct FeatureStore::Impl {
         return ++next;
     }();
     std::shared_ptr<ResourceManager> resources;
+    std::size_t pageCacheKiB;
     ResourceReservation pageCache, inventoryCache;
     std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database{nullptr, sqlite3_close};
     mutable std::mutex mutex;
@@ -912,7 +777,8 @@ struct FeatureStore::Impl {
     std::filesystem::path inventoryPath;
     bool attached{};
 
-    Impl(const std::filesystem::path& path, Mode mode, const Options& options) : resources(options.resources) {
+    Impl(const std::filesystem::path& path, Mode mode, const Options& options)
+        : resources(options.resources), pageCacheKiB(options.pageCacheKiB) {
         if (options.pageCacheKiB == 0 || options.pageCacheKiB > std::numeric_limits<int>::max() ||
             options.pageCacheKiB > std::numeric_limits<std::size_t>::max() / 1024) {
             throw std::invalid_argument("SQLite page cache must be a positive number of KiB");
@@ -1006,7 +872,7 @@ bool FeatureStore::containsManaged(const DatasetVersionRef& version) const {
 
 void FeatureStore::replace(std::string_view source, std::string_view member, std::string_view fingerprint,
                            const ChartDataset& dataset, std::stop_token stop) {
-    write({std::string(source), std::string(member), std::string(fingerprint)}, dataset, false, stop);
+    write({std::string(source), std::string(member), std::string(fingerprint)}, chartRecords(dataset), false, stop);
 }
 
 void FeatureStore::bindInventory(const std::filesystem::path& inventory) {
@@ -1036,10 +902,14 @@ void FeatureStore::bindInventory(const std::filesystem::path& inventory) {
 }
 
 void FeatureStore::stage(const DatasetVersionRef& version, const ChartDataset& dataset, std::stop_token stop) {
-    write(version, dataset, true, stop);
+    stage(version, chartRecords(dataset), stop);
 }
 
-void FeatureStore::write(const DatasetVersionRef& version, const ChartDataset& dataset, bool managed,
+void FeatureStore::stage(const DatasetVersionRef& version, const ChartRecordSource& source, std::stop_token stop) {
+    write(version, source, true, stop);
+}
+
+void FeatureStore::write(const DatasetVersionRef& version, const ChartRecordSource& records, bool managed,
                          std::stop_token stop) {
     checkStop(stop);
     const std::lock_guard lock(impl_->mutex);
@@ -1087,7 +957,7 @@ void FeatureStore::write(const DatasetVersionRef& version, const ChartDataset& d
             usage_band, source_attributes, managed)
         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
     )sql");
-    const auto& meta = dataset.metadata;
+    const auto& meta = records.metadata;
     insertDataset.bind(1, source);
     insertDataset.bind(2, member);
     insertDataset.bind(3, fingerprint);
@@ -1109,10 +979,9 @@ void FeatureStore::write(const DatasetVersionRef& version, const ChartDataset& d
     const auto datasetId = sqlite3_last_insert_rowid(db);
     ModelWriter metadata;
     metadata.attributes(meta.sourceAttributes);
-    const Statement insertModel(db, "INSERT INTO dataset_model VALUES (?1, ?2, ?3)");
+    const Statement insertModel(db, "INSERT INTO dataset_model VALUES (?1, ?2, 0)");
     insertModel.bind(1, datasetId);
     insertModel.bind(2, std::move(metadata).take());
-    insertModel.bind(3, static_cast<sqlite3_int64>(dataset.features.size()));
     insertModel.run();
     const Statement insertRecord(db, R"sql(
         INSERT INTO dataset_record (dataset_id, ordinal, record_kind, source_id, source_type, type, conversion,
@@ -1169,11 +1038,12 @@ void FeatureStore::write(const DatasetVersionRef& version, const ChartDataset& d
         insertText.run();
         return id;
     };
-    for (std::size_t ordinal = 0; ordinal < dataset.features.size(); ++ordinal) {
+    sqlite3_int64 ordinal = 0;
+    records.replay([&](const ChartFeature& record) {
         checkStop(stop);
-        const auto& record = dataset.features[ordinal];
+        if (ordinal == std::numeric_limits<sqlite3_int64>::max()) invalidModel();
         insertRecord.bind(1, datasetId);
-        insertRecord.bind(2, static_cast<sqlite3_int64>(ordinal));
+        insertRecord.bind(2, ordinal);
         insertRecord.bind(3, static_cast<sqlite3_int64>(record.kind));
         insertRecord.bind(4, record.sourceId);
         insertRecord.bind(5, record.sourceType);
@@ -1191,7 +1061,7 @@ void FeatureStore::write(const DatasetVersionRef& version, const ChartDataset& d
             checkStop(stop);
             const auto& link = record.links[linkOrdinal];
             insertLink.bind(1, datasetId);
-            insertLink.bind(2, static_cast<sqlite3_int64>(ordinal));
+            insertLink.bind(2, ordinal);
             insertLink.bind(3, static_cast<sqlite3_int64>(linkOrdinal));
             insertLink.bind(4, static_cast<sqlite3_int64>(link.kind));
             insertLink.bind(5, link.targetLayer);
@@ -1200,8 +1070,13 @@ void FeatureStore::write(const DatasetVersionRef& version, const ChartDataset& d
             insertLink.bind(8, link.role);
             insertLink.run();
         }
-    }
+        ++ordinal;
+    });
     checkStop(stop);
+    const Statement count(db, "UPDATE dataset_model SET record_count=?2 WHERE dataset_id=?1");
+    count.bind(1, datasetId);
+    count.bind(2, ordinal);
+    count.run();
     transaction.commit();
 }
 
@@ -1305,6 +1180,30 @@ std::optional<ChartDataset> FeatureStore::dataset(const DatasetVersionRef& versi
     const auto db = impl_->database.get();
     return loadDataset(db, DatasetSnapshot(db, impl_->supportsModel(), version.source, version.member,
                                            version.fingerprint));
+}
+
+std::optional<ChartRecordSource> FeatureStore::records(const DatasetVersionRef& version, std::stop_token stop) const {
+    checkStop(stop);
+    const std::lock_guard lock(impl_->mutex);
+    const auto db = impl_->database.get();
+    const DatasetSnapshot snapshot(db, impl_->supportsModel(), version.source, version.member, version.fingerprint);
+    if (!snapshot.recordCount()) return std::nullopt;
+    const auto* filename = sqlite3_db_filename(db, "main");
+    if (!filename || !*filename) throw std::logic_error("Record replay requires a file-backed feature store");
+    const Options options{impl_->pageCacheKiB, impl_->resources};
+    return ChartRecordSource{snapshot.metadata(),
+        [version, stop, path = std::filesystem::path(filename), options](const ChartRecordConsumer& consume) {
+            checkStop(stop);
+            // Run long record scans on their own bounded read connection. Consumers
+            // may stage another generation in the source store during replay.
+            const FeatureStore reader(path, Mode::readOnly, options);
+            const auto db = reader.impl_->database.get();
+            const DatasetSnapshot snapshot(db, reader.impl_->supportsModel(), version.source, version.member,
+                                           version.fingerprint);
+            const auto count = snapshot.recordCount();
+            if (!count) throw std::runtime_error("Chart feature records were retired before replay");
+            replayRecords(db, snapshot, *count, consume, stop);
+        }};
 }
 
 std::optional<ChartFeature> FeatureStore::record(const DatasetVersionRef& version, const ChartRecordKey& key) const {

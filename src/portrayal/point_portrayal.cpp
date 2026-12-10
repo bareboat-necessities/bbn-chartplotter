@@ -1648,6 +1648,7 @@ struct SymbolOutput {
     std::vector<LabelFootprint> labels;
     std::uint32_t next_group{};
     std::uint32_t source_record{};
+    std::uint64_t sourceOrder{};
 
     bool emit(std::string_view name, float world_x, float world_y, const Placement& placement,
               bool count_missing = true) {
@@ -1664,13 +1665,16 @@ struct SymbolOutput {
         const auto dy = -placement.y * portrayal_pixels_per_mm;
         // The Vulkan shader rotates the quad about its feature position. Convert the
         // portrayal-space offset back into that quad's local coordinate system.
-        layers[static_cast<std::size_t>(placement.priority)].push_back({
+        auto& layer = layers[static_cast<std::size_t>(placement.priority)];
+        auto& instance = layer.emplace_back(
             world_x, world_y, entry.width * placement.scale, entry.height * placement.scale,
             entry.anchor_x * placement.scale - (cos_angle * dx + sin_angle * dy),
             entry.anchor_y * placement.scale - (cos_angle * dy - sin_angle * dx),
             entry.u0, entry.v0, entry.u1, entry.v1, angle, placement.max_scale,
-            placement.world_units_per_pixel});
-        layers[static_cast<std::size_t>(placement.priority)].back().source_record = source_record;
+            placement.world_units_per_pixel);
+        instance.source_record = source_record;
+        instance.sourceOrder = sourceOrder;
+        instance.portrayalPriority = static_cast<std::uint8_t>(placement.priority);
         return true;
     }
 
@@ -2539,11 +2543,12 @@ PointNames point_names(std::span<const EncPoint> points) {
 
 MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
                      std::vector<SymbolInstance>& symbols, const PortrayalSettings& settings, bool chart1,
-                     bool runtimeLayers) {
+                     bool runtimeLayers, std::vector<std::uint64_t>* triangleSources) {
     const auto lease = RulesPool::acquire(prepared_for(atlas), settings);
     auto& rules = *lease;
     SymbolOutput output{atlas, {}, {}, {}};
-    const TopmarkAssociations topmarks(scene.points);
+    std::optional<TopmarkAssociations> topmarks;
+    if (!triangleSources) topmarks.emplace(scene.points);
     const auto light_sectors = sector_groups(scene.points);
     const auto names = chart1 ? PointNames{} : point_names(scene.points);
     const auto emit_name = [&](const EncPoint& point, float max_scale, PointNames::const_iterator named_point) {
@@ -2568,6 +2573,7 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
 
     for (const auto& sounding : scene.soundings) {
         output.source_record = sounding.source_record;
+        output.sourceOrder = sounding.sourceOrder;
         for (const auto unit : {SoundingUnit::metres, SoundingUnit::feet, SoundingUnit::fathoms}) {
             if (unit != SoundingUnit::metres && !runtimeLayers) break;
             auto& layer = output.layers[sounding_layer];
@@ -2595,8 +2601,13 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
         std::string text;
     };
     std::vector<SignalCaption> paper_signals;
+    const auto trackTriangles = [&] {
+        if (triangleSources) triangleSources->resize(scene.triangles.size() / 3, output.sourceOrder);
+    };
     for (const auto& point : scene.points) {
+        trackTriangles();
         output.source_record = point.source_record;
+        output.sourceOrder = point.sourceOrder;
         rules.set_safety_contour(point.safety_contour >= 0 ? point.safety_contour : settings.safety_contour);
         if (point.motif) {
             output.emit_motif(point);
@@ -2622,12 +2633,13 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
             ++output.stats.unsupported_points;
             continue;
         }
-        if (topmarks.attached(point)) {
+        if (topmarks ? topmarks->attached(point) : point.attachedTopmark) {
             continue;
         }
-        const auto* attachedTopmark = topmarks.mark(point);
-        std::optional<int> topmark;
+        const auto* attachedTopmark = topmarks ? topmarks->mark(point) : nullptr;
+        auto topmark = point.resolvedTopmark;
         if (attachedTopmark) topmark.emplace(number<int>(get(*attachedTopmark, "TOPSHP")).value_or(0));
+        const auto topmarkRecord = attachedTopmark ? attachedTopmark->source_record : point.resolvedTopmarkRecord;
         const bool light = point.acronym == "LIGHTS";
         std::span<const EncPoint* const> additional_sectors;
         if (light) {
@@ -2662,8 +2674,8 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
         const auto mark_kind = safety_mark(point.acronym) ? LayoutKind::aid : LayoutKind::symbol;
         const auto emit = [&](std::string_view list) {
             instructions(list, placement, max_scale, [&](auto symbol, const auto& options) {
-                if (attachedTopmark && symbol.starts_with("TOPMAR")) {
-                    output.source_record = attachedTopmark->source_record;
+                if (topmark && symbol.starts_with("TOPMAR")) {
+                    output.source_record = topmarkRecord;
                 }
                 const bool drawn = output.emit(symbol, point.x, point.y, options);
                 output.source_record = point.source_record;
@@ -2761,6 +2773,7 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
         }
         if (!signal_caption.empty()) paper_signals.push_back({&point, max_scale, std::move(signal_caption)});
     }
+    trackTriangles();
 
     // Treat co-located equipment captions as one decluttering footprint so
     // each encoded horn, whistle or Racon remains visible in the printed stack.
@@ -2774,6 +2787,7 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
                             2 * label_gap / portrayal_pixels_per_mm;
     for (auto signal = paper_signals.begin(); signal != paper_signals.end();) {
         const auto position = position_key(*signal->point);
+        output.sourceOrder = signal->point->sourceOrder;
         float y = -5;
         while (signal != paper_signals.end() && position_key(*signal->point) == position) {
             const auto key = signal_key(*signal);

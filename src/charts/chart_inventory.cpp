@@ -6,9 +6,15 @@
 #include "charts/charts.hpp"
 #include "downloader/enc_archive.hpp"
 #include "enc/feature_model_gdal.hpp"
+#include "enc/s57_slices.hpp"
+#include "scheduler/resource_manager.hpp"
+#include "util/gdal_registration.hpp"
+
+#include <cpl_vsi.h>
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <set>
 #include <stdexcept>
 
@@ -63,18 +69,18 @@ void appendCoverage(std::vector<Bounds>& result, const OGRGeometry& geometry) {
     appendCoverage(result, span(bounds.wrapped) < span(bounds.ordinary) ? bounds.wrapped : bounds.ordinary);
 }
 
-ChartInventoryCell probe(const fs::path& base, std::stop_token stop) {
-    checkStop(stop);
-    const auto standard = isS101Cell(base) ? EncStandard::s101 : EncStandard::s57;
-    const auto dataset = openChartDataset(base, standard);
-    const auto metadata = readChartMetadata(*dataset, base, standard);
+ChartInventoryCell inventoryCell(const DatasetMetadata& metadata) {
     ChartInventoryCell cell;
     cell.cell = metadata.cell;
     cell.edition = metadata.edition;
     cell.update = metadata.update;
     cell.compilationScale = metadata.compilationScale;
     cell.usageBand = metadata.usageBand;
-    if (auto* coverage = dataset->GetLayerByName(standard == EncStandard::s57 ? "M_COVR" : "DataCoverage")) {
+    return cell;
+}
+
+void readCoverage(GDALDataset& dataset, EncStandard standard, ChartInventoryCell& cell, std::stop_token stop) {
+    if (auto* coverage = dataset.GetLayerByName(standard == EncStandard::s57 ? "M_COVR" : "DataCoverage")) {
         for (PortrayalRecord feature(coverage->GetNextFeature(), OGRFeature::DestroyFeature); feature;
              feature.reset(coverage->GetNextFeature())) {
             checkStop(stop);
@@ -92,21 +98,99 @@ ChartInventoryCell probe(const fs::path& base, std::stop_token stop) {
             }
         }
     }
+}
+
+void extendCoverage(GDALDataset& dataset, Bounds& extent, std::stop_token stop) {
+    // Some local cells omit data-coverage features. Use their feature extent.
+    for (int index = 0; index < dataset.GetLayerCount(); ++index) {
+        checkStop(stop);
+        auto* layer = dataset.GetLayer(index);
+        OGREnvelope bounds;
+        if (layer && layer->GetGeomType() != wkbNone && layer->GetExtent(&bounds) == OGRERR_NONE) {
+            extent.merge({bounds.MinX, bounds.MinY, bounds.MaxX, bounds.MaxY});
+        }
+    }
+}
+
+ChartInventoryCell probeStock(const fs::path& base, EncStandard standard, std::stop_token stop) {
+    const auto dataset = openChartDataset(base, standard);
+    auto cell = inventoryCell(readChartMetadata(*dataset, base, standard));
+    readCoverage(*dataset, standard, cell, stop);
     if (cell.coverage.empty()) {
         Bounds extent;
-        // Some local cells omit data-coverage features. Use their feature extent.
-        for (int index = 0; index < dataset->GetLayerCount(); ++index) {
-            checkStop(stop);
-            auto* layer = dataset->GetLayer(index);
-            OGREnvelope bounds;
-            if (layer && layer->GetGeomType() != wkbNone && layer->GetExtent(&bounds) == OGRERR_NONE) {
-                extent.merge({bounds.MinX, bounds.MinY, bounds.MaxX, bounds.MaxY});
-            }
-        }
+        extendCoverage(*dataset, extent, stop);
         appendCoverage(cell.coverage, extent);
     }
     if (cell.coverage.empty()) throw std::runtime_error("No geographic coverage in " + base.string());
     return cell;
+}
+
+constexpr std::size_t mebibyte = 1024 * 1024;
+
+std::optional<std::size_t> stockS57Cost(const fs::path& base, std::size_t budget, std::stop_token stop) {
+    // Use the whole-cell reader only where the base and its updates fit the
+    // preparation estimate, including the raw record index GDAL retains.
+    constexpr std::size_t fixedBytes = 4 * mebibyte;
+    constexpr std::size_t sourceMultiplier = 8;
+    if (budget < fixedBytes) return {};
+    auto estimate = fixedBytes;
+    for (unsigned update = 0; update < 1000; ++update) {
+        checkStop(stop);
+        auto path = base;
+        auto sequence = std::to_string(update);
+        path.replace_extension("." + std::string(3 - sequence.size(), '0') + sequence);
+        VSIStatBufL info;
+        if (VSIStatL(path.c_str(), &info) != 0 || !VSI_ISREG(info.st_mode)) {
+            if (!update) return {};
+            break;
+        }
+        if (info.st_size <= 0 || static_cast<std::uint64_t>(info.st_size) > (budget - estimate) / sourceMultiplier) {
+            return {};
+        }
+        estimate += static_cast<std::size_t>(info.st_size) * sourceMultiplier;
+    }
+    return estimate;
+}
+
+ChartInventoryCell probe(const fs::path& base, const fs::path& cacheDirectory, std::stop_token stop,
+                         const ResourceManager* resources) {
+    checkStop(stop);
+    if (isS101Cell(base)) return probeStock(base, EncStandard::s101, stop);
+    constexpr std::size_t defaultBudget = 24 * mebibyte;
+    auto budget = defaultBudget;
+    if (resources) {
+        const auto available = resources->snapshot().budget;
+        budget = std::min(available.temporaryBytes, available.cpuBytes);
+        if (available.sharedBytes) budget = std::min(budget, available.sharedBytes);
+    }
+    const auto stock = stockS57Cost(base, budget, stop);
+    std::optional<ResourceReservation> reservation;
+    if (resources) {
+        reservation = resources->reserve(ResourceKind::preparation, stock.value_or(budget), stop,
+                                         currentJobPriority(), std::chrono::milliseconds(350));
+        checkStop(stop);
+        if (!reservation) throw ResourcePressure("Cannot reserve S-57 inventory preparation memory");
+    }
+    if (stock) return probeStock(base, EncStandard::s57, stop);
+
+    constexpr std::size_t indexBytes = 2 * mebibyte;
+    if (budget <= indexBytes) throw ResourcePressure("S-57 inventory preparation budget is too small");
+    registerGdalDrivers();
+    const auto workspace = cacheDirectory.empty() ? fs::temp_directory_path() : cacheDirectory;
+    std::optional<ChartInventoryCell> result;
+    Bounds extent;
+    visitS57InventorySlices(base, workspace, budget - indexBytes, stop,
+                            [&](const fs::path& slice, S57InventoryPass pass) {
+        const auto dataset = openChartDataset(slice, EncStandard::s57);
+        if (!result) result.emplace(inventoryCell(readChartMetadata(*dataset, base, EncStandard::s57)));
+        if (pass == S57InventoryPass::coverage) readCoverage(*dataset, EncStandard::s57, *result, stop);
+        else extendCoverage(*dataset, extent, stop);
+        return !result->coverage.empty();
+    });
+    if (!result) throw std::runtime_error("No chart inventory metadata in " + base.string());
+    if (result->coverage.empty()) appendCoverage(result->coverage, extent);
+    if (result->coverage.empty()) throw std::runtime_error("No geographic coverage in " + base.string());
+    return std::move(*result);
 }
 
 } // namespace
@@ -149,7 +233,7 @@ std::vector<fs::path> listLocalChartInputs(const fs::path& input, std::stop_toke
 }
 
 ChartInventory discoverLocalChartInventory(std::span<const fs::path> inputs, const fs::path& cacheDirectory,
-                                           std::stop_token stop) {
+                                           std::stop_token stop, const ResourceManager* resources) {
     ChartInventory result;
     const auto attempt = [&](const auto& work) {
         checkStop(stop);
@@ -174,7 +258,7 @@ ChartInventory discoverLocalChartInventory(std::span<const fs::path> inputs, con
             const auto root = fs::path("/vsizip/{" + source.string() + '}');
             for (std::size_t index = 0; index < bases.size(); ++index) {
                 attempt([&] {
-                    auto cell = probe(bases[index], stop);
+                    auto cell = probe(bases[index], cacheDirectory, stop, resources);
                     cell.source = source;
                     cell.fingerprint = fingerprint;
                     if (archive) {

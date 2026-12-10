@@ -17,11 +17,13 @@
 #include <gdal_priv.h>
 #include <geos_c.h>
 #include <ogrsf_frmts.h>
+#include <sqlite3.h>
 
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -134,7 +136,8 @@ float feature_scale_limit(const OGRFeature& feature) {
 
 bool empty_number(const OGRFeature& feature, int index) {
     const auto type = feature.GetFieldDefnRef(index)->GetType();
-    return (type == OFTInteger || type == OFTReal) && feature.GetFieldAsDouble(index) == s57_empty_number;
+    return (type == OFTInteger || type == OFTInteger64 || type == OFTReal) &&
+        feature.GetFieldAsDouble(index) == s57_empty_number;
 }
 
 std::string legacy_text(const OGRFeature& row, int index) {
@@ -692,33 +695,46 @@ NodeQualities index_node_qualities(GDALDataset& dataset) {
     return qualities;
 }
 
-std::uint8_t linked_node_quality(const OGRFeature& feature, const NodeQualities& qualities) {
-    if (qualities.empty()) return 0;
+std::uint8_t linked_node_quality(const OGRFeature& feature, const NodeQualities& qualities,
+                                 const EncTopology* topology) {
+    if (!topology && qualities.empty()) return 0;
+    const auto id = feature.GetFieldIndex("NAME_RCID");
+    const auto kind = feature.GetFieldIndex("NAME_RCNM");
+    if (id < 0 || kind < 0) return 0;
     int count{};
     int names_count{};
-    const auto* record_ids = feature.GetFieldAsIntegerList(feature.GetFieldIndex("NAME_RCID"), &count);
-    const auto* record_names = feature.GetFieldAsIntegerList(feature.GetFieldIndex("NAME_RCNM"), &names_count);
+    const auto* record_ids = feature.GetFieldAsIntegerList(id, &count);
+    const auto* record_names = feature.GetFieldAsIntegerList(kind, &names_count);
     constexpr int isolated_node_record = 110;
     if (!record_ids || !record_names || count != 1 || names_count != 1 ||
         record_names[0] != isolated_node_record) {
         return 0;
     }
+    if (topology) return topology->nodeQuality(record_ids[0]);
     const auto found = qualities.find(record_ids[0]);
     return found == qualities.end() ? 0 : found->second;
 }
 
-std::set<SourceSegment> linked_approximate_segments(const OGRFeature& feature, const ApproximateEdges& edges) {
+std::set<SourceSegment> linked_approximate_segments(const OGRFeature& feature, const ApproximateEdges& edges,
+                                                   const EncTopology* topology) {
     std::set<SourceSegment> segments;
-    if (edges.empty()) return segments;
+    if (!topology && edges.empty()) return segments;
+    const auto id = feature.GetFieldIndex("NAME_RCID");
+    const auto kind = feature.GetFieldIndex("NAME_RCNM");
+    if (id < 0 || kind < 0) return segments;
     int count{};
     int names_count{};
-    const auto* record_ids = feature.GetFieldAsIntegerList(feature.GetFieldIndex("NAME_RCID"), &count);
-    const auto* record_names = feature.GetFieldAsIntegerList(feature.GetFieldIndex("NAME_RCNM"), &names_count);
+    const auto* record_ids = feature.GetFieldAsIntegerList(id, &count);
+    const auto* record_names = feature.GetFieldAsIntegerList(kind, &names_count);
     if (record_ids && record_names && count == names_count) {
         constexpr int edge_record = 130;
         for (int index = 0; index < count; ++index) {
-            const auto edge = edges.find(record_ids[index]);
-            if (record_names[index] == edge_record && edge != edges.end()) {
+            if (record_names[index] != edge_record) continue;
+            if (topology) {
+                topology->approximateEdge(record_ids[index], [&](const OGRLineString& line) {
+                    for (int i = 1; i < line.getNumPoints(); ++i) segments.insert(segment_at(line, i));
+                });
+            } else if (const auto edge = edges.find(record_ids[index]); edge != edges.end()) {
                 segments.insert(edge->second.begin(), edge->second.end());
             }
         }
@@ -730,6 +746,170 @@ bool underwater_hazard(std::string_view acronym) {
     return acronym == "OBSTRN" || acronym == "UWTROC" || acronym == "WRECKS";
 }
 
+class VertexBatch {
+public:
+    void spillTo(std::filesystem::path path) { path_ = std::move(path); }
+
+    void push_back(ChartVertex vertex) {
+        vertices_.push_back(vertex);
+        ++size_;
+        if (!path_.empty() && vertices_.size() == batchSize) flush();
+    }
+
+    [[nodiscard]] std::size_t size() const { return size_; }
+
+    std::vector<ChartVertex> take() { return std::move(vertices_); }
+
+    void replay(const std::function<void(std::span<const ChartVertex>)>& consume, std::stop_token stop) {
+        if (!consume) return;
+        if (!stream_.is_open()) {
+            if (!vertices_.empty()) consume(vertices_);
+            return;
+        }
+        stream_.close();
+        std::ifstream input(path_, std::ios::binary);
+        input.exceptions(std::ios::badbit | std::ios::failbit);
+        const auto written = size_ - vertices_.size();
+        std::vector<ChartVertex> batch(batchSize);
+        for (std::size_t offset = 0; offset < written; offset += batchSize) {
+            if (stop.stop_requested()) throw std::runtime_error("ENC portrayal canceled");
+            input.read(reinterpret_cast<char*>(batch.data()), batch.size() * sizeof(ChartVertex));
+            consume(batch);
+        }
+        if (!vertices_.empty()) consume(vertices_);
+    }
+
+private:
+    void flush() {
+        if (!stream_.is_open()) {
+            stream_.exceptions(std::ios::badbit | std::ios::failbit);
+            stream_.open(path_, std::ios::binary | std::ios::trunc);
+        }
+        stream_.write(reinterpret_cast<const char*>(vertices_.data()), vertices_.size() * sizeof(ChartVertex));
+        vertices_.clear();
+    }
+
+    // Both triangle and line batches must end at primitive boundaries.
+    static constexpr std::size_t batchSize = 3'072;
+    std::vector<ChartVertex> vertices_;
+    std::filesystem::path path_;
+    std::ofstream stream_;
+    std::size_t size_{};
+};
+
+class DepthSpool {
+public:
+    DepthSpool(const std::filesystem::path& path, GEOSContextHandle_t context) : context_(context) {
+        sqlite3* database{};
+        const auto status = sqlite3_open_v2(path.c_str(), &database, SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE,
+                                            nullptr);
+        database_.reset(database);
+        if (status != SQLITE_OK) fail();
+        execute("PRAGMA cache_size=-512; PRAGMA temp_store=FILE; PRAGMA journal_mode=OFF;"
+                "CREATE TABLE depths(id INTEGER PRIMARY KEY, depth REAL, wkb BLOB);"
+                "CREATE VIRTUAL TABLE extents USING rtree(id, west, east, south, north);");
+        writeShape_ = prepare("INSERT INTO depths(depth, wkb) VALUES(?, ?)");
+        writeExtent_ = prepare("INSERT INTO extents VALUES(?, ?, ?, ?, ?)");
+        query_ = prepare("SELECT depths.id, depths.depth FROM extents JOIN depths USING(id)"
+                         " WHERE west<=? AND east>=? AND south<=? AND north>=? ORDER BY depths.depth DESC");
+        readShape_ = prepare("SELECT wkb FROM depths WHERE id=?");
+        execute("BEGIN");
+    }
+
+    void add(const GEOSGeometry* shape, double depth) {
+        const auto extent = envelope(shape);
+        if (!extent) return;
+        std::size_t length{};
+        const auto release = [context = context_](unsigned char* bytes) { GEOSFree_r(context, bytes); };
+        const std::unique_ptr<unsigned char, decltype(release)> wkb(
+            GEOSGeomToWKB_buf_r(context_, shape, &length), release);
+        if (!wkb) throw std::runtime_error("Cannot encode ENC depth geometry");
+        auto* shapeSql = writeShape_.get();
+        check(sqlite3_bind_double(shapeSql, 1, depth));
+        check(sqlite3_bind_blob64(shapeSql, 2, wkb.get(), length, SQLITE_STATIC));
+        complete(shapeSql);
+        auto* extentSql = writeExtent_.get();
+        check(sqlite3_bind_int64(extentSql, 1, sqlite3_last_insert_rowid(database_.get())));
+        for (std::size_t i = 0; i < extent->size(); ++i) {
+            check(sqlite3_bind_double(extentSql, i + 2, (*extent)[i]));
+        }
+        complete(extentSql);
+    }
+
+    void completeIndex() { execute("COMMIT"); }
+
+    std::optional<double> deepest(const GEOSGeometry* hazard) {
+        const auto extent = envelope(hazard);
+        if (!extent) return {};
+        auto* query = query_.get();
+        check(sqlite3_bind_double(query, 1, (*extent)[1]));
+        check(sqlite3_bind_double(query, 2, (*extent)[0]));
+        check(sqlite3_bind_double(query, 3, (*extent)[3]));
+        check(sqlite3_bind_double(query, 4, (*extent)[2]));
+        const bool point = GEOSGeomTypeId_r(context_, hazard) == GEOS_POINT;
+        std::optional<double> depth;
+        int status{};
+        while ((status = sqlite3_step(query)) == SQLITE_ROW) {
+            auto* read = readShape_.get();
+            check(sqlite3_bind_int64(read, 1, sqlite3_column_int64(query, 0)));
+            if (sqlite3_step(read) != SQLITE_ROW) fail();
+            const auto* wkb = static_cast<const unsigned char*>(sqlite3_column_blob(read, 0));
+            const auto length = sqlite3_column_bytes(read, 0);
+            GeosGeometry area(GEOSGeomFromWKB_buf_r(context_, wkb, length), GeosDeleter{context_});
+            check(sqlite3_reset(read));
+            if (!area) throw std::runtime_error("Cannot decode ENC depth geometry");
+            const auto crosses = point ? GEOSCovers_r(context_, area.get(), hazard)
+                : GEOSRelatePattern_r(context_, area.get(), hazard, "T********");
+            if (crosses == 1) {
+                depth = sqlite3_column_double(query, 1);
+                break;
+            }
+        }
+        if (status != SQLITE_ROW && status != SQLITE_DONE) fail();
+        check(sqlite3_reset(query));
+        return depth;
+    }
+
+private:
+    using Statement = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
+
+    [[noreturn]] void fail() const {
+        throw std::runtime_error(std::string("ENC depth workspace: ") +
+                                 (database_ ? sqlite3_errmsg(database_.get()) : "cannot open"));
+    }
+
+    void check(int status) const { if (status != SQLITE_OK) fail(); }
+    void execute(const char* sql) const { check(sqlite3_exec(database_.get(), sql, nullptr, nullptr, nullptr)); }
+
+    Statement prepare(const char* sql) const {
+        sqlite3_stmt* statement{};
+        check(sqlite3_prepare_v2(database_.get(), sql, -1, &statement, nullptr));
+        return Statement(statement, sqlite3_finalize);
+    }
+
+    void complete(sqlite3_stmt* statement) const {
+        if (sqlite3_step(statement) != SQLITE_DONE) fail();
+        check(sqlite3_reset(statement));
+        check(sqlite3_clear_bindings(statement));
+    }
+
+    std::optional<std::array<double, 4>> envelope(const GEOSGeometry* shape) const {
+        std::array<double, 4> result{};
+        if (!GEOSGeom_getXMin_r(context_, shape, &result[0]) || !GEOSGeom_getXMax_r(context_, shape, &result[1]) ||
+            !GEOSGeom_getYMin_r(context_, shape, &result[2]) || !GEOSGeom_getYMax_r(context_, shape, &result[3])) {
+            return {};
+        }
+        return result;
+    }
+
+    GEOSContextHandle_t context_;
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database_{nullptr, sqlite3_close};
+    Statement writeShape_{nullptr, sqlite3_finalize};
+    Statement writeExtent_{nullptr, sqlite3_finalize};
+    Statement query_{nullptr, sqlite3_finalize};
+    Statement readShape_{nullptr, sqlite3_finalize};
+};
+
 class SurroundingDepths {
 public:
     explicit SurroundingDepths(GEOSContextHandle_t context) : context_(context) {}
@@ -737,8 +917,23 @@ public:
     void area(GeosGeometry shape, double minimum) {
         // A non-finite DRVAL1 cannot rank a depth band.
         if (std::isfinite(minimum)) {
-            areas_.push_back({std::move(shape), minimum, Prepared(nullptr, PreparedDeleter{context_})});
+            if (spool_) {
+                if (!indexed_) spool_->add(shape.get(), minimum);
+            } else {
+                areas_.push_back({std::move(shape), minimum, Prepared(nullptr, PreparedDeleter{context_})});
+            }
         }
+    }
+
+    void spillTo(const std::filesystem::path& path) { spool_ = std::make_unique<DepthSpool>(path, context_); }
+
+    void completeIndex() {
+        spool_->completeIndex();
+        indexed_ = true;
+    }
+
+    void annotateSpilled(EncPoint& point, const GEOSGeometry* shape) {
+        if (const auto depth = spool_->deepest(shape)) annotate(point, *depth);
     }
 
     void hazard(GeosGeometry shape, std::size_t symbol) {
@@ -746,6 +941,13 @@ public:
     }
 
     void apply(std::vector<EncPoint>& points) {
+        if (spool_) {
+            for (const auto& hazard : hazards_) {
+                if (const auto depth = spool_->deepest(hazard.shape.get())) annotate(points[hazard.symbol], *depth);
+            }
+            hazards_.clear();
+            return;
+        }
         if (areas_.empty() || hazards_.empty()) {
             return;
         }
@@ -771,18 +973,21 @@ public:
                 if (!crosses(*area, hazard.shape.get(), is_point)) {
                     continue;
                 }
-                std::array<char, 64> decimal;
-                const auto result = std::to_chars(decimal.data(), decimal.data() + decimal.size(), area->minimum);
-                if (result.ec == std::errc{}) {
-                    points[hazard.symbol].attributes.emplace_back("SURROUNDING_DEPTH",
-                        std::string(decimal.data(), result.ptr));
-                }
+                annotate(points[hazard.symbol], area->minimum);
                 break;
             }
         }
     }
 
 private:
+    static void annotate(EncPoint& point, double minimum) {
+        std::array<char, 64> decimal;
+        const auto result = std::to_chars(decimal.data(), decimal.data() + decimal.size(), minimum);
+        if (result.ec == std::errc{}) {
+            point.attributes.emplace_back("SURROUNDING_DEPTH", std::string(decimal.data(), result.ptr));
+        }
+    }
+
     struct PreparedDeleter {
         GEOSContextHandle_t context;
         void operator()(const GEOSPreparedGeometry* prepared) const {
@@ -822,6 +1027,8 @@ private:
     GEOSContextHandle_t context_;
     std::vector<DepthArea> areas_;
     std::vector<Hazard> hazards_;
+    std::unique_ptr<DepthSpool> spool_;
+    bool indexed_{};
 };
 
 class GeometryReader {
@@ -829,24 +1036,50 @@ public:
     explicit GeometryReader(Projection projection, EncCellLayout* layout,
                             const Chart1Patterns* patterns, double metres_per_mm,
                             const PortrayalSettings& settings, double safety_contour,
-                            const ApproximateEdges& approximate_edges, const NodeQualities& node_qualities)
+                            const ApproximateEdges& approximate_edges, const NodeQualities& node_qualities,
+                            const EncSceneConsumer* consumer = nullptr,
+                            const std::filesystem::path& workspace = {}, const EncTopology* topology = nullptr)
         : projection_(projection), surrounding_depths_(geos_.context), layout_(layout),
           patterns_(patterns), metres_per_mm_(metres_per_mm), settings_(settings),
           safety_contour_(safety_contour), approximate_edges_(approximate_edges),
-          node_qualities_(node_qualities) {}
+          node_qualities_(node_qualities), consumer_(consumer), topology_(topology) {
+        if (consumer_) {
+            for (std::size_t i = 0; i < triangles_.size(); ++i) {
+                triangles_[i].spillTo(workspace / ("triangle-pass-" + std::to_string(i)));
+                lines_[i].spillTo(workspace / ("line-pass-" + std::to_string(i)));
+                deferredTriangles_[i].spillTo(workspace / ("hazard-triangle-pass-" + std::to_string(i)));
+                deferredLines_[i].spillTo(workspace / ("hazard-line-pass-" + std::to_string(i)));
+            }
+            strokes_.spillTo(workspace / "strokes");
+            deferredStrokes_.spillTo(workspace / "hazard-strokes");
+            surrounding_depths_.spillTo(workspace / "depth-areas.sqlite");
+        }
+    }
+
+    void indexDepthAreas(const OGRFeature& feature) {
+        const auto minimum = number(feature, "DRVAL1");
+        const auto* geometry = feature.GetGeometryRef();
+        if (minimum && geometry && !geometry->IsEmpty()) addDepthArea(*geometry, *minimum);
+    }
+
+    void completeDepthIndex() { surrounding_depths_.completeIndex(); }
 
     void read_buoyage_systems(OGRLayer& layer) {
         layer.ResetReading();
         for (Feature feature(layer.GetNextFeature(), OGRFeature::DestroyFeature); feature;
              feature.reset(layer.GetNextFeature())) {
-            const auto* geometry = feature->GetGeometryRef();
-            if (geometry && !geometry->IsEmpty() && geometry->getDimension() == 2) {
-                auto copy = std::unique_ptr<OGRGeometry>(geometry->clone());
-                const auto system = static_cast<int>(number(*feature, "MARSYS").value_or(0));
-                if (copy) buoyage_systems_.emplace_back(system, std::move(copy));
-            }
+            read_buoyage_system(*feature);
         }
         layer.ResetReading();
+    }
+
+    void read_buoyage_system(const OGRFeature& feature) {
+        const auto* geometry = feature.GetGeometryRef();
+        if (geometry && !geometry->IsEmpty() && geometry->getDimension() == 2) {
+            auto copy = std::unique_ptr<OGRGeometry>(geometry->clone());
+            const auto system = static_cast<int>(number(feature, "MARSYS").value_or(0));
+            if (copy) buoyage_systems_.emplace_back(system, std::move(copy));
+        }
     }
 
     void read(std::string_view acronym, const OGRFeature& feature, const ChartFeature& object, EncStandard standard,
@@ -863,7 +1096,9 @@ public:
             // Hazard portrayal needs the deepest surrounding depth over its full geometry.
             // Capture the geometry and anchor now, then style it after the depth index runs.
             const auto first = scene_.points.size();
+            bufferPoints_ = true;
             read_geometry(*geometry, acronym, feature, {.surface_symbol = true});
+            bufferPoints_ = false;
             const auto end = scene_.points.size();
             if (end != first) {
                 Feature source(feature.Clone(), OGRFeature::DestroyFeature);
@@ -871,6 +1106,22 @@ public:
                     throw std::runtime_error("Could not retain S-57 hazard geometry");
                 }
                 deferred_hazards_.push_back({std::move(source), first, end, primitive});
+            }
+            if (consumer_) {
+                surrounding_depths_.apply(scene_.points);
+                const auto fallbackPoints = scene_.points.size();
+                deferredPaint_ = true;
+                bufferPoints_ = true;
+                paint_deferred_hazards();
+                bufferPoints_ = false;
+                deferredPaint_ = false;
+                for (std::size_t i = 0; i < scene_.points.size(); ++i) {
+                    auto& point = scene_.points[i];
+                    if (point.acronym.empty()) continue;
+                    if (i >= fallbackPoints && consumer_->deferredPoint) consumer_->deferredPoint(std::move(point));
+                    else consumer_->point(std::move(point));
+                }
+                scene_.points.clear();
             }
             return;
         }
@@ -1018,8 +1269,8 @@ public:
                     }
                 }
             }
-            if (layout_ && (category == 1 || category == 2)) {
-                record_coverage(polygon, category == 1 ? layout_->data_coverage : layout_->no_data_coverage);
+            if ((layout_ || (consumer_ && consumer_->coverage)) && (category == 1 || category == 2)) {
+                record_coverage(polygon, category == 1);
             }
             break;
         }
@@ -1034,14 +1285,14 @@ public:
         }
     }
 
-    EncScene finish() && {
-        {
+    EncScene finish(std::stop_token stop = {}) && {
+        if (!consumer_) {
             // Depth areas and hazard shapes are no longer needed once the
             // catalogue's surrounding-depth attributes have been derived.
             auto depths = std::move(surrounding_depths_);
             depths.apply(scene_.points);
         }
-        paint_deferred_hazards();
+        if (!consumer_) paint_deferred_hazards();
         if (geometry_bounds_.empty()) {
             throw std::runtime_error("The S-57 cell has no supported drawable geometry");
         }
@@ -1049,8 +1300,22 @@ public:
         if (layout_) {
             layout_->geometry_bounds = geometry_bounds_.frame();
         }
-        scene_.triangles = flatten(triangles_, std::move(strokes_));
-        scene_.lines = flatten(lines_);
+        if (consumer_) {
+            for (std::size_t i = 0; i < triangles_.size(); ++i) {
+                triangles_[i].replay(consumer_->triangles, stop);
+                deferredTriangles_[i].replay(consumer_->triangles, stop);
+            }
+            strokes_.replay(consumer_->triangles, stop);
+            deferredStrokes_.replay(consumer_->triangles, stop);
+            if (consumer_->beginLines) consumer_->beginLines();
+            for (std::size_t i = 0; i < lines_.size(); ++i) {
+                lines_[i].replay(consumer_->lines, stop);
+                deferredLines_[i].replay(consumer_->lines, stop);
+            }
+        } else {
+            scene_.triangles = flatten(triangles_, strokes_.take());
+            scene_.lines = flatten(lines_);
+        }
         if (patterns_) {
             std::clog << "S-101 geometry portrayal used " << catalogue_geometries_ << " catalogue rules, "
                       << fallback_geometries_ << " fallback geometries";
@@ -1073,7 +1338,7 @@ public:
     }
 
 private:
-    using Batches = std::array<std::vector<ChartVertex>, static_cast<std::size_t>(Pass::count)>;
+    using Batches = std::array<VertexBatch, static_cast<std::size_t>(Pass::count)>;
 
     struct DeferredHazard {
         Feature feature;
@@ -1082,10 +1347,30 @@ private:
         int primitive;
     };
 
+    void addDepthArea(const OGRGeometry& geometry, double minimum) {
+        const auto kind = wkbFlatten(geometry.getGeometryType());
+        if (kind == wkbMultiPolygon || kind == wkbGeometryCollection) {
+            for (const auto* part : *geometry.toGeometryCollection()) addDepthArea(*part, minimum);
+            return;
+        }
+        if (kind != wkbPolygon) return;
+        auto projected = projectPolygon(*geometry.toPolygon());
+        if (!projected) return;
+        const auto ctx = geos_.context;
+        auto shape = GeosGeometry(projected->exportToGEOS(ctx), GeosDeleter{ctx});
+        if (!shape) return;
+        if (GEOSisValid_r(ctx, shape.get()) != 1) {
+            if (auto repaired = GeosGeometry(GEOSMakeValid_r(ctx, shape.get()), GeosDeleter{ctx})) {
+                shape = std::move(repaired);
+            }
+        }
+        surrounding_depths_.area(std::move(shape), minimum);
+    }
+
     ApproximateBoundary approximate_boundary(const OGRFeature& source, const EncPoint& source_attributes,
                                              int primitive, bool safety_line = false) {
         ApproximateBoundary result;
-        result.segments = linked_approximate_segments(source, approximate_edges_);
+        result.segments = linked_approximate_segments(source, approximate_edges_, topology_);
         if (result.segments.empty()) return result;
         // One official rule evaluation supplies the stroke for all of the
         // approximate segments. Retain normal placement and fills on the whole feature.
@@ -1179,11 +1464,11 @@ private:
         }
         if (!deferred_hazards_.empty()) {
             deferred_hazards_.clear();
-            std::erase_if(scene_.points, [](const EncPoint& point) { return point.acronym.empty(); });
+            if (!consumer_) std::erase_if(scene_.points, [](const EncPoint& point) { return point.acronym.empty(); });
         }
     }
 
-    void record_coverage(const OGRPolygon& source, std::vector<std::vector<std::uint8_t>>& records) {
+    void record_coverage(const OGRPolygon& source, bool included) {
         OGRPolygon projected;
         const auto* exterior = source.getExteriorRing();
         if (!exterior || !add_projected_ring(projected, *exterior, true)) {
@@ -1194,27 +1479,24 @@ private:
                 throw std::runtime_error("Invalid S-57 coverage hole");
             }
         }
-        auto& bytes = records.emplace_back(projected.WkbSize());
+        std::vector<std::uint8_t> bytes(projected.WkbSize());
         const OGRGeometry& geometry = projected;
         if (geometry.exportToWkb(wkbNDR, bytes.data()) != OGRERR_NONE) {
             throw std::runtime_error("Cannot encode S-57 coverage geometry");
         }
+        if (consumer_ && consumer_->coverage) consumer_->coverage(included, bytes);
+        else if (layout_) (included ? layout_->data_coverage : layout_->no_data_coverage).push_back(std::move(bytes));
     }
 
     static std::vector<ChartVertex> flatten(Batches& batches, std::vector<ChartVertex> strokes = {}) {
-        const auto first = std::ranges::find_if(batches, [](const auto& batch) { return !batch.empty(); });
         std::size_t count = strokes.size();
-        for (auto batch = first; batch != batches.end(); ++batch) count += batch->size();
-        if (first == batches.end() && strokes.capacity() == count) return strokes;
-
-        // Reuse the first pass if it already fits the compact output.
-        // Reserve space for the trailing strokes during the same allocation.
+        for (const auto& batch : batches) count += batch.size();
+        if (strokes.size() == count) return strokes;
         std::vector<ChartVertex> output;
-        if (first != batches.end() && first->capacity() == count) output = std::move(*first);
         output.reserve(count);
-        for (auto batch = first; batch != batches.end(); ++batch) {
-            output.insert(output.end(), batch->begin(), batch->end());
-            *batch = std::vector<ChartVertex>{};
+        for (auto& batch : batches) {
+            auto vertices = batch.take();
+            output.insert(output.end(), vertices.begin(), vertices.end());
         }
         output.insert(output.end(), strokes.begin(), strokes.end());
         return output;
@@ -1295,20 +1577,18 @@ private:
                     sounding.vertical_quality = list_flags(feature, "QUASOU");
                     sounding.vertical_technique = list_flags(feature, "TECSOU");
                     sounding.status = list_flags(feature, "STATUS");
-                    sounding.horizontal_quality = linked_node_quality(feature, node_qualities_);
+                    sounding.horizontal_quality = linked_node_quality(feature, node_qualities_, topology_);
                 }
-                scene_.soundings.push_back(sounding);
+                if (consumer_) consumer_->sounding(sounding);
+                else scene_.soundings.push_back(sounding);
             }
             return;
         }
-        const auto id = symbol(position, acronym, feature);
+        GeosGeometry shape(nullptr, GeosDeleter{geos_.context});
         if (underwater_hazard(acronym)) {
-            const auto ctx = geos_.context;
-            GeosGeometry shape(GEOSGeom_createPointFromXY_r(ctx, position.x, position.y), GeosDeleter{ctx});
-            if (shape) {
-                surrounding_depths_.hazard(std::move(shape), id);
-            }
+            shape.reset(GEOSGeom_createPointFromXY_r(geos_.context, position.x, position.y));
         }
+        symbol(position, acronym, feature, std::move(shape));
     }
 
     EncPoint feature_point(XY position, std::string_view acronym, const OGRFeature& feature) const {
@@ -1340,27 +1620,23 @@ private:
         if (settings_.chart_one) {
             point.attributes.emplace_back("PORTRAYAL_METRES_PER_MM", std::to_string(metres_per_mm_));
         }
-        if (acronym == "NEWOBJ" && !buoyage_systems_.empty()) {
+        if (acronym == "NEWOBJ" && (topology_ || !buoyage_systems_.empty())) {
             const auto* geometry = feature.GetGeometryRef();
             if (geometry && wkbFlatten(geometry->getGeometryType()) == wkbPoint) {
-                std::optional<int> system;
-                for (const auto& [category, area] : buoyage_systems_) {
-                    if (!area->Intersects(geometry)) continue;
-                    if (system && *system != category) {
-                        system.reset();
-                        break;
-                    }
-                    system = category;
-                }
+                const auto system = topology_ ? topology_->buoyageSystem(*geometry->toPoint())
+                                              : legacyBuoyageSystem(*geometry);
                 if (system == 1 || system == 2) {
                     point.attributes.emplace_back("PORTRAYAL_BUOYAGE_SYSTEM", std::to_string(*system));
                 }
             }
         }
         if (acronym == "LIGHTS" && current_standard_ == EncStandard::s57) {
+            const auto typeIndex = feature.GetFieldIndex("NAME_RCNM");
+            const auto idIndex = feature.GetFieldIndex("NAME_RCID");
+            if (typeIndex < 0 || idIndex < 0) return point;
             int types_count{}, ids_count{};
-            const auto* types = feature.GetFieldAsIntegerList("NAME_RCNM", &types_count);
-            const auto* ids = feature.GetFieldAsIntegerList("NAME_RCID", &ids_count);
+            const auto* types = feature.GetFieldAsIntegerList(typeIndex, &types_count);
+            const auto* ids = feature.GetFieldAsIntegerList(idIndex, &ids_count);
             if (types_count == 1 && ids_count == 1 && types[0] == 110 && ids[0] > 0) {
                 point.attributes.emplace_back("PORTRAYAL_LIGHT_NODE", std::to_string(ids[0]));
             }
@@ -1368,10 +1644,29 @@ private:
         return point;
     }
 
-    std::size_t symbol(XY position, std::string_view acronym, const OGRFeature& feature) {
+    std::optional<int> legacyBuoyageSystem(const OGRGeometry& geometry) const {
+        std::optional<int> system;
+        for (const auto& [category, area] : buoyage_systems_) {
+            if (!area->Intersects(&geometry)) continue;
+            if (system && *system != category) return {};
+            system = category;
+        }
+        return system;
+    }
+
+    void symbol(XY position, std::string_view acronym, const OGRFeature& feature, GeosGeometry shape) {
         geometry_bounds_.include(position);
-        scene_.points.push_back(feature_point(position, acronym, feature));
-        return scene_.points.size() - 1;
+        auto point = feature_point(position, acronym, feature);
+        if (shape) {
+            if (consumer_) surrounding_depths_.annotateSpilled(point, shape.get());
+            else surrounding_depths_.hazard(std::move(shape), scene_.points.size());
+        }
+        emitPoint(std::move(point));
+    }
+
+    void emitPoint(EncPoint point) {
+        if (consumer_ && !bufferPoints_) consumer_->point(std::move(point));
+        else scene_.points.push_back(std::move(point));
     }
 
     void add_chart_instruction(XY position, const OGRFeature& feature, std::string instruction,
@@ -1392,7 +1687,7 @@ private:
             point.attributes.emplace_back("SCAMIN", std::to_string(scamin));
         }
         geometry_bounds_.include(position);
-        scene_.points.push_back(std::move(point));
+        emitPoint(std::move(point));
     }
 
     void catalogue_marks(XY center, const OGRFeature& feature, const Style& style) {
@@ -1483,7 +1778,7 @@ private:
         if (!style.edge || source.getNumPoints() < 2) {
             return;
         }
-        auto& output = lines_[static_cast<std::size_t>(style.pass)];
+        auto& output = (deferredPaint_ ? deferredLines_ : lines_)[static_cast<std::size_t>(style.pass)];
         XY previous = project(source, 0);
         for (int i = 1; i < source.getNumPoints(); ++i) {
             const auto current = project(source, i);
@@ -1500,15 +1795,15 @@ private:
 
     void motif(XY location, const std::string& glyph, float max_scale, double rotation = 0,
                std::optional<ChartBounds> clip = std::nullopt, SymbolClipTriangle triangle = {}) {
-        scene_.points.push_back({static_cast<float>(location.x), static_cast<float>(location.y),
-                                 "NEWOBJ", {},
-                                 EncMotif{.glyph = glyph,
-                                          .metres_per_mm = static_cast<float>(metres_per_mm_),
-                                          .rotation_degrees = static_cast<float>(rotation),
-                                          .clip = clip,
-                                          .clip_triangle = triangle,
-                                          .max_scale = max_scale}});
-        scene_.points.back().source_record = source_record_;
+        EncPoint point{static_cast<float>(location.x), static_cast<float>(location.y), "NEWOBJ", {},
+                       EncMotif{.glyph = glyph,
+                                .metres_per_mm = static_cast<float>(metres_per_mm_),
+                                .rotation_degrees = static_cast<float>(rotation),
+                                .clip = clip,
+                                .clip_triangle = triangle,
+                                .max_scale = max_scale}};
+        point.source_record = source_record_;
+        emitPoint(std::move(point));
         if (!clip) {
             geometry_bounds_.include(location);
         }
@@ -1528,7 +1823,7 @@ private:
         for (const auto point : {a, b, c, b, c, d}) {
             auto rendered = vertex(point, color, max_scale);
             rendered.layer = ChartLayer::contours;
-            strokes_.push_back(rendered);
+            (deferredPaint_ ? deferredStrokes_ : strokes_).push_back(rendered);
         }
         geometry_bounds_.include(start);
         geometry_bounds_.include(end);
@@ -1630,18 +1925,18 @@ private:
             !style.place_name) {
             return;
         }
+        if (auto projected = projectPolygon(source)) fill_and_symbol(*projected, acronym, feature, style);
+        else rejected_polygons_ += style.fill != 0;
+    }
+
+    std::optional<OGRPolygon> projectPolygon(const OGRPolygon& source) const {
         OGRPolygon projected;
-        if (!add_projected_ring(projected, *exterior)) {
-            rejected_polygons_ += style.fill != 0;
-            return;
-        }
+        const auto* exterior = source.getExteriorRing();
+        if (!exterior || !add_projected_ring(projected, *exterior)) return {};
         for (int i = 0; i < source.getNumInteriorRings(); ++i) {
-            if (!add_projected_ring(projected, *source.getInteriorRing(i))) {
-                rejected_polygons_ += style.fill != 0;
-                return;
-            }
+            if (!add_projected_ring(projected, *source.getInteriorRing(i))) return {};
         }
-        fill_and_symbol(projected, acronym, feature, style);
+        return projected;
     }
 
     bool coincides_with_coverage(const OGRLinearRing& ring) const {
@@ -1717,7 +2012,7 @@ private:
                     triangulation.reset(GEOSConstrainedDelaunayTriangulation_r(ctx, shape.get()));
                 }
             }
-            auto& output = triangles_[static_cast<std::size_t>(style.pass)];
+            auto& output = (deferredPaint_ ? deferredTriangles_ : triangles_)[static_cast<std::size_t>(style.pass)];
             const auto start = output.size();
             if (triangulation) {
                 append_triangles(triangulation.get(), style.fill,
@@ -1900,10 +2195,8 @@ private:
         XY position{};
         if (location && GEOSGeomGetX_r(ctx, location.get(), &position.x) &&
             GEOSGeomGetY_r(ctx, location.get(), &position.y) && finite(position)) {
-            const auto id = symbol(position, acronym, feature);
-            if (underwater_hazard(acronym)) {
-                surrounding_depths_.hazard(std::move(shape), id);
-            }
+            if (!underwater_hazard(acronym)) shape.reset();
+            symbol(position, acronym, feature, std::move(shape));
         }
     }
 
@@ -1933,7 +2226,7 @@ private:
     }
 
     void append_triangles(const GEOSGeometry* triangulation, Color color, float max_scale,
-                          std::vector<ChartVertex>& output) {
+                          VertexBatch& output) {
         for_each_triangle(triangulation, [&](const std::array<XY, 3>& positions) {
             for (const auto position : positions) {
                 output.push_back(vertex(position, color, max_scale));
@@ -1958,7 +2251,10 @@ private:
     Bounds geometry_bounds_;
     Batches triangles_;
     Batches lines_;
-    std::vector<ChartVertex> strokes_;
+    Batches deferredTriangles_;
+    Batches deferredLines_;
+    VertexBatch strokes_;
+    VertexBatch deferredStrokes_;
     EncScene scene_;
     EncCellLayout* layout_;
     const Chart1Patterns* patterns_;
@@ -1967,6 +2263,10 @@ private:
     double safety_contour_;
     const ApproximateEdges& approximate_edges_;
     const NodeQualities& node_qualities_;
+    const EncSceneConsumer* consumer_;
+    const EncTopology* topology_;
+    bool bufferPoints_{};
+    bool deferredPaint_{};
     std::unordered_set<std::string> unsupported_geometry_rules_;
     std::unordered_set<std::string> fallback_classes_;
     std::vector<DeferredHazard> deferred_hazards_;
@@ -1982,7 +2282,9 @@ bool drawable_layer(std::string_view name) {
 
 class SectorLightRelationships {
 public:
-    void observe(std::string_view acronym, const OGRFeature& feature) {
+    explicit SectorLightRelationships(EncTopology* topology) : topology_(topology) {}
+
+    static bool considers(std::string_view acronym) {
         // S-57 UOC §12.1 allows a LIGHTS record itself to be the master when
         // the underlying structure is unknown. Other aid structures may be
         // point, curve or surface features.
@@ -1991,28 +2293,32 @@ public:
             "LITFLT", "LITVES", "LNDMRK", "MORFAC", "OFSPLF", "PILPNT", "PONTON", "PYLONS",
             "OBSTRN", "SILTNK", "SLCONS", "WRECKS",
         };
+        return acronym == "C_AGGR" || acronym == "LIGHTS" || acronym.starts_with("BOY") ||
+            acronym.starts_with("BCN") || std::ranges::find(structures, acronym) != structures.end();
+    }
+
+    void observe(std::string_view acronym, const OGRFeature& feature) {
+        if (!considers(acronym)) return;
         const bool collection = acronym == "C_AGGR";
         const bool light = acronym == "LIGHTS";
-        if (!collection && !light && !acronym.starts_with("BOY") && !acronym.starts_with("BCN") &&
-            std::ranges::find(structures, acronym) == structures.end()) {
-            return;
-        }
-        const std::string_view owner = feature.GetFieldAsString("LNAM");
+        const std::string_view owner = text_field(feature, "LNAM");
         if (owner.empty()) return;
-        const auto* references = feature.GetFieldAsStringList("LNAM_REFS");
+        const auto referencesIndex = feature.GetFieldIndex("LNAM_REFS");
+        const auto rolesIndex = feature.GetFieldIndex("FFPT_RIND");
+        if (referencesIndex < 0 || rolesIndex < 0) return;
+        const auto* references = feature.GetFieldAsStringList(referencesIndex);
         int count{};
-        const auto* roles = feature.GetFieldAsIntegerList("FFPT_RIND", &count);
+        const auto* roles = feature.GetFieldAsIntegerList(rolesIndex, &count);
         if (count == 0 || CSLCount(references) != count) return;
         const auto expected = collection ? 3 : 2;
         if (!std::ranges::all_of(std::span(roles, static_cast<std::size_t>(count)),
                                  [expected](int role) { return role == expected; })) {
             return;
         }
-        auto& associations = collection ? ranges_ : structures_;
         for (int i = 0; i < count; ++i) {
-            if (*references[i] != '\0' && references[i] != owner) assign(associations, references[i], owner);
+            if (*references[i] != '\0' && references[i] != owner) assign(collection, references[i], owner);
         }
-        if (light) assign(structures_, std::string(owner), owner);
+        if (light) assign(false, owner, owner);
     }
 
     void apply(std::span<EncPoint> points, std::string_view cell) const {
@@ -2025,13 +2331,13 @@ public:
             };
             const auto node = field("PORTRAYAL_LIGHT_NODE");
             if (node.empty()) continue;
-            const std::string id(field("LNAM"));
-            const auto structure = structures_.find(id);
-            if (structure == structures_.end() || structure->second.empty()) continue;
-            const auto range = ranges_.find(id);
-            if (range != ranges_.end() && range->second.empty()) continue;
-            auto key = std::string(cell) + '/' + structure->second + '/' + std::string(node);
-            if (range != ranges_.end()) key += '/' + range->second;
+            const auto id = field("LNAM");
+            const auto structure = owner(false, id);
+            if (!structure || structure->empty()) continue;
+            const auto range = owner(true, id);
+            if (range && range->empty()) continue;
+            auto key = std::string(cell) + '/' + *structure + '/' + std::string(node);
+            if (range) key += '/' + *range;
             point.attributes.emplace_back("PORTRAYAL_SECTOR_GROUP", std::move(key));
         }
     }
@@ -2039,53 +2345,192 @@ public:
 private:
     using Associations = std::unordered_map<std::string, std::string>;
 
-    static void assign(Associations& associations, std::string member, std::string_view owner) {
-        const auto [found, inserted] = associations.try_emplace(std::move(member), owner);
+    void assign(bool range, std::string_view member, std::string_view owner) {
+        if (topology_) {
+            topology_->addSectorOwner(range, member, owner);
+            return;
+        }
+        auto& associations = range ? ranges_ : structures_;
+        const auto [found, inserted] = associations.try_emplace(std::string(member), owner);
         // More than one master or range is ambiguous. Retain an empty marker
         // so further references cannot resolve the conflict by read order.
         if (!inserted && found->second != owner) found->second.clear();
     }
 
+    std::optional<std::string> owner(bool range, std::string_view member) const {
+        if (topology_) return topology_->sectorOwner(range, member);
+        const auto& associations = range ? ranges_ : structures_;
+        const auto found = associations.find(std::string(member));
+        return found == associations.end() ? std::nullopt : std::optional(found->second);
+    }
+
+    EncTopology* topology_;
     Associations structures_;
     Associations ranges_;
 };
 
-XY find_reference(const ChartDataset& dataset) {
-    const auto suitable = [&](const ChartFeature& object, bool coverage) {
-        if (!object.bounds || object.kind != RecordKind::feature) return false;
-        const auto acronym = portrayalAcronym(object, dataset.metadata.standard);
-        if (!coverage) return drawable_layer(acronym);
-        if (acronym != "M_COVR") return false;
-        const auto* field = featureAttribute(object.sourceAttributes, "CATCOV");
-        return !field || attributeText(*field) != "2";
-    };
-    for (const auto coverage : {true, false}) {
-        for (const auto& object : dataset.features) {
-            if (!suitable(object, coverage)) continue;
-            const auto& bounds = *object.bounds;
-            return {bounds.maxX - bounds.minX > 180 ? bounds.maxX : (bounds.minX + bounds.maxX) / 2,
-                    (bounds.minY + bounds.maxY) / 2};
-        }
-    }
-    throw std::runtime_error("The ENC cell contains no geographic geometry");
-}
-
-double effective_safety_contour(const ChartDataset& dataset, double requested) {
+std::pair<EncOrigin, double> scanEncRecords(const ChartRecordSource& source, std::optional<EncOrigin> origin,
+                                           double requested, std::stop_token stop) {
+    std::optional<FeatureBounds> coverage, drawable;
     double best = std::numeric_limits<double>::infinity();
-    for (const auto& object : dataset.features) {
-        if (object.type != "DepthContour") continue;
+    source.replay([&](const ChartFeature& object) {
+        if (stop.stop_requested()) throw std::runtime_error("ENC portrayal canceled");
+        if (!origin && object.bounds && object.kind == RecordKind::feature) {
+            const auto acronym = portrayalAcronym(object, source.metadata.standard);
+            if (!coverage && acronym == "M_COVR") {
+                const auto* category = featureAttribute(object.sourceAttributes, "CATCOV");
+                if (!category || attributeText(*category) != "2") coverage = object.bounds;
+            } else if (!drawable && drawable_layer(acronym)) {
+                drawable = object.bounds;
+            }
+        }
+        if (object.type != "DepthContour" || best == requested) return;
         const auto* attribute = featureAttribute(object.attributes, "valueOfDepthContour");
-        if (!attribute) continue;
+        if (!attribute) return;
         double depth{};
         if (const auto* real = std::get_if<double>(attribute)) depth = *real;
         else if (const auto* integer = std::get_if<std::int64_t>(attribute)) depth = *integer;
-        else continue;
-        if (depth >= requested && depth < best) {
-            best = depth;
-            if (best == requested) break;
+        else return;
+        if (depth >= requested && depth < best) best = depth;
+    });
+    if (!origin) {
+        const auto bounds = coverage ? coverage : drawable;
+        if (!bounds) throw std::runtime_error("The ENC cell contains no geographic geometry");
+        origin = EncOrigin{bounds->maxX - bounds->minX > 180 ? bounds->maxX : (bounds->minX + bounds->maxX) / 2,
+                           (bounds->minY + bounds->maxY) / 2};
+    }
+    return {*origin, std::isfinite(best) ? best : requested};
+}
+
+EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Chart1Patterns* patterns,
+                            const PortrayalSettings& settings, bool feature_info, const ChartRecordSource& records,
+                            std::stop_token stop, const EncSceneConsumer* output = nullptr,
+                            const std::filesystem::path& workspace = {}) {
+    const auto standard = records.metadata.standard;
+    const auto& cell_id = records.metadata.cell;
+    const auto s57 = standard == EncStandard::s57;
+    const auto [origin, safety_contour] = scanEncRecords(records, layout ? layout->origin : std::nullopt,
+                                                         settings.safety_contour, stop);
+    const auto scale = records.metadata.compilationScale;
+    const auto metres_per_mm = scale >= 1000 ? scale / 1000.0 : 14.0;
+    if (layout) {
+        layout->origin = origin;
+        layout->data_coverage.clear();
+        layout->no_data_coverage.clear();
+        layout->metres_per_mm = metres_per_mm;
+        layout->usage_band = records.metadata.usageBand;
+    }
+    if (output && output->begin) output->begin(origin, metres_per_mm, records.metadata.usageBand);
+    if (safety_contour != settings.safety_contour) {
+        std::clog << cell_id << " uses the next deeper safety contour " << safety_contour
+                  << " m (requested " << settings.safety_contour << " m)\n";
+    }
+    if (patterns && patterns->geometry_portrayal) {
+        patterns->geometry_portrayal->set_safety_contour(safety_contour);
+    }
+    const auto approximate_edges = input && s57 && patterns && patterns->geometry_portrayal
+        ? index_approximate_edges(*input) : ApproximateEdges{};
+    const auto node_qualities = input && s57 && patterns ? index_node_qualities(*input) : NodeQualities{};
+    std::unique_ptr<EncTopology> topology;
+    if (output && s57) topology = std::make_unique<EncTopology>(records, workspace, safety_contour, stop);
+    SectorLightRelationships light_relationships(topology.get());
+    std::optional<EncSceneConsumer> stream;
+    if (output) {
+        stream = *output;
+        stream->point = [&](EncPoint point) {
+            if (s57) light_relationships.apply(std::span(&point, 1), cell_id);
+            output->point(std::move(point));
+        };
+        if (output->deferredPoint) {
+            stream->deferredPoint = [&](EncPoint point) {
+                if (s57) light_relationships.apply(std::span(&point, 1), cell_id);
+                output->deferredPoint(std::move(point));
+            };
         }
     }
-    return std::isfinite(best) ? best : requested;
+    GeometryReader reader(Projection(origin.longitude, origin.latitude), layout, patterns, metres_per_mm,
+                          settings, safety_contour, approximate_edges, node_qualities,
+                          stream ? &*stream : nullptr, workspace, topology.get());
+    if (input && s57 && input->GetLayerByName("NEWOBJ")) {
+        if (auto* systems = input->GetLayerByName("M_NSYS")) {
+            reader.read_buoyage_systems(*systems);
+        }
+    }
+    const bool quality_examples = settings.chart_one && cell_id == "AA5C1HIO";
+    const bool data_quality = settings.data_quality.value_or(quality_examples);
+    auto* systems = input && s57 && settings.chart_one ? input->GetLayerByName("M_NSYS") : nullptr;
+    if (output) {
+        if (topology) topology->beginSectorOwners();
+        records.replay([&](const ChartFeature& object) {
+            if (stop.stop_requested()) throw std::runtime_error("ENC portrayal canceled");
+            if (object.kind != RecordKind::feature) return;
+            const auto acronym = portrayalAcronym(object, standard);
+            const bool depths = acronym == "DEPARE";
+            const bool lights = s57 && SectorLightRelationships::considers(acronym);
+            if (!depths && !lights) return;
+            const auto feature = makePortrayalRecord(object, standard, input);
+            if (!visible_on_dates(*feature, settings.date_range)) return;
+            if (depths) reader.indexDepthAreas(*feature);
+            if (lights) light_relationships.observe(acronym, *feature);
+        });
+        if (topology) topology->finishSectorOwners();
+        reader.completeDepthIndex();
+    }
+    const bool chart1Metadata = settings.chart_one &&
+        (systems ? systems->GetFeatureCount() > 1 : topology && topology->buoyageAreaCount() > 1);
+    PortrayalRejections rejected;
+    std::uint32_t sourceRecord = 0;
+    records.replay([&](const ChartFeature& object) {
+        if (stop.stop_requested()) throw std::runtime_error("ENC portrayal canceled");
+        if (sourceRecord == std::numeric_limits<std::uint32_t>::max()) {
+            throw std::runtime_error("ENC dataset has too many records for portrayal");
+        }
+        ++sourceRecord;
+        if (object.kind != RecordKind::feature) return;
+        const auto acronym = portrayalAcronym(object, standard);
+        if (acronym != "M_COVR" && acronym != "M_QUAL" && !drawable_layer(acronym) &&
+            !(chart1Metadata && acronym == "M_NSYS")) {
+            return;
+        }
+        const auto feature = makePortrayalRecord(object, standard, input);
+        if (acronym == "M_COVR") {
+            if (const auto* geometry = feature->GetGeometryRef()) {
+                const auto category = number(*feature, "CATCOV").value_or(1);
+                reader.include_coverage(*geometry, static_cast<int>(category));
+            }
+            return;
+        }
+        if (!visible_on_dates(*feature, settings.date_range)) {
+            ++rejected.date;
+            return;
+        }
+        if (!output && s57) light_relationships.observe(acronym, *feature);
+        const auto* geometry = feature->GetGeometryRef();
+        const bool paper_isogon = settings.paper_isogonics && acronym == "MAGVAR" &&
+            geometry && geometry->getDimension() == 1 &&
+            std::abs(number(*feature, "VALMAG").value_or(181)) <= 180;
+        if (feature_info || paper_isogon) {
+            reader.inspect(cell_id, acronym, *feature, paper_isogon);
+        }
+        if (!paper_isogon) {
+            if (acronym == "M_QUAL" && !data_quality) ++rejected.category;
+            else reader.read(acronym, *feature, object, standard, sourceRecord);
+        }
+    });
+    if (s57 && patterns) {
+        const auto emit = [&](const OGRLineString& edge, bool dashed) {
+            if (stop.stop_requested()) throw std::runtime_error("ENC portrayal canceled");
+            reader.add_safety_boundary(edge, dashed);
+        };
+        if (topology) topology->safetyBoundaries(emit, stop);
+        else for_each_safety_boundary(*input, safety_contour, emit);
+    }
+    auto scene = std::move(reader).finish(stop);
+    if (!output) light_relationships.apply(scene.points, cell_id);
+    scene.rejected = rejected;
+    scene.origin = origin;
+    scene.compilation_scale = static_cast<float>(metres_per_mm * 1000.0);
+    return scene;
 }
 
 } // namespace
@@ -2101,96 +2546,18 @@ EncScene read_enc(const std::filesystem::path& base_cell, EncCellLayout* layout,
         local.emplace(readChartDataset(*input, base_cell, standard, stop));
         ingested = &*local;
     }
-    const auto& cell_id = ingested->metadata.cell;
-    const auto s57 = standard == EncStandard::s57;
-    EncOrigin origin;
-    if (layout && layout->origin) {
-        origin = *layout->origin;
-    } else {
-        const auto position = find_reference(*ingested);
-        origin = {position.x, position.y};
-    }
-    const auto scale = ingested->metadata.compilationScale;
-    const auto metres_per_mm = scale >= 1000 ? scale / 1000.0 : 14.0;
-    if (layout) {
-        layout->origin = origin;
-        layout->data_coverage.clear();
-        layout->no_data_coverage.clear();
-        layout->metres_per_mm = metres_per_mm;
-        layout->usage_band = ingested->metadata.usageBand;
-    }
-    const auto safety_contour = effective_safety_contour(*ingested, settings.safety_contour);
-    if (safety_contour != settings.safety_contour) {
-        std::clog << cell_id << " uses the next deeper safety contour " << safety_contour
-                  << " m (requested " << settings.safety_contour << " m)\n";
-    }
-    if (patterns && patterns->geometry_portrayal) {
-        patterns->geometry_portrayal->set_safety_contour(safety_contour);
-    }
-    const auto approximate_edges = s57 && patterns && patterns->geometry_portrayal
-        ? index_approximate_edges(*input) : ApproximateEdges{};
-    const auto node_qualities = s57 && patterns ? index_node_qualities(*input) : NodeQualities{};
-    GeometryReader reader(Projection(origin.longitude, origin.latitude), layout, patterns, metres_per_mm,
-                          settings, safety_contour, approximate_edges, node_qualities);
-    if (s57 && input->GetLayerByName("NEWOBJ")) {
-        if (auto* systems = input->GetLayerByName("M_NSYS")) {
-            reader.read_buoyage_systems(*systems);
-        }
-    }
-    const bool quality_examples = settings.chart_one && cell_id == "AA5C1HIO";
-    const bool data_quality = settings.data_quality.value_or(quality_examples);
-    auto* systems = s57 && settings.chart_one ? input->GetLayerByName("M_NSYS") : nullptr;
-    const bool chart1Metadata = systems && systems->GetFeatureCount() > 1;
-    SectorLightRelationships light_relationships;
-    PortrayalRejections rejected;
-    if (ingested->features.size() > std::numeric_limits<std::uint32_t>::max()) {
-        throw std::runtime_error("ENC dataset has too many records for portrayal");
-    }
-    for (std::size_t index = 0; index < ingested->features.size(); ++index) {
-        const auto& object = ingested->features[index];
-        if (stop.stop_requested()) throw std::runtime_error("ENC portrayal canceled");
-        if (object.kind != RecordKind::feature) continue;
-        const auto acronym = portrayalAcronym(object, standard);
-        if (acronym != "M_COVR" && acronym != "M_QUAL" && !drawable_layer(acronym) &&
-            !(chart1Metadata && acronym == "M_NSYS")) {
-            continue;
-        }
-        const auto feature = makePortrayalRecord(object, standard, *input);
-        if (acronym == "M_COVR") {
-            if (const auto* geometry = feature->GetGeometryRef()) {
-                const auto category = number(*feature, "CATCOV").value_or(1);
-                reader.include_coverage(*geometry, static_cast<int>(category));
-            }
-            continue;
-        }
-        if (!visible_on_dates(*feature, settings.date_range)) {
-            ++rejected.date;
-            continue;
-        }
-        if (s57) light_relationships.observe(acronym, *feature);
-        const auto* geometry = feature->GetGeometryRef();
-        const bool paper_isogon = settings.paper_isogonics && acronym == "MAGVAR" &&
-            geometry && geometry->getDimension() == 1 &&
-            std::abs(number(*feature, "VALMAG").value_or(181)) <= 180;
-        if (feature_info || paper_isogon) {
-            reader.inspect(cell_id, acronym, *feature, paper_isogon);
-        }
-        if (!paper_isogon) {
-            if (acronym == "M_QUAL" && !data_quality) ++rejected.category;
-            else reader.read(acronym, *feature, object, standard, static_cast<std::uint32_t>(index + 1));
-        }
-    }
-    if (s57 && patterns) {
-        for_each_safety_boundary(*input, safety_contour, [&](const OGRLineString& edge, bool dashed) {
-            reader.add_safety_boundary(edge, dashed);
-        });
-    }
-    auto scene = std::move(reader).finish();
-    light_relationships.apply(scene.points, cell_id);
-    scene.rejected = rejected;
-    scene.origin = origin;
-    scene.compilation_scale = static_cast<float>(metres_per_mm * 1000.0);
-    return scene;
+    const ChartRecordSource records{ingested->metadata, [&](const ChartRecordConsumer& visit) {
+        for (const auto& feature : ingested->features) visit(feature);
+    }};
+    return readEncodedRecords(input.get(), layout, patterns, settings, feature_info, records, stop);
+}
+
+EncScene read_enc_streamed(const std::filesystem::path&, EncCellLayout* layout,
+                           const Chart1Patterns* patterns, const PortrayalSettings& settings,
+                           const ChartRecordSource& records, const std::filesystem::path& workspace,
+                           const EncSceneConsumer& consumer, std::stop_token stop) {
+    if (!consumer.point || !consumer.sounding) throw std::invalid_argument("Incomplete ENC primitive consumer");
+    return readEncodedRecords(nullptr, layout, patterns, settings, false, records, stop, &consumer, workspace);
 }
 
 } // namespace chart

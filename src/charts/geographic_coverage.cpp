@@ -88,25 +88,25 @@ CoveragePolygon geographicPolygon(std::span<const Point> exterior, std::span<con
     return result;
 }
 
-std::vector<CoveragePolygon> datasetCoverage(const ChartDataset& dataset) {
+std::vector<CoveragePolygon> datasetCoverage(const ChartRecordSource& dataset) {
     std::vector<CoveragePolygon> result;
-    for (const auto& record : dataset.features) {
-        if (record.kind != RecordKind::feature || record.geometry.empty()) continue;
+    dataset.replay([&](const ChartFeature& record) {
+        if (record.kind != RecordKind::feature || record.geometry.empty()) return;
         bool exclusion = false;
         if (dataset.metadata.standard == EncStandard::s57 && record.sourceType == "M_COVR") {
             const auto* encoded = featureAttribute(record.sourceAttributes, "CATCOV");
             const auto category = encoded ? attributeText(*encoded) : "1";
-            if (category != "1" && category != "2") continue;
+            if (category != "1" && category != "2") return;
             exclusion = category == "2";
         } else if (dataset.metadata.standard != EncStandard::s101 || record.type != "DataCoverage") {
-            continue;
+            return;
         }
         OGRGeometry* decoded{};
         if (OGRGeometryFactory::createFromWkb(record.geometry.data(), nullptr, &decoded,
-                                             record.geometry.size(), wkbVariantIso) != OGRERR_NONE) continue;
+                                             record.geometry.size(), wkbVariantIso) != OGRERR_NONE) return;
         const std::unique_ptr<OGRGeometry> geometry(decoded);
         appendPolygons(*geometry, exclusion, result);
-    }
+    });
     return result;
 }
 

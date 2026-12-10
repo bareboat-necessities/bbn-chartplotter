@@ -11,6 +11,8 @@
 #include "charts/inventory_store.hpp"
 #include "core/navigation.hpp"
 #include "enc/catalogue.hpp"
+#include "enc/catalogue_mark_spool.hpp"
+#include "enc/tile_spool.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "noaa/noaa_raster.hpp"
 #include "portrayal/portrayal.hpp"
@@ -347,6 +349,14 @@ void testMeshPaging(const fs::path& path) {
     expect(whole.tiles.size() == source.tiles.size() && !whole.meshPage &&
            wholeRead.tileFramesRead == source.tiles.size(), "A complete read must verify every tile frame");
     {
+        chart::ChartCacheReadStatistics metadataRead{};
+        const auto metadata = chart::readCache(path, &resources, {},
+            {.residentLimit = 1024, .statistics = &metadataRead, .metadataOnly = true});
+        expect(metadata.tiles.empty() && metadata.geometryCounts && metadata.geometryCounts->tiles == 6 &&
+               metadata.geometryCounts->triangles == 802 && metadataRead.compressedBytesRead == 0,
+               "Cache preparation must be able to report geometry counts without loading tiles");
+    }
+    {
         chart::ChartCacheReadStatistics pageRead{};
         const auto first = chart::readCache(path, &resources, {},
             {.region = west, .residentLimit = budget, .statistics = &pageRead});
@@ -469,6 +479,69 @@ void testMeshPaging(const fs::path& path) {
     }
     expect(unsupported && resources.snapshot().cpuBytes == 0,
            "An obsolete mesh cache signature must be rejected before decoding");
+}
+
+void testStreamedMeshPublication(const fs::path& path) {
+    const chart::Chart metadata{.name = "ENC-STREAM", .bounds = {0, 0, 10, 10}, .tiles = {}};
+    const chart::Tile tile{.origin = {0, 0}, .bounds = metadata.bounds, .order = 1,
+                           .vertices = {{1, 1}, {1, 1, 1}, {1, 1, 0, 1},
+                                        {2, 2}, {2, 2, 1}, {2, 2, 0, 1}},
+                           .layer = chart::ChartLayer::soundings,
+                           .featureRanges = {{7, 0, 3, 4.5F}, {7, 3, 3, 9.75F}}};
+    chart::ResourceManager resources({.diskBytes = 1024 * 1024});
+    {
+        chart::TileSpool spool(path.parent_path());
+        spool.append(tile, 0, 0);
+        chart::ChartCacheWriter writer(path, {}, &resources);
+        spool.replay([&](const chart::Tile& part) { writer.append(part); }, {});
+        expect(!fs::exists(path) && resources.snapshot().diskBytes > 0,
+               "Partially written tiles must remain private and reserve staging disk space");
+        writer.finish(metadata);
+    }
+    const auto restored = chart::readCache(path);
+    expect(resources.snapshot().diskBytes == 0 && restored.tiles.size() == 1,
+           "Publishing a streamed mesh must release its staging reservation");
+    const auto& ranges = restored.tiles.front().featureRanges;
+    expect(ranges.size() == 2 && ranges[0].record == 7 && ranges[1].record == 7 &&
+           ranges[0].firstVertex == 0 && ranges[1].firstVertex == 3 &&
+           ranges[0].soundingDepth == 4.5F && ranges[1].soundingDepth == 9.75F,
+           "Streamed mesh must preserve distinct sounding picks from the same record");
+
+    std::stop_source stop;
+    bool canceled = false;
+    try {
+        chart::ChartCacheWriter writer(path, stop.get_token(), &resources);
+        writer.append(tile);
+        writer.append(tile);
+        stop.request_stop();
+        writer.finish(metadata);
+    } catch (const std::runtime_error& error) {
+        canceled = std::string_view(error.what()).find("cancel") != std::string_view::npos;
+    }
+    expect(canceled && resources.snapshot().diskBytes == 0 && chart::readCache(path).tiles.size() == 1,
+           "Canceling mesh publication must preserve the previous cache");
+}
+
+void testStagedCatalogueAttribution(const fs::path& directory) {
+    chart::CatalogueMarkSpool spool(directory, {});
+    spool.append(chart::EncPoint{.x = 1, .y = 1, .acronym = "BOYSPP",
+                                .attributes = {{"LNAM_REFS", "mark"}}, .source_record = 17});
+    spool.append(chart::EncPoint{.x = 2, .y = 2, .acronym = "TOPMAR",
+                                .attributes = {{"LNAM", "mark"}, {"TOPSHP", "3"}}, .source_record = 41});
+    std::size_t replayed = 0;
+    spool.forEachBatch(10'000, false, [&](const chart::EncScene& batch) {
+        for (const auto& point : batch.points) {
+            if (point.acronym == "BOYSPP") {
+                expect(point.source_record == 17 && point.resolvedTopmark == 3 && point.resolvedTopmarkRecord == 41,
+                       "Streamed buoy symbol must keep its linked topmark's own record");
+            } else {
+                expect(point.source_record == 41 && point.attachedTopmark,
+                       "Streamed topmark record must retain its identity and attachment");
+            }
+            ++replayed;
+        }
+    }, {});
+    expect(replayed == 2, "Streamed mark staging must replay both linked records");
 }
 
 void benchmarkMeshPaging(std::string_view mode, const fs::path& path) {
@@ -917,6 +990,8 @@ int main(int argc, char** argv) {
         fs::create_directory(fs::path(temp) / "cache");
         testCache(fs::path(temp) / "cache" / "cache.mesh");
         testMeshPaging(fs::path(temp) / "cache" / "paged.mesh");
+        testStreamedMeshPublication(fs::path(temp) / "cache" / "streamed.mesh");
+        testStagedCatalogueAttribution(fs::path(temp) / "cache");
         testSharedVertices(fs::path(temp) / "shared.mesh");
         testNoaaArea(fs::path(temp));
         testLocalViewportInventory(fs::path(temp) / "local");
