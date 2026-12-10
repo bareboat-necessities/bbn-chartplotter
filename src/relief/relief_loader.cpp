@@ -10,6 +10,7 @@
 #include "relief/enc_relief.hpp"
 #include "relief/relief_profile.hpp"
 #include "scheduler/worker_pool.hpp"
+#include "scheduler/resource_manager.hpp"
 #include "util/gdal_registration.hpp"
 
 #include <algorithm>
@@ -571,8 +572,9 @@ std::string ReliefDatumSummary::text() const {
 class ReliefLoader::Impl {
 public:
     Impl(WorkerPool& preparation, fs::path cacheDirectory, bool offline, bool viewportOnly, unsigned prefetchNm,
-         std::function<void()> wake, ReliefDatumSource datums, ReliefRasterSource rasters)
-        : preparation_(preparation), cache_(std::move(cacheDirectory)), offline_(offline), viewportOnly_(viewportOnly),
+         std::function<void()> wake, ReliefDatumSource datums, ReliefRasterSource rasters,
+         std::shared_ptr<ResourceManager> resources)
+        : preparation_(preparation), resources_(std::move(resources)), cache_(std::move(cacheDirectory)), offline_(offline), viewportOnly_(viewportOnly),
           prefetchNm_(viewportOnly ? 0 : prefetchNm), wake_(std::move(wake)), fixedModel_(std::move(datums.fixed)),
           localModel_(std::move(datums.local)), vdatumRetry_(datums.vdatumRetry),
           download_(rasters.download ? std::move(rasters.download) : ReliefDownload(downloadReliefRaster)),
@@ -637,14 +639,23 @@ public:
             tiles_ = std::move(next);
             ordered_ = std::move(ordered);
         }
+        const bool pressured = resources_ && resources_->snapshot().pressured();
+        std::size_t evicted = 0;
         for (const auto& tile : ordered_) {
             if (tile->visible) tile->distance = screenDistance(view, reliefTileBounds(tile->id));
+            else if (pressured && tile->mesh) {
+                holdMesh(*tile, {});
+                tile->prepared = {};
+                tile->datum = {};
+                ++evicted;
+            }
             if (mayDownload(*tile)) continue;
             for (auto& part : tile->parts) {
                 if (part.downloading) part.stop.request_stop();
             }
             if (tile->vdatum.phase == Phase::loading) tile->vdatum.stop.request_stop();
         }
+        if (evicted) resources_->recordEvictions(evicted);
         // Nearer the middle of the screen first, then finer charts.
         const auto order = [](const std::pair<double, const EncReliefCell*>& item) {
             const auto& cell = *item.second;
@@ -765,11 +776,14 @@ private:
 
     using MeshInput = ReliefMeshInputs;
 
+    static std::size_t meshBytes(const ReliefMesh& mesh) {
+        return mesh.vertices.capacity() * sizeof(ReliefVertex) + mesh.indices.capacity() * sizeof(std::uint32_t) +
+            mesh.shorelines.capacity() * sizeof(ReliefVertex) + mesh.physical.capacity() * sizeof(float) +
+            mesh.provenance.capacity() * sizeof(ReliefProvenance);
+    }
+
     static std::int64_t meshBytes(const std::shared_ptr<const ReliefMesh>& mesh) {
-        if (!mesh) return 0;
-        return static_cast<std::int64_t>(mesh->vertices.capacity() * sizeof(ReliefVertex) +
-                                         mesh->indices.capacity() * sizeof(std::uint32_t) +
-                                         mesh->shorelines.capacity() * sizeof(ReliefVertex));
+        return mesh ? static_cast<std::int64_t>(meshBytes(*mesh)) : 0;
     }
 
     struct Tile {
@@ -785,6 +799,7 @@ private:
         MeshInput prepared;
         std::shared_ptr<const ReliefMesh> mesh;
         ReliefDatumSummary datum; // Of the prepared inputs, with or without a mesh.
+        bool resourceLimited{};
         std::stop_source prepareStop;
     };
 
@@ -796,6 +811,7 @@ private:
         std::shared_ptr<const EncReliefData> data;
         std::stop_source stop;
         bool done{};
+        bool resourceLimited{};
     };
 
     static void holdMesh(Tile& tile, std::shared_ptr<const ReliefMesh> mesh) {
@@ -899,6 +915,9 @@ private:
         for (const auto id : visible_) {
             const auto& tile = *tiles_.at(id);
             const auto input = inputs(tile);
+            update_->resourceLimited += tile.resourceLimited || std::ranges::any_of(enc_, [&](const auto& part) {
+                return part->resourceLimited && intersects(part->cell.bounds, id);
+            });
             // An ENC-frame mesh prepared without any transform can stay
             // visible while a transform adds compatible coverage.
             if (!tile.prepared.sameFrame(input) && (tile.prepared.frame != input.frame || tile.prepared.model)) continue;
@@ -1020,7 +1039,14 @@ private:
                         }
                     }
                 } else if (fetching) {
-                    path = fetchRaw(cache_, source, requested, download_, token);
+                    std::optional<ResourceReservation> buffer;
+                    if (resources_) buffer = resources_->tryReserve(ResourceKind::download, 256 * 1024,
+                                                                    Priority::visibleRelief);
+                    if (!resources_ || buffer) path = fetchRaw(cache_, source, requested, download_, token);
+                    else {
+                        failed = true;
+                        retryAfter = Clock::now() + rasterRetry_;
+                    }
                 } else {
                     // A download failed moments ago: go ahead without the raster for now.
                     failed = available;
@@ -1252,17 +1278,33 @@ private:
     void prepareEnc(const std::shared_ptr<EncPart>& cell) {
         const auto token = cell->stop.get_token();
         std::optional<EncReliefData> data;
+        bool limited = false;
         try {
             if (!token.stop_requested()) {
                 const auto& source = cell->cell.source;
+                ResourceReservation work;
+                if (resources_) {
+                    std::error_code error;
+                    const auto file = source.path.empty() ? cache_ / "noaa" / (cell->cell.name + ".zip") : source.path;
+                    const auto bytes = fs::file_size(file, error);
+                    auto charge = resources_->tryReserve(ResourceKind::preparation,
+                        4 * 1024 * 1024 + (error ? 0 : std::min<std::uintmax_t>(bytes, 128ULL << 20) * 8));
+                    if (!charge) throw ResourcePressure("ENC relief ingestion");
+                    work = std::move(*charge);
+                }
                 data = source.path.empty() ? prepareEncRelief(cache_, cell->cell.name, token)
                                            : prepareEncRelief(cache_, cell->cell.name, source, token);
+                if (data) data->manageResources(resources_);
             }
+        } catch (const ResourcePressure&) {
+            limited = true;
+            data.reset();
         } catch (const std::exception& error) {
             if (!token.stop_requested()) std::cerr << "ENC relief " << cell->cell.name << ": " << error.what() << '\n';
         }
         const std::lock_guard lock(mutex_);
         if (!cancelled_ && !token.stop_requested() && std::ranges::find(enc_, cell) != enc_.end()) {
+            cell->resourceLimited = limited;
             if (data) cell->data = std::make_shared<const EncReliefData>(std::move(*data));
             cell->done = true;
             if (ready()) publish();
@@ -1343,8 +1385,23 @@ private:
             std::shared_ptr<const ReliefMesh> mesh;
             ReliefDatumSummary summary;
             std::string error;
+            bool limited = false;
             try {
                 if (!input.rasters.empty() || !input.enc.empty()) {
+                    // Grid work includes warped raster buffers, normals and
+                    // cell masks. ENC refinement is estimated separately.
+                    ResourceReservation rasterWork, topologyWork;
+                    if (resources_) {
+                        const auto side = static_cast<std::size_t>(meshIntervals(tile.id)) + 5;
+                        auto raster = resources_->tryReserve(ResourceKind::elevation,
+                            512 * 1024 + side * side * 128);
+                        if (!raster) throw ResourcePressure("Relief raster working memory");
+                        rasterWork = std::move(*raster);
+                        auto topology = resources_->tryReserve(ResourceKind::topology,
+                            side * side * 96 + input.enc.size() * 512 * 1024);
+                        if (!topology) throw ResourcePressure("Relief topology working memory");
+                        topologyWork = std::move(*topology);
+                    }
                     // Reuse a mesh built from identical inputs in this or an earlier session.
                     const auto key = input.cacheKey(tile.id, meshIntervals(tile.id));
                     const auto file = key ? cache_ / meshCacheDirectory / (encSourcesFingerprint({}, token, *key) +
@@ -1374,9 +1431,23 @@ private:
                     // Even a tile left without a surface reports the sources it left out.
                     summary = summarize(result);
                     if (!result.indices.empty() || !result.shorelines.empty()) {
-                        mesh = std::make_shared<ReliefMesh>(std::move(result));
+                        ResourceReservation charge;
+                        if (resources_) {
+                            auto admitted = resources_->tryReserve(ResourceKind::relief, meshBytes(result));
+                            if (!admitted) throw ResourcePressure("Relief mesh residency");
+                            charge = std::move(*admitted);
+                        }
+                        struct ManagedMesh {
+                            ResourceReservation charge;
+                            ReliefMesh mesh;
+                        };
+                        auto held = std::make_shared<ManagedMesh>(ManagedMesh{std::move(charge), std::move(result)});
+                        mesh = std::shared_ptr<const ReliefMesh>(held, &held->mesh);
                     }
                 }
+            } catch (const ResourcePressure& failure) {
+                error = failure.what();
+                limited = true;
             } catch (const std::exception& failure) {
                 error = failure.what();
             }
@@ -1395,8 +1466,11 @@ private:
                 const bool latest = input == current;
                 const bool sameFrame = input.sameFrame(current);
                 if (latest || (mesh && sameFrame && (!tile.mesh || !tile.prepared.sameFrame(current)))) {
-                    tile.datum = std::move(summary);
-                    holdMesh(tile, std::move(mesh));
+                    tile.resourceLimited = limited;
+                    if (!limited || !tile.prepared.sameFrame(input)) {
+                        tile.datum = std::move(summary);
+                        holdMesh(tile, std::move(mesh));
+                    }
                     tile.prepared = std::move(input);
                     relief_profile::count(relief_profile::Counter::meshesPublished);
                     publish();
@@ -1412,6 +1486,7 @@ private:
     }
 
     WorkerPool& preparation_;
+    std::shared_ptr<ResourceManager> resources_;
     fs::path cache_;
     bool offline_;
     bool viewportOnly_;
@@ -1481,9 +1556,10 @@ bool EncReliefSources::add(const Chart& chart) {
 
 ReliefLoader::ReliefLoader(WorkerPool& preparation, fs::path cacheDirectory,
                            bool offline, bool viewportOnly, unsigned prefetchNm,
-                           std::function<void()> wake, ReliefDatumSource datums, ReliefRasterSource rasters)
+                           std::function<void()> wake, ReliefDatumSource datums, ReliefRasterSource rasters,
+                           std::shared_ptr<ResourceManager> resources)
     : impl_(std::make_unique<Impl>(preparation, std::move(cacheDirectory), offline, viewportOnly, prefetchNm,
-                                  std::move(wake), std::move(datums), std::move(rasters))) {}
+                                  std::move(wake), std::move(datums), std::move(rasters), std::move(resources))) {}
 
 ReliefLoader::~ReliefLoader() = default;
 

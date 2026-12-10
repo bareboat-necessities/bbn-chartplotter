@@ -3,6 +3,7 @@
 */
 
 #include "charts/cache.hpp"
+#include "scheduler/resource_manager.hpp"
 #include "charts/chart_inventory.hpp"
 #include "charts/cache_pruning.hpp"
 #include "core/navigation.hpp"
@@ -333,6 +334,24 @@ void testCache(const fs::path& path) {
         ranges.back().kind == chart::ReliefKind::buoy && ranges.back().firstVertex == 3 &&
         ranges.back().vertexCount == 3, "Cached steep relief feature ranges changed");
     expect(!restored.atlas, "The source loader must attach the shared atlas after reading each chart");
+    {
+        chart::ResourceManager resources({1024 * 1024, 600 * 1024, 0, 0});
+        const auto managed = chart::readCache(path, &resources);
+        const auto snapshot = resources.snapshot();
+        expect(managed.managedMemory && snapshot.temporaryBytes == 0 && snapshot.cpuBytes > 0,
+               "A streamed cache must retain only the resident chart charge");
+    }
+    {
+        chart::ResourceManager resources({8 * 1024, 4 * 1024, 0, 0});
+        bool rejected = false;
+        try {
+            static_cast<void>(chart::readCache(path, &resources));
+        } catch (const chart::ResourcePressure&) {
+            rejected = true;
+        }
+        expect(rejected && resources.snapshot().cpuBytes == 0, "Cache pressure must release partial work");
+        expect(chart::readCache(path).name == source.name, "Cache pressure must leave the on-disk mesh usable");
+    }
     expect(restored.tiles.back().layer == chart::ChartLayer::soundings &&
            restored.tiles.back().soundingUnit == chart::SoundingUnit::fathoms,
            "Cached sounding layer or unit changed");

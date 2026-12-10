@@ -7,6 +7,7 @@
 #include "charts/charts.hpp"
 #include "downloader/enc_archive.hpp"
 #include "noaa/noaa_cell.hpp"
+#include "scheduler/resource_manager.hpp"
 #include "terrain/terrain.hpp"
 #include "util/cache_file.hpp"
 #include "util/gdal_registration.hpp"
@@ -694,7 +695,15 @@ std::uint64_t recordBytes(const ObservationsHeader& header) {
            header.coverageBytes + header.landBytes + header.waterBytes;
 }
 
-EncReliefObservations readObservations(const fs::path& file) {
+EncReliefObservations readObservations(const fs::path& file, const ResourceManager* resources) {
+    ResourceReservation compressed;
+    if (resources) {
+        const auto size = fs::file_size(file);
+        if (size > maxObservationBytes) throw std::runtime_error("Oversized ENC relief observations");
+        auto charge = resources->tryReserve(ResourceKind::decompression, size);
+        if (!charge) throw ResourcePressure("Compressed ENC relief observations");
+        compressed = std::move(*charge);
+    }
     const auto bytes = readWholeFile(file, maxObservationBytes);
     Bytes input(bytes);
     const auto header = parseHeader(input);
@@ -708,6 +717,12 @@ EncReliefObservations readObservations(const fs::path& file) {
     checksum.add(bytes.data(), bytes.size() - sizeof(std::uint64_t));
     if (input.take<std::uint64_t>() != checksum.value()) {
         throw std::runtime_error("ENC relief observations checksum mismatch");
+    }
+    ResourceReservation decoded;
+    if (resources) {
+        auto charge = resources->tryReserve(ResourceKind::decompression, size * 2);
+        if (!charge) throw ResourcePressure("Decoded ENC relief observations");
+        decoded = std::move(*charge);
     }
     const auto records = zstdDecompress(frame, static_cast<std::size_t>(size));
 
@@ -889,6 +904,11 @@ struct EncReliefData::Source {
     ~Source() { relief_profile::adjust(relief_profile::Gauge::observationBytes, -bytes); }
 
     void hold(EncReliefObservations value) {
+        if (resources) {
+            auto charge = resources->tryReserve(ResourceKind::decodedFeatures, observationBytes(value));
+            if (!charge) throw ResourcePressure("ENC relief observations residency");
+            reservation = std::move(*charge);
+        }
         relief_profile::adjust(relief_profile::Gauge::observationBytes, -bytes);
         observations = std::move(value);
         bytes = observationBytes(*observations);
@@ -897,6 +917,8 @@ struct EncReliefData::Source {
 
     fs::path file;
     std::mutex mutex;
+    std::shared_ptr<ResourceManager> resources;
+    ResourceReservation reservation;
     std::optional<EncReliefObservations> observations;
     std::int64_t bytes{};
 };
@@ -913,12 +935,24 @@ EncReliefData EncReliefData::stored(fs::path file) {
     return result;
 }
 
+void EncReliefData::manageResources(std::shared_ptr<ResourceManager> resources) {
+    const std::lock_guard lock(source_->mutex);
+    if (source_->observations && resources && !source_->resources) {
+        auto charge = resources->tryReserve(ResourceKind::decodedFeatures, source_->bytes);
+        if (!charge) throw ResourcePressure("ENC relief observations residency");
+        source_->reservation = std::move(*charge);
+    }
+    source_->resources = std::move(resources);
+}
+
 const EncReliefObservations& EncReliefData::observations() const {
     const std::lock_guard lock(source_->mutex);
     if (!source_->observations) {
         try {
             const relief_profile::Scope timer(relief_profile::Stage::encCacheRead);
-            source_->hold(readObservations(source_->file));
+            source_->hold(readObservations(source_->file, source_->resources.get()));
+        } catch (const ResourcePressure&) {
+            throw;
         } catch (const std::exception& error) {
             std::error_code ignored;
             fs::remove_all(source_->file.parent_path(), ignored);

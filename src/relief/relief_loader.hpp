@@ -24,6 +24,7 @@
 namespace chart {
 
 class WorkerPool;
+class ResourceManager;
 
 // A square in the standard Web Mercator grid. X wraps, Y increases southward.
 struct ReliefTile {
@@ -58,6 +59,7 @@ struct ReliefUpdate {
     std::vector<ReliefTile> visible;
     std::vector<std::pair<ReliefTile, std::shared_ptr<const ReliefMesh>>> meshes;
     bool ready{};
+    std::size_t resourceLimited{};
     ReliefDatumSummary datum;
 };
 
@@ -154,7 +156,8 @@ public:
     ReliefLoader(WorkerPool& preparation, std::filesystem::path cacheDirectory,
                  bool offline, bool viewportOnly,
                  unsigned prefetchNm, std::function<void()> wake = {},
-                 ReliefDatumSource datums = {}, ReliefRasterSource rasters = {});
+                 ReliefDatumSource datums = {}, ReliefRasterSource rasters = {},
+                 std::shared_ptr<ResourceManager> resources = {});
     ~ReliefLoader();
 
     // Returns true when the set of visible tiles changes. Missing rasters for

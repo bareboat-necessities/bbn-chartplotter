@@ -5,9 +5,12 @@
 #include "charts/cache.hpp"
 #include "core/navigation.hpp"
 #include "noaa/noaa_cell.hpp"
+#include "scheduler/resource_manager.hpp"
 #include "util/cache_file.hpp"
 #include "util/xxhash64.hpp"
 #include "util/zstd_codec.hpp"
+
+#include <zstd.h>
 
 #include <array>
 #include <bit>
@@ -217,43 +220,93 @@ private:
     std::vector<std::uint8_t> bytes_;
 };
 
+// The file format keeps one frame and a checksum of its compressed bytes.
 class Cursor {
 public:
-    explicit Cursor(std::span<const std::uint8_t> bytes) : bytes_(bytes) {}
+    Cursor(std::istream& file, FileHeader header, Xxh64 checksum, std::stop_token stop)
+        : file_(file), checksum_(checksum), stop_(stop), frameLeft_(header.frameBytes),
+          remaining_(header.payloadBytes), decoder_(ZSTD_createDStream(), ZSTD_freeDStream) {
+        if (!decoder_ || ZSTD_isError(ZSTD_initDStream(decoder_.get())) ||
+            ZSTD_isError(ZSTD_DCtx_setParameter(decoder_.get(), ZSTD_d_windowLogMax, 23))) fail();
+        fill();
+        if (ZSTD_getFrameContentSize(buffer_.data(), incoming_.size) != header.payloadBytes) fail();
+    }
 
-    std::span<const std::uint8_t> take(std::size_t size) {
-        if (size > bytes_.size()) throw std::runtime_error("Truncated ENC render cache");
-        const auto result = bytes_.first(size);
-        bytes_ = bytes_.subspan(size);
-        return result;
+    void take(void* output, std::size_t size) {
+        if (size > remaining_) fail();
+        ZSTD_outBuffer outgoing{output, size, 0};
+        while (outgoing.pos != size) {
+            if (ended_) fail();
+            decode(outgoing);
+        }
+        remaining_ -= size;
     }
 
     template<typename T>
     T take() {
         static_assert(std::is_trivially_copyable_v<T>);
         T value{};
-        std::memcpy(&value, take(sizeof(T)).data(), sizeof(T));
+        take(&value, sizeof(value));
         return value;
     }
 
     template<typename T>
-    std::span<const std::uint8_t> takeArray(std::size_t count) {
-        if (count > bytes_.size() / sizeof(T)) throw std::runtime_error("Truncated ENC render cache");
-        return take(count * sizeof(T));
+    std::vector<T> takeArray(std::size_t count) {
+        if (count > remaining_ / sizeof(T)) fail();
+        std::vector<T> values(count);
+        take(values.data(), count * sizeof(T));
+        return values;
     }
 
-    [[nodiscard]] std::size_t remaining() const { return bytes_.size(); }
+    [[nodiscard]] std::size_t remaining() const { return remaining_; }
+
+    void finish() {
+        if (remaining_ != 0) fail();
+        std::uint8_t extra{};
+        ZSTD_outBuffer outgoing{&extra, sizeof(extra), 0};
+        while (!ended_) {
+            decode(outgoing);
+            if (outgoing.pos != 0) fail();
+        }
+        std::uint64_t trailer{};
+        if (frameLeft_ != 0 || incoming_.pos != incoming_.size ||
+            !file_.read(reinterpret_cast<char*>(&trailer), sizeof(trailer)) ||
+            trailer != checksum_.value() || file_.peek() != std::char_traits<char>::eof()) fail();
+    }
 
 private:
-    std::span<const std::uint8_t> bytes_;
-};
+    [[noreturn]] static void fail() {
+        throw std::runtime_error("ENC render cache checksum or length mismatch");
+    }
 
-template<typename T>
-T element(std::span<const std::uint8_t> values, std::size_t index) {
-    T value{};
-    std::memcpy(&value, values.data() + index * sizeof(T), sizeof(T));
-    return value;
-}
+    void fill() {
+        if (stop_.stop_requested()) throw std::runtime_error("Chart preparation cancelled");
+        const auto count = std::min<std::size_t>(frameLeft_, buffer_.size());
+        if (count != 0 && !file_.read(reinterpret_cast<char*>(buffer_.data()), count)) fail();
+        checksum_.add(buffer_.data(), count);
+        incoming_ = {buffer_.data(), count, 0};
+        frameLeft_ -= count;
+    }
+
+    void decode(ZSTD_outBuffer& outgoing) {
+        if (incoming_.pos == incoming_.size && frameLeft_ != 0) fill();
+        const auto before = outgoing.pos;
+        const auto consumed = incoming_.pos;
+        const auto result = ZSTD_decompressStream(decoder_.get(), &outgoing, &incoming_);
+        if (ZSTD_isError(result) || (result != 0 && consumed == incoming_.pos && before == outgoing.pos)) fail();
+        ended_ = result == 0;
+    }
+
+    std::istream& file_;
+    Xxh64 checksum_;
+    std::stop_token stop_;
+    std::size_t frameLeft_;
+    std::size_t remaining_;
+    std::unique_ptr<ZSTD_DStream, decltype(&ZSTD_freeDStream)> decoder_;
+    std::array<std::uint8_t, 64 * 1024> buffer_{};
+    ZSTD_inBuffer incoming_{};
+    bool ended_{};
+};
 
 void encodeTile(Payload& payload, const Tile& geometry) {
     std::unordered_map<std::array<std::uint32_t, 3>, std::uint32_t, BitsHash<3>> plainIndex;
@@ -312,11 +365,13 @@ void encodeTile(Payload& payload, const Tile& geometry) {
     }
 }
 
-void decodeTile(Cursor& cursor, Tile& geometry) {
+void decodeTile(Cursor& cursor, Tile& geometry, const ResourceManager* resources, ResourceReservation& resident,
+                std::stop_token stop) {
     const auto tile = cursor.take<TileHeader>();
     const auto distinct = static_cast<std::uint64_t>(tile.plainCount) + tile.fullCount;
     if (!validTile(tile.origin, tile.bounds, tile.vertexCount, tile.maxMetersPerPixel) ||
-        distinct == 0 || distinct > tile.vertexCount || tile.reliefRangeCount > tile.vertexCount / 3 ||
+        tile.vertexCount > maxCacheBytes / sizeof(Vertex) || distinct == 0 || distinct > tile.vertexCount ||
+        tile.reliefRangeCount > tile.vertexCount / 3 ||
         tile.layoutRangeCount > tile.vertexCount / 3 || !validLayer(tile.layer, tile.soundingUnit) || tile.reserved) {
         throw std::runtime_error("Invalid ENC render cache tile");
     }
@@ -326,21 +381,36 @@ void decodeTile(Cursor& cursor, Tile& geometry) {
     geometry.maxMetersPerPixel = tile.maxMetersPerPixel;
     geometry.layer = tile.layer;
     geometry.soundingUnit = tile.soundingUnit;
+    const bool narrow = distinct <= 0x10000U;
+    const auto bytes = static_cast<std::size_t>(tile.plainCount) * 12 +
+        static_cast<std::size_t>(tile.fullCount) * sizeof(Vertex) +
+        static_cast<std::size_t>(tile.vertexCount) * (narrow ? sizeof(std::uint16_t) : sizeof(std::uint32_t)) +
+        static_cast<std::size_t>(tile.layoutRangeCount) * sizeof(LayoutRangeHeader);
+    if (bytes > cursor.remaining()) throw std::runtime_error("Truncated ENC render cache tile");
+    const auto residentBytes = static_cast<std::size_t>(tile.vertexCount) * sizeof(Vertex) +
+        static_cast<std::size_t>(tile.reliefRangeCount) * sizeof(ReliefRange) +
+        static_cast<std::size_t>(tile.layoutRangeCount) * sizeof(LayoutRange);
+    if (stop.stop_requested()) throw std::runtime_error("Chart preparation cancelled");
+    ResourceReservation work;
+    if (resources) {
+        auto charge = resources->tryReserve(ResourceKind::decompression, bytes);
+        if (!charge) throw ResourcePressure("Chart tile decoding workspace");
+        work = std::move(*charge);
+        if (!resident.tryGrow(residentBytes)) throw ResourcePressure("Decoded chart geometry residency");
+    }
     const auto xs = cursor.takeArray<float>(tile.plainCount);
     const auto ys = cursor.takeArray<float>(tile.plainCount);
     const auto colors = cursor.takeArray<std::uint32_t>(tile.plainCount);
     const auto full = cursor.takeArray<Vertex>(tile.fullCount);
-    const bool narrow = distinct <= 0x10000U;
-    const auto indices = narrow ? cursor.takeArray<std::uint16_t>(tile.vertexCount)
-                                : cursor.takeArray<std::uint32_t>(tile.vertexCount);
+    const auto narrowIndices = cursor.takeArray<std::uint16_t>(narrow ? tile.vertexCount : 0);
+    const auto wideIndices = cursor.takeArray<std::uint32_t>(narrow ? 0 : tile.vertexCount);
     geometry.vertices.resize(tile.vertexCount);
     for (std::size_t i = 0; i < geometry.vertices.size(); ++i) {
-        const std::uint32_t index = narrow ? element<std::uint16_t>(indices, i) : element<std::uint32_t>(indices, i);
+        const std::uint32_t index = narrow ? narrowIndices[i] : wideIndices[i];
         if (index < tile.plainCount) {
-            geometry.vertices[i] = Vertex{element<float>(xs, index), element<float>(ys, index), 0, 0,
-                                          element<std::uint32_t>(colors, index)};
+            geometry.vertices[i] = Vertex{xs[index], ys[index], 0, 0, colors[index]};
         } else if (index < distinct) {
-            geometry.vertices[i] = element<Vertex>(full, index - tile.plainCount);
+            geometry.vertices[i] = full[index - tile.plainCount];
         } else {
             throw std::runtime_error("Invalid ENC render cache vertex index");
         }
@@ -355,7 +425,7 @@ void decodeTile(Cursor& cursor, Tile& geometry) {
     const auto layout = cursor.takeArray<LayoutRangeHeader>(tile.layoutRangeCount);
     geometry.layoutRanges.reserve(tile.layoutRangeCount);
     for (std::uint32_t i = 0; i < tile.layoutRangeCount; ++i) {
-        const auto range = element<LayoutRangeHeader>(layout, i);
+        const auto& range = layout[i];
         if ((range.flags & ~movableFlag) > static_cast<std::uint32_t>(LayoutKind::text)) {
             throw std::runtime_error("Invalid ENC annotation kind");
         }
@@ -374,50 +444,49 @@ std::span<const std::uint8_t> asBytes(const T& value) {
 
 } // namespace
 
-std::size_t chartCacheReadBytes(const fs::path& path) {
+Chart readCache(const fs::path& path, const ResourceManager* resources, std::stop_token stop) {
     std::ifstream input(path, std::ios::binary);
     std::array<char, cacheMagic.size()> magic{};
-    FileHeader header{};
+    FileHeader file{};
     if (!input.read(magic.data(), magic.size()) || magic != cacheMagic ||
-        !input.read(reinterpret_cast<char*>(&header), sizeof(header)) ||
-        header.frameBytes > maxCacheBytes || header.payloadBytes > maxCacheBytes) return 0;
-    return header.frameBytes + header.payloadBytes * 2;
-}
-
-Chart readCache(const fs::path& path) {
-    const auto contents = readWholeFile(path, maxCacheBytes);
-    const std::span<const std::uint8_t> bytes(contents);
-    constexpr auto overhead = cacheMagic.size() + sizeof(FileHeader) + sizeof(std::uint64_t);
-    if (bytes.size() < overhead || std::memcmp(bytes.data(), cacheMagic.data(), cacheMagic.size()) != 0) {
+        !input.read(reinterpret_cast<char*>(&file), sizeof(file)) ||
+        file.frameBytes > maxCacheBytes || file.payloadBytes > maxCacheBytes) {
         throw std::runtime_error("Unsupported or truncated ENC render cache");
     }
-    const auto checked = bytes.first(bytes.size() - sizeof(std::uint64_t));
+    ResourceReservation working, resident;
+    if (resources) {
+        // The accepted Zstd window is capped at 8 MiB, plus small codec and I/O buffers.
+        const auto estimate = std::min<std::size_t>(file.payloadBytes, 8 * 1024 * 1024) + 512 * 1024;
+        auto scratch = resources->reserve(ResourceKind::decompression, estimate, stop, currentJobPriority(),
+                                          std::chrono::milliseconds(350));
+        if (!scratch) throw ResourcePressure("Chart cache decoder");
+        working = std::move(*scratch);
+        auto charge = resources->tryReserve(ResourceKind::completedResult, sizeof(Chart));
+        if (!charge) throw ResourcePressure("Decoded chart residency");
+        resident = std::move(*charge);
+    }
     Xxh64 checksum;
-    checksum.add(checked.data(), checked.size());
-    if (element<std::uint64_t>(bytes.subspan(checked.size()), 0) != checksum.value()) {
-        throw std::runtime_error("ENC render cache checksum or length mismatch");
-    }
-    const auto file = element<FileHeader>(bytes.subspan(cacheMagic.size()), 0);
-    if (file.frameBytes != bytes.size() - overhead || file.payloadBytes > maxCacheBytes) {
-        throw std::runtime_error("ENC render cache checksum or length mismatch");
-    }
-    const auto payload = zstdDecompress(bytes.subspan(cacheMagic.size() + sizeof(file), file.frameBytes),
-                                        file.payloadBytes);
-    Cursor cursor(payload);
+    checksum.add(magic.data(), magic.size());
+    checksum.add(&file, sizeof(file));
+    Cursor cursor(input, file, checksum, stop);
     const auto header = cursor.take<ChartHeader>();
     if (!validHeader(header) || header.tileCount > cursor.remaining() / sizeof(TileHeader)) {
         throw std::runtime_error("Invalid ENC render cache header");
+    }
+    if (!resident.tryGrow(static_cast<std::size_t>(header.tileCount) * sizeof(Tile) + header.nameBytes)) {
+        throw ResourcePressure("Decoded chart metadata residency");
     }
     Chart result;
     result.bounds = header.bounds;
     result.compilationScale = header.compilationScale;
     result.usageBand = header.usageBand;
     result.rejected = header.rejected;
-    const auto name = cursor.take(header.nameBytes);
-    result.name.assign(name.begin(), name.end());
+    result.name.resize(header.nameBytes);
+    cursor.take(result.name.data(), result.name.size());
     result.tiles.resize(header.tileCount);
-    for (auto& geometry : result.tiles) decodeTile(cursor, geometry);
-    if (cursor.remaining() != 0) throw std::runtime_error("ENC render cache checksum or length mismatch");
+    for (auto& geometry : result.tiles) decodeTile(cursor, geometry, resources, resident, stop);
+    cursor.finish();
+    if (resources) result.managedMemory = std::make_shared<ResourceReservation>(std::move(resident));
     return result;
 }
 

@@ -37,6 +37,7 @@ struct LoadUpdate {
     // Cells that could not be loaded, with the generation current at the time.
     std::vector<std::pair<std::string, std::uint64_t>> failedCells;
     std::vector<std::pair<std::string, std::uint64_t>> resourceLimitedCells;
+    std::map<std::string, std::string, std::less<>> resourceLimits;
     std::optional<ChartMemoryStatus> memory;
     std::optional<LoadProgress> progress;
     std::optional<Bounds> inventoryBounds;
@@ -79,14 +80,16 @@ private:
     void load(WorkerPool& preparation, ChartSources sources, std::stop_token stop);
     // While a view's work runs, react to the next settled request: publish
     // its charts and cancel the cells it no longer shows, or all prefetch work.
-    void watch(std::stop_token done, const ChartSources& sources, CellCancellation* cells,
+    void watch(std::stop_token done, const ChartSources& sources, CellCancellation& cells,
                const std::vector<std::string>& unavailable, std::span<const ChartInventoryCell> local,
-               bool includeNoaa);
+               bool includeNoaa, std::span<const std::string> pending, std::size_t activeSlots,
+               const std::function<bool(const std::string&)>& resident);
 
     const std::uint32_t wakeEvent_;
     const bool followViewport_;
     const bool pinStartupCells_;
     const std::size_t cacheBytes_;
+    const std::shared_ptr<ResourceManager> resources_;
     // Explicitly requested cells: always desired and resident. Set before any watch starts.
     std::vector<std::string> pinned_;
     // The newest desired charts lead the residency order, even if a prior batch is finishing.

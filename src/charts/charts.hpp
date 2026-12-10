@@ -45,6 +45,7 @@ struct ChartSources {
     std::filesystem::path featureDatabase;
     bool allowBasicPortrayal{true};
     std::shared_ptr<ResourceManager> resources;
+    std::function<void(std::string_view cell, std::string_view reason)> resourceLimited;
 };
 
 struct LoadProgress {

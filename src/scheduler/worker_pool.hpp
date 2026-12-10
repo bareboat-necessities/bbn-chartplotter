@@ -15,6 +15,8 @@
 
 namespace chart {
 
+class ResourceManager;
+
 // Available CPUs less one, and at least one.
 [[nodiscard]] unsigned defaultWorkerCount() noexcept;
 
@@ -22,13 +24,15 @@ namespace chart {
 // separate. Jobs should check their own cancellation before working.
 class WorkerPool {
 public:
-    explicit WorkerPool(unsigned workers = defaultWorkerCount());
+    explicit WorkerPool(unsigned workers = defaultWorkerCount(), std::shared_ptr<ResourceManager> resources = {});
     ~WorkerPool();
 
     WorkerPool(const WorkerPool&) = delete;
     WorkerPool& operator=(const WorkerPool&) = delete;
 
     [[nodiscard]] unsigned size() const noexcept { return size_; }
+
+    [[nodiscard]] SchedulerSnapshot snapshot() const { return scheduler_.snapshot(); }
 
     // A posted job owns its error reporting. A submitted callable reports its
     // result or exception through the future.

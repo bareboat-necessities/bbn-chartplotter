@@ -194,6 +194,8 @@ public:
     void reselect(const std::vector<std::string>& cells, std::span<const std::string> predicted = {});
     // Keep at most the budget, or the size of the pinned inputs if larger.
     [[nodiscard]] std::vector<std::string> evict();
+    // Explicit pressure eviction releases speculative and past viewport residency.
+    [[nodiscard]] std::vector<std::string> evictOffscreen();
     [[nodiscard]] std::size_t budget() const { return budget_; }
     [[nodiscard]] std::size_t bytes() const { return total_; }
     [[nodiscard]] std::size_t size() const { return entries_.size(); }
