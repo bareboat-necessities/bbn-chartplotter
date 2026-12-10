@@ -135,6 +135,9 @@ void testGeometryScale() {
             {{"RCID", 3}, {"PRIM", 3}, {"GRUP", 2}, {"OBJL", 121}, {"RVER", 1},
              {"FIDN", 3}, {"FIDS", 1}, {"AGEN", 540}, {"SCAMIN", denominator}}, 2,
             {{"NATQUA", qualifiers}, {"NATSUR", surfaces}});
+        write_feature(*dataset, "LNDARE", nullptr,
+            {{"RCID", 4}, {"PRIM", 3}, {"GRUP", 2}, {"OBJL", 71}, {"RVER", 1},
+             {"FIDN", 4}, {"FIDS", 1}, {"AGEN", 540}, {"SCAMIN", denominator}}, 2);
     }
 
     const auto model = chart::readChartDataset(cell.path);
@@ -154,6 +157,13 @@ void testGeometryScale() {
             return vertex.max_scale == denominator;
         }), "S-57 general geometry lost its feature scale denominator");
     }
+    const auto firstStructure = std::ranges::find(scene.triangles, chart::rgba(141, 100, 46), &chart::ChartVertex::color);
+    require(firstStructure != scene.triangles.begin() && firstStructure != scene.triangles.end() &&
+            std::ranges::all_of(scene.triangles.begin(), firstStructure, [](const auto& vertex) {
+                return vertex.color == chart::rgba(191, 190, 143);
+            }) && std::ranges::none_of(firstStructure, scene.triangles.end(), [](const auto& vertex) {
+                return vertex.color == chart::rgba(191, 190, 143);
+            }), "Land and structure triangles changed paint order");
 
     const auto chart_data = chart::compileEnc(cell.path);
     const auto tiles = chart::chartTiles(chart_data);
@@ -188,6 +198,23 @@ void testGeometryScale() {
         std::filesystem::recursive_directory_iterator(root / "storage" / "dataset-generations"),
         [](const auto& entry) { return entry.path().extension() == ".mesh" && entry.path().parent_path().filename() == "basic"; });
     require(prepared == 1, "The relative cache root lost the published portrayal configuration");
+
+    sources.meshRequest.residentLimit = 1;
+    std::string limitReason;
+    sources.resourceLimited = [&](std::string_view source, std::string_view reason) {
+        if (std::filesystem::equivalent(std::filesystem::path(source), cell.path)) limitReason = reason;
+    };
+    bool limited = false;
+    try {
+        chart::streamCharts(sources, [&](chart::Chart) { ++charts; }, {}, {}, &workers);
+    } catch (const std::runtime_error&) {
+        limited = true;
+    }
+    require(limited && charts == 1 && limitReason.find("residency budget") != std::string::npos,
+            "A cached chart over budget must report resource-limited coverage");
+    sources.meshRequest = {};
+    chart::streamCharts(sources, [&](chart::Chart) { ++charts; }, {}, {}, &workers);
+    require(charts == 2, "Raising available residency must allow the same cached chart to load");
 }
 
 void populate(GDALDataset& dataset, OGRSpatialReference& srs) {

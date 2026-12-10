@@ -229,7 +229,7 @@ public:
     Coverage(const Coverage&) = delete;
     Coverage& operator=(const Coverage&) = delete;
 
-    void paint(const EncCellLayout& layout, Tiles& tiles, std::uint32_t tint, std::stop_token stop) {
+    void paint(EncCellLayout layout, Tiles& tiles, std::uint32_t tint, std::stop_token stop) {
         auto include = combine(layout.data_coverage, stop);
         if (!include) {
             return;
@@ -467,6 +467,8 @@ Chart CatalogueCompiler::compile(const std::filesystem::path& base, const Portra
     auto anchors = reliefAnchors(scene);
     std::vector<SymbolInstance> symbols;
     const auto stats = portray(scene, impl_->engine, symbols, settings, settings.chart_one, true);
+    scene.points = std::vector<EncPoint>{};
+    scene.soundings = std::vector<Sounding>{};
     checkStop(stop);
     if (!layout.origin) {
         throw std::runtime_error("The catalogue compiler did not establish an ENC projection");
@@ -479,7 +481,7 @@ Chart CatalogueCompiler::compile(const std::filesystem::path& base, const Portra
     result.atlas = atlas();
     result.rejected = scene.rejected;
     Tiles tiles(result, *layout.origin, stop);
-    Coverage().paint(layout, tiles, impl_->engine.colors.color("NODTA"), stop);
+    Coverage().paint(std::move(layout), tiles, impl_->engine.colors.color("NODTA"), stop);
     for (std::size_t i = 0; i + 2 < scene.triangles.size(); i += 3) {
         const auto vertex = [&](std::size_t j) {
             const auto& point = scene.triangles[i + j];
@@ -494,9 +496,11 @@ Chart CatalogueCompiler::compile(const std::filesystem::path& base, const Portra
         });
         tiles.geometry(triangle, layer, scene.triangles[i].max_scale, reliefArea);
     }
+    scene.triangles = std::vector<ChartVertex>{};
     for (std::size_t i = 0; i + 1 < scene.lines.size(); i += 2) {
         tiles.line(scene.lines[i], scene.lines[i + 1]);
     }
+    scene.lines = std::vector<ChartVertex>{};
     for (auto& symbol : symbols) {
         const auto glyph = std::pair{symbol.u0, symbol.v0};
         const bool text = impl_->labels.contains(glyph);

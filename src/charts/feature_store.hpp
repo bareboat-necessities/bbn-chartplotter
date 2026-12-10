@@ -18,6 +18,8 @@
 
 namespace chart {
 
+class ResourceManager;
+
 
 struct FeatureQueryExtent {
     double west;
@@ -96,6 +98,7 @@ public:
     struct Options {
         // Target for the SQLite page cache per connection. Pages may spill to disk.
         std::size_t pageCacheKiB{2048};
+        std::shared_ptr<ResourceManager> resources{};
     };
 
     explicit FeatureStore(const std::filesystem::path& database, Mode mode = Mode::readWrite);

@@ -3,6 +3,7 @@
 */
 
 #include "charts/feature_store.hpp"
+#include "scheduler/resource_manager.hpp"
 
 #include <cpl_string.h>
 #include <ogr_geometry.h>
@@ -888,16 +889,23 @@ private:
 } // namespace
 
 struct FeatureStore::Impl {
+    std::shared_ptr<ResourceManager> resources;
+    ResourceReservation pageCache, inventoryCache;
     std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database{nullptr, sqlite3_close};
     mutable std::mutex mutex;
     mutable int version{};
     std::filesystem::path inventoryPath;
     bool attached{};
 
-    Impl(const std::filesystem::path& path, Mode mode, const Options& options) {
+    Impl(const std::filesystem::path& path, Mode mode, const Options& options) : resources(options.resources) {
         if (options.pageCacheKiB == 0 || options.pageCacheKiB > std::numeric_limits<int>::max() ||
             options.pageCacheKiB > std::numeric_limits<std::size_t>::max() / 1024) {
             throw std::invalid_argument("SQLite page cache must be a positive number of KiB");
+        }
+        if (resources) {
+            auto charge = resources->tryReserve(ResourceKind::featureIndex, options.pageCacheKiB * 1024);
+            if (!charge) throw ResourcePressure("Chart feature SQLite page cache");
+            pageCache = std::move(*charge);
         }
         sqlite3* handle{};
         const int flags = mode == Mode::readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE;
@@ -918,6 +926,11 @@ struct FeatureStore::Impl {
     }
 
     void attachInventory() {
+        if (resources) {
+            auto charge = resources->tryReserve(ResourceKind::featureIndex, 256 * 1024);
+            if (!charge) throw ResourcePressure("Attached generation inventory SQLite page cache");
+            inventoryCache = std::move(*charge);
+        }
         auto* db = database.get();
         if (!std::filesystem::is_regular_file(inventoryPath)) {
             throw std::runtime_error("Chart generation inventory is unavailable: " + inventoryPath.string());

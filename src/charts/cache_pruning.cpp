@@ -343,6 +343,46 @@ ChartCacheQuota trimPreparedCharts(const fs::path& cacheDirectory, std::uintmax_
     return result;
 }
 
+namespace {
+
+std::pair<std::uintmax_t, std::uintmax_t> chartCacheBytes(const fs::path& cacheDirectory) {
+    std::uintmax_t total = 0;
+    std::uintmax_t prepared = 0;
+    std::set<std::pair<dev_t, ino_t>> linked;
+    std::error_code error;
+    for (fs::recursive_directory_iterator it(cacheDirectory, fs::directory_options::skip_permission_denied, error), end;
+         !error && it != end; it.increment(error)) {
+        struct stat info{};
+        if (::lstat(it->path().c_str(), &info) != 0 || !S_ISREG(info.st_mode)) continue;
+        if (info.st_nlink > 1 && !linked.emplace(info.st_dev, info.st_ino).second) continue;
+        const auto bytes = static_cast<std::uintmax_t>(info.st_size);
+        total += bytes;
+        const auto relative = it->path().lexically_relative(cacheDirectory);
+        if (relative.begin() != relative.end() && *relative.begin() == "meshes" &&
+            relative.extension() == ".mesh") prepared += bytes;
+    }
+    return {total, prepared};
+}
+
+} // namespace
+
+ChartCacheQuota trimChartCacheToBudget(const fs::path& cacheDirectory, std::uintmax_t limit) {
+    auto [total, prepared] = chartCacheBytes(cacheDirectory);
+    ChartCacheQuota result;
+    if (total > limit) {
+        const auto before = total;
+        const auto protectedBytes = total - prepared;
+        result = trimPreparedCharts(cacheDirectory, limit - std::min(limit, protectedBytes));
+        if (result.removed.entries) {
+            total = chartCacheBytes(cacheDirectory).first;
+            result.removed.bytes = before - std::min(before, total);
+        }
+    }
+    result.retainedBytes = total;
+    result.overBudget = total > limit;
+    return result;
+}
+
 CachePruneResult pruneCache(const fs::path& cacheDirectory, Clock::time_point now) {
     std::error_code error;
     if (!fs::is_directory(cacheDirectory, error)) return {};

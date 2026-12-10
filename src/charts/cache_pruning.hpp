@@ -27,6 +27,9 @@ struct ChartCacheQuota {
 // locks, source ENC, and downloaded elevation/datum inputs are preserved.
 ChartCacheQuota trimPreparedCharts(const std::filesystem::path& cacheDirectory, std::uintmax_t limit);
 
+// Measure unique regular files in the cache and reclaim disposable meshes up to the total quota.
+ChartCacheQuota trimChartCacheToBudget(const std::filesystem::path& cacheDirectory, std::uintmax_t limit);
+
 // Removes prepared entries unused during the last 30 days of cache use,
 // superseded NOAA meshes, staging leftovers and orphaned locks. Keeps downloads.
 CachePruneResult pruneCache(const std::filesystem::path& cacheDirectory,
