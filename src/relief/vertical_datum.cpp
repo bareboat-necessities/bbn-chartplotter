@@ -3,6 +3,7 @@
 */
 
 #include "relief/vertical_datum.hpp"
+#include "scheduler/resource_manager.hpp"
 #include "util/gdal_registration.hpp"
 #include "util/xxhash64.hpp"
 
@@ -101,22 +102,147 @@ VerticalDatum VerticalDatum::s57(long verdat, std::string_view source) {
     return {"S57:" + std::to_string(verdat)};
 }
 
+VerticalDatum VerticalDatum::ellipsoidal(std::string_view realization) {
+    return realization.empty() ? unknown("unnamed-ellipsoid") : VerticalDatum{"ellipsoid:" + std::string(realization)};
+}
+
+VerticalDatum VerticalDatum::regional(std::string_view identifier) {
+    return identifier.empty() ? unknown("unnamed-region") : VerticalDatum{"regional:" + std::string(identifier)};
+}
+
+VerticalDatum VerticalDatum::local(std::string_view identifier) {
+    return identifier.empty() ? unknown("unnamed-local-datum") : VerticalDatum{"local:" + std::string(identifier)};
+}
+
 bool VerticalDatum::known() const {
     return !id.empty() && !id.starts_with("unknown");
 }
 
 std::string VerticalDatum::name() const {
     if (id == "NAVD88") return "NAVD 88";
-    if (id == "EGM2008") return "EGM2008";
+    if (id == "EGM96" || id == "EGM2008") return id;
+    if (id.starts_with("ellipsoid:")) return id.substr(10) + " ellipsoid";
+    if (id.starts_with("regional:")) return id.substr(9);
+    if (id.starts_with("local:")) return id.substr(6);
     if (id.starts_with("S57:")) {
         long code{};
         const auto text = std::string_view(id).substr(4);
         const auto parsed = std::from_chars(text.data(), text.data() + text.size(), code);
-        if (parsed.ec == std::errc{} && code > 0 && code < static_cast<long>(verdatNames.size())) {
+        if (parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() &&
+            code > 0 && code < static_cast<long>(verdatNames.size())) {
             return verdatNames[static_cast<std::size_t>(code)];
         }
     }
-    return "unknown datum";
+    return known() ? id : "unknown datum";
+}
+
+namespace datum_detail {
+
+DatumTransformResult failure(DatumAvailability availability, std::string detail) {
+    DatumTransformResult result;
+    result.availability = availability;
+    result.detail = std::move(detail);
+    return result;
+}
+
+std::optional<DatumTransformResult> initialResult(const DatumTransformRequest& request) {
+    if (request.stop.stop_requested()) return failure(DatumAvailability::cancelled, "Transformation cancelled");
+    const auto validEpoch = [](const std::optional<double>& epoch) {
+        return !epoch || (std::isfinite(*epoch) && *epoch > 0);
+    };
+    if (!std::isfinite(request.longitude) || !std::isfinite(request.latitude) ||
+        request.latitude < -90 || request.latitude > 90 || request.horizontalFrame.empty() ||
+        !validEpoch(request.sourceEpoch) || !validEpoch(request.destinationEpoch) ||
+        (request.maximumUncertainty && (!std::isfinite(*request.maximumUncertainty) || *request.maximumUncertainty < 0))) {
+        return failure(DatumAvailability::invalidRequest, "Invalid coordinates, horizontal frame, epoch or uncertainty");
+    }
+    if (!request.source.known() || !request.destination.known()) {
+        return failure(DatumAvailability::unknownDatum, "A vertical datum has no documented reference surface");
+    }
+    if (request.source != request.destination || request.sourceEpoch != request.destinationEpoch) return std::nullopt;
+    DatumTransformResult result;
+    result.availability = DatumAvailability::available;
+    result.separation = DatumSeparation{0, 0, false};
+    result.provider = "identity";
+    result.sourceEpoch = request.sourceEpoch;
+    result.destinationEpoch = request.destinationEpoch;
+    result.provenance = request.source.id;
+    return result;
+}
+
+DatumTransformResult checkResult(const DatumTransformRequest& request, DatumTransformResult result) {
+    if (request.stop.stop_requested()) return failure(DatumAvailability::cancelled, "Transformation cancelled");
+    if (result.availability != DatumAvailability::available) {
+        result.separation.reset();
+        return result;
+    }
+    if (!result.separation || !std::isfinite(result.separation->meters) ||
+        result.separation->uncertainty < 0 || std::isinf(result.separation->uncertainty)) {
+        return failure(DatumAvailability::providerError, "The provider returned an invalid separation");
+    }
+    const auto& separation = *result.separation;
+    if (separation.continued && !request.allowContinued) {
+        result.availability = DatumAvailability::outsideCoverage;
+        result.detail = "This location requires continuation beyond the source model";
+    } else if ((request.sourceEpoch && request.sourceEpoch != result.sourceEpoch) ||
+               (request.destinationEpoch && request.destinationEpoch != result.destinationEpoch)) {
+        result.availability = DatumAvailability::incompatibleEpoch;
+        result.detail = "The model does not support the requested reference epochs";
+    } else if (request.maximumUncertainty &&
+               (!std::isfinite(separation.uncertainty) || separation.uncertainty > *request.maximumUncertainty)) {
+        result.availability = DatumAvailability::accuracyUnavailable;
+        result.detail = "The model does not establish the required uncertainty";
+    } else if (request.permitsLicense && !request.permitsLicense(result.license)) {
+        result.availability = DatumAvailability::licenseRestricted;
+        result.detail = "The transformation model's license is outside the request policy";
+    }
+    if (!result.available()) result.separation.reset();
+    return result;
+}
+
+} // namespace datum_detail
+
+VerticalDatumService::VerticalDatumService(std::vector<std::shared_ptr<const VerticalDatumProvider>> providers)
+    : providers_(std::move(providers)) {
+    if (std::ranges::any_of(providers_, [](const auto& provider) { return !provider; })) {
+        throw std::invalid_argument("A vertical datum provider cannot be null");
+    }
+    std::ranges::stable_sort(providers_, {}, [](const auto& provider) { return provider->tier(); });
+}
+
+DatumTransformResult VerticalDatumService::transform(const DatumTransformRequest& request) const {
+    if (auto result = datum_detail::initialResult(request)) return std::move(*result);
+    auto failure = datum_detail::failure(DatumAvailability::unsupportedPair, "No configured provider serves this datum pair");
+    const auto tryProvider = [&](const auto& provider, const DatumTransformRequest& query) {
+        try {
+            return datum_detail::checkResult(query, provider->transform(query));
+        } catch (const std::exception& error) {
+            return datum_detail::checkResult(query, datum_detail::failure(DatumAvailability::providerError, error.what()));
+        }
+    };
+    const auto rememberFailure = [&](DatumTransformResult result) {
+        if (failure.availability == DatumAvailability::unsupportedPair ||
+            result.availability == DatumAvailability::providerError ||
+            (failure.availability == DatumAvailability::offlineMiss && result.availability != DatumAvailability::unsupportedPair)) {
+            failure = std::move(result);
+        }
+    };
+    auto local = request;
+    local.allowNetwork = false;
+    for (const auto& provider : providers_) {
+        auto result = tryProvider(provider, local);
+        if (result.available() || result.availability == DatumAvailability::cancelled) return result;
+        rememberFailure(std::move(result));
+    }
+    if (request.allowNetwork) {
+        for (const auto& provider : providers_) {
+            if (provider->tier() != DatumProviderTier::online) continue;
+            auto result = tryProvider(provider, request);
+            if (result.available() || result.availability == DatumAvailability::cancelled) return result;
+            rememberFailure(std::move(result));
+        }
+    }
+    return failure;
 }
 
 struct VerticalDatumModel::Grid {
@@ -132,8 +258,10 @@ struct VerticalDatumModel::Grid {
         double height;
         double uncertainty;
         bool continued;
+        bool interpolated{};
     };
 
+    ResourceReservation reservation;
     std::string name;
     VerticalDatum pivot;
     double west{}, south{}, east{}, north{};
@@ -141,10 +269,17 @@ struct VerticalDatumModel::Grid {
     double stepX{}, stepY{};
     std::vector<Surface> surfaces;
     std::string identity;
+    std::string provider, modelVersion, modelEpoch, provenance, license, horizontalFrame;
+    std::optional<double> referenceEpoch;
+    DatumInterpolation nodeInterpolation;
 
-    explicit Grid(SeparationGrid grid)
+    explicit Grid(SeparationGrid grid, const std::shared_ptr<ResourceManager>& resources)
         : name(std::move(grid.name)), pivot(std::move(grid.pivot)), west(grid.west), south(grid.south),
-          east(grid.east), north(grid.north), columns(grid.columns), rows(grid.rows) {
+          east(grid.east), north(grid.north), columns(grid.columns), rows(grid.rows), provider(std::move(grid.provider)),
+          modelVersion(std::move(grid.modelVersion)), modelEpoch(std::move(grid.modelEpoch)),
+          provenance(std::move(grid.provenance)), license(std::move(grid.license)),
+          horizontalFrame(std::move(grid.horizontalFrame)), referenceEpoch(grid.referenceEpoch),
+          nodeInterpolation(grid.nodeInterpolation) {
         const auto invalid = [&](const std::string& what) {
             return std::invalid_argument("Vertical datum grid " + name + ": " + what);
         };
@@ -155,14 +290,33 @@ struct VerticalDatumModel::Grid {
             throw invalid("invalid extent");
         }
         if (grid.surfaces.empty()) throw invalid("no surfaces");
+        if (horizontalFrame.empty() || (referenceEpoch && (!std::isfinite(*referenceEpoch) || *referenceEpoch <= 0))) {
+            throw invalid("invalid reference frame or epoch");
+        }
         stepX = (east - west) / (columns - 1);
         stepY = (north - south) / (rows - 1);
         const auto nodes = static_cast<std::size_t>(columns) * rows;
+        if (resources) {
+            auto bytes = sizeof(Grid) + grid.surfaces.size() * sizeof(Surface) +
+                         name.capacity() + provider.capacity() + modelVersion.capacity() + modelEpoch.capacity() +
+                         provenance.capacity() + license.capacity() + horizontalFrame.capacity();
+            for (const auto& source : grid.surfaces) {
+                bytes += (source.zero.capacity() + source.uncertainty.capacity()) * sizeof(float) +
+                         std::max(nodes, source.continued.capacity()) + source.datum.id.capacity();
+            }
+            auto charge = resources->tryReserve(ResourceKind::datum, bytes, Priority::visibleRelief);
+            if (!charge) throw std::runtime_error("Resource budget cannot hold datum grid " + name);
+            reservation = std::move(*charge);
+        }
         Xxh64 digest;
         const auto hash = [&](const auto& value) { digest.add(&value, sizeof value); };
         const auto hashText = [&](const std::string& text) { digest.add(text.data(), text.size() + 1); };
         hashText(pivot.id);
-        hashText(grid.provenance);
+        for (const auto* text : {&provenance, &provider, &modelVersion, &modelEpoch, &license, &horizontalFrame}) {
+            hashText(*text);
+        }
+        hash(referenceEpoch.value_or(0));
+        hash(nodeInterpolation);
         for (const double edge : {west, south, east, north}) hash(edge);
         hash(columns);
         hash(rows);
@@ -249,7 +403,7 @@ struct VerticalDatumModel::Grid {
                                                                          : std::max<double>(uncertainty, spread);
             continued |= found->continued[nodes[i]] != 0;
         }
-        return Zero{height, uncertainty, continued};
+        return Zero{height, uncertainty, continued, (fx > 0 && fx < 1) || (fy > 0 && fy < 1)};
     }
 };
 
@@ -260,8 +414,9 @@ VerticalDatumModel& VerticalDatumModel::operator=(const VerticalDatumModel&) = d
 VerticalDatumModel::VerticalDatumModel(VerticalDatumModel&&) noexcept = default;
 VerticalDatumModel& VerticalDatumModel::operator=(VerticalDatumModel&&) noexcept = default;
 
-VerticalDatumModel::VerticalDatumModel(std::vector<SeparationGrid> grids) {
-    for (auto& grid : grids) grids_.push_back(std::make_shared<const Grid>(std::move(grid)));
+VerticalDatumModel::VerticalDatumModel(std::vector<SeparationGrid> grids, std::shared_ptr<ResourceManager> resources,
+                                       DatumProviderTier tier) : tier_(tier) {
+    for (auto& grid : grids) grids_.push_back(std::make_shared<const Grid>(std::move(grid), resources));
     // Overlapping grids are consulted in name order, so the answer never
     // depends on the order the grids were supplied in.
     std::ranges::sort(grids_, {}, [](const auto& grid) { return grid->name; });
@@ -285,15 +440,62 @@ std::optional<DatumSeparation> VerticalDatumModel::separation(const VerticalDatu
     if (!from.known() || !to.known() || !std::isfinite(longitude) || !std::isfinite(latitude)) return std::nullopt;
     longitude = std::remainder(longitude, 360.0);
     for (const auto& grid : grids_) {
-        const auto source = grid->zero(from, longitude, latitude);
+        const double lon = std::abs(longitude) == 180 && !grid->contains(longitude, latitude) ? -longitude : longitude;
+        const auto source = grid->zero(from, lon, latitude);
         if (!source) continue;
-        const auto target = grid->zero(to, longitude, latitude);
+        const auto target = grid->zero(to, lon, latitude);
         if (!target) continue;
         // z_pivot = z_from + zero_from = z_to + zero_to.
         return DatumSeparation{source->height - target->height, std::hypot(source->uncertainty, target->uncertainty),
                                source->continued || target->continued};
     }
     return std::nullopt;
+}
+
+DatumTransformResult VerticalDatumModel::transform(const DatumTransformRequest& request) const {
+    if (auto result = datum_detail::initialResult(request)) return std::move(*result);
+    auto failure = datum_detail::failure(DatumAvailability::unsupportedPair, "No grid relates the requested datums");
+    const double longitude = std::remainder(request.longitude, 360.0);
+    for (const auto& grid : grids_) {
+        if (request.stop.stop_requested()) return datum_detail::failure(DatumAvailability::cancelled, "Transformation cancelled");
+        if (!grid->holds(request.source) || !grid->holds(request.destination)) continue;
+        const double lon = std::abs(longitude) == 180 && !grid->contains(longitude, request.latitude) ? -longitude : longitude;
+        DatumTransformResult result;
+        result.provider = grid->provider;
+        result.modelVersion = grid->modelVersion;
+        result.modelEpoch = grid->modelEpoch;
+        result.provenance = grid->provenance.empty() ? grid->name : grid->provenance;
+        result.license = grid->license;
+        result.coverage = DatumArea{grid->west, grid->south, grid->east, grid->north};
+        const auto canonicalFrame = [](std::string_view frame) { return frame == "EPSG:4326" ? "WGS84" : frame; };
+        if (canonicalFrame(request.horizontalFrame) != canonicalFrame(grid->horizontalFrame)) {
+            result.availability = DatumAvailability::incompatibleFrame;
+            result.detail = "The grid requires " + grid->horizontalFrame + " geographic coordinates";
+            failure = std::move(result);
+            continue;
+        }
+        const auto source = grid->zero(request.source, lon, request.latitude);
+        const auto target = grid->zero(request.destination, lon, request.latitude);
+        if (!source || !target) {
+            result.availability = DatumAvailability::outsideCoverage;
+            result.detail = "The grid has no complete sample at this location";
+            failure = std::move(result);
+            continue;
+        }
+        // z_pivot = z_source + zero_source = z_destination + zero_destination.
+        const bool continued = source->continued || target->continued;
+        result.availability = DatumAvailability::available;
+        result.separation = DatumSeparation{source->height - target->height,
+            std::hypot(source->uncertainty, target->uncertainty), continued};
+        result.sourceEpoch = grid->referenceEpoch;
+        result.destinationEpoch = grid->referenceEpoch;
+        result.interpolation = continued ? DatumInterpolation::continued :
+            (source->interpolated || target->interpolated ? DatumInterpolation::bilinear : grid->nodeInterpolation);
+        result = datum_detail::checkResult(request, std::move(result));
+        if (result.available()) return result;
+        failure = std::move(result);
+    }
+    return failure;
 }
 
 bool VerticalDatumModel::relates(const VerticalDatum& from, const VerticalDatum& to, double west, double south,
@@ -316,6 +518,7 @@ bool VerticalDatumModel::covers(const VerticalDatum& from, const VerticalDatum& 
 
 VerticalDatumModel VerticalDatumModel::subset(double west, double south, double east, double north) const {
     VerticalDatumModel result;
+    result.tier_ = tier_;
     for (const auto& grid : grids_) {
         if (grid->overlaps(west, south, east, north) ||
             (west < -180 && grid->overlaps(west + 360, south, 180, north)) ||
@@ -332,7 +535,8 @@ VerticalDatumModel VerticalDatumModel::withFallback(const VerticalDatumModel& fa
     return result;
 }
 
-std::shared_ptr<const VerticalDatumModel> loadLocalDatumGrids(const std::filesystem::path& manifest) {
+std::shared_ptr<const VerticalDatumModel> loadLocalDatumGrids(const std::filesystem::path& manifest,
+                                                             std::shared_ptr<ResourceManager> resources) {
     registerGdalDrivers();
     CPLJSONDocument document;
     if (!std::filesystem::is_regular_file(manifest) || !document.Load(manifest.string())) {
@@ -353,7 +557,17 @@ std::shared_ptr<const VerticalDatumModel> loadLocalDatumGrids(const std::filesys
         SeparationGrid grid;
         grid.name = "local:" + text("name");
         grid.pivot = {text("pivot")};
-        grid.provenance = text("provider") + '/' + text("version") + '/' + text("epoch");
+        grid.provider = text("provider");
+        grid.modelVersion = text("version");
+        grid.modelEpoch = text("epoch");
+        grid.provenance = grid.provider + '/' + grid.modelVersion + '/' + grid.modelEpoch;
+        grid.license = entry.GetString("license");
+        if (const auto referenceEpoch = entry.GetObj("reference_epoch"); referenceEpoch.IsValid()) {
+            const auto type = referenceEpoch.GetType();
+            if (type != CPLJSONObject::Type::Double && type != CPLJSONObject::Type::Integer &&
+                type != CPLJSONObject::Type::Long) throw std::runtime_error("Datum grid reference_epoch must be numeric");
+            grid.referenceEpoch = referenceEpoch.ToDouble();
+        }
         if (text("units") != "m" || text("positive") != "up") {
             throw std::runtime_error("Datum grid samples must be metres positive up in the stated pivot");
         }
@@ -389,7 +603,7 @@ std::shared_ptr<const VerticalDatumModel> loadLocalDatumGrids(const std::filesys
         }
         result.push_back(std::move(grid));
     }
-    return std::make_shared<const VerticalDatumModel>(std::move(result));
+    return std::make_shared<const VerticalDatumModel>(std::move(result), std::move(resources));
 }
 
 } // namespace chart

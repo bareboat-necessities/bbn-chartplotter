@@ -1756,7 +1756,8 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (!options.datumGridManifest.empty()) {
-            options.reliefDatums.local = chart::loadLocalDatumGrids(options.datumGridManifest);
+            options.reliefDatums.local = chart::loadLocalDatumGrids(options.datumGridManifest,
+                                                                  options.sources.resources);
         }
         pruneDaily(options.sources.cacheDirectory);
         const auto maximumWorkers = chart::defaultWorkerCount();

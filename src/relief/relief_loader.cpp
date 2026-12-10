@@ -580,7 +580,7 @@ public:
           download_(rasters.download ? std::move(rasters.download) : ReliefDownload(downloadReliefRaster)),
           rasterRetry_(rasters.retry),
           separations_(cache_ / "vdatum-v2", datums.vdatumRequests, std::move(datums.vdatum),
-                       std::move(datums.vdatumPolicy)) {
+                       std::move(datums.vdatumPolicy), resources_) {
         for (std::size_t i = 0; i < sources.size(); ++i) {
             downloaders_[i] = std::jthread([this, i](std::stop_token stop) { load(i, stop); });
         }
@@ -762,10 +762,10 @@ private:
         std::stop_source stop;
     };
 
-    // The tile's datum model. It is asked for MLLW only once charts touch the tile.
+    // The tile's datum model for its current ENC sounding datum.
     struct DatumPart {
         Phase phase{Phase::unchecked};
-        bool tidal{};
+        VerticalDatum frame;
         // Done without VDatum, which failed: ask again after the retry delay.
         bool retry{};
         // When VDatum was last asked for this tile.
@@ -841,6 +841,12 @@ private:
         return tile.intersects({cell.west + shift, cell.south, cell.east + shift, cell.north});
     }
 
+    static bool detailBefore(const EncPart* left, const EncPart* right) {
+        const auto a = detailRank(left->cell);
+        const auto b = detailRank(right->cell);
+        return a != b ? a < b : left->key < right->key;
+    }
+
     MeshInput inputs(const Tile& tile) const {
         MeshInput result;
         result.model = fixedModel_ ? fixedModel_ : tile.vdatum.model;
@@ -848,11 +854,7 @@ private:
         for (const auto& cell : enc_) {
             if (cell->data && intersects(cell->cell.bounds, tile.id)) detail.push_back(cell.get());
         }
-        std::ranges::sort(detail, [](const auto* left, const auto* right) {
-            const auto a = detailRank(left->cell);
-            const auto b = detailRank(right->cell);
-            return a != b ? a < b : left->key < right->key;
-        });
+        std::ranges::sort(detail, detailBefore);
         for (const auto* cell : detail) {
             result.enc.push_back({detailResolution(cell->cell), cell->data});
             const auto& rasters = cell->data->rasters;
@@ -1094,21 +1096,32 @@ private:
         return {};
     }
 
-    bool charted(const Tile& tile) const {
-        return std::ranges::any_of(enc_, [&](const auto& cell) { return intersects(cell->cell.bounds, tile.id); });
+    VerticalDatum datumFrame(const Tile& tile) const {
+        const EncPart* known = nullptr;
+        const EncPart* fallback = nullptr;
+        for (const auto& cell : enc_) {
+            if (!cell->data || cell->data->datums.soundings.empty() || !intersects(cell->cell.bounds, tile.id)) continue;
+            if (!fallback || detailBefore(cell.get(), fallback)) fallback = cell.get();
+            if (cell->data->datums.soundings.front().known() && (!known || detailBefore(cell.get(), known))) {
+                known = cell.get();
+            }
+        }
+        if (known) return known->data->datums.soundings.front();
+        if (fallback) return fallback->data->datums.soundings.front();
+        return VerticalDatum::egm2008();
     }
 
-    VdatumLattice datumLattice(const Tile& tile) const {
+    VdatumLattice datumLattice(const Tile& tile, const VerticalDatum& frame) const {
         const auto box = geographic(requestBounds(tile.id));
-        return vdatumLattice(tile.id.zoom, box.west, box.south, box.east, box.north, charted(tile));
+        return vdatumLattice(tile.id.zoom, box.west, box.south, box.east, box.north, frame);
     }
 
-    // A tile that gains charts after its datum was settled needs MLLW too.
     void recheckDatum(Tile& tile) const {
         auto& part = tile.vdatum;
-        if (!part.tidal && part.phase != Phase::unchecked && part.phase != Phase::loading && charted(tile)) {
-            part.phase = Phase::unchecked;
-        }
+        if (part.phase == Phase::unchecked || part.frame == datumFrame(tile)) return;
+        part.stop.request_stop();
+        part.model.reset();
+        part.phase = Phase::unchecked;
     }
 
     // Datums of the visible tiles and their neighbours at the same zoom.
@@ -1151,16 +1164,15 @@ private:
             part.stop = std::stop_source{};
             const auto token = part.stop.get_token();
             const std::stop_callback cancelJob(shutdown, [source = part.stop]() mutable { source.request_stop(); });
-            const auto lattice = datumLattice(*tile);
-            part.tidal = lattice.tidal;
+            const auto lattice = datumLattice(*tile, datumFrame(*tile));
+            part.frame = lattice.frame;
             const auto box = geographic(tileWithHalo(tile->id));
             lock.unlock();
             const auto coverage = localModel_ ? localModel_->subset(box.west, box.south, box.east, box.north)
                                               : VerticalDatumModel{};
-            const auto frame = lattice.tidal ? VerticalDatum::s57(12, "VDatum") : VerticalDatum::egm2008();
             const bool localComplete =
-                coverage.covers(VerticalDatum::navd88(), frame, box.west, box.south, box.east, box.north) &&
-                coverage.covers(VerticalDatum::egm2008(), frame, box.west, box.south, box.east, box.north);
+                coverage.covers(VerticalDatum::navd88(), lattice.frame, box.west, box.south, box.east, box.north) &&
+                coverage.covers(VerticalDatum::egm2008(), lattice.frame, box.west, box.south, box.east, box.north);
             const bool available = !fixedModel_ && !localComplete && VdatumSeparations::covers(lattice);
             const bool fetching = available && !checking && Clock::now() >= retryAfter;
             std::optional<VerticalDatumModel> model;
@@ -1190,7 +1202,7 @@ private:
             }
             lock.lock();
             if (shutdown.stop_requested()) return;
-            if (!active(*tile)) continue;
+            if (!active(*tile) || part.phase == Phase::unchecked) continue;
             if (fetching) part.asked = Clock::now();
             if (model || !available) {
                 auto merged = model ? coverage.withFallback(*model) : coverage;
@@ -1305,7 +1317,12 @@ private:
         const std::lock_guard lock(mutex_);
         if (!cancelled_ && !token.stop_requested() && std::ranges::find(enc_, cell) != enc_.end()) {
             cell->resourceLimited = limited;
-            if (data) cell->data = std::make_shared<const EncReliefData>(std::move(*data));
+            if (data) {
+                cell->data = std::make_shared<const EncReliefData>(std::move(*data));
+                for (const auto& tile : ordered_) {
+                    if (intersects(cell->cell.bounds, tile->id)) recheckDatum(*tile);
+                 }
+            }
             cell->done = true;
             if (ready()) publish();
         }

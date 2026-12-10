@@ -137,6 +137,115 @@ void testIdentityAndSign() {
             "Local, missing and invalid VERDAT codes must be unknown datums of their own source");
 }
 
+void testDatumProviders(const std::filesystem::path& directory) {
+    using chart::DatumAvailability;
+    const auto makeGrid = [](std::string name, double uncertainty, std::string provider) {
+        const std::array<std::string, 1> surfaces{VerticalDatum::lat().id};
+        auto grid = separationGrid(name, {-76, 40, -72, 44}, 2, 2, surfaces,
+                                   [](std::size_t, double, double) { return -1.5; });
+        grid.surfaces[0].uncertainty.assign(4, static_cast<float>(uncertainty));
+        grid.provider = std::move(provider);
+        grid.license = "permitted-test-license";
+        grid.modelVersion = "2024.1";
+        grid.modelEpoch = "2001–2019";
+        grid.referenceEpoch = 2010;
+        return grid;
+    };
+    auto local = std::make_shared<const chart::VerticalDatumModel>(std::vector{
+        makeGrid("alpha", 0.2, "coarse local grid"), makeGrid("beta", 0.03, "precise local grid")});
+    unsigned sent{};
+    const auto online = std::make_shared<chart::VdatumSeparations>(directory, 2,
+        [&](const std::string& url, std::stop_token) -> std::string {
+            ++sent;
+            require(url.find("s_v_frame=EGM1996") != std::string::npos &&
+                    url.find("t_v_frame=MLW") != std::string::npos &&
+                    url.find("s_h_frame=WGS84_G1674") != std::string::npos &&
+                    url.find("epoch_in=2010") != std::string::npos &&
+                    url.find("epoch_out=2011") != std::string::npos,
+                    "NOAA must receive distinct requested datums, a specific frame and epochs");
+            return R"({"s_v_frame":"EGM1996","t_v_frame":"MLW","s_h_frame":"WGS84_G1674","t_h_frame":"WGS84_G1674",
+                       "t_v_unit":"m","t_v_elevation":"height","t_z":1.25,"uncertainty":"0.04",
+                       "epoch_in":"2010","epoch_out":"2011","modelVersion":"synthetic-1"})";
+        });
+    const chart::VerticalDatumService service({online, local});
+    chart::DatumTransformRequest request{};
+    request.source = VerticalDatum::navd88();
+    request.destination = VerticalDatum::lat();
+    request.longitude = -74.2;
+    request.latitude = 42.1;
+    request.sourceEpoch = request.destinationEpoch = 2010;
+    request.maximumUncertainty = 0.05;
+    request.permitsLicense = [](std::string_view license) { return license == "permitted-test-license"; };
+    auto result = service.transform(request);
+    require(result.available() && result.provider == "precise local grid" && result.modelVersion == "2024.1" &&
+            result.modelEpoch == "2001–2019" && result.interpolation == chart::DatumInterpolation::bilinear &&
+            result.coverage && near(result.separation->meters, 1.5, 1e-6) && sent == 0,
+            "The local model must meet required uncertainty and report provenance");
+    request.sourceEpoch = 2011;
+    require(service.transform(request).availability == DatumAvailability::incompatibleEpoch && sent == 0,
+            "A local model must not claim verification at another reference epoch");
+    request.sourceEpoch = 2010;
+    request.permitsLicense = [](std::string_view) { return false; };
+    require(service.transform(request).availability == DatumAvailability::licenseRestricted,
+            "A source whose terms are not permitted must be rejected");
+    request.permitsLicense = {};
+    request.source = VerticalDatum::egm96();
+    request.destination = VerticalDatum::mlw();
+    request.horizontalFrame = "WGS84_G1674";
+    request.destinationEpoch = 2011;
+    request.allowNetwork = false;
+    require(service.transform(request).availability == DatumAvailability::offlineMiss && sent == 0,
+            "Offline transformation must never send a NOAA request");
+    request.allowNetwork = true;
+    result = service.transform(request);
+    require(result.available() && result.provider == "NOAA VDatum" && result.modelVersion == "synthetic-1" &&
+            result.sourceEpoch == 2010 && result.destinationEpoch == 2011 &&
+            near(result.separation->meters, 1.25, 1e-6) && sent == 1,
+            "The signed NOAA height at source zero is the exact point's shift");
+    chart::VdatumSeparations reopened(directory, 1, [&](const std::string&, std::stop_token) -> std::string {
+        throw std::runtime_error("Unexpected network request");
+    });
+    request.allowNetwork = false;
+    require(reopened.transform(request).available(), "Offline NOAA lookup must reuse the durable cached sample");
+    request.maximumUncertainty = 0.01;
+    require(reopened.transform(request).availability == DatumAvailability::accuracyUnavailable,
+            "A cached reply must still meet the current uncertainty requirement");
+    request.destination = VerticalDatum::lat();
+    require(reopened.transform(request).availability == DatumAvailability::unsupportedPair,
+            "The NOAA adapter must reject unadvertised tidal frames");
+    std::stop_source stop;
+    stop.request_stop();
+    request.stop = stop.get_token();
+    require(reopened.transform(request).availability == DatumAvailability::cancelled,
+            "A cancelled request must be reported before accessing a provider");
+
+    std::atomic<unsigned> mlwSamples{}, mslSamples{};
+    chart::VdatumSeparations tiles(directory, 2, [&](const std::string& url, std::stop_token) {
+        if (url.find("s_v_frame=MLW&") != std::string::npos) {
+            ++mlwSamples;
+            return std::string(R"({"t_z":"-1.3","uncertainty":"0.05"})");
+        }
+        if (url.find("s_v_frame=LMSL&") != std::string::npos) {
+            ++mslSamples;
+            return std::string(R"({"t_z":"-0.5","uncertainty":"0.05"})");
+        }
+        require(url.find("s_v_frame=EGM2008&") != std::string::npos, "A tile requested the wrong surface");
+        return std::string(R"({"t_z":"1","uncertainty":"0.03"})");
+    });
+    const auto tileLattice = [](const VerticalDatum& frame) {
+        return chart::vdatumLattice(13, -74.25, 42.125, -74.20, 42.15, frame);
+    };
+    for (const auto& [frame, expected] : std::array{std::pair{VerticalDatum::mlw(), 2.3},
+                                                   std::pair{VerticalDatum::msl(), 1.5}}) {
+        const auto model = tiles.fetch(tileLattice(frame), {});
+        const auto separation = model.separation(VerticalDatum::egm2008(), frame, -74.22, 42.14);
+        require(separation && near(separation->meters, expected, 1e-6) && !separation->continued,
+                "A tile must use the actual requested datum and its sign");
+    }
+    require(mlwSamples > 0 && mslSamples > 0 && !chart::VdatumSeparations::covers(tileLattice(VerticalDatum::lat())),
+            "A tile must request each supported frame separately and decline unsupported frames");
+}
+
 void testGridModel() {
     // Spatially varying zeros are interpolated bilinearly: exact for planes.
     const std::array<std::string, 2> surfaces{"EGM2008", "S57:12"};
@@ -1350,10 +1459,11 @@ int main() {
         auto temporary = (std::filesystem::temp_directory_path() / "chart-relief-datum-test-XXXXXX").string();
         if (!mkdtemp(temporary.data())) throw std::runtime_error("Cannot create the relief datum test cache");
         cache = temporary;
-        const std::array<std::pair<const char*, std::function<void()>>, 19> tests{{
+        const std::array<std::pair<const char*, std::function<void()>>, 20> tests{{
             {"identity and sign", testIdentityAndSign},
             {"separation grids", testGridModel},
             {"offline local datum grids", [&] { testLocalDatumGrids(cache / "grids"); }},
+            {"datum provider selection and persistent point transformations", [&] { testDatumProviders(cache / "point-datums"); }},
             {"VDatum lattice", testVdatumLattice},
             {"concurrent and multiresolution VDatum cache", [&] { testConcurrentVdatum(cache / "shared-vdatum"); }},
             {"VDatum answers, regions and records", [&] { testVdatumAnswers(cache / "vdatum"); }},
