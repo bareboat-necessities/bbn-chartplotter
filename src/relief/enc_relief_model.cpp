@@ -348,16 +348,20 @@ private:
             OGRPolygon projected;
             const auto& original = *part.toPolygon();
             const auto ring = [&](const OGRLinearRing* source) {
-                if (!source) return;
+                if (!source) return false;
                 auto path = std::make_unique<OGRLinearRing>();
+                std::optional<Point> previous;
                 for (int i = 0; i < source->getNumPoints() && !stop_.stop_requested(); ++i) {
                     const auto p = project(source->getX(i), source->getY(i));
+                    if (previous == p) continue;
                     path->addPoint(p.x, p.y);
+                    previous = p;
                 }
-                if (stop_.stop_requested() || path->getNumPoints() < 4) return;
-                projected.addRingDirectly(path.release());
+                path->closeRings();
+                if (stop_.stop_requested() || path->getNumPoints() < 4 || path->get_Area() == 0.0) return false;
+                return projected.addRingDirectly(path.release()) == OGRERR_NONE;
             };
-            ring(original.getExteriorRing());
+            if (!ring(original.getExteriorRing())) return;
             for (int i = 0; i < original.getNumInteriorRings(); ++i) ring(original.getInteriorRing(i));
             if (!projected.IsEmpty() && !stop_.stop_requested()) {
                 if (projected.IsValid()) target.addGeometry(&projected);

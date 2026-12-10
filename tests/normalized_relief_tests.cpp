@@ -199,6 +199,12 @@ void testCacheAndVersions(const fs::path& path, EncStandard standard, bool bench
     require(replacement && replacement->cacheKey != cold->cacheKey &&
             containsControl(*replacement, mercator(.002, -.0005), -3, ReliefControlKind::depthLimit),
             "a new chart generation reused retired observations");
+    auto uncached = partition();
+    uncached.west += 1.0;
+    const auto retired = prepareEncRelief(path, "TEST", pin, uncached, {}, resources);
+    require(retired && retired->cacheKey != cold->cacheKey &&
+            containsControl(*retired, mercator(.002, -.0005), -2, ReliefControlKind::depthLimit),
+            "cold preparation followed the active head instead of its pinned generation");
 
     // The prepared partition is usable offline even before opening SQLite.
     fs::rename(fixture.database, fixture.database.string() + ".held");
@@ -224,6 +230,14 @@ void testCacheAndVersions(const fs::path& path, EncStandard standard, bool bench
     require(!prepareEncRelief(path, "TEST", pin, partition(), cancel.get_token(), resources),
             "cancelled terrain preparation returned stale data");
 
+    auto capped = std::make_shared<ResourceManager>(ResourceBudgets{.cpuBytes = 8U << 20, .temporaryBytes = 64U << 10});
+    uncached.west += 1.0;
+    bool limited = false;
+    try {
+        (void)prepareEncRelief(path, "TEST", pin, uncached, {}, capped);
+    } catch (const ResourcePressure&) { limited = true; }
+    require(limited && capped->snapshot().temporaryBytes == 0, "denied partition leaked a partial reservation");
+
     if (benchmark) {
         rusage usage{};
         getrusage(RUSAGE_SELF, &usage);
@@ -232,7 +246,7 @@ void testCacheAndVersions(const fs::path& path, EncStandard standard, bool bench
                   << " cold=" << Milliseconds(coldTime).count() << " ms warm=" << Milliseconds(warmTime).count()
                   << " ms peak managed CPU=" << measured.peakCpuBytes << " B peak managed temporary="
                   << measured.peakTemporaryBytes << " B process peak RSS=" << usage.ru_maxrss << " KiB\n"
-                  << relief_profile::report(relief_profile::snapshot());
+                  << relief_profile::report(relief_profile::snapshot()) << '\n';
     }
 }
 
