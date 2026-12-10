@@ -639,7 +639,8 @@ public:
             tiles_ = std::move(next);
             ordered_ = std::move(ordered);
         }
-        const bool pressured = resources_ && resources_->snapshot().pressured();
+        const auto resources = resources_ ? resources_->snapshot() : ResourceSnapshot{};
+        const bool pressured = resources_ && resources.pressured();
         std::size_t evicted = 0;
         for (const auto& tile : ordered_) {
             if (tile->visible) tile->distance = screenDistance(view, reliefTileBounds(tile->id));
@@ -712,10 +713,11 @@ public:
             for (const auto& part : oldEnc) part->stop.request_stop();
             partsChanged = !oldEnc.empty();
         }
+        const bool retried = retryBlockedResources(resources.releaseSequence);
         for (const auto& tile : ordered_) recheckDatum(*tile);
         // Their order only ranks preparation, so only a change of sources publishes.
         if (changed || partsChanged) publish();
-        if (changed || partsChanged || shownChanged) updateReservation();
+        if (changed || partsChanged || shownChanged || retried) updateReservation();
         schedulePreparation();
         changed_.notify_all();
         return changed;
@@ -797,9 +799,10 @@ private:
         std::array<Part, sources.size()> parts;
         DatumPart vdatum;
         MeshInput prepared;
+        std::optional<MeshInput> rejected;
         std::shared_ptr<const ReliefMesh> mesh;
         ReliefDatumSummary datum; // Of the prepared inputs, with or without a mesh.
-        bool resourceLimited{};
+        std::optional<std::uint64_t> resourceBlockedAt;
         std::stop_source prepareStop;
     };
 
@@ -811,8 +814,42 @@ private:
         std::shared_ptr<const EncReliefData> data;
         std::stop_source stop;
         bool done{};
-        bool resourceLimited{};
+        std::optional<std::uint64_t> resourceBlockedAt;
     };
+
+    void rememberResourceBlock(std::optional<std::uint64_t>& blockedAt) {
+        const auto release = resources_->snapshot().releaseSequence;
+        blockedAt = release;
+        resourceBlockedAt_ = std::min(resourceBlockedAt_.value_or(release), release);
+    }
+
+    bool retryBlockedResources(std::uint64_t release) {
+        // Optional relief can be refused before the global pressure threshold.
+        // Use released reservations to retry, including for unchanged views.
+        if (!resourceBlockedAt_ || release <= *resourceBlockedAt_) return false;
+        resourceBlockedAt_.reset();
+        const auto unblocked = [&](std::optional<std::uint64_t>& blockedAt) {
+            if (!blockedAt) return false;
+            if (release <= *blockedAt) {
+                resourceBlockedAt_ = std::min(resourceBlockedAt_.value_or(*blockedAt), *blockedAt);
+                return false;
+            }
+            blockedAt.reset();
+            return true;
+        };
+        bool retry = false;
+        for (const auto& cell : enc_) {
+            if (!unblocked(cell->resourceBlockedAt)) continue;
+            cell->done = false;
+            retry = true;
+        }
+        for (const auto& tile : ordered_) {
+            if (!unblocked(tile->resourceBlockedAt)) continue;
+            tile->rejected.reset();
+            retry |= tile->visible;
+        }
+        return retry;
+    }
 
     static void holdMesh(Tile& tile, std::shared_ptr<const ReliefMesh> mesh) {
         relief_profile::adjust(relief_profile::Gauge::meshBytes, meshBytes(mesh) - meshBytes(tile.mesh));
@@ -871,7 +908,7 @@ private:
     }
 
     static bool needsMesh(const Tile& tile, const MeshInput& input) {
-        return tile.prepared != input;
+        return tile.prepared != input && (!tile.rejected || *tile.rejected != input);
     }
 
     bool canPrepareMesh(const Tile& tile) const {
@@ -915,8 +952,8 @@ private:
         for (const auto id : visible_) {
             const auto& tile = *tiles_.at(id);
             const auto input = inputs(tile);
-            update_->resourceLimited += tile.resourceLimited || std::ranges::any_of(enc_, [&](const auto& part) {
-                return part->resourceLimited && intersects(part->cell.bounds, id);
+            update_->resourceLimited += tile.resourceBlockedAt || std::ranges::any_of(enc_, [&](const auto& part) {
+                return part->resourceBlockedAt && intersects(part->cell.bounds, id);
             });
             // An ENC-frame mesh prepared without any transform can stay
             // visible while a transform adds compatible coverage.
@@ -1293,10 +1330,10 @@ private:
         }
         const std::lock_guard lock(mutex_);
         if (!cancelled_ && !token.stop_requested() && std::ranges::find(enc_, cell) != enc_.end()) {
-            cell->resourceLimited = limited;
+            if (limited) rememberResourceBlock(cell->resourceBlockedAt);
             if (data) cell->data = std::make_shared<const EncReliefData>(std::move(*data));
             cell->done = true;
-            if (ready()) publish();
+            if (limited || ready()) publish();
         }
         preparingCells_.erase(cell->key);
         preparationFinished();
@@ -1455,12 +1492,16 @@ private:
                 const bool latest = input == current;
                 const bool sameFrame = input.sameFrame(current);
                 if (latest || (mesh && sameFrame && (!tile.mesh || !tile.prepared.sameFrame(current)))) {
-                    tile.resourceLimited = limited;
-                    if (!limited || !tile.prepared.sameFrame(input)) {
+                    if (limited) {
+                        rememberResourceBlock(tile.resourceBlockedAt);
+                        tile.rejected = std::move(input);
+                    } else {
                         tile.datum = std::move(summary);
                         holdMesh(tile, std::move(mesh));
+                        tile.prepared = std::move(input);
+                        tile.rejected.reset();
+                        tile.resourceBlockedAt.reset();
                     }
-                    tile.prepared = std::move(input);
                     relief_profile::count(relief_profile::Counter::meshesPublished);
                     publish();
                 } else {
@@ -1496,6 +1537,7 @@ private:
     bool warnedMesh_{};
     std::size_t preparing_{};
     std::size_t waiting_{};
+    std::optional<std::uint64_t> resourceBlockedAt_;
     std::vector<ReliefTile> ids_, visible_;
     std::map<ReliefTile, std::shared_ptr<Tile>> tiles_;
     std::vector<std::shared_ptr<Tile>> ordered_;
