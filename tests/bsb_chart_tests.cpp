@@ -3,6 +3,8 @@
 */
 
 #include "raster/bsb_chart.hpp"
+#include "raster/brazil_chart_import.hpp"
+#include "raster/brazil_chart_inputs.hpp"
 #include "raster/raster_generation.hpp"
 #include "charts/charts.hpp"
 #include "charts/dataset_generation.hpp"
@@ -11,9 +13,11 @@
 #include <archive.h>
 #include <archive_entry.h>
 
+#include <array>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <string_view>
 
@@ -54,19 +58,28 @@ void writeWord(std::ostream& output, std::uint32_t value) {
     }
 }
 
+struct FixtureRelease {
+    std::string_view number{"42"};
+    std::string_view edition{"2"};
+    std::string_view revision{"3"};
+    std::string_view editionDate{"01/05/2022"};
+    std::string_view notice{"2025-42"};
+    std::string_view noticeDate{"05/26/2025"};
+};
+
 // An indexed 128 MiB sheet (raw) in two colors. The narrower chart polygon
 // crosses the date line and clips the uncharted printed border.
 void writePanel(const fs::path& path, std::string_view datum = "WGS 84", std::string_view title = "Fixture chart",
-                double westCutline = 179.0) {
+                double westCutline = 179.0, FixtureRelease release = {}) {
     constexpr unsigned rows = 8192;
     std::ofstream output(path, std::ios::binary);
     output <<
         "VER/3.0\r\n"
-        "BSB/NA=" << title << ",NU=42,RA=16384,8192,DU=200\r\n"
+        "BSB/NA=" << title << ",NU=" << release.number << ",RA=16384,8192,DU=200\r\n"
         "KNP/SC=10000,GD=" << datum << ",PR=MERCATOR,PP=0.0\r\n"
         "    UN=METRES,SD=Test water reference\r\n"
-        "CED/SE=2,RE=3,ED=01/05/2022\r\n"
-        "NTM/NE=2025-42,ND=05/26/2025\r\n"
+        "CED/SE=" << release.edition << ",RE=" << release.revision << ",ED=" << release.editionDate << "\r\n"
+        "NTM/NE=" << release.notice << ",ND=" << release.noticeDate << "\r\n"
         "OST/1\r\n"
         "IFM/2\r\n"
         "RGB/1,220,20,30\r\n"
@@ -172,8 +185,14 @@ void testBsbWindow() {
 
 void writePackage(const fs::path& package, std::initializer_list<std::pair<const char*, fs::path>> members) {
     const std::unique_ptr<archive, decltype(&archive_write_free)> writer(archive_write_new(), archive_write_free);
-    require(writer && archive_write_set_format_zip(writer.get()) == ARCHIVE_OK &&
-        archive_write_open_filename(writer.get(), package.c_str()) == ARCHIVE_OK, "Cannot create fixture ZIP");
+    require(static_cast<bool>(writer), "Cannot allocate fixture archive writer");
+    if (package.extension() == ".xz") {
+        require(archive_write_add_filter_xz(writer.get()) == ARCHIVE_OK &&
+                archive_write_set_format_pax_restricted(writer.get()) == ARCHIVE_OK, "Cannot create fixture tar.xz");
+    } else {
+        require(archive_write_set_format_zip(writer.get()) == ARCHIVE_OK, "Cannot create fixture ZIP");
+    }
+    require(archive_write_open_filename(writer.get(), package.c_str()) == ARCHIVE_OK, "Cannot open fixture archive");
     for (const auto& [member, path] : members) {
         std::ifstream input(path, std::ios::binary);
         const std::string contents((std::istreambuf_iterator<char>(input)), {});
@@ -188,7 +207,7 @@ void writePackage(const fs::path& package, std::initializer_list<std::pair<const
                 static_cast<la_ssize_t>(contents.size()) &&
             archive_write_finish_entry(writer.get()) == ARCHIVE_OK, "Cannot write fixture archive member");
     }
-    require(archive_write_close(writer.get()) == ARCHIVE_OK, "Cannot close fixture ZIP");
+    require(archive_write_close(writer.get()) == ARCHIVE_OK, "Cannot close fixture archive");
 }
 
 void testRasterGeneration() {
@@ -279,11 +298,130 @@ void testRasterGeneration() {
         "Raster refresh failure replaced the usable published generation");
 }
 
+void writeBrazilSheet(const fs::path& folder, FixtureRelease release) {
+    fs::create_directories(folder);
+    const auto descriptor = folder / "1501.BsB";
+    {
+        std::ofstream bsb(descriptor);
+        bsb << "!BSB Electronic Chart.\r\n"
+               "CHT/NA=Baia de Guanabara,NU=1501\r\n"
+               "K01/NA=Baia de Guanabara,NU=150101,TY=Base,FN=150101.KAP\r\n"
+               "K02/NA=Inset,NU=150102,TY=Inset,FN=150102.KAP\r\n";
+        require(static_cast<bool>(bsb), "Cannot write Brazil sheet descriptor");
+    }
+    release.number = "150101";
+    writePanel(folder / "150101.kap", "WGS 84", "Baia de Guanabara", 179.0, release);
+    release.number = "150102";
+    writePanel(folder / "150102.KAP", "WGS 84", "Inset", 179.11, release);
+}
+
+void testBrazilRasterImport() {
+    using namespace chart;
+    const Scratch scratch;
+    const auto cache = scratch.path / "cache";
+    const auto opencpn = scratch.path / "OpenCPN" / "RNC" / "BRASIL";
+    const auto folder = opencpn / "PORTOS" / "GUANABARA";
+    writeBrazilSheet(folder, {});
+    const auto unrelated = opencpn / "readme.pdf";
+    std::ofstream(unrelated) << "Ignore other OpenCPN files";
+    const auto sheets = discoverBrazilRasterSheets(opencpn);
+    require(sheets.size() == 1 && sheets.front().chartNumber == "1501" && sheets.front().files.size() == 3,
+        "OpenCPN folder did not group both KAP panels with their mixed-case BSB descriptor");
+
+    const ResourceManager resources({.cpuBytes = 24 * 1024 * 1024, .temporaryBytes = 12 * 1024 * 1024});
+    std::ostringstream report;
+    const auto imported = importBrazilRasterCharts(sheets, cache, report, &resources);
+    const auto published = report.str();
+    require(imported.imported == 1 && imported.retained == 0 && imported.rejected == 0 &&
+            published.find("01/05/2022") != std::string::npos && published.find("05/26/2025") != std::string::npos,
+        "Headless import did not report per-sheet edition and notice dates");
+    InventoryStore store(cache / "chart-inventory.sqlite");
+    const auto active = store.active("installed", "brasil:1501");
+    require(active && isImportedBrazilRaster(*active) && active->standard == "BSB/KAP" && active->polygons.size() == 2 &&
+            active->cell.edition == "2" && active->cell.update == "3" && active->issueDate == "01/05/2022" &&
+            active->updateDate == "05/26/2025", "Import lost the published chart's identity, coverage or dates");
+
+    const auto again = importBrazilRasterCharts(sheets, cache, report, &resources);
+    require(again.imported == 0 && again.retained == 1 && again.rejected == 0 &&
+            store.active("installed", "brasil:1501")->publication == active->publication,
+        "Importing identical charts again changed the active publication");
+
+    const auto stale = scratch.path / "older";
+    writeBrazilSheet(stale, {.notice = "2025-41", .noticeDate = "05/19/2025"});
+    const auto older = importBrazilRasterCharts(discoverBrazilRasterSheets(stale), cache, report, &resources);
+    require(older.imported == 0 && older.retained == 1 && older.rejected == 0 &&
+            store.active("installed", "brasil:1501")->cell.fingerprint == active->cell.fingerprint,
+        "An older Notice to Mariners replaced the current edition of the imported chart");
+
+    const auto current = scratch.path / "newer";
+    writeBrazilSheet(current, {.notice = "2025-43", .noticeDate = "06/02/2025"});
+    const auto newer = importBrazilRasterCharts(discoverBrazilRasterSheets(current), cache, report, &resources);
+    const auto updated = store.active("installed", "brasil:1501");
+    require(newer.imported == 1 && newer.rejected == 0 && updated &&
+            updated->cell.fingerprint != active->cell.fingerprint && updated->updateDate == "06/02/2025",
+        "A newer notice date did not activate a new chart generation");
+
+    const auto invalid = scratch.path / "broken.KAP";
+    std::ofstream(invalid) << "not a chart";
+    const std::array damaged{BrazilRasterSheetInputs{"1501", {invalid}}};
+    const auto broken = importBrazilRasterCharts(damaged, cache, report, &resources);
+    require(broken.imported == 0 && broken.rejected == 1 &&
+            store.active("installed", "brasil:1501")->publication == updated->publication,
+        "A malformed local chart replaced a usable raster generation");
+
+    fs::remove_all(opencpn);
+    fs::remove_all(current);
+    ChartSources sources;
+    sources.cacheDirectory = cache;
+    sources.enableNoaa = false;
+    sources.providers = {ChartProvider::brasil};
+    sources.remoteCells = {"brasil:1501"};
+    sources.offline = true;
+    const auto view = projected(179.1, -0.1, 180.9, 0.1);
+    sources.meshRequest.viewport = ChartPageRequest{view, view, 2'000};
+    std::vector<Chart> charts;
+    streamCharts(sources, [&](Chart chart) { charts.push_back(std::move(chart)); });
+    require(charts.size() == 1 && charts.front().rasterPage && !charts.front().rasterPage->raster.rgba.empty() &&
+            charts.front().rasterPage->publicationDate == "01/05/2022" &&
+            charts.front().rasterPage->notice == "2025-43 | 06/02/2025",
+        "The normal offline viewer needed the imported source folder or a publisher catalog to open the chart");
+
+    charts.clear();
+    sources.providerCatalogue = openInstalledBrazilRasterCatalogue(cache);
+    sources.offline = false;
+    streamCharts(sources, [&](Chart chart) { charts.push_back(std::move(chart)); });
+    require(charts.size() == 1 && charts.front().rasterPage && !charts.front().rasterPage->raster.rgba.empty(),
+        "Normal online loading could not use an installed-only raster without downloading it");
+}
+
+void testBrazilSnapshotInput() {
+    using namespace chart;
+    const Scratch scratch;
+    const auto source = scratch.path / "source";
+    writeBrazilSheet(source, {});
+    const auto package = scratch.path / "br_rnc-fixture.tar.xz";
+    writePackage(package, {{"PORTOS/1501.BsB", source / "1501.BsB"},
+        {"PORTOS/150101.kap", source / "150101.kap"}, {"PORTOS/150102.KAP", source / "150102.KAP"},
+        {"manual.pdf", source / "1501.BsB"}});
+    const auto extracted = scratch.path / "extracted";
+    extractBrazilRasterSnapshot(package, extracted);
+    const auto sheets = discoverBrazilRasterSheets(extracted);
+    require(sheets.size() == 1 && sheets.front().chartNumber == "1501" && sheets.front().files.size() == 3 &&
+            !fs::exists(extracted / "manual.pdf"), "Snapshot extraction did not preserve just the raster inputs");
+
+    const auto zip = scratch.path / "wrong-format.zip";
+    writePackage(zip, {{"150101.kap", source / "150101.kap"}});
+    requireError<std::runtime_error>([&] { extractBrazilRasterSnapshot(zip, scratch.path / "bad"); },
+                                     "Brazil snapshot input accepted an unsupported container");
+}
+
 } // namespace
 
 int main() try {
     testBsbWindow();
     testRasterGeneration();
+    testBrazilRasterImport();
+    testBrazilSnapshotInput();
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

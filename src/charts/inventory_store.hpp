@@ -88,7 +88,8 @@ public:
 
     [[nodiscard]] std::optional<InventoryRevision> active(std::string_view collection, std::string_view identity,
                                                           bool includeCoverage = true) const;
-    [[nodiscard]] std::vector<InventoryRevision> candidates(std::string_view collection, Bounds view) const;
+    [[nodiscard]] std::vector<InventoryRevision> candidates(std::string_view collection, Bounds view,
+        std::optional<ChartProvider> provider = {}) const;
 
     // Swaps an entire provider catalogue as one transaction. A failed or
     // cancelled import leaves its previously published catalogue active.

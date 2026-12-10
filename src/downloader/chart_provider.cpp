@@ -11,6 +11,7 @@
 #include "downloader/elwis_catalog.hpp"
 #include "downloader/peru_raster_catalog.hpp"
 #include "downloader/usace_catalog.hpp"
+#include "raster/brazil_chart_import.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "util/cache_file.hpp"
 #include "util/cache_lock.hpp"
@@ -163,7 +164,7 @@ fs::path providerCataloguePath(const fs::path& cache, ChartProvider provider) {
     return cache / "providers" / product.id / product.catalogueFile;
 }
 
-std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(ChartProvider provider, const fs::path& cache,
+static std::shared_ptr<const ProviderCatalogue> openRemoteProviderCatalogue(ChartProvider provider, const fs::path& cache,
         RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources) {
     const auto& descriptor = chartProvider(provider);
     if (!descriptor.readCatalogue) throw std::invalid_argument("Provider has no shared catalogue adapter");
@@ -202,6 +203,53 @@ std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(ChartProvider pro
     const auto catalogue = readCatalogue(descriptor, path, stop);
     if (!offline) publishCatalogue(descriptor, path, cache, *catalogue, stop);
     return catalogue;
+}
+
+std::shared_ptr<ProviderCatalogue> openInstalledBrazilRasterCatalogue(const fs::path& cache, std::stop_token stop) {
+    auto result = std::make_shared<ProviderCatalogue>();
+    const auto database = cache / "chart-inventory.sqlite";
+    if (!fs::is_regular_file(database)) return result;
+    const InventoryStore inventory(database);
+    for (auto& revision : inventory.candidates("installed", {-180, -90, 180, 90}, ChartProvider::brasil)) {
+        if (stop.stop_requested()) throw std::runtime_error("Brazil raster inventory read canceled");
+        if (!isImportedBrazilRaster(revision) || revision.generationManifest.empty() ||
+            !fs::is_regular_file(cache / revision.generationManifest)) continue;
+        ProviderCell cell;
+        cell.provider = ChartProvider::brasil;
+        cell.cell = std::move(revision.cell.cell);
+        cell.packageId = cell.cell;
+        cell.edition = std::move(revision.cell.edition);
+        cell.update = std::move(revision.cell.update);
+        cell.issueDate = std::move(revision.issueDate);
+        cell.producer = std::move(revision.producer);
+        cell.packageVersion = std::move(revision.providerFingerprint);
+        cell.coverage = std::move(revision.cell.coverage);
+        cell.compilationScale = revision.cell.compilationScale;
+        auto id = cell.id();
+        result->emplace(std::move(id), std::move(cell));
+    }
+    return result;
+}
+
+std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(ChartProvider provider, const fs::path& cache,
+        RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources) {
+    if (provider != ChartProvider::brasil) {
+        return openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources);
+    }
+    const auto installed = openInstalledBrazilRasterCatalogue(cache, stop);
+    try {
+        const auto remote = openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources);
+        if (installed->empty()) return remote;
+        if (!offline && policy.manualSince != RefreshTime{}) {
+            // An explicit refresh can replace an imported sheet from CHM.
+            for (const auto& [id, cell] : *remote) installed->insert_or_assign(id, cell);
+        } else {
+            installed->insert(remote->begin(), remote->end());
+        }
+    } catch (const std::exception&) {
+        if (installed->empty() || stop.stop_requested()) throw;
+    }
+    return installed;
 }
 
 } // namespace chart

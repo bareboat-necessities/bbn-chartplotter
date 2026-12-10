@@ -45,6 +45,29 @@ chartplotter --chart-provider peru --area=-77.173,-12.064,-77.123,-12.035
 chartplotter --chart-provider peru --offline --chart-cell peru:2235 --view=-77.173,-12.064,-77.123,-12.035
 ```
 
+Run one of these headless commands before opening the viewer to install
+Brazilian raster charts into BBN's cache.
+
+```sh
+chartplotter --download-brazil-raster-snapshot
+chartplotter --import-brazil-raster "/path/to/OpenCPN/RNC/BRASIL"
+```
+
+The download uses the November 13, 2025 BSB/KAP snapshot offered by OpenCPN's
+**Brasil RNC Nautical Charts** catalog (236 MiB). The folder import works offline
+and reads an existing folder of extracted BSB/KAP charts recursively. Both
+commands print each sheet's edition date and notice when present. An older
+import leaves a newer installed sheet in place. The snapshot's date describes
+the bundle, and more recent individual sheets are available from the
+[CHM raster catalog](https://www.marinha.mil.br/chm/dados-do-segnav/cartas-raster).
+
+Use the same `--cache-dir DIR` when installing and viewing if you use a custom
+cache. The following command opens a cached Guanabara chart.
+
+```sh
+chartplotter --offline --chart-provider brasil --chart-cell brasil:1501 --view=-43.21,-22.94,-43.10,-22.87
+```
+
 The renderer reads bounded, georeferenced windows and draws them beneath
 vector chart coverage. At north-up chart scale it aligns raster pixels to the
 display where the page budget permits, and filters downsampled pages to

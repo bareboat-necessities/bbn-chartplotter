@@ -531,7 +531,8 @@ std::optional<InventoryRevision> InventoryStore::active(std::string_view collect
     return readRevision(database, row, includeCoverage);
 }
 
-std::vector<InventoryRevision> InventoryStore::candidates(std::string_view collection, Bounds view) const {
+std::vector<InventoryRevision> InventoryStore::candidates(std::string_view collection, Bounds view,
+                                                          std::optional<ChartProvider> provider) const {
     if (!view.valid() || view.east - view.west > 360) throw std::invalid_argument("Invalid chart inventory view");
     const auto centre = view.center().x;
     const auto shift = std::remainder(centre, 360.0) - centre;
@@ -546,8 +547,8 @@ std::vector<InventoryRevision> InventoryStore::candidates(std::string_view colle
             UNION SELECT id FROM spatial_parts WHERE west <= ?3 AND east >= ?4 AND south <= ?7 AND north >= ?8
             UNION SELECT id FROM spatial_parts WHERE west <= ?5 AND east >= ?6 AND south <= ?7 AND north >= ?8
         ) candidates ON p.id=candidates.id) selected ON selected.revision=r.id
-        WHERE h.collection=?9 ORDER BY h.identity
-    )sql";
+        WHERE h.collection=?9
+    )sql" + (provider ? " AND r.provider=?10" : "") + " ORDER BY h.identity";
     const Statement rows(database, query.c_str());
     rows.real(1, view.east);
     rows.real(2, view.west);
@@ -558,6 +559,7 @@ std::vector<InventoryRevision> InventoryStore::candidates(std::string_view colle
     rows.real(7, view.north);
     rows.real(8, view.south);
     rows.bind(9, collection);
+    if (provider) rows.bind(10, static_cast<sqlite3_int64>(*provider));
     std::vector<InventoryRevision> result;
     while (rows.step()) result.push_back(readRevision(database, rows));
     return result;
