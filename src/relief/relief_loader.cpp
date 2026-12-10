@@ -37,6 +37,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <syncstream>
 #include <system_error>
 #include <thread>
 
@@ -1418,7 +1419,13 @@ private:
             std::vector<std::shared_ptr<const ReliefMesh>> meshes;
             meshes.reserve(bases.size());
             for (const auto& entry : bases) meshes.push_back(entry.second);
-            auto result = stitchReliefMeshes(meshes, previous, resources_, stop);
+            ReliefStitchResult result;
+            try {
+                result = stitchReliefMeshes(meshes, previous, resources_, stop);
+            } catch (const std::exception& failure) {
+                // Publish the meshes unstitched rather than retry the same failure.
+                std::osyncstream(std::cerr) << "Relief stitch failed: " << failure.what() << '\n';
+            }
             lock.lock();
             if (!cancelled_ && generation == stitchGeneration_ && pendingStitch_ && !stop.stop_requested()) {
                 if (std::ranges::any_of(result.issues, [](const auto& edge) {
