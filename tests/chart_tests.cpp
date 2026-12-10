@@ -5,7 +5,10 @@
 #include "charts/cache.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "charts/chart_inventory.hpp"
+#include "charts/chart_plan.hpp"
 #include "charts/cache_pruning.hpp"
+#include "charts/dataset_generation.hpp"
+#include "charts/inventory_store.hpp"
 #include "core/navigation.hpp"
 #include "enc/catalogue.hpp"
 #include "noaa/noaa_catalog.hpp"
@@ -25,11 +28,13 @@
 #include <numbers>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 
 namespace {
 
@@ -294,6 +299,141 @@ void testNoaaSession(const fs::path& root) {
     expect(!chart::readNoaaSession(root), "Accepted a malformed NOAA session");
     std::ofstream(root / "last-noaa-view") << "NOAA-INTERACTIVE-VIEW-1\n-7900000 5200000 3 1\nUS5BOSCD\n";
     expect(!chart::readNoaaSession(root), "Accepted an unsupported NOAA session format");
+}
+
+void testMeshPaging(const fs::path& path) {
+    const auto makeTile = [](double x, std::uint32_t order, std::size_t triangles) {
+        chart::Tile tile{.origin = {x, 0}, .bounds = {x, 0, x + 10, 10}, .order = order, .vertices = {}};
+        for (std::size_t i = 0; i < triangles; ++i) {
+            tile.vertices.push_back({0, 0});
+            tile.vertices.push_back({10, 0});
+            tile.vertices.push_back({0, 10});
+        }
+        return tile;
+    };
+    const auto chartBounds = chart::Bounds{0, 0, 310, 10};
+    chart::Chart source{.name = "US5CACHE", .bounds = chartBounds, .tiles = {
+        makeTile(0, chart::coverageTileOrder, 1), makeTile(0, 1, 200), makeTile(100, 1, 200),
+        makeTile(200, 1, 200), makeTile(300, chart::coverageTileOrder, 1), makeTile(300, 1, 200)}};
+    chart::writeCache(path, source);
+    constexpr std::size_t budget = 24 * 1024;
+    bool limited = false;
+    try {
+        static_cast<void>(chart::readCache(path, nullptr, {}, {.residentLimit = budget}));
+    } catch (const chart::ResourcePressure&) {
+        limited = true;
+    }
+    expect(limited, "The fixture must exceed the cell's residency budget");
+    chart::ResourceManager resources({2 * 1024 * 1024, 1024 * 1024, 0, 0});
+    const chart::Bounds west{-5, -5, 15, 15};
+    const chart::Bounds east{295, -5, 315, 15};
+    const chart::Bounds gap{95, -5, 115, 15};
+    {
+        const auto first = chart::readCache(path, &resources, {}, {.region = west, .residentLimit = budget});
+        expect(first.bounds == chartBounds && first.meshPage && first.tiles.size() == 2,
+               "The viewport must retain all intersecting buffers without retaining the cell");
+        expect(first.tiles.back().vertices.size() == 600 && first.tiles.back().vertices[2].y == 10,
+               "Paging changed visible mesh geometry");
+        expect(resources.snapshot().cpuBytes <= budget && resources.snapshot().temporaryBytes == 0,
+               "A page must release decompression memory after loading");
+        expect(chart::coverageContains(first, {1, 1}) && !chart::coverageContains(first, {301, 1}) &&
+               !chart::coverageContains(first, {9, 9}), "Coverage must remain exact within the resident page");
+
+        chart::ChartActivation activation;
+        activation.addResident(first);
+        chart::DesiredCharts view;
+        view.generation = 1;
+        view.charts = {first.id()};
+        view.meshViewport = west;
+        expect(activation.setDesired(view) &&
+               activation.update() && activation.plan().complete(), "A loaded page should activate for its view");
+        view.generation = 2;
+        view.meshViewport = east;
+        expect(activation.setDesired(view) &&
+               activation.update() && !activation.plan().complete() && activation.plan().charts.empty() &&
+               activation.plan().pending == std::vector<std::string>{first.id()},
+               "A pan outside a page must schedule reload and avoid painting incomplete geometry");
+        activation.markResourceLimited(first.id(), 2);
+        activation.update();
+        expect(activation.plan().settled() && !activation.plan().complete() &&
+               activation.plan().resourceLimited == std::vector<std::string>{first.id()},
+               "A page that cannot be admitted must report resource-limited coverage");
+
+        const auto second = chart::readCache(path, nullptr, {}, {.region = east, .residentLimit = budget});
+        activation.removeResident(first);
+        activation.addResident(second);
+        expect(activation.update() && activation.plan().complete() && chart::coverageContains(second, {301, 1}),
+               "A replacement page must retain coverage and clear previous resource limits");
+        const auto noCoverage = chart::readCache(path, nullptr, {}, {.region = gap, .residentLimit = budget});
+        expect(noCoverage.tiles.size() == 1 && !chart::coverageContains(noCoverage, {101, 1}),
+               "Skipping all exact coverage tiles must not imply coverage across the cell bounds");
+        auto wrap = west;
+        wrap.west += chart::worldWidth;
+        wrap.east += chart::worldWidth;
+        const auto wrapped = chart::readCache(path, nullptr, {}, {.region = wrap, .residentLimit = budget});
+        expect(wrapped.tiles.size() == first.tiles.size() &&
+               chart::chartMeshCovers(wrapped.bounds, wrapped.meshPage, west) &&
+               chart::coverageContains(wrapped, {chart::worldWidth + 1, 1}),
+               "The same page must work across the antimeridian wrap");
+    }
+    expect(resources.snapshot().cpuBytes == 0, "Retiring the page must release its managed reservation");
+
+    auto corrupt = std::fstream(path, std::ios::binary | std::ios::in | std::ios::out);
+    corrupt.seekg(-1, std::ios::end);
+    const auto last = corrupt.get();
+    corrupt.seekp(-1, std::ios::end);
+    corrupt.put(static_cast<char>(last ^ 1));
+    corrupt.close();
+    bool rejected = false;
+    try {
+        static_cast<void>(chart::readCache(path, &resources, {}, {.region = west, .residentLimit = budget}));
+    } catch (const std::runtime_error&) {
+        rejected = true;
+    }
+    expect(rejected && resources.snapshot().cpuBytes == 0,
+           "Paging must still validate the complete frame checksum and release rejected pages");
+}
+
+void benchmarkMeshPaging(std::string_view mode, const fs::path& path) {
+    if (mode == "write") {
+        if (fs::exists(path)) throw std::runtime_error("Benchmark mesh already exists");
+        chart::Chart source{.name = "SYNTHETIC", .bounds = {0, 0, 799, 799}, .tiles = {}};
+        std::uint32_t state = 1234567;
+        const auto coordinate = [&] {
+            state = state * 1664525U + 1013904223U;
+            return static_cast<float>((state >> 8U) % 9'000) * 0.01F;
+        };
+        for (unsigned row = 0; row < 8; ++row) {
+            for (unsigned column = 0; column < 8; ++column) {
+                const chart::Point origin{column * 100.0, row * 100.0};
+                auto& tile = source.tiles.emplace_back();
+                tile.origin = origin;
+                tile.bounds = {origin.x, origin.y, origin.x + 90, origin.y + 90};
+                tile.order = 1;
+                tile.vertices.reserve(60'000);
+                for (unsigned vertex = 0; vertex < 60'000; ++vertex) {
+                    tile.vertices.push_back({coordinate(), coordinate()});
+                }
+            }
+        }
+        chart::writeCache(path, source);
+        std::cout << "cache_bytes=" << fs::file_size(path) << '\n';
+        return;
+    }
+    if (mode != "full" && mode != "viewport") throw std::runtime_error("Invalid mesh benchmark mode");
+    chart::ResourceManager resources({256U << 20U, 32U << 20U, 0, 0});
+    chart::ChartCacheRead options;
+    if (mode == "viewport") options.region = chart::Bounds{-1, -1, 193, 193};
+    const auto start = std::chrono::steady_clock::now();
+    const auto resident = chart::readCache(path, &resources, {}, options);
+    const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - start;
+    expect(resident.tiles.size() == (mode == "viewport" ? 4U : 64U), "Unexpected benchmark mesh tile count");
+    const auto managed = resources.snapshot();
+    struct rusage statistics {};
+    if (getrusage(RUSAGE_SELF, &statistics) != 0) throw std::runtime_error("Cannot measure peak RSS");
+    std::cout << "mode=" << mode << " tiles=" << resident.tiles.size() << " resident_bytes=" << managed.cpuBytes
+              << " peak_managed_bytes=" << managed.peakCpuBytes << " peak_rss_kib=" << statistics.ru_maxrss
+              << " decode_ms=" << elapsed.count() << '\n';
 }
 
 void testCache(const fs::path& path) {
@@ -613,6 +753,24 @@ void testCachePruning(const fs::path& root) {
     expect(days == 30, "The cache activity list does not hold the last 30 days of use");
 }
 
+void testPendingGenerationCollection(const fs::path& root) {
+    fs::create_directories(root);
+    chart::InventoryStore inventory(root / "chart-inventory.sqlite");
+    const auto bundles = root / chart::generationDirectory;
+    const auto pending = bundles / std::string(64, '1');
+    const auto unindexed = bundles / std::string(64, '2');
+    const auto ledger = pending / "feature-stores" / std::string(64, '3');
+    fs::create_directories(ledger.parent_path());
+    std::ofstream(ledger) << (root / "missing-features.sqlite").string();
+    fs::create_directories(unindexed);
+    const auto stale = fs::file_time_type::clock::now() - std::chrono::hours(48);
+    fs::last_write_time(pending, stale);
+    fs::last_write_time(unindexed, stale);
+    chart::pruneCache(root);
+    expect(fs::is_regular_file(ledger), "An unavailable feature database lost its collection ledger");
+    expect(!fs::exists(unindexed), "An abandoned bundle without indexed features was retained");
+}
+
 void testPreparedCacheQuota(const fs::path& root) {
     const auto meshes = root / "meshes" / "variant";
     fs::create_directories(meshes);
@@ -640,7 +798,31 @@ void testPreparedCacheQuota(const fs::path& root) {
            "Quota trimming should remove the oldest unlocked mesh and keep source files");
 }
 
-int main() {
+void testHardlinkedQuota(const fs::path& root) {
+    fs::create_directories(root / "meshes");
+    const auto mesh = root / "meshes" / "chart.mesh";
+    const auto source = root / "retained";
+    std::ofstream(mesh) << "abcd";
+    fs::create_hard_link(mesh, source);
+    const auto result = chart::trimChartCacheToBudget(root, 3);
+    expect(result.overBudget && result.retainedBytes == 4 && result.removed.bytes == 0 && fs::exists(source),
+           "Unlinking an alias must not report the remaining file's bytes as freed");
+}
+
+int main(int argc, char** argv) {
+    if (argc != 1) {
+        if (argc != 4 || std::string_view(argv[1]) != "--benchmark-mesh") {
+            std::cerr << "Usage: chart-tests [--benchmark-mesh write|full|viewport FILE]\n";
+            return 1;
+        }
+        try {
+            benchmarkMeshPaging(argv[2], argv[3]);
+            return 0;
+        } catch (const std::exception& error) {
+            std::cerr << error.what() << '\n';
+            return 1;
+        }
+    }
     std::string temp = (fs::temp_directory_path() / "chart-tests-XXXXXX").string();
     if (::mkdtemp(temp.data()) == nullptr) {
         return 1;
@@ -655,13 +837,16 @@ int main() {
         testNoaaSession(fs::path(temp) / "session");
         fs::create_directory(fs::path(temp) / "cache");
         testCache(fs::path(temp) / "cache" / "cache.mesh");
+        testMeshPaging(fs::path(temp) / "cache" / "paged.mesh");
         testSharedVertices(fs::path(temp) / "shared.mesh");
         testNoaaArea(fs::path(temp));
         testLocalViewportInventory(fs::path(temp) / "local");
         testNoaaPrefetch(fs::path(temp) / "prefetch");
         testOfflineCoverage(fs::path(temp) / "offline");
         testCachePruning(fs::path(temp) / "pruning");
+        testHardlinkedQuota(fs::path(temp) / "hardlinks");
         testPreparedCacheQuota(fs::path(temp) / "quota");
+        testPendingGenerationCollection(fs::path(temp) / "pending-collection");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         result = 1;

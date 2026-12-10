@@ -867,6 +867,13 @@ int main() {
     const fs::path root(temp);
     int result = 0;
     try {
+        chart::ResidentChartCache eviction(100);
+        eviction.add("displayed-fallback", 20);
+        eviction.add("offscreen", 30);
+        eviction.add("desired", 40);
+        eviction.show({"desired"});
+        expect(eviction.evictOffscreen({"displayed-fallback"}) == Strings{"offscreen"} &&
+               eviction.contains("displayed-fallback"), "Pressure must not evict coverage still displayed as fallback");
         testHistoryIndependence(root / "a");
         testResidencyIndependence(root / "b");
         testArrivalOrder(root / "c");

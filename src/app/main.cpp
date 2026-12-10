@@ -1212,7 +1212,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     renderer.setChartDisplay(display);
     std::cout << "Vulkan device " << renderer.deviceName() << std::endl;
     const bool followViewport = !batchMode && (!options.sources.localInputs.empty() ||
-        !options.sources.offline || cachedCatalog);
+        !options.sources.offline || cachedCatalog || !options.sources.noaaCells.empty());
     if (saved && (cachedCatalog || startupSources.noaaCells.empty())) {
         startupSources.area = chart::noaaViewport(interaction.view(), windowSize(window.get())).area;
     }
@@ -1223,8 +1223,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     } else if (!hasSources(startupSources)) {
         startupSources.noaaCells.push_back(defaultCell(startupSources, resume));
     }
-    if (followViewport && startupSources.area) {
-        startupSources.areaView = chart::noaaViewport(interaction.view(), windowSize(window.get()));
+    if (followViewport && (requestedView || saved)) {
+        const auto startupView = chart::noaaViewport(interaction.view(), windowSize(window.get()));
+        if (startupSources.area) startupSources.areaView = startupView;
+        startupSources.meshRequest.viewport = startupView.meshViewport;
     }
     chart::BackgroundLoader loader(preparation, std::move(startupSources), followViewport,
                                   !options.sources.noaaCells.empty(), options.chartCacheMiB);
@@ -1414,6 +1416,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         }
         if (auto update = loader.take()) {
             dirty = true;
+            const bool firstChart = bounds.empty() && !discoveredInventory && !update->charts.empty();
             for (const auto& [item, status] : update->refresh) {
                 if (!status.failure.empty()) std::clog << item << " refresh failed: " << status.failure << '\n';
             }
@@ -1427,7 +1430,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 }
             }
             for (auto& entry : update->charts) {
-                if (!initialReady) bounds.push_back(entry.bounds);
+                if (!initialReady || firstChart) bounds.push_back(entry.bounds);
                 const auto& added = charts.emplace_back(std::move(entry));
                 renderer.addChart(added);
                 activation.addResident(added);
@@ -1452,10 +1455,11 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 // The renderer ignores an unchanged list, and a list it lost to
                 // removeChart is restored here even if the plan looks the same.
                 activeChartsChanged |= activation.update();
+                loader.protectDisplayedCharts(activation.plan().charts);
                 renderer.setActiveCharts(activation.plan().drawOrder());
                 planStale = false;
             }
-            if (!initialReady && !saved && !requestedView && !update->charts.empty()) {
+            if ((!initialReady || firstChart) && !saved && !requestedView && !update->charts.empty()) {
                 interaction.setHome(chart::combinedBounds(bounds), !moved);
             }
             if (update->inventoryBounds) {

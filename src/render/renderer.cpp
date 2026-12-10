@@ -49,7 +49,6 @@ constexpr auto waitForever = std::numeric_limits<std::uint64_t>::max();
 constexpr std::size_t framesInFlight = 2;
 constexpr VkDeviceSize mebibyte = 1024U * 1024;
 constexpr VkDeviceSize pageBytes = 2 * mebibyte;
-constexpr double symbolMargin = 96.0;
 constexpr double reliefBuoyGroundLimit = 4.0;
 constexpr double earthRadius = worldWidth / (2.0 * std::numbers::pi);
 constexpr VkFormat textureFormat = VK_FORMAT_R8G8B8A8_UNORM;
@@ -601,7 +600,7 @@ private:
                                                           VkMemoryPropertyFlags flags) const;
     void selectTiles(View view, int width, int height);
     void selectFlatTiles(const ViewFootprint& footprint, ViewBasis basis, Bounds screen);
-    [[nodiscard]] bool coveredByHigherChart(std::size_t chartIndex, Point anchor) const;
+    [[nodiscard]] bool coveredByHigherChart(std::size_t chartIndex, Point anchor, Bounds viewport) const;
     void inspectAnnotation(const Chart& chart, LayoutKind kind, Bounds bounds, VisibilityCause cause);
     void inspectScale(View view, int width, int height);
     void prepareGeometry(Frame& frame);
@@ -2047,9 +2046,10 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
     return terrainDraws + fillDraws + shorelineDraws;
 }
 
-bool Renderer::Impl::coveredByHigherChart(std::size_t chartIndex, Point anchor) const {
+bool Renderer::Impl::coveredByHigherChart(std::size_t chartIndex, Point anchor, Bounds viewport) const {
     for (auto i = active_.size(); i > chartIndex + 1; --i) {
         const auto& chart = *active_[i - 1]->chart;
+        if (!chartMeshCovers(chart.bounds, chart.meshPage, viewport)) continue;
         const auto shift = std::round((anchor.x - chart.bounds.center().x) / worldWidth) * worldWidth;
         const Point local{anchor.x - shift, anchor.y};
         if (chart.bounds.west <= local.x && local.x <= chart.bounds.east &&
@@ -2132,7 +2132,7 @@ void Renderer::Impl::selectFlatTiles(const ViewFootprint& footprint, ViewBasis b
     for (auto i : order) {
         const auto& candidate = candidates[i];
         if (!candidate.pixels.intersects(screen)) continue;
-        if (coveredByHigherChart(candidate.chartIndex, candidate.anchor)) {
+        if (coveredByHigherChart(candidate.chartIndex, candidate.anchor, footprint.bounds())) {
             ++visibilityReport_.coveredAnnotations;
             inspectAnnotation(*active_[candidate.chartIndex]->chart, candidate.kind, candidate.pixels,
                               VisibilityCause::coverage);
@@ -2167,7 +2167,7 @@ void Renderer::Impl::selectTiles(View view, int width, int height) {
     reliefAreaCount_ = 0;
     visibilityReport_ = {};
     visibilityFindings_.clear();
-    const ViewFootprint footprint(view, {static_cast<double>(width), static_cast<double>(height)}, symbolMargin);
+    const ViewFootprint footprint(view, {static_cast<double>(width), static_cast<double>(height)}, chartSymbolMarginPixels);
     if (display_.shows(ChartLayer::coastline)) {
         const std::array base{&coastline_};
         forEachVisibleTile(base, footprint, [&](std::size_t, const Tile& tile, double shift) {
@@ -2235,7 +2235,7 @@ void Renderer::Impl::selectTiles(View view, int width, int height) {
     ScreenLayout layout(screen, chartLayoutObstacles_);
     for (const auto& annotation : annotations) {
         const auto kind = annotation.kind == ReliefKind::geographicLabel ? LayoutKind::name : LayoutKind::symbol;
-        if (coveredByHigherChart(annotation.chartIndex, annotation.anchor)) {
+        if (coveredByHigherChart(annotation.chartIndex, annotation.anchor, footprint.bounds())) {
             ++visibilityReport_.coveredAnnotations;
             inspectAnnotation(*annotation.chart, kind, annotation.pixels, VisibilityCause::coverage);
             continue;

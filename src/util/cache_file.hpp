@@ -35,8 +35,10 @@ private:
     bool published_{};
 };
 
+// With syncBeforeRename, flush staged data before replacing an existing name.
+// The caller still flushes the directory before publishing durable references.
 void publishFile(const std::filesystem::path& destination,
-                 std::initializer_list<std::span<const std::uint8_t>> parts);
+                 std::initializer_list<std::span<const std::uint8_t>> parts, bool syncBeforeRename = false);
 
 inline constexpr std::string_view stagedFilePrefix = ".chart-cache-";
 
