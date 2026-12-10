@@ -328,7 +328,7 @@ private:
         auto collection = handle(GEOSGeom_createCollection_r(context_, GEOS_GEOMETRYCOLLECTION, parts.data(),
                                                              static_cast<unsigned>(parts.size())));
         if (!collection) {
-            for (auto* part : parts) GEOSGeom_destroy_r(context_, part);
+            // GEOS owns the parts even when it fails.
             throw std::runtime_error("Cannot combine the ENC coverage geometry");
         }
         auto combined = handle(GEOSUnaryUnion_r(context_, collection.get()));

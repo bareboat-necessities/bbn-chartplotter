@@ -5,8 +5,11 @@
 #include "scheduler/scheduler.hpp"
 
 #include <algorithm>
+#include <exception>
+#include <iostream>
 #include <numeric>
 #include <stdexcept>
+#include <syncstream>
 #include <utility>
 
 namespace chart {
@@ -104,7 +107,13 @@ void Scheduler::work(std::stop_token stop) {
         ++running_[*next];
         lock.unlock();
         const auto previous = std::exchange(scheduler_detail::runningPriority, static_cast<Priority>(*next));
-        job();
+        try {
+            job();
+        } catch (const std::exception& failure) {
+            std::osyncstream(std::cerr) << "Background job failed: " << failure.what() << '\n';
+        } catch (...) {
+            std::osyncstream(std::cerr) << "Background job failed\n";
+        }
         scheduler_detail::runningPriority = previous;
         job = {};
         lock.lock();

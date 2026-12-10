@@ -715,8 +715,8 @@ std::string VdatumSeparations::request(const std::string& url, std::stop_token s
             requestChanged_.wait(lock, stop, [&] { return activeRequests_ < requests_; });
             continue;
         }
-        if (Clock::now() < nextRequest_) {
-            requestChanged_.wait_until(lock, stop, nextRequest_, [&] { return Clock::now() >= nextRequest_; });
+        if (const auto deadline = nextRequest_; Clock::now() < deadline) {
+            requestChanged_.wait_until(lock, stop, deadline, [&] { return Clock::now() >= nextRequest_; });
             continue;
         }
         break;

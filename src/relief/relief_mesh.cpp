@@ -189,18 +189,14 @@ void alignEtopoGrid(GDALDataset& input, std::array<double, 6>& transform, double
     transform[0] -= std::round((center - targetLongitude) / 360.0) * 360.0;
 }
 
-const OGRSpatialReference& spatialReference(int epsg) {
-    // Looking up a projection in the PROJ database is slow. Keep one per
-    // thread, as GDAL does not share these objects across threads safely.
-    thread_local std::map<int, OGRSpatialReference> references;
-    auto [found, inserted] = references.try_emplace(epsg);
-    if (inserted) {
-        if (found->second.importFromEPSG(epsg) != OGRERR_NONE) {
-            references.erase(found);
-            throw std::runtime_error("Cannot initialize EPSG:" + std::to_string(epsg));
-        }
+// Not cached in thread_local storage: GDAL's per-thread PROJ context is
+// destroyed before such objects at thread exit.
+OGRSpatialReference spatialReference(int epsg) {
+    OGRSpatialReference reference;
+    if (reference.importFromEPSG(epsg) != OGRERR_NONE) {
+        throw std::runtime_error("Cannot initialize EPSG:" + std::to_string(epsg));
     }
-    return found->second;
+    return reference;
 }
 
 std::string fileIdentity(const fs::path& path) {
@@ -293,10 +289,13 @@ ConvertedGrid netCdfAsGeoTiff(const fs::path& source, double targetLongitude, st
         }
         // ERDDAP's ETOPO grid longitude and latitude are WGS 84 even when
         // the response omits a `grid_mapping` variable.
-        if (!raster->GetSpatialRef() && raster->SetSpatialRef(&spatialReference(4326)) != CE_None) {
-            raster.reset();
-            discard();
-            throw std::runtime_error("Cannot georeference NOAA NetCDF relief grid " + source.string());
+        if (!raster->GetSpatialRef()) {
+            const auto geographic = spatialReference(4326);
+            if (raster->SetSpatialRef(&geographic) != CE_None) {
+                raster.reset();
+                discard();
+                throw std::runtime_error("Cannot georeference NOAA NetCDF relief grid " + source.string());
+            }
         }
         // GDAL reports write failures while it closes the dataset.
         CPLErrorReset();
@@ -472,7 +471,7 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
     std::size_t missingLand = count;
     std::size_t missingSurveyedLand = count;
     std::size_t missingCharted = count;
-    const auto& webMercator = spatialReference(3857);
+    const auto webMercator = spatialReference(3857);
     DatumNormalizer normalizer(frame, tile, step, halo, width);
     provenance.resize(rasters.size());
     for (std::size_t r = 0; r < rasters.size(); ++r) {
