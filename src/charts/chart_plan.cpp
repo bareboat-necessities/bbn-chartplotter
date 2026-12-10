@@ -232,7 +232,7 @@ private:
 ChartRole roleFor(const Chart& chart, const DesiredCharts& desired) {
     const unsigned target = desired.targetBand;
     if (target == 0 || chart.usageBand == 0 || chart.usageBand <= target ||
-        std::ranges::find(desired.pinned, chart.name) != desired.pinned.end()) {
+        std::ranges::find(desired.pinned, chart.id()) != desired.pinned.end()) {
         return ChartRole::preferred;
     }
     return ChartRole::fill;
@@ -395,8 +395,8 @@ std::vector<const Chart*> ActivePlan::drawOrder() const {
 
 void ChartActivation::addResident(const Chart& chart) {
     if (std::ranges::find(residents_, &chart) == residents_.end()) residents_.push_back(&chart);
-    failures_.erase(chart.name);
-    resourceLimits_.erase(chart.name);
+    failures_.erase(chart.id());
+    resourceLimits_.erase(chart.id());
 }
 
 void ChartActivation::removeResident(const Chart& chart) {
@@ -443,7 +443,7 @@ bool ChartActivation::update() {
             if (!wanted.insert(cell).second) continue;
             bool found = false;
             for (const auto* chart : residents_) {
-                if (chart->name != cell) continue;
+                if (chart->id() != cell) continue;
                 next.charts.push_back({chart, roleFor(*chart, desired)});
                 found = true;
             }
@@ -464,7 +464,7 @@ bool ChartActivation::update() {
             for (const auto* chart : previous_) {
                 // Only resident charts are alive: check that before reading one.
                 if (std::ranges::find(residents_, chart) == residents_.end()) continue;
-                if (wanted.contains(chart->name) || (view.valid() && !overlapsArea(*chart, view))) continue;
+                if (wanted.contains(chart->id()) || (view.valid() && !overlapsArea(*chart, view))) continue;
                 next.charts.push_back({chart, ChartRole::fallback});
             }
         }
@@ -477,7 +477,7 @@ bool ChartActivation::update() {
 
 std::size_t residentBytes(const Chart& chart) {
     std::size_t bytes = sizeof(Chart) + chart.tiles.capacity() * sizeof(Tile) + chart.name.capacity() +
-        chart.encSource.path.native().capacity() + chart.encSource.fingerprint.capacity();
+        chart.encSource.path.native().capacity() + chart.encSource.fingerprint.capacity() + chart.inventoryId.capacity();
     // The atlas is owned by the portrayal compiler and shared across its charts.
     for (const auto& tile : chart.tiles) {
         bytes += tile.vertices.capacity() * sizeof(Vertex) + tile.reliefRanges.capacity() * sizeof(ReliefRange) +

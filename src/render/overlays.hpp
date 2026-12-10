@@ -1,0 +1,108 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#pragma once
+
+#include "core/coordinates.hpp"
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace chart {
+
+using OverlayId = std::uint64_t;
+
+enum class OverlayGlyph { arrow, diamond, cross };
+enum class OverlayCollision { ignore, avoid, reserve };
+enum class OverlayDepth { seaLevel, terrain, elevation };
+
+struct OverlayStyle {
+    std::uint32_t stroke{color(30, 110, 225)};
+    std::uint32_t fill{};
+    double lineWidthPixels{2};
+    double sizePixels{14};
+    double opacity{1};
+};
+
+struct OverlayPolicy {
+    bool visible{true};
+    bool pickable{true};
+    int zOrder{};
+    int priority{};
+    // Avoid yields to reserved screen space. Reserve claims space for chart labels.
+    OverlayCollision collision{OverlayCollision::ignore};
+    // Safety-critical objects bypass collision culling and claim space.
+    bool safetyCritical{};
+    // Geographic geometry uses one policy throughout the object. Overlays paint
+    // above chart/relief surfaces, with terrain placement at the mesh elevation.
+    OverlayDepth depth{OverlayDepth::seaLevel};
+    double elevationMetres{};
+};
+
+struct OverlayPoint { GeoPoint position; };
+struct OverlaySymbol {
+    GeoPoint position;
+    double bearingDegrees{};
+    OverlayGlyph glyph{OverlayGlyph::arrow};
+};
+struct OverlayPolyline { std::vector<GeoPoint> points; };
+// Rings contain one exterior followed by its holes. Closing vertices are optional.
+struct OverlayPolygon { std::vector<std::vector<GeoPoint>> rings; };
+struct OverlayCircle {
+    GeoPoint center;
+    double radiusMetres{};
+    double startBearingDegrees{};
+    double sweepDegrees{360};
+};
+struct OverlayText {
+    GeoPoint position;
+    std::string text;
+    Point offsetPixels{};
+};
+struct OverlayAnnotation {
+    // Position and offsets use SDL logical pixels, measured from the upper left.
+    Point position;
+    std::string text;
+};
+struct OverlayImage {
+    std::uint32_t width{};
+    std::uint32_t height{};
+    std::vector<std::uint8_t> rgba; // Straight-alpha RGBA8, top row first.
+};
+struct OverlayRaster {
+    // Keep pixels immutable while referenced. Replacing this pointer updates the texture.
+    std::shared_ptr<const OverlayImage> image;
+    std::array<GeoPoint, 4> corners; // NW, NE, SW, SE texel corners, in that order.
+};
+struct OverlayHighlight {
+    // WGS 84 WKB, for example the geometry returned by FeatureStore::feature().
+    std::vector<std::uint8_t> geographicWkb;
+};
+
+using OverlayGeometry = std::variant<OverlayPoint, OverlaySymbol, OverlayPolyline, OverlayPolygon,
+                                     OverlayCircle, OverlayText, OverlayAnnotation, OverlayRaster,
+                                     OverlayHighlight>;
+
+struct DynamicOverlay {
+    OverlayId id{};
+    OverlayGeometry geometry;
+    OverlayStyle style;
+    OverlayPolicy policy;
+};
+
+struct OverlayBatch {
+    std::vector<DynamicOverlay> upsert;
+    std::vector<OverlayId> remove;
+};
+
+struct OverlayHit {
+    OverlayId id{};
+    double distancePixels{};
+};
+
+} // namespace chart

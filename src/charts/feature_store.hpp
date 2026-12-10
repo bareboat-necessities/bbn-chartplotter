@@ -42,6 +42,9 @@ struct FeatureSearchResult {
     std::string sourceType;
     std::string name;
     std::optional<FeatureQueryExtent> extent;
+    std::string fingerprint;
+
+    [[nodiscard]] DatasetVersionRef datasetVersion() const { return {source, member, fingerprint}; }
 };
 
 struct StoredFeature {
@@ -59,13 +62,43 @@ struct NearbyFeature {
     double distanceNm;
 };
 
+struct StoredDatasetMetadata {
+    DatasetVersionRef version;
+    DatasetMetadata metadata;
+    // Older databases may have a searchable summary and no complete model.
+    std::optional<std::size_t> recordCount;
+};
+
+struct ChartRecordKey {
+    RecordKind kind{RecordKind::feature};
+    std::string sourceId;
+    // May be empty when sourceId is unique within the record kind.
+    std::string sourceType;
+
+    bool operator==(const ChartRecordKey&) const = default;
+};
+
+enum class LinkResolution { resolved, missing, ambiguous };
+
+struct ResolvedFeatureLink {
+    FeatureLink link;
+    LinkResolution resolution;
+    std::optional<ChartRecordKey> target;
+};
+
 // A file-backed catalogue with indexed geographic and text queries, independent
 // of loaded meshes, rendering state and portrayal filters. Thread-safe per handle.
 class FeatureStore {
 public:
     enum class Mode { readOnly, readWrite };
 
+    struct Options {
+        // Target for the SQLite page cache per connection. Pages may spill to disk.
+        std::size_t pageCacheKiB{2048};
+    };
+
     explicit FeatureStore(const std::filesystem::path& database, Mode mode = Mode::readWrite);
+    FeatureStore(const std::filesystem::path& database, Mode mode, Options options);
     ~FeatureStore();
 
     // The caller supplies a stable source key and an optional member name for
@@ -82,6 +115,19 @@ public:
     // Returns the complete ingested model in source record order. A legacy
     // search index remains searchable until the chart is reopened and indexed.
     [[nodiscard]] std::optional<ChartDataset> dataset(std::string_view source, std::string_view member) const;
+    [[nodiscard]] std::optional<StoredDatasetMetadata> metadata(std::string_view source,
+                                                               std::string_view member) const;
+    // Version-pinned reads return no result if the source has been replaced.
+    [[nodiscard]] std::optional<ChartDataset> dataset(const DatasetVersionRef& version) const;
+    [[nodiscard]] std::optional<ChartFeature> record(const DatasetVersionRef& version,
+                                                     const ChartRecordKey& key) const;
+    [[nodiscard]] std::optional<std::vector<ResolvedFeatureLink>> resolveLinks(const DatasetVersionRef& version,
+                                                                               const ChartRecordKey& key) const;
+    // Intersect actual WGS 84 feature geometry after the R*Tree extent filter.
+    // The limit applies to the direct matches. Include their transitive links
+    // within this dataset, preserving source order and unresolved links.
+    [[nodiscard]] std::optional<ChartDataset> subset(const DatasetVersionRef& version, FeatureQueryExtent extent,
+                                                     std::size_t limit = 50, std::stop_token stop = {}) const;
     // Sorts by distance to chart geometry in a local azimuthal equidistant
     // projection. The radius is nautical miles and input is WGS 84 degrees.
     [[nodiscard]] std::vector<NearbyFeature> nearby(double lon, double lat, double radiusNm,

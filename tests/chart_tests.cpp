@@ -3,6 +3,7 @@
 */
 
 #include "charts/cache.hpp"
+#include "charts/chart_inventory.hpp"
 #include "charts/cache_pruning.hpp"
 #include "core/navigation.hpp"
 #include "enc/catalogue.hpp"
@@ -26,6 +27,8 @@
 #include <vector>
 
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/file.h>
 
 namespace {
 
@@ -175,6 +178,32 @@ void testNoaaArea(const fs::path& root) {
     const auto cells = chart::noaaCellsForArea(wrapped, root, false, true);
     expect(cells == std::vector<std::string>{"US2TESTA", "US5TESTA", "US5TESTB"},
         "Area selection missed dateline coverage, duplicate removal, or chart ordering");
+}
+
+void testLocalViewportInventory(const fs::path& root) {
+    std::vector<chart::ChartInventoryCell> cells;
+    cells.reserve(360);
+    for (int index = 0; index < 360; ++index) {
+        const double west = index - 180.0;
+        auto name = std::to_string(index);
+        chart::ChartInventoryCell cell;
+        cell.cell = name;
+        cell.source = root / "exchange.zip";
+        cell.member = name + ".000";
+        cell.usageBand = 4;
+        cell.coverage.push_back({west, -0.5, west + 1, 0.5});
+        cells.push_back(std::move(cell));
+    }
+    const auto selected = [&](chart::NoaaArea area) {
+        const chart::NoaaViewport view{area, 4, {}, {}};
+        return chart::chartCellsForViewportAndNearby(view, cells, root, false, false, true, {}, 0);
+    };
+    expect(selected({12.3, -0.2, 12.8, 0.2}).visible == std::vector{cells[192].id()},
+           "Paging an offline exchange set must activate only the visible member");
+    const auto crossing = selected({179.2, -0.2, -179.2, 0.2}).visible;
+    expect(crossing.size() == 2 && std::ranges::find(crossing, cells.front().id()) != crossing.end() &&
+               std::ranges::find(crossing, cells.back().id()) != crossing.end(),
+           "Local exchange-set paging must preserve the antimeridian and drop the old viewport");
 }
 
 void testNoaaPrefetch(const fs::path& root) {
@@ -565,6 +594,33 @@ void testCachePruning(const fs::path& root) {
     expect(days == 30, "The cache activity list does not hold the last 30 days of use");
 }
 
+void testPreparedCacheQuota(const fs::path& root) {
+    const auto meshes = root / "meshes" / "variant";
+    fs::create_directories(meshes);
+    fs::create_directories(root / "noaa");
+    const auto held = meshes / "cell-locked.mesh";
+    const auto oldest = meshes / "cell-old.mesh";
+    const auto newest = meshes / "cell-new.mesh";
+    const auto downloaded = root / "noaa" / "US5TEST.zip";
+    std::ofstream(held) << "abcd";
+    std::ofstream(oldest) << "abcd";
+    std::ofstream(newest) << "abcd";
+    std::ofstream(downloaded) << "source";
+    const auto now = fs::file_time_type::clock::now();
+    fs::last_write_time(held, now - std::chrono::hours(3));
+    fs::last_write_time(oldest, now - std::chrono::hours(2));
+    fs::last_write_time(newest, now - std::chrono::hours(1));
+    const auto lock = held.string() + ".lock";
+    const auto handle = ::open(lock.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    expect(handle >= 0, "Cannot open prepared chart lock fixture");
+    const bool locked = ::flock(handle, LOCK_EX | LOCK_NB) == 0;
+    const auto result = chart::trimPreparedCharts(root, 8);
+    ::close(handle);
+    expect(locked && result.retainedBytes == 8 && result.removed.entries == 1 &&
+               !fs::exists(oldest) && fs::exists(held) && fs::exists(newest) && fs::exists(downloaded),
+           "Quota trimming should remove the oldest unlocked mesh and keep source files");
+}
+
 int main() {
     std::string temp = (fs::temp_directory_path() / "chart-tests-XXXXXX").string();
     if (::mkdtemp(temp.data()) == nullptr) {
@@ -582,9 +638,11 @@ int main() {
         testCache(fs::path(temp) / "cache" / "cache.mesh");
         testSharedVertices(fs::path(temp) / "shared.mesh");
         testNoaaArea(fs::path(temp));
+        testLocalViewportInventory(fs::path(temp) / "local");
         testNoaaPrefetch(fs::path(temp) / "prefetch");
         testOfflineCoverage(fs::path(temp) / "offline");
         testCachePruning(fs::path(temp) / "pruning");
+        testPreparedCacheQuota(fs::path(temp) / "quota");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         result = 1;

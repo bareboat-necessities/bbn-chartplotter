@@ -5,6 +5,7 @@
 #include "charts/chart_plan.hpp"
 #include "charts/inventory_store.hpp"
 #include "noaa/freshness.hpp"
+#include "noaa/noaa_catalog.hpp"
 
 #include <algorithm>
 #include <array>
@@ -102,6 +103,52 @@ void testGeneration(const std::filesystem::path& root) {
     }
 }
 
+void testMixedViewport(const std::filesystem::path& root) {
+    const auto downloads = root / "noaa";
+    std::filesystem::create_directories(downloads);
+    {
+        std::ofstream catalog(downloads / "catalog-v1.txt");
+        catalog << "NOAA-ENC-COVERAGE-1 2\nUS4GAPAA 2 2 4 4\nUS4DUPAA 0 0 1 1\n";
+    }
+    for (const auto* archive : {"US4GAPAA.zip", "US4DUPAA.zip"}) {
+        std::ofstream(downloads / archive).put('\n');
+    }
+
+    InventoryRevision local;
+    local.cell.source = root / "collection.zip";
+    local.cell.member = "US2LOCXX.000";
+    local.cell.cell = "US2LOCXX";
+    local.cell.usageBand = 2;
+    local.cell.fingerprint = "prepared-local-edition";
+    local.identity = local.cell.id();
+    local.quality = CoverageQuality::cellPolygon;
+    local.status = InventoryStatus::prepared;
+    const Bounds bounds{0, 0, 6, 6};
+    local.cell.coverage = {bounds};
+    const std::array holes{ring({2, 2, 4, 4})};
+    local.polygons = {geographicPolygon(ring(bounds), holes)};
+    InventoryStore store(root / "chart-inventory.sqlite");
+    expect(store.activate("installed", local, {}), "Install the prepared local cell with a coverage hole");
+
+    const std::array sources{local.cell};
+    const NoaaViewport viewport{{0, 0, 6, 6}, 2, {}, {}};
+    const auto mixed = chartCellsForViewportAndNearby(viewport, sources, root, true, false, true, {}, 0);
+    expect(mixed.visible.size() == 2 &&
+               std::ranges::find(mixed.visible, local.cell.id()) != mixed.visible.end() &&
+               std::ranges::find(mixed.visible, "US4GAPAA") != mixed.visible.end(),
+           "Use a NOAA cell only for the hole in installed local coverage");
+
+    const NoaaViewport insideHole{{2.5, 2.5, 3.5, 3.5}, 2, {}, {}};
+    const auto localOnly = chartCellsForViewportAndNearby(insideHole, sources, root, false, false, true, {}, 0);
+    expect(localOnly.visible.empty(), "Do not activate local coverage when the view lies in a no-data hole");
+
+    auto updated = sources;
+    updated.front().fingerprint = "unprepared-local-edition";
+    const auto replaced = chartCellsForViewportAndNearby(insideHole, updated, root, false, false, true, {}, 0);
+    expect(replaced.visible == std::vector{local.cell.id()},
+           "An unprepared local edition must use its discovery bounds until its own coverage is available");
+}
+
 void testFreshness(const std::filesystem::path& root) {
     using namespace std::chrono_literals;
     const auto path = root / "fixture.zip";
@@ -125,6 +172,7 @@ int main() {
     try {
         testCoverage();
         testGeneration(directory);
+        testMixedViewport(std::filesystem::path(directory) / "mixed");
         testFreshness(directory);
     } catch (const std::exception& failure) {
         std::cerr << failure.what() << '\n';

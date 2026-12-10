@@ -21,8 +21,8 @@ Point inverseOffset(ViewBasis basis, Point camera) {
             (hx * camera.y - vx * camera.x) / determinant};
 }
 
-Point screenOffset(View view, Point pixels) {
-    return inverseOffset(viewBasis(view), {pixels.x * view.metersPerPixel, -pixels.y * view.metersPerPixel});
+Point screenOffset(ViewBasis basis, double metersPerPixel, Point pixels) {
+    return inverseOffset(basis, {pixels.x * metersPerPixel, -pixels.y * metersPerPixel});
 }
 
 Point worldExtents(ViewBasis basis, Point cameraSize) {
@@ -46,6 +46,18 @@ bool usesWorldOverview(View view, Point viewport) {
     constexpr double radians = std::numbers::pi / 180.0;
     const double chartHeight = viewport.y / std::cos(view.tilt * radians);
     return view.metersPerPixel * std::max(viewport.x, chartHeight) >= worldWidth * 0.5;
+}
+
+Point projectedAtLogicalPixel(View view, ViewBasis basis, Point viewport, Point pixel) {
+    const auto offset = screenOffset(basis, view.metersPerPixel, {pixel.x - viewport.x * 0.5, pixel.y - viewport.y * 0.5});
+    return {view.center.x + offset.x, view.center.y + offset.y};
+}
+
+Point logicalPixelAtProjected(View view, ViewBasis basis, Point viewport, Point projected) {
+    const auto dx = projected.x - view.center.x;
+    const auto dy = projected.y - view.center.y;
+    return {viewport.x * 0.5 + (basis.horizontal.x * dx + basis.horizontal.y * dy) / view.metersPerPixel,
+            viewport.y * 0.5 - (basis.vertical.x * dx + basis.vertical.y * dy) / view.metersPerPixel};
 }
 
 Bounds viewportBounds(View view, Point viewport, double pixelMargin) {
@@ -114,12 +126,11 @@ void Navigation::restore(View view, Point viewport) {
 }
 
 Point Navigation::worldAt(Point screen) const {
-    const auto offset = screenOffset(view_, {screen.x - viewport_.x * 0.5, screen.y - viewport_.y * 0.5});
-    return {view_.center.x + offset.x, view_.center.y + offset.y};
+    return projectedAtLogicalPixel(view_, viewBasis(view_), viewport_, screen);
 }
 
 void Navigation::pan(Point pixels) {
-    const auto offset = screenOffset(view_, pixels);
+    const auto offset = screenOffset(viewBasis(view_), view_.metersPerPixel, pixels);
     view_.center.x -= offset.x;
     view_.center.y -= offset.y;
     constrain();
@@ -142,7 +153,7 @@ void Navigation::transform(double factor, Point from, Point to, double rotationD
     view_.rotation += std::remainder(rotationDelta, 360.0);
     view_.tilt += tiltDelta;
     constrain();
-    const auto offset = screenOffset(view_, {to.x - viewport_.x * 0.5, to.y - viewport_.y * 0.5});
+    const auto offset = screenOffset(viewBasis(view_), view_.metersPerPixel, {to.x - viewport_.x * 0.5, to.y - viewport_.y * 0.5});
     view_.center = {anchor.x - offset.x, anchor.y - offset.y};
     constrain();
 }
