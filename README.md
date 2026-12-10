@@ -18,7 +18,7 @@ The release workflow builds and installs both packages in Debian Trixie, then ru
 ```sh
 sudo apt update
 sudo apt install build-essential ca-certificates cmake fonts-dejavu-core git glslang-tools ninja-build pkg-config \
-  libarchive-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev liblua5.4-dev libpng-dev librsvg2-dev \
+  libarchive-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev liblua5.4-dev libpng-dev libproj-dev librsvg2-dev \
   libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev libzstd-dev \
   mesa-vulkan-drivers vulkan-tools zlib1g-dev
 
@@ -109,6 +109,8 @@ Text queries accept an optional feature class. Nearby searches take longitude, l
 
 `FeatureStore::dataset(source, member)` reconstructs the full normalized cell from SQLite, including feature, information, and spatial records, typed attributes and source attributes, WKB with sounding depths, associations and roles, conversion provenance, and dataset metadata. Pass a chart's stored source key and, for exchange-set ZIPs, its member key. These keys are available in the C++ search results. SQLite clients can also join the `dataset_link` table to `dataset_record` by dataset and record ordinal to inspect associations.
 
+`FeatureStore::metadata()` reads the cell header and source fingerprint without decoding its records. `FeatureSearchResult::datasetVersion()` provides the same version identity for a search result. Pass that identity to `record()` for one typed record or `resolveLinks()` for its ordered outgoing associations, including spatial orientation and links whose target is missing or ambiguous. `subset()` starts with exact intersections with a WGS 84 extent and includes the linked records in the same cell. A replaced source requires a fresh version identity for these reads. `FeatureStore::Options::pageCacheKiB` sets the SQLite page cache target per connection.
+
 Version 1 databases keep their existing search results. To make a legacy cell available through `dataset()`, open or prepare its original ENC again with the same `--feature-db` path. The importer restores the complete model even when the source fingerprint and render cache already match.
 
 ## Shaded terrain and sea floor
@@ -198,6 +200,16 @@ Open an unencrypted S-101 cell with `chartplotter FILE.000` using a GDAL build w
 Interactive local files, directories and exchange-set ZIPs use viewport-based paging. The loader discovers their member coverage, then prepares and activates cells in view and a small set of predicted neighboring cells. ZIP members reopen from their individual prepared meshes. Discovery holds inventory metadata rather than each member's chart mesh. With `--offline`, local collections use the same view and pan/zoom selection without contacting NOAA.
 
 Use `1` through `6` to inspect areas, contours and boundaries, symbols and labels, soundings, ENC coverage, or the world coastline. Hold `Shift` with a layer key to toggle it independently. Press `0` to restore the normal view. Layer inspection uses the chart's current rotation, tilt, and scale.
+
+## Dynamic overlays and coordinates
+
+`chartplotter --overlay-demo` runs an offline demonstration with simulated ownship, targets, waypoints, a route and two moving range rings. Rotate with Q and E, tilt with W and S, and click an object to print its ID. A fixed-frame run such as `chartplotter --overlay-demo --rotation 32 --tilt 72 --frames 6 --snapshot demo.png` can capture the demonstration.
+
+Use `Renderer::applyOverlayBatch` on the render thread to add, move or remove overlays by ID. The overlay pass supports points, heading symbols, lines, polygons with holes, geographic rings and arcs, geographic text, screen annotations, four-corner raster images and WGS 84 feature WKB highlights. `pickOverlays` uses SDL logical pixels in the last drawn view. Safety-critical overlays reserve collision space and paint above ordinary overlays and relief.
+
+Construct `ChartCoordinates` from the same view, logical window size and framebuffer size used by the renderer. Its screen coordinates have a top-left origin. `geoAtScreen` intersects the chart plane. `terrainAtScreen` intersects the supplied relief meshes and returns a physical elevation and datum where the source data supports it. Distance, bearing and range rings use WGS 84 ellipsoidal geodesics.
+
+Overlay vertices use persistent buffers per frame in flight. The renderer batches adjacent draws that share a texture and retains raster images until their last Vulkan submission completes. A changed view or batch rebuilds the visible overlays in logical pixels and updates the overlay buffer. Static chart and relief buffers remain resident. The Vulkan regression measures those upload counters while moving a symbol over a steep terrain view. Terrain placement can use the sea-level plane, sampled terrain elevation or an explicit elevation. Overlays paint above the scene under all three policies.
 
 ## Performance controls
 
