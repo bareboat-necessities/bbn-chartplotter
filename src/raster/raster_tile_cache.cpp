@@ -1,0 +1,425 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "raster/raster_tile_cache.hpp"
+
+#include "charts/charts.hpp"
+#include "charts/dataset_generation.hpp"
+#include "util/cache_file.hpp"
+#include "util/cache_lock.hpp"
+#include "util/xxhash64.hpp"
+#include "util/zstd_codec.hpp"
+
+#include <zstd.h>
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <condition_variable>
+#include <cstring>
+#include <deque>
+#include <list>
+#include <mutex>
+#include <thread>
+#include <tuple>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace chart {
+namespace {
+
+namespace fs = std::filesystem;
+using RasterTilePtr = std::shared_ptr<const ChartRasterTile>;
+
+constexpr std::size_t shardCount = 32;
+constexpr std::size_t shardBytes = 8U << 20;
+constexpr std::size_t shardEntries = 192;
+constexpr std::size_t residentLimit = 32U << 20;
+constexpr std::size_t residentEntries = 512;
+constexpr std::size_t pendingLimit = 8U << 20;
+constexpr std::size_t pendingEntries = 16;
+constexpr unsigned maxTileEdge = 1024;
+constexpr std::size_t codecHeadroom = 2U << 20;
+
+constexpr std::array magic{'B', 'B', 'N', 'R', 'T', '0', '1', '\n'};
+constexpr std::string_view keyVersion = "raster-tile-v1\n";
+constexpr std::string_view tileExtension = ".tile";
+
+struct TileHeader {
+    std::array<char, 8> magic;
+    std::array<char, 64> key;
+    std::uint64_t checksum{};
+    Bounds interior, padded;
+    std::uint32_t width{}, height{};
+};
+static_assert(sizeof(TileHeader) == 152);
+
+bool validTileGeometry(Bounds interior, Bounds padded, unsigned width, unsigned height) {
+    return width && width <= maxTileEdge && height && height <= maxTileEdge &&
+        interior.valid() && interior.west < interior.east && interior.south < interior.north &&
+        padded.valid() && padded.contains(interior);
+}
+
+std::size_t pixelBytes(unsigned width, unsigned height) {
+    return std::size_t{width} * height * 4;
+}
+
+std::string tileId(const RasterTileKey& key) {
+    const auto generation = key.generation.filename().generic_string();
+    if (generation.empty() || generation.size() > 256 || key.x < 0 || key.y < 0) return {};
+    auto source = std::string(keyVersion);
+    source += generation + '\n' + std::to_string(key.level) + ',' + std::to_string(key.x) + ',' + std::to_string(key.y);
+    return encSourcesFingerprint({}, {}, source);
+}
+
+std::uint64_t pixelChecksum(std::span<const std::uint8_t> rgba) {
+    Xxh64 digest;
+    digest.add(rgba.data(), rgba.size());
+    return digest.value();
+}
+
+std::string shardName(unsigned index) {
+    constexpr std::string_view digits = "0123456789abcdef";
+    return {digits[index >> 4], digits[index & 15]};
+}
+
+fs::path tilePath(const fs::path& directory, const std::string& id) {
+    unsigned prefix{};
+    std::from_chars(id.data(), id.data() + 2, prefix, 16);
+    return directory / shardName(prefix % shardCount) / (id + std::string(tileExtension));
+}
+
+bool matches(const ChartRasterTile& tile, Bounds interior, Bounds padded, unsigned width, unsigned height) {
+    return tile.bounds == interior && tile.raster.bounds == padded &&
+        tile.raster.width == width && tile.raster.height == height;
+}
+
+struct DiskEntry {
+    fs::path path;
+    fs::file_time_type time;
+    std::uintmax_t bytes{};
+    bool unfinished{};
+};
+
+bool cacheDirectoryExists(const fs::path& directory) {
+    std::error_code error;
+    return fs::is_directory(fs::symlink_status(directory, error));
+}
+
+std::vector<DiskEntry> shardFiles(const fs::path& shard) {
+    std::vector<DiskEntry> entries;
+    if (!cacheDirectoryExists(shard)) return entries;
+    std::error_code error;
+    for (fs::directory_iterator item(shard, error), end; !error && item != end; item.increment(error)) {
+        const auto& path = item->path();
+        const bool staged = path.filename().string().starts_with(stagedFilePrefix);
+        if (!staged && (path.extension() != tileExtension || !datasetGenerationFingerprint(path.stem().string()))) {
+            continue;
+        }
+        std::error_code entryError;
+        if (!fs::is_regular_file(item->symlink_status(entryError))) continue;
+        const auto bytes = item->file_size(entryError);
+        if (entryError) continue;
+        const auto time = item->last_write_time(entryError);
+        if (!entryError) entries.push_back({path, time, bytes, staged});
+    }
+    return entries;
+}
+
+void oldestFirst(std::vector<DiskEntry>& entries) {
+    std::ranges::sort(entries, {}, [](const DiskEntry& entry) { return std::tie(entry.time, entry.path); });
+}
+
+bool makeSpace(const fs::path& path, std::size_t bytes) {
+    if (bytes > shardBytes) return false;
+    auto entries = shardFiles(path.parent_path());
+    std::uintmax_t used{};
+    std::size_t count{};
+    std::optional<std::uintmax_t> replacement;
+    for (auto& entry : entries) {
+        std::error_code ignored;
+        // Holding the shard lock excludes any live writer of a staging file.
+        if (entry.unfinished && fs::remove(entry.path, ignored)) {
+            entry.path.clear();
+        } else {
+            used += entry.bytes;
+            ++count;
+            if (entry.path == path) replacement = entry.bytes;
+        }
+    }
+    const auto fits = [&] { return used <= shardBytes - bytes && count + !replacement <= shardEntries; };
+    if (fits()) return true;
+    oldestFirst(entries);
+    for (const auto& entry : entries) {
+        std::error_code ignored;
+        if (!entry.path.empty() && entry.path != path && fs::remove(entry.path, ignored)) {
+            used -= entry.bytes;
+            --count;
+            if (fits()) return true;
+        }
+    }
+    // A large corrupt entry can prevent its replacement from being staged.
+    std::error_code ignored;
+    return replacement && used - *replacement <= shardBytes - bytes && fs::remove(path, ignored);
+}
+
+} // namespace
+
+CachePruneResult pruneRasterTileCache(const fs::path& cacheDirectory, std::uintmax_t limit,
+    std::optional<std::chrono::system_clock::time_point> unusedBefore) {
+    const auto directory = cacheDirectory / rasterTileCacheDirectory;
+    CachePruneResult result;
+    if (!cacheDirectoryExists(directory)) return result;
+    std::vector<DiskEntry> entries;
+    std::uintmax_t total{};
+    for (unsigned shard = 0; shard < shardCount; ++shard) {
+        for (auto& entry : shardFiles(directory / shardName(shard))) {
+            total += entry.bytes;
+            entries.push_back(std::move(entry));
+        }
+    }
+    if (total <= limit && !unusedBefore) return result;
+    oldestFirst(entries);
+    for (const auto& entry : entries) {
+        const bool expired = unusedBefore && fs::file_time_type::clock::to_sys(entry.time) < *unusedBefore;
+        if (total <= limit && !expired) break;
+        try {
+            const CacheLock lock(entry.path.parent_path() / ".writer.lock", {});
+            std::error_code error;
+            // A concurrent hit can refresh the timestamp, or a writer may
+            // already have republished the same key after enumeration.
+            if (fs::last_write_time(entry.path, error) != entry.time || error) continue;
+            if (fs::remove(entry.path, error)) {
+                total -= entry.bytes;
+                result.bytes += entry.bytes;
+                ++result.entries;
+            }
+        } catch (const std::exception&) {
+            // Optional cache maintenance is best effort.
+        }
+    }
+    return result;
+}
+
+struct RasterTileCache::Impl {
+    struct Entry {
+        std::string id;
+        RasterTilePtr tile;
+    };
+
+    explicit Impl(const fs::path& cache, const ResourceManager* manager)
+        : directory(cache.empty() ? fs::path{} : cache / rasterTileCacheDirectory),
+          resources(manager ? std::optional(*manager) : std::nullopt), readers(manager) {}
+
+    // jthread requests stop and drains the bounded queue before destroying
+    // the resource accounting and the state shared with the writer.
+    ~Impl() = default;
+
+    // The caller holds mutex while accessing the list and its index.
+    RasterTilePtr findResident(const std::string& id, Bounds interior, Bounds padded, unsigned width, unsigned height) {
+        const auto found = byId.find(id);
+        if (found == byId.end() || !matches(*found->second->tile, interior, padded, width, height)) return {};
+        resident.splice(resident.begin(), resident, found->second);
+        return found->second->tile;
+    }
+
+    void retain(const std::string& id, const RasterTilePtr& tile) {
+        const auto found = byId.find(id);
+        if (found != byId.end()) {
+            residentBytes -= found->second->tile->raster.rgba.size();
+            resident.erase(found->second);
+            byId.erase(found);
+        }
+        const auto bytes = tile->raster.rgba.size();
+        while (!resident.empty() && (residentBytes > residentLimit - bytes || resident.size() >= residentEntries)) {
+            residentBytes -= resident.back().tile->raster.rgba.size();
+            byId.erase(resident.back().id);
+            resident.pop_back();
+        }
+        resident.push_front({id, tile});
+        try {
+            byId.emplace(id, resident.begin());
+        } catch (...) {
+            resident.pop_front();
+            throw;
+        }
+        residentBytes += bytes;
+    }
+
+    void clear() {
+        {
+            const std::lock_guard lock(mutex);
+            resident.clear();
+            byId.clear();
+            residentBytes = 0;
+            pending.clear();
+            pendingBytes = writingBytes;
+        }
+        changed.notify_all();
+        readers.clear();
+    }
+
+    RasterTilePtr read(const std::string& id, Bounds interior, Bounds padded, unsigned width, unsigned height,
+              std::stop_token stop) {
+        const auto path = tilePath(directory, id);
+        std::error_code error;
+        if (!fs::is_regular_file(fs::symlink_status(path, error))) return {};
+        const auto sourceBytes = fs::file_size(path, error);
+        const auto bytes = pixelBytes(width, height);
+        const auto bound = ZSTD_compressBound(bytes) + sizeof(TileHeader);
+        if (error || sourceBytes > bound || sourceBytes <= sizeof(TileHeader)) return {};
+
+        auto temporary = resources ? resources->tryReserve(ResourceKind::decompression, bound + codecHeadroom)
+                                   : std::optional<ResourceReservation>(std::in_place);
+        auto memory = resources ? resources->tryReserve(ResourceKind::decodedChart, bytes)
+                                : std::optional<ResourceReservation>(std::in_place);
+        if (!temporary || !memory || stop.stop_requested()) return {};
+        const auto content = readWholeFile(path, bound);
+        if (content.size() <= sizeof(TileHeader)) return {};
+        TileHeader header{};
+        std::memcpy(&header, content.data(), sizeof(header));
+        if (header.magic != magic || !std::ranges::equal(header.key, id) || header.width != width ||
+            header.height != height || header.interior != interior || header.padded != padded) return {};
+        auto rgba = zstdDecompress(std::span{content}.subspan(sizeof(TileHeader)), bytes);
+        if (pixelChecksum(rgba) != header.checksum || stop.stop_requested()) return {};
+        markCacheEntryUsed(path);
+        return std::make_shared<ChartRasterTile>(ChartRasterTile{
+            {padded, width, height, std::move(rgba)}, interior,
+            std::make_shared<ResourceReservation>(std::move(*memory))});
+    }
+
+    void write(const Entry& entry) {
+        const auto& tile = *entry.tile;
+        const auto& raster = tile.raster;
+        const auto bytes = raster.rgba.size();
+        const auto bound = ZSTD_compressBound(bytes);
+        auto temporary = resources
+            ? resources->tryReserve(ResourceKind::decompression, bound + codecHeadroom, Priority::nearbyChart)
+            : std::optional<ResourceReservation>(std::in_place);
+        if (!temporary) return;
+        const auto content = zstdCompress(raster.rgba, 1);
+        auto disk = resources
+            ? resources->tryReserve(ResourceKind::disk, sizeof(TileHeader) + content.size(), Priority::nearbyChart)
+            : std::optional<ResourceReservation>(std::in_place);
+        if (!disk) return;
+        TileHeader header{magic, {}, pixelChecksum(raster.rgba), tile.bounds, raster.bounds, raster.width, raster.height};
+        std::ranges::copy(entry.id, header.key.begin());
+        const auto path = tilePath(directory, entry.id);
+        fs::create_directories(directory);
+        if (!cacheDirectoryExists(directory)) return;
+        fs::create_directory(path.parent_path());
+        if (!cacheDirectoryExists(path.parent_path())) return;
+        const CacheLock lock(path.parent_path() / ".writer.lock", {});
+        if (!makeSpace(path, sizeof(header) + content.size())) return;
+        publishFile(path, {std::span(reinterpret_cast<const std::uint8_t*>(&header), sizeof(header)), content});
+    }
+
+    void writerLoop(std::stop_token stop) {
+        std::unique_lock lock(mutex);
+        while (changed.wait(lock, stop, [&] { return !pending.empty(); })) {
+            auto entry = std::move(pending.front());
+            pending.pop_front();
+            writingBytes = entry.tile->raster.rgba.size();
+            lock.unlock();
+            try {
+                write(entry);
+            } catch (const std::exception&) {
+                // Failed writes leave the computed tile available to callers.
+            }
+            entry.tile.reset();
+            lock.lock();
+            pendingBytes -= writingBytes;
+            writingBytes = 0;
+            changed.notify_all();
+        }
+    }
+
+    fs::path directory;
+    std::optional<ResourceManager> resources;
+    BsbReaderCache readers;
+    std::mutex mutex;
+    std::condition_variable_any changed;
+    std::list<Entry> resident;
+    std::unordered_map<std::string, std::list<Entry>::iterator> byId;
+    std::deque<Entry> pending;
+    std::size_t residentBytes{}, pendingBytes{}, writingBytes{};
+    std::jthread writer;
+};
+
+RasterTileCache::RasterTileCache(const fs::path& cacheDirectory, const ResourceManager* resources)
+    : impl_(std::make_unique<Impl>(cacheDirectory, resources)) {}
+
+RasterTileCache::~RasterTileCache() = default;
+
+RasterTilePtr RasterTileCache::lookup(const RasterTileKey& key, Bounds interior, Bounds padded, unsigned width,
+                             unsigned height, std::stop_token stop) {
+    if (!validTileGeometry(interior, padded, width, height) || stop.stop_requested()) return {};
+    try {
+        const auto id = tileId(key);
+        if (id.empty()) return {};
+        RasterTilePtr resident;
+        {
+            const std::lock_guard lock(impl_->mutex);
+            resident = impl_->findResident(id, interior, padded, width, height);
+        }
+        const bool pressured = impl_->resources && impl_->resources->snapshot().pressured();
+        if (pressured) impl_->clear();
+        if (resident) return resident;
+        if (impl_->directory.empty()) return {};
+        const auto tile = impl_->read(id, interior, padded, width, height, stop);
+        if (!tile || stop.stop_requested()) return {};
+        if (!pressured) {
+            const std::lock_guard lock(impl_->mutex);
+            if (auto same = impl_->findResident(id, interior, padded, width, height)) return same;
+            impl_->retain(id, tile);
+        }
+        return tile;
+    } catch (const std::exception&) {
+        return {};
+    }
+}
+
+RasterTilePtr RasterTileCache::remember(const RasterTileKey& key, RasterTilePtr tile) {
+    if (!tile || !validTileGeometry(tile->bounds, tile->raster.bounds, tile->raster.width, tile->raster.height) ||
+        tile->raster.rgba.size() != pixelBytes(tile->raster.width, tile->raster.height)) return tile;
+    if (impl_->resources && impl_->resources->snapshot().pressured()) {
+        impl_->clear();
+        return tile;
+    }
+    try {
+        auto id = tileId(key);
+        if (id.empty()) return tile;
+        const std::lock_guard lock(impl_->mutex);
+        if (auto same = impl_->findResident(id, tile->bounds, tile->raster.bounds,
+                                            tile->raster.width, tile->raster.height)) return same;
+        impl_->retain(id, tile);
+        const auto bytes = tile->raster.rgba.size();
+        if (impl_->directory.empty() || impl_->pending.size() >= pendingEntries ||
+            impl_->pendingBytes > pendingLimit - bytes) return tile;
+        if (!impl_->writer.joinable()) {
+            impl_->writer = std::jthread([state = impl_.get()](std::stop_token stop) { state->writerLoop(stop); });
+        }
+        impl_->pending.push_back({std::move(id), tile});
+        impl_->pendingBytes += bytes;
+        impl_->changed.notify_all();
+    } catch (const std::exception&) {
+        // Cache admission and disk publication are optional.
+    }
+    return tile;
+}
+
+std::optional<BsbWindow> RasterTileCache::readWindow(const fs::path& panel, Bounds bounds, unsigned width,
+                                                    unsigned height, std::stop_token stop) {
+    return impl_->readers.readWindow(panel, bounds, width, height, stop);
+}
+
+void RasterTileCache::clear() { impl_->clear(); }
+
+void RasterTileCache::flushWrites() {
+    std::unique_lock lock(impl_->mutex);
+    impl_->changed.wait(lock, [&] { return impl_->pendingBytes == 0; });
+}
+
+} // namespace chart

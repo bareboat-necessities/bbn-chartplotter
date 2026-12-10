@@ -14,6 +14,7 @@
 namespace chart {
 
 class InventoryStore;
+class RasterTileCache;
 class ResourceManager;
 struct ChartMeshRequest;
 struct InventoryRevision;
@@ -28,10 +29,11 @@ void validateRasterPackage(const std::filesystem::path& package, std::stop_token
 std::optional<Chart> loadRasterGeneration(const ProviderCell& cell, const std::filesystem::path& saved,
     std::string_view packageFingerprint, const std::filesystem::path& cache, InventoryStore& inventory,
     const std::optional<InventoryRevision>& installed, const ChartMeshRequest& request, bool warmOnly,
-    std::uint64_t portrayalRevision, const ResourceManager* resources, std::stop_token stop);
+    std::uint64_t portrayalRevision, const ResourceManager* resources, std::stop_token stop,
+    RasterTileCache* tileCache = nullptr);
 
 std::optional<Chart> loadPublishedRaster(const InventoryRevision& revision, const std::filesystem::path& cache,
     const ChartMeshRequest& request, bool warmOnly, std::uint64_t portrayalRevision,
-    const ResourceManager* resources, std::stop_token stop);
+    const ResourceManager* resources, std::stop_token stop, RasterTileCache* tileCache = nullptr);
 
 } // namespace chart

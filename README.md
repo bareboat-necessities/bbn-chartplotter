@@ -68,10 +68,12 @@ cache. The following command opens a cached Guanabara chart.
 chartplotter --offline --chart-provider brasil --chart-cell brasil:1501 --view=-43.21,-22.94,-43.10,-22.87
 ```
 
-The renderer reads bounded, georeferenced windows and draws them beneath
-vector chart coverage. At north-up chart scale it aligns raster pixels to the
-display where the page budget permits, and filters downsampled pages to
-preserve small labels and linework. Raster sheets expose their producer, edition and
+The renderer draws georeferenced raster tiles beneath vector chart coverage.
+It keeps the available sheet visible during zoom and refines it as tiles
+at the new scale arrive. Tile preparation reuses recently opened KAP panels,
+filters downsampled pixels to preserve fine labels and lines, and writes
+compressed tiles in the background. The cache retains tiles at several scales
+for panning, zooming and offline reopening. Raster sheets expose their producer, edition and
 notice in chart inspection. ENC objects, safety queries, and seabed
 constraints come from vector data. Use `--cell-max-age` and
 `--catalogue-max-age` for periodic checks. See [product access, freshness,
@@ -430,7 +432,7 @@ Overlay vertices use persistent buffers per frame in flight. The renderer batche
 | `--prepare-memory-mib MIB` | Budget for concurrent chart preparation reservations. The automatic range is 32–192 MiB. |
 | `--managed-cpu-mib MIB` | Combined estimated chart residency and preparation budget. Temporary allocations retain headroom inside the total. |
 | `--gpu-memory-mib MIB` | Total budget for tracked Vulkan allocations. Defaults to the geometry cache target plus 256 MiB for attachments, staging and textures. Allocations stay charged until their owning GPU work retires. |
-| `--disk-cache-mib MIB` | Quota for disposable prepared chart meshes. Defaults to 2,048 MiB. Eviction skips locked meshes and preserves source charts. |
+| `--disk-cache-mib MIB` | Quota for disposable chart meshes and raster tiles. Defaults to 2,048 MiB. Eviction skips locked meshes and preserves source charts. |
 | `--present fifo\|mailbox` | Choose Vulkan presentation. The default, `fifo`, shows every frame in order at the display's refresh. `mailbox` shows the newest finished frame at each refresh, which can reduce the lag while dragging but renders frames that are never shown. Falls back to `fifo` when the display does not support it. |
 | `--download-jobs COUNT` | Concurrent chart package downloads across providers, from 1 to 8. Defaults to 4. The download queue gives priority to the visible area. |
 | `--vdatum-jobs COUNT` | Concurrent NOAA VDatum requests for relief datums, from 1 to 8. Defaults to 8. Each request is small, but VDatum can take seconds to answer one. |

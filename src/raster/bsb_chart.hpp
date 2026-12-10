@@ -41,7 +41,7 @@ struct BsbWindow {
 };
 
 // One local KAP panel. Open an immutable, validated exchange-set member.
-// A GDAL handle belongs to one worker. It is reused for successive windows.
+// A GDAL handle is used by one worker at a time for successive windows.
 class BsbChart {
 public:
     static std::unique_ptr<BsbChart> open(const std::filesystem::path& path,
@@ -56,8 +56,31 @@ public:
         std::uint32_t height, std::stop_token stop = {});
 
 private:
+    friend class BsbReaderCache;
+    static std::unique_ptr<BsbChart> openPanel(const std::filesystem::path& path, const ResourceManager* resources,
+        std::stop_token stop, bool bufferSmallFile);
     struct Impl;
     explicit BsbChart(std::unique_ptr<Impl> impl);
+    std::unique_ptr<Impl> impl_;
+};
+
+// Reuses open readers for immutable generation members. Each read has
+// exclusive access to its GDAL dataset, even when workers share this cache.
+class BsbReaderCache {
+public:
+    explicit BsbReaderCache(const ResourceManager* resources = nullptr);
+    ~BsbReaderCache();
+    BsbReaderCache(const BsbReaderCache&) = delete;
+    BsbReaderCache& operator=(const BsbReaderCache&) = delete;
+
+    [[nodiscard]] std::optional<BsbWindow> readWindow(const std::filesystem::path& immutableGenerationPanel,
+        Bounds bounds, std::uint32_t width, std::uint32_t height, std::stop_token stop = {});
+
+    // Release idle readers and avoid retaining reads already in progress.
+    void clear();
+
+private:
+    struct Impl;
     std::unique_ptr<Impl> impl_;
 };
 

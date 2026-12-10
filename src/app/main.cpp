@@ -229,7 +229,7 @@ constexpr std::string_view usage =
     "  --prepare-memory-mib MIB  Temporary chart preparation budget (default automatic)\n"
     "  --managed-cpu-mib MIB     Total managed CPU memory (default automatic)\n"
     "  --gpu-memory-mib MIB      Total managed Vulkan allocations (default automatic)\n"
-    "  --disk-cache-mib MIB      Budget for disposable prepared chart meshes (default 2048)\n"
+    "  --disk-cache-mib MIB      Budget for disposable chart meshes and raster tiles (default 2048)\n"
     "  --present fifo|mailbox    Queue frames in order (default) or show the newest at each refresh\n"
     "  --download-jobs COUNT     Concurrent chart package downloads (1–8, default 4)\n"
     "  --vdatum-jobs COUNT       Concurrent NOAA VDatum requests for relief datums (1–8, default 8)\n"
@@ -725,10 +725,6 @@ chart::ChartViewport chartViewport(SDL_Window* window, chart::View view, Point l
     if (result.meshViewport && width > 0 && height > 0 && logical.x > 0 && logical.y > 0) {
         auto& page = *result.meshViewport;
         page.metresPerPixel = view.metersPerPixel * std::min(logical.x / width, logical.y / height);
-        if (view.rotation == 0 && view.tilt == 0) {
-            const auto visible = chart::viewportBounds(view, logical);
-            page.rasterGridOrigin = Point{visible.west, visible.north};
-        }
     }
     return result;
 }

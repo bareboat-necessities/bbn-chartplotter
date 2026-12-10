@@ -799,6 +799,66 @@ void testChartRasterPages(chart::Renderer& renderer) {
     renderer.removeChart(*coarse);
 }
 
+void testChartRasterTiles(chart::Renderer& renderer) {
+    using namespace chart;
+    const double edge = worldWidth * 0.5;
+    const auto tile = [](Bounds bounds, bool left) {
+        auto result = std::make_shared<ChartRasterTile>();
+        result->bounds = bounds;
+        result->raster = {{bounds.west - 60, bounds.south - 60, bounds.east + 60, bounds.north + 60}, 4, 4, {}};
+        for (int y = 0; y < 4; ++y) {
+            for (int x = 0; x < 4; ++x) {
+                const auto texel = left ? (x == 0 ? std::array<std::uint8_t, 4>{200, 30, 140, 255}
+                                                 : std::array<std::uint8_t, 4>{30, 120, 180, 255})
+                                        : (x < 2 ? std::array<std::uint8_t, 4>{230, 100, 30, 255}
+                                                 : std::array<std::uint8_t, 4>{0, 0, 0, 0});
+                result->raster.rgba.insert(result->raster.rgba.end(), texel.begin(), texel.end());
+            }
+        }
+        return result;
+    };
+    const auto west = tile({edge - 120, -60, edge, 60}, true);
+    const auto east = tile({edge, -60, edge + 120, 60}, false);
+    const auto page = [&] {
+        auto data = std::make_shared<ChartRasterPage>();
+        data->tiles = {west, east};
+        auto chart = std::make_shared<Chart>();
+        chart->inventoryId = "test:tiled";
+        chart->bounds = {edge - 120, -60, edge + 120, 60};
+        chart->rasterPage = std::move(data);
+        renderer.addChart(chart);
+        renderer.setActiveCharts(std::array<const Chart*, 1>{chart.get()});
+        return chart;
+    };
+    const auto first = page();
+    const auto count = renderer.geometryActivity();
+    const View view{{-edge, 0}, 1};
+    const auto image = snapshot(renderer, view);
+    const auto cold = renderer.geometryActivity();
+    expect(cold.chartRasterUploads - count.chartRasterUploads == 2 &&
+           cold.chartRasterUploadBytes - count.chartRasterUploadBytes == 2 * 4 * 4 * 4,
+           "Each visible guarded tile must upload exactly once");
+    expect(pixel(image, width / 2 - 84, height / 2) == color(30, 120, 180) &&
+           pixel(image, width / 2 + 27, height / 2) == color(230, 100, 30) &&
+           pixel(image, width / 2 - 142, height / 2) != color(200, 30, 140),
+           "Tile quads must sample the guarded texture within the visible interior at the date line");
+    expect(renderer.pick({width / 2 - 84, height / 2}).rasterChart == first &&
+           renderer.pick({width / 2 + 27, height / 2}).rasterChart == first &&
+           !renderer.pick({width / 2 + 99, height / 2}).rasterChart &&
+           !renderer.pick({width / 2 - 142, height / 2}).rasterChart,
+           "Picking must use visible tile bounds and guarded alpha at the date line");
+
+    renderer.removeChart(*first);
+    const auto replacement = page();
+    snapshot(renderer, view);
+    snapshot(renderer, {{-edge + 500, 0}, 1});
+    snapshot(renderer, view);
+    expect(renderer.geometryActivity().chartRasterUploads == cold.chartRasterUploads &&
+           renderer.pick({width / 2 + 27, height / 2}).rasterChart == replacement,
+           "An overlapping replacement page or brief pan must reuse resident tile textures");
+    renderer.removeChart(*replacement);
+}
+
 void testCriticalRasterAdmission(chart::Renderer& renderer, const chart::ResourceManager& resources) {
     using namespace chart;
     const View view{{0, 0}, 2, 0, 0};
@@ -956,6 +1016,7 @@ int main(int argc, char** argv) {
         testWorldOverview(renderer);
         testPresentedPicking(renderer, window.get());
         testChartRasterPages(renderer);
+        testChartRasterTiles(renderer);
         testDynamicOverlays(renderer, fixture, *resources);
         testMultipartHighlightAtDateline(renderer);
         testCriticalRasterAdmission(renderer, *resources);
