@@ -17,7 +17,7 @@ enum class NavigationCoverageStatus { covered, partial, uncovered, unknown };
 enum class NavigationQueryIssue {
     cancelled, candidateLimit, resultLimit, catalogueChanged, invalidGeometry,
     incompleteModel, coverageGap, uncertainCoverage, incompleteAttributes, resourcePressure,
-    coverageCandidateLimit
+    coverageCandidateLimit, metricProjectionLimit
 };
 
 struct NavigationQuery {

@@ -114,11 +114,60 @@ const NavigationMatch& match(const NavigationQueryResult& result, std::string_vi
     return *item;
 }
 
+void testMetricSourceEdges(FeatureStore& writer, const FeatureStore& store) {
+    ChartDataset polar;
+    OGRLineString latitudeLine;
+    latitudeLine.addPoint(-1, 60);
+    latitudeLine.addPoint(1, 60);
+    polar.features.push_back(feature("long-parallel", "NavigationLine", "NAVLNE", latitudeLine));
+    polar.features.push_back(coverage("northern-coverage", rectangle(-1, 60, 1, 61)));
+    OGRLineString antipodalLine;
+    antipodalLine.addPoint(-179, -60);
+    antipodalLine.addPoint(0, 60);
+    polar.features.push_back(feature("antipodal-span", "Bridge", "BRIDGE", antipodalLine));
+    writer.replace("polar", "polar.000", "p-1-0", polar);
+
+    NavigationQuery query;
+    query.kind = NavigationQueryKind::nearest;
+    query.points = {{0, 60}};
+    query.radiusMetres = 100;
+    query.featureClass = "NAVLNE";
+    const auto nearby = queryNavigation(store, query);
+    const auto& line = match(nearby, "long-parallel");
+    require(line.distanceMetres && *line.distanceMetres < 0.1 &&
+            line.nearestPoint && std::abs(line.nearestPoint->latitude - 60.0) < 1e-6,
+            "Metric edge projection moved a charted line out of the search radius");
+
+    query.featureClass = "BRIDGE";
+    const auto antipodal = queryNavigation(store, query);
+    require(antipodal.matches.empty() &&
+            std::ranges::find(antipodal.issues, NavigationQueryIssue::metricProjectionLimit) != antipodal.issues.end(),
+            "A source edge near the projection singularity left results apparently complete");
+
+    query.featureClass = "NAVLNE";
+    query.resources = std::make_shared<ResourceManager>(ResourceBudgets{
+        .cpuBytes = 192 * 1024, .temporaryBytes = 85 * 1024});
+    const auto limited = queryNavigation(store, query);
+    require(limited.coverage == NavigationCoverageStatus::unknown &&
+        std::ranges::find(limited.issues, NavigationQueryIssue::resourcePressure) != limited.issues.end(),
+        "Exhausting source edge workspace failed to report unavailable coverage");
+
+    query = {};
+    query.kind = NavigationQueryKind::corridor;
+    query.points = {{0, 60.0004}, {0, 60.0012}};
+    query.radiusMetres = 10;
+    query.featureClass = "NAVLNE";
+    const auto corridor = queryNavigation(store, query);
+    require(corridor.coverage == NavigationCoverageStatus::covered && corridor.matches.empty(),
+            "Metric reprojection moved the source coverage boundary into a contained corridor");
+}
+
 void run(const std::filesystem::path& path) {
     auto writer = std::make_shared<FeatureStore>(path);
     writer->replace("coarse", "coarse.000", "c-3-9", coarseCell());
     writer->replace("fine", "fine.000", "f-3-9", fineCell());
     const auto store = std::make_shared<FeatureStore>(path, FeatureStore::Mode::readOnly);
+    testMetricSourceEdges(*writer, *store);
 
     NavigationQuery query;
     query.points = {{179.999, 0.0}};
