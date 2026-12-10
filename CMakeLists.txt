@@ -103,9 +103,7 @@ target_link_libraries(chart-data PRIVATE chart-scheduler chart-geodesics chart-f
     Threads::Threads)
 
 if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
-    add_library(chart-feature-store STATIC src/charts/feature_store.cpp src/charts/navigation_queries.cpp
-        src/charts/spatial_metadata.cpp)
-    target_sources(chart-data PRIVATE src/charts/feature_inspection.cpp)
+    add_library(chart-feature-store STATIC src/charts/feature_store.cpp src/charts/navigation_queries.cpp src/charts/spatial_metadata.cpp)
     target_include_directories(chart-feature-store PUBLIC src)
     target_link_libraries(chart-feature-store PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition Threads::Threads SQLite::SQLite3 PkgConfig::CHART_DATA)
     target_link_libraries(chart-data PRIVATE chart-feature-store)
@@ -132,6 +130,7 @@ add_executable(chartplotter src/app/main.cpp src/app/background_loader.cpp src/a
     src/app/palette_loader.cpp src/app/selection_inspector.cpp src/app/touch_crosshair.cpp)
 target_link_libraries(chartplotter PRIVATE chart-renderer)
 if(TARGET chart-feature-store)
+    target_sources(chart-data PRIVATE src/charts/feature_inspection.cpp)
     target_link_libraries(chartplotter PRIVATE chart-feature-store)
     target_compile_definitions(chartplotter PRIVATE BBN_HAS_FEATURE_DATABASE)
 endif()
