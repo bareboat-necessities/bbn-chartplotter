@@ -95,6 +95,8 @@ constexpr std::string_view usage =
     "--view frames longitude/latitude bounds without adding a margin or selecting cells.\n"
     "Charts are downloaded and prepared in the background, then shown as they become ready.\n"
     "Repeat --cell to select multiple NOAA cells. --refresh downloads their latest ZIPs.\n"
+    "--cell-max-age HOURS and --catalogue-max-age HOURS enable conditional refresh on use.\n"
+    "A value of zero (default) disables age-based refresh. --refresh checks encountered NOAA inputs once.\n"
     "Vulkan draws prepared ENC vectors by default.\n"
     "--portrayal noaa enables downloads of rendered NOAA ENC Viewer images.\n"
     "--portrayal native requires the IHO catalogue for vector portrayal.\n"
@@ -354,6 +356,12 @@ Options parse(int argc, char** argv) {
             options.sources.prefetchNm = integer(next(), argument, 0, 500);
         } else if (argument == "--refresh") {
             options.sources.refresh = true;
+            options.sources.cellRefresh.manualSince = chart::refreshNow();
+            options.sources.catalogueRefresh.manualSince = options.sources.cellRefresh.manualSince;
+        } else if (argument == "--cell-max-age") {
+            options.sources.cellRefresh.maxAge = std::chrono::hours(integer(next(), argument, 0, 8760));
+        } else if (argument == "--catalogue-max-age") {
+            options.sources.catalogueRefresh.maxAge = std::chrono::hours(integer(next(), argument, 0, 8760));
         } else if (argument == "--offline") {
             options.sources.offline = true;
         } else if (argument == "--prepare-only") {
@@ -1054,6 +1062,9 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         }
         if (auto update = loader.take()) {
             dirty = true;
+            for (const auto& [item, status] : update->refresh) {
+                if (!status.failure.empty()) std::clog << item << " refresh failed: " << status.failure << '\n';
+            }
             for (const auto& cell : update->retiredCells) {
                 const auto old = std::ranges::find(charts, cell, &chart::Chart::name);
                 if (old != charts.end()) {
