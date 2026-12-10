@@ -4,6 +4,7 @@
 
 #include "charts/feature_store.hpp"
 #include "scheduler/resource_manager.hpp"
+#include "util/xxhash64.hpp"
 
 #include <cpl_string.h>
 #include <ogr_geometry.h>
@@ -15,6 +16,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <charconv>
@@ -1456,6 +1458,17 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
     if (!validExtent(extent)) throw std::invalid_argument("Invalid navigation query extent");
     if (candidateLimit == 0) throw std::invalid_argument("A spatial candidate limit must be positive");
     if (stop.stop_requested()) return {.next = {}, .cancelled = true};
+    std::array bounds{extent.west, extent.south, extent.east, extent.north};
+    for (auto& coordinate : bounds) {
+        if (coordinate == 0) coordinate = 0.0; // Both signs of zero describe the same extent.
+    }
+    Xxh64 hash;
+    hash.add(bounds.data(), bounds.size() * sizeof(bounds.front()));
+    if (!type.empty()) hash.add(type.data(), type.size());
+    const auto scope = hash.value();
+    if (cursor && cursor->candidateScope != scope) {
+        return {.next = {}, .cursorScopeMismatch = true};
+    }
     const std::lock_guard lock(impl_->mutex);
     auto* db = impl_->database.get();
 
@@ -1473,7 +1486,7 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
         const auto version = [&] {
             return SpatialQueryCursor{impl_->connectionId, scalar(db, "PRAGMA main.data_version"),
                 impl_->attached ? scalar(db, "PRAGMA generation_inventory.data_version") : 0,
-                sqlite3_total_changes64(db)};
+                sqlite3_total_changes64(db), 0, scope};
         };
         const auto sameCatalogue = [](const SpatialQueryCursor& a, const SpatialQueryCursor& b) {
             return a.connection == b.connection && a.databaseRevision == b.databaseRevision &&

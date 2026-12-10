@@ -162,12 +162,57 @@ void testMetricSourceEdges(FeatureStore& writer, const FeatureStore& store) {
             "Metric reprojection moved the source coverage boundary into a contained corridor");
 }
 
+void testCursorScope(const FeatureStore& store) {
+    NavigationQuery polygon;
+    polygon.kind = NavigationQueryKind::polygon;
+    polygon.points = {{179.91, 0.02}, {-179.91, 0.02}, {-179.91, 0.1}, {179.91, 0.1}};
+    polygon.candidateLimit = 1;
+    const auto page = queryNavigation(store, polygon);
+    require(page.next.has_value(), "The polygon must return a continuation cursor");
+
+    polygon.cursor = page.next;
+    polygon.limit = 10;
+    polygon.candidateLimit = 2;
+    const auto next = queryNavigation(store, polygon);
+    require(std::ranges::find(next.issues, NavigationQueryIssue::cursorScopeMismatch) == next.issues.end(),
+            "Changing page sizes should preserve the query cursor");
+
+    auto changed = polygon;
+    changed.holes = {{{179.965, 0.05}, {179.985, 0.05}, {179.985, 0.06}, {179.965, 0.06}}};
+    const auto changedHole = queryNavigation(store, changed);
+    require(changedHole.matches.empty() && !changedHole.next &&
+            changedHole.coverage == NavigationCoverageStatus::unknown &&
+            changedHole.issues == std::vector{NavigationQueryIssue::cursorScopeMismatch},
+            "Changing polygon holes within the same envelope must invalidate the cursor");
+
+    changed = polygon;
+    changed.featureClass = "WRECKS";
+    const auto changedFilter = queryNavigation(store, changed);
+    require(changedFilter.issues == std::vector{NavigationQueryIssue::cursorScopeMismatch},
+            "Changing the feature class must invalidate the cursor");
+    changed.cursor.reset();
+    require(match(queryNavigation(store, changed), "wreck").feature.source == "coarse",
+            "Restarting without a cursor should return matching hazards");
+
+    const auto noCoverage = [](const auto&) {};
+    const auto consume = [](const auto&) { return true; };
+    FeatureQueryExtent extent{179.91, 0.02, -179.91, 0.1};
+    const auto rawPage = store.visitSpatialCandidates(extent, {}, {}, 1, noCoverage, consume);
+    require(rawPage.next.has_value(), "The raw spatial scan must also paginate");
+    const auto rawFilter = store.visitSpatialCandidates(extent, "WRECKS", rawPage.next, 1, noCoverage, consume);
+    require(rawFilter.cursorScopeMismatch && !rawFilter.next, "The spatial scan accepted a different class filter");
+    extent.south += 0.01;
+    const auto rawExtent = store.visitSpatialCandidates(extent, {}, rawPage.next, 1, noCoverage, consume);
+    require(rawExtent.cursorScopeMismatch && !rawExtent.next, "The spatial scan accepted a different extent");
+}
+
 void run(const std::filesystem::path& path) {
     auto writer = std::make_shared<FeatureStore>(path);
     writer->replace("coarse", "coarse.000", "c-3-9", coarseCell());
     writer->replace("fine", "fine.000", "f-3-9", fineCell());
     const auto store = std::make_shared<FeatureStore>(path, FeatureStore::Mode::readOnly);
     testMetricSourceEdges(*writer, *store);
+    testCursorScope(*store);
 
     NavigationQuery query;
     query.points = {{179.999, 0.0}};

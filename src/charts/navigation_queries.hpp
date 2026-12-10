@@ -17,7 +17,7 @@ enum class NavigationCoverageStatus { covered, partial, uncovered, unknown };
 enum class NavigationQueryIssue {
     cancelled, candidateLimit, resultLimit, catalogueChanged, invalidGeometry,
     incompleteModel, coverageGap, uncertainCoverage, incompleteAttributes, resourcePressure,
-    coverageCandidateLimit, metricProjectionLimit
+    coverageCandidateLimit, metricProjectionLimit, cursorScopeMismatch
 };
 
 struct NavigationQuery {
@@ -32,6 +32,8 @@ struct NavigationQuery {
     std::string featureClass;
     std::size_t limit{100};
     std::size_t candidateLimit{100'000};
+    // Continue the same geometry and filters. Start at an empty cursor after
+    // a scope or catalogue change. Page sizes may vary between requests.
     std::optional<SpatialQueryCursor> cursor;
     std::shared_ptr<ResourceManager> resources;
 };
