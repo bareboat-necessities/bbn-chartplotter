@@ -198,6 +198,23 @@ void testGeometryScale() {
         std::filesystem::recursive_directory_iterator(root / "storage" / "dataset-generations"),
         [](const auto& entry) { return entry.path().extension() == ".mesh" && entry.path().parent_path().filename() == "basic"; });
     require(prepared == 1, "The relative cache root lost the published portrayal configuration");
+
+    sources.meshRequest.residentLimit = 1;
+    std::string limitReason;
+    sources.resourceLimited = [&](std::string_view source, std::string_view reason) {
+        if (std::filesystem::path(source) == cell.path) limitReason = reason;
+    };
+    bool limited = false;
+    try {
+        chart::streamCharts(sources, [&](chart::Chart) { ++charts; }, {}, {}, &workers);
+    } catch (const std::runtime_error&) {
+        limited = true;
+    }
+    require(limited && charts == 1 && limitReason.find("residency budget") != std::string::npos,
+            "A cached chart over budget must report resource-limited coverage");
+    sources.meshRequest = {};
+    chart::streamCharts(sources, [&](chart::Chart) { ++charts; }, {}, {}, &workers);
+    require(charts == 2, "Raising available residency must allow the same cached chart to load");
 }
 
 void populate(GDALDataset& dataset, OGRSpatialReference& srs) {

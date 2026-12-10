@@ -1398,7 +1398,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         // The worker wakes this loop when a chart or progress update is ready.
         const bool visible = (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED) == 0;
         if (!dirty || !visible) {
-            if (!finished || rasterPending || (batchMode && relief && !reliefReady)) {
+            if (!finished || rasterPending || reliefLimited || (batchMode && relief && !reliefReady)) {
                 if (SDL_WaitEventTimeout(&event, 250)) {
                     handle(event);
                 }
