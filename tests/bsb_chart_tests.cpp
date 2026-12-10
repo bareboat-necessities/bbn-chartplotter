@@ -11,15 +11,18 @@
 #include "charts/charts.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
+#include "util/cache_lock.hpp"
 
 #include <archive.h>
 #include <archive_entry.h>
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -121,20 +124,23 @@ bool pixel(const chart::Raster& raster, unsigned x, unsigned y, std::array<std::
     return std::equal(expected.begin(), expected.end(), start);
 }
 
+bool pixel(const chart::Raster& raster, chart::Bounds interior, chart::Point point,
+           std::array<std::uint8_t, 4> expected) {
+    const auto x = point.x + chart::worldWidth *
+        std::round((interior.center().x - point.x) / chart::worldWidth);
+    if (x < interior.west || x >= interior.east || point.y < interior.south || point.y >= interior.north) return false;
+    const auto column = static_cast<unsigned>((x - raster.bounds.west) * raster.width /
+        (raster.bounds.east - raster.bounds.west));
+    const auto row = static_cast<unsigned>((raster.bounds.north - point.y) * raster.height /
+        (raster.bounds.north - raster.bounds.south));
+    return column < raster.width && row < raster.height && pixel(raster, column, row, expected);
+}
+
 bool pixel(const chart::ChartRasterPage& page, chart::Point point, std::array<std::uint8_t, 4> expected) {
-    for (const auto& tile : page.tiles) {
-        const auto x = point.x + chart::worldWidth *
-            std::round((tile->bounds.center().x - point.x) / chart::worldWidth);
-        if (x < tile->bounds.west || x >= tile->bounds.east ||
-            point.y < tile->bounds.south || point.y >= tile->bounds.north) continue;
-        const auto& raster = tile->raster;
-        const auto column = static_cast<unsigned>((x - raster.bounds.west) * raster.width /
-            (raster.bounds.east - raster.bounds.west));
-        const auto row = static_cast<unsigned>((raster.bounds.north - point.y) * raster.height /
-            (raster.bounds.north - raster.bounds.south));
-        return column < raster.width && row < raster.height && pixel(raster, column, row, expected);
-    }
-    return false;
+    return (!page.raster.rgba.empty() && pixel(page.raster, page.raster.bounds, point, expected)) ||
+        std::ranges::any_of(page.tiles, [&](const auto& tile) {
+            return pixel(tile->raster, tile->bounds, point, expected);
+        });
 }
 
 bool sameTiles(const chart::ChartRasterPage& original, const chart::ChartRasterPage& reopened) {
@@ -215,6 +221,16 @@ void testBsbReaderReuse() {
     const ResourceManager resources;
     BsbReaderCache cache(&resources);
     const auto bounds = projected(179.2, -0.1, 180.8, 0.1);
+    constexpr unsigned tileEdge = 258;
+    std::size_t unbufferedCharge{};
+    std::vector<std::uint8_t> expectedTile;
+    {
+        auto plain = BsbChart::open(path, &resources);
+        unbufferedCharge = resources.snapshot().cpuBytes;
+        auto window = plain->readWindow(bounds, tileEdge, tileEdge);
+        require(window.has_value(), "Unbuffered reader could not paint the fixture tile");
+        expectedTile = std::move(window->raster.rgba);
+    }
     std::vector<std::uint8_t> pixels;
     {
         const auto window = cache.readWindow(path, bounds, 60, 12);
@@ -232,8 +248,20 @@ void testBsbReaderReuse() {
         require(window && window->raster.rgba == pixels, "Reusing a KAP reader changed the raster output");
     }
     require(resources.snapshot().cpuBytes == cached, "Repeated reads accumulated KAP reader reservations");
+    require(cached > unbufferedCharge, "The pressure fixture did not retain optional KAP buffering");
+    const auto budget = resources.snapshot().budget;
+    const auto windowHeadroom = expectedTile.size() + (cached - unbufferedCharge) / 2;
+    const auto withheld = resources.tryReserve(ResourceKind::decodedChart,
+        budget.cpuBytes - budget.temporaryBytes - unbufferedCharge - windowHeadroom);
+    require(withheld.has_value(), "Cannot create managed pressure for the buffered KAP reader");
+    {
+        const auto window = cache.readWindow(path, bounds, tileEdge, tileEdge);
+        require(window && window->raster.rgba == expectedTile,
+            "A buffered KAP reader could not fall back to an unbuffered read under pressure");
+    }
     cache.clear();
-    require(resources.snapshot().cpuBytes == 0, "Clearing the KAP reader cache leaked a memory reservation");
+    require(resources.snapshot().cpuBytes == withheld->bytes(),
+        "Clearing the KAP reader cache leaked a memory reservation");
 }
 
 void testRasterTileDiskCache() {
@@ -276,6 +304,14 @@ void testRasterTileDiskCache() {
         if (entry.is_regular_file() && entry.path().extension() == ".tile") stored.push_back(entry.path());
     }
     require(stored.size() == 1, "An asynchronously written tile was not present on disk");
+    {
+        auto busyShard = std::make_unique<CacheLock>(stored.front().parent_path() / ".writer.lock", std::stop_token{});
+        auto prune = std::async(std::launch::async, [&] { return pruneRasterTileCache(scratch.path, 0); });
+        const auto readiness = prune.wait_for(std::chrono::seconds(1));
+        busyShard.reset();
+        require(prune.get().entries == 0 && readiness == std::future_status::ready && fs::is_regular_file(stored.front()),
+            "Raster pruning waited on or removed tiles from an active writer shard");
+    }
     fs::resize_file(stored.front(), fs::file_size(stored.front()) - 1);
     RasterTileCache corrupted(scratch.path, &resources);
     require(!corrupted.lookup(key, interior, padded, edge, edge), "A truncated tile cache entry was accepted");
@@ -284,6 +320,14 @@ void testRasterTileDiskCache() {
     const auto trimmed = trimChartCacheToBudget(scratch.path, 0);
     require(trimmed.removed.entries == 1 && !fs::exists(stored.front()) && fs::is_regular_file(chartSource),
         "The disk budget did not evict disposable raster tiles while retaining chart data");
+    std::ofstream(chartSource, std::ios::binary) << std::string(4'096, 'K');
+    const ResourceManager tightDisk({.diskBytes = 4'096});
+    RasterTileCache constrained(scratch.path, &tightDisk);
+    constrained.remember(key, original);
+    constrained.flushWrites();
+    require(constrained.lookup(key, interior, padded, edge, edge) == original &&
+        !fs::exists(stored.front()) && fs::file_size(chartSource) == 4'096,
+        "Deferred raster writes exceeded the disk quota or removed the original chart data");
 }
 
 
@@ -379,8 +423,18 @@ void testRasterGeneration() {
     const auto smallerPage = loadPublishedRaster(*active, cache, tightBudget, false, 3, &resources, {}, &tileCache);
     require(smallerPage && chartMeshCovers(smallerPage->bounds, smallerPage->meshPage, region) &&
         smallerPage->rasterPage->metresPerPixel == page.metresPerPixel &&
-        smallerPage->rasterPage->tiles.size() <= 4,
+        smallerPage->rasterPage->tiles.size() <= 4 &&
+        pixel(*smallerPage->rasterPage, mercator(179.11, 0.04), {220, 20, 30, 255}) &&
+        pixel(*smallerPage->rasterPage, mercator(-179.5, 0.04), {40, 230, 50, 255}),
         "Raster paging lost visible coverage or downsampled the grid to retain speculative margins");
+    tightBudget.residentLimit = 5'000;
+    const auto tinyPage = loadPublishedRaster(*active, cache, tightBudget, false, 3, &resources, {}, &tileCache);
+    require(tinyPage && tinyPage->rasterPage && tinyPage->rasterPage->tiles.empty() &&
+        !tinyPage->rasterPage->raster.rgba.empty() && residentBytes(*tinyPage) <= tightBudget.residentLimit &&
+        chartMeshCovers(tinyPage->bounds, tinyPage->meshPage, region) &&
+        pixel(*tinyPage->rasterPage, mercator(179.3, 0.04), {220, 20, 30, 255}) &&
+        pixel(*tinyPage->rasterPage, mercator(-179.5, 0.04), {40, 230, 50, 255}),
+        "A sub-tile resident budget did not keep usable raster coverage within budget");
 
     auto published = loadPublishedRaster(*active, cache, request, false, 3, &resources, {}, &tileCache);
     require(published && published->portrayalRevision == 3 &&

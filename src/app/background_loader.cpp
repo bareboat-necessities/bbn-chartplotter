@@ -328,12 +328,11 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         syncResidency();
         auto retired = resident.evictOffscreen(displayedCharts_);
         if (stalePages && viewport_ && viewport_->viewport.meshViewport) {
-            // Free the obsolete page's charge only after its replacement
-            // failed admission. Both pages need not fit at the same time.
+            // Once replacement fails admission, even a displayed fallback
+            // must release its reservations before the sole retry.
             for (const auto& cell : resourceLimited) {
                 const auto found = residentCharts.find(cell);
                 if (found != residentCharts.end() && !covers(found->second, viewport_->viewport) &&
-                    (!found->second.raster || !displayedCharts_.contains(cell)) &&
                     resident.retire(cell)) retired.push_back(cell);
             }
         }
@@ -840,6 +839,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
                     });
                     if (!needed.empty() && !token.stop_requested()) {
                         retriedResources = true;
+                        error.clear();
                         assign(sources, needed);
                         continue;
                     }

@@ -326,6 +326,7 @@ struct BsbChart::Impl {
     std::optional<ResourceManager> resources;
     ResourceReservation memory;
     std::size_t residentBytes{};
+    bool buffered{};
     BsbMetadata metadata;
     std::vector<Point> cutline;
     Dataset dataset{nullptr, &GDALClose};
@@ -338,11 +339,11 @@ BsbChart::~BsbChart() = default;
 
 std::unique_ptr<BsbChart> BsbChart::open(const std::filesystem::path& path, const ResourceManager* resources,
                                         std::stop_token stop) {
-    return openPanel(path, resources, stop, false);
+    return openPanel(path, resources, stop, VsiBuffer::defaultConfig);
 }
 
 std::unique_ptr<BsbChart> BsbChart::openPanel(const std::filesystem::path& path, const ResourceManager* resources,
-                                             std::stop_token stop, bool bufferSmallFile) {
+                                             std::stop_token stop, VsiBuffer buffering) {
     if (stop.stop_requested()) return {};
     const auto headerMemory = reserve(resources, ResourceKind::preparation, 4 * maxHeaderBytes);
     auto header = readHeader(path, stop);
@@ -358,7 +359,7 @@ std::unique_ptr<BsbChart> BsbChart::openPanel(const std::filesystem::path& path,
     constexpr std::array<const char*, 2> drivers{"BSB", nullptr};
     {
         std::optional<ThreadGdalOption> enableBuffer, bufferSize;
-        if (bufferSmallFile && header.fileBytes <= maxBufferedKapBytes) {
+        if (buffering == VsiBuffer::bounded && header.fileBytes <= maxBufferedKapBytes) {
             const auto fileBytes = static_cast<std::size_t>(header.fileBytes);
             const auto blocks = (fileBytes + vsiChunkBytes - 1) / vsiChunkBytes;
             const auto bufferBytes = std::min(maxVsiBufferBytes, blocks * vsiChunkBytes);
@@ -366,11 +367,14 @@ std::unique_ptr<BsbChart> BsbChart::openPanel(const std::filesystem::path& path,
             // buffer avoids issuing a file read for each small forward seek.
             // Admit extra space for GDAL's short-lived identification handle.
             if (impl->memory.tryGrow(bufferBytes + 2 * vsiOverheadBytes)) {
+                impl->buffered = true;
                 impl->residentBytes += bufferBytes + vsiOverheadBytes;
                 const auto limit = std::to_string(bufferBytes);
-                enableBuffer.emplace("VSI_CACHE", "TRUE");
                 bufferSize.emplace("VSI_CACHE_SIZE", limit.c_str());
             }
+        }
+        if (buffering != VsiBuffer::defaultConfig) {
+            enableBuffer.emplace("VSI_CACHE", impl->buffered ? "TRUE" : "FALSE");
         }
         impl->dataset.reset(static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_RASTER,
                                                               drivers.data(), nullptr, nullptr)));
@@ -599,10 +603,10 @@ std::optional<BsbWindow> BsbReaderCache::readWindow(const std::filesystem::path&
     Bounds bounds, std::uint32_t width, std::uint32_t height, std::stop_token stop) {
     if (stop.stop_requested()) return {};
     auto [reader, epoch] = impl_->checkout(immutableGenerationPanel);
-    const auto read = [&]() -> std::optional<BsbWindow> {
+    const auto read = [&](BsbChart::VsiBuffer buffering) -> std::optional<BsbWindow> {
         if (!reader) {
             reader = BsbChart::openPanel(immutableGenerationPanel, impl_->resources ? &*impl_->resources : nullptr,
-                                         stop, true);
+                                         stop, buffering);
         }
         if (!reader) return {};
         return reader->readWindow(bounds, width, height, stop);
@@ -610,11 +614,14 @@ std::optional<BsbWindow> BsbReaderCache::readWindow(const std::filesystem::path&
 
     std::optional<BsbWindow> window;
     try {
-        window = read();
+        window = read(BsbChart::VsiBuffer::bounded);
     } catch (const ResourcePressure&) {
         if (stop.stop_requested()) return {};
-        if (!impl_->releaseIdle()) throw;
-        window = read();
+        // A checked-out reader's buffer is still charged after clearing idle entries.
+        const bool dropBuffer = reader && reader->impl_->buffered;
+        if (dropBuffer) reader.reset();
+        if (!impl_->releaseIdle() && !dropBuffer) throw;
+        window = read(BsbChart::VsiBuffer::disabled);
     }
     if (stop.stop_requested()) return {};
     if (window) {

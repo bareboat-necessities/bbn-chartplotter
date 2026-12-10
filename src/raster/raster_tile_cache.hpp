@@ -45,6 +45,7 @@ public:
     // Release idle tiles and readers. Tiles already held by the renderer or
     // currently being persisted keep their reservations.
     void clear();
+    // Wait for queued publications and their quota pass. Closing cancels pending writes.
     void flushWrites();
 
 private:

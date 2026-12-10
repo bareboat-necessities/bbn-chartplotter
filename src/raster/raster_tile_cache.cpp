@@ -7,10 +7,13 @@
 #include "charts/charts.hpp"
 #include "charts/dataset_generation.hpp"
 #include "util/cache_file.hpp"
-#include "util/cache_lock.hpp"
 #include "util/xxhash64.hpp"
 #include "util/zstd_codec.hpp"
 
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <zstd.h>
 
 #include <algorithm>
@@ -21,6 +24,7 @@
 #include <deque>
 #include <list>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <tuple>
 #include <unordered_map>
@@ -31,6 +35,7 @@ namespace chart {
 namespace {
 
 namespace fs = std::filesystem;
+using Clock = std::chrono::steady_clock;
 using RasterTilePtr = std::shared_ptr<const ChartRasterTile>;
 
 constexpr std::size_t shardCount = 32;
@@ -42,6 +47,7 @@ constexpr std::size_t pendingLimit = 8U << 20;
 constexpr std::size_t pendingEntries = 16;
 constexpr unsigned maxTileEdge = 1024;
 constexpr std::size_t codecHeadroom = 2U << 20;
+constexpr auto quotaTrimInterval = std::chrono::milliseconds(250);
 
 constexpr std::array magic{'B', 'B', 'N', 'R', 'T', '0', '1', '\n'};
 constexpr std::string_view keyVersion = "raster-tile-v1\n";
@@ -101,6 +107,33 @@ struct DiskEntry {
     fs::file_time_type time;
     std::uintmax_t bytes{};
     bool unfinished{};
+};
+
+// Disposable cache operations skip a shard held by another process.
+class ShardLock {
+public:
+    explicit ShardLock(const fs::path& shard, std::stop_token stop = {}) {
+        if (stop.stop_requested()) return;
+        const auto path = shard / ".writer.lock";
+        const int opened = ::open(path.c_str(), O_CREAT | O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+        if (opened < 0) return;
+        struct stat held {}, current {};
+        if (::flock(opened, LOCK_EX | LOCK_NB) == 0 && ::fstat(opened, &held) == 0 && S_ISREG(held.st_mode) &&
+            ::lstat(path.c_str(), &current) == 0 && held.st_dev == current.st_dev && held.st_ino == current.st_ino &&
+            !stop.stop_requested()) {
+            descriptor = opened;
+        } else {
+            ::close(opened);
+        }
+    }
+
+    ~ShardLock() { if (descriptor >= 0) ::close(descriptor); }
+    ShardLock(const ShardLock&) = delete;
+    ShardLock& operator=(const ShardLock&) = delete;
+    explicit operator bool() const { return descriptor >= 0; }
+
+private:
+    int descriptor{-1};
 };
 
 bool cacheDirectoryExists(const fs::path& directory) {
@@ -182,22 +215,25 @@ CachePruneResult pruneRasterTileCache(const fs::path& cacheDirectory, std::uintm
     }
     if (total <= limit && !unusedBefore) return result;
     oldestFirst(entries);
+    std::set<fs::path> busyShards;
     for (const auto& entry : entries) {
         const bool expired = unusedBefore && fs::file_time_type::clock::to_sys(entry.time) < *unusedBefore;
         if (total <= limit && !expired) break;
-        try {
-            const CacheLock lock(entry.path.parent_path() / ".writer.lock", {});
-            std::error_code error;
-            // A concurrent hit can refresh the timestamp, or a writer may
-            // already have republished the same key after enumeration.
-            if (fs::last_write_time(entry.path, error) != entry.time || error) continue;
-            if (fs::remove(entry.path, error)) {
-                total -= entry.bytes;
-                result.bytes += entry.bytes;
-                ++result.entries;
-            }
-        } catch (const std::exception&) {
-            // Optional cache maintenance is best effort.
+        const auto shard = entry.path.parent_path();
+        if (busyShards.contains(shard)) continue;
+        const ShardLock lock(shard);
+        if (!lock) {
+            busyShards.insert(shard);
+            continue;
+        }
+        std::error_code error;
+        // A concurrent hit can refresh the timestamp, or a writer may
+        // already have republished the same key after enumeration.
+        if (fs::last_write_time(entry.path, error) != entry.time || error) continue;
+        if (fs::remove(entry.path, error)) {
+            total -= entry.bytes;
+            result.bytes += entry.bytes;
+            ++result.entries;
         }
     }
     return result;
@@ -213,8 +249,7 @@ struct RasterTileCache::Impl {
         : directory(cache.empty() ? fs::path{} : cache / rasterTileCacheDirectory),
           resources(manager ? std::optional(*manager) : std::nullopt), readers(manager) {}
 
-    // jthread requests stop and drains the bounded queue before destroying
-    // the resource accounting and the state shared with the writer.
+    // jthread requests stop and joins while the shared state is still alive.
     ~Impl() = default;
 
     // The caller holds mutex while accessing the list and its index.
@@ -290,7 +325,8 @@ struct RasterTileCache::Impl {
             std::make_shared<ResourceReservation>(std::move(*memory))});
     }
 
-    void write(const Entry& entry) {
+    bool write(const Entry& entry, std::stop_token stop) {
+        if (stop.stop_requested()) return false;
         const auto& tile = *entry.tile;
         const auto& raster = tile.raster;
         const auto bytes = raster.rgba.size();
@@ -298,33 +334,60 @@ struct RasterTileCache::Impl {
         auto temporary = resources
             ? resources->tryReserve(ResourceKind::decompression, bound + codecHeadroom, Priority::nearbyChart)
             : std::optional<ResourceReservation>(std::in_place);
-        if (!temporary) return;
+        if (!temporary) return false;
         const auto content = zstdCompress(raster.rgba, 1);
+        if (stop.stop_requested()) return false;
         auto disk = resources
             ? resources->tryReserve(ResourceKind::disk, sizeof(TileHeader) + content.size(), Priority::nearbyChart)
             : std::optional<ResourceReservation>(std::in_place);
-        if (!disk) return;
+        if (!disk) return false;
         TileHeader header{magic, {}, pixelChecksum(raster.rgba), tile.bounds, raster.bounds, raster.width, raster.height};
         std::ranges::copy(entry.id, header.key.begin());
         const auto path = tilePath(directory, entry.id);
         fs::create_directories(directory);
-        if (!cacheDirectoryExists(directory)) return;
+        if (!cacheDirectoryExists(directory)) return false;
         fs::create_directory(path.parent_path());
-        if (!cacheDirectoryExists(path.parent_path())) return;
-        const CacheLock lock(path.parent_path() / ".writer.lock", {});
-        if (!makeSpace(path, sizeof(header) + content.size())) return;
+        if (!cacheDirectoryExists(path.parent_path())) return false;
+        const ShardLock lock(path.parent_path(), stop);
+        if (!lock || !makeSpace(path, sizeof(header) + content.size()) || stop.stop_requested()) return false;
         publishFile(path, {std::span(reinterpret_cast<const std::uint8_t*>(&header), sizeof(header)), content});
+        return true;
+    }
+
+    void enforceQuota() {
+        try {
+            const auto quota = trimChartCacheToBudget(directory.parent_path(), resources->snapshot().budget.diskBytes);
+            resources->observeDiskCache(quota.retainedBytes);
+            resources->recordEvictions(quota.removed.entries);
+        } catch (const std::exception&) {
+            // Optional cache maintenance is best effort.
+        }
     }
 
     void writerLoop(std::stop_token stop) {
         std::unique_lock lock(mutex);
-        while (changed.wait(lock, stop, [&] { return !pending.empty(); })) {
+        Clock::time_point trimAt;
+        const auto work = [&] { return !pending.empty() || (quotaDirty && flushing); };
+        while (!stop.stop_requested()) {
+            if (quotaDirty) changed.wait_until(lock, stop, trimAt, work);
+            else changed.wait(lock, stop, work);
+            if (stop.stop_requested()) break;
+            if (quotaDirty && (Clock::now() >= trimAt || (flushing && pending.empty()))) {
+                lock.unlock();
+                enforceQuota();
+                lock.lock();
+                quotaDirty = false;
+                changed.notify_all();
+                continue;
+            }
+            if (pending.empty()) continue;
             auto entry = std::move(pending.front());
             pending.pop_front();
             writingBytes = entry.tile->raster.rgba.size();
             lock.unlock();
+            bool published = false;
             try {
-                write(entry);
+                published = write(entry, stop);
             } catch (const std::exception&) {
                 // Failed writes leave the computed tile available to callers.
             }
@@ -332,7 +395,18 @@ struct RasterTileCache::Impl {
             lock.lock();
             pendingBytes -= writingBytes;
             writingBytes = 0;
+            if (published && resources && !quotaDirty) {
+                quotaDirty = true;
+                trimAt = Clock::now() + quotaTrimInterval;
+            }
             changed.notify_all();
+        }
+        // Skip queued work on shutdown but account for tiles already published.
+        pending.clear();
+        pendingBytes = 0;
+        if (quotaDirty) {
+            lock.unlock();
+            enforceQuota();
         }
     }
 
@@ -345,6 +419,7 @@ struct RasterTileCache::Impl {
     std::unordered_map<std::string, std::list<Entry>::iterator> byId;
     std::deque<Entry> pending;
     std::size_t residentBytes{}, pendingBytes{}, writingBytes{};
+    bool quotaDirty{}, flushing{};
     std::jthread writer;
 };
 
@@ -419,7 +494,10 @@ void RasterTileCache::clear() { impl_->clear(); }
 
 void RasterTileCache::flushWrites() {
     std::unique_lock lock(impl_->mutex);
-    impl_->changed.wait(lock, [&] { return impl_->pendingBytes == 0; });
+    impl_->flushing = true;
+    impl_->changed.notify_all();
+    impl_->changed.wait(lock, [&] { return impl_->pendingBytes == 0 && !impl_->quotaDirty; });
+    impl_->flushing = false;
 }
 
 } // namespace chart

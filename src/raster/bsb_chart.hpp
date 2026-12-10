@@ -57,8 +57,9 @@ public:
 
 private:
     friend class BsbReaderCache;
+    enum class VsiBuffer { defaultConfig, bounded, disabled };
     static std::unique_ptr<BsbChart> openPanel(const std::filesystem::path& path, const ResourceManager* resources,
-        std::stop_token stop, bool bufferSmallFile);
+        std::stop_token stop, VsiBuffer buffering);
     struct Impl;
     explicit BsbChart(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;
