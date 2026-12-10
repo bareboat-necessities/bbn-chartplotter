@@ -45,6 +45,21 @@ constexpr auto roleNames = std::to_array<std::string_view>({
 });
 constexpr auto depthNames = std::to_array<std::string_view>({"unknown", "charted-values", "incomplete"});
 
+constexpr auto metadataNames = std::to_array<std::string_view>({
+    "sounding-datum", "elevation-datum", "clearance-datum", "horizontal-crs",
+    "depth-units", "elevation-units", "clearance-units", "position-units",
+    "bathymetric-quality", "data-assessment", "survey-quality", "non-bathymetric-quality",
+    "horizontal-measurement-quality", "vertical-measurement-quality", "horizontal-accuracy",
+    "vertical-accuracy", "elevation-accuracy", "clearance-accuracy", "vertical-technique",
+    "survey-start", "survey-end", "temporal-variation", "valid-from", "valid-until", "seasonal-from", "seasonal-until",
+    "seabed-completeness", "chart-coverage", "source-identifier", "source-date", "survey-authority",
+    "source-horizontal-datum", "significant-features-detected", "size-of-features-detected", "least-depth-of-features-measured"
+});
+static_assert(metadataNames.size() == static_cast<std::size_t>(chart::MetadataCategory::leastDepthOfFeaturesMeasured) + 1);
+constexpr auto metadataMethods = std::to_array<std::string_view>({
+    "feature", "association", "geographic", "dataset-default", "source-convention"
+});
+
 template<typename Number>
 Number parseNumber(std::string_view value) {
     Number parsed{};
@@ -161,6 +176,23 @@ void print(const chart::FeatureSearchResult& feature) {
               << feature.sourceId << '\n';
 }
 
+void print(const chart::SpatialMetadata& metadata, std::string_view scope, std::size_t index) {
+    for (const auto& field : metadata.fields) {
+        for (const auto& observation : field.observations) {
+            std::cout << "metadata\t" << scope << '\t' << index << '\t'
+                      << metadataNames.at(static_cast<std::size_t>(field.category)) << '\t'
+                      << metadataMethods.at(static_cast<std::size_t>(observation.method)) << '\t'
+                      << (field.ambiguous ? "conflicting" : field.incomplete ? "incomplete" : "resolved") << '\t'
+                      << std::quoted(observation.attribute) << '\t'
+                      << std::quoted(chart::attributeText(observation.value)) << '\t';
+            if (observation.record) std::cout << std::quoted(observation.record->sourceId);
+            std::cout << '\t';
+            if (observation.ordinal) std::cout << *observation.ordinal;
+            std::cout << '\n';
+        }
+    }
+}
+
 void print(const chart::NavigationMatch& match) {
     const auto& metadata = match.dataset.metadata;
     const auto& version = match.dataset.version;
@@ -174,7 +206,8 @@ void print(const chart::NavigationMatch& match) {
         std::cout << "nearest\t" << *match.distanceMetres << "\tm\t" << match.nearestPoint->longitude
                   << '\t' << match.nearestPoint->latitude << '\n';
     }
-    for (const auto& value : match.chartedValues) {
+    for (std::size_t index = 0; index < match.chartedValues.size(); ++index) {
+        const auto& value = match.chartedValues[index];
         std::cout << "charted\t" << valueNames.at(static_cast<std::size_t>(value.kind)) << '\t';
         if (value.value) std::cout << *value.value;
         else std::cout << "unknown";
@@ -184,6 +217,23 @@ void print(const chart::NavigationMatch& match) {
                   << '\t' << (value.uncertain ? "uncertain" : "");
         if (value.position) std::cout << '\t' << value.position->longitude << '\t' << value.position->latitude;
         std::cout << '\n';
+        if (value.metadata) print(*value.metadata, "observation", index);
+    }
+    constexpr std::string_view hex = "0123456789abcdef";
+    for (std::size_t index = 0; index < match.metadataRegions.size(); ++index) {
+        const auto& region = match.metadataRegions[index];
+        std::cout << "region\t" << index << '\t';
+        if (region.geometry.empty()) {
+            std::cout << "point";
+            if (match.nearestPoint) {
+                std::cout << '\t' << match.nearestPoint->longitude << '\t' << match.nearestPoint->latitude;
+            }
+        } else {
+            std::cout << "wkb\t";
+            for (const auto byte : region.geometry) std::cout << hex[byte >> 4] << hex[byte & 15];
+        }
+        std::cout << '\n';
+        print(region.metadata, "region", index);
     }
     for (const auto& field : match.record.sourceAttributes) {
         std::cout << "source-attribute\t" << field.code << '\t' << std::quoted(chart::attributeText(field.value)) << '\n';

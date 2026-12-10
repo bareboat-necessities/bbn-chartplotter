@@ -3,6 +3,7 @@
 */
 
 #include "charts/feature_store.hpp"
+#include "charts/spatial_partition.hpp"
 #include "enc/feature_model_codec.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "util/xxhash64.hpp"
@@ -27,6 +28,7 @@
 #include <limits>
 #include <mutex>
 #include <numbers>
+#include <numeric>
 #include <span>
 #include <stdexcept>
 #include <system_error>
@@ -711,13 +713,13 @@ public:
         return result;
     }
 
-    ChartFeature record(sqlite3_int64 ordinal) const {
+    ChartFeature record(sqlite3_int64 ordinal, bool includeLinks = true) const {
         record_.bind(1, datasetId_);
         record_.bind(2, ordinal);
         if (!record_.row()) invalidModel();
         auto result = readRecord(record_);
         record_.reset();
-        result.links = links(ordinal);
+        if (includeLinks) result.links = links(ordinal);
         return result;
     }
 
@@ -728,7 +730,7 @@ private:
     Statement links_;
 };
 
-std::unique_ptr<OGRGeometry> readGeometry(const Bytes& geometry) {
+std::unique_ptr<OGRGeometry> readGeometry(std::span<const std::uint8_t> geometry) {
     if (geometry.empty()) return {};
     OGRGeometry* raw{};
     const auto error = OGRGeometryFactory::createFromWkb(geometry.data(), nullptr, &raw, geometry.size(), wkbVariantIso);
@@ -759,8 +761,18 @@ std::unique_ptr<OGRGeometry> extentGeometry(FeatureQueryExtent extent) {
 
 class GeometryExtent {
 public:
-    explicit GeometryExtent(FeatureQueryExtent extent) {
+    enum class Longitude { wrapped, continuous };
+
+    explicit GeometryExtent(FeatureQueryExtent extent, Longitude longitude = Longitude::wrapped) {
         if (!OGRGeometryFactory::haveGEOS()) throw std::runtime_error("Exact spatial queries require GDAL with GEOS");
+        if (longitude == Longitude::continuous) {
+            if (extent.west > extent.east) extent.east += 360;
+            longitudeReference_ = std::midpoint(extent.west, extent.east);
+            first_ = extentGeometry(extent);
+            second_ = extentGeometry({extent.west - 360, extent.south, extent.east - 360, extent.north});
+            third_ = extentGeometry({extent.west + 360, extent.south, extent.east + 360, extent.north});
+            return;
+        }
         if (extent.west <= extent.east) {
             first_ = extentGeometry(extent);
         } else {
@@ -770,12 +782,20 @@ public:
         wrapOptions_.SetNameValue("WRAPDATELINE", "YES");
     }
 
-    bool intersects(const Bytes& geometry) {
+    std::optional<bool> intersects(std::span<const std::uint8_t> geometry) {
         auto candidate = readGeometry(geometry);
-        if (!candidate || candidate->IsEmpty()) return false;
+        if (!candidate) return std::nullopt;
+        if (candidate->IsEmpty()) return false;
         if (candidate->hasCurveGeometry()) {
             candidate.reset(candidate->getLinearGeometry());
-            if (!candidate) return false;
+            if (!candidate) return std::nullopt;
+        }
+        if (longitudeReference_) {
+            // Match the partition's shortest-edge unwrapping and adjacent world copies.
+            const auto aligned = unwrapSpatialGeometry(*candidate, *longitudeReference_);
+            if (!aligned) return std::nullopt;
+            return first_->Intersects(aligned.get()) || second_->Intersects(aligned.get()) ||
+                third_->Intersects(aligned.get());
         }
         OGREnvelope bounds;
         candidate->getEnvelope(&bounds);
@@ -788,8 +808,10 @@ public:
     }
 
 private:
+    std::optional<double> longitudeReference_;
     std::unique_ptr<OGRGeometry> first_;
     std::unique_ptr<OGRGeometry> second_;
+    std::unique_ptr<OGRGeometry> third_;
     CPLStringList wrapOptions_;
     OGRGeometryFactory::TransformWithOptionsCache wrapCache_;
 };
@@ -1255,6 +1277,38 @@ std::optional<ChartFeature> FeatureStore::record(const DatasetVersionRef& versio
     return lookup.record(found.ordinal);
 }
 
+std::optional<ChartFeature> FeatureStore::metadataRecord(const DatasetVersionRef& version,
+    const ChartRecordKey& key, ResourceReservation& workspace, std::stop_token stop) const {
+    checkStop(stop);
+    const std::lock_guard lock(impl_->mutex);
+    auto* db = impl_->database.get();
+    const DatasetSnapshot snapshot(db, impl_->supportsModel(), version.source, version.member, version.fingerprint);
+    if (!snapshot.recordCount()) return std::nullopt;
+    const RecordLookup lookup(db, snapshot.id());
+    const auto found = lookup.locate(key.kind, key.sourceId, key.sourceType);
+    if (found.resolution != LinkResolution::resolved) return std::nullopt;
+    const Statement size(db, R"sql(
+        SELECT length(r.payload), coalesce(length(f.geometry), length(r.geometry), 0),
+            length(CAST(r.source_id AS BLOB)) + length(CAST(r.source_type AS BLOB)) +
+            length(CAST(r.type AS BLOB)) + length(CAST(r.conversion AS BLOB))
+        FROM dataset_record r LEFT JOIN feature f ON f.id = r.feature_id
+        WHERE r.dataset_id = ?1 AND r.ordinal = ?2
+    )sql");
+    size.bind(1, snapshot.id());
+    size.bind(2, found.ordinal);
+    if (!size.row()) return std::nullopt;
+    // Includes OGR/GEOS representations of spatial primitives retained while
+    // resolving the observation as well as the decoded normalized record.
+    const auto bytes = 2048 + 16 * size.integer(0) + 12 * size.integer(1) + 2 * size.integer(2);
+    constexpr std::size_t maximum = 1024 * 1024;
+    if (bytes < 0 || static_cast<std::uint64_t>(bytes) > maximum ||
+        !workspace.tryGrow(static_cast<std::size_t>(bytes))) {
+        throw ResourcePressure("Linked chart metadata working memory");
+    }
+    checkStop(stop);
+    return lookup.record(found.ordinal, false);
+}
+
 std::optional<ChartFeature> FeatureStore::recordAtOrdinal(const DatasetVersionRef& version, std::size_t ordinal) const {
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
@@ -1313,7 +1367,7 @@ std::optional<ChartDataset> FeatureStore::subset(const DatasetVersionRef& versio
             checkStop(stop);
             geometry.bind(1, candidates.integer(1));
             if (!geometry.row()) invalidModel();
-            const bool matches = shape.intersects(geometry.blob(0));
+            const bool matches = shape.intersects(geometry.blob(0)).value_or(false);
             geometry.reset();
             if (matches) {
                 const auto ordinal = candidates.integer(0);
@@ -1342,6 +1396,83 @@ std::optional<ChartDataset> FeatureStore::subset(const DatasetVersionRef& versio
     result.features.reserve(records.size());
     for (auto& [ordinal, record] : records) result.features.push_back(std::move(record));
     return result;
+}
+
+bool FeatureStore::visitVersionSpatialRecords(const DatasetVersionRef& version, FeatureQueryExtent extent,
+    std::span<const std::string_view> types,
+    const std::function<void(std::size_t, const ChartFeature&)>& visitor, std::stop_token stop) const {
+    if (!validExtent(extent)) throw std::invalid_argument("Invalid feature search extent");
+    checkStop(stop);
+    const std::lock_guard lock(impl_->mutex);
+    auto* db = impl_->database.get();
+    struct ResetProgress {
+        sqlite3* db;
+        ~ResetProgress() { sqlite3_progress_handler(db, 0, nullptr, nullptr); }
+    } progress{db};
+    sqlite3_progress_handler(db, 512, [](void* data) -> int {
+        return static_cast<const std::stop_token*>(data)->stop_requested();
+    }, &stop);
+
+    const DatasetSnapshot snapshot(db, impl_->supportsModel(), version.source, version.member, version.fingerprint);
+    const auto count = snapshot.recordCount();
+    if (!count) return false;
+
+    // Keep the ordered result to identifiers so SQLite never sorts feature blobs.
+    std::string classes;
+    if (!types.empty()) {
+        std::string parameters;
+        for (std::size_t i = 0; i < types.size(); ++i) {
+            if (i != 0) parameters += ',';
+            parameters += '?' + std::to_string(i + 8);
+        }
+        classes = " AND (f.type IN (" + parameters + ") OR f.source_type IN (" + parameters + "))";
+    }
+    const FeatureSearch query{{}, {}, extent};
+    const Statement candidates(db, "SELECT r.ordinal, f.id" + matching(query,
+        " JOIN dataset_record r ON r.feature_id = f.id", false, true) +
+        " AND d.id = ?7" + classes + " ORDER BY r.ordinal");
+    const Statement sizes(db, R"sql(
+        SELECT length(f.geometry), length(r.payload), (SELECT coalesce(sum(192 + length(l.target_layer) +
+            length(l.target_id) + length(l.association) + length(l.role)), 0) FROM dataset_link l
+            WHERE l.dataset_id = r.dataset_id AND l.record_ordinal = r.ordinal)
+        FROM feature f JOIN dataset_record r ON r.feature_id = f.id WHERE f.id = ?1
+    )sql");
+    const Statement geometry(db, "SELECT geometry FROM feature WHERE id = ?1");
+    bindQuery(candidates, query);
+    candidates.bind(7, snapshot.id());
+    for (std::size_t i = 0; i < types.size(); ++i) candidates.bind(static_cast<int>(i + 8), types[i]);
+    const RecordLookup lookup(db, snapshot.id());
+    GeometryExtent shape(extent, GeometryExtent::Longitude::continuous);
+    bool complete = true;
+    while (candidates.row()) {
+        checkStop(stop);
+        const auto ordinal = candidates.integer(0);
+        const auto id = candidates.integer(1);
+        if (ordinal < 0 || static_cast<std::size_t>(ordinal) >= *count) invalidModel();
+        ResourceReservation recordCharge;
+        if (impl_->resources) {
+            sizes.bind(1, id);
+            if (!sizes.row()) invalidModel();
+            // Includes decoded geometry for the exact predicate and space for the
+            // decoded model and link identifiers retained during the callback.
+            const auto bytes = 4096 + 8 * (sizes.integer(0) + sizes.integer(1)) + sizes.integer(2);
+            sizes.reset();
+            if (bytes < 0 || static_cast<std::uint64_t>(bytes) > std::numeric_limits<std::size_t>::max()) {
+                invalidModel();
+            }
+            auto charge = impl_->resources->tryReserve(ResourceKind::query, static_cast<std::size_t>(bytes));
+            if (!charge) throw ResourcePressure("Chart spatial record working memory");
+            recordCharge = std::move(*charge);
+        }
+        geometry.bind(1, id);
+        if (!geometry.row()) invalidModel();
+        const auto matches = shape.intersects(geometry.bytes(0));
+        geometry.reset();
+        if (!matches) complete = false;
+        else if (*matches) visitor(static_cast<std::size_t>(ordinal), lookup.record(ordinal));
+    }
+    checkStop(stop);
+    return complete;
 }
 
 std::vector<NearbyFeature> FeatureStore::nearby(double lon, double lat, double radiusNm,
