@@ -610,7 +610,7 @@ public:
             const std::lock_guard lock(mutex_);
             if (cancelled_) return false;
             if ((generation || cells.empty()) && lastRequest_ == request) {
-                if (retryBlockedResources(resources.releaseSequence)) {
+                if (retryBlockedResources(resources)) {
                     schedulePreparation();
                     changed_.notify_all();
                 }
@@ -743,7 +743,7 @@ public:
             tile->input.reset();
             recheckDatum(*tile);
         }
-        retryBlockedResources(resources.releaseSequence);
+        retryBlockedResources(resources);
         prioritizeCacheProbes();
         // Their order only ranks preparation, so only a change of sources publishes.
         if (changed || partsChanged) publish();
@@ -829,6 +829,26 @@ private:
         return mesh ? static_cast<std::int64_t>(meshBytes(*mesh)) : 0;
     }
 
+    struct ResourceBlock {
+        explicit ResourceBlock(const ResourceSnapshot& snapshot, std::size_t meshPeak = 0)
+            : temporary(snapshot.temporaryBytes), resident(snapshot.cpuBytes - snapshot.temporaryBytes),
+              shared(snapshot.budget.sharedBytes ? snapshot.cpuBytes + snapshot.gpuBytes : 0),
+              meshPeak(meshPeak) {}
+
+        bool hasMoreHeadroomThan(const ResourceBlock& blocked, std::size_t sharedBudget) const {
+            if (blocked.meshPeak) {
+                // A mesh residency denial is unaffected by temporary-only releases,
+                // unless they make room for the full job under a shared RAM budget.
+                const auto available = [&](std::size_t used) { return sharedBudget - std::min(used, sharedBudget); };
+                return resident < blocked.resident ||
+                    (blocked.meshPeak > available(blocked.shared) && blocked.meshPeak <= available(shared));
+            }
+            return temporary < blocked.temporary || resident < blocked.resident || shared < blocked.shared;
+        }
+
+        std::size_t temporary, resident, shared, meshPeak;
+    };
+
     struct Tile {
         explicit Tile(ReliefTile tile) : id(tile) {}
         Tile(const Tile&) = delete;
@@ -844,7 +864,7 @@ private:
         std::optional<MeshInput> rejected;
         std::shared_ptr<const ReliefMesh> mesh;
         ReliefDatumSummary datum; // Of the prepared inputs, with or without a mesh.
-        std::optional<std::uint64_t> resourceBlockedAt;
+        std::optional<ResourceBlock> resourceBlock;
         std::stop_source prepareStop;
     };
 
@@ -856,37 +876,40 @@ private:
         std::shared_ptr<const EncReliefData> data;
         std::stop_source stop;
         bool done{};
-        std::optional<std::uint64_t> resourceBlockedAt;
+        std::optional<ResourceBlock> resourceBlock;
     };
 
-    void rememberResourceBlock(std::optional<std::uint64_t>& blockedAt) {
-        const auto release = resources_->snapshot().releaseSequence;
-        blockedAt = release;
-        resourceBlockedAt_ = std::min(resourceBlockedAt_.value_or(release), release);
+    void rememberResourceBlock(std::optional<ResourceBlock>& block, std::size_t meshPeak = 0) {
+        const auto snapshot = resources_->snapshot();
+        block.emplace(snapshot, meshPeak);
+        checkedResourceRelease_ = std::min(checkedResourceRelease_.value_or(snapshot.releaseSequence),
+                                           snapshot.releaseSequence);
     }
 
-    bool retryBlockedResources(std::uint64_t release) {
+    bool retryBlockedResources(const ResourceSnapshot& snapshot) {
         // Optional relief can be refused before the global pressure threshold.
-        // Use released reservations to retry, including for unchanged views.
-        if (!resourceBlockedAt_ || release <= *resourceBlockedAt_) return false;
-        resourceBlockedAt_.reset();
-        const auto unblocked = [&](std::optional<std::uint64_t>& blockedAt) {
-            if (!blockedAt) return false;
-            if (release <= *blockedAt) {
-                resourceBlockedAt_ = std::min(resourceBlockedAt_.value_or(*blockedAt), *blockedAt);
+        // Retry when more memory is actually free. Another denied mesh may
+        // have changed the release sequence by unwinding its own work buffers.
+        if (!checkedResourceRelease_ || snapshot.releaseSequence <= *checkedResourceRelease_) return false;
+        checkedResourceRelease_.reset();
+        const ResourceBlock usage(snapshot);
+        const auto unblocked = [&](std::optional<ResourceBlock>& block) {
+            if (!block) return false;
+            if (!usage.hasMoreHeadroomThan(*block, snapshot.budget.sharedBytes)) {
+                checkedResourceRelease_ = snapshot.releaseSequence;
                 return false;
             }
-            blockedAt.reset();
+            block.reset();
             return true;
         };
         bool retry = false;
         for (const auto& cell : enc_) {
-            if (!unblocked(cell->resourceBlockedAt)) continue;
+            if (!unblocked(cell->resourceBlock)) continue;
             cell->done = false;
             retry = true;
         }
         for (const auto& tile : ordered_) {
-            if (!unblocked(tile->resourceBlockedAt)) continue;
+            if (!unblocked(tile->resourceBlock)) continue;
             tile->rejected.reset();
             retry |= tile->visible;
         }
@@ -1051,8 +1074,8 @@ private:
         for (const auto id : visible_) {
             auto& tile = *tiles_.at(id);
             const auto& input = inputs(tile);
-            update_->resourceLimited += tile.resourceBlockedAt || std::ranges::any_of(enc_, [&](const auto& part) {
-                return part->resourceBlockedAt && intersects(part->cell.bounds, id);
+            update_->resourceLimited += tile.resourceBlock || std::ranges::any_of(enc_, [&](const auto& part) {
+                return part->resourceBlock && intersects(part->cell.bounds, id);
             });
             if (!compatiblePreview(tile.prepared, input)) {
                 if (tile.mesh) {
@@ -1451,7 +1474,7 @@ private:
         }
         const std::lock_guard lock(mutex_);
         if (!cancelled_ && !token.stop_requested() && std::ranges::find(enc_, cell) != enc_.end()) {
-            if (limited) rememberResourceBlock(cell->resourceBlockedAt);
+            if (limited) rememberResourceBlock(cell->resourceBlock);
             if (data) {
                 cell->data = std::make_shared<const EncReliefData>(std::move(*data));
                 for (const auto& tile : ordered_) {
@@ -1542,6 +1565,7 @@ private:
             ReliefDatumSummary summary;
             std::string error;
             bool limited = false;
+            std::size_t residencyWorkingSet = 0;
             try {
                 if (!input.rasters.empty() || !input.enc.empty()) {
                     // Grid work includes warped raster buffers, normals and
@@ -1589,8 +1613,12 @@ private:
                     if (!result.indices.empty() || !result.shorelines.empty()) {
                         ResourceReservation charge;
                         if (resources_) {
-                            auto admitted = resources_->tryReserve(ResourceKind::relief, meshBytes(result));
-                            if (!admitted) throw ResourcePressure("Relief mesh residency");
+                            const auto bytes = meshBytes(result);
+                            auto admitted = resources_->tryReserve(ResourceKind::relief, bytes);
+                            if (!admitted) {
+                                residencyWorkingSet = bytes + rasterWork.bytes() + topologyWork.bytes();
+                                throw ResourcePressure("Relief mesh residency");
+                            }
                             charge = std::move(*admitted);
                         }
                         struct ManagedMesh {
@@ -1623,14 +1651,14 @@ private:
                 if (latest || (mesh && compatiblePreview(input, current) &&
                                (!tile.mesh || !compatiblePreview(tile.prepared, current)))) {
                     if (limited) {
-                        rememberResourceBlock(tile.resourceBlockedAt);
+                        rememberResourceBlock(tile.resourceBlock, residencyWorkingSet);
                         tile.rejected = std::move(input);
                     } else {
                         tile.datum = std::move(summary);
                         holdMesh(tile, std::move(mesh));
                         tile.prepared = std::move(input);
                         tile.rejected.reset();
-                        tile.resourceBlockedAt.reset();
+                        tile.resourceBlock.reset();
                     }
                     relief_profile::count(relief_profile::Counter::meshesPublished);
                     publish();
@@ -1667,7 +1695,7 @@ private:
     bool warnedMesh_{};
     std::size_t preparing_{};
     std::size_t waiting_{};
-    std::optional<std::uint64_t> resourceBlockedAt_;
+    std::optional<std::uint64_t> checkedResourceRelease_;
     std::optional<ViewRequest> lastRequest_;
     std::vector<ReliefTile> ids_, visible_;
     std::map<ReliefTile, std::shared_ptr<Tile>> tiles_;
