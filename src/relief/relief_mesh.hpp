@@ -9,6 +9,7 @@
 
 #include <filesystem>
 #include <limits>
+#include <limits>
 #include <optional>
 #include <span>
 #include <stop_token>
@@ -24,6 +25,9 @@ struct ReliefVertex {
     // Normal in east, north, up order.
     float nx, ny, nz;
     ReliefMaterial material{ReliefMaterial::inferred};
+    // Signed source elevation for continuous inferred land/water shading
+    // across a face. Chart masks supply explicit material independently.
+    float classificationElevation{std::numeric_limits<float>::quiet_NaN()};
 };
 
 // How a source's elevations reached a mesh's datum frame.
@@ -48,6 +52,13 @@ struct ReliefProvenance {
     bool operator==(const ReliefProvenance&) const = default;
 };
 
+struct ReliefBoundaryPin {
+    std::uint32_t index;
+    float shallowerLimit;
+    bool fixed; // A measured value, as distinct from a conservative depth limit.
+    bool nominalCoast; // Only the drawn surface was pinned.
+};
+
 struct ReliefMesh {
     Bounds bounds;
     Point origin;
@@ -66,6 +77,8 @@ struct ReliefMesh {
     std::string frame{};
     std::string model{};
     std::vector<ReliefProvenance> provenance{};
+    std::vector<ReliefBoundaryPin> boundaryPins{}; // Sorted by index, immutable after preparation.
+    std::vector<std::string> sharedEdgeModels{}; // Additional datum models used on a stitched boundary.
 };
 
 enum class ReliefRasterKind { regional, encDepth, landDem };
@@ -82,6 +95,8 @@ struct ReliefRaster {
     // Identifies this copy of the file (size and times), so a replaced
     // download with the same path is never mistaken for the old one.
     std::string identity{};
+    // Optional WKB with the exact support of a normalized ENC depth surface.
+    std::filesystem::path footprint{};
 
     bool operator==(const ReliefRaster&) const = default;
 };
@@ -131,11 +146,14 @@ struct ReliefSurfaceMask {
 // supplies inland heights, with the charted shoreline drawn at nominal zero.
 // Every source is first expressed in the frame's datum. Sources should
 // include two mesh intervals of padding around the tile.
+// Unavailable water is clipped from the mesh by datumMasks, using landWkb
+// for unavailable areas and waterWkb for authoritative coverage.
 ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<const ReliefRaster> rasters,
                              int gridIntervals, std::stop_token stop = {},
                              std::span<const ReliefControl> controls = {},
                              std::span<const ReliefContourSegment> shorelines = {},
-                             std::span<const ReliefSurfaceMask> surfaceMasks = {});
+                             std::span<const ReliefSurfaceMask> surfaceMasks = {},
+                             std::span<const ReliefSurfaceMask> datumMasks = {});
 
 // Relief meshes are stored by a key over all their inputs. A missing,
 // damaged or foreign file reads as nothing; writes are atomic.

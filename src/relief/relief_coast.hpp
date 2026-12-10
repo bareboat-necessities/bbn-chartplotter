@@ -18,10 +18,13 @@ struct CoastalFace {
 // Tile-local vector geometry. Earlier ENC masks take precedence in overlaps.
 class ReliefCoast {
 public:
-    ReliefCoast(Bounds tile, std::span<const ReliefSurfaceMask> masks, std::stop_token stop);
+    // Set shorelineDistances to false for a classification-only mask.
+    ReliefCoast(Bounds tile, std::span<const ReliefSurfaceMask> masks, std::stop_token stop,
+                bool shorelineDistances = true);
     ~ReliefCoast();
 
     bool empty() const;
+    bool hasLand() const;
     ReliefMaterial uniformMaterial() const;
     ReliefMaterial materialAt(Point local) const;
     // Marks grid squares touched by an explicit polygon ring, including holes.

@@ -219,7 +219,7 @@ private:
 
 class ReliefCoast::Impl {
 public:
-    Impl(Bounds tile, std::span<const ReliefSurfaceMask> masks, std::stop_token stop) {
+    Impl(Bounds tile, std::span<const ReliefSurfaceMask> masks, std::stop_token stop, bool shorelineDistances) {
         const auto origin = tile.center();
         const auto halfWidth = (tile.east - tile.west) * 0.5;
         const auto halfHeight = (tile.north - tile.south) * 0.5;
@@ -254,7 +254,7 @@ public:
         }
         land_ = prepare(polygonal(unionOf(std::move(land))));
         water_ = prepare(polygonal(unionOf(std::move(water))));
-        if (land_.geometry && water_.geometry) {
+        if (shorelineDistances && land_.geometry && water_.geometry) {
             const auto dryEdge = checked(GEOSBoundary_r(handle(), land_.geometry.get()), "find charted land boundary");
             const auto wetEdge = checked(GEOSBoundary_r(handle(), water_.geometry.get()), "find charted water boundary");
             auto coast = checked(GEOSIntersection_r(handle(), dryEdge.get(), wetEdge.get()), "find charted shoreline");
@@ -273,6 +273,7 @@ public:
     }
 
     bool empty() const { return !land_.geometry && !water_.geometry; }
+    bool hasLand() const { return static_cast<bool>(land_.geometry); }
     ReliefMaterial uniformMaterial() const { return uniform_; }
 
     ReliefMaterial materialAt(Point local) const {
@@ -610,13 +611,15 @@ private:
     ReliefMaterial uniform_{ReliefMaterial::inferred};
 };
 
-ReliefCoast::ReliefCoast(Bounds tile, std::span<const ReliefSurfaceMask> masks, std::stop_token stop) {
-    if (!masks.empty()) impl_ = std::make_unique<Impl>(tile, masks, stop);
+ReliefCoast::ReliefCoast(Bounds tile, std::span<const ReliefSurfaceMask> masks, std::stop_token stop,
+                         bool shorelineDistances) {
+    if (!masks.empty()) impl_ = std::make_unique<Impl>(tile, masks, stop, shorelineDistances);
 }
 
 ReliefCoast::~ReliefCoast() = default;
 
 bool ReliefCoast::empty() const { return !impl_ || impl_->empty(); }
+bool ReliefCoast::hasLand() const { return impl_ && impl_->hasLand(); }
 
 ReliefMaterial ReliefCoast::uniformMaterial() const {
     return impl_ ? impl_->uniformMaterial() : ReliefMaterial::inferred;

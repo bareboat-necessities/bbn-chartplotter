@@ -212,6 +212,23 @@ void testChartedMaterials(chart::Renderer& renderer) {
            "A charted drying area above zero should keep the shallow seabed color");
 }
 
+void testInferredCoastlineAfterNormalization(chart::Renderer& renderer) {
+    // The target frame puts the whole rectangle above zero. In the source
+    // frame both triangles cross zero through the middle of the rectangle.
+    auto translated = surface({-200, -160, 200, 160}, 8);
+    for (auto& vertex : translated->vertices) vertex.classificationElevation = vertex.x * 0.05F;
+    renderer.setRelief({translated});
+    const auto image = snapshot(renderer, {{0, 0}, 2, 0, 80});
+    const auto center = static_cast<int>(surfaceRow(image, width / 2));
+    for (int row : {center - 4, center + 4}) {
+        const auto water = pixel(image, width / 2 - 40, row);
+        const auto land = pixel(image, width / 2 + 40, row);
+        expect(water != pixel(image, 0, 0) && land != pixel(image, 0, 0) && water != land &&
+               ((water >> 16) & 0xffU) > (water & 0xffU) && (land & 0xffU) > ((land >> 16) & 0xffU),
+               "An inferred coastline must cross triangle interiors in the source elevation frame");
+    }
+}
+
 void testSteepShoreline(chart::Renderer& renderer) {
     const chart::Bounds bounds{-280, -180, 280, 180};
     const chart::View standardView{{0, 0}, 2, 0, 60};
@@ -730,6 +747,7 @@ int main(int argc, char** argv) {
         testDecluttering(renderer, fixture);
         testExaggeration(renderer);
         testChartedMaterials(renderer);
+        testInferredCoastlineAfterNormalization(renderer);
         testSteepShoreline(renderer);
         testPaletteSwitch(renderer);
         testWorldOverview(renderer);

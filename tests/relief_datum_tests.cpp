@@ -729,6 +729,74 @@ void testCacheIdentity() {
             "A source without a stable identity must not be cached");
 }
 
+void testCommonPhysicalFrame(const std::filesystem::path& cache) {
+    using chart::DatumArea;
+    constexpr DatumArea westArea{-1, -1, 0, 1}, eastArea{0, -1, 1, 1};
+    const std::array depths{mllw(), lowestAstronomicalTide()};
+    const std::array<std::string, 3> surfaces{"EGM2008", "S57:12", "S57:23"};
+    const auto model = datumModel({separationGrid("common", {-2, -2, 2, 2}, 3, 3, surfaces,
+        [](std::size_t source, double, double) { return std::array{0.0, -1.25, -0.25}[source]; })});
+    const auto westFrame = model.commonFrame(std::span(depths).first(1), westArea);
+    const auto eastFrame = model.commonFrame(std::span(depths).last(1), eastArea);
+    require(westFrame && westFrame == eastFrame && eastFrame == VerticalDatum::egm2008(),
+            "Adjacent chart datums did not choose a common physical frame when valid transformations exist");
+    const auto outside = model.commonFrame(depths, {3, -1, 4, 1});
+    require(!outside, "A datum transformation was extrapolated");
+    require(!model.commonFrame(std::array{mllw(), VerticalDatum::unknown("unverified")}, westArea),
+            "An unknown datum was treated as a candidate for a physical transform");
+
+    constexpr chart::Bounds westTile{-400, -200, 0, 200}, eastTile{0, -200, 400, 200};
+    const auto pathA = cache / "common-west.tif";
+    const auto pathB = cache / "common-east.tif";
+    writeElevationFixture(pathA, westTile, [](double, double) { return -2.0F; });
+    writeElevationFixture(pathB, eastTile, [](double, double) { return -3.0F; });
+    const std::array westRasters{raster(pathA, mllw(), Kind::encDepth)};
+    const std::array eastRasters{raster(pathB, lowestAstronomicalTide(), Kind::encDepth)};
+    const std::array input{
+        std::make_shared<const chart::ReliefMesh>(chart::prepareReliefMesh(westTile, {*westFrame, &model}, westRasters, 20)),
+        std::make_shared<const chart::ReliefMesh>(chart::prepareReliefMesh(eastTile, {*eastFrame, &model}, eastRasters, 40))};
+    const auto stitched = chart::stitchReliefMeshes(input);
+    require(stitched.tiles.size() == 2 && stitched.issues.empty(), "Transformable mixed-datum tiles did not stitch");
+    for (const auto& tile : stitched.tiles) {
+        require(near(physicalAt(*tile.mesh, {0, 0}), -3.25, 1e-5) &&
+                near(heightAt(*tile.mesh, {0, 0}), -3.25, 1e-5) &&
+                tile.mesh->provenance.front().status == chart::DatumStatus::transformed,
+                "The mixed-datum seam lost the signed transformation or its provenance");
+    }
+}
+
+void testWarpedRasterFootprints(const std::filesystem::path& cache) {
+    // The padded raster has samples outside its two-metre geometry, much
+    // narrower than this mesh's twenty-metre sampling interval.
+    const auto narrowRaster = cache / "narrow-chart.tif";
+    const auto defaultRaster = cache / "default-chart.tif";
+    const auto footprint = cache / "narrow-chart.wkb";
+    writeElevationFixture(narrowRaster, tile, [](double, double) { return -5.0F; });
+    writeElevationFixture(defaultRaster, tile, [](double, double) { return -9.0F; });
+    auto strip = polygon(std::array{chart::Point{-1, -200}, chart::Point{1, -200},
+                                    chart::Point{1, 200}, chart::Point{-1, 200}});
+    const auto hole = polygon(std::array{chart::Point{-0.5, 18}, chart::Point{0.5, 18},
+                                         chart::Point{0.5, 22}, chart::Point{-0.5, 22}});
+    require(strip.addRing(hole.getExteriorRing()) == OGRERR_NONE, "Cannot encode narrow chart support hole");
+    const auto wkb = encodePolygon(strip);
+    {
+        std::ofstream output(footprint, std::ios::binary);
+        output.write(reinterpret_cast<const char*>(wkb.data()), static_cast<std::streamsize>(wkb.size()));
+        require(static_cast<bool>(output), "Cannot save narrow chart support fixture");
+    }
+    const auto model = constantModel(lowestAstronomicalTide(), mllw(), 2.0);
+    auto narrow = raster(narrowRaster, lowestAstronomicalTide(), Kind::encDepth);
+    narrow.footprint = footprint;
+    const std::array sources{narrow, raster(defaultRaster, mllw(), Kind::encDepth)};
+    const auto mesh = chart::prepareReliefMesh(tile, {mllw(), &model}, sources, 20);
+    require(near(physicalAt(mesh, {0, 0}), -3, 0.001) && near(physicalAt(mesh, {0, -20}), -3, 0.001),
+            "A narrow raster did not supply its exact, transformed ENC values");
+    require(near(physicalAt(mesh, {0, 20}), -9, 0.001) && near(physicalAt(mesh, {-20, 0}), -9, 0.001) &&
+            near(physicalAt(mesh, {20, 0}), -9, 0.001) &&
+            mesh.provenance.front().status == chart::DatumStatus::transformed,
+            "A warped raster leaked across its datum polygon or its hole");
+}
+
 // --- On-demand VDatum -----------------------------------------------------------
 
 // A stand-in for NOAA VDatum. MLLW's zero rises northward and eastward and is
@@ -1543,7 +1611,7 @@ void testReliefResourceRecovery(const std::filesystem::path& cache) {
         require(!loader.requestViewport(currentView, viewport, chart::Activity::idle, true, enc),
                 "Releasing resources changed the stationary tile selection");
         const auto recovered = receive([](const auto& update) { return update.ready && update.resourceLimited == 0; });
-        const auto frame = encBlocked ? mllw() : VerticalDatum::egm2008();
+        const auto frame = VerticalDatum::egm2008();
         require(recovered.meshes.size() == (encBlocked ? 1 : 2) && std::ranges::all_of(recovered.meshes,
                     [&](const auto& mesh) { return mesh.second->frame == frame.id; }),
                 "Released reservations did not restore the expected relief datum frame");
@@ -1854,7 +1922,7 @@ int main(int argc, char** argv) {
         cache = temporary;
         const bool benchmark = argc == 2 && std::string_view(argv[1]) == "--progressive-benchmark";
         if (argc != 1 && !benchmark) throw std::invalid_argument("Usage: relief-datum-tests [--progressive-benchmark]");
-        const std::array<std::pair<const char*, std::function<void()>>, 24> tests{{
+        const std::array<std::pair<const char*, std::function<void()>>, 26> tests{{
             {"identity and sign", testIdentityAndSign},
             {"separation grids", testGridModel},
             {"offline local datum grids", [&] { testLocalDatumGrids(cache / "grids"); }},
@@ -1868,6 +1936,8 @@ int main(int argc, char** argv) {
             {"unknown datum, missing grid, outside model", [&] { testUnavailableDatums(cache); }},
             {"observation datums", [&] { testObservationDatums(cache); }},
             {"shared tile edges", [&] { testSharedEdges(cache); }},
+            {"canonical physical relief across chart datums", [&] { testCommonPhysicalFrame(cache); }},
+            {"warped raster respects exact datum support", [&] { testWarpedRasterFootprints(cache); }},
             {"order independence", [&] { testOrderIndependence(cache); }},
             {"cache identity", testCacheIdentity},
             {"3DEP catalogue responses", testUsgsCatalogue},

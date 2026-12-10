@@ -854,8 +854,13 @@ std::optional<EncReliefData> probeCache(const fs::path& bundle, std::string_view
         if (!header->hasDepth) return std::nullopt;
         for (std::size_t i = 0; i < datums->depthSurfaces.size(); ++i) {
             const auto path = bundle / ("depth-" + std::to_string(i) + ".tif");
-            if (!fs::is_regular_file(path, error)) return std::nullopt;
-            data.rasters.push_back(depthRaster(path, datums->depthSurfaces[i], datums->edition, cell));
+            const auto support = harbor::chartedWaterFootprint(path);
+            const auto size = fs::file_size(support, error);
+            if (error || size == 0 || size > maxPolygonBytes || !fs::is_regular_file(path, error)) return std::nullopt;
+            auto raster = depthRaster(path, datums->depthSurfaces[i], datums->edition, cell);
+            raster.footprint = support;
+            raster.identity += ':' + std::to_string(size);
+            data.rasters.push_back(std::move(raster));
         }
     } else if (header->hasDepth) {
         const auto path = bundle / "depth.tif";
@@ -1045,7 +1050,7 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     const std::array edges{partition.west, partition.south, partition.east, partition.north};
     selector.add(edges.data(), sizeof(edges));
     const auto key = version.fingerprint + '-' + std::to_string(selector.value());
-    const auto cache = cacheDirectory / "relief-enc-v11";
+    const auto cache = cacheDirectory / "relief-enc-v12";
     const auto target = cache / key;
     const auto open = [&]() -> std::optional<EncReliefData> {
         auto cached = probeCache(target, cell);

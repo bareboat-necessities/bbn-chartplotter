@@ -36,6 +36,7 @@ enum class Stage : std::uint8_t {
     meshShorelines, // Pinning shorelines that are not polygon edges.
     meshFinish,     // Triangulation, normals and presentation.
     meshCacheWrite,
+    meshStitch,      // Reconciling shared edges, off the render thread.
     viewportUpdate, // ReliefLoader::requestViewport on the interaction thread.
     datumFetch,     // Waiting for NOAA VDatum to answer a tile's missing nodes.
     count

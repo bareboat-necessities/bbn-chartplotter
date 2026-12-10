@@ -11,6 +11,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -183,6 +184,10 @@ public:
     // corners, without extrapolation or continuing a tidal surface.
     [[nodiscard]] bool covers(const VerticalDatum& from, const VerticalDatum& to, double west, double south,
                               double east, double north) const;
+    // A stable physical frame every supplied datum can reach over the full
+    // area. Prefer global and regional geodetic references before chart datums.
+    [[nodiscard]] std::optional<VerticalDatum> commonFrame(std::span<const VerticalDatum> sources,
+                                                            DatumArea area) const;
     [[nodiscard]] VerticalDatumModel subset(double west, double south, double east, double north) const;
     [[nodiscard]] VerticalDatumModel withFallback(const VerticalDatumModel& fallback) const;
     // Names every grid with a digest of its contents. Caches built with one
