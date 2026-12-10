@@ -109,6 +109,7 @@ public:
     // exchange sets. Fingerprints identify complete source versions.
     [[nodiscard]] bool contains(std::string_view source, std::string_view member,
                                 std::string_view fingerprint) const;
+    [[nodiscard]] bool containsManaged(const DatasetVersionRef& version) const;
     void replace(std::string_view source, std::string_view member, std::string_view fingerprint,
                  const ChartDataset& dataset, std::stop_token stop = {});
     void removeOlderMembers(std::string_view source, std::string_view fingerprint);
@@ -117,8 +118,9 @@ public:
     void bindInventory(const std::filesystem::path& inventory);
     void stage(const DatasetVersionRef& version, const ChartDataset& dataset, std::stop_token stop = {});
     // Called by the cache collector holding the exclusive bundle lease and
-    // the inventory snapshot lock. Active and rollback rows are preserved.
-    void collectRetired(std::string_view fingerprint);
+    // the inventory snapshot lock. Returns true when no managed rows still
+    // need the collection ledger, including any retained legacy fallbacks.
+    bool collectRetired(std::string_view fingerprint);
 
     [[nodiscard]] std::vector<FeatureSearchResult> search(const FeatureSearch& query) const;
     [[nodiscard]] std::optional<StoredFeature> feature(std::string_view source, std::string_view member,

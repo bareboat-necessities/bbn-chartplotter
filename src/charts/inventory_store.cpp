@@ -138,11 +138,19 @@ sqlite3_int64 writeRevision(sqlite3* database, const InventoryRevision& revision
     if (revision.identity.empty() || revision.cell.fingerprint.empty() || revision.cell.cell.empty()) {
         throw std::invalid_argument("Chart inventory revision is missing its identity, cell name or fingerprint");
     }
+    const auto id = [&] {
+        // Rollback and retirement can delete the largest revision row. Keep
+        // the publication token monotonic independently of retained revisions.
+        const Statement next(database, "UPDATE publication_sequence SET last_id=last_id+1 "
+            "WHERE singleton=1 AND last_id<9223372036854775807 RETURNING last_id");
+        if (!next.step()) throw std::runtime_error("Chart publication sequence exhausted");
+        return next.integer(0);
+    }();
     const Statement row(database,
         "INSERT INTO revision(identity,provider,source,member,cell,edition,update_no,fingerprint,scale,band,"
         "archive_index,producer,issue_date,detail,provider_version,status,quality,standard,horizontal,sounding,"
-        "elevation,sounding_units,elevation_units,source_bytes,generation_manifest) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+        "elevation,sounding_units,elevation_units,source_bytes,generation_manifest,id) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
     const auto& cell = revision.cell;
     row.bind(1, revision.identity);
     row.bind(2, static_cast<sqlite3_int64>(cell.provider));
@@ -169,8 +177,8 @@ sqlite3_int64 writeRevision(sqlite3* database, const InventoryRevision& revision
     row.bind(23, revision.elevationUnits);
     row.bind(24, static_cast<sqlite3_int64>(revision.sourceBytes));
     row.bind(25, revision.generationManifest.generic_string());
+    row.bind(26, id);
     row.step();
-    const auto id = sqlite3_last_insert_rowid(database);
     const auto writePart = [&](Bounds bounds, std::span<const std::uint8_t> wkb, bool exclusion) {
         if (!validCoverage(bounds) || wkb.size() > (32U << 20)) {
             throw std::invalid_argument("Invalid chart inventory coverage geometry");
@@ -225,7 +233,7 @@ struct InventoryStore::Impl {
             const Statement read(handle, "PRAGMA user_version");
             return read.step() ? read.integer(0) : 0;
         }();
-        if (version < 0 || version > 2) throw std::runtime_error("Unsupported chart inventory version");
+        if (version < 0 || version > 3) throw std::runtime_error("Unsupported chart inventory version");
         execute(handle, R"sql(
             CREATE TABLE IF NOT EXISTS revision(
                 id INTEGER PRIMARY KEY, identity TEXT NOT NULL, provider INTEGER NOT NULL, source TEXT NOT NULL,
@@ -258,7 +266,12 @@ struct InventoryStore::Impl {
         execute(handle, R"sql(
             CREATE INDEX IF NOT EXISTS revision_source_version ON revision(source,member,fingerprint);
             CREATE INDEX IF NOT EXISTS revision_fingerprint ON revision(fingerprint);
-            PRAGMA user_version=2;
+        )sql");
+        if (version < 3) execute(handle, R"sql(
+            CREATE TABLE publication_sequence (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1), last_id INTEGER NOT NULL);
+            INSERT INTO publication_sequence SELECT 1,coalesce(max(id),0) FROM revision;
+            PRAGMA user_version=3;
         )sql");
         schema.commit();
     }
@@ -383,6 +396,50 @@ bool InventoryStore::activateGeneration(const InventoryRevision& revision, std::
     checkStop(stop);
     if (exists && current.text(1) == revision.cell.fingerprint && !current.text(2).empty()) return true;
     setHead(database, "installed", revision);
+    checkStop(stop);
+    update.commit();
+    return true;
+}
+
+bool InventoryStore::reconcileLocalArchive(const std::filesystem::path& source, std::string_view fingerprint,
+                                            const std::unordered_set<std::string_view>& members, std::stop_token stop) {
+    if (members.empty() || fingerprint.empty()) throw std::invalid_argument("Missing validated ENC archive members");
+    const std::scoped_lock lock(impl_->mutex);
+    auto* database = impl_->database.get();
+    Transaction update(database);
+    std::vector<std::string> removed;
+    std::size_t validated{};
+    {
+        const Statement rows(database, "SELECT h.identity,r.member,r.fingerprint,r.generation_manifest "
+            "FROM head h JOIN revision r ON r.id=h.active "
+            "WHERE h.collection='installed' AND r.provider=? AND r.source=? AND r.archive_index>=0");
+        rows.bind(1, static_cast<sqlite3_int64>(ChartProvider::local));
+        rows.bind(2, source.generic_string());
+        while (rows.step()) {
+            checkStop(stop);
+            if (!members.contains(rows.text(1))) {
+                removed.push_back(rows.text(0));
+                continue;
+            }
+            if (rows.text(2) != fingerprint || rows.text(3).empty()) return false;
+            ++validated;
+        }
+    }
+    if (validated != members.size()) return false;
+    for (const auto& identity : removed) {
+        checkStop(stop);
+        const Statement retire(database, "DELETE FROM head WHERE collection='installed' AND identity=?");
+        retire.bind(1, identity);
+        retire.step();
+    }
+    // Also records that pre-generation rows from this archive no longer
+    // constitute a fallback for members with no installed head.
+    const Statement stamp(database, "INSERT INTO catalogue VALUES(?,?) "
+        "ON CONFLICT(collection) DO UPDATE SET fingerprint=excluded.fingerprint WHERE fingerprint<>excluded.fingerprint");
+    stamp.bind(1, "local-archive:" + source.generic_string());
+    stamp.bind(2, fingerprint);
+    stamp.step();
+    if (!removed.empty()) removeUnreferenced(database);
     checkStop(stop);
     update.commit();
     return true;

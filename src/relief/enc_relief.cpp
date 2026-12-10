@@ -48,7 +48,7 @@ constexpr std::uint32_t maxContourSegments = 250'000;
 constexpr std::uint32_t maxPolygonBytes = 8U << 20;
 constexpr float noData = -32768.0F;
 constexpr std::array cacheMagic{'E', 'N', 'C', 'R', 'E', 'L', '8', '\0'};
-constexpr auto cacheDirectoryName = "relief-enc-v7";
+constexpr auto cacheDirectoryName = "relief-enc-v8";
 constexpr std::size_t maxDatums = 64;
 
 class EncStaging {
@@ -720,7 +720,10 @@ EncReliefObservations readObservations(const fs::path& file, const ResourceManag
     }
     ResourceReservation decoded;
     if (resources) {
-        auto charge = resources->tryReserve(ResourceKind::decompression, size * 2);
+        const auto resident = std::uint64_t{header->controls} * sizeof(ReliefControl) +
+            std::uint64_t{header->shorelines} * sizeof(ReliefContourSegment) +
+            header->coverageBytes + header->landBytes + header->waterBytes;
+        auto charge = resources->tryReserve(ResourceKind::decompression, size + resident);
         if (!charge) throw ResourcePressure("Decoded ENC relief observations");
         decoded = std::move(*charge);
     }
@@ -963,7 +966,8 @@ const EncReliefObservations& EncReliefData::observations() const {
 }
 
 std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, std::string_view cell,
-                                              const EncSource& source, std::stop_token stop) {
+                                              const EncSource& source, std::stop_token stop,
+                                              std::shared_ptr<ResourceManager> resources) {
     if (source.path.empty() || stop.stop_requested()) return std::nullopt;
     const auto files = encSourceFiles(source);
     if (files.empty()) return std::nullopt;
@@ -987,9 +991,17 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
         relief_profile::count(relief_profile::Counter::encCacheHits);
         cached->cacheKey = key;
         cached->name = std::string(cell);
+        cached->manageResources(std::move(resources));
         return cached;
     }
     if (stop.stop_requested()) return std::nullopt;
+    ResourceReservation work;
+    if (resources) {
+        auto charge = resources->tryReserve(ResourceKind::preparation,
+            (4U << 20) + std::min<std::uintmax_t>(total, 128ULL << 20) * 8);
+        if (!charge) throw ResourcePressure("ENC relief ingestion");
+        work = std::move(*charge);
+    }
     const relief_profile::Scope timer(relief_profile::Stage::encPrepare);
     registerGdalDrivers();
 
@@ -998,7 +1010,8 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     auto reading = std::make_optional<relief_profile::Scope>(relief_profile::Stage::encRead);
     const auto base = prepareSource(temporary.path(), cell, source, files, source.path.extension() == ".000", stop);
     if (base.empty() || stop.stop_requested()) return std::nullopt;
-    auto dataset = openCell(base);
+    auto driverSource = base;
+    auto dataset = openCell(driverSource);
     const auto hasExpectedUpdate = [&] {
         if (!dataset || !source.expectedUpdate) return static_cast<bool>(dataset);
         auto* header = dataset->GetLayerByName("DSID");
@@ -1011,7 +1024,10 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     };
     if (!hasExpectedUpdate() && source.expectedUpdate) {
         const auto driver = stageReissuedEncForDriver(base, temporary.path() / "driver", stop);
-        if (!driver.empty()) dataset = openCell(driver);
+        if (!driver.empty()) {
+            driverSource = driver;
+            dataset = openCell(driverSource);
+        }
         if (!hasExpectedUpdate()) return std::nullopt;
     }
     if (!dataset) return std::nullopt;
@@ -1043,7 +1059,7 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
         const relief_profile::Scope depthGrid(relief_profile::Stage::encDepthGrid);
         std::optional<harbor::Mesh> mesh;
         try {
-            mesh.emplace(harbor::buildChartedWater(base, *step, stop));
+            mesh.emplace(harbor::buildChartedWater(driverSource, *step, stop));
         } catch (const std::runtime_error&) {
             // Some cells encode observations but no complete water areas.
             // Their exact ENC controls still complement regional relief.
@@ -1066,6 +1082,7 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
         if (auto cached = probeCache(target, cell)) {
             cached->cacheKey = key;
             cached->name = std::string(cell);
+            cached->manageResources(std::move(resources));
             return cached;
         }
         if (stop.stop_requested()) return std::nullopt;
@@ -1080,14 +1097,16 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     if (hasDepth) data.rasters.push_back(depthRaster(target / "depth.tif", data.datums, cell));
     data.cacheKey = key;
     data.name = std::string(cell);
+    data.manageResources(std::move(resources));
     return data;
 }
 
 std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, std::string_view cell,
-                                              std::stop_token stop) {
+                                              std::stop_token stop, std::shared_ptr<ResourceManager> resources) {
     if (stop.stop_requested()) return std::nullopt;
     const auto id = normalizeNoaaCell(cell);
-    return prepareEncRelief(cacheDirectory, id, {cacheDirectory / "noaa" / (id + ".zip"), {}, {}}, stop);
+    return prepareEncRelief(cacheDirectory, id, {cacheDirectory / "noaa" / (id + ".zip"), {}, {}},
+                            stop, std::move(resources));
 }
 
 } // namespace chart
