@@ -1474,8 +1474,9 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
         (sources.offline || !refreshFailure.empty())) {
         return loadPublished(compiler, *installed, stop, sources.meshRequest, warmOnly);
     }
+    std::optional<CacheLock> packageLock;
     try {
-        const CacheLock packageLock(saved.string() + ".lock", stop, LOCK_SH);
+        packageLock.emplace(saved.string() + ".lock", stop, LOCK_SH);
         const auto key = fingerprint({saved}, stop, {}, compiler.cacheDirectory());
         if (installed && !installed->generationManifest.empty() && installed->cell.fingerprint == key &&
             (cell.edition.empty() || (installed->cell.edition == cell.edition && installed->cell.update == cell.update))) {
@@ -1505,6 +1506,8 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
     } catch (const std::exception& failure) {
         if (stop.stop_requested()) throw;
         refreshFailure = failure.what();
+        if (packageLock && !sources.offline) noteRefresh(saved, refreshFailure);
+        packageLock.reset();
         observeLifecycle(compiler.inventory(), {"installed", cell.id(), {}},
                          {SourceFreshness::failed, {}, refreshFailure});
         if (!installed || installed->generationManifest.empty()) throw;
@@ -1981,17 +1984,21 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
 
     if (sources.area && sources.providerCatalogue) {
         attempt([&] {
-            std::vector<ChartInventoryCell> advertised;
-            advertised.reserve(sources.providerCatalogue->size());
-            for (const auto& [id, cell] : *sources.providerCatalogue) {
-                advertised.push_back(cell.inventoryCell(sources.cacheDirectory));
-            }
             auto viewport = sources.areaView.value_or(ChartViewport{*sources.area, 6});
             viewport.area = *sources.area;
-            if (viewport.maxUsageBand <= 1 || viewport.area.north - viewport.area.south > 20) return;
-            ChartViewSelection selection;
+            const bool overview = viewport.maxUsageBand <= 1 || viewport.area.north - viewport.area.south > 20;
             const bool includeNoaa = sources.enableNoaa && (!sources.offline ||
                 fs::is_regular_file(sources.cacheDirectory / "noaa" / "catalog-v1.txt"));
+            if (overview && !includeNoaa) return;
+
+            std::vector<ChartInventoryCell> advertised;
+            if (!overview) {
+                advertised.reserve(sources.providerCatalogue->size());
+                for (const auto& [id, cell] : *sources.providerCatalogue) {
+                    advertised.push_back(cell.inventoryCell(sources.cacheDirectory));
+                }
+            }
+            ChartViewSelection selection;
             try {
                 const auto select = [&](bool refresh) {
                     return chartCellsForViewportAndNearby(viewport, advertised, sources.cacheDirectory, includeNoaa,

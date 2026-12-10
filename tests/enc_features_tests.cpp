@@ -521,6 +521,36 @@ void testViewportSafety(chart::ChartSources sources, const std::filesystem::path
     }
 }
 
+void testMixedProviderOverview(const std::filesystem::path& base, chart::WorkerPool& workers) {
+    const ScratchDirectory cache("mixed-provider-overview");
+    const auto noaa = cache.path / "noaa";
+    std::filesystem::create_directories(noaa);
+    std::ofstream(noaa / "catalog-v1.txt") << "NOAA-ENC-COVERAGE-1 1\nUS1TEST1 -1 -1 1 1\n";
+    {
+        auto* archive = CPLCreateZip((noaa / "US1TEST1.zip").c_str(), nullptr);
+        require(archive != nullptr, "Cannot create an overview ZIP fixture");
+        std::ifstream input(base, std::ios::binary);
+        const std::string bytes{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+        const bool written = !bytes.empty() &&
+            CPLCreateFileInZip(archive, "US1TEST1.000", nullptr) == CE_None &&
+            CPLWriteFileInZip(archive, bytes.data(), static_cast<int>(bytes.size())) == CE_None &&
+            CPLCloseFileInZip(archive) == CE_None;
+        require(CPLCloseZip(archive) == CE_None && written, "Cannot write the overview chart fixture");
+    }
+
+    chart::ChartSources sources;
+    sources.cacheDirectory = cache.path;
+    sources.area = chart::ChartArea{-10, -15, 10, 15};
+    sources.areaView = chart::ChartViewport{*sources.area, 1};
+    sources.providers = {chart::ChartProvider::usace};
+    sources.providerCatalogue = std::make_shared<chart::ProviderCatalogue>();
+    sources.offline = true;
+    std::vector<std::string> cells;
+    chart::streamCharts(sources, [&](chart::Chart entry) { cells.emplace_back(entry.id()); }, {}, {}, &workers);
+    require(cells == std::vector<std::string>{"US1TEST1"},
+            "Suppressing inland charts on an overview must preserve cached NOAA selection");
+}
+
 void testGeometryScale(bool safetyBenchmark = false) {
     struct TempCell {
         const std::filesystem::path path = std::string(CPLGenerateTempFilename("feature-scale")) + ".000";
@@ -688,6 +718,7 @@ void testGeometryScale(bool safetyBenchmark = false) {
     sources.localInputs.push_back(cell.path);
     sources.offline = true;
     chart::WorkerPool workers(1);
+    testMixedProviderOverview(cell.path, workers);
     std::size_t charts{};
     chart::streamCharts(sources, [&](chart::Chart) { ++charts; }, {}, {}, &workers);
     require(charts == 1, "A symlinked cache root prevented chart publication");
