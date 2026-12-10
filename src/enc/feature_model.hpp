@@ -18,6 +18,16 @@ namespace chart {
 enum class EncStandard { s57, s101 };
 enum class RecordKind { feature, information, spatial };
 
+// A verified source generation. An exchange-set member uses its path within
+// the archive. Provider identifiers and cell names live in the inventory and metadata.
+struct DatasetVersionRef {
+    std::string source;
+    std::string member;
+    std::string fingerprint;
+
+    bool operator==(const DatasetVersionRef&) const = default;
+};
+
 using AttributeValue = std::variant<std::monostate, std::int64_t, double, bool, std::string,
                                     std::vector<std::int64_t>, std::vector<double>, std::vector<std::string>>;
 
