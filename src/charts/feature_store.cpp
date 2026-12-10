@@ -728,7 +728,7 @@ private:
     Statement links_;
 };
 
-std::unique_ptr<OGRGeometry> readGeometry(const Bytes& geometry) {
+std::unique_ptr<OGRGeometry> readGeometry(std::span<const std::uint8_t> geometry) {
     if (geometry.empty()) return {};
     OGRGeometry* raw{};
     const auto error = OGRGeometryFactory::createFromWkb(geometry.data(), nullptr, &raw, geometry.size(), wkbVariantIso);
@@ -770,7 +770,7 @@ public:
         wrapOptions_.SetNameValue("WRAPDATELINE", "YES");
     }
 
-    bool intersects(const Bytes& geometry) {
+    bool intersects(std::span<const std::uint8_t> geometry) {
         auto candidate = readGeometry(geometry);
         if (!candidate || candidate->IsEmpty()) return false;
         if (candidate->hasCurveGeometry()) {
@@ -1342,6 +1342,81 @@ std::optional<ChartDataset> FeatureStore::subset(const DatasetVersionRef& versio
     result.features.reserve(records.size());
     for (auto& [ordinal, record] : records) result.features.push_back(std::move(record));
     return result;
+}
+
+bool FeatureStore::visitVersionSpatialRecords(const DatasetVersionRef& version, FeatureQueryExtent extent,
+    std::span<const std::string_view> types,
+    const std::function<void(std::size_t, const ChartFeature&)>& visitor, std::stop_token stop) const {
+    if (!validExtent(extent)) throw std::invalid_argument("Invalid feature search extent");
+    checkStop(stop);
+    const std::lock_guard lock(impl_->mutex);
+    auto* db = impl_->database.get();
+    struct ResetProgress {
+        sqlite3* db;
+        ~ResetProgress() { sqlite3_progress_handler(db, 0, nullptr, nullptr); }
+    } progress{db};
+    sqlite3_progress_handler(db, 512, [](void* data) -> int {
+        return static_cast<const std::stop_token*>(data)->stop_requested();
+    }, &stop);
+
+    const DatasetSnapshot snapshot(db, impl_->supportsModel(), version.source, version.member, version.fingerprint);
+    const auto count = snapshot.recordCount();
+    if (!count) return false;
+
+    // Keep the ordered result to identifiers so SQLite never sorts feature blobs.
+    std::string classes;
+    if (!types.empty()) {
+        std::string parameters;
+        for (std::size_t i = 0; i < types.size(); ++i) {
+            if (i != 0) parameters += ',';
+            parameters += '?' + std::to_string(i + 8);
+        }
+        classes = " AND (f.type IN (" + parameters + ") OR f.source_type IN (" + parameters + "))";
+    }
+    const FeatureSearch query{{}, {}, extent};
+    const Statement candidates(db, "SELECT r.ordinal, f.id" + matching(query,
+        " JOIN dataset_record r ON r.feature_id = f.id", false, true) +
+        " AND d.id = ?7" + classes + " ORDER BY r.ordinal");
+    const Statement sizes(db, R"sql(
+        SELECT length(f.geometry), length(r.payload), (SELECT coalesce(sum(192 + length(l.target_layer) +
+            length(l.target_id) + length(l.association) + length(l.role)), 0) FROM dataset_link l
+            WHERE l.dataset_id = r.dataset_id AND l.record_ordinal = r.ordinal)
+        FROM feature f JOIN dataset_record r ON r.feature_id = f.id WHERE f.id = ?1
+    )sql");
+    const Statement geometry(db, "SELECT geometry FROM feature WHERE id = ?1");
+    bindQuery(candidates, query);
+    candidates.bind(7, snapshot.id());
+    for (std::size_t i = 0; i < types.size(); ++i) candidates.bind(static_cast<int>(i + 8), types[i]);
+    const RecordLookup lookup(db, snapshot.id());
+    GeometryExtent shape(extent);
+    while (candidates.row()) {
+        checkStop(stop);
+        const auto ordinal = candidates.integer(0);
+        const auto id = candidates.integer(1);
+        if (ordinal < 0 || static_cast<std::size_t>(ordinal) >= *count) invalidModel();
+        ResourceReservation recordCharge;
+        if (impl_->resources) {
+            sizes.bind(1, id);
+            if (!sizes.row()) invalidModel();
+            // Includes decoded geometry for the exact predicate and space for the
+            // decoded model and link identifiers retained during the callback.
+            const auto bytes = 4096 + 8 * (sizes.integer(0) + sizes.integer(1)) + sizes.integer(2);
+            sizes.reset();
+            if (bytes < 0 || static_cast<std::uint64_t>(bytes) > std::numeric_limits<std::size_t>::max()) {
+                invalidModel();
+            }
+            auto charge = impl_->resources->tryReserve(ResourceKind::query, static_cast<std::size_t>(bytes));
+            if (!charge) throw ResourcePressure("Chart spatial record working memory");
+            recordCharge = std::move(*charge);
+        }
+        geometry.bind(1, id);
+        if (!geometry.row()) invalidModel();
+        const bool matches = shape.intersects(geometry.bytes(0));
+        geometry.reset();
+        if (matches) visitor(static_cast<std::size_t>(ordinal), lookup.record(ordinal));
+    }
+    checkStop(stop);
+    return true;
 }
 
 std::vector<NearbyFeature> FeatureStore::nearby(double lon, double lat, double radiusNm,

@@ -188,6 +188,14 @@ public:
     // within this dataset, preserving source order and unresolved links.
     [[nodiscard]] std::optional<ChartDataset> subset(const DatasetVersionRef& version, FeatureQueryExtent extent,
                                                      std::size_t limit = 50, std::stop_token stop = {}) const;
+    // Stream the direct intersections of one immutable generation in source order.
+    // Empty types selects every feature class. It matches either normalized or
+    // source classes. Records and their outgoing link identifiers are borrowed
+    // during the visitor call. Hold the generation lease and do not reenter
+    // this connection during the scan. Returns false if no complete model exists.
+    bool visitVersionSpatialRecords(const DatasetVersionRef& version, FeatureQueryExtent extent,
+        std::span<const std::string_view> types,
+        const std::function<void(std::size_t, const ChartFeature&)>& visitor, std::stop_token stop = {}) const;
     // Sorts by distance to chart geometry in a local azimuthal equidistant
     // projection. The radius is nautical miles and input is WGS 84 degrees.
     [[nodiscard]] std::vector<NearbyFeature> nearby(double lon, double lat, double radiusNm,

@@ -76,6 +76,10 @@ target_link_libraries(chart-geodesics PRIVATE PkgConfig::CHART_DATA)
 add_library(chart-feature-attributes STATIC src/enc/feature_attributes.cpp)
 target_include_directories(chart-feature-attributes PUBLIC src)
 
+add_library(chart-spatial-partition STATIC src/charts/spatial_partition.cpp)
+target_include_directories(chart-spatial-partition PUBLIC src)
+target_link_libraries(chart-spatial-partition PRIVATE chart-scheduler PkgConfig::CHART_DATA)
+
 add_library(chart-data STATIC
     ${PORTRAYAL_SOURCES}
     ${TERRAIN_SOURCES}
@@ -94,13 +98,13 @@ add_library(chart-data STATIC
     src/relief/relief_mesh.cpp src/relief/relief_profile.cpp src/relief/vdatum.cpp
     src/relief/vertical_datum.cpp)
 target_include_directories(chart-data PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(chart-data PRIVATE chart-scheduler chart-geodesics chart-feature-attributes PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto SQLite::SQLite3
+target_link_libraries(chart-data PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto SQLite::SQLite3
     Threads::Threads)
 
 if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
-    add_library(chart-feature-store STATIC src/charts/feature_store.cpp src/charts/navigation_queries.cpp)
+    add_library(chart-feature-store STATIC src/charts/feature_store.cpp src/charts/navigation_queries.cpp src/charts/spatial_metadata.cpp)
     target_include_directories(chart-feature-store PUBLIC src)
-    target_link_libraries(chart-feature-store PRIVATE chart-scheduler chart-geodesics chart-feature-attributes Threads::Threads SQLite::SQLite3 PkgConfig::CHART_DATA)
+    target_link_libraries(chart-feature-store PRIVATE chart-spatial-partition chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition Threads::Threads SQLite::SQLite3 PkgConfig::CHART_DATA)
     target_link_libraries(chart-data PRIVATE chart-feature-store)
     target_compile_definitions(chart-data PRIVATE BBN_HAS_FEATURE_DATABASE)
     add_executable(chart-query src/app/chart_query.cpp)
@@ -174,6 +178,11 @@ set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "mesa-vulkan-drivers")
 include(CPack)
 
 if(BUILD_TESTING)
+    add_executable(spatial-partition-tests tests/spatial_partition_tests.cpp)
+    target_link_libraries(spatial-partition-tests PRIVATE chart-spatial-partition PkgConfig::CHART_DATA)
+    add_test(NAME spatial-partition-tests COMMAND spatial-partition-tests)
+    set_tests_properties(spatial-partition-tests PROPERTIES TIMEOUT 5)
+
     if(TARGET chart-feature-store)
         add_executable(feature-store-tests tests/feature_store_tests.cpp)
         target_link_libraries(feature-store-tests PRIVATE chart-data chart-feature-store PkgConfig::CHART_DATA SQLite::SQLite3)
@@ -182,6 +191,10 @@ if(BUILD_TESTING)
         target_link_libraries(navigation-query-tests PRIVATE chart-feature-store PkgConfig::CHART_DATA)
         add_test(NAME navigation-query-tests COMMAND navigation-query-tests)
         set_tests_properties(navigation-query-tests PROPERTIES TIMEOUT 10)
+        add_executable(spatial-metadata-tests tests/spatial_metadata_tests.cpp)
+        target_link_libraries(spatial-metadata-tests PRIVATE chart-feature-store PkgConfig::CHART_DATA)
+        add_test(NAME spatial-metadata-tests COMMAND spatial-metadata-tests)
+        set_tests_properties(spatial-metadata-tests PROPERTIES TIMEOUT 10)
 
     endif()
     add_executable(chart-tests tests/chart_tests.cpp)

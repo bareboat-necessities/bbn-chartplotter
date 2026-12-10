@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include "charts/feature_store.hpp"
+#include "charts/spatial_metadata.hpp"
 #include "core/coordinates.hpp"
 #include "scheduler/resource_manager.hpp"
 
@@ -60,6 +60,14 @@ struct ChartedValue {
     std::string sourceAttribute;
     bool datumIsDatasetDefault{};
     bool uncertain{};
+    // Individual sounding metadata at its exact encoded coordinate.
+    std::optional<SpatialMetadata> metadata;
+};
+
+struct NavigationMetadataRegion {
+    // ISO WKB of the applicable part of the query/feature intersection.
+    std::vector<std::uint8_t> geometry;
+    SpatialMetadata metadata;
 };
 
 struct NavigationMatch {
@@ -72,6 +80,7 @@ struct NavigationMatch {
     std::optional<GeoPoint> nearestPoint;
     std::optional<double> distanceMetres;
     ResourceReservation reservation;
+    std::vector<NavigationMetadataRegion> metadataRegions;
 };
 
 struct NavigationQueryResult {

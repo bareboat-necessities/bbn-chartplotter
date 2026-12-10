@@ -114,6 +114,44 @@ const NavigationMatch& match(const NavigationQueryResult& result, std::string_vi
     return *item;
 }
 
+void testRouteMetadata(FeatureStore& writer, const FeatureStore& store) {
+    ChartDataset cell;
+    cell.metadata.depthDatum = "12";
+    cell.metadata.depthUnits = "m";
+    cell.features.push_back(coverage("route-coverage", rectangle(-4, 50, -3.98, 50.02)));
+
+    auto depth = feature("cross-datum-depth", "DepthArea", "DEPARE", rectangle(-4, 50, -3.98, 50.02));
+    depth.sourceAttributes = {{"DRVAL1", 2.0}, {"DRVAL2", 5.0}, {"VERDAT", std::int64_t{3}}};
+    cell.features.push_back(std::move(depth));
+    auto patch = feature("narrow-lat", "SoundingDatum", "M_SDAT", rectangle(-3.99201, 50, -3.992, 50.02));
+    patch.sourceAttributes = {{"VERDAT", std::int64_t{23}}};
+    cell.features.push_back(std::move(patch));
+    auto quality = feature("route-quality", "QualityOfBathymetricData", "M_QUAL",
+        rectangle(-4, 50, -3.98, 50.02));
+    quality.sourceAttributes = {{"CATZOC", std::int64_t{3}}};
+    cell.features.push_back(std::move(quality));
+    writer.replace("datum-route", "datum-route.000", "dr-1-0", cell);
+
+    NavigationQuery query;
+    query.kind = NavigationQueryKind::corridor;
+    query.points = {{-3.999, 50.01}, {-3.981, 50.01}};
+    query.radiusMetres = 10;
+    query.featureClass = "DepthArea";
+    const auto result = queryNavigation(store, query);
+    const auto& crossed = match(result, "cross-datum-depth");
+    require(crossed.chartedValues.front().value == 2 && crossed.chartedValues.front().datum.empty(),
+        "A route observation crossing two datum areas claimed one datum or altered the encoded depth");
+    const auto hasDatum = [&](std::string_view expected) {
+        return std::ranges::any_of(crossed.metadataRegions, [&](const auto& portion) {
+            const auto* datum = portion.metadata.value(MetadataCategory::soundingDatum);
+            const auto* quality = portion.metadata.value(MetadataCategory::bathymetricQuality);
+            return !portion.geometry.empty() && datum && attributeText(*datum) == expected &&
+                quality && attributeText(*quality) == "3";
+        });
+    };
+    require(hasDatum("12") && hasDatum("23"), "Route skipped the narrow datum region or lost geographic CATZOC");
+}
+
 void testMetricSourceEdges(FeatureStore& writer, const FeatureStore& store) {
     ChartDataset polar;
     OGRLineString latitudeLine;
@@ -211,6 +249,7 @@ void run(const std::filesystem::path& path) {
     writer->replace("coarse", "coarse.000", "c-3-9", coarseCell());
     writer->replace("fine", "fine.000", "f-3-9", fineCell());
     const auto store = std::make_shared<FeatureStore>(path, FeatureStore::Mode::readOnly);
+    testRouteMetadata(*writer, *store);
     testMetricSourceEdges(*writer, *store);
     testCursorScope(*store);
 
@@ -316,6 +355,7 @@ void run(const std::filesystem::path& path) {
             "Changing query direction changed the relevant world copy");
 
     ChartDataset ranked;
+    ranked.metadata.standard = EncStandard::s101;
     ranked.metadata.depthDatum = "MLLW";
     ranked.metadata.depthUnits = "m";
     const GeoPoint centre{1, 1};
@@ -333,7 +373,7 @@ void run(const std::filesystem::path& path) {
 
     // This lies between two GEOS buffer vertices near the true radius.
     const auto edge = geodesicDirect(centre, 1.875, 59.995);
-    auto sounding = feature("near-radius-sounding", "Sounding", "SOUNDG", OGRPoint(edge.longitude, edge.latitude, 5.6));
+    auto sounding = feature("near-radius-sounding", "Sounding", "Sounding", OGRPoint(edge.longitude, edge.latitude, 5.6));
     sounding.attributes.push_back({"sourceVerticalCrs", std::string{"LAT"}});
     ranked.features.push_back(std::move(sounding));
     writer->replace("ranked", "ranked.000", "r-1-0", ranked);
@@ -351,7 +391,7 @@ void run(const std::filesystem::path& path) {
         std::ranges::find(rankedResults.issues, NavigationQueryIssue::resourcePressure) == rankedResults.issues.end(),
         "A farther candidate exhausted the heap budget before the closest one was examined");
 
-    rankedSearch.featureClass = "SOUNDG";
+    rankedSearch.featureClass = "Sounding";
     const auto edgeResults = queryNavigation(*store, rankedSearch);
     const auto& observation = match(edgeResults, "near-radius-sounding").chartedValues.front();
     require(observation.kind == ChartedValueKind::sounding && observation.value == 5.6 &&

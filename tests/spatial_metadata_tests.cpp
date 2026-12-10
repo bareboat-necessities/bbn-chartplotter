@@ -1,0 +1,310 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "charts/spatial_metadata.hpp"
+#include "scheduler/resource_manager.hpp"
+
+#include <ogr_geometry.h>
+#include <sys/resource.h>
+
+#include <array>
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+
+using namespace chart;
+using enum MetadataCategory;
+
+constexpr FeatureQueryExtent window{-180, -10, 180, 15};
+
+void require(bool condition, std::string_view message) {
+    if (!condition) throw std::runtime_error(std::string(message));
+}
+
+std::string value(const SpatialMetadata& result, MetadataCategory category) {
+    const auto* resolved = result.value(category);
+    return resolved ? attributeText(*resolved) : std::string{};
+}
+
+const MetadataField& field(const SpatialMetadata& result, MetadataCategory category) {
+    const auto* resolved = result.find(category);
+    require(resolved != nullptr, "expected a metadata field");
+    return *resolved;
+}
+
+OGRLinearRing box(double west, double south, double east, double north) {
+    OGRLinearRing ring;
+    ring.addPoint(west, south);
+    ring.addPoint(east, south);
+    ring.addPoint(east, north);
+    ring.addPoint(west, north);
+    ring.closeRings();
+    return ring;
+}
+
+ChartFeature area(std::string id, std::string type, FeatureQueryExtent extent,
+                  std::vector<FeatureAttribute> attributes, std::optional<FeatureQueryExtent> hole = {}) {
+    ChartFeature record;
+    record.sourceId = std::move(id);
+    record.sourceType = type;
+    record.type = std::move(type);
+    record.attributes = std::move(attributes);
+    OGRPolygon polygon;
+    auto exterior = box(extent.west, extent.south, extent.east, extent.north);
+    polygon.addRing(&exterior);
+    if (hole) {
+        auto interior = box(hole->west, hole->south, hole->east, hole->north);
+        polygon.addRing(&interior);
+    }
+    OGREnvelope envelope;
+    polygon.getEnvelope(&envelope);
+    record.bounds = FeatureBounds{envelope.MinX, envelope.MinY, envelope.MaxX, envelope.MaxY};
+    record.geometry.resize(polygon.WkbSize());
+    require(static_cast<const OGRGeometry&>(polygon).exportToWkb(wkbNDR, record.geometry.data(), wkbVariantIso) == OGRERR_NONE,
+            "cannot encode metadata test polygon");
+    return record;
+}
+
+StoredDatasetMetadata storeVersion(FeatureStore& store, const DatasetVersionRef& version,
+                                   const ChartDataset& dataset) {
+    store.replace(version.source, version.member, version.fingerprint, dataset);
+    auto stored = store.metadata(version);
+    require(stored.has_value(), "metadata fixture was not stored");
+    return std::move(*stored);
+}
+
+ChartDataset s57Dataset() {
+    ChartDataset fixture;
+    fixture.metadata.cell = "S57TEST";
+    fixture.metadata.depthDatum = "12";
+    fixture.metadata.elevationDatum = "3";
+    fixture.metadata.horizontalCrs = "EPSG:4326";
+    fixture.metadata.depthUnits = fixture.metadata.elevationUnits = "m";
+    fixture.metadata.sourceAttributes = {{"DSPM_HDAT", std::int64_t{2}}, {"DSPM_DUNI", std::int64_t{1}},
+        {"DSPM_HUNI", std::int64_t{1}}, {"DSPM_PUNI", std::int64_t{1}},
+        {"DSPM_SDAT", std::int64_t{12}}, {"DSPM_VDAT", std::int64_t{3}}};
+    fixture.features = {
+        area("depth", "M_SDAT", {0, 0, 8, 8}, {{"VERDAT", std::int64_t{23}}}, FeatureQueryExtent{3, 3, 5, 5}),
+        area("conflicting", "M_SDAT", {6, 6, 10, 10}, {{"VERDAT", std::int64_t{5}}}),
+        area("height", "M_VDAT", {1, 1, 3, 3}, {{"VERDAT", std::int64_t{16}}}),
+        area("zone", "M_QUAL", {1, 1, 3, 3}, {{"CATZOC", std::int64_t{2}}, {"DRVAL2", 30.0},
+            {"POSACC", 4.0}, {"SOUACC", 0.5}}),
+        area("survey", "M_SREL", {1, 1, 3, 3}, {{"SURTYP", std::int64_t{2}}, {"QUASOU", std::int64_t{4}},
+            {"SUREND", std::string{"20250314"}}, {"SURATH", std::string{"Test survey office"}}}),
+        area("narrow", "M_SDAT", {4.01, -4, 4.02, -2}, {{"VERDAT", std::int64_t{23}}}),
+        area("antimeridian", "M_SDAT", {179, -2, -179, 2}, {{"VERDAT", std::int64_t{23}}}),
+        area("decimal-vertices", "M_SDAT", {0.1, -2, 0.2, -1}, {{"VERDAT", std::int64_t{23}}}),
+    };
+    return fixture;
+}
+
+void testS57(FeatureStore& store) {
+    auto fixture = s57Dataset();
+    const DatasetVersionRef first{"offline", "s57", std::string(64, 'a')};
+    const SpatialMetadataResolver resolver(store, storeVersion(store, first, fixture), window);
+    require(resolver.complete(), "synthetic regions should fit in a complete working set");
+
+    const auto defaultResult = resolver.at({-2, 0});
+    require(value(defaultResult, soundingDatum) == "12" && field(defaultResult, soundingDatum).usesDatasetDefault(),
+            "uncovered soundings must use the encoded dataset default");
+    require(value(defaultResult, elevationDatum) == "3" && value(defaultResult, depthUnits) == "m" &&
+            value(defaultResult, clearanceUnits) == "m" && value(defaultResult, horizontalCrs) == "EPSG:4326",
+            "dataset datum, unit and CRS defaults must remain distinct");
+    const auto tightBudget = std::make_shared<ResourceManager>(ResourceBudgets{.temporaryBytes = 1024});
+    const SpatialMetadataResolver deferred(store, *store.metadata(first), window, tightBudget);
+    const auto incomplete = deferred.at({2, 2});
+    require(!deferred.complete() && incomplete.incomplete && incomplete.resourcePressure &&
+            !incomplete.value(soundingDatum), "resource pressure must not substitute a default for unread regions");
+    require(value(resolver.at({4, 4}), soundingDatum) == "12", "a polygon hole must exclude its sounding override");
+    require(value(resolver.at({0, 0}), soundingDatum) == "23", "a point on a metadata edge must be covered");
+    const SpatialMetadataResolver decimalEdge(store, *store.metadata(first), {0, -2, 2, -1});
+    require(decimalEdge.complete() && value(decimalEdge.at({0.15, -1.5}), soundingDatum) == "23",
+            "longitude normalization must preserve the closure of ordinary decimal-coordinate polygons");
+
+    const auto conflict = resolver.at({7, 7});
+    const auto& datums = field(conflict, soundingDatum);
+    require(!datums.value() && datums.ambiguous && datums.observations.size() == 2 &&
+            datums.observations.front().record && datums.observations.front().ordinal,
+            "overlap must expose both exact source records without selecting a datum");
+
+    ChartFeature bridge;
+    bridge.sourceId = "bridge";
+    bridge.sourceType = "BRIDGE";
+    bridge.sourceAttributes = {{"VERCLR", 14.0}, {"VERDAT", std::int64_t{30}}};
+    const auto clearances = resolver.at({2, 2}, &bridge);
+    require(value(clearances, soundingDatum) == "23" && value(clearances, elevationDatum) == "16" &&
+            value(clearances, clearanceDatum) == "30" &&
+            field(clearances, clearanceDatum).observations.front().method == MetadataMethod::explicitFeature,
+            "an encoded clearance datum must stay independent of regional depth and height datums");
+
+    ChartFeature sounding;
+    sounding.sourceId = "observation";
+    sounding.sourceType = "SOUNDG";
+    sounding.sourceAttributes = {{"VERDAT", std::int64_t{30}}, {"QUASOU", std::int64_t{1}}};
+    const auto sample = resolver.at({2, 2}, {.feature = &sounding, .depth = 8.0, .soundingCoordinate = true});
+    require(value(sample, soundingDatum) == "23" && value(sample, bathymetricQuality) == "2" &&
+            value(sample, surveyQuality) == "2" && value(sample, verticalMeasurementQuality) == "1" &&
+            value(sample, surveyEnd) == "20250314" && value(sample, verticalAccuracy) == "0.5",
+            "individual sounding resolution must separate survey, quality, and applicable datum sources");
+    require(value(resolver.at({2, 2}, {.feature = &sounding, .depth = 35.0}), bathymetricQuality).empty(),
+            "S-57 CATZOC maximum depth must be honored");
+
+    const std::array points{GeoPoint{2, 2}, GeoPoint{4, 4}, GeoPoint{179.5, 0}, GeoPoint{-179.5, 0}, GeoPoint{0, 0}};
+    const std::array<std::string_view, 5> expected{"23", "12", "23", "23", "23"};
+    std::size_t visited{};
+    resolver.batch(points, [&](std::size_t index, const SpatialMetadata& result) {
+        require(index == visited && value(result, soundingDatum) == expected[index] && result.generation == first,
+                "batched resolution lost point order, precise region, or generation identity");
+        ++visited;
+    });
+    require(visited == points.size(), "batched resolution omitted a point");
+
+    OGRLineString contour;
+    contour.addPoint(4, -3);
+    contour.addPoint(4.1, -3);
+    unsigned portions{}, overridden{};
+    require(resolver.visitGeometry(contour, [&](const OGRGeometry& piece, const SpatialMetadata& result) {
+        ++portions;
+        if (value(result, soundingDatum) != "23") return;
+        ++overridden;
+        OGREnvelope bounds;
+        piece.getEnvelope(&bounds);
+        require(bounds.MinX > 4.009 && bounds.MaxX < 4.021,
+                "exact narrow datum intersection must stay within the metadata strip");
+    }), "contour metadata segmentation did not complete");
+    require(portions == 3 && overridden == 1, "two unsampled crossings of a narrow region must both split the contour");
+
+    fixture.features.front().attributes.front().value = std::int64_t{5};
+    const DatasetVersionRef second{first.source, first.member, std::string(64, 'b')};
+    const SpatialMetadataResolver updated(store, storeVersion(store, second, fixture), window);
+    require(value(updated.at({2, 2}), soundingDatum) == "5" && value(resolver.at({2, 2}), soundingDatum) == "23" &&
+            updated.at({2, 2}).generation == second && resolver.at({2, 2}).generation == first,
+            "working metadata sets must retain their immutable generation after the catalogue changes");
+}
+
+void testS101(FeatureStore& store) {
+    ChartDataset fixture;
+    fixture.metadata.standard = EncStandard::s101;
+    fixture.metadata.cell = "S101TEST";
+    fixture.metadata.depthDatum = "23";
+    fixture.features = {
+        area("depth", "SoundingDatum", {0, 0, 3, 3}, {{"verticalDatum", std::int64_t{23}}}),
+        area("height", "VerticalDatumOfData", {0, 0, 3, 3}, {{"verticalDatum", std::int64_t{16}}}),
+        area("zone", "QualityOfBathymetricData", {0, 0, 3, 3},
+            {{"zoneOfConfidence.categoryOfZoneOfConfidenceInData", std::int64_t{2}},
+             {"depthRangeMinimumValue", 4.0}, {"depthRangeMaximumValue", 10.0}, {"fullSeafloorCoverageAchieved", true}}),
+    };
+    const DatasetVersionRef version{"offline", "s101", std::string(64, 'c')};
+    const SpatialMetadataResolver resolver(store, storeVersion(store, version, fixture), window);
+    ChartFeature sounding;
+    sounding.sourceId = "native-sounding";
+    sounding.type = "Sounding";
+    sounding.attributes = {{"sourceVerticalCrs", std::string{"Mean lower low water"}}};
+    ChartFeature quality;
+    quality.kind = RecordKind::information;
+    quality.type = "SpatialQuality";
+    quality.sourceId = "individual-quality";
+    quality.attributes = {{"spatialAccuracy.horizontalPositionUncertainty.uncertaintyFixed", 2.0}};
+    const std::array associated{quality};
+    const auto native = resolver.at({2, 2}, {.feature = &sounding, .associated = associated, .depth = 8.0,
+                                             .soundingCoordinate = true});
+    require(value(native, soundingDatum) == "Mean lower low water" && value(native, elevationDatum) == "16" &&
+            value(native, bathymetricQuality) == "2" && value(native, depthUnits) == "m" &&
+            field(native, horizontalAccuracy).observations.front().method == MetadataMethod::associatedRecord,
+            "native sounding Z, linked quality and normalized geographic quality must resolve separately");
+    sounding.attributes.clear();
+    const auto missing = resolver.at({2, 2}, {.feature = &sounding, .soundingCoordinate = true});
+    require(!missing.value(soundingDatum) && field(missing, soundingDatum).incomplete,
+            "a missing native Z reference must remain unknown despite underlying encoded geographic depth datum");
+    ChartFeature contour;
+    contour.type = "DepthContour";
+    require(value(resolver.at({2, 2}, &contour), soundingDatum) == "23" &&
+            value(resolver.at({4, 4}, &contour), soundingDatum).empty(),
+            "native contour depths inherit covering metadata and may not extend it to uncovered areas");
+}
+
+void benchmark(FeatureStore& store, const std::shared_ptr<ResourceManager>& resources) {
+    using Clock = std::chrono::steady_clock;
+    constexpr int side = 20;
+    constexpr int repetitions = 100;
+    auto fixture = s57Dataset();
+    fixture.features.clear();
+    std::vector<GeoPoint> points;
+    for (int y = 0; y < side; ++y) {
+        for (int x = 0; x < side; ++x) {
+            const auto west = x * 0.1;
+            const auto south = y * 0.1;
+            fixture.features.push_back(area(std::to_string(points.size()), "M_SDAT",
+                {west, south, (x + 1) * 0.1, (y + 1) * 0.1}, {{"VERDAT", std::int64_t{23}}}));
+            points.push_back({west + 0.05, south + 0.05});
+        }
+    }
+    const DatasetVersionRef version{"offline", "benchmark", std::string(64, 'd')};
+    auto dataset = storeVersion(store, version, fixture);
+    fixture.features.clear();
+    const auto start = Clock::now();
+    const SpatialMetadataResolver resolver(store, std::move(dataset), {0, 0, 2, 2}, resources);
+    require(resolver.complete() && resolver.regions().size() == points.size(),
+            "benchmark opened " + std::to_string(resolver.regions().size()) + " of " + std::to_string(points.size()) +
+            " regions (complete " + std::to_string(resolver.complete()) + ')');
+    const auto loaded = Clock::now();
+    std::size_t resolved{};
+    for (int pass = 0; pass < repetitions; ++pass) {
+        resolver.batch(points, [&](std::size_t, const SpatialMetadata& result) {
+            resolved += value(result, soundingDatum) == "23";
+        });
+    }
+    const auto sampled = Clock::now();
+    std::size_t pieces{};
+    for (int pass = 0; pass < repetitions; ++pass) {
+        OGRLineString line;
+        const auto latitude = (pass % side) * 0.1 + 0.05;
+        line.addPoint(0, latitude);
+        line.addPoint(2, latitude);
+        require(resolver.visitGeometry(line, [&](const OGRGeometry&, const SpatialMetadata&) { ++pieces; }),
+                "benchmark contour partition failed");
+    }
+    const auto partitioned = Clock::now();
+    require(resolved == repetitions * points.size() && pieces == repetitions * side,
+            "benchmark produced the wrong datum membership or geometry partition");
+    const auto seconds = [](auto elapsed) { return std::chrono::duration<double>(elapsed).count(); };
+    const auto usage = resources->snapshot();
+    rusage process{};
+    getrusage(RUSAGE_SELF, &process);
+    std::cout << "Indexed regions " << points.size() << ", working-set load " << seconds(loaded - start) * 1000 << " ms\n"
+              << "Batched point lookups " << resolved << ", " << resolved / seconds(sampled - loaded) << " points/s\n"
+              << "Contour partitions " << repetitions << ", " << repetitions / seconds(partitioned - sampled)
+              << " contours/s, " << pieces << " total pieces\n"
+              << "Peak managed CPU " << usage.peakCpuBytes / 1024 << " KiB, process RSS "
+              << process.ru_maxrss << " KiB\n";
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    auto path = (std::filesystem::temp_directory_path() / "spatial-metadata-XXXXXX").string();
+    if (!mkdtemp(path.data())) return 1;
+    int result{};
+    try {
+        const auto resources = std::make_shared<ResourceManager>();
+        FeatureStore store(std::filesystem::path(path) / "features.sqlite", FeatureStore::Mode::readWrite,
+                           {.resources = resources});
+        if (argc == 2 && std::string_view(argv[1]) == "--benchmark") {
+            benchmark(store, resources);
+        } else {
+            require(argc == 1, "usage: spatial-metadata-tests [--benchmark]");
+            testS57(store);
+            testS101(store);
+        }
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        result = 1;
+    }
+    std::filesystem::remove_all(path);
+    return result;
+}
