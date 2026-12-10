@@ -481,7 +481,7 @@ std::size_t residentBytes(const Chart& chart) {
     // The atlas is owned by the portrayal compiler and shared across its charts.
     for (const auto& tile : chart.tiles) {
         bytes += tile.vertices.capacity() * sizeof(Vertex) + tile.reliefRanges.capacity() * sizeof(ReliefRange) +
-            tile.layoutRanges.capacity() * sizeof(LayoutRange);
+            tile.layoutRanges.capacity() * sizeof(LayoutRange) + tile.featureRanges.capacity() * sizeof(FeatureRange);
     }
     return bytes;
 }
@@ -547,6 +547,18 @@ std::vector<std::string> ResidentChartCache::evict() {
             entries_.erase(candidate.entry);
         }
     }
+    return retired;
+}
+
+std::vector<std::string> ResidentChartCache::evictOffscreen() {
+    std::vector<std::string> retired;
+    std::erase_if(entries_, [&](const auto& entry) {
+        if (current_.contains(entry.first) || pinned_.contains(entry.first)) return false;
+        retired.push_back(entry.first);
+        total_ -= entry.second.bytes;
+        return true;
+    });
+    std::ranges::sort(retired);
     return retired;
 }
 

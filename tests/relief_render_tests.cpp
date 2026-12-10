@@ -3,12 +3,15 @@
 */
 
 #include "charts/charts.hpp"
+#include "charts/dataset_generation.hpp"
 #include "charts/world_coastline.hpp"
 #include "relief/relief_mesh.hpp"
 #include "render/renderer.hpp"
 #include "scheduler/resource_manager.hpp"
 
 #include <SDL.h>
+#include <SDL_vulkan.h>
+#include <unistd.h>
 
 #include <array>
 #include <cstddef>
@@ -439,11 +442,113 @@ void testDynamicOverlays(chart::Renderer& renderer, const chart::Chart& fixture,
     hits = renderer.pickOverlays(rasterCenter);
     expect(hits.size() == 1 && hits.front().id == 504, "A recovered raster must be pickable");
 
-    renderer.applyOverlayBatch({{}, {501, 504}});
+    OverlayPolyline track;
+    for (int i = 0; i < 2000; ++i) track.points.push_back(toGeographic({-300 + i * 0.3, -150.}));
+    renderer.applyOverlayBatch({{
+        {505, std::move(track), {purple}, {.pickable = false}},
+        {506, OverlaySymbol{toGeographic({150, 160}), 35}, style, {}}
+    }, {}});
+    snapshot(renderer, view);
+    snapshot(renderer, view);
+    const auto warm = renderer.geometryActivity();
+    const auto relocated = toGeographic({180, -65});
+    renderer.applyOverlayBatch({{{501, OverlaySymbol{relocated, 90}, style, critical}}, {}});
+    snapshot(renderer, view);
+    const auto single = renderer.geometryActivity();
+    expect(single.overlayRebuiltMeshes == warm.overlayRebuiltMeshes + 1 && single.overlayRebuiltVertices > warm.overlayRebuiltVertices &&
+               single.overlayVertexUploadBytes - warm.overlayVertexUploadBytes ==
+                   (single.overlayRebuiltVertices - warm.overlayRebuiltVertices) * sizeof(Vertex),
+           "Moving one symbol should rebuild and upload just that object's vertices");
+    expect(single.chartUploads == warm.chartUploads && single.reliefUploads == warm.reliefUploads,
+           "A standalone overlay move must leave chart and relief uploads unchanged");
+    snapshot(renderer, view);
+
+    auto changedRaster = raster;
+    changedRaster.image = std::make_shared<OverlayImage>(OverlayImage{4, 4, std::vector<std::uint8_t>(64, 144)});
+    renderer.applyOverlayBatch({{{504, std::move(changedRaster), {}, {}}}, {}});
+    const auto beforeRasterUpdates = renderer.geometryActivity();
+    snapshot(renderer, view);
+    const auto rasterOnly = renderer.geometryActivity();
+    expect(rasterOnly.overlayRebuiltMeshes == beforeRasterUpdates.overlayRebuiltMeshes &&
+               rasterOnly.overlayVertexUploadBytes == beforeRasterUpdates.overlayVertexUploadBytes &&
+               rasterOnly.overlayImageUploadBytes == beforeRasterUpdates.overlayImageUploadBytes + 64,
+           "Replacing raster pixels should upload only the image");
+
+    auto panned = view;
+    panned.center = {45, -24};
+    snapshot(renderer, panned);
+    const ChartCoordinates afterPan(panned, size, size);
+    hits = renderer.pickOverlays(afterPan.screenAtGeo(relocated));
+    const auto pan = renderer.geometryActivity();
+    expect(pan.overlayRebuiltMeshes == rasterOnly.overlayRebuiltMeshes &&
+               pan.overlayVertexUploadBytes == rasterOnly.overlayVertexUploadBytes &&
+               !hits.empty() && hits.front().id == 501,
+           "A planar pan should translate cached vertices and preserve picking in a rotated, tilted view");
+
+    renderer.applyOverlayBatch({{}, {501, 504, 505, 506}});
     expect(snapshot(renderer, view).rgba == before.rgba, "Removing overlays must restore the original frame");
     renderer.setActiveCharts({});
     renderer.removeChart(fixture);
     renderer.setRelief({});
+}
+
+void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
+    using namespace chart;
+    auto temporary = (std::filesystem::temp_directory_path() / "chart-pick-XXXXXX").string();
+    if (!mkdtemp(temporary.data())) throw std::runtime_error("Cannot create chart picking test directory");
+    struct Cleanup {
+        std::filesystem::path directory;
+        ~Cleanup() {
+            std::error_code ignored;
+            std::filesystem::remove_all(directory, ignored);
+        }
+    } cleanup{temporary};
+
+    auto fixture = testChart();
+    fixture.bounds = {worldWidth * 0.5 - 400, -400, worldWidth * 0.5 + 400, 400};
+    fixture.tiles.clear();
+    fixture.generation = std::make_shared<DatasetGeneration>(temporary,
+        DatasetVersionRef{"synthetic", "cell", std::string(64, 'd')}, "fixture.sqlite");
+    Tile soundings;
+    soundings.origin = {worldWidth * 0.5, 0};
+    soundings.layer = ChartLayer::soundings;
+    soundings.order = 12;
+    addMarker(soundings, {20, 10}, soundingColor);
+    soundings.markFeature(26, 0, 4.6F);
+    addMarker(soundings, {140, -80}, soundingColor);
+    soundings.markFeature(26, 6, 9.2F);
+    soundings.bounds.west += soundings.origin.x;
+    soundings.bounds.east += soundings.origin.x;
+    fixture.tiles.push_back(std::move(soundings));
+    renderer.addChart(fixture);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{&fixture});
+    const Point logicalSize{width, height};
+    int drawableWidth{}, drawableHeight{};
+    SDL_Vulkan_GetDrawableSize(window, &drawableWidth, &drawableHeight);
+    const View view{{-worldWidth * 0.5 + 70, 0}, 1.5, 52, 55};
+    const ChartCoordinates coordinates(view, logicalSize,
+        {static_cast<double>(drawableWidth), static_cast<double>(drawableHeight)});
+    const auto firstPoint = toGeographic({worldWidth * 0.5 + 20, 10});
+    const auto secondPoint = toGeographic({worldWidth * 0.5 + 140, -80});
+    snapshot(renderer, view);
+    const auto first = renderer.pick(coordinates.screenAtGeo(firstPoint));
+    const auto second = renderer.pick(coordinates.screenAtGeo(secondPoint, PixelSpace::framebuffer),
+                                      2, PixelSpace::framebuffer);
+    expect(first.chartFeatures.size() == 1 && second.chartFeatures.size() == 1,
+           "Picking should use the drawn world copy and coordinate space");
+    expect(first.chartFeatures.front().ordinal == 25 && second.chartFeatures.front().ordinal == 25 &&
+           first.chartFeatures.front().sounding->encodedDepth == 4.6F &&
+           second.chartFeatures.front().sounding->encodedDepth == 9.2F,
+           "A multipoint source record should expose individual displayed depth observations");
+    renderer.setChartDisplay({.layers = allChartLayers & ~layerBit(ChartLayer::soundings)});
+    snapshot(renderer, view);
+    expect(renderer.pick(coordinates.screenAtGeo(firstPoint)).chartFeatures.empty(),
+           "The visible-object picker should honor the selected sounding layer");
+    renderer.setChartDisplay({});
+    renderer.removeChart(fixture);
+    fixture.generation.reset();
+    expect(first.chartFeatures.front().generation->version().source == "synthetic",
+           "A pick should pin its generation after chart removal");
 }
 
 } // namespace
@@ -466,6 +571,7 @@ int main(int argc, char** argv) {
         testSteepShoreline(renderer);
         testPaletteSwitch(renderer);
         testWorldOverview(renderer);
+        testPresentedPicking(renderer, window.get());
         testDynamicOverlays(renderer, fixture, *resources);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

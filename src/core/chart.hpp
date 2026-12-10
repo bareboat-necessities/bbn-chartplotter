@@ -117,6 +117,15 @@ struct ReliefRange {
     std::uint32_t vertexCount;
 };
 
+// Nonzero record numbers index the exact ingested dataset, in record order.
+// The sounding anchor is the first vertex's projected position.
+struct FeatureRange {
+    std::uint32_t record;
+    std::uint32_t firstVertex;
+    std::uint32_t vertexCount;
+    float soundingDepth;
+};
+
 // Paint order of the tiles that fill a chart's data coverage: M_COVR data
 // coverage less its no-data areas, triangulated and drawn opaque beneath
 // everything else of the chart. Composition uses these as exact coverage.
@@ -136,6 +145,24 @@ struct Tile {
     ChartLayer layer{ChartLayer::areas};
     SoundingUnit soundingUnit{SoundingUnit::metres};
     std::vector<LayoutRange> layoutRanges{};
+    std::vector<FeatureRange> featureRanges{};
+
+    void markFeature(std::uint32_t record, std::uint32_t first, float soundingDepth = 0) {
+        const auto count = static_cast<std::uint32_t>(vertices.size()) - first;
+        if (record == 0 || count == 0) return;
+        if (!featureRanges.empty()) {
+            auto& previous = featureRanges.back();
+            if (previous.record == record && previous.firstVertex + previous.vertexCount == first &&
+                (layer != ChartLayer::soundings ||
+                 (previous.soundingDepth == soundingDepth &&
+                  vertices[previous.firstVertex].x == vertices[first].x &&
+                  vertices[previous.firstVertex].y == vertices[first].y))) {
+                previous.vertexCount += count;
+                return;
+            }
+        }
+        featureRanges.push_back({record, first, count, soundingDepth});
+    }
 
     void markLayout(LayoutRange range) {
         if (!layoutRanges.empty()) {
@@ -185,6 +212,7 @@ struct EncSource {
     // cell name and loose cells open the base file directly.
     std::optional<std::size_t> archiveIndex;
     std::string fingerprint{};
+    std::optional<unsigned> expectedUpdate{};
 
     bool operator==(const EncSource&) const = default;
 };
@@ -195,6 +223,7 @@ struct PortrayalRejections {
 };
 
 class ResourceReservation;
+class DatasetGeneration;
 
 struct Chart {
     std::string name;
@@ -207,6 +236,8 @@ struct Chart {
     PortrayalRejections rejected{};
     std::string inventoryId{};
     std::shared_ptr<ResourceReservation> managedMemory{};
+    std::shared_ptr<const DatasetGeneration> generation{};
+    std::uint64_t portrayalRevision{};
 
     [[nodiscard]] const std::string& id() const { return inventoryId.empty() ? name : inventoryId; }
 };

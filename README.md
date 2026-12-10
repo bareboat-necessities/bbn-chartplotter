@@ -37,6 +37,10 @@ To install the plotter and `chart-pdf` locally, run `cmake --install build --pre
 | Control | Action |
 | --- | --- |
 | One-finger drag or left mouse drag | Pan |
+| Tap or left click | Inspect the visible object at the pointer and highlight its geographic geometry |
+| Repeated tap/click or `Tab` | Cycle the objects selected at that point |
+| Hold a finger still or Shift + click | Inspect the terrain surface at a point |
+| `T` | Switch between chart-plane and terrain-surface picking |
 | Two-finger pinch | Zoom around the center of the gesture |
 | Mouse wheel | Zoom around the pointer |
 | Right mouse drag or three-finger drag | Move horizontally to rotate and vertically to tilt. Drag up to increase tilt. |
@@ -50,6 +54,8 @@ To install the plotter and `chart-pdf` locally, run `cmake --install build --pre
 | `F9` | Report visibility decisions and inspect hidden annotations near the pointer |
 | `F11` | Toggle fullscreen |
 | `Esc` | Exit |
+
+Object inspection prints the selected ENC record, source edition and update, attributes, and associated records to the terminal. Soundings select the individual plotted observation. `--pick-tolerance` sets the tolerance in logical pixels. Terrain picking reports the supplemental elevation and its datum where relief is present. For analysis independent of the chart view, use `chart-query`.
 
 ## Choose charts and prepare the cache
 
@@ -101,11 +107,13 @@ When the longest edge of the viewport spans at least half the projected world, t
 
 `--refresh` checks NOAA cells encountered during the session. Use `--cell-max-age HOURS` and `--catalogue-max-age HOURS` for age-based checks. Zero disables that policy. Installed archives use conditional HTTP when validators are present. Last attempt, last success, and failure details are recorded beside the cached object. The most recent failure imposes a five-minute retry backoff. `--offline` skips network checks. The previous archive remains usable when the refresh download or preparation fails.
 
-SQLite catalogue imports and inventory-head changes are transactional. Prepared archive, feature database and mesh publication still span separate files. Interrupted publication across those files is a remaining limitation. A newer inventory generation rejects an older job's compare-and-swap. The advertised NOAA inventory and installed records have separate coverage quality fields so callers can identify approximate extents.
+Each installed chart has one authoritative SQLite inventory head. The loader validates the update chain from a private, content-addressed copy of the source, stages its feature index, and flushes the prepared mesh and manifest to disk before committing the new head. A crash before that commit leaves the previous revision active. A crash after it still permits offline reopening from the manifest. Chart handles and relief jobs retain a lease on their exact source generation. The collector keeps active generations, their rollback revisions, and any generation with a live lease. Cached NOAA downloads and existing local files can seed this store.
+
+In the native viewer, press **F7** to enter a safety contour in metres or **F8** to enter a safety depth. Press **Enter** to apply or **Esc** to cancel. Both settings start at 30 m for regular ENCs unless supplied on the command line. When a chart lacks the requested contour, the portrayal uses the next deeper contour where available. Changing the settings queues new portrayals for the viewed ENCs and reuses their indexed feature models. The title identifies charts still showing the previous settings while those portrayals are being built. Previously prepared variants can be reused from the cache.
 
 ## Search chart objects
 
-Pass `--feature-db` when opening or preparing charts to build a searchable SQLite file. The index also works with charts whose meshes are already cached. Searches run independently of chart visibility, scale, and the Vulkan renderer.
+The default searchable index is `features.sqlite` under the cache directory. Pass `--feature-db` to choose a separate path. The index also works with charts whose meshes are already cached. Searches run independently of chart visibility, scale, and the Vulkan renderer.
 
 ```sh
 chartplotter --cell US5BOSCD --prepare-only --feature-db boston.sqlite
@@ -117,7 +125,7 @@ Text queries accept an optional feature class. Nearby searches take longitude, l
 
 `FeatureStore::dataset(source, member)` reconstructs the full normalized cell from SQLite, including feature, information, and spatial records, typed attributes and source attributes, WKB with sounding depths, associations and roles, conversion provenance, and dataset metadata. Pass a chart's stored source key and, for exchange-set ZIPs, its member key. These keys are available in the C++ search results. SQLite clients can also join the `dataset_link` table to `dataset_record` by dataset and record ordinal to inspect associations.
 
-`FeatureStore::metadata()` reads the cell header and source fingerprint without decoding its records. `FeatureSearchResult::datasetVersion()` provides the same version identity for a search result. Pass that identity to `record()` for one typed record or `resolveLinks()` for its ordered outgoing associations, including spatial orientation and links whose target is missing or ambiguous. `subset()` starts with exact intersections with a WGS 84 extent and includes the linked records in the same cell. A replaced source requires a fresh version identity for these reads. `FeatureStore::Options::pageCacheKiB` sets the SQLite page cache target per connection.
+`FeatureStore::metadata()` reads the cell header and source fingerprint without decoding its records. `FeatureSearchResult::datasetVersion()` provides the same version identity for a search result. Pass that identity to `record()` for one typed record or `resolveLinks()` for its ordered outgoing associations, including spatial orientation and links whose target is missing or ambiguous. `subset()` starts with exact intersections with a WGS 84 extent and includes the linked records in the same cell. A displayed chart pins its dataset version for inspection across refreshes. `FeatureStore::Options::pageCacheKiB` sets the SQLite page cache target per connection.
 
 Version 1 databases keep their existing search results. To make a legacy cell available through `dataset()`, open or prepare its original ENC again with the same `--feature-db` path. The importer restores the complete model even when the source fingerprint and render cache already match.
 
@@ -140,7 +148,13 @@ chartplotter --cell US5BOSCD --rotation 35 --tilt 75 --prepare-only
 
 ### Local datum grids and offline preparation
 
-`--datum-grids FILE` prefers authoritative local zero surfaces before using NOAA's online service. Supply a JSON document with a `grids` list. Each grid specifies `name`, `provider`, `version`, `epoch`, `pivot`, `units` set to `m`, `positive` set to `up`, and a `surfaces` list. Each surface specifies a datum ID such as `S57:12`, a `file` and optional `uncertainty_m` or `uncertainty_file`. The files are aligned, north-up, single-band WGS 84 GeoTIFFs. A pixel value is the height of that datum's zero in the stated pivot. Keep nodata masks. Use an authoritative grid with its original coverage and provenance.
+`--datum-grids FILE` prefers authoritative local zero surfaces before using NOAA's online service. Supply a JSON document with a `grids` list. Each grid specifies `name`, `provider`, `version`, `epoch`, `pivot`, `units` set to `m`, `positive` set to `up`, and a `surfaces` list. Optional fields `reference_epoch` (decimal year) and `license` declare the epoch shared by the grid's frames and the source terms. Each surface specifies a datum ID such as `S57:12`, a `file` and optional `uncertainty_m` or `uncertainty_file`. The files are aligned, north-up, single-band WGS 84 GeoTIFFs. A pixel value is the height of that datum's zero in the stated pivot. Keep nodata masks. Use an authoritative grid with its original coverage and provenance.
+
+The C++ `VerticalDatumService` accepts an ordered list of `VerticalDatumProvider` implementations. Providers receive a geographic point, both vertical references, the horizontal frame, optional decimal epochs and uncertainty limit, and a cancellation token. They return the shift and uncertainty in metres, model provenance, supported location and interpolation status, or a reason the conversion is unavailable. Add the signed shift to the source elevation to obtain the destination elevation, both positive up. A 10 m depth is a source elevation of −10 m. Local models are queried before persistent samples and online providers. Within a tier, registration order is the preference order. The service skips results that fail the requested epoch, uncertainty, inland continuation or license policy.
+
+Recurring relief tiles use bounded sampled NOAA models for MLLW, MLW and locally applicable MSL in the configured NOAA regions, with an inland MLLW continuation for land visualization. Point requests to the NOAA adapter use named horizontal realizations such as `WGS84_G1674`. The adapter keeps exact-coordinate responses on disk and supports NOAA's documented EGM1996, EGM2008, NAVD88, selected tidal and ellipsoidal references. Missing samples, an unadvertised datum pair such as LAT, or a point beyond the regional model require another applicable source. NOAA's coordinate epoch parameters and a tidal model's nominal epoch are distinct. A blank version or model epoch means that it was unreported. [NOAA VDatum API](https://vdatum.noaa.gov/docs/services.html) · [NOAA VDatum terms](https://vdatum.noaa.gov/runapp_agreement.php)
+
+Use scoped identifiers such as `regional:AUTHORITY:NAME` and `local:AUTHORITY:NAME` for independently documented datums. To integrate a regional model, implement the provider interface or supply the authoritative zero surfaces in a local manifest. Preserve the model's datum definitions, coverage and usage terms when converting grid formats. The PROJ grid catalogue provides WGS 84 ellipsoid-to-EGM96 and EGM2008 grids. Tidal reference surfaces require separate authoritative data for the region. UKHO's VORF, for example, publishes regional tidal separations with specific usage terms. [PROJ Datumgrid catalogue](https://cdn.proj.org/) · [UKHO VORF model notes](https://data.admiralty.co.uk/portal/sharing/rest/content/items/d7b4de45ac4b4a7ca9aaecab37a59194/data)
 
 `--prepare-relief` prepares the initial relief view and its cache without opening a window. Give it a chart selection and `--view`, or use `--area` to select NOAA charts by bounding box. `--relief-radius LON,LAT,NM` prepares the bounding view of a geographic radius. Reopen with the same view, window size and tilt under `--offline`. Leave local datum files in place if the relief was prepared with them.
 
@@ -221,6 +235,8 @@ Use `1` through `6` to inspect areas, contours and boundaries, symbols and label
 
 `chartplotter --overlay-demo` runs an offline demonstration with simulated ownship, targets, waypoints, a route and two moving range rings. Rotate with Q and E, tilt with W and S, and click an object to print its ID. A fixed-frame run such as `chartplotter --overlay-demo --rotation 32 --tilt 72 --frames 6 --snapshot demo.png` can capture the demonstration.
 
+`chartplotter --overlay-benchmark --frames 60` measures four independent updates against 1,000 simulated AIS targets, a 100,000-point track, routes and a raster. Each phase warms both Vulkan frame buffers before measuring an ownship move, a single AIS move, new raster pixels or a camera pan. Output includes CPU update and projection timings, frame time, rebuilt meshes and vertices, uploaded bytes, draw calls, chart and relief uploads, resource-limited overlays and peak managed memory.
+
 Use `Renderer::applyOverlayBatch` on the render thread to add, move or remove overlays by ID. The overlay pass supports points, heading symbols, lines, polygons with holes, geographic rings and arcs, geographic text, screen annotations, four-corner raster images and WGS 84 feature WKB highlights. `pickOverlays` uses SDL logical pixels in the last drawn view. Safety-critical overlays reserve collision space and paint above ordinary overlays and relief.
 
 Construct `ChartCoordinates` from the same view, logical window size and framebuffer size used by the renderer. Its screen coordinates have a top-left origin. `geoAtScreen` intersects the chart plane. `terrainAtScreen` intersects the supplied relief meshes and returns a physical elevation and datum where the source data supports it. Distance, bearing and range rings use WGS 84 ellipsoidal geodesics.
@@ -237,7 +253,7 @@ Overlay vertices use persistent buffers per frame in flight. The renderer batche
 | `--prepare-memory-mib MIB` | Budget for concurrent chart preparation reservations. The automatic range is 32–192 MiB. |
 | `--managed-cpu-mib MIB` | Combined estimated chart residency and preparation budget. Temporary allocations retain headroom inside the total. |
 | `--gpu-memory-mib MIB` | Total budget for tracked Vulkan allocations. Defaults to the geometry cache target plus 256 MiB for attachments, staging and textures. Allocations stay charged until their owning GPU work retires. |
-| `--disk-cache-mib MIB` | Quota for disposable prepared chart meshes. Defaults to 2,048 MiB. Eviction skips locked meshes and preserves source charts. |
+| `--disk-cache-mib MIB` | Target for the complete chart cache, including source downloads and relief. Defaults to 2,048 MiB. Eviction reclaims disposable prepared geometry and can leave the cache above the target while required artifacts occupy it. |
 | `--present fifo\|mailbox` | Choose Vulkan presentation. The default, `fifo`, shows every frame in order at the display's refresh. `mailbox` shows the newest finished frame at each refresh, which can reduce the lag while dragging but renders frames that are never shown. Falls back to `fifo` when the display does not support it. |
 | `--download-jobs COUNT` | Concurrent downloads for missing NOAA cells, from 1 to 8. Defaults to 4. The download queue gives priority to the visible area. |
 | `--vdatum-jobs COUNT` | Concurrent NOAA VDatum requests for relief datums, from 1 to 8. Defaults to 8. Each request is small, but VDatum can take seconds to answer one. |
@@ -245,7 +261,9 @@ Overlay vertices use persistent buffers per frame in flight. The renderer batche
 | `--prefetch-nm RADIUS` | Radius for nearby ENC and relief downloads. Defaults to 200 NM. Set 0 to fetch only the visible area. |
 | `--profile` | Report the preparation worker count, average and slowest Vulkan frame times and draw counts, peak geometry, staging and multisample allocations, and the device wait time at shutdown. Reports GPU render time when the queue supports timestamps. |
 
-F9 reports managed CPU, temporary preparation and Vulkan bytes, and process RSS on Linux. Chart reservations estimate ingestion and portrayal memory from source and cached geometry sizes. Vulkan reservations use allocation requirements. Managed memory covers the tracked allocations. Process RSS also includes library, driver and other application allocations. Very large cells can exceed the per-job budget. The chart status reports incomplete coverage, and a frame requested for batch export fails if it cannot include essential chart geometry.
+F9 and `--profile` report current and peak managed allocations by category, reservation outcomes, queue depth, eviction counts, worker concurrency, cache size and Linux process RSS. Chart ingestion, portrayal and relief workspace are estimated from source and grid dimensions. The estimates omit some GDAL, GEOS, SQLite and driver internals, which contribute to RSS where they are resident in the process. Cached chart meshes decode a tile at a time. The decoder and tile scratch are temporary charges, and the accumulated vertices and metadata are charged as resident geometry. Vulkan reservations use allocation requirements and remain charged through frame retirement. On ARM, a combined limit of half physical RAM applies to tracked CPU and Vulkan allocations in addition to the individual limits.
+
+Visible charts and safety-critical overlays take precedence. Resource pressure shrinks preparation concurrency, pauses predictive prefetch and can explicitly retire offscreen charts. Optional terrain can fall back to the previous compatible mesh or be omitted when its workspace or residency cannot be admitted. Each unresolved visible chart is marked as degraded coverage, and batch frame export fails when essential geometry is missing. Cold compilation still needs enough workspace for the cell's normalized model and portrayal. A cached individual cell also needs enough resident budget for its complete geometry.
 
 For example, to benchmark a cached area at a fixed window size:
 

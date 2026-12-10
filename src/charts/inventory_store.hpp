@@ -31,6 +31,9 @@ struct InventoryRevision {
     std::uint64_t sourceBytes{};
     InventoryStatus status{InventoryStatus::advertised};
     CoverageQuality quality{CoverageQuality::extent};
+    // Relative to the cache root. A legacy revision has no durable manifest.
+    std::filesystem::path generationManifest;
+    std::int64_t publication{};
 };
 
 class InventoryStore {
@@ -50,6 +53,10 @@ public:
     // An empty expected fingerprint means there was no active edition.
     [[nodiscard]] bool activate(std::string_view collection, const InventoryRevision& revision,
                                 std::string_view expectedFingerprint, std::stop_token stop = {});
+    [[nodiscard]] bool activateGeneration(const InventoryRevision& revision, std::int64_t expectedPublication,
+                                          std::stop_token stop = {});
+    // Active heads and their retained rollback revisions protect the bundle.
+    [[nodiscard]] bool generationProtected(std::string_view fingerprint) const;
     [[nodiscard]] bool rollback(std::string_view collection, std::string_view identity,
                                 std::string_view failedFingerprint);
 

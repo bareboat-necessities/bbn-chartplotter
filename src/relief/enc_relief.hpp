@@ -17,6 +17,8 @@ class GDALDataset;
 
 namespace chart {
 
+class ResourceManager;
+
 // The vertical datums of one ENC cell's depths and drying heights.
 struct EncReliefDatums {
     // Indexed by ReliefControl::datum. The first entry is the cell's sounding
@@ -53,6 +55,7 @@ public:
 
     // Throws std::runtime_error if stored observations cannot be read.
     [[nodiscard]] const EncReliefObservations& observations() const;
+    void manageResources(std::shared_ptr<ResourceManager> resources);
 
     std::vector<ReliefRaster> rasters;
     // Available without reading the observations.

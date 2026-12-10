@@ -3,6 +3,7 @@
 */
 
 #include "charts/cache.hpp"
+#include "scheduler/resource_manager.hpp"
 #include "charts/chart_inventory.hpp"
 #include "charts/cache_pruning.hpp"
 #include "core/navigation.hpp"
@@ -308,7 +309,8 @@ void testCache(const fs::path& path) {
     const chart::Tile alternateSoundings{.origin = {100.0, 200.0}, .bounds = bounds, .order = 8,
         .vertices = {vertices.begin() + 3, vertices.end()}, .layer = chart::ChartLayer::soundings,
         .soundingUnit = chart::SoundingUnit::fathoms,
-        .layoutRanges = {{1, 0, 3, 4.5F, chart::LayoutKind::sounding, false}}};
+        .layoutRanges = {{1, 0, 3, 4.5F, chart::LayoutKind::sounding, false}},
+        .featureRanges = {{26, 0, 3, 4.5F}}};
     const chart::Chart source{
         "US5CACHE", bounds, 25000, 5,
         {{{100.0, 200.0}, bounds, 7, 12.0F, {vertices.begin(), vertices.end()},
@@ -333,6 +335,24 @@ void testCache(const fs::path& path) {
         ranges.back().kind == chart::ReliefKind::buoy && ranges.back().firstVertex == 3 &&
         ranges.back().vertexCount == 3, "Cached steep relief feature ranges changed");
     expect(!restored.atlas, "The source loader must attach the shared atlas after reading each chart");
+    {
+        chart::ResourceManager resources({1024 * 1024, 600 * 1024, 0, 0});
+        const auto managed = chart::readCache(path, &resources);
+        const auto snapshot = resources.snapshot();
+        expect(managed.managedMemory && snapshot.temporaryBytes == 0 && snapshot.cpuBytes > 0,
+               "A streamed cache must retain only the resident chart charge");
+    }
+    {
+        chart::ResourceManager resources({8 * 1024, 4 * 1024, 0, 0});
+        bool rejected = false;
+        try {
+            static_cast<void>(chart::readCache(path, &resources));
+        } catch (const chart::ResourcePressure&) {
+            rejected = true;
+        }
+        expect(rejected && resources.snapshot().cpuBytes == 0, "Cache pressure must release partial work");
+        expect(chart::readCache(path).name == source.name, "Cache pressure must leave the on-disk mesh usable");
+    }
     expect(restored.tiles.back().layer == chart::ChartLayer::soundings &&
            restored.tiles.back().soundingUnit == chart::SoundingUnit::fathoms,
            "Cached sounding layer or unit changed");
@@ -341,6 +361,10 @@ void testCache(const fs::path& path) {
            layout.front().rank == 4.5F && layout.front().kind == chart::LayoutKind::sounding &&
            restored.rejected.date == 2 && restored.rejected.category == 3,
            "Cached layout or visibility diagnostics changed");
+    const auto& pickRanges = restored.tiles.back().featureRanges;
+    expect(pickRanges.size() == 1 && pickRanges.front().record == 26 &&
+           pickRanges.front().vertexCount == 3 && pickRanges.front().soundingDepth == 4.5F,
+           "Cached ENC pick records changed");
 
     auto invalid = source;
     auto& vertex = invalid.tiles.front().vertices.back();
@@ -375,6 +399,9 @@ void testCache(const fs::path& path) {
     invalid = source;
     invalid.tiles.back().layer = chart::ChartLayer::contours;
     expect(rejectsWrite(), "Accepted alternate sounding units on a contour tile");
+    invalid = source;
+    invalid.tiles.back().featureRanges.push_back({26, 0, 3, 9.0F});
+    expect(rejectsWrite(), "Accepted overlapping ENC pick ranges");
     expect(chart::readCache(path).tiles.front().vertices.back().u == vertices.back().u,
         "Failed cache writes replaced the previous mesh");
 

@@ -3,6 +3,7 @@
 */
 
 #include "scheduler/worker_pool.hpp"
+#include "scheduler/resource_manager.hpp"
 #include "util/gdal_registration.hpp"
 
 #include <sched.h>
@@ -19,11 +20,12 @@ unsigned defaultWorkerCount() noexcept {
     return available > 1 ? available - 1 : 1;
 }
 
-WorkerPool::WorkerPool(unsigned workers)
-    : size_(std::clamp(workers, 1U, defaultWorkerCount())), scheduler_(size_) {
+WorkerPool::WorkerPool(unsigned workers, std::shared_ptr<ResourceManager> resources)
+    : size_(std::clamp(workers, 1U, defaultWorkerCount())),
+      scheduler_(size_, [resources = std::move(resources)] { return resources && resources->snapshot().pressured(); }) {
     registerGdalDrivers();
     // Prefetch never occupies every worker, so visible work starts at once.
-    scheduler_.reserve(Priority::visibleRelief, 1);
+    scheduler_.reserve(Priority::visibleChart, 1);
     workers_.reserve(size_);
     for (unsigned i = 0; i < size_; ++i) {
         workers_.emplace_back([this](std::stop_token stop) { scheduler_.work(stop); });

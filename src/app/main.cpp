@@ -6,6 +6,7 @@
 #include "charts/chart_plan.hpp"
 #include "app/noaa_view_loader.hpp"
 #include "app/palette_loader.hpp"
+#include "app/selection_inspector.hpp"
 #include "charts/cache.hpp"
 #include "charts/cache_pruning.hpp"
 #include "charts/charts.hpp"
@@ -23,6 +24,7 @@
 
 #include <SDL.h>
 #include <SDL_vulkan.h>
+#include <unistd.h>
 
 #include <array>
 #include <charconv>
@@ -64,6 +66,7 @@ struct Options {
     int width{1280};
     int height{800};
     int frames{};
+    int pickTolerance{5};
     std::optional<unsigned> preparationJobs;
     unsigned chartCacheMiB{};
     unsigned preparationMiB{};
@@ -76,6 +79,7 @@ struct Options {
     bool prepareCatalogue{};
     bool pruneCache{};
     bool overlayDemo{};
+    bool overlayBenchmark{};
     bool help{};
     bool explicitSize{};
     bool showSoundings{true};
@@ -90,6 +94,44 @@ std::optional<std::size_t> processResidentKiB() {
         if (quantity >> kib) return kib;
     }
     return {};
+}
+
+std::size_t sharedPhysicalBudget() {
+#if defined(__aarch64__) || defined(__arm__)
+    const auto pages = ::sysconf(_SC_PHYS_PAGES);
+    const auto size = ::sysconf(_SC_PAGESIZE);
+    if (pages > 0 && size > 0) {
+        return static_cast<std::size_t>(std::min<std::uint64_t>(
+            static_cast<std::uint64_t>(pages) * size / 2, std::numeric_limits<std::size_t>::max()));
+    }
+#endif
+    return 0;
+}
+
+void reportResources(const chart::ResourceManager& resources, const chart::WorkerPool& preparation) {
+    const auto managed = resources.snapshot();
+    const auto queued = preparation.snapshot();
+    std::clog << "Managed estimates, current/peak KiB CPU " << managed.cpuBytes / 1024 << '/'
+              << managed.peakCpuBytes / 1024 << ", preparation " << managed.temporaryBytes / 1024 << '/'
+              << managed.peakTemporaryBytes / 1024 << ", Vulkan " << managed.gpuBytes / 1024 << '/'
+              << managed.peakGpuBytes / 1024;
+    if (managed.budget.sharedBytes) std::clog << " | shared limit " << managed.budget.sharedBytes / 1024 << " KiB";
+    if (const auto rss = processResidentKiB()) std::clog << " | process RSS " << *rss << " KiB";
+    std::clog << " | cache " << managed.observedDiskBytes / 1024 << '/' << managed.peakObservedDiskBytes / 1024
+              << " KiB disk current/peak\n";
+    std::clog << "Reservations " << managed.pending << " pending, " << managed.rejected << " rejected, "
+              << managed.cancelled << " cancelled | eviction " << managed.evictions << " completed, "
+              << managed.evictionRequests << " requests\n";
+    std::clog << "Preparation " << queued.running << " running, "
+              << queued.concurrency << '/' << queued.upperConcurrency << " worker limit | queued";
+    for (const auto count : queued.queued) std::clog << ' ' << count;
+    std::clog << " (highest priority first) | window results " << managed.queuedResults << '/'
+              << managed.peakQueuedResults << " current/peak\n";
+    for (std::size_t i = 0; i < chart::resourceKindCount; ++i) {
+        if (managed.peakBytes[i] == 0) continue;
+        std::clog << "  " << chart::resourceKindNames[i] << ' ' << managed.bytes[i] / 1024 << '/'
+                  << managed.peakBytes[i] / 1024 << " KiB\n";
+    }
 }
 
 constexpr std::array inspectionLayers{
@@ -133,8 +175,12 @@ constexpr std::string_view usage =
     "--datum-grids FILE prefers local vertical datum grids from a manifest.\n"
     "--snapshot writes a PNG of the rendered Vulkan frame after chart preparation and exits.\n"
     "--overlay-demo shows simulated vessels, a route and range rings over the bundled coastline.\n"
+    "--overlay-benchmark runs deterministic ownship, AIS, raster and pan workloads in the overlay demo.\n"
     "Drag to pan, scroll or pinch to zoom, Home to fit, F11 for fullscreen and Esc to exit.\n"
     "F9 reports chart visibility and inspects hidden native objects around the pointer.\n"
+    "Click or tap to inspect a displayed object. Tab or repeated taps cycle overlapping objects.\n"
+    "T toggles terrain picking. Shift-click or hold a finger still for a single terrain probe.\n"
+    "--pick-tolerance PIXELS sets the logical screen tolerance (0–32, default 5).\n"
     "Q/E rotate, W/S tilt, and R returns to a level north-up view. P cycles the day, dusk and night palettes.\n"
     "Right-drag or drag three fingers horizontally to rotate and vertically to tilt.\n"
     "--rotation sets clockwise rotation. --tilt sets the angle from overhead (0 to 80 degrees).\n"
@@ -142,6 +188,7 @@ constexpr std::string_view usage =
     "\nNative portrayal options\n"
     "  --palette day|dusk|night  Initial palette (default day)\n"
     "  --safety-depth M --safety-contour M --shallow-contour M --deep-contour M\n"
+    "  F7 edits the safety contour and F8 edits the safety depth in the viewer (metres).\n"
     "  --depth-shades 2|4 --shallow-pattern on|off --contour-labels on|off\n"
     "  --symbols traditional|simplified (default traditional)\n"
     "  --boundaries symbolized|plain\n"
@@ -349,6 +396,8 @@ Options parse(int argc, char** argv) {
             options.sources.catalogue = nativeValue();
         } else if (argument == "--feature-db") {
             options.sources.featureDatabase = next();
+        } else if (argument == "--pick-tolerance") {
+            options.pickTolerance = integer(next(), argument, 0, 32);
         } else if (argument == "--palette") {
             options.sources.portrayal.palette = palette(nativeValue());
         } else if (argument == "--safety-depth") {
@@ -446,6 +495,10 @@ Options parse(int argc, char** argv) {
             options.pruneCache = true;
         } else if (argument == "--overlay-demo") {
             options.overlayDemo = true;
+        } else if (argument == "--overlay-benchmark") {
+            options.overlayDemo = true;
+            options.overlayBenchmark = true;
+            options.rendering.profile = true;
         } else if (argument == "--frames") {
             options.frames = integer(next(), argument, 1, 100000);
         } else if (argument == "--snapshot") {
@@ -605,7 +658,7 @@ public:
         fitHome(windowSize(window_));
     }
 
-    enum class Action { none, redraw, resize, navigate, palette, quit };
+    enum class Action { none, redraw, resize, navigate, palette, pick, nextPick, terrainPick, terrainProbe, quit };
 
     void setHome(chart::Bounds home, bool fit) {
         home_ = home;
@@ -628,16 +681,31 @@ public:
             (event.button.button == SDL_BUTTON_LEFT || event.button.button == SDL_BUTTON_RIGHT) &&
             fingers_.empty()) {
             dragButton_ = event.button.button;
+            if (dragButton_ == SDL_BUTTON_LEFT) {
+                mouseDown_ = Point{static_cast<double>(event.button.x), static_cast<double>(event.button.y)};
+            }
             return Action::none;
         }
         if (event.type == SDL_MOUSEBUTTONUP && event.button.which != SDL_TOUCH_MOUSEID &&
             event.button.button == dragButton_) {
             dragButton_ = 0;
+            const Point position{static_cast<double>(event.button.x), static_cast<double>(event.button.y)};
+            const auto down = std::exchange(mouseDown_, std::nullopt);
+            if (down && distance(*down, position) <= tapSlop) {
+                pickPosition_ = position;
+                return SDL_GetModState() & KMOD_SHIFT ? Action::terrainProbe : Action::pick;
+            }
             return Action::none;
         }
         if (event.type == SDL_MOUSEMOTION && event.motion.which != SDL_TOUCH_MOUSEID &&
             dragButton_ && (event.motion.state & SDL_BUTTON(dragButton_))) {
-            const Point motion{static_cast<double>(event.motion.xrel), static_cast<double>(event.motion.yrel)};
+            Point motion{static_cast<double>(event.motion.xrel), static_cast<double>(event.motion.yrel)};
+            if (mouseDown_) {
+                const Point position{static_cast<double>(event.motion.x), static_cast<double>(event.motion.y)};
+                if (distance(*mouseDown_, position) <= tapSlop) return Action::none;
+                motion = {position.x - mouseDown_->x, position.y - mouseDown_->y};
+                mouseDown_.reset();
+            }
             if (dragButton_ == SDL_BUTTON_RIGHT) {
                 orientDrag(motion);
             } else {
@@ -668,8 +736,11 @@ public:
     }
 
     chart::View view() const { return navigation_.view(); }
+    Point pickPosition() const { return pickPosition_; }
 
 private:
+    static constexpr double tapSlop = 5;
+
     void fitHome(Point viewport) {
         if (savedHome_) {
             navigation_.restore(*savedHome_, viewport);
@@ -690,6 +761,8 @@ private:
             return Action::quit;
         case SDL_WINDOWEVENT_FOCUS_LOST:
             dragButton_ = 0;
+            mouseDown_.reset();
+            touchDown_.reset();
             fingers_.clear();
             return Action::none;
         case SDL_WINDOWEVENT_SIZE_CHANGED:
@@ -771,6 +844,10 @@ private:
         }
         case SDLK_p:
             return repeat ? Action::none : Action::palette;
+        case SDLK_TAB:
+            return repeat ? Action::none : Action::nextPick;
+        case SDLK_t:
+            return repeat ? Action::none : Action::terrainPick;
         default:
             return Action::none;
         }
@@ -792,7 +869,13 @@ private:
         };
         if (event.type == SDL_FINGERDOWN) {
             dragButton_ = 0;
+            mouseDown_.reset();
             if (current == fingers_.end()) {
+                if (fingers_.empty()) {
+                    touchDown_ = position;
+                    touchDownTime_ = event.timestamp;
+                }
+                else touchDown_.reset();
                 fingers_.push_back({event.touchId, event.fingerId, position});
             }
             return Action::none;
@@ -802,11 +885,18 @@ private:
         }
         if (event.type == SDL_FINGERUP) {
             fingers_.erase(current);
+            const auto down = std::exchange(touchDown_, std::nullopt);
+            if (down && fingers_.empty() && distance(pixels(*down), pixels(position)) <= tapSlop) {
+                pickPosition_ = pixels(position);
+                return event.timestamp - touchDownTime_ >= 600 ? Action::terrainProbe : Action::pick;
+            }
             return Action::none;
         }
         if (fingers_.size() == 1) {
-            const auto previous = current->position;
+            const auto previous = touchDown_.value_or(current->position);
             current->position = position;
+            if (touchDown_ && distance(pixels(previous), pixels(position)) <= tapSlop) return Action::none;
+            touchDown_.reset();
             navigation_.pan(pixels({position.x - previous.x, position.y - previous.y}));
             return Action::navigate;
         }
@@ -842,6 +932,10 @@ private:
     bool exactView_{};
     bool fixedSnapshot_{};
     Uint8 dragButton_{};
+    std::optional<Point> mouseDown_;
+    std::optional<Point> touchDown_;
+    Uint32 touchDownTime_{};
+    Point pickPosition_;
     std::vector<Finger> fingers_;
 };
 
@@ -899,6 +993,124 @@ RasterViewport rasterViewport(chart::View view, Point logical, int drawableWidth
             static_cast<std::uint32_t>(std::max(1.0, std::floor(imageHeight * scale)))};
 }
 
+void runOverlayBenchmark(chart::Renderer& renderer, const Options& options, chart::View view) {
+    using namespace chart;
+    constexpr OverlayId ownshipId = 1, firstTarget = 100, rasterId = 2000;
+    constexpr int trackPoints = 100000, targetCount = 1000;
+    constexpr unsigned imageSize = 256;
+    const OverlayStyle trackStyle{color(88, 42, 138), 0, 2, 14, 0.85};
+    const OverlayStyle aisStyle{color(142, 49, 16), color(230, 128, 45), 1, 12};
+    const OverlayStyle ownshipStyle{color(7, 63, 135), color(21, 134, 230), 2, 22};
+    const OverlayPolicy ownshipPolicy{.zOrder = 3, .priority = 100, .safetyCritical = true};
+    const GeoPoint harbor{-122.425, 37.822};
+    const std::array rasterCorners{GeoPoint{-122.542, 37.85}, GeoPoint{-122.484, 37.85},
+                                   GeoPoint{-122.542, 37.80}, GeoPoint{-122.484, 37.80}};
+    const auto raster = [&](int frame) {
+        auto image = std::make_shared<OverlayImage>();
+        image->width = image->height = imageSize;
+        image->rgba.resize(imageSize * imageSize * 4);
+        for (unsigned y = 0; y < imageSize; ++y) {
+            for (unsigned x = 0; x < imageSize; ++x) {
+                const auto index = 4 * (y * imageSize + x);
+                image->rgba[index] = (x + frame) % imageSize;
+                image->rgba[index + 1] = 95;
+                image->rgba[index + 2] = y;
+                image->rgba[index + 3] = 108;
+            }
+        }
+        return DynamicOverlay{rasterId, OverlayRaster{std::move(image), rasterCorners}, {}, {.zOrder = -1}};
+    };
+    const auto target = [&](int index, int motion) {
+        const GeoPoint position{-122.54 + 0.006 * (index % 40) + motion * 0.000001,
+                                37.765 + 0.0035 * (index / 40)};
+        return DynamicOverlay{firstTarget + static_cast<OverlayId>(index),
+                              OverlaySymbol{position, static_cast<double>((index * 71 + motion) % 360)},
+                              aisStyle, {.zOrder = 1}};
+    };
+    OverlayBatch setup;
+    setup.upsert.reserve(targetCount + 16);
+    setup.upsert.push_back({ownshipId, OverlaySymbol{harbor, 85}, ownshipStyle, ownshipPolicy});
+    OverlayPolyline track;
+    track.points.reserve(trackPoints);
+    for (int i = 0; i < trackPoints; ++i) {
+        track.points.push_back({-122.56 + 0.25 * i / trackPoints,
+                                37.75 + 0.017 * std::sin(i * 0.003)});
+    }
+    setup.upsert.push_back({2, std::move(track), trackStyle, {}});
+    for (int i = 0; i < 8; ++i) {
+        const auto latitude = 37.79 + i * 0.006;
+        setup.upsert.push_back({10 + static_cast<OverlayId>(i),
+                                OverlayPolyline{{{-122.54, latitude}, {-122.48, latitude + 0.014},
+                                                 {-122.41, latitude + 0.008}, {-122.35, latitude + 0.014}}},
+                                trackStyle, {}});
+    }
+    setup.upsert.push_back({18, OverlayCircle{harbor, 1852}, trackStyle, {}});
+    setup.upsert.push_back({19, OverlayPoint{harbor}, trackStyle, {}});
+    setup.upsert.push_back({20, OverlayText{harbor, "SIMULATED TRAFFIC", {8, -13}}, trackStyle, {}});
+    for (int i = 0; i < targetCount; ++i) setup.upsert.push_back(target(i, 0));
+    setup.upsert.push_back(raster(0));
+    renderer.applyOverlayBatch(std::move(setup));
+
+    const auto present = [&](View camera) {
+        SDL_Event event{};
+        while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_QUIT || (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE)) return false;
+        }
+        while (!renderer.draw(camera)) SDL_Delay(10);
+        return true;
+    };
+    const auto frames = options.frames ? options.frames : 60;
+    constexpr std::array phases{"ownship", "one_ais_target", "raster", "pan"};
+    std::cout << "Overlay benchmark targets=" << targetCount << " track_points=" << trackPoints
+              << " raster_edge=" << imageSize << " frames_per_phase=" << frames << '\n';
+    for (std::size_t phase = 0; phase < phases.size(); ++phase) {
+        // Populate both fence-owned buffers before deriving per-phase deltas.
+        for (int warm = 0; warm < 3; ++warm) if (!present(view)) return;
+        const auto before = renderer.geometryActivity();
+        const auto started = std::chrono::steady_clock::now();
+        std::size_t limited{};
+        auto camera = view;
+        for (int frame = 1; frame <= frames; ++frame) {
+            if (phase == 0) {
+                const auto position = geodesicDirect(harbor, 85, 2.0 * frame);
+                renderer.applyOverlayBatch({{{ownshipId, OverlaySymbol{position, 85 + frame * 0.125},
+                                             ownshipStyle, ownshipPolicy}}, {}});
+            } else if (phase == 1) {
+                renderer.applyOverlayBatch({{target(540, frame)}, {}});
+            } else if (phase == 2) {
+                renderer.applyOverlayBatch({{raster(frame)}, {}});
+            } else {
+                camera.center.x = view.center.x + frame * view.metersPerPixel * 0.04;
+            }
+            if (!present(camera)) return;
+            limited = std::max(limited, renderer.visibilityReport().resourceLimitedOverlays);
+        }
+        const auto end = renderer.geometryActivity();
+        const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+        std::cout << "Overlay phase=" << phases[phase] << " frame_ms=" << elapsed / frames
+                  << " apply_ms=" << (end.overlayUpdateMilliseconds - before.overlayUpdateMilliseconds) / frames
+                  << " project_ms=" << (end.overlayProjectionMilliseconds - before.overlayProjectionMilliseconds) / frames
+                  << " meshes_rebuilt=" << end.overlayRebuiltMeshes - before.overlayRebuiltMeshes
+                  << " vertices_rebuilt=" << end.overlayRebuiltVertices - before.overlayRebuiltVertices
+                  << " vertex_bytes_uploaded=" << end.overlayVertexUploadBytes - before.overlayVertexUploadBytes
+                  << " image_bytes_uploaded=" << end.overlayImageUploadBytes - before.overlayImageUploadBytes
+                  << " draws_per_frame=" << static_cast<double>(end.overlayDrawCalls - before.overlayDrawCalls) / frames
+                  << " chart_uploads=" << end.chartUploads - before.chartUploads
+                  << " relief_uploads=" << end.reliefUploads - before.reliefUploads
+                  << " resource_limited=" << limited << '\n';
+    }
+    const auto memory = options.rendering.resources->snapshot();
+    std::cout << "Overlay benchmark peak_managed_cpu_bytes=" << memory.peakCpuBytes
+              << " peak_managed_gpu_bytes=" << memory.peakGpuBytes << '\n';
+    if (!options.snapshot.empty()) {
+        renderer.requestSnapshot();
+        if (!present(view)) return;
+        const auto snapshot = renderer.takeSnapshot();
+        if (!snapshot) throw std::runtime_error("Vulkan did not return the overlay benchmark snapshot");
+        writePngSnapshot(options.snapshot, *snapshot);
+    }
+}
+
 void showOverlayDemo(const Options& options) {
     using namespace chart;
     const Sdl sdl;
@@ -908,9 +1120,14 @@ void showOverlayDemo(const Options& options) {
         SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI), SDL_DestroyWindow);
     if (!window) throw std::runtime_error(SDL_GetError());
     Renderer renderer(window.get(), options.rendering);
+    SelectionInspector inspector(options.pickTolerance, options.rendering.resources);
     const NoaaArea bay{-122.61, 37.72, -122.25, 37.89};
     Interaction interaction(window.get(), initialBounds(options.view.value_or(bay)), options.view.has_value(),
                             !options.snapshot.empty(), {}, options.rotation.value_or(0), options.tilt.value_or(0));
+    if (options.overlayBenchmark) {
+        runOverlayBenchmark(renderer, options, interaction.view());
+        return;
+    }
 
     const GeoPoint harbor{-122.425, 37.822};
     const std::array waypoints{GeoPoint{-122.526, 37.816}, harbor, GeoPoint{-122.355, 37.843}};
@@ -936,14 +1153,13 @@ void showOverlayDemo(const Options& options) {
     while (true) {
         SDL_Event event{};
         while (SDL_PollEvent(&event)) {
-            if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT) {
-                const auto hits = renderer.pickOverlays({static_cast<double>(event.button.x),
-                                                        static_cast<double>(event.button.y)});
-                if (!hits.empty()) std::cout << "Overlay " << hits.front().id << '\n';
-            }
             const auto action = interaction.handle(event);
             if (action == Interaction::Action::quit) return;
             if (action == Interaction::Action::resize) renderer.resize();
+            if (action == Interaction::Action::pick) inspector.select(renderer, interaction.pickPosition());
+            if (action == Interaction::Action::terrainProbe) inspector.select(renderer, interaction.pickPosition(), true);
+            if (action == Interaction::Action::nextPick) inspector.next(renderer);
+            if (action == Interaction::Action::terrainPick) inspector.toggleTerrain(renderer);
         }
         if (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED) {
             SDL_Delay(32);
@@ -1038,11 +1254,11 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     chart::EncReliefSources reliefSources;
     std::vector<chart::Bounds> bounds;
     chart::Renderer renderer(window.get(), options.rendering);
+    chart::SelectionInspector inspector(options.pickTolerance, options.rendering.resources);
     auto display = options.display;
     renderer.setChartDisplay(display);
     std::cout << "Vulkan device " << renderer.deviceName() << std::endl;
-    const bool followViewport = !batchMode && (!options.sources.localInputs.empty() ||
-        !options.sources.offline || cachedCatalog);
+    const bool followViewport = !batchMode;
     if (saved && (cachedCatalog || startupSources.noaaCells.empty())) {
         startupSources.area = chart::noaaViewport(interaction.view(), windowSize(window.get())).area;
     }
@@ -1057,7 +1273,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         startupSources.areaView = chart::noaaViewport(interaction.view(), windowSize(window.get()));
     }
     chart::BackgroundLoader loader(preparation, std::move(startupSources), followViewport,
-                                  !options.sources.noaaCells.empty(), options.chartCacheMiB);
+                                  !options.sources.noaaCells.empty() || (options.sources.offline && !cachedCatalog),
+                                  options.chartCacheMiB);
     std::optional<chart::ReliefLoader> relief;
     const auto startReliefLoader = [&] {
         const auto type = SDL_RegisterEvents(1);
@@ -1071,7 +1288,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                            event.type = type;
                            SDL_PushEvent(&event);
                        },
-                       options.reliefDatums);
+                       options.reliefDatums, chart::ReliefRasterSource{}, options.sources.resources);
     };
     if (!batchMode || (!display.inspecting() && chart::usesRelief(interaction.view()))) startReliefLoader();
     std::optional<chart::NoaaViewLoader> noaa;
@@ -1092,6 +1309,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     bool official = false;
     bool reportedRasterError = false;
     bool reliefReady = false;
+    std::size_t reliefLimited{};
     bool reliefWasActive = false;
     bool firstReliefLogged = false;
     chart::ReliefDatumSummary reliefDatum;
@@ -1104,6 +1322,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     bool activeChartsChanged = false;
     chart::LoadProgress progress;
     chart::ChartMemoryStatus chartMemory;
+    std::map<std::string, std::string, std::less<>> coverageLimits;
     std::string error;
     const int targetFrames = std::max(1, options.frames);
     int presented = 0;
@@ -1184,8 +1403,68 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         dirty = true;
         return true;
     };
+    auto safetyDepth = options.sources.portrayal.safety_depth;
+    auto safetyContour = options.sources.portrayal.safety_contour;
+    std::uint64_t safetyRevision{};
+    enum class SafetyInput { contour, depth };
+    std::optional<SafetyInput> safetyInput;
+    std::string safetyText;
+    std::string safetyError;
+    const auto handleSafetyInput = [&](const SDL_Event& event) {
+        if (initialReady && followViewport && event.type == SDL_KEYDOWN && !event.key.repeat &&
+            (event.key.keysym.sym == SDLK_F7 || event.key.keysym.sym == SDLK_F8)) {
+            safetyInput = event.key.keysym.sym == SDLK_F7 ? SafetyInput::contour : SafetyInput::depth;
+            safetyText.clear();
+            safetyError.clear();
+            SDL_StartTextInput();
+            dirty = true;
+            return true;
+        }
+        if (!safetyInput) return false;
+        if (event.type == SDL_TEXTINPUT) {
+            for (const char character : std::string_view(event.text.text)) {
+                if (safetyText.size() < 20 && ((character >= '0' && character <= '9') || character == '.')) {
+                    safetyText.push_back(character);
+                }
+            }
+            safetyError.clear();
+        } else if (event.type == SDL_KEYDOWN) {
+            const auto key = event.key.keysym.sym;
+            if (key == SDLK_BACKSPACE && !safetyText.empty()) safetyText.pop_back();
+            if (key == SDLK_ESCAPE) {
+                safetyInput.reset();
+                SDL_StopTextInput();
+            }
+            if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
+                const bool contour = *safetyInput == SafetyInput::contour;
+                try {
+                    const auto value = depth(safetyText, contour ? "Safety contour" : "Safety depth");
+                    const auto& portrayal = options.sources.portrayal;
+                    if (contour && !portrayal.two_shades.value_or(true) &&
+                        (value < portrayal.shallow_contour.value_or(0) ||
+                         value > portrayal.deep_contour.value_or(std::numeric_limits<double>::infinity()))) {
+                        throw std::invalid_argument("Safety contour must be between the configured shallow and deep contours");
+                    }
+                    auto& current = contour ? safetyContour : safetyDepth;
+                    if (current != value) {
+                        current = value;
+                        loader.requestSafety(safetyDepth, safetyContour, ++safetyRevision);
+                    }
+                    safetyInput.reset();
+                    SDL_StopTextInput();
+                } catch (const std::invalid_argument& failure) {
+                    safetyError = failure.what();
+                }
+            }
+        } else {
+            return false;
+        }
+        dirty = true;
+        return true;
+    };
     bool inspectingVisibility = false;
     auto handle = [&](const SDL_Event& event) {
+        if (handleSafetyInput(event)) return;
         if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_F9 && !event.key.repeat) {
             int x{}, y{};
             SDL_GetMouseState(&x, &y);
@@ -1212,6 +1491,22 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             moved = true;
             [[fallthrough]];
         case Interaction::Action::redraw:
+            dirty = true;
+            break;
+        case Interaction::Action::pick:
+            inspector.select(renderer, interaction.pickPosition());
+            dirty = true;
+            break;
+        case Interaction::Action::nextPick:
+            inspector.next(renderer);
+            dirty = true;
+            break;
+        case Interaction::Action::terrainPick:
+            inspector.toggleTerrain(renderer);
+            dirty = true;
+            break;
+        case Interaction::Action::terrainProbe:
+            inspector.select(renderer, interaction.pickPosition(), true);
             dirty = true;
             break;
         case Interaction::Action::none:
@@ -1262,7 +1557,11 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 reliefSources.add(added);
                 planStale = true;
             }
-            if (update->desired) planStale |= activation.setDesired(std::move(*update->desired));
+            if (update->desired) {
+                coverageLimits.clear();
+                planStale |= activation.setDesired(std::move(*update->desired));
+            }
+            for (auto& [cell, reason] : update->resourceLimits) coverageLimits.insert_or_assign(cell, std::move(reason));
             for (const auto& [cell, generation] : update->failedCells) {
                 activation.markFailed(cell, generation);
                 planStale = true;
@@ -1388,6 +1687,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 meshesChanged |= reliefMeshes != meshes;
                 reliefMeshes = std::move(meshes);
                 reliefReady = update->ready;
+                reliefLimited = update->resourceLimited;
                 dirty |= reliefActive;
             }
             if (meshesChanged && reliefActive) {
@@ -1466,6 +1766,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         } else if (palette != chart::ChartPalette::day) {
             label << " | " << paletteLabel(palette) << " palette";
         }
+        if (!inspector.label().empty()) label << " | " << inspector.label();
         if (rasterPending && !options.sources.offline) {
             label << " | Loading NOAA portrayal";
         } else if (official) {
@@ -1477,9 +1778,25 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 if (const auto datum = reliefDatum.text(); !datum.empty()) label << " | " << datum;
             }
             else if (reliefReady) label << " | Relief unavailable";
+            if (reliefLimited) label << " | " << reliefLimited << " relief tile(s) limited by memory";
             else label << " | Loading relief";
         }
         const auto& plan = activation.plan();
+        if (safetyInput) {
+            label << " | "
+                  << (*safetyInput == SafetyInput::contour ? "Safety contour" : "Safety depth")
+                  << " (m) " << safetyText << "_";
+            if (!safetyError.empty()) label << " | " << safetyError;
+        } else if (safetyRevision || safetyContour || safetyDepth) {
+            label << std::defaultfloat << std::setprecision(6) << " | Requested safety contour "
+                  << safetyContour.value_or(30) << " m / depth " << safetyDepth.value_or(30) << " m";
+            if (safetyRevision) {
+                const auto pending = std::ranges::count_if(plan.charts, [&](const auto& active) {
+                    return active.chart->portrayalRevision != safetyRevision;
+                });
+                if (pending) label << " | " << pending << " ENC(s) using previous safety settings";
+            }
+        }
         if (!finished) {
             label << " | " << (progress.label.empty() ? "Preparing charts" : progress.label);
             if (progress.total != 0) {
@@ -1533,16 +1850,11 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                           << report.resourceLimitedTiles << " GPU tiles, " << report.resourceLimitedRelief
                           << " GPU relief meshes, " << report.resourceLimitedOverlays << " GPU overlays\n";
                 for (const auto& cell : plan.resourceLimited) {
-                    std::clog << "  " << cell << " resource pressure\n";
+                    const auto reason = coverageLimits.find(cell);
+                    std::clog << "  " << cell << ' '
+                              << (reason == coverageLimits.end() ? "managed resource pressure" : reason->second) << '\n';
                 }
-                if (options.sources.resources) {
-                    const auto managed = options.sources.resources->snapshot();
-                    std::clog << "Managed memory " << managed.cpuBytes / 1024 << " KiB CPU, "
-                              << managed.temporaryBytes / 1024 << " KiB preparation, "
-                              << managed.gpuBytes / 1024 << " KiB Vulkan";
-                    if (const auto rss = processResidentKiB()) std::clog << " | process RSS " << *rss << " KiB";
-                    std::clog << '\n';
-                }
+                if (options.sources.resources) reportResources(*options.sources.resources, preparation);
                 for (const auto& finding : renderer.visibilityFindings()) {
                     std::clog << "  " << finding.cell << ' ';
                     switch (finding.cause) {
@@ -1621,7 +1933,7 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
             const auto started = std::chrono::steady_clock::now();
             chart::relief_profile::reset();
             chart::ReliefLoader relief(preparation, options.sources.cacheDirectory, options.sources.offline, true, 0,
-                                      {}, options.reliefDatums);
+                                      {}, options.reliefDatums, {}, options.sources.resources);
             relief.requestViewport(view, size, chart::Activity::idle, true, reliefSources);
             relief.wait();
             const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - started;
@@ -1706,7 +2018,7 @@ int main(int argc, char** argv) {
         }
         const auto gpu = (options.gpuMemoryMiB ? options.gpuMemoryMiB : options.rendering.cacheMiB + 256) * mebibyte;
         options.sources.resources = std::make_shared<chart::ResourceManager>(chart::ResourceBudgets{
-            cpu, temporary, gpu, options.diskCacheMiB * mebibyte
+            cpu, temporary, gpu, options.diskCacheMiB * mebibyte, sharedPhysicalBudget()
         });
         options.rendering.resources = options.sources.resources;
         if (options.overlayDemo) {
@@ -1714,20 +2026,24 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (!options.datumGridManifest.empty()) {
-            options.reliefDatums.local = chart::loadLocalDatumGrids(options.datumGridManifest);
+            options.reliefDatums.local = chart::loadLocalDatumGrids(options.datumGridManifest, options.sources.resources);
         }
         pruneDaily(options.sources.cacheDirectory);
         const auto maximumWorkers = chart::defaultWorkerCount();
-        chart::WorkerPool preparation(std::min(maximumWorkers, options.preparationJobs.value_or(maximumWorkers)));
+        chart::WorkerPool preparation(std::min(maximumWorkers, options.preparationJobs.value_or(maximumWorkers)),
+                                      options.sources.resources);
         if (options.rendering.profile) std::clog << "Preparation workers: " << preparation.size() << '\n';
         if (options.prepareOnly) {
             prepare(options, preparation);
-            const auto disk = chart::trimPreparedCharts(options.sources.cacheDirectory,
-                                                         options.sources.resources->snapshot().budget.diskBytes);
-            if (disk.overBudget) std::clog << "Prepared chart cache exceeds its quota while entries are in use\n";
+            const auto disk = chart::trimChartCacheToBudget(options.sources.cacheDirectory,
+                                                            options.sources.resources->snapshot().budget.diskBytes);
+            options.sources.resources->observeDiskCache(disk.retainedBytes);
+            options.sources.resources->recordEvictions(disk.removed.entries);
+            if (disk.overBudget) std::clog << "Chart cache exceeds its quota with protected source or generation artifacts\n";
         } else {
             show(options, preparation);
         }
+        if (options.rendering.profile) reportResources(*options.sources.resources, preparation);
     } catch (const std::exception& error) {
         std::cerr << "chartplotter: " << error.what() << '\n';
         return 1;

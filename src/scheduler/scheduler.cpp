@@ -5,17 +5,38 @@
 #include "scheduler/scheduler.hpp"
 
 #include <algorithm>
+#include <numeric>
 #include <stdexcept>
 #include <utility>
 
 namespace chart {
 
-Scheduler::Scheduler(unsigned workers) : workers_(std::max(1U, workers)) {}
+Scheduler::Scheduler(unsigned workers, std::function<bool()> pressured)
+    : workers_(std::max(1U, workers)), pressured_(std::move(pressured)) {}
+
+unsigned Scheduler::concurrency() const {
+    return pressured_ && pressured_() ? std::max(1U, workers_ / 2) : workers_;
+}
+
+SchedulerSnapshot Scheduler::snapshot() const {
+    const std::lock_guard lock(mutex_);
+    SchedulerSnapshot result{{}, std::accumulate(running_.begin(), running_.end(), 0U),
+                             concurrency(), workers_};
+    for (std::size_t i = 0; i < queues_.size(); ++i) result.queued[i] = queues_[i].size();
+    return result;
+}
 
 void Scheduler::post(Priority priority, Job job) {
     {
         const std::lock_guard lock(mutex_);
         if (closed_) throw std::runtime_error("Scheduler is closed");
+        const auto queued = std::accumulate(queues_.begin(), queues_.end(), std::size_t{},
+                                            [](std::size_t n, const auto& queue) { return n + queue.size(); });
+        // Each batch can post one job per worker. Leave room for coexisting
+        // chart, relief, and catalogue work while bounding producer mistakes.
+        if (queued >= 4 * static_cast<std::size_t>(workers_) + 16) {
+            throw std::runtime_error("Preparation queue is full");
+        }
         queues_[static_cast<std::size_t>(priority)].push_back(std::move(job));
     }
     changed_.notify_one();
@@ -45,13 +66,15 @@ void Scheduler::reserve(Priority priority, unsigned workers) {
 // for more urgent work. Every reservation it passes also binds the less urgent
 // jobs, so when it cannot start, none can.
 std::optional<std::size_t> Scheduler::runnable() const {
+    const auto capacity = closed_ ? workers_ : concurrency();
+    if (std::accumulate(running_.begin(), running_.end(), 0U) >= capacity) return std::nullopt;
     const auto queued = std::ranges::find_if(queues_, [](const auto& queue) { return !queue.empty(); });
     if (queued == queues_.end()) return std::nullopt;
     const auto priority = static_cast<std::size_t>(queued - queues_.begin());
     unsigned lessUrgent = 0;
     for (auto level = priorityCount - 1; level > 0; --level) {
         lessUrgent += running_[level];
-        const auto available = std::max(1U, workers_ - std::min(workers_, reserved_[level - 1]));
+        const auto available = std::max(1U, capacity - std::min(capacity, reserved_[level - 1]));
         if (level <= priority && lessUrgent >= available) return std::nullopt;
     }
     return priority;
@@ -67,7 +90,9 @@ void Scheduler::work(std::stop_token stop) {
         queues_[*next].pop_front();
         ++running_[*next];
         lock.unlock();
+        const auto previous = std::exchange(scheduler_detail::runningPriority, static_cast<Priority>(*next));
         job();
+        scheduler_detail::runningPriority = previous;
         job = {};
         lock.lock();
         --running_[*next];

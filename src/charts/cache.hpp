@@ -8,13 +8,16 @@
 
 #include <filesystem>
 #include <optional>
+#include <stop_token>
 
 namespace chart {
 
-// Peak estimate for reading a compressed render cache and its decoded geometry.
-[[nodiscard]] std::size_t chartCacheReadBytes(const std::filesystem::path& path);
+class ResourceManager;
 
-Chart readCache(const std::filesystem::path& path);
+// Stream tile records from the compressed payload into the chart. Temporary
+// memory covers the decoder and one tile, independently of total cell size.
+Chart readCache(const std::filesystem::path& path, const ResourceManager* resources = nullptr,
+                std::stop_token stop = {});
 void writeCache(const std::filesystem::path& path, const Chart& chart);
 
 struct NoaaSession {

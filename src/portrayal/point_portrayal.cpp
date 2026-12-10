@@ -1467,7 +1467,8 @@ class PointGeometry {
 public:
     PointGeometry(const EncPoint& point, const PortrayalAtlas& atlas, EncScene& scene, bool chart1)
         : origin_{point.x, point.y}, atlas_(atlas), triangles_(scene.triangles),
-          scale_(chart1 ? number<double>(get(point, "PORTRAYAL_METRES_PER_MM")).value_or(14.0) : 0.0) {}
+          scale_(chart1 ? number<double>(get(point, "PORTRAYAL_METRES_PER_MM")).value_or(14.0) : 0.0),
+          source_record_(point.source_record) {}
 
     bool instruction(std::string_view operation, std::string_view argument, float max_scale) {
         if (!(scale_ > 0)) {
@@ -1532,7 +1533,8 @@ private:
         const std::array<PlanePoint, 6> vertices{a, b, c, b, d, c};
         for (const auto& point : vertices) {
             triangles_.push_back({.x = static_cast<float>(point.x), .y = static_cast<float>(point.y),
-                                  .color = color_, .layer = ChartLayer::symbols, .max_scale = max_scale_});
+                                  .color = color_, .layer = ChartLayer::symbols, .max_scale = max_scale_,
+                                  .source_record = source_record_});
         }
     }
 
@@ -1574,6 +1576,7 @@ private:
     const PortrayalAtlas& atlas_;
     std::vector<ChartVertex>& triangles_;
     double scale_;
+    std::uint32_t source_record_;
     float max_scale_{};
     PlanePoint center_{};
     Geometry geometry_{};
@@ -1644,6 +1647,7 @@ struct SymbolOutput {
     std::array<std::vector<SymbolInstance>, 32> layers;
     std::vector<LabelFootprint> labels;
     std::uint32_t next_group{};
+    std::uint32_t source_record{};
 
     bool emit(std::string_view name, float world_x, float world_y, const Placement& placement,
               bool count_missing = true) {
@@ -1666,6 +1670,7 @@ struct SymbolOutput {
             entry.anchor_y * placement.scale - (cos_angle * dy - sin_angle * dx),
             entry.u0, entry.v0, entry.u1, entry.v1, angle, placement.max_scale,
             placement.world_units_per_pixel});
+        layers[static_cast<std::size_t>(placement.priority)].back().source_record = source_record;
         return true;
     }
 
@@ -2564,6 +2569,7 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
     }
 
     for (const auto& sounding : scene.soundings) {
+        output.source_record = sounding.source_record;
         for (const auto unit : {SoundingUnit::metres, SoundingUnit::feet, SoundingUnit::fathoms}) {
             if (unit != SoundingUnit::metres && !runtimeLayers) break;
             auto& layer = output.layers[sounding_layer];
@@ -2574,6 +2580,7 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
                                  .world_units_per_pixel = sounding.world_units_per_pixel})) {
                     layer.back().layer = ChartLayer::soundings;
                     layer.back().soundingUnit = unit;
+                    layer.back().sounding_depth = sounding.depth;
                 }
             });
             if (!chart1 || unit == SoundingUnit::metres) {
@@ -2591,6 +2598,7 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
     };
     std::vector<SignalCaption> paper_signals;
     for (const auto& point : scene.points) {
+        output.source_record = point.source_record;
         rules.set_safety_contour(point.safety_contour >= 0 ? point.safety_contour : settings.safety_contour);
         if (point.motif) {
             output.emit_motif(point);
@@ -2762,6 +2770,7 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
             const auto key = signal_key(*signal);
             const auto first = output.layers[text_layer].size();
             do {
+                output.source_record = signal->point->source_record;
                 Chart1PointInstruction caption{};
                 caption.text = signal->text;
                 caption.offset_x_mm = 4;

@@ -1,0 +1,96 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#pragma once
+
+#include "charts/feature_store.hpp"
+#include "core/coordinates.hpp"
+#include "scheduler/resource_manager.hpp"
+
+#include <future>
+
+namespace chart {
+
+enum class NavigationQueryKind { point, polyline, polygon, corridor, nearest };
+enum class NavigationCoverageStatus { covered, partial, uncovered, unknown };
+enum class NavigationQueryIssue {
+    cancelled, candidateLimit, resultLimit, catalogueChanged, invalidGeometry,
+    incompleteModel, coverageGap, uncertainCoverage, incompleteAttributes, resourcePressure
+};
+
+struct NavigationQuery {
+    NavigationQueryKind kind{NavigationQueryKind::point};
+    std::vector<GeoPoint> points;
+    std::vector<std::vector<GeoPoint>> holes;
+    // Corridor distance on each side of the route, or maximum nearest-search distance.
+    double radiusMetres{};
+    // Optional threshold applied independently to each charted depth area in
+    // metres. The reported depth and threshold comparison retain that datum.
+    std::optional<double> shallowDepthMetres;
+    std::string featureClass;
+    std::size_t limit{100};
+    std::size_t candidateLimit{100'000};
+    std::optional<SpatialQueryCursor> cursor;
+    std::shared_ptr<ResourceManager> resources;
+};
+
+enum class ChartedValueKind {
+    sounding, depthAreaLimits, depthContour, leastDepth, reportedDepth, clearanceAtUnknownLeastDepth,
+    verticalClearance, unknownDepth
+};
+
+enum class NavigationFeatureRole {
+    land, dryingArea, depthArea, shallowDepthArea, underwaterDanger, restrictedArea, prohibitedArea, overhead,
+    trafficSeparation, anchorage, quality, datum, other
+};
+
+enum class NavigationDepthStatus { unknown, chartedValues, incomplete };
+
+struct ChartedValue {
+    ChartedValueKind kind;
+    std::optional<double> value;
+    std::optional<double> upperValue;
+    std::optional<GeoPoint> position;
+    std::string datum;
+    std::string units;
+    std::string sourceAttribute;
+    bool datumIsDatasetDefault{};
+    bool uncertain{};
+};
+
+struct NavigationMatch {
+    FeatureSearchResult feature;
+    StoredDatasetMetadata dataset;
+    ChartFeature record;
+    std::vector<ResolvedFeatureLink> links;
+    std::vector<ChartedValue> chartedValues;
+    std::vector<NavigationFeatureRole> roles;
+    std::optional<GeoPoint> nearestPoint;
+    std::optional<double> distanceMetres;
+    ResourceReservation reservation;
+};
+
+struct NavigationQueryResult {
+    std::vector<NavigationMatch> matches;
+    // Finest compilation scale first. All intersecting source observations are retained.
+    std::vector<StoredDatasetMetadata> coverageSources;
+    // Representative WGS84 positions for uncovered parts of the query shape.
+    std::vector<GeoPoint> coverageGaps;
+    NavigationCoverageStatus coverage{NavigationCoverageStatus::unknown};
+    // Describes the returned observations, regardless of the coverage status.
+    NavigationDepthStatus depth{NavigationDepthStatus::unknown};
+    std::vector<NavigationQueryIssue> issues;
+    std::optional<SpatialQueryCursor> next;
+
+    [[nodiscard]] bool complete() const { return issues.empty(); }
+};
+
+// Indexed WGS84 analysis independent of viewport, portrayal and relief.
+// Results retain their source observations, datums and quality attributes.
+[[nodiscard]] NavigationQueryResult queryNavigation(const FeatureStore& store,
+    const NavigationQuery& query, std::stop_token stop = {});
+[[nodiscard]] std::future<NavigationQueryResult> queryNavigationAsync(
+    std::shared_ptr<const FeatureStore> store, NavigationQuery query, std::stop_token stop = {});
+
+} // namespace chart

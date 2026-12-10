@@ -3,6 +3,7 @@
 */
 
 #include "charts/feature_store.hpp"
+#include "charts/inventory_store.hpp"
 #include "enc/feature_model.hpp"
 
 #include <ogr_geometry.h>
@@ -400,6 +401,68 @@ void run(const std::filesystem::path& path) {
             reopened.search({"East Anchorage", {}, {}}).empty(), "old feature index rows survived replacement");
 }
 
+void testManagedPublication(const std::filesystem::path& root) {
+    using namespace chart;
+    const auto authority = root / "chart-inventory.sqlite";
+    const auto index = root / "features.sqlite";
+    InventoryStore inventory(authority);
+    FeatureStore writer(index);
+    writer.bindInventory(authority);
+    const FeatureStore reader(index, FeatureStore::Mode::readOnly);
+    DatasetVersionRef first{"/test/chart.zip", "TEST.000", std::string(64, 'a')};
+    auto second = first;
+    second.fingerprint.assign(64, 'b');
+    auto third = first;
+    third.fingerprint.assign(64, 'c');
+    InventoryRevision revision;
+    revision.identity = "test";
+    revision.cell.source = first.source;
+    revision.cell.member = first.member;
+    revision.cell.cell = "TEST";
+    revision.status = InventoryStatus::prepared;
+    revision.generationManifest = "dataset-generations/test.manifest";
+    ChartDataset cell;
+    cell.metadata.cell = "TEST";
+    const OGRPoint position(0, 0);
+    cell.features.push_back(feature("mark", "Original seamark", &position));
+    const auto stage = [&](const DatasetVersionRef& version) {
+        writer.stage(version, cell);
+        revision.cell.fingerprint = version.fingerprint;
+    };
+
+    stage(first);
+    require(reader.search({}).empty(), "an unpublished dataset leaked into feature search");
+    require(inventory.activateGeneration(revision, 0), "initial generation could not be activated");
+    const auto initial = inventory.active("installed", "test")->publication;
+    require(reader.search({}).front().datasetVersion() == first, "first generation did not activate");
+
+    cell.features.front() = feature("mark", "Replacement seamark", &position);
+    stage(second);
+    const FeatureStore restarted(index, FeatureStore::Mode::readOnly);
+    require(restarted.search({}).front().datasetVersion() == first, "reopening exposed interrupted publication");
+    require(!inventory.activateGeneration(revision, 0), "a superseded job activated a replacement");
+    std::stop_source stopped;
+    stopped.request_stop();
+    try {
+        static_cast<void>(inventory.activateGeneration(revision, initial, stopped.get_token()));
+    } catch (const std::runtime_error&) {
+    }
+    require(reader.search({}).front().datasetVersion() == first, "canceled activation hid the previous generation");
+    require(inventory.activateGeneration(revision, initial), "replacement generation did not activate");
+    require(reader.search({}).front().datasetVersion() == second, "replacement head and features diverged");
+    require(reader.record(first, {RecordKind::feature, "mark", "ACHARE"}).has_value(),
+            "activation invalidated a pinned feature");
+    writer.collectRetired(first.fingerprint);
+    require(reader.metadata(first).has_value(), "collector removed a retained rollback generation");
+
+    stage(third);
+    const auto replacement = inventory.active("installed", "test")->publication;
+    require(inventory.activateGeneration(revision, replacement), "third generation could not be activated");
+    writer.collectRetired(first.fingerprint);
+    require(!reader.metadata(first).has_value() && reader.metadata(second).has_value() &&
+            reader.search({}).front().datasetVersion() == third, "collector removed a live generation or kept retired rows");
+}
+
 } // namespace
 
 int main() {
@@ -413,6 +476,7 @@ int main() {
         testSemanticReads(root / "semantic.sqlite");
         testExactSpatialGeometry(root / "exact.sqlite");
         testLegacyDatabase(root / "legacy.sqlite");
+        testManagedPublication(root / "generation-test");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         code = 1;

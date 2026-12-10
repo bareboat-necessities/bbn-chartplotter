@@ -121,6 +121,32 @@ void testResourceReservations() {
     transferred.reset();
     auto next = memory.reserve(ResourceKind::completedResult, 40, {});
     expect(next && memory.snapshot().cpuBytes == 40, "Retirement must make resources available again");
+    next->reclassify(ResourceKind::decodedChart);
+    const auto stats = memory.snapshot();
+    expect(stats.bytes[static_cast<std::size_t>(ResourceKind::completedResult)] == 0 &&
+           stats.bytes[static_cast<std::size_t>(ResourceKind::decodedChart)] == 40 && stats.peakCpuBytes == 105,
+           "Queue-to-resident transfers must preserve one allocation charge and its peak");
+}
+
+void testSharedMemoryAndAdaptiveConcurrency() {
+    using chart::ResourceKind;
+    auto memory = std::make_shared<chart::ResourceManager>(chart::ResourceBudgets{100, 20, 100, 200, 110});
+    auto chart = memory->tryReserve(ResourceKind::decodedChart, 70);
+    expect(chart.has_value(), "An essential chart may use the resident headroom");
+    expect(!memory->tryReserve(ResourceKind::decodedChart, 1, Priority::nearbyChart),
+           "Speculative work must yield the reserved resident headroom");
+    expect(!memory->tryReserve(ResourceKind::gpuTexture, 41),
+           "Unified CPU and Vulkan charges must respect their joint capacity");
+    auto gpu = memory->tryReserve(ResourceKind::gpuTexture, 40);
+    expect(gpu.has_value(), "Joint capacity should admit a fitting texture");
+    expect(!memory->reserve(ResourceKind::preparation, 1, {}, Priority::visibleChart, 1ms),
+           "A timed reservation must finish when resources remain pinned");
+    const WorkerPool pool(4, memory);
+    expect(pool.snapshot().concurrency == std::max(1U, pool.size() / 2),
+           "Pressure must reduce preparation concurrency");
+    chart.reset();
+    gpu.reset();
+    expect(pool.snapshot().concurrency == pool.size(), "Concurrency should recover after release");
 }
 
 } // namespace
@@ -131,6 +157,7 @@ int main() {
         testOverlap();
         testPriority();
         testResourceReservations();
+        testSharedMemoryAndAdaptiveConcurrency();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

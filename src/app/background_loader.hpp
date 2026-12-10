@@ -37,6 +37,7 @@ struct LoadUpdate {
     // Cells that could not be loaded, with the generation current at the time.
     std::vector<std::pair<std::string, std::uint64_t>> failedCells;
     std::vector<std::pair<std::string, std::uint64_t>> resourceLimitedCells;
+    std::map<std::string, std::string, std::less<>> resourceLimits;
     std::optional<ChartMemoryStatus> memory;
     std::optional<LoadProgress> progress;
     std::optional<Bounds> inventoryBounds;
@@ -56,6 +57,8 @@ public:
     void cancel() { worker_.request_stop(); }
 
     void requestViewport(NoaaViewport viewport);
+    // Reportray cells needed by this viewport with a new safety profile.
+    void requestSafety(std::optional<double> depth, std::optional<double> contour, std::uint64_t revision);
     std::optional<LoadUpdate> take();
     // Visible while a view is settling or its charts load, background while
     // nearby charts are warmed.
@@ -87,6 +90,7 @@ private:
     const bool followViewport_;
     const bool pinStartupCells_;
     const std::size_t cacheBytes_;
+    const std::shared_ptr<ResourceManager> resources_;
     // Explicitly requested cells: always desired and resident. Set before any watch starts.
     std::vector<std::string> pinned_;
     // The newest desired charts lead the residency order, even if a prior batch is finishing.
@@ -99,6 +103,12 @@ private:
     bool viewportPending_{};
     Activity activity_{Activity::visible};
     std::stop_source viewportStop_;
+    struct SafetyRequest {
+        std::optional<double> depth;
+        std::optional<double> contour;
+        std::uint64_t revision{};
+    };
+    SafetyRequest safety_;
     std::uint64_t generation_{};
     std::optional<LoadUpdate> updates_;
     std::jthread worker_;
