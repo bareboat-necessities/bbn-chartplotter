@@ -24,7 +24,7 @@ layout(push_constant) uniform Transform {
     vec2 cameraUp;
     float pixelsPerMeter;
     uint oriented;
-    uint uprightOffsets;
+    uint flags;
     uint reliefFill;
     vec2 layoutOffset;
 } transform;
@@ -57,9 +57,9 @@ void main() {
         projected = cameraSpace(projected);
         // Solid strokes and world-sized marks follow the chart. Screen-sized
         // atlas text, soundings and aid symbols stay upright at their anchors.
-        if (transform.uprightOffsets == 0u && (uv.x < 0.0 || offsetScale > 0.0)) offset = cameraSpace(offset);
+        if ((transform.flags & 1u) == 0u && (uv.x < 0.0 || offsetScale > 0.0)) offset = cameraSpace(offset);
     }
-    vec4 display = displayColor(rgba);
+    vec4 display = (transform.flags & 2u) != 0u ? rgba : displayColor(rgba);
     vec3 ink = display.rgb;
     float depth = 0.0;
     if (transform.reliefFill != 0u) {

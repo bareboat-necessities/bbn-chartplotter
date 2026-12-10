@@ -66,6 +66,7 @@ struct Options {
     bool prepareOnly{};
     bool prepareCatalogue{};
     bool pruneCache{};
+    bool overlayDemo{};
     bool help{};
     bool explicitSize{};
     bool showSoundings{true};
@@ -106,6 +107,7 @@ constexpr std::string_view usage =
     "--offline uses downloaded charts and local inputs without network access.\n"
     "--prepare-only builds the cache without opening a window.\n"
     "--snapshot writes a PNG of the rendered Vulkan frame after chart preparation and exits.\n"
+    "--overlay-demo shows simulated vessels, a route and range rings over the bundled coastline.\n"
     "Drag to pan, scroll or pinch to zoom, Home to fit, F11 for fullscreen and Esc to exit.\n"
     "F9 reports chart visibility and inspects hidden native objects around the pointer.\n"
     "Q/E rotate, W/S tilt, and R returns to a level north-up view. P cycles the day, dusk and night palettes.\n"
@@ -362,6 +364,8 @@ Options parse(int argc, char** argv) {
             options.prepareCatalogue = true;
         } else if (argument == "--prune-cache") {
             options.pruneCache = true;
+        } else if (argument == "--overlay-demo") {
+            options.overlayDemo = true;
         } else if (argument == "--frames") {
             options.frames = integer(next(), argument, 1, 100000);
         } else if (argument == "--snapshot") {
@@ -401,6 +405,10 @@ Options parse(int argc, char** argv) {
     }
     if (options.prepareOnly && !options.snapshot.empty()) {
         throw std::invalid_argument("--snapshot cannot be used with --prepare-only");
+    }
+    if (options.overlayDemo && (hasSources(options.sources) || options.prepareOnly || options.prepareCatalogue ||
+                                options.pruneCache || options.sources.refresh || options.portrayal == Portrayal::noaa)) {
+        throw std::invalid_argument("--overlay-demo uses the bundled coastline and simulated targets");
     }
     if (nativeOptions) {
         if (options.portrayal == Portrayal::noaa) {
@@ -798,6 +806,94 @@ RasterViewport rasterViewport(chart::View view, Point logical, int drawableWidth
     });
     return {bounds, static_cast<std::uint32_t>(std::max(1.0, std::floor(imageWidth * scale))),
             static_cast<std::uint32_t>(std::max(1.0, std::floor(imageHeight * scale)))};
+}
+
+void showOverlayDemo(const Options& options) {
+    using namespace chart;
+    const Sdl sdl;
+    using Window = std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)>;
+    Window window(SDL_CreateWindow("BBN Chartplotter | Simulated overlay demo",
+        SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, options.width, options.height,
+        SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI), SDL_DestroyWindow);
+    if (!window) throw std::runtime_error(SDL_GetError());
+    Renderer renderer(window.get(), options.rendering);
+    const NoaaArea bay{-122.61, 37.72, -122.25, 37.89};
+    Interaction interaction(window.get(), initialBounds(options.view.value_or(bay)), options.view.has_value(),
+                            !options.snapshot.empty(), {}, options.rotation.value_or(0), options.tilt.value_or(0));
+
+    const GeoPoint harbor{-122.425, 37.822};
+    const std::array waypoints{GeoPoint{-122.526, 37.816}, harbor, GeoPoint{-122.355, 37.843}};
+    const OverlayStyle route{color(90, 37, 153), color(90, 37, 153), 2, 9, 0.92};
+    const OverlayStyle ring{color(0, 94, 110), 0, 1.25, 12, 0.75};
+    OverlayBatch setup;
+    setup.upsert = {
+        {1, OverlayPolyline{{waypoints.begin(), waypoints.end()}}, route, {}},
+        {2, OverlaySymbol{waypoints[0], 0, OverlayGlyph::diamond}, route, {}},
+        {3, OverlaySymbol{waypoints[1], 0, OverlayGlyph::diamond}, route, {}},
+        {4, OverlaySymbol{waypoints[2], 0, OverlayGlyph::diamond}, route, {}},
+        {5, OverlayText{waypoints[0], "WP 1", {8, -13}}, route, {}},
+        {6, OverlayText{waypoints[2], "WP 3", {8, -13}}, route, {}},
+        {7, OverlayAnnotation{{90, 24}, "SIMULATED TRAFFIC"}, {color(35, 49, 57)},
+             {.pickable = false, .zOrder = 4, .collision = OverlayCollision::reserve}}
+    };
+    renderer.applyOverlayBatch(std::move(setup));
+
+    const auto started = std::chrono::steady_clock::now();
+    const bool batchMode = options.frames != 0 || !options.snapshot.empty();
+    const int targetFrames = std::max(1, options.frames);
+    int presented = 0;
+    while (true) {
+        SDL_Event event{};
+        while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT) {
+                const auto hits = renderer.pickOverlays({static_cast<double>(event.button.x),
+                                                        static_cast<double>(event.button.y)});
+                if (!hits.empty()) std::cout << "Overlay " << hits.front().id << '\n';
+            }
+            const auto action = interaction.handle(event);
+            if (action == Interaction::Action::quit) return;
+            if (action == Interaction::Action::resize) renderer.resize();
+        }
+        if (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED) {
+            SDL_Delay(32);
+            continue;
+        }
+        const double elapsed = batchMode ? presented * 0.5 :
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        const double heading = std::fmod(85 + 12 * elapsed, 360);
+        const auto ownship = geodesicDirect(harbor, heading, 1300);
+        const auto targetA = geodesicDirect(harbor, std::fmod(190 + 9 * elapsed, 360), 3000);
+        const auto targetB = geodesicDirect(harbor, std::fmod(310 - 6 * elapsed, 360), 4250);
+        const OverlayStyle ownshipStyle{color(7, 63, 135), color(21, 134, 230), 2, 22};
+        const OverlayStyle traffic{color(142, 49, 16), color(230, 128, 45), 2, 16};
+        const OverlayPolicy ownshipPolicy{.zOrder = 3, .priority = 100, .safetyCritical = true};
+        const OverlayPolicy targetPolicy{.zOrder = 2, .priority = 30, .collision = OverlayCollision::avoid};
+        const OverlayPolicy targetLabelPolicy{.zOrder = 2, .priority = 20, .collision = OverlayCollision::avoid};
+        OverlayBatch movement;
+        movement.upsert = {
+            {10, OverlayCircle{ownship, 1852}, ring, {.pickable = false}},
+            {11, OverlayCircle{ownship, 3704}, ring, {.pickable = false}},
+            {12, OverlayPolyline{{ownship, geodesicDirect(ownship, heading, 900)}}, ownshipStyle, ownshipPolicy},
+            {13, OverlaySymbol{ownship, heading}, ownshipStyle, ownshipPolicy},
+            {14, OverlaySymbol{targetA, 280 + 9 * elapsed}, traffic, targetPolicy},
+            {15, OverlaySymbol{targetB, 220 - 6 * elapsed}, traffic, targetPolicy},
+            {16, OverlayText{targetA, "AIS 1", {14, -21}}, traffic, targetLabelPolicy},
+            {17, OverlayText{targetB, "AIS 2", {14, -21}}, traffic, targetLabelPolicy}
+        };
+        renderer.applyOverlayBatch(std::move(movement));
+        const bool capture = batchMode && presented + 1 == targetFrames && !options.snapshot.empty();
+        if (capture) renderer.requestSnapshot();
+        if (renderer.draw(interaction.view()) && batchMode && ++presented == targetFrames) {
+            if (capture) {
+                const auto snapshot = renderer.takeSnapshot();
+                if (!snapshot) throw std::runtime_error("Vulkan did not return the overlay snapshot");
+                writePngSnapshot(options.snapshot, *snapshot);
+            }
+            std::cout << "Presented " << presented << " overlay demo frame(s)\n";
+            return;
+        }
+        if (!batchMode) SDL_Delay(32);
+    }
 }
 
 void show(const Options& options, chart::WorkerPool& preparation) {
@@ -1470,6 +1566,10 @@ int main(int argc, char** argv) {
         const auto options = parse(argc, argv);
         if (options.help) {
             std::cout << usage;
+            return 0;
+        }
+        if (options.overlayDemo) {
+            showOverlayDemo(options);
             return 0;
         }
         if (options.prepareCatalogue) {

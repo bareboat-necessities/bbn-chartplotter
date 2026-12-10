@@ -366,6 +366,51 @@ void testBostonMetadata(const std::filesystem::path& cache) {
            "The Boston ENC should omit soundings and other chart content from its relief metadata");
 }
 
+void testDynamicOverlays(chart::Renderer& renderer, const chart::Chart& fixture) {
+    using namespace chart;
+    const std::array<const Chart*, 1> active{&fixture};
+    renderer.addChart(fixture);
+    renderer.setActiveCharts(active);
+    renderer.setRelief({surface({-900, -900, 900, 900}, 18)});
+    const View view{{0, 0}, 2, 37, 72};
+    const Point size{width, height};
+    const ChartCoordinates coordinates(view, size, size);
+    const auto before = snapshot(renderer, view);
+    const auto baseline = renderer.geometryActivity();
+    constexpr auto cyan = color(9, 233, 215);
+    constexpr auto purple = color(179, 34, 120);
+    const OverlayPolicy critical{.priority = 100, .safetyCritical = true};
+    const auto position = toGeographic({-120, 45});
+    const OverlayStyle style{cyan, cyan, 2, 20};
+    renderer.applyOverlayBatch({{
+        {501, OverlaySymbol{position, 20}, style, critical},
+        {502, OverlayPoint{position}, {purple, purple, 2, 28}, {.zOrder = 800}},
+        {503, OverlayCircle{position, 52}, {color(30, 85, 194)}, {.pickable = false}}
+    }, {}});
+    const auto first = snapshot(renderer, view);
+    expect(first.rgba != before.rgba && hasColor(first, cyan),
+           "Safety-critical overlays must paint over regular overlays and steep terrain");
+    auto hits = renderer.pickOverlays(coordinates.screenAtGeo(position));
+    expect(!hits.empty() && hits.front().id == 501, "A safety-critical overlay must be the first hit");
+
+    const auto moved = toGeographic({140, -60});
+    renderer.applyOverlayBatch({{{501, OverlaySymbol{moved, 75}, style, critical}}, {502, 503}});
+    const auto second = snapshot(renderer, view);
+    expect(second.rgba != first.rgba && renderer.pickOverlays(coordinates.screenAtGeo(position)).empty(),
+           "An incremental move and removal must update the visible and pickable geometry");
+    hits = renderer.pickOverlays(coordinates.screenAtGeo(moved));
+    expect(hits.size() == 1 && hits.front().id == 501, "The moved symbol must match its logical coordinates");
+    const auto end = renderer.geometryActivity();
+    expect(end.chartUploads == baseline.chartUploads && end.reliefUploads == baseline.reliefUploads &&
+               end.overlayUploads == baseline.overlayUploads + 2,
+           "Dynamic updates must upload only the overlay buffer");
+    renderer.applyOverlayBatch({{}, {501}});
+    expect(snapshot(renderer, view).rgba == before.rgba, "Removing overlays must restore the original frame");
+    renderer.setActiveCharts({});
+    renderer.removeChart(fixture);
+    renderer.setRelief({});
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -385,6 +430,7 @@ int main(int argc, char** argv) {
         testSteepShoreline(renderer);
         testPaletteSwitch(renderer);
         testWorldOverview(renderer);
+        testDynamicOverlays(renderer, fixture);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

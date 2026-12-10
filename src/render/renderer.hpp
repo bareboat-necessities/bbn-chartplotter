@@ -5,6 +5,7 @@
 #pragma once
 
 #include "core/raster.hpp"
+#include "render/overlays.hpp"
 
 #include <memory>
 #include <optional>
@@ -45,6 +46,12 @@ struct RendererOptions {
     bool profile{};
 };
 
+struct GeometryActivity {
+    std::uint64_t chartUploads{};
+    std::uint64_t reliefUploads{};
+    std::uint64_t overlayUploads{};
+};
+
 class Renderer {
 public:
     explicit Renderer(SDL_Window* window, RendererOptions options = {});
@@ -72,6 +79,12 @@ public:
     // Copy the north-up RGBA image and present it over the native charts.
     void setRaster(const Raster& raster);
     void clearRaster();
+    // Submit a batch on the render thread. An upsert replaces the object
+    // with the same ID. Pending frames keep their own GPU resources.
+    void applyOverlayBatch(OverlayBatch batch);
+    // Return visible hits from top to bottom, in the last drawn logical view.
+    [[nodiscard]] std::vector<OverlayHit> pickOverlays(Point logicalPixels, double tolerance = 4) const;
+    [[nodiscard]] GeometryActivity geometryActivity() const;
     // Reserve logical window pixels for live overlays, relative to the center
     // with positive Y up. Safety-critical point marks remain visible.
     void setLayoutObstacles(std::span<const Bounds> pixels);
