@@ -16,7 +16,7 @@
 
 namespace chart {
 
-enum class SupportingTextStatus { available, missing, invalidReference, ambiguous, unavailableSource, invalidEncoding };
+enum class SupportingTextStatus { available, missing, invalidReference, ambiguous, unavailableSource, invalidEncoding, unsupportedFormat };
 
 struct SupportingTextDocument {
     std::string reference;
@@ -25,6 +25,7 @@ struct SupportingTextDocument {
     std::string encoding;
     std::string text; // UTF-8 plain text; line breaks retained, control sequences removed.
     bool truncated{};
+    std::string member; // Resolved path within the immutable exchange set.
 };
 
 struct SupportingTextOptions {
@@ -39,6 +40,9 @@ struct SupportingTextResult {
     bool referenceLimit{};
     ResourceReservation reservation;
 };
+
+// Sibling support files that remain part of a loose cell's immutable source.
+[[nodiscard]] bool isChartSupportFile(const std::filesystem::path& path);
 
 [[nodiscard]] std::string_view supportingTextStatusName(SupportingTextStatus status);
 [[nodiscard]] bool hasSupportingTextReferences(const ChartFeature& feature);

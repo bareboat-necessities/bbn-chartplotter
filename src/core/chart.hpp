@@ -274,6 +274,7 @@ struct Chart {
     std::optional<ChartMeshPage> meshPage{};
     std::optional<ChartGeometryCounts> geometryCounts{}; // Metadata-only cache reads.
     std::uint64_t portrayalRevision{};
+    std::string sourcePackageVersion{};
     std::optional<CellSafetyPortrayal> safetyPortrayal{};
 
     [[nodiscard]] const std::string& id() const { return inventoryId.empty() ? name : inventoryId; }

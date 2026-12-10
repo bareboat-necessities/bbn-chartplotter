@@ -163,7 +163,9 @@ struct LookupSource {
 class Resolution {
 public:
     Resolution(const StoredDatasetMetadata& dataset, MetadataQuery query, bool incomplete, bool pressure,
-        bool datumOnly) : result_{dataset.version, {}, incomplete, pressure}, query_(query), datumOnly_(datumOnly) {}
+        bool datumOnly)
+        : result_{dataset.version, {}, incomplete, pressure}, query_(query), datumOnly_(datumOnly),
+          inland_(isInlandEnc(dataset.metadata)) {}
 
     void add(MetadataCategory category, const LookupSource& source, std::string_view code, AttributeValue value,
              std::optional<AttributeValue> original = {}) {
@@ -250,7 +252,7 @@ public:
             read(soundingDatum, area, {"VERDAT", "verticalDatum"}, true);
         } else if (chartFeatureType(record, {"M_VDAT", "VerticalDatumOfData", "VerticalDatum"})) {
             read(elevationDatum, area, {"VERDAT", "verticalDatum"}, true);
-            read(clearanceDatum, area, {"VERDAT", "verticalDatum"}, true);
+            if (!inland_) read(clearanceDatum, area, {"VERDAT", "verticalDatum"}, true);
         } else if (!datumOnly_) {
             geographicQuality(area);
         }
@@ -267,7 +269,8 @@ public:
         if (s57) {
             encoded(soundingDatum, "DSPM_SDAT", dataset.depthDatum);
             encoded(elevationDatum, "DSPM_VDAT", dataset.elevationDatum);
-            encoded(clearanceDatum, "DSPM_VDAT", dataset.elevationDatum);
+            // Inland elevation references do not establish bridge-clearance reference levels.
+            if (!inland_) encoded(clearanceDatum, "DSPM_VDAT", dataset.elevationDatum);
             if (const auto* hdat = featureAttribute(dataset.sourceAttributes, "DSPM_HDAT")) {
                 add(horizontalCrs, defaults, "DSPM_HDAT",
                     attributeText(*hdat) == "2" ? AttributeValue{std::string{"EPSG:4326"}} : AttributeValue{}, *hdat);
@@ -394,6 +397,7 @@ private:
     SpatialMetadata result_;
     MetadataQuery query_;
     bool datumOnly_;
+    bool inland_;
 };
 
 } // namespace

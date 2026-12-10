@@ -89,7 +89,7 @@ open_plotter() {
     "$plotter" --offline --size 640x400 --cache-dir "$cache" "$@" > "$work/$name.log" 2>&1 &
     plotter_pid=$!
     wait_for 'the prepared chart' grep -Fq 'Ready with 1 ENC cell(s)' "$work/$name.log"
-    window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^NOAA ENC Chartplotter')
+    window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^BBN Chartplotter')
     xdotool windowfocus --sync "$window"
 }
 

@@ -1,0 +1,50 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#pragma once
+
+#include "charts/chart_inventory.hpp"
+#include "noaa/freshness.hpp"
+
+#include <memory>
+#include <unordered_map>
+
+namespace chart {
+
+enum class ProductProfile { marineS57, inlandEnc24, rasterBsb };
+enum class DeliveryProtection { none, s63 };
+
+struct ProviderCell {
+    std::string cell, edition, update, issueDate, title, producer;
+    std::string packageId, packageUrl, packageVersion;
+    std::uint64_t packageBytes{};
+    std::vector<Bounds> coverage;
+    std::uint32_t compilationScale{}, usage{};
+    ChartProvider provider{ChartProvider::usace};
+
+    [[nodiscard]] std::string id() const;
+    [[nodiscard]] ChartInventoryCell inventoryCell(const std::filesystem::path& cache) const;
+};
+
+struct ProviderDescriptor {
+    ChartProvider provider;
+    std::string_view id, product, title, producer, terms, catalogUrl;
+    ProductProfile profile;
+    DeliveryProtection protection;
+    std::uint64_t catalogLimit, transferLimit;
+    unsigned perOrigin;
+    std::vector<ProviderCell> (*readCatalogue)(const std::filesystem::path&, std::stop_token);
+};
+
+using ProviderCatalogue = std::unordered_map<std::string, ProviderCell>;
+
+[[nodiscard]] const ProviderDescriptor& chartProvider(ChartProvider provider);
+[[nodiscard]] std::filesystem::path providerPackagePath(const std::filesystem::path& cache,
+                                                        const ProviderCell& cell);
+[[nodiscard]] std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(
+    ChartProvider provider, const std::filesystem::path& cache, RefreshPolicy policy, bool offline,
+    std::stop_token stop, const ResourceManager* resources = nullptr);
+[[nodiscard]] std::filesystem::path providerCataloguePath(const std::filesystem::path& cache, ChartProvider provider);
+
+} // namespace chart

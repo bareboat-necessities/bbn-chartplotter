@@ -5,6 +5,7 @@
 #include "charts/inventory_store.hpp"
 #include "charts/navigation_queries.hpp"
 #include "charts/supporting_text.hpp"
+#include "downloader/chart_provider.hpp"
 #include "noaa/freshness.hpp"
 
 #include <array>
@@ -93,7 +94,13 @@ void print(const chart::InventoryLifecycle& entry) {
         const auto& cell = revision->cell;
         const auto status = chart::readRefreshStatus(cell.source);
         constexpr std::array qualities{"extent", "provider-polygon", "cell-polygon"};
-        field("provider", cell.provider == chart::ChartProvider::noaa ? "NOAA" : "local");
+        std::string_view provider = "unknown";
+        if (cell.provider == chart::ChartProvider::noaa) provider = "NOAA";
+        else if (cell.provider == chart::ChartProvider::local) provider = "local";
+        else if (cell.provider == chart::ChartProvider::usace || cell.provider == chart::ChartProvider::elwis) {
+            provider = chart::chartProvider(cell.provider).id;
+        }
+        field("provider", provider);
         field("source", cell.source.generic_string());
         field("member", cell.member);
         field("cell", cell.cell);
@@ -247,6 +254,7 @@ void printSupportingText(const chart::NavigationMatch& match, const std::filesys
         field("attribute", document.sourceAttribute);
         field("status", chart::supportingTextStatusName(document.status));
         field("encoding", document.encoding);
+        if (!document.member.empty()) field("member", document.member);
         std::cout << ",\"truncated\":" << (document.truncated ? "true" : "false");
         field("text", document.text);
         std::cout << "}\n";

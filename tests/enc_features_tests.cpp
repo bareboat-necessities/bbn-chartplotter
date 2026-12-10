@@ -12,7 +12,9 @@
 #include "enc/enc.hpp"
 #include "enc/feature_model.hpp"
 #include "enc/feature_model_codec.hpp"
+#include "enc/feature_model_gdal.hpp"
 #include "enc/s57_slices.hpp"
+#include "portrayal/chart1_patterns.hpp"
 #include "portrayal/enc.hpp"
 #include "portrayal/portrayal.hpp"
 #include "scheduler/resource_manager.hpp"
@@ -91,6 +93,102 @@ void addPoint(OGRLayer& layer, double x, double north, NumericFields fields,
               const char* quality = nullptr) {
     const OGRPoint point(x, north);
     addFeature(layer, &point, fields, quality);
+}
+
+void testInlandProfile(const std::filesystem::path& workspace) {
+    auto* driver = GetGDALDriverManager()->GetDriverByName("Memory");
+    require(driver != nullptr, "GDAL Memory driver unavailable");
+    const Dataset fixture(driver->Create("", 0, 0, 0, GDT_Unknown, nullptr), &GDALClose);
+    require(fixture != nullptr, "Cannot create inland ENC fixture");
+    OGRSpatialReference srs;
+    srs.SetWellKnownGeogCS("WGS84");
+    auto& header = createLayer(*fixture, srs, "DSID", wkbNone,
+        {{"DSID_PRSP", OFTInteger}, {"DSID_PRED", OFTString}, {"DSID_INTU", OFTInteger}, {"DSPM_CSCL", OFTInteger}});
+    Feature metadata(OGRFeature::CreateFeature(header.GetLayerDefn()), &OGRFeature::DestroyFeature);
+    metadata->SetField("DSID_PRSP", 10);
+    metadata->SetField("DSID_PRED", "2.4");
+    metadata->SetField("DSID_INTU", 7);
+    metadata->SetField("DSPM_CSCL", 45'000);
+    require(header.CreateFeature(metadata.get()) == OGRERR_NONE, "Cannot create inland product header");
+    auto& bridge = createLayer(*fixture, srs, "bridge", wkbLineString,
+        {{"OBJL", OFTInteger}, {"PRIM", OFTInteger}, {"verdat", OFTInteger}, {"VERCLR", OFTReal}});
+    OGRLineString span;
+    span.addPoint(-80, 40);
+    span.addPoint(-80, 40.01);
+    addFeature(bridge, &span, {{"OBJL", 17011}, {"PRIM", 2}, {"verdat", 31}, {"VERCLR", 12}});
+    auto& lock = createLayer(*fixture, srs, "lokbsn", wkbPoint,
+        {{"OBJL", OFTInteger}, {"PRIM", OFTInteger}, {"horclw", OFTReal}});
+    addPoint(lock, -80, 40, {{"OBJL", 17016}, {"PRIM", 1}, {"horclw", 10.5}});
+    auto& unknown = createLayer(*fixture, srs, "Generic", wkbPoint, {{"OBJL", OFTInteger}, {"PRIM", OFTInteger}});
+    addPoint(unknown, -80.1, 40, {{"OBJL", 17067}, {"PRIM", 1}});
+    addPoint(unknown, -80.2, 40, {{"OBJL", 17199}, {"PRIM", 1}});
+
+    auto& notices = createLayer(*fixture, srs, "notmrk", wkbPoint,
+        {{"OBJL", OFTInteger}, {"PRIM", OFTInteger}, {"fnctnm", OFTInteger}, {"SCAMIN", OFTInteger}});
+    addPoint(notices, -80.05, 40, {{"OBJL", 17050}, {"PRIM", 1}, {"fnctnm", 1}, {"SCAMIN", 22000}});
+    auto& distances = createLayer(*fixture, srs, "dismar", wkbPoint,
+        {{"OBJL", OFTInteger}, {"PRIM", OFTInteger}, {"wtwdis", OFTReal}, {"SCAMIN", OFTInteger}});
+    addPoint(distances, -80.06, 40, {{"OBJL", 17004}, {"PRIM", 1}, {"wtwdis", 10.2}, {"SCAMIN", 8000}});
+    auto& axis = createLayer(*fixture, srs, "wtwaxs", wkbLineString,
+        {{"OBJL", OFTInteger}, {"PRIM", OFTInteger}, {"OBJNAM", OFTString}, {"SCAMIN", OFTInteger}});
+    Feature route(OGRFeature::CreateFeature(axis.GetLayerDefn()), &OGRFeature::DestroyFeature);
+    route->SetField("OBJL", 17051);
+    route->SetField("PRIM", 2);
+    route->SetField("OBJNAM", "Example River");
+    route->SetField("SCAMIN", 22000);
+    require(route->SetGeometry(&span) == OGRERR_NONE && axis.CreateFeature(route.get()) == OGRERR_NONE,
+            "Cannot create inland waterway axis");
+
+    auto dataset = chart::readChartDataset(*fixture, "INLAND.000", chart::EncStandard::s57, {});
+    require(chart::inlandEncProfileVersion(dataset.metadata) == "2.4" && dataset.metadata.usageBand == 7 &&
+                dataset.metadata.compilationScale == 45'000,
+            "Identify Inland ENC by its DSID profile and preserve inland usage and scale");
+    require(dataset.features.size() == 7, "Inland features were dropped");
+    const auto& spanRecord = dataset.features[0];
+    require(spanRecord.type == "Bridge" && spanRecord.sourceType == "bridge" &&
+                chart::portrayalAcronym(spanRecord, dataset.metadata.standard) == "BRIDGE" &&
+                chart::featureAttribute(spanRecord.sourceAttributes, "verdat") &&
+                chart::featureAttribute(spanRecord.attributes, "verticalDatum") &&
+                chart::featureAttribute(spanRecord.attributes, "verticalClearanceFixed.verticalClearanceValue"),
+            "Bridge geometry fallback must preserve its inland type, datum, and clearance");
+    require(dataset.features[1].type == "LockBasin" &&
+                chart::featureAttribute(dataset.features[1].attributes, "horizontalClearanceWidth"),
+            "Identify lock geometry and preserve horizontal clearance width");
+    require(dataset.features[2].type == "WaterwayGauge" && dataset.features[2].sourceType == "Generic" &&
+                dataset.features[3].type == "InlandEncObject:17199" &&
+                chart::portrayalAcronym(dataset.features[2], dataset.metadata.standard).empty() &&
+                chart::portrayalAcronym(dataset.features[3], dataset.metadata.standard).empty() &&
+                !dataset.features[3].geometry.empty() && chart::featureAttribute(dataset.features[3].sourceAttributes, "OBJL"),
+            "Identify known Generic objects and preserve unsupported types by their original codes");
+
+    require(dataset.features[6].type == "WaterwayAxis", "Classify Inland ENC waterway axis");
+    dataset.features[6].type = "InlandEncObject:17051"; // Previously indexed cells use this placeholder.
+    chart::EncCellLayout layout;
+    chart::EncSceneConsumer consumer;
+    unsigned emittedBand{};
+    consumer.begin = [&](auto, double metresPerMm, unsigned band) {
+        require(metresPerMm == 45, "Use the Inland ENC compilation scale for geometry");
+        emittedBand = band;
+    };
+    bool notice{}, chainage{}, riverName{};
+    consumer.point = [&](chart::EncPoint point) {
+        const auto field = [&](std::string_view name) -> std::string_view {
+            const auto found = std::ranges::find(point.attributes, name, &std::pair<std::string, std::string>::first);
+            return found == point.attributes.end() ? std::string_view{} : found->second;
+        };
+        if (point.acronym == "NOTMRK") notice = field("fnctnm") == "1" && field("SCAMIN") == "22000";
+        if (point.acronym == "DISMAR") chainage = field("wtwdis") == "10.2" && field("SCAMIN") == "8000";
+        if (point.acronym == "NEWOBJ" && field("ENC_PLACE_CLASS") == "WTWAXS") {
+            riverName = field("ENC_PLACE_NAME") == "Example River" && std::stod(std::string(field("SCAMIN"))) == 22000;
+        }
+    };
+    consumer.sounding = [](chart::Sounding) {};
+    const auto scene = chart::read_enc_streamed("INLAND.000", &layout, nullptr, {},
+                                                 chart::chartRecords(dataset), workspace, consumer);
+    require(scene.inland && notice && chainage && riverName,
+            "Stream inland notices and chainage and label a previously indexed waterway axis at its encoded scale");
+    require(emittedBand == 5 && layout.usage_band == 5 && dataset.metadata.usageBand == 7,
+            "Stream a valid mesh display band while leaving the Inland ENC's own usage in the semantic model");
 }
 
 void writeS57Feature(GDALDataset& dataset, const char* name, const OGRGeometry* geometry,
@@ -259,6 +357,50 @@ void testEmptyS57ReuseRecord() {
     throw std::runtime_error("An invalid S-57 reuse record was accepted");
 }
 
+void testInlandLineScale() {
+    auto* driver = GetGDALDriverManager()->GetDriverByName("Memory");
+    require(driver != nullptr, "GDAL Memory driver unavailable");
+    const Dataset fixture(driver->Create("", 0, 0, 0, GDT_Unknown, nullptr), &GDALClose);
+    require(fixture != nullptr, "Cannot create inland line scale fixture");
+    OGRSpatialReference srs;
+    srs.SetWellKnownGeogCS("WGS84");
+    auto& contour = createLayer(*fixture, srs, "DEPCNT", wkbLineString,
+        {{"PRIM", OFTInteger}, {"VALDCO", OFTReal}});
+    OGRLineString line;
+    line.addPoint(-80, 40);
+    line.addPoint(-79.99, 40);
+    addFeature(contour, &line, {{"PRIM", 2}, {"VALDCO", 10}});
+    auto dataset = chart::readChartDataset(*fixture, "INLAND.000", chart::EncStandard::s57, {});
+    dataset.metadata.sourceAttributes = {{"DSID_PRSP", std::int64_t{10}}, {"DSID_PRED", std::string("2.4")}};
+    const chart::Chart1Patterns patterns;
+    chart::PortrayalSettings settings;
+    settings.safety_contour = 10;
+    const auto width = [&] {
+        const ScratchDirectory scratch("inland-line-scale");
+        std::vector<chart::ChartVertex> vertices;
+        chart::EncCellLayout layout;
+        chart::EncSceneConsumer consumer;
+        consumer.triangles = [&](auto batch) { vertices.insert(vertices.end(), batch.begin(), batch.end()); };
+        consumer.point = [](chart::EncPoint) {};
+        consumer.sounding = [](chart::Sounding) {};
+        const auto scene = chart::read_enc_streamed("INLAND.000", &layout, &patterns, settings,
+                                                   chart::chartRecords(dataset), scratch.path, consumer);
+        require(scene.compilation_scale == dataset.metadata.compilationScale &&
+                    layout.metres_per_mm * 1000 == dataset.metadata.compilationScale,
+                "Adjusting the line scale must preserve the chart's declared compilation scale");
+        require(vertices.size() == 6, "The fixture must emit a single stroked contour segment");
+        return std::hypot(vertices[0].x - vertices[1].x, vertices[0].y - vertices[1].y);
+    };
+
+    dataset.metadata.compilationScale = 14'000;
+    const auto detailed = width();
+    dataset.metadata.compilationScale = 1'000'000;
+    require(std::abs(width() - detailed) < 0.01 && std::abs(detailed - 8.96) < 0.01,
+            "A coarse Inland ENC compilation scale must not enlarge the painted stroke");
+    dataset.metadata.sourceAttributes.clear();
+    require(std::abs(width() - 640) < 0.01, "Marine ENC strokes must retain their existing scale");
+}
+
 void testViewportSafety(chart::ChartSources sources, const std::filesystem::path& secondCell, chart::Bounds bounds,
                         chart::WorkerPool& workers, bool benchmark) {
     struct Events {
@@ -377,6 +519,36 @@ void testViewportSafety(chart::ChartSources sources, const std::filesystem::path
         request(7, 8);
         receive(7, 8, "recovery after failure");
     }
+}
+
+void testMixedProviderOverview(const std::filesystem::path& base, chart::WorkerPool& workers) {
+    const ScratchDirectory cache("mixed-provider-overview");
+    const auto noaa = cache.path / "noaa";
+    std::filesystem::create_directories(noaa);
+    std::ofstream(noaa / "catalog-v1.txt") << "NOAA-ENC-COVERAGE-1 1\nUS1TEST1 -1 -1 1 1\n";
+    {
+        auto* archive = CPLCreateZip((noaa / "US1TEST1.zip").c_str(), nullptr);
+        require(archive != nullptr, "Cannot create an overview ZIP fixture");
+        std::ifstream input(base, std::ios::binary);
+        const std::string bytes{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+        const bool written = !bytes.empty() &&
+            CPLCreateFileInZip(archive, "US1TEST1.000", nullptr) == CE_None &&
+            CPLWriteFileInZip(archive, bytes.data(), static_cast<int>(bytes.size())) == CE_None &&
+            CPLCloseFileInZip(archive) == CE_None;
+        require(CPLCloseZip(archive) == CE_None && written, "Cannot write the overview chart fixture");
+    }
+
+    chart::ChartSources sources;
+    sources.cacheDirectory = cache.path;
+    sources.area = chart::ChartArea{-10, -15, 10, 15};
+    sources.areaView = chart::ChartViewport{*sources.area, 1};
+    sources.providers = {chart::ChartProvider::usace};
+    sources.providerCatalogue = std::make_shared<chart::ProviderCatalogue>();
+    sources.offline = true;
+    std::vector<std::string> cells;
+    chart::streamCharts(sources, [&](chart::Chart entry) { cells.emplace_back(entry.id()); }, {}, {}, &workers);
+    require(cells == std::vector<std::string>{"US1TEST1"},
+            "Suppressing inland charts on an overview must preserve cached NOAA selection");
 }
 
 void testGeometryScale(bool safetyBenchmark = false) {
@@ -546,6 +718,7 @@ void testGeometryScale(bool safetyBenchmark = false) {
     sources.localInputs.push_back(cell.path);
     sources.offline = true;
     chart::WorkerPool workers(1);
+    testMixedProviderOverview(cell.path, workers);
     std::size_t charts{};
     chart::streamCharts(sources, [&](chart::Chart) { ++charts; }, {}, {}, &workers);
     require(charts == 1, "A symlinked cache root prevented chart publication");
@@ -1186,6 +1359,11 @@ int main(int argc, char** argv) {
         }
         testEmptyS57ReuseRecord();
         testS57SliceUpdates();
+        {
+            const ScratchDirectory scratch("inland-portrayal");
+            testInlandProfile(scratch.path);
+        }
+        testInlandLineScale();
         testGeometryScale();
         testColdPreparation(6);
         auto* driver = GetGDALDriverManager()->GetDriverByName("Memory");

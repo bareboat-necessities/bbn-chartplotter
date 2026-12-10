@@ -108,6 +108,11 @@ inline ChartRecordSource chartRecords(const ChartDataset& dataset) {
 const AttributeValue* featureAttribute(const std::vector<FeatureAttribute>& attributes, std::string_view code);
 std::string attributeText(const AttributeValue& value);
 
+// An Inland ENC remains encoded in S-57. Its independent product profile
+// and edition are carried in DSID_PRSP and DSID_PRED.
+bool isInlandEnc(const DatasetMetadata& metadata);
+std::string_view inlandEncProfileVersion(const DatasetMetadata& metadata);
+
 // Format detection uses the ISO 8211 directory, with a filename fallback for
 // unreadable cells. Both standards use .000, .001, etc. for cells and updates.
 bool isS101Cell(const std::filesystem::path& path);

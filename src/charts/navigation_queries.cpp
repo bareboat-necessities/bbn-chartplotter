@@ -11,7 +11,6 @@
 #include <ogr_geometry.h>
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -575,8 +574,18 @@ bool bathymetricDanger(const FeatureSearchResult& f) {
     return hasType(f, {"UWTROC", "UnderwaterAwashRock", "WRECKS", "Wreck", "OBSTRN", "Obstruction"});
 }
 
-bool restrictionIncludesProhibition(const FeatureAttribute* restrictions) {
-    return encodedObservationCode(restrictions ? &restrictions->value : nullptr, [](std::int64_t code) {
+bool restrictionIncludesProhibition(const FeatureAttribute* restrictions, bool inland) {
+    return encodedObservationCode(restrictions ? &restrictions->value : nullptr, [inland](std::int64_t code) {
+        if (inland) {
+            // Inland ENC 2.4 defines a separate enumeration for lowercase restrn.
+            switch (code) {
+            case 1: case 7: case 13: case 14: case 28: case 29: case 30:
+            case 31: case 33: case 35: case 38:
+                return true;
+            default:
+                return false;
+            }
+        }
         switch (code) {
         case 1:  // Anchoring prohibited.
         case 3:  // Fishing prohibited.
@@ -602,12 +611,18 @@ void classify(const NavigationQuery& query, NavigationMatch& match) {
     const auto& feature = match.feature;
     const auto& record = match.record;
     const auto* restrictions = chartAttribute(record, {"RESTRN", "restriction"});
+    const auto* inlandRestrictions = chartAttribute(record, {"restrn", "inlandRestrictionCode"});
     if (hasType(feature, {"LNDARE", "LandArea"})) match.roles.push_back(land);
     if (bathymetricDanger(feature)) match.roles.push_back(underwaterDanger);
-    if (restrictions || hasType(feature, {"RESARE", "RestrictedArea", "RestrictedAreaNavigational", "CTNARE", "CautionArea"})) {
+    if (restrictions || inlandRestrictions ||
+        hasType(feature, {"RESARE", "RestrictedArea", "RestrictedAreaNavigational", "CTNARE", "CautionArea"})) {
         match.roles.push_back(restrictedArea);
     }
-    if (restrictionIncludesProhibition(restrictions)) match.roles.push_back(prohibitedArea);
+    if (restrictionIncludesProhibition(restrictions, false) ||
+        (inlandEncProfileVersion(match.dataset.metadata) == "2.4" &&
+         restrictionIncludesProhibition(inlandRestrictions, true))) {
+        match.roles.push_back(prohibitedArea);
+    }
     if (hasType(feature, {"ACHARE", "AnchorageArea", "ACHBRT", "AnchorBerth"})) match.roles.push_back(anchorage);
     if (hasType(feature, {"BRIDGE", "Bridge", "BridgeArea", "CBLOHD", "CableOverhead", "PIPOHD", "PipelineOverhead"})) {
         match.roles.push_back(overhead);
@@ -824,7 +839,13 @@ void finishCoverage(const Geos& geos, const std::vector<QueryPart>& parts, Navig
         if (const auto position = geoPoint(geos, part.projection, point.get())) result.coverageGaps.push_back(*position);
     }
     for (auto index = result.coverageSources.size(); index > 0; --index) {
-        if (!sourceCovered[index - 1]) result.coverageSources.erase(result.coverageSources.begin() + index - 1);
+        if (!sourceCovered[index - 1]) {
+            result.coverageSources.erase(result.coverageSources.begin() + index - 1);
+        } else if (isInlandEnc(result.coverageSources[index - 1].metadata)) {
+            // The current GDAL dictionary omits some Inland ENC classes and
+            // fields, including information needed for route restrictions.
+            issue(result, NavigationQueryIssue::incompleteModel);
+        }
     }
     std::ranges::sort(result.coverageSources, [](const auto& a, const auto& b) {
         const auto rank = [](const auto& source) {
@@ -1101,15 +1122,19 @@ void applyMetadata(const Geos& geos, const FeatureStore& store, const std::vecto
     std::ranges::sort(order, {}, versionOrder);
 
     const auto setValue = [](ChartedValue& value, const SpatialMetadata* first,
-                             std::span<const NavigationMetadataRegion> regions, bool complete, bool associationsComplete) {
+                             std::span<const NavigationMetadataRegion> regions, bool complete,
+                             bool associationsComplete, bool inland) {
         const bool clearance = value.kind == ChartedValueKind::verticalClearance;
+        const auto localDatum = [inland](const AttributeValue* datum) {
+            return encodedObservationCode(datum, [inland](auto code) { return code == 24 || (inland && code >= 31); });
+        };
         const auto datumCategory = clearance ? MetadataCategory::clearanceDatum : MetadataCategory::soundingDatum;
         const auto unitCategory = clearance ? MetadataCategory::clearanceUnits : MetadataCategory::depthUnits;
         const auto copyIfCommon = [&](MetadataCategory category) {
             const auto* encoded = first ? first->value(category) : nullptr;
             if (!encoded || !complete) return std::string{};
             const auto text = attributeText(*encoded);
-            const auto* origin = category == datumCategory && text == "24"
+            const auto* origin = category == datumCategory && localDatum(encoded)
                 ? &first->find(category)->observations.front() : nullptr;
             for (const auto& region : regions) {
                 const auto* candidate = region.metadata.value(category);
@@ -1142,6 +1167,9 @@ void applyMetadata(const Geos& geos, const FeatureStore& store, const std::vecto
             })));
         value.uncertain = value.kind == ChartedValueKind::unknownDepth || !value.value || value.datum.empty() ||
             value.units.empty() || uncertainDepth || !associationsComplete;
+        // An Inland ENC reference level can be charted without a known relationship
+        // to a live water level or a common vertical datum.
+        if (inland && (clearance || localDatum(first ? first->value(datumCategory) : nullptr))) value.uncertain = true;
     };
 
     std::unique_ptr<SpatialMetadataResolver> resolver;
@@ -1177,6 +1205,7 @@ void applyMetadata(const Geos& geos, const FeatureStore& store, const std::vecto
             if (scalarDepth != match.chartedValues.end()) metadata.depth = scalarDepth->value;
 
             const bool soundingFeature = hasType(match.feature, {"SOUNDG", "Sounding"});
+            const bool inland = isInlandEnc(match.dataset.metadata);
             bool geometryComplete = false;
             bool associationsComplete = associated.complete;
             if (!soundingFeature) {
@@ -1197,10 +1226,11 @@ void applyMetadata(const Geos& geos, const FeatureStore& store, const std::vecto
                     resolved.incomplete |= !selected;
                     if (match.reservation.tryGrow(spatialMetadataBytes(resolved))) value.metadata = std::move(resolved);
                     else issue(result, NavigationQueryIssue::resourcePressure);
-                    setValue(value, value.metadata ? &*value.metadata : nullptr, {}, value.metadata.has_value(), selected);
+                    setValue(value, value.metadata ? &*value.metadata : nullptr, {}, value.metadata.has_value(),
+                        selected, inland);
                 } else {
                     const auto* first = match.metadataRegions.empty() ? nullptr : &match.metadataRegions.front().metadata;
-                    setValue(value, first, match.metadataRegions, geometryComplete, associationsComplete);
+                    setValue(value, first, match.metadataRegions, geometryComplete, associationsComplete, inland);
                 }
             }
             if (resolver->resourcePressure()) issue(result, NavigationQueryIssue::resourcePressure);
@@ -1332,7 +1362,8 @@ NavigationQueryResult queryNavigation(const FeatureStore& store, const Navigatio
             if (!matched) return true;
             if (query.kind == NavigationQueryKind::corridor && query.featureClass.empty() && !routeRelevant(summary)) {
                 const auto details = candidate.details();
-                if (!chartAttribute(details.record, {"RESTRN", "restriction", "WATLEV", "waterLevelEffect"})) return true;
+                if (!chartAttribute(details.record, {"RESTRN", "restriction", "restrn", "inlandRestrictionCode",
+                                                     "WATLEV", "waterLevelEffect"})) return true;
             }
             if (!nearest && result.matches.size() == query.limit) {
                 issue(result, NavigationQueryIssue::resultLimit);

@@ -85,7 +85,7 @@ cache_fingerprints() (
 read_view_title() {
     local candidate
     candidate=$(xdotool getwindowname "$window") || return 1
-    [[ $candidate == 'NOAA ENC Chartplotter | '*" m/px" ]] || return 1
+    [[ $candidate == 'BBN Chartplotter | '*" m/px" ]] || return 1
     view_title=$candidate
 }
 
@@ -121,7 +121,7 @@ if grep -Eq 'Ready with [23] ENC cell\(s\)' "$log"; then
     exit 1
 fi
 
-window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^NOAA ENC Chartplotter')
+window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^BBN Chartplotter')
 xdotool windowfocus --sync "$window"
 
 # Drag east until the viewport straddles the -70.950 seam.
@@ -157,7 +157,7 @@ log="$work/restart.log"
 "$plotter" --portrayal native --offline --size 640x400 --cache-dir "$cache" > "$log" 2>&1 &
 plotter_pid=$!
 wait_for_chart 'Ready with 3 ENC cell(s)'
-window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^NOAA ENC Chartplotter')
+window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^BBN Chartplotter')
 xdotool windowfocus --sync "$window"
 view_restored() { read_view_title && [[ $view_title == "$saved_view_title" ]]; }
 wait_for 'the previous view scale after restart' view_restored
@@ -183,7 +183,7 @@ log="$work/cached-start.log"
 "$plotter" --portrayal native --offline --size 640x400 --cache-dir "$cache" > "$log" 2>&1 &
 plotter_pid=$!
 wait_for 'cached ENC cells at startup' grep -Eq 'Ready with [123] ENC cell\(s\)' "$log"
-window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^NOAA ENC Chartplotter')
+window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^BBN Chartplotter')
 xdotool windowfocus --sync "$window"
 view_on_cached_chart() {
     read_view_title || return 1

@@ -88,6 +88,7 @@ add_library(chart-data STATIC
     src/scheduler/worker_pool.cpp
     src/downloader/downloads.cpp src/downloader/enc_archive.cpp src/downloader/enc_sources.cpp
     src/downloader/http_fetch.cpp
+    src/downloader/chart_provider.cpp src/downloader/usace_catalog.cpp src/downloader/elwis_catalog.cpp
     src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp src/noaa/freshness.cpp
     src/enc/catalogue.cpp src/enc/catalogue_mark_spool.cpp src/enc/enc.cpp src/enc/enc_signals.cpp
     src/enc/enc_text.cpp src/enc/s57_slices.cpp src/enc/tile_spool.cpp
@@ -95,6 +96,7 @@ add_library(chart-data STATIC
     src/charts/dataset_generation.cpp src/charts/geographic_coverage.cpp src/charts/inventory_store.cpp
     src/charts/safety_preparation.cpp src/charts/supporting_text.cpp
     src/charts/world_coastline.cpp
+    src/raster/bsb_chart.cpp
     src/relief/enc_relief.cpp src/relief/enc_relief_constraints.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
     src/relief/relief_mesh.cpp src/relief/relief_stitch.cpp src/relief/relief_profile.cpp src/relief/vdatum.cpp
     src/relief/vertical_datum.cpp)
@@ -115,7 +117,7 @@ if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
 endif()
 
 # Bump the mesh generation when the stored format, projection or portrayal changes.
-set(CACHE_VERSION "enc-pages-9")
+set(CACHE_VERSION "enc-pages-10")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
 # Bump the relief mesh generation when relief sampling or meshing changes.
 set(RELIEF_MESH_VERSION "relief-mesh-7")
@@ -215,6 +217,10 @@ if(BUILD_TESTING)
     target_link_libraries(supporting-text-tests PRIVATE chart-data PkgConfig::CHART_DATA)
     add_test(NAME supporting-text-tests COMMAND supporting-text-tests)
     set_tests_properties(supporting-text-tests PROPERTIES TIMEOUT 5)
+    add_executable(bsb-chart-tests tests/bsb_chart_tests.cpp)
+    target_link_libraries(bsb-chart-tests PRIVATE chart-data)
+    add_test(NAME bsb-chart-tests COMMAND bsb-chart-tests)
+    set_tests_properties(bsb-chart-tests PROPERTIES TIMEOUT 5)
     add_executable(coordinate-tests tests/coordinate_tests.cpp)
     target_link_libraries(coordinate-tests PRIVATE chart-data)
     add_test(NAME coordinate-tests COMMAND coordinate-tests)
@@ -257,9 +263,18 @@ if(BUILD_TESTING)
     target_link_libraries(chart-plan-tests PRIVATE chart-data)
     add_test(NAME chart-plan-tests COMMAND chart-plan-tests)
     set_tests_properties(chart-plan-tests PROPERTIES TIMEOUT 15)
+    add_executable(provider-catalog-tests tests/provider_catalog_tests.cpp)
+    target_link_libraries(provider-catalog-tests PRIVATE chart-data)
+    add_test(NAME provider-catalog-tests COMMAND provider-catalog-tests)
+
     add_executable(chart-inventory-tests tests/chart_inventory_tests.cpp)
     target_link_libraries(chart-inventory-tests PRIVATE chart-data)
     add_test(NAME chart-inventory-tests COMMAND chart-inventory-tests)
+
+    add_executable(elwis-catalog-tests tests/elwis_catalog_tests.cpp)
+    target_link_libraries(elwis-catalog-tests PRIVATE chart-data)
+    add_test(NAME elwis-catalog-tests COMMAND elwis-catalog-tests)
+    set_tests_properties(elwis-catalog-tests PROPERTIES TIMEOUT 5)
     add_executable(world-coastline-tests tests/world_coastline_tests.cpp)
     target_link_libraries(world-coastline-tests PRIVATE chart-data)
     add_test(NAME world-coastline-tests COMMAND world-coastline-tests)

@@ -114,6 +114,70 @@ const NavigationMatch& match(const NavigationQueryResult& result, std::string_vi
     return *item;
 }
 
+void testInlandReferences(FeatureStore& writer, const FeatureStore& store) {
+    ChartDataset cell;
+    cell.metadata.cell = "U37ZZ001";
+    cell.metadata.depthDatum = "31";
+    cell.metadata.elevationDatum = "31";
+    cell.metadata.depthUnits = "m";
+    cell.metadata.elevationUnits = "m";
+    cell.metadata.sourceAttributes = {{"DSID_PRSP", std::int64_t{10}}, {"DSID_PRED", std::string("2.4")}};
+    const auto area = rectangle(-80.01, 40, -79.99, 40.1);
+    cell.features.push_back(coverage("inland-coverage", area));
+    auto bridge = feature("inland-bridge", "Bridge", "bridge", area);
+    bridge.sourceAttributes = {{"VERCLR", 9.2}};
+    cell.features.push_back(std::move(bridge));
+    auto bridgeWithDatum = feature("bridge-with-reference", "Bridge", "bridge", area);
+    bridgeWithDatum.sourceAttributes = {{"VERCLR", 7.5}, {"VERDAT", std::int64_t{31}}};
+    cell.features.push_back(std::move(bridgeWithDatum));
+    auto elevationArea = feature("river-elevation-reference", "VerticalDatum", "M_VDAT",
+                                 rectangle(-80.01, 40.03, -79.99, 40.07));
+    elevationArea.sourceAttributes = {{"VERDAT", std::int64_t{23}}};
+    cell.features.push_back(std::move(elevationArea));
+    auto notice = feature("navigation-restriction", "InlandNavigationNotice", "inland-notice", area);
+    notice.sourceAttributes = {{"restrn", std::string("28")}};
+    cell.features.push_back(std::move(notice));
+    auto depth = feature("river-depth", "DepthArea", "DEPARE", area);
+    depth.sourceAttributes = {{"DRVAL1", 0.4}, {"DRVAL2", 2.0}};
+    cell.features.push_back(std::move(depth));
+    writer.replace("usace:U37ZZ001", "U37ZZ001.000", "u37-1-0", cell);
+
+    NavigationQuery query;
+    query.points = {{-80, 40.05}};
+    const auto result = queryNavigation(store, query);
+    require(result.coverage == NavigationCoverageStatus::covered &&
+                std::ranges::find(result.issues, NavigationQueryIssue::incompleteModel) != result.issues.end(),
+            "Geographic coverage of an Inland ENC must flag partial semantic support");
+    const auto& bridgeMatch = match(result, "inland-bridge");
+    const auto& clearance = bridgeMatch.chartedValues.front();
+    require(clearance.value == 9.2 && clearance.datum.empty() && clearance.uncertain &&
+                !clearance.datumIsDatasetDefault, "Bridge clearance must not inherit the sounding or area elevation datum");
+    const auto& metadata = bridgeMatch.metadataRegions.front().metadata;
+    const auto* elevation = metadata.value(MetadataCategory::elevationDatum);
+    require(elevation && attributeText(*elevation) == "23" && !metadata.value(MetadataCategory::clearanceDatum),
+            "Shared metadata must keep elevation distinct from the bridge clearance reference");
+    const auto& explicitClearance = match(result, "bridge-with-reference").chartedValues.front();
+    require(explicitClearance.value == 7.5 && explicitClearance.datum == "31" &&
+                explicitClearance.uncertain && !explicitClearance.datumIsDatasetDefault,
+            "An explicitly charted reference must be retained without assuming live clearance");
+    const auto& chartedDepth = match(result, "river-depth").chartedValues.front();
+    require(chartedDepth.value == 0.4 && chartedDepth.datum == "31" && chartedDepth.uncertain &&
+                result.depth == NavigationDepthStatus::incomplete,
+            "A local low-water reference must remain visible with unresolved datum compatibility");
+    query.points = {{-80, 40.08}};
+    const auto outsideElevationArea = queryNavigation(store, query);
+    require(match(outsideElevationArea, "inland-bridge").chartedValues.front().datum.empty(),
+            "Bridge clearance must not inherit the dataset elevation datum");
+
+    query.kind = NavigationQueryKind::corridor;
+    query.points = {{-80, 40.07}, {-80, 40.08}};
+    query.radiusMetres = 10;
+    const auto route = queryNavigation(store, query);
+    const auto& restrictions = match(route, "navigation-restriction").roles;
+    require(std::ranges::find(restrictions, NavigationFeatureRole::prohibitedArea) != restrictions.end(),
+            "A route must retain Inland ENC prohibitions on other feature classes");
+}
+
 void testRouteMetadata(FeatureStore& writer, const FeatureStore& store) {
     ChartDataset cell;
     cell.metadata.depthDatum = "12";
@@ -423,6 +487,7 @@ void run(const std::filesystem::path& path) {
     testRepeatedCorridorAndLocalDatums(*writer, *store);
     testLinkedQuality(*writer, *store);
     testMetricSourceEdges(*writer, *store);
+    testInlandReferences(*writer, *store);
     testCursorScope(*store);
 
     NavigationQuery query;

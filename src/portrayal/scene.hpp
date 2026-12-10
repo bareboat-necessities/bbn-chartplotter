@@ -119,6 +119,7 @@ struct EncScene {
     std::vector<FeatureInfo> features;
     float compilation_scale{14'000.0F};
     PortrayalRejections rejected{};
+    bool inland{};
 };
 
 struct SymbolInstance {

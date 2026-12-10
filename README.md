@@ -2,6 +2,32 @@
 
 BBN Chartplotter is a C++20 Vulkan chartplotter for NOAA S-57 Electronic Navigational Charts. It downloads selected cells, preprocesses their geometry into a disk cache, and lets you pan, zoom, rotate, and tilt the chart. It targets Debian 13 Trixie on PCs and 64-bit Raspberry Pi 4 and 5 desktops.
 
+## Additional official Inland ENCs
+
+NOAA marine ENC remains the default. Select USACE or ELWIS with
+`--chart-provider`. Repeat the option to enable several providers. Use the
+same option on later launches to use those providers' cached charts.
+
+```sh
+chartplotter --chart-provider usace --area=-79.965,40.455,-79.928,40.483
+chartplotter --chart-provider elwis --area=7.60,50.30,7.67,50.33
+chartplotter --chart-provider usace --offline --area=-79.965,40.455,-79.928,40.483
+chartplotter --chart-provider usace --refresh --area=-79.965,40.455,-79.928,40.483
+chartplotter --list-chart-providers
+```
+
+The loader selects cells from coverage metadata, downloads packages as the view
+needs them, and prepares and caches cells with the same pipeline as NOAA.
+`--prefetch-nm` defaults to 200. ELWIS delivers a waterway package shared by
+its cells, so package size can exceed the data for the visible cell. Use
+`--catalogue-max-age` and `--cell-max-age` in hours to request periodic checks
+as charts are encountered.
+
+Inland portrayal and inspection cover a subset of the Inland ENC 2.4 profile.
+Navigation queries mark Inland coverage incomplete while feature recognition,
+presentation rules, and reference-level transformations remain incomplete.
+See [provider access and limitations](docs/chart-provider-access.md).
+
 ## Install on Debian 13 Trixie
 
 Download the `.deb` for `amd64` or `arm64` from the [latest GitHub release](https://github.com/bareboat-necessities/bbn-chartplotter/releases/latest). Use `dpkg --print-architecture` to check which package matches your system. Install the downloaded file with `apt`, then run `chartplotter`. The package also installs the `chart-pdf` vector PDF generator.
@@ -402,6 +428,34 @@ The native renderer places encoded channel, anchorage, lighthouse, island and br
 ### Golden Gate
 
 ![Golden Gate, native Vulkan and NOAA ENC Viewer](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/noaa/golden-gate-comparison.png)
+
+## Compare Inland ENC portrayal
+
+The native Vulkan panel is on the left. Each publisher panel uses the same north-up EPSG:3857 extent and 1200 × 800 pixels. The USACE reference is the agency's IENCCloud GIS map. The ELWIS reference is the WSV Inland ENC WMS visualization. Display rules, data editions, and coverage shown by the services can differ. The [inland comparison manifest](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/inland/manifest.json) records exact extents, native cell editions, source requests, and checksums. The [comparison workflow](.github/workflows/native-portrayal-comparison.yml) refreshes these views and archives both original panels.
+
+### USACE Inland ENC
+
+#### Allegheny River near Harmar
+
+![Allegheny River near Harmar, native Vulkan and USACE IENCCloud GIS map](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/inland/usace/allegheny-harmar-comparison.png)
+
+#### Monongahela River at Braddock
+
+![Monongahela River at Braddock, native Vulkan and USACE IENCCloud GIS map](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/inland/usace/monongahela-braddock-comparison.png)
+
+Reference imagery from the [USACE IENCCloud GIS service](https://doi.org/10.21949/1528017), credited to USACE, US Army Geospatial Center, US Coast Guard, and IIC Technologies.
+
+### ELWIS Inland ENC
+
+#### Lahn River at Lahnstein
+
+![Lahn River at Lahnstein, native Vulkan and WSV Inland ENC WMS](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/inland/elwis/lahn-lahnstein-comparison.png)
+
+#### Peene River at Anklam
+
+![Peene River at Anklam, native Vulkan and WSV Inland ENC WMS](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/inland/elwis/peene-anklam-comparison.png)
+
+Reference imagery from the [WSV Inland ENC WMS](https://via.bund.de/wsv/ienc/wms?service=WMS&request=GetCapabilities), licensed under [Data Licence Germany Zero 2.0](https://www.govdata.de/dl-de/zero-2-0).
 
 ## Export a vector PDF
 

@@ -3,6 +3,7 @@
 */
 
 #include "enc/enc.hpp"
+#include "charts/chart_viewport.hpp"
 #include "enc/enc_codes.hpp"
 #include "enc/coverage_spool.hpp"
 #include "enc/portrayal_sqlite.hpp"
@@ -2054,11 +2055,13 @@ Chart compileEnc(const std::filesystem::path& baseCell, std::stop_token stop, co
     if (auto* metadata = dataset->GetLayerByName("DSID")) {
         const Feature feature(metadata->GetNextFeature(), OGRFeature::DestroyFeature);
         if (feature) {
-            chart.usageBand = usageBand(chart.name, number(*feature, "DSID_INTU").value_or(0));
             const double scale = number(*feature, "DSPM_CSCL").value_or(0);
             if (scale >= 1 && scale <= std::numeric_limits<std::uint32_t>::max()) {
                 chart.compilationScale = static_cast<std::uint32_t>(scale);
             }
+            chart.usageBand = number(*feature, "DSID_PRSP").value_or(0) == 10
+                ? (chart.compilationScale ? chartBandForScale(chart.compilationScale) : 0U)
+                : usageBand(chart.name, number(*feature, "DSID_INTU").value_or(0));
         }
     }
     auto safetyContour = std::numeric_limits<double>::infinity();
@@ -2154,8 +2157,10 @@ Chart compileEnc(const std::filesystem::path& baseCell, const ChartRecordSource&
 
     Chart chart;
     chart.name = baseCell.stem().string();
-    chart.usageBand = usageBand(chart.name, records.metadata.usageBand);
     chart.compilationScale = records.metadata.compilationScale;
+    chart.usageBand = isInlandEnc(records.metadata)
+        ? (chart.compilationScale ? chartBandForScale(chart.compilationScale) : 0U)
+        : usageBand(chart.name, records.metadata.usageBand);
     chart.safetyPortrayal = CellSafetyPortrayal{settings.safety_depth, settings.safety_contour,
         std::isfinite(safetyContour) ? std::optional{safetyContour} : std::nullopt};
     if (!std::isfinite(safetyContour)) safetyContour = settings.safety_contour;

@@ -3,6 +3,7 @@
 */
 
 #include "charts/chart_inventory.hpp"
+#include "downloader/chart_provider.hpp"
 #include "charts/charts.hpp"
 #include "downloader/enc_archive.hpp"
 #include "enc/feature_model_gdal.hpp"
@@ -221,6 +222,7 @@ ChartInventoryCell probeCandidate(const DeferredLocalChart& candidate, const fs:
 
 std::string ChartInventoryCell::id() const {
     if (provider == ChartProvider::noaa) return cell;
+    if (provider != ChartProvider::local) return std::string(chartProvider(provider).id) + ':' + cell;
     const auto local = source.generic_string();
     return "file:" + std::to_string(local.size()) + ':' + local + member;
 }

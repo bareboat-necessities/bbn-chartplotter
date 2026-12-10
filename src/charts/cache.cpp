@@ -897,7 +897,7 @@ std::optional<NoaaSession> readNoaaSession(const fs::path& cacheDirectory) {
         return std::nullopt;
     }
     if (format != sessionMagic || !(input >> view.rotation >> view.tilt)) return std::nullopt;
-    if (!(input >> count) || !validView(view) || count == 0 || count > maxNoaaSessionCells) {
+    if (!(input >> count) || !validView(view) || count > maxNoaaSessionCells) {
         return std::nullopt;
     }
     for (std::size_t i = 0; i < count; ++i) {
@@ -914,7 +914,7 @@ std::optional<NoaaSession> readNoaaSession(const fs::path& cacheDirectory) {
 }
 
 void writeNoaaSession(const fs::path& cacheDirectory, const NoaaSession& session) {
-    if (!validView(session.view) || session.cells.empty() || session.cells.size() > maxNoaaSessionCells) {
+    if (!validView(session.view) || session.cells.size() > maxNoaaSessionCells) {
         throw std::runtime_error("Invalid NOAA session view or cell count");
     }
     StagedFile publication(cacheDirectory / "last-noaa-view");

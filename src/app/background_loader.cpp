@@ -107,6 +107,22 @@ void BackgroundLoader::protectDisplayedCharts(std::span<const ActiveChart> chart
     }
 }
 
+namespace {
+
+std::vector<ChartInventoryCell> withRemoteInventory(const ChartSources& sources,
+        std::span<const ChartInventoryCell> local, const ChartViewport& viewport) {
+    std::vector<ChartInventoryCell> result(local.begin(), local.end());
+    if (!sources.providerCatalogue || viewport.maxUsageBand <= 1 ||
+        viewport.area.north - viewport.area.south > 20) return result;
+    result.reserve(result.size() + sources.providerCatalogue->size());
+    for (const auto& [id, cell] : *sources.providerCatalogue) {
+        result.push_back(cell.inventoryCell(sources.cacheDirectory));
+    }
+    return result;
+}
+
+} // namespace
+
 void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, CellCancellation& cells,
                              const std::vector<std::string>& unavailable, std::span<const ChartInventoryCell> local,
                              bool includeNoaa, std::span<const std::string> pending, std::size_t activeSlots,
@@ -123,7 +139,8 @@ void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, 
         lock.unlock();
         std::optional<NoaaViewSelection> selection;
         try {
-            selection = chartCellsForViewportAndNearby(next.viewport, local, sources.cacheDirectory, includeNoaa,
+            const auto cells = withRemoteInventory(sources, local, next.viewport);
+            selection = chartCellsForViewportAndNearby(next.viewport, cells, sources.cacheDirectory, includeNoaa,
                                                        false, sources.offline, done, 0, {}, unavailable);
         } catch (const std::exception&) {
             // The main loop reports selection errors when it handles this view.
@@ -217,6 +234,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         Bounds bounds;
         std::optional<ChartMeshPage> page;
         std::uint64_t portrayalRevision;
+        std::string packageVersion;
     };
     std::unordered_map<std::string, ResidentChart> residentCharts;
     if (followViewport_) sources.meshRequest.residentLimit = cacheBytes_;
@@ -331,7 +349,8 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
                     std::erase_if(update.charts, [&](const auto& entry) { return entry.id() == id; });
                     update.retiredCells.push_back(id);
                 }
-                residentCharts[id] = {chart.encSource.fingerprint, chart.bounds, chart.meshPage, chart.portrayalRevision};
+                residentCharts[id] = {chart.encSource.fingerprint, chart.bounds, chart.meshPage, chart.portrayalRevision,
+                                      chart.sourcePackageVersion};
                 resourceLimited.erase(id);
                 update.resourceLimits.erase(id);
                 std::erase_if(update.resourceLimitedCells, [&](const auto& entry) { return entry.first == id; });
@@ -353,6 +372,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
                 }, token, cells);
         } catch (const ResourcePressure& pressure) {
             for (const auto& cell : sources.noaaCells) sources.resourceLimited(cell, pressure.what());
+            for (const auto& cell : sources.remoteCells) sources.resourceLimited(cell, pressure.what());
             for (const auto* cell : sources.localCells) sources.resourceLimited(cell->id(), pressure.what());
             throw;
         }
@@ -379,7 +399,8 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
 
     std::string initialError;
     ChartInventory inventory;
-    const bool requestedNoaa = sources.localInputs.empty() || !sources.noaaCells.empty() || sources.area.has_value();
+    const bool requestedNoaa = sources.enableNoaa &&
+        (sources.localInputs.empty() || !sources.noaaCells.empty() || sources.area.has_value());
     std::error_code ignored;
     const bool includeNoaa = requestedNoaa && (!sources.offline ||
         std::filesystem::is_regular_file(sources.cacheDirectory / "noaa" / "catalog-v1.txt", ignored));
@@ -397,6 +418,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
                 for (const auto& error : inventory.errors) initialError += "\n" + error;
             }
         }
+        if (sources.area && !sources.providers.empty()) sources.providerCatalogue = loadProviderCatalogues(sources, stop);
         loadBatch(stop);
     } catch (const std::exception& failure) {
         if (!initialError.empty()) initialError += '\n';
@@ -447,10 +469,18 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             return InventoryRetry::deferred;
         }
     };
+    auto providerPoll = Clock::time_point::min();
     const auto select = [&](const NoaaViewport& viewport, bool checkRefresh, std::stop_token token, NoaaMotion motion,
                             const std::vector<std::string>& unavailable) {
+        if (checkRefresh && !sources.providers.empty() && viewport.maxUsageBand > 1 &&
+            viewport.area.north - viewport.area.south <= 20 &&
+            (!sources.providerCatalogue || (!sources.offline && Clock::now() >= providerPoll))) {
+            sources.providerCatalogue = loadProviderCatalogues(sources, token);
+            providerPoll = Clock::now() + std::chrono::minutes(1);
+        }
+        const auto combined = withRemoteInventory(sources, inventory.cells, viewport);
         const auto selectCells = [&](bool refresh) {
-            return chartCellsForViewportAndNearby(viewport, inventory.cells, sources.cacheDirectory, includeNoaa,
+            return chartCellsForViewportAndNearby(viewport, combined, sources.cacheDirectory, includeNoaa,
                                                   refresh, sources.offline, token, sources.prefetchNm, motion, unavailable);
         };
         try {
@@ -461,9 +491,9 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
                         readRefreshStatus(sources.cacheDirectory / "noaa" / "catalog-v1.txt"));
                 });
         } catch (const std::exception& failure) {
-            if (inventory.cells.empty() || token.stop_requested()) throw;
+            if (combined.empty() || token.stop_requested()) throw;
             std::osyncstream(std::cerr) << "NOAA catalog: " << failure.what() << '\n';
-            return chartCellsForViewportAndNearby(viewport, inventory.cells, sources.cacheDirectory, false,
+            return chartCellsForViewportAndNearby(viewport, combined, sources.cacheDirectory, false,
                                                   false, sources.offline, token, sources.prefetchNm, motion, unavailable);
         }
     };
@@ -482,9 +512,21 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
     const auto missing = [&](const NoaaViewSelection& selection, const NoaaViewport& view) {
         std::vector<std::string> cells;
         for (const auto& cell : selection.visible) {
-            const auto archive = sources.cacheDirectory / "noaa" / (cell + ".zip");
-            if (!current(cell, view) || (!sources.offline && !localById.contains(cell) &&
-                readRefreshStatus(archive).due(sources.cellRefresh, refreshNow()))) cells.push_back(cell);
+            if (!current(cell, view)) {
+                cells.push_back(cell);
+                continue;
+            }
+            if (sources.offline || localById.contains(cell)) continue;
+            const auto archive = remoteChartArchive(sources, cell);
+            const auto status = readRefreshStatus(archive);
+            bool advertisedUpdate = false;
+            if (sources.providerCatalogue) {
+                const auto provider = sources.providerCatalogue->find(cell);
+                advertisedUpdate = provider != sources.providerCatalogue->end() &&
+                    provider->second.packageVersion != residentCharts.at(cell).packageVersion &&
+                    (status.failure.empty() || refreshNow() - status.lastAttempt >= sources.cellRefresh.retryAfter);
+            }
+            if (advertisedUpdate || status.due(sources.cellRefresh, refreshNow())) cells.push_back(cell);
         }
         for (const auto& cell : pinned_) {
             if (!current(cell, view) && !retryAfter.contains(cell) &&
@@ -494,10 +536,16 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
     };
     const auto assign = [&](ChartSources& destination, const std::vector<std::string>& cells) {
         destination.noaaCells.clear();
+        destination.remoteCells.clear();
         destination.localCells.clear();
         for (const auto& cell : cells) {
-            if (const auto local = localById.find(cell); local != localById.end()) destination.localCells.push_back(local->second);
-            else destination.noaaCells.push_back(cell);
+            if (const auto local = localById.find(cell); local != localById.end()) {
+                destination.localCells.push_back(local->second);
+            } else if (destination.providerCatalogue && destination.providerCatalogue->contains(cell)) {
+                destination.remoteCells.push_back(cell);
+            } else {
+                destination.noaaCells.push_back(cell);
+            }
         }
     };
     auto attemptedSafety = sources.portrayalRevision;
@@ -578,7 +626,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
                             const auto id = chart.id();
                             resident.add(id, residentBytes(chart));
                             residentCharts[id] = {chart.encSource.fingerprint, chart.bounds, chart.meshPage,
-                                                  chart.portrayalRevision};
+                                                  chart.portrayalRevision, chart.sourcePackageVersion};
                             update.charts.push_back(std::move(chart));
                         }
                         update.memory = ChartMemoryStatus{resident.bytes(), resident.budget(), 0};
@@ -664,9 +712,10 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         }
         assign(sources, needed);
         sources.meshRequest.viewport = view.viewport.meshViewport;
-        const bool needsNetwork = !sources.offline && std::ranges::any_of(sources.noaaCells, [&](const auto& cell) {
+        const bool needsNetwork = !sources.offline && std::ranges::any_of(needed, [&](const auto& cell) {
+            if (localById.contains(cell)) return false;
             std::error_code ignored;
-            const auto archive = sources.cacheDirectory / "noaa" / (cell + ".zip");
+            const auto archive = remoteChartArchive(sources, cell);
             return !std::filesystem::is_regular_file(archive, ignored) ||
                 readRefreshStatus(archive).due(sources.cellRefresh, refreshNow());
         });
@@ -796,15 +845,17 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
                     loader.prefetchLocal(sources, sources.localCells, [&](Chart chart) {
                         admit(std::move(chart), token);
                     }, token);
-                    loader.prefetchNoaa(sources, sources.noaaCells, [&](Chart chart) {
-                        warmed.insert(chart.name);
+                    auto remote = sources.noaaCells;
+                    remote.insert(remote.end(), sources.remoteCells.begin(), sources.remoteCells.end());
+                    loader.prefetchRemote(sources, remote, [&](Chart chart) {
+                        warmed.insert(chart.id());
                         admit(std::move(chart), token);
                     }, token);
                     std::erase_if(nearby, [&](const auto& cell) {
                         return localById.contains(cell) || resident.contains(cell) || warmed.contains(cell);
                     });
                     if (canPrefetch()) {
-                        loader.warmNoaa(sources, nearby, [&](const std::string& cell) { warmed.insert(cell); }, token);
+                        loader.warmRemote(sources, nearby, [&](const std::string& cell) { warmed.insert(cell); }, token);
                     }
                 } catch (const std::exception& failure) {
                     if (!token.stop_requested()) {
