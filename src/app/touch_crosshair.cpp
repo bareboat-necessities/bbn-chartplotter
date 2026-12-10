@@ -159,7 +159,10 @@ void TouchCrosshair::activate(CrosshairButton button, Renderer& renderer, Select
     case CrosshairButton::previousPage:
         if (page_) --page_;
         break;
-    case CrosshairButton::nextPage: ++page_; break;
+    case CrosshairButton::nextPage:
+        if (page_ + 1 < pages_) ++page_;
+        else inspector.moreAssociations();
+        break;
     case CrosshairButton::close: detailsOpen_ = false; break;
     case CrosshairButton::none: break;
     }
@@ -361,6 +364,7 @@ void TouchCrosshair::draw(Renderer& renderer, const SelectionInspector& inspecto
         const auto content = inspector.details().empty() ? std::string_view{inspector.label()} : std::string_view{inspector.details()};
         const auto page = crosshairTextPage(content, layout.columns, layout.rows, page_);
         page_ = page.page;
+        pages_ = page.pages;
         text({layout.panel.west + 12, layout.panel.south + 10},
              "Details " + std::to_string(page.page + 1) + '/' + std::to_string(page.pages), true, 14,
              layout.panel.east - layout.panel.west - 24);
@@ -369,7 +373,7 @@ void TouchCrosshair::draw(Renderer& renderer, const SelectionInspector& inspecto
                  layout.panel.east - layout.panel.west - 24);
         }
         button(layout.previousPage, "Back", page.page > 0);
-        button(layout.nextPage, "More", page.page + 1 < page.pages);
+        button(layout.nextPage, "More", page.page + 1 < page.pages || inspector.hasMoreAssociations());
         button(layout.close, "Close");
     }
     for (const auto id : previous) {

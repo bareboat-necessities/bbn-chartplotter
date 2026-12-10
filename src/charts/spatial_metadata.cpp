@@ -398,6 +398,60 @@ private:
 
 } // namespace
 
+namespace {
+
+constexpr auto metadataNames = std::to_array<std::string_view>({
+    "sounding-datum", "elevation-datum", "clearance-datum", "horizontal-crs",
+    "depth-units", "elevation-units", "clearance-units", "position-units",
+    "bathymetric-quality", "data-assessment", "survey-quality", "non-bathymetric-quality",
+    "horizontal-measurement-quality", "vertical-measurement-quality", "horizontal-accuracy",
+    "vertical-accuracy", "elevation-accuracy", "clearance-accuracy", "vertical-technique",
+    "survey-start", "survey-end", "temporal-variation", "valid-from", "valid-until", "seasonal-from", "seasonal-until",
+    "seabed-completeness", "chart-coverage", "source-identifier", "source-date", "survey-authority",
+    "source-horizontal-datum", "significant-features-detected", "size-of-features-detected", "least-depth-of-features-measured"
+});
+static_assert(metadataNames.size() == static_cast<std::size_t>(MetadataCategory::leastDepthOfFeaturesMeasured) + 1);
+constexpr auto metadataMethods = std::to_array<std::string_view>({
+    "feature", "association", "geographic", "dataset-default", "source-convention"
+});
+
+std::size_t valueBytes(const AttributeValue& attribute) {
+    return std::visit([]<class T>(const T& value) -> std::size_t {
+        if constexpr (std::is_same_v<T, std::vector<std::string>>) {
+            auto bytes = value.capacity() * sizeof(std::string);
+            for (const auto& text : value) bytes += text.capacity() + 1;
+            return bytes;
+        } else if constexpr (requires { value.capacity(); }) {
+            return (value.capacity() + 1) * sizeof(typename T::value_type);
+        }
+        return 0;
+    }, attribute);
+}
+
+} // namespace
+
+std::string_view metadataCategoryName(MetadataCategory category) {
+    return metadataNames.at(static_cast<std::size_t>(category));
+}
+
+std::string_view metadataMethodName(MetadataMethod method) {
+    return metadataMethods.at(static_cast<std::size_t>(method));
+}
+
+std::size_t spatialMetadataBytes(const SpatialMetadata& metadata) {
+    auto bytes = sizeof(metadata) + metadata.generation.source.capacity() + metadata.generation.member.capacity() +
+        metadata.generation.fingerprint.capacity() + metadata.fields.capacity() * sizeof(MetadataField);
+    for (const auto& field : metadata.fields) {
+        bytes += field.observations.capacity() * sizeof(MetadataObservation);
+        for (const auto& observation : field.observations) {
+            bytes += observation.attribute.capacity() + valueBytes(observation.value);
+            if (observation.originalValue) bytes += valueBytes(*observation.originalValue);
+            if (observation.record) bytes += observation.record->sourceId.capacity() + observation.record->sourceType.capacity();
+        }
+    }
+    return bytes;
+}
+
 const FeatureAttribute* chartAttribute(const ChartFeature& feature, std::initializer_list<std::string_view> names) {
     for (const auto name : names) {
         for (const auto* attributes : {&feature.sourceAttributes, &feature.attributes}) {

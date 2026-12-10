@@ -184,6 +184,7 @@ constexpr std::string_view usage =
     "--touch-crosshair enables a fixed center cursor, touch buttons and paged object details.\n"
     "C toggles the center cursor; Enter inspects it, Tab selects the next object.\n"
     "Click or tap to inspect a displayed object. Tab or repeated taps cycle overlapping objects.\n"
+    "A loads more associations. Delete clears the selection.\n"
     "T toggles terrain picking. Shift-click or hold a finger still for a single terrain probe.\n"
     "--pick-tolerance PIXELS sets the logical screen tolerance (0–32, default 5).\n"
     "Q/E rotate, W/S tilt, and R returns to a level north-up view. P cycles the day, dusk and night palettes.\n"
@@ -676,7 +677,8 @@ public:
         fitHome(windowSize(window_));
     }
 
-    enum class Action { none, redraw, resize, navigate, palette, pick, nextPick, terrainPick, terrainProbe, quit };
+    enum class Action { none, redraw, resize, navigate, palette, pick, nextPick, terrainPick, terrainProbe,
+                        clearPick, associations, quit };
 
     void setHome(chart::Bounds home, bool fit) {
         home_ = home;
@@ -872,6 +874,10 @@ private:
             return repeat ? Action::none : Action::nextPick;
         case SDLK_t:
             return repeat ? Action::none : Action::terrainPick;
+        case SDLK_DELETE:
+            return repeat ? Action::none : Action::clearPick;
+        case SDLK_a:
+            return repeat ? Action::none : Action::associations;
         default:
             return Action::none;
         }
@@ -1198,6 +1204,7 @@ void showOverlayDemo(const Options& options) {
             }
             if (action == Interaction::Action::quit) return;
             if (action == Interaction::Action::resize) renderer.resize();
+            if (action == Interaction::Action::clearPick) inspector.clear(renderer);
             if (!crosshair.enabled()) {
                 if (action == Interaction::Action::pick) inspector.select(renderer, interaction.pickPosition());
                 if (action == Interaction::Action::terrainProbe) inspector.select(renderer, interaction.pickPosition(), true);
@@ -1304,7 +1311,14 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     chart::EncReliefSources reliefSources;
     std::vector<chart::Bounds> bounds;
     chart::Renderer renderer(window.get(), options.rendering);
-    chart::SelectionInspector inspector(options.pickTolerance, options.rendering.resources);
+    const auto inspectEvent = SDL_RegisterEvents(1);
+    if (inspectEvent == static_cast<Uint32>(-1)) throw std::runtime_error("Could not register ENC inspection events");
+    chart::SelectionInspector inspector(options.pickTolerance, options.rendering.resources, &preparation,
+        [inspectEvent] {
+            SDL_Event event{};
+            event.type = inspectEvent;
+            SDL_PushEvent(&event);
+        }, options.rendering.profile);
     chart::TouchCrosshair crosshair(options.touchCrosshair);
     auto display = options.display;
     renderer.setChartDisplay(display);
@@ -1569,6 +1583,15 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             if (!crosshair.enabled()) inspector.next(renderer);
             dirty = true;
             break;
+        case Interaction::Action::clearPick:
+            inspector.clear(renderer);
+            crosshair.invalidate(renderer, inspector, true);
+            dirty = true;
+            break;
+        case Interaction::Action::associations:
+            if (inspector.moreAssociations()) crosshair.refreshInspection();
+            dirty = true;
+            break;
         case Interaction::Action::terrainPick:
             if (!crosshair.enabled()) inspector.toggleTerrain(renderer);
             dirty = true;
@@ -1602,6 +1625,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         }
         if (!running) {
             break;
+        }
+        if (inspector.update(renderer)) {
+            crosshair.refreshInspection();
+            dirty = true;
         }
         if (auto update = loader.take()) {
             if (!update->charts.empty() || !update->retiredCells.empty() || update->desired) {

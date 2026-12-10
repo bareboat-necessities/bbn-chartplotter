@@ -2518,6 +2518,7 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
             const auto first = std::max(range->firstVertex, draw.firstVertex);
             const auto end = std::min(range->firstVertex + range->vertexCount, drawEnd);
             double best = std::numeric_limits<double>::infinity();
+            Point position = projected;
             for (auto vertex = end; vertex > first && best > 0;) {
                 vertex -= 3;
                 const auto* triangle = tile.vertices.data() + vertex;
@@ -2534,6 +2535,7 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
                     if (!*pointVisible[index]) continue;
                 }
                 best = distance;
+                position = anchored ? anchor(triangle[0]) : projected;
             }
             if (!std::isfinite(best)) continue;
             const auto ordinal = static_cast<std::size_t>(range->record - 1);
@@ -2550,7 +2552,7 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
                 result.truncated = true;
                 return result;
             }
-            result.chartFeatures.push_back({chart.generation, ordinal, sounding, best});
+            result.chartFeatures.push_back({chart.generation, ordinal, sounding, best, toGeographic(position)});
         }
     }
     return result;

@@ -78,6 +78,7 @@ public:
     // Called only after a successful presentation; picks match what is on the screen.
     bool presented(Renderer& renderer, SelectionInspector& inspector);
     void draw(Renderer& renderer, const SelectionInspector& inspector);
+    void refreshInspection() { redraw_ = true; }
 
 private:
     void activate(CrosshairButton button, Renderer& renderer, SelectionInspector& inspector);
@@ -91,6 +92,7 @@ private:
     CrosshairPointer pointer_;
     CrosshairButton deferred_{CrosshairButton::none};
     std::size_t page_{};
+    std::size_t pages_{1};
     std::vector<OverlayId> overlays_;
 };
 

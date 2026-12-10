@@ -106,6 +106,13 @@ struct OverlayRaster {
     std::array<GeoPoint, 4> corners; // NW, NE, SW, SE texel corners, in that order.
     bool operator==(const OverlayRaster&) const = default;
 };
+struct OverlayPaths {
+    // Original geographic vertices prepared outside the render thread. A
+    // one-vertex path is a point and longer paths are stroked in source order.
+    std::vector<std::vector<GeoPoint>> paths;
+    bool operator==(const OverlayPaths&) const = default;
+};
+
 struct OverlayHighlight {
     // WGS 84 WKB, for example the geometry returned by FeatureStore::feature().
     std::vector<std::uint8_t> geographicWkb;
@@ -114,7 +121,7 @@ struct OverlayHighlight {
 
 using OverlayGeometry = std::variant<OverlayPoint, OverlaySymbol, OverlayPolyline, OverlayPolygon,
                                      OverlayCircle, OverlayText, OverlayAnnotation, OverlayRaster,
-                                     OverlayHighlight, OverlayScreenPath>;
+                                     OverlayHighlight, OverlayScreenPath, OverlayPaths>;
 
 struct DynamicOverlay {
     OverlayId id{};
