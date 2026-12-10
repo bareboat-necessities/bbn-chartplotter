@@ -406,7 +406,8 @@ void fetchUsgsDatums(const fs::path& raster, ReliefTile tile, std::stop_token st
     fs::rename(pending, sidecar);
 }
 
-fs::path fetchRaw(const fs::path& cache, Source source, ReliefTile tile, std::stop_token stop) {
+fs::path fetchRaw(const fs::path& cache, Source source, ReliefTile tile, const ReliefDownload& download,
+                  std::stop_token stop) {
     if (const auto existing = cachedRaw(cache, source, tile); !existing.empty()) {
         if (source == Source::usgs) fetchUsgsDatums(existing, tile, stop);
         return existing;
@@ -421,10 +422,10 @@ fs::path fetchRaw(const fs::path& cache, Source source, ReliefTile tile, std::st
     const StagingDirectory staging(output.parent_path());
     const auto pending = staging.path / output.filename();
     try {
-        downloadReliefRaster(query, pending, stop);
+        download(query, pending, stop);
     } catch (const std::exception&) {
         if (stop.stop_requested()) return {};
-        downloadReliefRaster(query, pending, stop);
+        download(query, pending, stop);
     }
     if (stop.stop_requested()) return {};
     if (!validRaw(pending, etopo)) throw std::runtime_error("Relief server returned an invalid elevation raster");
@@ -567,10 +568,12 @@ std::string ReliefDatumSummary::text() const {
 class ReliefLoader::Impl {
 public:
     Impl(WorkerPool& preparation, fs::path cacheDirectory, bool offline, bool viewportOnly, unsigned prefetchNm,
-         std::function<void()> wake, ReliefDatumSource datums)
+         std::function<void()> wake, ReliefDatumSource datums, ReliefRasterSource rasters)
         : preparation_(preparation), cache_(std::move(cacheDirectory)), offline_(offline), viewportOnly_(viewportOnly),
           prefetchNm_(viewportOnly ? 0 : prefetchNm), wake_(std::move(wake)), fixedModel_(std::move(datums.fixed)),
           vdatumRetry_(datums.vdatumRetry),
+          download_(rasters.download ? std::move(rasters.download) : ReliefDownload(downloadReliefRaster)),
+          rasterRetry_(rasters.retry),
           separations_(cache_ / "vdatum-v1", datums.vdatumRequests, std::move(datums.vdatum)) {
         for (std::size_t i = 0; i < sources.size(); ++i) {
             downloaders_[i] = std::jthread([this, i](std::stop_token stop) { load(i, stop); });
@@ -734,6 +737,10 @@ private:
     struct Part {
         Phase phase{Phase::unchecked};
         bool downloading{};
+        // Done without the raster, whose download failed: ask again after the retry delay.
+        bool retry{};
+        // When the raster was last asked for.
+        std::chrono::steady_clock::time_point asked{};
         fs::path path;
         VerticalDatum datum;
         std::string identity;
@@ -937,24 +944,38 @@ private:
         preparation_.reserve(Priority::shownRelief, reserve ? 1 : 0);
     }
 
-    std::shared_ptr<Tile> nextPart(std::size_t source) {
+    // Tiles left without a raster ask again once `retrying`. The tile asked
+    // longest ago goes first, so one that keeps failing does not hold back
+    // the others.
+    std::shared_ptr<Tile> nextPart(std::size_t source, bool retrying) const {
         for (const auto& tile : ordered_) {
             if (tile->parts[source].phase == Phase::unchecked) return tile;
         }
+        std::shared_ptr<Tile> next;
         for (const auto& tile : ordered_) {
-            if (tile->parts[source].phase == Phase::missing && mayDownload(*tile)) return tile;
+            const auto& part = tile->parts[source];
+            if ((part.phase == Phase::missing || (retrying && part.phase == Phase::done && part.retry)) &&
+                mayDownload(*tile) && (!next || part.asked < next->parts[source].asked)) {
+                next = tile;
+            }
         }
-        return {};
+        return next;
     }
 
     void load(std::size_t index, std::stop_token shutdown) {
+        using Clock = std::chrono::steady_clock;
         const Source source = sources[index];
         std::unique_lock lock(mutex_);
         std::shared_ptr<Tile> tile;
         bool warned = false;
-        std::chrono::steady_clock::time_point retryAfter{};
-        while (changed_.wait(lock, shutdown, [&] { return (tile = nextPart(index)) != nullptr; })) {
+        Clock::time_point retryAfter{};
+        for (;;) {
+            const auto pick = [&] { return (tile = nextPart(index, Clock::now() >= retryAfter)) != nullptr; };
+            // While downloads are failing, wake when the retry delay has passed.
+            const bool picked = Clock::now() < retryAfter ? changed_.wait_until(lock, shutdown, retryAfter, pick)
+                                                           : changed_.wait(lock, shutdown, pick);
             if (shutdown.stop_requested()) return;
+            if (!picked) continue;
             auto& part = tile->parts[index];
             const bool checking = part.phase == Phase::unchecked;
             part.phase = Phase::loading;
@@ -966,12 +987,15 @@ private:
             const bool onScreen = tile->visible;
             const auto id = tile->id;
             const auto requested = sourceTile(source, id);
+            const bool fetching = available && !checking && Clock::now() >= retryAfter;
+            if (fetching) part.asked = Clock::now();
             lock.unlock();
             fs::path path;
             VerticalDatum datum;
             std::string identity;
             bool exact = false;
             bool unverified = false;
+            bool failed = false;
             try {
                 if (checking) {
                     path = cachedRaw(cache_, source, id);
@@ -986,8 +1010,11 @@ private:
                             path = cachedRaw(cache_, source, parent);
                         }
                     }
-                } else if (available && std::chrono::steady_clock::now() >= retryAfter) {
-                    path = fetchRaw(cache_, source, requested, token);
+                } else if (fetching) {
+                    path = fetchRaw(cache_, source, requested, download_, token);
+                } else {
+                    // A download failed moments ago: go ahead without the raster for now.
+                    failed = available;
                 }
                 if (!path.empty()) {
                     // Read the datum off the interaction and render threads, once per file.
@@ -996,7 +1023,8 @@ private:
                 }
             } catch (const std::exception& error) {
                 if (!token.stop_requested()) {
-                    retryAfter = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+                    failed = !checking;
+                    retryAfter = Clock::now() + rasterRetry_;
                     if (!warned) {
                         std::cerr << "Relief " << sourceName(source) << ": " << error.what() << '\n';
                         warned = true;
@@ -1015,6 +1043,7 @@ private:
             const bool missing = available && !offline_ &&
                                  ((checking && (!exact || unverified)) || token.stop_requested());
             part.phase = missing ? Phase::missing : Phase::done;
+            part.retry = failed && !missing;
             if (tile->visible && ready()) publish();
             updateReservation();
             schedulePreparation();
@@ -1367,6 +1396,8 @@ private:
     std::function<void()> wake_;
     std::shared_ptr<const VerticalDatumModel> fixedModel_;
     std::chrono::steady_clock::duration vdatumRetry_;
+    ReliefDownload download_;
+    std::chrono::steady_clock::duration rasterRetry_;
     VdatumSeparations separations_;
     std::mutex mutex_;
     std::condition_variable_any changed_;
@@ -1422,9 +1453,9 @@ bool EncReliefSources::add(const Chart& chart) {
 
 ReliefLoader::ReliefLoader(WorkerPool& preparation, fs::path cacheDirectory,
                            bool offline, bool viewportOnly, unsigned prefetchNm,
-                           std::function<void()> wake, ReliefDatumSource datums)
+                           std::function<void()> wake, ReliefDatumSource datums, ReliefRasterSource rasters)
     : impl_(std::make_unique<Impl>(preparation, std::move(cacheDirectory), offline, viewportOnly, prefetchNm,
-                                  std::move(wake), std::move(datums))) {}
+                                  std::move(wake), std::move(datums), std::move(rasters))) {}
 
 ReliefLoader::~ReliefLoader() = default;
 

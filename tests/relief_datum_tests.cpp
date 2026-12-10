@@ -1025,6 +1025,62 @@ void testVdatumLoader(const std::filesystem::path& cache) {
     }
 }
 
+// ETOPO downloads fail at first: relief goes ahead with 3DEP alone, and each
+// tile downloads ETOPO again once the retry delay has passed. A tile whose
+// downloads keep failing does not hold back the other.
+void testRasterRetry(const std::filesystem::path& cache) {
+    for (const auto tile : {chart::ReliefTile{fixtureZoom, 309, 378}, chart::ReliefTile{fixtureZoom, 310, 378}}) {
+        const auto dem = cache / "relief-v1" / "3dep" / std::to_string(tile.zoom) / std::to_string(tile.x) /
+                         (std::to_string(tile.y) + ".tif");
+        writeReliefTile(cache, tile, false, 0, dem, false);
+        std::ofstream(dem.string() + ".vdatum") << R"({"features":[{"attributes":{"VerticalDatum":"NAVD 88"}}]})";
+    }
+    std::atomic<bool> down{true};
+    std::atomic<int> failing{-1}; // The x of a tile whose downloads still fail.
+    const chart::ReliefDownload download = [&](std::string_view, const std::filesystem::path& destination,
+                                               std::stop_token) {
+        // Staged as <cache>/relief-v1/etopo/<zoom>/<x>/<staging>/<y>.nc.
+        const auto column = destination.parent_path().parent_path();
+        const chart::ReliefTile tile{std::stoi(column.parent_path().filename()), std::stoi(column.filename()),
+                                     std::stoi(destination.stem())};
+        if (down || tile.x == failing) throw std::runtime_error("ETOPO is unreachable");
+        writeReliefTile(cache, tile, true, 0, destination);
+    };
+    const auto model = std::make_shared<const chart::VerticalDatumModel>(
+        constantModel(VerticalDatum::navd88(), VerticalDatum::egm2008(), 0.5, {-75, 35, -65, 45}, "test"));
+    chart::WorkerPool pool(2);
+    std::counting_semaphore<1024> available{0};
+    chart::ReliefLoader loader(pool, cache, false, true, 0, [&] { available.release(); }, {model},
+                               {download, std::chrono::milliseconds(20)});
+    const auto etopo = [](const chart::ReliefUpdate& update, int x) {
+        return std::ranges::any_of(update.meshes, [&](const auto& entry) {
+            return entry.first.x == x && std::ranges::any_of(entry.second->provenance, [](const auto& record) {
+                       return record.source == "ETOPO 2022";
+                   });
+        });
+    };
+    // The eastern tile is nearer the centre, so it comes first.
+    const auto run = collect(loader, available, {}, 10);
+    require(!etopo(run.last, 309) && !etopo(run.last, 310), "Relief did not go ahead without ETOPO");
+    const auto until = [&](const std::function<bool(const chart::ReliefUpdate&)>& done, const std::string& message) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+        for (;;) {
+            if (auto update = loader.take()) {
+                if (update->ready && done(*update)) return;
+            } else {
+                require(available.try_acquire_until(deadline), message);
+            }
+        }
+    };
+    failing = 310;
+    down = false;
+    until([&](const auto& update) { return etopo(update, 309); },
+          "A tile whose ETOPO download keeps failing held back another");
+    failing = -1;
+    until([&](const auto& update) { return etopo(update, 309) && etopo(update, 310); },
+          "Tiles did not download ETOPO again after it recovered");
+}
+
 // --- S-57 sounding datums -----------------------------------------------------
 
 struct Cell {
@@ -1236,7 +1292,7 @@ int main() {
         auto temporary = (std::filesystem::temp_directory_path() / "chart-relief-datum-test-XXXXXX").string();
         if (!mkdtemp(temporary.data())) throw std::runtime_error("Cannot create the relief datum test cache");
         cache = temporary;
-        const std::array<std::pair<const char*, std::function<void()>>, 16> tests{{
+        const std::array<std::pair<const char*, std::function<void()>>, 17> tests{{
             {"identity and sign", testIdentityAndSign},
             {"separation grids", testGridModel},
             {"VDatum lattice", testVdatumLattice},
@@ -1251,6 +1307,7 @@ int main() {
             {"3DEP catalogue responses", testUsgsCatalogue},
             {"loader warm reuse and unverified ETOPO", [&] { testLoader(cache / "loader"); }},
             {"loader with VDatum on demand", [&] { testVdatumLoader(cache / "vdatum-loader"); }},
+            {"loader retries failed raster downloads", [&] { testRasterRetry(cache / "raster-retry"); }},
             {"unchanged view skips the source registry", [&] { testSourceScans(cache / "scans"); }},
             {"S-57 sounding datums", testEncSoundingDatums},
         }};

@@ -16,6 +16,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stop_token>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -134,12 +135,23 @@ struct ReliefDatumSource {
     std::chrono::steady_clock::duration vdatumRetry{std::chrono::seconds(30)};
 };
 
+// Writes the elevation raster a request names to `destination`.
+using ReliefDownload =
+    std::function<void(std::string_view url, const std::filesystem::path& destination, std::stop_token stop)>;
+
+// How tile rasters are downloaded. An empty download asks the servers over HTTPS.
+struct ReliefRasterSource {
+    ReliefDownload download{};
+    // How long after a download fails to ask again for the tiles left without it.
+    std::chrono::steady_clock::duration retry{std::chrono::seconds(30)};
+};
+
 class ReliefLoader {
 public:
     ReliefLoader(WorkerPool& preparation, std::filesystem::path cacheDirectory,
                  bool offline, bool viewportOnly,
                  unsigned prefetchNm, std::function<void()> wake = {},
-                 ReliefDatumSource datums = {});
+                 ReliefDatumSource datums = {}, ReliefRasterSource rasters = {});
     ~ReliefLoader();
 
     // Returns true when the set of visible tiles changes. Missing rasters for
