@@ -48,6 +48,7 @@ struct ReliefDatumSummary {
     std::size_t omitted{};           // Visible tiles that left a source out, all or in part.
     std::size_t continued{};         // Visible tiles that continued a tidal datum over land.
     std::vector<std::string> unavailable; // Sources left out, sorted, at most a few.
+    std::size_t mixedFrameEdges{};   // Shared edges whose tiles retain different physical frames.
 
     // One line for a status display, e.g. "Relief datum MLLW" or
     // "Relief datum MLLW; elevation omitted where no datum model applies (3 tiles)".
