@@ -6,6 +6,7 @@
 #include "charts/chart_plan.hpp"
 #include "app/noaa_view_loader.hpp"
 #include "app/palette_loader.hpp"
+#include "app/selection_inspector.hpp"
 #include "charts/cache.hpp"
 #include "charts/cache_pruning.hpp"
 #include "charts/charts.hpp"
@@ -65,6 +66,7 @@ struct Options {
     int width{1280};
     int height{800};
     int frames{};
+    int pickTolerance{5};
     std::optional<unsigned> preparationJobs;
     unsigned chartCacheMiB{};
     unsigned preparationMiB{};
@@ -176,6 +178,9 @@ constexpr std::string_view usage =
     "--overlay-benchmark runs deterministic ownship, AIS, raster and pan workloads in the overlay demo.\n"
     "Drag to pan, scroll or pinch to zoom, Home to fit, F11 for fullscreen and Esc to exit.\n"
     "F9 reports chart visibility and inspects hidden native objects around the pointer.\n"
+    "Click or tap to inspect a displayed object. Tab or repeated taps cycle overlapping objects.\n"
+    "T toggles terrain picking. Shift-click or hold a finger still for a single terrain probe.\n"
+    "--pick-tolerance PIXELS sets the logical screen tolerance (0–32, default 5).\n"
     "Q/E rotate, W/S tilt, and R returns to a level north-up view. P cycles the day, dusk and night palettes.\n"
     "Right-drag or drag three fingers horizontally to rotate and vertically to tilt.\n"
     "--rotation sets clockwise rotation. --tilt sets the angle from overhead (0 to 80 degrees).\n"
@@ -390,6 +395,8 @@ Options parse(int argc, char** argv) {
             options.sources.catalogue = nativeValue();
         } else if (argument == "--feature-db") {
             options.sources.featureDatabase = next();
+        } else if (argument == "--pick-tolerance") {
+            options.pickTolerance = integer(next(), argument, 0, 32);
         } else if (argument == "--palette") {
             options.sources.portrayal.palette = palette(nativeValue());
         } else if (argument == "--safety-depth") {
@@ -650,7 +657,7 @@ public:
         fitHome(windowSize(window_));
     }
 
-    enum class Action { none, redraw, resize, navigate, palette, quit };
+    enum class Action { none, redraw, resize, navigate, palette, pick, nextPick, terrainPick, terrainProbe, quit };
 
     void setHome(chart::Bounds home, bool fit) {
         home_ = home;
@@ -673,16 +680,31 @@ public:
             (event.button.button == SDL_BUTTON_LEFT || event.button.button == SDL_BUTTON_RIGHT) &&
             fingers_.empty()) {
             dragButton_ = event.button.button;
+            if (dragButton_ == SDL_BUTTON_LEFT) {
+                mouseDown_ = Point{static_cast<double>(event.button.x), static_cast<double>(event.button.y)};
+            }
             return Action::none;
         }
         if (event.type == SDL_MOUSEBUTTONUP && event.button.which != SDL_TOUCH_MOUSEID &&
             event.button.button == dragButton_) {
             dragButton_ = 0;
+            const Point position{static_cast<double>(event.button.x), static_cast<double>(event.button.y)};
+            const auto down = std::exchange(mouseDown_, std::nullopt);
+            if (down && distance(*down, position) <= tapSlop) {
+                pickPosition_ = position;
+                return SDL_GetModState() & KMOD_SHIFT ? Action::terrainProbe : Action::pick;
+            }
             return Action::none;
         }
         if (event.type == SDL_MOUSEMOTION && event.motion.which != SDL_TOUCH_MOUSEID &&
             dragButton_ && (event.motion.state & SDL_BUTTON(dragButton_))) {
-            const Point motion{static_cast<double>(event.motion.xrel), static_cast<double>(event.motion.yrel)};
+            Point motion{static_cast<double>(event.motion.xrel), static_cast<double>(event.motion.yrel)};
+            if (mouseDown_) {
+                const Point position{static_cast<double>(event.motion.x), static_cast<double>(event.motion.y)};
+                if (distance(*mouseDown_, position) <= tapSlop) return Action::none;
+                motion = {position.x - mouseDown_->x, position.y - mouseDown_->y};
+                mouseDown_.reset();
+            }
             if (dragButton_ == SDL_BUTTON_RIGHT) {
                 orientDrag(motion);
             } else {
@@ -713,8 +735,11 @@ public:
     }
 
     chart::View view() const { return navigation_.view(); }
+    Point pickPosition() const { return pickPosition_; }
 
 private:
+    static constexpr double tapSlop = 5;
+
     void fitHome(Point viewport) {
         if (savedHome_) {
             navigation_.restore(*savedHome_, viewport);
@@ -735,6 +760,8 @@ private:
             return Action::quit;
         case SDL_WINDOWEVENT_FOCUS_LOST:
             dragButton_ = 0;
+            mouseDown_.reset();
+            touchDown_.reset();
             fingers_.clear();
             return Action::none;
         case SDL_WINDOWEVENT_SIZE_CHANGED:
@@ -816,6 +843,10 @@ private:
         }
         case SDLK_p:
             return repeat ? Action::none : Action::palette;
+        case SDLK_TAB:
+            return repeat ? Action::none : Action::nextPick;
+        case SDLK_t:
+            return repeat ? Action::none : Action::terrainPick;
         default:
             return Action::none;
         }
@@ -837,7 +868,13 @@ private:
         };
         if (event.type == SDL_FINGERDOWN) {
             dragButton_ = 0;
+            mouseDown_.reset();
             if (current == fingers_.end()) {
+                if (fingers_.empty()) {
+                    touchDown_ = position;
+                    touchDownTime_ = event.timestamp;
+                }
+                else touchDown_.reset();
                 fingers_.push_back({event.touchId, event.fingerId, position});
             }
             return Action::none;
@@ -847,11 +884,18 @@ private:
         }
         if (event.type == SDL_FINGERUP) {
             fingers_.erase(current);
+            const auto down = std::exchange(touchDown_, std::nullopt);
+            if (down && fingers_.empty() && distance(pixels(*down), pixels(position)) <= tapSlop) {
+                pickPosition_ = pixels(position);
+                return event.timestamp - touchDownTime_ >= 600 ? Action::terrainProbe : Action::pick;
+            }
             return Action::none;
         }
         if (fingers_.size() == 1) {
-            const auto previous = current->position;
+            const auto previous = touchDown_.value_or(current->position);
             current->position = position;
+            if (touchDown_ && distance(pixels(previous), pixels(position)) <= tapSlop) return Action::none;
+            touchDown_.reset();
             navigation_.pan(pixels({position.x - previous.x, position.y - previous.y}));
             return Action::navigate;
         }
@@ -887,6 +931,10 @@ private:
     bool exactView_{};
     bool fixedSnapshot_{};
     Uint8 dragButton_{};
+    std::optional<Point> mouseDown_;
+    std::optional<Point> touchDown_;
+    Uint32 touchDownTime_{};
+    Point pickPosition_;
     std::vector<Finger> fingers_;
 };
 
@@ -1073,6 +1121,7 @@ void showOverlayDemo(const Options& options) {
         SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI), SDL_DestroyWindow);
     if (!window) throw std::runtime_error(SDL_GetError());
     Renderer renderer(window.get(), options.rendering);
+    SelectionInspector inspector(options.pickTolerance, options.rendering.resources);
     const NoaaArea bay{-122.61, 37.72, -122.25, 37.89};
     Interaction interaction(window.get(), initialBounds(options.view.value_or(bay)), options.view.has_value(),
                             !options.snapshot.empty(), {}, options.rotation.value_or(0), options.tilt.value_or(0));
@@ -1106,14 +1155,13 @@ void showOverlayDemo(const Options& options) {
     while (true) {
         SDL_Event event{};
         while (SDL_PollEvent(&event)) {
-            if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT) {
-                const auto hits = renderer.pickOverlays({static_cast<double>(event.button.x),
-                                                        static_cast<double>(event.button.y)});
-                if (!hits.empty()) std::cout << "Overlay " << hits.front().id << '\n';
-            }
             const auto action = interaction.handle(event);
             if (action == Interaction::Action::quit) return;
             if (action == Interaction::Action::resize) renderer.resize();
+            if (action == Interaction::Action::pick) inspector.select(renderer, interaction.pickPosition());
+            if (action == Interaction::Action::terrainProbe) inspector.select(renderer, interaction.pickPosition(), true);
+            if (action == Interaction::Action::nextPick) inspector.next(renderer);
+            if (action == Interaction::Action::terrainPick) inspector.toggleTerrain(renderer);
         }
         if (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED) {
             SDL_Delay(32);
@@ -1203,11 +1251,12 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                             options.rotation.value_or(0), options.tilt.value_or(0));
     // Resident decoded charts. The activation plan decides which are drawn,
     // and relief keeps every ENC source it has seen.
-    std::list<chart::Chart> charts;
+    std::list<std::shared_ptr<const chart::Chart>> charts;
     chart::ChartActivation activation;
     chart::EncReliefSources reliefSources;
     std::vector<chart::Bounds> bounds;
     chart::Renderer renderer(window.get(), options.rendering);
+    chart::SelectionInspector inspector(options.pickTolerance, options.rendering.resources);
     auto display = options.display;
     renderer.setChartDisplay(display);
     std::cout << "Vulkan device " << renderer.deviceName() << std::endl;
@@ -1388,6 +1437,22 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         case Interaction::Action::redraw:
             dirty = true;
             break;
+        case Interaction::Action::pick:
+            inspector.select(renderer, interaction.pickPosition());
+            dirty = true;
+            break;
+        case Interaction::Action::nextPick:
+            inspector.next(renderer);
+            dirty = true;
+            break;
+        case Interaction::Action::terrainPick:
+            inspector.toggleTerrain(renderer);
+            dirty = true;
+            break;
+        case Interaction::Action::terrainProbe:
+            inspector.select(renderer, interaction.pickPosition(), true);
+            dirty = true;
+            break;
         case Interaction::Action::none:
             break;
         }
@@ -1421,20 +1486,22 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 if (!status.failure.empty()) std::clog << item << " refresh failed: " << status.failure << '\n';
             }
             for (const auto& cell : update->retiredCells) {
-                const auto old = std::ranges::find(charts, cell, &chart::Chart::id);
+                const auto old = std::ranges::find(charts, cell, [](const auto& entry) {
+                    return entry->id();
+                });
                 if (old != charts.end()) {
-                    renderer.removeChart(*old);
-                    activation.removeResident(*old);
+                    renderer.removeChart(**old);
+                    activation.removeResident(**old);
                     charts.erase(old);
                     planStale = true;
                 }
             }
             for (auto& entry : update->charts) {
                 if (!initialReady || firstChart) bounds.push_back(entry.bounds);
-                const auto& added = charts.emplace_back(std::move(entry));
+                const auto& added = charts.emplace_back(std::make_shared<const chart::Chart>(std::move(entry)));
                 renderer.addChart(added);
-                activation.addResident(added);
-                reliefSources.add(added);
+                activation.addResident(*added);
+                reliefSources.add(*added);
                 planStale = true;
             }
             if (update->desired) {
@@ -1499,10 +1566,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             update && update->palette == pendingPalette) {
             pendingPalette.reset();
             dirty = true;
-            const auto prepared = std::ranges::find_if(charts, [](const chart::Chart& entry) {
-                return entry.atlas != nullptr;
+            const auto prepared = std::ranges::find_if(charts, [](const auto& entry) {
+                return entry->atlas != nullptr;
             });
-            if (update->atlas && prepared != charts.end() && prepared->atlas->layout != update->atlas->layout) {
+            if (update->atlas && prepared != charts.end() && (*prepared)->atlas->layout != update->atlas->layout) {
                 update->error = "its symbol layout does not match the prepared charts";
             } else if (update->atlas && !charts.empty() && prepared == charts.end()) {
                 update->error = "the charts use basic portrayal, which has no palettes";
@@ -1647,6 +1714,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         } else if (palette != chart::ChartPalette::day) {
             label << " | " << paletteLabel(palette) << " palette";
         }
+        if (!inspector.label().empty()) label << " | " << inspector.label();
         if (rasterPending && !options.sources.offline) {
             label << " | Loading NOAA portrayal";
         } else if (official) {

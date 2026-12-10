@@ -116,11 +116,6 @@ private:
     const Projection& projection_;
 };
 
-ChartVertex vertex(XY point, Color color, float max_scale) {
-    return {.x = static_cast<float>(point.x), .y = static_cast<float>(point.y),
-            .color = color, .max_scale = max_scale};
-}
-
 std::optional<double> number(const OGRFeature& feature, const char* field) {
     const int index = feature.GetFieldIndex(field);
     if (index < 0 || !feature.IsFieldSetAndNotNull(index)) {
@@ -854,9 +849,11 @@ public:
         layer.ResetReading();
     }
 
-    void read(std::string_view acronym, const OGRFeature& feature, const ChartFeature& object, EncStandard standard) {
+    void read(std::string_view acronym, const OGRFeature& feature, const ChartFeature& object, EncStandard standard,
+              std::uint32_t source_record) {
         current_feature_ = &object;
         current_standard_ = standard;
+        source_record_ = source_record;
         const auto* geometry = feature.GetGeometryRef();
         if (!geometry || geometry->IsEmpty()) {
             return;
@@ -949,6 +946,7 @@ public:
     }
 
     void add_safety_boundary(const OGRLineString& source, bool dashed) {
+        source_record_ = 0; // Derived from the boundary of several depth areas.
         auto stroke = simple_stroke(dashed ? "dash,0.64,DEPSC" : "solid,0.64,DEPSC");
         line_stroke(source, stroke, 0);
     }
@@ -1157,6 +1155,7 @@ private:
         for (const auto& hazard : deferred_hazards_) {
             const auto& source = *hazard.feature;
             const auto acronym = scene_.points[hazard.first_point].acronym;
+            source_record_ = scene_.points[hazard.first_point].source_record;
             auto style = style_for(acronym, source, patterns_, safety_contour_);
             style.max_scale = feature_scale_limit(source);
             style.edge = patterns_->palette.from_day(style.edge);
@@ -1291,7 +1290,7 @@ private:
                 geometry_bounds_.include(position);
                 Sounding sounding{.x = static_cast<float>(position.x), .y = static_cast<float>(position.y),
                     .depth = static_cast<float>(depth),
-                    .max_scale = feature_scale_limit(feature)};
+                    .max_scale = feature_scale_limit(feature), .source_record = source_record_};
                 if (patterns_) {
                     sounding.vertical_quality = list_flags(feature, "QUASOU");
                     sounding.vertical_technique = list_flags(feature, "TECSOU");
@@ -1317,6 +1316,7 @@ private:
                        std::string(acronym), {}};
         point.safety_contour = safety_contour_;
         point.native_s101 = current_standard_ == EncStandard::s101;
+        point.source_record = source_record_;
         if (current_feature_ && !current_feature_->type.empty()) point.s101_type = current_feature_->type;
         for (int i = 0; i < feature.GetFieldCount(); ++i) {
             std::string_view name = feature.GetFieldDefnRef(i)->GetNameRef();
@@ -1378,6 +1378,7 @@ private:
                                bool catalogue_text = false, float max_scale = 0,
                                std::string_view place_name = {}, std::string_view place_class = {}) {
         EncPoint point{static_cast<float>(position.x), static_cast<float>(position.y), "NEWOBJ", {}};
+        point.source_record = source_record_;
         point.attributes.emplace_back("SYMINS", std::move(instruction));
         if (catalogue_text) {
             point.attributes.emplace_back("S101_TEXT", "1");
@@ -1507,6 +1508,7 @@ private:
                                           .clip = clip,
                                           .clip_triangle = triangle,
                                           .max_scale = max_scale}});
+        scene_.points.back().source_record = source_record_;
         if (!clip) {
             geometry_bounds_.include(location);
         }
@@ -1940,8 +1942,14 @@ private:
         });
     }
 
+    ChartVertex vertex(XY point, Color color, float max_scale) const {
+        return {.x = static_cast<float>(point.x), .y = static_cast<float>(point.y),
+                .color = color, .max_scale = max_scale, .source_record = source_record_};
+    }
+
     Projection projection_;
     const ChartFeature* current_feature_{};
+    std::uint32_t source_record_{};
     EncStandard current_standard_{EncStandard::s57};
     std::vector<std::pair<int, std::unique_ptr<OGRGeometry>>> buoyage_systems_;
     Geos geos_;
@@ -2135,7 +2143,11 @@ EncScene read_enc(const std::filesystem::path& base_cell, EncCellLayout* layout,
     const bool chart1Metadata = systems && systems->GetFeatureCount() > 1;
     SectorLightRelationships light_relationships;
     PortrayalRejections rejected;
-    for (const auto& object : ingested->features) {
+    if (ingested->features.size() > std::numeric_limits<std::uint32_t>::max()) {
+        throw std::runtime_error("ENC dataset has too many records for portrayal");
+    }
+    for (std::size_t index = 0; index < ingested->features.size(); ++index) {
+        const auto& object = ingested->features[index];
         if (stop.stop_requested()) throw std::runtime_error("ENC portrayal canceled");
         if (object.kind != RecordKind::feature) continue;
         const auto acronym = portrayalAcronym(object, standard);
@@ -2165,7 +2177,7 @@ EncScene read_enc(const std::filesystem::path& base_cell, EncCellLayout* layout,
         }
         if (!paper_isogon) {
             if (acronym == "M_QUAL" && !data_quality) ++rejected.category;
-            else reader.read(acronym, *feature, object, standard);
+            else reader.read(acronym, *feature, object, standard, static_cast<std::uint32_t>(index + 1));
         }
     }
     if (s57 && patterns) {

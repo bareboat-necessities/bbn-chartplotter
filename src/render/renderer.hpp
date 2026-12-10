@@ -18,6 +18,7 @@ namespace chart {
 
 struct ReliefMesh;
 class ResourceManager;
+class DatasetGeneration;
 
 enum class VisibilityCause { scale, coverage, collision };
 
@@ -65,6 +66,28 @@ struct GeometryActivity {
     double overlayProjectionMilliseconds{};
 };
 
+struct SoundingPick {
+    GeoPoint position;
+    std::optional<double> encodedDepth;
+    bool operator==(const SoundingPick&) const = default;
+};
+
+struct ChartFeaturePick {
+    std::shared_ptr<const DatasetGeneration> generation;
+    std::size_t ordinal{};
+    std::optional<SoundingPick> sounding;
+    double distancePixels{};
+};
+
+struct PresentedPick {
+    std::optional<GeoPoint> chartPlane;
+    std::optional<TerrainHit> terrain;
+    std::vector<OverlayHit> overlays;
+    std::vector<ChartFeaturePick> chartFeatures;
+    bool truncated{};
+    bool rasterCoversChart{};
+};
+
 class Renderer {
 public:
     explicit Renderer(SDL_Window* window, RendererOptions options = {});
@@ -77,6 +100,8 @@ public:
     // thread and unregister them before modifying or destroying them.
     // Registering keeps a chart available; it does not draw it.
     void addChart(const Chart& chart);
+    // Keep displayed geometry alive for picking until another frame is presented.
+    void addChart(std::shared_ptr<const Chart> chart);
     void removeChart(const Chart& chart);
     // Draw exactly these registered charts, bottom first: the active plan.
     // Registered charts left out stay available for a later plan.
@@ -97,6 +122,10 @@ public:
     OverlayBatchResult applyOverlayBatch(OverlayBatch batch);
     // Return visible hits from top to bottom, in the last drawn logical view.
     [[nodiscard]] std::vector<OverlayHit> pickOverlays(Point logicalPixels, double tolerance = 4) const;
+    // Uses the last successfully presented view, including layout, scale, exact
+    // coverage and the geometry that actually acquired a GPU buffer.
+    [[nodiscard]] PresentedPick pick(Point pixel, double logicalTolerance = 4,
+                                     PixelSpace space = PixelSpace::logical) const;
     [[nodiscard]] GeometryActivity geometryActivity() const;
     // Reserve logical window pixels for live overlays, relative to the center
     // with positive Y up. Safety-critical point marks remain visible.

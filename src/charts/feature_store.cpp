@@ -4,6 +4,7 @@
 
 #include "charts/feature_store.hpp"
 #include "scheduler/resource_manager.hpp"
+#include "util/xxhash64.hpp"
 
 #include <cpl_string.h>
 #include <ogr_geometry.h>
@@ -15,6 +16,8 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <bit>
 #include <charconv>
 #include <cerrno>
@@ -109,6 +112,11 @@ public:
     [[nodiscard]] std::string text(int index) const {
         const auto* result = reinterpret_cast<const char*>(sqlite3_column_text(statement_, index));
         return result ? std::string(result, sqlite3_column_bytes(statement_, index)) : std::string{};
+    }
+    [[nodiscard]] std::span<const std::uint8_t> bytes(int index) const {
+        const auto* result = static_cast<const std::uint8_t*>(sqlite3_column_blob(statement_, index));
+        return result ? std::span(result, static_cast<std::size_t>(sqlite3_column_bytes(statement_, index)))
+                      : std::span<const std::uint8_t>{};
     }
     [[nodiscard]] std::vector<std::uint8_t> blob(int index) const {
         const auto* result = static_cast<const std::uint8_t*>(sqlite3_column_blob(statement_, index));
@@ -592,7 +600,10 @@ std::string matching(const FeatureSearch& query, std::string_view additionalJoin
     if (query.extent) {
         result += " AND e.north >= ?1 AND e.south <= ?2";
         result += query.extent->west <= query.extent->east
-            ? " AND e.east >= ?3 AND e.west <= ?4" : " AND (e.east >= ?3 OR e.west <= ?4)";
+            ? (wrappedGeometry ? " AND ((e.east >= ?3 AND e.west <= ?4) OR e.east - e.west > 180)"
+                               : " AND e.east >= ?3 AND e.west <= ?4")
+            : (wrappedGeometry ? " AND (e.east >= ?3 OR e.west <= ?4 OR e.east - e.west > 180)"
+                               : " AND (e.east >= ?3 OR e.west <= ?4)");
     }
     if (!query.type.empty()) result += " AND (f.type = ?5 OR f.source_type = ?5)";
     if (!query.text.empty()) result += " AND feature_text MATCH ?6";
@@ -889,6 +900,10 @@ private:
 } // namespace
 
 struct FeatureStore::Impl {
+    const std::uint64_t connectionId = [] {
+        static std::atomic<std::uint64_t> next{};
+        return ++next;
+    }();
     std::shared_ptr<ResourceManager> resources;
     ResourceReservation pageCache, inventoryCache;
     std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database{nullptr, sqlite3_close};
@@ -1303,6 +1318,15 @@ std::optional<ChartFeature> FeatureStore::record(const DatasetVersionRef& versio
     return lookup.record(found.ordinal);
 }
 
+std::optional<ChartFeature> FeatureStore::recordAtOrdinal(const DatasetVersionRef& version, std::size_t ordinal) const {
+    const std::lock_guard lock(impl_->mutex);
+    const auto db = impl_->database.get();
+    const DatasetSnapshot snapshot(db, impl_->supportsModel(), version.source, version.member, version.fingerprint);
+    const auto count = snapshot.recordCount();
+    if (!count || ordinal >= *count) return std::nullopt;
+    return RecordLookup(db, snapshot.id()).record(static_cast<sqlite3_int64>(ordinal));
+}
+
 std::optional<std::vector<ResolvedFeatureLink>> FeatureStore::resolveLinks(const DatasetVersionRef& version,
                                                                           const ChartRecordKey& key) const {
     const std::lock_guard lock(impl_->mutex);
@@ -1425,6 +1449,137 @@ std::vector<NearbyFeature> FeatureStore::nearby(double lon, double lat, double r
     }
     std::sort_heap(nearby.begin(), nearby.end(), less);
     return nearby;
+}
+
+SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent extent, std::string_view type,
+    const std::optional<SpatialQueryCursor>& cursor, std::size_t candidateLimit,
+    const std::function<void(const IndexedFeature&)>& coverageVisitor,
+    const std::function<bool(const IndexedFeature&)>& visitor, std::stop_token stop) const {
+    if (!validExtent(extent)) throw std::invalid_argument("Invalid navigation query extent");
+    if (candidateLimit == 0) throw std::invalid_argument("A spatial candidate limit must be positive");
+    if (stop.stop_requested()) return {.next = {}, .cancelled = true};
+    std::array bounds{extent.west, extent.south, extent.east, extent.north};
+    for (auto& coordinate : bounds) {
+        if (coordinate == 0) coordinate = 0.0; // Both signs of zero describe the same extent.
+    }
+    Xxh64 hash;
+    hash.add(bounds.data(), bounds.size() * sizeof(bounds.front()));
+    if (!type.empty()) hash.add(type.data(), type.size());
+    const auto scope = hash.value();
+    if (cursor && cursor->candidateScope != scope) {
+        return {.next = {}, .cursorScopeMismatch = true};
+    }
+    const std::lock_guard lock(impl_->mutex);
+    auto* db = impl_->database.get();
+
+    struct EndRead {
+        sqlite3* db;
+        ~EndRead() {
+            sqlite3_progress_handler(db, 0, nullptr, nullptr);
+        }
+    } endRead{db};
+    sqlite3_progress_handler(db, 512, [](void* data) -> int {
+        return static_cast<const std::stop_token*>(data)->stop_requested();
+    }, &stop);
+    SpatialCandidateScan result;
+    try {
+        const auto version = [&] {
+            return SpatialQueryCursor{impl_->connectionId, scalar(db, "PRAGMA main.data_version"),
+                impl_->attached ? scalar(db, "PRAGMA generation_inventory.data_version") : 0,
+                sqlite3_total_changes64(db), 0, scope};
+        };
+        const auto sameCatalogue = [](const SpatialQueryCursor& a, const SpatialQueryCursor& b) {
+            return a.connection == b.connection && a.databaseRevision == b.databaseRevision &&
+                a.inventoryRevision == b.inventoryRevision && a.writes == b.writes;
+        };
+        // Compare revisions bracketing the acquisition of both snapshots. A
+        // commit between BEGIN's first reads and data_version must not stamp
+        // the old inventory rows with a cursor for the new inventory.
+        auto before = version();
+        std::optional<ActiveRead> read;
+        auto state = before;
+        for (int attempt = 0; ; ++attempt) {
+            read.emplace(impl_->beginVisibleRead(stop));
+            if (stop.stop_requested()) return {.next = {}, .cancelled = true};
+            state = version();
+            if (sameCatalogue(before, state)) break;
+            if (cursor || attempt == 1) return {.next = {}, .catalogueChanged = true};
+            read.reset();
+            before = version();
+        }
+        if (cursor) {
+            if (!sameCatalogue(*cursor, state)) return {.next = {}, .catalogueChanged = true};
+            state.after = cursor->after;
+        }
+
+        const bool supportsModel = impl_->supportsModel();
+        const auto scan = [&](std::string_view selectedType, std::int64_t after, bool coverageOnly, const auto& consume) {
+            const FeatureSearch query{{}, std::string(selectedType), extent};
+            const auto classes = coverageOnly
+                ? " AND (f.source_type = 'M_COVR' OR f.type = 'DataCoverage')" : "";
+            const Statement rows(db, "SELECT " + std::string(summaries) +
+                ", f.id, f.geometry" + matching(query, {}, true, true) +
+                " AND f.id > ?7" + classes + " ORDER BY f.id");
+            bindQuery(rows, query);
+            rows.bind(7, static_cast<sqlite3_int64>(after));
+            std::size_t count{};
+            while (rows.row()) {
+                if (stop.stop_requested()) {
+                    result.cancelled = true;
+                    return;
+                }
+                if (count == candidateLimit) {
+                    if (coverageOnly) result.coverageCandidateLimit = true;
+                    else {
+                        result.candidateLimit = true;
+                        result.next = state;
+                    }
+                    return;
+                }
+                ++count;
+                IndexedFeature candidate{summary(rows), rows.bytes(13), {}};
+                candidate.details = [&] {
+                    const auto& summary = candidate.summary;
+                    const DatasetSnapshot snapshot(db, supportsModel, summary.source, summary.member, summary.fingerprint);
+                    if (!snapshot.available()) invalidModel();
+                    IndexedFeatureDetails details{snapshot.summary(), {}, {}};
+                    if (!snapshot.recordCount()) {
+                        details.record.sourceId = summary.sourceId;
+                        details.record.type = summary.type;
+                        details.record.sourceType = summary.sourceType;
+                        details.record.geometry.assign(candidate.geometry.begin(), candidate.geometry.end());
+                        return details;
+                    }
+                    const RecordLookup lookup(db, snapshot.id());
+                    const auto loc = lookup.locate(RecordKind::feature, summary.sourceId, summary.sourceType);
+                    if (loc.resolution != LinkResolution::resolved) invalidModel();
+                    details.record = lookup.record(loc.ordinal);
+                    for (const auto& link : details.record.links) {
+                        const auto target = lookup.locate(link.kind, link.targetId, link.targetLayer);
+                        details.links.push_back({link, target.resolution, target.resolution == LinkResolution::resolved
+                            ? std::optional{ChartRecordKey{link.kind, link.targetId, target.sourceType}} : std::nullopt});
+                    }
+                    return details;
+                };
+                if (!consume(candidate)) {
+                    result.next = state;
+                    return;
+                }
+                if (!coverageOnly) state.after = rows.integer(12);
+            }
+        };
+        scan({}, 0, true, [&](const IndexedFeature& candidate) {
+            coverageVisitor(candidate);
+            return true;
+        });
+        if (!result.cancelled) scan(type, state.after, false, visitor);
+    } catch (const std::runtime_error&) {
+        if (!stop.stop_requested()) throw;
+        result.cancelled = true;
+    }
+    if (stop.stop_requested()) result.cancelled = true;
+    if (result.cancelled) result.next.reset();
+    return result;
 }
 
 } // namespace chart

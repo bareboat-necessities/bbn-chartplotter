@@ -326,6 +326,9 @@ void testMeshPaging(const fs::path& path) {
     chart::Chart source{.name = "US5CACH\xc3\x89", .bounds = chartBounds, .tiles = {
         makeTile(0, chart::coverageTileOrder, 1), makeTile(0, 1, 200), makeTile(100, 1, 200),
         makeTile(200, 1, 200), makeTile(300, chart::coverageTileOrder, 1), makeTile(300, 1, 200)}};
+    for (std::size_t i = 0; i < source.tiles.size(); ++i) {
+        source.tiles[i].markFeature(static_cast<std::uint32_t>(i + 1), 0);
+    }
     chart::writeCache(path, source);
     constexpr std::size_t budget = 24 * 1024;
     bool limited = false;
@@ -354,8 +357,15 @@ void testMeshPaging(const fs::path& path) {
                "The viewport should read only its intersecting frames");
         expect(first.tiles.back().vertices.size() == 600 && first.tiles.back().vertices[2].y == 10,
                "Paging changed visible mesh geometry");
-        expect(resources.snapshot().cpuBytes <= budget && resources.snapshot().temporaryBytes == 0,
-               "A page must release decompression memory after loading");
+        expect(first.tiles.front().featureRanges.size() == 1 && first.tiles.front().featureRanges.front().record == 1 &&
+               first.tiles.back().featureRanges.size() == 1 && first.tiles.back().featureRanges.front().record == 2,
+               "A page must retain the selected geometry's source record ordinals");
+        const auto expectedBytes = sizeof(chart::Chart) + first.name.size() +
+            first.tiles.capacity() * sizeof(chart::Tile) + 603 * sizeof(chart::Vertex) +
+            2 * sizeof(chart::FeatureRange);
+        expect(resources.snapshot().cpuBytes == expectedBytes &&
+               resources.snapshot().cpuBytes <= budget && resources.snapshot().temporaryBytes == 0,
+               "A page must account for its resident feature ranges and release decompression memory");
         expect(chart::coverageContains(first, {1, 1}) && !chart::coverageContains(first, {301, 1}) &&
                !chart::coverageContains(first, {9, 9}), "Coverage must remain exact within the resident page");
 
@@ -380,6 +390,9 @@ void testMeshPaging(const fs::path& path) {
                "A page that cannot be admitted must report resource-limited coverage");
 
         const auto second = chart::readCache(path, nullptr, {}, {.region = east, .residentLimit = budget});
+        expect(second.tiles.front().featureRanges.size() == 1 && second.tiles.front().featureRanges.front().record == 5 &&
+               second.tiles.back().featureRanges.size() == 1 && second.tiles.back().featureRanges.front().record == 6,
+               "Skipping earlier attributed tiles must preserve cached source ordinals");
         activation.removeResident(first);
         activation.addResident(second);
         expect(activation.update() && activation.plan().complete() && chart::coverageContains(second, {301, 1}),
@@ -515,7 +528,8 @@ void testCache(const fs::path& path) {
     const chart::Tile alternateSoundings{.origin = {100.0, 200.0}, .bounds = bounds, .order = 8,
         .vertices = {vertices.begin() + 3, vertices.end()}, .layer = chart::ChartLayer::soundings,
         .soundingUnit = chart::SoundingUnit::fathoms,
-        .layoutRanges = {{1, 0, 3, 4.5F, chart::LayoutKind::sounding, false}}};
+        .layoutRanges = {{1, 0, 3, 4.5F, chart::LayoutKind::sounding, false}},
+        .featureRanges = {{26, 0, 3, 4.5F}}};
     const chart::Chart source{
         "US5CACHE", bounds, 25000, 5,
         {{{100.0, 200.0}, bounds, 7, 12.0F, {vertices.begin(), vertices.end()},
@@ -566,6 +580,10 @@ void testCache(const fs::path& path) {
            layout.front().rank == 4.5F && layout.front().kind == chart::LayoutKind::sounding &&
            restored.rejected.date == 2 && restored.rejected.category == 3,
            "Cached layout or visibility diagnostics changed");
+    const auto& pickRanges = restored.tiles.back().featureRanges;
+    expect(pickRanges.size() == 1 && pickRanges.front().record == 26 &&
+           pickRanges.front().vertexCount == 3 && pickRanges.front().soundingDepth == 4.5F,
+           "Cached ENC pick records changed");
 
     auto invalid = source;
     auto& vertex = invalid.tiles.front().vertices.back();
@@ -600,6 +618,9 @@ void testCache(const fs::path& path) {
     invalid = source;
     invalid.tiles.back().layer = chart::ChartLayer::contours;
     expect(rejectsWrite(), "Accepted alternate sounding units on a contour tile");
+    invalid = source;
+    invalid.tiles.back().featureRanges.push_back({26, 0, 3, 9.0F});
+    expect(rejectsWrite(), "Accepted overlapping ENC pick ranges");
     expect(chart::readCache(path).tiles.front().vertices.back().u == vertices.back().u,
         "Failed cache writes replaced the previous mesh");
 

@@ -3,12 +3,16 @@
 */
 
 #include "charts/charts.hpp"
+#include "charts/cache.hpp"
+#include "charts/dataset_generation.hpp"
 #include "charts/world_coastline.hpp"
 #include "relief/relief_mesh.hpp"
 #include "render/renderer.hpp"
 #include "scheduler/resource_manager.hpp"
 
 #include <SDL.h>
+#include <SDL_vulkan.h>
+#include <unistd.h>
 
 #include <array>
 #include <bit>
@@ -529,6 +533,135 @@ void testMultipartHighlightAtDateline(chart::Renderer& renderer) {
     renderer.applyOverlayBatch({{}, {510}});
 }
 
+void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
+    using namespace chart;
+    auto temporary = (std::filesystem::temp_directory_path() / "chart-pick-XXXXXX").string();
+    if (!mkdtemp(temporary.data())) throw std::runtime_error("Cannot create chart picking test directory");
+    struct Cleanup {
+        std::filesystem::path directory;
+        ~Cleanup() {
+            std::error_code ignored;
+            std::filesystem::remove_all(directory, ignored);
+        }
+    } cleanup{temporary};
+
+    auto source = testChart();
+    source.name = "PAGED1";
+    source.bounds = {worldWidth * 0.5 - 400, -400, worldWidth * 0.5 + 6400, 400};
+    source.tiles.clear();
+    const auto generation = std::make_shared<DatasetGeneration>(temporary,
+        DatasetVersionRef{"synthetic", "cell", std::string(64, 'd')}, "fixture.sqlite");
+    Tile soundings;
+    soundings.origin = {worldWidth * 0.5, 0};
+    soundings.layer = ChartLayer::soundings;
+    soundings.order = 12;
+    addMarker(soundings, {20, 10}, soundingColor);
+    soundings.markFeature(26, 0, 4.6F);
+    addMarker(soundings, {140, -80}, soundingColor);
+    soundings.markFeature(26, 6, 9.2F);
+    soundings.bounds.west += soundings.origin.x;
+    soundings.bounds.east += soundings.origin.x;
+    auto distal = soundings;
+    distal.origin.x += 6000;
+    distal.bounds.west += 6000;
+    distal.bounds.east += 6000;
+    distal.featureRanges.front().record = 27;
+    source.tiles.push_back(std::move(soundings));
+    source.tiles.push_back(std::move(distal));
+    const auto cache = std::filesystem::path(temporary) / "fixture.mesh";
+    writeCache(cache, source);
+    const auto readPage = [&](double centre) {
+        auto page = std::make_shared<Chart>(readCache(cache, nullptr, {},
+            {.region = Bounds{centre - 2000, -2000, centre + 2000, 2000}}));
+        page->generation = generation;
+        expect(page->meshPage.has_value() && page->tiles.size() == 1, "Fixture must produce a viewport mesh page");
+        return page;
+    };
+    auto fixture = readPage(worldWidth * 0.5);
+    renderer.addChart(fixture);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{fixture.get()});
+    const Point logicalSize{width, height};
+    int drawableWidth{}, drawableHeight{};
+    SDL_Vulkan_GetDrawableSize(window, &drawableWidth, &drawableHeight);
+    const View view{{-worldWidth * 0.5 + 70, 0}, 1.5, 52, 55};
+    const ChartCoordinates coordinates(view, logicalSize,
+        {static_cast<double>(drawableWidth), static_cast<double>(drawableHeight)});
+    const auto firstPoint = toGeographic({worldWidth * 0.5 + 20, 10});
+    const auto secondPoint = toGeographic({worldWidth * 0.5 + 140, -80});
+    snapshot(renderer, view);
+    const auto first = renderer.pick(coordinates.screenAtGeo(firstPoint));
+    const auto second = renderer.pick(coordinates.screenAtGeo(secondPoint, PixelSpace::framebuffer),
+                                      2, PixelSpace::framebuffer);
+    expect(first.chartFeatures.size() == 1 && second.chartFeatures.size() == 1,
+           "Picking should use the drawn world copy and coordinate space");
+    expect(first.chartFeatures.front().ordinal == 25 && second.chartFeatures.front().ordinal == 25 &&
+           first.chartFeatures.front().sounding && second.chartFeatures.front().sounding &&
+           first.chartFeatures.front().sounding->encodedDepth == 4.6F &&
+           second.chartFeatures.front().sounding->encodedDepth == 9.2F,
+           "A multipoint source record should expose individual displayed depth observations");
+    renderer.setChartDisplay({.layers = allChartLayers & ~layerBit(ChartLayer::soundings)});
+    snapshot(renderer, view);
+    expect(renderer.pick(coordinates.screenAtGeo(firstPoint)).chartFeatures.empty(),
+           "The visible-object picker should honor the selected sounding layer");
+    renderer.setChartDisplay({});
+
+    const auto upper = std::make_shared<Chart>();
+    upper->bounds = {worldWidth * 0.5 - 400, -400, worldWidth * 0.5 + 400, 400};
+    Tile fill;
+    fill.origin = {worldWidth * 0.5, 0};
+    fill.bounds = upper->bounds;
+    fill.layer = ChartLayer::coverage;
+    for (const auto sample : triangles({-400, -400, 400, 400})) {
+        fill.vertices.push_back({static_cast<float>(sample.x), static_cast<float>(sample.y), 0, 0, color(34, 56, 78)});
+    }
+    upper->tiles.push_back(std::move(fill));
+    renderer.addChart(upper);
+    renderer.setActiveCharts(std::array<const Chart*, 2>{fixture.get(), upper.get()});
+    const auto cursor = coordinates.screenAtGeo(firstPoint);
+    snapshot(renderer, view);
+    expect(renderer.pick(cursor).chartFeatures.empty(), "An upper chart's painted fill occludes lower features");
+    renderer.setChartDisplay({.layers = allChartLayers & ~layerBit(ChartLayer::coverage)});
+    snapshot(renderer, view);
+    expect(!renderer.pick(cursor).chartFeatures.empty(), "Hidden coverage must not block visible lower geometry");
+    renderer.setChartDisplay({});
+    renderer.removeChart(*upper);
+
+    Raster raster{fixture->bounds, 1, 1, {255, 31, 27, 0}};
+    renderer.setRaster(raster);
+    snapshot(renderer, view);
+    expect(!renderer.pick(cursor).chartFeatures.empty(), "A transparent NOAA raster pixel allows native picking");
+    raster.rgba.back() = 255;
+    renderer.setRaster(raster);
+    snapshot(renderer, view);
+    const auto rasterHit = renderer.pick(cursor);
+    expect(rasterHit.rasterCoversChart && rasterHit.chartFeatures.empty(), "An opaque raster pixel occludes chart picks");
+    renderer.clearRaster();
+    snapshot(renderer, view);
+
+    const auto previousPage = std::weak_ptr<const Chart>(fixture);
+    renderer.removeChart(*fixture);
+    fixture.reset();
+    const auto nextPage = readPage(worldWidth * 0.5 + 6000);
+    renderer.addChart(nextPage);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{nextPage.get()});
+    expect(!previousPage.expired() && !renderer.pick(cursor).chartFeatures.empty(),
+           "Page replacement keeps the last presented frame inspectable");
+    auto nextView = view;
+    nextView.center.x += 6000;
+    snapshot(renderer, nextView);
+    expect(previousPage.expired(), "A new presentation should release the previous geometry page");
+    const ChartCoordinates nextCoordinates(nextView, logicalSize,
+        {static_cast<double>(drawableWidth), static_cast<double>(drawableHeight)});
+    const auto nextPoint = toGeographic({worldWidth * 0.5 + 6020, 10});
+    const auto pickedPage = renderer.pick(nextCoordinates.screenAtGeo(nextPoint));
+    expect(pickedPage.chartFeatures.size() == 1 && pickedPage.chartFeatures.front().ordinal == 26 &&
+           pickedPage.chartFeatures.front().generation == first.chartFeatures.front().generation,
+           "Picking must use the new page's record ordinal while retaining the dataset generation");
+    renderer.removeChart(*nextPage);
+    expect(first.chartFeatures.front().generation->version().source == "synthetic",
+           "A pick should pin its generation after chart removal");
+}
+
 void testCriticalRasterAdmission(chart::Renderer& renderer, const chart::ResourceManager& resources) {
     using namespace chart;
     const View view{{0, 0}, 2, 0, 0};
@@ -586,6 +719,7 @@ int main(int argc, char** argv) {
         testSteepShoreline(renderer);
         testPaletteSwitch(renderer);
         testWorldOverview(renderer);
+        testPresentedPicking(renderer, window.get());
         testDynamicOverlays(renderer, fixture, *resources);
         testMultipartHighlightAtDateline(renderer);
         testCriticalRasterAdmission(renderer, *resources);

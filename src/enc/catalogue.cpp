@@ -85,7 +85,7 @@ public:
     }
 
     void triangle(const std::array<Vertex, 3>& vertices, std::uint32_t order, ChartLayer layer,
-                  float maxScale, bool reliefArea = false) {
+                  float maxScale, bool reliefArea = false, std::uint32_t sourceRecord = 0) {
         checkStop(stop_);
         const Point anchor = world(vertices[0].x, vertices[0].y);
         auto& batch = tile(anchor, order, cutoff(maxScale), layer);
@@ -98,9 +98,11 @@ public:
             batch.vertices.push_back(vertex);
         }
         if (reliefArea) batch.markRelief(ReliefKind::area, first);
+        batch.markFeature(sourceRecord, first);
     }
 
-    void geometry(const std::array<Vertex, 3>& vertices, ChartLayer layer, float maxScale, bool reliefArea = false) {
+    void geometry(const std::array<Vertex, 3>& vertices, ChartLayer layer, float maxScale,
+                  bool reliefArea = false, std::uint32_t sourceRecord = 0) {
         const auto color = vertices.front().rgba;
         const bool uniform = std::ranges::all_of(vertices, [=](const Vertex& vertex) {
             return vertex.rgba == color;
@@ -112,7 +114,7 @@ public:
             ++paintOrder_;
         }
         geometryColor_ = uniform ? std::optional{color} : std::nullopt;
-        triangle(vertices, paintOrder_, layer, maxScale, reliefArea);
+        triangle(vertices, paintOrder_, layer, maxScale, reliefArea, sourceRecord);
     }
 
     void line(const ChartVertex& a, const ChartVertex& b) {
@@ -126,8 +128,8 @@ public:
         const Vertex second{a.x, a.y, -nx, -ny, a.color};
         const Vertex third{b.x, b.y, nx, ny, b.color};
         const Vertex fourth{b.x, b.y, -nx, -ny, b.color};
-        geometry({first, second, third}, ChartLayer::contours, a.max_scale);
-        geometry({third, second, fourth}, ChartLayer::contours, a.max_scale);
+        geometry({first, second, third}, ChartLayer::contours, a.max_scale, false, a.source_record);
+        geometry({third, second, fourth}, ChartLayer::contours, a.max_scale, false, a.source_record);
     }
 
     void symbol(const SymbolInstance& symbol, std::optional<ReliefKind> relief) {
@@ -169,6 +171,7 @@ public:
             add(1, 1);
         }
         if (relief) batch.markRelief(*relief, first);
+        batch.markFeature(symbol.source_record, first, symbol.sounding_depth);
         if (symbol.layout_group != 0) {
             batch.markLayout({symbol.layout_group, first,
                 static_cast<std::uint32_t>(batch.vertices.size()) - first,
@@ -327,6 +330,7 @@ void addFogLabels(EncScene& scene) {
             continue;
         }
         EncPoint label{point.x, point.y, "NEWOBJ", {}};
+        label.source_record = point.source_record;
         std::string escaped;
         for (const auto character : description) {
             if (character == '\'') {
@@ -494,7 +498,7 @@ Chart CatalogueCompiler::compile(const std::filesystem::path& base, const Portra
         const bool reliefArea = layer == ChartLayer::areas && std::ranges::all_of(triangle, [&](const auto& point) {
             return impl_->reliefFills.contains(point.rgba);
         });
-        tiles.geometry(triangle, layer, scene.triangles[i].max_scale, reliefArea);
+        tiles.geometry(triangle, layer, scene.triangles[i].max_scale, reliefArea, scene.triangles[i].source_record);
     }
     scene.triangles = std::vector<ChartVertex>{};
     for (std::size_t i = 0; i + 1 < scene.lines.size(); i += 2) {
