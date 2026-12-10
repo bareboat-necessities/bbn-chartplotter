@@ -3,13 +3,6 @@ name: Render ECDIS Chart 1 PDFs
 on:
   push:
     branches: [main]
-  pull_request:
-    paths:
-      - .github/workflows/render-chart1.yml
-      - CMakeLists.txt
-      - src/**
-      - tests/pdf/**
-      - tools/render_chart1.py
   workflow_dispatch:
 
 permissions:
