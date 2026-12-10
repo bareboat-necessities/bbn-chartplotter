@@ -439,7 +439,50 @@ void testDynamicOverlays(chart::Renderer& renderer, const chart::Chart& fixture,
     hits = renderer.pickOverlays(rasterCenter);
     expect(hits.size() == 1 && hits.front().id == 504, "A recovered raster must be pickable");
 
-    renderer.applyOverlayBatch({{}, {501, 504}});
+    OverlayPolyline track;
+    for (int i = 0; i < 2000; ++i) track.points.push_back(toGeographic({-300 + i * 0.3, -150.}));
+    renderer.applyOverlayBatch({{
+        {505, std::move(track), {purple}, {.pickable = false}},
+        {506, OverlaySymbol{toGeographic({150, 160}), 35}, style, {}}
+    }, {}});
+    snapshot(renderer, view);
+    snapshot(renderer, view);
+    const auto warm = renderer.geometryActivity();
+    const auto relocated = toGeographic({180, -65});
+    renderer.applyOverlayBatch({{{501, OverlaySymbol{relocated, 90}, style, critical}}, {}});
+    snapshot(renderer, view);
+    const auto single = renderer.geometryActivity();
+    expect(single.overlayRebuiltMeshes == warm.overlayRebuiltMeshes + 1 && single.overlayRebuiltVertices > warm.overlayRebuiltVertices &&
+               single.overlayVertexUploadBytes - warm.overlayVertexUploadBytes ==
+                   (single.overlayRebuiltVertices - warm.overlayRebuiltVertices) * sizeof(Vertex),
+           "Moving one symbol should rebuild and upload just that object's vertices");
+    expect(single.chartUploads == warm.chartUploads && single.reliefUploads == warm.reliefUploads,
+           "A standalone overlay move must leave chart and relief uploads unchanged");
+    snapshot(renderer, view);
+
+    auto changedRaster = raster;
+    changedRaster.image = std::make_shared<OverlayImage>(OverlayImage{4, 4, std::vector<std::uint8_t>(64, 144)});
+    renderer.applyOverlayBatch({{{504, std::move(changedRaster), {}, {}}}, {}});
+    const auto beforeRasterUpdates = renderer.geometryActivity();
+    snapshot(renderer, view);
+    const auto rasterOnly = renderer.geometryActivity();
+    expect(rasterOnly.overlayRebuiltMeshes == beforeRasterUpdates.overlayRebuiltMeshes &&
+               rasterOnly.overlayVertexUploadBytes == beforeRasterUpdates.overlayVertexUploadBytes &&
+               rasterOnly.overlayImageUploadBytes == beforeRasterUpdates.overlayImageUploadBytes + 64,
+           "Replacing raster pixels should upload only the image");
+
+    auto panned = view;
+    panned.center = {45, -24};
+    snapshot(renderer, panned);
+    const ChartCoordinates afterPan(panned, size, size);
+    hits = renderer.pickOverlays(afterPan.screenAtGeo(relocated));
+    const auto pan = renderer.geometryActivity();
+    expect(pan.overlayRebuiltMeshes == rasterOnly.overlayRebuiltMeshes &&
+               pan.overlayVertexUploadBytes == rasterOnly.overlayVertexUploadBytes &&
+               !hits.empty() && hits.front().id == 501,
+           "A planar pan should translate cached vertices and preserve picking in a rotated, tilted view");
+
+    renderer.applyOverlayBatch({{}, {501, 504, 505, 506}});
     expect(snapshot(renderer, view).rgba == before.rgba, "Removing overlays must restore the original frame");
     renderer.setActiveCharts({});
     renderer.removeChart(fixture);
