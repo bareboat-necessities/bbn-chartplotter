@@ -19,7 +19,7 @@ namespace relief_profile {
 
 enum class Stage : std::uint8_t {
     encPrepare,     // A complete ENC relief preparation, cache misses only.
-    encRead,        // Opening the S-57 cell and reading its metadata.
+    encRead,        // Opening the source and loading metadata for the partition.
     encGeometry,    // Coverage, land and water polygons.
     encObservations,// Soundings, contours, hazards and shorelines.
     encDepthGrid,   // The charted depth surface and its raster.

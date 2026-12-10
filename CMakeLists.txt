@@ -102,6 +102,7 @@ target_link_libraries(chart-data PRIVATE chart-scheduler chart-geodesics chart-f
     Threads::Threads)
 
 if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
+    target_sources(chart-data PRIVATE src/relief/enc_relief_model.cpp)
     add_library(chart-feature-store STATIC src/charts/feature_store.cpp src/charts/navigation_queries.cpp src/charts/spatial_metadata.cpp)
     target_include_directories(chart-feature-store PUBLIC src)
     target_link_libraries(chart-feature-store PRIVATE chart-spatial-partition chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition Threads::Threads SQLite::SQLite3 PkgConfig::CHART_DATA)
@@ -196,6 +197,10 @@ if(BUILD_TESTING)
         add_test(NAME spatial-metadata-tests COMMAND spatial-metadata-tests)
         set_tests_properties(spatial-metadata-tests PROPERTIES TIMEOUT 10)
 
+        add_executable(normalized-relief-tests tests/normalized_relief_tests.cpp)
+        target_link_libraries(normalized-relief-tests PRIVATE chart-data chart-feature-store PkgConfig::CHART_DATA)
+        add_test(NAME normalized-relief-tests COMMAND normalized-relief-tests)
+        set_tests_properties(normalized-relief-tests PROPERTIES TIMEOUT 10)
     endif()
     add_executable(chart-tests tests/chart_tests.cpp)
     target_link_libraries(chart-tests PRIVATE chart-data)

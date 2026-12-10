@@ -14,6 +14,10 @@
 #include "util/xxhash64.hpp"
 #include "util/zstd_codec.hpp"
 
+#ifdef BBN_HAS_FEATURE_DATABASE
+#include "relief/enc_relief_model.hpp"
+#endif
+
 #include <cpl_error.h>
 #include <gdal_priv.h>
 #include <ogr_api.h>
@@ -739,7 +743,7 @@ EncReliefObservations readObservations(const fs::path& file, const ResourceManag
         const auto kind = body.take<std::uint8_t>();
         control.datum = body.take<std::uint8_t>();
         if (!validPosition(control.position) || !(std::abs(control.elevation) <= 12'000) ||
-            kind > static_cast<std::uint8_t>(ReliefControlKind::depthLimit) || control.datum >= maxDatums) {
+            kind > static_cast<std::uint8_t>(ReliefControlKind::landElevation) || control.datum >= maxDatums) {
             throw std::runtime_error("Invalid ENC relief observation");
         }
         control.kind = static_cast<ReliefControlKind>(kind);
@@ -963,6 +967,76 @@ const EncReliefObservations& EncReliefData::observations() const {
         }
     }
     return *source_->observations;
+}
+
+std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, std::string_view cell,
+    std::shared_ptr<const DatasetGeneration> generation, Bounds partition, std::stop_token stop,
+    std::shared_ptr<ResourceManager> resources) {
+#ifdef BBN_HAS_FEATURE_DATABASE
+    if (!generation || generation->featureDatabase().empty() || !partition.valid() ||
+        partition.west == partition.east || partition.south == partition.north || stop.stop_requested()) {
+        return std::nullopt;
+    }
+    const auto& version = generation->version();
+    Xxh64 selector;
+    selector.add(version.source.data(), version.source.size());
+    selector.add("\0", 1);
+    selector.add(version.member.data(), version.member.size());
+    const std::array edges{partition.west, partition.south, partition.east, partition.north};
+    selector.add(edges.data(), sizeof(edges));
+    const auto key = version.fingerprint + '-' + std::to_string(selector.value());
+    const auto cache = cacheDirectory / "relief-enc-v9";
+    const auto target = cache / key;
+    const auto open = [&]() -> std::optional<EncReliefData> {
+        auto cached = probeCache(target, cell);
+        if (cached) {
+            cached->cacheKey = key;
+            cached->name = cell;
+            cached->generation = generation;
+            cached->manageResources(resources);
+        }
+        return cached;
+    };
+    if (auto cached = open()) {
+        relief_profile::count(relief_profile::Counter::encCacheHits);
+        return cached;
+    }
+    const relief_profile::Scope timer(relief_profile::Stage::encPrepare);
+    fs::create_directories(cache);
+    const EncStaging temporary(cache);
+    const auto bundle = temporary.path() / "ready";
+    fs::create_directory(bundle);
+    const auto data = readNormalizedReliefPartition(*generation, cell, partition, bundle / "depth.tif", stop, resources);
+    if (!data || stop.stop_requested()) return std::nullopt;
+    ResourceReservation staging;
+    if (resources) {
+        const auto bytes = observationBytes(data->observations);
+        auto charge = resources->tryReserve(ResourceKind::preparation, (2U << 20) + bytes * 3);
+        if (!charge) throw ResourcePressure("Normalized relief observation serialization");
+        staging = std::move(*charge);
+    }
+    if (!saveObservations(bundle, data->observations, data->hasDepth, stop) || stop.stop_requested()) return std::nullopt;
+    saveDatums(bundle, data->datums);
+    std::error_code error;
+    fs::rename(bundle, target, error);
+    if (error) {
+        if (auto cached = open()) return cached;
+        if (stop.stop_requested()) return std::nullopt;
+        fs::rename(target, temporary.path() / "damaged", error);
+        if (!error) fs::rename(bundle, target, error);
+        if (error) throw std::runtime_error("Cannot publish normalized ENC relief cache: " + error.message());
+    }
+    relief_profile::count(relief_profile::Counter::encPrepared);
+    return open();
+#else
+    static_cast<void>(cacheDirectory);
+    static_cast<void>(cell);
+    static_cast<void>(generation);
+    static_cast<void>(partition);
+    static_cast<void>(stop);
+    static_cast<void>(resources);
+    return std::nullopt;
+#endif
 }
 
 std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, std::string_view cell,
