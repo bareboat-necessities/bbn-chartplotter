@@ -3,9 +3,11 @@
 */
 
 #include "charts/chart_plan.hpp"
+#include "charts/charts.hpp"
 #include "enc/enc.hpp"
 #include "enc/feature_model.hpp"
 #include "portrayal/enc.hpp"
+#include "scheduler/worker_pool.hpp"
 #include "terrain/enc_features.hpp"
 
 #include <algorithm>
@@ -163,6 +165,29 @@ void testGeometryScale() {
         [&](std::size_t, const chart::Tile& tile, double) { visible += tile.order != chart::coverageTileOrder; },
         &scale_rejections);
     require(visible == 0 && scale_rejections > 0, "General geometry remained visible beyond its SCAMIN");
+
+    const auto root = std::filesystem::absolute(cell.path.string() + ".cache");
+    struct TempCache {
+        const std::filesystem::path path;
+        ~TempCache() {
+            std::error_code ignored;
+            std::filesystem::remove_all(path, ignored);
+        }
+    } cache{root};
+    std::filesystem::create_directories(root / "storage");
+    std::filesystem::create_directory_symlink("storage", root / "cache-link");
+    chart::ChartSources sources;
+    sources.cacheDirectory = (root / "cache-link").lexically_relative(std::filesystem::current_path());
+    sources.localInputs.push_back(cell.path);
+    sources.offline = true;
+    chart::WorkerPool workers(1);
+    std::size_t charts{};
+    chart::streamCharts(sources, [&](chart::Chart) { ++charts; }, {}, {}, &workers);
+    require(charts == 1, "A symlinked cache root prevented chart publication");
+    const auto prepared = std::ranges::count_if(
+        std::filesystem::recursive_directory_iterator(root / "storage" / "dataset-generations"),
+        [](const auto& entry) { return entry.path().extension() == ".mesh" && entry.path().parent_path().filename() == "basic"; });
+    require(prepared == 1, "The relative cache root lost the published portrayal configuration");
 }
 
 void populate(GDALDataset& dataset, OGRSpatialReference& srs) {
