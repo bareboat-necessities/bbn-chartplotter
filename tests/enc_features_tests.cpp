@@ -4,6 +4,7 @@
 
 #include "charts/chart_plan.hpp"
 #include "enc/enc.hpp"
+#include "enc/feature_model.hpp"
 #include "portrayal/enc.hpp"
 #include "terrain/enc_features.hpp"
 
@@ -29,6 +30,7 @@ using Dataset = std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
 using Feature = std::unique_ptr<OGRFeature, decltype(&OGRFeature::DestroyFeature)>;
 using Transform = std::unique_ptr<OGRCoordinateTransformation, decltype(&OCTDestroyCoordinateTransformation)>;
 using NumericFields = std::initializer_list<std::pair<const char*, double>>;
+using StringListFields = std::initializer_list<std::pair<const char*, const char* const*>>;
 
 void require(bool result, const char* message) {
     if (!result) {
@@ -77,11 +79,12 @@ void testGeometryScale() {
     } cell;
     constexpr int denominator = 23'000;
     const auto write_feature = [](GDALDataset& dataset, const char* name, const OGRGeometry* geometry,
-                                  NumericFields fields, int edge_id = 0) {
+                                  NumericFields fields, int edge_id = 0, StringListFields lists = {}) {
         auto* layer = dataset.GetLayerByName(name);
         require(layer != nullptr, "No S-57 fixture layer");
         Feature feature(OGRFeature::CreateFeature(layer->GetLayerDefn()), &OGRFeature::DestroyFeature);
         for (const auto& [field, value] : fields) feature->SetField(field, value);
+        for (const auto& [field, value] : lists) feature->SetField(field, value);
         if (geometry) require(feature->SetGeometry(geometry) == OGRERR_NONE, "Cannot set S-57 fixture geometry");
         if (edge_id) {
             for (const auto& [field, value] : std::initializer_list<std::pair<const char*, int>>{
@@ -124,7 +127,24 @@ void testGeometryScale() {
         write_feature(*dataset, "BUAARE", nullptr,
             {{"RCID", 2}, {"PRIM", 3}, {"GRUP", 2}, {"OBJL", 13}, {"RVER", 1},
              {"FIDN", 2}, {"FIDS", 1}, {"AGEN", 540}, {"SCAMIN", denominator}}, 2);
+        const char* const qualifiers[]{"1", "", "4", nullptr};
+        const char* const surfaces[]{"4", "1", "17", nullptr};
+        write_feature(*dataset, "SBDARE", nullptr,
+            {{"RCID", 3}, {"PRIM", 3}, {"GRUP", 2}, {"OBJL", 121}, {"RVER", 1},
+             {"FIDN", 3}, {"FIDS", 1}, {"AGEN", 540}, {"SCAMIN", denominator}}, 2,
+            {{"NATQUA", qualifiers}, {"NATSUR", surfaces}});
     }
+
+    const auto model = chart::readChartDataset(cell.path);
+    const auto seabed = std::ranges::find(model.features, "SBDARE", &chart::ChartFeature::sourceType);
+    require(seabed != model.features.end(), "S-57 seabed feature did not reach the feature model");
+    const auto* sourceQualifiers = chart::featureAttribute(seabed->sourceAttributes, "NATQUA");
+    const auto* qualifiers = chart::featureAttribute(seabed->attributes, "natureOfSurfaceQualifyingTerms");
+    const auto* surfaces = chart::featureAttribute(seabed->attributes, "natureOfSurface");
+    require(sourceQualifiers && *sourceQualifiers == chart::AttributeValue(std::string("1,,4")) &&
+            qualifiers && *qualifiers == *sourceQualifiers &&
+            surfaces && *surfaces == chart::AttributeValue(std::vector<std::int64_t>{4, 1, 17}),
+            "S-57 ingestion shifted the positional seabed qualifiers used for fS M bkSh");
 
     const auto scene = chart::read_enc(cell.path, nullptr, nullptr, {});
     for (const auto* vertices : {&scene.lines, &scene.triangles}) {
