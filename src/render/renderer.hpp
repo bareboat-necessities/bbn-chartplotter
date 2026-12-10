@@ -40,6 +40,7 @@ struct VisibilityReport {
     std::size_t resourceLimitedRelief{};
     std::size_t resourceLimitedOverlays{};
     std::size_t rejectedOverlayUpdates{};
+    std::size_t resourceLimitedRasterPages{};
 };
 
 struct RendererOptions {
@@ -87,6 +88,8 @@ struct PresentedPick {
     std::vector<ChartFeaturePick> chartFeatures;
     bool truncated{};
     bool rasterCoversChart{};
+    // The painted raster chart at this point, where vector coverage did not cover it.
+    std::shared_ptr<const Chart> rasterChart;
 };
 
 class Renderer {

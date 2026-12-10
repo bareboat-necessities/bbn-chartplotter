@@ -76,6 +76,14 @@ std::string normalized(std::string_view name) {
     return result;
 }
 
+std::string headerText(std::string_view value) {
+    if (value.empty() || CPLIsUTF8(value.data(), static_cast<int>(value.size()))) return std::string(value);
+    // Older publisher charts carry Western European single-byte text.
+    const std::unique_ptr<char, decltype(&VSIFree)> converted(
+        CPLRecode(std::string(value).c_str(), CPL_ENC_ISO8859_1, CPL_ENC_UTF8), &VSIFree);
+    return converted ? std::string(converted.get()) : std::string{};
+}
+
 bool kapExtension(const std::filesystem::path& path) {
     auto extension = path.extension().string();
     std::ranges::transform(extension, extension.begin(), [](unsigned char value) {
@@ -118,7 +126,7 @@ void readRecord(std::string_view record, Header& header) {
     auto& m = header.metadata;
     if (record.starts_with("BSB/")) {
         if (m.columns) throw std::runtime_error("Duplicate BSB panel header");
-        m.title = field(record.substr(4), "NA");
+        m.title = headerText(field(record.substr(4), "NA"));
         m.chartNumber = field(record.substr(4), "NU");
         const auto dimensions = record.find(",RA=");
         if (dimensions == std::string_view::npos) throw std::runtime_error("BSB panel has no dimensions");
@@ -133,13 +141,13 @@ void readRecord(std::string_view record, Header& header) {
         if (!scale.empty()) m.compilationScale = readNumber<unsigned>(scale);
         m.horizontalDatum = field(record.substr(4), "GD");
         m.projection = field(record.substr(4), "PR");
-        m.soundingDatum = field(record.substr(4), "SD");
+        m.soundingDatum = headerText(field(record.substr(4), "SD"));
     } else if (record.starts_with("CED/")) {
         m.edition = field(record.substr(4), "SE");
         m.revision = field(record.substr(4), "RE");
         m.editionDate = field(record.substr(4), "ED");
     } else if (record.starts_with("NTM/")) {
-        m.notice = field(record.substr(4), "NE");
+        m.notice = headerText(field(record.substr(4), "NE"));
         m.noticeDate = field(record.substr(4), "ND");
     } else if (record.starts_with("PLY/")) {
         const auto first = record.find(',');

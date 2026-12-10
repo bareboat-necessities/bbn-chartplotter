@@ -3,6 +3,7 @@
 */
 
 #include "noaa/noaa_catalog.hpp"
+#include "downloader/chart_provider.hpp"
 #include "charts/chart_plan.hpp"
 #include "charts/charts.hpp"
 #include "charts/inventory_store.hpp"
@@ -586,7 +587,8 @@ double minimumGapArea(const NoaaViewport& viewport, Bounds bounds) {
 
 CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, const Catalog* catalogue,
                                std::span<const ChartInventoryCell> local, const fs::path& downloadDir,
-                               bool offline, std::span<const std::string> unavailable, std::stop_token stop) {
+                               bool offline, std::span<const std::string> unavailable, std::stop_token stop,
+                               bool rasterOnly = false) {
     const Point center = bounds.center();
     const double longitudeScale = std::cos(center.y * radians);
     const auto advertised = catalogue ? catalogue->inventory.candidates(catalogCollection, bounds)
@@ -643,6 +645,7 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
     }
     const std::vector<CoveragePolygon> noPolygons;
     for (const auto& cell : local) {
+        if (isRasterProvider(cell.provider) != rasterOnly) continue;
         const auto id = cell.id();
         const auto it = installedById.find(id);
         const auto* active = it == installedById.end() ? nullptr : it->second;
@@ -796,7 +799,7 @@ NoaaViewport noaaViewport(View view, Point logicalSize) {
     const auto margin = chartSymbolMarginPixels + 0.25 * std::min(logicalSize.x, logicalSize.y);
     return {area, chartBandForScale(scale), std::pair{longitude(view.center.x), latitude(view.center.y)}, view,
             ChartPageRequest{viewportBounds(view, logicalSize, chartSymbolMarginPixels),
-                             viewportBounds(view, logicalSize, margin)}};
+                             viewportBounds(view, logicalSize, margin), view.metersPerPixel}};
 }
 
 std::vector<std::string> noaaCellsForViewport(const NoaaViewport& viewport, const fs::path& cacheDir,
@@ -837,6 +840,13 @@ NoaaViewSelection chartCellsForViewportAndNearby(const NoaaViewport& viewport,
     const std::array sources{catalog ? std::span<const Record>{catalog->records} : std::span<const Record>{},
                              std::span<const Record>{localRecords}};
     auto visible = visibleCells(viewport, bounds, catalog.get(), local, downloads, offline, unavailable, stop);
+    if (std::ranges::any_of(local, [](const auto& cell) { return isRasterProvider(cell.provider); })) {
+        auto raster = visibleCells(viewport, bounds, nullptr, local, downloads, offline, unavailable, stop, true);
+        if (visible.charts.empty()) visible.targetBand = raster.targetBand;
+        visible.charts.insert(visible.charts.end(), raster.charts.begin(), raster.charts.end());
+        visible.unavailable.insert(visible.unavailable.end(), raster.unavailable.begin(), raster.unavailable.end());
+        visible.truncated |= raster.truncated;
+    }
     const auto center = viewport.center ? Point{viewport.center->first, viewport.center->second} : bounds.center();
     auto selection = nearestCells(center, sources, visible.charts, downloads, offline, stop, prefetchNm,
                                   viewport.maxUsageBand, motion, viewport.view);

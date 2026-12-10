@@ -3,6 +3,8 @@
 */
 
 #include "app/background_loader.hpp"
+#include "charts/dataset_generation.hpp"
+#include "core/raster.hpp"
 #include "charts/cache_pruning.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
@@ -235,21 +237,30 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         std::optional<ChartMeshPage> page;
         std::uint64_t portrayalRevision;
         std::string packageVersion;
+        bool raster{};
+        double rasterRequestScale{};
     };
     std::unordered_map<std::string, ResidentChart> residentCharts;
     if (followViewport_) sources.meshRequest.residentLimit = cacheBytes_;
     const auto covers = [](const ResidentChart& chart, const NoaaViewport& view) {
-        return !view.meshViewport || chartMeshCovers(chart.bounds, chart.page, view.meshViewport->required);
+        return !view.meshViewport || (chartMeshCovers(chart.bounds, chart.page, view.meshViewport->required) &&
+            (!chart.raster || (chart.rasterRequestScale > 0 &&
+                view.meshViewport->metresPerPixel >= chart.rasterRequestScale / 2)));
     };
     const auto current = [&](const std::string& cell, const NoaaViewport& view) {
         const auto found = residentCharts.find(cell);
-        return found != residentCharts.end() && found->second.portrayalRevision == sources.portrayalRevision &&
+        return found != residentCharts.end() &&
+            (found->second.raster || found->second.portrayalRevision == sources.portrayalRevision) &&
             covers(found->second, view);
     };
     sources.refreshStatus = [this](std::string key, RefreshStatus status) {
         publish([&](LoadUpdate& update) { update.refresh.insert_or_assign(std::move(key), std::move(status)); });
     };
     if (pinStartupCells_) {
+        for (const auto& cell : sources.remoteCells) {
+            if (std::ranges::find(pinned_, cell) == pinned_.end()) pinned_.push_back(cell);
+            resident.pin(cell);
+        }
         for (const auto& cell : sources.noaaCells) {
             try {
                 const auto name = normalizeNoaaCell(cell);
@@ -314,7 +325,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         std::unique_lock lock(mutex_);
         if (!changed_.wait(lock, token, [&] { return !updates_ || updates_->charts.size() < pendingChartLimit; }) ||
             token.stop_requested()) return;
-        if (followViewport_ && chart.portrayalRevision != sources.portrayalRevision) return;
+        if (followViewport_ && !chart.rasterPage && chart.portrayalRevision != sources.portrayalRevision) return;
         syncResidency();
         const auto id = chart.id();
         if (chart.meshPage && viewport_ && viewport_->viewport.meshViewport &&
@@ -324,10 +335,13 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             supersededPages.insert(id);
             return;
         }
+        const auto rasterScale = chart.rasterPage ? chart.rasterPage->requestedMetresPerPixel : 0.0;
+        const auto& fingerprint = chart.generation ? chart.generation->version().fingerprint : chart.encSource.fingerprint;
         const auto prior = residentCharts.find(id);
-        if (followViewport_ && prior != residentCharts.end() && prior->second.fingerprint == chart.encSource.fingerprint &&
+        if (followViewport_ && prior != residentCharts.end() && prior->second.fingerprint == fingerprint &&
             prior->second.portrayalRevision == chart.portrayalRevision &&
-            (!prior->second.page || prior->second.page == chart.meshPage)) {
+            (!prior->second.page || prior->second.page == chart.meshPage) && prior->second.rasterRequestScale == rasterScale &&
+            prior->second.packageVersion == chart.sourcePackageVersion) {
             return;
         }
         const bool replacing = resident.contains(id);
@@ -349,8 +363,8 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
                     std::erase_if(update.charts, [&](const auto& entry) { return entry.id() == id; });
                     update.retiredCells.push_back(id);
                 }
-                residentCharts[id] = {chart.encSource.fingerprint, chart.bounds, chart.meshPage, chart.portrayalRevision,
-                                      chart.sourcePackageVersion};
+                residentCharts[id] = {fingerprint, chart.bounds, chart.meshPage, chart.portrayalRevision,
+                                      chart.sourcePackageVersion, bool(chart.rasterPage), rasterScale};
                 resourceLimited.erase(id);
                 update.resourceLimits.erase(id);
                 std::erase_if(update.resourceLimitedCells, [&](const auto& entry) { return entry.first == id; });
@@ -418,7 +432,9 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
                 for (const auto& error : inventory.errors) initialError += "\n" + error;
             }
         }
-        if (sources.area && !sources.providers.empty()) sources.providerCatalogue = loadProviderCatalogues(sources, stop);
+        if ((sources.area || !sources.remoteCells.empty()) && !sources.providers.empty()) {
+            sources.providerCatalogue = loadProviderCatalogues(sources, stop);
+        }
         loadBatch(stop);
     } catch (const std::exception& failure) {
         if (!initialError.empty()) initialError += '\n';
@@ -576,7 +592,14 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             std::string failure;
             try {
                 selected = select(view, false, token, {}, {});
-                const auto desired = desiredCharts(0, view, *selected, pinned_);
+                auto desired = desiredCharts(0, view, *selected, pinned_);
+                const auto raster = [&](const std::string& id) {
+                    if (!sources.providerCatalogue) return false;
+                    const auto entry = sources.providerCatalogue->find(id);
+                    return entry != sources.providerCatalogue->end() && isRasterProvider(entry->second.provider);
+                };
+                std::erase_if(desired.charts, raster);
+                std::erase_if(desired.unavailable, raster);
                 batch.require(desired);
                 if (!desired.truncated && desired.unavailable.empty()) {
                     auto pending = sources;
@@ -617,8 +640,11 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
                     const auto notify = stage([&](LoadUpdate& update) {
                         // This update replaces every resident of the old portrayal
                         // before any draw call can see a replacement chart.
-                        while (!residentCharts.empty()) {
-                            const auto id = residentCharts.begin()->first;
+                        std::vector<std::string> oldVectorCharts;
+                        for (const auto& [id, chart] : residentCharts) {
+                            if (!chart.raster) oldVectorCharts.push_back(id);
+                        }
+                        for (const auto& id : oldVectorCharts) {
                             resident.retire(id);
                             retire(update, id);
                         }

@@ -1,6 +1,6 @@
 # BBN Chartplotter
 
-BBN Chartplotter is a C++20 Vulkan chartplotter for NOAA S-57 Electronic Navigational Charts. It downloads selected cells, preprocesses their geometry into a disk cache, and lets you pan, zoom, rotate, and tilt the chart. It targets Debian 13 Trixie on PCs and 64-bit Raspberry Pi 4 and 5 desktops.
+BBN Chartplotter is a C++20 Vulkan chartplotter for vector ENCs and BSB/KAP raster charts. It downloads and prepares selected charts for offline use and lets you pan, zoom, rotate, and tilt the chart. It targets Debian 13 Trixie on PCs and 64-bit Raspberry Pi 4 and 5 desktops.
 
 ## Additional official Inland ENCs
 
@@ -27,6 +27,26 @@ Inland portrayal and inspection cover a subset of the Inland ENC 2.4 profile.
 Navigation queries mark Inland coverage incomplete while feature recognition,
 presentation rules, and reference-level transformations remain incomplete.
 See [provider access and limitations](docs/chart-provider-access.md).
+
+## Brazil and Peru raster charts
+
+Enable Brazil DHN/CHM or Peru DIHIDRONAV with `--chart-provider`. The
+plotter discovers sheets from the publisher catalogs, downloads ZIP or RAR
+packages as needed, and uses cached sheets offline. An explicit
+`--chart-cell` can request a chart by its publisher number.
+
+```sh
+chartplotter --chart-provider brasil --chart-cell brasil:1501 --view=-43.21,-22.94,-43.10,-22.87
+chartplotter --chart-provider peru --area=-77.173,-12.064,-77.123,-12.035
+chartplotter --chart-provider peru --offline --chart-cell peru:2235 --view=-77.173,-12.064,-77.123,-12.035
+```
+
+The renderer reads bounded, georeferenced windows and draws them beneath
+vector chart coverage. Raster sheets expose their producer, edition and
+notice in chart inspection. ENC objects, safety queries, and seabed
+constraints come from vector data. Use `--cell-max-age` and
+`--catalogue-max-age` for periodic checks. See [product access, freshness,
+and reuse terms](docs/chart-provider-access.md#brazil-and-peru-raster-charts).
 
 ## Install on Debian 13 Trixie
 
@@ -456,6 +476,26 @@ Reference imagery from the [USACE IENCCloud GIS service](https://doi.org/10.2194
 ![Peene River at Anklam, native Vulkan and WSV Inland ENC WMS](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/inland/elwis/peene-anklam-comparison.png)
 
 Reference imagery from the [WSV Inland ENC WMS](https://via.bund.de/wsv/ienc/wms?service=WMS&request=GetCapabilities), licensed under [Data Licence Germany Zero 2.0](https://www.govdata.de/dl-de/zero-2-0).
+
+## Compare Brazil and Peru raster charts
+
+Generate four same-area, north-up 1200 × 800 comparisons with
+[`tools/compare_raster_portrayal.py`](tools/compare_raster_portrayal.py).
+Brazil compares Baía de Guanabara (1501) and Porto de Santos, north (1712),
+against the [official DHN/CHM WMS](https://idem.marinha.mil.br/geoserver/carta_nautica/wms?service=WMS&request=GetCapabilities).
+Peru compares Puerto del Callao (2235) and Bahía Ancón (2231) against
+independent GDAL renders of the [official DIHIDRONAV KAP files](https://www.dhn.mil.pe/portal/cartas-raster).
+
+```sh
+sudo apt install curl gdal-bin libarchive-tools python3-pil xvfb
+xvfb-run -a python3 tools/compare_raster_portrayal.py build/chartplotter \
+  "$HOME/bbn-raster-comparisons" --cache-dir "$HOME/.cache/bbn-raster-comparisons"
+```
+
+Use `--provider brasil` or `--provider peru` to run one source. The
+manifest records both extents, publisher attribution, chart editions and
+image checksums. The publisher terms restrict commercial reuse. The script
+writes comparison images to a private directory for local review.
 
 ## Export a vector PDF
 

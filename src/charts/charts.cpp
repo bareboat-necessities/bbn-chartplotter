@@ -15,6 +15,7 @@
 #include "enc/feature_model.hpp"
 #include "enc/portrayal_sqlite.hpp"
 #include "noaa/noaa_cell.hpp"
+#include "raster/raster_generation.hpp"
 #include "scheduler/job_window.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "util/cache_file.hpp"
@@ -352,9 +353,14 @@ private:
                 if (provider && startedTransfer) {
                     const auto& descriptor = chartProvider(provider->provider);
                     const OriginTransfer origin(provider->packageUrl, descriptor.perOrigin, cellToken);
-                    const auto incoming = saved.parent_path() / (provider->packageId + ".incoming.zip");
+                    const auto incoming = saved.parent_path() /
+                        (provider->packageId + ".incoming" + std::string(descriptor.archiveExtension));
                     const auto downloaded = downloadChartPackage(provider->packageUrl, incoming, descriptor.transferLimit,
                         [&](const fs::path& path) {
+                            if (descriptor.profile == ProductProfile::rasterBsb) {
+                                validateRasterPackage(path, cellToken, resources_.get());
+                                return;
+                            }
                             const auto members = listEncArchiveCells(path, cellToken, maxChartArchiveExpandedBytes, resources_.get());
                             if (std::ranges::count_if(members, [&](const auto& base) {
                                     return base.stem() == provider->cell;
@@ -741,6 +747,14 @@ public:
         : portrayal_(sources.portrayal), cacheDirectory_(fs::weakly_canonical(fs::absolute(sources.cacheDirectory))),
           resources_(sources.resources), inventory_(cacheDirectory_ / "chart-inventory.sqlite") {
         checkStop(stop);
+        if (!sources.enableNoaa && sources.localInputs.empty() && sources.localCells.empty() &&
+            !sources.providers.empty() && std::ranges::all_of(sources.providers, isRasterProvider)) {
+            if (!sources.featureDatabase.empty()) {
+                throw std::runtime_error("Raster charts do not supply records for --feature-db");
+            }
+            updateSafety(sources, stop);
+            return;
+        }
 #ifdef BBN_HAS_FEATURE_DATABASE
         {
             featureDatabase_ = sources.featureDatabase.empty() ? cacheDirectory_ / "features.sqlite" :
@@ -803,6 +817,7 @@ public:
     const fs::path& meshes() const { return meshes_; }
     const fs::path& cacheDirectory() const { return cacheDirectory_; }
     const fs::path& featureDatabase() const { return featureDatabase_; }
+    const ResourceManager* resources() const { return resources_.get(); }
     InventoryStore& inventory() const { return inventory_; }
 
     std::size_t decoderBudget(std::size_t estimate, bool s101) const {
@@ -1401,6 +1416,12 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
 
 std::optional<Chart> loadPublished(const ChartCompiler& compiler, const InventoryRevision& revision,
                                    std::stop_token stop, const ChartMeshRequest& request, bool warmOnly = false) {
+    if (isRasterProvider(revision.cell.provider)) {
+        auto result = loadPublishedRaster(revision, compiler.cacheDirectory(), request, warmOnly,
+                                          compiler.portrayalRevision(), compiler.resources(), stop);
+        if (result) compiler.retain(*result, request);
+        return result;
+    }
     // The active/rollback reference protects the manifest. Take a lease
     // before reading it so a concurrent refresh may retire this generation.
     const DatasetGeneration pin(compiler.cacheDirectory(),
@@ -1478,6 +1499,17 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
     try {
         packageLock.emplace(saved.string() + ".lock", stop, LOCK_SH);
         const auto key = fingerprint({saved}, stop, {}, compiler.cacheDirectory());
+        if (isRasterProvider(cell.provider)) {
+            auto result = loadRasterGeneration(cell, saved, key, compiler.cacheDirectory(), compiler.inventory(),
+                                               installed, sources.meshRequest, warmOnly, compiler.portrayalRevision(),
+                                               compiler.resources(), stop);
+            if (result) {
+                compiler.retain(*result, sources.meshRequest);
+                observeLifecycle(compiler.inventory(), {"installed", cell.id(), result->generation->version().fingerprint},
+                                 {SourceFreshness::current});
+            }
+            return result;
+        }
         if (installed && !installed->generationManifest.empty() && installed->cell.fingerprint == key &&
             (cell.edition.empty() || (installed->cell.edition == cell.edition && installed->cell.update == cell.update))) {
             auto result = loadPublished(compiler, *installed, stop, sources.meshRequest, warmOnly);
@@ -1917,7 +1949,7 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
     }
 
     auto sources = inputSources;
-    if (sources.area && !sources.providers.empty() && !sources.providerCatalogue) {
+    if ((sources.area || !sources.remoteCells.empty()) && !sources.providers.empty() && !sources.providerCatalogue) {
         sources.providerCatalogue = loadProviderCatalogues(sources, stop);
     }
     std::size_t failures = 0;

@@ -125,13 +125,13 @@ def read_png(path):
     return rgb
 
 
-def capture(viewer, path, log_path, cells, args):
+def capture(viewer, path, log_path, cells, args, *, chart_label="ENC cell"):
     log = run([*viewer, "--portrayal", "native", "--size", f"{SIZE[0]}x{SIZE[1]}",
                "--snapshot", path, *args], log_path)
-    counts = re.findall(r"^Ready with ([1-9][0-9]*) ENC cell\(s\)", log, flags=re.MULTILINE)
+    counts = re.findall(rf"^Ready with ([1-9][0-9]*) {re.escape(chart_label)}\(s\)", log, flags=re.MULTILINE)
     if not counts or (cells is not None and str(cells) not in counts) or "Saved Vulkan snapshot" not in log:
         expected = "at least one" if cells is None else cells
-        raise RuntimeError(f"Expected {expected} ENC cells and a Vulkan snapshot in {log_path}")
+        raise RuntimeError(f"Expected {expected} {chart_label}(s) and a Vulkan snapshot in {log_path}")
     if re.search(r"Validation Error|VUID-[^ ]+|SYNC-HAZARD", log):
         raise RuntimeError(f"Vulkan validation reported a problem in {log_path}")
     return read_png(path), log
@@ -163,14 +163,15 @@ def visible_noaa_cells(identification):
     return cell_data
 
 
-def compose(area, native, reference, bbox, reference_url, output, reference_title="NOAA ENC Viewer"):
+def compose(area, native, reference, bbox, reference_url, output, reference_title="NOAA ENC Viewer",
+            *, native_title="BBN Chartplotter native Vulkan"):
     edge, gap, header = 18, 18, 88
     sheet = Image.new("RGB", (SIZE[0] * 2 + edge * 2 + gap, SIZE[1] + header + edge), "#f3f6f7")
     draw = ImageDraw.Draw(sheet)
     title_font = ImageFont.truetype("DejaVuSans-Bold.ttf", 28)
     label_font = ImageFont.truetype("DejaVuSans.ttf", 20)
     draw.text((edge, 11), area.title, font=title_font, fill="#182f3d")
-    for index, (title, panel) in enumerate((("BBN Chartplotter native Vulkan", native), (reference_title, reference))):
+    for index, (title, panel) in enumerate(((native_title, native), (reference_title, reference))):
         x = edge + index * (SIZE[0] + gap)
         draw.text((x, 53), title, font=label_font, fill="#182f3d")
         sheet.paste(panel, (x, header))

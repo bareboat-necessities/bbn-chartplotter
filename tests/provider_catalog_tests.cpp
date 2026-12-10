@@ -3,6 +3,8 @@
 */
 
 #include "downloader/usace_catalog.hpp"
+#include "downloader/brazil_raster_catalog.hpp"
+#include "downloader/peru_raster_catalog.hpp"
 #include "charts/inventory_store.hpp"
 
 #include <array>
@@ -47,11 +49,12 @@ void expect(bool condition, std::string_view detail) {
     if (!condition) throw std::runtime_error(std::string(detail));
 }
 
-void rejects(const fs::path& path, std::string_view contents, std::string_view detail) {
+void rejects(const fs::path& path, std::string_view contents, std::string_view detail,
+             std::vector<ProviderCell> (*parse)(const fs::path&, std::stop_token) = readUsaceCatalogue) {
     write(path, contents);
     bool rejected{};
     try {
-        (void)readUsaceCatalogue(path);
+        (void)parse(path, {});
     } catch (const std::runtime_error&) {
         rejected = true;
     }
@@ -132,6 +135,81 @@ void testUsace(const fs::path& path) {
     rejects(path, std::string(maxUsaceCatalogueBytes + 1, ' '), "Catalog size limits must apply before parsing");
 }
 
+void testBrazil(const fs::path& path) {
+    const auto row = [](std::string_view number, std::string_view href) {
+        const auto link = href.empty() ? std::string("Em Elaboração") :
+            "<span><a href=\"" + std::string(href) + "\">sheet.zip</a></span><span>(2.5 MB)</span>";
+        return R"(<tr><td class="views-field views-field-field-numero-raster">)" + std::string(number) +
+            R"(</td><td class="views-field views-field-title">Baía &amp; porto</td>
+            <td class="views-field views-field-field-carta-raster">)" + link + R"(</td>
+            <td class="views-field views-field-field-data-do-arquivo">29/02/2024</td>
+            <td class="views-field views-field-field-aviso">2024-12-13</td>
+            <td class="views-field views-field-field-geotiff-raster">
+            <a href="/geotiff/academic.zip">Academic GeoTIFF</a></td></tr>)";
+    };
+    constexpr auto start = "<html><body><table>";
+    constexpr auto finish = "</table></body></html>";
+    const auto rio = row("1501", "/chm/sites/www.marinha.mil.br.chm/files/raster/1501_3.zip");
+    const auto overview = row("19001 (INT.20)", "https://assets.marinha.mil.br/chm/sites/www.marinha.mil.br.chm/files/raster/19001.zip");
+    const auto unavailable = row("1506", "");
+    const auto unknownExtent = row("999999", "/chm/sites/www.marinha.mil.br.chm/files/raster/999999.zip");
+    write(path, start + rio + overview + unavailable + unknownExtent + finish);
+    const auto charts = readBrazilRasterCatalogue(path);
+    expect(charts.size() == 3 && charts[1].cell == "19001" && charts[2].coverage.empty(),
+           "Keep downloadable Brazil chart IDs and omit unavailable charts and unknown footprints");
+    const auto& chart = charts.front();
+    expect(chart.provider == ChartProvider::brasil && chart.cell == "1501" && chart.packageId == chart.cell &&
+               chart.title == "Baía & porto" && chart.producer == brazilRasterProducer &&
+               chart.packageUrl == "https://www.marinha.mil.br/chm/sites/www.marinha.mil.br.chm/files/raster/1501_3.zip",
+           "Read only the CHM BSB/KAP link and preserve the chart identity and producer");
+    expect(chart.edition.empty() && chart.issueDate == "2024-02-29" && chart.update == "2024-12-13" &&
+               chart.packageVersion == "1501_3.zip|2024-02-29|2024-12-13" && chart.packageBytes == 2'621'440,
+           "Preserve CHM archive dates, notices and package metadata");
+    expect(chart.compilationScale == 50'000 &&
+               chart.coverage == std::vector<Bounds>{{-43.3183338, -23.0917029, -43.0000652, -22.6667141}},
+           "Join the chart identity to the official WMS scale and coverage");
+
+    rejects(path, start + rio, "Truncated CHM HTML cannot replace a complete catalogue", readBrazilRasterCatalogue);
+    rejects(path, start + rio + rio + finish, "Duplicate CHM chart IDs invalidate the snapshot", readBrazilRasterCatalogue);
+    rejects(path, start + rio + "</table><a rel=\"next\" href=\"?page=2\">Next</a></body></html>",
+            "A paginated CHM response cannot silently replace a complete catalogue", readBrazilRasterCatalogue);
+    rejects(path, start + row("1501", "https://www.marinha.mil.br.example/chm/sites/www.marinha.mil.br.chm/files/raster/1501.zip") +
+               finish, "Brazil packages must stay on the official CHM origin", readBrazilRasterCatalogue);
+    rejects(path, start + row("1501", "/chm/sites/www.marinha.mil.br.chm/files/raster/%2e%2e%2f1501.zip") + finish,
+            "Reject encoded separators in CHM archive paths", readBrazilRasterCatalogue);
+}
+
+void testPeru(const fs::path& path) {
+    constexpr std::string_view start = R"(<html><body><table>
+        <thead><tr><th>NRO. DE CARTA</th><th>NOMBRE DE LA CARTA</th><th></th></tr></thead><tbody>)";
+    constexpr std::string_view finish = "</tbody></table></body></html>";
+    constexpr std::string_view origin = "https://www.dhn.mil.pe";
+    const auto row = [](std::string_view id, std::string_view host) {
+        return "<tr><td>" + std::string(id) + "</td><td>Test &amp; Ancón</td><td><a href=\"" +
+            std::string(host) + "/Archivos/cartografia/cartas_raster/cartas/BSB_" + std::string(id) +
+            ".rar\">Descargar</a></td></tr>";
+    };
+    const auto ancon = row("2231", origin);
+    const auto complete = std::string(start) + ancon + row("4101", origin) + row("5371", origin) + std::string(finish);
+    write(path, complete);
+    const auto charts = readPeruRasterCatalogue(path);
+    expect(charts.size() == 2 && charts.back().cell == "4101" && charts.back().coverage.size() == 25 &&
+               charts.back().compilationScale == 75'000, "Read all verified panel footprints for a Peru package");
+    const auto& chart = charts.front();
+    expect(chart.provider == ChartProvider::peru && chart.cell == "2231" && chart.packageId == chart.cell &&
+               chart.title == "Test & Ancón" && chart.packageVersion == chart.packageUrl &&
+               chart.issueDate.empty() && chart.edition.empty() && chart.update.empty(),
+           "Preserve DIHIDRONAV package identity with unknown freshness");
+    expect(chart.compilationScale == 15'000 &&
+               chart.coverage == std::vector<Bounds>{{-77.2933333, -11.8066667, -77.16, -11.7066666}},
+           "Select Bahía Ancón from its decoded KAP footprint");
+    rejects(path, std::string(start) + ancon, "Reject a truncated Peru catalogue", readPeruRasterCatalogue);
+    rejects(path, std::string(start) + ancon + ancon + std::string(finish),
+            "Reject duplicate DIHIDRONAV identifiers", readPeruRasterCatalogue);
+    rejects(path, std::string(start) + row("2231", "https://www.dhn.mil.pe.example") + std::string(finish),
+            "Peru packages must stay on the official DIHIDRONAV origin", readPeruRasterCatalogue);
+}
+
 } // namespace
 
 int main() {
@@ -143,6 +221,8 @@ int main() {
     }
     try {
         testUsace(fs::path(temp) / "usace.xml");
+        testBrazil(fs::path(temp) / "brazil.html");
+        testPeru(fs::path(temp) / "peru.html");
         fs::remove_all(temp);
     } catch (const std::exception& error) {
         std::error_code ignored;

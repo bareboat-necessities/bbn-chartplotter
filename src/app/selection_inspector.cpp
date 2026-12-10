@@ -3,6 +3,7 @@
 */
 
 #include "app/selection_inspector.hpp"
+#include "core/raster.hpp"
 
 #ifdef BBN_HAS_FEATURE_DATABASE
 #include "charts/dataset_generation.hpp"
@@ -199,7 +200,8 @@ bool SelectionInspector::track(Renderer& renderer, Point logical) {
     const bool same = std::ranges::equal(selection_.overlays, selected.overlays, {}, &OverlayHit::id, &OverlayHit::id) &&
         std::ranges::equal(selection_.chartFeatures, selected.chartFeatures, [](const auto& a, const auto& b) {
             return a.generation == b.generation && a.ordinal == b.ordinal && a.sounding == b.sounding;
-        }) && selection_.rasterCoversChart == selected.rasterCoversChart && selection_.truncated == selected.truncated;
+        }) && selection_.rasterCoversChart == selected.rasterCoversChart && selection_.rasterChart == selected.rasterChart &&
+        selection_.truncated == selected.truncated;
     const bool locationChanged = selection_.chartPlane != selected.chartPlane;
     selection_ = std::move(selected);
     previousPosition_ = logical;
@@ -357,6 +359,16 @@ void SelectionInspector::describe(Renderer& renderer, bool full) {
     }
     const auto count = selection_.overlays.size() + selection_.chartFeatures.size();
     if (!count) {
+        if (selection_.rasterChart && selection_.rasterChart->rasterPage) {
+            const auto& chart = *selection_.rasterChart;
+            const auto& page = *chart.rasterPage;
+            label_ = "Raster " + chart.id() + " | " + page.producer;
+            if (!page.edition.empty()) label_ += " | Edition " + page.edition;
+            if (!page.revision.empty()) label_ += " rev " + page.revision;
+            if (!page.notice.empty()) label_ += " | Notice " + page.notice;
+            label_ += " | Vector queries unavailable";
+            return;
+        }
         label_ = "Chart plane " + location(*selection_.chartPlane);
         if (selection_.rasterCoversChart) label_ += " | NOAA raster covering ENC objects";
         if (selection_.truncated) label_ += " | ENC pick incomplete";

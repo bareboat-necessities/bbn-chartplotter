@@ -3,6 +3,7 @@
 */
 
 #include "charts/chart_plan.hpp"
+#include "core/raster.hpp"
 
 #include <geos_c.h>
 
@@ -433,7 +434,9 @@ bool ChartActivation::update() {
     ActivePlan next;
     if (!desired_) {
         for (const auto* chart : residents_) {
-            if (chart->portrayalRevision == portrayalRevision_) next.charts.push_back({chart, ChartRole::preferred});
+            if (chart->rasterPage || chart->portrayalRevision == portrayalRevision_) {
+                next.charts.push_back({chart, ChartRole::preferred});
+            }
         }
     } else {
         const auto& desired = *desired_;
@@ -446,7 +449,9 @@ bool ChartActivation::update() {
             if (!wanted.insert(cell).second) continue;
             bool found = false;
             for (const auto* chart : residents_) {
-                if (chart->id() != cell || chart->portrayalRevision != portrayalRevision_) continue;
+                if (chart->id() != cell || (!chart->rasterPage && chart->portrayalRevision != portrayalRevision_)) {
+                    continue;
+                }
                 if (desired.meshViewport && !chartMeshCovers(chart->bounds, chart->meshPage, *desired.meshViewport)) {
                     continue;
                 }
@@ -470,7 +475,7 @@ bool ChartActivation::update() {
             for (const auto* chart : previous_) {
                 // Only resident charts are alive: check that before reading one.
                 if (std::ranges::find(residents_, chart) == residents_.end()) continue;
-                if (chart->portrayalRevision != portrayalRevision_) continue;
+                if (!chart->rasterPage && chart->portrayalRevision != portrayalRevision_) continue;
                 if (wanted.contains(chart->id()) || (view.valid() && !overlapsArea(*chart, view))) continue;
                 if (desired.meshViewport && !chartMeshCovers(chart->bounds, chart->meshPage, *desired.meshViewport)) {
                     continue;
@@ -508,6 +513,12 @@ bool chartMeshCovers(Bounds chartBounds, const std::optional<ChartMeshPage>& pag
 std::size_t residentBytes(const Chart& chart) {
     std::size_t bytes = sizeof(Chart) + chart.tiles.capacity() * sizeof(Tile) + chart.name.capacity() +
         chart.encSource.path.native().capacity() + chart.encSource.fingerprint.capacity() + chart.inventoryId.capacity();
+    if (chart.rasterPage) {
+        const auto& page = *chart.rasterPage;
+        return bytes + sizeof(page) + page.raster.rgba.capacity() + page.title.capacity() +
+            page.producer.capacity() + page.edition.capacity() + page.revision.capacity() +
+            page.publicationDate.capacity() + page.notice.capacity() + page.terms.capacity();
+    }
     // The atlas is owned by the portrayal compiler and shared across its charts.
     for (const auto& tile : chart.tiles) {
         bytes += tile.vertices.capacity() * sizeof(Vertex) + tile.reliefRanges.capacity() * sizeof(ReliefRange) +
