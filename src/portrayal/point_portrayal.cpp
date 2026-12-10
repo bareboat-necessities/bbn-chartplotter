@@ -2664,11 +2664,12 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
         std::span<const EncPoint* const> additional_sectors;
         if (light) {
             const auto group = light_sectors.find(sector_key(point));
-            // The combined catalogue rule emits no record identity with
-            // each arc or ray. Render indexed sectors as individual records
-            // so each displayed component can open its originating object.
+            // Interactive picking needs each arc or ray to retain its source
+            // record. PDF export can group linked sectors into one caption.
             if (group != light_sectors.end() &&
-                std::ranges::none_of(group->second, [](const auto* sector) { return sector->source_record != 0; }) &&
+                (!runtimeLayers || std::ranges::none_of(group->second, [](const auto* sector) {
+                    return sector->source_record != 0;
+                })) &&
                 std::ranges::find(group->second, &point) != group->second.end()) {
                 if (group->second.front() != &point) {
                     emit_name(point, max_scale, named_point);

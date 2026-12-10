@@ -57,14 +57,26 @@ wait_for_chart() {
     wait_for "$1" grep -Fq "$1" "$log"
 }
 
+prepared_meshes() (
+    shopt -s nullglob
+    for bundle in "$cache"/dataset-generations/*; do
+        [[ -s "$bundle/source/$1.zip" ]] || continue
+        for manifest in "$bundle"/prepared/*/*/*.manifest; do
+            mesh=${manifest%.manifest}.mesh
+            if [[ -s "$manifest" && -s "$mesh" ]]; then
+                printf '%s\n' "$mesh"
+            fi
+        done
+    done
+)
+
 cell_prepared() {
-    [[ -s "$cache/noaa/$1.zip" ]] && compgen -G "$cache/meshes/*/*/noaa-$1-*.mesh" >/dev/null
+    [[ -s "$cache/noaa/$1.zip" && -n $(prepared_meshes "$1") ]]
 }
 
 cache_fingerprints() (
-    shopt -s nullglob
     for cell in US5BOSCD US5BOSCE US5BOSCF; do
-        meshes=("$cache"/meshes/*/*/noaa-"$cell"-*.mesh)
+        mapfile -t meshes < <(prepared_meshes "$cell")
         (( ${#meshes[@]} != 0 )) || return 1
         sha256sum "$cache/noaa/$cell.zip" "${meshes[@]}"
     done
@@ -164,14 +176,11 @@ cache_fingerprints > "$work/after-restart"
 cmp "$work/before-restart" "$work/after-restart"
 test ! -e "$cache/noaa-raster-v1"
 
-# Simulate an upgrade from a version that cached charts before saving views.
-fallback="$work/cache-without-view"
-mkdir -p "$fallback/noaa"
-cp -a "$cache/portrayal" "$cache/meshes" "$fallback/"
-cp -a "$cache/noaa/"US5BOSC{D,E,F}.zip "$fallback/noaa/"
+# Exercise startup with prepared chart generations and no saved view.
+mv "$cache/last-noaa-view" "$work/last-noaa-view"
 log="$work/cached-start.log"
 : > "$log"
-"$plotter" --portrayal native --offline --size 640x400 --cache-dir "$fallback" > "$log" 2>&1 &
+"$plotter" --portrayal native --offline --size 640x400 --cache-dir "$cache" > "$log" 2>&1 &
 plotter_pid=$!
 wait_for 'cached ENC cells at startup' grep -Eq 'Ready with [123] ENC cell\(s\)' "$log"
 window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^NOAA ENC Chartplotter')
@@ -187,5 +196,5 @@ if grep -Eq 'Preprocessing |No downloaded NOAA cell available offline for US5NYC
     printf '%s\n' 'Chartplotter ignored its prepared charts on an offline launch with no saved view.' >&2
     exit 1
 fi
-test ! -e "$fallback/noaa-raster-v1"
+test ! -e "$cache/noaa-raster-v1"
 printf '%s\n' 'Native chartplotter reused prepared ENC coverage in both offline startup cases.'
