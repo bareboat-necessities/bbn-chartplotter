@@ -30,7 +30,6 @@
 #include <mutex>
 #include <numbers>
 #include <numeric>
-#include <optional>
 #include <gdal_priv.h>
 #include <ogr_api.h>
 #include <ogr_geometry.h>
@@ -1420,21 +1419,14 @@ private:
             std::vector<std::shared_ptr<const ReliefMesh>> meshes;
             meshes.reserve(bases.size());
             for (const auto& entry : bases) meshes.push_back(entry.second);
-            std::optional<ReliefStitchResult> stitched;
+            ReliefStitchResult result;
             try {
-                stitched = stitchReliefMeshes(meshes, previous, resources_, stop);
+                result = stitchReliefMeshes(meshes, previous, resources_, stop);
             } catch (const std::exception& failure) {
+                // Publish the meshes unstitched rather than retry the same failure.
                 std::osyncstream(std::cerr) << "Relief stitch failed: " << failure.what() << '\n';
             }
             lock.lock();
-            if (!stitched) {
-                // Retrying the same meshes would fail again.
-                stitching_ = false;
-                if (generation != stitchGeneration_) scheduleStitch();
-                changed_.notify_all();
-                return;
-            }
-            auto& result = *stitched;
             if (!cancelled_ && generation == stitchGeneration_ && pendingStitch_ && !stop.stop_requested()) {
                 if (std::ranges::any_of(result.issues, [](const auto& edge) {
                     return edge.status == ReliefBoundaryStatus::resourceLimited;
