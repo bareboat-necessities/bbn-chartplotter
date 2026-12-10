@@ -600,7 +600,7 @@ void testCoveragePolygons() {
            "E: an unrotated view drew outside its footprint");
 }
 
-void testRasterZoomCoverage() {
+void testRasterPanCoverage() {
     using namespace chart;
     auto old = makeChart("US5RASTA", {-47, -25, -45, -23});
     old.inventoryId = "brasil:1712";
@@ -611,38 +611,45 @@ void testRasterZoomCoverage() {
     page->tiles.push_back(std::make_shared<ChartRasterTile>(ChartRasterTile{
         {tileBounds, 1, 1, {255, 255, 255, 255}}, tileBounds, {}}));
     old.rasterPage = page;
+    auto coast = makeChart("US3RASTA", {-47, -25, -45, -23});
+    coast.inventoryId = "brasil:1700";
+    coast.tiles.clear();
+    auto coastPage = std::make_shared<ChartRasterPage>();
+    coastPage->tiles.push_back(std::make_shared<ChartRasterTile>(ChartRasterTile{
+        {coast.bounds, 1, 1, {0, 0, 0, 255}}, coast.bounds, {}}));
+    coast.rasterPage = coastPage;
 
     ChartActivation activation;
     activation.addResident(old);
-    auto close = wanted(1, 5, NoaaArea{-46.5, -24.5, -46, -24}, {old.id()});
+    activation.addResident(coast);
+    auto close = wanted(1, 5, NoaaArea{-46.5, -24.5, -46, -24}, {old.id(), coast.id()});
     close.meshViewport = metres({-46.6, -24.6, -45.9, -23.9});
     close.rasterViewport = tileBounds;
     activation.setDesired(close);
     activation.update();
-    expect(activation.plan().settled() && activation.plan().charts.size() == 1 &&
-           activation.plan().charts.front().chart == &old,
-           "The prepared raster is visible before zooming");
+    const std::vector<ActiveChart> initial{{&coast, ChartRole::preferred}, {&old, ChartRole::preferred}};
+    expect(activation.plan().settled() && activation.plan().charts == initial,
+           "The finer prepared raster is visible above the coarser sheet before panning");
 
-    auto wide = wanted(2, 5, NoaaArea{-46.8, -24.8, -45.8, -23.8}, {old.id()});
-    wide.meshViewport = metres({-46.9, -24.9, -45.7, -23.7});
-    wide.rasterViewport = metres({-46.8, -24.8, -45.8, -23.8});
-    activation.setDesired(wide);
+    auto panned = wanted(2, 5, NoaaArea{-46.4, -24.5, -45.9, -24}, {old.id(), coast.id()});
+    panned.meshViewport = metres({-46.5, -24.6, -45.8, -23.9});
+    panned.rasterViewport = metres({-46.4, -24.5, -45.9, -24});
+    activation.setDesired(panned);
     activation.update();
-    expect(activation.plan().pending == Strings{old.id()} && activation.plan().charts.size() == 1 &&
-           activation.plan().charts.front() == ActiveChart{&old, ChartRole::fallback},
-           "Keep the intersecting old raster of a requested sheet visible while it repages");
+    expect(activation.plan().pending == Strings{old.id()} && activation.plan().charts == initial,
+           "Panning across a tile boundary changed the raster paint order while the new strip loaded");
 
     auto replacement = old;
-    replacement.meshPage = ChartMeshPage{*wide.rasterViewport, true};
+    replacement.meshPage = ChartMeshPage{*panned.rasterViewport, true};
     auto replacementPage = std::make_shared<ChartRasterPage>();
     replacementPage->tiles.push_back(std::make_shared<ChartRasterTile>(ChartRasterTile{
-        {*wide.rasterViewport, 1, 1, {255, 255, 255, 255}}, *wide.rasterViewport, {}}));
+        {*panned.rasterViewport, 1, 1, {255, 255, 255, 255}}, *panned.rasterViewport, {}}));
     replacement.rasterPage = replacementPage;
     activation.removeResident(old);
     activation.addResident(replacement);
     activation.update();
-    expect(activation.plan().settled() && activation.plan().charts.size() == 1 &&
-           activation.plan().charts.front().chart == &replacement,
+    const std::vector<ActiveChart> updated{{&coast, ChartRole::preferred}, {&replacement, ChartRole::preferred}};
+    expect(activation.plan().settled() && activation.plan().charts == updated,
            "Switch to the replacement after it covers the requested raster view");
 }
 
@@ -1019,7 +1026,7 @@ int main() {
         testArrivalOrder(root / "c");
         testMixedScaleCoverage(root / "d");
         testCoveragePolygons();
-        testRasterZoomCoverage();
+        testRasterPanCoverage();
         testManyCells(root / "f");
         testLateAndFailedResults(root / "g");
         testReliefIndependence(root / "h");

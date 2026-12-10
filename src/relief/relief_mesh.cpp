@@ -494,7 +494,8 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
         if (stop.stop_requested()) return {};
         const std::array input{harbor::ElevationRaster{path, 0.0}};
         auto elevations = harbor::sampleElevationRasters(input, webMercator, tile.west - halo * step,
-            -(tile.north + halo * step), step, width, width);
+            -(tile.north + halo * step), step, width, width, stop);
+        if (stop.stop_requested()) return {};
         if (encoded && !source.footprint.empty()) {
             // Accept a warped value only in this source's exact geometry.
             // Applying the polygon to native raster cells alone leaks values

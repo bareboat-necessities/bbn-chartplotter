@@ -42,11 +42,11 @@ enum class Activity : unsigned char { idle, background, visible };
     return charts < transfer;
 }
 
-// Keep an active batch when it can already finish the incoming view's first
-// missing chart. Otherwise admit a new batch in the incoming screen order.
+// Keep an active batch if its first remaining chart for the new view is also
+// the first chart the new view needs. Cancelled cells cannot rejoin that batch.
 [[nodiscard]] bool restartChartBatch(std::span<const std::string> pending,
-    std::span<const std::string> visible, std::size_t activeSlots,
-    const std::function<bool(const std::string&)>& resident);
+    std::span<const std::string> visible, const std::function<bool(const std::string&)>& resident,
+    const std::function<bool(const std::string&)>& cancelled);
 
 // Runs queued jobs on the threads that call work(), most urgent first and
 // first in first out within a priority. A queued job never waits behind a

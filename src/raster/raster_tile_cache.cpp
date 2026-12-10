@@ -312,13 +312,13 @@ struct RasterTileCache::Impl {
                                 : std::optional<ResourceReservation>(std::in_place);
         if (!temporary || !memory || stop.stop_requested()) return {};
         const auto content = readWholeFile(path, bound);
-        if (content.size() <= sizeof(TileHeader)) return {};
+        if (stop.stop_requested() || content.size() <= sizeof(TileHeader)) return {};
         TileHeader header{};
         std::memcpy(&header, content.data(), sizeof(header));
         if (header.magic != magic || !std::ranges::equal(header.key, id) || header.width != width ||
             header.height != height || header.interior != interior || header.padded != padded) return {};
         auto rgba = zstdDecompress(std::span{content}.subspan(sizeof(TileHeader)), bytes);
-        if (pixelChecksum(rgba) != header.checksum || stop.stop_requested()) return {};
+        if (stop.stop_requested() || pixelChecksum(rgba) != header.checksum) return {};
         markCacheEntryUsed(path);
         return std::make_shared<ChartRasterTile>(ChartRasterTile{
             {padded, width, height, std::move(rgba)}, interior,
@@ -439,6 +439,7 @@ RasterTilePtr RasterTileCache::lookup(const RasterTileKey& key, Bounds interior,
             const std::lock_guard lock(impl_->mutex);
             resident = impl_->findResident(id, interior, padded, width, height);
         }
+        if (stop.stop_requested()) return {};
         const bool pressured = impl_->resources && impl_->resources->snapshot().pressured();
         if (pressured) impl_->clear();
         if (resident) return resident;

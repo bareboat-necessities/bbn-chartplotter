@@ -610,6 +610,40 @@ void testTileSelection() {
     }
 }
 
+void testHiddenReliefYields(const std::filesystem::path& cache) {
+    const chart::ReliefTile tile{fixtureZoom, 309, 378};
+    writeReliefTile(cache, tile);
+    const auto bounds = chart::reliefTileBounds(tile);
+    const chart::View view{bounds.center(), tileSize / 512, 0, 0};
+    const chart::Point viewport{40, 20};
+    const std::array sources{chart::EncReliefCell{"US5TEST1", bounds, {cache / "absent.zip", {}}}};
+    chart::WorkerPool pool(1);
+    std::binary_semaphore release{0};
+    auto busy = pool.submit(chart::Priority::visibleChart, [&] { release.acquire(); });
+    std::counting_semaphore<64> updated{0};
+    chart::ReliefLoader loader(pool, cache, true, false, 0, [&] { updated.release(); });
+    const auto queuedRelief = [&] {
+        return pool.snapshot().queued[static_cast<std::size_t>(chart::Priority::visibleRelief)];
+    };
+    loader.requestViewport(view, viewport, chart::Activity::visible, true, sources);
+    const bool deferredWhileBusy = queuedRelief() == 0;
+    loader.requestViewport(view, viewport, chart::Activity::idle, true, sources);
+    const bool queuedWhenIdle = queuedRelief() > 0;
+    release.release();
+    busy.get();
+    if (!deferredWhileBusy || !queuedWhenIdle) {
+        throw std::runtime_error("Hidden relief did not yield its queued work to visible charts");
+    }
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    while (updated.try_acquire_until(deadline)) {
+        if (auto update = loader.take(); update && update->ready && !update->meshes.empty()) {
+            return;
+        }
+    }
+    throw std::runtime_error("Hidden relief did not resume after visible charts finished");
+}
+
 chart::ReliefUpdate prepareTilePair(const std::filesystem::path& cache, unsigned workers, bool reenter,
                                   chart::ReliefTile left = {fixtureZoom, 309, 378}) {
     chart::WorkerPool pool(workers);
@@ -1003,6 +1037,7 @@ int main(int argc, char** argv) {
             testShorelineWithoutDem();
             testObliqueShoreline(cache);
             testTileSelection();
+            testHiddenReliefYields(cache / "hidden");
             testParallelPreparation(cache);
             testStitchedSeams(cache);
             testUnavailableWater(cache);

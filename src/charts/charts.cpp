@@ -37,6 +37,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <charconv>
@@ -59,6 +60,7 @@
 #include <system_error>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace chart {
@@ -324,14 +326,13 @@ private:
             bool startedTransfer = false;
             // Serialize failure reporting with the next process's transfer.
             std::shared_ptr<CacheLock> sourceLock;
+            std::stop_source either;
+            const std::stop_callback batchStop(token, [&either] { either.request_stop(); });
+            const std::stop_callback transferStop(skip_ ? skip_->transferToken(cell) : std::stop_token{},
+                                                 [&either] { either.request_stop(); });
+            const auto cellToken = either.get_token();
             try {
-                // A package can serve several cells. Its transfer is tied to
-                // the batch, while NOAA's single-cell transfer can stop sooner.
-                std::stop_source either;
-                const std::stop_callback batchStop(token, [&either] { either.request_stop(); });
-                std::optional<std::stop_callback<std::function<void()>>> cellStop;
-                if (skip_ && !provider) cellStop.emplace(skip_->token(cell), [&either] { either.request_stop(); });
-                const auto cellToken = either.get_token();
+                checkStop(cellToken);
                 fs::create_directories(saved.parent_path());
                 sourceLock = std::make_shared<CacheLock>(saved.string() + ".lock", cellToken);
                 ResourceReservation transfer;
@@ -346,8 +347,9 @@ private:
                 const auto status = readRefreshStatus(saved);
                 const bool newPackage = provider && !advertisedPackageVersion(saved, *provider);
                 const bool retryPackage = status.failure.empty() || refreshNow() - status.lastAttempt >= policy_.retryAfter;
-                const bool refreshDue = existed && (replace || (refresh && policy_.manualSince == RefreshTime{}) ||
-                    status.due(policy_, refreshNow()) || (newPackage && retryPackage));
+                const bool refreshDue = existed && (replace || (sources_.refreshCachedCells &&
+                    ((refresh && policy_.manualSince == RefreshTime{}) || status.due(policy_, refreshNow()) ||
+                     (newPackage && retryPackage))));
                 if (provider && !existed && !retryPackage && !replace) {
                     throw std::runtime_error(status.failure);
                 }
@@ -408,18 +410,18 @@ private:
                     }
                 }
             } catch (const std::exception& failure) {
+                const bool cancelled = cellToken.stop_requested();
                 if (startedTransfer) {
-                    const bool cancelled = token.stop_requested() || (skip_ && skip_->cancelled(cell));
                     std::error_code error;
-                    observe({fs::is_regular_file(saved, error) ? SourceAvailability::local : SourceAvailability::failed,
-                             {}, failure.what()});
+                    const auto availability = fs::is_regular_file(saved, error) ? SourceAvailability::local :
+                        cancelled ? SourceAvailability::missing : SourceAvailability::failed;
+                    observe({availability, {}, failure.what()});
                     const auto retry = cancelled ? 0 : (refreshNow() + policy_.retryAfter).time_since_epoch().count();
                     observe({cancelled ? SourceFreshness::cancelled : SourceFreshness::failed,
                              {}, failure.what(), {}, 0, retry});
                 }
                 std::error_code ignored;
-                if ((result.checked || (provider && startedTransfer)) && !token.stop_requested() &&
-                    (!skip_ || !skip_->cancelled(cell))) {
+                if ((result.checked || (provider && startedTransfer)) && !cancelled) {
                     noteRefresh(saved, failure.what());
                 }
                 if ((result.checked || provider) && !replace && fs::is_regular_file(saved, ignored)) {
@@ -1759,27 +1761,61 @@ fs::path defaultCacheDirectory() {
     throw std::runtime_error("Set HOME or provide --cache-dir");
 }
 
-CellCancellation::CellCancellation(const std::vector<std::string>& cells) {
-    for (const auto& cell : cells) cells_.try_emplace(cell);
+CellCancellation::CellCancellation(const std::vector<std::string>& cells,
+                                   std::shared_ptr<const ProviderCatalogue> catalogue)
+    : catalogue_(std::move(catalogue)) {
+    for (std::size_t index = 0; index < cells.size(); ++index) {
+        cells_.try_emplace(cells[index], Cell{index, {}});
+        if (const auto id = package(cells[index])) packages_.try_emplace(*id);
+    }
+}
+
+std::optional<CellCancellation::Package> CellCancellation::package(const std::string& cell) const {
+    if (!catalogue_) return std::nullopt;
+    const auto found = catalogue_->find(cell);
+    if (found == catalogue_->end()) return std::nullopt;
+    return Package{found->second.provider, found->second.packageId};
 }
 
 void CellCancellation::keepOnly(const std::vector<std::string>& keep) {
     const std::unordered_set<std::string_view> wanted(keep.begin(), keep.end());
+    std::set<Package> wantedPackages;
+    if (!packages_.empty()) {
+        for (const auto& cell : keep) {
+            if (const auto id = package(cell)) wantedPackages.insert(*id);
+        }
+    }
     const std::lock_guard lock(mutex_);
-    for (auto& [cell, source] : cells_) {
-        if (!wanted.contains(cell) && cancelled_.insert(cell).second) source.request_stop();
+    for (auto& [cell, task] : cells_) {
+        if (!wanted.contains(cell)) task.stop.request_stop();
+    }
+    for (auto& [id, stop] : packages_) {
+        if (!wantedPackages.contains(id)) stop.request_stop();
     }
 }
 
 bool CellCancellation::cancelled(const std::string& cell) const {
-    const std::lock_guard lock(mutex_);
-    return cancelled_.contains(cell);
+    return token(cell).stop_requested();
 }
 
 std::stop_token CellCancellation::token(const std::string& cell) const {
     const std::lock_guard lock(mutex_);
     const auto found = cells_.find(cell);
-    return found == cells_.end() ? std::stop_token{} : found->second.get_token();
+    return found == cells_.end() ? std::stop_token{} : found->second.stop.get_token();
+}
+
+std::stop_token CellCancellation::transferToken(const std::string& cell) const {
+    if (const auto id = package(cell)) {
+        const std::lock_guard lock(mutex_);
+        const auto found = packages_.find(*id);
+        if (found != packages_.end()) return found->second.get_token();
+    }
+    return token(cell);
+}
+
+std::size_t CellCancellation::rank(const std::string& cell) const {
+    const auto found = cells_.find(cell);
+    return found == cells_.end() ? std::numeric_limits<std::size_t>::max() : found->second.rank;
 }
 
 void streamCharts(const ChartSources& sources, const std::function<void(Chart)>& onChart,
@@ -1843,6 +1879,10 @@ void prepareLocalCells(WorkerPool& pool, const ChartCompiler& compiler,
                        Deliver deliver) {
     PreparationBatch batch(pool);
     batch.run(cells.size(), stop, [&](std::size_t index) {
+        if (cancellation && cancellation->cancelled(cells[index]->id())) {
+            batch.complete(index, {});
+            return true;
+        }
         batch.post(index, priority, [&, index] {
             const auto& cell = *cells[index];
             std::stop_source either;
@@ -1878,6 +1918,10 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
     batch.run(cells.size(), stop, [&](std::size_t index) {
         auto source = downloads.take(index);
         if (!source) return false;
+        if (cancellation && cancellation->cancelled(cells[index])) {
+            batch.complete(index, {});
+            return true;
+        }
         if (source->error) {
             const auto installed = compiler.inventory().active("installed", cells[index], /*includeCoverage=*/false);
             if (!installed || installed->generationManifest.empty()) {
@@ -2136,6 +2180,11 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
                 throw std::runtime_error("No usable chart cells overlap the requested area");
             }
         });
+    }
+    if (cancellation) {
+        // NOAA and regional sources are passed separately, but viewport
+        // selection ranks them together by coverage and screen position.
+        std::ranges::stable_sort(cells, {}, [&](const auto& cell) { return cancellation->rank(cell); });
     }
     std::set<fs::path> local;
     for (const auto& input : sources.localInputs) {

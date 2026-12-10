@@ -6,6 +6,7 @@
 #include "downloader/brazil_raster_catalog.hpp"
 #include "downloader/peru_raster_catalog.hpp"
 #include "charts/inventory_store.hpp"
+#include "charts/charts.hpp"
 
 #include <array>
 #include <cstdlib>
@@ -232,6 +233,37 @@ void testRegionalDiscovery() {
            "Discovery hints must recognize overlapping coverage across the longitude seam");
 }
 
+void testViewportTransferCancellation() {
+    auto catalogue = std::make_shared<ProviderCatalogue>();
+    const auto add = [&](ChartProvider provider, std::string cell, std::string package) {
+        ProviderCell source;
+        source.provider = provider;
+        source.cell = std::move(cell);
+        source.packageId = std::move(package);
+        auto id = source.id();
+        catalogue->emplace(id, std::move(source));
+        return id;
+    };
+    const auto original = add(ChartProvider::brasil, "1111", "shared");
+    const auto adjacent = add(ChartProvider::brasil, "2222", "shared");
+    const auto unrelated = add(ChartProvider::peru, "3333", "shared");
+    const std::string noaa = "US3NY1BE";
+
+    CellCancellation batch({original, noaa, unrelated}, catalogue);
+    const auto shared = batch.transferToken(original);
+    const auto other = batch.transferToken(unrelated);
+    const auto noaaTransfer = batch.transferToken(noaa);
+    expect(batch.rank(original) < batch.rank(noaa), "Regional and NOAA cells use the same viewport order");
+    batch.keepOnly({adjacent});
+    expect(batch.cancelled(original), "A pan stops preparation for the previous chart");
+    expect(!shared.stop_requested(), "A newly visible cell can use an in-flight package");
+    expect(other.stop_requested() && noaaTransfer.stop_requested(),
+           "A pan cancels unrelated regional and NOAA transfers");
+    batch.keepOnly({unrelated});
+    expect(shared.stop_requested(), "A package stops once no visible cell needs it");
+    expect(other.stop_requested(), "A stopped transfer is retried in a new batch");
+}
+
 } // namespace
 
 int main() {
@@ -246,6 +278,7 @@ int main() {
         testBrazil(fs::path(temp) / "brazil.html");
         testPeru(fs::path(temp) / "peru.html");
         testRegionalDiscovery();
+        testViewportTransferCancellation();
         fs::remove_all(temp);
     } catch (const std::exception& error) {
         std::error_code ignored;

@@ -169,9 +169,11 @@ bool validPanelBounds(Bounds bounds) {
         std::abs(bounds.south) <= worldWidth / 2 + 1 && std::abs(bounds.north) <= worldWidth / 2 + 1;
 }
 
-Sheet readManifest(const DatasetGeneration& generation, const ResourceManager* resources) {
+Sheet readManifest(const DatasetGeneration& generation, const ResourceManager* resources, std::stop_token stop) {
+    checkStop(stop);
     const auto memory = reserve(resources, ResourceKind::preparation, 4 * maxManifestBytes);
     const auto data = readWholeFile(generation.bundle() / manifestName, maxManifestBytes);
+    checkStop(stop);
     std::istringstream input(std::string(data.begin(), data.end()));
     input.imbue(std::locale::classic());
     std::string version, fingerprint;
@@ -183,6 +185,7 @@ Sheet readManifest(const DatasetGeneration& generation, const ResourceManager* r
     }
     std::set<fs::path> members;
     for (unsigned i = 0; i < count; ++i) {
+        checkStop(stop);
         auto& panel = sheet.panels.emplace_back();
         std::string member;
         auto& b = panel.bounds;
@@ -320,7 +323,7 @@ bool newerRasterRevision(const InventoryRevision& candidate, const Sheet& candid
                         std::stop_token stop) {
     const DatasetGeneration currentGeneration(cache,
         {current.cell.source.string(), current.cell.member, current.cell.fingerprint}, {}, stop);
-    const auto currentSheet = readManifest(currentGeneration, resources);
+    const auto currentSheet = readManifest(currentGeneration, resources, stop);
     const auto compare = [](const auto& candidate, const auto& current) {
         return candidate && current ? *candidate <=> *current : std::strong_ordering::equal;
     };
@@ -434,7 +437,24 @@ double rasterTargetScale(Bounds chartBounds, const ChartMeshRequest& request) {
     return std::max(chartBounds.east - chartBounds.west, chartBounds.north - chartBounds.south) / 1024;
 }
 
-std::optional<RasterLayout> chooseLayout(std::span<const Bounds> visible, std::size_t residentLimit, double target) {
+bool fitsPannedViewport(TileGrid grid, Bounds sheet, Bounds viewport, std::size_t budget) {
+    const auto sheetTiles = tileRange(grid, sheet);
+    const auto maxTilesAcross = [&](double extent) {
+        // A pan can expose partial tiles at both ends. Round conservatively
+        // near grid multiples so projected coordinate roundoff cannot switch levels.
+        constexpr double roundoff = 16 * std::numeric_limits<double>::epsilon() * worldWidth;
+        return static_cast<std::int64_t>(std::min(static_cast<double>(grid.across),
+            std::ceil((extent + roundoff) / grid.span) + 1));
+    };
+    const auto columns = std::min(sheetTiles.east - sheetTiles.west, maxTilesAcross(viewport.east - viewport.west));
+    const auto rows = std::min(sheetTiles.north - sheetTiles.south, maxTilesAcross(viewport.north - viewport.south));
+    const auto maxTileSize = tileSize(grid, grid.across / 2);
+    const auto tileBytes = static_cast<std::size_t>(maxTileSize.width()) * maxTileSize.height() * 4 + tileOverhead;
+    return static_cast<std::size_t>(columns) <= (budget / tileBytes) / static_cast<std::size_t>(rows);
+}
+
+std::optional<RasterLayout> chooseLayout(std::span<const Bounds> visible, Bounds sheet, std::optional<Bounds> viewport,
+                                         std::size_t residentLimit, double target) {
     if (residentLimit < minTileBytes) return {};
     const auto layer = std::ceil(std::log2(worldWidth / (tilePixels * target)) * levelsPerOctave);
     auto level = static_cast<unsigned>(std::clamp(layer, 0.0, static_cast<double>(maxTileLevel)));
@@ -443,30 +463,44 @@ std::optional<RasterLayout> chooseLayout(std::span<const Bounds> visible, std::s
     const auto pageBytes = std::min(maxPageBytes, residentLimit);
     for (;;) {
         const auto grid = tileGrid(level);
-        if (auto layout = fitLayout(grid, visible, pageBytes)) return layout;
+        // Keep the sampling level stable while panning at the same zoom.
+        // Decode only the tiles that actually intersect the current view.
+        if (!viewport || fitsPannedViewport(grid, sheet, *viewport, pageBytes)) {
+            if (auto layout = fitLayout(grid, visible, pageBytes)) return layout;
+        } else {
+            constexpr auto paddedEdge = tilePixels + 2 * guardPixels;
+            constexpr auto paddedBytes = paddedEdge * paddedEdge * 4 + tileOverhead;
+            // A tight budget can still show a viewport-sized image when
+            // it cannot hold both partially visible tiles on each axis.
+            if (pageBytes < 4 * paddedBytes) return {};
+        }
         if (level == 0) return {};
         --level;
     }
 }
 
-void compositeRaster(Raster& background, const Raster& foreground) {
-    for (std::size_t i = 0; i < foreground.rgba.size(); i += 4) {
-        const auto* front = foreground.rgba.data() + i;
-        auto* back = background.rgba.data() + i;
-        const unsigned alpha = front[3];
-        if (!alpha) continue;
-        if (alpha == 255 || !back[3]) {
-            std::copy_n(front, 4, back);
-            continue;
+void compositeRaster(Raster& background, const Raster& foreground, std::stop_token stop) {
+    const auto rowBytes = static_cast<std::size_t>(foreground.width) * 4;
+    for (std::size_t row = 0; row < foreground.rgba.size(); row += rowBytes) {
+        checkStop(stop);
+        for (std::size_t i = row; i < row + rowBytes; i += 4) {
+            const auto* front = foreground.rgba.data() + i;
+            auto* back = background.rgba.data() + i;
+            const unsigned alpha = front[3];
+            if (!alpha) continue;
+            if (alpha == 255 || !back[3]) {
+                std::copy_n(front, 4, back);
+                continue;
+            }
+            const unsigned frontWeight = 255 * alpha;
+            const unsigned backWeight = back[3] * (255 - alpha);
+            const unsigned totalWeight = frontWeight + backWeight;
+            for (unsigned channel = 0; channel < 3; ++channel) {
+                back[channel] = static_cast<std::uint8_t>(
+                    (front[channel] * frontWeight + back[channel] * backWeight + totalWeight / 2) / totalWeight);
+            }
+            back[3] = static_cast<std::uint8_t>((totalWeight + 127) / 255);
         }
-        const unsigned frontWeight = 255 * alpha;
-        const unsigned backWeight = back[3] * (255 - alpha);
-        const unsigned totalWeight = frontWeight + backWeight;
-        for (unsigned channel = 0; channel < 3; ++channel) {
-            back[channel] = static_cast<std::uint8_t>(
-                (front[channel] * frontWeight + back[channel] * backWeight + totalWeight / 2) / totalWeight);
-        }
-        back[3] = static_cast<std::uint8_t>((totalWeight + 127) / 255);
     }
 }
 
@@ -484,7 +518,7 @@ std::optional<BsbWindow> readRasterWindow(RasterTileCache& cache, const fs::path
             checkStop(stop);
             throw std::runtime_error("Could not prepare BSB raster window");
         }
-        if (image) compositeRaster(image->raster, rendered->raster);
+        if (image) compositeRaster(image->raster, rendered->raster, stop);
         else image = std::move(rendered);
     }
     checkStop(stop);
@@ -519,6 +553,7 @@ std::shared_ptr<const ChartRasterTile> prepareTile(RasterTileCache& cache, const
     if (std::ranges::none_of(panels, [&](const Panel* panel) { return overlapsPanel(padded, *panel); })) return {};
     if (auto ready = cache.lookup(key, tile, padded, size.width(), size.height(), stop)) return ready;
 
+    checkStop(stop);
     auto image = readRasterWindow(cache, key.generation / "source", padded, size.width(), size.height(), panels, stop);
     if (!image) return {};
     auto ready = std::make_shared<ChartRasterTile>(ChartRasterTile{
@@ -529,6 +564,7 @@ std::shared_ptr<const ChartRasterTile> prepareTile(RasterTileCache& cache, const
 std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generation, const InventoryRevision& revision,
     const Sheet& sheet, const ChartMeshRequest& request, std::uint64_t portrayalRevision,
     const ResourceManager* resources, std::stop_token stop, RasterTileCache* tileCache) {
+    checkStop(stop);
     Chart chart;
     chart.name = sheet.title.empty() ? revision.cell.cell : sheet.title;
     chart.bounds = sheetBounds(sheet);
@@ -588,7 +624,8 @@ std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generat
 
     const auto overhead = residentBytes(chart);
     const auto pageBudget = request.residentLimit - std::min(request.residentLimit, overhead);
-    const auto layout = chooseLayout(visible, pageBudget, page->requestedMetresPerPixel);
+    const auto layout = chooseLayout(visible, chart.bounds, request.viewport ? std::optional{required} : std::nullopt,
+                                     pageBudget, page->requestedMetresPerPixel);
     std::optional<RasterTileCache> localCache;
     if (!tileCache) tileCache = &localCache.emplace(fs::path{}, resources);
     if (layout) {
@@ -601,6 +638,7 @@ std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generat
             const RasterTileKey key{generation->bundle(), grid.level, x, y};
             if (auto tile = prepareTile(*tileCache, key, grid, panels, stop)) page->tiles.push_back(std::move(tile));
         }
+        checkStop(stop);
         return chart;
     }
 
@@ -818,7 +856,7 @@ std::optional<Chart> loadPublishedRaster(const InventoryRevision& revision, cons
     if (revision.generationManifest != (generation->bundle() / manifestName).lexically_relative(cache)) {
         throw std::runtime_error("Raster publication points outside its generation manifest");
     }
-    const auto sheet = readManifest(*generation, resources);
+    const auto sheet = readManifest(*generation, resources, stop);
     checkStop(stop);
     if (warmOnly) return {};
     return buildChart(std::move(generation), revision, sheet, request, portrayalRevision, resources, stop, tileCache);

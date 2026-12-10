@@ -163,9 +163,8 @@ public:
                  std::shared_ptr<ResourceManager> resources = {});
     ~ReliefLoader();
 
-    // Returns true when the set of visible tiles changes. Missing rasters for
-    // visible tiles download unless visible chart work is outstanding; nearby
-    // tiles wait until the chart loader is idle.
+    // Returns true when the set of visible tiles changes. Hidden relief
+    // yields to visible chart work. Nearby tile I/O waits until charts are idle.
     bool requestViewport(View view, Point logicalSize, Activity charts, bool enabled,
                          std::span<const EncReliefCell> encCells = {});
     // The same with a registry's sources. Until the registry or the visible

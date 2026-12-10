@@ -85,7 +85,8 @@ private:
     // its charts and cancel the cells it no longer shows, or all prefetch work.
     void watch(std::stop_token done, const ChartSources& sources, CellCancellation& cells,
                const std::vector<std::string>& unavailable, std::span<const ChartInventoryCell> local,
-               bool includeNoaa, std::span<const std::string> pending, std::size_t activeSlots,
+               bool includeNoaa, std::span<const std::string> pending,
+               const std::function<bool(const std::string&, const NoaaViewport&)>& pinnedOnScreen,
                const std::function<bool(const std::string&, const NoaaViewport&)>& resident);
 
     const std::uint32_t wakeEvent_;
@@ -103,9 +104,10 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable_any changed_;
     std::optional<ViewRequest> viewport_;
+    std::optional<NoaaViewport> loadingViewport_;
     SafetyConfiguration safety_;
     bool viewportPending_{};
-    bool selectingViewport_{};
+    bool selectingViewport_{true};
     Activity activity_{Activity::visible};
     std::stop_source viewportStop_;
     std::uint64_t generation_{};

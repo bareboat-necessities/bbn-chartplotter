@@ -1834,7 +1834,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                     activeChartsChanged = false;
                     reportedGeneration = plan.generation;
                 } else if (expectInitialCharts && !coastlineSnapshot && !discoveredInventory &&
-                           !initialReady && charts.empty() && error.empty()) {
+                           !initialReady && !moved && charts.empty() && error.empty()) {
                     error = "No charts were loaded";
                 }
                 initialReady = true;
@@ -1877,18 +1877,61 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         const bool reliefActive = options.reliefEnabled && !worldOverview &&
                                   !display.inspecting() && chart::usesRelief(view);
         if (reliefActive && !relief) startReliefLoader();
-        if (followViewport && initialReady) {
+        if (followViewport && (initialReady || moved)) {
             loader.requestViewport(chartViewport(window.get(), view, logical));
+        }
+        if (noaa && (worldOverview || reliefActive || display.inspecting())) {
+            noaa->suspend();
+            if (official) {
+                renderer.clearRaster();
+                crosshair.invalidate(renderer, inspector, false);
+            }
+            rasterPending = false;
+            official = false;
+        } else if (noaa && (requestedView || !charts.empty())) {
+            int drawableWidth{}, drawableHeight{};
+            SDL_Vulkan_GetDrawableSize(window.get(), &drawableWidth, &drawableHeight);
+            if (drawableWidth > 0 && drawableHeight > 0) {
+                const auto [visibleBounds, imageWidth, imageHeight] =
+                    rasterViewport(view, logical, drawableWidth, drawableHeight);
+                if (noaa->request(visibleBounds, imageWidth, imageHeight)) {
+                    rasterPending = true;
+                }
+            }
+            if (auto update = noaa->take()) {
+                rasterPending = false;
+                dirty = true;
+                if (update->raster) {
+                    renderer.setRaster(*update->raster);
+                    crosshair.invalidate(renderer, inspector, false);
+                    official = true;
+                    reportedRasterError = false;
+                    if (options.frames != 0) {
+                        std::cout << "Using official NOAA ENC Viewer portrayal" << std::endl;
+                    }
+                } else {
+                    if (official) {
+                        renderer.clearRaster();
+                        crosshair.invalidate(renderer, inspector, false);
+                    }
+                    official = false;
+                    if (!update->error.empty() && !reportedRasterError) {
+                        std::cerr << "NOAA portrayal unavailable: " << update->error << '\n';
+                        reportedRasterError = true;
+                    }
+                }
+            }
         }
         if (relief && (initialReady || reliefWithCharts)) {
             bool meshesChanged = reliefActive != reliefWasActive;
             // ENC relief takes a while to prepare, so start it as the view
             // tilts toward the relief threshold rather than once it crosses.
-            const bool reliefSoon = !worldOverview && !display.inspecting() &&
-                                    view.tilt > chart::reliefTiltThreshold - 15.0;
+            const bool enabled = !worldOverview && !display.inspecting();
+            const bool reliefSoon = enabled && view.tilt > chart::reliefTiltThreshold - 15.0;
+            const auto chartActivity = rasterPending ? chart::Activity::visible : loader.activity();
             const bool tilesChanged = reliefSoon
-                ? relief->requestViewport(view, logical, loader.activity(), true, reliefSources)
-                : relief->requestViewport(view, logical, loader.activity(), true);
+                ? relief->requestViewport(view, logical, chartActivity, enabled, reliefSources)
+                : relief->requestViewport(view, logical, chartActivity, enabled);
             if (tilesChanged) reliefReady = false;
             if (auto update = relief->take()) {
                 if (options.rendering.profile && reliefActive) {
@@ -1932,48 +1975,6 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 crosshair.invalidate(renderer, inspector, false);
             }
             reliefWasActive = reliefActive;
-        }
-        if (noaa && (worldOverview || reliefActive || display.inspecting())) {
-            noaa->suspend();
-            if (official) {
-                renderer.clearRaster();
-                crosshair.invalidate(renderer, inspector, false);
-            }
-            rasterPending = false;
-            official = false;
-        } else if (noaa && (requestedView || !charts.empty())) {
-            int drawableWidth{}, drawableHeight{};
-            SDL_Vulkan_GetDrawableSize(window.get(), &drawableWidth, &drawableHeight);
-            if (drawableWidth > 0 && drawableHeight > 0) {
-                const auto [visibleBounds, imageWidth, imageHeight] =
-                    rasterViewport(view, logical, drawableWidth, drawableHeight);
-                if (noaa->request(visibleBounds, imageWidth, imageHeight)) {
-                    rasterPending = true;
-                }
-            }
-            if (auto update = noaa->take()) {
-                rasterPending = false;
-                dirty = true;
-                if (update->raster) {
-                    renderer.setRaster(*update->raster);
-                    crosshair.invalidate(renderer, inspector, false);
-                    official = true;
-                    reportedRasterError = false;
-                    if (options.frames != 0) {
-                        std::cout << "Using official NOAA ENC Viewer portrayal" << std::endl;
-                    }
-                } else {
-                    if (official) {
-                        renderer.clearRaster();
-                        crosshair.invalidate(renderer, inspector, false);
-                    }
-                    official = false;
-                    if (!update->error.empty() && !reportedRasterError) {
-                        std::cerr << "NOAA portrayal unavailable: " << update->error << '\n';
-                        reportedRasterError = true;
-                    }
-                }
-            }
         }
         dirty |= crosshair.waiting();
         if (!dirty) {
