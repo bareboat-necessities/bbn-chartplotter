@@ -159,6 +159,7 @@ public:
     // Loading the cell failed while `generation` was current.
     void markFailed(const std::string& cell, std::uint64_t generation);
     void markResourceLimited(const std::string& cell, std::uint64_t generation);
+    void activatePortrayal(std::uint64_t revision) { portrayalRevision_ = revision; }
     // Recomputes the plan. Returns true when the drawn charts or their order changed.
     bool update();
 
@@ -172,6 +173,7 @@ private:
     std::unordered_map<std::string, std::uint64_t> resourceLimits_;
     // Charts active when the current generation began.
     std::vector<const Chart*> previous_;
+    std::uint64_t portrayalRevision_{};
     ActivePlan plan_;
 };
 

@@ -432,7 +432,9 @@ void ChartActivation::markResourceLimited(const std::string& cell, std::uint64_t
 bool ChartActivation::update() {
     ActivePlan next;
     if (!desired_) {
-        for (const auto* chart : residents_) next.charts.push_back({chart, ChartRole::preferred});
+        for (const auto* chart : residents_) {
+            if (chart->portrayalRevision == portrayalRevision_) next.charts.push_back({chart, ChartRole::preferred});
+        }
     } else {
         const auto& desired = *desired_;
         next.generation = desired.generation;
@@ -444,7 +446,7 @@ bool ChartActivation::update() {
             if (!wanted.insert(cell).second) continue;
             bool found = false;
             for (const auto* chart : residents_) {
-                if (chart->id() != cell) continue;
+                if (chart->id() != cell || chart->portrayalRevision != portrayalRevision_) continue;
                 if (desired.meshViewport && !chartMeshCovers(chart->bounds, chart->meshPage, *desired.meshViewport)) {
                     continue;
                 }
@@ -468,6 +470,7 @@ bool ChartActivation::update() {
             for (const auto* chart : previous_) {
                 // Only resident charts are alive: check that before reading one.
                 if (std::ranges::find(residents_, chart) == residents_.end()) continue;
+                if (chart->portrayalRevision != portrayalRevision_) continue;
                 if (wanted.contains(chart->id()) || (view.valid() && !overlapsArea(*chart, view))) continue;
                 if (desired.meshViewport && !chartMeshCovers(chart->bounds, chart->meshPage, *desired.meshViewport)) {
                     continue;

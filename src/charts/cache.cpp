@@ -29,7 +29,7 @@ namespace {
 namespace fs = std::filesystem;
 
 // Advance the little-endian format signature whenever this layout changes.
-constexpr std::array<char, 8> pageMagic{'E', 'N', 'C', 'P', 'A', 'G', 'E', '8'};
+constexpr std::array<char, 8> pageMagic{'E', 'N', 'C', 'P', 'A', 'G', 'E', '9'};
 constexpr std::size_t maxCacheBytes = 512ULL * 1024 * 1024;
 constexpr std::size_t maxNameBytes = 1024;
 constexpr std::size_t maxTiles = 250'000;
@@ -47,9 +47,15 @@ struct ChartHeader {
     std::uint32_t nameBytes;
     std::uint32_t tileCount;
     PortrayalRejections rejected;
+    double safetyDepth;
+    double requestedContour;
+    double effectiveContour;
+    std::uint64_t safetyFlags;
 };
-static_assert(sizeof(ChartHeader) == 56);
+static_assert(sizeof(ChartHeader) == 88);
 constexpr std::size_t meshFramesOffset = pageMagic.size() + sizeof(ChartHeader);
+constexpr std::uint64_t safetySettingsStored = 1;
+constexpr std::uint64_t safetyContourFound = 2;
 
 struct ReliefRangeHeader {
     std::uint32_t kind;
@@ -70,7 +76,12 @@ constexpr std::uint32_t movableFlag = 0x100;
 
 bool validHeader(const ChartHeader& header) {
     return header.bounds.valid() && header.usageBand <= 6 && header.nameBytes > 0 &&
-           header.nameBytes <= maxNameBytes && header.tileCount > 0 && header.tileCount <= maxTiles;
+           header.nameBytes <= maxNameBytes && header.tileCount > 0 && header.tileCount <= maxTiles &&
+           (header.safetyFlags == 0 || (header.safetyFlags <= (safetySettingsStored | safetyContourFound) &&
+            (header.safetyFlags & safetySettingsStored) && std::isfinite(header.safetyDepth) &&
+            std::isfinite(header.requestedContour) && header.safetyDepth >= 0 && header.requestedContour >= 0 &&
+            (!(header.safetyFlags & safetyContourFound) || (std::isfinite(header.effectiveContour) &&
+             header.effectiveContour >= header.requestedContour))));
 }
 
 bool validTile(Point origin, const Bounds& bounds, std::uint64_t vertexCount, float maxMetersPerPixel) {
@@ -529,6 +540,10 @@ public:
         chart.compilationScale = header.compilationScale;
         chart.usageBand = header.usageBand;
         chart.rejected = header.rejected;
+        if (header.safetyFlags & safetySettingsStored) {
+            chart.safetyPortrayal = CellSafetyPortrayal{header.safetyDepth, header.requestedContour,
+                header.safetyFlags & safetyContourFound ? std::optional{header.effectiveContour} : std::nullopt};
+        }
         claim(header.nameBytes);
         chart.name.resize(header.nameBytes);
     }
@@ -801,8 +816,14 @@ struct ChartCacheWriter::Impl {
         checkCacheCancellation(stop);
         if (chart.meshPage) throw std::invalid_argument("Cannot persist an incomplete ENC mesh page as a chart");
         if (chart.name.size() > maxNameBytes) throw std::runtime_error("ENC render cache metadata exceeds size limits");
-        const ChartHeader header{chart.bounds, chart.compilationScale, chart.usageBand,
-                                 static_cast<std::uint32_t>(chart.name.size()), tileCount, chart.rejected};
+        ChartHeader header{chart.bounds, chart.compilationScale, chart.usageBand,
+                           static_cast<std::uint32_t>(chart.name.size()), tileCount, chart.rejected, 0, 0, 0, 0};
+        if (const auto& safety = chart.safetyPortrayal) {
+            header.safetyDepth = safety->depth;
+            header.requestedContour = safety->requestedContour;
+            header.effectiveContour = safety->effectiveContour.value_or(0);
+            header.safetyFlags = safetySettingsStored | (safety->effectiveContour ? safetyContourFound : 0);
+        }
         if (!validHeader(header)) throw std::runtime_error("Cannot cache invalid or empty ENC geometry");
         if (payloadBytes > maxCacheBytes - sizeof(header) - header.nameBytes) {
             throw std::runtime_error("ENC render cache exceeds 512 MiB per cell");

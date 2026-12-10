@@ -1300,6 +1300,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     // and relief keeps every ENC source it has seen.
     std::list<std::shared_ptr<const chart::Chart>> charts;
     chart::ChartActivation activation;
+    activation.activatePortrayal(options.sources.portrayalRevision);
     chart::EncReliefSources reliefSources;
     std::vector<chart::Bounds> bounds;
     chart::Renderer renderer(window.get(), options.rendering);
@@ -1375,6 +1376,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     bool activeChartsChanged = false;
     chart::LoadProgress progress;
     chart::ChartMemoryStatus chartMemory;
+    std::size_t gpuLimitedTiles{};
     std::map<std::string, std::string, std::less<>> coverageLimits;
     std::string error;
     const int targetFrames = std::max(1, options.frames);
@@ -1456,11 +1458,11 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         dirty = true;
         return true;
     };
-    auto safetyDepth = options.sources.portrayal.safety_depth;
-    auto safetyContour = options.sources.portrayal.safety_contour;
+    chart::SafetyConfiguration requestedSafety{options.sources.portrayalRevision, options.sources.portrayal};
+    chart::SafetyPreparationStatus safetyStatus{requestedSafety, requestedSafety, chart::SafetyPreparationState::active,
+                                               0, 0, {}, {}, {}};
     enum class SafetyField { contour, depth };
     std::optional<SafetyField> safetyInput;
-    std::uint64_t safetyRevision{};
     std::string safetyText, safetyError;
     const auto safetyLabel = [](SafetyField field) {
         return field == SafetyField::contour ? "Safety contour" : "Safety depth";
@@ -1492,16 +1494,19 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             try {
                 const auto field = *safetyInput;
                 const auto value = depth(safetyText, safetyLabel(field));
-                const auto& portrayal = options.sources.portrayal;
+                auto& portrayal = requestedSafety.portrayal;
                 if (field == SafetyField::contour && !portrayal.two_shades.value_or(true) &&
                     (value < portrayal.shallow_contour.value_or(0) ||
                      value > portrayal.deep_contour.value_or(std::numeric_limits<double>::infinity()))) {
                     throw std::invalid_argument("Safety contour must be between the shallow and deep contours");
                 }
-                auto& current = field == SafetyField::contour ? safetyContour : safetyDepth;
-                if (current != value) {
+                auto& current = field == SafetyField::contour ? portrayal.safety_contour : portrayal.safety_depth;
+                if (current != value || safetyStatus.state == chart::SafetyPreparationState::failed) {
                     current = value;
-                    loader.requestSafety(safetyDepth, safetyContour, ++safetyRevision);
+                    ++requestedSafety.revision;
+                    safetyStatus = {requestedSafety, safetyStatus.effective, chart::SafetyPreparationState::pending,
+                                    0, 0, {}, {}, {}};
+                    loader.requestSafety(requestedSafety, chart::noaaViewport(interaction.view(), windowSize(window.get())));
                 }
                 safetyInput.reset();
                 SDL_StopTextInput();
@@ -1603,6 +1608,18 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 crosshair.invalidate(renderer, inspector, false);
             }
             dirty = true;
+            if (update->safety) {
+                auto result = std::move(*update->safety);
+                if (result.effective.revision != safetyStatus.effective.revision) {
+                    activation.activatePortrayal(result.effective.revision);
+                    planStale = true;
+                }
+                if (result.requested.revision == requestedSafety.revision) {
+                    safetyStatus = std::move(result);
+                } else {
+                    safetyStatus.effective = std::move(result.effective);
+                }
+            }
             const bool firstChart = bounds.empty() && !discoveredInventory && !update->charts.empty();
             for (const auto& [item, status] : update->refresh) {
                 if (!status.failure.empty()) std::clog << item << " refresh failed: " << status.failure << '\n';
@@ -1863,17 +1880,55 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             else if (!reliefReady) label << " | Loading relief";
         }
         const auto& plan = activation.plan();
+        const bool customSafety = requestedSafety.revision || requestedSafety.portrayal.safety_depth ||
+                                  requestedSafety.portrayal.safety_contour;
         if (safetyInput) {
             label << " | " << safetyLabel(*safetyInput) << " (m) " << safetyText << '_';
             if (!safetyError.empty()) label << " | " << safetyError;
-        } else if (safetyRevision) {
+        } else if (customSafety) {
             label << std::defaultfloat << std::setprecision(6);
-            if (safetyContour) label << " | Requested contour " << *safetyContour << " m";
-            if (safetyDepth) label << " | Requested safety depth " << *safetyDepth << " m";
-            const auto pending = std::ranges::count_if(plan.charts, [&](const auto& active) {
-                return active.chart->portrayalRevision != safetyRevision;
-            });
-            if (pending) label << " | " << pending << " ENC(s) using previous safety settings";
+            if (const auto depth = requestedSafety.portrayal.safety_depth) label << " | Requested depth " << *depth << " m";
+            if (const auto contour = requestedSafety.portrayal.safety_contour) label << " | Requested contour " << *contour << " m";
+            label << " | Active safety generation " << safetyStatus.effective.revision;
+            if (safetyStatus.state == chart::SafetyPreparationState::pending) {
+                label << " | Safety change pending (" << safetyStatus.prepared << '/' << safetyStatus.required
+                      << " ENCs ready, view coverage may lag)";
+            } else if (safetyStatus.state == chart::SafetyPreparationState::failed) {
+                label << " | Safety change failed";
+                if (!safetyStatus.unavailable.empty()) label << " (" << safetyStatus.unavailable.size() << " ENCs unavailable)";
+                if (!safetyStatus.error.empty()) label << " | " << safetyStatus.error;
+                else if (!safetyStatus.unavailable.empty()) label << " | " << safetyStatus.unavailable.begin()->second;
+            } else if (finished && loader.activity() == chart::Activity::visible) {
+                label << " | Updating view coverage";
+            }
+        }
+        if (customSafety && !worldOverview && !official && !plan.charts.empty()) {
+            std::optional<double> minimumContour, maximumContour, minimumDepth, maximumDepth;
+            std::size_t unavailable{};
+            for (const auto& active : plan.charts) {
+                const auto& safety = active.chart->safetyPortrayal;
+                if (!safety) {
+                    ++unavailable;
+                    continue;
+                }
+                minimumDepth = std::min(safety->depth, minimumDepth.value_or(safety->depth));
+                maximumDepth = std::max(safety->depth, maximumDepth.value_or(safety->depth));
+                if (const auto contour = safety->effectiveContour) {
+                    minimumContour = std::min(*contour, minimumContour.value_or(*contour));
+                    maximumContour = std::max(*contour, maximumContour.value_or(*contour));
+                } else {
+                    ++unavailable;
+                }
+            }
+            const auto range = [&](std::string_view name, double minimum, double maximum) {
+                label << " | " << name << ' ' << minimum;
+                if (maximum != minimum) label << "–" << maximum;
+                label << " m";
+            };
+            label << std::defaultfloat << std::setprecision(6);
+            if (minimumDepth) range("Effective safety depth", *minimumDepth, *maximumDepth);
+            if (minimumContour) range("Effective safety contour", *minimumContour, *maximumContour);
+            if (unavailable) label << " | Safety contour unavailable for " << unavailable << " ENC(s)";
         }
         if (!finished) {
             label << " | " << (progress.label.empty() ? "Preparing charts" : progress.label);
@@ -1894,6 +1949,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         if (const auto limited = std::max(chartMemory.limited, plan.resourceLimited.size()); limited != 0) {
             label << " | " << limited << " chart(s) limited by memory";
         }
+        if (gpuLimitedTiles) label << " | " << gpuLimitedTiles << " chart tiles unavailable in GPU memory";
         if (chartMemory.budget != 0 && (options.rendering.profile || chartMemory.bytes > chartMemory.budget)) {
             constexpr std::size_t mebibyte = 1024 * 1024;
             label << " | Chart memory " << chartMemory.bytes / mebibyte << '/' << chartMemory.budget / mebibyte << " MiB";
@@ -1914,6 +1970,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         if (renderer.draw(view)) {
             const bool cursorChanged = crosshair.presented(renderer, inspector);
             const auto report = renderer.visibilityReport();
+            const bool limitsChanged = gpuLimitedTiles != report.resourceLimitedTiles;
+            gpuLimitedTiles = report.resourceLimitedTiles;
             if (batchFrame && (!plan.resourceLimited.empty() || report.resourceLimitedTiles)) {
                 throw std::runtime_error("Degraded chart coverage under the configured memory budgets");
             }
@@ -1933,6 +1991,25 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                     std::clog << "  " << cell << ' '
                               << (reason == coverageLimits.end() ? "managed resource pressure" : reason->second) << '\n';
                 }
+                if (options.portrayal != Portrayal::noaa) {
+                    std::clog << "Safety portrayal generation " << safetyStatus.effective.revision;
+                    if (safetyStatus.state == chart::SafetyPreparationState::pending) {
+                        std::clog << " | pending generation " << requestedSafety.revision;
+                    }
+                    if (safetyStatus.state == chart::SafetyPreparationState::failed) {
+                        std::clog << " | failed generation " << requestedSafety.revision;
+                    }
+                    std::clog << " | last preparation " << safetyStatus.elapsed.count() << " ms\n";
+                    for (const auto& active : plan.charts) {
+                        const auto& safety = active.chart->safetyPortrayal;
+                        if (!safety) continue;
+                        std::clog << "  " << active.chart->id() << " safety depth " << safety->depth
+                                  << " m, requested contour " << safety->requestedContour << " m, selected contour ";
+                        if (safety->effectiveContour) std::clog << *safety->effectiveContour << " m\n";
+                        else std::clog << "unavailable\n";
+                    }
+                    for (const auto& [cell, reason] : safetyStatus.unavailable) std::clog << "  " << cell << ' ' << reason << '\n';
+                }
                 if (options.sources.resources) reportResources(*options.sources.resources, preparation);
                 for (const auto& finding : renderer.visibilityFindings()) {
                     std::clog << "  " << finding.cell << ' ';
@@ -1946,7 +2023,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                     std::clog << '\n';
                 }
             }
-            dirty = batchFrame || cursorChanged;
+            dirty = batchFrame || cursorChanged || limitsChanged;
             if (batchFrame && ++presented == targetFrames) {
                 if (capturing) {
                     auto snapshot = renderer.takeSnapshot();
