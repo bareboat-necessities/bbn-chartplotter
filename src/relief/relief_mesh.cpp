@@ -61,6 +61,7 @@ public:
     // Samples are on the tile's grid, row by row from the north-west corner.
     // withheld, if given, marks the positions of seabed samples left out.
     ReliefProvenance normalize(std::vector<float>& values, const VerticalDatum& datum, std::string source,
+                               std::span<const ReliefMaterial> materials, bool chartDepth,
                                std::vector<std::uint8_t>* withheld = nullptr) {
         ReliefProvenance record{std::move(source), datum.id};
         if (datum == frame_.datum) return record;
@@ -68,7 +69,11 @@ public:
         record.uncertainty = 0;
         for (std::size_t i = 0; i < values.size(); ++i) {
             if (!std::isfinite(values[i])) continue;
-            if (!std::isfinite(field.meters[i])) {
+            // An inland extension only supports land visualization, even
+            // when a regional elevation calls an ENC water cell dry.
+            const bool canContinue = !chartDepth && (materials[i] == ReliefMaterial::land ||
+                (materials[i] == ReliefMaterial::inferred && values[i] > 0));
+            if (!std::isfinite(field.meters[i]) || (field.continued[i] && !canContinue)) {
                 if (withheld && values[i] <= 0) (*withheld)[i] = 1;
                 values[i] = missing;
                 ++record.omitted;
@@ -499,7 +504,7 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
         // classification.
         {
             const relief_profile::Scope timer(relief_profile::Stage::meshDatum);
-            record = normalizer.normalize(elevations, source.datum, record.source,
+            record = normalizer.normalize(elevations, source.datum, record.source, material, encoded,
                                           landOnly ? nullptr : &withheldSeabed);
         }
         auto& target = encoded ? charted : landDem ? surveyedLand : landOnly ? land : regional;
@@ -722,7 +727,7 @@ std::vector<ReliefControl> normalizeControls(const ReliefFrame& frame, std::span
                                                                       control.position.x / metersPerDegree,
                                                                       mercatorLatitude(control.position.y))
                                             : std::nullopt;
-        if (!separation) {
+        if (!separation || separation->continued) {
             ++record.omitted;
             continue;
         }

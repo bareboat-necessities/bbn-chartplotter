@@ -59,6 +59,8 @@ enum class Counter : std::uint8_t {
     sourceScans,       // ENC relief sources visited while updating the viewport.
     viewportUpdates,
     vdatumRequests,    // Queries sent to NOAA VDatum.
+    vdatumDiskHits,    // Shared, compatible nodes read from the disk cache.
+    vdatumRequestsAvoided, // Another worker published an in-flight node.
     count
 };
 

@@ -6,6 +6,7 @@
 
 #include <compare>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
@@ -68,6 +69,7 @@ struct SeparationGrid {
     double west{}, south{}, east{}, north{};
     int columns{}, rows{};
     std::vector<Surface> surfaces;
+    std::string provenance{}; // Provider, model version and epoch.
 };
 
 // Regional grids that give the zero of each datum as a height in one pivot
@@ -91,14 +93,25 @@ public:
     // Whether some grid holds both datums and overlaps the geographic box.
     [[nodiscard]] bool relates(const VerticalDatum& from, const VerticalDatum& to, double west, double south,
                                double east, double north) const;
+    // True when one model can convert throughout the box, including its
+    // corners, without extrapolation or continuing a tidal surface.
+    [[nodiscard]] bool covers(const VerticalDatum& from, const VerticalDatum& to, double west, double south,
+                              double east, double north) const;
+    [[nodiscard]] VerticalDatumModel subset(double west, double south, double east, double north) const;
+    [[nodiscard]] VerticalDatumModel withFallback(const VerticalDatumModel& fallback) const;
     // Names every grid with a digest of its contents. Caches built with one
     // model are never reused with another.
     [[nodiscard]] const std::string& identity() const { return identity_; }
 
 private:
     struct Grid;
+    void identify();
     std::vector<std::shared_ptr<const Grid>> grids_;
     std::string identity_{"none"};
 };
+
+// A manifest declares the original provider, model release, datum IDs and
+// epoch of aligned WGS 84 GeoTIFF samples, expressed in metres positive up.
+std::shared_ptr<const VerticalDatumModel> loadLocalDatumGrids(const std::filesystem::path& manifest);
 
 } // namespace chart

@@ -19,12 +19,14 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <barrier>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -634,6 +636,67 @@ struct FakeVdatum {
     }
 };
 
+void testLocalDatumGrids(const std::filesystem::path& directory) {
+    std::filesystem::create_directories(directory);
+    auto* driver = GetGDALDriverManager()->GetDriverByName("GTiff");
+    require(driver, "GeoTIFF driver is required for local datum grids");
+    const auto rasterPath = directory / "zeros.tif";
+    {
+        const std::unique_ptr<GDALDataset, decltype(&GDALClose)> dataset(
+            driver->Create(rasterPath.c_str(), 3, 3, 1, GDT_Float32, nullptr), GDALClose);
+        OGRSpatialReference reference;
+        double transform[]{-74.5, 0.1, 0, 40.8, 0, -0.1};
+        require(dataset && reference.importFromEPSG(4326) == OGRERR_NONE &&
+                dataset->SetSpatialRef(&reference) == CE_None && dataset->SetGeoTransform(transform) == CE_None,
+                "Could not georeference the local zero surface");
+        std::array<float, 9> zeros;
+        zeros.fill(-1.25);
+        require(dataset->GetRasterBand(1)->RasterIO(GF_Write, 0, 0, 3, 3, zeros.data(), 3, 3,
+                                                    GDT_Float32, 0, 0) == CE_None,
+                "Could not write the local zero surface");
+    }
+    const auto manifest = directory / "grids.json";
+    {
+        std::ofstream output(manifest);
+        output << R"({"grids":[{"name":"fixture","provider":"test","version":"1","epoch":"2020.0",
+            "pivot":"NAVD88","units":"m","positive":"up","surfaces":[
+            {"datum":"S57:12","file":"zeros.tif","uncertainty_m":0.12}]}]})";
+    }
+    const auto model = chart::loadLocalDatumGrids(manifest);
+    const auto shift = model->separation(VerticalDatum::navd88(), mllw(), -74.35, 40.65);
+    require(shift && near(shift->meters, 1.25, 1e-6) && near(shift->uncertainty, 0.12, 1e-6),
+            "Local zero grids must preserve the direction and uncertainty of the transformation");
+    require(!model->separation(VerticalDatum::navd88(), mllw(), -74.1, 40.65) &&
+            !model->separation(VerticalDatum::navd88(), lowestAstronomicalTide(), -74.35, 40.65),
+            "Local grids must report missing regions and unsupported datums");
+}
+
+void testConcurrentVdatum(const std::filesystem::path& directory) {
+    FakeVdatum fake;
+    const auto shared = chart::vdatumLattice(13, -74.125, 40.5, -74.0625, 40.5625, true);
+    chart::VdatumSeparations first(directory, 3, fake.transport());
+    chart::VdatumSeparations second(directory, 3, fake.transport());
+    std::barrier start(3);
+    auto work = [&](chart::VdatumSeparations& cache) {
+        start.arrive_and_wait();
+        return cache.fetch(shared, {});
+    };
+    auto a = std::async(std::launch::async, work, std::ref(first));
+    auto b = std::async(std::launch::async, work, std::ref(second));
+    start.arrive_and_wait();
+    const auto model = a.get();
+    require(model.identity() == b.get().identity() && !fake.urls.empty() &&
+            fake.urls.size() == std::set(fake.urls.begin(), fake.urls.end()).size(),
+            "Concurrent jobs must publish and reuse only one answer per node");
+    FakeVdatum unused;
+    chart::VdatumSeparations offline(directory, 2, unused.transport());
+    const auto coarser = chart::vdatumLattice(12, -74.125, 40.5, -74.0625, 40.5625, true);
+    const auto warmed = offline.stored(coarser);
+    require(warmed && warmed->separation(VerticalDatum::egm2008(), mllw(), -74.09, 40.53) &&
+                unused.urls.empty(),
+            "Aligned transformation samples must reopen offline at a different zoom");
+}
+
 void testVdatumLattice() {
     const auto harbour = chart::vdatumLattice(14, -74.02, 40.55, -73.98, 40.62, true);
     require(harbour.step == 1 && harbour.west == -2369 && harbour.east == -2367 && harbour.south == 1297 &&
@@ -745,18 +808,13 @@ void testVdatumAnswers(const std::filesystem::path& directory) {
     }
     unused.urls.clear();
 
-    // A charted tile at zoom 1 spans a hemisphere. Its nodes, 8° apart over
-    // VDatum's regions, still relate ETOPO's EGM2008 to MLLW there.
+    // Coarse online samples cannot justify interpolation across an entire
+    // VDatum region. Keep ENC relief and avoid issuing speculative calls.
     FakeVdatum wide;
     chart::VdatumSeparations hemispheric(directory / "hemisphere", requests, wide.transport());
     const auto coarse = hemispheric.fetch(chart::vdatumLattice(1, -180, 0, 0, 85, true), {});
-    const auto sea = coarse.separation(VerticalDatum::egm2008(), mllw(), -72, 40);
-    require(sea && !sea->continued &&
-                near(sea->meters, FakeVdatum::egm2008Zero(-72) - FakeVdatum::mllwZero(-72, 40), 1e-4),
-            "A zoom-1 tile did not relate EGM2008 to MLLW over water");
-    const auto shore = coarse.separation(VerticalDatum::egm2008(), mllw(), -90, 36);
-    require(shore && shore->continued, "A zoom-1 tile did not carry MLLW over land");
-    require(wide.urls.size() <= 60, "A zoom-1 tile asked VDatum too often: " + std::to_string(wide.urls.size()));
+    require(!coarse.separation(VerticalDatum::egm2008(), mllw(), -72, 40) && wide.urls.empty(),
+            "A zoom-1 tile should omit incompatible elevation without authoritative regional grids");
 
     // EGM2008 corners just north of the contiguous box are still asked for.
     const auto north = reopened.fetch(chart::vdatumLattice(14, -68.05, 47.85, -68.0, 47.88, false), {});
@@ -1292,10 +1350,12 @@ int main() {
         auto temporary = (std::filesystem::temp_directory_path() / "chart-relief-datum-test-XXXXXX").string();
         if (!mkdtemp(temporary.data())) throw std::runtime_error("Cannot create the relief datum test cache");
         cache = temporary;
-        const std::array<std::pair<const char*, std::function<void()>>, 17> tests{{
+        const std::array<std::pair<const char*, std::function<void()>>, 19> tests{{
             {"identity and sign", testIdentityAndSign},
             {"separation grids", testGridModel},
+            {"offline local datum grids", [&] { testLocalDatumGrids(cache / "grids"); }},
             {"VDatum lattice", testVdatumLattice},
+            {"concurrent and multiresolution VDatum cache", [&] { testConcurrentVdatum(cache / "shared-vdatum"); }},
             {"VDatum answers, regions and records", [&] { testVdatumAnswers(cache / "vdatum"); }},
             {"constant separations", [&] { testConstantSeparations(cache); }},
             {"varying separation before fusion", [&] { testVaryingSeparationBeforeFusion(cache); }},
