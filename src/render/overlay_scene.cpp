@@ -286,7 +286,9 @@ std::string_view labelText(const OverlayGeometry& geometry) {
 
 std::size_t sourceBytes(const OverlayGeometry& geometry) {
     return std::visit([]<class T>(const T& item) -> std::size_t {
-        if constexpr (std::is_same_v<T, OverlayPolyline>) {
+        if constexpr (std::is_same_v<T, OverlayScreenPath>) {
+            return item.points.capacity() * sizeof(Point);
+        } else if constexpr (std::is_same_v<T, OverlayPolyline>) {
             return item.points.capacity() * sizeof(GeoPoint);
         } else if constexpr (std::is_same_v<T, OverlayPolygon>) {
             auto bytes = item.rings.capacity() * sizeof(std::vector<GeoPoint>);
@@ -365,11 +367,20 @@ std::optional<OverlayScene::Entry> OverlayScene::prepare(DynamicOverlay overlay,
         }
     }
     const auto text = labelText(item.geometry);
-    if (previous && text == labelText(previous->overlay.geometry)) {
+    const auto* annotation = std::get_if<OverlayAnnotation>(&item.geometry);
+    const auto* previousAnnotation = previous ? std::get_if<OverlayAnnotation>(&previous->overlay.geometry) : nullptr;
+    if (annotation) require(std::isfinite(annotation->maxWidthPixels) && annotation->maxWidthPixels >= 0);
+    if (previous && text == labelText(previous->overlay.geometry) &&
+        static_cast<bool>(annotation) == static_cast<bool>(previousAnnotation) &&
+        (!annotation || (annotation->maxWidthPixels == previousAnnotation->maxWidthPixels &&
+                         style.sizePixels == previous->overlay.style.sizePixels))) {
         entry.label = previous->label;
     } else if (!text.empty()) {
         auto label = std::make_shared<Label>();
-        label->runs = rasterizeEncLabel(text);
+        const auto width = annotation && annotation->maxWidthPixels > 0
+            ? static_cast<int>(std::clamp(annotation->maxWidthPixels * 11 / style.sizePixels, 16., 2048.))
+            : annotation ? 1024 : 150;
+        label->runs = rasterizeEncLabel(text, width);
         if (!reserve(label->charge, sizeof(Label) + label->runs.capacity() * sizeof(TextRun),
                      ResourceKind::overlayGeometry)) return std::nullopt;
         entry.label = std::move(label);
@@ -471,6 +482,18 @@ std::optional<OverlayScene::Entry> OverlayScene::prepare(DynamicOverlay overlay,
             prepared->anchor = addPoint(geometry.position);
         } else if constexpr (std::is_same_v<T, OverlayAnnotation>) {
             require(finite(geometry.position));
+        } else if constexpr (std::is_same_v<T, OverlayScreenPath>) {
+            require(geometry.points.size() >= (geometry.closed ? 3 : 2));
+            for (const auto point : geometry.points) require(finite(point));
+            if (!prepared->charge.tryGrow(geometry.points.size() * sizeof(Point), priority)) {
+                throw ResourcePressure("Screen overlay path");
+            }
+            if (geometry.closed) {
+                Polygon polygon;
+                polygon.paths.push_back(geometry.points);
+                if (hasFill) polygon.triangles = triangulate(polygon.paths);
+                addShape(std::move(polygon));
+            } else addShape(geometry.points);
         } else if constexpr (std::is_same_v<T, OverlayRaster>) {
             prepared->anchor = addPoint(geometry.corners.front());
             for (std::size_t i = 0; i < geometry.corners.size(); ++i) {
@@ -603,6 +626,7 @@ void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, Vi
                            const ElevationSampler& sampleElevation) {
     const auto& item = entry.overlay;
     const auto& geometry = *entry.geometry;
+    const bool screenPath = std::holds_alternative<OverlayScreenPath>(item.geometry);
     const auto anchor = geometry.bounds.valid() ? geometry.bounds.center() : view.center;
     const auto shift = nearestWorldCopy(anchor, view.center.x).x - anchor.x;
     // The previous presentation may still own this mesh for picking.
@@ -620,7 +644,7 @@ void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, Vi
         for (const auto& shape : geometry.shapes) {
             const auto centre = shape.bounds.center();
             paint.worldShift = nearestWorldCopy(centre, view.center.x).x - centre.x;
-            if (geometry.shapes.size() > 1 && item.policy.depth == OverlayDepth::seaLevel) {
+            if (!screenPath && geometry.shapes.size() > 1 && item.policy.depth == OverlayDepth::seaLevel) {
                 Bounds pixels;
                 for (const auto x : {shape.bounds.west, shape.bounds.east}) {
                     for (const auto y : {shape.bounds.south, shape.bounds.north}) {
@@ -634,16 +658,21 @@ void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, Vi
                 if constexpr (std::is_same_v<T, Point>) {
                     paint.dot(paint.projected(part));
                 } else if constexpr (std::is_same_v<T, std::vector<Point>>) {
-                    paint.strokeGeographic(part);
+                    if (screenPath) paint.stroke(part);
+                    else paint.strokeGeographic(part);
                 } else {
                     const auto ink = tint(item.style.fill, item.style.opacity);
                     if (ink >> 24U) {
                         for (const auto& triangle : part.triangles) {
-                            paint.triangle(paint.projected(triangle[0]), paint.projected(triangle[1]),
-                                           paint.projected(triangle[2]), ink);
+                            if (screenPath) paint.triangle(triangle[0], triangle[1], triangle[2], ink);
+                            else paint.triangle(paint.projected(triangle[0]), paint.projected(triangle[1]),
+                                                paint.projected(triangle[2]), ink);
                         }
                     }
-                    for (const auto& path : part.paths) paint.strokeGeographic(path, true);
+                    for (const auto& path : part.paths) {
+                        if (screenPath) paint.stroke(path, true);
+                        else paint.strokeGeographic(path, true);
+                    }
                 }
             }, shape.shape);
         }
@@ -657,7 +686,12 @@ void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, Vi
                 center.y += part.offsetPixels.y;
                 if (entry.label) paint.text(center, entry.label->runs);
             } else if constexpr (std::is_same_v<T, OverlayAnnotation>) {
-                if (entry.label) paint.text(part.position, entry.label->runs);
+                auto anchor = part.position;
+                if (entry.label && part.leftAligned && !entry.label->runs.empty()) {
+                    const auto left = std::ranges::min(entry.label->runs, {}, &TextRun::x).x;
+                    anchor.x -= left * item.style.sizePixels / 11;
+                }
+                if (entry.label) paint.text(anchor, entry.label->runs);
             } else if constexpr (std::is_same_v<T, OverlayRaster>) {
                 paint.raster(geometry.corners);
             }
@@ -711,7 +745,8 @@ void OverlayScene::project(const ChartCoordinates& coordinates, View view, Point
         auto& entry = **it;
         const auto& item = entry.overlay;
         const auto& policy = item.policy;
-        const bool geographic = !std::holds_alternative<OverlayAnnotation>(item.geometry);
+        const bool geographic = !std::holds_alternative<OverlayAnnotation>(item.geometry) &&
+                                !std::holds_alternative<OverlayScreenPath>(item.geometry);
         // A multipart highlight can use a different world copy for each
         // component. Only one shared translation is possible per draw.
         const bool canTranslate = geographic && policy.depth == OverlayDepth::seaLevel &&

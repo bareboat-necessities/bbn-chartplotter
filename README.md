@@ -41,6 +41,7 @@ To install the plotter and `chart-pdf` locally, run `cmake --install build --pre
 | Repeated tap/click or `Tab` | Cycle the objects selected at that point |
 | Hold a finger still or Shift + click | Inspect the terrain surface at a point |
 | `T` | Switch between chart-plane and terrain-surface picking |
+| `C` | Toggle the optional center-crosshair touch controls |
 | Two-finger pinch | Zoom around the center of the gesture |
 | Mouse wheel | Zoom around the pointer |
 | Right mouse drag or three-finger drag | Move horizontally to rotate and vertically to tilt. Drag up to increase tilt. |
@@ -56,6 +57,16 @@ To install the plotter and `chart-pdf` locally, run `cmake --install build --pre
 | `Esc` | Exit |
 
 Object inspection prints the selected ENC record, source edition and update, attributes, and associated records to the terminal. Soundings select the individual plotted observation. `--pick-tolerance` sets the tolerance in logical pixels. Terrain picking reports the supplemental elevation and its datum where relief is present. For analysis independent of the chart view, use `chart-query`.
+
+### Center-crosshair touch controls
+
+Start with `--touch-crosshair`, or press `C`, to keep a crosshair and circle at the center of the chart. Pan the chart until the object you want is under that target. The toolbar identifies the objects at the center; its large **Inspect** button opens their details, and **Next** cycles overlapping objects. Moving the chart updates the target without opening an inspection panel. These controls also work with a mouse.
+
+```sh
+chartplotter --cell US5BOSCD --touch-crosshair --no-relief
+```
+
+The center target uses the same presented-frame picking and logical-pixel tolerance as direct inspection, including rotated and tilted charts. Object details and referenced chart notes can be read on screen in this mode. Press `C` again to return to direct tap/click inspection.
 
 ## Choose charts and prepare the cache
 
@@ -115,6 +126,8 @@ Launch without `--area`, `--cell`, `--view`, or a local input to restore the las
 
 Use `--rotation DEGREES` for the initial clockwise chart angle and `--tilt DEGREES` for the initial tilt from overhead (0–80°).
 
+Use `--no-relief` to limit tilt to 0–60° and disable relief downloads and preparation. The limit applies to keyboard, mouse, and touch controls, the initial `--tilt`, and restored views. For example, `--no-relief --tilt 75` starts at 60°. The option can be combined with `--prepare-only`; combining it with `--prepare-relief` or `--relief-radius` reports an argument error.
+
 The world coastline appears immediately, including offline, and stays visible wherever chart coverage is missing. It uses generalized land polygons and major islands. Active ENCs draw their own coastline over the base layer within their coverage. The data is [Natural Earth 1:110m land, v5.1.2](https://github.com/nvkelso/natural-earth-vector/blob/v5.1.2/geojson/ne_110m_land.geojson), which Natural Earth releases into the [public domain](https://www.naturalearthdata.com/about/terms-of-use/).
 
 When the longest edge of the viewport spans at least half the projected world, the normal view shows the world coastline. ENC portrayal resumes at regional zooms. Use the layer inspection keys to inspect ENC layers at any zoom.
@@ -167,6 +180,20 @@ Coverage reports the finest applicable source first, while retaining potentially
 `FeatureStore::metadata()` reads the cell header and source fingerprint without decoding its records. `FeatureSearchResult::datasetVersion()` provides the same version identity for a search result. Pass that identity to `record()` for one typed record or `resolveLinks()` for its ordered outgoing associations, including spatial orientation and links whose target is missing or ambiguous. `subset()` starts with exact intersections with a WGS 84 extent and includes the linked records in the same cell. A displayed chart pins its dataset version for inspection across refreshes. `FeatureStore::Options::pageCacheKiB` sets the SQLite page cache target per connection.
 
 Version 1 databases keep their existing search results. To make a legacy cell available through `dataset()`, open or prepare its original ENC again with the same `--feature-db` path. The importer restores the complete model even when the source fingerprint and render cache already match.
+
+### Supporting ENC text notes
+
+Object inspection resolves `TXTDSC` and national-language `NTXTDS` references to the additional text files supplied with an ENC. It shows the referenced filename, availability, and decoded note. In center-crosshair mode, the details panel has **Back** and **More** buttons for reading longer notes. Missing files, ambiguous filename matches, unsupported references, and truncated text are reported explicitly.
+
+Notes are read from the exact source generation of the selected chart, including offline. NOAA exchange-set ZIPs retain the original files. When importing a loose `.000`, keep its supporting `.TXT` files beside it; those files are copied and fingerprinted with the cell and updates. Changing a local note creates a new source generation, and an existing selection retains its original note. UTF-8, BOM-marked UTF-16, and unmarked ISO-8859-1 text are decoded to UTF-8 plain text.
+
+Add `--text` to a geographic `chart-query` command to include the notes as JSON records alongside the usual object results. The cache defaults to the database's parent directory; use `--cache-dir` when the feature database is stored elsewhere.
+
+```sh
+chart-query boston.sqlite point -71.04 42.35 --text --cache-dir ~/.cache/chartplotter
+```
+
+The default read limit is eight references and 64 KiB of decoded text per object, with explicit truncation indicators. The reusable `readSupportingText()` API accepts tighter limits or up to 32 references and 1 MiB, and accounts for its working and retained memory through the resource manager. References are resolved within the source cell's directory; absolute paths, parent paths, links, and remote URLs are not followed.
 
 ## Shaded terrain and sea floor
 
