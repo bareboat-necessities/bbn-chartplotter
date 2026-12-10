@@ -47,7 +47,7 @@ constexpr std::uint32_t maxContourSegments = 250'000;
 constexpr std::uint32_t maxPolygonBytes = 8U << 20;
 constexpr float noData = -32768.0F;
 constexpr std::array cacheMagic{'E', 'N', 'C', 'R', 'E', 'L', '8', '\0'};
-constexpr auto cacheDirectoryName = "relief-enc-v7";
+constexpr auto cacheDirectoryName = "relief-enc-v8";
 constexpr std::size_t maxDatums = 64;
 
 class EncStaging {
@@ -942,7 +942,8 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     }
 
     const auto selector = std::string(cell) + "#" +
-        (source.archiveIndex ? std::to_string(*source.archiveIndex) : std::string{});
+        (source.archiveIndex ? std::to_string(*source.archiveIndex) : std::string{}) + "#" +
+        (source.expectedUpdate ? std::to_string(*source.expectedUpdate) : std::string{});
     const auto fingerprint = encSourcesFingerprint(files, stop, {}, cacheDirectory);
     if (!source.fingerprint.empty() && fingerprint != source.fingerprint) return std::nullopt;
     const auto cache = cacheDirectory / cacheDirectoryName;
@@ -963,7 +964,26 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     auto reading = std::make_optional<relief_profile::Scope>(relief_profile::Stage::encRead);
     const auto base = prepareSource(temporary.path(), cell, source, files, source.path.extension() == ".000", stop);
     if (base.empty() || stop.stop_requested()) return std::nullopt;
-    const auto dataset = openCell(base);
+    auto driverSource = base;
+    auto dataset = openCell(driverSource);
+    const auto hasExpectedUpdate = [&] {
+        if (!dataset || !source.expectedUpdate) return static_cast<bool>(dataset);
+        auto* header = dataset->GetLayerByName("DSID");
+        if (!header) return false;
+        header->ResetReading();
+        const Feature row(header->GetNextFeature(), &OGRFeature::DestroyFeature);
+        const auto update = row ? number(*row, "DSID_UPDN") : std::nullopt;
+        header->ResetReading();
+        return update && *update == *source.expectedUpdate;
+    };
+    if (!hasExpectedUpdate() && source.expectedUpdate) {
+        const auto driver = stageReissuedEncForDriver(base, temporary.path() / "driver", stop);
+        if (!driver.empty()) {
+            driverSource = driver;
+            dataset = openCell(driverSource);
+        }
+        if (!hasExpectedUpdate()) return std::nullopt;
+    }
     if (!dataset) return std::nullopt;
     EncReliefObservations observations;
     const auto info = cellInfo(*dataset, stop);
@@ -993,7 +1013,7 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
         const relief_profile::Scope depthGrid(relief_profile::Stage::encDepthGrid);
         std::optional<harbor::Mesh> mesh;
         try {
-            mesh.emplace(harbor::buildChartedWater(base, *step, stop));
+            mesh.emplace(harbor::buildChartedWater(driverSource, *step, stop));
         } catch (const std::runtime_error&) {
             // Some cells encode observations but no complete water areas.
             // Their exact ENC controls still complement regional relief.

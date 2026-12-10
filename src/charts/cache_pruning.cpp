@@ -3,8 +3,14 @@
 */
 
 #include "charts/cache_pruning.hpp"
+#include "charts/dataset_generation.hpp"
+#include "charts/inventory_store.hpp"
 #include "portrayal/portrayal.hpp"
 #include "util/cache_file.hpp"
+
+#ifdef BBN_HAS_FEATURE_DATABASE
+#include "charts/feature_store.hpp"
+#endif
 
 #include <fcntl.h>
 #include <sys/file.h>
@@ -128,9 +134,82 @@ public:
         }
     }
 
+    void generations(const fs::path& cacheDirectory) {
+        const auto directory = cacheDirectory / generationDirectory;
+        const auto inventoryPath = cacheDirectory / "chart-inventory.sqlite";
+        if (!fs::is_regular_file(inventoryPath)) return;
+        InventoryStore inventory(inventoryPath);
+        for (const auto& bundle : entries(directory)) {
+            const auto fingerprint = bundle.filename().string();
+            if (!datasetGenerationFingerprint(fingerprint)) continue;
+            const auto descriptor = ::open(datasetGenerationLock(bundle).c_str(),
+                                           O_CREAT | O_RDONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
+            if (descriptor < 0) continue;
+            try {
+                if (::flock(descriptor, LOCK_EX | LOCK_NB) == 0) {
+                    // With no staging or read lease, interrupted temporary
+                    // files can be removed even inside an active bundle.
+                    leftovers(bundle);
+                    const auto time = modified(bundle);
+                    if (time && now_ - *time > leftoverAge && !inventory.generationProtected(fingerprint) &&
+                        collectIndexedGenerations(inventoryPath, bundle, fingerprint)) {
+                        remove(bundle);
+                    }
+                }
+            } catch (...) {
+                ::close(descriptor);
+                throw;
+            }
+            ::close(descriptor);
+        }
+    }
+
     [[nodiscard]] const CachePruneResult& result() const { return result_; }
 
 private:
+    static bool collectIndexedGenerations(const fs::path& inventory, const fs::path& bundle,
+                                          const std::string& fingerprint) {
+        std::vector<fs::path> databases;
+        std::error_code error;
+        fs::directory_iterator item(bundle / "feature-stores", error);
+        if (error == std::errc::no_such_file_or_directory) return true;
+        if (error) return false;
+        for (const fs::directory_iterator end; !error && item != end; item.increment(error)) {
+            if (datasetGenerationFingerprint(item->path().filename().string())) databases.push_back(item->path());
+        }
+        if (error) return false;
+        if (databases.empty()) return true;
+#ifdef BBN_HAS_FEATURE_DATABASE
+        const auto descriptor = ::open((inventory.string() + ".read.lock").c_str(),
+                                       O_CREAT | O_RDONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (descriptor < 0) return false;
+        bool collected = false;
+        try {
+            if (::flock(descriptor, LOCK_EX | LOCK_NB) == 0) {
+                collected = true;
+                for (const auto& entry : databases) {
+                    const auto bytes = readWholeFile(entry, 16 * 1024);
+                    const auto database = fs::path(std::string(bytes.begin(), bytes.end()));
+                    if (!database.is_absolute() || !fs::is_regular_file(database)) {
+                        collected = false;
+                        continue;
+                    }
+                    if (!FeatureStore(database).collectRetired(fingerprint)) collected = false;
+                }
+            }
+        } catch (const std::exception&) {
+            // A busy/moved database can be collected on the next pass.
+            collected = false;
+        }
+        ::close(descriptor);
+        return collected;
+#else
+        static_cast<void>(inventory);
+        static_cast<void>(fingerprint);
+        return false;
+#endif
+    }
+
     static std::vector<fs::path> entries(const fs::path& directory) {
         std::vector<fs::path> result;
         std::error_code error;
@@ -293,6 +372,7 @@ CachePruneResult pruneCache(const fs::path& cacheDirectory, Clock::time_point no
     pruner.entriesOf(cacheDirectory / "fingerprints");
     pruner.entriesOf(cacheDirectory / "portrayal", versionedPortrayalFile);
     pruner.downloads(cacheDirectory / "noaa");
+    pruner.generations(cacheDirectory);
     return pruner.result();
 }
 

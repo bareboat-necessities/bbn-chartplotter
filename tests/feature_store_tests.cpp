@@ -3,12 +3,21 @@
 */
 
 #include "charts/feature_store.hpp"
+#include "charts/charts.hpp"
+#include "charts/dataset_generation.hpp"
+#include "charts/inventory_store.hpp"
 #include "enc/feature_model.hpp"
+#include "scheduler/worker_pool.hpp"
+#include "util/gdal_registration.hpp"
 
+#include <cpl_conv.h>
+#include <gdal_priv.h>
+#include <ogrsf_frmts.h>
 #include <ogr_geometry.h>
 #include <sqlite3.h>
 
 #include <algorithm>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -400,6 +409,245 @@ void run(const std::filesystem::path& path) {
             reopened.search({"East Anchorage", {}, {}}).empty(), "old feature index rows survived replacement");
 }
 
+void testManagedPublication(const std::filesystem::path& root) {
+    using namespace chart;
+    const auto authority = root / "chart-inventory.sqlite";
+    const auto index = root / "features.sqlite";
+    InventoryStore inventory(authority);
+    FeatureStore writer(index);
+    const FeatureStore beforeBind(index, FeatureStore::Mode::readOnly);
+    writer.bindInventory(authority);
+    const FeatureStore reader(index, FeatureStore::Mode::readOnly);
+    DatasetVersionRef first{"/test/chart.zip", "TEST.000", std::string(64, 'a')};
+    auto second = first;
+    second.fingerprint.assign(64, 'b');
+    auto third = first;
+    third.fingerprint.assign(64, 'c');
+    InventoryRevision revision;
+    revision.identity = "test";
+    revision.cell.source = first.source;
+    revision.cell.member = first.member;
+    revision.cell.cell = "TEST";
+    revision.status = InventoryStatus::prepared;
+    revision.generationManifest = "dataset-generations/test.manifest";
+    ChartDataset cell;
+    cell.metadata.cell = "TEST";
+    const OGRPoint position(0, 0);
+    cell.features.push_back(feature("mark", "Original seamark", &position));
+    const auto stage = [&](const DatasetVersionRef& version) {
+        writer.stage(version, cell);
+        revision.cell.fingerprint = version.fingerprint;
+    };
+
+    {
+        sqlite3* connection{};
+        const auto opened = sqlite3_open_v2(authority.c_str(), &connection, SQLITE_OPEN_READWRITE, nullptr);
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> inventoryWriter(connection, sqlite3_close);
+        require(opened == SQLITE_OK && sqlite3_exec(inventoryWriter.get(), "BEGIN IMMEDIATE", nullptr, nullptr,
+                                                   nullptr) == SQLITE_OK,
+                "could not reserve independent inventory writer");
+        stage(first);
+    }
+    require(reader.search({}).empty() && beforeBind.search({}).empty() &&
+            !beforeBind.feature(first.source, first.member, "mark") &&
+            !beforeBind.metadata(first.source, first.member),
+            "an unpublished dataset leaked into an existing feature connection");
+    require(beforeBind.metadata(first).has_value(), "a pinned prepublication read stopped seeing staged rows");
+    require(inventory.activateGeneration(revision, 0), "initial generation could not be activated");
+    const auto initial = inventory.active("installed", "test")->publication;
+    const auto installed = reader.search({});
+    const auto observed = beforeBind.search({});
+    require(installed.size() == 1 && installed.front().datasetVersion() == first &&
+            observed.size() == 1 && observed.front().datasetVersion() == first, "first generation did not activate");
+
+    cell.features.front() = feature("mark", "Replacement seamark", &position);
+    stage(second);
+    const FeatureStore restarted(index, FeatureStore::Mode::readOnly);
+    require(restarted.search({}).front().datasetVersion() == first, "reopening exposed interrupted publication");
+    require(!inventory.activateGeneration(revision, 0), "a superseded job activated a replacement");
+    std::stop_source stopped;
+    stopped.request_stop();
+    try {
+        static_cast<void>(inventory.activateGeneration(revision, initial, stopped.get_token()));
+    } catch (const std::runtime_error&) {
+    }
+    require(reader.search({}).front().datasetVersion() == first, "canceled activation hid the previous generation");
+    require(inventory.activateGeneration(revision, initial), "replacement generation did not activate");
+    require(reader.search({}).front().datasetVersion() == second, "replacement head and features diverged");
+    require(reader.record(first, {RecordKind::feature, "mark", "ACHARE"}).has_value(),
+            "activation invalidated a pinned feature");
+    writer.collectRetired(first.fingerprint);
+    require(reader.metadata(first).has_value(), "collector removed a retained rollback generation");
+
+    stage(third);
+    const auto replacement = inventory.active("installed", "test")->publication;
+    require(inventory.activateGeneration(revision, replacement), "third generation could not be activated");
+    writer.collectRetired(first.fingerprint);
+    require(!reader.metadata(first).has_value() && reader.metadata(second).has_value() &&
+            reader.search({}).front().datasetVersion() == third, "collector removed a live generation or kept retired rows");
+}
+
+void testManagedAdoption(const std::filesystem::path& root) {
+    using namespace chart;
+    const auto authority = root / "chart-inventory.sqlite";
+    const auto index = root / "features.sqlite";
+    InventoryStore inventory(authority);
+    FeatureStore writer(index);
+    const DatasetVersionRef legacy{"/fixture.000", "", std::string(64, 'a')};
+    const DatasetVersionRef unrelated{"/another.000", "", legacy.fingerprint};
+    ChartDataset cell;
+    cell.metadata.cell = "FIXTURE";
+    const OGRPoint position(0, 0);
+    cell.features.push_back(feature("mark", "Legacy seamark", &position));
+    writer.replace(legacy.source, legacy.member, legacy.fingerprint, cell);
+    writer.replace(unrelated.source, unrelated.member, unrelated.fingerprint, cell);
+    const FeatureStore reader(index, FeatureStore::Mode::readOnly);
+    writer.bindInventory(authority);
+    require(!writer.containsManaged(legacy), "a standalone version was already enrolled in collection");
+    writer.stage(legacy, cell);
+    require(writer.containsManaged(legacy) && reader.metadata(legacy.source, legacy.member).has_value(),
+            "adoption did not retain visible legacy rows");
+    require(!writer.collectRetired(legacy.fingerprint) && reader.metadata(legacy).has_value(),
+            "abandoned preparation collected a visible legacy fallback or allowed its ledger to be removed");
+    const DatasetVersionRef successor{legacy.source, legacy.member, std::string(64, 'b')};
+    writer.stage(successor, cell);
+    InventoryRevision revision;
+    revision.identity = cell.metadata.cell;
+    revision.cell.cell = cell.metadata.cell;
+    revision.cell.source = successor.source;
+    revision.cell.member = successor.member;
+    revision.cell.fingerprint = successor.fingerprint;
+    revision.status = InventoryStatus::prepared;
+    revision.generationManifest = "dataset-generations/successor.manifest";
+    require(inventory.activateGeneration(revision, 0), "successor generation could not be activated");
+    require(writer.collectRetired(legacy.fingerprint) && !reader.metadata(legacy).has_value() &&
+            reader.metadata(unrelated).has_value(),
+            "collection missed the adopted row or deleted an unrelated legacy row");
+}
+
+void writeArchiveCell(const std::filesystem::path& path, double longitude) {
+    auto* driver = GetGDALDriverManager()->GetDriverByName("S57");
+    require(driver, "S-57 fixture driver is unavailable");
+    const char* const options[]{"S57_CSCL=14000", nullptr};
+    const std::unique_ptr<GDALDataset, decltype(&GDALClose)> dataset(
+        driver->Create(path.c_str(), 0, 0, 0, GDT_Unknown, options), GDALClose);
+    require(dataset != nullptr, "could not create archive ENC fixture");
+    const auto write = [&](const char* layerName, std::initializer_list<std::pair<const char*, int>> fields,
+                           const OGRPoint* geometry = nullptr) {
+        auto* layer = dataset->GetLayerByName(layerName);
+        require(layer, "missing archive ENC fixture layer");
+        const std::unique_ptr<OGRFeature, decltype(&OGRFeature::DestroyFeature)> record(
+            OGRFeature::CreateFeature(layer->GetLayerDefn()), OGRFeature::DestroyFeature);
+        for (const auto& [field, value] : fields) record->SetField(field, value);
+        if (geometry) require(record->SetGeometry(geometry) == OGRERR_NONE, "could not set ENC point geometry");
+        else {
+            const auto list = [&](const char* name, int value) { record->SetField(name, 1, &value); };
+            list("NAME_RCNM", 110);
+            list("NAME_RCID", 1);
+            list("ORNT", 255);
+            list("USAG", 255);
+            list("MASK", 255);
+        }
+        require(layer->CreateFeature(record.get()) == OGRERR_NONE, "could not write archive ENC fixture record");
+    };
+    const OGRPoint position(longitude, 40.5);
+    write("IsolatedNode", {{"RCNM", 110}, {"RCID", 1}, {"RVER", 1}, {"RUIN", 1}}, &position);
+    write("BOYLAT", {{"RCID", 1}, {"PRIM", 1}, {"GRUP", 2}, {"OBJL", 17}, {"RVER", 1}, {"FIDN", 1},
+                     {"FIDS", 1}, {"AGEN", 540}, {"BOYSHP", 1}, {"CATLAM", 1}});
+}
+
+void testArchiveReconciliation(const std::filesystem::path& root) {
+    using namespace chart;
+    namespace fs = std::filesystem;
+    fs::create_directories(root);
+    registerGdalDrivers();
+    const auto dropped = root / "US5DROP0.000";
+    const auto kept = root / "US5KEEP0.000";
+    const auto broken = root / "US5FAIL0.000";
+    writeArchiveCell(dropped, -72);
+    writeArchiveCell(kept, -71);
+    std::ofstream(broken) << "Not an ENC";
+    const auto archive = fs::canonical(root) / "local.zip";
+    const auto replace = [&](std::initializer_list<fs::path> cells) {
+        const auto staged = root / "replacement.zip";
+        std::unique_ptr<void, decltype(&CPLCloseZip)> zip(CPLCreateZip(staged.c_str(), nullptr), CPLCloseZip);
+        require(zip != nullptr, "could not create archive fixture");
+        for (const auto& cell : cells) {
+            std::ifstream input(cell, std::ios::binary);
+            const std::string bytes(std::istreambuf_iterator<char>(input), {});
+            require(!bytes.empty() && CPLCreateFileInZip(zip.get(), cell.filename().c_str(), nullptr) == CE_None &&
+                    CPLWriteFileInZip(zip.get(), bytes.data(), static_cast<int>(bytes.size())) == CE_None &&
+                    CPLCloseFileInZip(zip.get()) == CE_None, "could not write archive fixture member");
+        }
+        require(CPLCloseZip(zip.release()) == CE_None, "could not close archive fixture");
+        fs::rename(staged, archive);
+    };
+    ChartSources sources;
+    sources.cacheDirectory = root / "cache";
+    sources.featureDatabase = sources.cacheDirectory / "features.sqlite";
+    sources.localInputs = {archive};
+    sources.offline = true;
+    replace({dropped, kept});
+
+    fs::create_directories(sources.cacheDirectory);
+    FeatureStore legacy(sources.featureDatabase);
+    const auto fingerprint = encSourcesFingerprint({archive}, {});
+    ChartDataset previous;
+    previous.metadata.cell = "US5DROP0";
+    const OGRPoint mark(-72, 40.5);
+    previous.features.push_back(feature("legacy", "Old standalone mark", &mark));
+    legacy.replace(archive.string(), dropped.filename().string(), fingerprint, previous);
+    legacy.replace(archive.string(), "LEGACY.000", std::string(64, 'a'), previous);
+    const FeatureStore reader(sources.featureDatabase, FeatureStore::Mode::readOnly);
+    WorkerPool pool(2);
+    ChartLoader loader(pool);
+    const auto import = [&](const std::function<void(Chart)>& receive, std::stop_token stop = {}) {
+        loader.stream(sources, receive, {}, stop);
+    };
+    std::shared_ptr<const DatasetGeneration> pinned;
+    import([&](Chart chart) {
+        require(chart.generation != nullptr, "archive member is missing its generation");
+        if (chart.generation->version().member == dropped.filename()) pinned = chart.generation;
+    });
+    require(pinned && reader.metadata(pinned->version()) && reader.metadata(archive.string(), dropped.filename().string()) &&
+            !reader.metadata(archive.string(), "LEGACY.000"), "first validated import did not install exactly the archive members");
+
+    replace({kept, broken});
+    bool rejected = false;
+    try {
+        import([](Chart) {});
+    } catch (const std::runtime_error&) {
+        rejected = true;
+    }
+    require(rejected && reader.metadata(archive.string(), dropped.filename().string()),
+            "an invalid replacement retired an installed member");
+
+    replace({kept});
+    std::stop_source cancel;
+    import([&](Chart) { cancel.request_stop(); }, cancel.get_token());
+    require(reader.metadata(archive.string(), dropped.filename().string()).has_value(),
+            "a canceled replacement retired an installed member");
+
+    rejected = false;
+    try {
+        import([&](Chart) { replace({dropped, kept}); });
+    } catch (const std::runtime_error&) {
+        rejected = true;
+    }
+    require(rejected && reader.metadata(archive.string(), dropped.filename().string()),
+            "a superseded archive import retired a member of its successor");
+
+    replace({kept});
+    import([](Chart) {});
+    require(!reader.metadata(archive.string(), dropped.filename().string()) &&
+            reader.metadata(archive.string(), kept.filename().string()) && reader.metadata(pinned->version()),
+            "a complete replacement did not retire its dropped member while preserving pinned reads");
+    const auto indexed = reader.search({});
+    require(!indexed.empty() && std::ranges::all_of(indexed, [&](const FeatureSearchResult& result) {
+        return result.datasetVersion().member == kept.filename();
+    }), "unversioned feature search kept retired or legacy archive rows");
+}
+
 } // namespace
 
 int main() {
@@ -413,6 +661,9 @@ int main() {
         testSemanticReads(root / "semantic.sqlite");
         testExactSpatialGeometry(root / "exact.sqlite");
         testLegacyDatabase(root / "legacy.sqlite");
+        testManagedPublication(root / "generation-test");
+        testArchiveReconciliation(root / "archive-reconciliation");
+        testManagedAdoption(root / "adoption-test");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         code = 1;

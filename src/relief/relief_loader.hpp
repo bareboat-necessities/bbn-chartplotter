@@ -106,6 +106,7 @@ struct EncReliefCell {
     EncSource source;
     std::uint32_t compilationScale{};
     std::uint32_t usageBand{};
+    std::shared_ptr<const DatasetGeneration> generation{};
 };
 
 // ENC sources relief may use, kept apart from the 2D charts. Deactivating a

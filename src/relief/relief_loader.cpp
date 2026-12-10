@@ -3,6 +3,7 @@
 */
 
 #include "relief/relief_loader.hpp"
+#include "charts/dataset_generation.hpp"
 #include "charts/charts.hpp"
 #include "core/navigation.hpp"
 #include "downloader/downloads.hpp"
@@ -1452,10 +1453,14 @@ private:
 
 bool EncReliefSources::add(const Chart& chart) {
     if (chart.encSource.path.empty()) return false;
-    EncReliefCell cell{chart.name, chart.bounds, chart.encSource, chart.compilationScale, chart.usageBand};
+    EncReliefCell cell{chart.name, chart.bounds, chart.encSource, chart.compilationScale, chart.usageBand,
+                       chart.generation};
     const auto key = [](const EncReliefCell& entry) {
-        return std::tuple{std::string_view(entry.name), std::string_view(entry.source.path.native()),
-                          entry.source.archiveIndex.value_or(std::numeric_limits<std::size_t>::max())};
+        const auto origin = entry.generation ? std::string_view(entry.generation->version().source) :
+                                               std::string_view(entry.source.path.native());
+        const auto member = entry.generation ? std::string_view(entry.generation->version().member) : std::string_view{};
+        const auto index = entry.generation ? std::nullopt : entry.source.archiveIndex;
+        return std::tuple{std::string_view(entry.name), origin, member, index};
     };
     const auto position = std::ranges::lower_bound(cells_, key(cell), {}, key);
     if (position != cells_.end() && key(*position) == key(cell)) {
