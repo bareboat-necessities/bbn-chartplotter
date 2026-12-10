@@ -4,16 +4,6 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-  pull_request:
-    paths:
-      - .github/workflows/native-portrayal-comparison.yml
-      - CMakeLists.txt
-      - README.md
-      - cmake/**
-      - shaders/**
-      - src/**
-      - tools/compare_native_portrayal.py
-      - tools/render_relief_views.py
 
 permissions:
   contents: read
