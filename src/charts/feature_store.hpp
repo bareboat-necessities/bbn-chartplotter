@@ -21,6 +21,7 @@
 namespace chart {
 
 class ResourceManager;
+class ResourceReservation;
 
 struct FeatureQueryExtent {
     double west;
@@ -83,6 +84,33 @@ struct ChartRecordKey {
 };
 
 enum class LinkResolution { resolved, missing, ambiguous };
+
+// A record loaded without its unbounded outgoing association list.
+struct InspectionRecord {
+    ChartFeature feature;
+    std::string name;
+    bool attributesOmitted{};
+    bool geometryOmitted{};
+};
+
+struct InspectionLink {
+    FeatureLink link;
+    LinkResolution resolution{LinkResolution::missing};
+    std::optional<std::size_t> targetOrdinal;
+    std::optional<InspectionRecord> target;
+};
+
+enum class InspectionLinkFilter { all, metadata };
+
+struct StoredInspection {
+    std::optional<StoredDatasetMetadata> dataset;
+    std::optional<InspectionRecord> record;
+    std::vector<InspectionLink> links;
+    std::optional<std::size_t> nextLink;
+    std::size_t bytesUsed{};
+    bool datasetAttributesOmitted{};
+    bool limited{};
+};
 
 struct ResolvedFeatureLink {
     FeatureLink link;
@@ -176,6 +204,10 @@ public:
                                                            std::size_t reservedCacheKiB = 0) const;
     [[nodiscard]] std::optional<ChartFeature> record(const DatasetVersionRef& version,
                                                      const ChartRecordKey& key) const;
+    // Read one linked metadata record without its outgoing association list.
+    // Preflight the decoded payload and geometry against a bounded workspace.
+    [[nodiscard]] std::optional<ChartFeature> metadataRecord(const DatasetVersionRef& version,
+        const ChartRecordKey& key, ResourceReservation& workspace, std::stop_token stop = {}) const;
     // Zero-based normalized record order within this immutable source version.
     [[nodiscard]] std::optional<ChartFeature> recordAtOrdinal(const DatasetVersionRef& version,
                                                               std::size_t ordinal) const;
@@ -183,11 +215,27 @@ public:
                                                                                const ChartRecordKey& key) const;
     [[nodiscard]] std::optional<std::vector<ResolvedFeatureLink>> resolveLinks(const DatasetVersionRef& version,
                                                                               std::size_t ordinal) const;
+    // Read the origin, or one keyset page of outgoing links, within an exact
+    // generation. The caller reserves byteBudget through the resource manager
+    // and keeps the generation leased. Omitted payloads are reported explicitly.
+    [[nodiscard]] std::optional<StoredInspection> inspect(const DatasetVersionRef& version,
+        std::size_t ordinal, std::optional<std::size_t> firstLink, std::size_t byteBudget,
+        std::stop_token stop = {}, InspectionLinkFilter filter = InspectionLinkFilter::all,
+        bool includeGeometry = true) const;
     // Intersect actual WGS 84 feature geometry after the R*Tree extent filter.
     // The limit applies to the direct matches. Include their transitive links
     // within this dataset, preserving source order and unresolved links.
     [[nodiscard]] std::optional<ChartDataset> subset(const DatasetVersionRef& version, FeatureQueryExtent extent,
                                                      std::size_t limit = 50, std::stop_token stop = {}) const;
+    // Stream the direct intersections of one immutable generation in source order.
+    // Empty types selects every feature class. It matches either normalized or
+    // source classes. Records and their outgoing link identifiers are borrowed
+    // during the visitor call. Hold the generation lease and do not reenter
+    // this connection during the scan. Returns false when no complete model
+    // exists or an indexed candidate has unreadable geometry.
+    bool visitVersionSpatialRecords(const DatasetVersionRef& version, FeatureQueryExtent extent,
+        std::span<const std::string_view> types,
+        const std::function<void(std::size_t, const ChartFeature&)>& visitor, std::stop_token stop = {}) const;
     // Sorts by distance to chart geometry in a local azimuthal equidistant
     // projection. The radius is nautical miles and input is WGS 84 degrees.
     [[nodiscard]] std::vector<NearbyFeature> nearby(double lon, double lat, double radiusNm,

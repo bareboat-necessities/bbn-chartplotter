@@ -39,4 +39,22 @@ std::string attributeText(const AttributeValue& value) {
     }, value);
 }
 
+bool isInlandEnc(const DatasetMetadata& metadata) {
+    if (metadata.standard != EncStandard::s57) return false;
+    const auto* product = featureAttribute(metadata.sourceAttributes, "DSID_PRSP");
+    if (!product) return false;
+    if (const auto* code = std::get_if<std::int64_t>(product)) return *code == 10;
+    if (const auto* code = std::get_if<std::string>(product)) return *code == "10";
+    return false;
+}
+
+std::string_view inlandEncProfileVersion(const DatasetMetadata& metadata) {
+    if (!isInlandEnc(metadata)) return {};
+    const auto* version = featureAttribute(metadata.sourceAttributes, "DSID_PRED");
+    if (version) {
+        if (const auto* text = std::get_if<std::string>(version)) return *text;
+    }
+    return {};
+}
+
 } // namespace chart

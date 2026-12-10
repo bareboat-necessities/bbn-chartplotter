@@ -23,16 +23,19 @@ constexpr std::uint64_t maxCatalogBytes = 128ULL << 20;
 fs::path downloadNoaaCell(std::string_view cell, const fs::path& dir, bool refresh, std::stop_token stop,
                           const fs::path& current) {
     const auto id = normalizeNoaaCell(cell);
-    const auto directory = dir.empty() ? fs::path(".") : dir;
-    const auto zip = directory / (id + ".zip");
-    if (!refresh && fs::is_regular_file(fs::symlink_status(zip))) {
-        return zip;
-    }
-    fs::create_directories(directory);
     const auto url = "https://www.charts.noaa.gov/ENCs/" + id + ".zip";
-    // A cancelled transfer leaves its bytes and their server version here, so
-    // the next attempt asks only for the rest. Callers hold the cell's lock.
-    const auto part = directory / (id + ".zip.part");
+    const auto zip = dir / (id + ".zip");
+    if (!refresh && fs::is_regular_file(fs::symlink_status(zip))) return zip;
+    return downloadChartPackage(url, zip, maxEncArchiveBytes, [&](const fs::path& path) {
+        validateNoaaCellArchive(path, id, stop);
+    }, stop, refresh ? current : fs::path{});
+}
+
+fs::path downloadChartPackage(std::string_view url, const fs::path& destination, std::uint64_t limit,
+                              const PackageValidator& validate, std::stop_token stop, const fs::path& current) {
+    if (!destination.parent_path().empty()) fs::create_directories(destination.parent_path());
+    auto part = destination;
+    part += ".part";
     const auto partVersion = httpValidatorFile(part);
     const auto discardPart = [&] {
         std::error_code ignored;
@@ -40,8 +43,7 @@ fs::path downloadNoaaCell(std::string_view cell, const fs::path& dir, bool refre
         fs::remove(partVersion, ignored);
     };
     HttpFetchOptions options;
-    // A refresh downloads the archive only if NOAA has changed it.
-    const bool conditional = refresh && !current.empty() && fs::is_regular_file(current);
+    const bool conditional = !current.empty() && fs::is_regular_file(current);
     if (conditional) options.unless = readHttpValidator(httpValidatorFile(current));
     std::error_code error;
     const auto stored = fs::file_size(part, error);
@@ -56,7 +58,7 @@ fs::path downloadNoaaCell(std::string_view cell, const fs::path& dir, bool refre
     HttpFetchResult result;
     const auto fetch = [&] {
         try {
-            fetchHttps(url, part, maxEncArchiveBytes, stop, options, result);
+            fetchHttps(std::string(url), part, limit, stop, options, result);
         } catch (...) {
             // Keep what arrived of a full or continued body for a later attempt.
             if ((result.status == 200 || result.status == 206) && !result.validator.empty()) {
@@ -82,10 +84,10 @@ fs::path downloadNoaaCell(std::string_view cell, const fs::path& dir, bool refre
     if (result.status == 304) {
         if (options.resumeFrom == 0) discardPart();
         if (conditional) return current;
-        throw std::runtime_error("NOAA answered an unconditional download as unchanged: " + url);
+        throw std::runtime_error("Server answered an unconditional download as unchanged: " + std::string(url));
     }
     try {
-        validateNoaaCellArchive(part, id, stop);
+        validate(part);
     } catch (...) {
         if (stop.stop_requested()) throw;
         discardPart();
@@ -94,15 +96,15 @@ fs::path downloadNoaaCell(std::string_view cell, const fs::path& dir, bool refre
         options.resumeFrom = 0;
         options.ifRange.clear();
         fetch();
-        validateNoaaCellArchive(part, id, stop);
+        validate(part);
     }
-    fs::rename(part, zip);
-    writeHttpValidator(httpValidatorFile(zip), result.validator);
+    fs::rename(part, destination);
+    writeHttpValidator(httpValidatorFile(destination), result.validator);
     fs::remove(partVersion, error);
-    return zip;
+    return destination;
 }
 
-void commitNoaaCell(const fs::path& staged, const fs::path& saved) {
+void commitChartDownload(const fs::path& staged, const fs::path& saved) {
     if (staged == saved) return;
     fs::rename(staged, saved);
     std::error_code error;
@@ -113,7 +115,7 @@ void commitNoaaCell(const fs::path& staged, const fs::path& saved) {
     }
 }
 
-void discardNoaaCell(const fs::path& staged) noexcept {
+void discardChartDownload(const fs::path& staged) noexcept {
     std::error_code ignored;
     fs::remove(staged, ignored);
     try {
@@ -124,6 +126,12 @@ void discardNoaaCell(const fs::path& staged) noexcept {
 }
 
 bool downloadNoaaCatalogXml(const fs::path& destination, std::stop_token stop, const fs::path& current) {
+    return downloadChartCatalogue("https://www.charts.noaa.gov/ENCs/ENCProdCat_19115.xml",
+                                  destination, maxCatalogBytes, stop, current);
+}
+
+bool downloadChartCatalogue(std::string_view url, const fs::path& destination, std::uint64_t limit,
+                            std::stop_token stop, const fs::path& current) {
     HttpFetchOptions options;
     if (!current.empty() && fs::is_regular_file(current)) options.unless = readHttpValidator(httpValidatorFile(current));
     // Receive into a separate file, so an unchanged catalog leaves destination as it was.
@@ -132,8 +140,7 @@ bool downloadNoaaCatalogXml(const fs::path& destination, std::stop_token stop, c
     std::error_code error;
     HttpFetchResult result;
     try {
-        fetchHttps("https://www.charts.noaa.gov/ENCs/ENCProdCat_19115.xml", incoming, maxCatalogBytes, stop, options,
-                  result);
+        fetchHttps(std::string(url), incoming, limit, stop, options, result);
     } catch (...) {
         fs::remove(incoming, error);
         throw;

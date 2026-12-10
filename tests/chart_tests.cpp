@@ -16,6 +16,7 @@
 #include "noaa/noaa_catalog.hpp"
 #include "noaa/noaa_raster.hpp"
 #include "portrayal/portrayal.hpp"
+#include "portrayal/portrayal_bundle.hpp"
 
 #include <array>
 #include <chrono>
@@ -343,6 +344,11 @@ void testNoaaSession(const fs::path& root) {
     expect(!chart::readNoaaSession(root), "Accepted a malformed NOAA session");
     std::ofstream(root / "last-noaa-view") << "NOAA-INTERACTIVE-VIEW-1\n-7900000 5200000 3 1\nUS5BOSCD\n";
     expect(!chart::readNoaaSession(root), "Accepted an unsupported NOAA session format");
+
+    chart::writeNoaaSession(root, {source.view, {}});
+    const auto inland = chart::readNoaaSession(root);
+    expect(inland && inland->cells.empty() && inland->view.metersPerPixel == source.view.metersPerPixel,
+           "An inland view without NOAA chart IDs could not be restored");
 }
 
 void flipCacheByte(const fs::path& path, std::streamoff offset, std::ios::seekdir base = std::ios::beg) {
@@ -1127,6 +1133,39 @@ void testHardlinkedQuota(const fs::path& root) {
            "Unlinking an alias must not report the remaining file's bytes as freed");
 }
 
+void testInlandNoticeMarks() {
+    auto catalogue = std::make_shared<chart::PreparedCatalogue>();
+    catalogue->rules.emplace("S100Scripting", R"(
+        function CreateScaledDecimal(value, scale)
+            return { value = value, scale = scale }
+        end
+        return {}
+    )");
+    catalogue->rules.emplace("SNDFRM04", "return {}");
+    chart::PortrayalAtlas atlas;
+    atlas.prepared = catalogue;
+    atlas.symbols.emplace("NOTMRK01", chart::AtlasSymbol{14, 14, 7, 7, 0.1F, 0, 0.2F, 1});
+    atlas.symbols.emplace("NOTMRK02", chart::AtlasSymbol{14, 14, 7, 7, 0.3F, 0, 0.4F, 1});
+    atlas.symbols.emplace("NOTMRK03", chart::AtlasSymbol{14, 14, 7, 7, 0.5F, 0, 0.6F, 1});
+
+    chart::EncScene scene;
+    for (unsigned function = 1; function <= 6; ++function) {
+        scene.points.push_back({0, 0, "NOTMRK", {{"fnctnm", std::to_string(function)}, {"SCAMIN", "22000"}}});
+        scene.points.back().source_record = function;
+    }
+    std::vector<chart::SymbolInstance> symbols;
+    const auto stats = chart::portray(scene, atlas, symbols, {}, false, true);
+    expect(stats.mapped_points == 5 && stats.unsupported_points == 1 && stats.rule_errors == 0 &&
+           symbols.size() == 5, "Known Inland notice functions must render without maritime rules");
+    for (const auto& symbol : symbols) {
+        const auto expected = symbol.source_record == 1 ? 0.1F : (symbol.source_record <= 3 ? 0.3F : 0.5F);
+        expect(symbol.u0 == expected && symbol.max_scale == 22'000 &&
+               symbol.layout_kind == chart::LayoutKind::aid,
+               "Notice glyphs must keep their encoded scale and identify their source record");
+    }
+    expect(symbols.back().source_record == 1, "Co-located prohibitions must paint above other notices");
+}
+
 int main(int argc, char** argv) {
     if (argc != 1) {
         if (argc != 4 || std::string_view(argv[1]) != "--benchmark-mesh") {
@@ -1148,6 +1187,7 @@ int main(int argc, char** argv) {
     int result = 0;
     try {
         testChartDisplay();
+        testInlandNoticeMarks();
         testNavigation();
         testReliefDisabled();
         testOrientation();

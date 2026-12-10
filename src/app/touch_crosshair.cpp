@@ -114,6 +114,8 @@ void TouchCrosshair::setViewport(Point size) {
     if (size_ == size) return;
     size_ = size;
     havePresented_ = false;
+    controlsReady_ = false;
+    pointer_.cancelActivation();
     pending_ = enabled_;
     redraw_ = true;
 }
@@ -134,6 +136,9 @@ void TouchCrosshair::invalidate(Renderer& renderer, SelectionInspector& inspecto
 }
 
 void TouchCrosshair::activate(CrosshairButton button, Renderer& renderer, SelectionInspector& inspector) {
+    // A successful batch admission does not guarantee that the later CPU
+    // rasterization and GPU upload of each label succeeded.
+    if (!controlsReady_) return;
     if (button == CrosshairButton::inspect || button == CrosshairButton::next) {
         if (!havePresented_) {
             deferred_ = button;
@@ -159,7 +164,10 @@ void TouchCrosshair::activate(CrosshairButton button, Renderer& renderer, Select
     case CrosshairButton::previousPage:
         if (page_) --page_;
         break;
-    case CrosshairButton::nextPage: ++page_; break;
+    case CrosshairButton::nextPage:
+        if (page_ + 1 < pages_) ++page_;
+        else inspector.moreAssociations();
+        break;
     case CrosshairButton::close: detailsOpen_ = false; break;
     case CrosshairButton::none: break;
     }
@@ -180,6 +188,7 @@ bool TouchCrosshair::handle(const SDL_Event& event, Renderer& renderer, Selectio
         deferred_ = CrosshairButton::none;
         inspector.clear(renderer);
         havePresented_ = false;
+        controlsReady_ = false;
         pending_ = enabled_;
         readyAt_ = {};
         redraw_ = true;
@@ -194,14 +203,18 @@ bool TouchCrosshair::handle(const SDL_Event& event, Renderer& renderer, Selectio
             return true;
         }
         if (detailsOpen_ && (key == SDLK_ESCAPE || key == SDLK_PAGEUP || key == SDLK_PAGEDOWN)) {
-            activate(key == SDLK_ESCAPE ? CrosshairButton::close :
-                     key == SDLK_PAGEUP ? CrosshairButton::previousPage : CrosshairButton::nextPage,
-                     renderer, inspector);
+            // A held key that began while labels were unavailable must not
+            // become a delayed action when memory becomes available again.
+            if (!event.key.repeat) {
+                activate(key == SDLK_ESCAPE ? CrosshairButton::close :
+                         key == SDLK_PAGEUP ? CrosshairButton::previousPage : CrosshairButton::nextPage,
+                         renderer, inspector);
+            }
             return true;
         }
     }
     const CrosshairLayout layout(size_);
-    const auto pointer = pointer_.handle(event, layout, detailsOpen_);
+    const auto pointer = pointer_.handle(event, layout, detailsOpen_, controlsReady_);
     if (pointer.consumed) {
         if (pointer.activated != CrosshairButton::none) activate(pointer.activated, renderer, inspector);
         return true;
@@ -224,14 +237,16 @@ void CrosshairPointer::reset() {
     pressed_ = CrosshairButton::none;
 }
 
-CrosshairPointerResult CrosshairPointer::handle(const SDL_Event& event, const CrosshairLayout& layout, bool detailsOpen) {
+CrosshairPointerResult CrosshairPointer::handle(const SDL_Event& event, const CrosshairLayout& layout,
+                                               bool detailsOpen, bool controlsReady) {
+    if (!controlsReady) cancelActivation();
     if (event.type == SDL_MOUSEBUTTONDOWN && event.button.which != SDL_TOUCH_MOUSEID &&
         event.button.button == SDL_BUTTON_LEFT && fingers_.empty()) {
         const Point position{static_cast<double>(event.button.x), static_cast<double>(event.button.y)};
         if (!layout.blocks(position, detailsOpen)) return {};
         mouse_ = true;
         down_ = position;
-        pressed_ = layout.hit(position, detailsOpen);
+        pressed_ = controlsReady ? layout.hit(position, detailsOpen) : CrosshairButton::none;
         return {true};
     }
     if (mouse_) {
@@ -273,7 +288,7 @@ CrosshairPointerResult CrosshairPointer::handle(const SDL_Event& event, const Cr
         if (event.type == SDL_FINGERDOWN && layout.blocks(position, detailsOpen)) {
             fingers_.push_back(id);
             down_ = position;
-            pressed_ = layout.hit(position, detailsOpen);
+            pressed_ = controlsReady ? layout.hit(position, detailsOpen) : CrosshairButton::none;
             return {true};
         }
     }
@@ -281,13 +296,28 @@ CrosshairPointerResult CrosshairPointer::handle(const SDL_Event& event, const Cr
 }
 
 bool TouchCrosshair::presented(Renderer& renderer, SelectionInspector& inspector) {
+    if (!enabled_) return false;
+    const auto unavailable = renderer.unavailableOverlays();
+    const bool ready = !overlays_.empty() && std::ranges::none_of(overlays_, [&](OverlayId id) {
+        return std::ranges::find(unavailable, id) != unavailable.end();
+    });
+    const bool readinessChanged = ready != controlsReady_;
+    controlsReady_ = ready;
+    if (!ready) {
+        // Keep the scene's dirty masks and input captures for recovery. Only
+        // cancel their actions; releases still belong to this UI, not the map.
+        havePresented_ = false;
+        pointer_.cancelActivation();
+        deferred_ = CrosshairButton::none;
+        return readinessChanged;
+    }
     havePresented_ = true;
-    if (enabled_ && deferred_ != CrosshairButton::none) {
+    if (deferred_ != CrosshairButton::none) {
         const auto action = std::exchange(deferred_, CrosshairButton::none);
         activate(action, renderer, inspector);
         return true;
     }
-    if (!enabled_ || !pending_ || std::chrono::steady_clock::now() < readyAt_) return false;
+    if (!pending_ || std::chrono::steady_clock::now() < readyAt_) return readinessChanged;
     pending_ = false;
     if (inspector.track(renderer, CrosshairLayout(size_).center) && detailsOpen_) {
         detailsOpen_ = false;
@@ -301,6 +331,9 @@ bool TouchCrosshair::presented(Renderer& renderer, SelectionInspector& inspector
 void TouchCrosshair::draw(Renderer& renderer, const SelectionInspector& inspector) {
     if (!redraw_) return;
     redraw_ = false;
+    // Changed controls are enabled only after all of this batch's overlays
+    // have appeared in a successful presentation.
+    controlsReady_ = false;
     OverlayBatch batch;
     auto previous = std::move(overlays_);
     overlays_.clear();
@@ -361,6 +394,7 @@ void TouchCrosshair::draw(Renderer& renderer, const SelectionInspector& inspecto
         const auto content = inspector.details().empty() ? std::string_view{inspector.label()} : std::string_view{inspector.details()};
         const auto page = crosshairTextPage(content, layout.columns, layout.rows, page_);
         page_ = page.page;
+        pages_ = page.pages;
         text({layout.panel.west + 12, layout.panel.south + 10},
              "Details " + std::to_string(page.page + 1) + '/' + std::to_string(page.pages), true, 14,
              layout.panel.east - layout.panel.west - 24);
@@ -369,7 +403,7 @@ void TouchCrosshair::draw(Renderer& renderer, const SelectionInspector& inspecto
                  layout.panel.east - layout.panel.west - 24);
         }
         button(layout.previousPage, "Back", page.page > 0);
-        button(layout.nextPage, "More", page.page + 1 < page.pages);
+        button(layout.nextPage, "More", page.page + 1 < page.pages || inspector.hasMoreAssociations());
         button(layout.close, "Close");
     }
     for (const auto id : previous) {
@@ -380,6 +414,8 @@ void TouchCrosshair::draw(Renderer& renderer, const SelectionInspector& inspecto
         renderer.applyOverlayBatch({{}, std::move(overlays_)});
         overlays_.clear();
         pointer_.reset();
+        deferred_ = CrosshairButton::none;
+        havePresented_ = false;
         enabled_ = pending_ = detailsOpen_ = false;
         std::cerr << "Center cursor UI unavailable under memory pressure; using direct pointer controls\n";
     }

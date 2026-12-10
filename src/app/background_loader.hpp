@@ -6,6 +6,7 @@
 
 #include "charts/chart_plan.hpp"
 #include "charts/charts.hpp"
+#include "charts/safety_preparation.hpp"
 #include "scheduler/scheduler.hpp"
 
 #include <chrono>
@@ -39,6 +40,7 @@ struct LoadUpdate {
     std::vector<std::pair<std::string, std::uint64_t>> resourceLimitedCells;
     std::map<std::string, std::string, std::less<>> resourceLimits;
     std::optional<ChartMemoryStatus> memory;
+    std::optional<SafetyPreparationStatus> safety;
     std::optional<LoadProgress> progress;
     std::optional<Bounds> inventoryBounds;
     std::map<std::string, RefreshStatus, std::less<>> refresh;
@@ -57,7 +59,7 @@ public:
     void cancel() { worker_.request_stop(); }
 
     void requestViewport(NoaaViewport viewport);
-    void requestSafety(std::optional<double> depth, std::optional<double> contour, std::uint64_t revision);
+    void requestSafety(SafetyConfiguration configuration, NoaaViewport viewport);
     void protectDisplayedCharts(std::span<const ActiveChart> charts);
     std::optional<LoadUpdate> take();
     // Visible while a view is settling or its charts load, background while
@@ -67,8 +69,6 @@ private:
     struct ViewRequest {
         NoaaViewport viewport;
         std::chrono::steady_clock::time_point requested;
-        std::uint64_t portrayalRevision{};
-
         bool operator==(const ViewRequest&) const = default;
     };
 
@@ -103,11 +103,7 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable_any changed_;
     std::optional<ViewRequest> viewport_;
-    struct SafetyRequest {
-        std::optional<double> depth;
-        std::optional<double> contour;
-        std::uint64_t revision{};
-    } safety_;
+    SafetyConfiguration safety_;
     bool viewportPending_{};
     Activity activity_{Activity::visible};
     std::stop_source viewportStop_;

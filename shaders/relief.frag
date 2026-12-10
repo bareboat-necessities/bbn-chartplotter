@@ -4,6 +4,7 @@ layout(location = 0) in vec3 reliefNormal;
 layout(location = 1) in float elevation;
 layout(location = 2) flat in uint shoreline;
 layout(location = 3) flat in uint material;
+layout(location = 4) in float classificationElevation;
 layout(location = 0) out vec4 color;
 
 layout(constant_id = 0) const bool srgbTarget = false;
@@ -28,7 +29,7 @@ void main() {
     }
     float depth = sqrt(clamp(-elevation / 40.0, 0.0, 1.0));
     vec3 seabed = mix(vec3(0.38, 0.58, 0.51), vec3(0.23, 0.36, 0.46), depth);
-    bool land = material == landMaterial || (material == inferredMaterial && elevation > 0.0);
+    bool land = material == landMaterial || (material == inferredMaterial && classificationElevation > 0.0);
     vec3 albedo = land ? landAlbedo : seabed;
     float direct = max(0.0, dot(normalize(reliefNormal), sunDirection));
     vec3 shaded = clamp(albedo * (0.14 + 1.45 * direct), 0.0, 1.0);

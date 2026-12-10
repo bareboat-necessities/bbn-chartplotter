@@ -42,7 +42,8 @@ constexpr std::size_t pixel_limit = atlas_width * atlas_height_limit * 4U;
 constexpr std::size_t archive_limit = 4U * 1024U * 1024U;
 constexpr std::size_t sha256_bytes = 32;
 constexpr std::size_t official_symbol_count = 725;
-constexpr std::size_t atlas_entry_count = official_symbol_count + 2U + chart1_glyph_count;
+constexpr std::size_t supplemental_symbol_count = 5;
+constexpr std::size_t atlas_entry_count = official_symbol_count + supplemental_symbol_count + chart1_glyph_count;
 constexpr std::string_view bundle_name = "Signed101_PC_2.1.0.zip";
 constexpr std::string_view inner_archive = "S-101/CATALOGUES/101_PC_2.1.0.zip";
 constexpr std::string_view catalogue_prefix = "S-101_Portrayal-Catalogue-2.1.0/PortrayalCatalog/";
@@ -322,6 +323,19 @@ CatalogueSymbols read_symbols(std::span<const std::uint8_t> archive, ChartPalett
     };
     symbols.svg.emplace("NEWOBJ01", new_object_svg(R"(width="6mm" height="6mm")"));
     symbols.svg.emplace("NEWOBJ01L", new_object_svg(R"(width="1.6mm" height="1.6mm")"));
+    // The Inland ECDIS 2.4 overview marks identify the sign's function.
+    // The chart record retains the specific notice and its orientation.
+    constexpr std::string_view notice_frame =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="3.5mm" height="3.5mm" viewBox="-7.5 -7.5 15 15">
+        <rect x="-6.5" y="-6.5" width="13" height="13" class="fCHBLK"/>)svg";
+    const auto notice = [&](std::string_view name, std::string_view board, std::string_view sign = {}) {
+        symbols.svg.emplace(name, std::string(notice_frame) + std::string(board) + std::string(sign) + "</svg>");
+    };
+    constexpr std::string_view red_board =
+        R"svg(<rect x="-5.5" y="-5.5" width="11" height="11" class="fCHRED"/>)svg";
+    notice("NOTMRK01", red_board, R"svg(<path class="fCHWHT" d="M-3.5,2.5 2.5,-3.5 H3.5 V-2.5 L-2.5,3.5 H-3.5Z"/>)svg");
+    notice("NOTMRK02", red_board, R"svg(<rect x="-3.5" y="-3.5" width="7" height="7" class="fCHWHT"/>)svg");
+    notice("NOTMRK03", R"svg(<rect x="-5.5" y="-5.5" width="11" height="11" class="fRESBL"/>)svg");
     return symbols;
 }
 

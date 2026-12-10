@@ -7,6 +7,7 @@
 #include "relief/relief_mesh.hpp"
 
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -18,6 +19,7 @@ class GDALDataset;
 namespace chart {
 
 class ResourceManager;
+class DatasetGeneration;
 
 // The vertical datums of one ENC cell's depths and drying heights.
 struct EncReliefDatums {
@@ -28,10 +30,22 @@ struct EncReliefDatums {
     std::vector<VerticalDatum> soundings;
     // The charted depth raster's datum: unknown when the cell mixes datums.
     VerticalDatum depthRaster;
+    // One reference for each independently masked normalized depth surface.
+    // The array order is its file number in the prepared partition.
+    std::vector<VerticalDatum> depthSurfaces;
     std::string edition;      // DSID_EDTN.DSID_UPDN and the update date.
     std::uint32_t areas{};    // M_SDAT areas read.
 
     bool operator==(const EncReliefDatums&) const = default;
+};
+
+struct ReliefDatumRegionStorage {
+    // Polygon including holes, in the same Web Mercator copy as the controls.
+    std::vector<unsigned char> wkb;
+    // Empty when this portion's sounding datum is unknown or conflicting.
+    VerticalDatum datum;
+    // Ordinal of its source metadata record, when attribution is unique.
+    std::uint64_t sourceOrdinal{std::numeric_limits<std::uint64_t>::max()};
 };
 
 // In the same local copy of Web Mercator as the relief rasters.
@@ -45,6 +59,7 @@ struct EncReliefObservations {
     std::vector<unsigned char> landWkb;
     // DEPARE and DRGARE polygons define charted water, including drying areas.
     std::vector<unsigned char> waterWkb;
+    std::vector<ReliefDatumRegionStorage> datumRegions;
 };
 
 class EncReliefData {
@@ -65,6 +80,8 @@ public:
     // Names this prepared snapshot of the cell, so relief meshes built from
     // it can be cached. Empty when the data has no stable source.
     std::string cacheKey{};
+    // Held through mesh preparation and the lifetime of cached inputs.
+    std::shared_ptr<const DatasetGeneration> generation{};
 
 private:
     struct Source;
@@ -73,6 +90,12 @@ private:
 
 // The charted terrain rasters supply interpolated detail. Observations and
 // contour segments also remain available at their original chart positions.
+std::optional<EncReliefData> prepareEncRelief(const std::filesystem::path& cacheDirectory,
+    std::string_view cell, std::shared_ptr<const DatasetGeneration> generation, Bounds partition,
+    std::stop_token stop = {}, std::shared_ptr<ResourceManager> resources = {});
+
+// Compatibility for builds with the feature database disabled and callers
+// that explicitly provide an unmanaged source.
 std::optional<EncReliefData> prepareEncRelief(const std::filesystem::path& cacheDirectory,
                                               std::string_view cell, const EncSource& source,
                                               std::stop_token stop = {},

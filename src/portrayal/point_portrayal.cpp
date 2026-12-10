@@ -856,6 +856,16 @@ void push_feature(lua_State* state, const EncPoint& point, const char* rule, std
         }
         lua_setfield(state, feature, "orientation");
     }
+    if (point.acronym == "DISMAR") {
+        // Inland distance marks carry the chainage in wtwdis. A legacy S-57
+        // dictionary may omit its unit, so display the source number alone.
+        if (const auto distance = number<double>(get(point, "wtwdis")); distance && std::isfinite(*distance)) {
+            lua_createtable(state, 0, 1);
+            lua_pushnumber(state, *distance);
+            lua_setfield(state, -2, "waterwayDistance");
+            lua_setfield(state, feature, "measuredDistanceValue");
+        }
+    }
     const auto name = get(point, "OBJNAM");
     if (!name.empty()) {
         lua_getfield(state, feature, "featureName");
@@ -1685,7 +1695,7 @@ struct SymbolOutput {
         instance.layout_kind = kind;
     }
 
-    void prepare_view_labels(float compilation_scale) {
+    void prepare_view_labels(float compilation_scale, bool inland) {
         for (const auto& label : labels) {
             const auto group = ++next_group;
             const auto kind = layout_kind(label.order);
@@ -1696,7 +1706,11 @@ struct SymbolOutput {
                 symbol.layout_kind = kind;
                 symbol.layout_rank = label.rank;
                 symbol.layout_movable = label.movable;
-                symbol.max_scale = stricter_scale_limit(symbol.max_scale, limit);
+                // Inland compilation scales describe the surveyed detail.
+                // Explicit visibility on inland labels controls display.
+                if (!inland || symbol.max_scale <= 0) {
+                    symbol.max_scale = stricter_scale_limit(symbol.max_scale, limit);
+                }
             }
         }
     }
@@ -2262,7 +2276,8 @@ bool label(SymbolOutput& output, const EncPoint& point, const Chart1PointInstruc
     return drawn;
 }
 
-void chart1_symbols(SymbolOutput& output, Rules& rules, const EncPoint& point, float max_scale, bool chart1) {
+void chart1_symbols(SymbolOutput& output, Rules& rules, const EncPoint& point, float max_scale, bool chart1,
+                    bool inland) {
     const auto first = output.layers[text_layer].size();
     bool drawn = false;
     bool drawn_symbol = false;
@@ -2303,9 +2318,11 @@ void chart1_symbols(SymbolOutput& output, Rules& rules, const EncPoint& point, f
     // One source feature can supply a stack of labels such as a bridge's open
     // and closed clearances. Keep these rows together during decluttering.
     const bool feature_name = !chart1 && !get(point, "ENC_PLACE_NAME").empty();
-    const auto order = chart1 ? LabelOrder::demonstration :
-        feature_name ? feature_name_order(get(point, "ENC_PLACE_CLASS")) : LabelOrder::other;
-    output.label_footprint(text_layer, first, order, 0.0F, feature_name);
+    const auto feature_class = get(point, "ENC_PLACE_CLASS");
+    const bool bridge_clearance = !chart1 && inland && !feature_name && feature_class == "BRIDGE";
+    const auto order = chart1 ? LabelOrder::demonstration : feature_name ? feature_name_order(feature_class) :
+        bridge_clearance ? LabelOrder::navigation : LabelOrder::other;
+    output.label_footprint(text_layer, first, order, 0.0F, feature_name || bridge_clearance);
     output.stats.mapped_points += drawn ? 1U : 0U;
 }
 
@@ -2637,7 +2654,29 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
         const auto named_point = names.find(&point);
         if (point.acronym == "NEWOBJ") {
             if (named_point != names.end() && !named_point->second.visible) continue;
-            chart1_symbols(output, rules, point, max_scale, chart1);
+            chart1_symbols(output, rules, point, max_scale, chart1, scene.inland);
+            continue;
+        }
+        if (point.acronym == "NOTMRK") {
+            // Paint prohibitions above other co-located notices.
+            constexpr std::pair<std::string_view, int> notices[]{
+                {"NOTMRK01", 12},                         // Prohibition
+                {"NOTMRK02", 11}, {"NOTMRK02", 11},       // Regulation and restriction
+                {"NOTMRK03", 10}, {"NOTMRK03", 10},       // Recommendation and information
+            };
+            const auto function = number<unsigned>(get(point, "fnctnm")).value_or(0);
+            if (function < 1 || function > std::size(notices)) {
+                ++output.stats.unsupported_points;
+                continue;
+            }
+            const auto [symbol, priority] = notices[function - 1];
+            if (output.emit(symbol, point.x, point.y, {.priority = priority, .max_scale = max_scale,
+                            .world_units_per_pixel = point.world_units_per_pixel})) {
+                if (point.world_units_per_pixel <= 0) {
+                    output.mark(static_cast<std::size_t>(priority), ++output.next_group, LayoutKind::aid);
+                }
+                ++output.stats.mapped_points;
+            }
             continue;
         }
         if (point.acronym == "T_HMON") {
@@ -2745,8 +2784,9 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
             command.vertical_justification = placement.text_vertical;
             command.text_body_mm = placement.font_mm;
             command.magenta = placement.magenta_text;
+            const bool inland_chainage = scene.inland && point.acronym == "DISMAR";
             const auto order = feature_name ? feature_name_order(point.acronym) :
-                               light ? LabelOrder::navigation : LabelOrder::other;
+                               light || inland_chainage ? LabelOrder::navigation : LabelOrder::other;
             const bool drawn = label(output, point, command, feature_name ? max_scale : placement.max_scale);
             if (feature_name) {
                 name_drawn |= drawn;
@@ -2756,7 +2796,8 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
             const auto obstacles = light_description ? LightLabelObstacles{geometry.geographic_ray_end(),
                                                                             directional_flare}
                                                      : LightLabelObstacles{};
-            const bool movable = feature_name || light_description || (chart1 && point.acronym == "DISMAR");
+            const bool movable = feature_name || light_description || inland_chainage ||
+                                 (chart1 && point.acronym == "DISMAR");
             output.label_footprint(text_layer, first, order, -static_cast<float>(priority), movable, obstacles);
             if (location && light_description && drawn) {
                 ++location->descriptions;
@@ -2855,7 +2896,7 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
             std::fill(start + label.first, start + label.last, id);
         }
     } else if (runtimeLayers && !chart1) {
-        output.prepare_view_labels(scene.compilation_scale);
+        output.prepare_view_labels(scene.compilation_scale, scene.inland);
     } else {
         layout_labels(output, scene.compilation_scale, chart1);
     }

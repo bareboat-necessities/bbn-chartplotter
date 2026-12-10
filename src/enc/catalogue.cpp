@@ -3,6 +3,7 @@
 */
 
 #include "enc/catalogue.hpp"
+#include "enc/feature_model.hpp"
 #include "downloader/downloads.hpp"
 #include "enc/catalogue_mark_spool.hpp"
 #include "enc/coverage_spool.hpp"
@@ -585,6 +586,7 @@ Chart CatalogueCompiler::compile(const std::filesystem::path& base, const Portra
         static_cast<double>(scene.compilation_scale), 1.0, 1'000'000'000.0));
     result.atlas = atlas();
     result.rejected = scene.rejected;
+    result.safetyPortrayal = layout.safety;
     Tiles tiles(result, *layout.origin, stop);
     Coverage().paint(std::move(layout), tiles, impl_->engine.colors.color("NODTA"), stop);
     impl_->geometry(tiles, scene.triangles);
@@ -638,6 +640,7 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
         .beginLines = [&] {
             marks.forEachBatch(compilationScale, [&](EncScene& batch) {
                 checkStop(stop);
+                batch.inland = isInlandEnc(records.metadata);
                 if (!settings.chart_one) addFogLabels(batch);
                 auto anchors = reliefAnchors(batch);
                 std::vector<SymbolInstance> symbols;
@@ -686,6 +689,7 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
     const auto scene = read_enc_streamed(base, &layout, &patterns, settings, records, stagingDirectory, consumer, stop);
     if (!tiles) throw std::runtime_error("The catalogue compiler did not establish an ENC projection");
     result.rejected = scene.rejected;
+    result.safetyPortrayal = layout.safety;
     const auto tint = impl_->engine.colors.color("NODTA");
     coverage.replay(tiles->coverageBlockSize(), [&](auto context, const auto* shape) {
         Coverage::triangulate(context, shape, *tiles, tint);

@@ -1,0 +1,156 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "downloader/chart_provider.hpp"
+#include "charts/charts.hpp"
+#include "charts/inventory_store.hpp"
+#include "downloader/downloads.hpp"
+#include "downloader/enc_archive.hpp"
+#include "downloader/elwis_catalog.hpp"
+#include "downloader/usace_catalog.hpp"
+#include "scheduler/resource_manager.hpp"
+#include "util/cache_file.hpp"
+#include "util/cache_lock.hpp"
+
+#include <stdexcept>
+
+namespace chart {
+namespace {
+
+namespace fs = std::filesystem;
+
+constexpr ProviderDescriptor noaa{ChartProvider::noaa, "noaa", "marine-s57", "NOAA ENC", "NOAA",
+    "https://nauticalcharts.noaa.gov/charts/noaa-enc.html", "", ProductProfile::marineS57,
+    DeliveryProtection::none, 128ULL << 20, maxEncArchiveBytes, 4, nullptr};
+constexpr ProviderDescriptor usace{ChartProvider::usace, "usace", "ienc-2.4", "USACE Inland ENC", "USACE",
+    "https://ienccloud.us/ienc_s57.html",
+    usaceCatalogueUrl, ProductProfile::inlandEnc24, DeliveryProtection::none, maxUsaceCatalogueBytes, 128ULL << 20, 2, readUsaceCatalogue};
+
+constexpr ProviderDescriptor elwis{ChartProvider::elwis, "elwis", "ienc-2.4", "ELWIS Inland ENC",
+    elwisProducer, elwisTermsUrl, elwisCatalogueUrl, ProductProfile::inlandEnc24, DeliveryProtection::none,
+    elwisCatalogueBytes, 128ULL << 20, 2, readElwisCatalogue};
+
+bool safeIdentifier(std::string_view value) {
+    return !value.empty() && value.size() < 128 && value.find_first_not_of(
+        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-") == std::string_view::npos;
+}
+
+std::shared_ptr<const ProviderCatalogue> readCatalogue(const ProviderDescriptor& provider, const fs::path& path,
+                                                       std::stop_token stop) {
+    auto result = std::make_shared<ProviderCatalogue>();
+    for (auto& cell : provider.readCatalogue(path, stop)) {
+        if (stop.stop_requested()) throw std::runtime_error("Chart catalogue read canceled");
+        if (cell.provider != provider.provider || !safeIdentifier(cell.cell) || !safeIdentifier(cell.packageId)) {
+            throw std::runtime_error("Invalid cell or package identity in " + std::string(provider.title));
+        }
+        auto id = cell.id();
+        if (!result->emplace(std::move(id), std::move(cell)).second) {
+            throw std::runtime_error("Duplicate chart identity in " + std::string(provider.title));
+        }
+    }
+    if (result->empty()) throw std::runtime_error("Empty " + std::string(provider.title) + " catalogue");
+    return result;
+}
+
+void publishCatalogue(const ProviderDescriptor& provider, const fs::path& path, const fs::path& cache,
+                      const ProviderCatalogue& catalogue, std::stop_token stop) {
+    std::vector<InventoryRevision> revisions;
+    revisions.reserve(catalogue.size());
+    for (const auto& [id, cell] : catalogue) {
+        if (stop.stop_requested()) throw std::runtime_error("Chart catalogue publication canceled");
+        InventoryRevision revision;
+        revision.identity = id;
+        revision.cell = cell.inventoryCell(cache);
+        revision.cell.fingerprint = encSourcesFingerprint({}, stop, id + '\n' + cell.packageVersion);
+        revision.producer = cell.producer;
+        revision.issueDate = cell.issueDate;
+        revision.providerFingerprint = cell.packageVersion;
+        revision.standard = provider.product;
+        revision.sourceBytes = cell.packageBytes;
+        revisions.push_back(std::move(revision));
+    }
+    InventoryStore inventory(cache / "chart-inventory.sqlite");
+    inventory.replaceCatalogue(std::string(provider.id) + " provider catalogue",
+                               encSourcesFingerprint({path}, stop, provider.product), revisions, stop, true);
+}
+
+} // namespace
+
+const ProviderDescriptor& chartProvider(ChartProvider provider) {
+    switch (provider) {
+    case ChartProvider::noaa: return noaa;
+    case ChartProvider::usace: return usace;
+    case ChartProvider::elwis: return elwis;
+    default: throw std::invalid_argument("Unsupported chart provider");
+    }
+}
+
+std::string ProviderCell::id() const {
+    return std::string(chartProvider(provider).id) + ':' + cell;
+}
+
+ChartInventoryCell ProviderCell::inventoryCell(const fs::path& cache) const {
+    ChartInventoryCell result;
+    result.provider = provider;
+    result.source = providerPackagePath(cache, *this);
+    result.cell = cell;
+    result.edition = edition;
+    result.update = update;
+    result.usageBand = compilationScale ? chartBandForScale(compilationScale) : 6;
+    result.compilationScale = compilationScale;
+    result.coverage = coverage;
+    return result;
+}
+
+fs::path providerPackagePath(const fs::path& cache, const ProviderCell& cell) {
+    if (!safeIdentifier(cell.packageId)) throw std::invalid_argument("Invalid chart package ID");
+    return cache / "providers" / chartProvider(cell.provider).id / "packages" / (cell.packageId + ".zip");
+}
+
+fs::path providerCataloguePath(const fs::path& cache, ChartProvider provider) {
+    return cache / "providers" / chartProvider(provider).id / "catalog-v1.xml";
+}
+
+std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(ChartProvider provider, const fs::path& cache,
+        RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources) {
+    const auto& descriptor = chartProvider(provider);
+    if (!descriptor.readCatalogue) throw std::invalid_argument("Provider has no shared catalogue adapter");
+    const auto path = providerCataloguePath(cache, provider);
+    if (offline && !fs::is_regular_file(path)) return std::make_shared<const ProviderCatalogue>();
+    fs::create_directories(path.parent_path());
+    const CacheLock lock(path.string() + ".lock", stop);
+    std::optional<ResourceReservation> memory;
+    if (resources) {
+        memory = resources->reserve(ResourceKind::download, descriptor.catalogLimit * 2, stop,
+                                    Priority::visibleChart, std::chrono::milliseconds(350));
+        if (!memory) throw ResourcePressure("Chart catalogue memory limit");
+    }
+    const bool cached = fs::is_regular_file(path);
+    auto status = readRefreshStatus(path);
+    const bool retry = status.failure.empty() || refreshNow() - status.lastAttempt >= policy.retryAfter;
+    if (!offline && retry && (!cached || status.due(policy, refreshNow()))) {
+        StagedFile stage(path);
+        try {
+            if (downloadChartCatalogue(descriptor.catalogUrl, stage.path(), descriptor.catalogLimit, stop, path)) {
+                const auto catalogue = readCatalogue(descriptor, stage.path(), stop);
+                publishCatalogue(descriptor, stage.path(), cache, *catalogue, stop);
+                commitChartDownload(stage.path(), path);
+                noteRefresh(path);
+                return catalogue;
+            }
+            noteRefresh(path);
+        } catch (const std::exception& failure) {
+            discardChartDownload(stage.path());
+            if (stop.stop_requested()) throw;
+            noteRefresh(path, failure.what());
+            if (!cached) throw;
+        }
+    }
+    if (!cached) throw std::runtime_error(std::string(descriptor.title) + " catalogue unavailable: " + status.failure);
+    const auto catalogue = readCatalogue(descriptor, path, stop);
+    if (!offline) publishCatalogue(descriptor, path, cache, *catalogue, stop);
+    return catalogue;
+}
+
+} // namespace chart

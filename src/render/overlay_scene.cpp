@@ -304,6 +304,10 @@ std::size_t sourceBytes(const OverlayGeometry& geometry) {
             auto bytes = item.rings.capacity() * sizeof(std::vector<GeoPoint>);
             for (const auto& ring : item.rings) bytes += ring.capacity() * sizeof(GeoPoint);
             return bytes;
+        } else if constexpr (std::is_same_v<T, OverlayPaths>) {
+            auto bytes = item.paths.capacity() * sizeof(std::vector<GeoPoint>);
+            for (const auto& path : item.paths) bytes += path.capacity() * sizeof(GeoPoint);
+            return bytes;
         } else if constexpr (std::is_same_v<T, OverlayHighlight>) {
             return item.geographicWkb.capacity();
         } else if constexpr (std::is_same_v<T, OverlayText> || std::is_same_v<T, OverlayAnnotation>) {
@@ -505,6 +509,12 @@ std::optional<OverlayScene::Entry> OverlayScene::prepare(DynamicOverlay overlay,
             prepared->anchor = addPoint(geometry.corners.front());
             for (std::size_t i = 0; i < geometry.corners.size(); ++i) {
                 prepared->corners[i] = addPoint(geometry.corners[i], prepared->anchor.x);
+            }
+        } else if constexpr (std::is_same_v<T, OverlayPaths>) {
+            for (const auto& path : geometry.paths) {
+                require(!path.empty());
+                if (path.size() == 1) addShape(addPoint(path.front()));
+                else addShape(compilePath(path));
             }
         } else if constexpr (std::is_same_v<T, OverlayHighlight>) {
             OGRGeometry* geometryRaw{};

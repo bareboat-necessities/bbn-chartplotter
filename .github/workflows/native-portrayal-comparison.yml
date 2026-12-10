@@ -17,6 +17,8 @@ jobs:
     runs-on: ubuntu-latest
     container: debian:trixie
     timeout-minutes: 45
+    outputs:
+      inland_ready: ${{ steps.inland.outcome == 'success' }}
     defaults:
       run:
         shell: bash
@@ -72,6 +74,39 @@ jobs:
         run: |
           printf '%s\n\n' '### Native ENC comparison' >> "$GITHUB_STEP_SUMMARY"
           printf '[Three matched NOAA comparisons, four IHO Chart 1 snapshots, and source manifest](%s)\n' \
+            "$REVIEW_URL" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Capture matched USACE and ELWIS views
+        id: inland
+        continue-on-error: true
+        env:
+          SDL_VIDEODRIVER: x11
+          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json
+          VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
+          VK_LAYER_ENABLES: VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/chartplotter-xdg"
+          cache="$RUNNER_TEMP/chartplotter-cache"
+          xvfb-run -a -s '-screen 0 1400x1000x24 -noreset' python3 tools/compare_inland_portrayal.py \
+            build/chartplotter "$RUNNER_TEMP/inland-comparisons" --cache-dir "$cache" \
+            --catalogue "$cache/portrayal/Signed101_PC_2.1.0.zip"
+
+      - name: Upload inland chart comparisons and source manifest
+        id: inland-review
+        if: always() && steps.inland.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: inland-enc-comparisons
+          path: ${{ runner.temp }}/inland-comparisons/
+          compression-level: 0
+          if-no-files-found: warn
+
+      - name: Link the inland comparison artifact
+        if: steps.inland.outcome == 'success'
+        env:
+          REVIEW_URL: ${{ steps.inland-review.outputs.artifact-url }}
+        run: |
+          printf '\n[Four matched USACE and ELWIS views and source manifest](%s)\n' \
             "$REVIEW_URL" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Restore elevation rasters from earlier runs
@@ -143,6 +178,12 @@ jobs:
           name: relief-views
           path: relief-views
 
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        if: needs.compare.outputs.inland_ready == 'true'
+        with:
+          name: inland-enc-comparisons
+          path: inland-comparisons
+
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           path: previews
@@ -171,13 +212,22 @@ jobs:
           done
           install -m 0644 relief-views/relief/manifest.json previews/relief/manifest.json
           git -C previews add -- relief/manifest.json
+          if [ -d inland-comparisons ]; then
+            for area in usace/allegheny-harmar usace/monongahela-braddock elwis/lahn-lahnstein elwis/peene-anklam; do
+              image="$area-comparison.png"
+              install -D -m 0644 "inland-comparisons/$image" "previews/inland/$image"
+              git -C previews add -- "inland/$image"
+            done
+            install -m 0644 inland-comparisons/manifest.json previews/inland/manifest.json
+            git -C previews add -- inland/manifest.json
+          fi
           if git -C previews diff --cached --quiet; then
             exit 0
           fi
 
           git -C previews -c user.name='github-actions[bot]' \
             -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit -m "Refresh NOAA chart comparisons and relief views for $GITHUB_SHA"
+            commit -m "Refresh chart comparisons and relief views for $GITHUB_SHA"
 
           latest=$(git -C previews ls-remote --exit-code origin refs/heads/main)
           if [[ "${latest%%[[:space:]]*}" != "$GITHUB_SHA" ]]; then

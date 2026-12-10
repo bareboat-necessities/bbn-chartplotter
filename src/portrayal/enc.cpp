@@ -3,6 +3,7 @@
 */
 
 #include "portrayal/enc.hpp"
+#include "charts/chart_viewport.hpp"
 #include "enc/feature_model_gdal.hpp"
 #include "portrayal/chart1_instructions.hpp"
 #include "portrayal/chart1_patterns.hpp"
@@ -55,6 +56,7 @@ constexpr Color general = rgba(0, 0, 0);
 
 constexpr double degree = std::numbers::pi / 180;
 constexpr std::size_t chart1_repeat_limit = 100'000;
+constexpr double default_metres_per_mm = 14.0;
 
 using XY = Projection::Position;
 
@@ -244,7 +246,7 @@ constexpr double fairway_label_spacing_mm = 65.0;
 bool geographic_name_class(std::string_view acronym) {
     static constexpr std::string_view classes[]{
         "LNDARE", "LNDRGN", "BUAARE", "SEAARE", "RIVERS", "LAKARE", "CANALS",
-        "DOCARE", "HRBARE", "FAIRWY", "ACHARE", "ACHBRT", "RESARE", "BRIDGE", "LNDMRK", "BUISGL",
+        "DOCARE", "HRBARE", "HRBBSN", "FAIRWY", "WTWAXS", "ACHARE", "ACHBRT", "RESARE", "BRIDGE", "LNDMRK", "BUISGL",
     };
     return std::ranges::find(classes, acronym) != std::end(classes);
 }
@@ -469,6 +471,9 @@ Style style_for(std::string_view acronym, const OGRFeature& feature, const Chart
         {"CBLSUB", {0, regulation, Pass::boundaries}},
         {"PIPSOL", {0, regulation, Pass::boundaries}},
         {"FAIRWY", {0, coastline, Pass::boundaries}},
+        {"WTWAXS", {0, coastline, Pass::boundaries}},
+        {"WTWPRF", {0, coastline, Pass::boundaries}},
+        {"HRBBSN", {0, contour, Pass::boundaries}},
         {"NAVLNE", {0, general, Pass::boundaries}},
         {"RECTRC", {0, general, Pass::boundaries}},
         {"FERYRT", {0, coastline, Pass::boundaries}},
@@ -1054,14 +1059,15 @@ private:
 class GeometryReader {
 public:
     explicit GeometryReader(Projection projection, EncCellLayout* layout,
-                            const Chart1Patterns* patterns, double metres_per_mm,
+                            const Chart1Patterns* patterns, double metres_per_mm, double line_metres_per_mm,
                             const PortrayalSettings& settings, double safety_contour,
                             const ApproximateEdges& approximate_edges, const NodeQualities& node_qualities,
                             const EncSceneConsumer* consumer = nullptr,
                             const std::filesystem::path& workspace = {}, const EncTopology* topology = nullptr,
                             std::stop_token stop = {})
         : projection_(projection), surrounding_depths_(geos_.context), layout_(layout),
-          patterns_(patterns), metres_per_mm_(metres_per_mm), settings_(settings),
+          patterns_(patterns), metres_per_mm_(metres_per_mm), line_metres_per_mm_(line_metres_per_mm),
+          settings_(settings),
           safety_contour_(safety_contour), approximate_edges_(approximate_edges),
           node_qualities_(node_qualities), consumer_(consumer), topology_(topology) {
         if (consumer_) {
@@ -1157,8 +1163,12 @@ public:
         // S-57 Group 1 provides continuous land/water coverage and the
         // safety contour remains available as the view scale changes.
         style.max_scale = safety_line || number(feature, "GRUP") == 1 ? 0 : feature_scale_limit(feature);
-        if (patterns_ && patterns_->geometry_portrayal && primitive >= 2 && primitive <= 3 &&
-            acronym != "NEWOBJ" && acronym != "M_NSYS" && !underwater_hazard(acronym)) {
+        const bool inlandWaterwayLine = acronym == "WTWAXS" || acronym == "WTWPRF";
+        if (patterns_ && (inlandWaterwayLine || acronym == "HRBBSN")) {
+            // Inland ENC 2.4 line and area lookups leave depth fills to their own objects.
+            style.catalogue_strokes.push_back(simple_stroke(inlandWaterwayLine ? "dot,0.32,CHGRD" : "dash,0.32,CHGRF"));
+        } else if (patterns_ && patterns_->geometry_portrayal && primitive >= 2 && primitive <= 3 &&
+                   acronym != "NEWOBJ" && acronym != "M_NSYS" && !underwater_hazard(acronym)) {
             auto attributes = feature_point({0, 0}, acronym, feature);
             resolve_catalogue_style(attributes, primitive, commands, style, safety_line);
             if (acronym == "COALNE" || acronym == "DEPCNT") {
@@ -1558,7 +1568,8 @@ private:
                     const auto length = projected.get_Length();
                     projected.Value(length * 0.5, &middle);
                     const XY center{middle.getX(), middle.getY()};
-                    if (style.place_name && style.place_name->consider(center, length) && acronym == "FAIRWY") {
+                    if (style.place_name && style.place_name->consider(center, length) &&
+                        (acronym == "FAIRWY" || acronym == "WTWAXS")) {
                         const auto spacing = fairway_label_spacing_mm * metres_per_mm_;
                         const auto sections = fairway_sections(length, spacing);
                         for (int section = 0; sections > 1 && section < sections; ++section) {
@@ -1567,7 +1578,7 @@ private:
                             style.place_name->repeat({alternate.getX(), alternate.getY()}, spacing);
                         }
                     }
-                    catalogue_marks(center, feature, style);
+                    catalogue_marks(center, feature, style, acronym);
                 }
             }
             break;
@@ -1624,7 +1635,9 @@ private:
         point.safety_contour = safety_contour_;
         point.native_s101 = current_standard_ == EncStandard::s101;
         point.source_record = source_record_;
-        if (current_feature_ && !current_feature_->type.empty()) point.s101_type = current_feature_->type;
+        if (current_feature_ && !current_feature_->type.starts_with("InlandEncObject:")) {
+            point.s101_type = current_feature_->type;
+        }
         for (int i = 0; i < feature.GetFieldCount(); ++i) {
             std::string_view name = feature.GetFieldDefnRef(i)->GetNameRef();
             const bool explicitly_empty = feature.IsFieldNull(i) ||
@@ -1642,6 +1655,9 @@ private:
                 name == "ORNT" || name == "USAG" || name == "MASK") {
                 continue;
             }
+            // Inland S-57 spells this attribute in lowercase. The shared
+            // Bridge rule uses it to select a fixed or opening span.
+            if (acronym == "BRIDGE" && name == "catbrg") name = "CATBRG";
             point.attributes.emplace_back(name, legacy_text(feature, i));
         }
         if (settings_.chart_one) {
@@ -1705,10 +1721,8 @@ private:
         if (catalogue_text) {
             point.attributes.emplace_back("S101_TEXT", "1");
         }
-        if (!place_name.empty()) {
-            point.attributes.emplace_back("ENC_PLACE_NAME", place_name);
-            point.attributes.emplace_back("ENC_PLACE_CLASS", place_class);
-        }
+        if (!place_name.empty()) point.attributes.emplace_back("ENC_PLACE_NAME", place_name);
+        if (!place_class.empty()) point.attributes.emplace_back("ENC_PLACE_CLASS", place_class);
         const auto scamin = stricter_scale_limit(feature_scale_limit(feature), max_scale);
         if (scamin > 0) {
             point.attributes.emplace_back("SCAMIN", std::to_string(scamin));
@@ -1717,7 +1731,7 @@ private:
         emitPoint(std::move(point));
     }
 
-    void catalogue_marks(XY center, const OGRFeature& feature, const Style& style) {
+    void catalogue_marks(XY center, const OGRFeature& feature, const Style& style, std::string_view acronym) {
         for (const auto& mark : style.catalogue_symbols) {
             const auto offset_x = mark.offset_x * metres_per_mm_;
             const auto offset_y = mark.offset_y * metres_per_mm_;
@@ -1731,7 +1745,7 @@ private:
             const auto instruction = catalogue_text_instruction(text);
             if (instruction.empty()) continue;
             if (!text_block.empty() && text.max_scale != text_scale) {
-                add_chart_instruction(center, feature, std::move(text_block), true, text_scale);
+                add_chart_instruction(center, feature, std::move(text_block), true, text_scale, {}, acronym);
                 text_block.clear();
             }
             if (!text_block.empty()) text_block += ';';
@@ -1739,7 +1753,7 @@ private:
             text_scale = text.max_scale;
         }
         if (!text_block.empty()) {
-            add_chart_instruction(center, feature, std::move(text_block), true, text_scale);
+            add_chart_instruction(center, feature, std::move(text_block), true, text_scale, {}, acronym);
         }
     }
 
@@ -1798,7 +1812,7 @@ private:
         if (patterns_ && style.width_mm > 0.32 && style.edge) {
             for (int index = 1; index < source.getNumPoints(); ++index) {
                 stroke_segment(project(source, index - 1), project(source, index), style.edge,
-                               style.width_mm * metres_per_mm_, style.max_scale);
+                               style.width_mm * line_metres_per_mm_, style.max_scale);
             }
             return;
         }
@@ -1820,11 +1834,11 @@ private:
         }
     }
 
-    void motif(XY location, const std::string& glyph, float max_scale, double rotation = 0,
+    void motif(XY location, const std::string& glyph, float max_scale, double metres_per_mm, double rotation = 0,
                std::optional<ChartBounds> clip = std::nullopt, SymbolClipTriangle triangle = {}) {
         EncPoint point{static_cast<float>(location.x), static_cast<float>(location.y), "NEWOBJ", {},
                        EncMotif{.glyph = glyph,
-                                .metres_per_mm = static_cast<float>(metres_per_mm_),
+                                .metres_per_mm = static_cast<float>(metres_per_mm),
                                 .rotation_degrees = static_cast<float>(rotation),
                                 .clip = clip,
                                 .clip_triangle = triangle,
@@ -1858,7 +1872,7 @@ private:
 
     void line_stroke(const OGRLineString& source, const Chart1Stroke& stroke, float feature_limit,
                      Color override_color = 0) {
-        const auto interval = stroke.interval * metres_per_mm_;
+        const auto interval = stroke.interval * line_metres_per_mm_;
         const auto color = override_color ? override_color : chart_one_color(stroke.color, patterns_);
         const auto max_scale = stricter_scale_limit(feature_limit, stroke.max_scale);
         double accumulated = 0;
@@ -1872,12 +1886,12 @@ private:
                 continue;
             }
             const XY along{delta.x / length, delta.y / length};
-            const auto offset = stroke.offset * metres_per_mm_;
+            const auto offset = stroke.offset * line_metres_per_mm_;
             const auto point_at = [&](double distance) {
                 return XY{start.x + distance * along.x - offset * along.y,
                           start.y + distance * along.y + offset * along.x};
             };
-            const auto pen_width = stroke.width * metres_per_mm_;
+            const auto pen_width = stroke.width * line_metres_per_mm_;
             if (interval <= 0) {
                 stroke_segment(point_at(0), point_at(length), color, pen_width, max_scale);
             } else {
@@ -1889,8 +1903,8 @@ private:
                         throw std::runtime_error("Chart 1 line exceeds the pattern repetition limit");
                     }
                     for (const auto& dash : stroke.dashes) {
-                        const auto begin = repeat + dash.start * metres_per_mm_;
-                        const auto finish = begin + dash.length * metres_per_mm_;
+                        const auto begin = repeat + dash.start * line_metres_per_mm_;
+                        const auto finish = begin + dash.length * line_metres_per_mm_;
                         const auto visible_start = std::max(begin, accumulated);
                         const auto visible_end = std::min(finish, end_distance);
                         if (visible_start < visible_end) {
@@ -1899,9 +1913,10 @@ private:
                         }
                     }
                     for (const auto& glyph : stroke.symbols) {
-                        const auto glyph_position = repeat + glyph.position * metres_per_mm_;
+                        const auto glyph_position = repeat + glyph.position * line_metres_per_mm_;
                         if (!glyph.glyph.empty() && glyph_position >= accumulated && glyph_position < end_distance) {
-                            motif(point_at(glyph_position - accumulated), glyph.glyph, max_scale, rotation);
+                            motif(point_at(glyph_position - accumulated), glyph.glyph, max_scale,
+                                  line_metres_per_mm_, rotation);
                         }
                     }
                 }
@@ -2061,7 +2076,7 @@ private:
                     style.place_name->consider(position, area) && acronym == "FAIRWY") {
                     fairway_area_labels(polygon, shape.get(), *style.place_name);
                 }
-                catalogue_marks(position, feature, style);
+                catalogue_marks(position, feature, style, acronym);
             }
         }
         if (style.surface_symbol) {
@@ -2150,7 +2165,7 @@ private:
         const double height = glyph.height * scale;
         const auto emit_tile = [&](XY center) {
             if (rectangle) {
-                motif(center, pattern.glyph, max_scale, 0, clip);
+                motif(center, pattern.glyph, max_scale, metres_per_mm_, 0, clip);
                 return;
             }
             const double left = static_cast<float>(center.x) - static_cast<double>(glyph.anchor_x) * scale;
@@ -2161,7 +2176,7 @@ private:
                 return;
             }
             if (GEOSPreparedCovers_r(ctx, prepared.get(), tile.get()) == 1) {
-                motif(center, pattern.glyph, max_scale, 0, clip);
+                motif(center, pattern.glyph, max_scale, metres_per_mm_, 0, clip);
                 return;
             }
             if (GEOSPreparedIntersects_r(ctx, prepared.get(), tile.get()) != 1) {
@@ -2182,7 +2197,7 @@ private:
                         triangle[2 * i + 1] = quantize((top - vertices[i].y) / height);
                     }
                     if (triangle != SymbolClipTriangle{}) {
-                        motif(center, pattern.glyph, max_scale, 0, clip, triangle);
+                        motif(center, pattern.glyph, max_scale, metres_per_mm_, 0, clip, triangle);
                     }
                 });
             }
@@ -2286,6 +2301,7 @@ private:
     EncCellLayout* layout_;
     const Chart1Patterns* patterns_;
     double metres_per_mm_;
+    double line_metres_per_mm_;
     const PortrayalSettings& settings_;
     double safety_contour_;
     const ApproximateEdges& approximate_edges_;
@@ -2303,7 +2319,7 @@ private:
 };
 
 bool drawable_layer(std::string_view name) {
-    return name != "DSID" && name != "IsolatedNode" && name != "ConnectedNode" &&
+    return !name.empty() && name != "DSID" && name != "IsolatedNode" && name != "ConnectedNode" &&
         name != "Edge" && name != "Face" && !name.starts_with("M_") && !name.starts_with("$");
 }
 
@@ -2396,14 +2412,17 @@ private:
     Associations ranges_;
 };
 
-std::pair<EncOrigin, double> scanEncRecords(const ChartRecordSource& source, std::optional<EncOrigin> origin,
-                                           double requested, std::stop_token stop) {
+std::pair<EncOrigin, std::optional<double>> scanEncRecords(const ChartRecordSource& source,
+                                                          std::optional<EncOrigin> origin,
+                                                          const PortrayalSettings& settings, std::stop_token stop) {
+    const auto requested = settings.safety_contour;
     std::optional<FeatureBounds> coverage, drawable;
+    const auto inland24 = inlandEncProfileVersion(source.metadata) == "2.4";
     double best = std::numeric_limits<double>::infinity();
     source.replay([&](const ChartFeature& object) {
         if (stop.stop_requested()) throw std::runtime_error("ENC portrayal canceled");
         if (!origin && object.bounds && object.kind == RecordKind::feature) {
-            const auto acronym = portrayalAcronym(object, source.metadata.standard);
+            const auto acronym = portrayalAcronym(object, source.metadata.standard, inland24);
             if (!coverage && acronym == "M_COVR") {
                 const auto* category = featureAttribute(object.sourceAttributes, "CATCOV");
                 if (!category || attributeText(*category) != "2") coverage = object.bounds;
@@ -2411,14 +2430,16 @@ std::pair<EncOrigin, double> scanEncRecords(const ChartRecordSource& source, std
                 drawable = object.bounds;
             }
         }
-        if (object.type != "DepthContour" || best == requested) return;
+        if (object.kind != RecordKind::feature || object.type != "DepthContour" || object.geometry.empty() ||
+            best == requested) return;
         const auto* attribute = featureAttribute(object.attributes, "valueOfDepthContour");
         if (!attribute) return;
         double depth{};
         if (const auto* real = std::get_if<double>(attribute)) depth = *real;
         else if (const auto* integer = std::get_if<std::int64_t>(attribute)) depth = *integer;
         else return;
-        if (depth >= requested && depth < best) best = depth;
+        if (depth >= requested && depth < best && (!settings.date_range ||
+            visible_on_dates(*makePortrayalRecord(object, source.metadata.standard), settings.date_range))) best = depth;
     });
     if (!origin) {
         const auto bounds = coverage ? coverage : drawable;
@@ -2426,7 +2447,7 @@ std::pair<EncOrigin, double> scanEncRecords(const ChartRecordSource& source, std
         origin = EncOrigin{bounds->maxX - bounds->minX > 180 ? bounds->maxX : (bounds->minX + bounds->maxX) / 2,
                            (bounds->minY + bounds->maxY) / 2};
     }
-    return {*origin, std::isfinite(best) ? best : requested};
+    return {*origin, std::isfinite(best) ? std::optional{best} : std::nullopt};
 }
 
 EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Chart1Patterns* patterns,
@@ -2436,18 +2457,27 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
     const auto standard = records.metadata.standard;
     const auto& cell_id = records.metadata.cell;
     const auto s57 = standard == EncStandard::s57;
-    const auto [origin, safety_contour] = scanEncRecords(records, layout ? layout->origin : std::nullopt,
-                                                         settings.safety_contour, stop);
+    const auto [origin, contour] = scanEncRecords(records, layout ? layout->origin : std::nullopt, settings, stop);
+    const auto safety_contour = contour.value_or(settings.safety_contour);
     const auto scale = records.metadata.compilationScale;
-    const auto metres_per_mm = scale >= 1000 ? scale / 1000.0 : 14.0;
+    const auto inland = isInlandEnc(records.metadata);
+    const auto inland24 = inlandEncProfileVersion(records.metadata) == "2.4";
+    const auto displayBand = inland ? (scale ? chartBandForScale(scale) : 0U) : records.metadata.usageBand;
+    const auto metres_per_mm = scale >= 1000 ? scale / 1000.0 : default_metres_per_mm;
+    // A coarse Inland ENC compilation scale such as 1:1,000,000 would turn
+    // narrow strokes into hundreds of map metres. Use the existing fallback
+    // display scale as the upper bound for their stroke and pattern sizes.
+    const auto line_metres_per_mm = inland && !settings.chart_one
+        ? std::min(metres_per_mm, default_metres_per_mm) : metres_per_mm;
     if (layout) {
         layout->origin = origin;
         layout->data_coverage.clear();
         layout->no_data_coverage.clear();
         layout->metres_per_mm = metres_per_mm;
-        layout->usage_band = records.metadata.usageBand;
+        layout->usage_band = displayBand;
+        layout->safety = {settings.safety_depth, settings.safety_contour, contour};
     }
-    if (output && output->begin) output->begin(origin, metres_per_mm, records.metadata.usageBand);
+    if (output && output->begin) output->begin(origin, metres_per_mm, displayBand);
     if (safety_contour != settings.safety_contour) {
         std::clog << cell_id << " uses the next deeper safety contour " << safety_contour
                   << " m (requested " << settings.safety_contour << " m)\n";
@@ -2475,7 +2505,7 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
             };
         }
     }
-    GeometryReader reader(Projection(origin.longitude, origin.latitude), layout, patterns, metres_per_mm,
+    GeometryReader reader(Projection(origin.longitude, origin.latitude), layout, patterns, metres_per_mm, line_metres_per_mm,
                           settings, safety_contour, approximate_edges, node_qualities,
                           stream ? &*stream : nullptr, workspace, topology.get(), stop);
     if (input && s57 && input->GetLayerByName("NEWOBJ")) {
@@ -2491,7 +2521,7 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
         records.replay([&](const ChartFeature& object) {
             if (stop.stop_requested()) throw std::runtime_error("ENC portrayal canceled");
             if (object.kind != RecordKind::feature) return;
-            const auto acronym = portrayalAcronym(object, standard);
+            const auto acronym = portrayalAcronym(object, standard, inland24);
             const bool depths = acronym == "DEPARE";
             const bool lights = s57 && SectorLightRelationships::considers(acronym);
             if (!depths && !lights) return;
@@ -2514,7 +2544,7 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
         }
         ++sourceRecord;
         if (object.kind != RecordKind::feature) return;
-        const auto acronym = portrayalAcronym(object, standard);
+        const auto acronym = portrayalAcronym(object, standard, inland24);
         if (acronym != "M_COVR" && acronym != "M_QUAL" && !drawable_layer(acronym) &&
             !(chart1Metadata && acronym == "M_NSYS")) {
             return;
@@ -2555,6 +2585,7 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
     auto scene = std::move(reader).finish(stop);
     if (!output) light_relationships.apply(scene.points, cell_id);
     scene.rejected = rejected;
+    scene.inland = inland;
     scene.origin = origin;
     scene.compilation_scale = static_cast<float>(metres_per_mm * 1000.0);
     return scene;

@@ -131,6 +131,59 @@ constexpr FieldAlias additionalAliases[]{
     {"SCAMAX", "scaleMaximum"}, {"CSCALE", "maximumDisplayScale"}, {"CATCOV", "categoryOfCoverage"},
 };
 
+// IEHG Inland ENC Feature Catalogue 2.4 (corrigendum 2). Numeric object
+// codes also identify these records when the GDAL dictionary calls them Generic.
+struct InlandObject {
+    unsigned code;
+    std::string_view type;
+    std::string_view portrayalFallback{};
+};
+
+constexpr InlandObject inlandObjects[]{
+    {17003, "DepthArea", "DEPARE"},
+    {17004, "DistanceMark", "DISMAR"},
+    {17005, "RestrictedArea"},
+    {17010, "Berth"},
+    {17011, "Bridge", "BRIDGE"},
+    {17012, "CableOverhead", "CBLOHD"},
+    {17016, "LockBasin", "LOKBSN"},
+    {17018, "NavigationalSystemOfMarks"},
+    {17021, "Pontoon", "PONTON"},
+    {17022, "SoundingDatum"},
+    {17023, "VerticalDatum"},
+    {17024, "PipelineOverhead"},
+    {17028, "LateralBeacon"},
+    {17029, "LateralBuoy"},
+    {17030, "Crane"},
+    {17031, "Gate"},
+    {17032, "ShorelineConstruction"},
+    {17050, "NoticeMark", "NOTMRK"},
+    {17051, "WaterwayAxis", "WTWAXS"},
+    {17052, "WaterwayProfile", "WTWPRF"},
+    {17056, "HarbourBasin", "HRBBSN"},
+    {17058, "LockBasinPart"},
+    {17066, "WaterwayArea"},
+    {17067, "WaterwayGauge"},
+    {18001, "MaximumPermittedShipDimensions"},
+    {18002, "MaximumPermittedVesselSpeed"},
+};
+
+const InlandObject* inlandObject(const ChartFeature& feature) {
+    const auto code = scalar(featureAttribute(feature.sourceAttributes, "OBJL"));
+    const auto match = std::ranges::find(inlandObjects, code, &InlandObject::code);
+    return match == std::end(inlandObjects) ? nullptr : &*match;
+}
+
+constexpr FieldAlias inlandAliases[]{
+    {"verdat", "verticalDatum"},
+    {"restrn", "inlandRestrictionCode"},
+    {"wtwdis", "waterwayDistance"},
+    {"horcll", "horizontalClearanceLength"},
+    {"horclw", "horizontalClearanceWidth"},
+    {"refgag", "referenceWaterwayGauge"},
+    {"hunits", "waterwayDistanceUnits"},
+};
+
 bool portrayAsString(std::string_view field) {
     constexpr std::string_view linkage[]{"NAME_RCNM", "NAME_RCID", "ORNT", "USAG", "MASK", "FFPT_RIND"};
     return std::ranges::find(linkage, field) == std::end(linkage);
@@ -158,7 +211,7 @@ AttributeValue normalizeS57Codes(const AttributeValue& source, bool soundingTech
     }
 }
 
-void normalizeS57(ChartFeature& feature) {
+void normalizeS57(ChartFeature& feature, bool inland, bool inland24) {
     EncPoint conversion{0, 0, feature.sourceType, {}};
     const auto primitive = static_cast<int>(scalar(featureAttribute(feature.sourceAttributes, "PRIM")));
     for (const auto& field : feature.sourceAttributes) {
@@ -189,6 +242,27 @@ void normalizeS57(ChartFeature& feature) {
         feature.conversion = "S-65 Annex B feature crosswalk; source values retained";
     } else {
         feature.conversion = "No implemented S-101 feature mapping; source values retained";
+    }
+    if (!inland) return;
+    if (inland24) {
+        for (const auto& field : feature.sourceAttributes) {
+            const auto alias = std::ranges::find(inlandAliases, field.code, &FieldAlias::first);
+            if (alias == std::end(inlandAliases) || featureAttribute(feature.attributes, alias->second)) continue;
+            const auto value = field.code == "restrn" ? normalizeS57Codes(field.value, false) : field.value;
+            feature.attributes.push_back({std::string(alias->second), value});
+        }
+        if (const auto* object = inlandObject(feature)) {
+            feature.type = object->type;
+            feature.conversion = object->portrayalFallback.empty()
+                ? "Inland ENC 2.4 feature identification only"
+                : "Inland ENC 2.4 feature with supported portrayal";
+        }
+    }
+    const auto* objectCode = featureAttribute(feature.sourceAttributes, "OBJL");
+    const auto code = scalar(objectCode);
+    if (feature.type.empty() && (feature.sourceType == "Generic" || (code >= 17000 && code < 19000))) {
+        if (objectCode) feature.type = "InlandEncObject:" + attributeText(*objectCode);
+        feature.conversion = "Inland ENC object with limited semantic and portrayal coverage";
     }
 }
 
@@ -332,14 +406,12 @@ DatasetMetadata readMetadata(GDALDataset& dataset, const std::filesystem::path& 
         metadata.usageBand = unsignedField(field("DSID_INTU"));
         metadata.depthDatum = field("DSPM_SDAT");
         metadata.elevationDatum = field("DSPM_VDAT");
-        const auto units = [](const std::string& code) -> std::string {
-            if (code == "1") return "m";
-            if (code == "2") return "ft";
-            if (code == "3") return "fathom";
-            return {};
-        };
-        metadata.depthUnits = units(field("DSPM_DUNI"));
-        metadata.elevationUnits = units(field("DSPM_HUNI"));
+        const auto depthUnits = field("DSPM_DUNI");
+        const auto heightUnits = field("DSPM_HUNI");
+        // ENC requires metres. Preserve raw non-conforming values in DSPM
+        // and decode feet only where the source code denotes scalar feet.
+        metadata.depthUnits = depthUnits == "1" ? "m" : depthUnits == "3" ? "ft" : "";
+        metadata.elevationUnits = heightUnits == "1" ? "m" : heightUnits == "2" ? "ft" : "";
     } else {
         for (auto fields = dataset.GetMetadata(); fields && *fields; ++fields) {
             const std::string_view entry(*fields);
@@ -366,6 +438,8 @@ void readLayer(DatasetMetadata& metadata, OGRLayer& layer, std::stop_token stop,
     const std::string_view name = layer.GetName();
     if (name == "DSID") return;
     const auto kind = recordKind(name, standard);
+    const bool inland = isInlandEnc(metadata);
+    const bool inland24 = inland && inlandEncProfileVersion(metadata) == "2.4";
     layer.ResetReading();
     for (PortrayalRecord row(layer.GetNextFeature(), OGRFeature::DestroyFeature); row;
          row.reset(layer.GetNextFeature())) {
@@ -377,7 +451,7 @@ void readLayer(DatasetMetadata& metadata, OGRLayer& layer, std::stop_token stop,
         if (standard == EncStandard::s57) {
             if (kind == RecordKind::feature) {
                 feature.sourceId = valueText(feature.sourceAttributes, "LNAM");
-                normalizeS57(feature);
+                normalizeS57(feature, inland, inland24);
             }
             if (feature.sourceId.empty()) {
                 auto id = valueText(feature.sourceAttributes, "RCID");
@@ -729,8 +803,16 @@ DatasetMetadata readChartMetadata(GDALDataset& dataset, const std::filesystem::p
     return readMetadata(dataset, path, standard);
 }
 
-std::string_view portrayalAcronym(const ChartFeature& feature, EncStandard standard) {
-    return standard == EncStandard::s101 ? s101FeatureAcronym(feature.type) : std::string_view(feature.sourceType);
+std::string_view portrayalAcronym(const ChartFeature& feature, EncStandard standard, bool inland24) {
+    if (standard == EncStandard::s101) return s101FeatureAcronym(feature.type);
+    // The stored type proves that ingestion identified the Inland profile.
+    // Placeholder records from existing indexes retain the original OBJL.
+    if (const auto* object = inlandObject(feature);
+        object && (object->type == feature.type || (inland24 && feature.type.starts_with("InlandEncObject:")))) {
+        return object->portrayalFallback;
+    }
+    if (feature.type.starts_with("InlandEncObject:")) return {};
+    return feature.sourceType;
 }
 
 PortrayalRecord makePortrayalRecord(const ChartFeature& feature, EncStandard standard, GDALDataset* input) {

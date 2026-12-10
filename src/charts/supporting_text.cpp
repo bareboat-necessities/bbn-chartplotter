@@ -5,8 +5,6 @@
 #include "charts/supporting_text.hpp"
 #include "downloader/enc_archive.hpp"
 
-#include <archive.h>
-#include <archive_entry.h>
 #include <cpl_conv.h>
 #include <cpl_string.h>
 
@@ -22,7 +20,6 @@ namespace chart {
 namespace {
 
 namespace fs = std::filesystem;
-constexpr std::size_t maxEntries = 100'000;
 
 void checkStop(std::stop_token stop) {
     if (stop.stop_requested()) throw std::runtime_error("Supporting text query canceled");
@@ -34,53 +31,25 @@ std::string folded(std::string value) {
 }
 
 bool safeReference(std::string_view name) {
-    if (name.empty() || name.size() > 255 || name == "." || name == "..") return false;
-    return std::ranges::none_of(name, [](unsigned char c) { return c < 0x20 || c == 0x7f ||
-        c == '/' || c == '\\' || c == ':' || c == '{' || c == '}'; });
+    return name.size() <= 255 && chartArchiveMemberPath(name).has_value();
 }
 
-std::optional<fs::path> safeMember(const char* value) {
-    if (!value) return {};
-    const std::string_view name(value);
-    if (name.empty() || name.size() > 1024 || name.front() == '/' ||
-        name.find_first_of("\\:\r\n") != name.npos) return {};
-    fs::path path;
-    for (const auto& part : fs::path(name)) {
-        if (part == "..") return {};
-        if (part != "." && !part.empty()) path /= part;
-    }
-    return path.empty() ? std::nullopt : std::optional(path);
+bool imageAttribute(std::string_view code) {
+    return code == "PICREP" || code == "pictorialRepresentation" || code.ends_with(".pictorialRepresentation");
 }
 
-template<class Visit>
-void visitArchive(const fs::path& path, std::stop_token stop, const Visit& visit) {
-    if (!fs::is_regular_file(fs::symlink_status(path)) || fs::file_size(path) > maxEncArchiveBytes) {
-        throw std::runtime_error("Supporting text archive unavailable");
-    }
-    const std::unique_ptr<archive, decltype(&archive_read_free)> reader(archive_read_new(), archive_read_free);
-    // Streaming skips entry data without retaining the entire central directory.
-    if (!reader || archive_read_support_format_zip_streamable(reader.get()) != ARCHIVE_OK ||
-        archive_read_open_filename(reader.get(), path.c_str(), 64 * 1024) != ARCHIVE_OK) {
-        throw std::runtime_error("Cannot open supporting text archive");
-    }
-    std::size_t count{};
-    archive_entry* entry{};
-    int status{};
-    while ((status = archive_read_next_header(reader.get(), &entry)) == ARCHIVE_OK) {
-        checkStop(stop);
-        if (++count > maxEntries) throw std::runtime_error("Supporting text archive entry limit");
-        const auto member = safeMember(archive_entry_pathname(entry));
-        if (!member || archive_entry_symlink(entry) || archive_entry_hardlink(entry)) {
-            throw std::runtime_error("Unsafe supporting text archive entry");
-        }
-        if (archive_entry_filetype(entry) == AE_IFDIR) continue;
-        if (archive_entry_filetype(entry) != AE_IFREG) throw std::runtime_error("Non-file supporting text entry");
-        visit(*member, reader.get());
-    }
-    if (status != ARCHIVE_EOF) throw std::runtime_error("Cannot read supporting text archive");
+bool plainTextFile(const fs::path& path) {
+    return folded(path.extension().string()) == ".TXT";
+}
+
+bool imageFile(const fs::path& path) {
+    const auto extension = folded(path.extension().string());
+    return extension == ".PNG" || extension == ".GIF" || extension == ".JPG" || extension == ".JPEG" ||
+           extension == ".TIF" || extension == ".TIFF" || extension == ".BMP";
 }
 
 bool referenceAttribute(std::string_view code, bool source) {
+    if (imageAttribute(code)) return true;
     return source ? code == "TXTDSC" || code == "NTXTDS" :
         code == "fileReference" || code.ends_with(".fileReference") || code.starts_with("information.fileReference[");
 }
@@ -104,7 +73,7 @@ void appendReferences(SupportingTextResult& result, const std::vector<FeatureAtt
         const bool valid = safeReference(value);
         // Even malformed attribute values have bounded output allocations.
         result.documents.push_back({value.substr(0, 256), code.substr(0, 256),
-            valid ? SupportingTextStatus::missing : SupportingTextStatus::invalidReference, {}, {}, false});
+            valid ? SupportingTextStatus::missing : SupportingTextStatus::invalidReference, {}, {}, false, {}});
     });
 }
 
@@ -113,8 +82,8 @@ struct Candidate {
     bool exact{};
     bool ambiguous{};
 
-    void consider(const fs::path& value, std::string_view reference) {
-        const auto name = value.filename().string();
+    void consider(const fs::path& value, const fs::path& relative, std::string_view reference) {
+        const auto name = relative.generic_string();
         const bool isExact = name == reference;
         if (!isExact && folded(name) != folded(std::string(reference))) return;
         if (path.empty() || (isExact && !exact)) {
@@ -254,6 +223,10 @@ void readDocument(SupportingTextDocument& document, std::size_t& remaining, std:
 
 } // namespace
 
+bool isChartSupportFile(const fs::path& path) {
+    return plainTextFile(path) || imageFile(path) || folded(path.extension().string()) == ".XML";
+}
+
 bool hasSupportingTextReferences(const ChartFeature& feature) {
     bool found{};
     const auto mark = [&](const std::string&, const std::string&) { found = true; };
@@ -270,6 +243,7 @@ std::string_view supportingTextStatusName(SupportingTextStatus status) {
     case SupportingTextStatus::ambiguous: return "ambiguous-reference";
     case SupportingTextStatus::unavailableSource: return "source-unavailable";
     case SupportingTextStatus::invalidEncoding: return "invalid-encoding";
+    case SupportingTextStatus::unsupportedFormat: return "unsupported-format";
     }
     return "unknown";
 }
@@ -300,40 +274,69 @@ SupportingTextResult readSupportingText(const DatasetGeneration& generation, con
         std::vector<Candidate> candidates(result.documents.size());
         const bool loose = source.extension() == ".000";
         fs::path cell;
+        ChartArchiveManifest manifest;
         if (!loose) {
+            manifest = readChartArchiveManifest(source, stop, maxChartArchiveExpandedBytes, options.resources.get());
             const auto& member = generation.version().member;
-            const auto expected = member.empty() ? std::optional<fs::path>{} : safeMember(member.c_str());
+            const auto expected = member.empty() ? std::optional<fs::path>{} : chartArchiveMemberPath(member);
             if (!member.empty() && !expected) throw std::runtime_error("Invalid cell member");
-            bool ambiguous{};
-            visitArchive(source, stop, [&](const auto& path, archive*) {
-                const bool match = expected ? path == *expected : path.extension() == ".000" &&
-                    path.stem() == metadata.cell;
-                if (match) { ambiguous |= !cell.empty(); cell = path; }
-            });
-            if (cell.empty() || ambiguous) throw std::runtime_error("Generation base cell unavailable or ambiguous");
+            for (const auto& file : manifest.files) {
+                const auto& path = file.path;
+                const bool match = expected ? path == *expected : path.extension() == ".000" && path.stem() == metadata.cell;
+                if (!match) continue;
+                if (!cell.empty()) throw std::runtime_error("Generation base cell is ambiguous");
+                cell = path;
+            }
+            if (cell.empty()) throw std::runtime_error("Generation base cell unavailable");
         }
-        const auto consider = [&](const fs::path& path) {
-            if (!loose && path.parent_path() != cell.parent_path()) return;
+        const auto consider = [&](const fs::path& path, const fs::path& relative) {
+            const auto safe = chartArchiveMemberPath(relative.native());
+            if (!safe) return;
             for (std::size_t i{}; i < result.documents.size(); ++i) {
                 const auto& document = result.documents[i];
-                if (document.status != SupportingTextStatus::invalidReference) candidates[i].consider(path, document.reference);
+                if (document.status != SupportingTextStatus::invalidReference) {
+                    candidates[i].consider(path, *safe, document.reference);
+                }
             }
         };
         if (loose) {
+            for (auto& document : result.documents) {
+                // The loose source manifest contains only regular sibling files.
+                if (fs::path(document.reference).has_parent_path()) document.status = SupportingTextStatus::invalidReference;
+            }
             std::size_t count{};
             for (const auto& entry : fs::directory_iterator(root)) {
                 checkStop(stop);
-                if (++count > maxEntries) throw std::runtime_error("Supporting text source entry limit");
-                if (fs::is_regular_file(entry.symlink_status())) consider(entry.path());
+                if (++count > maxChartArchiveEntries) throw std::runtime_error("Supporting text source entry limit");
+                if (fs::is_regular_file(entry.symlink_status())) consider(entry.path(), entry.path().filename());
             }
-        } else visitArchive(source, stop, [&](const auto& path, archive*) { consider(path); });
+        } else {
+            const auto directory = cell.parent_path();
+            for (const auto& file : manifest.files) {
+                checkStop(stop);
+                const auto relative = directory.empty() ? file.path : file.path.lexically_relative(directory);
+                consider(file.path, relative);
+            }
+        }
+        std::vector<fs::path> selected;
         for (std::size_t i{}; i < candidates.size(); ++i) {
-            if (candidates[i].ambiguous) result.documents[i].status = SupportingTextStatus::ambiguous;
+            const auto& candidate = candidates[i];
+            auto& document = result.documents[i];
+            if (candidate.ambiguous) {
+                document.status = SupportingTextStatus::ambiguous;
+            } else if (!candidate.path.empty()) {
+                document.member = loose ? candidate.path.filename().generic_string() : candidate.path.generic_string();
+                if (imageAttribute(document.sourceAttribute) || !plainTextFile(candidate.path)) {
+                    document.status = SupportingTextStatus::unsupportedFormat;
+                } else {
+                    selected.push_back(candidate.path);
+                }
+            }
         }
         const auto consume = [&](const fs::path& path, const auto& read) {
             std::optional<std::size_t> first;
             for (std::size_t i{}; i < candidates.size(); ++i) {
-                if (candidates[i].path == path && !candidates[i].ambiguous) {
+                if (candidates[i].path == path && result.documents[i].status == SupportingTextStatus::missing) {
                     if (!first) {
                         first = i;
                         readDocument(result.documents[i], remaining, stop, read);
@@ -355,7 +358,7 @@ SupportingTextResult readSupportingText(const DatasetGeneration& generation, con
         };
         if (loose) {
             for (std::size_t i{}; i < candidates.size(); ++i) {
-                if (candidates[i].path.empty() || candidates[i].ambiguous) continue;
+                if (candidates[i].path.empty() || result.documents[i].status != SupportingTextStatus::missing) continue;
                 std::ifstream input(candidates[i].path, std::ios::binary);
                 if (!input) throw std::runtime_error("Cannot open supporting text document");
                 readDocument(result.documents[i], remaining, stop, [&](char* data, std::size_t size) -> std::ptrdiff_t {
@@ -363,9 +366,13 @@ SupportingTextResult readSupportingText(const DatasetGeneration& generation, con
                     return input.bad() ? -1 : input.gcount();
                 });
             }
-        } else visitArchive(source, stop, [&](const auto& path, archive* reader) {
-            consume(path, [&](char* data, std::size_t size) { return archive_read_data(reader, data, size); });
-        });
+        } else if (!selected.empty()) {
+            visitChartArchiveFiles(source, manifest, selected, [&](const auto& file, const auto& read) {
+                consume(file.path, read);
+            }, stop, options.resources.get());
+        }
+    } catch (const ResourcePressure&) {
+        throw;
     } catch (const std::exception&) {
         checkStop(stop);
         for (auto& document : result.documents) {
@@ -378,7 +385,7 @@ SupportingTextResult readSupportingText(const DatasetGeneration& generation, con
     std::size_t retained = result.documents.capacity() * sizeof(SupportingTextDocument);
     for (const auto& document : result.documents) {
         retained += document.reference.capacity() + document.sourceAttribute.capacity() +
-                    document.encoding.capacity() + document.text.capacity() + 4;
+                    document.encoding.capacity() + document.text.capacity() + document.member.capacity() + 5;
     }
     result.reservation.shrink(retained);
     return result;

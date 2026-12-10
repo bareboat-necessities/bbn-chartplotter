@@ -79,6 +79,7 @@ struct Options {
     bool prepareRelief{};
     bool reliefEnabled{true};
     bool prepareCatalogue{};
+    bool listChartProviders{};
     bool pruneCache{};
     bool touchCrosshair{};
     bool overlayDemo{};
@@ -147,7 +148,7 @@ constexpr std::array inspectionLayers{
 };
 
 constexpr std::string_view usage =
-    "NOAA ENC Chartplotter\n"
+    "BBN Chartplotter\n"
     "Usage: chartplotter [--area WEST,SOUTH,EAST,NORTH] [--cell CELL]...\n"
     "                    [--cache-dir DIR] [--refresh | --offline] [--portrayal noaa|native]\n"
     "                    [--view WEST,SOUTH,EAST,NORTH] [--rotation DEGREES] [--tilt DEGREES] [--no-relief]\n"
@@ -157,7 +158,9 @@ constexpr std::string_view usage =
     "\n"
     "An interactive launch without chart inputs reopens the last NOAA view, if saved.\n"
     "The initial default cell is US5NYCBG (New York Lower Bay).\n"
-    "--area selects overlapping NOAA cells from longitude/latitude bounds in degrees.\n"
+    "--area selects overlapping enabled charts from longitude/latitude bounds in degrees.\n"
+    "--chart-provider noaa|usace|elwis selects a vector provider. Repeat to enable several.\n"
+    "--list-chart-providers prints product and access status without network access.\n"
     "--view frames longitude/latitude bounds without adding a margin or selecting cells.\n"
     "Charts are downloaded and prepared in the background, then shown as they become ready.\n"
     "Repeat --cell to select multiple NOAA cells. --refresh downloads their latest ZIPs.\n"
@@ -184,6 +187,7 @@ constexpr std::string_view usage =
     "--touch-crosshair enables a fixed center cursor, touch buttons and paged object details.\n"
     "C toggles the center cursor; Enter inspects it, Tab selects the next object.\n"
     "Click or tap to inspect a displayed object. Tab or repeated taps cycle overlapping objects.\n"
+    "A loads more associations. Delete clears the selection.\n"
     "T toggles terrain picking. Shift-click or hold a finger still for a single terrain probe.\n"
     "--pick-tolerance PIXELS sets the logical screen tolerance (0–32, default 5).\n"
     "Q/E rotate, W/S tilt, and R returns to a level north-up view. P cycles the day, dusk and night palettes.\n"
@@ -338,6 +342,7 @@ Options parse(int argc, char** argv) {
     Options options;
     bool positional = false;
     bool nativeOptions = false;
+    bool explicitProviders = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view input = argv[i];
         const auto separator = !positional && input.starts_with("--") ? input.find('=') : std::string_view::npos;
@@ -370,6 +375,21 @@ Options parse(int argc, char** argv) {
             options.help = true;
         } else if (argument == "--cache-dir") {
             options.sources.cacheDirectory = next();
+        } else if (argument == "--chart-provider") {
+            const auto id = next();
+            if (!std::exchange(explicitProviders, true)) options.sources.enableNoaa = false;
+            if (id == "noaa") {
+                options.sources.enableNoaa = true;
+            } else if (id == "usace" || id == "elwis") {
+                const auto provider = id == "usace" ? chart::ChartProvider::usace : chart::ChartProvider::elwis;
+                if (std::ranges::find(options.sources.providers, provider) == options.sources.providers.end()) {
+                    options.sources.providers.push_back(provider);
+                }
+            } else {
+                throw std::invalid_argument("Unavailable chart provider " + std::string(id) + "; see --list-chart-providers");
+            }
+        } else if (argument == "--list-chart-providers") {
+            options.listChartProviders = true;
         } else if (argument == "--cell") {
             options.sources.noaaCells.emplace_back(next());
         } else if (argument == "--area") {
@@ -540,6 +560,12 @@ Options parse(int argc, char** argv) {
         if (!hasSources(options.sources)) options.sources.area = options.reliefRadiusArea;
         options.view = options.reliefRadiusArea;
     }
+    if (!options.sources.enableNoaa && !options.sources.noaaCells.empty()) {
+        throw std::invalid_argument("--cell requires the NOAA provider");
+    }
+    if (!options.sources.providers.empty() && options.portrayal == Portrayal::noaa) {
+        throw std::invalid_argument("Additional chart providers require native vector portrayal");
+    }
     if (options.sources.refresh && options.sources.offline) {
         throw std::invalid_argument("Choose one of --refresh and --offline");
     }
@@ -676,7 +702,8 @@ public:
         fitHome(windowSize(window_));
     }
 
-    enum class Action { none, redraw, resize, navigate, palette, pick, nextPick, terrainPick, terrainProbe, quit };
+    enum class Action { none, redraw, resize, navigate, palette, pick, nextPick, terrainPick, terrainProbe,
+                        clearPick, associations, quit };
 
     void setHome(chart::Bounds home, bool fit) {
         home_ = home;
@@ -872,6 +899,10 @@ private:
             return repeat ? Action::none : Action::nextPick;
         case SDLK_t:
             return repeat ? Action::none : Action::terrainPick;
+        case SDLK_DELETE:
+            return repeat ? Action::none : Action::clearPick;
+        case SDLK_a:
+            return repeat ? Action::none : Action::associations;
         default:
             return Action::none;
         }
@@ -1198,6 +1229,7 @@ void showOverlayDemo(const Options& options) {
             }
             if (action == Interaction::Action::quit) return;
             if (action == Interaction::Action::resize) renderer.resize();
+            if (action == Interaction::Action::clearPick) inspector.clear(renderer);
             if (!crosshair.enabled()) {
                 if (action == Interaction::Action::pick) inspector.select(renderer, interaction.pickPosition());
                 if (action == Interaction::Action::terrainProbe) inspector.select(renderer, interaction.pickPosition(), true);
@@ -1262,7 +1294,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         height = std::min(height, std::max(160, usable.h - 48));
     }
     using Window = std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)>;
-    Window window(SDL_CreateWindow("NOAA ENC Chartplotter", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+    Window window(SDL_CreateWindow("BBN Chartplotter", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                       width, height, SDL_WINDOW_VULKAN | SDL_WINDOW_ALLOW_HIGHDPI |
                       SDL_WINDOW_RESIZABLE), SDL_DestroyWindow);
     if (!window) {
@@ -1274,13 +1306,17 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     const bool nativeSession = !batchMode && options.sources.localInputs.empty() && options.portrayal != Portrayal::noaa;
     const bool resume = nativeSession && !hasSources(options.sources) && !options.view;
     std::error_code catalogError;
-    const bool cachedCatalog = std::filesystem::is_regular_file(options.sources.cacheDirectory /
-                                                                "noaa" / "catalog-v1.txt", catalogError);
+    const bool cachedCatalog = (options.sources.enableNoaa && std::filesystem::is_regular_file(
+        options.sources.cacheDirectory / "noaa" / "catalog-v1.txt", catalogError)) ||
+        std::ranges::any_of(options.sources.providers, [&](const auto provider) {
+            return std::filesystem::is_regular_file(chart::providerCataloguePath(options.sources.cacheDirectory, provider),
+                                                    catalogError);
+        });
     auto saved = resume ? chart::readNoaaSession(options.sources.cacheDirectory) : std::nullopt;
     auto startupSources = options.sources;
     if (saved) {
         for (const auto& cell : saved->cells) {
-            if (cachedNoaaArchive(options.sources.cacheDirectory, cell)) startupSources.noaaCells.push_back(cell);
+            if (options.sources.enableNoaa && cachedNoaaArchive(options.sources.cacheDirectory, cell)) startupSources.noaaCells.push_back(cell);
         }
         if (options.sources.offline && !cachedCatalog && startupSources.noaaCells.empty()) saved.reset();
     }
@@ -1300,10 +1336,18 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     // and relief keeps every ENC source it has seen.
     std::list<std::shared_ptr<const chart::Chart>> charts;
     chart::ChartActivation activation;
+    activation.activatePortrayal(options.sources.portrayalRevision);
     chart::EncReliefSources reliefSources;
     std::vector<chart::Bounds> bounds;
     chart::Renderer renderer(window.get(), options.rendering);
-    chart::SelectionInspector inspector(options.pickTolerance, options.rendering.resources);
+    const auto inspectEvent = SDL_RegisterEvents(1);
+    if (inspectEvent == static_cast<Uint32>(-1)) throw std::runtime_error("Could not register ENC inspection events");
+    chart::SelectionInspector inspector(options.pickTolerance, options.rendering.resources, &preparation,
+        [inspectEvent] {
+            SDL_Event event{};
+            event.type = inspectEvent;
+            SDL_PushEvent(&event);
+        }, options.rendering.profile);
     chart::TouchCrosshair crosshair(options.touchCrosshair);
     auto display = options.display;
     renderer.setChartDisplay(display);
@@ -1318,12 +1362,13 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         startupSources.noaaCells.clear();
         startupSources.localInputs.clear();
     } else if (!hasSources(startupSources)) {
-        startupSources.noaaCells.push_back(defaultCell(startupSources, resume));
+        if (!startupSources.providers.empty() && requestedView) startupSources.area = requestedView;
+        else if (startupSources.enableNoaa) startupSources.noaaCells.push_back(defaultCell(startupSources, resume));
     }
-    if (followViewport && (requestedView || saved)) {
+    if (requestedView || saved) {
         const auto startupView = chart::noaaViewport(interaction.view(), windowSize(window.get()));
         if (startupSources.area) startupSources.areaView = startupView;
-        startupSources.meshRequest.viewport = startupView.meshViewport;
+        if (followViewport) startupSources.meshRequest.viewport = startupView.meshViewport;
     }
     chart::BackgroundLoader loader(preparation, std::move(startupSources), followViewport,
                                   !options.sources.noaaCells.empty(), options.chartCacheMiB);
@@ -1375,6 +1420,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     bool activeChartsChanged = false;
     chart::LoadProgress progress;
     chart::ChartMemoryStatus chartMemory;
+    std::size_t gpuLimitedTiles{};
     std::map<std::string, std::string, std::less<>> coverageLimits;
     std::string error;
     const int targetFrames = std::max(1, options.frames);
@@ -1383,11 +1429,12 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     auto lastSaved = saved;
     bool reportedSaveError = false;
     bool discoveredInventory = false;
-    const auto rememberView = [&] {
-        if (!nativeSession || charts.empty()) return;
+    const auto rememberView = [&](bool closing = false) {
+        if (!nativeSession) return;
         const auto view = interaction.view();
         const auto viewport = chart::viewportBounds(view, windowSize(window.get()));
         chart::NoaaSession session{view, {}};
+        bool hasInlandCoverage = false;
         // The charts drawn for this view, not fallbacks or other resident charts.
         for (const auto& [chart, role] : activation.plan().charts) {
             if (role == chart::ChartRole::fallback) continue;
@@ -1395,11 +1442,20 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             const auto& bounds = entry.bounds;
             const double shift = std::round((view.center.x - bounds.center().x) / chart::worldWidth) * chart::worldWidth;
             if (viewport.intersects({bounds.west + shift, bounds.south, bounds.east + shift, bounds.north})) {
+                if (!entry.sourcePackageVersion.empty()) {
+                    hasInlandCoverage = true;
+                    continue;
+                }
                 session.cells.push_back(entry.name);
                 if (session.cells.size() == chart::maxNoaaSessionCells) break;
             }
         }
-        if (session.cells.empty()) return;
+        if (session.cells.empty() && !hasInlandCoverage) {
+            if (!closing || !lastSaved) return;
+            // Replacement charts may still be preparing when the window closes.
+            // Save the current camera with the last confirmed restart hints.
+            session.cells = lastSaved->cells;
+        }
         std::ranges::sort(session.cells);
         if (lastSaved && view.center.x == lastSaved->view.center.x && view.center.y == lastSaved->view.center.y &&
             view.metersPerPixel == lastSaved->view.metersPerPixel && view.rotation == lastSaved->view.rotation &&
@@ -1456,11 +1512,11 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         dirty = true;
         return true;
     };
-    auto safetyDepth = options.sources.portrayal.safety_depth;
-    auto safetyContour = options.sources.portrayal.safety_contour;
+    chart::SafetyConfiguration requestedSafety{options.sources.portrayalRevision, options.sources.portrayal};
+    chart::SafetyPreparationStatus safetyStatus{requestedSafety, requestedSafety, chart::SafetyPreparationState::active,
+                                               0, 0, {}, {}, {}};
     enum class SafetyField { contour, depth };
     std::optional<SafetyField> safetyInput;
-    std::uint64_t safetyRevision{};
     std::string safetyText, safetyError;
     const auto safetyLabel = [](SafetyField field) {
         return field == SafetyField::contour ? "Safety contour" : "Safety depth";
@@ -1492,16 +1548,19 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             try {
                 const auto field = *safetyInput;
                 const auto value = depth(safetyText, safetyLabel(field));
-                const auto& portrayal = options.sources.portrayal;
+                auto& portrayal = requestedSafety.portrayal;
                 if (field == SafetyField::contour && !portrayal.two_shades.value_or(true) &&
                     (value < portrayal.shallow_contour.value_or(0) ||
                      value > portrayal.deep_contour.value_or(std::numeric_limits<double>::infinity()))) {
                     throw std::invalid_argument("Safety contour must be between the shallow and deep contours");
                 }
-                auto& current = field == SafetyField::contour ? safetyContour : safetyDepth;
-                if (current != value) {
+                auto& current = field == SafetyField::contour ? portrayal.safety_contour : portrayal.safety_depth;
+                if (current != value || safetyStatus.state == chart::SafetyPreparationState::failed) {
                     current = value;
-                    loader.requestSafety(safetyDepth, safetyContour, ++safetyRevision);
+                    ++requestedSafety.revision;
+                    safetyStatus = {requestedSafety, safetyStatus.effective, chart::SafetyPreparationState::pending,
+                                    0, 0, {}, {}, {}};
+                    loader.requestSafety(requestedSafety, chart::noaaViewport(interaction.view(), windowSize(window.get())));
                 }
                 safetyInput.reset();
                 SDL_StopTextInput();
@@ -1564,6 +1623,15 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             if (!crosshair.enabled()) inspector.next(renderer);
             dirty = true;
             break;
+        case Interaction::Action::clearPick:
+            inspector.clear(renderer);
+            crosshair.invalidate(renderer, inspector, true);
+            dirty = true;
+            break;
+        case Interaction::Action::associations:
+            if (inspector.moreAssociations()) crosshair.refreshInspection();
+            dirty = true;
+            break;
         case Interaction::Action::terrainPick:
             if (!crosshair.enabled()) inspector.toggleTerrain(renderer);
             dirty = true;
@@ -1598,11 +1666,27 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         if (!running) {
             break;
         }
+        if (inspector.update(renderer)) {
+            crosshair.refreshInspection();
+            dirty = true;
+        }
         if (auto update = loader.take()) {
             if (!update->charts.empty() || !update->retiredCells.empty() || update->desired) {
                 crosshair.invalidate(renderer, inspector, false);
             }
             dirty = true;
+            if (update->safety) {
+                auto result = std::move(*update->safety);
+                if (result.effective.revision != safetyStatus.effective.revision) {
+                    activation.activatePortrayal(result.effective.revision);
+                    planStale = true;
+                }
+                if (result.requested.revision == requestedSafety.revision) {
+                    safetyStatus = std::move(result);
+                } else {
+                    safetyStatus.effective = std::move(result.effective);
+                }
+            }
             const bool firstChart = bounds.empty() && !discoveredInventory && !update->charts.empty();
             for (const auto& [item, status] : update->refresh) {
                 if (!status.failure.empty()) std::clog << item << " refresh failed: " << status.failure << '\n';
@@ -1821,7 +1905,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         const double groundMeters = view.metersPerPixel / std::cosh(view.center.y * (2.0 * std::numbers::pi) /
                                                                     chart::worldWidth);
         std::ostringstream label;
-        label << "NOAA ENC Chartplotter | " << std::setprecision(3) << groundMeters << " m/px";
+        label << "BBN Chartplotter | " << std::setprecision(3) << groundMeters << " m/px";
         if (worldOverview) label << " | World coastline";
         if (display.inspecting()) {
             label << " | Layers ";
@@ -1863,17 +1947,55 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             else if (!reliefReady) label << " | Loading relief";
         }
         const auto& plan = activation.plan();
+        const bool customSafety = requestedSafety.revision || requestedSafety.portrayal.safety_depth ||
+                                  requestedSafety.portrayal.safety_contour;
         if (safetyInput) {
             label << " | " << safetyLabel(*safetyInput) << " (m) " << safetyText << '_';
             if (!safetyError.empty()) label << " | " << safetyError;
-        } else if (safetyRevision) {
+        } else if (customSafety) {
             label << std::defaultfloat << std::setprecision(6);
-            if (safetyContour) label << " | Requested contour " << *safetyContour << " m";
-            if (safetyDepth) label << " | Requested safety depth " << *safetyDepth << " m";
-            const auto pending = std::ranges::count_if(plan.charts, [&](const auto& active) {
-                return active.chart->portrayalRevision != safetyRevision;
-            });
-            if (pending) label << " | " << pending << " ENC(s) using previous safety settings";
+            if (const auto depth = requestedSafety.portrayal.safety_depth) label << " | Requested depth " << *depth << " m";
+            if (const auto contour = requestedSafety.portrayal.safety_contour) label << " | Requested contour " << *contour << " m";
+            label << " | Active safety generation " << safetyStatus.effective.revision;
+            if (safetyStatus.state == chart::SafetyPreparationState::pending) {
+                label << " | Safety change pending (" << safetyStatus.prepared << '/' << safetyStatus.required
+                      << " ENCs ready, view coverage may lag)";
+            } else if (safetyStatus.state == chart::SafetyPreparationState::failed) {
+                label << " | Safety change failed";
+                if (!safetyStatus.unavailable.empty()) label << " (" << safetyStatus.unavailable.size() << " ENCs unavailable)";
+                if (!safetyStatus.error.empty()) label << " | " << safetyStatus.error;
+                else if (!safetyStatus.unavailable.empty()) label << " | " << safetyStatus.unavailable.begin()->second;
+            } else if (finished && loader.activity() == chart::Activity::visible) {
+                label << " | Updating view coverage";
+            }
+        }
+        if (customSafety && !worldOverview && !official && !plan.charts.empty()) {
+            std::optional<double> minimumContour, maximumContour, minimumDepth, maximumDepth;
+            std::size_t unavailable{};
+            for (const auto& active : plan.charts) {
+                const auto& safety = active.chart->safetyPortrayal;
+                if (!safety) {
+                    ++unavailable;
+                    continue;
+                }
+                minimumDepth = std::min(safety->depth, minimumDepth.value_or(safety->depth));
+                maximumDepth = std::max(safety->depth, maximumDepth.value_or(safety->depth));
+                if (const auto contour = safety->effectiveContour) {
+                    minimumContour = std::min(*contour, minimumContour.value_or(*contour));
+                    maximumContour = std::max(*contour, maximumContour.value_or(*contour));
+                } else {
+                    ++unavailable;
+                }
+            }
+            const auto range = [&](std::string_view name, double minimum, double maximum) {
+                label << " | " << name << ' ' << minimum;
+                if (maximum != minimum) label << "–" << maximum;
+                label << " m";
+            };
+            label << std::defaultfloat << std::setprecision(6);
+            if (minimumDepth) range("Effective safety depth", *minimumDepth, *maximumDepth);
+            if (minimumContour) range("Effective safety contour", *minimumContour, *maximumContour);
+            if (unavailable) label << " | Safety contour unavailable for " << unavailable << " ENC(s)";
         }
         if (!finished) {
             label << " | " << (progress.label.empty() ? "Preparing charts" : progress.label);
@@ -1894,6 +2016,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         if (const auto limited = std::max(chartMemory.limited, plan.resourceLimited.size()); limited != 0) {
             label << " | " << limited << " chart(s) limited by memory";
         }
+        if (gpuLimitedTiles) label << " | " << gpuLimitedTiles << " chart tiles unavailable in GPU memory";
         if (chartMemory.budget != 0 && (options.rendering.profile || chartMemory.bytes > chartMemory.budget)) {
             constexpr std::size_t mebibyte = 1024 * 1024;
             label << " | Chart memory " << chartMemory.bytes / mebibyte << '/' << chartMemory.budget / mebibyte << " MiB";
@@ -1914,6 +2037,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         if (renderer.draw(view)) {
             const bool cursorChanged = crosshair.presented(renderer, inspector);
             const auto report = renderer.visibilityReport();
+            const bool limitsChanged = gpuLimitedTiles != report.resourceLimitedTiles;
+            gpuLimitedTiles = report.resourceLimitedTiles;
             if (batchFrame && (!plan.resourceLimited.empty() || report.resourceLimitedTiles)) {
                 throw std::runtime_error("Degraded chart coverage under the configured memory budgets");
             }
@@ -1933,6 +2058,25 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                     std::clog << "  " << cell << ' '
                               << (reason == coverageLimits.end() ? "managed resource pressure" : reason->second) << '\n';
                 }
+                if (options.portrayal != Portrayal::noaa) {
+                    std::clog << "Safety portrayal generation " << safetyStatus.effective.revision;
+                    if (safetyStatus.state == chart::SafetyPreparationState::pending) {
+                        std::clog << " | pending generation " << requestedSafety.revision;
+                    }
+                    if (safetyStatus.state == chart::SafetyPreparationState::failed) {
+                        std::clog << " | failed generation " << requestedSafety.revision;
+                    }
+                    std::clog << " | last preparation " << safetyStatus.elapsed.count() << " ms\n";
+                    for (const auto& active : plan.charts) {
+                        const auto& safety = active.chart->safetyPortrayal;
+                        if (!safety) continue;
+                        std::clog << "  " << active.chart->id() << " safety depth " << safety->depth
+                                  << " m, requested contour " << safety->requestedContour << " m, selected contour ";
+                        if (safety->effectiveContour) std::clog << *safety->effectiveContour << " m\n";
+                        else std::clog << "unavailable\n";
+                    }
+                    for (const auto& [cell, reason] : safetyStatus.unavailable) std::clog << "  " << cell << ' ' << reason << '\n';
+                }
                 if (options.sources.resources) reportResources(*options.sources.resources, preparation);
                 for (const auto& finding : renderer.visibilityFindings()) {
                     std::clog << "  " << finding.cell << ' ';
@@ -1946,7 +2090,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                     std::clog << '\n';
                 }
             }
-            dirty = batchFrame || cursorChanged;
+            dirty = batchFrame || cursorChanged || limitsChanged;
             if (batchFrame && ++presented == targetFrames) {
                 if (capturing) {
                     auto snapshot = renderer.takeSnapshot();
@@ -1978,7 +2122,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     loader.cancel();
     if (relief) relief->cancel();
     if (noaa) noaa->cancel();
-    rememberView();
+    rememberView(true);
     if (!options.snapshot.empty()) {
         throw std::runtime_error("The window closed before the Vulkan snapshot was captured");
     }
@@ -1991,7 +2135,11 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
     const bool steep = options.reliefEnabled && options.tilt.value_or(0) > chart::reliefTiltThreshold;
     auto sources = options.sources;
     sources.meshRequest.metadataOnly = true;
-    if (!hasSources(sources)) sources.noaaCells.push_back(defaultCell(sources, false));
+    if (!hasSources(sources)) {
+        if (!sources.providers.empty() && options.view) sources.area = options.view;
+        else if (sources.enableNoaa) sources.noaaCells.push_back(defaultCell(sources, false));
+        else throw std::invalid_argument("--prepare-only requires --area, --view or local charts");
+    }
     chart::streamCharts(sources, [&](chart::Chart entry) {
         stats.add(entry);
         bounds.push_back(entry.bounds);
@@ -2073,6 +2221,27 @@ int main(int argc, char** argv) {
         auto options = parse(argc, argv);
         if (options.help) {
             std::cout << usage;
+            return 0;
+        }
+        if (options.listChartProviders) {
+            for (const auto provider : {chart::ChartProvider::noaa, chart::ChartProvider::usace, chart::ChartProvider::elwis}) {
+                const auto& descriptor = chart::chartProvider(provider);
+                const bool enabled = provider == chart::ChartProvider::noaa ? options.sources.enableNoaa :
+                    std::ranges::find(options.sources.providers, provider) != options.sources.providers.end();
+                std::cout << descriptor.id << "  " << descriptor.title << "  " << descriptor.product
+                          << "  " << (enabled ? "enabled" : "disabled") << "  " << descriptor.terms << '\n';
+                const auto catalogue = provider == chart::ChartProvider::noaa
+                    ? options.sources.cacheDirectory / "noaa" / "catalog-v1.txt"
+                    : chart::providerCataloguePath(options.sources.cacheDirectory, provider);
+                const auto status = chart::readRefreshStatus(catalogue);
+                if (status.lastSuccess != chart::RefreshTime{}) std::cout << "  Last successful check " << status.lastSuccess << '\n';
+                if (!status.failure.empty()) std::cout << "  Last check failed " << status.failure << '\n';
+            }
+            std::cout << "euris  Inland ENC  production API credentials required, adapter unavailable\n"
+                         "brasil  BSB/KAP  automatic chart installation unavailable\n"
+                         "peru  BSB/KAP  automatic chart installation unavailable\n"
+                         "linz  ENC via S-63  requires authorized OEM support and permits\n"
+                         "kartverket  PRIMAR ENC licensed, open depth adapter unavailable\n";
             return 0;
         }
         if (options.prepareCatalogue) {

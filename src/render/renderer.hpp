@@ -77,6 +77,7 @@ struct ChartFeaturePick {
     std::size_t ordinal{};
     std::optional<SoundingPick> sounding;
     double distancePixels{};
+    GeoPoint position; // Plotted anchor where present, otherwise the chart-plane pick.
 };
 
 struct PresentedPick {
@@ -127,6 +128,9 @@ public:
     [[nodiscard]] PresentedPick pick(Point pixel, double logicalTolerance = 4,
                                      PixelSpace space = PixelSpace::logical) const;
     [[nodiscard]] GeometryActivity geometryActivity() const;
+    // CPU/GPU admission failures in the last successfully presented frame.
+    // UI owners use these IDs to suspend controls whose artwork is unavailable.
+    [[nodiscard]] std::span<const OverlayId> unavailableOverlays() const;
     // Reserve logical window pixels for live overlays, relative to the center
     // with positive Y up. Safety-critical point marks remain visible.
     void setLayoutObstacles(std::span<const Bounds> pixels);

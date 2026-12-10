@@ -286,6 +286,9 @@ struct Texture {
     VkDescriptorSet descriptor{};
     VkExtent2D extent{};
     std::shared_ptr<const PickAlpha> pickAlpha;
+    // Validate the original ownership generation before reusing a raw-address
+    // cache key. A newly allocated image can occupy a retired image's address.
+    std::weak_ptr<const OverlayImage> overlaySource;
     Bounds bounds;
     Buffer staging;
     // The token colors of a symbol atlas's palette, written once.
@@ -549,7 +552,7 @@ enum class DrawPass { chart, raster, relief, reliefLine, reliefFill };
 static_assert(sizeof(ChartTransform) == 64);
 static_assert(sizeof(RasterTransform) == 32);
 static_assert(sizeof(ReliefTransform) == 64);
-static_assert(sizeof(ReliefVertex) == 28);
+static_assert(sizeof(ReliefVertex) == 32);
 static_assert(static_cast<std::uint32_t>(ReliefMaterial::inferred) == 0);
 static_assert(static_cast<std::uint32_t>(ReliefMaterial::land) == 1);
 static_assert(static_cast<std::uint32_t>(ReliefMaterial::water) == 2);
@@ -672,6 +675,9 @@ public:
         return hits;
     }
     [[nodiscard]] GeometryActivity geometryActivity() const { return geometryActivity_; }
+    [[nodiscard]] std::span<const OverlayId> unavailableOverlays() const {
+        return presentedView_.limitedOverlays;
+    }
     [[nodiscard]] PresentedPick pick(Point pixel, double logicalTolerance, PixelSpace space) const;
     void setLayoutObstacles(std::span<const Bounds> pixels) {
         layoutObstacles_.assign(pixels.begin(), pixels.end());
@@ -743,6 +749,7 @@ private:
     void releaseUnusedPages();
     void recordUploads(Frame& frame);
     void releaseCompletedTextures();
+    bool waitForRetiredTextures();
     void uploadTexture(VkCommandBuffer commands, Texture& texture) const;
     void uploadRaster(VkCommandBuffer commands);
     std::size_t prepareRelief(View view, int width, int height);
@@ -1346,10 +1353,11 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
         {3, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, u)},
         {4, 0, VK_FORMAT_R32_SFLOAT, offsetof(Vertex, offsetScale)},
     }};
-    const std::array<VkVertexInputAttributeDescription, 3> reliefAttributes{{
+    const std::array<VkVertexInputAttributeDescription, 4> reliefAttributes{{
         {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ReliefVertex, x)},
         {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ReliefVertex, nx)},
         {2, 0, VK_FORMAT_R32_UINT, offsetof(ReliefVertex, material)},
+        {3, 0, VK_FORMAT_R32_SFLOAT, offsetof(ReliefVertex, classificationElevation)},
     }};
     auto vertexInput = vkInfo<VkPipelineVertexInputStateCreateInfo>(
         VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO);
@@ -1881,7 +1889,7 @@ OverlayBatchResult Renderer::Impl::applyOverlayBatch(OverlayBatch batch) {
 
 void Renderer::Impl::retireUnusedOverlayTextures() {
     for (auto it = overlayTextures_.begin(); it != overlayTextures_.end();) {
-        if (overlays_.containsImage(it->first)) {
+        if (!it->second->overlaySource.expired() && overlays_.containsImage(it->first)) {
             ++it;
         } else {
             retiredTextures_.push_back(std::move(it->second));
@@ -2049,12 +2057,26 @@ void Renderer::Impl::prepareOverlays(Frame& frame) {
         }
         if (!draw.image || overlayTextures_.contains(draw.image.get())) continue;
         const auto& image = *draw.image;
-        try {
-            const auto priority = draw.safetyCritical ? Priority::criticalOverlay : Priority::visibleChart;
-            auto texture = createTexture({image.width, image.height}, image.rgba, &unusedPalette, priority);
-            overlayTextures_.emplace(draw.image.get(), std::move(texture));
-        } catch (const GpuBudgetExceeded&) {
-            limitedOverlays_.push_back(draw.id);
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            try {
+                const auto priority = draw.safetyCritical ? Priority::criticalOverlay : Priority::visibleChart;
+                auto texture = createTexture({image.width, image.height}, image.rgba, &unusedPalette, priority);
+                texture->overlaySource = draw.image;
+                overlayTextures_.emplace(draw.image.get(), std::move(texture));
+                break;
+            } catch (const GpuBudgetExceeded&) {
+                // A DPI replacement may fit by itself but not alongside the
+                // previous texture. Reclaim completed work first, then wait
+                // only an older submitted frame if its retirement is blocking
+                // admission. Normal frames never take this extra fence wait.
+                if (attempt == 0) {
+                    releaseCompletedTextures();
+                    continue;
+                }
+                if (attempt == 1 && waitForRetiredTextures()) continue;
+                limitedOverlays_.push_back(draw.id);
+                break;
+            }
         }
     }
     if (written) {
@@ -2529,6 +2551,7 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
             const auto first = std::max(range->firstVertex, draw.firstVertex);
             const auto end = std::min(range->firstVertex + range->vertexCount, drawEnd);
             double best = std::numeric_limits<double>::infinity();
+            Point position = projected;
             for (auto vertex = end; vertex > first && best > 0;) {
                 vertex -= 3;
                 const auto* triangle = tile.vertices.data() + vertex;
@@ -2545,6 +2568,7 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
                     if (!*pointVisible[index]) continue;
                 }
                 best = distance;
+                position = anchored ? anchor(triangle[0]) : projected;
             }
             if (!std::isfinite(best)) continue;
             const auto ordinal = static_cast<std::size_t>(range->record - 1);
@@ -2561,7 +2585,7 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
                 result.truncated = true;
                 return result;
             }
-            result.chartFeatures.push_back({chart.generation, ordinal, sounding, best});
+            result.chartFeatures.push_back({chart.generation, ordinal, sounding, best, toGeographic(position)});
         }
     }
     return result;
@@ -2696,6 +2720,23 @@ void Renderer::Impl::releaseCompletedTextures() {
     for (const auto& [image, texture] : overlayTextures_) {
         if (texture->uploadSerial != 0 && texture->uploadSerial <= completedSerial_) texture->staging.reset();
     }
+}
+
+bool Renderer::Impl::waitForRetiredTextures() {
+    std::uint64_t lastUse{};
+    for (const auto& texture : retiredTextures_) lastUse = std::max(lastUse, texture->lastUse);
+    if (lastUse <= completedSerial_ || lastUse >= serial_) return false;
+    const Frame* pending{};
+    for (const auto& frame : frames_) {
+        if (frame.serial >= lastUse && frame.serial < serial_ &&
+            (!pending || frame.serial < pending->serial)) pending = &frame;
+    }
+    if (!pending) return false;
+    check(vkWaitForFences(device_, 1, &pending->ready, VK_TRUE, waitForever),
+          "Vulkan retired texture frame wait");
+    completedSerial_ = std::max(completedSerial_, pending->serial);
+    releaseCompletedTextures();
+    return true;
 }
 
 void Renderer::Impl::uploadTexture(VkCommandBuffer commands, Texture& texture) const {
@@ -3223,6 +3264,8 @@ PresentedPick Renderer::pick(Point pixel, double tolerance, PixelSpace space) co
 }
 
 GeometryActivity Renderer::geometryActivity() const { return impl_->geometryActivity(); }
+
+std::span<const OverlayId> Renderer::unavailableOverlays() const { return impl_->unavailableOverlays(); }
 
 void Renderer::setLayoutObstacles(std::span<const Bounds> pixels) { impl_->setLayoutObstacles(pixels); }
 

@@ -14,6 +14,7 @@
 #include <SDL_vulkan.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -257,6 +258,23 @@ void testChartedMaterials(chart::Renderer& renderer) {
            "Charted dry land at zero elevation should keep the land color");
     expect(drying == seaLevel && drying != pixel(image, 0, 0),
            "A charted drying area above zero should keep the shallow seabed color");
+}
+
+void testInferredCoastlineAfterNormalization(chart::Renderer& renderer) {
+    // The target frame puts the whole rectangle above zero. In the source
+    // frame both triangles cross zero through the middle of the rectangle.
+    auto translated = surface({-200, -160, 200, 160}, 8);
+    for (auto& vertex : translated->vertices) vertex.classificationElevation = vertex.x * 0.05F;
+    renderer.setRelief({translated});
+    const auto image = snapshot(renderer, {{0, 0}, 2, 0, 80});
+    const auto center = static_cast<int>(surfaceRow(image, width / 2));
+    for (int row : {center - 4, center + 4}) {
+        const auto water = pixel(image, width / 2 - 40, row);
+        const auto land = pixel(image, width / 2 + 40, row);
+        expect(water != pixel(image, 0, 0) && land != pixel(image, 0, 0) && water != land &&
+               ((water >> 16) & 0xffU) > (water & 0xffU) && (land & 0xffU) > ((land >> 16) & 0xffU),
+               "An inferred coastline must cross triangle interiors in the source elevation frame");
+    }
 }
 
 void testSteepShoreline(chart::Renderer& renderer) {
@@ -646,6 +664,20 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
            first.chartFeatures.front().sounding->encodedDepth == 4.6F &&
            second.chartFeatures.front().sounding->encodedDepth == 9.2F,
            "A multipoint source record should expose individual displayed depth observations");
+    expect(first.chartFeatures.front().position == first.chartFeatures.front().sounding->position &&
+           second.chartFeatures.front().position == second.chartFeatures.front().sounding->position,
+           "The visible marker should use the plotted sounding anchor in either pixel space");
+    const auto beforeHighlight = renderer.geometryActivity();
+    constexpr OverlayId selectionId = 801;
+    renderer.applyOverlayBatch({{{selectionId, OverlayPaths{{{first.chartFeatures.front().position, secondPoint}}},
+        {color(216, 29, 143), 0, 3, 15}, {.pickable = false, .zOrder = 50}}}, {}});
+    snapshot(renderer, view);
+    const auto afterHighlight = renderer.geometryActivity();
+    expect(afterHighlight.chartUploads == beforeHighlight.chartUploads &&
+           afterHighlight.overlayUploads > beforeHighlight.overlayUploads &&
+           renderer.pick(coordinates.screenAtGeo(firstPoint)).overlays.empty(),
+           "Selection feedback should update the overlay without regenerating chart geometry or intercepting picks");
+    renderer.applyOverlayBatch({{}, {selectionId}});
     renderer.setChartDisplay({.layers = allChartLayers & ~layerBit(ChartLayer::soundings)});
     snapshot(renderer, view);
     expect(renderer.pick(coordinates.screenAtGeo(firstPoint)).chartFeatures.empty(),
@@ -746,6 +778,103 @@ void testCriticalRasterAdmission(chart::Renderer& renderer, const chart::Resourc
     renderer.applyOverlayBatch({{}, {511, 512, 513}});
 }
 
+void testOverlayReplacementUnderPressure(chart::Renderer& renderer,
+                                         const chart::ResourceManager& resources) {
+    using namespace chart;
+    const View view{{0, 0}, 2, 0, 0};
+    const Point logical{width, height};
+    const ChartCoordinates coordinates(view, logical, logical);
+    // Allocate both frame buffers before measuring the texture footprint, and
+    // drain unrelated textures left by preceding fixtures.
+    renderer.applyOverlayBatch({{{851, OverlayPoint{toGeographic({0, 200})}, {}, {}}}, {}});
+    for (int i = 0; i < 3; ++i) snapshot(renderer, view);
+    const auto geometry = resources.snapshot();
+    constexpr std::uint32_t side = 64;
+    constexpr auto firstColor = color(235, 35, 65);
+    constexpr auto nextColor = color(25, 225, 145);
+    const auto replace = [&](std::uint32_t ink) {
+        auto image = std::make_shared<OverlayImage>();
+        image->width = image->height = side;
+        image->rgba.resize(side * side * 4);
+        for (std::size_t p = 0; p < image->rgba.size(); p += 4) {
+            image->rgba[p] = ink & 0xff;
+            image->rgba[p + 1] = (ink >> 8) & 0xff;
+            image->rgba[p + 2] = (ink >> 16) & 0xff;
+            image->rgba[p + 3] = 255;
+        }
+        const std::weak_ptr<const OverlayImage> owner = image;
+        const OverlayRaster raster{std::move(image), {
+            coordinates.geoAtScreen({260, 160}), coordinates.geoAtScreen({380, 160}),
+            coordinates.geoAtScreen({260, 240}), coordinates.geoAtScreen({380, 240})}};
+        expect(renderer.applyOverlayBatch({{{852, raster, {}, {}}}, {851}}).rejected.empty(),
+               "Texture replacement was rejected before GPU admission");
+        return owner;
+    };
+    const auto previousImage = replace(firstColor);
+    expect(pixel(snapshot(renderer, view), width / 2, height / 2) == firstColor,
+           "The original overlay texture did not draw");
+    // Include its upload staging and palette in the available budget. A warmed
+    // texture releases staging, so that same allowance fits one complete new
+    // texture upload, but cannot retain both old and new textures together.
+    const auto firstUpload = resources.snapshot();
+    expect(firstUpload.gpuBytes > geometry.gpuBytes, "Fixture did not allocate an overlay texture");
+    for (int i = 0; i < 2; ++i) snapshot(renderer, view);
+    expect(resources.snapshot().gpuBytes < firstUpload.gpuBytes,
+           "Fixture did not retire the original texture upload staging");
+    auto pressure = resources.tryReserve(ResourceKind::gpuOther,
+        firstUpload.budget.gpuBytes - firstUpload.gpuBytes, Priority::criticalOverlay);
+    expect(pressure.has_value(), "Fixture could not leave room for one complete texture upload");
+    const auto uploads = renderer.geometryActivity().overlayImageUploadBytes;
+    const auto replacementImage = replace(nextColor);
+    expect(!previousImage.expired(), "Replacing an overlay discarded the last presented CPU image too early");
+
+    const auto replacement = snapshot(renderer, view);
+    expect(pixel(replacement, width / 2, height / 2) == nextColor,
+           "A tight GPU budget omitted or reused the old overlay on its first replacement frame");
+    expect(renderer.visibilityReport().resourceLimitedOverlays == 0 && renderer.unavailableOverlays().empty(),
+           "A successfully replaced overlay was reported as unavailable");
+    expect(renderer.geometryActivity().overlayImageUploadBytes == uploads + side * side * 4,
+           "Replacement pixels were not uploaded exactly once");
+    expect(previousImage.expired() && !replacementImage.expired(),
+           "The texture cache retained obsolete CPU image ownership after replacement presentation");
+    pressure.reset();
+    renderer.applyOverlayBatch({{}, {852}});
+    for (int i = 0; i < 3; ++i) snapshot(renderer, view);
+    expect(replacementImage.expired(), "Removed overlay image ownership was retained");
+}
+
+void testPresentedOverlayAvailability(chart::Renderer& renderer,
+                                      const chart::ResourceManager& resources) {
+    using namespace chart;
+    const View view{{0, 0}, 2, 0, 0};
+    const auto baseline = snapshot(renderer, view);
+    constexpr OverlayId labelId = 861;
+    expect(renderer.applyOverlayBatch({{{labelId,
+        OverlayAnnotation{{40, 80}, "Inspectable chart note", true, 300},
+        {color(255, 255, 255), 0, 1, 15}, {.pickable = false}}}, {}}).rejected.empty(),
+        "The label fixture should pass source admission before rasterization");
+    expect(renderer.unavailableOverlays().empty(), "An unpresented update changed the availability snapshot");
+
+    const auto before = resources.snapshot();
+    auto pressure = resources.tryReserve(ResourceKind::preparation,
+        before.budget.temporaryBytes - before.temporaryBytes, Priority::criticalOverlay);
+    expect(pressure.has_value(), "Fixture could not deny the label's temporary raster allocation");
+    expect(snapshot(renderer, view).rgba == baseline.rgba,
+           "A label whose raster allocation was denied unexpectedly rendered");
+    const auto unavailable = renderer.unavailableOverlays();
+    expect(std::ranges::find(unavailable, labelId) != unavailable.end(),
+           "Projection-time label failure did not reach the presented availability snapshot");
+    expect(renderer.visibilityReport().resourceLimitedOverlays == 1,
+           "The failed screen label was not included in resource degradation reporting");
+    pressure.reset();
+    expect(std::ranges::find(renderer.unavailableOverlays(), labelId) != renderer.unavailableOverlays().end(),
+           "Availability changed before the recovered label was presented");
+    expect(snapshot(renderer, view).rgba != baseline.rgba && renderer.unavailableOverlays().empty(),
+           "A failed label did not recover automatically after raster memory became available");
+    renderer.applyOverlayBatch({{}, {labelId}});
+    for (int i = 0; i < 3; ++i) snapshot(renderer, view);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -763,6 +892,7 @@ int main(int argc, char** argv) {
         testDecluttering(renderer, fixture);
         testExaggeration(renderer);
         testChartedMaterials(renderer);
+        testInferredCoastlineAfterNormalization(renderer);
         testSteepShoreline(renderer);
         testPaletteSwitch(renderer);
         testWorldOverview(renderer);
@@ -771,6 +901,8 @@ int main(int argc, char** argv) {
         testMultipartHighlightAtDateline(renderer);
         testCriticalRasterAdmission(renderer, *resources);
         testScreenOverlayAntialiasing(renderer);
+        testOverlayReplacementUnderPressure(renderer, *resources);
+        testPresentedOverlayAvailability(renderer, *resources);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

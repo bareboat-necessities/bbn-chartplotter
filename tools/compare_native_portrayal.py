@@ -128,8 +128,10 @@ def read_png(path):
 def capture(viewer, path, log_path, cells, args):
     log = run([*viewer, "--portrayal", "native", "--size", f"{SIZE[0]}x{SIZE[1]}",
                "--snapshot", path, *args], log_path)
-    if f"Ready with {cells} ENC cell(s)" not in log or "Saved Vulkan snapshot" not in log:
-        raise RuntimeError(f"Expected {cells} ENC cells and a Vulkan snapshot in {log_path}")
+    counts = re.findall(r"^Ready with ([1-9][0-9]*) ENC cell\(s\)", log, flags=re.MULTILINE)
+    if not counts or (cells is not None and str(cells) not in counts) or "Saved Vulkan snapshot" not in log:
+        expected = "at least one" if cells is None else cells
+        raise RuntimeError(f"Expected {expected} ENC cells and a Vulkan snapshot in {log_path}")
     if re.search(r"Validation Error|VUID-[^ ]+|SYNC-HAZARD", log):
         raise RuntimeError(f"Vulkan validation reported a problem in {log_path}")
     return read_png(path), log
@@ -161,14 +163,14 @@ def visible_noaa_cells(identification):
     return cell_data
 
 
-def compose(area, native, reference, bbox, reference_url, output):
+def compose(area, native, reference, bbox, reference_url, output, reference_title="NOAA ENC Viewer"):
     edge, gap, header = 18, 18, 88
     sheet = Image.new("RGB", (SIZE[0] * 2 + edge * 2 + gap, SIZE[1] + header + edge), "#f3f6f7")
     draw = ImageDraw.Draw(sheet)
     title_font = ImageFont.truetype("DejaVuSans-Bold.ttf", 28)
     label_font = ImageFont.truetype("DejaVuSans.ttf", 20)
     draw.text((edge, 11), area.title, font=title_font, fill="#182f3d")
-    for index, (title, panel) in enumerate((("BBN Chartplotter native Vulkan", native), ("NOAA ENC Viewer", reference))):
+    for index, (title, panel) in enumerate((("BBN Chartplotter native Vulkan", native), (reference_title, reference))):
         x = edge + index * (SIZE[0] + gap)
         draw.text((x, 53), title, font=label_font, fill="#182f3d")
         sheet.paste(panel, (x, header))

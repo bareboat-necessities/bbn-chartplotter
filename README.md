@@ -2,6 +2,32 @@
 
 BBN Chartplotter is a C++20 Vulkan chartplotter for NOAA S-57 Electronic Navigational Charts. It downloads selected cells, preprocesses their geometry into a disk cache, and lets you pan, zoom, rotate, and tilt the chart. It targets Debian 13 Trixie on PCs and 64-bit Raspberry Pi 4 and 5 desktops.
 
+## Additional official Inland ENCs
+
+NOAA marine ENC remains the default. Select USACE or ELWIS with
+`--chart-provider`. Repeat the option to enable several providers. Use the
+same option on later launches to use those providers' cached charts.
+
+```sh
+chartplotter --chart-provider usace --area=-79.965,40.455,-79.928,40.483
+chartplotter --chart-provider elwis --area=7.60,50.30,7.67,50.33
+chartplotter --chart-provider usace --offline --area=-79.965,40.455,-79.928,40.483
+chartplotter --chart-provider usace --refresh --area=-79.965,40.455,-79.928,40.483
+chartplotter --list-chart-providers
+```
+
+The loader selects cells from coverage metadata, downloads packages as the view
+needs them, and prepares and caches cells with the same pipeline as NOAA.
+`--prefetch-nm` defaults to 200. ELWIS delivers a waterway package shared by
+its cells, so package size can exceed the data for the visible cell. Use
+`--catalogue-max-age` and `--cell-max-age` in hours to request periodic checks
+as charts are encountered.
+
+Inland portrayal and inspection cover a subset of the Inland ENC 2.4 profile.
+Navigation queries mark Inland coverage incomplete while feature recognition,
+presentation rules, and reference-level transformations remain incomplete.
+See [provider access and limitations](docs/chart-provider-access.md).
+
 ## Install on Debian 13 Trixie
 
 Download the `.deb` for `amd64` or `arm64` from the [latest GitHub release](https://github.com/bareboat-necessities/bbn-chartplotter/releases/latest). Use `dpkg --print-architecture` to check which package matches your system. Install the downloaded file with `apt`, then run `chartplotter`. The package also installs the `chart-pdf` vector PDF generator.
@@ -56,7 +82,11 @@ To install the plotter and `chart-pdf` locally, run `cmake --install build --pre
 | `F11` | Toggle fullscreen |
 | `Esc` | Exit |
 
-Object inspection prints the selected ENC record, source edition and update, attributes, and associated records to the terminal. Soundings select the individual plotted observation. `--pick-tolerance` sets the tolerance in logical pixels. Terrain picking reports the supplemental elevation and its datum where relief is present. For analysis independent of the chart view, use `chart-query`.
+Click or tap a displayed ENC object to highlight it immediately. Tab or another tap cycles overlapping objects, and Delete clears the selection. The viewer retrieves the exact displayed record on the shared worker pool and reports its edition, update, attributes, and metadata at the selection position. A sounding reports the stored point and original depth when its plotted anchor identifies one record coordinate, including when portrayal suppresses the depth. The viewer loads the first association page after initial inspection. Press A or tap More at the end of the touch details panel to advance. Supporting documents are read from the selected immutable generation on the worker, within each page's 8-document and 64 KiB limits. Center-cursor tracking requests only the feature label until you ask for details. Terrain picking reports the physical elevation and datum where the relief mesh supplies them. `--pick-tolerance` sets the tolerance in logical pixels. Use `chart-query` for analysis independent of the chart view.
+
+`FeatureInspector` exposes the generation lease, selected source ordinal, individual observation, spatial metadata provenance, and paged association results. Its worker serializes reads through one reusable SQLite connection and retains one pending request and one published result. Association pages carry up to 16 links and support lazy expansion to a bounded path depth with cycle detection. The SDL viewer shows a marker when the source outline exceeds 384 vertices. Coincident soundings whose rounded plot anchors and depths are indistinguishable retain their plotted depth and report an unresolved coordinate identity.
+
+Use `chartplotter --profile` to report worker queue and processing time for real selections. The optional `build/feature-inspection-tests --benchmark` measures end-to-end latency, event-thread submission time, managed memory, and process peak RSS on a compact offline fixture.
 
 ### Center-crosshair touch controls
 
@@ -201,15 +231,23 @@ The default read limit is eight references and 64 KiB of decoded text per object
 
 Tilt past 60° to see three-dimensional shaded relief. The relief view keeps selected names of places such as islands, harbors, and channels. At 4 ground metres per pixel or closer, it shows buoys that fit around other buoys and the selected names. Return to 60° or lower to display soundings, navigation lines, lights, and the full chart symbology.
 
-The relief mesh follows the finest loaded ENC land and water polygons, including small islands and enclosed water. The two surfaces meet at zero display elevation along their shared charted shoreline. Charted drying areas use the seabed colors at their charted heights. Elevation rasters supply inland heights, with finer USGS 3DEP data where available. Land elevation is exaggerated 2× and depth 12×.
+The relief mesh follows the finest loaded ENC land and water polygons, including small islands and enclosed water. The two surfaces meet at zero display elevation along their shared charted shoreline. Charted drying areas use the seabed colors at their charted heights. Where no chart classifies the surface, relief shades land and water using the interpolated elevation sign in the source raster's frame. Elevation rasters supply inland heights, with finer USGS 3DEP data where available. Land elevation is exaggerated 2× and depth 12×.
 
 ENC soundings, depth contours, and known shoal depths constrain the seabed at their charted positions. In overlapping charts, the larger-scale ENC takes precedence. NOAA ETOPO fills gaps and guides the shape between charted depths to soften interpolation ridges. The shoreline's zero height is a display reference. Soundings retain their charted values.
 
-Each relief tile uses the sounding datum of its finest ENC, or the ETOPO reference where no ENC applies. Supplemental sources are transformed into that frame with an applicable local grid or [NOAA VDatum](https://vdatum.noaa.gov/). Datum samples are keyed by provider version, epochs, coordinate frames, surface and location. Nearby tiles and zooms can open the same stored nodes. Active fetches share claims on those nodes. Unsupported answers expire and can be retried. The online model uses regional node grids with bounded interpolation and leaves sources out at overview zooms where spacing would be too coarse. An inland MLLW continuation is available for land visualization. It does not resolve submerged depths. Where a datum relationship is unavailable, the loader keeps compatible ENC inputs and reports which sources it omitted. [NOAA ETOPO 2022](https://www.ncei.noaa.gov/products/etopo-global-relief-model) · [USGS 3DEP](https://www.usgs.gov/3d-elevation-program)
+Terrain preparation streams the normalized feature records of one leased dataset generation for a relief tile and its border halo. The feature R-tree limits candidates before exact intersection. The cache retains the resulting tile inputs, including ENC land and water masks, coverage holes, shoreline segments, and datum-tagged observations. A warm tile can reuse them offline. The normal viewer needs no second read of the original ENC. The raw S-57 path remains available to builds with `BBN_FEATURE_DATABASE=OFF` and explicitly unmanaged relief callers.
+
+The S-57 Use of the Object Catalogue and S-101 Data Classification and Encoding Guide distinguish encoded soundings, drying heights, surveyed least depths, safe clearances and unknown depths. Terrain preserves drying heights as water observations and applies located least depths as shoal constraints. An area or line least depth with no encoded location remains available in the feature store for queries. Terrain height controls require an encoded position. Natural heights use their elevation datum. The engine excludes explicit man-made elevation classes and land elevations linked to wrecks. Identifying a dry wreck's height from S-57 free-text remarks still requires human interpretation. [IHO S-57 UOC 4.4.0](https://iho.int/uploads/user/pubs/standards/s-57/S-57%20Appendix%20B.1%20Annex%20A_Ed%204.4.0_FINAL.pdf) · [IHO S-101 DCEG 2.1.0](https://registry.iho.int/cmm/downLoad.do?idx=1144)
+
+Relief interprets ENC depths in their charted sounding datums and keeps those values available to chart queries. A tile expresses physical elevations in a common frame when an applicable datum model relates all its chart datums across the tile and sampling halo. The choice prefers EGM2008, NAVD 88, EGM96, and then a shared model reference in identifier order. Otherwise the tile uses its finest applicable chart datum, or EGM2008 outside chart coverage. Each mesh keeps its frame and transformation provenance. The charted shoreline's zero display elevation remains independent of the physical elevations. IHO S-57 UOC §§2.1.3 and 5.4 and S-101 DCEG §§3.9 and 11.7 describe the sounding reference and intertidal range. [IHO S-57 UOC 4.4.0](https://iho.int/uploads/user/pubs/standards/s-57/S-57%20Appendix%20B.1%20Annex%20A_Ed%204.4.0_FINAL.pdf) · [IHO S-101 DCEG](https://registry.iho.int/cmm/downLoad.do?idx=1144)
+
+Supplemental sources are transformed with applicable local grids or NOAA VDatum. Datum samples are keyed by provider version, epochs, coordinate frames, surface and location. Nearby tiles and zooms can open the same stored nodes, and active fetches share claims on those nodes. Unsupported answers expire and can be retried. The online model uses regional node grids with bounded interpolation and leaves sources out at overview zooms where spacing would be too coarse. Inland MLLW continuation applies only to land visualization. The loader reports sources left out of the physical surface. [NOAA VDatum](https://vdatum.noaa.gov/) · [NOAA ETOPO 2022](https://www.ncei.noaa.gov/products/etopo-global-relief-model) · [USGS 3DEP](https://www.usgs.gov/3d-elevation-program)
 
 The relief queue downloads tiles for the visible view first, then nearby tiles by distance within `--prefetch-nm`. ENC downloads take priority. Relief preparation can use visible ENC sources already on disk while nearby downloads continue. Each relief host has one active transfer at a time, except NOAA VDatum, which takes up to `--vdatum-jobs` small requests at once. Downloaded elevation grids, prepared ENC terrain and finished relief meshes are cached for offline use. A relief tile whose inputs are unchanged reloads from its cached mesh. NOAA archives, local exchange-set ZIPs, and loose ENC cells all supply detail. The optional NOAA raster portrayal applies through 60°.
 
-Interactive relief waits for local ENC data and cache probes before preparing each tile. Compatible tiles appear while missing rasters and datum samples are fetched on separate workers. New inputs refresh the tiles they affect, and a tile from an older ENC generation is dropped when the current source set changes. Adjacent tiles with different physical frames keep their own charted values. The relief status counts their shared edges because the rendered boundary may show a vertical discontinuity.
+Interactive relief waits for local ENC data and cache probes before preparing each tile. Compatible tiles appear while missing rasters and datum samples are fetched on separate workers. A worker brings each visible shared edge into agreement using the union of both tiles' boundary vertices, including coastline intersections and charted depth constraints. Both sides adopt the same physical heights and display heights along a shared edge, with explicit charted observations taking priority. The interior mesh and its material classification stay local to each tile. Updated edge meshes become visible together and only changed inputs and their edge dependants need new topology. Adjacent tiles with unrelated physical frames retain their own terrain. Structured status identifies unrelated frames, conflicting chart constraints, missing edge coverage and memory pressure. Where an edge cannot be reconciled, it can remain visibly discontinuous and missing surface remains covered by the underlying chart portrayal.
+
+An ENC water area with unresolved datum metadata or no supported transformation is removed from the physical surface before chart observations refine the triangles. Clipping uses the exact polygon, including its holes, so a narrow area remains excluded even when the mesh has no regular sample inside it. Finer applicable ENC coverage takes precedence. A transformation must cover the relevant region envelope within each tile and halo. Where only part of that envelope is supported, relief conservatively leaves the affected chart portions unmeshed until the model can cover them.
 
 ```sh
 chartplotter --cell US5BOSCD --rotation 35 --tilt 75
@@ -230,9 +268,17 @@ Use scoped identifiers such as `regional:AUTHORITY:NAME` and `local:AUTHORITY:NA
 
 `build/relief-tests --benchmark` measures cold mesh construction and warm cache reopening on two deterministic, synthetic tile pairs at zoom 6 and zoom 10. It writes no repository artifacts and makes no network requests. The normal CTest suite omits this benchmark.
 
+`build/normalized-relief-tests --benchmark` times one cold feature partition and warm cache read for equivalent S-57 and normalized S-101 fixtures. One Debian Trixie amd64 Release run measured 32.5 ms cold and 0.047 ms warm for S-57 and 15.5 ms cold and 0.071 ms warm for S-101. Peak managed temporary memory was 6.54 MiB and process peak RSS was 64 MiB. These fixtures characterize a harbor-scale partition. Raspberry Pi measurements remain outstanding.
+
+An offline Boston Harbor test used the pre-indexed US5BOSCD cell, an 800 × 600 viewport and two preparation workers on Debian Trixie amd64. Both pipelines completed 15 tiles. Cold preparation took 2.41 s with the raw ENC path and 2.40 s with normalized partitions. Warm reopening took 26 and 34 ms, respectively. The number of controls examined while assembling tiles fell from approximately 743,000 to 35,000 and process RSS from 103 to 90 MiB. The normalized pipeline accounted for 24.2 MiB of managed CPU memory, up from 19.3 MiB. These measurements use one offline run per pipeline and exclude chart ingestion.
+
+At a Boston regional overview spanning 0.42° of longitude, cold preparation for two tiles with relief fell from 1.80 to 1.43 s. Warm reopening took approximately 14 ms in both runs. The charted-water raster stage fell from 1.12 to 0.15 worker-seconds. Process RSS fell from 103 to 81 MiB and peak managed CPU memory increased from 9.1 to 19.9 MiB.
+
 `build/relief-datum-tests --progressive-benchmark` times the first usable pair of tiles, datum refinement, warm offline reopening, and repeated viewport requests at zoom 10. Its synthetic VDatum provider waits at a gate until the initial compatible terrain is visible. The profile reports mesh cache hits, builds, CPU stages, and peak CPU mesh and observation memory.
 
 In five alternating CPU-only runs on Debian Trixie amd64 against baseline `4a563ca`, median warm reopening fell from 6.75 to 1.53 ms and an unchanged viewport request from 14.14 to 0.092 µs. Small pans took 14.72 and 13.77 µs, respectively. The median first usable pair took 30.85 and 29.58 ms, and full mocked refinement took 60.14 and 60.02 ms. Mesh builds fell from six to four and discarded builds from two to zero.
+
+The same CPU fixture with stitching enabled measured 0.18 ms (median of five runs) to reconcile 40 shared segments across the mixed-resolution island edge. Edge preparation reserved 135 KiB of peak managed CPU memory. In five alternating runs against `6158114`'s relief code, median cold preparation for two tiles was 29.94 ms at zoom 6 (29.94 ms before) and 33.09 ms at zoom 10 (30.19 ms before). Warm reopening was 2.00 ms at zoom 6 (1.45 ms before) and 2.93 ms at zoom 10 (2.61 ms before). The mocked progressive run used 0.68 MiB of peak relief mesh storage and 74,704 KiB median peak process RSS over three runs. These synthetic amd64 measurements are for two tiles.
 
 ### Relief views
 
@@ -297,11 +343,17 @@ It downloads the catalogue if needed, compiles its rules and builds the symbol a
 
 For a local symbology fixture, open the IHO [corrected S-57 ECDIS Chart 1 archive](https://iho.int/en/encwg7-2022-0), or select one cell from it. Chart 1 uses its own default safety settings and traditional symbols. Use `--date-range 2014-08-27,2014-08-27` with the display panel and `--shallow-water-dangers on` with the topmarks panel when checking the IHO examples.
 
-In the native viewer, press **F7** for the safety contour or **F8** for the safety depth. Enter a value in metres and press **Enter** to apply or **Esc** to cancel. The title shows which charts still use the previous settings while their portrayals are rebuilt.
+In the native viewer, press **F7** for the safety contour or **F8** for the safety depth. Enter a value in metres and press **Enter** to request it or **Esc** to dismiss the editor. The viewer stages replacement portrayals for the selected charts and activates them together. The title reports the requested settings, active generation, preparation progress or failure, and effective depth and contour values. Press **F9** to print the individual chart values and any preparation failures.
+
+Each cell selects the requested contour or its next deeper encoded contour, following [IHO S-52 §3.2.2](https://iho.int/uploads/user/pubs/standards/s-52/S-52%20Edition%206.1.1%20-%20June%202015.pdf#page=40) and [IHO S-98 §11.6.1](https://iho.int/uploads/user/pubs/standards/S-98/S-98%20Ed%203.0.0_FINAL.pdf#page=29). If neither contour is encoded, the cell reports its contour as unavailable and uses the requested threshold in the existing depth-area rules. Sounding emphasis uses the independently configured safety depth. The generation includes shallow and deep contours, depth shading and patterns, shallow-water dangers, and the other compile-time portrayal inputs. Palette, sounding display units, and layer toggles still use their immediate viewer controls.
+
+Preparation holds one finite viewport selection while the camera remains usable. Movement can temporarily leave part of the view waiting for coverage. After activation, newly visible cells load under the effective generation. A newer safety request cancels its predecessor. If a required cell fails validation or the old and new sets exceed the decoded chart budget, the previous generation stays active. Re-enter the requested value to retry a failed change. The `enc-pages-9` mesh cache stores the selected contour alongside the requested contour and sounding threshold. Cold preparations replay the existing normalized records and rebuild complete affected meshes because the current mesh format bakes conditional symbology into tiles. Subsequent visits to an already prepared profile can reopen its cached pages and reuse the existing feature generation and atlas.
+
+Run `build/enc-features-tests --benchmark-safety` for an offline, two-cell measurement of profile preparation, viewer handoff, and peak CPU memory. Two Debian Trixie amd64 runs measured 10–11 ms cold preparation and 1–7 ms warm preparation, including inventory validation. The main-loop handoff completed in 11–12 ms cold and 2–9 ms warm. Peak managed CPU usage was 6.3 MiB and process RSS peaked at 78.3 MiB. The fixture uses basic S-57 portrayal and measures the SDL handoff without Vulkan, so the numbers describe the small offline fixture. Vulkan tile admission still happens while drawing, and the title reports missing GPU tiles if admission fails.
 
 Keep `.001`, `.002` and other update files beside their `.000` base cell when importing extracted data. GDAL applies available updates during preprocessing. Select cell IDs from the [NOAA individual ENC list](https://charts.noaa.gov/ENCs/ENCsIndv.shtml) or download a ZIP from the [regional download page](https://charts.noaa.gov/ENCs/ENCs.shtml). NOAA publishes the [ENC User Agreement](https://charts.noaa.gov/ENCs/ENC_Agreement.shtml).
 
-Open an unencrypted S-101 cell with `chartplotter FILE.000` using a GDAL build with the S101 vector driver (GDAL 3.14 or newer). Debian 13's packaged GDAL supports S-57. S-101 display uses the native catalogue. Chart-constrained 3D relief currently reads S-57 sources. [GDAL S-101 driver](https://gdal.org/en/latest/drivers/vector/s101.html)
+Open an unencrypted S-101 cell with `chartplotter FILE.000` using a GDAL build with the S101 vector driver (GDAL 3.14 or newer). Debian 13's packaged GDAL supports S-57. S-101 display uses the native catalogue. The relief extractor supports normalized S-101 features. Native S-101 testing on Debian Trixie uses synthetic normalized records because its GDAL package does not include the S101 driver. [GDAL S-101 driver](https://gdal.org/en/latest/drivers/vector/s101.html)
 
 Interactive local files, directories and exchange-set ZIPs use viewport-based paging. The loader discovers their member coverage, then prepares and activates cells in view and a small set of predicted neighboring cells. ZIP members reopen from their individual prepared meshes. Discovery holds inventory metadata rather than each member's chart mesh. With `--offline`, local collections use the same view and pan/zoom selection without contacting NOAA.
 
@@ -378,6 +430,34 @@ The native renderer places encoded channel, anchorage, lighthouse, island and br
 ### Golden Gate
 
 ![Golden Gate, native Vulkan and NOAA ENC Viewer](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/noaa/golden-gate-comparison.png)
+
+## Compare Inland ENC portrayal
+
+The native Vulkan panel is on the left. Each publisher panel uses the same north-up EPSG:3857 extent and 1200 × 800 pixels. The USACE reference is the agency's IENCCloud GIS map. The ELWIS reference is the WSV Inland ENC WMS visualization. Display rules, data editions, and coverage shown by the services can differ. The [inland comparison manifest](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/inland/manifest.json) records exact extents, native cell editions, source requests, and checksums. The [comparison workflow](.github/workflows/native-portrayal-comparison.yml) refreshes these views and archives both original panels.
+
+### USACE Inland ENC
+
+#### Allegheny River near Harmar
+
+![Allegheny River near Harmar, native Vulkan and USACE IENCCloud GIS map](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/inland/usace/allegheny-harmar-comparison.png)
+
+#### Monongahela River at Braddock
+
+![Monongahela River at Braddock, native Vulkan and USACE IENCCloud GIS map](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/inland/usace/monongahela-braddock-comparison.png)
+
+Reference imagery from the [USACE IENCCloud GIS service](https://doi.org/10.21949/1528017), credited to USACE, US Army Geospatial Center, US Coast Guard, and IIC Technologies.
+
+### ELWIS Inland ENC
+
+#### Lahn River at Lahnstein
+
+![Lahn River at Lahnstein, native Vulkan and WSV Inland ENC WMS](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/inland/elwis/lahn-lahnstein-comparison.png)
+
+#### Peene River at Anklam
+
+![Peene River at Anklam, native Vulkan and WSV Inland ENC WMS](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/inland/elwis/peene-anklam-comparison.png)
+
+Reference imagery from the [WSV Inland ENC WMS](https://via.bund.de/wsv/ienc/wms?service=WMS&request=GetCapabilities), licensed under [Data Licence Germany Zero 2.0](https://www.govdata.de/dl-de/zero-2-0).
 
 ## Export a vector PDF
 

@@ -1,0 +1,391 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "raster/bsb_chart.hpp"
+#include "core/coordinates.hpp"
+#include "util/gdal_registration.hpp"
+
+#include <cpl_conv.h>
+#include <cpl_string.h>
+#include <gdal_alg.h>
+#include <gdal_priv.h>
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <cctype>
+#include <fstream>
+#include <ranges>
+#include <stdexcept>
+#include <string_view>
+
+namespace chart {
+namespace {
+
+constexpr std::size_t maxHeaderBytes = 256 * 1024;
+constexpr unsigned maxSheetEdge = 65'536;
+constexpr std::size_t maxGeographyRecords = 4096;
+constexpr std::uintmax_t maxKapBytes = 1ULL << 30;
+constexpr std::size_t stripHeight = 32;
+
+using Dataset = std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
+using Transformer = std::unique_ptr<void, decltype(&GDALDestroyGenImgProjTransformer)>;
+
+struct Sample {
+    unsigned row;
+    unsigned column;
+    std::uint32_t destination;
+};
+
+class ThreadGdalOption {
+public:
+    ThreadGdalOption(const char* key, const char* value) : key_(key) {
+        if (const auto* old = CPLGetThreadLocalConfigOption(key, nullptr)) previous_ = old;
+        CPLSetThreadLocalConfigOption(key_, value);
+    }
+    ~ThreadGdalOption() {
+        CPLSetThreadLocalConfigOption(key_, previous_ ? previous_->c_str() : nullptr);
+    }
+    ThreadGdalOption(const ThreadGdalOption&) = delete;
+    ThreadGdalOption& operator=(const ThreadGdalOption&) = delete;
+
+private:
+    const char* key_;
+    std::optional<std::string> previous_;
+};
+
+ResourceReservation reserve(const ResourceManager* resources, ResourceKind kind, std::size_t bytes) {
+    if (!resources) return {};
+    auto reservation = resources->tryReserve(kind, bytes);
+    if (!reservation) throw ResourcePressure("BSB raster exceeds available chart memory");
+    return std::move(*reservation);
+}
+
+std::string_view trim(std::string_view value) {
+    const auto first = value.find_first_not_of(" \t\r");
+    if (first == std::string_view::npos) return {};
+    return value.substr(first, value.find_last_not_of(" \t\r") - first + 1);
+}
+
+std::string normalized(std::string_view name) {
+    std::string result;
+    for (const unsigned char character : name) {
+        if (std::isalnum(character)) result.push_back(static_cast<char>(std::tolower(character)));
+    }
+    return result;
+}
+
+bool kapExtension(const std::filesystem::path& path) {
+    auto extension = path.extension().string();
+    std::ranges::transform(extension, extension.begin(), [](unsigned char value) {
+        return static_cast<char>(std::tolower(value));
+    });
+    return extension == ".kap";
+}
+
+std::string_view field(std::string_view record, std::string_view name) {
+    while (!record.empty()) {
+        const auto end = record.find(',');
+        const auto entry = trim(record.substr(0, end));
+        if (entry.starts_with(name) && entry.size() > name.size() && entry[name.size()] == '=') {
+            return trim(entry.substr(name.size() + 1));
+        }
+        if (end == std::string_view::npos) break;
+        record.remove_prefix(end + 1);
+    }
+    return {};
+}
+
+template<class Number>
+Number readNumber(std::string_view text) {
+    text = trim(text);
+    Number number{};
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), number);
+    if (error != std::errc{} || end != text.data() + text.size()) {
+        throw std::runtime_error("Invalid number in BSB header");
+    }
+    return number;
+}
+
+struct Header {
+    BsbMetadata metadata;
+    std::vector<Point> cutline;
+    std::size_t bytes{};
+};
+
+void readRecord(std::string_view record, Header& header) {
+    auto& m = header.metadata;
+    if (record.starts_with("BSB/")) {
+        if (m.columns) throw std::runtime_error("Duplicate BSB panel header");
+        m.title = field(record.substr(4), "NA");
+        m.chartNumber = field(record.substr(4), "NU");
+        const auto dimensions = record.find(",RA=");
+        if (dimensions == std::string_view::npos) throw std::runtime_error("BSB panel has no dimensions");
+        const auto axes = record.substr(dimensions + 4);
+        const auto divider = axes.find(',');
+        if (divider == std::string_view::npos) throw std::runtime_error("Invalid BSB dimensions");
+        m.columns = readNumber<unsigned>(axes.substr(0, divider));
+        const auto rows = axes.substr(divider + 1);
+        m.rows = readNumber<unsigned>(rows.substr(0, rows.find(',')));
+    } else if (record.starts_with("KNP/")) {
+        const auto scale = field(record.substr(4), "SC");
+        if (!scale.empty()) m.compilationScale = readNumber<unsigned>(scale);
+        m.horizontalDatum = field(record.substr(4), "GD");
+        m.projection = field(record.substr(4), "PR");
+        m.soundingDatum = field(record.substr(4), "SD");
+    } else if (record.starts_with("CED/")) {
+        m.edition = field(record.substr(4), "SE");
+        m.revision = field(record.substr(4), "RE");
+        m.editionDate = field(record.substr(4), "ED");
+    } else if (record.starts_with("NTM/")) {
+        m.notice = field(record.substr(4), "NE");
+        m.noticeDate = field(record.substr(4), "ND");
+    } else if (record.starts_with("PLY/")) {
+        const auto first = record.find(',');
+        const auto second = first == std::string_view::npos ? first : record.find(',', first + 1);
+        if (second == std::string_view::npos || header.cutline.size() == maxGeographyRecords) {
+            throw std::runtime_error("Invalid BSB panel cutline");
+        }
+        const auto longitude = readNumber<double>(record.substr(second + 1));
+        const auto latitude = readNumber<double>(record.substr(first + 1, second - first - 1));
+        if (!std::isfinite(longitude) || std::abs(longitude) > 360.0 ||
+            !std::isfinite(latitude) || std::abs(latitude) > 90.0) {
+            throw std::runtime_error("Invalid geographic coordinate in BSB panel cutline");
+        }
+        header.cutline.push_back({longitude, latitude});
+    }
+}
+
+Header readHeader(const std::filesystem::path& path, std::stop_token stop) {
+    if (!kapExtension(path) ||
+        !std::filesystem::is_regular_file(std::filesystem::symlink_status(path)) ||
+        std::filesystem::file_size(path) > maxKapBytes) {
+        throw std::runtime_error("Expected a bounded local KAP panel");
+    }
+    std::ifstream file(path, std::ios::binary);
+    std::string buffer(maxHeaderBytes, '\0');
+    file.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+    const std::string_view bytes(buffer.data(), static_cast<std::size_t>(file.gcount()));
+    const auto terminator = bytes.find(std::string_view("\x1a\0", 2));
+    if (terminator == std::string_view::npos || bytes.substr(0, terminator).find('\0') != std::string_view::npos) {
+        throw std::runtime_error("Invalid or oversized BSB panel header");
+    }
+
+    Header result;
+    result.bytes = terminator;
+    std::string record;
+    std::size_t references = 0;
+    for (auto header = bytes.substr(0, terminator); !header.empty();) {
+        if (stop.stop_requested()) return {};
+        const auto lineEnd = header.find_first_of("\r\n");
+        const auto line = header.substr(0, lineEnd);
+        if (line.starts_with(' ')) {
+            record += ',';
+            record += trim(line);
+        } else {
+            readRecord(record, result);
+            if (line.starts_with("REF/") && ++references > maxGeographyRecords) {
+                throw std::runtime_error("Too many BSB calibration points");
+            }
+            record = trim(line);
+        }
+        if (lineEnd == std::string_view::npos) break;
+        const auto newline = header[lineEnd];
+        const auto paired = lineEnd + 1 < header.size() &&
+            ((newline == '\r' && header[lineEnd + 1] == '\n') ||
+             (newline == '\n' && header[lineEnd + 1] == '\r'));
+        header.remove_prefix(lineEnd + (paired ? 2 : 1));
+    }
+    readRecord(record, result);
+    auto& m = result.metadata;
+    if (!m.columns || !m.rows || m.columns > maxSheetEdge || m.rows > maxSheetEdge) {
+        throw std::runtime_error("Invalid or oversized BSB panel dimensions");
+    }
+    const auto datum = normalized(m.horizontalDatum);
+    // GDAL's BSB driver defaults unrecognized horizontal datums to WGS84.
+    // Only use transformations whose datum is established by the panel.
+    if (datum != "wgs84" && datum != "wgs1984" && datum != "worldgeodeticsystem1984") {
+        throw std::runtime_error("Unsupported BSB horizontal datum: " + m.horizontalDatum);
+    }
+    m.coverage = geographicPolygon(result.cutline);
+    if (m.coverage.wkb.empty()) throw std::runtime_error("BSB panel has no usable geographic cutline");
+    const auto centre = m.coverage.envelope.center().x;
+    for (auto point = result.cutline.begin(); point != result.cutline.end(); ++point) {
+        const auto reference = point == result.cutline.begin() ? centre : std::prev(point)->x;
+        point->x = reference + std::remainder(point->x - reference, 360.0);
+    }
+    return result;
+}
+
+bool supportedWindow(Bounds bounds, unsigned width, unsigned height) {
+    constexpr double latitudeLimit = worldWidth / 2.0;
+    return bounds.valid() && bounds.west < bounds.east && bounds.south < bounds.north &&
+        bounds.east - bounds.west <= worldWidth && std::abs(bounds.west) <= 4 * worldWidth &&
+        std::abs(bounds.east) <= 4 * worldWidth && bounds.south >= -latitudeLimit &&
+        bounds.north <= latitudeLimit && width && height && width <= maxBsbWindowEdge &&
+        height <= maxBsbWindowEdge && static_cast<std::uint64_t>(width) * height <= maxBsbWindowPixels;
+}
+
+void cutlineCrossings(std::span<const Point> cutline, double latitude, std::vector<double>& intersections) {
+    intersections.clear();
+    auto previous = cutline.back();
+    for (const auto next : cutline) {
+        if ((latitude < previous.y) != (latitude < next.y)) {
+            const auto weight = (latitude - previous.y) / (next.y - previous.y);
+            intersections.push_back(std::lerp(previous.x, next.x, weight));
+        }
+        previous = next;
+    }
+    std::ranges::sort(intersections);
+}
+
+} // namespace
+
+struct BsbChart::Impl {
+    explicit Impl(const ResourceManager* resourceManager)
+        : resources(resourceManager ? std::optional(*resourceManager) : std::nullopt) {}
+
+    const ResourceManager* manager() const { return resources ? &*resources : nullptr; }
+
+    std::optional<ResourceManager> resources;
+    ResourceReservation memory;
+    BsbMetadata metadata;
+    std::vector<Point> cutline;
+    Dataset dataset{nullptr, &GDALClose};
+    Transformer transformer{nullptr, &GDALDestroyGenImgProjTransformer};
+    std::array<std::array<std::uint8_t, 4>, 256> palette{};
+};
+
+BsbChart::BsbChart(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+BsbChart::~BsbChart() = default;
+
+std::unique_ptr<BsbChart> BsbChart::open(const std::filesystem::path& path, const ResourceManager* resources,
+                                        std::stop_token stop) {
+    if (stop.stop_requested()) return {};
+    const auto headerMemory = reserve(resources, ResourceKind::preparation, 4 * maxHeaderBytes);
+    auto header = readHeader(path, stop);
+    if (stop.stop_requested()) return {};
+    auto impl = std::make_unique<Impl>(resources);
+    // Bound GDAL's header copies, calibration tables, scanline index and transformer.
+    const auto bytes = 512 * 1024 + 6 * header.bytes + 8 * header.metadata.rows + 4 * header.metadata.columns;
+    impl->memory = reserve(resources, ResourceKind::decodedChart, bytes);
+    registerGdalDrivers();
+    // Auxiliary metadata outside the validated set must not override chart calibration.
+    const ThreadGdalOption disablePam("GDAL_PAM_ENABLED", "NO");
+    const ThreadGdalOption disableSiblings("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR");
+    constexpr std::array<const char*, 2> drivers{"BSB", nullptr};
+    impl->dataset.reset(static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_RASTER,
+                                                          drivers.data(), nullptr, nullptr)));
+    if (!impl->dataset) throw std::runtime_error("The BSB driver cannot open the KAP panel");
+    auto& source = *impl->dataset;
+    const auto* reference = source.GetSpatialRef() ? source.GetSpatialRef() : source.GetGCPSpatialRef();
+    auto* band = source.GetRasterBand(1);
+    const auto* colors = band ? band->GetColorTable() : nullptr;
+    if (!reference || !reference->IsProjected() || !colors || band->GetRasterDataType() != GDT_Byte ||
+        source.GetRasterXSize() != static_cast<int>(header.metadata.columns) ||
+        source.GetRasterYSize() != static_cast<int>(header.metadata.rows)) {
+        throw std::runtime_error("BSB panel lacks a supported projection or indexed raster");
+    }
+    int blockWidth{}, blockHeight{};
+    band->GetBlockSize(&blockWidth, &blockHeight);
+    if (blockWidth != source.GetRasterXSize() || blockHeight != 1) {
+        throw std::runtime_error("BSB driver has unsupported scanline layout");
+    }
+    CPLStringList options;
+    options.SetNameValue("DST_SRS", "EPSG:3857");
+    impl->transformer.reset(GDALCreateGenImgProjTransformer2(&source, nullptr, options.List()));
+    if (!impl->transformer) throw std::runtime_error("Cannot transform BSB panel calibration to Web Mercator");
+    if (stop.stop_requested()) return {};
+    for (int index = 0; index < std::min(colors->GetColorEntryCount(), 256); ++index) {
+        const auto& color = *colors->GetColorEntry(index);
+        impl->palette[index] = {static_cast<std::uint8_t>(color.c1), static_cast<std::uint8_t>(color.c2),
+                                static_cast<std::uint8_t>(color.c3), static_cast<std::uint8_t>(color.c4)};
+    }
+    impl->metadata = std::move(header.metadata);
+    impl->cutline = std::move(header.cutline);
+    return std::unique_ptr<BsbChart>(new BsbChart(std::move(impl)));
+}
+
+const BsbMetadata& BsbChart::metadata() const { return impl_->metadata; }
+
+std::optional<BsbWindow> BsbChart::readWindow(Bounds bounds, std::uint32_t width, std::uint32_t height,
+                                             std::stop_token stop) {
+    if (stop.stop_requested()) return std::nullopt;
+    if (!supportedWindow(bounds, width, height)) throw std::invalid_argument("Invalid BSB viewport or window size");
+
+    const auto& m = impl_->metadata;
+    const auto pixelCount = static_cast<std::size_t>(width) * height;
+    auto memory = reserve(impl_->manager(), ResourceKind::decodedChart, pixelCount * 4);
+    const auto sampleLimit = static_cast<std::size_t>(width) * std::min<std::size_t>(height, stripHeight);
+    const auto workBytes = sampleLimit * sizeof(Sample) + m.columns + impl_->cutline.size() * sizeof(double) +
+        width * (sizeof(double) * 2 + sizeof(int) + sizeof(std::uint32_t));
+    const auto workMemory = reserve(impl_->manager(), ResourceKind::preparation, workBytes);
+    BsbWindow result{std::move(memory), {bounds, width, height, std::vector<std::uint8_t>(pixelCount * 4)}};
+
+    std::vector<Sample> samples;
+    samples.reserve(sampleLimit);
+    std::vector<std::uint8_t> scanline(m.columns);
+    std::vector<double> x(width), y(width), intersections;
+    intersections.reserve(impl_->cutline.size());
+    std::vector<int> success(width);
+    std::vector<std::uint32_t> column(width);
+    const auto& footprint = m.coverage.envelope;
+    const auto centre = footprint.center().x;
+    const auto pixelWidth = (bounds.east - bounds.west) / width;
+    const auto pixelHeight = (bounds.north - bounds.south) / height;
+    auto& band = *impl_->dataset->GetRasterBand(1);
+
+    for (std::uint32_t firstRow = 0; firstRow < height; firstRow += stripHeight) {
+        samples.clear();
+        const auto end = std::min(height, firstRow + static_cast<std::uint32_t>(stripHeight));
+        for (auto outputRow = firstRow; outputRow < end; ++outputRow) {
+            if (stop.stop_requested()) return std::nullopt;
+            const auto northing = bounds.north - (outputRow + 0.5) * pixelHeight;
+            const auto latitude = toGeographic({0.0, northing}).latitude;
+            if (latitude < footprint.south || latitude > footprint.north) continue;
+            cutlineCrossings(impl_->cutline, latitude, intersections);
+            if (intersections.empty()) continue;
+
+            int count = 0;
+            for (std::uint32_t outputColumn = 0; outputColumn < width; ++outputColumn) {
+                const auto easting = bounds.west + (outputColumn + 0.5) * pixelWidth;
+                const auto longitude = centre + std::remainder(easting / metersPerDegree - centre, 360.0);
+                const auto edges = std::upper_bound(intersections.begin(), intersections.end(), longitude);
+                if ((edges - intersections.begin()) % 2 == 0) continue;
+                x[count] = std::remainder(easting, worldWidth);
+                y[count] = northing;
+                column[count++] = outputColumn;
+            }
+            if (count == 0) continue;
+            if (!GDALGenImgProjTransform(impl_->transformer.get(), true, count, x.data(), y.data(), nullptr,
+                                        success.data())) continue;
+            for (int index = 0; index < count; ++index) {
+                if (success[index] && x[index] >= 0 && x[index] < m.columns && y[index] >= 0 && y[index] < m.rows) {
+                    samples.push_back({static_cast<unsigned>(y[index]), static_cast<unsigned>(x[index]),
+                                       outputRow * width + column[index]});
+                }
+            }
+        }
+
+        // A BSB block is one scanline. Read each needed block directly so a
+        // tiny viewport uses bounded memory and cannot fill GDAL's global cache.
+        std::ranges::sort(samples, {}, &Sample::row);
+        auto sourceRow = m.rows;
+        for (const auto sample : samples) {
+            if (sourceRow != sample.row) {
+                if (stop.stop_requested()) return std::nullopt;
+                sourceRow = sample.row;
+                if (band.ReadBlock(0, static_cast<int>(sourceRow), scanline.data()) != CE_None) {
+                    throw std::runtime_error("Cannot decode a BSB panel scanline");
+                }
+            }
+            const auto& color = impl_->palette[scanline[sample.column]];
+            std::ranges::copy(color, result.raster.rgba.begin() + sample.destination * 4);
+        }
+    }
+    if (stop.stop_requested()) return std::nullopt;
+    return result;
+}
+
+} // namespace chart

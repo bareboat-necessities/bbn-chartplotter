@@ -56,7 +56,10 @@ struct CrosshairPointerResult {
 
 class CrosshairPointer {
 public:
-    CrosshairPointerResult handle(const SDL_Event& event, const CrosshairLayout& layout, bool detailsOpen);
+    CrosshairPointerResult handle(const SDL_Event& event, const CrosshairLayout& layout, bool detailsOpen,
+                                  bool controlsReady = true);
+    // Cancel the action without releasing a captured mouse/finger sequence.
+    void cancelActivation() { pressed_ = CrosshairButton::none; }
     void reset();
 private:
     std::vector<std::pair<std::int64_t, std::int64_t>> fingers_;
@@ -69,7 +72,8 @@ class TouchCrosshair {
 public:
     explicit TouchCrosshair(bool enabled) : enabled_(enabled), pending_(enabled) {}
     [[nodiscard]] bool enabled() const { return enabled_; }
-    [[nodiscard]] bool waiting() const { return enabled_ && pending_; }
+    [[nodiscard]] bool controlsReady() const { return enabled_ && controlsReady_; }
+    [[nodiscard]] bool waiting() const { return enabled_ && (pending_ || !controlsReady_); }
     void setViewport(Point size);
     // Called for a new chart view or streamed content. A gesture closes old details.
     void invalidate(Renderer& renderer, SelectionInspector& inspector, bool moved);
@@ -78,12 +82,14 @@ public:
     // Called only after a successful presentation; picks match what is on the screen.
     bool presented(Renderer& renderer, SelectionInspector& inspector);
     void draw(Renderer& renderer, const SelectionInspector& inspector);
+    void refreshInspection() { redraw_ = true; }
 
 private:
     void activate(CrosshairButton button, Renderer& renderer, SelectionInspector& inspector);
     bool enabled_{};
     bool pending_{};
     bool havePresented_{};
+    bool controlsReady_{};
     bool detailsOpen_{};
     bool redraw_{true};
     Point size_{1280, 800};
@@ -91,6 +97,7 @@ private:
     CrosshairPointer pointer_;
     CrosshairButton deferred_{CrosshairButton::none};
     std::size_t page_{};
+    std::size_t pages_{1};
     std::vector<OverlayId> overlays_;
 };
 

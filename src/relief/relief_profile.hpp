@@ -19,7 +19,7 @@ namespace relief_profile {
 
 enum class Stage : std::uint8_t {
     encPrepare,     // A complete ENC relief preparation, cache misses only.
-    encRead,        // Opening the S-57 cell and reading its metadata.
+    encRead,        // Opening the source and loading metadata for the partition.
     encGeometry,    // Coverage, land and water polygons.
     encObservations,// Soundings, contours, hazards and shorelines.
     encDepthGrid,   // The charted depth surface and its raster.
@@ -36,6 +36,7 @@ enum class Stage : std::uint8_t {
     meshShorelines, // Pinning shorelines that are not polygon edges.
     meshFinish,     // Triangulation, normals and presentation.
     meshCacheWrite,
+    meshStitch,      // Reconciling shared edges, off the render thread.
     viewportUpdate, // ReliefLoader::requestViewport on the interaction thread.
     datumFetch,     // Waiting for NOAA VDatum to answer a tile's missing nodes.
     count

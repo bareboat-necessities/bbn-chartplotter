@@ -71,6 +71,12 @@ wait_for() {
     until "$@"; do
         if (( SECONDS >= deadline )) || ! kill -0 "$plotter_pid" 2>/dev/null; then
             printf 'Chartplotter did not report %s.\n' "$description" >&2
+            if [[ -n ${window:-} ]]; then
+                xdotool getwindowname "$window" >&2 || true
+            fi
+            if [[ -f "$cache/last-noaa-view" ]]; then
+                cat "$cache/last-noaa-view" >&2
+            fi
             return 1
         fi
         sleep 0.1
@@ -83,7 +89,7 @@ open_plotter() {
     "$plotter" --offline --size 640x400 --cache-dir "$cache" "$@" > "$work/$name.log" 2>&1 &
     plotter_pid=$!
     wait_for 'the prepared chart' grep -Fq 'Ready with 1 ENC cell(s)' "$work/$name.log"
-    window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^NOAA ENC Chartplotter')
+    window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^BBN Chartplotter')
     xdotool windowfocus --sync "$window"
 }
 
@@ -122,6 +128,11 @@ wait_for 'the rotated and tilted mouse view' title_matches ' \| Rotation 24° \|
 xdotool key --repeat 20 w
 wait_for 'keyboard tilt clamped at 80 degrees' title_matches ' \| Rotation 24° \| Tilt 80°'
 close_plotter
+if ! awk 'NR == 2 { saved = ($4 >= 23.5 && $4 < 24.5 && $5 == 80) } END { exit !saved }' "$cache/last-noaa-view"; then
+    printf '%s\n' 'Chartplotter did not persist the rotated 80-degree view when closing.' >&2
+    cat "$cache/last-noaa-view" >&2 || true
+    exit 1
+fi
 
 open_plotter restart
 wait_for 'the saved 80-degree tilt after restart' title_matches ' \| Rotation 24° \| Tilt 80°'
