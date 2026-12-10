@@ -8,6 +8,7 @@
 
 #include <filesystem>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stop_token>
 
@@ -24,11 +25,31 @@ struct ChartCacheRead {
     std::optional<Bounds> region{};
     std::size_t residentLimit{std::numeric_limits<std::size_t>::max()};
     ChartCacheReadStatistics* statistics{};
+    bool metadataOnly{};
+    bool verifyFrames{};
+    // Transfer an existing temporary reservation from the same resource manager.
+    ResourceReservation* preparation{};
 };
 
 // Validate the directory and read only the selected tile frames.
 Chart readCache(const std::filesystem::path& path, const ResourceManager* resources = nullptr,
                 std::stop_token stop = {}, ChartCacheRead options = {});
+
+// Stage independently compressed tiles without retaining them in memory.
+// The destination becomes visible only after finish publishes its directory.
+class ChartCacheWriter {
+public:
+    explicit ChartCacheWriter(const std::filesystem::path& path, std::stop_token stop = {},
+                              const ResourceManager* resources = nullptr);
+    ~ChartCacheWriter();
+    void append(const Tile& tile);
+    void finish(const Chart& chart);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
 void writeCache(const std::filesystem::path& path, const Chart& chart, std::stop_token stop = {});
 
 struct NoaaSession {

@@ -223,7 +223,7 @@ constexpr auto revisionColumns = "r.id, r.identity, r.provider, r.source, r.memb
     "r.status, r.quality, r.standard, r.horizontal, r.sounding, r.elevation, r.sounding_units, r.elevation_units, "
     "r.source_bytes, r.generation_manifest, r.update_date, r.quality_summary";
 
-InventoryRevision readRevision(sqlite3* database, const Statement& row) {
+InventoryRevision readRevision(sqlite3* database, const Statement& row, bool includeCoverage = true) {
     InventoryRevision result;
     result.publication = row.integer(0);
     result.identity = row.text(1);
@@ -254,6 +254,7 @@ InventoryRevision readRevision(sqlite3* database, const Statement& row) {
     result.generationManifest = row.text(25);
     result.updateDate = row.text(26);
     result.qualitySummary = row.text(27);
+    if (!includeCoverage) return result;
     const Statement parts(database, "SELECT west,south,east,north,wkb,excluded FROM part WHERE revision=? ORDER BY id");
     parts.bind(1, row.integer(0));
     while (parts.step()) {
@@ -266,7 +267,8 @@ InventoryRevision readRevision(sqlite3* database, const Statement& row) {
     return result;
 }
 
-sqlite3_int64 writeRevision(sqlite3* database, const InventoryRevision& revision) {
+sqlite3_int64 writeRevision(sqlite3* database, const InventoryRevision& revision,
+                            const CoveragePartSource& coverage = {}) {
     if (revision.identity.empty() || revision.cell.fingerprint.empty() || revision.cell.cell.empty()) {
         throw std::invalid_argument("Chart inventory revision is missing its identity, cell name or fingerprint");
     }
@@ -325,7 +327,9 @@ sqlite3_int64 writeRevision(sqlite3* database, const InventoryRevision& revision
         part.bind(7, static_cast<sqlite3_int64>(exclusion));
         part.step();
     };
-    if (revision.polygons.empty()) {
+    if (coverage) {
+        coverage(writePart);
+    } else if (revision.polygons.empty()) {
         for (const auto bounds : cell.coverage) writePart(bounds, {}, false);
     } else {
         for (const auto& polygon : revision.polygons) writePart(polygon.envelope, polygon.wkb, polygon.exclusion);
@@ -391,7 +395,8 @@ bool referencedBundle(sqlite3* database, std::string_view fingerprint) {
     return row.step();
 }
 
-void setHead(sqlite3* database, std::string_view collection, const InventoryRevision& revision) {
+void setHead(sqlite3* database, std::string_view collection, const InventoryRevision& revision,
+             const CoveragePartSource& coverage = {}) {
     if (collection == "installed") {
         const Statement old(database, "SELECT r.fingerprint FROM head h JOIN revision r ON r.id=h.active "
                                       "WHERE h.collection='installed' AND h.identity=?");
@@ -405,7 +410,7 @@ void setHead(sqlite3* database, std::string_view collection, const InventoryRevi
         writeObservation(database, published, {ActivationState::active, {}, {}, revision.generationManifest});
         writeObservation(database, published, {SourceAvailability::local, {}, {}, {}, revision.sourceBytes});
     }
-    const auto id = writeRevision(database, revision);
+    const auto id = writeRevision(database, revision, coverage);
     const Statement write(database, "INSERT INTO head(collection,identity,active) VALUES(?,?,?) "
                                     "ON CONFLICT(collection,identity) DO UPDATE SET previous=active,active=excluded.active");
     write.bind(1, collection);
@@ -512,7 +517,8 @@ struct InventoryStore::Impl {
 InventoryStore::InventoryStore(const std::filesystem::path& database) : impl_(std::make_unique<Impl>(database)) {}
 InventoryStore::~InventoryStore() = default;
 
-std::optional<InventoryRevision> InventoryStore::active(std::string_view collection, std::string_view identity) const {
+std::optional<InventoryRevision> InventoryStore::active(std::string_view collection, std::string_view identity,
+                                                       bool includeCoverage) const {
     const std::scoped_lock lock(impl_->mutex);
     auto* database = impl_->database.get();
     const auto query = std::string("SELECT ") + revisionColumns +
@@ -521,7 +527,7 @@ std::optional<InventoryRevision> InventoryStore::active(std::string_view collect
     row.bind(1, collection);
     row.bind(2, identity);
     if (!row.step()) return {};
-    return readRevision(database, row);
+    return readRevision(database, row, includeCoverage);
 }
 
 std::vector<InventoryRevision> InventoryStore::candidates(std::string_view collection, Bounds view) const {
@@ -609,7 +615,7 @@ bool InventoryStore::activate(std::string_view collection, const InventoryRevisi
 }
 
 bool InventoryStore::activateGeneration(const InventoryRevision& revision, std::int64_t expectedPublication,
-                                        std::stop_token stop) {
+                                        std::stop_token stop, const CoveragePartSource& coverage) {
     if (revision.generationManifest.empty() || revision.status != InventoryStatus::prepared ||
         revision.generationManifest.is_absolute()) {
         throw std::invalid_argument("A prepared generation requires a relative publication manifest");
@@ -629,7 +635,7 @@ bool InventoryStore::activateGeneration(const InventoryRevision& revision, std::
         state && state->state != LifecycleState{ActivationState::validated}) {
         throw std::logic_error("A staged chart generation must be validated before activation");
     }
-    setHead(database, "installed", revision);
+    setHead(database, "installed", revision, coverage);
     checkStop(stop);
     update.commit();
     return true;

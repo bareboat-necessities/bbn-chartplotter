@@ -3,6 +3,7 @@
 */
 
 #include "enc/enc_text.hpp"
+#include "enc/enc_codes.hpp"
 #include "enc/enc_signals.hpp"
 
 #include <cairo.h>
@@ -78,24 +79,12 @@ std::string decimal(double value) {
 template<std::size_t Size>
 std::string abbreviations(const OGRFeature& feature, const char* field,
                           const std::array<std::string_view, Size>& names, std::string_view join) {
-    const int index = feature.GetFieldIndex(field);
-    if (index < 0 || !feature.IsFieldSetAndNotNull(index)) {
-        return {};
-    }
     std::string result;
-    for (const char* const* values = feature.GetFieldAsStringList(index); values && *values; ++values) {
-        const std::string_view value(*values);
-        unsigned code{};
-        const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), code);
-        if (error != std::errc{} || end != value.data() + value.size() || code >= Size ||
-            names[code].empty()) {
-            continue;
-        }
-        if (!result.empty()) {
-            result += join;
-        }
+    enc_codes::fieldCodes(feature, field, [&](int code) {
+        if (code < 0 || static_cast<std::size_t>(code) >= Size || names[code].empty()) return;
+        if (!result.empty()) result += join;
         result += names[code];
-    }
+    });
     return result;
 }
 

@@ -84,7 +84,8 @@ public:
     explicit InventoryStore(const std::filesystem::path& database);
     ~InventoryStore();
 
-    [[nodiscard]] std::optional<InventoryRevision> active(std::string_view collection, std::string_view identity) const;
+    [[nodiscard]] std::optional<InventoryRevision> active(std::string_view collection, std::string_view identity,
+                                                          bool includeCoverage = true) const;
     [[nodiscard]] std::vector<InventoryRevision> candidates(std::string_view collection, Bounds view) const;
 
     // Swaps an entire provider catalogue as one transaction. A failed or
@@ -97,7 +98,7 @@ public:
     [[nodiscard]] bool activate(std::string_view collection, const InventoryRevision& revision,
                                 std::string_view expectedFingerprint, std::stop_token stop = {});
     [[nodiscard]] bool activateGeneration(const InventoryRevision& revision, std::int64_t expectedPublication,
-                                          std::stop_token stop = {});
+                                          std::stop_token stop = {}, const CoveragePartSource& coverage = {});
     // Called under the source archive lock after a complete import. Leaves
     // all heads untouched if any surviving member lacks its validated generation.
     [[nodiscard]] bool reconcileLocalArchive(const std::filesystem::path& source, std::string_view fingerprint,

@@ -12,6 +12,7 @@
 #include "enc/catalogue.hpp"
 #include "enc/enc.hpp"
 #include "enc/feature_model.hpp"
+#include "enc/portrayal_sqlite.hpp"
 #include "noaa/noaa_cell.hpp"
 #include "scheduler/job_window.hpp"
 #include "scheduler/resource_manager.hpp"
@@ -59,6 +60,9 @@ namespace chart {
 namespace {
 
 namespace fs = std::filesystem;
+
+constexpr std::size_t preparationWorkspaceBytes = 8 * 1024 * 1024;
+constexpr std::size_t wholeCellDecoderOverhead = 4 * 1024 * 1024;
 
 void checkStop(const std::stop_token& stop) {
     if (stop.stop_requested()) {
@@ -391,16 +395,17 @@ private:
 };
 
 std::optional<Chart> cachedChart(const fs::path& file, const ResourceManager* resources, std::stop_token stop,
-                                const ChartMeshRequest& request) {
+                                const ChartMeshRequest& request, ResourceReservation* preparation) {
     if (!fs::exists(file)) {
         return std::nullopt;
     }
     try {
         const auto read = [&](std::optional<Bounds> region) {
-            return readCache(file, resources, stop, {region, request.residentLimit});
+            return readCache(file, resources, stop, {.region = region, .residentLimit = request.residentLimit,
+                .metadataOnly = request.metadataOnly, .verifyFrames = request.verifyFrames, .preparation = preparation});
         };
         auto chart = [&] {
-            if (!request.viewport) return read(std::nullopt);
+            if (request.metadataOnly || !request.viewport) return read(std::nullopt);
             const auto& view = *request.viewport;
             try {
                 return read(view.preferred);
@@ -660,6 +665,25 @@ std::string updateExtension(unsigned number) {
     return "." + std::string(3 - text.size(), '0') + text;
 }
 
+std::size_t driverPreparationBytes(const fs::path& base, const std::vector<unsigned>& updates,
+                                  std::stop_token stop) {
+    constexpr std::uint64_t maximumSourceBytes = 512ULL << 20;
+    std::uint64_t bytes = 0;
+    const auto account = [&](const fs::path& path) {
+        VSIStatBufL info{};
+        if (VSIStatL(path.c_str(), &info) == 0 && info.st_size > 0) {
+            bytes += std::min(maximumSourceBytes - bytes, static_cast<std::uint64_t>(info.st_size));
+        }
+    };
+    account(base);
+    for (const auto update : updates) {
+        checkStop(stop);
+        auto path = base;
+        account(path.replace_extension(updateExtension(update)));
+    }
+    return wholeCellDecoderOverhead + static_cast<std::size_t>(bytes * 6);
+}
+
 class ChartCompiler {
 public:
     ChartCompiler(const ChartSources& sources, std::stop_token stop)
@@ -715,26 +739,22 @@ public:
     const fs::path& featureDatabase() const { return featureDatabase_; }
     InventoryStore& inventory() const { return inventory_; }
 
-    ResourceReservation reservePreparation(const fs::path& source, const std::vector<unsigned>& updates,
-                                           std::stop_token stop) const {
+    std::size_t decoderBudget(std::size_t estimate, bool s101) const {
+        // The S-101 driver indexes the entire input. For S-57, the same
+        // estimate only sizes independently decoded slices within the budget.
+        if (s101) return estimate;
+        if (!resources_) return std::min<std::size_t>(estimate, 32 * 1024 * 1024);
+        const auto budget = resources_->snapshot().budget;
+        auto temporary = budget.temporaryBytes;
+        if (currentJobPriority() >= Priority::shownRelief) temporary -= temporary / 4;
+        auto capacity = std::min(temporary, budget.cpuBytes);
+        if (budget.sharedBytes) capacity = std::min(capacity, budget.sharedBytes);
+        return std::min(estimate, capacity);
+    }
+
+    ResourceReservation reservePreparation(const fs::path& source, std::size_t bytes, std::stop_token stop) const {
         if (!resources_) return {};
-        constexpr std::size_t base = 4 * 1024 * 1024;
-        constexpr std::uint64_t maximumSourceBytes = 512ULL << 20;
-        std::uint64_t sourceBytes = 0;
-        const auto accountSource = [&](const fs::path& input) {
-            VSIStatBufL info{};
-            if (VSIStatL(input.c_str(), &info) == 0 && info.st_size > 0) {
-                sourceBytes += std::min(maximumSourceBytes - sourceBytes, static_cast<std::uint64_t>(info.st_size));
-            }
-        };
-        accountSource(source);
-        for (const auto update : updates) {
-            checkStop(stop);
-            auto input = source;
-            accountSource(input.replace_extension(updateExtension(update)));
-        }
-        const auto estimate = base + static_cast<std::size_t>(sourceBytes * 6);
-        auto work = resources_->reserve(ResourceKind::preparation, estimate, stop,
+        auto work = resources_->reserve(ResourceKind::preparation, bytes, stop,
                                         currentJobPriority(), std::chrono::milliseconds(350));
         checkStop(stop);
         if (!work) throw ChartMemoryLimit(source.filename().string());
@@ -755,8 +775,9 @@ public:
         chart.managedMemory = std::make_shared<ResourceReservation>(std::move(*charge));
     }
 
-    std::optional<Chart> read(const fs::path& mesh, std::stop_token stop, const ChartMeshRequest& request) const {
-        auto result = cachedChart(mesh, resources_.get(), stop, request);
+    std::optional<Chart> read(const fs::path& mesh, std::stop_token stop, const ChartMeshRequest& request,
+                              ResourceReservation* preparation = nullptr) const {
+        auto result = cachedChart(mesh, resources_.get(), stop, request, preparation);
         if (result) display(*result);
         return result;
     }
@@ -767,18 +788,21 @@ public:
         chart.atlas = atlas_;
     }
 
-    Chart compile(const fs::path& path, std::stop_token stop, const ChartDataset* dataset = nullptr) const {
+    Chart compileToCache(const fs::path& path, const ChartRecordSource& dataset, const fs::path& workspace,
+                         const fs::path& mesh, std::stop_token stop) const {
         checkStop(stop);
         std::osyncstream(std::cerr) << "Preprocessing " << path.filename().string() << '\n';
-        if (catalogue_) {
-            auto result = catalogue_->compile(path, settingsFor(portrayal_, path), stop, portrayal_, dataset);
-            display(result);
-            return result;
-        }
-        if ((dataset && dataset->metadata.standard == EncStandard::s101) || (!dataset && isS101Cell(path))) {
+        if (!catalogue_ && dataset.metadata.standard == EncStandard::s101) {
             throw std::runtime_error("S-101 charts require the IHO portrayal catalogue");
         }
-        return compileEnc(path, stop, dataset, settingsFor(portrayal_, path));
+        ChartCacheWriter writer(mesh, stop, resources_.get());
+        const auto emit = [&](const Tile& tile) { writer.append(tile); };
+        const auto settings = settingsFor(portrayal_, path);
+        auto result = catalogue_
+            ? catalogue_->compileStreamed(path, settings, stop, portrayal_, dataset, workspace, emit)
+            : compileEnc(path, dataset, emit, workspace, stop, settings);
+        writer.finish(result);
+        return result;
     }
 
 #ifdef BBN_HAS_FEATURE_DATABASE
@@ -814,7 +838,7 @@ struct ChartIndex {
 #endif
     }
 
-    void write(const ChartDataset& dataset, std::stop_token stop) const {
+    void write(const ChartRecordSource& dataset, std::stop_token stop) const {
 #ifdef BBN_HAS_FEATURE_DATABASE
         compiler.featureStore()->stage({source, member, fingerprint}, dataset, stop);
 #else
@@ -823,10 +847,11 @@ struct ChartIndex {
 #endif
     }
 
-    std::optional<ChartDataset> read() const {
+    std::optional<ChartRecordSource> read(std::stop_token stop) const {
 #ifdef BBN_HAS_FEATURE_DATABASE
-        return compiler.featureStore()->dataset(DatasetVersionRef{source, member, fingerprint});
+        return compiler.featureStore()->records({source, member, fingerprint}, stop, 512);
 #else
+        static_cast<void>(stop);
         return std::nullopt;
 #endif
     }
@@ -839,8 +864,8 @@ std::string inventoryKey(const fs::path& path, const std::string& member) {
 
 InventoryRevision preparedRevision(ChartProvider provider, std::string identity, const fs::path& source,
                                    const std::string& member, const std::string& key,
-                                   const ChartDataset& dataset, const Chart& chart,
-                                   std::optional<std::size_t> archiveIndex = {}) {
+                                   const ChartRecordSource& dataset, const Chart& chart,
+                                   std::optional<std::size_t> archiveIndex, const CoveragePartConsumer& coverage) {
     InventoryRevision revision;
     auto& cell = revision.cell;
     const auto& metadata = dataset.metadata;
@@ -858,18 +883,6 @@ InventoryRevision preparedRevision(ChartProvider provider, std::string identity,
     if (const auto* update = featureAttribute(metadata.sourceAttributes, "DSID_UADT")) {
         revision.updateDate = attributeText(*update);
     }
-    // Keep a bounded source-quality summary. Spatial quality records remain
-    // in the normalized feature index and retain their own geometry.
-    for (const auto& feature : dataset.features) {
-        if (revision.qualitySummary.size() >= 1024) break;
-        if (feature.kind != RecordKind::feature ||
-            (feature.sourceType != "M_QUAL" && feature.type != "QualityOfBathymetricData")) continue;
-        const auto* quality = featureAttribute(feature.sourceAttributes, "CATZOC");
-        if (!quality) quality = featureAttribute(feature.attributes, "categoryOfZoneOfConfidenceInData");
-        if (!quality) continue;
-        if (!revision.qualitySummary.empty()) revision.qualitySummary += ';';
-        revision.qualitySummary += feature.sourceId + '=' + attributeText(*quality);
-    }
     std::error_code error;
     const auto bytes = fs::file_size(source, error);
     if (!error) revision.sourceBytes = bytes;
@@ -883,11 +896,31 @@ InventoryRevision preparedRevision(ChartProvider provider, std::string identity,
     cell.compilationScale = metadata.compilationScale ? metadata.compilationScale : chart.compilationScale;
     cell.usageBand = metadata.usageBand ? metadata.usageBand : chart.usageBand;
     cell.archiveIndex = archiveIndex;
-    revision.polygons = datasetCoverage(dataset);
-    for (const auto& polygon : revision.polygons) {
-        if (!polygon.exclusion) cell.coverage.push_back(polygon.envelope);
-    }
-    if (!cell.coverage.empty()) revision.quality = CoverageQuality::cellPolygon;
+    // Collect the bounded source-quality summary during the coverage scan.
+    // The original records stay in the normalized, disk-backed feature index.
+    const ChartRecordSource coverageSource{metadata, [&](const ChartRecordConsumer& consume) {
+        dataset.replay([&](const ChartFeature& feature) {
+            constexpr std::size_t qualityLimit = 1024;
+            if (revision.qualitySummary.size() < qualityLimit && feature.kind == RecordKind::feature &&
+                (feature.sourceType == "M_QUAL" || feature.type == "QualityOfBathymetricData")) {
+                const auto* quality = featureAttribute(feature.sourceAttributes, "CATZOC");
+                if (!quality) quality = featureAttribute(feature.attributes, "categoryOfZoneOfConfidenceInData");
+                if (quality) {
+                    const auto item = feature.sourceId + '=' + attributeText(*quality);
+                    const auto separator = revision.qualitySummary.empty() ? 0U : 1U;
+                    if (item.size() + separator <= qualityLimit - revision.qualitySummary.size()) {
+                        if (separator) revision.qualitySummary += ';';
+                        revision.qualitySummary += item;
+                    }
+                }
+            }
+            consume(feature);
+        });
+    }};
+    replayDatasetCoverage(coverageSource, [&](Bounds bounds, std::span<const std::uint8_t> wkb, bool exclusion) {
+        coverage(bounds, wkb, exclusion);
+        if (!exclusion) revision.quality = CoverageQuality::cellPolygon;
+    });
     return revision;
 }
 
@@ -999,7 +1032,9 @@ std::vector<unsigned> updateFiles(const fs::path& base) {
     return updates;
 }
 
-ChartDataset readGenerationDataset(const fs::path& base, const std::vector<unsigned>& updates, std::stop_token stop) {
+ChartRecordSource readGenerationDataset(const fs::path& base, const std::vector<unsigned>& updates,
+                                        const fs::path& workspace, std::stop_token stop, bool s101,
+                                        std::size_t decoderBytes) {
     struct ReadErrors {
         bool incomplete{};
         ReadErrors() {
@@ -1016,7 +1051,11 @@ ChartDataset readGenerationDataset(const fs::path& base, const std::vector<unsig
         }
         ~ReadErrors() { CPLPopErrorHandler(); }
     } errors;
-    auto dataset = readChartDataset(base, stop);
+    // Keep room for the on-disk ISO 8211 index cache and normalized record
+    // staging alongside the active S-57 driver slice.
+    constexpr std::size_t spoolOverhead = 2 * 1024 * 1024;
+    auto dataset = s101 ? spoolChartDataset(base, workspace, stop)
+                        : spoolS57ChartDataset(base, workspace, decoderBytes - spoolOverhead, stop);
     const auto reported = updateNumber(dataset.metadata.update);
     if (errors.incomplete || (!updates.empty() && (!reported || *reported != updates.back()))) {
         throw std::runtime_error("The ENC reader did not validate the complete update sequence for " + base.string());
@@ -1102,33 +1141,47 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             compiler.meshes() / (key + '-' + selector + ".mesh");
         fs::create_directories(mesh.parent_path());
         const CacheLock meshLock(mesh.string() + ".lock", stop);
-        if (warmOnly && !needsIndex && !needsPublication && fs::is_regular_file(mesh)) return std::nullopt;
+        auto readRequest = request;
+        if (warmOnly) {
+            readRequest = {};
+            readRequest.metadataOnly = true;
+        }
         if (needsIndex) {
             observe({IngestionState::queued});
             ingesting = true;
         }
-        auto cached = compiler.read(mesh, stop, request);
-        std::optional<ChartDataset> dataset;
-        std::optional<TemporaryDirectory> driverStaging;
-        auto driverPath = base;
+        // Activation and explicit preparation must verify every frame, even
+        // when the caller only reads the directory or displays a viewport page.
+        readRequest.verifyFrames |= needsPublication || (request.metadataOnly && !warmOnly);
+        auto cached = needsIndex ? std::optional<Chart>{} : compiler.read(mesh, stop, readRequest);
+        if (warmOnly && !needsIndex && !needsPublication && cached) return std::nullopt;
         ResourceReservation work;
-        if (!cached || needsIndex || needsPublication) {
+        std::optional<TemporaryDirectory> workspace;
+        std::optional<ChartRecordSource> dataset;
+        if (!cached || needsPublication) {
+            // Mesh pick IDs refer to the record order of the exact managed generation.
+            if (!needsIndex) dataset = index.read(stop);
             const auto updates = updateFiles(base);
-            work = compiler.reservePreparation(base, updates, stop);
+            const auto estimate = driverPreparationBytes(base, updates, stop);
+            const auto workspaceBytes = std::min(preparationWorkspaceBytes, estimate);
+            const bool s101 = !dataset && isS101Cell(base);
+            const auto decoderBytes = dataset ? 0 : compiler.decoderBudget(estimate, s101);
+            work = compiler.reservePreparation(base, std::max(workspaceBytes, decoderBytes), stop);
             if (ingesting) observe({IngestionState::running});
-            if (!needsPublication && (updates.empty() || updates.front() == 1)) {
-                dataset = index.read();
-            }
+            workspace.emplace(generation->bundle());
             if (!dataset) {
                 try {
-                    dataset = readGenerationDataset(base, updates, stop);
+                    dataset = readGenerationDataset(base, updates, workspace->path(), stop, s101, decoderBytes);
+                } catch (const ResourcePressure&) {
+                    throw;
                 } catch (const std::exception&) {
                     checkStop(stop);
-                    if (updates.empty() || updates.front() == 1 || isS101Cell(base)) throw;
-                    driverStaging.emplace(generation->bundle());
-                    driverPath = reissuedDriverPath(base, updates, driverStaging->path(), stop);
-                    dataset = readGenerationDataset(driverPath, updates, stop);
+                    if (updates.empty() || updates.front() == 1 || s101) throw;
+                    const TemporaryDirectory driverStaging(workspace->path());
+                    const auto driverPath = reissuedDriverPath(base, updates, driverStaging.path(), stop);
+                    dataset = readGenerationDataset(driverPath, updates, workspace->path(), stop, false, decoderBytes);
                 }
+                work.shrink(workspaceBytes);
             }
             if (installed && installed->cell.fingerprint != key && olderEdition(dataset->metadata, *installed)) {
                 observe({SourceFreshness::superseded});
@@ -1145,7 +1198,13 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             syncGenerationArtifact(ledger, compiler.cacheDirectory());
             // SQLite commits the staged index with WAL and synchronous=FULL.
             // Opening and closing the database directly would release process locks.
-            if (needsIndex) index.write(*dataset, stop);
+            if (needsIndex) {
+                index.write(*dataset, stop);
+                // A concurrent preparation may have installed this exact version
+                // first. Always compile from the order that the store retained.
+                dataset = index.read(stop);
+                if (!dataset) throw std::runtime_error("Cannot replay the indexed ENC generation for " + origin.string());
+            }
             observe({IngestionState::indexed});
             ingesting = false;
         }
@@ -1154,18 +1213,8 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             observe({PortrayalState::preparing, configName});
             portraying = true;
         }
-        auto result = cached ? std::move(*cached) : compiler.compile(driverPath, stop, &*dataset);
-        const auto update = dataset ? updateNumber(dataset->metadata.update) : updateNumber(installed->cell.update);
-        std::optional<InventoryRevision> revision;
-        if (publishing) {
-            revision.emplace(preparedRevision(provider, std::move(identity), input, featureMember, key, *dataset,
-                                              result, archiveIndex));
-            revision->cell.source = origin;
-        }
-        dataset.reset();
-        // The staged index and inventory revision own the records they need.
-        // Release the full model before allocating the mesh encoder's buffers.
-        if (!cached) writeCache(mesh, result, stop);
+        auto result = cached ? std::move(*cached)
+                             : compiler.compileToCache(base, *dataset, workspace->path(), mesh, stop);
         try {
             compiler.inventory().recordPreparedPortrayal(lifecycle, configName,
                                                           mesh.lexically_relative(compiler.cacheDirectory()));
@@ -1173,14 +1222,33 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             std::osyncstream(std::cerr) << lifecycle.identity << " lifecycle: " << failure.what() << '\n';
         }
         portraying = false;
-        if (warmOnly || (!cached && request.viewport)) {
-            // Cold portrayal prepares the complete artifact. Release its
-            // geometry before reopening just the viewport page.
-            result = {};
+        const auto update = dataset ? updateNumber(dataset->metadata.update) : updateNumber(installed->cell.update);
+        std::optional<InventoryRevision> revision;
+        std::optional<portrayal_sqlite::Database> coverage;
+        if (publishing) {
+            coverage.emplace(workspace->path() / "inventory-coverage", stop,
+                "CREATE TABLE part(west REAL,south REAL,east REAL,north REAL,wkb BLOB,excluded INTEGER); BEGIN;");
+            auto* database = coverage->get();
+            {
+                portrayal_sqlite::Statement part(database, "INSERT INTO part VALUES(?,?,?,?,?,?)");
+                revision.emplace(preparedRevision(provider, std::move(identity), input, featureMember, key, *dataset,
+                    result, archiveIndex, [&](Bounds bounds, std::span<const std::uint8_t> wkb, bool exclusion) {
+                        const auto [west, south, east, north] = bounds;
+                        part.run(west, south, east, north, wkb, exclusion);
+                    }));
+            }
+            portrayal_sqlite::execute(database, "COMMIT;");
+            sqlite3_db_release_memory(database);
+            revision->cell.source = origin;
         }
-        work.reset();
-        if (!cached && !warmOnly && request.viewport) {
-            auto page = compiler.read(mesh, stop, request);
+        dataset.reset();
+        if (!coverage) workspace.reset();
+        const auto handoff = !cached && !warmOnly && !readRequest.metadataOnly && !readRequest.viewport;
+        if (!handoff) work.reset();
+        if (!cached && !warmOnly) {
+            // The writer just generated the checksums for the complete mesh.
+            readRequest.verifyFrames = request.verifyFrames;
+            auto page = compiler.read(mesh, stop, readRequest, handoff ? &work : nullptr);
             if (!page) throw std::runtime_error("Cannot reopen the newly prepared ENC mesh");
             result = std::move(*page);
         }
@@ -1200,7 +1268,17 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             writeGenerationManifest(manifest, *generation, source, mesh, member, compiler.cacheDirectory());
             revision->generationManifest = manifest.lexically_relative(compiler.cacheDirectory());
             observe({ActivationState::validated, {}, {}, revision->generationManifest});
-            if (!compiler.inventory().activateGeneration(*revision, installed ? installed->publication : 0, stop)) {
+            const CoveragePartSource replayCoverage = [&](const CoveragePartConsumer& consume) {
+                portrayal_sqlite::Statement parts(coverage->get(),
+                    "SELECT west,south,east,north,wkb,excluded FROM part ORDER BY rowid");
+                while (parts.next()) {
+                    checkStop(stop);
+                    consume({parts.real(0), parts.real(1), parts.real(2), parts.real(3)}, parts.blob(4),
+                            parts.integer(5) != 0);
+                }
+            };
+            if (!compiler.inventory().activateGeneration(*revision, installed ? installed->publication : 0, stop,
+                                                         replayCoverage)) {
                 throw std::runtime_error("A newer chart generation superseded " + origin.string());
             }
             publishing = false;
@@ -1236,7 +1314,7 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
     const auto saved = compiler.cacheDirectory() / "noaa" / (cell + ".zip");
     std::optional<CacheLock> lock;
     if (!staged) lock.emplace(saved.string() + ".lock", stop);
-    const auto installed = compiler.inventory().active("installed", cell);
+    const auto installed = compiler.inventory().active("installed", cell, /*includeCoverage=*/false);
     const bool refresh = staged && fs::weakly_canonical(fs::absolute(staged->archive)) != saved;
     if (!refresh && !downloadedAlias && installed && !installed->generationManifest.empty()) {
         return loadPublished(compiler, *installed, stop, sources.meshRequest, warmOnly);
@@ -1300,7 +1378,7 @@ Chart loadLocalGeneration(const ChartCompiler& compiler, const fs::path& source,
     std::optional<CacheLock> archiveLock;
     if (archiveIndex) archiveLock.emplace(localArchiveLock(lockDir, origin, stop), stop, LOCK_SH);
     const CacheLock lock(lockDir / fingerprint({}, stop, identity), stop);
-    const auto installed = compiler.inventory().active("installed", identity);
+    const auto installed = compiler.inventory().active("installed", identity, /*includeCoverage=*/false);
     try {
         const auto files = encSourceFiles({origin, archiveIndex});
         const auto key = fingerprint(files, stop, {}, compiler.cacheDirectory());
@@ -1486,7 +1564,7 @@ void prepareNoaa(WorkerPool& pool, const ChartSources& sources, const std::vecto
         auto source = downloads.take(index);
         if (!source) return false;
         if (source->error) {
-            const auto installed = compiler.inventory().active("installed", cells[index]);
+            const auto installed = compiler.inventory().active("installed", cells[index], /*includeCoverage=*/false);
             if (!installed || installed->generationManifest.empty()) {
                 batch.complete(index, {.error = std::move(source->error), .downloadFailed = true});
                 return true;
@@ -1496,7 +1574,7 @@ void prepareNoaa(WorkerPool& pool, const ChartSources& sources, const std::vecto
             checkStop(stop);
             const auto& cell = cells[index];
             const auto saved = sources.cacheDirectory / "noaa" / (cell + ".zip");
-            if (warmOnly && !fs::is_regular_file(saved) && !compiler.inventory().active("installed", cell)) {
+            if (warmOnly && !fs::is_regular_file(saved) && !compiler.inventory().active("installed", cell, /*includeCoverage=*/false)) {
                 return PreparationResult{};
             }
             // Stop with the batch or when the view no longer shows this cell.
@@ -1510,7 +1588,7 @@ void prepareNoaa(WorkerPool& pool, const ChartSources& sources, const std::vecto
                     // Take the same cross-process cell lock used for publication
                     // before resolving the head and opening its generation lease.
                     const CacheLock lock(saved.string() + ".lock", token);
-                    const auto installed = compiler.inventory().active("installed", cell);
+                    const auto installed = compiler.inventory().active("installed", cell, /*includeCoverage=*/false);
                     if (!installed || installed->generationManifest.empty()) {
                         return PreparationResult{.error = std::move(download.error), .downloadFailed = true};
                     }
@@ -1547,7 +1625,7 @@ void prepareNoaa(WorkerPool& pool, const ChartSources& sources, const std::vecto
                 if (download.checked) noteRefresh(saved, failure.what());
                 if (!download.staged || download.staged->archive == saved) {
                     if (!download.downloadedAlias) throw;
-                    const auto installed = compiler.inventory().active("installed", cell);
+                    const auto installed = compiler.inventory().active("installed", cell, /*includeCoverage=*/false);
                     if (!installed || installed->generationManifest.empty()) throw;
                 }
                 download.staged.reset(); // Release the source lock before opening the current generation.

@@ -246,6 +246,11 @@ struct ChartPageRequest {
 class ResourceReservation;
 class DatasetGeneration;
 
+struct ChartGeometryCounts {
+    std::size_t tiles{};
+    std::size_t triangles{};
+};
+
 struct Chart {
     std::string name;
     Bounds bounds;
@@ -259,6 +264,7 @@ struct Chart {
     std::shared_ptr<ResourceReservation> managedMemory{};
     std::shared_ptr<const DatasetGeneration> generation{};
     std::optional<ChartMeshPage> meshPage{};
+    std::optional<ChartGeometryCounts> geometryCounts{}; // Metadata-only cache reads.
 
     [[nodiscard]] const std::string& id() const { return inventoryId.empty() ? name : inventoryId; }
 };

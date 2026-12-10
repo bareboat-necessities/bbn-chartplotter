@@ -76,6 +76,11 @@ struct EncPoint {
     std::string s101_type{};
     bool native_s101{};
     std::uint32_t source_record{};
+    // Ordered replay of a streamed cell resolves associations before portrayal.
+    std::uint64_t sourceOrder{};
+    std::optional<int> resolvedTopmark{};
+    std::uint32_t resolvedTopmarkRecord{};
+    bool attachedTopmark{};
 };
 
 struct Sounding {
@@ -89,6 +94,7 @@ struct Sounding {
     std::uint32_t status{};
     std::uint8_t horizontal_quality{}; // QUAPOS; zero when unknown.
     std::uint32_t source_record{};
+    std::uint64_t sourceOrder{};
 };
 
 struct FeatureInfo {
@@ -139,6 +145,8 @@ struct SymbolInstance {
     bool layout_movable{};
     std::uint32_t source_record{};
     float sounding_depth{}; // Original observation, before display-unit conversion.
+    std::uint64_t sourceOrder{};
+    std::uint8_t portrayalPriority{};
 };
 
 struct AtlasImage {

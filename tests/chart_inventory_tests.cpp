@@ -101,9 +101,38 @@ void testGeneration(const std::filesystem::path& root) {
     auto replacement = a;
     replacement.cell.fingerprint = std::string(64, 'a');
     replacement.generationManifest = "new.manifest";
-    expect(store.activateGeneration(replacement, reader.active("installed", a.identity)->publication),
-           "Activate a new generation after rolling back its predecessor");
+    replacement.polygons.clear();
+    replacement.cell.coverage.clear();
+    const auto shell = geographicPolygon(ring(a.polygons.front().envelope));
+    const auto mask = geographicPolygon(ring({179.1, -0.2, 179.3, 0.2}), {}, true);
+    const auto previous = reader.active("installed", a.identity)->publication;
+    bool replayFailed = false;
+    try {
+        (void)store.activateGeneration(replacement, previous, {}, [&](const CoveragePartConsumer& consume) {
+            consume(shell.envelope, shell.wkb, shell.exclusion);
+            throw std::runtime_error("Coverage staging read failed");
+        });
+    } catch (const std::runtime_error&) {
+        replayFailed = true;
+    }
+    expect(replayFailed && reader.active("installed", a.identity)->publication == previous,
+           "Keep the active revision when replay fails after inserting a coverage part");
+    expect(store.activateGeneration(replacement, previous, {}, [&](const CoveragePartConsumer& consume) {
+        consume(shell.envelope, shell.wkb, shell.exclusion);
+        consume(mask.envelope, mask.wkb, mask.exclusion);
+    }), "Activate a generation with exact streamed coverage");
     const auto current = reader.active("installed", a.identity);
+    expect(current && current->polygons.size() == 2 && current->polygons[0].wkb == shell.wkb &&
+               current->polygons[1].wkb == mask.wkb && current->polygons[1].exclusion &&
+               current->cell.coverage.size() == 1,
+           "Read streamed shells and exclusions with their original WKB");
+    const auto metadata = reader.active("installed", a.identity, /*includeCoverage=*/false);
+    expect(metadata && metadata->publication == current->publication && metadata->polygons.empty() &&
+               metadata->cell.coverage.empty(),
+           "Read the active generation token without loading coverage");
+    const auto spatial = reader.candidates("installed", {-180, -1, -179, 1});
+    expect(spatial.size() == 1 && spatial.front().polygons.size() == 2,
+           "Keep spatial selection indexed for streamed coverage");
     auto stale = b;
     stale.cell.fingerprint = std::string(64, 'b');
     stale.generationManifest = "stale.manifest";

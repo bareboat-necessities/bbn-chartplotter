@@ -28,6 +28,8 @@ class ResourceManager;
 struct ChartMeshRequest {
     std::optional<ChartPageRequest> viewport;
     std::size_t residentLimit{std::numeric_limits<std::size_t>::max()};
+    bool metadataOnly{};
+    bool verifyFrames{};
 };
 
 struct ChartSources {

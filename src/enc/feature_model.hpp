@@ -4,8 +4,10 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <stop_token>
 #include <string>
@@ -88,6 +90,21 @@ struct ChartDataset {
     std::vector<ChartFeature> features;
 };
 
+using ChartRecordConsumer = std::function<void(const ChartFeature&)>;
+using ChartRecordReplay = std::function<void(const ChartRecordConsumer&)>;
+
+struct ChartRecordSource {
+    DatasetMetadata metadata;
+    ChartRecordReplay replay;
+};
+
+// Borrows the dataset's records until the last replay has completed.
+inline ChartRecordSource chartRecords(const ChartDataset& dataset) {
+    return {dataset.metadata, [&dataset](const ChartRecordConsumer& consume) {
+        for (const auto& record : dataset.features) consume(record);
+    }};
+}
+
 const AttributeValue* featureAttribute(const std::vector<FeatureAttribute>& attributes, std::string_view code);
 std::string attributeText(const AttributeValue& value);
 
@@ -95,5 +112,12 @@ std::string attributeText(const AttributeValue& value);
 // unreadable cells. Both standards use .000, .001, etc. for cells and updates.
 bool isS101Cell(const std::filesystem::path& path);
 ChartDataset readChartDataset(const std::filesystem::path& path, std::stop_token stop = {});
+
+// Spool normalized features in source order. The returned replay owns the
+// temporary file and keeps only the current record in memory.
+ChartRecordSource spoolChartDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,
+                                   std::stop_token stop = {});
+ChartRecordSource spoolS57ChartDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,
+                                      std::size_t workingBytes, std::stop_token stop = {});
 
 } // namespace chart
