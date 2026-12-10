@@ -71,6 +71,7 @@ BackgroundLoader::BackgroundLoader(WorkerPool& preparation, ChartSources sources
       pinStartupCells_(pinStartupCells),
       cacheBytes_(decodedChartBudget(cacheMiB)),
       resources_(sources.resources),
+      safety_{sources.portrayal.safety_depth, sources.portrayal.safety_contour, sources.portrayalRevision},
       worker_([this, &preparation, sources = std::move(sources)](std::stop_token stop) mutable {
           load(preparation, std::move(sources), stop);
       }) {}
@@ -81,9 +82,23 @@ void BackgroundLoader::requestViewport(NoaaViewport viewport) {
     if (viewport_ && viewport_->viewport == viewport) return;
     // Work for the previous view continues until this one settles. Then only
     // cells it no longer shows are cancelled.
-    viewport_ = {viewport, Clock::now()};
+    viewport_ = {viewport, Clock::now(), safety_.revision};
     viewportPending_ = true;
     if (activity_ == Activity::background) viewportStop_.request_stop();
+    changed_.notify_all();
+}
+
+void BackgroundLoader::requestSafety(std::optional<double> depth, std::optional<double> contour,
+                                     std::uint64_t revision) {
+    if (!followViewport_) return;
+    const std::lock_guard lock(mutex_);
+    if (revision <= safety_.revision) return;
+    safety_ = {depth, contour, revision};
+    viewportStop_.request_stop();
+    if (viewport_) {
+        viewport_ = {viewport_->viewport, Clock::now(), revision};
+        viewportPending_ = true;
+    }
     changed_.notify_all();
 }
 
@@ -204,13 +219,17 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         std::string fingerprint;
         Bounds bounds;
         std::optional<ChartMeshPage> page;
+        std::uint64_t portrayalRevision;
     };
     std::unordered_map<std::string, ResidentChart> residentCharts;
     if (followViewport_) sources.meshRequest.residentLimit = cacheBytes_;
+    const auto covers = [](const ResidentChart& chart, const NoaaViewport& view) {
+        return !view.meshViewport || chartMeshCovers(chart.bounds, chart.page, view.meshViewport->required);
+    };
     const auto current = [&](const std::string& cell, const NoaaViewport& view) {
         const auto found = residentCharts.find(cell);
-        return found != residentCharts.end() && (!view.meshViewport ||
-            chartMeshCovers(found->second.bounds, found->second.page, view.meshViewport->required));
+        return found != residentCharts.end() && found->second.portrayalRevision == sources.portrayalRevision &&
+            covers(found->second, view);
     };
     sources.refreshStatus = [this](std::string key, RefreshStatus status) {
         publish([&](LoadUpdate& update) { update.refresh.insert_or_assign(std::move(key), std::move(status)); });
@@ -253,7 +272,9 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             // Free the obsolete page's charge only after its replacement
             // failed admission. Both pages need not fit at the same time.
             for (const auto& cell : resourceLimited) {
-                if (!current(cell, viewport_->viewport) && resident.retire(cell)) retired.push_back(cell);
+                const auto found = residentCharts.find(cell);
+                if (found != residentCharts.end() && !covers(found->second, viewport_->viewport) &&
+                    resident.retire(cell)) retired.push_back(cell);
             }
         }
         if (retired.empty()) return false;
@@ -265,6 +286,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
     };
     sources.resourceLimited = [&](std::string_view cell, std::string_view reason) {
         const std::lock_guard lock(mutex_);
+        if (followViewport_ && sources.portrayalRevision != safety_.revision) return;
         syncResidency();
         const std::string id(cell);
         if ((viewport_ ? current(id, viewport_->viewport) : resident.contains(id)) ||
@@ -278,6 +300,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         std::unique_lock lock(mutex_);
         if (!changed_.wait(lock, token, [&] { return !updates_ || updates_->charts.size() < pendingChartLimit; }) ||
             token.stop_requested()) return;
+        if (followViewport_ && chart.portrayalRevision != safety_.revision) return;
         syncResidency();
         const auto id = chart.id();
         if (chart.meshPage && viewport_ && viewport_->viewport.meshViewport &&
@@ -289,6 +312,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         }
         const auto prior = residentCharts.find(id);
         if (followViewport_ && prior != residentCharts.end() && prior->second.fingerprint == chart.encSource.fingerprint &&
+            prior->second.portrayalRevision == chart.portrayalRevision &&
             (!prior->second.page || prior->second.page == chart.meshPage)) {
             return;
         }
@@ -311,7 +335,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
                     std::erase_if(update.charts, [&](const auto& entry) { return entry.id() == id; });
                     update.retiredCells.push_back(id);
                 }
-                residentCharts[id] = {chart.encSource.fingerprint, chart.bounds, chart.meshPage};
+                residentCharts[id] = {chart.encSource.fingerprint, chart.bounds, chart.meshPage, chart.portrayalRevision};
                 resourceLimited.erase(id);
                 update.resourceLimits.erase(id);
                 std::erase_if(update.resourceLimitedCells, [&](const auto& entry) { return entry.first == id; });
@@ -510,6 +534,13 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             continue;
         }
         if (stop.stop_requested()) return;
+        if (sources.portrayalRevision != safety_.revision) {
+            sources.portrayalRevision = safety_.revision;
+            sources.portrayal.safety_depth = safety_.depth;
+            sources.portrayal.safety_contour = safety_.contour;
+            retryAfter.clear();
+            warmed.clear();
+        }
         lock.unlock();
 
         // Track the direction of travel and zoom to rank prefetch candidates.
@@ -655,7 +686,10 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             if (canPrefetch()) {
                 const auto predictions = std::span{nearby}.first(std::min(decodedPrefetchCells, nearby.size()));
                 for (const auto& cell : predictions) {
-                    if (!resident.contains(cell)) decodeNearby.push_back(cell);
+                    const auto found = residentCharts.find(cell);
+                    if (found == residentCharts.end() || found->second.portrayalRevision != sources.portrayalRevision) {
+                        decodeNearby.push_back(cell);
+                    }
                 }
             }
             if (!canPrefetch()) nearby.clear();

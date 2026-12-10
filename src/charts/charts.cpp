@@ -704,7 +704,6 @@ public:
             throw std::runtime_error("This build has no SQLite chart feature database support");
         }
 #endif
-        const auto cache = cacheDirectory_ / "meshes" / CHART_CACHE_VERSION;
         try {
             catalogue_.emplace(sources.cacheDirectory, sources.catalogue, sources.offline, sources.portrayal.palette,
                                stop);
@@ -729,11 +728,30 @@ public:
                 atlas_ = std::shared_ptr<const SymbolAtlas>(std::move(managed), atlas_.get());
             }
         }
-        meshes_ = cache / (catalogue_ ? portrayalKey(sources.portrayal, catalogue_->layoutDigest(), stop)
-                                      : "basic");
-        fs::create_directories(meshes_);
+        updateSafety(sources, stop);
     }
 
+    // The compiler is reused between batches. Keep the shared atlas and
+    // feature index, and select the cache for this safety profile.
+    void updateSafety(const ChartSources& sources, std::stop_token stop) {
+        if (meshes_.empty() || portrayal_.safety_depth != sources.portrayal.safety_depth ||
+            portrayal_.safety_contour != sources.portrayal.safety_contour) {
+            auto portrayal = portrayal_;
+            portrayal.safety_depth = sources.portrayal.safety_depth;
+            portrayal.safety_contour = sources.portrayal.safety_contour;
+            auto configuration = catalogue_ ? portrayalKey(portrayal, catalogue_->layoutDigest(), stop) : "basic";
+            if (!catalogue_ && (portrayal.safety_depth || portrayal.safety_contour)) {
+                configuration += '-' + portrayalKey(portrayal, {}, stop);
+            }
+            auto meshes = cacheDirectory_ / "meshes" / CHART_CACHE_VERSION / configuration;
+            fs::create_directories(meshes);
+            meshes_ = std::move(meshes);
+            portrayal_ = std::move(portrayal);
+        }
+        portrayalRevision_ = sources.portrayalRevision;
+    }
+
+    std::uint64_t portrayalRevision() const { return portrayalRevision_; }
     const fs::path& meshes() const { return meshes_; }
     const fs::path& cacheDirectory() const { return cacheDirectory_; }
     const fs::path& featureDatabase() const { return featureDatabase_; }
@@ -821,6 +839,7 @@ private:
     mutable std::optional<FeatureStore> featureStore_;
 #endif
     fs::path meshes_;
+    std::uint64_t portrayalRevision_{};
 };
 
 struct ChartIndex {
@@ -1255,6 +1274,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         if (!warmOnly) {
             result.encSource = {source, archiveIndex, key, update};
             result.generation = generation;
+            result.portrayalRevision = compiler.portrayalRevision();
             compiler.display(result);
             compiler.retain(result, request);
         }
@@ -1516,6 +1536,7 @@ struct ChartLoader::Impl {
     const ChartCompiler& prepareCompiler(const ChartSources& sources, std::stop_token stop,
                                          Priority priority) {
         if (!compiler) pool.submit(priority, [&] { compiler.emplace(sources, stop); }).get();
+        else compiler->updateSafety(sources, stop);
         return *compiler;
     }
 };

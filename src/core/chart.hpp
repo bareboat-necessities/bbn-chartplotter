@@ -265,6 +265,7 @@ struct Chart {
     std::shared_ptr<const DatasetGeneration> generation{};
     std::optional<ChartMeshPage> meshPage{};
     std::optional<ChartGeometryCounts> geometryCounts{}; // Metadata-only cache reads.
+    std::uint64_t portrayalRevision{};
 
     [[nodiscard]] const std::string& id() const { return inventoryId.empty() ? name : inventoryId; }
 };

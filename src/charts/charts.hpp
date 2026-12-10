@@ -50,6 +50,7 @@ struct ChartSources {
     std::optional<NoaaViewport> areaView;
     ChartMeshRequest meshRequest;
     NativePortrayalOptions portrayal;
+    std::uint64_t portrayalRevision{};
     std::filesystem::path catalogue;
     std::filesystem::path featureDatabase;
     bool allowBasicPortrayal{true};

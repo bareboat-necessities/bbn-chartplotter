@@ -446,6 +446,33 @@ void testGeometryScale() {
     sources.meshRequest = {};
     chart::streamCharts(sources, [&](chart::Chart) { ++charts; }, {}, {}, &workers);
     require(charts == 2, "Raising available residency must allow the same cached chart to load");
+
+    chart::ChartLoader loader(workers);
+    sources.meshRequest.viewport = chart::ChartPageRequest{chart_data.bounds, chart_data.bounds};
+    const auto loadPortrayal = [&] {
+        std::optional<chart::Chart> loaded;
+        loader.stream(sources, [&](chart::Chart chart) { loaded = std::move(chart); }, {}, {});
+        require(loaded && loaded->portrayalRevision == sources.portrayalRevision,
+                "The chart loader returned a stale safety revision");
+        return std::move(*loaded);
+    };
+    const auto hasSafetyContour = [](const chart::Chart& chart) {
+        return std::ranges::any_of(chart.tiles, [](const chart::Tile& tile) {
+            return tile.layer == chart::ChartLayer::contours && std::ranges::any_of(tile.vertices, [](const auto& vertex) {
+                return vertex.rgba == chart::color(25, 46, 56);
+            });
+        });
+    };
+    const auto initial = loadPortrayal();
+    sources.portrayal.safety_contour = 10;
+    ++sources.portrayalRevision;
+    const auto changed = loadPortrayal();
+    require(!hasSafetyContour(initial) && hasSafetyContour(changed) &&
+            initial.encSource.fingerprint == changed.encSource.fingerprint,
+            "Editing a contour should reportray the existing ENC generation");
+    sources.portrayal.safety_contour.reset();
+    ++sources.portrayalRevision;
+    require(!hasSafetyContour(loadPortrayal()), "Switching back should reuse the original contour portrayal");
 }
 
 constexpr std::size_t MiB = 1024 * 1024;

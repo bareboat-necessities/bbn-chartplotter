@@ -188,6 +188,7 @@ constexpr std::string_view usage =
     "\nNative portrayal options\n"
     "  --palette day|dusk|night  Initial palette (default day)\n"
     "  --safety-depth M --safety-contour M --shallow-contour M --deep-contour M\n"
+    "  In the native viewer, F7 edits safety contour and F8 edits safety depth (metres).\n"
     "  --depth-shades 2|4 --shallow-pattern on|off --contour-labels on|off\n"
     "  --symbols traditional|simplified (default traditional)\n"
     "  --boundaries symbolized|plain\n"
@@ -1412,8 +1413,67 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         dirty = true;
         return true;
     };
+    auto safetyDepth = options.sources.portrayal.safety_depth;
+    auto safetyContour = options.sources.portrayal.safety_contour;
+    enum class SafetyField { contour, depth };
+    std::optional<SafetyField> safetyInput;
+    std::uint64_t safetyRevision{};
+    std::string safetyText, safetyError;
+    const auto safetyLabel = [](SafetyField field) {
+        return field == SafetyField::contour ? "Safety contour" : "Safety depth";
+    };
+    const auto handleSafetyInput = [&](const SDL_Event& event) {
+        const auto key = event.type == SDL_KEYDOWN ? event.key.keysym.sym : SDLK_UNKNOWN;
+        if (initialReady && followViewport && options.portrayal != Portrayal::noaa &&
+            (key == SDLK_F7 || key == SDLK_F8) && !event.key.repeat) {
+            safetyInput = key == SDLK_F7 ? SafetyField::contour : SafetyField::depth;
+            safetyText.clear();
+            safetyError.clear();
+            SDL_StartTextInput();
+        } else if (!safetyInput) {
+            return false;
+        } else if (event.type == SDL_TEXTINPUT) {
+            for (const char character : std::string_view(event.text.text)) {
+                if (safetyText.size() < 20 && ((character >= '0' && character <= '9') || character == '.')) {
+                    safetyText.push_back(character);
+                }
+            }
+            safetyError.clear();
+        } else if (key == SDLK_ESCAPE) {
+            safetyInput.reset();
+            SDL_StopTextInput();
+        } else if (key == SDLK_BACKSPACE) {
+            if (!safetyText.empty()) safetyText.pop_back();
+            safetyError.clear();
+        } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
+            try {
+                const auto field = *safetyInput;
+                const auto value = depth(safetyText, safetyLabel(field));
+                const auto& portrayal = options.sources.portrayal;
+                if (field == SafetyField::contour && !portrayal.two_shades.value_or(true) &&
+                    (value < portrayal.shallow_contour.value_or(0) ||
+                     value > portrayal.deep_contour.value_or(std::numeric_limits<double>::infinity()))) {
+                    throw std::invalid_argument("Safety contour must be between the shallow and deep contours");
+                }
+                auto& current = field == SafetyField::contour ? safetyContour : safetyDepth;
+                if (current != value) {
+                    current = value;
+                    loader.requestSafety(safetyDepth, safetyContour, ++safetyRevision);
+                }
+                safetyInput.reset();
+                SDL_StopTextInput();
+            } catch (const std::invalid_argument& failure) {
+                safetyError = failure.what();
+            }
+        } else if (key == SDLK_UNKNOWN) {
+            return false;
+        }
+        dirty = true;
+        return true;
+    };
     bool inspectingVisibility = false;
     auto handle = [&](const SDL_Event& event) {
+        if (handleSafetyInput(event)) return;
         if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_F9 && !event.key.repeat) {
             int x{}, y{};
             SDL_GetMouseState(&x, &y);
@@ -1735,6 +1795,18 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             else if (!reliefReady) label << " | Loading relief";
         }
         const auto& plan = activation.plan();
+        if (safetyInput) {
+            label << " | " << safetyLabel(*safetyInput) << " (m) " << safetyText << '_';
+            if (!safetyError.empty()) label << " | " << safetyError;
+        } else if (safetyRevision) {
+            label << std::defaultfloat << std::setprecision(6);
+            if (safetyContour) label << " | Requested contour " << *safetyContour << " m";
+            if (safetyDepth) label << " | Requested safety depth " << *safetyDepth << " m";
+            const auto pending = std::ranges::count_if(plan.charts, [&](const auto& active) {
+                return active.chart->portrayalRevision != safetyRevision;
+            });
+            if (pending) label << " | " << pending << " ENC(s) using previous safety settings";
+        }
         if (!finished) {
             label << " | " << (progress.label.empty() ? "Preparing charts" : progress.label);
             if (progress.total != 0) {
