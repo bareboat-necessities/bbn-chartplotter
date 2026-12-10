@@ -8,6 +8,7 @@
 #include "relief/vertical_datum.hpp"
 
 #include <filesystem>
+#include <limits>
 #include <optional>
 #include <span>
 #include <stop_token>
@@ -94,6 +95,9 @@ struct ReliefControl {
     float elevation;
     ReliefControlKind kind;
     std::uint16_t datum{};
+    // Zero-based record ordinal in the generation that prepared this control.
+    // Generated and synthetic controls use the sentinel.
+    std::uint32_t sourceOrdinal{std::numeric_limits<std::uint32_t>::max()};
 };
 
 struct ReliefObservationSource {

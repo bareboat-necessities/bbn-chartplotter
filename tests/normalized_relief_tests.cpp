@@ -135,10 +135,14 @@ struct InstalledFixture {
     }
 
     void install(EncStandard standard, const DatasetVersionRef& reference, double leastDepth) const {
+        install(reference, fixture(standard, leastDepth));
+    }
+
+    void install(const DatasetVersionRef& reference, const ChartDataset& dataset) const {
         InventoryStore inventory(cache / "chart-inventory.sqlite");
         FeatureStore writer(database);
         writer.bindInventory(cache / "chart-inventory.sqlite");
-        writer.stage(reference, fixture(standard, leastDepth));
+        writer.stage(reference, dataset);
         InventoryRevision revision;
         revision.identity = revision.cell.cell = "TEST";
         revision.cell.source = reference.source;
@@ -290,6 +294,106 @@ void testLoader(const fs::path& path) {
     }), "normalized ENC relief did not reach the mesh");
 }
 
+const ReliefDatumRegionStorage& maskAt(const EncReliefObservations& observations, Point position) {
+    const OGRPoint point(position.x, position.y);
+    for (const auto& region : observations.datumRegions) {
+        OGRGeometry* raw{};
+        require(OGRGeometryFactory::createFromWkb(region.wkb.data(), nullptr, &raw, region.wkb.size()) == OGRERR_NONE,
+                "invalid cached datum polygon");
+        const OGRGeometryUniquePtr shape(raw);
+        if (shape->Contains(&point)) return region;
+    }
+    throw std::runtime_error("no datum polygon covered the test observation");
+}
+
+void testExactDatumRegions(const fs::path& path, EncStandard standard, bool benchmark) {
+    const InstalledFixture installed(path, standard);
+    auto dataset = fixture(standard);
+    std::erase_if(dataset.features, [](const ChartFeature& record) { return record.sourceId == "depth-datum"; });
+    const auto contourOrdinal = static_cast<std::size_t>(
+        std::ranges::find_if(dataset.features, [](const ChartFeature& record) { return record.sourceId == "contour"; }) -
+        dataset.features.begin());
+    const auto datumOrdinal = dataset.features.size();
+    const auto& datumType = standard == EncStandard::s57 ? "M_SDAT" : "SoundingDatum";
+    const auto& attribute = standard == EncStandard::s57 ? "VERDAT" : "verticalDatum";
+    dataset.features.push_back(feature(datumType, "narrow-lat",
+        "POLYGON ((0 .000011,.003 .000011,.003 .000012,0 .000012,0 .000011))",
+        {{attribute, std::int64_t{23}}}));
+    dataset.features.push_back(feature(datumType, "overlap-mlw",
+        "POLYGON ((.001 .000011,.0015 .000011,.0015 .000012,.001 .000012,.001 .000011))",
+        {{attribute, std::int64_t{5}}}));
+    dataset.features.push_back(feature(datumType, "local-lat",
+        "POLYGON ((.002 .0004,.003 .0004,.003 .001,.002 .001,.002 .0004))",
+        {{attribute, std::int64_t{23}}}));
+    if (standard == EncStandard::s101) {
+        dataset.features.push_back(feature(datumType, "mllw-complement",
+            "MULTIPOLYGON (((-.003 -.003,.003 -.003,.003 .000011,-.003 .000011,-.003 -.003)),"
+            "((-.003 .000012,.003 .000012,.003 .0004,.002 .0004,.002 .001,.003 .001,.003 .003,"
+            "-.003 .003,-.003 .000012)))", {{attribute, std::int64_t{12}}}));
+    }
+    const auto soundingOrdinal = dataset.features.size();
+    if (standard == EncStandard::s57) {
+        dataset.features.push_back(feature("SOUNDG", "narrow-spot", "MULTIPOINT Z ((.0003 .0000115 -.5),(.002 -.001 8))"));
+    } else {
+        dataset.features.push_back(feature("Sounding", "narrow-spot", "POINT Z (.0003 .0000115 -.5)",
+                                           {{"sourceVerticalCrs", std::string("MLLW")}}));
+    }
+    auto version = installed.version;
+    version.fingerprint.assign(64, 'e');
+    installed.install(version, dataset);
+    const auto pin = installed.pin(version);
+    const auto resources = std::make_shared<ResourceManager>();
+    const auto coldStart = Clock::now();
+    const auto cold = prepareEncRelief(path, "TEST", pin, partition(), {}, resources);
+    require(cold && cold->generation == pin, "mixed terrain failed to open the pinned version");
+    const auto assertPartition = [&](const EncReliefData& data) {
+        require(data.rasters.size() == 2 && !data.datums.depthRaster.known() &&
+                std::ranges::any_of(data.rasters, [](const auto& raster) { return raster.datum == VerticalDatum::lat(); }) &&
+                std::ranges::any_of(data.rasters, [](const auto& raster) { return raster.datum == VerticalDatum::mllw(); }),
+                "mixed datums were not prepared as separate physical inputs");
+        const auto& observations = data.observations();
+        const auto narrow = mercator(.0008, .0000115);
+        const auto& region = maskAt(observations, narrow);
+        require(region.datum == VerticalDatum::lat() && region.sourceOrdinal == datumOrdinal,
+                "cached narrow mask lost datum or source identity");
+        require(maskAt(observations, mercator(.0012, .0000115)).datum.id.empty(),
+                "incompatible overlapping metadata became a numeric datum");
+        require(maskAt(observations, mercator(.0012, -.001)).datum == VerticalDatum::mllw(),
+                "fallback mask was not retained around the narrow region");
+        const auto contour = std::ranges::find_if(observations.controls, [&](const ReliefControl& control) {
+            return control.sourceOrdinal == contourOrdinal && std::abs(control.position.x - narrow.x) < 1e-6 &&
+                   std::abs(control.position.y - narrow.y) < 1e-6;
+        });
+        require(contour != observations.controls.end() && contour->elevation == -4 &&
+                data.datums.soundings.at(contour->datum) == VerticalDatum::lat(),
+                "datum region between contour samples lost its source-preserving constraint");
+        const auto drying = std::ranges::find_if(observations.controls, [&](const ReliefControl& control) {
+            return control.sourceOrdinal == soundingOrdinal && control.elevation == .5F;
+        });
+        require(drying != observations.controls.end() && data.datums.soundings.at(drying->datum) ==
+            (standard == EncStandard::s57 ? VerticalDatum::lat() : VerticalDatum::mllw()),
+                "drying observation lost the sign or its actual sounding datum");
+    };
+    assertPartition(*cold);
+    const auto coldElapsed = Clock::now() - coldStart;
+    fs::rename(installed.database, installed.database.string() + ".held");
+    const auto warmStart = Clock::now();
+    const auto warm = prepareEncRelief(path, "TEST", pin, partition(), {}, resources);
+    require(warm && warm->cacheKey == cold->cacheKey, "datum polygons could not reopen without a database");
+    assertPartition(*warm);
+    const auto warmElapsed = Clock::now() - warmStart;
+    if (benchmark) {
+        rusage usage{};
+        getrusage(RUSAGE_SELF, &usage);
+        using Milliseconds = std::chrono::duration<double, std::milli>;
+        const auto measured = resources->snapshot();
+        std::cout << "Mixed " << (standard == EncStandard::s57 ? "S-57" : "S-101")
+                  << " cold=" << Milliseconds(coldElapsed).count() << " ms warm="
+                  << Milliseconds(warmElapsed).count() << " ms peak managed CPU=" << measured.peakCpuBytes
+                  << " B process peak RSS=" << usage.ru_maxrss << " KiB\n";
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -299,6 +403,8 @@ int main(int argc, char** argv) {
         testCacheAndVersions(root.path / "s57", EncStandard::s57, benchmark);
         testCacheAndVersions(root.path / "s101", EncStandard::s101, benchmark);
         testLoader(root.path / "loader");
+        testExactDatumRegions(root.path / "mixed-s57", EncStandard::s57, benchmark);
+        testExactDatumRegions(root.path / "mixed-s101", EncStandard::s101, benchmark);
         std::cout << "Normalized relief tests passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

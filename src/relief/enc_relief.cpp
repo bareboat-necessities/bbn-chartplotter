@@ -50,9 +50,12 @@ constexpr int maxGridSide = 720;
 constexpr std::uint32_t maxControls = 750'000;
 constexpr std::uint32_t maxContourSegments = 250'000;
 constexpr std::uint32_t maxPolygonBytes = 8U << 20;
+constexpr std::uint32_t maxDatumRegions = 4096;
+constexpr std::uint32_t maxDatumRegionBytes = 16U << 20;
+constexpr std::size_t maxDatumIdentifier = 512;
 constexpr float noData = -32768.0F;
-constexpr std::array cacheMagic{'E', 'N', 'C', 'R', 'E', 'L', '8', '\0'};
-constexpr auto cacheDirectoryName = "relief-enc-v8";
+constexpr std::array cacheMagic{'E', 'N', 'C', 'R', 'E', 'L', '9', '\0'};
+constexpr auto cacheDirectoryName = "relief-enc-v9";
 constexpr std::size_t maxDatums = 64;
 
 class EncStaging {
@@ -645,12 +648,15 @@ struct ObservationsHeader {
     std::array<char, 8> magic;
     std::uint8_t hasDepth;
     std::uint32_t controls, shorelines, coverageBytes, landBytes, waterBytes;
+    std::uint32_t datumRegions, datumRegionBytes;
 };
-constexpr std::size_t headerBytes = 8 + 1 + 5 * sizeof(std::uint32_t);
-constexpr std::size_t controlBytes = sizeof(Point) + sizeof(float) + 2;
+constexpr std::size_t headerBytes = 8 + 1 + 7 * sizeof(std::uint32_t);
+constexpr std::size_t controlBytes = sizeof(Point) + sizeof(float) + 2 + sizeof(std::uint32_t);
 constexpr std::size_t segmentBytes = 2 * sizeof(Point);
 constexpr std::size_t maxObservationBytes = headerBytes + sizeof(std::uint64_t) * 2 + maxControls * controlBytes +
-                                            maxContourSegments * segmentBytes + 3ULL * maxPolygonBytes + 4096;
+                                            maxContourSegments * segmentBytes + 3ULL * maxPolygonBytes +
+                                            maxDatumRegionBytes + 4096;
+constexpr std::size_t datumHeaderBytes = sizeof(std::uint64_t) + sizeof(std::uint32_t) + sizeof(std::uint16_t);
 
 class Bytes {
 public:
@@ -685,10 +691,14 @@ std::optional<ObservationsHeader> parseHeader(Bytes& input) {
     header.coverageBytes = input.take<std::uint32_t>();
     header.landBytes = input.take<std::uint32_t>();
     header.waterBytes = input.take<std::uint32_t>();
+    header.datumRegions = input.take<std::uint32_t>();
+    header.datumRegionBytes = input.take<std::uint32_t>();
     if (header.magic != cacheMagic || header.hasDepth > 1 ||
         header.controls > maxControls || header.shorelines > maxContourSegments ||
         header.coverageBytes > maxPolygonBytes || header.landBytes > maxPolygonBytes ||
-        header.waterBytes > maxPolygonBytes) {
+        header.waterBytes > maxPolygonBytes || header.datumRegions > maxDatumRegions ||
+        header.datumRegionBytes < header.datumRegions * datumHeaderBytes ||
+        header.datumRegionBytes > maxDatumRegionBytes) {
         return std::nullopt;
     }
     return header;
@@ -696,7 +706,7 @@ std::optional<ObservationsHeader> parseHeader(Bytes& input) {
 
 std::uint64_t recordBytes(const ObservationsHeader& header) {
     return std::uint64_t{header.controls} * controlBytes + std::uint64_t{header.shorelines} * segmentBytes +
-           header.coverageBytes + header.landBytes + header.waterBytes;
+           header.coverageBytes + header.landBytes + header.waterBytes + header.datumRegionBytes;
 }
 
 EncReliefObservations readObservations(const fs::path& file, const ResourceManager* resources) {
@@ -726,7 +736,8 @@ EncReliefObservations readObservations(const fs::path& file, const ResourceManag
     if (resources) {
         const auto resident = std::uint64_t{header->controls} * sizeof(ReliefControl) +
             std::uint64_t{header->shorelines} * sizeof(ReliefContourSegment) +
-            header->coverageBytes + header->landBytes + header->waterBytes;
+            header->coverageBytes + header->landBytes + header->waterBytes + header->datumRegionBytes +
+            std::uint64_t{header->datumRegions} * sizeof(ReliefDatumRegionStorage);
         auto charge = resources->tryReserve(ResourceKind::decompression, size + resident);
         if (!charge) throw ResourcePressure("Decoded ENC relief observations");
         decoded = std::move(*charge);
@@ -742,6 +753,7 @@ EncReliefObservations readObservations(const fs::path& file, const ResourceManag
         control.elevation = body.take<float>();
         const auto kind = body.take<std::uint8_t>();
         control.datum = body.take<std::uint8_t>();
+        control.sourceOrdinal = body.take<std::uint32_t>();
         if (!validPosition(control.position) || !(std::abs(control.elevation) <= 12'000) ||
             kind > static_cast<std::uint8_t>(ReliefControlKind::landElevation) || control.datum >= maxDatums) {
             throw std::runtime_error("Invalid ENC relief observation");
@@ -765,6 +777,20 @@ EncReliefObservations readObservations(const fs::path& file, const ResourceManag
         const auto polygon = body.take(size);
         target->assign(polygon.begin(), polygon.end());
     }
+    result.datumRegions.reserve(header->datumRegions);
+    for (std::uint32_t i = 0; i < header->datumRegions; ++i) {
+        const auto ordinal = body.take<std::uint64_t>();
+        const auto datumBytes = body.take<std::uint16_t>();
+        const auto polygonBytes = body.take<std::uint32_t>();
+        if (datumBytes > maxDatumIdentifier || polygonBytes == 0 || polygonBytes > maxPolygonBytes) {
+            throw std::runtime_error("Invalid ENC relief datum region");
+        }
+        const auto datum = body.take(datumBytes);
+        const auto polygon = body.take(polygonBytes);
+        result.datumRegions.push_back({{polygon.begin(), polygon.end()},
+            VerticalDatum{std::string(datum.begin(), datum.end())}, ordinal});
+    }
+    if (body.remaining() != 0) throw std::runtime_error("Unexpected ENC relief observations");
     return result;
 }
 
@@ -773,6 +799,7 @@ void saveDatums(const fs::path& bundle, const EncReliefDatums& datums) {
     std::string text = "edition " + datums.edition + "\nareas " + std::to_string(datums.areas) +
                        "\nraster " + datums.depthRaster.id + "\n";
     for (const auto& datum : datums.soundings) text += "sounding " + datum.id + "\n";
+    for (const auto& datum : datums.depthSurfaces) text += "surface " + datum.id + "\n";
     const std::span bytes(reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
     publishFile(bundle / "datums", {bytes});
 }
@@ -790,17 +817,21 @@ std::optional<EncReliefDatums> readDatums(const fs::path& bundle) {
         else if (key == "areas") datums.areas = static_cast<std::uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
         else if (key == "raster") datums.depthRaster = {std::move(value)};
         else if (key == "sounding" && datums.soundings.size() < maxDatums) datums.soundings.push_back({std::move(value)});
+        else if (key == "surface" && !value.empty() && datums.depthSurfaces.size() < maxDatums) {
+            datums.depthSurfaces.push_back({std::move(value)});
+        }
         else return std::nullopt;
     }
     if (datums.soundings.empty() || datums.depthRaster.id.empty()) return std::nullopt;
     return datums;
 }
 
-ReliefRaster depthRaster(const fs::path& path, const EncReliefDatums& datums, std::string_view cell) {
+ReliefRaster depthRaster(const fs::path& path, const VerticalDatum& datum, std::string_view edition,
+                         std::string_view cell) {
     std::error_code error;
     auto identity = std::to_string(fs::file_size(path, error));
-    return {path, false, ReliefRasterKind::encDepth, datums.depthRaster,
-            std::string(cell) + " " + datums.edition, std::move(identity)};
+    return {path, false, ReliefRasterKind::encDepth, datum,
+            std::string(cell) + " " + std::string(edition), std::move(identity)};
 }
 
 // Reads only the header; observations load on first use.
@@ -819,10 +850,17 @@ std::optional<EncReliefData> probeCache(const fs::path& bundle, std::string_view
     if (!datums) return std::nullopt;
     auto data = EncReliefData::stored(file);
     data.datums = *datums;
-    if (header->hasDepth) {
+    if (!datums->depthSurfaces.empty()) {
+        if (!header->hasDepth) return std::nullopt;
+        for (std::size_t i = 0; i < datums->depthSurfaces.size(); ++i) {
+            const auto path = bundle / ("depth-" + std::to_string(i) + ".tif");
+            if (!fs::is_regular_file(path, error)) return std::nullopt;
+            data.rasters.push_back(depthRaster(path, datums->depthSurfaces[i], datums->edition, cell));
+        }
+    } else if (header->hasDepth) {
         const auto path = bundle / "depth.tif";
         if (!fs::is_regular_file(path, error)) return std::nullopt;
-        data.rasters.push_back(depthRaster(path, *datums, cell));
+        data.rasters.push_back(depthRaster(path, datums->depthRaster, datums->edition, cell));
     }
     markCacheEntryUsed(bundle);
     return data;
@@ -836,22 +874,34 @@ void append(std::vector<std::uint8_t>& output, const T& value) {
 
 bool saveObservations(const fs::path& bundle, const EncReliefObservations& data, bool hasDepth,
                       std::stop_token stop) {
+    if (data.datumRegions.size() > maxDatumRegions) throw ResourcePressure("Too many ENC relief datum regions");
+    std::size_t datumRegionBytes = 0;
+    for (const auto& region : data.datumRegions) {
+        if (stop.stop_requested()) return false;
+        if (region.wkb.empty() || region.wkb.size() > maxPolygonBytes ||
+            region.datum.id.size() > maxDatumIdentifier) {
+            throw ResourcePressure("ENC relief datum region exceeds storage bounds");
+        }
+        datumRegionBytes += datumHeaderBytes + region.datum.id.size() + region.wkb.size();
+        if (datumRegionBytes > maxDatumRegionBytes) throw ResourcePressure("ENC relief datum regions exceed storage bounds");
+    }
     std::vector<std::uint8_t> header;
     append(header, cacheMagic);
     append(header, static_cast<std::uint8_t>(hasDepth));
     for (const auto count : {data.controls.size(), data.shorelines.size(), data.coverageWkb.size(),
-                             data.landWkb.size(), data.waterWkb.size()}) {
+                             data.landWkb.size(), data.waterWkb.size(), data.datumRegions.size(), datumRegionBytes}) {
         append(header, static_cast<std::uint32_t>(count));
     }
     std::vector<std::uint8_t> records;
     records.reserve(data.controls.size() * controlBytes + data.shorelines.size() * segmentBytes +
-                    data.coverageWkb.size() + data.landWkb.size() + data.waterWkb.size());
+                    data.coverageWkb.size() + data.landWkb.size() + data.waterWkb.size() + datumRegionBytes);
     for (const auto& control : data.controls) {
         if (stop.stop_requested()) return false;
         append(records, control.position);
         append(records, control.elevation);
         append(records, static_cast<std::uint8_t>(control.kind));
         append(records, static_cast<std::uint8_t>(control.datum));
+        append(records, control.sourceOrdinal);
     }
     for (const auto& segment : data.shorelines) {
         if (stop.stop_requested()) return false;
@@ -860,6 +910,14 @@ bool saveObservations(const fs::path& bundle, const EncReliefObservations& data,
     }
     for (const auto* polygon : {&data.coverageWkb, &data.landWkb, &data.waterWkb}) {
         records.insert(records.end(), polygon->begin(), polygon->end());
+    }
+    for (const auto& region : data.datumRegions) {
+        if (stop.stop_requested()) return false;
+        append(records, region.sourceOrdinal);
+        append(records, static_cast<std::uint16_t>(region.datum.id.size()));
+        append(records, static_cast<std::uint32_t>(region.wkb.size()));
+        records.insert(records.end(), region.datum.id.begin(), region.datum.id.end());
+        records.insert(records.end(), region.wkb.begin(), region.wkb.end());
     }
     append(header, static_cast<std::uint64_t>(records.size()));
     const auto frame = zstdCompress(records);
@@ -897,7 +955,9 @@ fs::path prepareSource(const fs::path& privateDirectory, std::string_view name, 
 namespace {
 
 std::int64_t observationBytes(const EncReliefObservations& data) {
-    return static_cast<std::int64_t>(data.controls.capacity() * sizeof(ReliefControl) +
+    auto bytes = data.datumRegions.capacity() * sizeof(ReliefDatumRegionStorage);
+    for (const auto& region : data.datumRegions) bytes += region.wkb.capacity() + region.datum.id.capacity();
+    return static_cast<std::int64_t>(bytes + data.controls.capacity() * sizeof(ReliefControl) +
                                      data.shorelines.capacity() * sizeof(ReliefContourSegment) +
                                      data.coverageWkb.capacity() + data.landWkb.capacity() + data.waterWkb.capacity());
 }
@@ -985,7 +1045,7 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     const std::array edges{partition.west, partition.south, partition.east, partition.north};
     selector.add(edges.data(), sizeof(edges));
     const auto key = version.fingerprint + '-' + std::to_string(selector.value());
-    const auto cache = cacheDirectory / "relief-enc-v10";
+    const auto cache = cacheDirectory / "relief-enc-v11";
     const auto target = cache / key;
     const auto open = [&]() -> std::optional<EncReliefData> {
         auto cached = probeCache(target, cell);
@@ -1168,7 +1228,7 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     relief_profile::count(relief_profile::Counter::encPrepared);
     EncReliefData data(std::move(observations));
     data.datums = datums.info();
-    if (hasDepth) data.rasters.push_back(depthRaster(target / "depth.tif", data.datums, cell));
+    if (hasDepth) data.rasters.push_back(depthRaster(target / "depth.tif", data.datums.depthRaster, data.datums.edition, cell));
     data.cacheKey = key;
     data.name = std::string(cell);
     data.manageResources(std::move(resources));
