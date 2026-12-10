@@ -799,7 +799,8 @@ NoaaViewport noaaViewport(View view, Point logicalSize) {
     const auto margin = chartSymbolMarginPixels + 0.25 * std::min(logicalSize.x, logicalSize.y);
     return {area, chartBandForScale(scale), std::pair{longitude(view.center.x), latitude(view.center.y)}, view,
             ChartPageRequest{viewportBounds(view, logicalSize, chartSymbolMarginPixels),
-                             viewportBounds(view, logicalSize, margin), view.metersPerPixel}};
+                             viewportBounds(view, logicalSize, margin), view.metersPerPixel,
+                             viewportBounds(view, logicalSize)}};
 }
 
 std::vector<std::string> noaaCellsForViewport(const NoaaViewport& viewport, const fs::path& cacheDir,

@@ -17,6 +17,7 @@
 #include "enc/portrayal_sqlite.hpp"
 #include "noaa/noaa_cell.hpp"
 #include "raster/raster_generation.hpp"
+#include "raster/raster_tile_cache.hpp"
 #include "scheduler/job_window.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "util/cache_file.hpp"
@@ -765,7 +766,8 @@ class ChartCompiler {
 public:
     ChartCompiler(const ChartSources& sources, std::stop_token stop)
         : portrayal_(sources.portrayal), cacheDirectory_(fs::weakly_canonical(fs::absolute(sources.cacheDirectory))),
-          resources_(sources.resources), inventory_(cacheDirectory_ / "chart-inventory.sqlite") {
+          resources_(sources.resources), inventory_(cacheDirectory_ / "chart-inventory.sqlite"),
+          rasterCache_(cacheDirectory_, resources_.get()) {
         checkStop(stop);
     }
 
@@ -838,6 +840,7 @@ public:
     const fs::path& featureDatabase() const { return vector_->featureDatabase; }
     const ResourceManager* resources() const { return resources_.get(); }
     InventoryStore& inventory() const { return inventory_; }
+    RasterTileCache& rasterCache() const { return rasterCache_; }
 
     std::size_t decoderBudget(std::size_t estimate, bool s101) const {
         // The S-101 driver indexes the entire input. For S-57, the same
@@ -862,9 +865,16 @@ public:
     }
 
     void retain(Chart& chart, const ChartMeshRequest& request) const {
-        const auto bytes = residentBytes(chart);
+        auto bytes = residentBytes(chart);
         if (bytes > request.residentLimit) throw ChartMemoryLimit(chart.id());
         if (!resources_) return;
+        if (chart.rasterPage) {
+            for (const auto& tile : chart.rasterPage->tiles) {
+                if (tile->memory) {
+                    bytes -= std::min(tile->memory->bytes(), sizeof(ChartRasterTile) + tile->raster.rgba.capacity());
+                }
+            }
+        }
         if (chart.managedMemory) {
             const auto charged = chart.managedMemory->bytes();
             if (bytes > charged && !chart.managedMemory->tryGrow(bytes - charged)) throw ChartMemoryLimit(chart.id());
@@ -915,6 +925,7 @@ private:
     fs::path cacheDirectory_;
     std::shared_ptr<ResourceManager> resources_;
     mutable InventoryStore inventory_;
+    mutable RasterTileCache rasterCache_;
     std::unique_ptr<VectorResources> vector_;
     fs::path meshes_;
     std::uint64_t portrayalRevision_{};
@@ -1433,7 +1444,8 @@ std::optional<Chart> loadPublished(const ChartCompiler& compiler, const Inventor
                                    std::stop_token stop, const ChartMeshRequest& request, bool warmOnly = false) {
     if (isRasterProvider(revision.cell.provider)) {
         auto result = loadPublishedRaster(revision, compiler.cacheDirectory(), request, warmOnly,
-                                          compiler.portrayalRevision(), compiler.resources(), stop);
+                                          compiler.portrayalRevision(), compiler.resources(), stop,
+                                          &compiler.rasterCache());
         if (result) compiler.retain(*result, request);
         return result;
     }
@@ -1522,7 +1534,7 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
             available.packageVersion = cachedPackageVersion(saved);
             auto result = loadRasterGeneration(available, saved, key, compiler.cacheDirectory(), compiler.inventory(),
                                                installed, sources.meshRequest, warmOnly, compiler.portrayalRevision(),
-                                               compiler.resources(), stop);
+                                               compiler.resources(), stop, &compiler.rasterCache());
             if (result) {
                 compiler.retain(*result, sources.meshRequest);
                 const InventoryGenerationKey generation{"installed", cell.id(), result->generation->version().fingerprint};
@@ -1536,7 +1548,7 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
                     observeLifecycle(compiler.inventory(), {"installed", cell.id(), {}}, fresh);
                     observeLifecycle(compiler.inventory(), generation, fresh);
                 }
-                if (result->rasterPage && !result->rasterPage->raster.rgba.empty()) {
+                if (result->rasterPage && result->rasterPage->hasPixels()) {
                     observeLifecycle(compiler.inventory(), generation, {PortrayalState::prepared, "bsb"});
                 }
             }

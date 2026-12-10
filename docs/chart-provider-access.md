@@ -48,7 +48,7 @@ Peru publishes 14 free downloads on the DIHIDRONAV raster page, which prohibits 
 
 The Peru catalog advertises no map footprint or compilation scale. The adapter indexes 37 KAP footprints from 13 verified packages. Chart 5371 returned HTTP 404 during verification and is outside that index. The two comparison cases, Puerto del Callao and Bahía Ancón, use live DIHIDRONAV downloads and independent GDAL references. Their comparison manifest distinguishes publisher dates from local retrieval time.
 
-Both adapters are opt-in. The plotter validates ZIP or RAR members and publishes immutable raster generations. It caches bounded windows with transparent cutlines and displays them beneath vector chart coverage. The importer currently accepts WGS84 KAPs. Unsupported horizontal datums are reported before publication. Vector object inspection, depth queries, and ENC relief constraints require vector data.
+The plotter validates ZIP or RAR members and publishes immutable raster generations. It retains transparent cutlines in geographically fixed tiles at several zoom levels and caches them asynchronously. Previously visible tiles still overlapping the viewport stay visible while a replacement prepares. The importer accepts WGS84 KAPs. Unsupported horizontal datums are reported before publication. Vector object inspection, depth queries, and ENC relief constraints require vector data.
 
 Use the [raster comparison tool](../tools/compare_raster_portrayal.py) for local review of both publisher products. The chart catalogs reserve publisher rights, and the public downloads carry product-specific commercial reuse restrictions. Comparison images and chart packages are kept out of the public repository and release assets.
 

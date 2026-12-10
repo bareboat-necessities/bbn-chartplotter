@@ -6,16 +6,23 @@
 #include "raster/brazil_chart_import.hpp"
 #include "raster/brazil_chart_inputs.hpp"
 #include "raster/raster_generation.hpp"
+#include "raster/raster_tile_cache.hpp"
+#include "charts/chart_plan.hpp"
 #include "charts/charts.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
+#include "util/cache_lock.hpp"
 
 #include <archive.h>
 #include <archive_entry.h>
 
+#include <algorithm>
 #include <array>
+#include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -117,6 +124,30 @@ bool pixel(const chart::Raster& raster, unsigned x, unsigned y, std::array<std::
     return std::equal(expected.begin(), expected.end(), start);
 }
 
+bool pixel(const chart::Raster& raster, chart::Bounds interior, chart::Point point,
+           std::array<std::uint8_t, 4> expected) {
+    const auto x = point.x + chart::worldWidth *
+        std::round((interior.center().x - point.x) / chart::worldWidth);
+    if (x < interior.west || x >= interior.east || point.y < interior.south || point.y >= interior.north) return false;
+    const auto column = static_cast<unsigned>((x - raster.bounds.west) * raster.width /
+        (raster.bounds.east - raster.bounds.west));
+    const auto row = static_cast<unsigned>((raster.bounds.north - point.y) * raster.height /
+        (raster.bounds.north - raster.bounds.south));
+    return column < raster.width && row < raster.height && pixel(raster, column, row, expected);
+}
+
+bool pixel(const chart::ChartRasterPage& page, chart::Point point, std::array<std::uint8_t, 4> expected) {
+    return (!page.raster.rgba.empty() && pixel(page.raster, page.raster.bounds, point, expected)) ||
+        std::ranges::any_of(page.tiles, [&](const auto& tile) {
+            return pixel(tile->raster, tile->bounds, point, expected);
+        });
+}
+
+bool sameTiles(const chart::ChartRasterPage& original, const chart::ChartRasterPage& reopened) {
+    return original.tiles.size() == reopened.tiles.size() &&
+        std::ranges::is_permutation(original.tiles, reopened.tiles);
+}
+
 void testBsbWindow() {
     const Scratch scratch;
     const auto path = scratch.path / "bw42.KAP";
@@ -182,6 +213,123 @@ void testBsbWindow() {
                                      "Unsupported datum was treated as WGS84");
 }
 
+void testBsbReaderReuse() {
+    using namespace chart;
+    const Scratch scratch;
+    const auto path = scratch.path / "source.KAP";
+    writePanel(path);
+    const ResourceManager resources;
+    BsbReaderCache cache(&resources);
+    const auto bounds = projected(179.2, -0.1, 180.8, 0.1);
+    constexpr unsigned tileEdge = 258;
+    std::size_t unbufferedCharge{};
+    std::vector<std::uint8_t> expectedTile;
+    {
+        auto plain = BsbChart::open(path, &resources);
+        unbufferedCharge = resources.snapshot().cpuBytes;
+        auto window = plain->readWindow(bounds, tileEdge, tileEdge);
+        require(window.has_value(), "Unbuffered reader could not paint the fixture tile");
+        expectedTile = std::move(window->raster.rgba);
+    }
+    std::vector<std::uint8_t> pixels;
+    {
+        const auto window = cache.readWindow(path, bounds, 60, 12);
+        require(window && !window->raster.rgba.empty(), "Shared KAP reader did not produce a raster window");
+        pixels = window->raster.rgba;
+    }
+    const auto cached = resources.snapshot().cpuBytes;
+    require(cached > 0, "The completed request did not retain an accounted KAP reader");
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    require(!cache.readWindow(path, bounds, 60, 12, cancelled.get_token()),
+        "A cancelled request resumed the retained KAP reader");
+    {
+        const auto window = cache.readWindow(path, bounds, 60, 12);
+        require(window && window->raster.rgba == pixels, "Reusing a KAP reader changed the raster output");
+    }
+    require(resources.snapshot().cpuBytes == cached, "Repeated reads accumulated KAP reader reservations");
+    require(cached > unbufferedCharge, "The pressure fixture did not retain optional KAP buffering");
+    const auto budget = resources.snapshot().budget;
+    const auto windowHeadroom = expectedTile.size() + (cached - unbufferedCharge) / 2;
+    const auto withheld = resources.tryReserve(ResourceKind::decodedChart,
+        budget.cpuBytes - budget.temporaryBytes - unbufferedCharge - windowHeadroom);
+    require(withheld.has_value(), "Cannot create managed pressure for the buffered KAP reader");
+    {
+        const auto window = cache.readWindow(path, bounds, tileEdge, tileEdge);
+        require(window && window->raster.rgba == expectedTile,
+            "A buffered KAP reader could not fall back to an unbuffered read under pressure");
+    }
+    cache.clear();
+    require(resources.snapshot().cpuBytes == withheld->bytes(),
+        "Clearing the KAP reader cache leaked a memory reservation");
+}
+
+void testRasterTileDiskCache() {
+    using namespace chart;
+    const Scratch scratch;
+    const ResourceManager resources;
+    const auto generation = scratch.path / generationDirectory / std::string(64, 'a');
+    fs::create_directories(generation);
+    const RasterTileKey key{generation, 9, 2, 3};
+    const Bounds interior{10, 20, 266, 276};
+    const Bounds padded{9, 19, 267, 277};
+    constexpr unsigned edge = 258;
+    auto original = std::make_shared<ChartRasterTile>();
+    original->bounds = interior;
+    original->raster = {padded, edge, edge, std::vector<std::uint8_t>(edge * edge * 4, 133)};
+    auto memory = resources.tryReserve(ResourceKind::decodedChart, original->raster.rgba.size());
+    require(memory.has_value(), "Cannot reserve fixture tile pixels");
+    original->memory = std::make_shared<ResourceReservation>(std::move(*memory));
+
+    {
+        RasterTileCache cache(scratch.path, &resources);
+        require(!cache.lookup(key, interior, padded, edge, edge), "Empty raster cache contained a tile");
+        cache.remember(key, original);
+        require(cache.lookup(key, interior, padded, edge, edge) == original,
+            "A completed tile did not become available in RAM");
+        cache.flushWrites();
+    }
+    {
+        RasterTileCache fresh(scratch.path, &resources);
+        const auto loaded = fresh.lookup(key, interior, padded, edge, edge);
+        require(loaded && loaded != original && loaded->raster.rgba == original->raster.rgba &&
+            loaded->memory && loaded->memory->bytes() >= loaded->raster.rgba.size(),
+            "A fresh cache could not reopen a tile queued for background persistence");
+        const RasterTileKey otherLevel{key.generation, 10, 2, 3};
+        require(!fresh.lookup(otherLevel, interior, padded, edge, edge),
+            "Disk tile from another zoom level was used");
+    }
+    std::vector<fs::path> stored;
+    for (const auto& entry : fs::recursive_directory_iterator(scratch.path)) {
+        if (entry.is_regular_file() && entry.path().extension() == ".tile") stored.push_back(entry.path());
+    }
+    require(stored.size() == 1, "An asynchronously written tile was not present on disk");
+    {
+        auto busyShard = std::make_unique<CacheLock>(stored.front().parent_path() / ".writer.lock", std::stop_token{});
+        auto prune = std::async(std::launch::async, [&] { return pruneRasterTileCache(scratch.path, 0); });
+        const auto readiness = prune.wait_for(std::chrono::seconds(1));
+        busyShard.reset();
+        require(prune.get().entries == 0 && readiness == std::future_status::ready && fs::is_regular_file(stored.front()),
+            "Raster pruning waited on or removed tiles from an active writer shard");
+    }
+    fs::resize_file(stored.front(), fs::file_size(stored.front()) - 1);
+    RasterTileCache corrupted(scratch.path, &resources);
+    require(!corrupted.lookup(key, interior, padded, edge, edge), "A truncated tile cache entry was accepted");
+    const auto chartSource = generation / "retained.KAP";
+    std::ofstream(chartSource) << "installed source";
+    const auto trimmed = trimChartCacheToBudget(scratch.path, 0);
+    require(trimmed.removed.entries == 1 && !fs::exists(stored.front()) && fs::is_regular_file(chartSource),
+        "The disk budget did not evict disposable raster tiles while retaining chart data");
+    std::ofstream(chartSource, std::ios::binary) << std::string(4'096, 'K');
+    const ResourceManager tightDisk({.diskBytes = 4'096});
+    RasterTileCache constrained(scratch.path, &tightDisk);
+    constrained.remember(key, original);
+    constrained.flushWrites();
+    require(constrained.lookup(key, interior, padded, edge, edge) == original &&
+        !fs::exists(stored.front()) && fs::file_size(chartSource) == 4'096,
+        "Deferred raster writes exceeded the disk quota or removed the original chart data");
+}
+
 
 void writePackage(const fs::path& package, std::initializer_list<std::pair<const char*, fs::path>> members) {
     const std::unique_ptr<archive, decltype(&archive_write_free)> writer(archive_write_new(), archive_write_free);
@@ -222,6 +370,7 @@ void testRasterGeneration() {
     const auto package = scratch.path / "sheet.zip";
     writePackage(package, {{"edition-2/base.KAP", panel}, {"edition-2/00-inset.kap", inset}});
     const ResourceManager resources({.cpuBytes = 24 * 1024 * 1024, .temporaryBytes = 12 * 1024 * 1024});
+    RasterTileCache tileCache(cache, &resources);
     validateRasterPackage(package, {}, &resources);
     InventoryStore store(cache / "chart-inventory.sqlite");
     ProviderCell cell;
@@ -235,18 +384,33 @@ void testRasterGeneration() {
     const auto region = projected(179.1, -0.1, 180.9, 0.1);
     const ChartMeshRequest request{ChartPageRequest{region, region, 2'000}};
     const auto digest = encSourcesFingerprint({package}, {}, {}, cache);
-    auto chart = loadRasterGeneration(cell, package, digest, cache, store, {}, request, false, 2, &resources, {});
+    auto chart = loadRasterGeneration(cell, package, digest, cache, store, {}, request, false, 2, &resources, {},
+                                      &tileCache);
     require(chart && chart->generation && chart->rasterPage && chart->encSource.path.empty() && chart->tiles.empty(),
         "A raster publication reported ENC features or lacked a raster page or lease");
     const auto& page = *chart->rasterPage;
     require(page.title == "Test sheet" && page.producer == cell.producer && page.edition == "2" &&
         page.revision == "3" && page.publicationDate == "01/05/2022" && !page.notice.empty() && !page.terms.empty(),
         "Raster publication dropped publisher or edition metadata");
-    require(page.raster.bounds.contains(region) && page.raster.width < 120 && page.raster.height < 20 &&
-        page.metresPerPixel == 2'000 && page.requestedMetresPerPixel == 2'000 &&
-        chart->managedMemory->bytes() >= page.raster.rgba.size(),
-        "Viewport preparation did not bound or account raster sampling");
-    require(page.raster.rgba[3] == 255, "A partial inset cutline erased the opaque panel beneath it");
+    require(page.raster.rgba.empty() && !page.tiles.empty() && chart->meshPage &&
+        chartMeshCovers(chart->bounds, chart->meshPage, region) && page.metresPerPixel > 0 &&
+        page.requestedMetresPerPixel == 2'000,
+        "Viewport preparation did not cover the view with reusable raster tiles");
+    for (const auto& tile : page.tiles) {
+        require(static_cast<bool>(tile), "Raster page contains an empty tile");
+        const auto& raster = tile->raster;
+        require(raster.width <= 258 && raster.height <= 258 && raster.bounds.contains(tile->bounds) &&
+            raster.bounds.west < tile->bounds.west && raster.bounds.east > tile->bounds.east &&
+            raster.rgba.size() == static_cast<std::size_t>(raster.width) * raster.height * 4 &&
+            tile->memory && tile->memory->bytes() >= raster.rgba.size(),
+            "Raster tiles were unbounded, unguarded or unaccounted");
+    }
+    require(pixel(page, mercator(179.11, 0.04), {220, 20, 30, 255}),
+        "A partial inset cutline erased the opaque panel beneath it");
+    require(pixel(page, mercator(-179.5, 0.04), {40, 230, 50, 255}),
+        "A tile east of the antimeridian did not keep its chart colors");
+    require(pixel(page, mercator(178.9, 0.04), {0, 0, 0, 0}),
+        "An edge tile painted pixels beyond the exact chart cutline");
     const auto active = store.active("installed", cell.id());
     require(active && active->standard == "BSB/KAP" && active->polygons.size() == 2 &&
         active->cell.fingerprint != digest && datasetGenerationFingerprint(active->cell.fingerprint),
@@ -254,35 +418,63 @@ void testRasterGeneration() {
     require(fs::remove(package), "Could not remove downloaded package alias");
 
     ChartMeshRequest tightBudget = request;
-    tightBudget.viewport->preferred = projected(179.0, -0.2, 181.0, 0.2);
+    tightBudget.viewport->preferred = projected(178.5, -1.1, 181.5, 1.1);
+    tightBudget.residentLimit = 4 * 258 * 258 * 4;
+    const auto smallerPage = loadPublishedRaster(*active, cache, tightBudget, false, 3, &resources, {}, &tileCache);
+    require(smallerPage && chartMeshCovers(smallerPage->bounds, smallerPage->meshPage, region) &&
+        smallerPage->rasterPage->metresPerPixel == page.metresPerPixel &&
+        smallerPage->rasterPage->tiles.size() <= 4 &&
+        pixel(*smallerPage->rasterPage, mercator(179.11, 0.04), {220, 20, 30, 255}) &&
+        pixel(*smallerPage->rasterPage, mercator(-179.5, 0.04), {40, 230, 50, 255}),
+        "Raster paging lost visible coverage or downsampled the grid to retain speculative margins");
     tightBudget.residentLimit = 5'000;
-    const auto smallerPage = loadPublishedRaster(*active, cache, tightBudget, false, 3, &resources, {});
-    require(smallerPage && smallerPage->rasterPage->raster.bounds == page.raster.bounds &&
-        smallerPage->rasterPage->raster.rgba == page.raster.rgba,
-        "Raster paging downsampled the visible pixel grid to retain speculative margins");
+    const auto tinyPage = loadPublishedRaster(*active, cache, tightBudget, false, 3, &resources, {}, &tileCache);
+    require(tinyPage && tinyPage->rasterPage && tinyPage->rasterPage->tiles.empty() &&
+        !tinyPage->rasterPage->raster.rgba.empty() && residentBytes(*tinyPage) <= tightBudget.residentLimit &&
+        chartMeshCovers(tinyPage->bounds, tinyPage->meshPage, region) &&
+        pixel(*tinyPage->rasterPage, mercator(179.3, 0.04), {220, 20, 30, 255}) &&
+        pixel(*tinyPage->rasterPage, mercator(-179.5, 0.04), {40, 230, 50, 255}),
+        "A sub-tile resident budget did not keep usable raster coverage within budget");
 
-    auto published = loadPublishedRaster(*active, cache, request, false, 3, &resources, {});
+    auto published = loadPublishedRaster(*active, cache, request, false, 3, &resources, {}, &tileCache);
     require(published && published->portrayalRevision == 3 &&
-        published->rasterPage->raster.rgba == page.raster.rgba,
-        "An offline reopen depended on the downloaded alias or changed pixels");
-    auto physicalGrid = request;
-    const Point origin{region.west + 500, region.north - 750};
-    physicalGrid.viewport->rasterGridOrigin = origin;
-    const auto aligned = loadPublishedRaster(*active, cache, physicalGrid, false, 3, &resources, {});
-    require(aligned && aligned->rasterPage->raster.bounds.contains(region) &&
-        aligned->rasterPage->raster.bounds.west == origin.x - 2'000 &&
-        aligned->rasterPage->raster.bounds.north == origin.y + 2'000,
-        "Raster pages must retain the physical viewport pixel phase across clipped bounds");
+        sameTiles(page, *published->rasterPage),
+        "An offline reopen depended on the downloaded alias or rebuilt resident tiles");
 
-    require(fs::remove(published->generation->bundle() / "raster-window.cache"), "Raster page was not cached");
+    const auto margin = projected(178.5, -1.1, 181.5, 1.1);
+    const ChartMeshRequest withVectorMargin{ChartPageRequest{margin, margin, 2'000, region}};
+    const auto visibleRaster = loadPublishedRaster(*active, cache, withVectorMargin, false, 3, &resources, {}, &tileCache);
+    require(visibleRaster && sameTiles(page, *visibleRaster->rasterPage),
+        "Raster preparation rendered the vector symbol margin before the visible tiles");
+
+    const auto panned = projected(179.12, -0.08, 180.88, 0.08);
+    const ChartMeshRequest panRequest{ChartPageRequest{panned, panned, 2'000}};
+    auto shifted = loadPublishedRaster(*active, cache, panRequest, false, 3, &resources, {}, &tileCache);
+    require(shifted && sameTiles(page, *shifted->rasterPage),
+        "A small pan or a change in the framebuffer pixel phase invalidated reusable chart tiles");
+
+    const auto alternateWorld = projected(-180.9, -0.1, -179.1, 0.1);
+    const ChartMeshRequest wrapRequest{ChartPageRequest{alternateWorld, alternateWorld, 2'000}};
+    auto wrapped = loadPublishedRaster(*active, cache, wrapRequest, false, 3, &resources, {}, &tileCache);
+    require(wrapped && sameTiles(page, *wrapped->rasterPage),
+        "An equivalent world copy issued a different tile request");
+
+    const auto detail = projected(179.6, -0.05, 180.4, 0.05);
+    const ChartMeshRequest zoomRequest{ChartPageRequest{detail, detail, 1'000}};
+    auto finer = loadPublishedRaster(*active, cache, zoomRequest, false, 3, &resources, {}, &tileCache);
+    require(finer && !finer->rasterPage->tiles.empty() && finer->rasterPage->metresPerPixel < page.metresPerPixel,
+        "Zooming in did not select a finer cached tile level");
+    auto zoomedOut = loadPublishedRaster(*active, cache, request, false, 3, &resources, {}, &tileCache);
+    require(zoomedOut && sameTiles(page, *zoomedOut->rasterPage),
+        "Returning to the first zoom level rebuilt its tiles");
+
+    require(!fs::exists(published->generation->bundle() / "raster-window.cache"),
+        "Tiled rendering rewrote the legacy viewport-specific cache");
     ChartMeshRequest metadataOnly;
     metadataOnly.metadataOnly = true;
-    auto metadata = loadPublishedRaster(*active, cache, metadataOnly, false, 3, &resources, {});
-    require(metadata && metadata->rasterPage && metadata->rasterPage->raster.rgba.empty() &&
+    auto metadata = loadPublishedRaster(*active, cache, metadataOnly, false, 3, &resources, {}, &tileCache);
+    require(metadata && metadata->rasterPage && metadata->rasterPage->tiles.empty() &&
         metadata->rasterPage->producer == cell.producer, "Metadata-only reopen decoded pixels or lost raster status");
-    auto rebuilt = loadPublishedRaster(*active, cache, request, false, 3, &resources, {});
-    require(rebuilt && rebuilt->rasterPage->raster.rgba == page.raster.rgba,
-        "An offline raster cache miss could not reopen immutable chart panels");
 
     writePackage(package, {{"../outside.KAP", panel}});
     requireError<std::runtime_error>([&] { validateRasterPackage(package, {}, &resources); },
@@ -292,7 +484,8 @@ void testRasterGeneration() {
     writePackage(package, {{"edition-3/base.KAP", broken}});
     const auto invalidDigest = encSourcesFingerprint({package}, {}, {}, cache);
     requireError<std::runtime_error>([&] {
-        (void)loadRasterGeneration(cell, package, invalidDigest, cache, store, active, request, false, 3, &resources, {});
+        (void)loadRasterGeneration(cell, package, invalidDigest, cache, store, active, request, false, 3, &resources,
+                                   {}, &tileCache);
     }, "Raster publication accepted a malformed panel");
     require(store.active("installed", cell.id())->cell.fingerprint == active->cell.fingerprint,
         "Raster refresh failure replaced the usable published generation");
@@ -381,7 +574,7 @@ void testBrazilRasterImport() {
     sources.meshRequest.viewport = ChartPageRequest{view, view, 2'000};
     std::vector<Chart> charts;
     streamCharts(sources, [&](Chart chart) { charts.push_back(std::move(chart)); });
-    require(charts.size() == 1 && charts.front().rasterPage && !charts.front().rasterPage->raster.rgba.empty() &&
+    require(charts.size() == 1 && charts.front().rasterPage && !charts.front().rasterPage->tiles.empty() &&
             charts.front().rasterPage->publicationDate == "01/05/2022" &&
             charts.front().rasterPage->notice == "2025-43 | 06/02/2025",
         "The normal offline viewer needed the imported source folder or a publisher catalog to open the chart");
@@ -390,7 +583,7 @@ void testBrazilRasterImport() {
     sources.providerCatalogue = openInstalledBrazilRasterCatalogue(cache);
     sources.offline = false;
     streamCharts(sources, [&](Chart chart) { charts.push_back(std::move(chart)); });
-    require(charts.size() == 1 && charts.front().rasterPage && !charts.front().rasterPage->raster.rgba.empty(),
+    require(charts.size() == 1 && charts.front().rasterPage && !charts.front().rasterPage->tiles.empty(),
         "Normal online loading could not use an installed-only raster without downloading it");
 }
 
@@ -419,6 +612,8 @@ void testBrazilSnapshotInput() {
 
 int main() try {
     testBsbWindow();
+    testBsbReaderReuse();
+    testRasterTileDiskCache();
     testRasterGeneration();
     testBrazilRasterImport();
     testBrazilSnapshotInput();

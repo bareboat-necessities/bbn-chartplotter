@@ -13,6 +13,7 @@
 #include "charts/dataset_generation.hpp"
 #include "charts/safety_preparation.hpp"
 #include "core/navigation.hpp"
+#include "core/raster.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "relief/relief_loader.hpp"
 
@@ -599,6 +600,52 @@ void testCoveragePolygons() {
            "E: an unrotated view drew outside its footprint");
 }
 
+void testRasterZoomCoverage() {
+    using namespace chart;
+    auto old = makeChart("US5RASTA", {-47, -25, -45, -23});
+    old.inventoryId = "brasil:1712";
+    old.tiles.clear();
+    old.meshPage = ChartMeshPage{metres({-46.5, -24.5, -46, -24}), true};
+    auto page = std::make_shared<ChartRasterPage>();
+    const auto tileBounds = old.meshPage->region;
+    page->tiles.push_back(std::make_shared<ChartRasterTile>(ChartRasterTile{
+        {tileBounds, 1, 1, {255, 255, 255, 255}}, tileBounds, {}}));
+    old.rasterPage = page;
+
+    ChartActivation activation;
+    activation.addResident(old);
+    auto close = wanted(1, 5, NoaaArea{-46.5, -24.5, -46, -24}, {old.id()});
+    close.meshViewport = metres({-46.6, -24.6, -45.9, -23.9});
+    close.rasterViewport = tileBounds;
+    activation.setDesired(close);
+    activation.update();
+    expect(activation.plan().settled() && activation.plan().charts.size() == 1 &&
+           activation.plan().charts.front().chart == &old,
+           "The prepared raster is visible before zooming");
+
+    auto wide = wanted(2, 5, NoaaArea{-46.8, -24.8, -45.8, -23.8}, {old.id()});
+    wide.meshViewport = metres({-46.9, -24.9, -45.7, -23.7});
+    wide.rasterViewport = metres({-46.8, -24.8, -45.8, -23.8});
+    activation.setDesired(wide);
+    activation.update();
+    expect(activation.plan().pending == Strings{old.id()} && activation.plan().charts.size() == 1 &&
+           activation.plan().charts.front() == ActiveChart{&old, ChartRole::fallback},
+           "Keep the intersecting old raster of a requested sheet visible while it repages");
+
+    auto replacement = old;
+    replacement.meshPage = ChartMeshPage{*wide.rasterViewport, true};
+    auto replacementPage = std::make_shared<ChartRasterPage>();
+    replacementPage->tiles.push_back(std::make_shared<ChartRasterTile>(ChartRasterTile{
+        {*wide.rasterViewport, 1, 1, {255, 255, 255, 255}}, *wide.rasterViewport, {}}));
+    replacement.rasterPage = replacementPage;
+    activation.removeResident(old);
+    activation.addResident(replacement);
+    activation.update();
+    expect(activation.plan().settled() && activation.plan().charts.size() == 1 &&
+           activation.plan().charts.front().chart == &replacement,
+           "Switch to the replacement after it covers the requested raster view");
+}
+
 // --- F: many required cells ---------------------------------------------------
 
 std::map<std::string, Area> grid(int columns, int rows, double size) {
@@ -972,6 +1019,7 @@ int main() {
         testArrivalOrder(root / "c");
         testMixedScaleCoverage(root / "d");
         testCoveragePolygons();
+        testRasterZoomCoverage();
         testManyCells(root / "f");
         testLateAndFailedResults(root / "g");
         testReliefIndependence(root / "h");

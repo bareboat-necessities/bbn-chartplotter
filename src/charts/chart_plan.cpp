@@ -267,13 +267,12 @@ Bounds mercatorArea(const NoaaArea& area) {
     return {lower.x, lower.y, upper.x, upper.y};
 }
 
-bool overlapsArea(const Chart& chart, Bounds area) {
-    if (!chart.bounds.valid()) return false;
-    const double nearest = std::round((area.center().x - chart.bounds.center().x) / worldWidth);
+bool overlapsArea(Bounds bounds, Bounds area) {
+    if (!bounds.valid()) return false;
+    const double nearest = std::round((area.center().x - bounds.center().x) / worldWidth);
     for (int copy = -1; copy <= 1; ++copy) {
         const double shift = (nearest + copy) * worldWidth;
-        if (area.intersects({chart.bounds.west + shift, chart.bounds.south,
-                             chart.bounds.east + shift, chart.bounds.north})) {
+        if (area.intersects({bounds.west + shift, bounds.south, bounds.east + shift, bounds.north})) {
             return true;
         }
     }
@@ -380,7 +379,8 @@ DesiredCharts desiredCharts(std::uint64_t generation, const NoaaViewport& viewpo
                             const NoaaViewSelection& selection, std::span<const std::string> pinned) {
     DesiredCharts desired{generation, selection.targetBand, viewport.area, selection.visible,
                           {}, selection.unavailable, selection.truncated,
-                          viewport.meshViewport ? std::optional{viewport.meshViewport->required} : std::nullopt};
+                          viewport.meshViewport ? std::optional{viewport.meshViewport->required} : std::nullopt,
+                          viewport.meshViewport ? viewport.meshViewport->rasterRequired : std::nullopt};
     for (const auto& cell : pinned) {
         if (std::ranges::find(desired.charts, cell) == desired.charts.end()) desired.charts.push_back(cell);
         desired.pinned.push_back(cell);
@@ -452,7 +452,9 @@ bool ChartActivation::update() {
                 if (chart->id() != cell || (!chart->rasterPage && chart->portrayalRevision != portrayalRevision_)) {
                     continue;
                 }
-                if (desired.meshViewport && !chartMeshCovers(chart->bounds, chart->meshPage, *desired.meshViewport)) {
+                const auto& required = chart->rasterPage && desired.rasterViewport
+                    ? desired.rasterViewport : desired.meshViewport;
+                if (required && !chartMeshCovers(chart->bounds, chart->meshPage, *required)) {
                     continue;
                 }
                 next.charts.push_back({chart, roleFor(*chart, desired)});
@@ -476,7 +478,19 @@ bool ChartActivation::update() {
                 // Only resident charts are alive: check that before reading one.
                 if (std::ranges::find(residents_, chart) == residents_.end()) continue;
                 if (!chart->rasterPage && chart->portrayalRevision != portrayalRevision_) continue;
-                if (wanted.contains(chart->id()) || (view.valid() && !overlapsArea(*chart, view))) continue;
+                if (chart->rasterPage && chart->rasterPage->hasPixels()) {
+                    const auto bounds = chart->meshPage ? chart->meshPage->region : chart->bounds;
+                    const auto visible = desired.rasterViewport.value_or(desired.meshViewport.value_or(view));
+                    // Let the raster renderer clip the old coverage to the new view.
+                    // The replacement must cover the request before taking its place.
+                    if ((visible.valid() && !overlapsArea(bounds, visible)) ||
+                        std::ranges::any_of(next.charts, [&](const auto& entry) {
+                            return entry.chart->id() == chart->id();
+                        })) continue;
+                    next.charts.push_back({chart, ChartRole::fallback});
+                    continue;
+                }
+                if (wanted.contains(chart->id()) || (view.valid() && !overlapsArea(chart->bounds, view))) continue;
                 if (desired.meshViewport && !chartMeshCovers(chart->bounds, chart->meshPage, *desired.meshViewport)) {
                     continue;
                 }
@@ -515,7 +529,10 @@ std::size_t residentBytes(const Chart& chart) {
         chart.encSource.path.native().capacity() + chart.encSource.fingerprint.capacity() + chart.inventoryId.capacity();
     if (chart.rasterPage) {
         const auto& page = *chart.rasterPage;
-        return bytes + sizeof(page) + page.raster.rgba.capacity() + page.title.capacity() +
+        for (const auto& tile : page.tiles) bytes += sizeof(ChartRasterTile) + tile->raster.rgba.capacity();
+        return bytes + sizeof(page) + page.raster.rgba.capacity() +
+            page.tiles.capacity() * sizeof(std::shared_ptr<const ChartRasterTile>) +
+            page.title.capacity() +
             page.producer.capacity() + page.edition.capacity() + page.revision.capacity() +
             page.publicationDate.capacity() + page.notice.capacity() + page.terms.capacity();
     }

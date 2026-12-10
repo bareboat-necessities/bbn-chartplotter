@@ -799,6 +799,135 @@ void testChartRasterPages(chart::Renderer& renderer) {
     renderer.removeChart(*coarse);
 }
 
+void testChartRasterTiles(chart::Renderer& renderer) {
+    using namespace chart;
+    const double edge = worldWidth * 0.5;
+    const auto tile = [](Bounds bounds, bool left) {
+        auto result = std::make_shared<ChartRasterTile>();
+        result->bounds = bounds;
+        result->raster = {{bounds.west - 60, bounds.south - 60, bounds.east + 60, bounds.north + 60}, 4, 4, {}};
+        for (int y = 0; y < 4; ++y) {
+            for (int x = 0; x < 4; ++x) {
+                const auto texel = left ? (x == 0 ? std::array<std::uint8_t, 4>{200, 30, 140, 255}
+                                                 : std::array<std::uint8_t, 4>{30, 120, 180, 255})
+                                        : (x < 2 ? std::array<std::uint8_t, 4>{230, 100, 30, 255}
+                                                 : std::array<std::uint8_t, 4>{0, 0, 0, 0});
+                result->raster.rgba.insert(result->raster.rgba.end(), texel.begin(), texel.end());
+            }
+        }
+        return result;
+    };
+    const auto west = tile({edge - 120, -60, edge, 60}, true);
+    const auto east = tile({edge, -60, edge + 120, 60}, false);
+    const auto page = [&] {
+        auto data = std::make_shared<ChartRasterPage>();
+        data->tiles = {west, east};
+        auto chart = std::make_shared<Chart>();
+        chart->inventoryId = "test:tiled";
+        chart->bounds = {edge - 120, -60, edge + 120, 60};
+        chart->rasterPage = std::move(data);
+        renderer.addChart(chart);
+        renderer.setActiveCharts(std::array<const Chart*, 1>{chart.get()});
+        return chart;
+    };
+    const auto first = page();
+    const auto count = renderer.geometryActivity();
+    const View view{{-edge, 0}, 1};
+    const auto image = snapshot(renderer, view);
+    const auto cold = renderer.geometryActivity();
+    expect(cold.chartRasterUploads - count.chartRasterUploads == 2 &&
+           cold.chartRasterUploadBytes - count.chartRasterUploadBytes == 2 * 4 * 4 * 4,
+           "Each visible guarded tile must upload exactly once");
+    expect(pixel(image, width / 2 - 84, height / 2) == color(30, 120, 180) &&
+           pixel(image, width / 2 + 27, height / 2) == color(230, 100, 30) &&
+           pixel(image, width / 2 - 142, height / 2) != color(200, 30, 140),
+           "Tile quads must sample the guarded texture within the visible interior at the date line");
+    expect(renderer.pick({width / 2 - 84, height / 2}).rasterChart == first &&
+           renderer.pick({width / 2 + 27, height / 2}).rasterChart == first &&
+           !renderer.pick({width / 2 + 99, height / 2}).rasterChart &&
+           !renderer.pick({width / 2 - 142, height / 2}).rasterChart,
+           "Picking must use visible tile bounds and guarded alpha at the date line");
+
+    renderer.removeChart(*first);
+    const auto replacement = page();
+    snapshot(renderer, view);
+    snapshot(renderer, {{-edge + 500, 0}, 1});
+    snapshot(renderer, view);
+    expect(renderer.geometryActivity().chartRasterUploads == cold.chartRasterUploads &&
+           renderer.pick({width / 2 + 27, height / 2}).rasterChart == replacement,
+           "An overlapping replacement page or brief pan must reuse resident tile textures");
+    renderer.removeChart(*replacement);
+}
+
+void testVectorAdmissionAfterRasterPan(chart::Renderer& renderer, const chart::ResourceManager& resources) {
+    using namespace chart;
+    const View rasterView{{0, 0}, 1};
+    const View vectorView{{2000, 0}, 1};
+    constexpr auto geometry = static_cast<std::size_t>(ResourceKind::gpuGeometry);
+    for (int i = 0; i < 3; ++i) snapshot(renderer, vectorView);
+    const auto baseline = resources.snapshot().bytes[geometry];
+
+    auto vectorChart = std::make_shared<Chart>();
+    vectorChart->bounds = {1950, -50, 2050, 50};
+    auto& fill = vectorChart->tiles.emplace_back();
+    fill.bounds = vectorChart->bounds;
+    fill.origin = vectorView.center;
+    fill.layer = ChartLayer::coverage;
+    // Exceed a normal geometry page without adding any fragment work.
+    fill.vertices.resize(150'000);
+    for (const auto point : triangles({-50, -50, 50, 50})) {
+        fill.vertices.push_back({static_cast<float>(point.x), static_cast<float>(point.y), 0, 0, areaColor});
+    }
+    const std::array<const Chart*, 1> vectorOnly{vectorChart.get()};
+    const auto showVector = [&] {
+        renderer.addChart(vectorChart);
+        renderer.setActiveCharts(vectorOnly);
+        return snapshot(renderer, vectorView);
+    };
+    expect(pixel(showVector(), width / 2, height / 2) == areaColor, "Fixture vector geometry did not paint");
+    renderer.removeChart(*vectorChart);
+    // Warm staging for both frame slots on devices whose geometry uses a copy.
+    snapshot(renderer, vectorView);
+    snapshot(renderer, vectorView);
+    expect(resources.snapshot().bytes[geometry] == baseline, "Fixture vector allocation was not retired");
+    showVector();
+    const auto warmGeometry = resources.snapshot().bytes[geometry];
+    expect(warmGeometry > baseline, "Fixture did not require a new geometry allocation");
+    renderer.removeChart(*vectorChart);
+
+    auto raster = std::make_shared<Chart>();
+    auto page = std::make_shared<ChartRasterPage>();
+    for (const auto bounds : {Bounds{-120, -60, 0, 60}, Bounds{0, -60, 120, 60}}) {
+        constexpr std::uint32_t side = 512;
+        page->tiles.push_back(std::make_shared<ChartRasterTile>(ChartRasterTile{
+            {bounds, side, side, std::vector<std::uint8_t>(side * side * 4, 255)}, bounds, {}}));
+        raster->bounds.merge(bounds);
+    }
+    raster->rasterPage = std::move(page);
+    renderer.addChart(raster);
+    const std::array<const Chart*, 1> rasterOnly{raster.get()};
+    renderer.setActiveCharts(rasterOnly);
+    for (int i = 0; i < 3; ++i) snapshot(renderer, rasterView);
+    const auto uploads = renderer.geometryActivity().chartRasterUploads;
+    const auto account = resources.snapshot();
+    expect(account.bytes[geometry] == baseline && account.budget.gpuBytes - account.gpuBytes >= warmGeometry - baseline,
+           "Fixture did not isolate inactive textures from the geometry budget");
+    auto pressure = resources.tryReserve(ResourceKind::gpuOther,
+        account.budget.gpuBytes - account.gpuBytes - (warmGeometry - baseline) + 1, Priority::criticalOverlay);
+    expect(pressure.has_value(), "Fixture did not leave the geometry allocation one byte short");
+
+    const auto image = showVector();
+    expect(pixel(image, width / 2, height / 2) == areaColor && renderer.visibilityReport().resourceLimitedTiles == 0,
+           "Inactive raster tiles blocked visible vector geometry after the pan");
+    renderer.removeChart(*vectorChart);
+    pressure.reset();
+    renderer.setActiveCharts(rasterOnly);
+    snapshot(renderer, rasterView);
+    expect(renderer.geometryActivity().chartRasterUploads == uploads + 1,
+           "Vector admission should reclaim only the raster texture it needs");
+    renderer.removeChart(*raster);
+}
+
 void testCriticalRasterAdmission(chart::Renderer& renderer, const chart::ResourceManager& resources) {
     using namespace chart;
     const View view{{0, 0}, 2, 0, 0};
@@ -956,12 +1085,14 @@ int main(int argc, char** argv) {
         testWorldOverview(renderer);
         testPresentedPicking(renderer, window.get());
         testChartRasterPages(renderer);
+        testChartRasterTiles(renderer);
         testDynamicOverlays(renderer, fixture, *resources);
         testMultipartHighlightAtDateline(renderer);
         testCriticalRasterAdmission(renderer, *resources);
         testScreenOverlayAntialiasing(renderer);
         testOverlayReplacementUnderPressure(renderer, *resources);
         testPresentedOverlayAvailability(renderer, *resources);
+        testVectorAdmissionAfterRasterPan(renderer, *resources);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

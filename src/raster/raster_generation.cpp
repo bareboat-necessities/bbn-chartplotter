@@ -11,17 +11,17 @@
 #include "raster/brazil_chart_inputs.hpp"
 #include "raster/brazil_chart_import.hpp"
 #include "raster/bsb_chart.hpp"
+#include "raster/raster_tile_cache.hpp"
 #include "util/cache_file.hpp"
 #include "util/cache_lock.hpp"
-#include "util/xxhash64.hpp"
 
 #include <algorithm>
-#include <array>
-#include <bit>
 #include <cctype>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <compare>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
@@ -44,8 +44,13 @@ constexpr std::string_view manifestName = "raster.manifest";
 constexpr std::string_view importedVersionPrefix = "local-raster:";
 constexpr std::size_t maxManifestBytes = 512 * 1024;
 constexpr std::size_t maxPanels = 64;
-constexpr unsigned maxWindowEdge = 1536;
-constexpr std::size_t maxWindowPixels = 2 * 1024 * 1024;
+constexpr unsigned tilePixels = 256;
+constexpr unsigned guardPixels = 1;
+constexpr std::size_t tileOverhead = sizeof(ChartRasterTile) + sizeof(std::shared_ptr<const ChartRasterTile>);
+constexpr std::size_t minTileBytes = tilePixels * tilePixels * 4 + tileOverhead;
+constexpr std::size_t maxPageBytes = 16 * 1024 * 1024;
+constexpr unsigned levelsPerOctave = 4;
+constexpr unsigned maxTileLevel = 28 * levelsPerOctave;
 
 struct Panel {
     fs::path member;
@@ -332,155 +337,198 @@ bool newerRasterRevision(const InventoryRevision& candidate, const Sheet& candid
     return false;
 }
 
-struct Window {
-    Bounds bounds;
-    unsigned width{}, height{};
-    double metresPerPixel{};
-    double requestedMetresPerPixel{};
+struct TileGrid {
+    unsigned level;
+    std::int64_t across;
+    double span;
+
+    [[nodiscard]] double metresPerPixel() const { return span / tilePixels; }
+    [[nodiscard]] double edge(std::int64_t index) const { return std::fma(index, span, -0.5 * worldWidth); }
 };
 
-std::optional<Window> alignedWindow(Bounds bounds, const ChartPageRequest& viewport, std::size_t maxPixels) {
-    const auto resolution = viewport.metresPerPixel;
-    if (!hasArea(bounds) || !std::isfinite(resolution) || resolution <= 0 || !viewport.required.valid()) return {};
-    // Align to physical framebuffer pixel edges for north-up views.
-    // Without a framebuffer grid, use the required viewport rectangle.
-    const auto origin = viewport.rasterGridOrigin.value_or(Point{viewport.required.west, viewport.required.north});
-    double west = std::floor((bounds.west - origin.x) / resolution);
-    double east = std::ceil((bounds.east - origin.x) / resolution);
-    double south = std::floor((bounds.south - origin.y) / resolution);
-    double north = std::ceil((bounds.north - origin.y) / resolution);
-    // Transforming a grid index back to projected metres can round inwards.
-    // Keep the page's coverage valid for both admission and viewport reuse.
-    if (origin.x + west * resolution > bounds.west) --west;
-    if (origin.x + east * resolution < bounds.east) ++east;
-    if (origin.y + south * resolution > bounds.south) --south;
-    if (origin.y + north * resolution < bounds.north) ++north;
-    const double width = east - west, height = north - south;
-    if (!(width >= 1 && height >= 1 && width <= maxWindowEdge && height <= maxWindowEdge &&
-          width * height <= maxPixels)) return {};
-    const Bounds grid{origin.x + west * resolution, origin.y + south * resolution,
-                      origin.x + east * resolution, origin.y + north * resolution};
-    if (!hasArea(grid) || grid.east - grid.west > worldWidth ||
-        grid.south < -worldWidth / 2 || grid.north > worldWidth / 2) return {};
-    return Window{grid, static_cast<unsigned>(width), static_cast<unsigned>(height), resolution, resolution};
+TileGrid tileGrid(unsigned level) {
+    // Every level divides the world into an integer number of columns. This
+    // keeps the same tile on either side of the antimeridian while providing
+    // detail steps close to a single wheel tick.
+    const auto across = static_cast<std::int64_t>(std::ceil(std::exp2(static_cast<double>(level) / levelsPerOctave)));
+    return {level, across, worldWidth / across};
 }
 
-Window chooseWindow(Bounds chartBounds, const ChartMeshRequest& request) {
-    Window window{chartBounds};
-    const auto residentPixels = std::min(maxWindowPixels, request.residentLimit / 4);
-    if (request.viewport) {
-        const auto& viewport = *request.viewport;
-        const auto view = viewport.preferred.contains(viewport.required) ? viewport.preferred : viewport.required;
-        const auto sheet = aligned(chartBounds, view.center().x);
-        window.bounds = intersect(view, sheet);
-        if (!hasArea(window.bounds)) return window;
-        if (std::isfinite(viewport.metresPerPixel) && viewport.metresPerPixel > 0) {
-            window.requestedMetresPerPixel = viewport.metresPerPixel;
-            if (auto preferred = alignedWindow(window.bounds, viewport, residentPixels)) return *preferred;
-            // Retain the display resolution before using memory for speculative panning.
-            const auto required = intersect(viewport.required, sheet);
-            if (auto visible = alignedWindow(required, viewport, residentPixels)) return *visible;
-            if (hasArea(required)) window.bounds = required;
-        }
+struct TileRange {
+    std::int64_t west, south, east, north;
+};
+
+struct TileSize {
+    unsigned horizontalGuard, bottomGuard, topGuard;
+
+    [[nodiscard]] unsigned width() const { return tilePixels + 2 * horizontalGuard; }
+    [[nodiscard]] unsigned height() const { return tilePixels + bottomGuard + topGuard; }
+};
+
+TileSize tileSize(const TileGrid& grid, std::int64_t row) {
+    // The KAP reader accepts windows at most one world wide. A level-zero
+    // tile already spans that width, with no neighboring column to sample.
+    return {grid.across == 1 ? 0 : guardPixels, row == 0 ? 0 : guardPixels,
+            row + 1 == grid.across ? 0 : guardPixels};
+}
+
+TileRange tileRange(const TileGrid& grid, Bounds area) {
+    const auto coordinate = [&](double projected) { return (projected + 0.5 * worldWidth) / grid.span; };
+    const auto low = [&](double projected) { return static_cast<std::int64_t>(std::floor(coordinate(projected))); };
+    const auto high = [&](double projected) { return static_cast<std::int64_t>(std::ceil(coordinate(projected))); };
+    const auto west = low(area.west);
+    const auto south = std::clamp(low(area.south), std::int64_t{0}, grid.across - 1);
+    return {west, south, std::max(west + 1, high(area.east)),
+            std::clamp(high(area.north), south + 1, grid.across)};
+}
+
+std::vector<Bounds> sheetIntersections(Bounds sheet, Bounds viewport) {
+    const auto nearest = aligned(sheet, viewport.center().x);
+    std::vector<Bounds> areas;
+    for (const double shift : {-worldWidth, 0.0, worldWidth}) {
+        const auto overlap = intersect(viewport,
+            {nearest.west + shift, nearest.south, nearest.east + shift, nearest.north});
+        if (hasArea(overlap)) areas.push_back(overlap);
     }
-    if (!residentPixels) throw ResourcePressure("No memory available for a raster chart window");
-    const auto across = window.bounds.east - window.bounds.west;
-    const auto down = window.bounds.north - window.bounds.south;
-    const auto edge = std::max(across, down);
-    const auto maximumEdge = static_cast<double>(std::min<std::size_t>(maxWindowEdge, residentPixels));
-    const auto requested = window.requestedMetresPerPixel > 0 ? window.requestedMetresPerPixel : edge / 1024;
-    const auto sampleSize = std::max({requested, edge / maximumEdge,
-        std::sqrt(across * down / static_cast<double>(residentPixels))});
-    window.width = std::max(1U, static_cast<unsigned>(across / sampleSize));
-    window.height = std::max(1U, static_cast<unsigned>(down / sampleSize));
-    window.metresPerPixel = std::max(across / window.width, down / window.height);
-    return window;
+    return areas;
 }
 
-using WindowHeader = std::array<std::uint64_t, 8>;
+struct RasterLayout {
+    TileGrid grid;
+    std::vector<std::pair<std::int64_t, std::int64_t>> tiles;
+    Bounds covered;
+};
 
-WindowHeader windowHeader(const Window& window) {
-    const auto& b = window.bounds;
-    return {0x42424e5241535434, std::bit_cast<std::uint64_t>(b.west), std::bit_cast<std::uint64_t>(b.south),
-            std::bit_cast<std::uint64_t>(b.east), std::bit_cast<std::uint64_t>(b.north), window.width, window.height, 0};
+std::optional<RasterLayout> fitLayout(TileGrid grid, std::span<const Bounds> areas, std::size_t remaining) {
+    RasterLayout layout{grid, {}, {}};
+    const auto maxTiles = remaining / minTileBytes;
+    for (const auto area : areas) {
+        const auto range = tileRange(grid, area);
+        const auto columns = std::min(range.east - range.west, grid.across);
+        const auto height = static_cast<std::size_t>(range.north - range.south);
+        if (static_cast<std::size_t>(columns) > maxTiles / height) return {};
+        for (auto y = range.south; y < range.north; ++y) {
+            const auto size = tileSize(grid, y);
+            const auto bytes = static_cast<std::size_t>(size.width()) * size.height() * 4 + tileOverhead;
+            for (auto x = range.west; x < range.west + columns; ++x) {
+                const auto column = (x % grid.across + grid.across) % grid.across;
+                const auto tile = std::pair{column, y};
+                if (std::ranges::find(layout.tiles, tile) != layout.tiles.end()) continue;
+                if (bytes > remaining) return {};
+                remaining -= bytes;
+                layout.tiles.push_back(tile);
+            }
+        }
+        layout.covered.merge({grid.edge(range.west), grid.edge(range.south),
+                              grid.edge(range.east), grid.edge(range.north)});
+        // Avoid rounding away the requested edge in the page containment test.
+        layout.covered.merge(area);
+    }
+    return layout;
 }
 
-std::uint64_t digest(const Raster& raster) {
-    Xxh64 hash;
-    hash.add(raster.rgba.data(), raster.rgba.size());
-    return hash.value();
+double rasterTargetScale(Bounds chartBounds, const ChartMeshRequest& request) {
+    if (request.viewport && std::isfinite(request.viewport->metresPerPixel) && request.viewport->metresPerPixel > 0) {
+        return request.viewport->metresPerPixel;
+    }
+    return std::max(chartBounds.east - chartBounds.west, chartBounds.north - chartBounds.south) / 1024;
 }
 
-std::optional<BsbWindow> readCachedWindow(const fs::path& path, const Window& window,
-                                          const ResourceManager* resources) {
-    std::ifstream input(path, std::ios::binary);
-    WindowHeader header{};
-    const auto expected = windowHeader(window);
-    if (!input.read(reinterpret_cast<char*>(header.data()), sizeof(header)) ||
-        !std::equal(header.begin(), std::prev(header.end()), expected.begin())) return {};
-    const auto size = static_cast<std::size_t>(window.width) * window.height * 4;
-    auto memory = reserve(resources, ResourceKind::decodedChart, size);
-    Raster raster{window.bounds, window.width, window.height, std::vector<std::uint8_t>(size)};
-    if (!input.read(reinterpret_cast<char*>(raster.rgba.data()), size) || input.peek() != EOF ||
-        digest(raster) != header.back()) return {};
-    return BsbWindow{std::move(memory), std::move(raster)};
+std::optional<RasterLayout> chooseLayout(std::span<const Bounds> visible, std::size_t residentLimit, double target) {
+    if (residentLimit < minTileBytes) return {};
+    const auto layer = std::ceil(std::log2(worldWidth / (tilePixels * target)) * levelsPerOctave);
+    auto level = static_cast<unsigned>(std::clamp(layer, 0.0, static_cast<double>(maxTileLevel)));
+    // The visible tiles already include the unused part of each edge tile. Do
+    // not delay publication to decode more tiles for possible future panning.
+    const auto pageBytes = std::min(maxPageBytes, residentLimit);
+    for (;;) {
+        const auto grid = tileGrid(level);
+        if (auto layout = fitLayout(grid, visible, pageBytes)) return layout;
+        if (level == 0) return {};
+        --level;
+    }
 }
 
-std::optional<BsbWindow> prepareWindow(const DatasetGeneration& generation, const Window& window,
-                                      std::span<const Panel* const> panels, const ResourceManager* resources,
-                                      std::stop_token stop) {
-    // Keep one replaceable decoded window per generation. The source and
-    // manifest stay immutable and a cache miss can always be rebuilt offline.
-    const auto path = generation.bundle() / "raster-window.cache";
-    if (auto cached = readCachedWindow(path, window, resources)) return cached;
-    std::optional<BsbWindow> composite;
-    for (const auto* panel : panels) {
-        auto chart = BsbChart::open(generation.bundle() / "source" / panel->member, resources, stop);
-        if (!chart) return {};
-        auto page = chart->readWindow(window.bounds, window.width, window.height, stop);
-        if (!page) return {};
-        if (!composite) {
-            composite = std::move(page);
+void compositeRaster(Raster& background, const Raster& foreground) {
+    for (std::size_t i = 0; i < foreground.rgba.size(); i += 4) {
+        const auto* front = foreground.rgba.data() + i;
+        auto* back = background.rgba.data() + i;
+        const unsigned alpha = front[3];
+        if (!alpha) continue;
+        if (alpha == 255 || !back[3]) {
+            std::copy_n(front, 4, back);
             continue;
         }
-        for (std::size_t i = 0; i < page->raster.rgba.size(); i += 4) {
-            const auto* foreground = page->raster.rgba.data() + i;
-            auto* background = composite->raster.rgba.data() + i;
-            const unsigned alpha = foreground[3];
-            if (!alpha) continue;
-            if (alpha == 255 || !background[3]) {
-                std::copy_n(foreground, 4, background);
-                continue;
-            }
-            // A partially covered edge still shows the panel underneath.
-            const unsigned foregroundWeight = 255 * alpha;
-            const unsigned backgroundWeight = background[3] * (255 - alpha);
-            const unsigned totalWeight = foregroundWeight + backgroundWeight;
-            for (unsigned channel = 0; channel < 3; ++channel) {
-                background[channel] = static_cast<std::uint8_t>(
-                    (foreground[channel] * foregroundWeight + background[channel] * backgroundWeight +
-                     totalWeight / 2) / totalWeight);
-            }
-            background[3] = static_cast<std::uint8_t>((totalWeight + 127) / 255);
+        const unsigned frontWeight = 255 * alpha;
+        const unsigned backWeight = back[3] * (255 - alpha);
+        const unsigned totalWeight = frontWeight + backWeight;
+        for (unsigned channel = 0; channel < 3; ++channel) {
+            back[channel] = static_cast<std::uint8_t>(
+                (front[channel] * frontWeight + back[channel] * backWeight + totalWeight / 2) / totalWeight);
         }
+        back[3] = static_cast<std::uint8_t>((totalWeight + 127) / 255);
+    }
+}
+
+bool overlapsPanel(Bounds window, const Panel& panel) {
+    return hasArea(intersect(window, aligned(panel.bounds, window.center().x)));
+}
+
+std::optional<BsbWindow> readRasterWindow(RasterTileCache& cache, const fs::path& source, Bounds bounds,
+    unsigned width, unsigned height, std::span<const Panel* const> panels, std::stop_token stop) {
+    std::optional<BsbWindow> image;
+    for (const auto* panel : panels) {
+        if (!overlapsPanel(bounds, *panel)) continue;
+        auto rendered = cache.readWindow(source / panel->member, bounds, width, height, stop);
+        if (!rendered) {
+            checkStop(stop);
+            throw std::runtime_error("Could not prepare BSB raster window");
+        }
+        if (image) compositeRaster(image->raster, rendered->raster);
+        else image = std::move(rendered);
     }
     checkStop(stop);
-    if (composite) {
-        try {
-            auto header = windowHeader(window);
-            header.back() = digest(composite->raster);
-            const auto disk = reserve(resources, ResourceKind::disk, sizeof(header) + composite->raster.rgba.size());
-            publishFile(path, {bytes(std::span<const std::uint64_t>{header}), composite->raster.rgba});
-        } catch (const std::runtime_error&) {
-            // An expendable page does not need to be written to display it.
-        }
-    }
-    return composite;
+    return image;
+}
+
+std::optional<BsbWindow> prepareSmallPage(RasterTileCache& cache, const fs::path& source, Bounds bounds,
+    std::size_t residentLimit, double target, std::span<const Panel* const> panels, std::stop_token stop) {
+    // A budget smaller than one cache tile can still hold a downsampled view.
+    // Keep its pixels in memory without persisting a viewport-specific file.
+    const auto pixels = residentLimit / 4;
+    if (!pixels) throw ResourcePressure("No memory available for a raster chart window");
+    const auto across = bounds.east - bounds.west;
+    const auto down = bounds.north - bounds.south;
+    const auto edge = std::min<std::size_t>(pixels, maxBsbWindowEdge);
+    const auto resolution = std::max({target, std::max(across, down) / edge,
+                                      std::sqrt(across * down / static_cast<double>(pixels))});
+    const auto width = static_cast<unsigned>(std::clamp(across / resolution, 1.0, static_cast<double>(edge)));
+    const auto height = static_cast<unsigned>(std::clamp(down / resolution, 1.0,
+                                                        static_cast<double>(std::min(edge, pixels / width))));
+    return readRasterWindow(cache, source, bounds, width, height, panels, stop);
+}
+
+std::shared_ptr<const ChartRasterTile> prepareTile(RasterTileCache& cache, const RasterTileKey& key,
+    const TileGrid& grid, std::span<const Panel* const> panels, std::stop_token stop) {
+    const Bounds tile{grid.edge(key.x), grid.edge(key.y), grid.edge(key.x + 1),
+                      key.y + 1 == grid.across ? 0.5 * worldWidth : grid.edge(key.y + 1)};
+    const auto size = tileSize(grid, key.y);
+    const auto pixel = grid.metresPerPixel();
+    const Bounds padded{tile.west - pixel * size.horizontalGuard, tile.south - pixel * size.bottomGuard,
+                        tile.east + pixel * size.horizontalGuard, tile.north + pixel * size.topGuard};
+    if (std::ranges::none_of(panels, [&](const Panel* panel) { return overlapsPanel(padded, *panel); })) return {};
+    if (auto ready = cache.lookup(key, tile, padded, size.width(), size.height(), stop)) return ready;
+
+    auto image = readRasterWindow(cache, key.generation / "source", padded, size.width(), size.height(), panels, stop);
+    if (!image) return {};
+    auto ready = std::make_shared<ChartRasterTile>(ChartRasterTile{
+        std::move(image->raster), tile, std::make_shared<ResourceReservation>(std::move(image->memory))});
+    return cache.remember(key, std::move(ready));
 }
 
 std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generation, const InventoryRevision& revision,
     const Sheet& sheet, const ChartMeshRequest& request, std::uint64_t portrayalRevision,
-    const ResourceManager* resources, std::stop_token stop) {
+    const ResourceManager* resources, std::stop_token stop, RasterTileCache* tileCache) {
     Chart chart;
     chart.name = sheet.title.empty() ? revision.cell.cell : sheet.title;
     chart.bounds = sheetBounds(sheet);
@@ -500,19 +548,17 @@ std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generat
     page->notice = commonPanelValue(sheet, &Panel::notice);
     page->terms = chartProvider(revision.cell.provider).terms;
     if (request.metadataOnly) return chart;
-    const auto window = chooseWindow(chart.bounds, request);
-    page->metresPerPixel = window.metresPerPixel;
-    page->requestedMetresPerPixel = window.requestedMetresPerPixel;
-    if (!hasArea(window.bounds)) {
-        if (request.viewport) chart.meshPage = ChartMeshPage{request.viewport->required, true};
+    page->requestedMetresPerPixel = rasterTargetScale(chart.bounds, request);
+    const auto required = request.viewport ? request.viewport->rasterRequired.value_or(request.viewport->required)
+                                           : chart.bounds;
+    const auto visible = hasArea(required) ? sheetIntersections(chart.bounds, required) : std::vector<Bounds>{};
+    if (visible.empty()) {
+        if (request.viewport) chart.meshPage = ChartMeshPage{required, true};
         return chart;
     }
-    chart.meshPage = ChartMeshPage{window.bounds, true};
 
     std::vector<const Panel*> panels;
-    for (const auto& panel : sheet.panels) {
-        if (hasArea(intersect(window.bounds, aligned(panel.bounds, window.bounds.center().x)))) panels.push_back(&panel);
-    }
+    for (const auto& panel : sheet.panels) panels.push_back(&panel);
     std::ranges::sort(panels, [](const Panel* a, const Panel* b) {
         const auto rank = [](const Panel& p) {
             const auto scale = p.scale ? p.scale : std::numeric_limits<unsigned>::max();
@@ -520,23 +566,61 @@ std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generat
         };
         return rank(*a) > rank(*b); // Composite finer publisher panels over smaller-scale panels.
     });
-    if (panels.empty()) return chart;
-    auto windowData = prepareWindow(*generation, window, panels, resources, stop);
-    if (!windowData) return {};
-    const auto viewCentre = window.bounds.center();
+    Bounds visibleBounds;
+    for (const auto part : visible) visibleBounds.merge(part);
+    const auto viewCentre = visibleBounds.center();
     const Bounds centre{viewCentre.x, viewCentre.y, viewCentre.x, viewCentre.y};
     const auto focusOrder = panels | std::views::reverse;
     const auto focused = std::ranges::find_if(focusOrder, [&](const Panel* panel) {
         return aligned(panel->bounds, viewCentre.x).contains(centre);
     });
-    const auto& panel = focused == focusOrder.end() ? *panels.back() : **focused;
-    page->raster = std::move(windowData->raster);
-    if (!panel.edition.empty()) page->edition = panel.edition;
-    if (!panel.revision.empty()) page->revision = panel.revision;
-    if (!panel.publicationDate.empty()) page->publicationDate = panel.publicationDate;
-    page->notice = panel.notice;
-    windowData->memory.reclassify(ResourceKind::completedResult);
-    chart.managedMemory = std::make_shared<ResourceReservation>(std::move(windowData->memory));
+    const auto fallback = [&](const Panel* panel) {
+        return std::ranges::any_of(visible, [&](Bounds part) { return overlapsPanel(part, *panel); });
+    };
+    const auto selected = focused == focusOrder.end() ? std::ranges::find_if(focusOrder, fallback) : focused;
+    if (selected != focusOrder.end()) {
+        const auto& panel = **selected;
+        if (!panel.edition.empty()) page->edition = panel.edition;
+        if (!panel.revision.empty()) page->revision = panel.revision;
+        if (!panel.publicationDate.empty()) page->publicationDate = panel.publicationDate;
+        page->notice = panel.notice;
+    }
+
+    const auto overhead = residentBytes(chart);
+    const auto pageBudget = request.residentLimit - std::min(request.residentLimit, overhead);
+    const auto layout = chooseLayout(visible, pageBudget, page->requestedMetresPerPixel);
+    std::optional<RasterTileCache> localCache;
+    if (!tileCache) tileCache = &localCache.emplace(fs::path{}, resources);
+    if (layout) {
+        const auto& grid = layout->grid;
+        page->metresPerPixel = grid.metresPerPixel();
+        chart.meshPage = ChartMeshPage{layout->covered, true};
+        page->tiles.reserve(layout->tiles.size());
+        for (const auto& [x, y] : layout->tiles) {
+            checkStop(stop);
+            const RasterTileKey key{generation->bundle(), grid.level, x, y};
+            if (auto tile = prepareTile(*tileCache, key, grid, panels, stop)) page->tiles.push_back(std::move(tile));
+        }
+        return chart;
+    }
+
+    // Different viewport world copies can show opposite ends of a sheet. Put
+    // their sampled bounds into one copy so the renderer can repeat the image.
+    auto bounds = visible.front();
+    if (visible.size() > 1) {
+        Bounds sheetWindow;
+        for (const auto part : visible) sheetWindow.merge(aligned(part, chart.bounds.center().x));
+        bounds = aligned(sheetWindow, required.center().x);
+    }
+    chart.meshPage = ChartMeshPage{bounds, true};
+    if (auto image = prepareSmallPage(*tileCache, generation->bundle() / "source", bounds, pageBudget,
+                                      page->requestedMetresPerPixel, panels, stop)) {
+        page->raster = std::move(image->raster);
+        page->metresPerPixel = std::max((bounds.east - bounds.west) / page->raster.width,
+                                        (bounds.north - bounds.south) / page->raster.height);
+        image->memory.reclassify(ResourceKind::completedResult);
+        chart.managedMemory = std::make_shared<ResourceReservation>(std::move(image->memory));
+    }
     return chart;
 }
 
@@ -549,13 +633,15 @@ template<class Stage>
 RasterInstallResult installRasterGeneration(const ProviderCell& cell, const fs::path& sourceName,
     std::uint64_t sourceBytes, std::string_view sourceFingerprint, const fs::path& cache, InventoryStore& inventory,
     const std::optional<InventoryRevision>& installed, const ChartMeshRequest& request, bool warmOnly,
-    std::uint64_t portrayalRevision, const ResourceManager* resources, std::stop_token stop, Stage stage) {
+    std::uint64_t portrayalRevision, const ResourceManager* resources, std::stop_token stop,
+    RasterTileCache* tileCache, Stage stage) {
     if (!datasetGenerationFingerprint(sourceFingerprint)) throw std::invalid_argument("Invalid raster source fingerprint");
     const auto identity = cell.id();
     const auto fingerprint = encSourcesFingerprint({}, stop,
         std::string(manifestVersion) + '\n' + identity + '\n' + std::string(sourceFingerprint));
     const auto reopen = [&](const InventoryRevision& previous) {
-        return RasterInstallResult{loadPublishedRaster(previous, cache, request, warmOnly, portrayalRevision, resources, stop)};
+        return RasterInstallResult{loadPublishedRaster(previous, cache, request, warmOnly,
+                                                        portrayalRevision, resources, stop, tileCache)};
     };
     if (installed && installed->cell.fingerprint == fingerprint) {
         auto result = reopen(*installed);
@@ -617,7 +703,7 @@ RasterInstallResult installRasterGeneration(const ProviderCell& cell, const fs::
         // A new visible generation must produce its first page successfully
         // before publication. Headless imports validate sampled panels.
         auto result = warmOnly ? std::optional<Chart>{} :
-            buildChart(generation, revision, sheet, request, portrayalRevision, resources, stop);
+            buildChart(generation, revision, sheet, request, portrayalRevision, resources, stop, tileCache);
         checkStop(stop);
         writeManifest(*generation, sheet, cache);
         revision.generationManifest = (generation->bundle() / manifestName).lexically_relative(cache);
@@ -696,7 +782,7 @@ RasterInstallResult importRasterSheet(const BrazilRasterSheetInputs& sheet, cons
     const auto fingerprint = encSourcesFingerprint(files, stop, importedVersionPrefix, cache);
     cell.packageVersion = std::string(importedVersionPrefix) + fingerprint;
     return installRasterGeneration(cell, package, sourceBytes, fingerprint, cache, inventory, installed,
-        {}, true, 0, resources, stop,
+        {}, true, 0, resources, stop, nullptr,
         [&](const fs::path& source, bool needsCopy, ResourceReservation& disk) {
             if (needsCopy) {
                 disk = reserve(resources, ResourceKind::disk, linkSnapshotFiles ? 0 : sourceBytes);
@@ -725,7 +811,7 @@ void validateRasterPackage(const fs::path& package, std::stop_token stop, const 
 
 std::optional<Chart> loadPublishedRaster(const InventoryRevision& revision, const fs::path& cache,
     const ChartMeshRequest& request, bool warmOnly, std::uint64_t portrayalRevision,
-    const ResourceManager* resources, std::stop_token stop) {
+    const ResourceManager* resources, std::stop_token stop, RasterTileCache* tileCache) {
     if (revision.standard != "BSB/KAP") throw std::invalid_argument("Expected a BSB/KAP generation");
     auto generation = std::make_shared<DatasetGeneration>(cache,
         DatasetVersionRef{revision.cell.source.string(), revision.cell.member, revision.cell.fingerprint}, fs::path{}, stop);
@@ -735,15 +821,15 @@ std::optional<Chart> loadPublishedRaster(const InventoryRevision& revision, cons
     const auto sheet = readManifest(*generation, resources);
     checkStop(stop);
     if (warmOnly) return {};
-    return buildChart(std::move(generation), revision, sheet, request, portrayalRevision, resources, stop);
+    return buildChart(std::move(generation), revision, sheet, request, portrayalRevision, resources, stop, tileCache);
 }
 
 std::optional<Chart> loadRasterGeneration(const ProviderCell& cell, const fs::path& saved,
     std::string_view packageFingerprint, const fs::path& cache, InventoryStore& inventory,
     const std::optional<InventoryRevision>& installed, const ChartMeshRequest& request, bool warmOnly,
-    std::uint64_t portrayalRevision, const ResourceManager* resources, std::stop_token stop) {
+    std::uint64_t portrayalRevision, const ResourceManager* resources, std::stop_token stop, RasterTileCache* tileCache) {
     return installRasterGeneration(cell, saved, fs::file_size(saved), packageFingerprint, cache, inventory, installed,
-        request, warmOnly, portrayalRevision, resources, stop,
+        request, warmOnly, portrayalRevision, resources, stop, tileCache,
         [&](const fs::path& source, bool needsCopy, ResourceReservation&) {
             const auto manifest = readChartArchiveManifest(saved, stop, maxChartArchiveExpandedBytes, resources);
             auto members = packageMembers(manifest, stop);

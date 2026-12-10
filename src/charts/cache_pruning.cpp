@@ -6,6 +6,7 @@
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
 #include "portrayal/portrayal.hpp"
+#include "raster/raster_tile_cache.hpp"
 #include "util/cache_file.hpp"
 
 #ifdef BBN_HAS_FEATURE_DATABASE
@@ -20,6 +21,7 @@
 #include <algorithm>
 #include <array>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -349,9 +351,14 @@ ChartCacheQuota trimPreparedCharts(const fs::path& cacheDirectory, std::uintmax_
 
 namespace {
 
-std::pair<std::uintmax_t, std::uintmax_t> chartCacheBytes(const fs::path& cacheDirectory) {
-    std::uintmax_t total = 0;
-    std::uintmax_t prepared = 0;
+struct ChartCacheBytes {
+    std::uintmax_t total{};
+    std::uintmax_t meshes{};
+    std::uintmax_t rasterTiles{};
+};
+
+ChartCacheBytes chartCacheBytes(const fs::path& cacheDirectory) {
+    ChartCacheBytes usage;
     std::set<std::pair<dev_t, ino_t>> linked;
     std::error_code error;
     for (fs::recursive_directory_iterator it(cacheDirectory, fs::directory_options::skip_permission_denied, error), end;
@@ -360,30 +367,38 @@ std::pair<std::uintmax_t, std::uintmax_t> chartCacheBytes(const fs::path& cacheD
         if (::lstat(it->path().c_str(), &info) != 0 || !S_ISREG(info.st_mode)) continue;
         if (info.st_nlink > 1 && !linked.emplace(info.st_dev, info.st_ino).second) continue;
         const auto bytes = static_cast<std::uintmax_t>(info.st_size);
-        total += bytes;
+        usage.total += bytes;
         const auto relative = it->path().lexically_relative(cacheDirectory);
-        if (relative.begin() != relative.end() && *relative.begin() == "meshes" &&
-            relative.extension() == ".mesh") prepared += bytes;
+        if (relative.begin() == relative.end()) continue;
+        if (*relative.begin() == "meshes" && relative.extension() == ".mesh") usage.meshes += bytes;
+        if (*relative.begin() == rasterTileCacheDirectory && relative.extension() == ".tile") {
+            usage.rasterTiles += bytes;
+        }
     }
-    return {total, prepared};
+    return usage;
 }
 
 } // namespace
 
 ChartCacheQuota trimChartCacheToBudget(const fs::path& cacheDirectory, std::uintmax_t limit) {
-    auto [total, prepared] = chartCacheBytes(cacheDirectory);
+    auto usage = chartCacheBytes(cacheDirectory);
+    const auto before = usage.total;
     ChartCacheQuota result;
-    if (total > limit) {
-        const auto before = total;
-        const auto protectedBytes = total - prepared;
-        result = trimPreparedCharts(cacheDirectory, limit - std::min(limit, protectedBytes));
-        if (result.removed.entries) {
-            total = chartCacheBytes(cacheDirectory).first;
-            result.removed.bytes = before - std::min(before, total);
-        }
+    if (usage.total > limit && usage.rasterTiles != 0) {
+        const auto excess = std::min(usage.rasterTiles, usage.total - limit);
+        const auto raster = pruneRasterTileCache(cacheDirectory, usage.rasterTiles - excess);
+        result.removed.entries += raster.entries;
+        if (raster.entries) usage = chartCacheBytes(cacheDirectory);
     }
-    result.retainedBytes = total;
-    result.overBudget = total > limit;
+    if (usage.total > limit && usage.meshes != 0) {
+        const auto protectedBytes = usage.total - usage.meshes;
+        const auto meshes = trimPreparedCharts(cacheDirectory, limit - std::min(limit, protectedBytes));
+        result.removed.entries += meshes.removed.entries;
+        if (meshes.removed.entries) usage = chartCacheBytes(cacheDirectory);
+    }
+    result.removed.bytes = before - std::min(before, usage.total);
+    result.retainedBytes = usage.total;
+    result.overBudget = usage.total > limit;
     return result;
 }
 
@@ -417,7 +432,11 @@ CachePruneResult pruneCache(const fs::path& cacheDirectory, Clock::time_point no
     pruner.entriesOf(cacheDirectory / "portrayal", versionedPortrayalFile);
     pruner.downloads(cacheDirectory / "noaa");
     pruner.generations(cacheDirectory);
-    return pruner.result();
+    auto result = pruner.result();
+    const auto raster = pruneRasterTileCache(cacheDirectory, std::numeric_limits<std::uintmax_t>::max(), unusedBefore);
+    result.entries += raster.entries;
+    result.bytes += raster.bytes;
+    return result;
 }
 
 std::optional<CachePruneResult> pruneCacheOncePerDay(const fs::path& cacheDirectory) {

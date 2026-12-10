@@ -107,6 +107,7 @@ struct DesiredCharts {
     std::vector<std::string> unavailable;
     bool truncated{};
     std::optional<Bounds> meshViewport;
+    std::optional<Bounds> rasterViewport{};
 };
 
 [[nodiscard]] DesiredCharts desiredCharts(std::uint64_t generation, const NoaaViewport& viewport,

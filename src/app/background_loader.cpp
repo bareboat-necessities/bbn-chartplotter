@@ -43,6 +43,13 @@ constexpr std::size_t decodedPrefetchCells = 8;
 constexpr std::size_t pendingChartLimit = 2;
 constexpr std::size_t mebibyte = 1024 * 1024;
 
+bool sameRasterScale(double previous, double requested) {
+    // A wheel notch changes scale by about 19%. Retain the old page for
+    // immediate feedback, then ask for a new tile level after the gesture.
+    constexpr double tolerance = 1.14;
+    return previous > 0 && requested >= previous / tolerance && requested <= previous * tolerance;
+}
+
 } // namespace
 
 std::size_t decodedChartBudget(unsigned cacheMiB) {
@@ -180,8 +187,13 @@ void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, 
             const bool noConsumers = std::ranges::none_of(pending, [&](const auto& cell) {
                 return std::ranges::find(visible, cell) != visible.end();
             });
-            if (!samePackage && (noConsumers || (leavesPage && nextNeeded != visible.end()) ||
-                                  restartChartBatch(pending, visible, activeSlots, ready))) {
+            std::error_code ignored;
+            const bool obsoleteRaster = samePackage && isRasterProvider(nextPackage->provider) && loading && required &&
+                (leavesPage || !sameRasterScale(loading->metresPerPixel, required->metresPerPixel)) &&
+                (sources.offline || nextPackage->installedOnly() ||
+                 std::filesystem::is_regular_file(providerPackagePath(sources.cacheDirectory, *nextPackage), ignored));
+            if (obsoleteRaster || (!samePackage && (noConsumers || (leavesPage && nextNeeded != visible.end()) ||
+                                                    restartChartBatch(pending, visible, activeSlots, ready)))) {
                 viewportStop_.request_stop();
                 return;
             }
@@ -263,10 +275,10 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
     if (followViewport_) sources.meshRequest.residentLimit = cacheBytes_;
     const auto covers = [](const ResidentChart& chart, const NoaaViewport& view) {
         if (!view.meshViewport) return true;
-        if (!chartMeshCovers(chart.bounds, chart.page, view.meshViewport->required)) return false;
-        const auto requested = view.meshViewport->metresPerPixel;
-        return !chart.raster || (chart.rasterRequestScale > 0 &&
-            requested >= chart.rasterRequestScale / 1.25 && requested <= chart.rasterRequestScale * 1.25);
+        const auto& request = *view.meshViewport;
+        const auto required = chart.raster ? request.rasterRequired.value_or(request.required) : request.required;
+        return chartMeshCovers(chart.bounds, chart.page, required) &&
+            (!chart.raster || sameRasterScale(chart.rasterRequestScale, request.metresPerPixel));
     };
     const auto current = [&](const std::string& cell, const NoaaViewport& view) {
         const auto found = residentCharts.find(cell);
@@ -316,8 +328,8 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         syncResidency();
         auto retired = resident.evictOffscreen(displayedCharts_);
         if (stalePages && viewport_ && viewport_->viewport.meshViewport) {
-            // Free the obsolete page's charge only after its replacement
-            // failed admission. Both pages need not fit at the same time.
+            // Once replacement fails admission, even a displayed fallback
+            // must release its reservations before the sole retry.
             for (const auto& cell : resourceLimited) {
                 const auto found = residentCharts.find(cell);
                 if (found != residentCharts.end() && !covers(found->second, viewport_->viewport) &&
@@ -349,12 +361,14 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         if (followViewport_ && !chart.rasterPage && chart.portrayalRevision != sources.portrayalRevision) return;
         syncResidency();
         const auto id = chart.id();
-        if (chart.meshPage && viewport_ && viewport_->viewport.meshViewport &&
-            !chartMeshCovers(chart.bounds, chart.meshPage, viewport_->viewport.meshViewport->required)) {
-            // The latest view still needs this cell. Do not classify an old
-            // page as a download failure and defer the replacement.
-            supersededPages.insert(id);
-            return;
+        if (chart.meshPage && viewport_ && viewport_->viewport.meshViewport) {
+            const auto& request = *viewport_->viewport.meshViewport;
+            const auto required = chart.rasterPage ? request.rasterRequired.value_or(request.required) : request.required;
+            if (!chartMeshCovers(chart.bounds, chart.meshPage, required)) {
+                // A newer view needs this cell with a different page extent.
+                supersededPages.insert(id);
+                return;
+            }
         }
         const auto rasterScale = chart.rasterPage ? chart.rasterPage->requestedMetresPerPixel : 0.0;
         const auto& fingerprint = chart.generation ? chart.generation->version().fingerprint : chart.encSource.fingerprint;
@@ -825,6 +839,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
                     });
                     if (!needed.empty() && !token.stop_requested()) {
                         retriedResources = true;
+                        error.clear();
                         assign(sources, needed);
                         continue;
                     }

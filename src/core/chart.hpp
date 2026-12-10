@@ -240,7 +240,7 @@ struct ChartPageRequest {
     Bounds required; // View and the renderer's chart-symbol margin.
     Bounds preferred; // Extra space to reuse the same page on small pans.
     double metresPerPixel{};
-    std::optional<Point> rasterGridOrigin{}; // World coordinates of the north-up drawable's upper-left corner.
+    std::optional<Bounds> rasterRequired{}; // Visible raster footprint, without vector symbol margins.
 
     bool operator==(const ChartPageRequest&) const = default;
 };

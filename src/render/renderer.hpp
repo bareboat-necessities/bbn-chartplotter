@@ -56,6 +56,8 @@ struct RendererOptions {
 
 struct GeometryActivity {
     std::uint64_t chartUploads{};
+    std::uint64_t chartRasterUploads{};
+    std::uint64_t chartRasterUploadBytes{};
     std::uint64_t reliefUploads{};
     std::uint64_t overlayUploads{};
     std::uint64_t overlayRebuiltMeshes{};
