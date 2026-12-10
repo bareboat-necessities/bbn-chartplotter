@@ -8,11 +8,12 @@
 #include <sqlite3.h>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <array>
-#include <chrono>
+#include <charconv>
 #include <cmath>
 #include <ctime>
 #include <fstream>
@@ -798,10 +799,26 @@ void InventoryStore::recordRelief(const DatasetVersionRef& version, const Invent
 namespace {
 
 std::int64_t cachedAccessTime(const std::filesystem::path& path) {
-    std::error_code error;
-    const auto stamp = std::filesystem::last_write_time(path, error);
-    return error ? 0 : std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::file_clock::to_sys(stamp).time_since_epoch()).count();
+    struct stat file{};
+    return ::stat(path.c_str(), &file) == 0 ? file.st_atim.tv_sec : 0;
+}
+
+bool newerAdvertisedVersion(std::string_view edition, std::string_view update, const ChartInventoryCell& installed) {
+    const auto number = [](std::string_view text) -> std::optional<unsigned> {
+        if (text.empty()) return {};
+        unsigned value{};
+        const auto end = text.data() + text.size();
+        const auto parsed = std::from_chars(text.data(), end, value);
+        if (parsed.ec != std::errc{} || parsed.ptr != end) return {};
+        return value;
+    };
+    const auto advertisedEdition = number(edition);
+    const auto installedEdition = number(installed.edition);
+    if (!advertisedEdition || !installedEdition) return false;
+    if (*advertisedEdition != *installedEdition) return *advertisedEdition > *installedEdition;
+    const auto advertisedUpdate = number(update);
+    const auto installedUpdate = number(installed.update);
+    return advertisedUpdate && installedUpdate && *advertisedUpdate > *installedUpdate;
 }
 
 bool unleased(const std::filesystem::path& cache, std::string_view fingerprint) {
@@ -883,22 +900,23 @@ std::vector<InventoryLifecycle> InventoryStore::lifecycle(std::string_view colle
                     })) entry.observations.push_back({PortrayalState::prepared, "published", {}, mesh, bytes});
                 }
             }
-            const Statement remote(database, "SELECT r.status,r.edition FROM head h JOIN revision r ON r.id=h.active "
+            const Statement remote(database, "SELECT r.status,r.edition,r.update_no FROM head h JOIN revision r ON r.id=h.active "
                                              "WHERE h.collection<>'installed' AND h.identity=? AND r.provider=?");
             remote.bind(1, entry.key.identity);
             remote.bind(2, static_cast<sqlite3_int64>(entry.revision->cell.provider));
+            bool updateAvailable = false;
             while (remote.step()) {
                 entry.withdrawn |= remote.integer(0) == static_cast<sqlite3_int64>(InventoryStatus::withdrawn);
-                if (!entry.withdrawn && !remote.text(1).empty() && !entry.revision->cell.edition.empty() &&
-                    remote.text(1) != entry.revision->cell.edition) {
-                    const auto seen = std::ranges::find_if(entry.observations, [](const auto& item) {
-                        return std::holds_alternative<SourceFreshness>(item.state);
-                    });
-                    if (seen == entry.observations.end()) setDefault(SourceFreshness::updateAvailable);
-                    else if (oneOf(std::get<SourceFreshness>(seen->state),
-                                   {SourceFreshness::unchecked, SourceFreshness::current, SourceFreshness::outdated})) {
-                        seen->state = SourceFreshness::updateAvailable;
-                    }
+                updateAvailable |= newerAdvertisedVersion(remote.text(1), remote.text(2), entry.revision->cell);
+            }
+            if (!entry.withdrawn && updateAvailable) {
+                const auto seen = std::ranges::find_if(entry.observations, [](const auto& item) {
+                    return std::holds_alternative<SourceFreshness>(item.state);
+                });
+                if (seen == entry.observations.end()) setDefault(SourceFreshness::updateAvailable);
+                else if (oneOf(std::get<SourceFreshness>(seen->state),
+                               {SourceFreshness::unchecked, SourceFreshness::current, SourceFreshness::outdated})) {
+                    seen->state = SourceFreshness::updateAvailable;
                 }
             }
         } else if (entry.revision) {

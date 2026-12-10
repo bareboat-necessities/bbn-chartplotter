@@ -10,10 +10,12 @@
 
 #include <algorithm>
 #include <array>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -230,7 +232,8 @@ void testLifecycle(const std::filesystem::path& root) {
     initial.cell.provider = ChartProvider::noaa;
     initial.cell.source = root / "source.zip";
     initial.cell.fingerprint.assign(64, 'a');
-    initial.cell.edition = "1";
+    initial.cell.edition = "9";
+    initial.cell.update = "3";
     initial.status = InventoryStatus::prepared;
     initial.generationManifest = "generation/manifest";
     initial.updateDate = "20260401";
@@ -243,6 +246,9 @@ void testLifecycle(const std::filesystem::path& root) {
     store.recordState(first, {PortrayalState::queued, "day"});
     store.recordState(first, {PortrayalState::preparing, "day"});
     std::ofstream(root / "day.mesh").put('\n');
+    constexpr std::array<timespec, 2> meshTimes{{{1'700'000'100, 0}, {1'700'000'000, 0}}};
+    expect(::utimensat(AT_FDCWD, (root / "day.mesh").c_str(), meshTimes.data(), 0) == 0,
+           "Set distinct modification and access timestamps for the mesh fixture");
     store.recordState(first, {PortrayalState::prepared, "day", {}, "day.mesh", 1});
     store.recordState(first, {PortrayalState::queued, "night"});
     store.recordState(first, {PortrayalState::failed, "night", "Source color table missing"});
@@ -270,22 +276,38 @@ void testLifecycle(const std::filesystem::path& root) {
         has(status.front(), IngestionState::indexed) && has(status.front(), PortrayalState::prepared, "day") &&
         has(status.front(), PortrayalState::failed, "night") && has(status.front(), ReliefState::partial, "tile") &&
         has(status.front(), AccessState::authorized), "Independent states and portrayal variants survive publication");
+    expect(status.front().lastAccess == meshTimes.front().tv_sec, "Report the mesh access time in the inventory");
     std::filesystem::remove(root / "day.mesh");
     expect(has(store.lifecycle(first.collection, first.identity).front(), PortrayalState::invalidated, "day"),
            "A pruned portrayal must no longer appear prepared");
 
-    auto withdrawn = initial;
+    auto advertised = initial;
+    advertised.status = InventoryStatus::advertised;
+    const auto catalogueVersion = [&](std::string edition, std::string update) {
+        advertised.cell.edition = std::move(edition);
+        advertised.cell.update = std::move(update);
+        advertised.cell.fingerprint = advertised.cell.edition + '-' + advertised.cell.update;
+        store.replaceCatalogue("provider", advertised.cell.fingerprint, std::array{advertised});
+        return store.lifecycle(first.collection, first.identity).front();
+    };
+    expect(has(catalogueVersion("8", "4"), SourceFreshness::unchecked), "An older catalogue edition is stale");
+    expect(has(catalogueVersion("09", "03"), SourceFreshness::unchecked), "Leading zeroes preserve version equality");
+    expect(has(catalogueVersion("9", "4"), SourceFreshness::updateAvailable), "Detect an update to the installed edition");
+    expect(has(catalogueVersion("10", ""), SourceFreshness::updateAvailable), "Compare newer catalogue editions numerically");
+
+    auto withdrawn = advertised;
     withdrawn.status = InventoryStatus::withdrawn;
     withdrawn.cell.fingerprint = "provider-notice";
     store.replaceCatalogue("provider", withdrawn.cell.fingerprint, std::array{withdrawn});
     expect(store.lifecycle("provider", first.identity).front().withdrawn &&
            store.lifecycle(first.collection, first.identity).front().withdrawn &&
+           has(store.lifecycle(first.collection, first.identity).front(), SourceFreshness::unchecked) &&
            store.active(first.collection, first.identity)->publication == publication,
            "A provider withdrawal leaves the installed version intact");
 
     auto replacement = initial;
     replacement.cell.fingerprint.assign(64, 'b');
-    replacement.cell.edition = "2";
+    replacement.cell.edition = "10";
     const InventoryGenerationKey second{first.collection, first.identity, replacement.cell.fingerprint};
     store.recordState(second, {ActivationState::staged});
     store.recordState(second, {ActivationState::validated});
