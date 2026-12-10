@@ -93,7 +93,7 @@ While navigating NOAA charts, the viewer loads ENC cells for the current view an
 
 The decoded chart cache budgets one eighth of physical memory by default, between 64 MiB and 1 GiB. It gives visible charts priority, followed by nearby charts predicted for the next pan or zoom. Evicted charts reload from disk when you return. The window title reports when the budget limits chart coverage.
 
-The interactive viewport loads only the prepared mesh tiles it can display, with a margin for symbols and short pans. The full cell and exact coverage remain in the inventory. A larger pan or zoom requests a new page, and areas that exceed the memory budget are reported as incomplete. Paging reuses existing ENCMESH6 files and checks the entire compressed frame on each page load. Cold portrayal still prepares the complete artifact. A single visible tile that exceeds the budget still reports a resource limit.
+The interactive viewport loads only the prepared mesh tiles it can display, with a margin for symbols and short pans. The full cell and exact coverage remain in the inventory. A larger pan or zoom requests a new page, and areas that exceed the memory budget are reported as incomplete. Selection uses the attributed ENCMESH7 format. Existing chart downloads can regenerate older prepared meshes offline. Each page load checks the entire compressed frame. Cold portrayal still prepares the complete artifact. A single visible tile that exceeds the budget still reports a resource limit.
 
 Measure prepared mesh paging with the optional offline benchmark in `chart-tests`. It writes a deterministic fixture with 64 tiles and 60,000 vertices per tile. The viewport reads four tiles. Run each read in a fresh process so peak RSS is measured separately, and compare it with the resource manager's accounting.
 
@@ -107,7 +107,7 @@ done
 rm -r -- "$paging_fixture_dir"
 ```
 
-On Debian Trixie amd64 in a Release build, the 21.9 MiB fixture's managed resident memory fell from 117.2 MiB to 7.3 MiB. Median process peak RSS fell from 160.7 MiB to 50.5 MiB, and median warm decode time fell from 108.7 ms to 49.6 ms across five reads of each mode. The measurements cover prepared mesh reads on this synthetic workload.
+On Debian Trixie amd64 in a Release build, the 21.8 MiB ENCMESH7 fixture's managed resident memory fell from 117.2 MiB to 7.3 MiB. Median process peak RSS fell from 160.4 MiB to 50.5 MiB, and median warm decode time fell from 109.9 ms to 51.8 ms across five reads of each mode. The measurements cover prepared mesh reads on this synthetic workload.
 
 Launch without `--area`, `--cell`, `--view`, or a local input to restore the last native NOAA view, including zoom, rotation, and tilt. `--offline` reopens its cached cells and prepared meshes. Supplied chart locations override the saved view. Local-only imports and batch snapshots use the supplied inputs.
 
