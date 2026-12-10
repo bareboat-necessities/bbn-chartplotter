@@ -603,18 +603,25 @@ public:
                  std::optional<std::uint64_t> generation) {
         const relief_profile::Scope timer(relief_profile::Stage::viewportUpdate);
         relief_profile::count(relief_profile::Counter::viewportUpdates);
-        const bool pressured = resources_ && resources_->snapshot().pressured();
+        const auto resources = resources_ ? resources_->snapshot() : ResourceSnapshot{};
+        const bool pressured = resources_ && resources.pressured();
         const ViewRequest request{view, size, charts, enabled, pressured, cells.data(), cells.size(), generation};
         {
             const std::lock_guard lock(mutex_);
-            if (cancelled_ || ((generation || cells.empty()) && lastRequest_ == request)) return false;
+            if (cancelled_) return false;
+            if ((generation || cells.empty()) && lastRequest_ == request) {
+                if (retryBlockedResources(resources.releaseSequence)) {
+                    schedulePreparation();
+                    changed_.notify_all();
+                }
+                return false;
+            }
         }
         const auto selection = enabled ? selectReliefTiles(view, size, prefetchNm_) : ReliefSelection{};
         std::vector<ReliefTile> ids = selection.visible;
         ids.insert(ids.end(), selection.nearby.begin(), selection.nearby.end());
         const std::lock_guard lock(mutex_);
         if (cancelled_) return false;
-        const bool pressureReleased = !pressured && lastRequest_ && lastRequest_->pressured;
         lastRequest_ = request;
         charts_ = charts;
         const bool shown = enabled && usesRelief(view);
@@ -658,10 +665,6 @@ public:
         for (const auto& tile : ordered_) {
             if (tile->visible) {
                 tile->distance = screenDistance(view, reliefTileBounds(tile->id));
-                if (pressureReleased && tile->resourceLimited) {
-                    tile->rejected.reset();
-                    tile->resourceLimited = false;
-                }
             } else if (pressured && tile->mesh) {
                 holdMesh(*tile, {});
                 tile->prepared = {};
@@ -740,6 +743,7 @@ public:
             tile->input.reset();
             recheckDatum(*tile);
         }
+        retryBlockedResources(resources.releaseSequence);
         prioritizeCacheProbes();
         // Their order only ranks preparation, so only a change of sources publishes.
         if (changed || partsChanged) publish();
@@ -840,7 +844,7 @@ private:
         std::optional<MeshInput> rejected;
         std::shared_ptr<const ReliefMesh> mesh;
         ReliefDatumSummary datum; // Of the prepared inputs, with or without a mesh.
-        bool resourceLimited{};
+        std::optional<std::uint64_t> resourceBlockedAt;
         std::stop_source prepareStop;
     };
 
@@ -852,8 +856,42 @@ private:
         std::shared_ptr<const EncReliefData> data;
         std::stop_source stop;
         bool done{};
-        bool resourceLimited{};
+        std::optional<std::uint64_t> resourceBlockedAt;
     };
+
+    void rememberResourceBlock(std::optional<std::uint64_t>& blockedAt) {
+        const auto release = resources_->snapshot().releaseSequence;
+        blockedAt = release;
+        resourceBlockedAt_ = std::min(resourceBlockedAt_.value_or(release), release);
+    }
+
+    bool retryBlockedResources(std::uint64_t release) {
+        // Optional relief can be refused before the global pressure threshold.
+        // Use released reservations to retry, including for unchanged views.
+        if (!resourceBlockedAt_ || release <= *resourceBlockedAt_) return false;
+        resourceBlockedAt_.reset();
+        const auto unblocked = [&](std::optional<std::uint64_t>& blockedAt) {
+            if (!blockedAt) return false;
+            if (release <= *blockedAt) {
+                resourceBlockedAt_ = std::min(resourceBlockedAt_.value_or(*blockedAt), *blockedAt);
+                return false;
+            }
+            blockedAt.reset();
+            return true;
+        };
+        bool retry = false;
+        for (const auto& cell : enc_) {
+            if (!unblocked(cell->resourceBlockedAt)) continue;
+            cell->done = false;
+            retry = true;
+        }
+        for (const auto& tile : ordered_) {
+            if (!unblocked(tile->resourceBlockedAt)) continue;
+            tile->rejected.reset();
+            retry |= tile->visible;
+        }
+        return retry;
+    }
 
     static void holdMesh(Tile& tile, std::shared_ptr<const ReliefMesh> mesh) {
         relief_profile::adjust(relief_profile::Gauge::meshBytes, meshBytes(mesh) - meshBytes(tile.mesh));
@@ -997,8 +1035,10 @@ private:
         return std::ranges::all_of(enc_, [](const auto& cell) { return cell->done; }) &&
                std::ranges::all_of(visible_, [&](ReliefTile id) {
             const auto& tile = *tiles_.at(id);
+            const auto& input = inputs(tile);
             return std::ranges::all_of(tile.parts, [](const auto& part) { return part.phase == Phase::done; }) &&
-                   tile.vdatum.phase == Phase::done && !needsMesh(tile, inputs(tile));
+                   tile.vdatum.phase == Phase::done &&
+                   ((input.rasters.empty() && input.enc.empty()) || !needsMesh(tile, input));
         });
     }
 
@@ -1011,8 +1051,8 @@ private:
         for (const auto id : visible_) {
             auto& tile = *tiles_.at(id);
             const auto& input = inputs(tile);
-            update_->resourceLimited += tile.resourceLimited || std::ranges::any_of(enc_, [&](const auto& part) {
-                return part->resourceLimited && intersects(part->cell.bounds, id);
+            update_->resourceLimited += tile.resourceBlockedAt || std::ranges::any_of(enc_, [&](const auto& part) {
+                return part->resourceBlockedAt && intersects(part->cell.bounds, id);
             });
             if (!compatiblePreview(tile.prepared, input)) {
                 if (tile.mesh) {
@@ -1411,7 +1451,7 @@ private:
         }
         const std::lock_guard lock(mutex_);
         if (!cancelled_ && !token.stop_requested() && std::ranges::find(enc_, cell) != enc_.end()) {
-            cell->resourceLimited = limited;
+            if (limited) rememberResourceBlock(cell->resourceBlockedAt);
             if (data) {
                 cell->data = std::make_shared<const EncReliefData>(std::move(*data));
                 for (const auto& tile : ordered_) {
@@ -1419,11 +1459,11 @@ private:
                         tile->input.reset();
                         recheckDatum(*tile);
                     }
-                 }
+                }
             }
             cell->done = true;
             prioritizeCacheProbes();
-            if (ready()) publish();
+            if (limited || ready()) publish();
         }
         preparingCells_.erase(cell->key);
         preparationFinished();
@@ -1582,14 +1622,15 @@ private:
                 const bool latest = input == current;
                 if (latest || (mesh && compatiblePreview(input, current) &&
                                (!tile.mesh || !compatiblePreview(tile.prepared, current)))) {
-                    tile.resourceLimited = limited;
                     if (limited) {
+                        rememberResourceBlock(tile.resourceBlockedAt);
                         tile.rejected = std::move(input);
                     } else {
                         tile.datum = std::move(summary);
                         holdMesh(tile, std::move(mesh));
                         tile.prepared = std::move(input);
                         tile.rejected.reset();
+                        tile.resourceBlockedAt.reset();
                     }
                     relief_profile::count(relief_profile::Counter::meshesPublished);
                     publish();
@@ -1626,6 +1667,7 @@ private:
     bool warnedMesh_{};
     std::size_t preparing_{};
     std::size_t waiting_{};
+    std::optional<std::uint64_t> resourceBlockedAt_;
     std::optional<ViewRequest> lastRequest_;
     std::vector<ReliefTile> ids_, visible_;
     std::map<ReliefTile, std::shared_ptr<Tile>> tiles_;
