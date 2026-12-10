@@ -9,6 +9,7 @@
 #include "enc/feature_model.hpp"
 
 #include <memory>
+#include <unordered_set>
 #include <variant>
 
 namespace chart {
@@ -97,6 +98,10 @@ public:
                                 std::string_view expectedFingerprint, std::stop_token stop = {});
     [[nodiscard]] bool activateGeneration(const InventoryRevision& revision, std::int64_t expectedPublication,
                                           std::stop_token stop = {});
+    // Called under the source archive lock after a complete import. Leaves
+    // all heads untouched if any surviving member lacks its validated generation.
+    [[nodiscard]] bool reconcileLocalArchive(const std::filesystem::path& source, std::string_view fingerprint,
+                                             const std::unordered_set<std::string_view>& members, std::stop_token stop = {});
     // Active heads and their retained rollback revisions protect the bundle.
     [[nodiscard]] bool generationProtected(std::string_view fingerprint) const;
     [[nodiscard]] bool rollback(std::string_view collection, std::string_view identity,
@@ -104,6 +109,10 @@ public:
     // Transient tasks hold the existing download or generation lease while
     // publishing observations. Active and retired status follow the head.
     void recordState(const InventoryGenerationKey& key, const InventoryObservation& observation);
+    // A successfully decoded cached mesh can restore a configuration whose
+    // last recorded build stopped before marking it prepared.
+    void recordPreparedPortrayal(const InventoryGenerationKey& key, std::string_view configuration,
+                                 const std::filesystem::path& artifact);
     void recordRelief(const DatasetVersionRef& version, const InventoryObservation& observation);
     [[nodiscard]] std::vector<InventoryLifecycle> lifecycle(std::string_view collection = {},
         std::string_view identity = {}, std::size_t limit = 100) const;
@@ -111,6 +120,8 @@ public:
     void forgetGenerationObservations(std::string_view fingerprint);
 
 private:
+    void recordState(const InventoryGenerationKey& key, const InventoryObservation& observation,
+                     bool observedRelief);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

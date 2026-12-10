@@ -5,6 +5,8 @@
 #include "charts/cache.hpp"
 #include "charts/chart_inventory.hpp"
 #include "charts/cache_pruning.hpp"
+#include "charts/dataset_generation.hpp"
+#include "charts/inventory_store.hpp"
 #include "core/navigation.hpp"
 #include "enc/catalogue.hpp"
 #include "noaa/noaa_catalog.hpp"
@@ -594,6 +596,24 @@ void testCachePruning(const fs::path& root) {
     expect(days == 30, "The cache activity list does not hold the last 30 days of use");
 }
 
+void testPendingGenerationCollection(const fs::path& root) {
+    fs::create_directories(root);
+    chart::InventoryStore inventory(root / "chart-inventory.sqlite");
+    const auto bundles = root / chart::generationDirectory;
+    const auto pending = bundles / std::string(64, '1');
+    const auto unindexed = bundles / std::string(64, '2');
+    const auto ledger = pending / "feature-stores" / std::string(64, '3');
+    fs::create_directories(ledger.parent_path());
+    std::ofstream(ledger) << (root / "missing-features.sqlite").string();
+    fs::create_directories(unindexed);
+    const auto stale = fs::file_time_type::clock::now() - std::chrono::hours(48);
+    fs::last_write_time(pending, stale);
+    fs::last_write_time(unindexed, stale);
+    chart::pruneCache(root);
+    expect(fs::is_regular_file(ledger), "An unavailable feature database lost its collection ledger");
+    expect(!fs::exists(unindexed), "An abandoned bundle without indexed features was retained");
+}
+
 void testPreparedCacheQuota(const fs::path& root) {
     const auto meshes = root / "meshes" / "variant";
     fs::create_directories(meshes);
@@ -643,6 +663,7 @@ int main() {
         testOfflineCoverage(fs::path(temp) / "offline");
         testCachePruning(fs::path(temp) / "pruning");
         testPreparedCacheQuota(fs::path(temp) / "quota");
+        testPendingGenerationCollection(fs::path(temp) / "pending-collection");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         result = 1;

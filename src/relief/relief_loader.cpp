@@ -5,6 +5,7 @@
 #include "relief/relief_loader.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/charts.hpp"
+#include "charts/inventory_store.hpp"
 #include "core/navigation.hpp"
 #include "downloader/downloads.hpp"
 #include "relief/enc_relief.hpp"
@@ -17,6 +18,7 @@
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -48,6 +50,85 @@ constexpr double radians = std::numbers::pi / 180.0;
 constexpr auto meshCacheDirectory = "relief-mesh-v4";
 constexpr double earthRadius = 6371008.8;
 constexpr std::size_t maxVisible = 24;
+
+// Status I/O uses the existing low-priority pool. A queued job owns this
+// writer and its generation leases independently of the viewport and loader.
+class ReliefInventory : public std::enable_shared_from_this<ReliefInventory> {
+public:
+    ReliefInventory(WorkerPool& preparation, fs::path cache)
+        : preparation_(preparation), database_(std::move(cache) / "chart-inventory.sqlite") {}
+
+    void set(std::shared_ptr<const DatasetGeneration> generation, ReliefState state, std::string_view detail) {
+        if (!generation) return;
+        const std::lock_guard lock(mutex_);
+        const auto previous = std::ranges::find_if(pending_, [&](const auto& item) {
+            return item.generation->version() == generation->version();
+        });
+        if (previous != pending_.end()) {
+            previous->state = state;
+            previous->detail = detail;
+        } else {
+            // Diagnostics cannot hold an unbounded number of generations
+            // when the user browses faster than storage accepts writes.
+            if (pending_.size() == 128) pending_.pop_front();
+            pending_.push_back({std::move(generation), state, std::string(detail)});
+        }
+        if (!scheduled_) schedule();
+    }
+
+    void wait() {
+        std::unique_lock lock(mutex_);
+        changed_.wait(lock, [&] { return !scheduled_; });
+    }
+
+private:
+    struct Change {
+        std::shared_ptr<const DatasetGeneration> generation;
+        ReliefState state;
+        std::string detail;
+    };
+
+    void schedule() {
+        scheduled_ = true;
+        try {
+            preparation_.post(Priority::nearbyChart, [self = shared_from_this()] { self->flush(); });
+        } catch (const std::exception&) {
+            scheduled_ = false;
+            pending_.clear();
+            changed_.notify_all();
+        }
+    }
+
+    void flush() {
+        std::deque<Change> batch;
+        {
+            const std::lock_guard lock(mutex_);
+            batch.swap(pending_);
+        }
+        try {
+            if (!store_) store_.emplace(database_);
+            for (const auto& change : batch) {
+                store_->recordRelief(change.generation->version(), {change.state, "viewport", change.detail});
+            }
+        } catch (const std::exception& error) {
+            std::clog << "Relief inventory status: " << error.what() << '\n';
+        }
+        const std::lock_guard lock(mutex_);
+        if (!pending_.empty()) schedule();
+        else {
+            scheduled_ = false;
+            changed_.notify_all();
+        }
+    }
+
+    WorkerPool& preparation_;
+    fs::path database_;
+    std::optional<InventoryStore> store_;
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    std::deque<Change> pending_;
+    bool scheduled_{};
+};
 
 int meshIntervals(ReliefTile tile) {
     // Keep the interior grid proportional to the detail visible at this
@@ -578,7 +659,8 @@ public:
           download_(rasters.download ? std::move(rasters.download) : ReliefDownload(downloadReliefRaster)),
           rasterRetry_(rasters.retry),
           separations_(cache_ / "vdatum-v2", datums.vdatumRequests, std::move(datums.vdatum),
-                       std::move(datums.vdatumPolicy)) {
+                       std::move(datums.vdatumPolicy)),
+          inventory_(std::make_shared<ReliefInventory>(preparation_, cache_)) {
         for (std::size_t i = 0; i < sources.size(); ++i) {
             downloaders_[i] = std::jthread([this, i](std::stop_token stop) { load(i, stop); });
         }
@@ -691,14 +773,15 @@ public:
                     ++kept;
                 } else {
                     enc_.push_back(std::make_shared<EncPart>(cell));
+                    observeRelief(*enc_.back(), ReliefState::pending, "Viewport relief requested");
                 }
                 enc_.back()->distance = distance;
             }
-            for (const auto& [key, part] : retained) part->stop.request_stop();
+            for (const auto& [key, part] : retained) retireRelief(*part);
             partsChanged = kept != oldEnc.size() || enc_.size() != oldEnc.size();
         } else {
             scan_ = {};
-            for (const auto& part : oldEnc) part->stop.request_stop();
+            for (const auto& part : oldEnc) retireRelief(*part);
             partsChanged = !oldEnc.empty();
         }
         for (const auto& tile : ordered_) recheckDatum(*tile);
@@ -716,8 +799,11 @@ public:
     }
 
     void wait() {
-        std::unique_lock lock(mutex_);
-        changed_.wait(lock, [&] { return cancelled_ || ready(); });
+        {
+            std::unique_lock lock(mutex_);
+            changed_.wait(lock, [&] { return cancelled_ || ready(); });
+        }
+        inventory_->wait();
     }
 
     void cancel() {
@@ -728,7 +814,7 @@ public:
             stopDownloads(*tile);
             tile->prepareStop.request_stop();
         }
-        for (const auto& cell : enc_) cell->stop.request_stop();
+        for (const auto& cell : enc_) retireRelief(*cell);
         for (auto& worker : downloaders_) worker.request_stop();
         datumLoader_.request_stop();
         updateReservation();
@@ -785,6 +871,7 @@ private:
         MeshInput prepared;
         std::shared_ptr<const ReliefMesh> mesh;
         ReliefDatumSummary datum; // Of the prepared inputs, with or without a mesh.
+        bool preparationFailed{};
         std::stop_source prepareStop;
     };
 
@@ -796,7 +883,20 @@ private:
         std::shared_ptr<const EncReliefData> data;
         std::stop_source stop;
         bool done{};
+        bool preparationFailed{};
+        std::optional<ReliefState> reported;
     };
+
+    void observeRelief(EncPart& part, ReliefState state, std::string_view detail) {
+        if (!part.cell.generation || part.reported == state) return;
+        inventory_->set(part.cell.generation, state, detail);
+        part.reported = state;
+    }
+
+    void retireRelief(EncPart& part) {
+        part.stop.request_stop();
+        observeRelief(part, ReliefState::invalidated, "Viewport released this generation's relief");
+    }
 
     static void holdMesh(Tile& tile, std::shared_ptr<const ReliefMesh> mesh) {
         relief_profile::adjust(relief_profile::Gauge::meshBytes, meshBytes(mesh) - meshBytes(tile.mesh));
@@ -890,6 +990,50 @@ private:
         });
     }
 
+    void reportViewportRelief() {
+        for (const auto& part : enc_) {
+            if (!part->cell.generation) continue;
+            if (!part->done) {
+                observeRelief(*part, ReliefState::pending, "Viewport relief requested");
+                continue;
+            }
+            if (!part->data) {
+                observeRelief(*part, part->preparationFailed ? ReliefState::failed : ReliefState::missingSources,
+                              part->preparationFailed ? "Cannot prepare ENC relief inputs" : "ENC relief inputs unavailable");
+                continue;
+            }
+
+            bool usable = false, omitted = false, missing = false, failed = false;
+            for (const auto id : visible_) {
+                if (!intersects(part->cell.bounds, id)) continue;
+                const auto& tile = *tiles_.at(id);
+                const bool usesGeneration = std::ranges::any_of(tile.prepared.enc, [&](const auto& layer) {
+                    return layer.data == part->data;
+                });
+                usable |= usesGeneration && std::ranges::any_of(update_->meshes, [&](const auto& rendered) {
+                    return rendered.first == id;
+                });
+                omitted |= usesGeneration && tile.datum.omitted != 0;
+                failed |= usesGeneration && tile.preparationFailed;
+                missing |= tile.parts[0].path.empty() || (usgsCoverage(id) && tile.parts[1].path.empty());
+            }
+            if (!update_->ready) {
+                observeRelief(*part, usable ? ReliefState::partial : ReliefState::pending,
+                              usable ? "Visible relief is refining its inputs" : "Viewport relief requested");
+            } else if (failed) {
+                observeRelief(*part, ReliefState::failed, "Viewport relief mesh preparation failed");
+            } else if (omitted) {
+                observeRelief(*part, ReliefState::unsupportedDatum, "Input elevations were omitted in the chart datum");
+            } else if (missing || !usable) {
+                observeRelief(*part, ReliefState::missingSources,
+                              usable ? "ENC relief is available with missing supplemental elevation"
+                                     : "No usable relief mesh was prepared for this generation");
+            } else {
+                observeRelief(*part, ReliefState::prepared, "Viewport relief inputs are ready");
+            }
+        }
+    }
+
     void publish() {
         const bool notify = !update_;
         update_.emplace();
@@ -911,6 +1055,7 @@ private:
         update_->datum.frames.assign(frames.begin(), frames.end());
         update_->datum.unavailable.assign(unavailable.begin(), unavailable.end());
         if (update_->datum.unavailable.size() > 4) update_->datum.unavailable.resize(4);
+        reportViewportRelief();
         if (notify && wake_) wake_();
     }
 
@@ -1252,6 +1397,7 @@ private:
     void prepareEnc(const std::shared_ptr<EncPart>& cell) {
         const auto token = cell->stop.get_token();
         std::optional<EncReliefData> data;
+        bool failed = false;
         try {
             if (!token.stop_requested()) {
                 const auto& source = cell->cell.source;
@@ -1259,12 +1405,18 @@ private:
                                            : prepareEncRelief(cache_, cell->cell.name, source, token);
             }
         } catch (const std::exception& error) {
+            failed = true;
             if (!token.stop_requested()) std::cerr << "ENC relief " << cell->cell.name << ": " << error.what() << '\n';
         }
         const std::lock_guard lock(mutex_);
         if (!cancelled_ && !token.stop_requested() && std::ranges::find(enc_, cell) != enc_.end()) {
             if (data) cell->data = std::make_shared<const EncReliefData>(std::move(*data));
+            cell->preparationFailed = failed;
             cell->done = true;
+            if (!cell->data) {
+                observeRelief(*cell, failed ? ReliefState::failed : ReliefState::missingSources,
+                              failed ? "Cannot prepare ENC relief inputs" : "ENC relief inputs unavailable");
+            }
             if (ready()) publish();
         }
         preparingCells_.erase(cell->key);
@@ -1395,6 +1547,7 @@ private:
                 const bool latest = input == current;
                 const bool sameFrame = input.sameFrame(current);
                 if (latest || (mesh && sameFrame && (!tile.mesh || !tile.prepared.sameFrame(current)))) {
+                    tile.preparationFailed = !error.empty();
                     tile.datum = std::move(summary);
                     holdMesh(tile, std::move(mesh));
                     tile.prepared = std::move(input);
@@ -1423,6 +1576,7 @@ private:
     ReliefDownload download_;
     std::chrono::steady_clock::duration rasterRetry_;
     VdatumSeparations separations_;
+    std::shared_ptr<ReliefInventory> inventory_;
     std::mutex mutex_;
     std::condition_variable_any changed_;
     Activity charts_{Activity::visible};

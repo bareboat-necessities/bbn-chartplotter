@@ -269,11 +269,17 @@ sqlite3_int64 writeRevision(sqlite3* database, const InventoryRevision& revision
     if (revision.identity.empty() || revision.cell.fingerprint.empty() || revision.cell.cell.empty()) {
         throw std::invalid_argument("Chart inventory revision is missing its identity, cell name or fingerprint");
     }
+    const auto id = [&] {
+        const Statement next(database, "UPDATE publication_sequence SET last_id=last_id+1 "
+            "WHERE singleton=1 AND last_id<9223372036854775807 RETURNING last_id");
+        if (!next.step()) throw std::runtime_error("Chart publication sequence exhausted");
+        return next.integer(0);
+    }();
     const Statement row(database,
         "INSERT INTO revision(identity,provider,source,member,cell,edition,update_no,fingerprint,scale,band,"
         "archive_index,producer,issue_date,detail,provider_version,status,quality,standard,horizontal,sounding,"
-        "elevation,sounding_units,elevation_units,source_bytes,generation_manifest,update_date,quality_summary) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+        "elevation,sounding_units,elevation_units,source_bytes,generation_manifest,update_date,quality_summary,id) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
     const auto& cell = revision.cell;
     row.bind(1, revision.identity);
     row.bind(2, static_cast<sqlite3_int64>(cell.provider));
@@ -302,8 +308,8 @@ sqlite3_int64 writeRevision(sqlite3* database, const InventoryRevision& revision
     row.bind(25, revision.generationManifest.generic_string());
     row.bind(26, revision.updateDate);
     row.bind(27, revision.qualitySummary);
+    row.bind(28, id);
     row.step();
-    const auto id = sqlite3_last_insert_rowid(database);
     const auto writePart = [&](Bounds bounds, std::span<const std::uint8_t> wkb, bool exclusion) {
         if (!validCoverage(bounds) || wkb.size() > (32U << 20)) {
             throw std::invalid_argument("Invalid chart inventory coverage geometry");
@@ -435,11 +441,15 @@ struct InventoryStore::Impl {
             const Statement read(handle, "PRAGMA user_version");
             return read.step() ? read.integer(0) : 0;
         };
-        if (schemaVersion() == 3) return;
+        if (schemaVersion() == 4) return;
         Transaction schema(handle);
         const auto version = schemaVersion();
-        if (version == 3) return;
-        if (version < 0 || version > 3) throw std::runtime_error("Unsupported chart inventory version");
+        if (version == 4) return;
+        if (version < 0 || version > 4) throw std::runtime_error("Unsupported chart inventory version");
+        const bool hasLifecycle = [&] {
+            const Statement table(handle, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='lifecycle'");
+            return table.step();
+        }();
         execute(handle, R"sql(
             CREATE TABLE IF NOT EXISTS revision(
                 id INTEGER PRIMARY KEY, identity TEXT NOT NULL, provider INTEGER NOT NULL, source TEXT NOT NULL,
@@ -470,22 +480,25 @@ struct InventoryStore::Impl {
             END;
         )sql");
         if (version == 1) execute(handle, "ALTER TABLE revision ADD COLUMN generation_manifest TEXT NOT NULL DEFAULT ''");
-        if (version > 0) execute(handle, R"sql(
+        if (version > 0 && !hasLifecycle) execute(handle, R"sql(
             ALTER TABLE revision ADD COLUMN update_date TEXT NOT NULL DEFAULT '';
             ALTER TABLE revision ADD COLUMN quality_summary TEXT NOT NULL DEFAULT '';
         )sql");
         execute(handle, R"sql(
             CREATE INDEX IF NOT EXISTS revision_source_version ON revision(source,member,fingerprint);
             CREATE INDEX IF NOT EXISTS revision_fingerprint ON revision(fingerprint);
-            CREATE TABLE lifecycle(
+            CREATE TABLE IF NOT EXISTS lifecycle(
                 collection TEXT NOT NULL, identity TEXT NOT NULL, fingerprint TEXT NOT NULL,
                 dimension INTEGER NOT NULL CHECK(dimension BETWEEN 0 AND 6), configuration TEXT NOT NULL,
                 value INTEGER NOT NULL CHECK(value BETWEEN 0 AND 7), detail TEXT NOT NULL,
                 artifact TEXT NOT NULL, bytes INTEGER NOT NULL CHECK(bytes>=0),
                 retry_after INTEGER NOT NULL, changed INTEGER NOT NULL, owner TEXT NOT NULL,
                 PRIMARY KEY(collection,identity,fingerprint,dimension,configuration)) WITHOUT ROWID;
-            CREATE INDEX lifecycle_generation ON lifecycle(fingerprint);
-            PRAGMA user_version=3;
+            CREATE INDEX IF NOT EXISTS lifecycle_generation ON lifecycle(fingerprint);
+            CREATE TABLE IF NOT EXISTS publication_sequence(
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1), last_id INTEGER NOT NULL);
+            INSERT OR IGNORE INTO publication_sequence SELECT 1,coalesce(max(id),0) FROM revision;
+            PRAGMA user_version=4;
         )sql");
         schema.commit();
     }
@@ -621,6 +634,52 @@ bool InventoryStore::activateGeneration(const InventoryRevision& revision, std::
     return true;
 }
 
+bool InventoryStore::reconcileLocalArchive(const std::filesystem::path& source, std::string_view fingerprint,
+                                            const std::unordered_set<std::string_view>& members, std::stop_token stop) {
+    if (members.empty() || fingerprint.empty()) throw std::invalid_argument("Missing validated ENC archive members");
+    const std::scoped_lock lock(impl_->mutex);
+    auto* database = impl_->database.get();
+    Transaction update(database);
+    std::vector<InventoryGenerationKey> removed;
+    std::size_t validated{};
+    {
+        const Statement rows(database, "SELECT h.identity,r.member,r.fingerprint,r.generation_manifest "
+            "FROM head h JOIN revision r ON r.id=h.active "
+            "WHERE h.collection='installed' AND r.provider=? AND r.source=? AND r.archive_index>=0");
+        rows.bind(1, static_cast<sqlite3_int64>(ChartProvider::local));
+        rows.bind(2, source.generic_string());
+        while (rows.step()) {
+            checkStop(stop);
+            if (!members.contains(rows.text(1))) {
+                removed.push_back({"installed", rows.text(0), rows.text(2)});
+                continue;
+            }
+            if (rows.text(2) != fingerprint || rows.text(3).empty()) return false;
+            ++validated;
+        }
+    }
+    if (validated != members.size()) return false;
+    for (const auto& key : removed) {
+        checkStop(stop);
+        const Statement retire(database, "DELETE FROM head WHERE collection='installed' AND identity=?");
+        retire.bind(1, key.identity);
+        retire.step();
+        writeObservation(database, key, {ActivationState::retired, {}, "Removed from the validated replacement archive"});
+        writeObservation(database, key, {SourceFreshness::superseded});
+    }
+    // Also records that pre-generation rows from this archive no longer
+    // constitute a fallback for members with no installed head.
+    const Statement stamp(database, "INSERT INTO catalogue VALUES(?,?) "
+        "ON CONFLICT(collection) DO UPDATE SET fingerprint=excluded.fingerprint WHERE fingerprint<>excluded.fingerprint");
+    stamp.bind(1, "local-archive:" + source.generic_string());
+    stamp.bind(2, fingerprint);
+    stamp.step();
+    if (!removed.empty()) removeUnreferenced(database);
+    checkStop(stop);
+    update.commit();
+    return true;
+}
+
 bool InventoryStore::generationProtected(std::string_view fingerprint) const {
     const std::scoped_lock lock(impl_->mutex);
     return referencedBundle(impl_->database.get(), fingerprint);
@@ -656,6 +715,11 @@ bool InventoryStore::rollback(std::string_view collection, std::string_view iden
 }
 
 void InventoryStore::recordState(const InventoryGenerationKey& key, const InventoryObservation& next) {
+    recordState(key, next, false);
+}
+
+void InventoryStore::recordState(const InventoryGenerationKey& key, const InventoryObservation& next,
+                                 bool observedRelief) {
     const auto dimension = next.state.index();
     const bool portrayal = std::holds_alternative<PortrayalState>(next.state);
     const bool relief = std::holds_alternative<ReliefState>(next.state);
@@ -674,7 +738,11 @@ void InventoryStore::recordState(const InventoryGenerationKey& key, const Invent
     auto* database = impl_->database.get();
     Transaction update(database);
     const auto old = observation(database, key, dimension, next.configuration);
-    if (!allowed(old ? old->state : decodeState(dimension, 0), next.state)) {
+    // The relief loader reports what has actually happened to a pinned
+    // generation. Its asynchronous queue can coalesce the preceding pending
+    // event into an observed result before either event reaches SQLite.
+    if (!(observedRelief && !old && next.state != LifecycleState{ReliefState::notRequested}) &&
+        !allowed(old ? old->state : decodeState(dimension, 0), next.state)) {
         throw std::invalid_argument("Illegal chart inventory " + std::string(lifecycleDimension(next.state)) + " transition");
     }
     if (old && old->state == next.state && old->detail == next.detail && old->artifact == next.artifact &&
@@ -697,6 +765,19 @@ void InventoryStore::recordState(const InventoryGenerationKey& key, const Invent
     update.commit();
 }
 
+void InventoryStore::recordPreparedPortrayal(const InventoryGenerationKey& key, std::string_view configuration,
+                                            const std::filesystem::path& artifact) {
+    {
+        const std::scoped_lock lock(impl_->mutex);
+        const auto old = observation(impl_->database.get(), key, LifecycleState{PortrayalState::prepared}.index(),
+                                     configuration);
+        if (old && old->state == LifecycleState{PortrayalState::prepared} && old->artifact == artifact) return;
+    }
+    std::error_code error;
+    const auto bytes = std::filesystem::file_size(impl_->cacheDirectory / artifact, error);
+    recordState(key, {PortrayalState::prepared, std::string(configuration), {}, artifact, error ? 0 : bytes});
+}
+
 void InventoryStore::recordRelief(const DatasetVersionRef& version, const InventoryObservation& next) {
     if (!std::holds_alternative<ReliefState>(next.state)) throw std::invalid_argument("Invalid relief lifecycle state");
     std::string identity;
@@ -711,7 +792,7 @@ void InventoryStore::recordRelief(const DatasetVersionRef& version, const Invent
         if (!row.step()) return;
         identity = row.text(0);
     }
-    recordState({"installed", std::move(identity), version.fingerprint}, next);
+    recordState({"installed", std::move(identity), version.fingerprint}, next, true);
 }
 
 namespace {
