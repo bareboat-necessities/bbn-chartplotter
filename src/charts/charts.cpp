@@ -432,9 +432,17 @@ std::vector<fs::path> localCellUpdates(const fs::path& base) {
     const auto parent = base.has_parent_path() ? base.parent_path() : fs::path{"."};
     for (const auto& item : fs::directory_iterator(parent)) {
         const auto extension = item.path().extension().string();
-        if (item.path().stem() == base.stem() && extension.size() == 4 &&
-            extension.find_first_not_of("0123456789", 1) == std::string::npos &&
-            item.is_regular_file()) {
+        const bool update = item.path().stem() == base.stem() && extension.size() == 4 &&
+            extension.find_first_not_of("0123456789", 1) == std::string::npos;
+        const bool text = extension.size() == 4 && extension[0] == '.' &&
+            (extension[1] == 't' || extension[1] == 'T') &&
+            (extension[2] == 'x' || extension[2] == 'X') &&
+            (extension[3] == 't' || extension[3] == 'T');
+        // Supporting text filenames are shared across cells and need not
+        // contain the base cell name. Copy and fingerprint regular sibling
+        // TXT files with the .000/.00n inputs so retired generations retain
+        // the corresponding notes even after a local file is edited.
+        if ((update && item.is_regular_file()) || (text && fs::is_regular_file(item.symlink_status()))) {
             inputs.push_back(item.path());
         }
     }

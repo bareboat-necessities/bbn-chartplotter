@@ -96,6 +96,11 @@ double screenDistance(View view, Bounds bounds) {
     return left && right ? nearest / view.metersPerPixel : 0.0;
 }
 
+void Navigation::setReliefEnabled(bool enabled) {
+    reliefEnabled_ = enabled;
+    constrain();
+}
+
 void Navigation::setViewport(Point viewport) {
     viewport_ = {std::max(1.0, viewport.x), std::max(1.0, viewport.y)};
     constrain();
@@ -161,7 +166,8 @@ void Navigation::transform(double factor, Point from, Point to, double rotationD
 void Navigation::constrain() {
     constexpr double minMetersPerPixel = 0.025;
     view_.rotation = std::isfinite(view_.rotation) ? std::remainder(view_.rotation, 360.0) : 0.0;
-    view_.tilt = std::isfinite(view_.tilt) ? std::clamp(view_.tilt, 0.0, maximumViewTilt) : 0.0;
+    const double tiltLimit = reliefEnabled_ ? maximumViewTilt : reliefTiltThreshold;
+    view_.tilt = std::isfinite(view_.tilt) ? std::clamp(view_.tilt, 0.0, tiltLimit) : 0.0;
     const auto footprint = worldExtents(viewBasis(view_), viewport_);
     const double maxMetersPerPixel = worldWidth / std::max(footprint.x, footprint.y);
     view_.metersPerPixel = std::clamp(view_.metersPerPixel, minMetersPerPixel, maxMetersPerPixel);
