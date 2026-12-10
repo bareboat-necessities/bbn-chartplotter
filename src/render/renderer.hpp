@@ -38,6 +38,7 @@ struct VisibilityReport {
     std::size_t resourceLimitedTiles{};
     std::size_t resourceLimitedRelief{};
     std::size_t resourceLimitedOverlays{};
+    std::size_t rejectedOverlayUpdates{};
 };
 
 struct RendererOptions {
@@ -55,6 +56,13 @@ struct GeometryActivity {
     std::uint64_t chartUploads{};
     std::uint64_t reliefUploads{};
     std::uint64_t overlayUploads{};
+    std::uint64_t overlayRebuiltMeshes{};
+    std::uint64_t overlayRebuiltVertices{};
+    std::uint64_t overlayVertexUploadBytes{};
+    std::uint64_t overlayImageUploadBytes{};
+    std::uint64_t overlayDrawCalls{};
+    double overlayUpdateMilliseconds{};
+    double overlayProjectionMilliseconds{};
 };
 
 class Renderer {
@@ -86,7 +94,7 @@ public:
     void clearRaster();
     // Submit a batch on the render thread. An upsert replaces the object
     // with the same ID. Pending frames keep their own GPU resources.
-    void applyOverlayBatch(OverlayBatch batch);
+    OverlayBatchResult applyOverlayBatch(OverlayBatch batch);
     // Return visible hits from top to bottom, in the last drawn logical view.
     [[nodiscard]] std::vector<OverlayHit> pickOverlays(Point logicalPixels, double tolerance = 4) const;
     [[nodiscard]] GeometryActivity geometryActivity() const;
