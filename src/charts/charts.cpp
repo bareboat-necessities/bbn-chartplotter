@@ -1230,7 +1230,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                 "CREATE TABLE part(west REAL,south REAL,east REAL,north REAL,wkb BLOB,excluded INTEGER); BEGIN;");
             auto* database = coverage->get();
             {
-                const portrayal_sqlite::Statement part(database, "INSERT INTO part VALUES(?,?,?,?,?,?)");
+                portrayal_sqlite::Statement part(database, "INSERT INTO part VALUES(?,?,?,?,?,?)");
                 revision.emplace(preparedRevision(provider, std::move(identity), input, featureMember, key, *dataset,
                     result, archiveIndex, [&](Bounds bounds, std::span<const std::uint8_t> wkb, bool exclusion) {
                         const auto [west, south, east, north] = bounds;
