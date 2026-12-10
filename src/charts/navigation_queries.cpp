@@ -878,19 +878,6 @@ bool invertMetricGeometry(OGRGeometry& shape, const Projection& projection) {
     }
 }
 
-std::size_t metadataBytes(const SpatialMetadata& metadata) {
-    auto bytes = sizeof(metadata) + metadata.generation.source.size() + metadata.generation.member.size() +
-        metadata.generation.fingerprint.size();
-    for (const auto& field : metadata.fields) {
-        bytes += 2 * sizeof(field);
-        for (const auto& observation : field.observations) {
-            bytes += 2 * sizeof(observation) + observation.attribute.size() + attributeText(observation.value).size();
-            if (observation.record) bytes += observation.record->sourceId.size() + observation.record->sourceType.size();
-        }
-    }
-    return bytes;
-}
-
 bool metadataAssociation(const ResolvedFeatureLink& link) {
     const auto& input = link.link;
     const std::string_view layer = link.target ? link.target->sourceType : input.targetLayer;
@@ -1002,7 +989,7 @@ bool addGeometryMetadata(const Geos& geos, const std::vector<QueryPart>& parts, 
         associationsComplete = associated.select(geos, subject, metadata);
         auto resolved = resolver.at(point, metadata);
         resolved.incomplete |= !associationsComplete;
-        if (!match.reservation.tryGrow(metadataBytes(resolved))) {
+        if (!match.reservation.tryGrow(spatialMetadataBytes(resolved))) {
             issue(result, NavigationQueryIssue::resourcePressure);
             return false;
         }
@@ -1020,7 +1007,7 @@ bool addGeometryMetadata(const Geos& geos, const std::vector<QueryPart>& parts, 
                 complete = false;
                 return;
             }
-            if (!match.reservation.tryGrow(metadataBytes(resolved) + piece.WkbSize())) {
+            if (!match.reservation.tryGrow(spatialMetadataBytes(resolved) + piece.WkbSize())) {
                 issue(result, NavigationQueryIssue::resourcePressure);
                 complete = false;
                 return;
@@ -1208,7 +1195,7 @@ void applyMetadata(const Geos& geos, const FeatureStore& store, const std::vecto
                     const bool selected = associated.select(geos, point, metadata);
                     auto resolved = resolver->at(*value.position, metadata);
                     resolved.incomplete |= !selected;
-                    if (match.reservation.tryGrow(metadataBytes(resolved))) value.metadata = std::move(resolved);
+                    if (match.reservation.tryGrow(spatialMetadataBytes(resolved))) value.metadata = std::move(resolved);
                     else issue(result, NavigationQueryIssue::resourcePressure);
                     setValue(value, value.metadata ? &*value.metadata : nullptr, {}, value.metadata.has_value(), selected);
                 } else {

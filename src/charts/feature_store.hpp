@@ -85,6 +85,33 @@ struct ChartRecordKey {
 
 enum class LinkResolution { resolved, missing, ambiguous };
 
+// A record loaded without its unbounded outgoing association list.
+struct InspectionRecord {
+    ChartFeature feature;
+    std::string name;
+    bool attributesOmitted{};
+    bool geometryOmitted{};
+};
+
+struct InspectionLink {
+    FeatureLink link;
+    LinkResolution resolution{LinkResolution::missing};
+    std::optional<std::size_t> targetOrdinal;
+    std::optional<InspectionRecord> target;
+};
+
+enum class InspectionLinkFilter { all, metadata };
+
+struct StoredInspection {
+    std::optional<StoredDatasetMetadata> dataset;
+    std::optional<InspectionRecord> record;
+    std::vector<InspectionLink> links;
+    std::optional<std::size_t> nextLink;
+    std::size_t bytesUsed{};
+    bool datasetAttributesOmitted{};
+    bool limited{};
+};
+
 struct ResolvedFeatureLink {
     FeatureLink link;
     LinkResolution resolution;
@@ -188,6 +215,13 @@ public:
                                                                                const ChartRecordKey& key) const;
     [[nodiscard]] std::optional<std::vector<ResolvedFeatureLink>> resolveLinks(const DatasetVersionRef& version,
                                                                               std::size_t ordinal) const;
+    // Read the origin, or one keyset page of outgoing links, within an exact
+    // generation. The caller reserves byteBudget through the resource manager
+    // and keeps the generation leased. Omitted payloads are reported explicitly.
+    [[nodiscard]] std::optional<StoredInspection> inspect(const DatasetVersionRef& version,
+        std::size_t ordinal, std::optional<std::size_t> firstLink, std::size_t byteBudget,
+        std::stop_token stop = {}, InspectionLinkFilter filter = InspectionLinkFilter::all,
+        bool includeGeometry = true) const;
     // Intersect actual WGS 84 feature geometry after the R*Tree extent filter.
     // The limit applies to the direct matches. Include their transitive links
     // within this dataset, preserving source order and unresolved links.

@@ -45,21 +45,6 @@ constexpr auto roleNames = std::to_array<std::string_view>({
 });
 constexpr auto depthNames = std::to_array<std::string_view>({"unknown", "charted-values", "incomplete"});
 
-constexpr auto metadataNames = std::to_array<std::string_view>({
-    "sounding-datum", "elevation-datum", "clearance-datum", "horizontal-crs",
-    "depth-units", "elevation-units", "clearance-units", "position-units",
-    "bathymetric-quality", "data-assessment", "survey-quality", "non-bathymetric-quality",
-    "horizontal-measurement-quality", "vertical-measurement-quality", "horizontal-accuracy",
-    "vertical-accuracy", "elevation-accuracy", "clearance-accuracy", "vertical-technique",
-    "survey-start", "survey-end", "temporal-variation", "valid-from", "valid-until", "seasonal-from", "seasonal-until",
-    "seabed-completeness", "chart-coverage", "source-identifier", "source-date", "survey-authority",
-    "source-horizontal-datum", "significant-features-detected", "size-of-features-detected", "least-depth-of-features-measured"
-});
-static_assert(metadataNames.size() == static_cast<std::size_t>(chart::MetadataCategory::leastDepthOfFeaturesMeasured) + 1);
-constexpr auto metadataMethods = std::to_array<std::string_view>({
-    "feature", "association", "geographic", "dataset-default", "source-convention"
-});
-
 template<typename Number>
 Number parseNumber(std::string_view value) {
     Number parsed{};
@@ -180,8 +165,8 @@ void print(const chart::SpatialMetadata& metadata, std::string_view scope, std::
     for (const auto& field : metadata.fields) {
         for (const auto& observation : field.observations) {
             std::cout << "metadata\t" << scope << '\t' << index << '\t'
-                      << metadataNames.at(static_cast<std::size_t>(field.category)) << '\t'
-                      << metadataMethods.at(static_cast<std::size_t>(observation.method)) << '\t'
+                      << chart::metadataCategoryName(field.category) << '\t'
+                      << chart::metadataMethodName(observation.method) << '\t'
                       << (field.ambiguous ? "conflicting" : field.incomplete ? "incomplete" : "resolved") << '\t'
                       << std::quoted(observation.attribute) << '\t'
                       << std::quoted(chart::attributeText(observation.value)) << '\t';

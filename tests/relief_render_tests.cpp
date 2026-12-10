@@ -599,6 +599,20 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
            first.chartFeatures.front().sounding->encodedDepth == 4.6F &&
            second.chartFeatures.front().sounding->encodedDepth == 9.2F,
            "A multipoint source record should expose individual displayed depth observations");
+    expect(first.chartFeatures.front().position == first.chartFeatures.front().sounding->position &&
+           second.chartFeatures.front().position == second.chartFeatures.front().sounding->position,
+           "The visible marker should use the plotted sounding anchor in either pixel space");
+    const auto beforeHighlight = renderer.geometryActivity();
+    constexpr OverlayId selectionId = 801;
+    renderer.applyOverlayBatch({{{selectionId, OverlayPaths{{{first.chartFeatures.front().position, secondPoint}}},
+        {color(216, 29, 143), 0, 3, 15}, {.pickable = false, .zOrder = 50}}}, {}});
+    snapshot(renderer, view);
+    const auto afterHighlight = renderer.geometryActivity();
+    expect(afterHighlight.chartUploads == beforeHighlight.chartUploads &&
+           afterHighlight.overlayUploads > beforeHighlight.overlayUploads &&
+           renderer.pick(coordinates.screenAtGeo(firstPoint)).overlays.empty(),
+           "Selection feedback should update the overlay without regenerating chart geometry or intercepting picks");
+    renderer.applyOverlayBatch({{}, {selectionId}});
     renderer.setChartDisplay({.layers = allChartLayers & ~layerBit(ChartLayer::soundings)});
     snapshot(renderer, view);
     expect(renderer.pick(coordinates.screenAtGeo(firstPoint)).chartFeatures.empty(),

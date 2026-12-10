@@ -103,7 +103,9 @@ target_link_libraries(chart-data PRIVATE chart-scheduler chart-geodesics chart-f
     Threads::Threads)
 
 if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
-    add_library(chart-feature-store STATIC src/charts/feature_store.cpp src/charts/navigation_queries.cpp src/charts/spatial_metadata.cpp)
+    add_library(chart-feature-store STATIC src/charts/feature_store.cpp src/charts/navigation_queries.cpp
+        src/charts/spatial_metadata.cpp)
+    target_sources(chart-data PRIVATE src/charts/feature_inspection.cpp)
     target_include_directories(chart-feature-store PUBLIC src)
     target_link_libraries(chart-feature-store PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition Threads::Threads SQLite::SQLite3 PkgConfig::CHART_DATA)
     target_link_libraries(chart-data PRIVATE chart-feature-store)
@@ -196,6 +198,10 @@ if(BUILD_TESTING)
         target_link_libraries(spatial-metadata-tests PRIVATE chart-feature-store PkgConfig::CHART_DATA)
         add_test(NAME spatial-metadata-tests COMMAND spatial-metadata-tests)
         set_tests_properties(spatial-metadata-tests PROPERTIES TIMEOUT 10)
+        add_executable(feature-inspection-tests tests/feature_inspection_tests.cpp)
+        target_link_libraries(feature-inspection-tests PRIVATE chart-data chart-feature-store PkgConfig::CHART_DATA)
+        add_test(NAME feature-inspection-tests COMMAND feature-inspection-tests)
+        set_tests_properties(feature-inspection-tests PROPERTIES TIMEOUT 10)
 
     endif()
     add_executable(chart-tests tests/chart_tests.cpp)

@@ -75,6 +75,10 @@ struct MetadataQuery {
     std::optional<ChartRecordKey> spatialRecord{};
 };
 
+[[nodiscard]] std::string_view metadataCategoryName(MetadataCategory category);
+[[nodiscard]] std::string_view metadataMethodName(MetadataMethod method);
+[[nodiscard]] std::size_t spatialMetadataBytes(const SpatialMetadata& metadata);
+
 [[nodiscard]] const FeatureAttribute* chartAttribute(const ChartFeature& feature,
     std::initializer_list<std::string_view> names);
 [[nodiscard]] std::optional<double> chartNumber(const FeatureAttribute* attribute);

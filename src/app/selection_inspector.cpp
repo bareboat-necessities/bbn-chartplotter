@@ -6,16 +6,12 @@
 
 #ifdef BBN_HAS_FEATURE_DATABASE
 #include "charts/dataset_generation.hpp"
-#include "charts/feature_store.hpp"
-#include "charts/supporting_text.hpp"
-#include "scheduler/resource_manager.hpp"
 #endif
 
 #include <algorithm>
 #include <iostream>
 #include <limits>
 #include <sstream>
-#include <streambuf>
 #include <utility>
 
 namespace chart {
@@ -23,12 +19,13 @@ namespace {
 
 constexpr auto highlightId = std::numeric_limits<OverlayId>::max();
 
-std::string known(std::string_view value) {
+std::string known(std::string_view value, std::size_t limit = 240) {
     if (value.empty()) return "unknown";
-    std::string printable(value);
+    std::string printable(value.substr(0, limit));
     for (auto& c : printable) {
         if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = ' ';
     }
+    if (value.size() > limit) printable += "…";
     return printable;
 }
 
@@ -40,31 +37,144 @@ std::string location(GeoPoint point) {
 }
 
 #ifdef BBN_HAS_FEATURE_DATABASE
+std::string featureLabel(const InspectionRecord& record) {
+    const auto& feature = record.feature;
+    auto result = known(feature.type.empty() ? feature.sourceType : feature.type, 80);
+    if (!record.name.empty()) result += " " + known(record.name, 80);
+    return result;
+}
+
 void attributes(std::ostream& out, std::string_view heading, const std::vector<FeatureAttribute>& fields) {
+    if (fields.empty()) return;
     out << heading << '\n';
     for (const auto& field : fields) {
-        out << "  " << known(field.code) << " = " << known(attributeText(field.value)) << '\n';
+        if (out.tellp() >= 6400) return;
+        out << "  " << known(field.code, 80) << " = " << known(attributeText(field.value)) << '\n';
     }
 }
 
-bool hasQuality(const std::vector<FeatureAttribute>& fields) {
-    return std::ranges::any_of(fields, [](const auto& field) {
-        const std::string_view code = field.code;
-        return (code.starts_with("quality") || code.starts_with("horizontalPosition") ||
-                code.starts_with("verticalUncertainty") || code == "QUASOU" || code == "QUAPOS" ||
-                code == "CATZOC" || code == "SOUACC" || code == "POSACC" || code == "TECSOU") &&
-            !std::holds_alternative<std::monostate>(field.value);
-    });
+void printDocuments(std::ostream& out, const std::optional<SupportingTextResult>& documents) {
+    if (!documents || documents->documents.empty()) return;
+    out << "Supporting text documents\n";
+    for (const auto& document : documents->documents) {
+        out << "  " << known(document.sourceAttribute) << " = " << known(document.reference)
+            << " | " << supportingTextStatusName(document.status);
+        if (!document.encoding.empty()) out << " | " << known(document.encoding);
+        out << '\n';
+        if (!document.text.empty()) out << document.text << '\n';
+        if (document.truncated) out << "  [Document text truncated at the configured byte limit]\n";
+    }
+    if (documents->referenceLimit) out << "  [Additional document references omitted at the configured limit]\n";
 }
 
-std::string recordName(const ChartFeature& feature) {
-    if (const auto* name = featureAttribute(feature.attributes, "featureName")) return attributeText(*name);
-    if (const auto* name = featureAttribute(feature.sourceAttributes, "OBJNAM")) return attributeText(*name);
-    return {};
+std::string formatInspection(const InspectionResult& result, bool profile) {
+    std::ostringstream out;
+    if (!result.error.empty()) out << "ENC inspection | " << known(result.error) << '\n';
+    const auto& generation = result.selection.generation->version();
+    if (result.record && result.dataset) {
+        const auto& feature = result.record->feature;
+        const auto& dataset = result.dataset->metadata;
+        out << featureLabel(*result.record) << "\n  Chart = " << known(dataset.cell) << " | Producer = " << known(dataset.producer)
+            << "\n  Source = " << known(generation.source) << " | Member = " << known(generation.member)
+            << "\n  Edition = " << known(dataset.edition) << " | Update = " << known(dataset.update)
+            << "\n  Fingerprint = " << known(generation.fingerprint)
+            << "\n  Source record = " << known(feature.sourceType) << ' ' << known(feature.sourceId)
+            << " | Ordinal = " << result.selection.ordinal
+            << "\n  Conversion = " << known(feature.conversion)
+            << "\n  Position = " << location(result.selection.position) << '\n';
+        if (result.sounding) {
+            out << "  Sounding position = " << location(result.sounding->position) << "\n  Encoded sounding = ";
+            if (result.sounding->encodedDepth) {
+                const auto* units = result.metadata ? result.metadata->value(MetadataCategory::depthUnits) : nullptr;
+                out << *result.sounding->encodedDepth;
+                if (units) out << ' ' << known(attributeText(*units));
+            }
+            else out << "unknown";
+            if (result.soundingUnresolved) out << " (displayed value)";
+            else if (result.sounding->encodedDepth && !result.selection.sounding->encodedDepth) {
+                out << " (depth suppressed in portrayal)";
+            }
+            out << '\n';
+        }
+        if (result.metadata) {
+            out << "Applicable chart metadata\n";
+            for (const auto& field : result.metadata->fields) {
+                if (out.tellp() >= 5100) break;
+                out << "  " << metadataCategoryName(field.category) << " = ";
+                if (const auto* value = field.value()) out << known(attributeText(*value));
+                else out << (field.ambiguous ? "conflicting" : "unresolved");
+                for (const auto& observation : field.observations) {
+                    if (out.tellp() >= 5100) break;
+                    out << " | " << metadataMethodName(observation.method) << ' ' << observation.attribute;
+                    if (!field.value()) out << '=' << known(attributeText(observation.value), 80);
+                    if (observation.record) out << " [" << known(observation.record->sourceId, 80) << ']';
+                }
+                out << '\n';
+            }
+        }
+        printDocuments(out, result.supportingText);
+        attributes(out, "Normalized attributes", feature.attributes);
+        attributes(out, "Source attributes", feature.sourceAttributes);
+        attributes(out, "Dataset attributes", dataset.sourceAttributes);
+    }
+    if (result.page) {
+        out << "Associated ENC records\n";
+        for (const auto& item : result.associations) {
+            const auto& link = item.record.link;
+            out << "  " << known(link.association, 80) << " | Role = " << known(link.role, 80)
+                << " | Source record = " << known(link.targetLayer, 80) << ' ' << known(link.targetId, 80);
+            if (item.cycle) out << " (cycle)";
+            if (item.depthLimited) out << " (depth limit)";
+            if (item.record.resolution == LinkResolution::ambiguous) out << " (ambiguous)";
+            if (item.record.resolution == LinkResolution::missing) out << " (missing)";
+            out << '\n';
+            if (item.record.target) {
+                const auto& feature = item.record.target->feature;
+                out << "  " << featureLabel(*item.record.target) << '\n';
+                printDocuments(out, item.supportingText);
+                attributes(out, "  Normalized attributes", feature.attributes);
+                attributes(out, "  Source attributes", feature.sourceAttributes);
+            }
+        }
+        if (result.next) out << "  More associations are available.\n";
+    }
+    if (result.supportingTextOmitted) out << "  [Additional supporting text omitted at the inspection limit]\n";
+    if (result.status == InspectionStatus::partial) out << "  Inspection data is incomplete.\n";
+    if (profile) {
+        out << "  Inspection queue_ms=" << std::chrono::duration<double, std::milli>(result.queuedFor).count()
+            << " work_ms=" << std::chrono::duration<double, std::milli>(result.workTime).count()
+            << " managed_bytes=" << result.reservation.bytes() << '\n';
+    }
+    return std::move(out).str();
+}
+
+std::string_view clippedDetails(std::string_view input, std::size_t limit) {
+    auto count = std::min(limit, input.size());
+    while (count && count < input.size() && (static_cast<unsigned char>(input[count]) & 0xc0) == 0x80) --count;
+    return input.substr(0, count);
 }
 #endif
 
 } // namespace
+
+SelectionInspector::SelectionInspector(double tolerance, std::shared_ptr<ResourceManager> resources,
+                                       WorkerPool* workers, std::function<void()> wake, bool profile)
+    : tolerance_(tolerance) {
+#ifdef BBN_HAS_FEATURE_DATABASE
+    resources_ = std::move(resources);
+    if (workers) {
+        inspection_ = std::make_unique<FeatureInspector>(*workers, resources_, std::move(wake),
+            [](const InspectionResult& result) {
+                if (!result.presentation.empty()) std::cout << result.presentation << std::flush;
+            }, [profile](const InspectionResult& result) { return formatInspection(result, profile); });
+    }
+#else
+    static_cast<void>(resources);
+    static_cast<void>(workers);
+    static_cast<void>(wake);
+    static_cast<void>(profile);
+#endif
+}
 
 void SelectionInspector::select(Renderer& renderer, Point logical, bool terrainProbe) {
     auto selected = renderer.pick(logical, tolerance_);
@@ -102,109 +212,146 @@ bool SelectionInspector::track(Renderer& renderer, Point logical) {
 
 void SelectionInspector::inspect(Renderer& renderer) { describe(renderer); }
 
+void SelectionInspector::next(Renderer& renderer, bool full) {
+    if (terrainSelected_ || !count()) return;
+    index_ = (index_ + 1) % count();
+    describe(renderer, full);
+}
+
 void SelectionInspector::clear(Renderer& renderer) {
+    cancelInspection();
     selection_ = {};
     previousPosition_.reset();
     index_ = 0;
     label_.clear();
-    std::string{}.swap(details_);
-    detailsCharge_ = {};
     renderer.applyOverlayBatch({{}, {highlightId}});
-}
-
-void SelectionInspector::next(Renderer& renderer, bool full) {
-    const auto count = selection_.overlays.size() + selection_.chartFeatures.size();
-    if (terrainSelected_ || !count) return;
-    index_ = (index_ + 1) % count;
-    describe(renderer, full);
 }
 
 void SelectionInspector::toggleTerrain(Renderer& renderer) {
     terrain_ = !terrain_;
-    selection_ = {};
-    previousPosition_.reset();
+    clear(renderer);
     label_ = terrain_ ? "Terrain picking" : "Chart-plane picking";
-    renderer.applyOverlayBatch({{}, {highlightId}});
 }
 
 void SelectionInspector::highlight(Renderer& renderer, OverlayGeometry geometry, OverlayDepth placement) {
     const auto admission = renderer.applyOverlayBatch({{{highlightId, std::move(geometry),
-        {color(216, 29, 143), color(216, 29, 143, 38), 3, 15},
+        {color(216, 29, 143), 0, 3, 15},
         {.pickable = false, .zOrder = 50, .depth = placement}}}, {}});
     if (std::ranges::find(admission.rejected, highlightId) != admission.rejected.end()) {
         label_ += " | Highlight unavailable under memory pressure";
-        std::cout << "Highlight unavailable under memory pressure" << std::endl;
     }
 }
 
-void SelectionInspector::describe(Renderer& renderer, bool full) {
-    constexpr std::size_t detailLimit = 128 * 1024;
-    renderer.applyOverlayBatch({{}, {highlightId}});
-    label_.clear();
+void SelectionInspector::cancelInspection() {
     std::string{}.swap(details_);
-    detailsCharge_ = {};
-    if (full && resources_) {
-        auto charge = resources_->tryReserve(ResourceKind::overlayGeometry, detailLimit, Priority::visibleChart);
-        if (!charge) {
-            label_ = "ENC inspection deferred by memory budget";
-            std::cout << label_ << std::endl;
-            return;
-        }
+#ifdef BBN_HAS_FEATURE_DATABASE
+    if (inspection_) inspection_->cancel();
+    requested_ = 0;
+    selectedRecord_.reset();
+    associationPage_.reset();
+    featureLabel_.clear();
+    detailsCharge_.reset();
+#endif
+}
+
+bool SelectionInspector::hasMoreAssociations() const {
+#ifdef BBN_HAS_FEATURE_DATABASE
+    return associationPage_ && associationPage_->next.has_value();
+#else
+    return false;
+#endif
+}
+
+bool SelectionInspector::moreAssociations() {
+#ifdef BBN_HAS_FEATURE_DATABASE
+    if (hasMoreAssociations() && inspection_->page(*associationPage_, *associationPage_->next)) {
+        label_ = featureLabel_ + " | Loading associations…";
+        return true;
+    }
+#endif
+    return false;
+}
+
+void SelectionInspector::refreshDetails() {
+#ifdef BBN_HAS_FEATURE_DATABASE
+    const auto primary = selectedRecord_ ? std::string_view(selectedRecord_->presentation) : std::string_view{};
+    const auto linked = associationPage_ ? std::string_view(associationPage_->presentation) : std::string_view{};
+    const auto size = primary.size() + linked.size();
+    std::string{}.swap(details_);
+    detailsCharge_.reset();
+    if (size == 0) return;
+    const auto bytes = std::min(size, inspectionTextLimit);
+    if (resources_) {
+        auto charge = resources_->tryReserve(ResourceKind::overlayGeometry, bytes + 1, Priority::visibleChart);
+        if (!charge) return;
         detailsCharge_ = std::move(*charge);
     }
-    if (full) details_.reserve(detailLimit);
-    struct BoundedBuffer : std::streambuf {
-        std::string& text;
-        const std::size_t limit;
-        bool truncated{};
-        BoundedBuffer(std::string& text, std::size_t limit) : text(text), limit(limit) {}
-        std::streamsize xsputn(const char* data, std::streamsize count) override {
-            const auto available = std::min<std::size_t>(static_cast<std::size_t>(count), limit - text.size());
-            text.append(data, available);
-            truncated |= available != static_cast<std::size_t>(count);
-            return count;
+    details_.reserve(bytes);
+    details_.append(clippedDetails(primary, bytes));
+    details_.append(clippedDetails(linked, bytes - details_.size()));
+#endif
+}
+
+bool SelectionInspector::update(Renderer& renderer) {
+#ifdef BBN_HAS_FEATURE_DATABASE
+    if (!inspection_) return false;
+    auto result = inspection_->take();
+    if (!result || result->request != requested_) return false;
+    if (result->page) {
+        associationPage_ = std::move(result);
+        if (associationPage_->status == InspectionStatus::deferred) {
+            label_ = featureLabel_ + " | Associations deferred";
+        } else if (!associationPage_->error.empty()) {
+            label_ = featureLabel_ + " | Associations unavailable";
+        } else {
+            label_ = featureLabel_;
+            if (associationPage_->status == InspectionStatus::partial) label_ += " | Associations incomplete";
+            if (associationPage_->next) label_ += " | More associations (A)";
         }
-        int overflow(int c) override {
-            if (c != traits_type::eof()) {
-                const char value = static_cast<char>(c);
-                xsputn(&value, 1);
-            }
-            return traits_type::not_eof(c);
-        }
-    } buffer(details_, full ? detailLimit - 80 : 0);
-    std::ostream output(&buffer);
-    struct Publish {
-        std::string& text;
-        bool full;
-        bool& truncated;
-        ~Publish() {
-            if (!full) return;
-            if (truncated) {
-                if (!text.empty()) {
-                    auto start = text.size() - 1;
-                    while (start && (static_cast<unsigned char>(text[start]) & 0xc0) == 0x80) --start;
-                    const auto lead = static_cast<unsigned char>(text[start]);
-                    const std::size_t length = lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
-                    if (text.size() - start < length) text.resize(start);
-                }
-                text += "\n[Inspection text limit reached; query the source record for more.]\n";
-            }
-            std::cout << text << std::flush;
-        }
-    } publish{details_, full, buffer.truncated};
+        refreshDetails();
+        return true;
+    }
+    if (result->record) {
+        featureLabel_ = featureLabel(*result->record) + selectionPosition_;
+        if (result->status == InspectionStatus::partial) featureLabel_ += " | Inspection incomplete";
+        label_ = featureLabel_;
+        if (!result->highlightPaths.empty()) highlight(renderer, OverlayPaths{result->highlightPaths});
+        if (result->sounding && !result->soundingUnresolved) highlight(renderer, OverlayPoint{result->sounding->position});
+    } else if (result->status == InspectionStatus::cancelled) {
+        label_ = "ENC inspection cancelled";
+    } else {
+        label_ = result->error.empty() ? "Displayed ENC record incomplete" : known(result->error);
+    }
+    if (result->selection.preview) return true;
+    selectedRecord_ = std::move(result);
+    refreshDetails();
+    if (selectedRecord_->next && inspection_->page(*selectedRecord_, *selectedRecord_->next)) {
+        label_ += " | Loading associations…";
+    }
+    return true;
+#else
+    static_cast<void>(renderer);
+    return false;
+#endif
+}
+
+void SelectionInspector::describe(Renderer& renderer, bool full) {
+#ifndef BBN_HAS_FEATURE_DATABASE
+    static_cast<void>(full);
+#endif
+    cancelInspection();
+    renderer.applyOverlayBatch({{}, {highlightId}});
+    label_.clear();
     if (!selection_.chartPlane) return;
     if (terrainSelected_) {
         if (!selection_.terrain) {
             label_ = "Terrain surface unavailable at cursor";
-            output << label_ << std::endl;
             return;
         }
         const auto& hit = *selection_.terrain;
         label_ = "Terrain surface " + location(hit.geo);
-        output << label_ << "\n  Supplemental elevation = ";
-        if (hit.physicalElevationMetres) output << *hit.physicalElevationMetres << " m (positive up)";
-        else output << "unknown";
-        output << "\n  Vertical datum = " << known(hit.verticalDatum) << std::endl;
+        if (hit.physicalElevationMetres) label_ += " | " + std::to_string(*hit.physicalElevationMetres) + " m";
+        label_ += " | Datum " + known(hit.verticalDatum);
         highlight(renderer, OverlayPoint{hit.geo}, OverlayDepth::terrain);
         return;
     }
@@ -213,7 +360,6 @@ void SelectionInspector::describe(Renderer& renderer, bool full) {
         label_ = "Chart plane " + location(*selection_.chartPlane);
         if (selection_.rasterCoversChart) label_ += " | NOAA raster covering ENC objects";
         if (selection_.truncated) label_ += " | ENC pick incomplete";
-        output << label_ << std::endl;
         return;
     }
     const auto position = " (" + std::to_string(index_ + 1) + '/' + std::to_string(count) +
@@ -221,105 +367,22 @@ void SelectionInspector::describe(Renderer& renderer, bool full) {
     if (index_ < selection_.overlays.size()) {
         const auto& hit = selection_.overlays[index_];
         label_ = "Overlay " + std::to_string(hit.id) + position;
-        output << label_ << std::endl;
         return;
     }
-#ifdef BBN_HAS_FEATURE_DATABASE
     const auto& hit = selection_.chartFeatures[index_ - selection_.overlays.size()];
-    const auto& version = hit.generation->version();
-    try {
-        const FeatureStore store(hit.generation->featureDatabase(), FeatureStore::Mode::readOnly,
-            {.pageCacheKiB = 256, .resources = resources_});
-        auto feature = store.recordAtOrdinal(version, hit.ordinal);
-        const auto metadata = store.metadata(version);
-        if (!feature || !metadata) {
-            label_ = "Displayed ENC record unavailable";
-            output << label_ << std::endl;
-            return;
-        }
-        const auto& chart = metadata->metadata;
-        const auto name = recordName(*feature);
-        label_ = known(feature->type.empty() ? feature->sourceType : feature->type);
-        if (!name.empty()) label_ += " " + known(name);
-        label_ += position;
-        if (!full) return;
-        output << label_ << "\n  Chart = " << known(chart.cell) << " | Producer = " << known(chart.producer)
-                  << "\n  Edition = " << known(chart.edition) << " | Update = " << known(chart.update)
-                  << "\n  Depth datum = " << known(chart.depthDatum) << " | Units = " << known(chart.depthUnits)
-                  << "\n  Elevation datum = " << known(chart.elevationDatum) << " | Units = " << known(chart.elevationUnits)
-                  << '\n';
-        if (hit.sounding) {
-            const auto& sounding = *hit.sounding;
-            output << "  Sounding position = " << location(sounding.position) << "\n  Encoded sounding = ";
-            if (sounding.encodedDepth) output << *sounding.encodedDepth << ' ' << known(chart.depthUnits);
-            else output << "unknown";
-            output << '\n';
-        }
-        if (!hasQuality(feature->attributes) && !hasQuality(feature->sourceAttributes)) {
-            output << "  Feature quality = unknown from direct attributes. See associated records.\n";
-        }
-        std::size_t remainingBytes = 64 * 1024;
-        std::size_t remainingDocuments = 8;
-        const auto supportingText = [&](const ChartFeature& record) {
-            if (!hasSupportingTextReferences(record) || buffer.truncated) return;
-            if (!remainingBytes || !remainingDocuments) {
-                output << "  [Additional supporting text omitted at the inspection limit]\n";
-                return;
-            }
-            const auto documents = readSupportingText(*hit.generation, chart, record,
-                {.maxBytes = remainingBytes, .maxDocuments = remainingDocuments, .resources = resources_});
-            if (!documents.documents.empty()) output << "Supporting text documents\n";
-            remainingDocuments -= std::min(remainingDocuments, documents.documents.size());
-            for (const auto& document : documents.documents) {
-                output << "  " << known(document.sourceAttribute) << " = " << known(document.reference)
-                       << " | " << supportingTextStatusName(document.status);
-                if (!document.encoding.empty()) output << " | " << known(document.encoding);
-                output << '\n';
-                if (!document.text.empty()) output << document.text << '\n';
-                remainingBytes -= std::min(remainingBytes, document.text.size());
-                if (document.truncated) output << "  [Document text truncated at the configured byte limit]\n";
-            }
-            if (documents.referenceLimit) output << "  [Additional document references omitted at the configured limit]\n";
-        };
-        supportingText(*feature);
-        output << "Source provenance\n  Source = " << known(version.source) << " | Member = " << known(version.member)
-               << "\n  Fingerprint = " << known(version.fingerprint)
-               << "\n  Horizontal CRS = " << known(chart.horizontalCrs)
-               << "\n  Source record = " << known(feature->sourceType) << ' ' << known(feature->sourceId)
-               << "\n  Conversion = " << known(feature->conversion) << '\n';
-        attributes(output, "Normalized attributes", feature->attributes);
-        attributes(output, "Source attributes", feature->sourceAttributes);
-        attributes(output, "Dataset attributes", chart.sourceAttributes);
-        output << "Associated records\n";
-        const auto links = store.resolveLinks(version, hit.ordinal);
-        if (links) {
-            for (const auto& link : *links) {
-                const auto& association = link.link;
-                output << "  " << known(association.association) << " | Role = " << known(association.role)
-                          << " | Source record = " << known(association.targetLayer) << ' ' << known(association.targetId);
-                if (link.resolution == LinkResolution::ambiguous) output << " (ambiguous)";
-                if (link.resolution == LinkResolution::missing) output << " (missing)";
-                output << '\n';
-                if (!link.target) continue;
-                if (const auto target = store.record(version, *link.target)) {
-                    output << "  " << known(target->type.empty() ? target->sourceType : target->type) << '\n';
-                    supportingText(*target);
-                    attributes(output, "  Normalized attributes", target->attributes);
-                    attributes(output, "  Source attributes", target->sourceAttributes);
-                }
-            }
-        } else {
-            output << "  Associated records unavailable\n";
-        }
-        output << std::flush;
-        if (hit.sounding) highlight(renderer, OverlayPoint{hit.sounding->position});
-        else if (!feature->geometry.empty()) highlight(renderer, OverlayHighlight{std::move(feature->geometry)});
-    } catch (const ResourcePressure&) {
-        label_ = "ENC inspection deferred by memory budget";
-        output << label_ << std::endl;
-    } catch (const std::exception& error) {
-        label_ = "ENC inspection failed";
-        std::clog << label_ << " | " << known(error.what()) << '\n';
+    label_ = "ENC selected" + position;
+#ifdef BBN_HAS_FEATURE_DATABASE
+    if (inspection_) {
+        if (full) label_ += " | Inspecting…";
+        selectionPosition_ = position;
+    }
+#endif
+    highlight(renderer, OverlayPoint{hit.position});
+#ifdef BBN_HAS_FEATURE_DATABASE
+    if (inspection_) {
+        std::optional<InspectionSounding> sounding;
+        if (hit.sounding) sounding = InspectionSounding{hit.sounding->position, hit.sounding->encodedDepth, {}};
+        requested_ = inspection_->select({hit.generation, hit.ordinal, hit.position, std::move(sounding), {}, !full});
     }
 #endif
 }

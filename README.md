@@ -56,7 +56,11 @@ To install the plotter and `chart-pdf` locally, run `cmake --install build --pre
 | `F11` | Toggle fullscreen |
 | `Esc` | Exit |
 
-Object inspection prints the selected ENC record, source edition and update, attributes, and associated records to the terminal. Soundings select the individual plotted observation. `--pick-tolerance` sets the tolerance in logical pixels. Terrain picking reports the supplemental elevation and its datum where relief is present. For analysis independent of the chart view, use `chart-query`.
+Click or tap a displayed ENC object to highlight it immediately. Tab or another tap cycles overlapping objects, and Delete clears the selection. The viewer retrieves the exact displayed record on the shared worker pool and reports its edition, update, attributes, and metadata at the selection position. A sounding reports the stored point and original depth when its plotted anchor identifies one record coordinate, including when portrayal suppresses the depth. The viewer loads the first association page after initial inspection. Press A or tap More at the end of the touch details panel to advance. Supporting documents are read from the selected immutable generation on the worker, within each page's 8-document and 64 KiB limits. Center-cursor tracking requests only the feature label until you ask for details. Terrain picking reports the physical elevation and datum where the relief mesh supplies them. `--pick-tolerance` sets the tolerance in logical pixels. Use `chart-query` for analysis independent of the chart view.
+
+`FeatureInspector` exposes the generation lease, selected source ordinal, individual observation, spatial metadata provenance, and paged association results. Its worker serializes reads through one reusable SQLite connection and retains one pending request and one published result. Association pages carry up to 16 links and support lazy expansion to a bounded path depth with cycle detection. The SDL viewer shows a marker when the source outline exceeds 384 vertices. Coincident soundings whose rounded plot anchors and depths are indistinguishable retain their plotted depth and report an unresolved coordinate identity.
+
+Use `chartplotter --profile` to report worker queue and processing time for real selections. The optional `build/feature-inspection-tests --benchmark` measures end-to-end latency, event-thread submission time, managed memory, and process peak RSS on a compact offline fixture.
 
 ### Center-crosshair touch controls
 

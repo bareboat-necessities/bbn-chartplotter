@@ -537,9 +537,9 @@ public:
              SELECT d.id, d.fingerprint, d.standard, d.cell, d.edition, d.update_number, d.producer,
                  d.horizontal_crs, d.depth_units, d.elevation_units, d.depth_datum, d.elevation_datum,
                  d.compilation_scale, d.usage_band,
-        )sql") + (supportsModel ? "m.record_count, m.source_attributes FROM dataset d "
+        )sql") + (supportsModel ? "m.record_count, m.source_attributes, length(m.source_attributes) FROM dataset d "
                                     "LEFT JOIN dataset_model m ON m.dataset_id = d.id"
-                                  : "NULL, NULL FROM dataset d") +
+                                  : "NULL, NULL, NULL FROM dataset d") +
              (fingerprint ? "" : " JOIN visible_dataset v ON v.id = d.id") +
              " WHERE d.source = ?1 AND d.member = ?2 AND (?3 IS NULL OR d.fingerprint = ?3)"),
           source_(source), member_(member) {
@@ -557,13 +557,14 @@ public:
         if (count < 0 || static_cast<std::uint64_t>(count) > std::numeric_limits<std::size_t>::max()) invalidModel();
         return static_cast<std::size_t>(count);
     }
-    DatasetMetadata metadata() const {
+    std::size_t sourceAttributeBytes() const { return static_cast<std::size_t>(row_.integer(16)); }
+    DatasetMetadata metadata(bool includeSourceAttributes = true) const {
         const auto standard = row_.text(2);
         if (standard != "S-57" && standard != "S-101") invalidModel();
         DatasetMetadata metadata{standard == "S-101" ? EncStandard::s101 : EncStandard::s57,
             row_.text(3), row_.text(4), row_.text(5), row_.text(6), row_.text(7), row_.text(8), row_.text(9),
             row_.text(10), row_.text(11), asUnsigned(12), asUnsigned(13), {}};
-        if (!row_.null(15)) {
+        if (includeSourceAttributes && !row_.null(15)) {
             const auto payload = row_.blob(15);
             ModelReader reader(payload);
             metadata.sourceAttributes = reader.attributes();
@@ -571,8 +572,8 @@ public:
         }
         return metadata;
     }
-    StoredDatasetMetadata summary() const {
-        return {{std::string(source_), std::string(member_), row_.text(1)}, metadata(), recordCount()};
+    StoredDatasetMetadata summary(bool includeSourceAttributes = true) const {
+        return {{std::string(source_), std::string(member_), row_.text(1)}, metadata(includeSourceAttributes), recordCount()};
     }
 
 private:
@@ -601,7 +602,7 @@ ChartFeature readRecord(const Statement& row) {
     record.sourceType = row.text(3);
     record.type = row.text(4);
     record.conversion = row.text(5);
-    decode(record, row.blob(6));
+    if (!row.null(6)) decode(record, row.blob(6));
     record.geometry = row.blob(7);
     return record;
 }
@@ -1317,6 +1318,118 @@ std::optional<std::vector<ResolvedFeatureLink>> FeatureStore::resolveLinks(const
     const auto count = snapshot.recordCount();
     if (!count || ordinal >= *count) return std::nullopt;
     return RecordLookup(db, snapshot.id()).resolveLinks(static_cast<sqlite3_int64>(ordinal));
+}
+
+std::optional<StoredInspection> FeatureStore::inspect(const DatasetVersionRef& version,
+    std::size_t ordinal, std::optional<std::size_t> firstLink, std::size_t byteBudget, std::stop_token stop,
+    InspectionLinkFilter filter, bool includeGeometry) const {
+    checkStop(stop);
+    const std::lock_guard lock(impl_->mutex);
+    auto* db = impl_->database.get();
+    struct EndRead {
+        sqlite3* db;
+        ~EndRead() { sqlite3_progress_handler(db, 0, nullptr, nullptr); }
+    } endRead{db};
+    sqlite3_progress_handler(db, 256, [](void* data) {
+        return static_cast<int>(static_cast<const std::stop_token*>(data)->stop_requested());
+    }, &stop);
+    const DatasetSnapshot snapshot(db, impl_->supportsModel(), version.source, version.member, version.fingerprint);
+    const auto count = snapshot.recordCount();
+    if (!count || ordinal >= *count) return std::nullopt;
+
+    StoredInspection result;
+    const auto admit = [&](std::size_t bytes, std::size_t factor = 1) {
+        if (bytes > (byteBudget - result.bytesUsed) / factor) {
+            result.limited = true;
+            return false;
+        }
+        result.bytesUsed += bytes * factor;
+        return true;
+    };
+    // Check SQLite lengths before copying an optional payload out of its
+    // row. Include headroom for decoded attributes and GDAL/overlay geometry.
+    const Statement size(db, R"sql(
+        SELECT length(r.payload), coalesce(length(f.geometry), length(r.geometry), 0),
+            length(CAST(r.source_id AS BLOB)) + length(CAST(r.source_type AS BLOB)) +
+            length(CAST(r.type AS BLOB)) + length(CAST(r.conversion AS BLOB))
+        FROM dataset_record r LEFT JOIN feature f ON f.id = r.feature_id
+        WHERE r.dataset_id = ?1 AND r.ordinal = ?2
+    )sql");
+    const Statement record(db, R"sql(
+        SELECT r.ordinal, r.record_kind, r.source_id, r.source_type, r.type, r.conversion,
+            CASE WHEN ?3 THEN r.payload END, CASE WHEN ?4 THEN coalesce(f.geometry, r.geometry) END
+        FROM dataset_record r LEFT JOIN feature f ON f.id = r.feature_id
+        WHERE r.dataset_id = ?1 AND r.ordinal = ?2
+    )sql");
+    const auto read = [&](sqlite3_int64 identity, bool includeGeometry) -> std::optional<InspectionRecord> {
+        checkStop(stop);
+        size.bind(1, snapshot.id());
+        size.bind(2, identity);
+        if (!size.row()) invalidModel();
+        const auto payloadBytes = static_cast<std::size_t>(size.integer(0));
+        const auto geometryBytes = static_cast<std::size_t>(size.integer(1));
+        const auto headerBytes = static_cast<std::size_t>(size.integer(2));
+        size.reset();
+        if (!admit(sizeof(InspectionRecord) + 128) || !admit(headerBytes, 2)) return std::nullopt;
+        const bool attributes = admit(payloadBytes, 16);
+        const bool geometry = includeGeometry && admit(geometryBytes, 12);
+        record.bind(1, snapshot.id());
+        record.bind(2, identity);
+        record.bind(3, static_cast<sqlite3_int64>(attributes));
+        record.bind(4, static_cast<sqlite3_int64>(geometry));
+        if (!record.row()) invalidModel();
+        auto feature = readRecord(record);
+        record.reset();
+        auto name = nameOf(feature);
+        return InspectionRecord{std::move(feature), std::move(name), !attributes,
+                                includeGeometry && !geometry && geometryBytes > 0};
+    };
+
+    if (!firstLink) {
+        result.record = read(static_cast<sqlite3_int64>(ordinal), includeGeometry);
+        result.datasetAttributesOmitted = !admit(snapshot.sourceAttributeBytes(), 16);
+        result.dataset = snapshot.summary(!result.datasetAttributesOmitted);
+        return result;
+    }
+
+    result.dataset = snapshot.summary(false);
+    constexpr std::size_t pageSize = 16;
+    if (*firstLink > static_cast<std::size_t>(std::numeric_limits<sqlite3_int64>::max())) return result;
+    const RecordLookup lookup(db, snapshot.id());
+    const Statement links(db, R"sql(
+        SELECT record_ordinal, ordinal, target_kind, target_layer, target_id, association, role,
+            length(CAST(target_layer AS BLOB)) + length(CAST(target_id AS BLOB)) +
+            length(CAST(association AS BLOB)) + length(CAST(role AS BLOB))
+        FROM dataset_link WHERE dataset_id = ?1 AND record_ordinal = ?2 AND ordinal >= ?3
+            AND (?5 = 0 OR target_kind IN (1, 2) OR target_layer IN ('M_SREL', 'QualityOfSurvey'))
+        ORDER BY ordinal LIMIT ?4
+    )sql");
+    links.bind(1, snapshot.id());
+    links.bind(2, static_cast<sqlite3_int64>(ordinal));
+    links.bind(3, static_cast<sqlite3_int64>(*firstLink));
+    links.bind(4, static_cast<sqlite3_int64>(pageSize + 1));
+    const bool metadata = filter == InspectionLinkFilter::metadata;
+    links.bind(5, static_cast<sqlite3_int64>(metadata));
+    std::size_t examined{};
+    while (links.row()) {
+        checkStop(stop);
+        if (links.integer(1) < 0) invalidModel();
+        if (examined++ == pageSize) {
+            result.nextLink = static_cast<std::size_t>(links.integer(1));
+            break;
+        }
+        if (!admit(sizeof(InspectionLink) * 2 + sizeof(std::size_t) * 12) ||
+            !admit(static_cast<std::size_t>(links.integer(7)), 2)) continue;
+        auto link = readLink(links);
+        const auto target = lookup.locate(link.kind, link.targetId, link.targetLayer);
+        InspectionLink item{std::move(link), target.resolution, {}, {}};
+        if (target.resolution == LinkResolution::resolved) {
+            item.targetOrdinal = static_cast<std::size_t>(target.ordinal);
+            item.target = read(target.ordinal, metadata && item.link.kind == RecordKind::spatial);
+        }
+        result.links.push_back(std::move(item));
+    }
+    return result;
 }
 
 std::optional<ChartDataset> FeatureStore::subset(const DatasetVersionRef& version, FeatureQueryExtent extent,
