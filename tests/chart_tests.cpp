@@ -160,6 +160,48 @@ void testOrientation() {
     }
 }
 
+void testReliefDisabled() {
+    const chart::Point viewport{1000, 600};
+    const chart::Point anchor{720, 190};
+    const chart::Point destination{360, 410};
+    chart::Navigation navigation;
+    navigation.restore({{0, 0}, 10, 25, 75}, viewport);
+    expect(chart::usesRelief(navigation.view()), "Default navigation disabled relief");
+
+    navigation.setReliefEnabled(false);
+    expect(close(navigation.view().tilt, chart::reliefTiltThreshold) && !chart::usesRelief(navigation.view()),
+           "Disabling relief did not clamp the existing steep view");
+    const auto before = navigation.worldAt(anchor);
+    navigation.transform(0.5, anchor, destination, 15, 100);
+    const auto after = navigation.worldAt(destination);
+    expect(close(before.x, after.x) && close(before.y, after.y) &&
+           close(navigation.view().rotation, 40) && close(navigation.view().metersPerPixel, 5),
+           "The relief limit interrupted anchored pan, zoom or rotation");
+    expect(close(navigation.view().tilt, chart::reliefTiltThreshold) && !chart::usesRelief(navigation.view()),
+           "A combined touch gesture bypassed the relief limit");
+
+    navigation.orient(0, -25, anchor);
+    expect(close(navigation.view().tilt, 35), "Disabling relief also disabled ordinary chart tilt");
+    navigation.orient(0, 100, anchor);
+    expect(close(navigation.view().tilt, chart::reliefTiltThreshold),
+           "Keyboard or drag orientation bypassed the relief limit");
+    navigation.fit({-4000, -2000, 4000, 2000}, viewport, 0.88, -30, 80);
+    expect(close(navigation.view().tilt, chart::reliefTiltThreshold) &&
+           close(navigation.view().rotation, -30), "Initial or home fit bypassed the relief limit");
+    navigation.restore({{0, 0}, 10, 90, 80}, viewport);
+    navigation.setViewport({640, 480});
+    expect(close(navigation.view().tilt, chart::reliefTiltThreshold) && !chart::usesRelief(navigation.view()),
+           "Restoring a session or resizing bypassed the relief limit");
+    navigation.orient(-90, -80, anchor);
+    expect(close(navigation.view().tilt, 0) && close(navigation.view().rotation, 0),
+           "Resetting the camera did not preserve level north-up mode");
+
+    navigation.setReliefEnabled(true);
+    navigation.orient(0, 100, anchor);
+    expect(close(navigation.view().tilt, chart::maximumViewTilt) && chart::usesRelief(navigation.view()),
+           "Re-enabling relief did not restore the usual maximum tilt");
+}
+
 void testNoaaArea(const fs::path& root) {
     const auto wrapped = chart::parseNoaaArea("170,51,-170,55");
     expect(wrapped.west == 170 && wrapped.east == -170, "Area parsing lost the dateline");
@@ -1107,6 +1149,7 @@ int main(int argc, char** argv) {
     try {
         testChartDisplay();
         testNavigation();
+        testReliefDisabled();
         testOrientation();
         testNoaaRasterPadding();
         testPaletteTokens();

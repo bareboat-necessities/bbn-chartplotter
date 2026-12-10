@@ -117,6 +117,7 @@ constexpr FieldAlias additionalAliases[]{
     {"DATSTA", "fixedDateRange.dateStart"}, {"DATEND", "fixedDateRange.dateEnd"},
     {"PERSTA", "periodicDateRange.dateStart"}, {"PEREND", "periodicDateRange.dateEnd"},
     {"INFORM", "information.text"}, {"TXTDSC", "information.fileReference"},
+    {"NINFOM", "information.text[1]"}, {"NTXTDS", "information.fileReference[1]"},
     {"HORCLR", "horizontalClearanceFixed.horizontalClearanceValue"},
     {"VERCLR", "verticalClearanceFixed.verticalClearanceValue"},
     {"VERCOP", "verticalClearanceOpen.verticalClearanceValue"},

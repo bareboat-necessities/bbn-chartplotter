@@ -5,6 +5,7 @@
 #include "charts/chart_plan.hpp"
 #include "charts/charts.hpp"
 #include "charts/inventory_store.hpp"
+#include "charts/supporting_text.hpp"
 #include "enc/catalogue_mark_spool.hpp"
 #include "enc/coverage_spool.hpp"
 #include "enc/enc.hpp"
@@ -473,6 +474,37 @@ void testGeometryScale() {
     sources.portrayal.safety_contour.reset();
     ++sources.portrayalRevision;
     require(!hasSafetyContour(loadPortrayal()), "Switching back should reuse the original contour portrayal");
+
+    // A TXT-only local edit must produce a new complete source generation.
+    // An inspector retaining the previous chart continues to see its notes.
+    const ScratchDirectory notes("enc-text-generation");
+    const auto textCell = notes.path / "CELL.000";
+    const auto textPath = notes.path / "NOTICE.TXT";
+    std::filesystem::copy_file(cell.path, textCell);
+    { std::ofstream output(textPath); output << "Original chart notice\n"; }
+    chart::ChartSources textSources;
+    textSources.localInputs = {textCell};
+    textSources.cacheDirectory = notes.path / "cache";
+    textSources.offline = true;
+    chart::ChartLoader textLoader(workers);
+    const auto textChart = [&] {
+        std::optional<chart::Chart> loaded;
+        textLoader.stream(textSources, [&](chart::Chart value) { loaded = std::move(value); }, {}, {});
+        require(loaded && loaded->generation, "Cannot stage the loose TXT source generation");
+        return std::move(*loaded);
+    };
+    const auto oldText = textChart();
+    { std::ofstream output(textPath); output << "Replacement chart notice\n"; }
+    const auto newText = textChart();
+    std::filesystem::remove(textPath);
+    chart::ChartFeature reference;
+    reference.sourceAttributes.push_back({"TXTDSC", std::string("NOTICE.TXT")});
+    const auto previousNotes = chart::readSupportingText(*oldText.generation, model.metadata, reference);
+    const auto currentNotes = chart::readSupportingText(*newText.generation, model.metadata, reference);
+    require(oldText.encSource.fingerprint != newText.encSource.fingerprint &&
+            previousNotes.documents[0].text == "Original chart notice\n" &&
+            currentNotes.documents[0].text == "Replacement chart notice\n",
+            "Loose TXT refresh mixed generation contents or failed after deleting the original");
 }
 
 constexpr std::size_t MiB = 1024 * 1024;
