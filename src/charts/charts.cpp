@@ -141,7 +141,7 @@ bool memoryLimited(const std::exception_ptr& error) {
     if (!error) return false;
     try {
         std::rethrow_exception(error);
-    } catch (const ChartMemoryLimit&) {
+    } catch (const ResourcePressure&) {
         return true;
     } catch (...) {
         return false;
@@ -373,9 +373,9 @@ std::optional<Chart> cachedChart(const fs::path& file, const ResourceManager* re
         }();
         markCacheEntryUsed(file);
         return chart;
-    } catch (const ResourcePressure& error) {
+    } catch (const ResourcePressure&) {
         checkStop(stop);
-        throw ChartMemoryLimit(error.what());
+        throw;
     } catch (const std::exception& error) {
         checkStop(stop);
         std::osyncstream(std::cerr) << file << ": " << error.what() << "\nRebuilding chart cache\n";
@@ -616,6 +616,11 @@ PortrayalSettings settingsFor(const NativePortrayalOptions& options, const fs::p
     return settings;
 }
 
+std::string updateExtension(unsigned number) {
+    auto text = std::to_string(number);
+    return "." + std::string(3 - text.size(), '0') + text;
+}
+
 class ChartCompiler {
 public:
     ChartCompiler(const ChartSources& sources, std::stop_token stop)
@@ -671,13 +676,25 @@ public:
     const fs::path& featureDatabase() const { return featureDatabase_; }
     InventoryStore& inventory() const { return inventory_; }
 
-    ResourceReservation reservePreparation(const fs::path& source, std::stop_token stop) const {
+    ResourceReservation reservePreparation(const fs::path& source, const std::vector<unsigned>& updates,
+                                           std::stop_token stop) const {
         if (!resources_) return {};
         constexpr std::size_t base = 4 * 1024 * 1024;
-        VSIStatBufL info{};
-        const auto sourceBytes = VSIStatL(source.c_str(), &info) == 0 && info.st_size > 0
-            ? static_cast<std::uint64_t>(info.st_size) : 0;
-        const auto estimate = base + static_cast<std::size_t>(std::min<std::uint64_t>(sourceBytes, 512ULL << 20) * 6);
+        constexpr std::uint64_t maximumSourceBytes = 512ULL << 20;
+        std::uint64_t sourceBytes = 0;
+        const auto accountSource = [&](const fs::path& input) {
+            VSIStatBufL info{};
+            if (VSIStatL(input.c_str(), &info) == 0 && info.st_size > 0) {
+                sourceBytes += std::min(maximumSourceBytes - sourceBytes, static_cast<std::uint64_t>(info.st_size));
+            }
+        };
+        accountSource(source);
+        for (const auto update : updates) {
+            checkStop(stop);
+            auto input = source;
+            accountSource(input.replace_extension(updateExtension(update)));
+        }
+        const auto estimate = base + static_cast<std::size_t>(sourceBytes * 6);
         auto work = resources_->reserve(ResourceKind::preparation, estimate, stop,
                                         currentJobPriority(), std::chrono::milliseconds(350));
         checkStop(stop);
@@ -953,11 +970,6 @@ ChartDataset readGenerationDataset(const fs::path& base, const std::vector<unsig
     return dataset;
 }
 
-std::string updateExtension(unsigned number) {
-    auto text = std::to_string(number);
-    return "." + std::string(3 - text.size(), '0') + text;
-}
-
 // GDAL 3.10 searches from .001 even for reissued S-57 bases. Private
 // numbered copies let it validate the original embedded edition and UPDN.
 fs::path reissuedDriverPath(const fs::path& base, const std::vector<unsigned>& updates,
@@ -1034,8 +1046,8 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
     auto driverPath = base;
     ResourceReservation work;
     if (!cached || needsIndex || needsPublication) {
-        work = compiler.reservePreparation(base, stop);
         const auto updates = updateFiles(base);
+        work = compiler.reservePreparation(base, updates, stop);
         if (!needsPublication && (updates.empty() || updates.front() == 1)) {
             dataset = index.read();
         }
@@ -1078,19 +1090,23 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
     // The staged index and inventory revision own the records they need.
     // Release the full model before allocating the mesh encoder's buffers.
     if (!cached) writeCache(mesh, result, stop);
-    work.reset();
-    if (!cached && !warmOnly && request.viewport) {
+    if (warmOnly || (!cached && request.viewport)) {
         // Cold portrayal prepares the complete artifact. Release its
         // geometry before reopening just the viewport page.
         result = {};
+    }
+    work.reset();
+    if (!cached && !warmOnly && request.viewport) {
         auto page = compiler.read(mesh, stop, request);
         if (!page) throw std::runtime_error("Cannot reopen the newly prepared ENC mesh");
         result = std::move(*page);
     }
-    result.encSource = {source, archiveIndex, key, update};
-    result.generation = generation;
-    compiler.display(result);
-    if (!warmOnly) compiler.retain(result, request);
+    if (!warmOnly) {
+        result.encSource = {source, archiveIndex, key, update};
+        result.generation = generation;
+        compiler.display(result);
+        compiler.retain(result, request);
+    }
     checkStop(stop);
     if (revision) {
         if (fingerprint(encSourceFiles({input, archiveIndex, key}), stop, {}, compiler.cacheDirectory()) != key) {
@@ -1568,7 +1584,7 @@ void ChartLoader::stream(const ChartSources& sources, const std::function<void(C
             attempt([&] {
                 try {
                     std::rethrow_exception(result.error);
-                } catch (const ChartMemoryLimit& error) {
+                } catch (const ResourcePressure& error) {
                     if (sources.resourceLimited) sources.resourceLimited(cell, error.what());
                     throw;
                 }
