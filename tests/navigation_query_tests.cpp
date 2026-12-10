@@ -150,6 +150,16 @@ void testRouteMetadata(FeatureStore& writer, const FeatureStore& store) {
         });
     };
     require(hasDatum("12") && hasDatum("23"), "Route skipped the narrow datum region or lost geographic CATZOC");
+
+    cell.features.erase(cell.features.begin() + 2);
+    auto survey = feature("doubtful-sounding", "QualityOfSurvey", "M_SREL", rectangle(-3.993, 50, -3.988, 50.02));
+    survey.sourceAttributes = {{"QUASOU", std::int64_t{4}}};
+    cell.features.push_back(std::move(survey));
+    writer.replace("datum-route", "datum-route.000", "dr-1-1", cell);
+    const auto affected = queryNavigation(store, query);
+    const auto& observation = match(affected, "cross-datum-depth").chartedValues.front();
+    require(observation.datum == "12" && observation.uncertain && affected.depth == NavigationDepthStatus::incomplete,
+        "Doubtful quality in one part of a shared datum should affect the whole route observation");
 }
 
 void testMetricSourceEdges(FeatureStore& writer, const FeatureStore& store) {

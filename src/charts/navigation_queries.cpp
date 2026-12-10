@@ -1002,10 +1002,16 @@ void applyMetadata(const Geos& geos, const FeatureStore& store, const std::vecto
                 const auto* field = region.metadata.find(datumCategory);
                 return field && field->usesDatasetDefault();
             });
+        const auto doubtful = [](const SpatialMetadata& metadata) {
+            const auto* quality = metadata.find(MetadataCategory::verticalMeasurementQuality);
+            return quality && (quality->incomplete || encodedObservationCode(quality->value(),
+                [](auto code) { return code == 2 || code == 3 || code == 4 || code == 5 || code == 7 || code == 9; }));
+        };
         const bool uncertainDepth = value.kind == ChartedValueKind::reportedDepth ||
             value.kind == ChartedValueKind::clearanceAtUnknownLeastDepth ||
-            (!clearance && first && encodedObservationCode(first->value(MetadataCategory::verticalMeasurementQuality),
-                [](auto code) { return code == 2 || code == 3 || code == 4 || code == 7 || code == 9; }));
+            (!clearance && ((first && doubtful(*first)) || std::ranges::any_of(regions, [&](const auto& region) {
+                return doubtful(region.metadata);
+            })));
         value.uncertain = !value.value || value.datum.empty() || value.units.empty() || uncertainDepth;
     };
 
