@@ -7,6 +7,8 @@
 #include "charts/chart_inventory.hpp"
 #include "charts/chart_plan.hpp"
 #include "charts/cache_pruning.hpp"
+#include "charts/dataset_generation.hpp"
+#include "charts/inventory_store.hpp"
 #include "core/navigation.hpp"
 #include "enc/catalogue.hpp"
 #include "noaa/noaa_catalog.hpp"
@@ -26,11 +28,13 @@
 #include <numbers>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 
 namespace {
 
@@ -390,6 +394,48 @@ void testMeshPaging(const fs::path& path) {
            "Paging must still validate the complete frame checksum and release rejected pages");
 }
 
+void benchmarkMeshPaging(std::string_view mode, const fs::path& path) {
+    if (mode == "write") {
+        if (fs::exists(path)) throw std::runtime_error("Benchmark mesh already exists");
+        chart::Chart source{.name = "SYNTHETIC", .bounds = {0, 0, 799, 799}, .tiles = {}};
+        std::uint32_t state = 1234567;
+        const auto coordinate = [&] {
+            state = state * 1664525U + 1013904223U;
+            return static_cast<float>((state >> 8U) % 9'000) * 0.01F;
+        };
+        for (unsigned row = 0; row < 8; ++row) {
+            for (unsigned column = 0; column < 8; ++column) {
+                const chart::Point origin{column * 100.0, row * 100.0};
+                auto& tile = source.tiles.emplace_back();
+                tile.origin = origin;
+                tile.bounds = {origin.x, origin.y, origin.x + 90, origin.y + 90};
+                tile.order = 1;
+                tile.vertices.reserve(60'000);
+                for (unsigned vertex = 0; vertex < 60'000; ++vertex) {
+                    tile.vertices.push_back({coordinate(), coordinate()});
+                }
+            }
+        }
+        chart::writeCache(path, source);
+        std::cout << "cache_bytes=" << fs::file_size(path) << '\n';
+        return;
+    }
+    if (mode != "full" && mode != "viewport") throw std::runtime_error("Invalid mesh benchmark mode");
+    chart::ResourceManager resources({256U << 20U, 32U << 20U, 0, 0});
+    chart::ChartCacheRead options;
+    if (mode == "viewport") options.region = chart::Bounds{-1, -1, 193, 193};
+    const auto start = std::chrono::steady_clock::now();
+    const auto resident = chart::readCache(path, &resources, {}, options);
+    const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - start;
+    expect(resident.tiles.size() == (mode == "viewport" ? 4U : 64U), "Unexpected benchmark mesh tile count");
+    const auto managed = resources.snapshot();
+    struct rusage statistics {};
+    if (getrusage(RUSAGE_SELF, &statistics) != 0) throw std::runtime_error("Cannot measure peak RSS");
+    std::cout << "mode=" << mode << " tiles=" << resident.tiles.size() << " resident_bytes=" << managed.cpuBytes
+              << " peak_managed_bytes=" << managed.peakCpuBytes << " peak_rss_kib=" << statistics.ru_maxrss
+              << " decode_ms=" << elapsed.count() << '\n';
+}
+
 void testCache(const fs::path& path) {
     const std::array<chart::Vertex, 6> vertices{{
         {0, 0, 0, 0, chart::color(70, 20, 200)},
@@ -707,6 +753,24 @@ void testCachePruning(const fs::path& root) {
     expect(days == 30, "The cache activity list does not hold the last 30 days of use");
 }
 
+void testPendingGenerationCollection(const fs::path& root) {
+    fs::create_directories(root);
+    chart::InventoryStore inventory(root / "chart-inventory.sqlite");
+    const auto bundles = root / chart::generationDirectory;
+    const auto pending = bundles / std::string(64, '1');
+    const auto unindexed = bundles / std::string(64, '2');
+    const auto ledger = pending / "feature-stores" / std::string(64, '3');
+    fs::create_directories(ledger.parent_path());
+    std::ofstream(ledger) << (root / "missing-features.sqlite").string();
+    fs::create_directories(unindexed);
+    const auto stale = fs::file_time_type::clock::now() - std::chrono::hours(48);
+    fs::last_write_time(pending, stale);
+    fs::last_write_time(unindexed, stale);
+    chart::pruneCache(root);
+    expect(fs::is_regular_file(ledger), "An unavailable feature database lost its collection ledger");
+    expect(!fs::exists(unindexed), "An abandoned bundle without indexed features was retained");
+}
+
 void testPreparedCacheQuota(const fs::path& root) {
     const auto meshes = root / "meshes" / "variant";
     fs::create_directories(meshes);
@@ -745,7 +809,20 @@ void testHardlinkedQuota(const fs::path& root) {
            "Unlinking an alias must not report the remaining file's bytes as freed");
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc != 1) {
+        if (argc != 4 || std::string_view(argv[1]) != "--benchmark-mesh") {
+            std::cerr << "Usage: chart-tests [--benchmark-mesh write|full|viewport FILE]\n";
+            return 1;
+        }
+        try {
+            benchmarkMeshPaging(argv[2], argv[3]);
+            return 0;
+        } catch (const std::exception& error) {
+            std::cerr << error.what() << '\n';
+            return 1;
+        }
+    }
     std::string temp = (fs::temp_directory_path() / "chart-tests-XXXXXX").string();
     if (::mkdtemp(temp.data()) == nullptr) {
         return 1;
@@ -769,6 +846,7 @@ int main() {
         testCachePruning(fs::path(temp) / "pruning");
         testHardlinkedQuota(fs::path(temp) / "hardlinks");
         testPreparedCacheQuota(fs::path(temp) / "quota");
+        testPendingGenerationCollection(fs::path(temp) / "pending-collection");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         result = 1;

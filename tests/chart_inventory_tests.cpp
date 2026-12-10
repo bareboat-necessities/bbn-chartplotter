@@ -87,12 +87,23 @@ void testGeneration(const std::filesystem::path& root) {
            "An interrupted revision must leave the previous generation active");
     expect(store.activate("installed", b, "old"), "Activate the fully validated replacement");
     const InventoryStore reader(path);
+    const auto supersededToken = reader.active("installed", a.identity)->publication;
     const auto indexed = reader.candidates("installed", {-180, -1, -179, 1});
     expect(indexed.size() == 1 && indexed.front().cell.edition == "2" && indexed.front().polygons.size() == 1,
            "A second connection should recover the active revision with dateline coverage");
     expect(store.rollback("installed", a.identity, "new") &&
                reader.active("installed", a.identity)->cell.fingerprint == "old",
            "Rollback should restore the previous generation for existing readers");
+    auto c = a;
+    c.cell.fingerprint = std::string(64, 'a');
+    c.generationManifest = "new.manifest";
+    expect(store.activateGeneration(c, reader.active("installed", a.identity)->publication),
+           "Activate a new generation after rolling back its predecessor");
+    const auto current = reader.active("installed", a.identity);
+    b.cell.fingerprint = std::string(64, 'b');
+    b.generationManifest = "stale.manifest";
+    expect(current && current->publication > supersededToken && !store.activateGeneration(b, supersededToken),
+           "Rollback reused a publication token and accepted an older background job");
 
     store.replaceCatalogue("remote", "first", std::array{a});
     try {
@@ -183,7 +194,9 @@ void testOfflineManifest(const std::filesystem::path& root) {
     expect(noaaCellsForViewport(viewport, root, false, true).empty(),
            "A missing manifest must not make a chart available");
     std::ofstream(root / revision.generationManifest).put('\n');
-    expect(noaaCellsForViewport(viewport, root, false, true) == std::vector<std::string>{"US4GAPAA"},
+    const std::vector<std::string> expected{"US4GAPAA"};
+    expect(noaaCellsForViewport(viewport, root, false, true) == expected &&
+           noaaCellsForViewportAndNearby(viewport, root, false, true, {}, 0).visible == expected,
            "Offline viewport planning must admit the published generation without a ZIP alias");
 }
 
