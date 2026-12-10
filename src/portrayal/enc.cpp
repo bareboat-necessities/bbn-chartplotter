@@ -1035,7 +1035,12 @@ public:
     }
 
     EncScene finish() && {
-        surrounding_depths_.apply(scene_.points);
+        {
+            // Depth areas and hazard shapes are no longer needed once the
+            // catalogue's surrounding-depth attributes have been derived.
+            auto depths = std::move(surrounding_depths_);
+            depths.apply(scene_.points);
+        }
         paint_deferred_hazards();
         if (geometry_bounds_.empty()) {
             throw std::runtime_error("The S-57 cell has no supported drawable geometry");
@@ -1044,9 +1049,8 @@ public:
         if (layout_) {
             layout_->geometry_bounds = geometry_bounds_.frame();
         }
-        flatten(triangles_, scene_.triangles);
-        scene_.triangles.insert(scene_.triangles.end(), strokes_.begin(), strokes_.end());
-        flatten(lines_, scene_.lines);
+        scene_.triangles = flatten(triangles_, std::move(strokes_));
+        scene_.lines = flatten(lines_);
         if (patterns_) {
             std::clog << "S-101 geometry portrayal used " << catalogue_geometries_ << " catalogue rules, "
                       << fallback_geometries_ << " fallback geometries";
@@ -1174,6 +1178,7 @@ private:
             }
         }
         if (!deferred_hazards_.empty()) {
+            deferred_hazards_.clear();
             std::erase_if(scene_.points, [](const EncPoint& point) { return point.acronym.empty(); });
         }
     }
@@ -1196,15 +1201,23 @@ private:
         }
     }
 
-    static void flatten(Batches& batches, std::vector<ChartVertex>& output) {
-        std::size_t count{};
-        for (const auto& batch : batches) {
-            count += batch.size();
-        }
+    static std::vector<ChartVertex> flatten(Batches& batches, std::vector<ChartVertex> strokes = {}) {
+        const auto first = std::ranges::find_if(batches, [](const auto& batch) { return !batch.empty(); });
+        std::size_t count = strokes.size();
+        for (auto batch = first; batch != batches.end(); ++batch) count += batch->size();
+        if (first == batches.end() && strokes.capacity() == count) return strokes;
+
+        // Reuse the first pass if it already fits the compact output.
+        // Reserve space for the trailing strokes during the same allocation.
+        std::vector<ChartVertex> output;
+        if (first != batches.end() && first->capacity() == count) output = std::move(*first);
         output.reserve(count);
-        for (auto& batch : batches) {
-            output.insert(output.end(), batch.begin(), batch.end());
+        for (auto batch = first; batch != batches.end(); ++batch) {
+            output.insert(output.end(), batch->begin(), batch->end());
+            *batch = std::vector<ChartVertex>{};
         }
+        output.insert(output.end(), strokes.begin(), strokes.end());
+        return output;
     }
 
     XY project(const OGRLineString& geometry, int index) const {

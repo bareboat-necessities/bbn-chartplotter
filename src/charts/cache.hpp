@@ -15,17 +15,21 @@ namespace chart {
 
 class ResourceManager;
 
+struct ChartCacheReadStatistics {
+    std::size_t compressedBytesRead{};
+    std::size_t tileFramesRead{};
+};
+
 struct ChartCacheRead {
     std::optional<Bounds> region{};
     std::size_t residentLimit{std::numeric_limits<std::size_t>::max()};
+    ChartCacheReadStatistics* statistics{};
 };
 
-// Stream tile records from the compressed payload into the chart. Temporary
-// memory covers the decoder and one tile. A page still validates the whole
-// compressed file but never allocates the skipped tiles.
+// Validate the directory and read only the selected tile frames.
 Chart readCache(const std::filesystem::path& path, const ResourceManager* resources = nullptr,
                 std::stop_token stop = {}, ChartCacheRead options = {});
-void writeCache(const std::filesystem::path& path, const Chart& chart);
+void writeCache(const std::filesystem::path& path, const Chart& chart, std::stop_token stop = {});
 
 struct NoaaSession {
     View view;

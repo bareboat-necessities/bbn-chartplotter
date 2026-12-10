@@ -1067,9 +1067,6 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         if (needsIndex) index.write(*dataset, stop);
     }
     auto result = cached ? std::move(*cached) : compiler.compile(driverPath, stop, &*dataset);
-    if (!cached) {
-        writeCache(mesh, result);
-    }
     const auto update = dataset ? updateNumber(dataset->metadata.update) : updateNumber(installed->cell.update);
     std::optional<InventoryRevision> revision;
     if (needsPublication && !preserveActive) {
@@ -1078,6 +1075,9 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         revision->cell.source = origin;
     }
     dataset.reset();
+    // The staged index and inventory revision own the records they need.
+    // Release the full model before allocating the mesh encoder's buffers.
+    if (!cached) writeCache(mesh, result, stop);
     work.reset();
     if (!cached && !warmOnly && request.viewport) {
         // Cold portrayal prepares the complete artifact. Release its

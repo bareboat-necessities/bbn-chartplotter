@@ -301,6 +301,17 @@ void testNoaaSession(const fs::path& root) {
     expect(!chart::readNoaaSession(root), "Accepted an unsupported NOAA session format");
 }
 
+void flipCacheByte(const fs::path& path, std::streamoff offset, std::ios::seekdir base = std::ios::beg) {
+    std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+    file.seekg(offset, base);
+    const auto value = file.get();
+    expect(value != std::char_traits<char>::eof(), "Could not read the cache byte to corrupt");
+    file.seekp(offset, base);
+    file.put(static_cast<char>(value ^ 1));
+    file.close();
+    expect(static_cast<bool>(file), "Could not corrupt cache fixture");
+}
+
 void testMeshPaging(const fs::path& path) {
     const auto makeTile = [](double x, std::uint32_t order, std::size_t triangles) {
         chart::Tile tile{.origin = {x, 0}, .bounds = {x, 0, x + 10, 10}, .order = order, .vertices = {}};
@@ -312,7 +323,7 @@ void testMeshPaging(const fs::path& path) {
         return tile;
     };
     const auto chartBounds = chart::Bounds{0, 0, 310, 10};
-    chart::Chart source{.name = "US5CACHE", .bounds = chartBounds, .tiles = {
+    chart::Chart source{.name = "US5CACH\xc3\x89", .bounds = chartBounds, .tiles = {
         makeTile(0, chart::coverageTileOrder, 1), makeTile(0, 1, 200), makeTile(100, 1, 200),
         makeTile(200, 1, 200), makeTile(300, chart::coverageTileOrder, 1), makeTile(300, 1, 200)}};
     for (std::size_t i = 0; i < source.tiles.size(); ++i) {
@@ -331,10 +342,19 @@ void testMeshPaging(const fs::path& path) {
     const chart::Bounds west{-5, -5, 15, 15};
     const chart::Bounds east{295, -5, 315, 15};
     const chart::Bounds gap{95, -5, 115, 15};
+    chart::ChartCacheReadStatistics wholeRead{};
+    const auto whole = chart::readCache(path, nullptr, {}, {.statistics = &wholeRead});
+    expect(whole.tiles.size() == source.tiles.size() && !whole.meshPage &&
+           wholeRead.tileFramesRead == source.tiles.size(), "A complete read must verify every tile frame");
     {
-        const auto first = chart::readCache(path, &resources, {}, {.region = west, .residentLimit = budget});
-        expect(first.bounds == chartBounds && first.meshPage && first.tiles.size() == 2,
+        chart::ChartCacheReadStatistics pageRead{};
+        const auto first = chart::readCache(path, &resources, {},
+            {.region = west, .residentLimit = budget, .statistics = &pageRead});
+        expect(first.name == source.name && first.bounds == chartBounds && first.meshPage && first.tiles.size() == 2,
                "The viewport must retain all intersecting buffers without retaining the cell");
+        expect(pageRead.tileFramesRead == 2 && pageRead.compressedBytesRead > 0 &&
+               pageRead.compressedBytesRead < wholeRead.compressedBytesRead,
+               "The viewport should read only its intersecting frames");
         expect(first.tiles.back().vertices.size() == 600 && first.tiles.back().vertices[2].y == 10,
                "Paging changed visible mesh geometry");
         expect(first.tiles.front().featureRanges.size() == 1 && first.tiles.front().featureRanges.front().record == 1 &&
@@ -391,20 +411,64 @@ void testMeshPaging(const fs::path& path) {
     }
     expect(resources.snapshot().cpuBytes == 0, "Retiring the page must release its managed reservation");
 
-    auto corrupt = std::fstream(path, std::ios::binary | std::ios::in | std::ios::out);
-    corrupt.seekg(-1, std::ios::end);
-    const auto last = corrupt.get();
-    corrupt.seekp(-1, std::ios::end);
-    corrupt.put(static_cast<char>(last ^ 1));
-    corrupt.close();
-    bool rejected = false;
+    const chart::Bounds outside{400, 0, 410, 10};
+    chart::ChartCacheReadStatistics emptyRead{};
+    const auto empty = chart::readCache(path, nullptr, {}, {.region = outside, .statistics = &emptyRead});
+    expect(empty.tiles.empty() && empty.meshPage && emptyRead.tileFramesRead == 0 &&
+           emptyRead.compressedBytesRead == 0, "An empty viewport must skip all compressed frames");
+
+    std::stop_source cancel;
+    cancel.request_stop();
+    chart::ChartCacheReadStatistics cancelledRead{};
+    bool cancelled = false;
     try {
-        static_cast<void>(chart::readCache(path, &resources, {}, {.region = west, .residentLimit = budget}));
-    } catch (const std::runtime_error&) {
-        rejected = true;
+        static_cast<void>(chart::readCache(path, &resources, cancel.get_token(),
+            {.region = west, .statistics = &cancelledRead}));
+    } catch (const std::runtime_error& error) {
+        cancelled = std::string_view(error.what()).find("cancel") != std::string_view::npos;
     }
-    expect(rejected && resources.snapshot().cpuBytes == 0,
-           "Paging must still validate the complete frame checksum and release rejected pages");
+    expect(cancelled && cancelledRead.tileFramesRead == 0 && resources.snapshot().cpuBytes == 0,
+           "Cancellation must leave the cache and its managed reservations intact");
+
+    const auto rejects = [&](chart::ChartCacheRead options) {
+        try {
+            static_cast<void>(chart::readCache(path, &resources, {}, options));
+            return false;
+        } catch (const chart::ResourcePressure&) {
+            throw;
+        } catch (const std::runtime_error&) {
+            return resources.snapshot().cpuBytes == 0;
+        }
+    };
+    flipCacheByte(path, -1, std::ios::end);
+    expect(chart::readCache(path, &resources, {}, {.region = west}).tiles.size() == 2,
+           "An offscreen frame checksum must not affect the west viewport");
+    expect(rejects({.region = east}) && rejects({}), "East and full reads must reject the corrupt selected frame");
+    flipCacheByte(path, -1, std::ios::end);
+
+    // Corrupt the otherwise valid draw order of the last, offscreen entry.
+    constexpr std::size_t meshHeaderBytes = 8 + 56, directoryEntryBytes = 96, orderOffset = 52;
+    flipCacheByte(path, meshHeaderBytes + source.name.size() +
+                  (source.tiles.size() - 1) * directoryEntryBytes + orderOffset);
+    expect(rejects({.region = west}) && rejects({.region = east}) && rejects({}),
+           "Every read must validate the complete tile directory");
+
+    chart::writeCache(path, source);
+    {
+        std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+        constexpr std::string_view obsoleteMagic = "ENCMESH6";
+        file.write(obsoleteMagic.data(), obsoleteMagic.size());
+        file.close();
+        expect(static_cast<bool>(file), "Could not replace the mesh cache signature");
+    }
+    bool unsupported = false;
+    try {
+        static_cast<void>(chart::readCache(path, &resources, {}, {.region = west}));
+    } catch (const std::runtime_error& error) {
+        unsupported = std::string_view(error.what()).find("Unsupported") != std::string_view::npos;
+    }
+    expect(unsupported && resources.snapshot().cpuBytes == 0,
+           "An obsolete mesh cache signature must be rejected before decoding");
 }
 
 void benchmarkMeshPaging(std::string_view mode, const fs::path& path) {
@@ -435,7 +499,8 @@ void benchmarkMeshPaging(std::string_view mode, const fs::path& path) {
     }
     if (mode != "full" && mode != "viewport") throw std::runtime_error("Invalid mesh benchmark mode");
     chart::ResourceManager resources({256U << 20U, 32U << 20U, 0, 0});
-    chart::ChartCacheRead options;
+    chart::ChartCacheReadStatistics io{};
+    chart::ChartCacheRead options{.statistics = &io};
     if (mode == "viewport") options.region = chart::Bounds{-1, -1, 193, 193};
     const auto start = std::chrono::steady_clock::now();
     const auto resident = chart::readCache(path, &resources, {}, options);
@@ -446,6 +511,7 @@ void benchmarkMeshPaging(std::string_view mode, const fs::path& path) {
     if (getrusage(RUSAGE_SELF, &statistics) != 0) throw std::runtime_error("Cannot measure peak RSS");
     std::cout << "mode=" << mode << " tiles=" << resident.tiles.size() << " resident_bytes=" << managed.cpuBytes
               << " peak_managed_bytes=" << managed.peakCpuBytes << " peak_rss_kib=" << statistics.ru_maxrss
+              << " compressed_bytes_read=" << io.compressedBytesRead << " tile_frames_read=" << io.tileFramesRead
               << " decode_ms=" << elapsed.count() << '\n';
 }
 
@@ -567,15 +633,7 @@ void testCache(const fs::path& path) {
         }
     };
 
-    {
-        std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
-        file.seekg(-8, std::ios::end);
-        char byte{};
-        file.get(byte);
-        file.seekp(-1, std::ios::cur);
-        file.put(static_cast<char>(byte ^ 1));
-        expect(static_cast<bool>(file), "Could not corrupt cache fixture");
-    }
+    flipCacheByte(path, -8, std::ios::end);
     expect(rejects(), "Accepted corrupt mesh");
 
     chart::writeCache(path, source);
