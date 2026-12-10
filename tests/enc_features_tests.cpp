@@ -202,7 +202,7 @@ void testGeometryScale() {
     sources.meshRequest.residentLimit = 1;
     std::string limitReason;
     sources.resourceLimited = [&](std::string_view source, std::string_view reason) {
-        if (std::filesystem::path(source) == cell.path) limitReason = reason;
+        if (std::filesystem::equivalent(std::filesystem::path(source), cell.path)) limitReason = reason;
     };
     bool limited = false;
     try {
