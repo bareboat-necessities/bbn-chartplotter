@@ -12,6 +12,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <memory>
@@ -1587,6 +1588,7 @@ bool writeChartedWaterRaster(const std::filesystem::path& path, double gridMetre
     for (const auto& area : areas) {
         checkStop(stop);
         auto shape = decode(area.geometry);
+        if (!isPolygonal(*shape)) throw std::runtime_error("Charted-water raster requires polygonal depth areas");
         OGREnvelope extent;
         shape->getEnvelope(&extent);
         footprint.Merge(extent);
@@ -1632,6 +1634,39 @@ bool writeChartedWaterRaster(const std::filesystem::path& path, double gridMetre
     }
     if (!found) return false;
 
+    // A raster's pixel centers approximate the vector coverage. Keep
+    // the exact support too, so a subsequent warp cannot be used outside
+    // this datum's own depth-area geometry.
+    OGRMultiPolygon depthBounds;
+    const auto appendPolygon = [&](const OGRGeometry& shape) {
+        if (depthBounds.addGeometry(&shape) != OGRERR_NONE) {
+            throw std::runtime_error("Cannot retain exact charted-water raster coverage");
+        }
+    };
+    for (const auto& area : bathymetry.depthAreas) {
+        checkStop(stop);
+        if (wkbFlatten(area.geometry->getGeometryType()) == wkbPolygon) appendPolygon(*area.geometry);
+        else for (const auto* part : *area.geometry->toMultiPolygon()) appendPolygon(*part);
+    }
+    Geometry domain(depthBounds.UnionCascaded());
+    if (domain) domain.reset(domain->Intersection(bathymetry.coverage.front().get()));
+    for (const auto* exclusions : {&bathymetry.land, &bathymetry.exclusions}) {
+        for (const auto& exclusion : *exclusions) {
+            checkStop(stop);
+            if (domain) domain.reset(domain->Difference(exclusion.get()));
+        }
+    }
+    if (!domain) throw std::runtime_error("Cannot determine exact charted-water raster coverage");
+    if (domain->IsEmpty() || domain->getDimension() != 2) return false;
+    constexpr auto maxFootprintBytes = 8U << 20;
+    if (domain->WkbSize() > maxFootprintBytes) {
+        throw std::runtime_error("Charted-water raster coverage exceeds the partition limit");
+    }
+    std::vector<unsigned char> wkb(domain->WkbSize());
+    if (domain->exportToWkb(wkbNDR, wkb.data(), wkbVariantIso) != OGRERR_NONE) {
+        throw std::runtime_error("Cannot encode exact charted-water raster coverage");
+    }
+
     auto* driver = GetGDALDriverManager()->GetDriverByName("GTiff");
     if (!driver) throw std::runtime_error("GeoTIFF driver for ENC relief is unavailable");
     const char* options[]{"COMPRESS=DEFLATE", "PREDICTOR=3", nullptr};
@@ -1649,6 +1684,12 @@ bool writeChartedWaterRaster(const std::filesystem::path& path, double gridMetre
     CPLErrorReset();
     raster.reset();
     if (CPLGetLastErrorType() >= CE_Failure) throw std::runtime_error("Cannot close normalized charted-water raster");
+    std::ofstream support(chartedWaterFootprint(path), std::ios::binary);
+    support.write(reinterpret_cast<const char*>(wkb.data()), static_cast<std::streamsize>(wkb.size()));
+    support.close();
+    if (!support) {
+        throw std::runtime_error("Cannot save exact charted-water raster coverage");
+    }
     return true;
 }
 

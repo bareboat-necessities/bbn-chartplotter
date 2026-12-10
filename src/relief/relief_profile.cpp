@@ -24,7 +24,7 @@ constexpr std::array<const char*, stages> stageNames{
     "enc_prepare", "enc_read", "enc_geometry", "enc_observations", "enc_depth_grid", "enc_cache_read",
     "mesh_prepare", "mesh_cache_read", "mesh_select", "mesh_coast", "mesh_sample", "mesh_netcdf",
     "mesh_datum", "mesh_partition", "mesh_controls", "mesh_shorelines", "mesh_finish", "mesh_cache_write",
-    "viewport_update", "datum_fetch"};
+    "mesh_stitch", "viewport_update", "datum_fetch"};
 
 constexpr std::array<const char*, counters> counterNames{
     "enc_prepared", "enc_cache_hits", "meshes_built", "mesh_cache_hits", "meshes_published",

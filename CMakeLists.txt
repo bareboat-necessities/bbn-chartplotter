@@ -95,7 +95,7 @@ add_library(chart-data STATIC
     src/charts/dataset_generation.cpp src/charts/geographic_coverage.cpp src/charts/inventory_store.cpp
     src/charts/world_coastline.cpp
     src/relief/enc_relief.cpp src/relief/enc_relief_constraints.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
-    src/relief/relief_mesh.cpp src/relief/relief_profile.cpp src/relief/vdatum.cpp
+    src/relief/relief_mesh.cpp src/relief/relief_stitch.cpp src/relief/relief_profile.cpp src/relief/vdatum.cpp
     src/relief/vertical_datum.cpp)
 target_include_directories(chart-data PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(chart-data PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto SQLite::SQLite3
@@ -117,7 +117,7 @@ endif()
 set(CACHE_VERSION "enc-pages-8")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
 # Bump the relief mesh generation when relief sampling or meshing changes.
-set(RELIEF_MESH_VERSION "relief-mesh-4")
+set(RELIEF_MESH_VERSION "relief-mesh-7")
 target_compile_definitions(chart-data PRIVATE "RELIEF_MESH_VERSION=\"${RELIEF_MESH_VERSION}\"")
 
 add_library(chart-renderer STATIC

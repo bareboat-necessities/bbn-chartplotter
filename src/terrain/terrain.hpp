@@ -46,6 +46,13 @@ struct ChartedWaterSample {
     bool sounding{};
 };
 
+inline std::filesystem::path chartedWaterFootprint(std::filesystem::path raster) {
+    raster += ".wkb";
+    return raster;
+}
+
+// Writes the raster and its exact Web Mercator support polygon in the same
+// staging directory. The caller publishes the pair together.
 bool writeChartedWaterRaster(const std::filesystem::path& path, double gridMetres,
     std::span<const std::uint8_t> coverage, std::span<const std::uint8_t> land,
     std::span<const std::uint8_t> unsurveyed, std::span<const ChartedWaterArea> areas,

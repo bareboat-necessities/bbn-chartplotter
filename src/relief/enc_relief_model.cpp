@@ -350,11 +350,15 @@ private:
         auto& datums = result_.datums;
         for (const auto& [index, areas] : depthAreas_) {
             if (stop_.stop_requested()) return;
+            auto footprintBytes = observations.coverageWkb.size() + observations.landWkb.size() + notSurveyed.size();
+            for (const auto& area : areas) footprintBytes += area.geometry.size();
+            if (!working.tryGrow(footprintBytes * 8)) throw ResourcePressure("Exact charted-water raster coverage");
             const auto path = raster.parent_path() / ("depth-" + std::to_string(datums.depthSurfaces.size()) + ".tif");
             if (harbor::writeChartedWaterRaster(path, requested, observations.coverageWkb, observations.landWkb,
                                               notSurveyed, areas, samples[index], stop_)) {
                 datums.depthSurfaces.push_back(datums.soundings.at(index));
             }
+            working.shrink(resourceBytes);
         }
         result_.hasDepth = !datums.depthSurfaces.empty();
         if (!mixedWater_ && waterDatum_ && result_.hasDepth) datums.depthRaster = *waterDatum_;

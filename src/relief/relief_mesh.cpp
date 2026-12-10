@@ -343,6 +343,7 @@ struct ElevationGrid {
     // Charted water whose seabed a source has but the frame cannot express.
     std::vector<std::uint8_t> withheld;
     std::vector<ReliefMaterial> material;
+    std::vector<float> classification;
 
     std::uint32_t index(int x, int y) const { return static_cast<std::uint32_t>(y * width + x); }
 
@@ -358,8 +359,8 @@ struct ElevationGrid {
         return std::ranges::all_of(face, [&](auto vertex) { return std::isfinite(elevation[vertex]); });
     }
 
-    float interpolate(Point point, ReliefMaterial kind) const {
-        const auto& values = kind == ReliefMaterial::land ? dry :
+    float interpolate(Point point, ReliefMaterial kind, bool classify = false) const {
+        const auto& values = classify ? classification : kind == ReliefMaterial::land ? dry :
                              kind == ReliefMaterial::water ? wet : elevation;
         const double x = std::clamp(point.x / step + (width - 1) * 0.5, 0.0, width - 1.0);
         const double y = std::clamp((width - 1) * 0.5 - point.y / step, 0.0, width - 1.0);
@@ -461,10 +462,10 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
     std::vector<float> surveyedLand(count, missing);
     std::vector<float> charted(count, missing);
     std::vector<std::uint8_t> withheldSeabed(count, 0);
-    // Whether a regional sample is above or below zero in its own datum,
-    // which keeps its land or water role whatever the transformation adds.
-    std::vector<std::int8_t> regionalSign(count, 0);
-    std::vector<std::int8_t> sourceSign;
+    // Source-space values keep the inferred shoreline independent of the
+    // physical datum shift and interpolate through triangles.
+    std::vector<float> regionalOriginal(count, missing);
+    std::vector<float> sourceOriginal;
     std::vector<const ReliefRaster*> regionalSource(modulate ? count : 0);
     std::vector<const ReliefRaster*> chartSource(modulate ? count : 0);
     std::size_t missingSurface = count;
@@ -495,11 +496,23 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
         const std::array input{harbor::ElevationRaster{path, 0.0}};
         auto elevations = harbor::sampleElevationRasters(input, webMercator, tile.west - halo * step,
             -(tile.north + halo * step), step, width, width);
-        relief_profile::count(relief_profile::Counter::rasterSamples);
-        sourceSign.resize(count);
-        for (std::size_t i = 0; i < count; ++i) {
-            sourceSign[i] = elevations[i] > 0 ? 1 : elevations[i] < 0 ? -1 : 0;
+        if (encoded && !source.footprint.empty()) {
+            // Accept a warped value only in this source's exact geometry.
+            // Applying the polygon to native raster cells alone leaks values
+            // when GDAL resamples a cropped or narrow datum region.
+            const auto wkb = readWholeFile(source.footprint, 8U << 20);
+            const std::array masks{ReliefSurfaceMask{wkb, {}}};
+            const ReliefCoast support(tile, masks, stop, false);
+            for (int y = 0; y < width; ++y) {
+                if (stop.stop_requested()) return {};
+                for (int x = 0; x < width; ++x) {
+                    auto& value = elevations[static_cast<std::size_t>(y) * width + x];
+                    if (std::isfinite(value) && support.materialAt(position(x, y)) != ReliefMaterial::land) value = missing;
+                }
+            }
         }
+        relief_profile::count(relief_profile::Counter::rasterSamples);
+        sourceOriginal.assign(elevations.begin(), elevations.end());
         // Express the samples in the frame before any comparison, fusion or
         // classification.
         {
@@ -513,9 +526,9 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
             // A land polygon is stronger evidence than a wet sample from
             // its own resampled grid or from a less detailed chart.
             if (encoded && material[i] == ReliefMaterial::land) continue;
-            if (!std::isfinite(target[i]) && std::abs(value) <= maxElevation && (!landOnly || sourceSign[i] >= 0)) {
+            if (!std::isfinite(target[i]) && std::abs(value) <= maxElevation && (!landOnly || sourceOriginal[i] >= 0)) {
                 target[i] = value;
-                if (&target == &regional) regionalSign[i] = sourceSign[i];
+                if (&target == &regional) regionalOriginal[i] = sourceOriginal[i];
                 if (modulate && !landOnly) (encoded ? chartSource : regionalSource)[i] = &source;
                 normalizer.use(record, source.datum, i);
                 --remaining;
@@ -551,15 +564,16 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
                               relief_profile::Counter::datumNormalized);
     }
     const int gridWidth = intervals + 3;
-    ElevationGrid grid{gridWidth, step, {}, {}, {}, {}, {}, {}};
+    ElevationGrid grid{gridWidth, step, {}, {}, {}, {}, {}, {}, {}};
     const auto gridSize = static_cast<std::size_t>(gridWidth) * gridWidth;
     grid.elevation.reserve(gridSize);
     grid.physical.reserve(gridSize);
+    grid.material.reserve(gridSize);
+    grid.classification.reserve(gridSize);
     if (!coast.empty()) {
         grid.dry.reserve(gridSize);
         grid.wet.reserve(gridSize);
         grid.withheld.reserve(gridSize);
-        grid.material.reserve(gridSize);
     }
     for (int y = halo - 1; y <= intervals + halo + 1; ++y) {
         if (stop.stop_requested()) return {};
@@ -568,25 +582,30 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
             const auto depth = chartDepth(i);
             const auto kind = material[i];
             float height = regional[i];
-            if (std::isfinite(depth)) height = depth;
-            else if (std::isfinite(surveyedLand[i]) && (surveyedLand[i] > 0 || regionalSign[i] >= 0)) {
+            auto classification = regionalOriginal[i];
+            const bool inferredLand = !std::isfinite(classification) || classification >= 0;
+            if (std::isfinite(depth)) {
+                height = depth;
+                classification = -std::abs(depth);
+            } else if (std::isfinite(surveyedLand[i]) && (surveyedLand[i] > 0 || inferredLand)) {
                 height = surveyedLand[i];
-            } else if (std::isfinite(land[i]) && regionalSign[i] >= 0) {
+                classification = std::abs(height);
+            } else if (std::isfinite(land[i]) && inferredLand) {
                 height = land[i];
+                classification = std::abs(height);
             }
             float physical = height;
             if (!coast.empty()) {
                 const auto dry = kind == ReliefMaterial::water ? missing :
                     std::isfinite(surveyedLand[i]) ? surveyedLand[i] :
                     std::isfinite(land[i]) ? land[i] :
-                    std::isfinite(regional[i]) && regionalSign[i] >= 0 ? regional[i] : missing;
+                    std::isfinite(regional[i]) && inferredLand ? regional[i] : missing;
                 const auto wet = kind == ReliefMaterial::land ? missing : std::isfinite(depth) ? depth :
-                    std::isfinite(regional[i]) && regionalSign[i] <= 0 ? regional[i] : missing;
+                    std::isfinite(regional[i]) && regionalOriginal[i] <= 0 ? regional[i] : missing;
                 grid.dry.push_back(dry);
                 grid.wet.push_back(wet);
                 const bool withheld = kind == ReliefMaterial::water && !std::isfinite(wet) && withheldSeabed[i];
                 grid.withheld.push_back(withheld);
-                grid.material.push_back(kind);
                 if (kind != ReliefMaterial::inferred) {
                     const int col = x - halo, row = y - halo;
                     const bool nearCoast = cut.empty() || col <= 0 || col >= intervals || row <= 0 || row >= intervals ||
@@ -601,6 +620,8 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
                     height = nearCoast ? coastalHeight(drawn, coast, position(x, y), step, kind) : drawn;
                 }
             }
+            grid.material.push_back(kind);
+            grid.classification.push_back(classification);
             grid.elevation.push_back(height);
             grid.physical.push_back(physical);
         }
@@ -795,6 +816,52 @@ public:
         }
     }
 
+    // Clip exact unsupported datum regions out of water faces. A region may
+    // be much narrower than a grid cell or contained entirely inside one.
+    void withhold(const ReliefCoast& unavailable, const ReliefCoast& coast, std::stop_token stop) {
+        if (!unavailable.hasLand()) return;
+        const auto cut = unavailable.cutCells(side_);
+        for (int cell = 0; cell < side_ * side_; ++cell) {
+            if (stop.stop_requested()) return;
+            const auto column = cell % side_;
+            const auto row = cell / side_;
+            const Point middle{(column + 0.5) * grid_.step - half_, half_ - (row + 0.5) * grid_.step};
+            const bool split = !cut.empty() && cut[cell];
+            if (!split && unavailable.materialAt(middle) != ReliefMaterial::land) continue;
+            std::vector<Face> accepted;
+            visitCell(cell, [&](const Face& face, std::size_t) {
+                const auto kind = mesh_.vertices[face.front()].material;
+                if (kind == ReliefMaterial::land) {
+                    accepted.push_back(face);
+                    return;
+                }
+                if (!split) return;
+                std::array<Point, 3> points;
+                for (std::size_t i = 0; i < face.size(); ++i) {
+                    const auto& vertex = mesh_.vertices[face[i]];
+                    points[i] = {vertex.x, vertex.y};
+                }
+                const auto pieces = unavailable.split(points, column, row, side_);
+                if (!pieces) {
+                    accepted.push_back(face);
+                    return;
+                }
+                for (const auto& piece : *pieces) {
+                    if (piece.material == ReliefMaterial::land) continue;
+                    Face triangle;
+                    for (std::size_t i = 0; i < triangle.size(); ++i) {
+                        triangle[i] = coastVertex(piece.points[i], kind, coast);
+                    }
+                    if (triangle[0] != triangle[1] && triangle[1] != triangle[2] && triangle[0] != triangle[2] &&
+                        std::ranges::all_of(triangle, [&](auto index) { return drawable(index); })) {
+                        accepted.push_back(triangle);
+                    }
+                }
+            });
+            refinements_.insert_or_assign(cell, std::move(accepted));
+        }
+    }
+
     // Whether add() put an observation into the mesh and, if not, whether it
     // fell in a hole left by seabed the frame cannot express.
     enum class Placement : std::uint8_t { placed, skipped, withheld };
@@ -858,7 +925,8 @@ public:
             if (!index) {
                 index = static_cast<std::uint32_t>(mesh_.vertices.size());
                 mesh_.vertices.push_back({static_cast<float>(position.x), static_cast<float>(position.y),
-                                          elevation, 0, 0, 1, material});
+                                          elevation, 0, 0, 1, material,
+                                          grid_.interpolate(position, ReliefMaterial::inferred, true)});
                 mesh_.physical.push_back(physical);
                 apply(*index, control, nominalShoreline);
             }
@@ -881,6 +949,14 @@ public:
             });
         }
         if (!measurements_.empty() || !coastVertices_.empty()) updateNormals(stop);
+        const auto margin = grid_.step * tolerance;
+        for (const auto& [index, observation] : measurements_) {
+            const auto& vertex = mesh_.vertices[index];
+            if (std::abs(vertex.x) >= half_ - margin || std::abs(vertex.y) >= half_ - margin) {
+                mesh_.boundaryPins.push_back({index, observation.shallowerLimit, observation.fixed,
+                                              observation.nominalCoast});
+            }
+        }
     }
 
     void pinShorelines(std::span<const ReliefContourSegment> shorelines, const ReliefCoast& coast,
@@ -925,6 +1001,7 @@ private:
 
     struct Measurement {
         bool fixed{};
+        bool nominalCoast{};
         float shallowerLimit{-std::numeric_limits<float>::infinity()};
     };
 
@@ -952,7 +1029,8 @@ private:
         const bool valid = std::isfinite(elevation);
         if (!valid) undrawable_.insert(index);
         mesh_.physical.push_back(grid_.interpolatePhysical(point, kind));
-        ReliefVertex vertex{x, y, valid ? elevation : 0.0F, 0, 0, 1, material};
+        ReliefVertex vertex{x, y, valid ? elevation : 0.0F, 0, 0, 1, material,
+                            grid_.interpolate(point, ReliefMaterial::inferred, true)};
         if (std::abs(x) >= half_ - grid_.step * tolerance || std::abs(y) >= half_ - grid_.step * tolerance) {
             // Use the raster halo for normals shared with neighboring tiles.
             const auto at = [&](Point p) {
@@ -1140,6 +1218,7 @@ private:
             // shoreline. The nominal shoreline should not move it, and it
             // never changes the physical elevation.
             if (!observation.fixed && !std::isfinite(observation.shallowerLimit)) elevation = 0;
+            observation.nominalCoast = true;
         } else if (control.kind == ReliefControlKind::depthLimit) {
             // A least depth: the surface may be no deeper than the limit.
             observation.shallowerLimit = std::max(observation.shallowerLimit, control.elevation);
@@ -1152,6 +1231,9 @@ private:
             observation.fixed = true;
             elevation = std::max(control.elevation, observation.shallowerLimit);
             physical = elevation;
+        }
+        if (!nominalShoreline && mesh_.vertices[index].material == ReliefMaterial::inferred) {
+            mesh_.vertices[index].classificationElevation = -std::abs(control.elevation);
         }
         mesh_.minimumElevation = std::min(mesh_.minimumElevation, elevation);
         mesh_.maximumElevation = std::max(mesh_.maximumElevation, elevation);
@@ -1205,7 +1287,8 @@ private:
 ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<const ReliefRaster> rasters,
                              int gridIntervals, std::stop_token stop, std::span<const ReliefControl> controls,
                              std::span<const ReliefContourSegment> shorelines,
-                             std::span<const ReliefSurfaceMask> surfaceMasks) {
+                             std::span<const ReliefSurfaceMask> surfaceMasks,
+                             std::span<const ReliefSurfaceMask> datumMasks) {
     const double width = tile.east - tile.west;
     const double height = tile.north - tile.south;
     if (!tile.valid() || width <= 0 || width > worldWidth || std::abs(width - height) > width * 1e-9 ||
@@ -1256,7 +1339,7 @@ ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<co
             mesh.vertices.push_back({static_cast<float>((x - 1) * grid.step - width * 0.5),
                 static_cast<float>(height * 0.5 - (y - 1) * grid.step), valid ? elevation : 0,
                 static_cast<float>(nx), static_cast<float>(ny), static_cast<float>(nz),
-                grid.material.empty() ? ReliefMaterial::inferred : grid.material[index]});
+                grid.material[index], grid.classification[index]});
             mesh.physical.push_back(grid.physical[index]);
         }
     }
@@ -1267,12 +1350,19 @@ ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<co
     RefinedSurface surface(mesh, grid);
     timer.emplace(Stage::meshPartition);
     if (!cut.empty()) surface.partition(coast, cut, stop);
+    const ReliefCoast unavailable(tile, datumMasks, stop, false);
+    surface.withhold(unavailable, coast, stop);
     timer.emplace(Stage::meshControls);
     for (const auto& control : normalized) {
         if (stop.stop_requested()) return {};
+        const auto position = Point{std::remainder(control.position.x - mesh.origin.x, worldWidth),
+                                    control.position.y - mesh.origin.y};
+        const bool unresolved = unavailable.materialAt(position) == ReliefMaterial::land;
         // An observation in a hole left by withheld seabed is left out too,
         // and counted, rather than dropped silently.
-        if (surface.add(control) != RefinedSurface::Placement::withheld) continue;
+        const auto placement = surface.add(control);
+        if (placement == RefinedSurface::Placement::placed ||
+            (placement == RefinedSurface::Placement::skipped && !unresolved)) continue;
         auto& record = provenance[observationRecords + control.datum];
         --record.used;
         ++record.omitted;
@@ -1296,7 +1386,7 @@ ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<co
 
 namespace {
 
-constexpr std::array<char, 8> reliefMeshMagic{'R', 'E', 'L', 'M', 'E', 'S', 'H', '3'};
+constexpr std::array<char, 8> reliefMeshMagic{'R', 'E', 'L', 'M', 'E', 'S', 'H', '5'};
 constexpr std::uint64_t maxReliefMeshBytes = 256ULL << 20;
 constexpr std::uint32_t maxProvenance = 4096;
 constexpr std::uint32_t maxText = 4096;
@@ -1311,7 +1401,7 @@ struct ReliefMeshHeader {
     float maximumElevation;
 };
 static_assert(sizeof(ReliefMeshHeader) == 80);
-static_assert(std::is_trivially_copyable_v<ReliefVertex> && sizeof(ReliefVertex) == 28);
+static_assert(std::is_trivially_copyable_v<ReliefVertex> && sizeof(ReliefVertex) == 32);
 
 class MeshReader {
 public:
@@ -1375,7 +1465,27 @@ std::optional<ReliefMesh> parseReliefMesh(std::span<const std::uint8_t> payload)
         record.status = static_cast<DatumStatus>(status);
         record.continued = continued != 0;
     }
-    if (!input.done() || mesh.frame.empty() ||
+    std::uint32_t pins{};
+    if (!input.read(&pins, sizeof(pins)) || pins > mesh.vertices.size()) return std::nullopt;
+    mesh.boundaryPins.resize(pins);
+    for (std::size_t i = 0; i < pins; ++i) {
+        auto& pin = mesh.boundaryPins[i];
+        std::uint8_t flags{};
+        if (!input.read(&pin.index, sizeof(pin.index)) || !input.read(&pin.shallowerLimit, sizeof(pin.shallowerLimit)) ||
+            !input.read(&flags, sizeof(flags)) || flags > 3 || pin.index >= mesh.vertices.size() ||
+            (i > 0 && pin.index <= mesh.boundaryPins[i - 1].index) || std::isnan(pin.shallowerLimit)) {
+            return std::nullopt;
+        }
+        pin.fixed = (flags & 1) != 0;
+        pin.nominalCoast = (flags & 2) != 0;
+    }
+    std::uint32_t edgeModels{};
+    if (!input.read(&edgeModels, sizeof(edgeModels)) || edgeModels > maxProvenance) return std::nullopt;
+    mesh.sharedEdgeModels.resize(edgeModels);
+    for (auto& model : mesh.sharedEdgeModels) {
+        if (!input.text(model) || model.empty()) return std::nullopt;
+    }
+    if (!input.done() || mesh.frame.empty() || mesh.indices.size() % 3 != 0 ||
         std::ranges::any_of(mesh.indices, [&](std::uint32_t index) { return index >= mesh.vertices.size(); })) {
         return std::nullopt;
     }
@@ -1420,11 +1530,13 @@ void writeReliefMesh(const fs::path& path, const ReliefMesh& mesh) {
     fs::create_directories(path.parent_path());
     std::vector<std::uint8_t> payload;
     const auto append = [&](const void* data, std::size_t size) {
+        if (size == 0) return;
         const auto* bytes = static_cast<const std::uint8_t*>(data);
         payload.insert(payload.end(), bytes, bytes + size);
     };
     if (mesh.physical.size() != mesh.vertices.size() || mesh.frame.empty() || mesh.frame.size() > maxText ||
-        mesh.model.size() > maxText || mesh.provenance.size() > maxProvenance) {
+        mesh.model.size() > maxText || mesh.provenance.size() > maxProvenance ||
+        mesh.sharedEdgeModels.size() > maxProvenance) {
         throw std::invalid_argument("A relief mesh needs a datum frame and a physical elevation per vertex");
     }
     const ReliefMeshHeader header{mesh.bounds, mesh.origin, mesh.vertices.size(), mesh.indices.size(),
@@ -1454,6 +1566,17 @@ void writeReliefMesh(const fs::path& path, const ReliefMesh& mesh) {
         append(&record.uncertainty, 4);
         append(&continued, 1);
     }
+    const auto pins = static_cast<std::uint32_t>(mesh.boundaryPins.size());
+    append(&pins, sizeof(pins));
+    for (const auto& pin : mesh.boundaryPins) {
+        append(&pin.index, sizeof(pin.index));
+        append(&pin.shallowerLimit, sizeof(pin.shallowerLimit));
+        const auto flags = static_cast<std::uint8_t>((pin.fixed ? 1 : 0) | (pin.nominalCoast ? 2 : 0));
+        append(&flags, sizeof(flags));
+    }
+    const auto models = static_cast<std::uint32_t>(mesh.sharedEdgeModels.size());
+    append(&models, sizeof(models));
+    for (const auto& model : mesh.sharedEdgeModels) text(model);
     const std::uint64_t size = payload.size();
     const auto frame = zstdCompress(payload);
     Xxh64 checksum;

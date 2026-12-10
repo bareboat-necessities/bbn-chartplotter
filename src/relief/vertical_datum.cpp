@@ -564,6 +564,41 @@ bool VerticalDatumModel::covers(const VerticalDatum& from, const VerticalDatum& 
     });
 }
 
+std::optional<VerticalDatum> VerticalDatumModel::commonFrame(std::span<const VerticalDatum> sources,
+                                                             DatumArea area) const {
+    if (sources.empty() || !std::ranges::all_of(sources, &VerticalDatum::known) ||
+        !(area.west <= area.east && area.south <= area.north && area.south >= -90 && area.north <= 90) ||
+        !(area.east - area.west <= 360) || area.west < -360 || area.east > 360) return std::nullopt;
+    // A geodetic output makes the choice independent of the available chart
+    // datums, so successive cells can add coverage without changing it.
+    const auto usable = [&](const VerticalDatum& candidate) {
+        return std::ranges::all_of(sources, [&](const VerticalDatum& source) {
+            if (area.west < -180) {
+                return covers(source, candidate, -180, area.south, area.east, area.north) &&
+                    covers(source, candidate, area.west + 360, area.south, 180, area.north);
+            }
+            if (area.east > 180) {
+                return covers(source, candidate, area.west, area.south, 180, area.north) &&
+                    covers(source, candidate, -180, area.south, area.east - 360, area.north);
+            }
+            return covers(source, candidate, area.west, area.south, area.east, area.north);
+        });
+    };
+    for (const auto& geodetic : {VerticalDatum::egm2008(), VerticalDatum::navd88(), VerticalDatum::egm96()}) {
+        if (usable(geodetic)) return geodetic;
+    }
+    std::vector<VerticalDatum> candidates;
+    for (const auto& grid : grids_) {
+        if (!grid->overlaps(area.west, area.south, area.east, area.north)) continue;
+        candidates.push_back(grid->pivot);
+        for (const auto& surface : grid->surfaces) candidates.push_back(surface.datum);
+    }
+    std::ranges::sort(candidates);
+    const auto repeated = std::ranges::unique(candidates);
+    const auto found = std::find_if(candidates.begin(), repeated.begin(), usable);
+    return found == repeated.begin() ? std::nullopt : std::optional{*found};
+}
+
 VerticalDatumModel VerticalDatumModel::subset(double west, double south, double east, double north) const {
     VerticalDatumModel result;
     result.tier_ = tier_;

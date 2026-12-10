@@ -41,9 +41,12 @@ observations retain their record identity and datum status. The raster cache
 provides no zero offset or substituted surface for those portions. A portion
 below the raster resolution can still contribute original point constraints or
 contour samples. The mesh stage uses the existing vertical-datum model to
-qualify physical surfaces before fusion.
+qualify physical surfaces before fusion. Each normalized raster retains its
+exact depth-area footprint with land, unsurveyed areas, and coverage exclusions
+removed. Warped samples are checked against that footprint before they enter
+the physical surface or its datum provenance.
 
-Prepared normalized relief partitions use `relief-enc-v11`. Older relief
+Prepared normalized relief partitions use `relief-enc-v12`. Older relief
 partitions are rebuilt on demand. The source and portrayal cache versions are
 independent. Builds with the feature database disabled use the existing direct
 S-57 relief path.

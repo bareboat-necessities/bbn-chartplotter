@@ -10,6 +10,7 @@
 #include "relief/relief_profile.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
+#include "util/cache_file.hpp"
 
 #include <ogrsf_frmts.h>
 
@@ -349,7 +350,8 @@ void testExactDatumRegions(const fs::path& path, EncStandard standard, bool benc
     const auto assertPartition = [&](const EncReliefData& data) {
         require(data.rasters.size() == 2 && !data.datums.depthRaster.known() &&
                 std::ranges::any_of(data.rasters, [](const auto& raster) { return raster.datum == VerticalDatum::lat(); }) &&
-                std::ranges::any_of(data.rasters, [](const auto& raster) { return raster.datum == VerticalDatum::mllw(); }),
+                std::ranges::any_of(data.rasters, [](const auto& raster) { return raster.datum == VerticalDatum::mllw(); }) &&
+                std::ranges::all_of(data.rasters, [](const auto& raster) { return fs::is_regular_file(raster.footprint); }),
                 "mixed datums were not prepared as separate physical inputs");
         const auto& observations = data.observations();
         const auto narrow = mercator(.0008, .0000115);
@@ -360,6 +362,21 @@ void testExactDatumRegions(const fs::path& path, EncStandard standard, bool benc
                 "incompatible overlapping metadata became a numeric datum");
         require(maskAt(observations, mercator(.0012, -.001)).datum == VerticalDatum::mllw(),
                 "fallback mask was not retained around the narrow region");
+        for (const auto& raster : data.rasters) {
+            const auto bytes = readWholeFile(raster.footprint, 1U << 20);
+            OGRGeometry* raw{};
+            require(OGRGeometryFactory::createFromWkb(bytes.data(), nullptr, &raw, bytes.size(), wkbVariantIso) ==
+                        OGRERR_NONE, "Cannot read persisted raster datum footprint");
+            const OGRGeometryUniquePtr support(raw);
+            const auto accepts = [&](Point position) {
+                const OGRPoint point(position.x, position.y);
+                return support->Intersects(&point);
+            };
+            require(accepts(narrow) == (raster.datum == VerticalDatum::lat()) &&
+                    !accepts(mercator(.0012, .0000115)) &&
+                    accepts(mercator(.0012, -.001)) == (raster.datum == VerticalDatum::mllw()),
+                    "Cached raster footprint lost its exact datum bounds or conflict exclusion");
+        }
         const auto contour = std::ranges::find_if(observations.controls, [&](const ReliefControl& control) {
             return control.sourceOrdinal == contourOrdinal && std::abs(control.position.x - narrow.x) < 1e-6 &&
                    std::abs(control.position.y - narrow.y) < 1e-6;
