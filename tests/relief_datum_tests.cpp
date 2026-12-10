@@ -1291,6 +1291,7 @@ void testVdatumLoader(const std::filesystem::path& cache) {
 void testReliefResourceRecovery(const std::filesystem::path& cache) {
     const chart::ReliefTile id{fixtureZoom, 309, 378};
     writeReliefTile(cache, id);
+    writeReliefTile(cache, {id.zoom, id.x + 1, id.y});
     const auto bounds = chart::reliefTileBounds(id);
     const chart::View view{bounds.center(), (bounds.east - bounds.west) / 512, 0, 80};
     const chart::Point viewport{40, 20};
@@ -1333,7 +1334,9 @@ void testReliefResourceRecovery(const std::filesystem::path& cache) {
             .cpuBytes = 32 * MiB, .temporaryBytes = 16 * MiB});
         auto busy = resources->tryReserve(encBlocked ? chart::ResourceKind::preparation : chart::ResourceKind::decodedChart,
                                           (encBlocked ? 9 : 12) * MiB);
-        require(busy && !resources->snapshot().pressured(), "The resource fixture must be below global pressure");
+        auto unrelated = resources->tryReserve(chart::ResourceKind::elevation, encBlocked ? 0 : MiB);
+        require(busy && unrelated && !resources->snapshot().pressured(),
+                "The resource fixture must be below global pressure");
         chart::EncReliefSources enc;
         if (encBlocked) {
             chart::Chart cell;
@@ -1345,6 +1348,8 @@ void testReliefResourceRecovery(const std::filesystem::path& cache) {
         chart::WorkerPool pool(1);
         std::counting_semaphore<1024> available{0};
         chart::ReliefLoader loader(pool, cache, true, false, 0, [&] { available.release(); }, {model}, {}, resources);
+        auto currentView = view;
+        if (!encBlocked) currentView.center.x = bounds.east;
         const auto receive = [&](const auto& wanted) {
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
             for (;;) {
@@ -1352,17 +1357,32 @@ void testReliefResourceRecovery(const std::filesystem::path& cache) {
                 require(available.try_acquire_until(deadline), "Relief did not finish after a resource change");
             }
         };
-        loader.requestViewport(view, viewport, chart::Activity::idle, true, enc);
+        loader.requestViewport(currentView, viewport, chart::Activity::idle, true, enc);
         const auto limited = receive([](const auto& update) { return update.ready && update.resourceLimited != 0; });
         require(encBlocked ? limited.meshes.size() == 1 && limited.meshes.front().second->frame == VerticalDatum::egm2008().id
-                           : limited.meshes.empty(),
+                           : limited.meshes.empty() && limited.resourceLimited == 2,
                 "Relief did not retain the expected fallback while resources were reserved");
+        if (!encBlocked) {
+            const auto rejected = resources->snapshot().rejected;
+            for (int i = 0; i < 3; ++i) {
+                loader.requestViewport(currentView, viewport, chart::Activity::idle, true, enc);
+                pool.submit(chart::Priority::visibleRelief, [] {}).get();
+            }
+            require(resources->snapshot().rejected == rejected,
+                    "Rejected relief jobs retried each other without any newly available memory");
+            unrelated.reset();
+            loader.requestViewport(currentView, viewport, chart::Activity::idle, true, enc);
+            pool.submit(chart::Priority::visibleRelief, [] {}).get();
+            require(resources->snapshot().rejected == rejected,
+                    "A temporary reservation release retried a job limited by mesh residency");
+        }
         busy.reset();
-        require(!loader.requestViewport(view, viewport, chart::Activity::idle, true, enc),
+        require(!loader.requestViewport(currentView, viewport, chart::Activity::idle, true, enc),
                 "Releasing resources changed the stationary tile selection");
         const auto recovered = receive([](const auto& update) { return update.ready && update.resourceLimited == 0; });
         const auto frame = encBlocked ? mllw() : VerticalDatum::egm2008();
-        require(recovered.meshes.size() == 1 && recovered.meshes.front().second->frame == frame.id,
+        require(recovered.meshes.size() == (encBlocked ? 1 : 2) && std::ranges::all_of(recovered.meshes,
+                    [&](const auto& mesh) { return mesh.second->frame == frame.id; }),
                 "Released reservations did not restore the expected relief datum frame");
     }
 }
