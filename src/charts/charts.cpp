@@ -183,10 +183,15 @@ fs::path remoteArchive(const ChartSources& sources, const std::string& id) {
     return sources.cacheDirectory / "noaa" / (normalizeNoaaCell(id) + ".zip");
 }
 
-bool advertisedPackageVersion(const fs::path& path, const ProviderCell& source) {
+std::string cachedPackageVersion(const fs::path& path) {
     std::ifstream version(path.string() + ".version");
-    std::string installed;
-    return std::getline(version, installed) && installed == source.packageVersion;
+    std::array<char, 4096> installed{};
+    return version.getline(installed.data(), installed.size()) ? std::string(installed.data()) : std::string{};
+}
+
+bool advertisedPackageVersion(const fs::path& path, const ProviderCell& source) {
+    const auto installed = cachedPackageVersion(path);
+    return !installed.empty() && installed == source.packageVersion;
 }
 
 void writePackageVersion(const fs::path& path, const ProviderCell& cell) {
@@ -748,36 +753,42 @@ std::size_t driverPreparationBytes(const fs::path& base, const std::vector<unsig
 }
 
 class ChartCompiler {
+    struct VectorResources {
+        fs::path featureDatabase;
+        std::shared_ptr<const SymbolAtlas> atlas;
+        std::optional<CatalogueCompiler> catalogue;
+#ifdef BBN_HAS_FEATURE_DATABASE
+        std::optional<FeatureStore> featureStore;
+#endif
+    };
+
 public:
     ChartCompiler(const ChartSources& sources, std::stop_token stop)
         : portrayal_(sources.portrayal), cacheDirectory_(fs::weakly_canonical(fs::absolute(sources.cacheDirectory))),
           resources_(sources.resources), inventory_(cacheDirectory_ / "chart-inventory.sqlite") {
         checkStop(stop);
-        if (!sources.enableNoaa && sources.localInputs.empty() && sources.localCells.empty() &&
-            !sources.providers.empty() && std::ranges::all_of(sources.providers, isRasterProvider)) {
-            if (!sources.featureDatabase.empty()) {
-                throw std::runtime_error("Raster charts do not supply records for --feature-db");
-            }
-            updateSafety(sources, stop);
-            return;
-        }
+    }
+
+    bool vectorReady() const { return static_cast<bool>(vector_); }
+
+    void prepareVector(const ChartSources& sources, std::stop_token stop) {
+        checkStop(stop);
+        auto vector = std::make_unique<VectorResources>();
 #ifdef BBN_HAS_FEATURE_DATABASE
-        {
-            featureDatabase_ = sources.featureDatabase.empty() ? cacheDirectory_ / "features.sqlite" :
-                fs::absolute(sources.featureDatabase).lexically_normal();
-            featureStore_.emplace(featureDatabase_, FeatureStore::Mode::readWrite,
-                                  FeatureStore::Options{.resources = resources_});
-            featureDatabase_ = fs::canonical(featureDatabase_);
-            featureStore_->bindInventory(cacheDirectory_ / "chart-inventory.sqlite");
-        }
+        vector->featureDatabase = sources.featureDatabase.empty() ? cacheDirectory_ / "features.sqlite" :
+            fs::absolute(sources.featureDatabase).lexically_normal();
+        vector->featureStore.emplace(vector->featureDatabase, FeatureStore::Mode::readWrite,
+                                     FeatureStore::Options{.resources = resources_});
+        vector->featureDatabase = fs::canonical(vector->featureDatabase);
+        vector->featureStore->bindInventory(cacheDirectory_ / "chart-inventory.sqlite");
 #else
         if (!sources.featureDatabase.empty()) {
             throw std::runtime_error("This build has no SQLite chart feature database support");
         }
 #endif
         try {
-            catalogue_.emplace(sources.cacheDirectory, sources.catalogue, sources.offline, sources.portrayal.palette,
-                               stop);
+            vector->catalogue.emplace(sources.cacheDirectory, sources.catalogue, sources.offline,
+                                      sources.portrayal.palette, stop);
         } catch (const std::exception& error) {
             if (stop.stop_requested() || !sources.allowBasicPortrayal || !sources.catalogue.empty()) {
                 throw;
@@ -785,30 +796,32 @@ public:
             std::cerr << "IHO portrayal unavailable: " << error.what()
                       << "\nUsing basic native portrayal\n";
         }
-        if (catalogue_) {
-            atlas_ = catalogue_->atlas();
+        if (vector->catalogue) {
+            vector->atlas = vector->catalogue->atlas();
             if (resources_) {
                 auto charge = resources_->tryReserve(ResourceKind::atlas,
-                    atlas_->rgba.capacity() + atlas_->palette.capacity() * sizeof(std::uint32_t));
+                    vector->atlas->rgba.capacity() + vector->atlas->palette.capacity() * sizeof(std::uint32_t));
                 if (!charge) throw ChartMemoryLimit("symbol atlas");
                 struct ManagedAtlas {
                     ResourceReservation charge;
                     std::shared_ptr<const SymbolAtlas> atlas;
                 };
-                auto managed = std::make_shared<ManagedAtlas>(ManagedAtlas{std::move(*charge), atlas_});
-                atlas_ = std::shared_ptr<const SymbolAtlas>(std::move(managed), atlas_.get());
+                auto managed = std::make_shared<ManagedAtlas>(ManagedAtlas{std::move(*charge), vector->atlas});
+                vector->atlas = std::shared_ptr<const SymbolAtlas>(std::move(managed), vector->atlas.get());
             }
         }
-        updateSafety(sources, stop);
+        checkStop(stop);
+        vector_ = std::move(vector);
     }
 
     // The compiler is reused between batches. Keep the shared atlas and
     // feature index, and select the cache for this safety profile.
-    void updateSafety(const ChartSources& sources, std::stop_token stop) {
-        if (meshes_.empty() || portrayal_ != sources.portrayal) {
+    void updateSafety(const ChartSources& sources, std::stop_token stop, bool needsVector) {
+        if (needsVector && (meshes_.empty() || portrayal_ != sources.portrayal)) {
+            const auto& catalogue = vector_->catalogue;
             auto portrayal = sources.portrayal;
-            auto configuration = catalogue_ ? portrayalKey(portrayal, catalogue_->layoutDigest(), stop) : "basic";
-            if (!catalogue_ && portrayal != NativePortrayalOptions{}) {
+            auto configuration = catalogue ? portrayalKey(portrayal, catalogue->layoutDigest(), stop) : "basic";
+            if (!catalogue && portrayal != NativePortrayalOptions{}) {
                 configuration += '-' + portrayalKey(portrayal, {}, stop);
             }
             auto meshes = cacheDirectory_ / "meshes" / CHART_CACHE_VERSION / configuration;
@@ -822,7 +835,7 @@ public:
     std::uint64_t portrayalRevision() const { return portrayalRevision_; }
     const fs::path& meshes() const { return meshes_; }
     const fs::path& cacheDirectory() const { return cacheDirectory_; }
-    const fs::path& featureDatabase() const { return featureDatabase_; }
+    const fs::path& featureDatabase() const { return vector_->featureDatabase; }
     const ResourceManager* resources() const { return resources_.get(); }
     InventoryStore& inventory() const { return inventory_; }
 
@@ -872,41 +885,37 @@ public:
     // Attaches the symbol atlas to a compiled or cached chart. Its vertex colors
     // stay palette tokens, so the chart suits every palette.
     void display(Chart& chart) const {
-        chart.atlas = atlas_;
+        chart.atlas = vector_->atlas;
     }
 
     Chart compileToCache(const fs::path& path, const ChartRecordSource& dataset, const fs::path& workspace,
                          const fs::path& mesh, std::stop_token stop) const {
         checkStop(stop);
         std::osyncstream(std::cerr) << "Preprocessing " << path.filename().string() << '\n';
-        if (!catalogue_ && dataset.metadata.standard == EncStandard::s101) {
+        const auto& catalogue = vector_->catalogue;
+        if (!catalogue && dataset.metadata.standard == EncStandard::s101) {
             throw std::runtime_error("S-101 charts require the IHO portrayal catalogue");
         }
         ChartCacheWriter writer(mesh, stop, resources_.get());
         const auto emit = [&](const Tile& tile) { writer.append(tile); };
         const auto settings = settingsFor(portrayal_, path);
-        auto result = catalogue_
-            ? catalogue_->compileStreamed(path, settings, stop, portrayal_, dataset, workspace, emit)
+        auto result = catalogue
+            ? catalogue->compileStreamed(path, settings, stop, portrayal_, dataset, workspace, emit)
             : compileEnc(path, dataset, emit, workspace, stop, settings);
         writer.finish(result);
         return result;
     }
 
 #ifdef BBN_HAS_FEATURE_DATABASE
-    FeatureStore* featureStore() const { return featureStore_ ? &*featureStore_ : nullptr; }
+    FeatureStore* featureStore() const { return vector_->featureStore ? &*vector_->featureStore : nullptr; }
 #endif
 
 private:
     NativePortrayalOptions portrayal_;
     fs::path cacheDirectory_;
-    fs::path featureDatabase_;
     std::shared_ptr<ResourceManager> resources_;
-    std::shared_ptr<const SymbolAtlas> atlas_;
     mutable InventoryStore inventory_;
-    std::optional<CatalogueCompiler> catalogue_;
-#ifdef BBN_HAS_FEATURE_DATABASE
-    mutable std::optional<FeatureStore> featureStore_;
-#endif
+    std::unique_ptr<VectorResources> vector_;
     fs::path meshes_;
     std::uint64_t portrayalRevision_{};
 };
@@ -1506,13 +1515,16 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
         packageLock.emplace(saved.string() + ".lock", stop, LOCK_SH);
         const auto key = fingerprint({saved}, stop, {}, compiler.cacheDirectory());
         if (isRasterProvider(cell.provider)) {
-            auto result = loadRasterGeneration(cell, saved, key, compiler.cacheDirectory(), compiler.inventory(),
+            auto available = cell;
+            available.packageVersion = cachedPackageVersion(saved);
+            auto result = loadRasterGeneration(available, saved, key, compiler.cacheDirectory(), compiler.inventory(),
                                                installed, sources.meshRequest, warmOnly, compiler.portrayalRevision(),
                                                compiler.resources(), stop);
             if (result) {
                 compiler.retain(*result, sources.meshRequest);
                 const InventoryGenerationKey generation{"installed", cell.id(), result->generation->version().fingerprint};
-                if (!sources.offline) {
+                if (!sources.offline && refreshFailure.empty() && !available.packageVersion.empty() &&
+                    available.packageVersion == cell.packageVersion) {
                     const auto fresh = cell.provider == ChartProvider::peru
                         ? InventoryObservation{SourceFreshness::publisherCurrencyUnknown, {},
                                                "The publisher catalogue does not report chart currency"}
@@ -1664,22 +1676,47 @@ std::string encSourcesFingerprint(const std::vector<fs::path>& paths, std::stop_
     return fingerprint(paths, stop, context, cacheDirectory);
 }
 
-std::shared_ptr<const ProviderCatalogue> loadProviderCatalogues(const ChartSources& sources, std::stop_token stop) {
-    auto result = std::make_shared<ProviderCatalogue>();
-    for (const auto provider : sources.providers) {
-        if (stop.stop_requested()) break;
+std::vector<ChartProvider> requestedProviderCatalogues(const ChartSources& sources) {
+    std::vector<ChartProvider> providers;
+    if (sources.area) {
+        auto viewport = sources.areaView.value_or(ChartViewport{*sources.area, 6});
+        viewport.area = *sources.area;
+        providers = chartProvidersForView(sources.providers, viewport);
+    }
+    for (const auto& id : sources.remoteCells) {
+        const auto prefix = id.find(':');
+        if (prefix == id.npos) continue;
+        const auto provider = chartProviderById(id.substr(0, prefix));
+        if (provider && std::ranges::find(sources.providers, *provider) != sources.providers.end() &&
+            std::ranges::find(providers, *provider) == providers.end()) {
+            providers.push_back(*provider);
+        }
+    }
+    return providers;
+}
+
+bool noaaCatalogueForView(const ChartSources& sources, bool regional) {
+    if (!sources.enableNoaa) return false;
+    if (!sources.offline && (!sources.automaticRegionalProviders || !regional)) return true;
+    std::error_code ignored;
+    return fs::is_regular_file(sources.cacheDirectory / "noaa" / "catalog-v1.txt", ignored);
+}
+
+std::shared_ptr<const ProviderCatalogue> loadProviderCatalogues(const ChartSources& sources,
+    std::span<const ChartProvider> providers, std::stop_token stop) {
+    auto result = sources.providerCatalogue ? std::make_shared<ProviderCatalogue>(*sources.providerCatalogue)
+                                            : std::make_shared<ProviderCatalogue>();
+    for (const auto provider : providers) {
+        if (stop.stop_requested()) return sources.providerCatalogue;
         const auto& descriptor = chartProvider(provider);
         try {
             const auto catalogue = openProviderCatalogue(provider, sources.cacheDirectory, sources.catalogueRefresh,
                                                          sources.offline, stop, sources.resources.get());
+            if (stop.stop_requested()) return sources.providerCatalogue;
+            std::erase_if(*result, [&](const auto& row) { return row.second.provider == provider; });
             result->insert(catalogue->begin(), catalogue->end());
         } catch (const std::exception& failure) {
-            if (stop.stop_requested()) break;
-            if (sources.providerCatalogue) {
-                for (const auto& [id, cell] : *sources.providerCatalogue) {
-                    if (cell.provider == provider) result->emplace(id, cell);
-                }
-            }
+            if (stop.stop_requested()) return sources.providerCatalogue;
             std::osyncstream(std::cerr) << descriptor.title << ": " << failure.what() << '\n';
         }
         if (sources.refreshStatus) {
@@ -1748,9 +1785,21 @@ struct ChartLoader::Impl {
     std::optional<ChartCompiler> compiler;
 
     const ChartCompiler& prepareCompiler(const ChartSources& sources, std::stop_token stop,
-                                         Priority priority) {
-        if (!compiler) pool.submit(priority, [&] { compiler.emplace(sources, stop); }).get();
-        else compiler->updateSafety(sources, stop);
+                                         Priority priority, bool needsVector) {
+        if (!compiler && !needsVector && !sources.featureDatabase.empty() && !sources.enableNoaa &&
+            sources.localInputs.empty() && sources.localCells.empty() && !sources.providers.empty() &&
+            std::ranges::all_of(sources.providers, isRasterProvider)) {
+            throw std::runtime_error("Raster charts do not supply records for --feature-db");
+        }
+        if (!compiler || (needsVector && !compiler->vectorReady())) {
+            pool.submit(priority, [&] {
+                if (!compiler) compiler.emplace(sources, stop);
+                if (needsVector) compiler->prepareVector(sources, stop);
+                compiler->updateSafety(sources, stop, needsVector);
+            }).get();
+        } else {
+            compiler->updateSafety(sources, stop, needsVector);
+        }
         return *compiler;
     }
 };
@@ -1799,12 +1848,16 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
                  std::stop_token stop, bool warmOnly, Priority priority, EnsureCompiler ensureCompiler, Deliver deliver,
                  CellCancellation* cancellation = nullptr) {
     if (cells.empty() || stop.stop_requested()) return;
+    const bool needsVector = std::ranges::any_of(cells, [&](const auto& id) {
+        const auto* provider = remoteProviderCell(sources, id);
+        return !provider || !isRasterProvider(provider->provider);
+    });
     std::vector<bool> retried(cells.size());
     // Refreshes hold a cell lock and a staged archive until preparation commits them.
     const std::size_t ahead = pool.size() + (sources.refresh ? 0 : sources.downloadJobs);
     PreparationBatch batch(pool, ahead);
     RemoteDownloads downloads(sources, cells, ahead, batch, priority, stop, cancellation);
-    const auto& compiler = ensureCompiler(priority);
+    const auto& compiler = ensureCompiler(priority, needsVector);
     std::size_t delivered = 0;
     batch.run(cells.size(), stop, [&](std::size_t index) {
         auto source = downloads.take(index);
@@ -1915,7 +1968,7 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
 void ChartLoader::prefetchLocal(const ChartSources& sources, const std::vector<const ChartInventoryCell*>& cells,
                                 const std::function<void(Chart)>& onChart, std::stop_token stop) {
     if (cells.empty() || stop.stop_requested()) return;
-    const auto& compiler = impl_->prepareCompiler(sources, stop, Priority::nearbyChart);
+    const auto& compiler = impl_->prepareCompiler(sources, stop, Priority::nearbyChart, true);
     prepareLocalCells(impl_->pool, compiler, cells, Priority::nearbyChart, stop, nullptr, sources.meshRequest,
         [&](std::size_t, PreparationResult result) {
             if (result.chart && !stop.stop_requested()) onChart(std::move(*result.chart));
@@ -1925,8 +1978,8 @@ void ChartLoader::prefetchLocal(const ChartSources& sources, const std::vector<c
 void ChartLoader::prefetchRemote(const ChartSources& sources, const std::vector<std::string>& cells,
                                const std::function<void(Chart)>& onChart, std::stop_token stop) {
     prepareRemote(impl_->pool, sources, cells, stop, false, Priority::nearbyChart,
-        [&](Priority priority) -> const ChartCompiler& {
-            return impl_->prepareCompiler(sources, stop, priority);
+        [&](Priority priority, bool needsVector) -> const ChartCompiler& {
+            return impl_->prepareCompiler(sources, stop, priority, needsVector);
         },
         [&](std::size_t, PreparationResult result) {
             if (result.chart && !stop.stop_requested()) onChart(std::move(*result.chart));
@@ -1941,8 +1994,8 @@ void ChartLoader::warmRemote(const ChartSources& sources, const std::vector<std:
     })) return;
     bool reportedFailure = false;
     prepareRemote(impl_->pool, sources, cells, stop, true, Priority::nearbyChart,
-        [&](Priority priority) -> const ChartCompiler& {
-            return impl_->prepareCompiler(sources, stop, priority);
+        [&](Priority priority, bool needsVector) -> const ChartCompiler& {
+            return impl_->prepareCompiler(sources, stop, priority, needsVector);
         },
         [&](std::size_t index, PreparationResult result) {
             if (result.error && !reportedFailure) {
@@ -1965,8 +2018,9 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
     }
 
     auto sources = inputSources;
-    if ((sources.area || !sources.remoteCells.empty()) && !sources.providers.empty() && !sources.providerCatalogue) {
-        sources.providerCatalogue = loadProviderCatalogues(sources, stop);
+    const auto requestedProviders = requestedProviderCatalogues(sources);
+    if (!requestedProviders.empty() && !sources.providerCatalogue) {
+        sources.providerCatalogue = loadProviderCatalogues(sources, requestedProviders, stop);
     }
     std::size_t failures = 0;
     std::vector<std::string> errors;
@@ -2005,7 +2059,7 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
         attempt([&] { if (!remoteProviderCell(sources, id)) throw std::invalid_argument("Unknown chart cell: " + id);
                       addCell(id); });
     }
-    if (sources.area && sources.enableNoaa && sources.providers.empty()) {
+    if (sources.area && sources.enableNoaa && requestedProviders.empty()) {
         progress(0, 0, "Finding NOAA cells for this area");
         attempt([&] {
             const auto index = sources.cacheDirectory / "noaa" / "catalog-v1.txt";
@@ -2021,7 +2075,7 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
                 }, [&](std::string) {
                     if (sources.refreshStatus) sources.refreshStatus("NOAA catalogue", readRefreshStatus(index));
                 });
-            if (matches.empty() && sources.providers.empty() && !stop.stop_requested()) {
+            if (matches.empty() && !stop.stop_requested()) {
                 throw std::runtime_error("No NOAA ENC cells overlap the requested area");
             }
             for (auto& cell : matches) {
@@ -2030,13 +2084,12 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
         });
     }
 
-    if (sources.area && sources.providerCatalogue) {
+    if (sources.area && !requestedProviders.empty() && sources.providerCatalogue) {
         attempt([&] {
             auto viewport = sources.areaView.value_or(ChartViewport{*sources.area, 6});
             viewport.area = *sources.area;
             const bool overview = viewport.maxUsageBand <= 1 || viewport.area.north - viewport.area.south > 20;
-            const bool includeNoaa = sources.enableNoaa && (!sources.offline ||
-                fs::is_regular_file(sources.cacheDirectory / "noaa" / "catalog-v1.txt"));
+            const bool includeNoaa = noaaCatalogueForView(sources, !requestedProviders.empty());
             if (overview && !includeNoaa) return;
 
             std::vector<ChartInventoryCell> advertised;
@@ -2075,9 +2128,11 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
     }
     const std::size_t total = cells.size() + local.size() + sources.localCells.size();
     std::size_t completed = 0;
-    const auto ensureCompiler = [&](Priority priority) -> const ChartCompiler& {
-        if (!impl_->compiler) progress(completed, total, "Preparing portrayal catalogue");
-        return impl_->prepareCompiler(sources, stop, priority);
+    const auto ensureCompiler = [&](Priority priority, bool needsVector) -> const ChartCompiler& {
+        if (needsVector && (!impl_->compiler || !impl_->compiler->vectorReady())) {
+            progress(completed, total, "Preparing portrayal catalogue");
+        }
+        return impl_->prepareCompiler(sources, stop, priority, needsVector);
     };
     const auto publish = [&](std::string_view cell, PreparationResult result) {
         if (result.error) {
@@ -2095,7 +2150,7 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
         ++completed;
     };
     if (!sources.localCells.empty() && !stop.stop_requested()) {
-        const auto& compiler = ensureCompiler(Priority::visibleChart);
+        const auto& compiler = ensureCompiler(Priority::visibleChart, true);
         progress(completed, total, sources.localCells.front()->cell);
         prepareLocalCells(impl_->pool, compiler, sources.localCells, Priority::visibleChart, stop, cancellation,
             sources.meshRequest,
@@ -2106,8 +2161,8 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
     }
     if (!cells.empty() && !stop.stop_requested()) {
         prepareRemote(impl_->pool, sources, cells, stop, false, Priority::visibleChart,
-            [&](Priority priority) -> const ChartCompiler& {
-                const auto& compiler = ensureCompiler(priority);
+            [&](Priority priority, bool needsVector) -> const ChartCompiler& {
+                const auto& compiler = ensureCompiler(priority, needsVector);
                 progress(completed, total, cells.front());
                 return compiler;
             },
@@ -2118,7 +2173,7 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
     }
     const std::vector<fs::path> paths(local.begin(), local.end());
     for (std::size_t index = 0; index < paths.size() && !stop.stop_requested();) {
-        const auto& compiler = ensureCompiler(Priority::visibleChart);
+        const auto& compiler = ensureCompiler(Priority::visibleChart, true);
         const auto& path = paths[index];
         progress(completed, total, path.filename().string());
         if (path.extension() != ".000") {

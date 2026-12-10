@@ -136,6 +136,9 @@ void testBsbWindow() {
         pixel(filtered->raster, 1, 0, {220, 20, 30, 128}) &&
         pixel(filtered->raster, 6, 0, {130, 125, 40, 255}),
         "Downsampling must blend chart ink and retain cutline coverage without darkening its edge");
+    auto decimated = panel->readWindow(projected(179.96, -0.1, 180.2, 0.1), 1, 1);
+    require(decimated && pixel(decimated->raster, 0, 0, {85, 178, 45, 255}),
+        "A heavily downsampled pixel lost ink near the edge of its source footprint");
     auto enlarged = panel->readWindow(projected(179.99999, -0.00001, 180.00001, 0.00001), 1, 1);
     require(enlarged && (pixel(enlarged->raster, 0, 0, {220, 20, 30, 255}) ||
         pixel(enlarged->raster, 0, 0, {40, 230, 50, 255})),
@@ -220,8 +223,9 @@ void testRasterGeneration() {
     require(page.title == "Test sheet" && page.producer == cell.producer && page.edition == "2" &&
         page.revision == "3" && page.publicationDate == "01/05/2022" && !page.notice.empty() && !page.terms.empty(),
         "Raster publication dropped publisher or edition metadata");
-    require(page.raster.bounds == region && page.raster.width < 120 && page.raster.height < 20 &&
-        page.requestedMetresPerPixel == 2'000 && chart->managedMemory->bytes() >= page.raster.rgba.size(),
+    require(page.raster.bounds.contains(region) && page.raster.width < 120 && page.raster.height < 20 &&
+        page.metresPerPixel == 2'000 && page.requestedMetresPerPixel == 2'000 &&
+        chart->managedMemory->bytes() >= page.raster.rgba.size(),
         "Viewport preparation did not bound or account raster sampling");
     require(page.raster.rgba[3] == 255, "A partial inset cutline erased the opaque panel beneath it");
     const auto active = store.active("installed", cell.id());
@@ -230,10 +234,27 @@ void testRasterGeneration() {
         "Raster generation did not publish exact panel coverage or immutable identity");
     require(fs::remove(package), "Could not remove downloaded package alias");
 
+    ChartMeshRequest tightBudget = request;
+    tightBudget.viewport->preferred = projected(179.0, -0.2, 181.0, 0.2);
+    tightBudget.residentLimit = 5'000;
+    const auto smallerPage = loadPublishedRaster(*active, cache, tightBudget, false, 3, &resources, {});
+    require(smallerPage && smallerPage->rasterPage->raster.bounds == page.raster.bounds &&
+        smallerPage->rasterPage->raster.rgba == page.raster.rgba,
+        "Raster paging downsampled the visible pixel grid to retain speculative margins");
+
     auto published = loadPublishedRaster(*active, cache, request, false, 3, &resources, {});
     require(published && published->portrayalRevision == 3 &&
         published->rasterPage->raster.rgba == page.raster.rgba,
         "An offline reopen depended on the downloaded alias or changed pixels");
+    auto physicalGrid = request;
+    const Point origin{region.west + 500, region.north - 750};
+    physicalGrid.viewport->rasterGridOrigin = origin;
+    const auto aligned = loadPublishedRaster(*active, cache, physicalGrid, false, 3, &resources, {});
+    require(aligned && aligned->rasterPage->raster.bounds.contains(region) &&
+        aligned->rasterPage->raster.bounds.west == origin.x - 2'000 &&
+        aligned->rasterPage->raster.bounds.north == origin.y + 2'000,
+        "Raster pages must retain the physical viewport pixel phase across clipped bounds");
+
     require(fs::remove(published->generation->bundle() / "raster-window.cache"), "Raster page was not cached");
     ChartMeshRequest metadataOnly;
     metadataOnly.metadataOnly = true;

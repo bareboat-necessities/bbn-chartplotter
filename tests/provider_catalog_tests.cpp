@@ -210,6 +210,28 @@ void testPeru(const fs::path& path) {
             "Peru packages must stay on the official DIHIDRONAV origin", readPeruRasterCatalogue);
 }
 
+void testRegionalDiscovery() {
+    const auto discover = [](ChartArea area, unsigned band = 5) {
+        return chartProvidersForView(automaticChartProviders, ChartViewport{area, band});
+    };
+    expect(discover({-46.37, -23.99, -46.28, -23.89}) == std::vector{ChartProvider::brasil},
+           "A settled Santos view must discover Brazil without loading foreign catalogues");
+    expect(discover({-77.21, -12.08, -77.12, -12.00}) == std::vector{ChartProvider::peru},
+           "A settled Callao view must discover Peru without loading foreign catalogues");
+    expect(discover({13.65, 53.83, 13.73, 53.88}) == std::vector{ChartProvider::elwis},
+           "A settled Anklam view must discover ELWIS without loading foreign catalogues");
+    expect(discover({-180, -80, 180, 80}, 1).empty() &&
+               discover({-175, -8, 150, 8}).empty(),
+           "World and very wide views must not start regional downloads");
+    expect(discover({-74.1, 40.5, -73.9, 40.7}).empty(),
+           "NOAA's default view needs no additional catalogues");
+    const ChartProvider onlyNoaa[]{ChartProvider::noaa};
+    expect(chartProvidersForView(onlyNoaa, {{-77.21, -12.08, -77.12, -12.00}, 5}).empty(),
+           "An explicit NOAA-only selection must skip regional discovery");
+    expect(providerCoverageIntersects({179.5, -1, -179.5, 1}, {-180, -.5, -179.75, .5}),
+           "Discovery hints must recognize overlapping coverage across the longitude seam");
+}
+
 } // namespace
 
 int main() {
@@ -223,6 +245,7 @@ int main() {
         testUsace(fs::path(temp) / "usace.xml");
         testBrazil(fs::path(temp) / "brazil.html");
         testPeru(fs::path(temp) / "peru.html");
+        testRegionalDiscovery();
         fs::remove_all(temp);
     } catch (const std::exception& error) {
         std::error_code ignored;

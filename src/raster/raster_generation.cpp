@@ -290,22 +290,54 @@ struct Window {
     double requestedMetresPerPixel{};
 };
 
+std::optional<Window> alignedWindow(Bounds bounds, const ChartPageRequest& viewport, std::size_t maxPixels) {
+    const auto resolution = viewport.metresPerPixel;
+    if (!hasArea(bounds) || !std::isfinite(resolution) || resolution <= 0 || !viewport.required.valid()) return {};
+    // Align to physical framebuffer pixel edges for north-up views.
+    // Without a framebuffer grid, use the required viewport rectangle.
+    const auto origin = viewport.rasterGridOrigin.value_or(Point{viewport.required.west, viewport.required.north});
+    double west = std::floor((bounds.west - origin.x) / resolution);
+    double east = std::ceil((bounds.east - origin.x) / resolution);
+    double south = std::floor((bounds.south - origin.y) / resolution);
+    double north = std::ceil((bounds.north - origin.y) / resolution);
+    // Transforming a grid index back to projected metres can round inwards.
+    // Keep the page's coverage valid for both admission and viewport reuse.
+    if (origin.x + west * resolution > bounds.west) --west;
+    if (origin.x + east * resolution < bounds.east) ++east;
+    if (origin.y + south * resolution > bounds.south) --south;
+    if (origin.y + north * resolution < bounds.north) ++north;
+    const double width = east - west, height = north - south;
+    if (!(width >= 1 && height >= 1 && width <= maxWindowEdge && height <= maxWindowEdge &&
+          width * height <= maxPixels)) return {};
+    const Bounds grid{origin.x + west * resolution, origin.y + south * resolution,
+                      origin.x + east * resolution, origin.y + north * resolution};
+    if (!hasArea(grid) || grid.east - grid.west > worldWidth ||
+        grid.south < -worldWidth / 2 || grid.north > worldWidth / 2) return {};
+    return Window{grid, static_cast<unsigned>(width), static_cast<unsigned>(height), resolution, resolution};
+}
+
 Window chooseWindow(Bounds chartBounds, const ChartMeshRequest& request) {
     Window window{chartBounds};
+    const auto residentPixels = std::min(maxWindowPixels, request.residentLimit / 4);
     if (request.viewport) {
         const auto& viewport = *request.viewport;
         const auto view = viewport.preferred.contains(viewport.required) ? viewport.preferred : viewport.required;
-        window.bounds = intersect(view, aligned(chartBounds, view.center().x));
+        const auto sheet = aligned(chartBounds, view.center().x);
+        window.bounds = intersect(view, sheet);
         if (!hasArea(window.bounds)) return window;
         if (std::isfinite(viewport.metresPerPixel) && viewport.metresPerPixel > 0) {
             window.requestedMetresPerPixel = viewport.metresPerPixel;
+            if (auto preferred = alignedWindow(window.bounds, viewport, residentPixels)) return *preferred;
+            // Retain the display resolution before using memory for speculative panning.
+            const auto required = intersect(viewport.required, sheet);
+            if (auto visible = alignedWindow(required, viewport, residentPixels)) return *visible;
+            if (hasArea(required)) window.bounds = required;
         }
     }
+    if (!residentPixels) throw ResourcePressure("No memory available for a raster chart window");
     const auto across = window.bounds.east - window.bounds.west;
     const auto down = window.bounds.north - window.bounds.south;
     const auto edge = std::max(across, down);
-    const auto residentPixels = std::min(maxWindowPixels, request.residentLimit / 4);
-    if (!residentPixels) throw ResourcePressure("No memory available for a raster chart window");
     const auto maximumEdge = static_cast<double>(std::min<std::size_t>(maxWindowEdge, residentPixels));
     const auto requested = window.requestedMetresPerPixel > 0 ? window.requestedMetresPerPixel : edge / 1024;
     const auto sampleSize = std::max({requested, edge / maximumEdge,
@@ -320,7 +352,7 @@ using WindowHeader = std::array<std::uint64_t, 8>;
 
 WindowHeader windowHeader(const Window& window) {
     const auto& b = window.bounds;
-    return {0x42424e5241535432, std::bit_cast<std::uint64_t>(b.west), std::bit_cast<std::uint64_t>(b.south),
+    return {0x42424e5241535434, std::bit_cast<std::uint64_t>(b.west), std::bit_cast<std::uint64_t>(b.south),
             std::bit_cast<std::uint64_t>(b.east), std::bit_cast<std::uint64_t>(b.north), window.width, window.height, 0};
 }
 

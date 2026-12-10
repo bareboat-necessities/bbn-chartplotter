@@ -31,6 +31,7 @@ constexpr std::size_t stripHeight = 32;
 
 using Dataset = std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
 using Transformer = std::unique_ptr<void, decltype(&GDALDestroyGenImgProjTransformer)>;
+using ApproxTransformer = std::unique_ptr<void, decltype(&GDALDestroyApproxTransformer)>;
 
 struct Sample {
     unsigned row;
@@ -295,7 +296,11 @@ Sampling windowSampling(void* transformer, Bounds bounds, Bounds footprint, doub
     }
     const auto taps = [&](std::size_t axis, double step, double pixel) {
         const auto sourceDistance = std::hypot(x[axis] - x[0], y[axis] - y[0]);
-        return valid[axis] && sourceDistance * (pixel / step) > 1.2 ? 2U : 1U;
+        if (!valid[axis]) return 1U;
+        const auto ratio = sourceDistance * (pixel / step);
+        if (ratio > 3.0) return 4U;
+        if (ratio > 2.0) return 3U;
+        return ratio > 1.2 ? 2U : 1U;
     };
     return {taps(1, deltaX, pixelWidth), taps(2, deltaY, pixelHeight)};
 }
@@ -389,7 +394,7 @@ std::optional<BsbWindow> BsbChart::readWindow(Bounds bounds, std::uint32_t width
     // Thinner strips keep the sample list bounded as filtering adds taps.
     const auto workBytes = stripPixels * (taps * sizeof(Sample) + (taps > 1 ? sizeof(PixelSum) : 0)) +
         m.columns + impl_->cutline.size() * sizeof(double) +
-        samplesPerRow * (sizeof(double) * 2 + sizeof(int) + sizeof(std::uint32_t));
+        samplesPerRow * (sizeof(double) * 5 + sizeof(int));
     const auto workMemory = reserve(impl_->manager(), ResourceKind::preparation, workBytes);
     BsbWindow result{std::move(memory), {bounds, width, height, std::vector<std::uint8_t>(pixelCount * 4)}};
 
@@ -397,10 +402,21 @@ std::optional<BsbWindow> BsbChart::readWindow(Bounds bounds, std::uint32_t width
     samples.reserve(stripPixels * taps);
     std::vector<PixelSum> sums(taps > 1 ? stripPixels : 0);
     std::vector<std::uint8_t> scanline(m.columns);
-    std::vector<double> x(samplesPerRow), y(samplesPerRow), intersections;
+    std::vector<double> x(samplesPerRow), y(samplesPerRow), projectedX(samplesPerRow), longitude(samplesPerRow);
+    std::vector<double> z(samplesPerRow), intersections;
     intersections.reserve(impl_->cutline.size());
     std::vector<int> success(samplesPerRow);
-    std::vector<std::uint32_t> column(samplesPerRow);
+    for (std::size_t i = 0; i < samplesPerRow; ++i) {
+        const auto easting = bounds.west + (i + 0.5) * (pixelWidth / sampling.horizontal);
+        projectedX[i] = std::remainder(easting, worldWidth);
+        longitude[i] = centre + std::remainder(easting / metersPerDegree - centre, 360.0);
+    }
+    // GDAL checks a scanline's interpolation error in source pixels and
+    // subdivides when needed. Keep unfiltered samples exact at native scale.
+    const auto transformer = impl_->transformer.get();
+    const ApproxTransformer approximate(taps > 1 ?
+        GDALCreateApproxTransformer(GDALGenImgProjTransform, transformer, 0.075) : nullptr,
+        GDALDestroyApproxTransformer);
     auto& band = *impl_->dataset->GetRasterBand(1);
 
     for (std::uint32_t firstRow = 0; firstRow < height; firstRow += rowsPerStrip) {
@@ -415,27 +431,36 @@ std::optional<BsbWindow> BsbChart::readWindow(Bounds bounds, std::uint32_t width
                 cutlineCrossings(impl_->cutline, latitude, intersections);
                 if (intersections.empty()) continue;
 
-                int count = 0;
-                for (std::uint32_t outputColumn = 0; outputColumn < width; ++outputColumn) {
-                    for (unsigned subColumn = 0; subColumn < sampling.horizontal; ++subColumn) {
-                        const auto easting = bounds.west +
-                            (outputColumn + (subColumn + 0.5) / sampling.horizontal) * pixelWidth;
-                        const auto longitude = centre + std::remainder(easting / metersPerDegree - centre, 360.0);
-                        const auto edges = std::upper_bound(intersections.begin(), intersections.end(), longitude);
-                        if ((edges - intersections.begin()) % 2 == 0) continue;
-                        x[count] = std::remainder(easting, worldWidth);
-                        y[count] = northing;
-                        column[count++] = outputColumn;
+                const auto inside = [&](std::size_t i) {
+                    const auto edges = std::upper_bound(intersections.begin(), intersections.end(), longitude[i]);
+                    return (edges - intersections.begin()) % 2 != 0;
+                };
+                for (std::size_t first = 0; first < samplesPerRow;) {
+                    if (!inside(first)) {
+                        ++first;
+                        continue;
                     }
-                }
-                if (count == 0) continue;
-                if (!GDALGenImgProjTransform(impl_->transformer.get(), true, count, x.data(), y.data(), nullptr,
-                                            success.data())) continue;
-                for (int index = 0; index < count; ++index) {
-                    if (success[index] && x[index] >= 0 && x[index] < m.columns && y[index] >= 0 && y[index] < m.rows) {
-                        samples.push_back({static_cast<unsigned>(y[index]), static_cast<unsigned>(x[index]),
-                                           (outputRow - firstRow) * width + column[index]});
+                    auto last = first + 1;
+                    // Approximate only continuous runs on one side of the
+                    // antimeridian. The cutline itself is tested exactly.
+                    while (last < samplesPerRow && projectedX[last] >= projectedX[last - 1] && inside(last)) ++last;
+                    const auto count = last - first;
+                    std::copy_n(projectedX.data() + first, count, x.data());
+                    std::fill_n(y.data(), count, northing);
+                    if (approximate) std::fill_n(z.data(), count, 0.0);
+                    const auto ok = approximate
+                        ? GDALApproxTransform(approximate.get(), true, count, x.data(), y.data(), z.data(), success.data())
+                        : GDALGenImgProjTransform(transformer, true, count, x.data(), y.data(), nullptr, success.data());
+                    if (ok) {
+                        for (std::size_t i = 0; i < count; ++i) {
+                            if (success[i] && x[i] >= 0 && x[i] < m.columns && y[i] >= 0 && y[i] < m.rows) {
+                                const auto column = static_cast<unsigned>((first + i) / sampling.horizontal);
+                                samples.push_back({static_cast<unsigned>(y[i]), static_cast<unsigned>(x[i]),
+                                                   (outputRow - firstRow) * width + column});
+                            }
+                        }
                     }
+                    first = last;
                 }
             }
         }

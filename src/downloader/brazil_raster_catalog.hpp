@@ -12,6 +12,7 @@ inline constexpr auto brazilRasterCatalogueUrl = "https://www.marinha.mil.br/chm
 inline constexpr auto brazilRasterProducer = "Diretoria de Hidrografia e Navegação (DHN) / Centro de Hidrografia da Marinha (CHM)";
 inline constexpr std::uint64_t brazilRasterCatalogueBytes = 2ULL << 20;
 
+[[nodiscard]] bool brazilRasterCoverageIntersects(Bounds view);
 [[nodiscard]] std::vector<ProviderCell> readBrazilRasterCatalogue(const std::filesystem::path& path,
                                                                   std::stop_token stop = {});
 

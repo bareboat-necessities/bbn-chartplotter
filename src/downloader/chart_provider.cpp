@@ -31,16 +31,16 @@ constexpr ProviderDescriptor usace{ChartProvider::usace, "usace", "ienc-2.4", "U
 
 constexpr ProviderDescriptor elwis{ChartProvider::elwis, "elwis", "ienc-2.4", "ELWIS Inland ENC",
     elwisProducer, elwisTermsUrl, elwisCatalogueUrl, ProductProfile::inlandEnc24, DeliveryProtection::none,
-    elwisCatalogueBytes, 128ULL << 20, 2, readElwisCatalogue};
+    elwisCatalogueBytes, 128ULL << 20, 2, readElwisCatalogue, "catalog-v1.xml", ".zip", elwisCoverageIntersects};
 
 constexpr ProviderDescriptor brasil{ChartProvider::brasil, "brasil", "bsb-kap", "Brazil DHN/CHM raster",
     brazilRasterProducer, brazilRasterCatalogueUrl, brazilRasterCatalogueUrl,
     ProductProfile::rasterBsb, DeliveryProtection::none, brazilRasterCatalogueBytes, 128ULL << 20, 2,
-    readBrazilRasterCatalogue, "catalog-v1.html"};
+    readBrazilRasterCatalogue, "catalog-v1.html", ".zip", brazilRasterCoverageIntersects};
 constexpr ProviderDescriptor peru{ChartProvider::peru, "peru", "bsb-kap", "Peru DIHIDRONAV raster",
     peruRasterProducer, peruRasterTermsUrl, peruRasterCatalogueUrl, ProductProfile::rasterBsb,
     DeliveryProtection::none, peruRasterCatalogueBytes, 128ULL << 20, 2,
-    readPeruRasterCatalogue, "catalog-v1.html", ".rar"};
+    readPeruRasterCatalogue, "catalog-v1.html", ".rar", peruRasterCoverageIntersects};
 
 bool safeIdentifier(std::string_view value) {
     return !value.empty() && value.size() < 128 && value.find_first_not_of(
@@ -104,6 +104,35 @@ std::optional<ChartProvider> chartProviderById(std::string_view id) {
         if (chartProvider(provider).id == id) return provider;
     }
     return std::nullopt;
+}
+
+bool providerCoverageIntersects(Bounds footprint, Bounds view) {
+    if (footprint.east < footprint.west) footprint.east += 360.0;
+    if (!footprint.valid() || !view.valid() || footprint.south >= view.north || footprint.north <= view.south) {
+        return false;
+    }
+    const auto alignment = 360.0 * std::round((view.center().x - footprint.center().x) / 360.0);
+    for (const auto shift : {alignment - 360.0, alignment, alignment + 360.0}) {
+        if (footprint.west + shift < view.east && footprint.east + shift > view.west) return true;
+    }
+    return false;
+}
+
+std::vector<ChartProvider> chartProvidersForView(std::span<const ChartProvider> enabled,
+                                                const ChartViewport& viewport) {
+    const auto& area = viewport.area;
+    Bounds view{area.west, area.south, area.east, area.north};
+    if (view.east < view.west) view.east += 360.0;
+    if (!view.valid() || viewport.maxUsageBand <= 1 || view.north - view.south > 20.0 ||
+        view.east - view.west > 40.0) return {};
+    std::vector<ChartProvider> result;
+    for (const auto provider : enabled) {
+        const auto& descriptor = chartProvider(provider);
+        if (descriptor.readCatalogue && (!descriptor.overlapsCoverageHint || descriptor.overlapsCoverageHint(view))) {
+            result.push_back(provider);
+        }
+    }
+    return result;
 }
 
 std::string ProviderCell::id() const {

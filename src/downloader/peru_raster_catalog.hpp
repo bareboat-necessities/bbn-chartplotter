@@ -13,6 +13,7 @@ inline constexpr auto peruRasterTermsUrl = peruRasterCatalogueUrl;
 inline constexpr auto peruRasterProducer = "Dirección de Hidrografía y Navegación (DIHIDRONAV)";
 inline constexpr std::uint64_t peruRasterCatalogueBytes = 512ULL << 10;
 
+[[nodiscard]] bool peruRasterCoverageIntersects(Bounds view);
 [[nodiscard]] std::vector<ProviderCell> readPeruRasterCatalogue(const std::filesystem::path& path,
                                                                std::stop_token stop = {});
 

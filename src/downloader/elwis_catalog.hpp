@@ -13,6 +13,7 @@ inline constexpr auto elwisTermsUrl = "https://www.elwis.de/DE/Service/Inland-EN
 inline constexpr auto elwisProducer = "Wasserstraßen- und Schifffahrtsverwaltung des Bundes";
 inline constexpr std::uint64_t elwisCatalogueBytes = 2ULL << 20;
 
+[[nodiscard]] bool elwisCoverageIntersects(Bounds view);
 struct ElwisPackage {
     std::string id;
     std::string version;

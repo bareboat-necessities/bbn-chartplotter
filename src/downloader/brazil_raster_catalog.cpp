@@ -188,6 +188,12 @@ std::optional<ProviderCell> readRow(const xmlNode* row) {
 
 } // namespace
 
+bool brazilRasterCoverageIntersects(Bounds view) {
+    return std::ranges::any_of(footprints, [&](const auto& entry) {
+        return providerCoverageIntersects(entry.bounds, view);
+    });
+}
+
 std::vector<ProviderCell> readBrazilRasterCatalogue(const std::filesystem::path& path, std::stop_token stop) {
     if (stop.stop_requested()) invalid("catalogue read canceled");
     const auto size = std::filesystem::file_size(path);

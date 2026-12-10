@@ -127,6 +127,12 @@ ProviderCell readRow(const xmlNode* row) {
 
 } // namespace
 
+bool peruRasterCoverageIntersects(Bounds view) {
+    return std::ranges::any_of(footprints, [&](const auto& entry) {
+        return providerCoverageIntersects(entry.bounds, view);
+    });
+}
+
 std::vector<ProviderCell> readPeruRasterCatalogue(const std::filesystem::path& path, std::stop_token stop) {
     if (stop.stop_requested()) invalid("read canceled");
     std::ifstream input(path, std::ios::binary);
