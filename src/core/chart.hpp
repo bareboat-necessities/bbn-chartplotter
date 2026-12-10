@@ -185,6 +185,7 @@ struct EncSource {
     // cell name and loose cells open the base file directly.
     std::optional<std::size_t> archiveIndex;
     std::string fingerprint{};
+    std::optional<unsigned> expectedUpdate{};
 
     bool operator==(const EncSource&) const = default;
 };
@@ -195,6 +196,7 @@ struct PortrayalRejections {
 };
 
 class ResourceReservation;
+class DatasetGeneration;
 
 struct Chart {
     std::string name;
@@ -207,6 +209,7 @@ struct Chart {
     PortrayalRejections rejected{};
     std::string inventoryId{};
     std::shared_ptr<ResourceReservation> managedMemory{};
+    std::shared_ptr<const DatasetGeneration> generation{};
 
     [[nodiscard]] const std::string& id() const { return inventoryId.empty() ? name : inventoryId; }
 };

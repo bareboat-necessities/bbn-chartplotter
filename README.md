@@ -101,11 +101,11 @@ When the longest edge of the viewport spans at least half the projected world, t
 
 `--refresh` checks NOAA cells encountered during the session. Use `--cell-max-age HOURS` and `--catalogue-max-age HOURS` for age-based checks. Zero disables that policy. Installed archives use conditional HTTP when validators are present. Last attempt, last success, and failure details are recorded beside the cached object. The most recent failure imposes a five-minute retry backoff. `--offline` skips network checks. The previous archive remains usable when the refresh download or preparation fails.
 
-SQLite catalogue imports and inventory-head changes are transactional. Prepared archive, feature database and mesh publication still span separate files. Interrupted publication across those files is a remaining limitation. A newer inventory generation rejects an older job's compare-and-swap. The advertised NOAA inventory and installed records have separate coverage quality fields so callers can identify approximate extents.
+Each installed chart has one authoritative SQLite inventory head. The loader validates the update chain from a private, content-addressed copy of the source, stages its feature index, and flushes the prepared mesh and manifest to disk before committing the new head. A crash before that commit leaves the previous revision active. A crash after it still permits offline reopening from the manifest. Chart handles and relief jobs retain a lease on their exact source generation. The collector keeps active generations, their rollback revisions, and any generation with a live lease. Cached NOAA downloads and existing local files can seed this store.
 
 ## Search chart objects
 
-Pass `--feature-db` when opening or preparing charts to build a searchable SQLite file. The index also works with charts whose meshes are already cached. Searches run independently of chart visibility, scale, and the Vulkan renderer.
+The default searchable index is `features.sqlite` under the cache directory. Pass `--feature-db` to choose a separate path. The index also works with charts whose meshes are already cached. Searches run independently of chart visibility, scale, and the Vulkan renderer.
 
 ```sh
 chartplotter --cell US5BOSCD --prepare-only --feature-db boston.sqlite
@@ -117,7 +117,7 @@ Text queries accept an optional feature class. Nearby searches take longitude, l
 
 `FeatureStore::dataset(source, member)` reconstructs the full normalized cell from SQLite, including feature, information, and spatial records, typed attributes and source attributes, WKB with sounding depths, associations and roles, conversion provenance, and dataset metadata. Pass a chart's stored source key and, for exchange-set ZIPs, its member key. These keys are available in the C++ search results. SQLite clients can also join the `dataset_link` table to `dataset_record` by dataset and record ordinal to inspect associations.
 
-`FeatureStore::metadata()` reads the cell header and source fingerprint without decoding its records. `FeatureSearchResult::datasetVersion()` provides the same version identity for a search result. Pass that identity to `record()` for one typed record or `resolveLinks()` for its ordered outgoing associations, including spatial orientation and links whose target is missing or ambiguous. `subset()` starts with exact intersections with a WGS 84 extent and includes the linked records in the same cell. A replaced source requires a fresh version identity for these reads. `FeatureStore::Options::pageCacheKiB` sets the SQLite page cache target per connection.
+`FeatureStore::metadata()` reads the cell header and source fingerprint without decoding its records. `FeatureSearchResult::datasetVersion()` provides the same version identity for a search result. Pass that identity to `record()` for one typed record or `resolveLinks()` for its ordered outgoing associations, including spatial orientation and links whose target is missing or ambiguous. `subset()` starts with exact intersections with a WGS 84 extent and includes the linked records in the same cell. A displayed chart pins its dataset version for inspection across refreshes. `FeatureStore::Options::pageCacheKiB` sets the SQLite page cache target per connection.
 
 Version 1 databases keep their existing search results. To make a legacy cell available through `dataset()`, open or prepare its original ENC again with the same `--feature-db` path. The importer restores the complete model even when the source fingerprint and render cache already match.
 

@@ -76,7 +76,7 @@ add_library(chart-data STATIC
     src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp src/noaa/freshness.cpp
     src/enc/catalogue.cpp src/enc/enc.cpp src/enc/enc_signals.cpp src/enc/enc_text.cpp
     src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/chart_inventory.cpp src/charts/chart_plan.cpp src/charts/charts.cpp
-    src/charts/geographic_coverage.cpp src/charts/inventory_store.cpp
+    src/charts/dataset_generation.cpp src/charts/geographic_coverage.cpp src/charts/inventory_store.cpp
     src/charts/world_coastline.cpp
     src/relief/enc_relief.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
     src/relief/relief_mesh.cpp src/relief/relief_profile.cpp src/relief/vdatum.cpp
@@ -160,7 +160,7 @@ include(CPack)
 if(BUILD_TESTING)
     if(TARGET chart-feature-store)
         add_executable(feature-store-tests tests/feature_store_tests.cpp)
-        target_link_libraries(feature-store-tests PRIVATE chart-feature-store PkgConfig::CHART_DATA SQLite::SQLite3)
+        target_link_libraries(feature-store-tests PRIVATE chart-data chart-feature-store PkgConfig::CHART_DATA SQLite::SQLite3)
         add_test(NAME feature-store-tests COMMAND feature-store-tests)
     endif()
     add_executable(chart-tests tests/chart_tests.cpp)
