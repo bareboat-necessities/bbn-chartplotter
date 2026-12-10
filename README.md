@@ -149,6 +149,8 @@ Each relief tile uses the sounding datum of its finest ENC, or the ETOPO referen
 
 The relief queue downloads tiles for the visible view first, then nearby tiles by distance within `--prefetch-nm`. ENC downloads take priority. Relief preparation can use visible ENC sources already on disk while nearby downloads continue. Each relief host has one active transfer at a time, except NOAA VDatum, which takes up to `--vdatum-jobs` small requests at once. Downloaded elevation grids, prepared ENC terrain and finished relief meshes are cached for offline use. A relief tile whose inputs are unchanged reloads from its cached mesh. NOAA archives, local exchange-set ZIPs, and loose ENC cells all supply detail. The optional NOAA raster portrayal applies through 60°.
 
+Interactive relief waits for local ENC data and cache probes before preparing each tile. Compatible tiles appear while missing rasters and datum samples are fetched on separate workers. New inputs refresh the tiles they affect, and a tile from an older ENC generation is dropped when the current source set changes. Adjacent tiles with different physical frames keep their own charted values. The relief status counts their shared edges because the rendered boundary may show a vertical discontinuity.
+
 ```sh
 chartplotter --cell US5BOSCD --rotation 35 --tilt 75
 chartplotter --cell US5BOSCD --rotation 35 --tilt 75 --prepare-only
@@ -167,6 +169,10 @@ Use scoped identifiers such as `regional:AUTHORITY:NAME` and `local:AUTHORITY:NA
 `--prepare-relief` prepares the initial relief view and its cache without opening a window. Give it a chart selection and `--view`, or use `--area` to select NOAA charts by bounding box. `--relief-radius LON,LAT,NM` prepares the bounding view of a geographic radius. Reopen with the same view, window size and tilt under `--offline`. Leave local datum files in place if the relief was prepared with them.
 
 `build/relief-tests --benchmark` measures cold mesh construction and warm cache reopening on two deterministic, synthetic tile pairs at zoom 6 and zoom 10. It writes no repository artifacts and makes no network requests. The normal CTest suite omits this benchmark.
+
+`build/relief-datum-tests --progressive-benchmark` times the first usable pair of tiles, datum refinement, warm offline reopening, and repeated viewport requests at zoom 10. Its synthetic VDatum provider waits at a gate until the initial compatible terrain is visible. The profile reports mesh cache hits, builds, CPU stages, and peak CPU mesh and observation memory.
+
+In five alternating CPU-only runs on Debian Trixie amd64 against baseline `4a563ca`, median warm reopening fell from 6.75 to 1.53 ms and an unchanged viewport request from 14.14 to 0.092 µs. Small pans took 14.72 and 13.77 µs, respectively. The median first usable pair took 30.85 and 29.58 ms, and full mocked refinement took 60.14 and 60.02 ms. Mesh builds fell from six to four and discarded builds from two to zero.
 
 ### Relief views
 

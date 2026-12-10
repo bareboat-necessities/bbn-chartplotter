@@ -23,6 +23,7 @@
 #include <barrier>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -1239,6 +1240,25 @@ void testVdatumLoader(const std::filesystem::path& cache) {
                     run.last.datum.text());
     }
     {
+        // The grid covers only part of the western tile. Missing remote
+        // samples must not hide the locally supported part of the DEM.
+        const auto fresh = cache / "local-partial";
+        writeTiles(fresh);
+        const auto westTile = chart::ReliefTile{fixtureZoom, 309, 378};
+        const auto west = chart::reliefTileBounds(westTile);
+        const chart::Bounds coverage{longitudeOf(west.west), latitudeOf(west.south),
+                                     longitudeOf(west.center().x), latitudeOf(west.north)};
+        const auto local = std::make_shared<const chart::VerticalDatumModel>(
+            constantModel(VerticalDatum::navd88(), VerticalDatum::egm2008(), 0.5, coverage, "local"));
+        std::counting_semaphore<1024> available{0};
+        chart::ReliefLoader loader(pool, fresh, true, false, 0, [&] { available.release(); }, {.local = local});
+        const auto run = collect(loader, available);
+        require(run.last.meshes.size() == 2 && run.last.meshes.front().first == westTile &&
+                    provenance(*run.last.meshes.front().second, "USGS 3DEP").status == chart::DatumStatus::partial &&
+                    provenance(*run.last.meshes.back().second, "USGS 3DEP").status == chart::DatumStatus::unavailable,
+                "An incomplete local grid failed to supply compatible elevations while offline");
+    }
+    {
         // VDatum down at first: relief goes ahead without it, and every tile
         // asks again once the retry delay has passed.
         const auto outage = cache / "outage";
@@ -1285,6 +1305,147 @@ void testVdatumLoader(const std::filesystem::path& cache) {
                         "A tile that VDatum keeps failing held back another that it serves");
             }
         }
+    }
+}
+
+void testProgressiveLoader(const std::filesystem::path& cache, bool benchmark = false) {
+    using Clock = std::chrono::steady_clock;
+    using Counter = chart::relief_profile::Counter;
+    const chart::ReliefTile westId{fixtureZoom, 309, 378}, eastId{fixtureZoom, 310, 378};
+    for (const auto tile : {westId, eastId}) {
+        writeReliefTile(cache, tile);
+        const auto dem = cache / "relief-v1" / "3dep" / std::to_string(tile.zoom) / std::to_string(tile.x) /
+                         (std::to_string(tile.y) + ".tif");
+        writeReliefTile(cache, tile, false, 100, dem, false);
+        std::ofstream(dem.string() + ".vdatum") << R"({"features":[{"attributes":{"VerticalDatum":"NAVD 88"}}]})";
+    }
+    const auto west = chart::reliefTileBounds(westId);
+    const auto scale = (west.east - west.west) / 512;
+    const chart::View view{{west.east, west.center().y}, scale, 0, 80};
+    const chart::Point viewport{40, 20};
+    FakeVdatum fake;
+    std::mutex mutex;
+    std::condition_variable_any gate;
+    std::binary_semaphore requested{0};
+    bool started = false, permitted = false;
+    const auto transport = [&](const std::string& url, std::stop_token stop) {
+        std::unique_lock lock(mutex);
+        if (!started) {
+            started = true;
+            requested.release();
+        }
+        if (!gate.wait(lock, stop, [&] { return permitted; })) throw std::runtime_error("Fixture canceled");
+        lock.unlock();
+        return fake(url);
+    };
+    chart::WorkerPool pool(benchmark ? 1 : 2);
+    std::counting_semaphore<1024> available{0};
+    const auto deadline = [&] { return Clock::now() + std::chrono::seconds(15); };
+    const auto receive = [&](chart::ReliefLoader& loader, const auto& wanted) {
+        const auto until = deadline();
+        for (;;) {
+            if (auto update = loader.take(); update && wanted(*update)) return std::move(*update);
+            require(available.try_acquire_until(until), "Expected relief update did not arrive");
+        }
+    };
+    const auto begun = Clock::now();
+    const auto built = counter(Counter::meshesBuilt);
+    auto firstUsable = begun, refinedAt = begun;
+    std::size_t updatedTiles = 0;
+    {
+        chart::ReliefLoader loader(pool, cache, false, false, 0, [&] { available.release(); }, {{}, transport});
+        loader.requestViewport(view, viewport, chart::Activity::idle, true);
+        require(requested.try_acquire_until(deadline()), "Visible relief did not queue a datum transfer");
+        const auto preview = receive(loader, [](const auto& update) { return update.meshes.size() == 2; });
+        firstUsable = Clock::now();
+        require(!preview.ready, "The compatible preview was not published before the provider replied");
+        for (const auto& [id, mesh] : preview.meshes) {
+            (void)id;
+            require(provenance(*mesh, "ETOPO 2022").status == chart::DatumStatus::identity &&
+                    provenance(*mesh, "USGS 3DEP").status == chart::DatumStatus::unavailable,
+                    "The preview fused elevations without a datum transformation");
+        }
+        auto chartJob = pool.submit(chart::Priority::visibleChart, [] {});
+        require(chartJob.wait_until(deadline()) == std::future_status::ready,
+                "A remote datum request blocked the chart worker");
+        if (pool.size() > 1) {
+            // Make both workers eligible for lower-priority work so another
+            // reservation cannot mask the one being tested.
+            pool.reserve(chart::Priority::visibleChart, 0);
+            std::binary_semaphore busy{0}, release{0};
+            auto occupied = pool.submit(chart::Priority::nearbyChart, [&] {
+                busy.release();
+                release.acquire();
+            });
+            const bool startedNearby = busy.try_acquire_until(deadline());
+            auto spare = pool.submit(chart::Priority::nearbyChart, [] {});
+            const bool usedSpare = spare.wait_until(deadline()) == std::future_status::ready;
+            release.release();
+            occupied.get();
+            spare.get();
+            require(startedNearby && usedSpare, "A pending datum transfer held a lower-priority worker slot");
+        }
+        for (int i = 0; i < 20; ++i) {
+            require(!loader.requestViewport(view, viewport, chart::Activity::idle, true),
+                    "An unchanged view replaced the relief tile selection");
+        }
+        const auto rebuilds = counter(Counter::meshesBuilt) - built;
+        if (!benchmark) require(rebuilds == 2, "Initial relief did not coalesce the local cache probes");
+        {
+            const std::lock_guard lock(mutex);
+            permitted = true;
+        }
+        gate.notify_all();
+        const auto refined = receive(loader, [](const auto& update) { return update.ready; });
+        refinedAt = Clock::now();
+        require(refined.meshes.size() == 2 && refined.datum.omitted == 0,
+                "Refined relief still omitted a source after VDatum supplied the transform");
+        for (std::size_t index = 0; index < refined.meshes.size(); ++index) {
+            const auto& [id, mesh] = refined.meshes[index];
+            require(id == preview.meshes[index].first && mesh != preview.meshes[index].second &&
+                        provenance(*mesh, "USGS 3DEP").status == chart::DatumStatus::transformed,
+                    "Datum refinement did not replace the affected tile in place");
+            ++updatedTiles;
+        }
+    }
+    const auto warmStart = Clock::now();
+    auto warmAt = warmStart;
+    double unchangedUs = 0, panUs = 0;
+    const auto hits = counter(Counter::meshCacheHits);
+    const auto coldBuilds = counter(Counter::meshesBuilt);
+    {
+        chart::ReliefLoader loader(pool, cache, true, false, 0, [&] { available.release(); });
+        loader.requestViewport(view, viewport, chart::Activity::idle, true);
+        const auto warm = receive(loader, [](const auto& update) { return update.ready; });
+        warmAt = Clock::now();
+        require(warm.meshes.size() == 2, "Warm interactive relief did not return both tiles");
+        if (!benchmark) {
+            require(counter(Counter::meshCacheHits) == hits + 2 && counter(Counter::meshesBuilt) == coldBuilds,
+                    "Warm interactive relief did not reuse both complete meshes");
+        }
+        if (benchmark) {
+            const auto requestTime = [&](bool pan) {
+                constexpr int samples = 4000;
+                const auto start = Clock::now();
+                for (int sample = 0; sample < samples; ++sample) {
+                    auto shown = view;
+                    if (pan && sample % 2 == 0) shown.center.x += 2 * scale;
+                    loader.requestViewport(shown, viewport, chart::Activity::idle, true);
+                }
+                return std::chrono::duration<double, std::micro>(Clock::now() - start).count() / samples;
+            };
+            unchangedUs = requestTime(false);
+            panUs = requestTime(true);
+        }
+    }
+    if (benchmark) {
+        const auto milliseconds = [](Clock::duration time) { return std::chrono::duration<double, std::milli>(time).count(); };
+        std::cout << "Progressive fixture zoom " << fixtureZoom << " | " << updatedTiles << " refined tiles | "
+                  << milliseconds(firstUsable - begun) << " ms to first usable pair | "
+                  << milliseconds(refinedAt - begun) << " ms to complete refinement | "
+                  << milliseconds(warmAt - warmStart) << " ms to warm offline reopen | "
+                  << unchangedUs << " us per unchanged request | " << panUs << " us per small pan\n"
+                  << chart::relief_profile::report(chart::relief_profile::snapshot()) << '\n';
     }
 }
 
@@ -1646,7 +1807,7 @@ void testSourceScans(const std::filesystem::path& cache) {
     loader.wait();
 }
 
-int main() {
+int main(int argc, char** argv) {
     std::filesystem::path cache;
     int result = 0;
     try {
@@ -1654,7 +1815,9 @@ int main() {
         auto temporary = (std::filesystem::temp_directory_path() / "chart-relief-datum-test-XXXXXX").string();
         if (!mkdtemp(temporary.data())) throw std::runtime_error("Cannot create the relief datum test cache");
         cache = temporary;
-        const std::array<std::pair<const char*, std::function<void()>>, 22> tests{{
+        const bool benchmark = argc == 2 && std::string_view(argv[1]) == "--progressive-benchmark";
+        if (argc != 1 && !benchmark) throw std::invalid_argument("Usage: relief-datum-tests [--progressive-benchmark]");
+        const std::array<std::pair<const char*, std::function<void()>>, 23> tests{{
             {"identity and sign", testIdentityAndSign},
             {"separation grids", testGridModel},
             {"offline local datum grids", [&] { testLocalDatumGrids(cache / "grids"); }},
@@ -1673,16 +1836,21 @@ int main() {
             {"3DEP catalogue responses", testUsgsCatalogue},
             {"loader warm reuse and unverified ETOPO", [&] { testLoader(cache / "loader"); }},
             {"loader with VDatum on demand", [&] { testVdatumLoader(cache / "vdatum-loader"); }},
+            {"preview and refinement while datum is queued separately", [&] { testProgressiveLoader(cache / "progressive"); }},
             {"stationary relief recovers as reservations are released", [&] { testReliefResourceRecovery(cache / "pressure"); }},
             {"loader retries failed raster downloads", [&] { testRasterRetry(cache / "raster-retry"); }},
             {"unchanged view skips the source registry", [&] { testSourceScans(cache / "scans"); }},
             {"S-57 sounding datums", testEncSoundingDatums},
         }};
-        for (const auto& [name, test] : tests) {
-            const auto start = std::chrono::steady_clock::now();
-            test();
-            const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - start;
-            std::cout << "ok " << name << " (" << static_cast<int>(elapsed.count() + 0.5) << " ms)\n";
+        if (benchmark) {
+            testProgressiveLoader(cache / "progressive", true);
+        } else {
+            for (const auto& [name, test] : tests) {
+                const auto start = std::chrono::steady_clock::now();
+                test();
+                const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - start;
+                std::cout << "ok " << name << " (" << static_cast<int>(elapsed.count() + 0.5) << " ms)\n";
+            }
         }
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
