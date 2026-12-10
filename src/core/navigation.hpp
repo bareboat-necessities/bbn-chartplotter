@@ -47,6 +47,9 @@ struct ViewBasis {
 
 class Navigation {
 public:
+    // Disabling relief keeps the chart camera within 0–60 degrees. Apply the
+    // same limit to every gesture, fitted view and restored session.
+    void setReliefEnabled(bool enabled);
     void fit(Bounds bounds, Point viewport, double viewportFraction = 0.88,
              double rotation = 0.0, double tilt = 0.0);
     void restore(View view, Point viewport);
@@ -65,6 +68,7 @@ private:
 
     Point viewport_{1.0, 1.0};
     View view_;
+    bool reliefEnabled_{true};
 };
 
 [[nodiscard]] Bounds combinedBounds(std::span<const Bounds> bounds);

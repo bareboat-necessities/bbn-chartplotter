@@ -84,7 +84,16 @@ struct OverlayAnnotation {
     // Position and offsets use SDL logical pixels, measured from the upper left.
     Point position;
     std::string text;
+    bool leftAligned{};
+    // Zero uses the normal screen-label width; a positive logical width bounds the text.
+    double maxWidthPixels{};
     bool operator==(const OverlayAnnotation&) const = default;
+};
+struct OverlayScreenPath {
+    // SDL logical pixels. Closed paths are simple polygons; open paths are strokes.
+    std::vector<Point> points;
+    bool closed{};
+    bool operator==(const OverlayScreenPath&) const = default;
 };
 struct OverlayImage {
     std::uint32_t width{};
@@ -105,7 +114,7 @@ struct OverlayHighlight {
 
 using OverlayGeometry = std::variant<OverlayPoint, OverlaySymbol, OverlayPolyline, OverlayPolygon,
                                      OverlayCircle, OverlayText, OverlayAnnotation, OverlayRaster,
-                                     OverlayHighlight>;
+                                     OverlayHighlight, OverlayScreenPath>;
 
 struct DynamicOverlay {
     OverlayId id{};

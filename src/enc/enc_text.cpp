@@ -152,8 +152,8 @@ std::optional<EncLabel> encLabel(std::string_view layer, const OGRFeature& featu
     return EncLabel{std::move(name), priority, area ? 2.25 : 1.45, !area};
 }
 
-std::vector<TextRun> rasterizeEncLabel(std::string_view text) {
-    constexpr int width = 150;
+std::vector<TextRun> rasterizeEncLabel(std::string_view text, int width) {
+    width = std::clamp(width, 16, 2048);
     constexpr int height = 31;
     const std::unique_ptr<cairo_surface_t, decltype(&cairo_surface_destroy)> surface(
         cairo_image_surface_create(CAIRO_FORMAT_A8, width, height), cairo_surface_destroy);

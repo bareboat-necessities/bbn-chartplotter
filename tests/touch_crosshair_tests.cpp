@@ -1,0 +1,146 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "app/touch_crosshair.hpp"
+#include "render/overlay_scene.hpp"
+
+#include <SDL.h>
+
+#include <cmath>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+
+namespace {
+
+void expect(bool value, const char* message) {
+    if (!value) throw std::runtime_error(message);
+}
+
+SDL_Event finger(Uint32 type, Sint64 id, chart::Point position, chart::Point size) {
+    SDL_Event event{};
+    event.type = type;
+    event.tfinger.type = type;
+    event.tfinger.touchId = 1;
+    event.tfinger.fingerId = id;
+    event.tfinger.x = static_cast<float>(position.x / size.x);
+    event.tfinger.y = static_cast<float>(position.y / size.y);
+    return event;
+}
+
+void layoutAndPointers() {
+    using namespace chart;
+    for (const auto size : {Point{160, 160}, Point{800, 600}, Point{1280, 800}}) {
+        const CrosshairLayout layout(size);
+        expect(layout.center == Point{size.x / 2, size.y / 2}, "Reticle moved with the details panel");
+        expect(layout.inspect.north - layout.inspect.south >= 44 &&
+               layout.next.north - layout.next.south >= 44, "Touch buttons became too short");
+        expect(layout.hit(layout.inspect.center(), false) == CrosshairButton::inspect &&
+               layout.hit(layout.next.center(), false) == CrosshairButton::next,
+               "Displayed touch rectangles do not match their hit areas");
+        expect(layout.hit(layout.close.center(), true) == CrosshairButton::close,
+               "Details panel close control is unreachable");
+        expect(layout.close.east - layout.close.west >= 44 &&
+               layout.previousPage.north - layout.previousPage.south >= 44,
+               "Details paging buttons became too small");
+        expect(layout.columns > 0 && layout.rows > 0, "Small viewport produced an empty details page");
+        if (size.y >= 240) {
+            expect(layout.panel.north < size.y - 96,
+                   "Details paging controls overlap the toolbar target summary");
+        }
+    }
+    const CrosshairLayout layout({800, 600});
+    CrosshairPointer pointer;
+    auto result = pointer.handle(finger(SDL_FINGERDOWN, 7, layout.inspect.center(), layout.size), layout, false);
+    expect(result.consumed && result.activated == CrosshairButton::none, "Touch-down leaked to chart navigation");
+    result = pointer.handle(finger(SDL_FINGERUP, 7, layout.inspect.center(), layout.size), layout, false);
+    expect(result.consumed && result.activated == CrosshairButton::inspect, "Single touch did not activate Inspect");
+
+    pointer.handle(finger(SDL_FINGERDOWN, 7, layout.inspect.center(), layout.size), layout, false);
+    expect(pointer.handle(finger(SDL_FINGERDOWN, 8, layout.center, layout.size), layout, false).consumed,
+           "Second finger leaked into chart pinch while a toolbar finger was captured");
+    result = pointer.handle(finger(SDL_FINGERUP, 7, layout.inspect.center(), layout.size), layout, false);
+    expect(result.consumed && result.activated == CrosshairButton::none, "Multitouch accidentally activated a button");
+    expect(pointer.handle(finger(SDL_FINGERMOTION, 8, {500, 250}, layout.size), layout, false).consumed,
+           "Remaining finger was released to navigation too soon");
+    expect(pointer.handle(finger(SDL_FINGERUP, 8, {500, 250}, layout.size), layout, false).consumed,
+           "Remaining finger-up leaked after captured finger lifted");
+    expect(!pointer.handle(finger(SDL_FINGERDOWN, 9, layout.center, layout.size), layout, false).consumed,
+           "Ordinary chart pan was intercepted");
+
+    pointer.handle(finger(SDL_FINGERDOWN, 7, layout.inspect.center(), layout.size), layout, false);
+    pointer.handle(finger(SDL_FINGERMOTION, 7, layout.center, layout.size), layout, false);
+    result = pointer.handle(finger(SDL_FINGERUP, 7, layout.inspect.center(), layout.size), layout, false);
+    expect(result.activated == CrosshairButton::none, "Drag away and back triggered an accidental inspection");
+    pointer.reset();
+    SDL_Event synthetic{};
+    synthetic.type = SDL_MOUSEBUTTONDOWN;
+    synthetic.button.which = SDL_TOUCH_MOUSEID;
+    synthetic.button.button = SDL_BUTTON_LEFT;
+    synthetic.button.x = 100;
+    synthetic.button.y = 570;
+    expect(!pointer.handle(synthetic, layout, false).consumed, "Synthetic touch mouse event activated twice");
+}
+
+void pagination() {
+    using namespace chart;
+    const std::string note = "NOAA NOTE\nCafé – 航路\nKeep clear of the submerged wreck.\nEND";
+    auto first = crosshairTextPage(note, 14, 2, 0);
+    expect(first.pages >= 3 && first.lines.size() == 2 && first.lines[1] == "Café – 航路",
+           "UTF-8 or an explicit text line was damaged");
+    const auto last = crosshairTextPage(note, 14, 2, std::numeric_limits<std::size_t>::max());
+    expect(last.page + 1 == last.pages && last.lines.back() == "END", "Last page lost the end of a note");
+    const auto wide = crosshairTextPage("航路航路航路航路", 3, 2, 0);
+    expect(wide.lines[0] == "航路航" && wide.lines[1] == "路航路", "Wrapping split a UTF-8 character");
+    const auto empty = crosshairTextPage({}, 0, 0, 99);
+    expect(empty.pages == 1 && empty.page == 0 && empty.lines.empty(), "Empty document paging was invalid");
+    const auto huge = crosshairTextPage(std::string(128 * 1024, 'W'), 20, 8, 100);
+    expect(huge.lines.size() == 8 && huge.pages > 800, "Large note was dropped or all pages were allocated");
+}
+
+void fixedScreenGeometry() {
+    using namespace chart;
+    OverlayScene scene;
+    const Point size{800, 600};
+    const OverlayPolicy ui{.pickable = false, .zOrder = 100};
+    const auto result = scene.apply({{
+        {1, OverlayScreenPath{{{380, 300}, {420, 300}}, false}, {color(255, 255, 255), 0, 2}, ui},
+        {2, OverlayScreenPath{{{10, 500}, {300, 500}, {300, 560}, {10, 560}}, true},
+            {color(200, 200, 200), color(20, 20, 20), 1}, ui},
+        {3, OverlayAnnotation{{20, 530}, std::string(80, 'W'), true, 260}, {color(255, 255, 255), 0, 1, 15}, ui}
+    }, {}});
+    expect(result.rejected.empty(), "Simple UI overlays were rejected");
+    const View initial{{100, 200}, 20, 0, 0};
+    scene.project(ChartCoordinates(initial, size, {1600, 1200}), initial, size, {}, 0);
+    expect(scene.draws().size() == 3, "Screen overlays were culled as geographic objects");
+    const auto before = scene.rebuiltMeshes();
+    auto bounds = scene.draws()[0].bounds;
+    for (const auto& draw : scene.draws()) if (draw.id == 3) {
+        expect(draw.bounds.west >= 19.9 && draw.bounds.east <= 280.1,
+               "Wide text escaped its bounded details panel width");
+    }
+    scene.present();
+    expect(scene.pickPresented({400, 300}, 5).empty(), "Reticle incorrectly became a picked chart object");
+    const View moved{{300000, 900000}, 350, 125, 76};
+    scene.project(ChartCoordinates(moved, size, {2400, 1500}), moved, size, {}, 0);
+    expect(scene.rebuiltMeshes() == before, "Camera move rebuilt fixed UI geometry");
+    const auto after = scene.draws()[0].bounds;
+    expect(bounds.west == after.west && bounds.east == after.east && bounds.south == after.south &&
+           bounds.north == after.north, "Rotation, tilt or HiDPI moved a screen-space reticle");
+}
+
+} // namespace
+
+int main() {
+    try {
+        layoutAndPointers();
+        pagination();
+        fixedScreenGeometry();
+        std::cout << "Touch crosshair layout, capture, paging and screen geometry passed\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

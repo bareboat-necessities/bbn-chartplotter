@@ -15,6 +15,7 @@
 #include <exception>
 #include <numeric>
 #include <stdexcept>
+#include <type_traits>
 
 namespace chart {
 namespace {
@@ -33,6 +34,45 @@ constexpr std::array regionTypes{
 
 constexpr std::size_t maximumRegions = 4096;
 constexpr std::size_t maximumCacheBytes = 24U << 20;
+
+std::size_t stringStorage(const std::string& value) {
+    // Include storage outside the string object and allocator overhead.
+    return value.empty() ? 0 : value.size() + 32;
+}
+
+std::size_t attributeStorage(const AttributeValue& value) {
+    return std::visit([](const auto& item) -> std::size_t {
+        using Type = std::decay_t<decltype(item)>;
+        if constexpr (std::is_same_v<Type, std::string>) {
+            return stringStorage(item);
+        } else if constexpr (std::is_same_v<Type, std::vector<std::string>>) {
+            auto bytes = item.size() * sizeof(std::string);
+            for (const auto& text : item) bytes += stringStorage(text);
+            return bytes;
+        } else if constexpr (std::is_same_v<Type, std::vector<std::int64_t>> ||
+                             std::is_same_v<Type, std::vector<double>>) {
+            return item.size() * sizeof(typename Type::value_type);
+        }
+        return 0;
+    }, value);
+}
+
+std::size_t regionStorage(const ChartFeature& record) {
+    auto bytes = 2 * sizeof(SpatialMetadataRegion) + record.geometry.size() +
+        stringStorage(record.sourceId) + stringStorage(record.sourceType) + stringStorage(record.type) +
+        stringStorage(record.conversion) + record.links.size() * sizeof(FeatureLink);
+    for (const auto* attributes : {&record.attributes, &record.sourceAttributes}) {
+        bytes += attributes->size() * sizeof(FeatureAttribute);
+        for (const auto& attribute : *attributes) {
+            bytes += stringStorage(attribute.code) + attributeStorage(attribute.value);
+        }
+    }
+    for (const auto& link : record.links) {
+        bytes += stringStorage(link.targetLayer) + stringStorage(link.targetId) +
+            stringStorage(link.association) + stringStorage(link.role);
+    }
+    return bytes;
+}
 
 bool present(const AttributeValue& value) {
     if (std::holds_alternative<std::monostate>(value)) return false;
@@ -260,6 +300,17 @@ public:
 
     SpatialMetadata finish() && {
         for (auto& field : result_.fields) {
+            if (field.category == chartCoverage) {
+                // An ENC no-coverage polygon excludes an area even when a
+                // positive footprint also surrounds it. Keep both records.
+                const auto exclusion = std::ranges::find_if(field.observations, [](const auto& observation) {
+                    return attributeText(observation.value) == "2";
+                });
+                if (exclusion != field.observations.end()) {
+                    std::rotate(field.observations.begin(), exclusion, exclusion + 1);
+                    continue;
+                }
+            }
             const auto& first = field.observations.front();
             field.ambiguous = std::ranges::any_of(field.observations, [&](const auto& observation) {
                 if (!sameValue(first.value, observation.value)) return true;
@@ -418,35 +469,44 @@ struct SpatialMetadataResolver::Impl {
             partition = std::make_unique<SpatialPartition>(longitude, resources);
             loaded = store.visitVersionSpatialRecords(dataset.version, includeSeam(extent), regionTypes,
                 [&](std::size_t ordinal, const ChartFeature& record) {
-                    if (regions.size() == maximumRegions) throw ResourcePressure("Chart metadata region limit");
-                    const auto bytes = 2048U + record.geometry.size() * 16 +
-                        (record.attributes.size() + record.sourceAttributes.size()) * 512;
-                    if (bytes > maximumCacheBytes - cacheBytes || !reservation.tryGrow(bytes)) {
-                        throw ResourcePressure("Chart metadata cache limit");
+                    ResourceReservation parsing;
+                    if (resources) {
+                        auto charge = resources->tryReserve(ResourceKind::query, 1024 + record.geometry.size() * 16);
+                        if (!charge) throw ResourcePressure("Chart metadata geometry working memory");
+                        parsing = std::move(*charge);
                     }
-                    cacheBytes += bytes;
                     OGRGeometry* raw{};
-                    if (!record.bounds || OGRGeometryFactory::createFromWkb(record.geometry.data(), nullptr, &raw,
-                            record.geometry.size(), wkbVariantIso) != OGRERR_NONE) {
+                    const auto decoded = OGRGeometryFactory::createFromWkb(record.geometry.data(), nullptr, &raw,
+                                                                          record.geometry.size(), wkbVariantIso);
+                    const std::unique_ptr<OGRGeometry> original(raw);
+                    if (!record.bounds || !original || decoded != OGRERR_NONE) {
                         invalid = true;
                         return;
                     }
-                    const std::unique_ptr<OGRGeometry> original(raw);
                     if (original->getDimension() != 2) {
                         // Passage surveys can legitimately be linear. They
                         // do not form areal inheritance regions.
                         if (!chartFeatureType(record, {"M_SREL", "QualityOfSurvey"})) invalid = true;
                         return;
                     }
+                    if (regions.size() == maximumRegions) throw ResourcePressure("Chart metadata region limit");
+                    const auto bytes = regionStorage(record);
+                    const auto priorReservation = reservation.bytes();
+                    if (bytes > maximumCacheBytes - cacheBytes || !reservation.tryGrow(bytes)) {
+                        throw ResourcePressure("Chart metadata cache limit");
+                    }
                     try {
                         partition->add(*original, regions.size());
                     } catch (const ResourcePressure&) {
+                        reservation.shrink(priorReservation);
                         throw;
                     } catch (const std::runtime_error&) {
+                        reservation.shrink(priorReservation);
                         invalid = true;
                         return;
                     }
                     regions.push_back({ordinal, record, fullPrecisionBounds(record)});
+                    cacheBytes += bytes;
                 }, stop);
         } catch (const ResourcePressure&) {
             pressure = true;
@@ -489,7 +549,7 @@ struct SpatialMetadataResolver::Impl {
     std::shared_ptr<ResourceManager> resources;
     ResourceReservation reservation;
     std::size_t cacheBytes{};
-    bool loaded{}, invalid{}, pressure{};
+    bool loaded{}, invalid{}, pressure{}, operationPressure{};
     std::vector<SpatialMetadataRegion> regions;
     std::unique_ptr<SpatialPartition> partition;
 };
@@ -511,6 +571,7 @@ SpatialMetadata SpatialMetadataResolver::at(GeoPoint point, MetadataQuery query)
     try {
         return impl_->resolve(impl_->at(point), query, within(point, impl_->extent));
     } catch (const ResourcePressure&) {
+        impl_->operationPressure = true;
         auto result = impl_->resolve({}, query, false);
         result.resourcePressure = true;
         return result;
@@ -528,6 +589,7 @@ SoundingMetadata SpatialMetadataResolver::soundingAt(GeoPoint point, MetadataQue
                 units ? std::optional{*units} : std::nullopt, !datum || !datum->value() || !units,
                 datum && datum->ambiguous};
     } catch (const ResourcePressure&) {
+        impl_->operationPressure = true;
         return {{}, {}, true, false};
     }
 }
@@ -548,6 +610,7 @@ void SpatialMetadataResolver::batch(std::span<const GeoPoint> points,
 
 const std::vector<SpatialMetadataRegion>& SpatialMetadataResolver::regions() const { return impl_->regions; }
 bool SpatialMetadataResolver::complete() const { return impl_->complete(); }
+bool SpatialMetadataResolver::resourcePressure() const { return impl_->pressure || impl_->operationPressure; }
 
 bool SpatialMetadataResolver::visitGeometry(const OGRGeometry& geometry,
     const std::function<void(const OGRGeometry&, const SpatialMetadata&)>& consume, MetadataQuery query,
@@ -564,6 +627,10 @@ bool SpatialMetadataResolver::visitGeometry(const OGRGeometry& geometry,
                 throw;
             }
         }, stop);
+    } catch (const ResourcePressure&) {
+        if (consumerFailure) std::rethrow_exception(consumerFailure);
+        impl_->operationPressure = true;
+        return false;
     } catch (const std::runtime_error&) {
         if (consumerFailure) std::rethrow_exception(consumerFailure);
         return false;

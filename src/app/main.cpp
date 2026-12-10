@@ -7,6 +7,7 @@
 #include "app/noaa_view_loader.hpp"
 #include "app/palette_loader.hpp"
 #include "app/selection_inspector.hpp"
+#include "app/touch_crosshair.hpp"
 #include "charts/cache.hpp"
 #include "charts/cache_pruning.hpp"
 #include "charts/charts.hpp"
@@ -76,8 +77,10 @@ struct Options {
     chart::ReliefDatumSource reliefDatums;
     bool prepareOnly{};
     bool prepareRelief{};
+    bool reliefEnabled{true};
     bool prepareCatalogue{};
     bool pruneCache{};
+    bool touchCrosshair{};
     bool overlayDemo{};
     bool overlayBenchmark{};
     bool help{};
@@ -147,7 +150,7 @@ constexpr std::string_view usage =
     "NOAA ENC Chartplotter\n"
     "Usage: chartplotter [--area WEST,SOUTH,EAST,NORTH] [--cell CELL]...\n"
     "                    [--cache-dir DIR] [--refresh | --offline] [--portrayal noaa|native]\n"
-    "                    [--view WEST,SOUTH,EAST,NORTH] [--rotation DEGREES] [--tilt DEGREES]\n"
+    "                    [--view WEST,SOUTH,EAST,NORTH] [--rotation DEGREES] [--tilt DEGREES] [--no-relief]\n"
     "                    [--catalogue FILE] [--prepare-catalogue] [--prune-cache]\n"
     "                    [--prepare-only] [--size WIDTHxHEIGHT] [--frames N] [--snapshot FILE.png]\n"
     "                    [INPUT.000 | INPUT.zip | DIRECTORY]...\n"
@@ -178,6 +181,8 @@ constexpr std::string_view usage =
     "--overlay-benchmark runs deterministic ownship, AIS, raster and pan workloads in the overlay demo.\n"
     "Drag to pan, scroll or pinch to zoom, Home to fit, F11 for fullscreen and Esc to exit.\n"
     "F9 reports chart visibility and inspects hidden native objects around the pointer.\n"
+    "--touch-crosshair enables a fixed center cursor, touch buttons and paged object details.\n"
+    "C toggles the center cursor; Enter inspects it, Tab selects the next object.\n"
     "Click or tap to inspect a displayed object. Tab or repeated taps cycle overlapping objects.\n"
     "T toggles terrain picking. Shift-click or hold a finger still for a single terrain probe.\n"
     "--pick-tolerance PIXELS sets the logical screen tolerance (0–32, default 5).\n"
@@ -185,6 +190,7 @@ constexpr std::string_view usage =
     "Right-drag or drag three fingers horizontally to rotate and vertically to tilt.\n"
     "--rotation sets clockwise rotation. --tilt sets the angle from overhead (0 to 80 degrees).\n"
     "Above 60 degrees, the relief view shows selected place names and nonoverlapping buoys at close zoom.\n"
+    "--no-relief limits all tilt to 60 degrees and disables relief downloads and preparation.\n"
     "\nNative portrayal options\n"
     "  --palette day|dusk|night  Initial palette (default day)\n"
     "  --safety-depth M --safety-contour M --shallow-contour M --deep-contour M\n"
@@ -383,6 +389,8 @@ Options parse(int argc, char** argv) {
                 throw std::invalid_argument("--tilt requires an angle from 0 to 80 degrees");
             }
             options.tilt = tilt;
+        } else if (argument == "--no-relief") {
+            options.reliefEnabled = false;
         } else if (argument == "--portrayal") {
             const auto value = next();
             if (value == "noaa") {
@@ -493,6 +501,8 @@ Options parse(int argc, char** argv) {
             options.prepareCatalogue = true;
         } else if (argument == "--prune-cache") {
             options.pruneCache = true;
+        } else if (argument == "--touch-crosshair") {
+            options.touchCrosshair = true;
         } else if (argument == "--overlay-demo") {
             options.overlayDemo = true;
         } else if (argument == "--overlay-benchmark") {
@@ -549,6 +559,12 @@ Options parse(int argc, char** argv) {
     if (options.overlayDemo && (hasSources(options.sources) || options.prepareOnly || options.prepareCatalogue ||
                                 options.pruneCache || options.sources.refresh || options.portrayal == Portrayal::noaa)) {
         throw std::invalid_argument("--overlay-demo uses the bundled coastline and simulated targets");
+    }
+    if (!options.reliefEnabled && options.prepareRelief) {
+        throw std::invalid_argument("--no-relief cannot be combined with --prepare-relief or --relief-radius");
+    }
+    if (!options.reliefEnabled && options.tilt) {
+        *options.tilt = std::min(*options.tilt, chart::reliefTiltThreshold);
     }
     if (options.prepareRelief && options.tilt && *options.tilt <= chart::reliefTiltThreshold) {
         throw std::invalid_argument("--prepare-relief requires a tilt above 60 degrees");
@@ -652,9 +668,11 @@ double distance(Point a, Point b) {
 class Interaction {
 public:
     Interaction(SDL_Window* window, chart::Bounds home, bool exactView, bool fixedSnapshot,
-                std::optional<chart::View> savedHome, double initialRotation, double initialTilt)
+                std::optional<chart::View> savedHome, double initialRotation, double initialTilt,
+                bool reliefEnabled = true)
         : window_(window), home_(home), savedHome_(savedHome), initialRotation_(initialRotation),
           initialTilt_(initialTilt), exactView_(exactView), fixedSnapshot_(fixedSnapshot) {
+        navigation_.setReliefEnabled(reliefEnabled);
         fitHome(windowSize(window_));
     }
 
@@ -737,6 +755,12 @@ public:
 
     chart::View view() const { return navigation_.view(); }
     Point pickPosition() const { return pickPosition_; }
+    void cancelGesture() {
+        dragButton_ = 0;
+        mouseDown_.reset();
+        touchDown_.reset();
+        fingers_.clear();
+    }
 
 private:
     static constexpr double tapSlop = 5;
@@ -1128,9 +1152,11 @@ void showOverlayDemo(const Options& options) {
     if (!window) throw std::runtime_error(SDL_GetError());
     Renderer renderer(window.get(), options.rendering);
     SelectionInspector inspector(options.pickTolerance, options.rendering.resources);
+    TouchCrosshair crosshair(options.touchCrosshair);
     const NoaaArea bay{-122.61, 37.72, -122.25, 37.89};
     Interaction interaction(window.get(), initialBounds(options.view.value_or(bay)), options.view.has_value(),
-                            !options.snapshot.empty(), {}, options.rotation.value_or(0), options.tilt.value_or(0));
+                            !options.snapshot.empty(), {}, options.rotation.value_or(0), options.tilt.value_or(0),
+                            options.reliefEnabled);
 
     if (options.overlayBenchmark) {
         runOverlayBenchmark(renderer, options, interaction.view());
@@ -1161,13 +1187,23 @@ void showOverlayDemo(const Options& options) {
     while (true) {
         SDL_Event event{};
         while (SDL_PollEvent(&event)) {
+            crosshair.setViewport(windowSize(window.get()));
+            if (crosshair.handle(event, renderer, inspector)) {
+                interaction.cancelGesture();
+                continue;
+            }
             const auto action = interaction.handle(event);
+            if (action == Interaction::Action::navigate || action == Interaction::Action::resize) {
+                crosshair.invalidate(renderer, inspector, true);
+            }
             if (action == Interaction::Action::quit) return;
             if (action == Interaction::Action::resize) renderer.resize();
-            if (action == Interaction::Action::pick) inspector.select(renderer, interaction.pickPosition());
-            if (action == Interaction::Action::terrainProbe) inspector.select(renderer, interaction.pickPosition(), true);
-            if (action == Interaction::Action::nextPick) inspector.next(renderer);
-            if (action == Interaction::Action::terrainPick) inspector.toggleTerrain(renderer);
+            if (!crosshair.enabled()) {
+                if (action == Interaction::Action::pick) inspector.select(renderer, interaction.pickPosition());
+                if (action == Interaction::Action::terrainProbe) inspector.select(renderer, interaction.pickPosition(), true);
+                if (action == Interaction::Action::nextPick) inspector.next(renderer);
+                if (action == Interaction::Action::terrainPick) inspector.toggleTerrain(renderer);
+            }
         }
         if (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED) {
             SDL_Delay(32);
@@ -1196,9 +1232,14 @@ void showOverlayDemo(const Options& options) {
             {17, OverlayText{targetB, "AIS 2", {14, -21}}, traffic, targetLabelPolicy}
         };
         renderer.applyOverlayBatch(std::move(movement));
+        crosshair.setViewport(windowSize(window.get()));
+        crosshair.invalidate(renderer, inspector, false);
+        crosshair.draw(renderer, inspector);
         const bool capture = batchMode && presented + 1 == targetFrames && !options.snapshot.empty();
         if (capture) renderer.requestSnapshot();
-        if (renderer.draw(interaction.view()) && batchMode && ++presented == targetFrames) {
+        const bool drawn = renderer.draw(interaction.view());
+        if (drawn) crosshair.presented(renderer, inspector);
+        if (drawn && batchMode && ++presented == targetFrames) {
             if (capture) {
                 const auto snapshot = renderer.takeSnapshot();
                 if (!snapshot) throw std::runtime_error("Vulkan did not return the overlay snapshot");
@@ -1254,7 +1295,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     }
     Interaction interaction(window.get(), initialBounds(requestedView), options.view.has_value(),
                             options.view.has_value() && !options.snapshot.empty(), savedHome,
-                            options.rotation.value_or(0), options.tilt.value_or(0));
+                            options.rotation.value_or(0), options.tilt.value_or(0), options.reliefEnabled);
     // Resident decoded charts. The activation plan decides which are drawn,
     // and relief keeps every ENC source it has seen.
     std::list<std::shared_ptr<const chart::Chart>> charts;
@@ -1263,6 +1304,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     std::vector<chart::Bounds> bounds;
     chart::Renderer renderer(window.get(), options.rendering);
     chart::SelectionInspector inspector(options.pickTolerance, options.rendering.resources);
+    chart::TouchCrosshair crosshair(options.touchCrosshair);
     auto display = options.display;
     renderer.setChartDisplay(display);
     std::cout << "Vulkan device " << renderer.deviceName() << std::endl;
@@ -1300,7 +1342,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                        },
                        options.reliefDatums, chart::ReliefRasterSource{}, options.sources.resources);
     };
-    if (!batchMode || (!display.inspecting() && chart::usesRelief(interaction.view()))) startReliefLoader();
+    if (options.reliefEnabled &&
+        (!batchMode || (!display.inspecting() && chart::usesRelief(interaction.view())))) startReliefLoader();
     std::optional<chart::NoaaViewLoader> noaa;
     if (options.portrayal == Portrayal::noaa) {
         const auto event = SDL_RegisterEvents(1);
@@ -1474,6 +1517,12 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     bool inspectingVisibility = false;
     auto handle = [&](const SDL_Event& event) {
         if (handleSafetyInput(event)) return;
+        crosshair.setViewport(windowSize(window.get()));
+        if (crosshair.handle(event, renderer, inspector)) {
+            interaction.cancelGesture();
+            dirty = true;
+            return;
+        }
         if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_F9 && !event.key.repeat) {
             int x{}, y{};
             SDL_GetMouseState(&x, &y);
@@ -1483,7 +1532,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             dirty = true;
             return;
         }
-        if (handleDisplayInput(event)) return;
+        if (handleDisplayInput(event)) {
+            crosshair.invalidate(renderer, inspector, false);
+            return;
+        }
         switch (interaction.handle(event)) {
         case Interaction::Action::quit:
             running = false;
@@ -1494,28 +1546,30 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             break;
         case Interaction::Action::resize:
             renderer.resize();
+            crosshair.invalidate(renderer, inspector, true);
             dirty = true;
             break;
         case Interaction::Action::navigate:
+            crosshair.invalidate(renderer, inspector, true);
             moved = true;
             [[fallthrough]];
         case Interaction::Action::redraw:
             dirty = true;
             break;
         case Interaction::Action::pick:
-            inspector.select(renderer, interaction.pickPosition());
+            if (!crosshair.enabled()) inspector.select(renderer, interaction.pickPosition());
             dirty = true;
             break;
         case Interaction::Action::nextPick:
-            inspector.next(renderer);
+            if (!crosshair.enabled()) inspector.next(renderer);
             dirty = true;
             break;
         case Interaction::Action::terrainPick:
-            inspector.toggleTerrain(renderer);
+            if (!crosshair.enabled()) inspector.toggleTerrain(renderer);
             dirty = true;
             break;
         case Interaction::Action::terrainProbe:
-            inspector.select(renderer, interaction.pickPosition(), true);
+            if (!crosshair.enabled()) inspector.select(renderer, interaction.pickPosition(), true);
             dirty = true;
             break;
         case Interaction::Action::none:
@@ -1528,8 +1582,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         // The worker wakes this loop when a chart or progress update is ready.
         const bool visible = (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED) == 0;
         if (!dirty || !visible) {
-            if (!finished || rasterPending || reliefLimited || (batchMode && relief && !reliefReady)) {
-                if (SDL_WaitEventTimeout(&event, 250)) {
+            if (crosshair.waiting() || !finished || rasterPending || reliefLimited || (batchMode && relief && !reliefReady)) {
+                if (SDL_WaitEventTimeout(&event, crosshair.waiting() ? 40 : 250)) {
                     handle(event);
                 }
             } else if (SDL_WaitEvent(&event)) {
@@ -1545,6 +1599,9 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             break;
         }
         if (auto update = loader.take()) {
+            if (!update->charts.empty() || !update->retiredCells.empty() || update->desired) {
+                crosshair.invalidate(renderer, inspector, false);
+            }
             dirty = true;
             const bool firstChart = bounds.empty() && !discoveredInventory && !update->charts.empty();
             for (const auto& [item, status] : update->refresh) {
@@ -1566,7 +1623,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 const auto& added = charts.emplace_back(std::make_shared<const chart::Chart>(std::move(entry)));
                 renderer.addChart(added);
                 activation.addResident(*added);
-                reliefSources.add(*added);
+                if (options.reliefEnabled) reliefSources.add(*added);
                 planStale = true;
             }
             if (update->desired) {
@@ -1654,7 +1711,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         const chart::View view = interaction.view();
         const auto logical = windowSize(window.get());
         const bool worldOverview = !display.inspecting() && chart::usesWorldOverview(view, logical);
-        const bool reliefActive = !worldOverview && !display.inspecting() && chart::usesRelief(view);
+        const bool reliefActive = options.reliefEnabled && !worldOverview &&
+                                  !display.inspecting() && chart::usesRelief(view);
         if (reliefActive && !relief) startReliefLoader();
         if (followViewport && initialReady) {
             loader.requestViewport(chart::noaaViewport(view, logical));
@@ -1705,14 +1763,19 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             }
             if (meshesChanged && reliefActive) {
                 renderer.setRelief(reliefMeshes);
+                crosshair.invalidate(renderer, inspector, false);
             } else if (!reliefActive && reliefWasActive) {
                 renderer.setRelief({});
+                crosshair.invalidate(renderer, inspector, false);
             }
             reliefWasActive = reliefActive;
         }
         if (noaa && (worldOverview || reliefActive || display.inspecting())) {
             noaa->suspend();
-            if (official) renderer.clearRaster();
+            if (official) {
+                renderer.clearRaster();
+                crosshair.invalidate(renderer, inspector, false);
+            }
             rasterPending = false;
             official = false;
         } else if (noaa && (requestedView || !charts.empty())) {
@@ -1730,6 +1793,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 dirty = true;
                 if (update->raster) {
                     renderer.setRaster(*update->raster);
+                    crosshair.invalidate(renderer, inspector, false);
                     official = true;
                     reportedRasterError = false;
                     if (options.frames != 0) {
@@ -1738,6 +1802,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 } else {
                     if (official) {
                         renderer.clearRaster();
+                        crosshair.invalidate(renderer, inspector, false);
                     }
                     official = false;
                     if (!update->error.empty() && !reportedRasterError) {
@@ -1747,9 +1812,12 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 }
             }
         }
+        dirty |= crosshair.waiting();
         if (!dirty) {
             continue;
         }
+        crosshair.setViewport(logical);
+        crosshair.draw(renderer, inspector);
         const double groundMeters = view.metersPerPixel / std::cosh(view.center.y * (2.0 * std::numbers::pi) /
                                                                     chart::worldWidth);
         std::ostringstream label;
@@ -1844,6 +1912,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             renderer.requestSnapshot();
         }
         if (renderer.draw(view)) {
+            const bool cursorChanged = crosshair.presented(renderer, inspector);
             const auto report = renderer.visibilityReport();
             if (batchFrame && (!plan.resourceLimited.empty() || report.resourceLimitedTiles)) {
                 throw std::runtime_error("Degraded chart coverage under the configured memory budgets");
@@ -1877,7 +1946,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                     std::clog << '\n';
                 }
             }
-            dirty = batchFrame;
+            dirty = batchFrame || cursorChanged;
             if (batchFrame && ++presented == targetFrames) {
                 if (capturing) {
                     auto snapshot = renderer.takeSnapshot();
@@ -1919,7 +1988,7 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
     ChartStats stats;
     std::vector<chart::Bounds> bounds;
     chart::EncReliefSources reliefSources;
-    const bool steep = options.tilt.value_or(0) > chart::reliefTiltThreshold;
+    const bool steep = options.reliefEnabled && options.tilt.value_or(0) > chart::reliefTiltThreshold;
     auto sources = options.sources;
     sources.meshRequest.metadataOnly = true;
     if (!hasSources(sources)) sources.noaaCells.push_back(defaultCell(sources, false));
@@ -1934,6 +2003,7 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
     stats.print();
     if (options.portrayal == Portrayal::noaa || steep) {
         Navigation navigation;
+        navigation.setReliefEnabled(options.reliefEnabled);
         const Point size{static_cast<double>(options.width), static_cast<double>(options.height)};
         const auto& requestedView = options.view ? options.view : options.sources.area;
         const auto initial = requestedView ? initialBounds(requestedView) : chart::combinedBounds(bounds);
