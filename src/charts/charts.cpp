@@ -8,6 +8,7 @@
 #include "charts/chart_plan.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
+#include "core/raster.hpp"
 #include "downloader/downloads.hpp"
 #include "downloader/enc_archive.hpp"
 #include "enc/catalogue.hpp"
@@ -393,7 +394,11 @@ private:
                     observe({SourceAvailability::local, {}, {}, saved.lexically_relative(sources_.cacheDirectory),
                              error ? 0 : bytes});
                     const bool changed = changedPackage || (result.staged && result.staged->archive != saved);
-                    observe({changed ? SourceFreshness::updateAvailable : SourceFreshness::current});
+                    if (!changed && provider && provider->provider == ChartProvider::peru) {
+                        observe({SourceFreshness::unchecked, {}, "The publisher catalogue does not report chart currency"});
+                    } else {
+                        observe({changed ? SourceFreshness::updateAvailable : SourceFreshness::current});
+                    }
                 }
             } catch (const std::exception& failure) {
                 if (startedTransfer) {
@@ -1505,8 +1510,17 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
                                                compiler.resources(), stop);
             if (result) {
                 compiler.retain(*result, sources.meshRequest);
-                observeLifecycle(compiler.inventory(), {"installed", cell.id(), result->generation->version().fingerprint},
-                                 {SourceFreshness::current});
+                const InventoryGenerationKey generation{"installed", cell.id(), result->generation->version().fingerprint};
+                if (!sources.offline) {
+                    const auto fresh = cell.provider == ChartProvider::peru
+                        ? InventoryObservation{SourceFreshness::unchecked, {}, "The publisher catalogue does not report chart currency"}
+                        : InventoryObservation{SourceFreshness::current};
+                    observeLifecycle(compiler.inventory(), {"installed", cell.id(), {}}, fresh);
+                    observeLifecycle(compiler.inventory(), generation, fresh);
+                }
+                if (result->rasterPage && !result->rasterPage->raster.rgba.empty()) {
+                    observeLifecycle(compiler.inventory(), generation, {PortrayalState::prepared, "bsb"});
+                }
             }
             return result;
         }
