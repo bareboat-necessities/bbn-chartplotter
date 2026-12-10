@@ -87,6 +87,22 @@ While navigating NOAA charts, the viewer loads ENC cells for the current view an
 
 The decoded chart cache budgets one eighth of physical memory by default, between 64 MiB and 1 GiB. It gives visible charts priority, followed by nearby charts predicted for the next pan or zoom. Evicted charts reload from disk when you return. The window title reports when the budget limits chart coverage.
 
+The interactive viewport loads only the prepared mesh tiles it can display, with a margin for symbols and short pans. The full cell and exact coverage remain in the inventory. A larger pan or zoom requests a new page, and areas that exceed the memory budget are reported as incomplete. Paging reuses existing ENCMESH6 files and checks the entire compressed frame on each page load. Cold portrayal still prepares the complete artifact. A single visible tile that exceeds the budget still reports a resource limit.
+
+Measure prepared mesh paging with the optional offline benchmark in `chart-tests`. It writes a deterministic fixture with 64 tiles and 60,000 vertices per tile. The viewport reads four tiles. Run each read in a fresh process so peak RSS is measured separately, and compare it with the resource manager's accounting.
+
+```bash
+paging_fixture_dir=$(mktemp -d)
+build/chart-tests --benchmark-mesh write "$paging_fixture_dir/cell.mesh"
+for run in 1 2 3 4 5; do
+    build/chart-tests --benchmark-mesh full "$paging_fixture_dir/cell.mesh"
+    build/chart-tests --benchmark-mesh viewport "$paging_fixture_dir/cell.mesh"
+done
+rm -r -- "$paging_fixture_dir"
+```
+
+On Debian Trixie amd64 in a Release build, the 21.9 MiB fixture's managed resident memory fell from 117.2 MiB to 7.3 MiB. Median process peak RSS fell from 160.7 MiB to 50.5 MiB, and median warm decode time fell from 108.7 ms to 49.6 ms across five reads of each mode. The measurements cover prepared mesh reads on this synthetic workload.
+
 Launch without `--area`, `--cell`, `--view`, or a local input to restore the last native NOAA view, including zoom, rotation, and tilt. `--offline` reopens its cached cells and prepared meshes. Supplied chart locations override the saved view. Local-only imports and batch snapshots use the supplied inputs.
 
 Use `--rotation DEGREES` for the initial clockwise chart angle and `--tilt DEGREES` for the initial tilt from overhead (0–80°).
@@ -101,7 +117,7 @@ When the longest edge of the viewport spans at least half the projected world, t
 
 `--refresh` checks NOAA cells encountered during the session. Use `--cell-max-age HOURS` and `--catalogue-max-age HOURS` for age-based checks. Zero disables that policy. Installed archives use conditional HTTP when validators are present. Last attempt, last success, and failure details are recorded beside the cached object. The most recent failure imposes a five-minute retry backoff. `--offline` skips network checks. The previous archive remains usable when the refresh download or preparation fails.
 
-Each installed chart has one authoritative SQLite inventory head. The loader validates the update chain from a private, content-addressed copy of the source, stages its feature index, and flushes the prepared mesh and manifest to disk before committing the new head. A crash before that commit leaves the previous revision active. A crash after it still permits offline reopening from the manifest. Chart handles and relief jobs retain a lease on their exact source generation. The collector keeps active generations, their rollback revisions, and any generation with a live lease. Cached NOAA downloads and existing local files can seed this store.
+Each installed chart has one authoritative SQLite inventory head. The loader validates the update chain from a private, content-addressed copy of the source, stages its feature index, and flushes the prepared mesh and manifest to disk before committing the new head. A crash before that commit leaves the previous revision active. After commit, offline viewport selection can reopen the published manifest even if the reusable NOAA ZIP alias is absent. Chart handles and relief jobs retain a lease on their exact source generation. The collector keeps active generations, their rollback revisions, and any generation with a live lease. Cached NOAA downloads and existing local files can seed this store.
 
 ## Search chart objects
 
@@ -154,7 +170,9 @@ Use scoped identifiers such as `regional:AUTHORITY:NAME` and `local:AUTHORITY:NA
 
 `build/relief-tests --benchmark` measures cold mesh construction and warm cache reopening on two deterministic, synthetic tile pairs at zoom 6 and zoom 10. It writes no repository artifacts and makes no network requests. The normal CTest suite omits this benchmark.
 
-`build/relief-datum-tests --progressive-benchmark` times the first usable pair of tiles, datum refinement, and warm offline reopening at zoom 10. Its synthetic VDatum provider waits at a gate until the initial compatible terrain is visible. The profile includes mesh cache hits, builds, CPU stages, and peak loader memory.
+`build/relief-datum-tests --progressive-benchmark` times the first usable pair of tiles, datum refinement, warm offline reopening, and repeated viewport requests at zoom 10. Its synthetic VDatum provider waits at a gate until the initial compatible terrain is visible. The profile reports mesh cache hits, builds, CPU stages, and peak CPU mesh and observation memory.
+
+In five alternating CPU-only runs on Debian Trixie amd64 against baseline `4a563ca`, median warm reopening fell from 6.75 to 1.53 ms and an unchanged viewport request from 14.14 to 0.092 µs. Small pans took 14.72 and 13.77 µs, respectively. The median first usable pair took 30.85 and 29.58 ms, and full mocked refinement took 60.14 and 60.02 ms. Mesh builds fell from six to four and discarded builds from two to zero.
 
 ### Relief views
 

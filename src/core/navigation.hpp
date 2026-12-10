@@ -12,6 +12,7 @@ namespace chart {
 
 inline constexpr double reliefTiltThreshold = 60.0;
 inline constexpr double maximumViewTilt = 80.0;
+inline constexpr double chartSymbolMarginPixels = 96.0;
 
 [[nodiscard]] constexpr bool usesRelief(View view) {
     return view.tilt > reliefTiltThreshold;

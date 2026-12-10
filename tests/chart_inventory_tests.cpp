@@ -3,6 +3,7 @@
 */
 
 #include "charts/chart_plan.hpp"
+#include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
 #include "noaa/freshness.hpp"
 #include "noaa/noaa_catalog.hpp"
@@ -86,12 +87,23 @@ void testGeneration(const std::filesystem::path& root) {
            "An interrupted revision must leave the previous generation active");
     expect(store.activate("installed", b, "old"), "Activate the fully validated replacement");
     const InventoryStore reader(path);
+    const auto supersededToken = reader.active("installed", a.identity)->publication;
     const auto indexed = reader.candidates("installed", {-180, -1, -179, 1});
     expect(indexed.size() == 1 && indexed.front().cell.edition == "2" && indexed.front().polygons.size() == 1,
            "A second connection should recover the active revision with dateline coverage");
     expect(store.rollback("installed", a.identity, "new") &&
                reader.active("installed", a.identity)->cell.fingerprint == "old",
            "Rollback should restore the previous generation for existing readers");
+    auto c = a;
+    c.cell.fingerprint = std::string(64, 'a');
+    c.generationManifest = "new.manifest";
+    expect(store.activateGeneration(c, reader.active("installed", a.identity)->publication),
+           "Activate a new generation after rolling back its predecessor");
+    const auto current = reader.active("installed", a.identity);
+    b.cell.fingerprint = std::string(64, 'b');
+    b.generationManifest = "stale.manifest";
+    expect(current && current->publication > supersededToken && !store.activateGeneration(b, supersededToken),
+           "Rollback reused a publication token and accepted an older background job");
 
     store.replaceCatalogue("remote", "first", std::array{a});
     try {
@@ -163,6 +175,44 @@ void testFreshness(const std::filesystem::path& root) {
            "Manual refresh should check a previously installed object");
 }
 
+void testOfflineManifest(const std::filesystem::path& root) {
+    const auto downloads = root / "noaa";
+    std::filesystem::create_directories(downloads);
+    std::ofstream(downloads / "catalog-v1.txt") << "NOAA-ENC-COVERAGE-1 1\nUS4GAPAA 2 2 4 4\n";
+    InventoryRevision revision;
+    revision.identity = revision.cell.cell = "US4GAPAA";
+    revision.cell.provider = ChartProvider::noaa;
+    revision.cell.source = downloads / "US4GAPAA.zip";
+    revision.cell.fingerprint = std::string(64, 'a');
+    revision.cell.usageBand = 4;
+    revision.cell.coverage = {{2, 2, 4, 4}};
+    revision.status = InventoryStatus::prepared;
+    revision.generationManifest = "installed.manifest";
+    InventoryStore store(root / "chart-inventory.sqlite");
+    expect(store.activateGeneration(revision, 0), "Install an offline generation without a ZIP alias");
+    const NoaaViewport viewport{{2.5, 2.5, 3.5, 3.5}, 4, {}, {}};
+    expect(noaaCellsForViewport(viewport, root, false, true).empty(),
+           "A missing manifest must not make a chart available");
+    std::ofstream(root / revision.generationManifest).put('\n');
+    const std::vector<std::string> expected{"US4GAPAA"};
+    expect(noaaCellsForViewport(viewport, root, false, true) == expected &&
+           noaaCellsForViewportAndNearby(viewport, root, false, true, {}, 0).visible == expected,
+           "Offline viewport planning must admit the published generation without a ZIP alias");
+}
+
+void testArtifactPath(const std::filesystem::path& root) {
+    const auto dotted = root / "..features.sqlite";
+    std::ofstream(dotted).put('\n');
+    syncGenerationArtifact(dotted, root);
+    bool rejected = false;
+    try {
+        syncGenerationArtifact(root / "../outside.sqlite", root);
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    expect(rejected, "A generation artifact must not escape its cache root");
+}
+
 } // namespace
 
 int main() {
@@ -173,6 +223,8 @@ int main() {
         testCoverage();
         testGeneration(directory);
         testMixedViewport(std::filesystem::path(directory) / "mixed");
+        testOfflineManifest(std::filesystem::path(directory) / "offline");
+        testArtifactPath(directory);
         testFreshness(directory);
     } catch (const std::exception& failure) {
         std::cerr << failure.what() << '\n';

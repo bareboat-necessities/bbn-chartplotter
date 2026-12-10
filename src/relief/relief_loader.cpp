@@ -1400,19 +1400,8 @@ private:
         try {
             if (!token.stop_requested()) {
                 const auto& source = cell->cell.source;
-                ResourceReservation work;
-                if (resources_) {
-                    std::error_code error;
-                    const auto file = source.path.empty() ? cache_ / "noaa" / (cell->cell.name + ".zip") : source.path;
-                    const auto bytes = fs::file_size(file, error);
-                    auto charge = resources_->tryReserve(ResourceKind::preparation,
-                        4 * 1024 * 1024 + (error ? 0 : std::min<std::uintmax_t>(bytes, 128ULL << 20) * 8));
-                    if (!charge) throw ResourcePressure("ENC relief ingestion");
-                    work = std::move(*charge);
-                }
-                data = source.path.empty() ? prepareEncRelief(cache_, cell->cell.name, token)
-                                           : prepareEncRelief(cache_, cell->cell.name, source, token);
-                if (data) data->manageResources(resources_);
+                data = source.path.empty() ? prepareEncRelief(cache_, cell->cell.name, token, resources_)
+                                           : prepareEncRelief(cache_, cell->cell.name, source, token, resources_);
             }
         } catch (const ResourcePressure&) {
             limited = true;
