@@ -192,7 +192,7 @@ public:
         selection_ = chart::noaaCellsForViewportAndNearby(viewport, catalog_.root, false, offline_, {}, prefetchNm,
                                                           {}, unavailable);
         auto desired = chart::desiredCharts(++generation_, viewport, selection_, pinned_);
-        cache_.show(selection_.visible);
+        cache_.show(selection_.visible, selection_.nearby);
         activation_.setDesired(desired);
         return desired;
     }
@@ -219,6 +219,7 @@ public:
         for (const auto& cell : cache_.evict()) {
             const auto found = std::ranges::find(charts_, cell, &chart::Chart::name);
             activation_.removeResident(*found);
+            activation_.markResourceLimited(cell, generation_);
             charts_.erase(found);
         }
     }
@@ -261,7 +262,7 @@ private:
 };
 
 constexpr std::size_t unlimited = std::size_t{1} << 40;
-constexpr std::size_t tiny = 1;
+const std::size_t tightBudget = 4 * chart::residentBytes(makeChart("US5HARBA", {0.1, -0.05, 0.2, 0.05}));
 
 // Overview and coast charts in the west, finer charts the only coverage in the east.
 std::map<std::string, Area> mixedCells() {
@@ -318,15 +319,17 @@ void testHistoryIndependence(const fs::path& root) {
 void testResidencyIndependence(const fs::path& root) {
     const Catalog catalog(root, mixedCells());
     Session large(catalog, unlimited);
-    Session small(catalog, tiny);
+    Session small(catalog, tightBudget);
     for (const auto& view : {coastView, harborView, westView, coastView, harborView, westView}) {
         for (auto* session : {&large, &small}) {
             session->select(view);
             session->loadPending();
             session->evict();
         }
-        // A tiny budget only retires charts the current and previous view do not need.
-        expect(small.plan().complete(), "B: eviction removed a chart the current view needs");
+        // The current view fits even when previous views cannot all stay decoded.
+        const auto& smallPlan = small.plan();
+        expect(smallPlan.complete(), "B: current view exceeds the test's budget. Kept " +
+            join(planNames(smallPlan)) + " and limited " + join(smallPlan.resourceLimited));
         expect(large.draw(view) == small.draw(view),
                "B: residency changed the drawn charts: " + describe(small.draw(view)) + "instead of " +
                describe(large.draw(view)));
@@ -340,7 +343,7 @@ void testResidencyIndependence(const fs::path& root) {
 
     // Reselecting the same view after failures keeps the previous view's
     // charts, which may be its only fallback, until the view changes.
-    chart::ResidentChartCache cache(tiny);
+    chart::ResidentChartCache cache(200);
     for (const auto* cell : {"US5HARBA", "US2OVERA", "US2OVERB"}) cache.add(cell, 100);
     cache.show({"US5HARBA"});
     cache.show({"US2OVERA"});
@@ -349,7 +352,25 @@ void testResidencyIndependence(const fs::path& root) {
     expect(cache.contains("US5HARBA") && cache.contains("US2OVERB") && kept == Strings{"US2OVERA"},
            "B: reselecting a view released the previous view's charts");
     cache.show({"US2OVERB"});
-    expect(cache.evict() == Strings{"US5HARBA"}, "B: a new view did not release the view before last");
+    cache.add("US2OVERC", 60);
+    expect(cache.evict() == Strings{"US2OVERC"}, "B: recently shown cells lost priority to unrelated cells");
+
+    // Visible charts use the selection's rank even when they arrive out of order.
+    // Predictions use any remaining room before recent charts.
+    chart::ResidentChartCache pressure(100);
+    const Strings predictions{"predicted", "other prediction"};
+    pressure.show({"near", "far"}, predictions);
+    pressure.add("far", 75);
+    pressure.add("near", 60);
+    pressure.add("recent", 40);
+    pressure.add("predicted", 40);
+    pressure.add("other prediction", 40);
+    expect(sorted(pressure.evict()) == Strings{"far", "other prediction", "recent"} && pressure.bytes() == 100,
+           "B: memory pressure did not prioritize the selected charts and predicted pan/zoom");
+    pressure.pin("explicit");
+    pressure.add("explicit", 120);
+    expect(sorted(pressure.evict()) == Strings{"near", "predicted"} && pressure.bytes() == 120,
+           "B: a pinned oversized chart should evict all ordinary residents");
 }
 
 // --- C: arrival-order independence -----------------------------------------
@@ -692,6 +713,11 @@ void testLateAndFailedResults(const fs::path& root) {
     activation.update();
     expect(activation.plan().pending == Strings{"US4LATED"} && activation.plan().missing.empty(),
            "G: a stale failure was reported for a newer view");
+    activation.markResourceLimited("US4LATED", 4);
+    activation.update();
+    expect(activation.plan().settled() && !activation.plan().complete() && activation.plan().missing.empty() &&
+           activation.plan().resourceLimited == Strings{"US4LATED"},
+           "G: a memory eviction should settle the view with a distinct reason");
     // Fallbacks outside the new view are dropped.
     activation.setDesired(wanted(5, 4, far, {"US4LATEF"}));
     activation.update();
@@ -740,7 +766,7 @@ void testLateAndFailedResults(const fs::path& root) {
 
 void testReliefIndependence(const fs::path& root) {
     const Catalog catalog(root, mixedCells());
-    Session session(catalog, tiny);
+    Session session(catalog, tightBudget);
     for (const auto& view : {harborView, coastView, westView}) {
         session.select(view);
         session.loadPending();
@@ -814,7 +840,7 @@ void testExplicitInputs(const fs::path& root) {
 
     // An explicitly requested cell stays drawn in an interactive session at any band.
     const Catalog catalog(root, mixedCells());
-    Session session(catalog, tiny, false, {"US5HARBA"});
+    Session session(catalog, tightBudget, false, {"US5HARBA"});
     const auto desired = session.select(westView);
     expect(std::ranges::find(desired.charts, "US5HARBA") != desired.charts.end(),
            "I: the requested cell left the desired charts");

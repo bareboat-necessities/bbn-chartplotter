@@ -36,6 +36,7 @@ struct Chart1Stroke {
     double interval{};
     std::vector<Chart1Dash> dashes;
     std::vector<Chart1LineSymbol> symbols;
+    float max_scale{};
 };
 
 struct Chart1Fill {

@@ -4,6 +4,10 @@
 
 #pragma once
 
+#include "core/chart_layers.hpp"
+
+#include "core/chart.hpp"
+
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -17,7 +21,17 @@ struct ChartVertex {
     float x;
     float y;
     std::uint32_t color;
+    ChartLayer layer{ChartLayer::areas};
+    float max_scale{}; // SCAMIN denominator, shared by the vertices of a primitive.
 };
+
+// Both the source feature and a portrayal rule may limit a drawing instruction.
+// A zero denominator means the respective limit is absent.
+constexpr float stricter_scale_limit(float feature, float rule) {
+    if (rule <= 0) return feature;
+    if (feature <= 0) return rule;
+    return feature < rule ? feature : rule;
+}
 
 constexpr std::uint32_t rgba(std::uint32_t red, std::uint32_t green, std::uint32_t blue,
                              std::uint32_t alpha = 255) {
@@ -47,6 +61,7 @@ struct EncMotif {
     float rotation_degrees;
     std::optional<ChartBounds> clip;
     SymbolClipTriangle clip_triangle{};
+    float max_scale{};
 };
 
 struct EncPoint {
@@ -57,6 +72,8 @@ struct EncPoint {
     std::optional<EncMotif> motif{};
     float world_units_per_pixel{};
     double safety_contour{-1};
+    std::string s101_type{};
+    bool native_s101{};
 };
 
 struct Sounding {
@@ -92,6 +109,7 @@ struct EncScene {
     std::vector<Sounding> soundings;
     std::vector<FeatureInfo> features;
     float compilation_scale{14'000.0F};
+    PortrayalRejections rejected{};
 };
 
 struct SymbolInstance {
@@ -110,6 +128,12 @@ struct SymbolInstance {
     // Positive scales in chart units, zero fixes pixel size, negative shrinks only when zoomed out.
     float world_units_per_pixel{};
     SymbolClipTriangle clip_triangle{};
+    ChartLayer layer{ChartLayer::symbols};
+    SoundingUnit soundingUnit{SoundingUnit::metres};
+    std::uint32_t layout_group{};
+    float layout_rank{};
+    LayoutKind layout_kind{};
+    bool layout_movable{};
 };
 
 struct AtlasImage {

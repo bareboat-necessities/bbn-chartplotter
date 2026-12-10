@@ -4,8 +4,10 @@
 
 #include "render/renderer.hpp"
 #include "charts/chart_plan.hpp"
+#include "charts/world_coastline.hpp"
 #include "core/navigation.hpp"
 #include "relief/relief_mesh.hpp"
+#include "render/screen_layout.hpp"
 
 #include "chart_frag_spv.hpp"
 #include "chart_vert_spv.hpp"
@@ -27,6 +29,7 @@
 #include <iostream>
 #include <map>
 #include <numbers>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -260,11 +263,22 @@ struct VisibleTile {
     std::uint32_t firstVertex{};
     std::uint32_t vertexCount{};
     ResidentTile geometry;
+    Point layoutOffset{};
+};
+
+struct ScreenAnnotation {
+    std::size_t chartIndex;
+    Point anchor;
+    Bounds pixels;
+    float rank;
+    LayoutKind kind;
+    bool movable;
 };
 
 struct ReliefAnnotation {
     ReliefKind kind;
     const Chart* chart;
+    std::size_t chartIndex;
     Point anchor;
     Bounds pixels;
     std::vector<VisibleTile> ranges;
@@ -337,6 +351,7 @@ struct ChartTransform {
     std::uint32_t oriented;
     std::uint32_t uprightOffsets;
     std::uint32_t reliefFill;
+    std::array<float, 2> layoutOffset;
 };
 
 struct RasterTransform {
@@ -371,7 +386,7 @@ struct VisibleRelief {
 
 enum class DrawPass { chart, raster, relief, reliefLine, reliefFill };
 
-static_assert(sizeof(ChartTransform) == 56);
+static_assert(sizeof(ChartTransform) == 64);
 static_assert(sizeof(RasterTransform) == 32);
 static_assert(sizeof(ReliefTransform) == 64);
 static_assert(sizeof(ReliefVertex) == 28);
@@ -400,20 +415,12 @@ VkDeviceSize shorelineBufferOffset(const ReliefMesh& mesh) {
         mesh.indices.size() * sizeof(std::uint32_t) : 0;
 }
 
-Bounds annotationBounds(const VisibleTile& draw, View view, ViewBasis basis) {
-    const Point delta{draw.tile->origin.x + draw.shift - view.center.x,
-                      draw.tile->origin.y - view.center.y};
+Bounds annotationBounds(const VisibleTile& draw, View view, ViewBasis basis, bool uprightOffsets = true) {
+    const Point origin{draw.tile->origin.x + draw.shift, draw.tile->origin.y};
     const auto vertices = std::span{draw.tile->vertices}.subspan(draw.firstVertex, draw.vertexCount);
     Bounds bounds;
     for (const auto& vertex : vertices) {
-        double scale = 1.0;
-        if (vertex.offsetScale != 0.0F) {
-            const double worldScale = std::abs(vertex.offsetScale) / view.metersPerPixel;
-            scale = vertex.offsetScale < 0.0F ? std::min(worldScale, 1.0) : worldScale;
-        }
-        const Point position{delta.x + vertex.x, delta.y + vertex.y};
-        bounds.include({dot(position, basis.horizontal) / view.metersPerPixel + vertex.offsetX * scale,
-                        dot(position, basis.vertical) / view.metersPerPixel + vertex.offsetY * scale});
+        bounds.include(annotationPixel(vertex, origin, view, basis, uprightOffsets));
     }
     return bounds;
 }
@@ -429,10 +436,25 @@ public:
     void addChart(const Chart& chart);
     void removeChart(const Chart& chart);
     void setActiveCharts(std::span<const Chart* const> charts);
+    void setChartDisplay(ChartDisplay display) {
+        if (display_ == display) return;
+        display_ = display;
+        selectedView_.reset();
+    }
     void setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes);
     void setAtlas(const SymbolAtlas& atlas);
     void setRaster(const Raster& raster);
     void clearRaster();
+    void setLayoutObstacles(std::span<const Bounds> pixels) {
+        layoutObstacles_.assign(pixels.begin(), pixels.end());
+        selectedView_.reset();
+    }
+    void inspectVisibility(Point pixel) {
+        visibilityProbe_ = pixel;
+        selectedView_.reset();
+    }
+    [[nodiscard]] VisibilityReport visibilityReport() const { return visibilityReport_; }
+    [[nodiscard]] std::span<const VisibilityFinding> visibilityFindings() const { return visibilityFindings_; }
     void requestSnapshot() {
         snapshot_.reset();
         snapshotRequested_ = true;
@@ -443,6 +465,7 @@ public:
     [[nodiscard]] std::string deviceName() const { return deviceProperties_.deviceName; }
 
 private:
+    [[nodiscard]] bool showsRelief(View view) const { return !display_.inspecting() && usesRelief(view); }
     void createInstance();
     void selectDevice();
     void createDevice();
@@ -469,6 +492,10 @@ private:
     [[nodiscard]] std::optional<std::uint32_t> memoryType(std::uint32_t allowed,
                                                           VkMemoryPropertyFlags flags) const;
     void selectTiles(View view, int width, int height);
+    void selectFlatTiles(const ViewFootprint& footprint, ViewBasis basis, Bounds screen);
+    [[nodiscard]] bool coveredByHigherChart(std::size_t chartIndex, Point anchor) const;
+    void inspectAnnotation(const Chart& chart, LayoutKind kind, Bounds bounds, VisibilityCause cause);
+    void inspectScale(View view, int width, int height);
     void prepareGeometry();
     ResidentTile uploadTile(const Tile& tile);
     Page* recyclePage(VkDeviceSize size);
@@ -493,12 +520,14 @@ private:
 
     SDL_Window* window_;
     RendererOptions options_;
+    ChartDisplay display_;
     Profile profile_;
     VkQueryPool timestamps_{};
     std::uint32_t timestampBits_{};
     // Registered charts, and the ones the active plan draws in paint order.
     std::unordered_map<const Chart*, ChartTiles> charts_;
     std::vector<const ChartTiles*> active_;
+    const ChartTiles coastline_{chartTiles(worldCoastline())};
     VkInstance instance_{};
     VkSurfaceKHR surface_{};
     VkPhysicalDevice physical_{};
@@ -557,6 +586,10 @@ private:
     VkFormat pipelineDepth_{VK_FORMAT_UNDEFINED};
     std::vector<PipelineSet> pipelineSets_;
     std::vector<VisibleTile> visible_;
+    std::vector<Bounds> layoutObstacles_;
+    VisibilityReport visibilityReport_;
+    std::optional<Point> visibilityProbe_;
+    std::vector<VisibilityFinding> visibilityFindings_;
     std::size_t reliefAreaCount_{};
     std::optional<View> selectedView_;
     int selectedWidth_{}, selectedHeight_{};
@@ -848,6 +881,7 @@ void Renderer::Impl::createTextureResources() {
     SymbolAtlas blank;
     blank.rgba = {255, 255, 255, 255};
     blank.width = blank.height = 1;
+    blank.background = background_;
     symbolTexture_ = createTexture({1, 1}, blank.rgba, &blank);
 }
 
@@ -1485,6 +1519,7 @@ std::unique_ptr<Texture> Renderer::Impl::createTexture(VkExtent2D extent, std::s
         for (std::uint32_t index = 0; index < colors.size(); ++index) {
             colors[index] = index < symbols->palette.size() ? symbols->palette[index] : paletteToken(index);
         }
+        colors[worldCoastlinePaletteIndex] = worldCoastlineColor(symbols->background);
         createBuffer(texture->palette, sizeof(colors), BufferPurpose::uniform);
         if (!texture->palette.mapped) throw std::runtime_error("No host-visible memory for the Vulkan palette");
         std::memcpy(texture->palette.mapped, colors.data(), sizeof(colors));
@@ -1549,7 +1584,7 @@ void Renderer::Impl::setRelief(std::vector<std::shared_ptr<const ReliefMesh>> me
 void Renderer::Impl::prepareRelief(View view, int width, int height) {
     std::erase_if(retiredRelief_, [this](const auto& geometry) { return geometry->lastUse <= completedSerial_; });
     visibleRelief_.clear();
-    if (!usesRelief(view) || !reliefPipeline_) return;
+    if (!showsRelief(view) || !reliefPipeline_) return;
 
     const auto radians = view.tilt * std::numbers::pi / 180.0;
     const double sine = std::sin(radians), cosine = std::cos(radians);
@@ -1665,6 +1700,114 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
     return terrainDraws + fillDraws + shorelineDraws;
 }
 
+bool Renderer::Impl::coveredByHigherChart(std::size_t chartIndex, Point anchor) const {
+    for (auto i = active_.size(); i > chartIndex + 1; --i) {
+        const auto& chart = *active_[i - 1]->chart;
+        const auto shift = std::round((anchor.x - chart.bounds.center().x) / worldWidth) * worldWidth;
+        const Point local{anchor.x - shift, anchor.y};
+        if (chart.bounds.west <= local.x && local.x <= chart.bounds.east &&
+            chart.bounds.south <= local.y && local.y <= chart.bounds.north &&
+            coverageContains(chart, anchor)) return true;
+    }
+    return false;
+}
+
+void Renderer::Impl::inspectAnnotation(const Chart& chart, LayoutKind kind, Bounds bounds, VisibilityCause cause) {
+    if (!visibilityProbe_ || visibilityFindings_.size() >= 16) return;
+    const auto [x, y] = *visibilityProbe_;
+    if (bounds.intersects({x - 6, y - 6, x + 6, y + 6})) {
+        visibilityFindings_.push_back({chart.name, cause, kind, 0});
+    }
+}
+
+void Renderer::Impl::inspectScale(View view, int width, int height) {
+    if (!visibilityProbe_) return;
+    // The small footprint includes labels whose anchors miss the probe by a
+    // few pixels, using the same scale test as the frame.
+    Navigation navigation;
+    navigation.restore(view, {static_cast<double>(width), static_cast<double>(height)});
+    auto near = view;
+    near.center = navigation.worldAt({width * 0.5 + visibilityProbe_->x, height * 0.5 - visibilityProbe_->y});
+    const ViewFootprint footprint(near, {12, 12});
+    for (const auto* entry : active_) {
+        for (const auto shift : footprint.shifts(entry->chart->bounds)) {
+            if (!footprint.intersects(entry->chart->bounds, shift)) continue;
+            for (const auto* tile : entry->tiles) {
+                if (visibilityFindings_.size() >= 16) return;
+                if (display_.shows(tile->layer, tile->soundingUnit) && !footprint.showsAtScale(*tile) &&
+                    footprint.intersects(tile->bounds, shift)) {
+                    visibilityFindings_.push_back({entry->chart->name, VisibilityCause::scale, {}, tile->maxMetersPerPixel});
+                }
+            }
+        }
+    }
+}
+
+void Renderer::Impl::selectFlatTiles(const ViewFootprint& footprint, ViewBasis basis, Bounds screen) {
+    const auto view = footprint.view();
+    std::vector<ScreenAnnotation> candidates;
+    std::vector<std::pair<std::size_t, VisibleTile>> annotations;
+    std::map<std::tuple<std::size_t, double, std::uint32_t>, std::size_t> groups;
+    // Area and line paint stays in chart order. Point marks and labels are
+    // composed above it after arbitration across the entire active plan.
+    forEachVisibleTile(active_, footprint, [&](std::size_t chartIndex, const Tile& tile, double shift) {
+        if (!display_.shows(tile.layer, tile.soundingUnit)) {
+            ++visibilityReport_.layerTiles;
+            return;
+        }
+        std::uint32_t first = 0;
+        for (const auto& range : tile.layoutRanges) {
+            if (range.firstVertex > first) visible_.push_back({&tile, shift, first, range.firstVertex - first, {}});
+            first = range.firstVertex + range.vertexCount;
+            const auto& corner = tile.vertices[range.firstVertex];
+            const Point anchor{tile.origin.x + shift + corner.x, tile.origin.y + corner.y};
+            const auto [entry, inserted] = groups.try_emplace({chartIndex, shift, range.group}, candidates.size());
+            if (inserted) candidates.push_back({chartIndex, anchor, {}, range.rank, range.kind, range.movable});
+            const VisibleTile draw{&tile, shift, range.firstVertex, range.vertexCount, {}};
+            candidates[entry->second].pixels.merge(annotationBounds(draw, view, basis, false));
+            annotations.emplace_back(entry->second, draw);
+        }
+        if (first < tile.vertices.size()) {
+            visible_.push_back({&tile, shift, first, static_cast<std::uint32_t>(tile.vertices.size()) - first, {}});
+        }
+    }, &visibilityReport_.scaleTiles);
+
+    std::vector<std::size_t> order(candidates.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::ranges::sort(order, {}, [&](std::size_t index) {
+        const auto& candidate = candidates[index];
+        const auto center = candidate.pixels.center();
+        return std::tuple{candidate.kind, candidate.rank, active_.size() - candidate.chartIndex,
+                          dot(center, center), index};
+    });
+    ScreenLayout layout(screen, layoutObstacles_);
+    std::vector<std::optional<Point>> positions(candidates.size());
+    for (auto i : order) {
+        const auto& candidate = candidates[i];
+        if (!candidate.pixels.intersects(screen)) continue;
+        if (coveredByHigherChart(candidate.chartIndex, candidate.anchor)) {
+            ++visibilityReport_.coveredAnnotations;
+            inspectAnnotation(*active_[candidate.chartIndex]->chart, candidate.kind, candidate.pixels,
+                              VisibilityCause::coverage);
+            continue;
+        }
+        const Point delta{candidate.anchor.x - view.center.x, candidate.anchor.y - view.center.y};
+        const Point anchor{dot(delta, basis.horizontal) / view.metersPerPixel,
+                           dot(delta, basis.vertical) / view.metersPerPixel};
+        positions[i] = layout.place(candidate.pixels, anchor, candidate.kind, candidate.movable);
+        if (!positions[i]) {
+            ++visibilityReport_.collidingAnnotations;
+            inspectAnnotation(*active_[candidate.chartIndex]->chart, candidate.kind, candidate.pixels,
+                              VisibilityCause::collision);
+        }
+    }
+    for (auto& [index, draw] : annotations) {
+        if (!positions[index]) continue;
+        draw.layoutOffset = *positions[index];
+        visible_.push_back(draw);
+    }
+}
+
 void Renderer::Impl::selectTiles(View view, int width, int height) {
     if (selectedView_ && selectedWidth_ == width && selectedHeight_ == height &&
         selectedView_->center.x == view.center.x && selectedView_->center.y == view.center.y &&
@@ -1675,17 +1818,34 @@ void Renderer::Impl::selectTiles(View view, int width, int height) {
     selectedHeight_ = height;
     visible_.clear();
     reliefAreaCount_ = 0;
+    visibilityReport_ = {};
+    visibilityFindings_.clear();
+    for (const auto* chart : active_) {
+        visibilityReport_.dateFeatures += chart->chart->rejected.date;
+        visibilityReport_.categoryFeatures += chart->chart->rejected.category;
+    }
     const ViewFootprint footprint(view, {static_cast<double>(width), static_cast<double>(height)}, symbolMargin);
-    const bool steep = usesRelief(view);
-    const bool buoysVisible = steep &&
-        view.metersPerPixel / std::cosh(view.center.y / earthRadius) <= reliefBuoyGroundLimit;
+    if (display_.shows(ChartLayer::coastline)) {
+        const std::array base{&coastline_};
+        forEachVisibleTile(base, footprint, [&](std::size_t, const Tile& tile, double shift) {
+            visible_.push_back({&tile, shift, 0, static_cast<std::uint32_t>(tile.vertices.size()), {}});
+        });
+    }
+    const bool buoysVisible = view.metersPerPixel / std::cosh(view.center.y / earthRadius) <= reliefBuoyGroundLimit;
     const auto basis = viewBasis(view);
+    const Bounds screen{-width * 0.5, -height * 0.5, width * 0.5, height * 0.5};
+    if (!showsRelief(view)) {
+        selectFlatTiles(footprint, basis, screen);
+        inspectScale(view, width, height);
+        visibilityProbe_.reset();
+        return;
+    }
     std::vector<ReliefAnnotation> annotations;
     std::map<std::tuple<ReliefKind, std::size_t, double, double>, std::size_t> byAnchor;
     // Only the active plan's charts, in its paint order.
     forEachVisibleTile(active_, footprint, [&](std::size_t chartIndex, const Tile& tile, double shift) {
-        if (!steep) {
-            visible_.push_back({&tile, shift, 0, static_cast<std::uint32_t>(tile.vertices.size()), {}});
+        if (!display_.shows(tile.layer, tile.soundingUnit)) {
+            ++visibilityReport_.layerTiles;
             return;
         }
         for (const auto& range : tile.reliefRanges) {
@@ -1700,17 +1860,15 @@ void Renderer::Impl::selectTiles(View view, int width, int height) {
             const auto [entry, inserted] = byAnchor.try_emplace(
                 std::tuple{range.kind, chartIndex, anchor.x, anchor.y}, annotations.size());
             if (inserted) {
-                annotations.push_back({range.kind, active_[chartIndex]->chart, anchor, {}, {}});
+                annotations.push_back({range.kind, active_[chartIndex]->chart, chartIndex, anchor, {}, {}});
             }
             auto& annotation = annotations[entry->second];
             annotation.pixels.merge(annotationBounds(draw, view, basis));
             annotation.ranges.push_back(draw);
         }
-    });
-    if (!steep) return;
+    }, &visibilityReport_.scaleTiles);
 
     reliefAreaCount_ = visible_.size();
-    const Bounds screen{-width * 0.5, -height * 0.5, width * 0.5, height * 0.5};
     std::erase_if(annotations, [&](const auto& annotation) { return !annotation.pixels.intersects(screen); });
     // Give place names first choice of space. Within a group, favor the center
     // of the view, then more detailed charts for features at the same position.
@@ -1723,15 +1881,23 @@ void Renderer::Impl::selectTiles(View view, int width, int height) {
                           scale != 0 ? scale : std::numeric_limits<std::uint32_t>::max(),
                           std::string_view(annotation.chart->name), annotation.anchor.x, annotation.anchor.y};
     });
-    std::vector<Bounds> occupied;
+    ScreenLayout layout(screen, layoutObstacles_);
     for (const auto& annotation : annotations) {
-        const double gap = annotation.kind == ReliefKind::geographicLabel ? 8.0 : 3.0;
-        const auto& pixels = annotation.pixels;
-        const Bounds box{pixels.west - gap, pixels.south - gap, pixels.east + gap, pixels.north + gap};
-        if (std::ranges::any_of(occupied, [&](Bounds earlier) { return box.intersects(earlier); })) continue;
-        occupied.push_back(box);
+        const auto kind = annotation.kind == ReliefKind::geographicLabel ? LayoutKind::name : LayoutKind::symbol;
+        if (coveredByHigherChart(annotation.chartIndex, annotation.anchor)) {
+            ++visibilityReport_.coveredAnnotations;
+            inspectAnnotation(*annotation.chart, kind, annotation.pixels, VisibilityCause::coverage);
+            continue;
+        }
+        if (!layout.place(annotation.pixels, annotation.pixels.center(), kind)) {
+            ++visibilityReport_.collidingAnnotations;
+            inspectAnnotation(*annotation.chart, kind, annotation.pixels, VisibilityCause::collision);
+            continue;
+        }
         visible_.insert(visible_.end(), annotation.ranges.begin(), annotation.ranges.end());
     }
+    inspectScale(view, width, height);
+    visibilityProbe_.reset();
 }
 
 void Renderer::Impl::prepareGeometry() {
@@ -1968,12 +2134,12 @@ std::size_t Renderer::Impl::recordChart(VkCommandBuffer commands, std::uint32_t 
     const auto basis = viewBasis(view);
     const auto native = std::span<const VisibleTile>{visible_};
     std::size_t draws{};
-    if (usesRelief(view)) {
+    if (showsRelief(view)) {
         draws += recordRelief(commands, view, basis, width, height, native.first(reliefAreaCount_));
         draws += recordNative(commands, view, basis, width, height, native.subspan(reliefAreaCount_), true);
     } else {
         draws = recordNative(commands, view, basis, width, height, native);
-        recordRaster(commands, view, basis, width, height);
+        if (!display_.inspecting()) recordRaster(commands, view, basis, width, height);
     }
     vkCmdEndRenderPass(commands);
     return draws;
@@ -2001,6 +2167,7 @@ std::size_t Renderer::Impl::recordNative(VkCommandBuffer commands, View view, Vi
             const auto& next = draws[index];
             if (next.geometry.page != draw.geometry.page || next.shift != draw.shift ||
                 next.tile->origin.x != draw.tile->origin.x || next.tile->origin.y != draw.tile->origin.y ||
+                next.layoutOffset != draw.layoutOffset ||
                 next.geometry.firstVertex + next.firstVertex != firstVertex + count) {
                 break;
             }
@@ -2020,7 +2187,8 @@ std::size_t Renderer::Impl::recordNative(VkCommandBuffer commands, View view, Vi
             {2.0F / static_cast<float>(width), -2.0F / static_cast<float>(height)},
             {static_cast<float>(basis.horizontal.x), static_cast<float>(basis.horizontal.y)},
             {static_cast<float>(basis.vertical.x), static_cast<float>(basis.vertical.y)},
-            static_cast<float>(1.0 / view.metersPerPixel), oriented, uprightOffsets ? 1U : 0U, reliefFill ? 1U : 0U};
+            static_cast<float>(1.0 / view.metersPerPixel), oriented, uprightOffsets ? 1U : 0U, reliefFill ? 1U : 0U,
+            {static_cast<float>(draw.layoutOffset.x), static_cast<float>(draw.layoutOffset.y)}};
         vkCmdPushConstants(commands, pipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), &transform);
         vkCmdDraw(commands, count, 1, firstVertex, 0);
         ++drawCount;
@@ -2137,7 +2305,7 @@ bool Renderer::Impl::draw(View view) {
         (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED)) {
         return false;
     }
-    const bool needRelief = usesRelief(view);
+    const bool needRelief = showsRelief(view);
     if (needRelief != reliefEnabled_ && (needRelief || options_.samples == 0)) {
         reliefEnabled_ = needRelief;
         attachmentsDirty_ = true;
@@ -2274,6 +2442,8 @@ void Renderer::removeChart(const Chart& chart) { impl_->removeChart(chart); }
 
 void Renderer::setActiveCharts(std::span<const Chart* const> charts) { impl_->setActiveCharts(charts); }
 
+void Renderer::setChartDisplay(ChartDisplay display) { impl_->setChartDisplay(display); }
+
 void Renderer::setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes) {
     impl_->setRelief(std::move(meshes));
 }
@@ -2283,6 +2453,14 @@ void Renderer::setAtlas(const SymbolAtlas& atlas) { impl_->setAtlas(atlas); }
 void Renderer::setRaster(const Raster& raster) { impl_->setRaster(raster); }
 
 void Renderer::clearRaster() { impl_->clearRaster(); }
+
+void Renderer::setLayoutObstacles(std::span<const Bounds> pixels) { impl_->setLayoutObstacles(pixels); }
+
+VisibilityReport Renderer::visibilityReport() const { return impl_->visibilityReport(); }
+
+void Renderer::inspectVisibility(Point pixel) { impl_->inspectVisibility(pixel); }
+
+std::span<const VisibilityFinding> Renderer::visibilityFindings() const { return impl_->visibilityFindings(); }
 
 void Renderer::requestSnapshot() { impl_->requestSnapshot(); }
 

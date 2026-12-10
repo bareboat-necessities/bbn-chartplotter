@@ -3,6 +3,7 @@
 */
 
 #include "portrayal/enc.hpp"
+#include "enc/feature_model_gdal.hpp"
 #include "portrayal/chart1_instructions.hpp"
 #include "portrayal/chart1_patterns.hpp"
 #include "portrayal/chart_projection.hpp"
@@ -12,7 +13,6 @@
 #include "portrayal/portrayal_bundle.hpp"
 #include "portrayal/portrayal_dates.hpp"
 #include "portrayal/safety_edges.hpp"
-#include "util/gdal_registration.hpp"
 
 #include <gdal_priv.h>
 #include <geos_c.h>
@@ -116,8 +116,9 @@ private:
     const Projection& projection_;
 };
 
-ChartVertex vertex(XY point, Color color) {
-    return {static_cast<float>(point.x), static_cast<float>(point.y), color};
+ChartVertex vertex(XY point, Color color, float max_scale) {
+    return {.x = static_cast<float>(point.x), .y = static_cast<float>(point.y),
+            .color = color, .max_scale = max_scale};
 }
 
 std::optional<double> number(const OGRFeature& feature, const char* field) {
@@ -132,9 +133,27 @@ std::optional<double> number(const OGRFeature& feature, const char* field) {
     return value;
 }
 
+float feature_scale_limit(const OGRFeature& feature) {
+    return static_cast<float>(std::max(0.0, number(feature, "SCAMIN").value_or(0)));
+}
+
 bool empty_number(const OGRFeature& feature, int index) {
     const auto type = feature.GetFieldDefnRef(index)->GetType();
     return (type == OFTInteger || type == OFTReal) && feature.GetFieldAsDouble(index) == s57_empty_number;
+}
+
+std::string legacy_text(const OGRFeature& row, int index) {
+    if (row.GetFieldDefnRef(index)->GetType() == OFTIntegerList) {
+        int count{};
+        const auto* values = row.GetFieldAsIntegerList(index, &count);
+        std::string result;
+        for (int i{}; values && i < count; ++i) {
+            if (i) result += ',';
+            result += std::to_string(values[i]);
+        }
+        return result;
+    }
+    return row.GetFieldAsString(index);
 }
 
 std::string_view text_field(const OGRFeature& feature, const char* name) {
@@ -172,7 +191,7 @@ struct PositionedSymbol {
     double rotation{};
     double offset_x{};
     double offset_y{};
-    int max_scale{};
+    float max_scale{};
 };
 
 struct PositionedText {
@@ -183,6 +202,12 @@ struct PositionedText {
     int horizontal{1};
     int vertical{2};
     bool magenta{};
+    float max_scale{};
+};
+
+struct PositionedFill {
+    std::string_view name;
+    float max_scale{};
 };
 
 struct PlaceName {
@@ -265,11 +290,13 @@ struct Style {
     std::string_view pattern_fill{};
     bool dashed{};
     std::vector<Chart1Stroke> catalogue_strokes{};
-    std::vector<std::string_view> catalogue_fills{};
+    std::vector<PositionedFill> catalogue_fills{};
     std::vector<PositionedSymbol> catalogue_symbols{};
     std::vector<PositionedText> catalogue_text{};
     const ApproximateBoundary* approximate_boundary{};
     PlaceName* place_name{};
+    float max_scale{};
+    float fill_max_scale{};
 };
 
 Color chart_one_color(std::string_view token, const Chart1Patterns* patterns = nullptr) {
@@ -495,7 +522,8 @@ std::uint32_t list_flags(const OGRFeature& feature, const char* field) {
     if (index < 0 || !feature.IsFieldSetAndNotNull(index)) {
         return 0;
     }
-    std::string_view values = feature.GetFieldAsString(index);
+    const auto encoded = legacy_text(feature, index);
+    std::string_view values = encoded;
     if (values.starts_with('(') && values.ends_with(')')) {
         take_token(values, ':');
         if (!values.empty()) {
@@ -554,6 +582,7 @@ Style expand_catalogue_commands(const Chart1Patterns& patterns, std::span<const 
             const auto verb = take_token(argument, ':');
             if (verb == "ColorFill") {
                 result.fill = chart_one_color(take_token(argument, ','), &patterns);
+                result.fill_max_scale = placement.max_scale;
                 const auto transparency = numeric_token(argument);
                 if (result.fill && transparency && *transparency > 0.0 && *transparency <= 1.0) {
                     // S-100 expresses transparency, with zero denoting an opaque fill.
@@ -563,7 +592,7 @@ Style expand_catalogue_commands(const Chart1Patterns& patterns, std::span<const 
             } else if (verb == "AreaFillReference") {
                 const auto fill = take_token(argument, ',');
                 if (fill != "DIAMOND1" || shallow_pattern) {
-                    result.catalogue_fills.push_back(fill);
+                    result.catalogue_fills.push_back({fill, placement.max_scale});
                 }
             } else if (verb == "SimpleLineStyle") {
                 pen = simple_stroke(argument);
@@ -571,10 +600,16 @@ Style expand_catalogue_commands(const Chart1Patterns& patterns, std::span<const 
                 const auto name = take_token(argument, ',');
                 if (name == "_simple_" && pen.width > 0) {
                     result.catalogue_strokes.push_back(pen);
+                    result.catalogue_strokes.back().max_scale = placement.max_scale;
                 } else if (const auto named = patterns.lines.find(std::string(name)); named != patterns.lines.end()) {
-                    result.catalogue_strokes.insert(result.catalogue_strokes.end(), named->second.begin(),
-                                                    named->second.end());
+                    for (auto stroke : named->second) {
+                        stroke.max_scale = placement.max_scale;
+                        result.catalogue_strokes.push_back(std::move(stroke));
+                    }
                 }
+            } else if (verb == "ScaleMinimum") {
+                placement.max_scale = static_cast<float>(std::max(0.0, numeric_token(argument).value_or(0)));
+                text.max_scale = placement.max_scale;
             } else if (verb == "Rotation") {
                 take_token(argument, ',');
                 placement.rotation = numeric_token(take_token(argument, ',')).value_or(0);
@@ -819,7 +854,9 @@ public:
         layer.ResetReading();
     }
 
-    void read(std::string_view acronym, const OGRFeature& feature) {
+    void read(std::string_view acronym, const OGRFeature& feature, const ChartFeature& object, EncStandard standard) {
+        current_feature_ = &object;
+        current_standard_ = standard;
         const auto* geometry = feature.GetGeometryRef();
         if (!geometry || geometry->IsEmpty()) {
             return;
@@ -848,6 +885,9 @@ public:
         std::vector<std::string> commands;
         ApproximateBoundary approximate;
         const bool safety_line = acronym == "DEPCNT" && number(feature, "VALDCO") == safety_contour_;
+        // S-57 Group 1 provides continuous land/water coverage and the
+        // safety contour remains available as the view scale changes.
+        style.max_scale = safety_line || number(feature, "GRUP") == 1 ? 0 : feature_scale_limit(feature);
         if (patterns_ && patterns_->geometry_portrayal && primitive >= 2 && primitive <= 3 &&
             acronym != "NEWOBJ" && acronym != "M_NSYS" && !underwater_hazard(acronym)) {
             auto attributes = feature_point({0, 0}, acronym, feature);
@@ -866,6 +906,7 @@ public:
                 for (auto& stroke : style.catalogue_strokes) {
                     stroke.color = "DEPSC";
                     stroke.width = 0.64;
+                    stroke.max_scale = 0;
                 }
             }
             style.edge = 0;
@@ -900,16 +941,16 @@ public:
         read_geometry(*geometry, acronym, feature, style);
         if (placement.anchor) {
             const auto instruction = catalogue_text_instruction(name_text);
-            add_chart_instruction(*placement.anchor, feature, instruction, true, 0, name, acronym);
+            add_chart_instruction(*placement.anchor, feature, instruction, true, name_text.max_scale, name, acronym);
             for (const auto anchor : placement.repeats) {
-                add_chart_instruction(anchor, feature, instruction, true, 0, name, acronym);
+                add_chart_instruction(anchor, feature, instruction, true, name_text.max_scale, name, acronym);
             }
         }
     }
 
     void add_safety_boundary(const OGRLineString& source, bool dashed) {
         auto stroke = simple_stroke(dashed ? "dash,0.64,DEPSC" : "solid,0.64,DEPSC");
-        line_stroke(source, stroke);
+        line_stroke(source, stroke, 0);
     }
 
     void inspect(std::string_view source_cell, std::string_view acronym, const OGRFeature& feature,
@@ -936,7 +977,7 @@ public:
         FeatureInfo info;
         info.bounds = {static_cast<float>(envelope.MinX), static_cast<float>(envelope.MinY),
                        static_cast<float>(envelope.MaxX), static_cast<float>(envelope.MaxY)};
-        info.max_scale = static_cast<float>(std::max(0.0, number(feature, "SCAMIN").value_or(0)));
+        info.max_scale = feature_scale_limit(feature);
         info.dimension = static_cast<std::uint8_t>(std::clamp(projected->getDimension(), 0, 2));
         info.acronym = acronym;
         info.source_cell = source_cell;
@@ -954,7 +995,7 @@ public:
                 name == "NAME_RCNM" || name == "NAME_RCID" || name == "ORNT" || name == "USAG" || name == "MASK") {
                 continue;
             }
-            const std::string_view value = feature.GetFieldAsString(i);
+            const auto value = legacy_text(feature, i);
             if (!value.empty() && value.size() + info.attributes.size() + 128 <= attribute_limit) {
                 info.attributes += feature_attribute(name, value);
                 info.attributes += '\n';
@@ -1065,6 +1106,7 @@ private:
             for (auto& stroke : result.strokes) {
                 stroke.color = "DEPSC";
                 stroke.width = 0.64;
+                stroke.max_scale = 0;
             }
         }
         return result;
@@ -1084,7 +1126,10 @@ private:
                 fallback_classes_.insert(feature.acronym);
             }
             if (resolved.fill || !resolved.catalogue_strokes.empty() || !resolved.catalogue_fills.empty()) {
-                style.fill = resolved.fill ? resolved.fill : style.fill;
+                if (resolved.fill) {
+                    style.fill = resolved.fill;
+                    style.fill_max_scale = resolved.fill_max_scale;
+                }
                 style.edge = 0;
                 style.complex_line = {};
                 style.dashed = false;
@@ -1109,6 +1154,7 @@ private:
             const auto& source = *hazard.feature;
             const auto acronym = scene_.points[hazard.first_point].acronym;
             auto style = style_for(acronym, source, patterns_, safety_contour_);
+            style.max_scale = feature_scale_limit(source);
             style.edge = patterns_->palette.from_day(style.edge);
             // Apply the catalogue with the data-derived surrounding-depth attribute.
             // Keeping an old representative point remains the fallback if the rule
@@ -1232,7 +1278,7 @@ private:
                 geometry_bounds_.include(position);
                 Sounding sounding{.x = static_cast<float>(position.x), .y = static_cast<float>(position.y),
                     .depth = static_cast<float>(depth),
-                    .max_scale = static_cast<float>(std::max(0.0, number(feature, "SCAMIN").value_or(0)))};
+                    .max_scale = feature_scale_limit(feature)};
                 if (patterns_) {
                     sounding.vertical_quality = list_flags(feature, "QUASOU");
                     sounding.vertical_technique = list_flags(feature, "TECSOU");
@@ -1257,6 +1303,8 @@ private:
         EncPoint point{static_cast<float>(position.x), static_cast<float>(position.y),
                        std::string(acronym), {}};
         point.safety_contour = safety_contour_;
+        point.native_s101 = current_standard_ == EncStandard::s101;
+        if (current_feature_ && !current_feature_->type.empty()) point.s101_type = current_feature_->type;
         for (int i = 0; i < feature.GetFieldCount(); ++i) {
             std::string_view name = feature.GetFieldDefnRef(i)->GetNameRef();
             const bool explicitly_empty = feature.IsFieldNull(i) ||
@@ -1274,7 +1322,7 @@ private:
                 name == "ORNT" || name == "USAG" || name == "MASK") {
                 continue;
             }
-            point.attributes.emplace_back(name, feature.GetFieldAsString(i));
+            point.attributes.emplace_back(name, legacy_text(feature, i));
         }
         if (settings_.chart_one) {
             point.attributes.emplace_back("PORTRAYAL_METRES_PER_MM", std::to_string(metres_per_mm_));
@@ -1296,7 +1344,7 @@ private:
                 }
             }
         }
-        if (acronym == "LIGHTS") {
+        if (acronym == "LIGHTS" && current_standard_ == EncStandard::s57) {
             int types_count{}, ids_count{};
             const auto* types = feature.GetFieldAsIntegerList("NAME_RCNM", &types_count);
             const auto* ids = feature.GetFieldAsIntegerList("NAME_RCID", &ids_count);
@@ -1314,7 +1362,7 @@ private:
     }
 
     void add_chart_instruction(XY position, const OGRFeature& feature, std::string instruction,
-                               bool catalogue_text = false, int max_scale = 0,
+                               bool catalogue_text = false, float max_scale = 0,
                                std::string_view place_name = {}, std::string_view place_class = {}) {
         EncPoint point{static_cast<float>(position.x), static_cast<float>(position.y), "NEWOBJ", {}};
         point.attributes.emplace_back("SYMINS", std::move(instruction));
@@ -1325,10 +1373,7 @@ private:
             point.attributes.emplace_back("ENC_PLACE_NAME", place_name);
             point.attributes.emplace_back("ENC_PLACE_CLASS", place_class);
         }
-        auto scamin = number(feature, "SCAMIN").value_or(0.0);
-        if (max_scale > 0 && (scamin <= 0 || max_scale < scamin)) {
-            scamin = max_scale;
-        }
+        const auto scamin = stricter_scale_limit(feature_scale_limit(feature), max_scale);
         if (scamin > 0) {
             point.attributes.emplace_back("SCAMIN", std::to_string(scamin));
         }
@@ -1345,14 +1390,20 @@ private:
                 "SY(" + std::string(mark.glyph) + ',' + std::to_string(angle) + ')', false, mark.max_scale);
         }
         std::string text_block;
+        float text_scale{};
         for (const auto& text : style.catalogue_text) {
             const auto instruction = catalogue_text_instruction(text);
             if (instruction.empty()) continue;
+            if (!text_block.empty() && text.max_scale != text_scale) {
+                add_chart_instruction(center, feature, std::move(text_block), true, text_scale);
+                text_block.clear();
+            }
             if (!text_block.empty()) text_block += ';';
             text_block += instruction;
+            text_scale = text.max_scale;
         }
         if (!text_block.empty()) {
-            add_chart_instruction(center, feature, std::move(text_block), true);
+            add_chart_instruction(center, feature, std::move(text_block), true, text_scale);
         }
     }
 
@@ -1367,7 +1418,7 @@ private:
         bool is_approximate = approximate->segments.contains(segment_at(source, 1));
         const auto emit_run = [&] {
             if (is_approximate) {
-                for (const auto& stroke : approximate->strokes) line_stroke(run, stroke);
+                for (const auto& stroke : approximate->strokes) line_stroke(run, stroke, style.max_scale);
             } else {
                 line_run(run, style);
             }
@@ -1388,7 +1439,7 @@ private:
     void line_run(const OGRLineString& source, const Style& style) {
         if (!style.catalogue_strokes.empty()) {
             for (const auto& stroke : style.catalogue_strokes) {
-                line_stroke(source, stroke);
+                line_stroke(source, stroke, style.max_scale);
             }
             return;
         }
@@ -1396,7 +1447,7 @@ private:
             const auto definition = patterns_->lines.find(std::string(style.complex_line));
             if (definition != patterns_->lines.end()) {
                 for (const auto& stroke : definition->second) {
-                    line_stroke(source, stroke);
+                    line_stroke(source, stroke, style.max_scale);
                 }
                 return;
             }
@@ -1405,13 +1456,13 @@ private:
             // S-101 PortrayalModel.lua SimpleLineStyle('dash') uses a 3.6 mm
             // segment in each 5.4 mm repeat interval.
             line_stroke(source, {.color = "CHGRD", .width = style.width_mm, .interval = 5.4,
-                                 .dashes = {{0, 3.6}}, .symbols = {}}, style.edge);
+                                 .dashes = {{0, 3.6}}, .symbols = {}}, style.max_scale, style.edge);
             return;
         }
         if (patterns_ && style.width_mm > 0.32 && style.edge) {
             for (int index = 1; index < source.getNumPoints(); ++index) {
                 stroke_segment(project(source, index - 1), project(source, index), style.edge,
-                               style.width_mm * metres_per_mm_);
+                               style.width_mm * metres_per_mm_, style.max_scale);
             }
             return;
         }
@@ -1424,8 +1475,8 @@ private:
             const auto current = project(source, i);
             if (finite(previous) && finite(current) &&
                 (current.x != previous.x || current.y != previous.y)) {
-                output.push_back(vertex(previous, style.edge));
-                output.push_back(vertex(current, style.edge));
+                output.push_back(vertex(previous, style.edge, style.max_scale));
+                output.push_back(vertex(current, style.edge, style.max_scale));
                 geometry_bounds_.include(previous);
                 geometry_bounds_.include(current);
             }
@@ -1433,7 +1484,7 @@ private:
         }
     }
 
-    void motif(XY location, const std::string& glyph, double rotation = 0,
+    void motif(XY location, const std::string& glyph, float max_scale, double rotation = 0,
                std::optional<ChartBounds> clip = std::nullopt, SymbolClipTriangle triangle = {}) {
         scene_.points.push_back({static_cast<float>(location.x), static_cast<float>(location.y),
                                  "NEWOBJ", {},
@@ -1441,13 +1492,14 @@ private:
                                           .metres_per_mm = static_cast<float>(metres_per_mm_),
                                           .rotation_degrees = static_cast<float>(rotation),
                                           .clip = clip,
-                                          .clip_triangle = triangle}});
+                                          .clip_triangle = triangle,
+                                          .max_scale = max_scale}});
         if (!clip) {
             geometry_bounds_.include(location);
         }
     }
 
-    void stroke_segment(XY start, XY end, Color color, double width) {
+    void stroke_segment(XY start, XY end, Color color, double width, float max_scale) {
         const XY delta{end.x - start.x, end.y - start.y};
         const auto length = std::hypot(delta.x, delta.y);
         if (!std::isfinite(length) || length <= 0 || width <= 0 || !color) {
@@ -1459,15 +1511,19 @@ private:
         const XY c{end.x + normal.x, end.y + normal.y};
         const XY d{end.x - normal.x, end.y - normal.y};
         for (const auto point : {a, b, c, b, c, d}) {
-            strokes_.push_back(vertex(point, color));
+            auto rendered = vertex(point, color, max_scale);
+            rendered.layer = ChartLayer::contours;
+            strokes_.push_back(rendered);
         }
         geometry_bounds_.include(start);
         geometry_bounds_.include(end);
     }
 
-    void line_stroke(const OGRLineString& source, const Chart1Stroke& stroke, Color override_color = 0) {
+    void line_stroke(const OGRLineString& source, const Chart1Stroke& stroke, float feature_limit,
+                     Color override_color = 0) {
         const auto interval = stroke.interval * metres_per_mm_;
         const auto color = override_color ? override_color : chart_one_color(stroke.color, patterns_);
+        const auto max_scale = stricter_scale_limit(feature_limit, stroke.max_scale);
         double accumulated = 0;
         std::size_t repeats = 0;
         for (int index = 1; index < source.getNumPoints(); ++index) {
@@ -1486,7 +1542,7 @@ private:
             };
             const auto pen_width = stroke.width * metres_per_mm_;
             if (interval <= 0) {
-                stroke_segment(point_at(0), point_at(length), color, pen_width);
+                stroke_segment(point_at(0), point_at(length), color, pen_width, max_scale);
             } else {
                 const auto end_distance = accumulated + length;
                 const auto rotation = std::atan2(-along.y, along.x) / degree;
@@ -1502,13 +1558,13 @@ private:
                         const auto visible_end = std::min(finish, end_distance);
                         if (visible_start < visible_end) {
                             stroke_segment(point_at(visible_start - accumulated),
-                                           point_at(visible_end - accumulated), color, pen_width);
+                                           point_at(visible_end - accumulated), color, pen_width, max_scale);
                         }
                     }
                     for (const auto& glyph : stroke.symbols) {
                         const auto glyph_position = repeat + glyph.position * metres_per_mm_;
                         if (!glyph.glyph.empty() && glyph_position >= accumulated && glyph_position < end_distance) {
-                            motif(point_at(glyph_position - accumulated), glyph.glyph, rotation);
+                            motif(point_at(glyph_position - accumulated), glyph.glyph, max_scale, rotation);
                         }
                     }
                 }
@@ -1623,16 +1679,16 @@ private:
         }
 
         if (patterns_) {
-            const auto paint_pattern = [&](std::string_view name) {
+            const auto paint_pattern = [&](std::string_view name, float rule_limit) {
                 if (const auto pattern = patterns_->fills.find(std::string(name)); pattern != patterns_->fills.end()) {
-                    patterned_fill(polygon, pattern->second);
+                    patterned_fill(polygon, pattern->second, stricter_scale_limit(style.max_scale, rule_limit));
                 }
             };
             if (!style.pattern_fill.empty()) {
-                paint_pattern(style.pattern_fill);
+                paint_pattern(style.pattern_fill, 0);
             }
-            for (const auto pattern : style.catalogue_fills) {
-                paint_pattern(pattern);
+            for (const auto& pattern : style.catalogue_fills) {
+                paint_pattern(pattern.name, pattern.max_scale);
             }
         }
 
@@ -1649,7 +1705,8 @@ private:
             auto& output = triangles_[static_cast<std::size_t>(style.pass)];
             const auto start = output.size();
             if (triangulation) {
-                append_triangles(triangulation.get(), style.fill, output);
+                append_triangles(triangulation.get(), style.fill,
+                                 stricter_scale_limit(style.max_scale, style.fill_max_scale), output);
             }
             rejected_polygons_ += output.size() == start;
         }
@@ -1709,7 +1766,7 @@ private:
         }
     }
 
-    void patterned_fill(const OGRPolygon& polygon, const Chart1Fill& pattern) {
+    void patterned_fill(const OGRPolygon& polygon, const Chart1Fill& pattern, float max_scale) {
         if (!patterns_->symbol_atlas) {
             return;
         }
@@ -1756,7 +1813,7 @@ private:
         const double height = glyph.height * scale;
         const auto emit_tile = [&](XY center) {
             if (rectangle) {
-                motif(center, pattern.glyph, 0, clip);
+                motif(center, pattern.glyph, max_scale, 0, clip);
                 return;
             }
             const double left = static_cast<float>(center.x) - static_cast<double>(glyph.anchor_x) * scale;
@@ -1767,7 +1824,7 @@ private:
                 return;
             }
             if (GEOSPreparedCovers_r(ctx, prepared.get(), tile.get()) == 1) {
-                motif(center, pattern.glyph, 0, clip);
+                motif(center, pattern.glyph, max_scale, 0, clip);
                 return;
             }
             if (GEOSPreparedIntersects_r(ctx, prepared.get(), tile.get()) != 1) {
@@ -1788,7 +1845,7 @@ private:
                         triangle[2 * i + 1] = quantize((top - vertices[i].y) / height);
                     }
                     if (triangle != SymbolClipTriangle{}) {
-                        motif(center, pattern.glyph, 0, clip, triangle);
+                        motif(center, pattern.glyph, max_scale, 0, clip, triangle);
                     }
                 });
             }
@@ -1860,17 +1917,19 @@ private:
         }
     }
 
-    void append_triangles(const GEOSGeometry* triangulation, Color color,
+    void append_triangles(const GEOSGeometry* triangulation, Color color, float max_scale,
                           std::vector<ChartVertex>& output) {
         for_each_triangle(triangulation, [&](const std::array<XY, 3>& positions) {
             for (const auto position : positions) {
-                output.push_back(vertex(position, color));
+                output.push_back(vertex(position, color, max_scale));
                 geometry_bounds_.include(position);
             }
         });
     }
 
     Projection projection_;
+    const ChartFeature* current_feature_{};
+    EncStandard current_standard_{EncStandard::s57};
     std::vector<std::pair<int, std::unique_ptr<OGRGeometry>>> buoyage_systems_;
     Geos geos_;
     SurroundingDepths surrounding_depths_;
@@ -1894,31 +1953,6 @@ private:
     std::size_t fallback_geometries_{};
     std::size_t rejected_polygons_{};
 };
-
-std::optional<XY> reference_position(OGRLayer& layer, bool coverage) {
-    layer.ResetReading();
-    std::optional<XY> result;
-    for (Feature feature(layer.GetNextFeature(), OGRFeature::DestroyFeature); feature;
-         feature.reset(layer.GetNextFeature())) {
-        const auto* geometry = feature->GetGeometryRef();
-        if (!geometry || geometry->IsEmpty() ||
-            (coverage && number(*feature, "CATCOV").value_or(1) != 1)) {
-            continue;
-        }
-        OGREnvelope envelope;
-        geometry->getEnvelope(&envelope);
-        XY candidate{(envelope.MinX + envelope.MaxX) / 2, (envelope.MinY + envelope.MaxY) / 2};
-        if (envelope.MaxX - envelope.MinX > 180) {
-            candidate.x = envelope.MaxX;
-        }
-        if (finite(candidate)) {
-            result = candidate;
-            break;
-        }
-    }
-    layer.ResetReading();
-    return result;
-}
 
 bool drawable_layer(std::string_view name) {
     return name != "DSID" && name != "IsolatedNode" && name != "ConnectedNode" &&
@@ -1995,91 +2029,76 @@ private:
     Associations ranges_;
 };
 
-XY find_reference(GDALDataset& dataset) {
-    if (auto* coverage = dataset.GetLayerByName("M_COVR")) {
-        if (const auto origin = reference_position(*coverage, true)) {
-            return *origin;
+XY find_reference(const ChartDataset& dataset) {
+    const auto suitable = [&](const ChartFeature& object, bool coverage) {
+        if (!object.bounds || object.kind != RecordKind::feature) return false;
+        const auto acronym = portrayalAcronym(object, dataset.metadata.standard);
+        if (!coverage) return drawable_layer(acronym);
+        if (acronym != "M_COVR") return false;
+        const auto* field = featureAttribute(object.sourceAttributes, "CATCOV");
+        return !field || attributeText(*field) != "2";
+    };
+    for (const auto coverage : {true, false}) {
+        for (const auto& object : dataset.features) {
+            if (!suitable(object, coverage)) continue;
+            const auto& bounds = *object.bounds;
+            return {bounds.maxX - bounds.minX > 180 ? bounds.maxX : (bounds.minX + bounds.maxX) / 2,
+                    (bounds.minY + bounds.maxY) / 2};
         }
     }
-    for (int i = 0; i < dataset.GetLayerCount(); ++i) {
-        auto* layer = dataset.GetLayer(i);
-        if (layer && drawable_layer(layer->GetName())) {
-            if (const auto origin = reference_position(*layer, false)) {
-                return *origin;
-            }
-        }
-    }
-    throw std::runtime_error("The S-57 cell contains no geographic geometry");
+    throw std::runtime_error("The ENC cell contains no geographic geometry");
 }
 
-double effective_safety_contour(GDALDataset& dataset, double requested) {
-    auto* contours = dataset.GetLayerByName("DEPCNT");
-    if (!contours) {
-        return requested;
-    }
+double effective_safety_contour(const ChartDataset& dataset, double requested) {
     double best = std::numeric_limits<double>::infinity();
-    contours->ResetReading();
-    for (Feature feature(contours->GetNextFeature(), OGRFeature::DestroyFeature); feature;
-         feature.reset(contours->GetNextFeature())) {
-        const auto value = number(*feature, "VALDCO");
-        if (value && *value >= requested && *value < best) {
-            best = *value;
-            if (best == requested) {
-                break;
-            }
+    for (const auto& object : dataset.features) {
+        if (object.type != "DepthContour") continue;
+        const auto* attribute = featureAttribute(object.attributes, "valueOfDepthContour");
+        if (!attribute) continue;
+        double depth{};
+        if (const auto* real = std::get_if<double>(attribute)) depth = *real;
+        else if (const auto* integer = std::get_if<std::int64_t>(attribute)) depth = *integer;
+        else continue;
+        if (depth >= requested && depth < best) {
+            best = depth;
+            if (best == requested) break;
         }
     }
-    contours->ResetReading();
     return std::isfinite(best) ? best : requested;
 }
 
 } // namespace
 
 EncScene read_enc(const std::filesystem::path& base_cell, EncCellLayout* layout,
-                  const Chart1Patterns* patterns, const PortrayalSettings& settings, bool feature_info) {
-    const auto cell_id = base_cell.stem().string();
-    registerGdalDrivers();
-    const char* const drivers[] = {"S57", nullptr};
-    const char* const options[] = {"UPDATES=APPLY", "RECODE_BY_DSSI=ON", "RETURN_LINKAGES=ON",
-                                  "LIST_AS_STRING=ON",
-                                  "RETURN_PRIMITIVES=ON", "LNAM_REFS=ON", "PRESERVE_EMPTY_NUMBERS=ON", nullptr};
-    std::unique_ptr<GDALDataset, decltype(&GDALClose)> dataset(
-        static_cast<GDALDataset*>(GDALOpenEx(base_cell.c_str(), GDAL_OF_VECTOR | GDAL_OF_VERBOSE_ERROR,
-                                             drivers, options, nullptr)),
-        GDALClose);
-    if (!dataset) {
-        throw std::runtime_error("Cannot open S-57 base cell " + base_cell.string() +
-                                 " (" + CPLGetLastErrorMsg() + ")");
+                  const Chart1Patterns* patterns, const PortrayalSettings& settings, bool feature_info,
+                  const ChartDataset* ingested, std::stop_token stop) {
+    const auto standard = ingested ? ingested->metadata.standard :
+        (isS101Cell(base_cell) ? EncStandard::s101 : EncStandard::s57);
+    auto input = openChartDataset(base_cell, standard);
+    std::optional<ChartDataset> local;
+    if (!ingested) {
+        local.emplace(readChartDataset(*input, base_cell, standard, stop));
+        ingested = &*local;
     }
-
+    const auto& cell_id = ingested->metadata.cell;
+    const auto s57 = standard == EncStandard::s57;
     EncOrigin origin;
     if (layout && layout->origin) {
         origin = *layout->origin;
     } else {
-        const auto position = find_reference(*dataset);
+        const auto position = find_reference(*ingested);
         origin = {position.x, position.y};
     }
+    const auto scale = ingested->metadata.compilationScale;
+    const auto metres_per_mm = scale >= 1000 ? scale / 1000.0 : 14.0;
     if (layout) {
         layout->origin = origin;
         layout->data_coverage.clear();
         layout->no_data_coverage.clear();
-    }
-    double metres_per_mm = 14.0;
-    if (patterns || layout) {
-        if (auto* metadata = dataset->GetLayerByName("DSID")) {
-            Feature feature(metadata->GetNextFeature(), OGRFeature::DestroyFeature);
-            if (feature) {
-                const auto scale = number(*feature, "DSPM_CSCL");
-                if (scale && *scale >= 1000) {
-                    metres_per_mm = *scale / 1000.0;
-                }
-            }
-        }
-    }
-    if (layout) {
         layout->metres_per_mm = metres_per_mm;
+        layout->usage_band = ingested->metadata.usageBand;
     }
-    const auto safety_contour = effective_safety_contour(*dataset, settings.safety_contour);
+    const auto safety_contour = effective_safety_contour(*ingested, settings.safety_contour);
     if (safety_contour != settings.safety_contour) {
         std::clog << cell_id << " uses the next deeper safety contour " << safety_contour
                   << " m (requested " << settings.safety_contour << " m)\n";
@@ -2087,60 +2106,63 @@ EncScene read_enc(const std::filesystem::path& base_cell, EncCellLayout* layout,
     if (patterns && patterns->geometry_portrayal) {
         patterns->geometry_portrayal->set_safety_contour(safety_contour);
     }
-    const auto approximate_edges = patterns && patterns->geometry_portrayal
-        ? index_approximate_edges(*dataset) : ApproximateEdges{};
-    const auto node_qualities = patterns ? index_node_qualities(*dataset) : NodeQualities{};
+    const auto approximate_edges = s57 && patterns && patterns->geometry_portrayal
+        ? index_approximate_edges(*input) : ApproximateEdges{};
+    const auto node_qualities = s57 && patterns ? index_node_qualities(*input) : NodeQualities{};
     GeometryReader reader(Projection(origin.longitude, origin.latitude), layout, patterns, metres_per_mm,
                           settings, safety_contour, approximate_edges, node_qualities);
-    if (dataset->GetLayerByName("NEWOBJ")) {
-        if (auto* systems = dataset->GetLayerByName("M_NSYS")) {
+    if (s57 && input->GetLayerByName("NEWOBJ")) {
+        if (auto* systems = input->GetLayerByName("M_NSYS")) {
             reader.read_buoyage_systems(*systems);
         }
     }
     const bool quality_examples = settings.chart_one && cell_id == "AA5C1HIO";
     const bool data_quality = settings.data_quality.value_or(quality_examples);
+    auto* systems = s57 && settings.chart_one ? input->GetLayerByName("M_NSYS") : nullptr;
+    const bool chart1Metadata = systems && systems->GetFeatureCount() > 1;
     SectorLightRelationships light_relationships;
-    for (int i = 0; i < dataset->GetLayerCount(); ++i) {
-        auto* layer = dataset->GetLayer(i);
-        if (!layer) {
+    PortrayalRejections rejected;
+    for (const auto& object : ingested->features) {
+        if (stop.stop_requested()) throw std::runtime_error("ENC portrayal canceled");
+        if (object.kind != RecordKind::feature) continue;
+        const auto acronym = portrayalAcronym(object, standard);
+        if (acronym != "M_COVR" && acronym != "M_QUAL" && !drawable_layer(acronym) &&
+            !(chart1Metadata && acronym == "M_NSYS")) {
             continue;
         }
-        const std::string_view acronym = layer->GetName();
-        const bool chart1_metadata = settings.chart_one && acronym == "M_NSYS" && layer->GetFeatureCount() > 1;
-        if (acronym != "M_COVR" && acronym != "M_QUAL" && !drawable_layer(acronym) && !chart1_metadata) {
-            continue;
-        }
-        layer->ResetReading();
-        for (Feature feature(layer->GetNextFeature(), OGRFeature::DestroyFeature); feature;
-             feature.reset(layer->GetNextFeature())) {
-            if (acronym == "M_COVR") {
-                const auto* geometry = feature->GetGeometryRef();
-                if (geometry) {
-                    const auto category = number(*feature, "CATCOV").value_or(1);
-                    reader.include_coverage(*geometry, static_cast<int>(category));
-                }
-            } else if (visible_on_dates(*feature, settings.date_range)) {
-                light_relationships.observe(acronym, *feature);
-                const auto* geometry = feature->GetGeometryRef();
-                const bool paper_isogon = settings.paper_isogonics && acronym == "MAGVAR" &&
-                    geometry && geometry->getDimension() == 1 &&
-                    std::abs(number(*feature, "VALMAG").value_or(181)) <= 180;
-                if (feature_info || paper_isogon) {
-                    reader.inspect(cell_id, acronym, *feature, paper_isogon);
-                }
-                if (!paper_isogon && (acronym != "M_QUAL" || data_quality)) {
-                    reader.read(acronym, *feature);
-                }
+        const auto feature = makePortrayalRecord(object, standard, *input);
+        if (acronym == "M_COVR") {
+            if (const auto* geometry = feature->GetGeometryRef()) {
+                const auto category = number(*feature, "CATCOV").value_or(1);
+                reader.include_coverage(*geometry, static_cast<int>(category));
             }
+            continue;
+        }
+        if (!visible_on_dates(*feature, settings.date_range)) {
+            ++rejected.date;
+            continue;
+        }
+        if (s57) light_relationships.observe(acronym, *feature);
+        const auto* geometry = feature->GetGeometryRef();
+        const bool paper_isogon = settings.paper_isogonics && acronym == "MAGVAR" &&
+            geometry && geometry->getDimension() == 1 &&
+            std::abs(number(*feature, "VALMAG").value_or(181)) <= 180;
+        if (feature_info || paper_isogon) {
+            reader.inspect(cell_id, acronym, *feature, paper_isogon);
+        }
+        if (!paper_isogon) {
+            if (acronym == "M_QUAL" && !data_quality) ++rejected.category;
+            else reader.read(acronym, *feature, object, standard);
         }
     }
-    if (patterns) {
-        for_each_safety_boundary(*dataset, safety_contour, [&](const OGRLineString& edge, bool dashed) {
+    if (s57 && patterns) {
+        for_each_safety_boundary(*input, safety_contour, [&](const OGRLineString& edge, bool dashed) {
             reader.add_safety_boundary(edge, dashed);
         });
     }
     auto scene = std::move(reader).finish();
     light_relationships.apply(scene.points, cell_id);
+    scene.rejected = rejected;
     scene.origin = origin;
     scene.compilation_scale = static_cast<float>(metres_per_mm * 1000.0);
     return scene;

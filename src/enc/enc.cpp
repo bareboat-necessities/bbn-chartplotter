@@ -280,7 +280,7 @@ class MeshBuilder {
 public:
     MeshBuilder(Chart chart, Point reference, std::stop_token stop)
         : chart_(std::move(chart)), stop_(std::move(stop)), longitude_(reference.x),
-          projectedPixel_(0.00028 / std::cos(std::clamp(reference.y, -maximumLatitude, maximumLatitude) *
+          projectedPixel_(metresPerDisplayPixel / std::cos(std::clamp(reference.y, -maximumLatitude, maximumLatitude) *
                                           (std::numbers::pi / 180.0))),
           nativePixel_(projectedPixel_ *
               (chart_.compilationScale ? chart_.compilationScale : defaultScales[chart_.usageBand])),
@@ -526,7 +526,7 @@ private:
                     continue;
                 }
                 const auto pass = candidate.label.kind == EncLabelKind::feature ? Pass::labels : Pass::signalLabels;
-                auto& tile = tileFor(pass, static_cast<float>(scale), candidate.point);
+                auto& tile = tileFor(pass, static_cast<float>(scale), candidate.point, ChartLayer::symbols);
                 const auto first = static_cast<std::uint32_t>(tile.vertices.size());
                 for (const auto& [x, y, length, alpha] : rasterizeEncLabel(candidate.label.text)) {
                     const double top = y + candidate.offset->y;
@@ -546,6 +546,8 @@ private:
         float limit;
         int x;
         int y;
+        ChartLayer layer;
+        SoundingUnit soundingUnit;
         auto operator<=>(const TileKey&) const = default;
     };
     struct Sounding {
@@ -580,18 +582,30 @@ private:
     }
 
     float limit(const OGRFeature& feature, double nativeFactor) const {
-        return zoomLimit(std::min(nativePixel_ * nativeFactor, scaleLimit(feature)));
+        return static_cast<float>(std::min<double>(zoomLimit(nativePixel_ * nativeFactor), scaleLimit(feature)));
     }
 
-    Tile& tileFor(Pass pass, float cutoff, Point center) {
+    float geometryLimit(std::string_view name, const OGRFeature& feature, const Style& style) const {
+        if (number(feature, "GRUP") == 1 || (name == "DEPCNT" && number(feature, "VALDCO") == shallowContour)) {
+            return 0;
+        }
+        if (style.details) return limit(feature, 2);
+        const auto cutoff = scaleLimit(feature);
+        return std::isfinite(cutoff) ? static_cast<float>(cutoff) : 0;
+    }
+
+    Tile& tileFor(Pass pass, float cutoff, Point center, ChartLayer layer,
+                  SoundingUnit unit = SoundingUnit::metres) {
         const int x = static_cast<int>(std::floor(center.x / tileSize_));
         const int y = static_cast<int>(std::floor(center.y / tileSize_));
-        auto [entry, created] = tiles_.try_emplace({pass, cutoff, x, y});
+        auto [entry, created] = tiles_.try_emplace({pass, cutoff, x, y, layer, unit});
         auto& tile = entry->second;
         if (created) {
             tile.origin = {(x + 0.5) * tileSize_, (y + 0.5) * tileSize_};
             tile.order = static_cast<std::uint32_t>(pass);
             tile.maxMetersPerPixel = cutoff;
+            tile.layer = layer;
+            tile.soundingUnit = unit;
         }
         return tile;
     }
@@ -629,7 +643,8 @@ private:
         Point left = start;
         for (int index = 1; index <= parts; ++index) {
             const Point right{start.x + dx * index / parts, start.y + dy * index / parts};
-            auto& tile = tileFor(pass, cutoff, {(left.x + right.x) * 0.5, (left.y + right.y) * 0.5});
+            auto& tile = tileFor(pass, cutoff, {(left.x + right.x) * 0.5, (left.y + right.y) * 0.5},
+                                 ChartLayer::contours);
             quad(tile, left, right, a, b, c, d, color);
             left = right;
         }
@@ -819,7 +834,7 @@ private:
                 center.x += point.x / 3;
                 center.y += point.y / 3;
             }
-            auto& tile = tileFor(pass, cutoff, center);
+            auto& tile = tileFor(pass, cutoff, center, pass == Pass::coverage ? ChartLayer::coverage : ChartLayer::areas);
             const auto first = static_cast<std::uint32_t>(tile.vertices.size());
             for (const auto point : corners) {
                 append(tile, point, {}, color);
@@ -964,7 +979,7 @@ private:
     };
 
     static std::optional<DepthDigits> depthDigits(double depth) {
-        if (!std::isfinite(depth) || std::abs(depth) > 12'000) {
+        if (!std::isfinite(depth) || std::abs(depth) > 40'000) {
             return std::nullopt;
         }
         const int precision = depth < 31 ? 10 : 1;
@@ -1034,7 +1049,8 @@ private:
         const auto color = sounding.depth && *sounding.depth > 30 ? shore : ink;
         double width{};
         if (sounding.depth) {
-            width = depthText(tile, sounding.point, *sounding.depth, baseline, color);
+            width = depthText(tile, sounding.point, displaySoundingDepth(*sounding.depth, tile.soundingUnit),
+                              baseline, color);
         } else {
             const auto& glyph = depthFont().unknown;
             width = glyph.advance;
@@ -1058,7 +1074,12 @@ private:
     }
 
     static Bounds soundingTextOffsets(const Sounding& sounding) {
-        const double halfWidth = depthTextWidth(sounding.depth) * 0.5 +
+        int width = depthTextWidth(sounding.depth);
+        if (sounding.depth) {
+            width = std::max({width, depthTextWidth(displaySoundingDepth(*sounding.depth, SoundingUnit::feet)),
+                              depthTextWidth(displaySoundingDepth(*sounding.depth, SoundingUnit::fathoms))});
+        }
+        const double halfWidth = width * 0.5 +
             (sounding.uncertain ? 3.5 : sounding.swept ? 2.0 : 0.75);
         const double bottom = sounding.uncertain ? -8.5 : sounding.depth.value_or(0) < 0 ? -8.0 : -6.0;
         const double top = sounding.uncertain ? 8.5 : sounding.swept ? 7.5 : 6.0;
@@ -1227,8 +1248,11 @@ private:
                 checkStop(stop_);
                 auto& sounding = soundings_[index];
                 sounding.visibleCutoff = cutoffs[index];
-                auto& tile = tileFor(Pass::soundings, sounding.visibleCutoff, sounding.point);
-                drawSounding(tile, sounding);
+                for (const auto unit : {SoundingUnit::metres, SoundingUnit::feet, SoundingUnit::fathoms}) {
+                    auto& tile = tileFor(Pass::soundings, sounding.visibleCutoff, sounding.point,
+                                         ChartLayer::soundings, unit);
+                    drawSounding(tile, sounding);
+                }
             }
         }
     }
@@ -1679,7 +1703,7 @@ private:
         }
         const bool hazardous = mark == Mark::rock || mark == Mark::wreck || mark == Mark::obstruction;
         const Pass pass = hazardous ? Pass::hazardSymbols : mark == Mark::light ? Pass::lights : Pass::aids;
-        auto& tile = tileFor(pass, limit(feature, hazardous || mark == Mark::light ? 4 : 3), point);
+        auto& tile = tileFor(pass, limit(feature, hazardous || mark == Mark::light ? 4 : 3), point, ChartLayer::symbols);
         const auto first = static_cast<std::uint32_t>(tile.vertices.size());
         switch (mark) {
         case Mark::buoy: drawBuoy(tile, point, feature); break;
@@ -1742,7 +1766,7 @@ private:
         if (hazardous) {
             if (const auto depth = hazardDepth(feature)) {
                 const auto cutoff = limit(feature, 1.5);
-                auto& label = tileFor(Pass::hazardSymbols, cutoff, point);
+                auto& label = tileFor(Pass::hazardSymbols, cutoff, point, ChartLayer::symbols);
                 const auto width = depthText(label, point, *depth, -15, ink);
                 if (width > 0) {
                     const double extent = width * 0.5 + 1.5;
@@ -1777,13 +1801,12 @@ private:
         const auto b = project(line.getX(middle + 4), line.getY(middle + 4));
         const auto point = project(line.getX(middle), line.getY(middle));
         if (point && a && b && std::hypot(a->x - b->x, a->y - b->y) > 17 * nativePixel_) {
-            auto& tile = tileFor(Pass::labels, limit(feature, 1.8), *point);
+            auto& tile = tileFor(Pass::labels, limit(feature, 1.8), *point, ChartLayer::symbols);
             depthText(tile, *point, *contour, 3, ink);
         }
     }
 
-    void drawArea(const OGRPolygon& polygon, const OGRFeature& feature, const Style& style) {
-        const float cutoff = style.details ? limit(feature, 2) : 0;
+    void drawArea(const OGRPolygon& polygon, const OGRFeature& feature, const Style& style, float cutoff) {
         auto area = style.fill || style.mark != Mark::none ? projectPolygon(polygon) : shape(nullptr);
         if (style.fill) {
             fill(area.get(), style.pass, style.fill, cutoff);
@@ -1822,7 +1845,7 @@ private:
         case wkbLineString: {
             const auto& path = *geometry.toLineString();
             if (style.edge) {
-                line(path, style, style.details ? limit(feature, 2) : 0);
+                line(path, style, geometryLimit(name, feature, style));
             }
             if (name == "DEPCNT") {
                 drawDepthContourLabel(path, feature);
@@ -1835,7 +1858,7 @@ private:
             break;
         }
         case wkbPolygon:
-            drawArea(*geometry.toPolygon(), feature, style);
+            drawArea(*geometry.toPolygon(), feature, style, geometryLimit(name, feature, style));
             break;
         case wkbMultiLineString:
         case wkbMultiPoint:

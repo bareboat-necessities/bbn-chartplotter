@@ -3,6 +3,7 @@
 */
 
 #include "portrayal/portrayal.hpp"
+#include "enc/s57_crosswalk.hpp"
 #include "portrayal/chart1_instructions.hpp"
 #include "portrayal/feature_names.hpp"
 #include "portrayal/portrayal_bundle.hpp"
@@ -98,14 +99,6 @@ constexpr std::pair<std::string_view, const char*> geometry_codes[]{
     {"TSSCRS", "TrafficSeparationSchemeCrossing"},
     {"TSSLPT", "TrafficSeparationSchemeLanePart"}, {"TSSRON", "TrafficSeparationSchemeRoundabout"},
     {"TUNNEL", "Tunnel"}, {"TWRTPT", "TwoWayRoutePart"}, {"UNSARE", "UnsurveyedArea"},
-};
-
-enum class ValueKind { integer, list, scaled, text_list, radar_conspicuous };
-
-struct Attribute {
-    std::string_view source;
-    const char* target;
-    ValueKind kind;
 };
 
 constexpr Attribute attributes[]{
@@ -251,7 +244,7 @@ function ChartViewerRun(rule, feature, context, colocatedText, dateHighlight)
     return output
 end
 
-function ChartViewerSounding(depth, scale, context, quality, technique, status, horizontal)
+function ChartViewerSounding(depth, scale, context, quality, technique, status, horizontal, shallow)
     local sounding = setmetatable({Code = contains(quality, {5}) and 'DepthNoBottomFound' or 'Sounding',
         qualityOfVerticalMeasurement = quality, techniqueOfVerticalMeasurement = technique, status = status},
         {__index = pointMethods})
@@ -259,6 +252,11 @@ function ChartViewerSounding(depth, scale, context, quality, technique, status, 
     if horizontal then
         sounding._spatialQuality = {qualityOfHorizontalMeasurement = horizontal}
         spatial = spatialAssociation(sounding)
+    end
+    -- Keep the safety class of the source depth when the displayed number is converted.
+    if shallow ~= nil then
+        local limit = CreateScaledDecimal(shallow and depth or depth - 1, scale)
+        context = setmetatable({SafetyDepth = limit}, {__index = context})
     end
     return SNDFRM04(sounding, nil, context, spatial, CreateScaledDecimal(depth, scale))
 end
@@ -475,6 +473,7 @@ bool bridge_opens(const EncPoint& feature) {
 }
 
 const char* feature_code(const EncPoint& point, int primitive = 0) {
+    if (!point.s101_type.empty()) return point.s101_type.c_str();
     const auto mode = [&point](std::string_view key) { return number<int>(get(point, key)).value_or(0); };
     const auto source_primitive = primitive == 0 ? number<int>(get(point, "PRIM")).value_or(1) : primitive;
     if (point.acronym == "BOYSPP") {
@@ -1133,6 +1132,7 @@ public:
     // rule modules hold no per-feature state, so they are kept.
     void configure(const PortrayalSettings& settings) {
         auto* state = state_.get();
+        safety_depth_ = settings.safety_depth;
         safety_contour_ = settings.safety_contour;
         deep_contour_ = settings.deep_contour;
         chart_one_ = settings.chart_one;
@@ -1229,8 +1229,8 @@ public:
         }
     }
 
-    void sounding(const Sounding& sounding, auto emit) {
-        const auto depth = sounding.depth;
+    void sounding(const Sounding& sounding, SoundingUnit unit, auto emit) {
+        const auto depth = displaySoundingDepth(sounding.depth, unit);
         if (!std::isfinite(depth) || std::abs(depth) >= 100'000.0F) {
             return;
         }
@@ -1241,8 +1241,11 @@ public:
         // The rule depends only on these values and the context, and a cell
         // repeats them many times, so each distinct sounding runs Lua once.
         // Millimetres hold every decimal an S-57 sounding factor encodes.
-        const SoundingKey key{std::llround(static_cast<double>(depth) * 1000.0), sounding.vertical_quality,
-                              techniques, sounding.status, sounding.horizontal_quality};
+        // Alternate-unit keys retain the source sounding's metric safety class.
+        const auto shallow = unit == SoundingUnit::metres ? std::nullopt : std::optional{
+            std::llround(static_cast<double>(sounding.depth) * 1000.0) <= std::llround(safety_depth_ * 1000.0)};
+        const SoundingKey key{std::llround(depth * 1000.0), sounding.vertical_quality,
+                              techniques, sounding.status, sounding.horizontal_quality, shallow};
         auto found = soundings_.find(key);
         if (found == soundings_.end()) {
             found = soundings_.emplace(key, evaluate_sounding(key)).first;
@@ -1254,11 +1257,12 @@ public:
 
 private:
     struct SoundingKey {
-        long long depth; // Millimetres.
+        long long depth; // Thousandths of the displayed unit.
         std::uint32_t quality;
         std::uint32_t techniques;
         std::uint32_t status;
         std::uint8_t horizontal;
+        std::optional<bool> shallow;
 
         bool operator==(const SoundingKey&) const = default;
     };
@@ -1268,7 +1272,7 @@ private:
             for (const auto value : {key.quality, key.techniques, key.status, std::uint32_t{key.horizontal}}) {
                 hash = hash * 1'000'003U ^ value;
             }
-            return hash;
+            return hash * 3U + (key.shallow ? (*key.shallow ? 1U : 2U) : 0U);
         }
     };
     struct SoundingSymbols {
@@ -1299,7 +1303,12 @@ private:
         } else {
             lua_pushnil(state);
         }
-        call(state, 7, 2);
+        if (key.shallow) {
+            lua_pushboolean(state, *key.shallow);
+        } else {
+            lua_pushnil(state);
+        }
+        call(state, 8, 2);
         SoundingSymbols result;
         result.offset = static_cast<float>(lua_tonumber(state, -1));
         lua_pop(state, 1);
@@ -1326,6 +1335,7 @@ private:
 
     std::shared_ptr<const PreparedCatalogue> catalogue_;
     LuaState state_;
+    double safety_depth_{};
     double safety_contour_{};
     double deep_contour_{};
     bool chart_one_{};
@@ -1401,7 +1411,7 @@ struct Placement {
     bool magenta_text{};
 };
 
-void instructions(std::string_view list, Placement& placement, auto emit, auto geometry) {
+void instructions(std::string_view list, Placement& placement, float feature_scale, auto emit, auto geometry) {
     while (!list.empty()) {
         const auto separator = list.find(';');
         const auto operation = list.substr(0, separator);
@@ -1420,7 +1430,7 @@ void instructions(std::string_view list, Placement& placement, auto emit, auto g
             } else if (verb == "DrawingPriority") {
                 placement.priority = std::clamp(number<int>(argument).value_or(12), 0, 31);
             } else if (verb == "ScaleMinimum") {
-                placement.max_scale = std::max(0.0F, number<float>(argument).value_or(0));
+                placement.max_scale = stricter_scale_limit(feature_scale, number<float>(argument).value_or(0));
             } else if (verb == "ScaleFactor") {
                 placement.scale = std::clamp(number<float>(argument).value_or(1), 0.25F, 4.0F);
             } else if (verb == "TextAlignHorizontal") {
@@ -1459,7 +1469,7 @@ public:
         : origin_{point.x, point.y}, atlas_(atlas), triangles_(scene.triangles),
           scale_(chart1 ? number<double>(get(point, "PORTRAYAL_METRES_PER_MM")).value_or(14.0) : 0.0) {}
 
-    bool instruction(std::string_view operation, std::string_view argument) {
+    bool instruction(std::string_view operation, std::string_view argument, float max_scale) {
         if (!(scale_ > 0)) {
             return false;
         }
@@ -1482,6 +1492,7 @@ public:
             width_ = number<double>(fields[1]).value_or(0) * scale_;
             color_ = atlas_.colors.color(fields[2]);
         } else if (operation == "LineInstruction" && argument == "_simple_" && width_ > 0 && color_ != 0) {
+            max_scale_ = max_scale;
             if (geometry_ == Geometry::arc && radius_ > 0 && sweep_ != 0) {
                 return arc();
             }
@@ -1520,7 +1531,8 @@ private:
     void quad(PlanePoint a, PlanePoint b, PlanePoint c, PlanePoint d) {
         const std::array<PlanePoint, 6> vertices{a, b, c, b, d, c};
         for (const auto& point : vertices) {
-            triangles_.push_back({static_cast<float>(point.x), static_cast<float>(point.y), color_});
+            triangles_.push_back({.x = static_cast<float>(point.x), .y = static_cast<float>(point.y),
+                                  .color = color_, .layer = ChartLayer::symbols, .max_scale = max_scale_});
         }
     }
 
@@ -1562,6 +1574,7 @@ private:
     const PortrayalAtlas& atlas_;
     std::vector<ChartVertex>& triangles_;
     double scale_;
+    float max_scale_{};
     PlanePoint center_{};
     Geometry geometry_{};
     double radius_{};
@@ -1586,6 +1599,23 @@ bool is_feature_name(LabelOrder order) {
 LabelOrder feature_name_order(std::string_view feature_class) {
     return feature_class == "ACHBRT" || feature_class == "BERTHS" ?
         LabelOrder::berth_name : LabelOrder::feature_name;
+}
+
+LayoutKind layout_kind(LabelOrder order) {
+    switch (order) {
+    case LabelOrder::navigation: return LayoutKind::navigationText;
+    case LabelOrder::sounding: return LayoutKind::sounding;
+    case LabelOrder::feature_name: return LayoutKind::name;
+    case LabelOrder::berth_name: return LayoutKind::berthName;
+    default: return LayoutKind::text;
+    }
+}
+
+bool safety_mark(std::string_view acronym) {
+    return acronym.starts_with("BOY") || acronym.starts_with("BCN") || acronym == "TOPMAR" ||
+        acronym == "LIGHTS" || acronym == "DAYMAR" || acronym == "WRECKS" || acronym == "OBSTRN" ||
+        acronym == "UWTROC" || acronym == "FOGSIG" || acronym == "RTPBCN" || acronym == "DMPGRD" ||
+        acronym == "PILPNT" || acronym == "EMRRES";
 }
 
 struct LightLabelObstacles {
@@ -1613,6 +1643,7 @@ struct SymbolOutput {
     MappingStats stats;
     std::array<std::vector<SymbolInstance>, 32> layers;
     std::vector<LabelFootprint> labels;
+    std::uint32_t next_group{};
 
     bool emit(std::string_view name, float world_x, float world_y, const Placement& placement,
               bool count_missing = true) {
@@ -1636,6 +1667,28 @@ struct SymbolOutput {
             entry.u0, entry.v0, entry.u1, entry.v1, angle, placement.max_scale,
             placement.world_units_per_pixel});
         return true;
+    }
+
+    void mark(std::size_t layer, std::uint32_t group, LayoutKind kind) {
+        auto& instance = layers[layer].back();
+        instance.layout_group = group;
+        instance.layout_kind = kind;
+    }
+
+    void prepare_view_labels(float compilation_scale) {
+        for (const auto& label : labels) {
+            const auto group = ++next_group;
+            const auto kind = layout_kind(label.order);
+            const auto limit = std::max(compilation_scale, 1000.0F) * (is_feature_name(label.order) ? 4 : 2);
+            for (auto i = label.first; i < label.last; ++i) {
+                auto& symbol = layers[label.layer][i];
+                symbol.layout_group = group;
+                symbol.layout_kind = kind;
+                symbol.layout_rank = label.rank;
+                symbol.layout_movable = label.movable;
+                symbol.max_scale = stricter_scale_limit(symbol.max_scale, limit);
+            }
+        }
     }
 
     void label_footprint(std::size_t layer, std::size_t first, LabelOrder order, float rank,
@@ -1662,7 +1715,7 @@ struct SymbolOutput {
         const auto& motif = *point.motif;
         const int priority = motif.clip ? 1 : 13;
         if (!emit(motif.glyph, point.x, point.y,
-                  {.priority = priority, .rotation_degrees = motif.rotation_degrees})) {
+                  {.priority = priority, .rotation_degrees = motif.rotation_degrees, .max_scale = motif.max_scale})) {
             return;
         }
         auto& layer = layers[static_cast<std::size_t>(priority)];
@@ -1700,11 +1753,10 @@ struct SymbolOutput {
 
 // Apply a shared label layout during preprocessing. Every glyph in a word gets
 // the same placement and visibility scale in the Vulkan and PDF paths.
-constexpr float metres_per_display_pixel = 0.00028F;
 constexpr float label_gap = 1.5F;
 
 float pixel_scale(const LabelFootprint& label, float scale_denominator) {
-    const float screen_scale = scale_denominator * metres_per_display_pixel;
+    const float screen_scale = scale_denominator * metresPerDisplayPixel;
     if (label.world_units_per_pixel > 0.0F) {
         return label.world_units_per_pixel;
     }
@@ -1770,7 +1822,7 @@ bool label_intersection_at_any_zoom(const LabelFootprint& left, const LabelFootp
     // chart coordinates as the scale changes. Intersect the four overlap ranges
     // so an offset label cannot cross another while zooming.
     double lower = 0.0;
-    double upper = widest_scale * metres_per_display_pixel;
+    double upper = widest_scale * metresPerDisplayPixel;
     const auto overlaps_axis = [&](double anchor_delta, float left_min, float right_max) {
         const auto edge_delta = left_min - right_max - 2.0F * label_gap;
         if (edge_delta > 0.0F) {
@@ -1885,7 +1937,7 @@ void layout_labels(SymbolOutput& output, float compilation_scale, bool chart1) {
         return a.order == b.order ? a.rank < b.rank : a.order < b.order;
     });
     const auto index_scale = std::max(compilation_scale, 1000.0F);
-    const auto bin_size = std::max(4.0F, index_scale * metres_per_display_pixel * 100.0F);
+    const auto bin_size = std::max(4.0F, static_cast<float>(index_scale * metresPerDisplayPixel * 100));
     LabelIndex index(bin_size, chart1);
     LabelIndex marks(bin_size, false);
     std::vector<LabelFootprint> mark_footprints;
@@ -2011,14 +2063,19 @@ struct LightLocation {
     }
 };
 
-using SectorGroups = std::unordered_map<std::string_view, std::vector<const EncPoint*>>;
+using SectorKey = std::pair<std::string_view, std::string_view>;
+using SectorGroups = std::map<SectorKey, std::vector<const EncPoint*>>;
+
+SectorKey sector_key(const EncPoint& point) {
+    return {get(point, "PORTRAYAL_SECTOR_GROUP"), get(point, "SCAMIN")};
+}
 
 SectorGroups sector_groups(std::span<const EncPoint> points) {
     SectorGroups groups;
     for (const auto& point : points) {
         if (point.acronym != "LIGHTS") continue;
-        const auto group = get(point, "PORTRAYAL_SECTOR_GROUP");
-        if (group.empty() || std::string_view(feature_code(point)) != "LightSectored") continue;
+        const auto group = sector_key(point);
+        if (group.first.empty() || std::string_view(feature_code(point)) != "LightSectored") continue;
         const auto visibility = integer_list(get(point, "LITVIS"));
         // Obscured light sectors retain their own display. S-65 §12.8.6.1
         // specifies that they are omitted from the combined S-101 feature.
@@ -2215,7 +2272,7 @@ void chart1_symbols(SymbolOutput& output, Rules& rules, const EncPoint& point, f
         Placement placement{.max_scale = max_scale, .world_units_per_pixel = point.world_units_per_pixel};
         rules.point(point, "VirtualAISAidToNavigation", std::nullopt, 1, 0,
             [&](std::string_view list) {
-                instructions(list, placement, [&](auto symbol, const auto& options) {
+                instructions(list, placement, max_scale, [&](auto symbol, const auto& options) {
                     drawn_symbol |= output.emit(symbol, point.x, point.y, options);
                 }, [](auto, auto) {});
             }, [](auto, auto, auto) {});
@@ -2279,6 +2336,54 @@ std::unordered_map<std::string, std::string> compile_catalogue_rules(
     return bytecode;
 }
 
+const char* s57FeatureType(const EncPoint& feature, int primitive) {
+    if (feature.acronym == "M_COVR" || feature.acronym == "M_CSCL") return "DataCoverage";
+    if (feature.acronym == "SOUNDG") return "Sounding";
+    if (feature.acronym == "M_NSYS") return "NavigationalSystemOfMarks";
+    if (primitive >= 2 && !(feature.acronym == "RECTRC" && primitive == 3)) {
+        const auto mapping = std::ranges::find(geometry_codes, feature.acronym,
+                                              &std::pair<std::string_view, const char*>::first);
+        if (mapping != std::ranges::end(geometry_codes)) return mapping->second;
+    }
+    return feature_code(feature, primitive);
+}
+
+const Attribute* s57Attribute(std::string_view source) {
+    const auto mapping = std::ranges::find(attributes, source, &Attribute::source);
+    return mapping == std::ranges::end(attributes) ? nullptr : &*mapping;
+}
+
+const Attribute* s101Attribute(std::string_view target) {
+    const auto mapping = std::ranges::find_if(attributes, [target](const auto& attribute) {
+        return target == attribute.target;
+    });
+    return mapping == std::ranges::end(attributes) ? nullptr : &*mapping;
+}
+
+std::string_view s101FeatureAcronym(std::string_view type) {
+    static constexpr std::pair<std::string_view, std::string_view> native_types[]{
+        {"Sounding", "SOUNDG"}, {"DataCoverage", "M_COVR"}, {"NavigationalSystemOfMarks", "M_NSYS"},
+        {"LightAllAround", "LIGHTS"}, {"LightSectored", "LIGHTS"}, {"LightAirObstruction", "LIGHTS"},
+        {"LightFogDetector", "LIGHTS"}, {"EmergencyWreckMarkingBuoy", "BOYSPP"}, {"MooringBuoy", "MORFAC"},
+        {"Landmark", "LNDMRK"}, {"WindTurbine", "LNDMRK"}, {"FoulGround", "OBSTRN"},
+        {"RestrictedArea", "RESARE"}, {"RestrictedAreaNavigational", "RESARE"}, {"Seagrass", "WEDKLP"},
+        {"SpanFixed", "BRIDGE"}, {"SpanOpening", "BRIDGE"}, {"Dolphin", "MORFAC"}, {"Bollard", "MORFAC"},
+        {"Helipad", "RUNWAY"},
+    };
+    const auto alias = std::ranges::find(native_types, type, &std::pair<std::string_view, std::string_view>::first);
+    if (alias != std::ranges::end(native_types)) return alias->second;
+    using Mapping = std::span<const std::pair<std::string_view, const char*>>;
+    for (const auto group : {Mapping(feature_codes), Mapping(geometry_codes)}) {
+        const auto mapping = std::ranges::find_if(group, [type](const auto& code) { return type == code.second; });
+        if (mapping != group.end()) return mapping->first;
+    }
+    return type;
+}
+
+int s101VerticalTechnique(int s57_value) {
+    return vertical_technique(s57_value);
+}
+
 std::string catalogue_bytecode_tag() {
     return std::string(LUA_RELEASE) + " integer " + std::to_string(sizeof(lua_Integer)) + " number " +
            std::to_string(sizeof(lua_Number)) + " instruction " + std::to_string(sizeof(std::uint32_t));
@@ -2323,8 +2428,8 @@ void S101GeometryPortrayal::set_safety_contour(double depth) {
 std::vector<std::string> S101GeometryPortrayal::commands(const EncPoint& feature, int primitive) {
     const auto geometry_rule = std::ranges::find(geometry_codes, feature.acronym,
                                                 &std::pair<std::string_view, const char*>::first);
-    const auto* module = geometry_rule == std::ranges::end(geometry_codes) ? feature_code(feature, primitive) :
-                                                                          geometry_rule->second;
+    const auto* module = !feature.s101_type.empty() || geometry_rule == std::ranges::end(geometry_codes)
+        ? feature_code(feature, primitive) : geometry_rule->second;
     if (feature.acronym == "RECTRC" && primitive == 3) {
         return recommended_track_area(feature, implementation_->plain_boundaries);
     }
@@ -2430,7 +2535,8 @@ PointNames point_names(std::span<const EncPoint> points) {
 } // namespace
 
 MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
-                     std::vector<SymbolInstance>& symbols, const PortrayalSettings& settings, bool chart1) {
+                     std::vector<SymbolInstance>& symbols, const PortrayalSettings& settings, bool chart1,
+                     bool runtimeLayers) {
     const auto lease = RulesPool::acquire(prepared_for(atlas), settings);
     auto& rules = *lease;
     SymbolOutput output{atlas, {}, {}, {}};
@@ -2458,15 +2564,23 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
     }
 
     for (const auto& sounding : scene.soundings) {
-        const auto first = output.layers[sounding_layer].size();
-        bool drawn = false;
-        rules.sounding(sounding, [&](auto symbol, float offset) {
-            drawn |= output.emit(symbol, sounding.x, sounding.y,
-                                 {.priority = sounding_layer, .x = offset, .max_scale = sounding.max_scale,
-                                  .world_units_per_pixel = sounding.world_units_per_pixel});
-        });
-        output.label_footprint(sounding_layer, first, LabelOrder::sounding, sounding.depth, false);
-        output.stats.sounding_labels += drawn ? 1U : 0U;
+        for (const auto unit : {SoundingUnit::metres, SoundingUnit::feet, SoundingUnit::fathoms}) {
+            if (unit != SoundingUnit::metres && !runtimeLayers) break;
+            auto& layer = output.layers[sounding_layer];
+            const auto first = layer.size();
+            rules.sounding(sounding, unit, [&](auto symbol, float offset) {
+                if (output.emit(symbol, sounding.x, sounding.y,
+                                {.priority = sounding_layer, .x = offset, .max_scale = sounding.max_scale,
+                                 .world_units_per_pixel = sounding.world_units_per_pixel})) {
+                    layer.back().layer = ChartLayer::soundings;
+                    layer.back().soundingUnit = unit;
+                }
+            });
+            if (!chart1 || unit == SoundingUnit::metres) {
+                output.label_footprint(sounding_layer, first, LabelOrder::sounding, sounding.depth, false);
+            }
+            if (unit == SoundingUnit::metres && first < layer.size()) ++output.stats.sounding_labels;
+        }
     }
 
     std::unordered_set<std::string> diagnostic_rules;
@@ -2509,7 +2623,7 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
         const bool light = point.acronym == "LIGHTS";
         std::span<const EncPoint* const> additional_sectors;
         if (light) {
-            const auto group = light_sectors.find(get(point, "PORTRAYAL_SECTOR_GROUP"));
+            const auto group = light_sectors.find(sector_key(point));
             if (group != light_sectors.end() && std::ranges::find(group->second, &point) != group->second.end()) {
                 if (group->second.front() != &point) {
                     emit_name(point, max_scale, named_point);
@@ -2531,16 +2645,21 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
             if (point.acronym == "FOGSIG") signal_caption = paper_fog_caption(point);
             if (point.acronym == "RTPBCN") signal_caption = paper_racon_caption(point);
         }
+        const auto mark_group = ++output.next_group;
+        const auto mark_kind = safety_mark(point.acronym) ? LayoutKind::aid : LayoutKind::symbol;
         const auto emit = [&](std::string_view list) {
-            instructions(list, placement, [&](auto symbol, const auto& options) {
+            instructions(list, placement, max_scale, [&](auto symbol, const auto& options) {
                 const bool drawn = output.emit(symbol, point.x, point.y, options);
+                if (drawn && point.world_units_per_pixel <= 0) {
+                    output.mark(static_cast<std::size_t>(options.priority), mark_group, mark_kind);
+                }
                 symbol_drawn |= drawn;
                 if (chart1 && drawn && geometry.geographic_ray_end() &&
                     (symbol.starts_with("LIGHTS") || symbol == "LITDEF11")) {
                     directional_flare = rotated_symbol_bounds(output.layers[options.priority].back());
                 }
             }, [&](auto operation, auto argument) {
-                symbol_drawn |= geometry.instruction(operation, argument);
+                symbol_drawn |= geometry.instruction(operation, argument, placement.max_scale);
             });
         };
         const auto text = [&](std::string_view content, int priority, bool light_description) {
@@ -2656,7 +2775,11 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
         }
     }
 
-    layout_labels(output, scene.compilation_scale, chart1);
+    if (runtimeLayers && !chart1) {
+        output.prepare_view_labels(scene.compilation_scale);
+    } else {
+        layout_labels(output, scene.compilation_scale, chart1);
+    }
     std::size_t count = 0;
     for (const auto& layer : output.layers) {
         count += layer.size();

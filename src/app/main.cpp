@@ -23,6 +23,7 @@
 #include <SDL.h>
 #include <SDL_vulkan.h>
 
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -50,6 +51,7 @@ enum class Portrayal { noaa, native };
 struct Options {
     chart::ChartSources sources;
     chart::RendererOptions rendering;
+    chart::ChartDisplay display;
     std::optional<Portrayal> portrayal;
     std::optional<chart::NoaaArea> view;
     std::optional<double> rotation;
@@ -59,12 +61,23 @@ struct Options {
     int height{800};
     int frames{};
     std::optional<unsigned> preparationJobs;
+    unsigned chartCacheMiB{};
     chart::ReliefDatumSource reliefDatums;
     bool prepareOnly{};
     bool prepareCatalogue{};
     bool pruneCache{};
     bool help{};
     bool explicitSize{};
+    bool showSoundings{true};
+};
+
+constexpr std::array inspectionLayers{
+    std::pair{chart::ChartLayer::areas, std::string_view{"areas"}},
+    std::pair{chart::ChartLayer::contours, std::string_view{"contours"}},
+    std::pair{chart::ChartLayer::symbols, std::string_view{"symbols"}},
+    std::pair{chart::ChartLayer::soundings, std::string_view{"soundings"}},
+    std::pair{chart::ChartLayer::coverage, std::string_view{"coverage"}},
+    std::pair{chart::ChartLayer::coastline, std::string_view{"coastline"}},
 };
 
 constexpr std::string_view usage =
@@ -86,6 +99,7 @@ constexpr std::string_view usage =
     "--portrayal noaa enables downloads of rendered NOAA ENC Viewer images.\n"
     "--portrayal native requires the IHO catalogue for vector portrayal.\n"
     "--catalogue uses a local copy of the pinned IHO portrayal ZIP.\n"
+    "--feature-db FILE indexes loaded chart objects for chart-query.\n"
     "--prepare-catalogue downloads the IHO catalogue if needed, compiles its rules and\n"
     "  builds every palette's symbol atlas, then exits. Later runs need no network for portrayal.\n"
     "--prune-cache removes cached data unused in the last 30 days of use, then exits.\n"
@@ -93,6 +107,7 @@ constexpr std::string_view usage =
     "--prepare-only builds the cache without opening a window.\n"
     "--snapshot writes a PNG of the rendered Vulkan frame after chart preparation and exits.\n"
     "Drag to pan, scroll or pinch to zoom, Home to fit, F11 for fullscreen and Esc to exit.\n"
+    "F9 reports chart visibility and inspects hidden native objects around the pointer.\n"
     "Q/E rotate, W/S tilt, and R returns to a level north-up view. P cycles the day, dusk and night palettes.\n"
     "Right-drag or drag three fingers horizontally to rotate and vertically to tilt.\n"
     "--rotation sets clockwise rotation. --tilt sets the angle from overhead (0 to 80 degrees).\n"
@@ -107,10 +122,14 @@ constexpr std::string_view usage =
     "  --date-range YYYY-MM-DD,YYYY-MM-DD\n"
     "  --label-scale PERCENT    Limit text visibility to closer zooms (0–100, default 100)\n"
     "  --soundings on|off       Show depth soundings (default on)\n"
+    "  --sounding-units meters|feet|fathoms (default meters). U cycles the units.\n"
+    "  --layer all|areas|contours|symbols|soundings|coverage|coastline\n"
+    "  1–6 isolate those layers, Shift+1–6 toggle them, and 0 restores the normal view.\n"
     "\nPerformance options\n"
     "  --profile                 Report preparation workers and Vulkan timings and allocations\n"
     "  --msaa 1|2|4              Maximum sample count (automatic defaults to 4 for charts, 1 for relief)\n"
     "  --gpu-cache-mib MIB       GPU geometry cache target (default 128)\n"
+    "  --chart-cache-mib MIB     Decoded chart memory budget for viewport loading (default automatic)\n"
     "  --present fifo|mailbox    Queue frames in order (default) or show the newest at each refresh\n"
     "  --download-jobs COUNT     Concurrent NOAA downloads (1–8, default 4)\n"
     "  --vdatum-jobs COUNT       Concurrent NOAA VDatum requests for relief datums (1–8, default 8)\n"
@@ -174,6 +193,30 @@ chart::ChartPalette palette(std::string_view name) {
     if (name == "dusk") return chart::ChartPalette::dusk;
     if (name == "night") return chart::ChartPalette::night;
     throw std::invalid_argument("--palette requires day, dusk or night");
+}
+
+chart::SoundingUnit soundingUnit(std::string_view name) {
+    if (name == "meters" || name == "metres") return chart::SoundingUnit::metres;
+    if (name == "feet") return chart::SoundingUnit::feet;
+    if (name == "fathoms") return chart::SoundingUnit::fathoms;
+    throw std::invalid_argument("--sounding-units requires meters, feet or fathoms");
+}
+
+std::string_view soundingUnitLabel(chart::SoundingUnit unit) {
+    switch (unit) {
+    case chart::SoundingUnit::metres: return "m";
+    case chart::SoundingUnit::feet: return "ft";
+    case chart::SoundingUnit::fathoms: return "fathoms";
+    }
+    return {};
+}
+
+unsigned inspectionMask(std::string_view name) {
+    if (name == "all") return chart::allChartLayers;
+    for (const auto& [layer, label] : inspectionLayers) {
+        if (name == label) return chart::layerBit(layer);
+    }
+    throw std::invalid_argument("--layer requires all, areas, contours, symbols, soundings, coverage or coastline");
 }
 
 bool hasSources(const chart::ChartSources& sources) {
@@ -246,6 +289,8 @@ Options parse(int argc, char** argv) {
             }
         } else if (argument == "--catalogue") {
             options.sources.catalogue = nativeValue();
+        } else if (argument == "--feature-db") {
+            options.sources.featureDatabase = next();
         } else if (argument == "--palette") {
             options.sources.portrayal.palette = palette(nativeValue());
         } else if (argument == "--safety-depth") {
@@ -275,13 +320,19 @@ Options parse(int argc, char** argv) {
         } else if (argument == "--label-scale") {
             options.sources.portrayal.labelScale = integer(nativeValue(), argument, 0, 100);
         } else if (argument == "--soundings") {
-            options.sources.portrayal.showSoundings = selection(nativeValue(), argument);
+            options.showSoundings = selection(nativeValue(), argument);
+        } else if (argument == "--sounding-units") {
+            options.display.soundingUnit = soundingUnit(nativeValue());
+        } else if (argument == "--layer") {
+            options.display.layers = inspectionMask(nativeValue());
         } else if (argument == "--msaa") {
             const auto samples = integer(next(), argument, 1, 4);
             if (samples == 3) throw std::invalid_argument("--msaa requires 1, 2 or 4");
             options.rendering.samples = samples;
         } else if (argument == "--gpu-cache-mib") {
             options.rendering.cacheMiB = integer(next(), argument, 8, 2048);
+        } else if (argument == "--chart-cache-mib") {
+            options.chartCacheMiB = integer(next(), argument, 8, 2048);
         } else if (argument == "--present") {
             const auto mode = next();
             if (mode == "mailbox") {
@@ -356,6 +407,9 @@ Options parse(int argc, char** argv) {
             throw std::invalid_argument("Native portrayal settings require --portrayal native");
         }
         options.portrayal = Portrayal::native;
+    }
+    if (!options.showSoundings && !options.display.inspecting()) {
+        options.display.layers &= ~chart::layerBit(chart::ChartLayer::soundings);
     }
     options.sources.allowBasicPortrayal = options.portrayal != Portrayal::native;
     if (!options.help && options.sources.cacheDirectory.empty()) {
@@ -705,14 +759,6 @@ struct ChartStats {
         }
     }
 
-    void remove(const chart::Chart& entry) {
-        --cells;
-        batches -= entry.tiles.size();
-        for (const auto& tile : entry.tiles) {
-            triangles -= tile.vertices.size() / 3;
-        }
-    }
-
     void print() const {
         std::cout << "Ready with " << cells << " ENC cell(s), " << batches
                   << " render batches and " << triangles << " triangles" << std::endl;
@@ -772,6 +818,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     }
     SDL_SetWindowMinimumSize(window.get(), 160, 160);
     const bool batchMode = options.frames != 0 || !options.snapshot.empty();
+    const bool coastlineSnapshot = batchMode && options.display.layers == chart::layerBit(chart::ChartLayer::coastline);
     const bool nativeSession = !batchMode && options.sources.localInputs.empty() && options.portrayal != Portrayal::noaa;
     const bool resume = nativeSession && !hasSources(options.sources) && !options.view;
     std::error_code catalogError;
@@ -804,17 +851,26 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     chart::EncReliefSources reliefSources;
     std::vector<chart::Bounds> bounds;
     chart::Renderer renderer(window.get(), options.rendering);
+    auto display = options.display;
+    renderer.setChartDisplay(display);
     std::cout << "Vulkan device " << renderer.deviceName() << std::endl;
     const bool followViewport = !batchMode && options.sources.localInputs.empty() &&
         (!options.sources.offline || cachedCatalog);
     if (saved && (cachedCatalog || startupSources.noaaCells.empty())) {
         startupSources.area = chart::noaaViewport(interaction.view(), windowSize(window.get())).area;
     }
-    if (!hasSources(startupSources)) startupSources.noaaCells.push_back(defaultCell(startupSources, resume));
+    if (coastlineSnapshot) {
+        startupSources.area.reset();
+        startupSources.noaaCells.clear();
+        startupSources.localInputs.clear();
+    } else if (!hasSources(startupSources)) {
+        startupSources.noaaCells.push_back(defaultCell(startupSources, resume));
+    }
     if (followViewport && startupSources.area) {
         startupSources.areaView = chart::noaaViewport(interaction.view(), windowSize(window.get()));
     }
-    chart::BackgroundLoader loader(preparation, std::move(startupSources), followViewport, !saved);
+    chart::BackgroundLoader loader(preparation, std::move(startupSources), followViewport,
+                                  !options.sources.noaaCells.empty(), options.chartCacheMiB);
     std::optional<chart::ReliefLoader> relief;
     const auto startReliefLoader = [&] {
         const auto type = SDL_RegisterEvents(1);
@@ -830,7 +886,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                        },
                        options.reliefDatums);
     };
-    if (!batchMode || chart::usesRelief(interaction.view())) startReliefLoader();
+    if (!batchMode || (!display.inspecting() && chart::usesRelief(interaction.view()))) startReliefLoader();
     std::optional<chart::NoaaViewLoader> noaa;
     if (options.portrayal == Portrayal::noaa) {
         const auto event = SDL_RegisterEvents(1);
@@ -845,7 +901,6 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     bool moved = false;
     bool finished = false;
     bool initialReady = false;
-    bool chartsChanged = false;
     bool rasterPending = false;
     bool official = false;
     bool reportedRasterError = false;
@@ -858,8 +913,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     // Without desired charts every resident chart is drawn, so the initial plan is current.
     bool planStale = false;
     std::vector<std::shared_ptr<const chart::ReliefMesh>> reliefMeshes;
-    ChartStats stats;
+    std::optional<std::uint64_t> reportedGeneration;
+    bool activeChartsChanged = false;
     chart::LoadProgress progress;
+    chart::ChartMemoryStatus chartMemory;
     std::string error;
     const int targetFrames = std::max(1, options.frames);
     int presented = 0;
@@ -918,7 +975,39 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         pendingPalette = next;
         paletteLoader->request(next);
     };
+    const auto handleDisplayInput = [&](const SDL_Event& event) {
+        if (event.type != SDL_KEYDOWN || event.key.repeat) return false;
+        const auto key = event.key.keysym.sym;
+        if (key == SDLK_u) {
+            constexpr std::array next{chart::SoundingUnit::feet, chart::SoundingUnit::fathoms,
+                                      chart::SoundingUnit::metres};
+            display.soundingUnit = next[static_cast<std::size_t>(display.soundingUnit)];
+        } else if (key == SDLK_0) {
+            display.layers = chart::allChartLayers;
+            if (!options.showSoundings) display.layers &= ~chart::layerBit(chart::ChartLayer::soundings);
+        } else if (key >= SDLK_1 && key <= SDLK_6) {
+            const auto bit = chart::layerBit(inspectionLayers[static_cast<std::size_t>(key - SDLK_1)].first);
+            if (event.key.keysym.mod & KMOD_SHIFT) display.layers ^= bit;
+            else display.layers = bit;
+        } else {
+            return false;
+        }
+        renderer.setChartDisplay(display);
+        dirty = true;
+        return true;
+    };
+    bool inspectingVisibility = false;
     auto handle = [&](const SDL_Event& event) {
+        if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_F9 && !event.key.repeat) {
+            int x{}, y{};
+            SDL_GetMouseState(&x, &y);
+            const auto size = windowSize(window.get());
+            renderer.inspectVisibility({x - size.x * 0.5, size.y * 0.5 - y});
+            inspectingVisibility = true;
+            dirty = true;
+            return;
+        }
+        if (handleDisplayInput(event)) return;
         switch (interaction.handle(event)) {
         case Interaction::Action::quit:
             running = false;
@@ -970,20 +1059,16 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 if (old != charts.end()) {
                     renderer.removeChart(*old);
                     activation.removeResident(*old);
-                    stats.remove(*old);
                     charts.erase(old);
-                    chartsChanged = true;
                     planStale = true;
                 }
             }
             for (auto& entry : update->charts) {
-                stats.add(entry);
                 if (!initialReady) bounds.push_back(entry.bounds);
                 const auto& added = charts.emplace_back(std::move(entry));
                 renderer.addChart(added);
                 activation.addResident(added);
                 reliefSources.add(added);
-                chartsChanged = true;
                 planStale = true;
             }
             if (update->desired) planStale |= activation.setDesired(std::move(*update->desired));
@@ -991,10 +1076,15 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 activation.markFailed(cell, generation);
                 planStale = true;
             }
+            for (const auto& [cell, generation] : update->resourceLimitedCells) {
+                activation.markResourceLimited(cell, generation);
+                planStale = true;
+            }
+            if (update->memory) chartMemory = *update->memory;
             if (planStale) {
                 // The renderer ignores an unchanged list, and a list it lost to
                 // removeChart is restored here even if the plan looks the same.
-                activation.update();
+                activeChartsChanged |= activation.update();
                 renderer.setActiveCharts(activation.plan().drawOrder());
                 planStale = false;
             }
@@ -1003,17 +1093,23 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             }
             if (update->progress) {
                 progress = std::move(*update->progress);
+                finished = false;
             }
-            finished = update->finished;
             if (update->finished) {
+                finished = true;
                 error = std::move(update->error);
                 rememberView();
-                if (stats.cells != 0 && chartsChanged) {
-                    stats.print();
-                } else if (!initialReady && stats.cells == 0 && error.empty()) {
+                const auto& plan = activation.plan();
+                if (plan.settled() && !plan.charts.empty() &&
+                    (activeChartsChanged || reportedGeneration != plan.generation)) {
+                    ChartStats activeStats;
+                    for (const auto& entry : plan.charts) activeStats.add(*entry.chart);
+                    activeStats.print();
+                    activeChartsChanged = false;
+                    reportedGeneration = plan.generation;
+                } else if (!coastlineSnapshot && !initialReady && charts.empty() && error.empty()) {
                     error = "No ENC charts were loaded";
                 }
-                chartsChanged = false;
                 initialReady = true;
                 if (!error.empty()) {
                     if (batchMode) {
@@ -1050,7 +1146,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         }
         const chart::View view = interaction.view();
         const auto logical = windowSize(window.get());
-        const bool reliefActive = chart::usesRelief(view);
+        const bool reliefActive = !display.inspecting() && chart::usesRelief(view);
         if (reliefActive && !relief) startReliefLoader();
         if (followViewport && initialReady) {
             loader.requestViewport(chart::noaaViewport(view, logical));
@@ -1059,7 +1155,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             bool meshesChanged = reliefActive != reliefWasActive;
             // ENC relief takes a while to prepare, so start it as the view
             // tilts toward the relief threshold rather than once it crosses.
-            const bool reliefSoon = reliefActive || view.tilt > chart::reliefTiltThreshold - 15.0;
+            const bool reliefSoon = !display.inspecting() && view.tilt > chart::reliefTiltThreshold - 15.0;
             const bool tilesChanged = reliefSoon
                 ? relief->requestViewport(view, logical, loader.activity(), true, reliefSources)
                 : relief->requestViewport(view, logical, loader.activity(), true);
@@ -1104,7 +1200,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             }
             reliefWasActive = reliefActive;
         }
-        if (noaa && reliefActive) {
+        if (noaa && (reliefActive || display.inspecting())) {
             noaa->suspend();
             if (official) renderer.clearRaster();
             rasterPending = false;
@@ -1148,6 +1244,20 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                                                                     chart::worldWidth);
         std::ostringstream label;
         label << "NOAA ENC Chartplotter | " << std::setprecision(3) << groundMeters << " m/px";
+        if (display.inspecting()) {
+            label << " | Layers ";
+            auto separator = "";
+            for (const auto& [layer, name] : inspectionLayers) {
+                if (!(display.layers & chart::layerBit(layer))) continue;
+                label << separator << name;
+                separator = ", ";
+            }
+            if (display.layers == 0) label << "hidden";
+        }
+        if (!reliefActive && !official && display.shows(chart::ChartLayer::soundings, display.soundingUnit) &&
+            (display.inspecting() || display.soundingUnit != chart::SoundingUnit::metres)) {
+            label << " | Soundings in " << soundingUnitLabel(display.soundingUnit);
+        }
         if (view.rotation != 0 || view.tilt != 0) {
             label << std::fixed << std::setprecision(0) << " | Rotation " << view.rotation << "° | Tilt "
                   << view.tilt << "°";
@@ -1187,6 +1297,13 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             if (!plan.missing.empty()) label << " | " << plan.missing.size() << " chart(s) unavailable";
             if (plan.truncated) label << " | Chart coverage limited";
         }
+        if (const auto limited = std::max(chartMemory.limited, plan.resourceLimited.size()); limited != 0) {
+            label << " | " << limited << " chart(s) limited by memory";
+        }
+        if (chartMemory.budget != 0 && (options.rendering.profile || chartMemory.bytes > chartMemory.budget)) {
+            constexpr std::size_t mebibyte = 1024 * 1024;
+            label << " | Chart memory " << chartMemory.bytes / mebibyte << '/' << chartMemory.budget / mebibyte << " MiB";
+        }
         if (title != label.str()) {
             title = label.str();
             SDL_SetWindowTitle(window.get(), title.c_str());
@@ -1194,12 +1311,37 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         const bool batchFrame = finished && !rasterPending && batchMode && (!reliefActive || reliefReady);
         const bool capturing = batchFrame && presented + 1 == targetFrames && !options.snapshot.empty();
         if (capturing) {
-            if (options.portrayal == Portrayal::noaa && !reliefActive && !official) {
+            if (options.portrayal == Portrayal::noaa && !reliefActive && !official && !display.inspecting()) {
                 throw std::runtime_error("Official NOAA portrayal is unavailable for the requested snapshot");
             }
             renderer.requestSnapshot();
         }
         if (renderer.draw(view)) {
+            if (std::exchange(inspectingVisibility, false)) {
+                const auto report = renderer.visibilityReport();
+                std::clog << "Native visibility at " << view.metersPerPixel << " projected m/px"
+                          << " | target band " << plan.targetBand << " | scale " << report.scaleTiles << " tiles"
+                          << " | layers " << report.layerTiles << " tiles"
+                          << " | coverage " << report.coveredAnnotations << " annotations"
+                          << " | collision " << report.collidingAnnotations << " annotations"
+                          << " | date " << report.dateFeatures << " features"
+                          << " | category " << report.categoryFeatures << " features"
+                          << " | resource pressure " << plan.resourceLimited.size() << " cells\n";
+                for (const auto& cell : plan.resourceLimited) {
+                    std::clog << "  " << cell << " resource pressure\n";
+                }
+                for (const auto& finding : renderer.visibilityFindings()) {
+                    std::clog << "  " << finding.cell << ' ';
+                    switch (finding.cause) {
+                    case chart::VisibilityCause::scale:
+                        std::clog << "tile scale cutoff " << finding.scaleLimit << " projected m/px";
+                        break;
+                    case chart::VisibilityCause::coverage: std::clog << "annotation under higher chart coverage"; break;
+                    case chart::VisibilityCause::collision: std::clog << "annotation collision"; break;
+                    }
+                    std::clog << '\n';
+                }
+            }
             dirty = batchFrame;
             if (batchFrame && ++presented == targetFrames) {
                 if (capturing) {

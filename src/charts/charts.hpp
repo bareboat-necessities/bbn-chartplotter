@@ -36,6 +36,7 @@ struct ChartSources {
     std::optional<NoaaViewport> areaView;
     NativePortrayalOptions portrayal;
     std::filesystem::path catalogue;
+    std::filesystem::path featureDatabase;
     bool allowBasicPortrayal{true};
 };
 
@@ -85,6 +86,9 @@ public:
     void stream(const ChartSources& sources, const std::function<void(Chart)>& onChart,
                 const std::function<void(LoadProgress)>& onProgress, std::stop_token stop,
                 CellCancellation* cancellation = nullptr);
+    // Decode a few predicted NOAA cells at background preparation priority.
+    void prefetchNoaa(const ChartSources& sources, const std::vector<std::string>& cells,
+                      const std::function<void(Chart)>& onChart, std::stop_token stop);
     void warmNoaa(const ChartSources& sources, const std::vector<std::string>& cells,
                   const std::function<void(const std::string&)>& onWarmed, std::stop_token stop);
 

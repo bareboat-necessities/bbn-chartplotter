@@ -133,16 +133,18 @@ ChartBounds bounds_of(GEOSContextHandle_t context, const GEOSGeometry* geometry)
 }
 
 ChartVertex vertex_at(GEOSContextHandle_t context, const GEOSCoordSequence* coordinates,
-                      unsigned int index, std::uint32_t color) {
+                      unsigned int index, ChartVertex vertex) {
     double x{}, y{};
     if (!GEOSCoordSeq_getXY_r(context, coordinates, index, &x, &y)) {
         throw std::runtime_error("Cannot read clipped Chart 1 coordinates");
     }
-    return {static_cast<float>(x), static_cast<float>(y), color};
+    vertex.x = static_cast<float>(x);
+    vertex.y = static_cast<float>(y);
+    return vertex;
 }
 
 void append_lines(GEOSContextHandle_t context, const GEOSGeometry* geometry,
-                  std::uint32_t color, std::vector<ChartVertex>& output) {
+                  ChartVertex source, std::vector<ChartVertex>& output) {
     switch (GEOSGeomTypeId_r(context, geometry)) {
     case GEOS_LINESTRING: {
         const auto* coordinates = GEOSGeom_getCoordSeq_r(context, geometry);
@@ -151,8 +153,8 @@ void append_lines(GEOSContextHandle_t context, const GEOSGeometry* geometry,
             throw std::runtime_error("Cannot read clipped Chart 1 line");
         }
         for (unsigned int i = 1; i < size; ++i) {
-            const auto first = vertex_at(context, coordinates, i - 1, color);
-            const auto second = vertex_at(context, coordinates, i, color);
+            const auto first = vertex_at(context, coordinates, i - 1, source);
+            const auto second = vertex_at(context, coordinates, i, source);
             if (first.x != second.x || first.y != second.y) {
                 output.push_back(first);
                 output.push_back(second);
@@ -163,7 +165,7 @@ void append_lines(GEOSContextHandle_t context, const GEOSGeometry* geometry,
     case GEOS_MULTILINESTRING:
     case GEOS_GEOMETRYCOLLECTION:
         for (int i = 0, size = GEOSGetNumGeometries_r(context, geometry); i < size; ++i) {
-            append_lines(context, GEOSGetGeometryN_r(context, geometry, i), color, output);
+            append_lines(context, GEOSGetGeometryN_r(context, geometry, i), source, output);
         }
         break;
     default:
@@ -172,7 +174,7 @@ void append_lines(GEOSContextHandle_t context, const GEOSGeometry* geometry,
 }
 
 void append_triangles(GEOSContextHandle_t context, const GEOSGeometry* geometry,
-                      std::uint32_t color, std::vector<ChartVertex>& output) {
+                      ChartVertex source, std::vector<ChartVertex>& output) {
     switch (GEOSGeomTypeId_r(context, geometry)) {
     case GEOS_POLYGON: {
         if (GEOSisEmpty_r(context, geometry) == 1) {
@@ -186,18 +188,18 @@ void append_triangles(GEOSContextHandle_t context, const GEOSGeometry* geometry,
         }
         if (size == 4 && GEOSGetNumInteriorRings_r(context, geometry) == 0) {
             for (unsigned int i = 0; i < 3; ++i) {
-                output.push_back(vertex_at(context, coordinates, i, color));
+                output.push_back(vertex_at(context, coordinates, i, source));
             }
         } else {
             const auto triangles = checked(context, GEOSConstrainedDelaunayTriangulation_r(context, geometry));
-            append_triangles(context, triangles.get(), color, output);
+            append_triangles(context, triangles.get(), source, output);
         }
         break;
     }
     case GEOS_MULTIPOLYGON:
     case GEOS_GEOMETRYCOLLECTION:
         for (int i = 0, size = GEOSGetNumGeometries_r(context, geometry); i < size; ++i) {
-            append_triangles(context, GEOSGetGeometryN_r(context, geometry, i), color, output);
+            append_triangles(context, GEOSGetGeometryN_r(context, geometry, i), source, output);
         }
         break;
     default:
@@ -290,7 +292,7 @@ private:
             } else if (GEOSPreparedIntersects_r(context_, prepared_.get(), shape.get()) == 1) {
                 const auto clipped = checked(context_, GEOSIntersection_r(context_, mask_, shape.get()));
                 const auto append = Size == 3 ? append_triangles : append_lines;
-                append(context_, clipped.get(), part.front().color, result);
+                append(context_, clipped.get(), part.front(), result);
             }
         }
         return result;

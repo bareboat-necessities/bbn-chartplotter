@@ -19,7 +19,7 @@ The release workflow builds and installs both packages in Debian Trixie, then ru
 sudo apt update
 sudo apt install build-essential ca-certificates cmake fonts-dejavu-core git glslang-tools ninja-build pkg-config \
   libarchive-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev liblua5.4-dev libpng-dev librsvg2-dev \
-  libsdl2-dev libssl-dev libvulkan-dev libxml2-dev libzstd-dev \
+  libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev libzstd-dev \
   mesa-vulkan-drivers vulkan-tools zlib1g-dev
 
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -47,6 +47,7 @@ To install the plotter and `chart-pdf` locally, run `cmake --install build --pre
 | Arrow keys | Pan |
 | `+` / `-` | Zoom around the center of the view |
 | `Home` | Return to the starting view, including its orientation |
+| `F9` | Report visibility decisions and inspect hidden annotations near the pointer |
 | `F11` | Toggle fullscreen |
 | `Esc` | Exit |
 
@@ -82,13 +83,27 @@ To install the plotter and `chart-pdf` locally, run `cmake --install build --pre
 
 `--area` takes west, south, east and north in decimal degrees. The viewer looks up overlapping cell coverage in the NOAA product catalog and starts fitted to that box. Charts appear as they finish preparing, and you can pan or zoom during loading. The catalog and finished cells remain cached if you close the window during preparation. Add `--prepare-only` to cache an area without a desktop, or `--refresh` to fetch a fresh catalog and chart updates. `--refresh` asks the server whether each cached file has changed and downloads only those that have, so unchanged cells keep their prepared meshes. An interrupted cell download or refresh resumes where it stopped on the next run.
 
-While navigating NOAA charts, the viewer loads ENC cells for the current view and zoom first. It picks every chart of the usage band that suits the display scale, or coarser, and adds finer charts only where they are the only coverage. Online and offline views follow the same rule, and a view has no fixed cell limit. A finer chart replaces coarser ones exactly within its ENC coverage, and areas no chart covers stay empty. The window title reports charts that are still loading, unavailable or beyond the per-view limit. It then downloads and prepares cells whose coverage comes within 200 nautical miles of the view center, nearest first. Cells ahead of the direction of travel, and in the scale band you are zooming toward, rank closer. Moving to a new view reprioritizes the queues. Once the view has been still for a moment, downloads and preparation for cells that have left it stop, and visible cells appear as soon as each is ready. Downloaded ZIPs and prepared meshes remain on disk for later visits.
+While navigating NOAA charts, the viewer loads ENC cells for the current view and zoom first. It picks every chart of the usage band that suits the display scale, or coarser, and adds finer charts only where they are the only coverage. Online and offline views follow the same rule, and a view has no fixed cell limit. A finer chart replaces coarser ones exactly within its ENC coverage, and areas outside chart coverage show the world coastline. The window title reports charts that are still loading, unavailable or beyond the per-view limit. It then downloads and prepares cells whose coverage comes within 200 nautical miles of the view center, nearest first. Cells ahead of the direction of travel, and in the scale band you are zooming toward, rank closer. Moving to a new view reprioritizes the queues. Once the view has been still for a moment, downloads and preparation for cells that have left it stop, and visible cells appear as soon as each is ready. Downloaded ZIPs and prepared meshes remain on disk for later visits.
 
-Prepared charts stay in memory after you move away, up to an eighth of physical memory, between 64 MiB and 1 GiB. Beyond that, the charts shown longest ago are released first. They reload from the disk cache when you return. Charts kept in memory are not drawn unless the current view selects them, so the picture does not depend on where you have been.
+The decoded chart cache budgets one eighth of physical memory by default, between 64 MiB and 1 GiB. It gives visible charts priority, followed by nearby charts predicted for the next pan or zoom. Evicted charts reload from disk when you return. The window title reports when the budget limits chart coverage.
 
 Launch without `--area`, `--cell`, `--view`, or a local input to restore the last native NOAA view, including zoom, rotation, and tilt. `--offline` reopens its cached cells and prepared meshes. Supplied chart locations override the saved view. Local-only imports and batch snapshots use the supplied inputs.
 
 Use `--rotation DEGREES` for the initial clockwise chart angle and `--tilt DEGREES` for the initial tilt from overhead (0–80°).
+
+The world coastline appears immediately, including offline, and stays visible wherever chart coverage is missing. It uses generalized land polygons and major islands. Active ENCs draw their own coastline over the base layer within their coverage. The data is [Natural Earth 1:110m land, v5.1.2](https://github.com/nvkelso/natural-earth-vector/blob/v5.1.2/geojson/ne_110m_land.geojson), which Natural Earth releases into the [public domain](https://www.naturalearthdata.com/about/terms-of-use/).
+
+## Search chart objects
+
+Pass `--feature-db` when opening or preparing charts to build a searchable SQLite file. The index also works with charts whose meshes are already cached. Searches run independently of chart visibility, scale, and the Vulkan renderer.
+
+```sh
+chartplotter --cell US5BOSCD --prepare-only --feature-db boston.sqlite
+chart-query boston.sqlite search 'Boston Harbor'
+chart-query boston.sqlite nearby -71.04 42.35 10 AnchorageArea
+```
+
+Text queries accept an optional feature class. Nearby searches take longitude, latitude, and radius in nautical miles, with an optional S-101 feature class or S-57 acronym. The C++ feature store also supports geographic extent filters and retrieval of the normalized and source attributes and geometry of a specific object. SQLite support can be disabled with `-DBBN_FEATURE_DATABASE=OFF`.
 
 ## Shaded terrain and sea floor
 
@@ -159,6 +174,8 @@ It downloads the catalogue if needed, compiles its rules and builds the symbol a
 | `--symbols traditional\|simplified` | Select buoy and beacon artwork. Traditional is the default. |
 | `--label-scale PERCENT` | Bring chart text in at closer zoom levels. Defaults to 100. Use 50 for half the normal scale denominator or 0 to hide atlas text. |
 | `--soundings on\|off` | Show depth soundings. Defaults to on. |
+| `--sounding-units meters\|feet\|fathoms` | Set the units shown on the sounding layer. Press `U` to cycle units while the chart is open. Safety thresholds remain in metres. |
+| `--layer all\|areas\|contours\|symbols\|soundings\|coverage\|coastline` | Start with the complete view or isolate one vector layer. |
 | `--boundaries symbolized\|plain` | Select the area boundary style. |
 | `--safety-depth M` and `--safety-contour M` | Set the sounding and contour thresholds. |
 | `--shallow-contour M`, `--deep-contour M` and `--depth-shades 2\|4` | Set the depth shading. |
@@ -170,7 +187,11 @@ For a local symbology fixture, open the IHO [corrected S-57 ECDIS Chart 1 archiv
 
 Keep `.001`, `.002` and other update files beside their `.000` base cell when importing extracted data. GDAL applies available updates during preprocessing. Select cell IDs from the [NOAA individual ENC list](https://charts.noaa.gov/ENCs/ENCsIndv.shtml) or download a ZIP from the [regional download page](https://charts.noaa.gov/ENCs/ENCs.shtml). NOAA publishes the [ENC User Agreement](https://charts.noaa.gov/ENCs/ENC_Agreement.shtml).
 
+Open an unencrypted S-101 cell with `chartplotter FILE.000` using a GDAL build with the S101 vector driver (GDAL 3.14 or newer). Debian 13's packaged GDAL supports S-57. S-101 display uses the native catalogue. Chart-constrained 3D relief currently reads S-57 sources. [GDAL S-101 driver](https://gdal.org/en/latest/drivers/vector/s101.html)
+
 For a Raspberry Pi, start with the cells that cover your area. State and district ZIPs can contain hundreds of cells. Memory usage grows with the total size of the decoded chart meshes.
+
+Use `1` through `6` to inspect areas, contours and boundaries, symbols and labels, soundings, ENC coverage, or the world coastline. Hold `Shift` with a layer key to toggle it independently. Press `0` to restore the normal view. Layer inspection uses the chart's current rotation, tilt, and scale.
 
 ## Performance controls
 
@@ -178,6 +199,7 @@ For a Raspberry Pi, start with the cells that cover your area. State and distric
 | --- | --- |
 | `--msaa 1\|2\|4` | Limit Vulkan multisampling. The automatic setting uses up to 4 samples for the chart and 1 for steep relief. Set 4 explicitly to retain multisampling in relief. Atlas glyph filtering also works with 1 sample. |
 | `--gpu-cache-mib MIB` | Target size of the Vulkan geometry cache. Defaults to 128 MiB. Geometry needed by the current view or in-flight frames can exceed the target. |
+| `--chart-cache-mib MIB` | Decoded chart memory budget for viewport loading. Defaults to one eighth of physical memory, clamped to 64–1,024 MiB. Visible charts take precedence over predicted pan and zoom targets. Explicitly pinned NOAA cells stay loaded. |
 | `--present fifo\|mailbox` | Choose Vulkan presentation. The default, `fifo`, shows every frame in order at the display's refresh. `mailbox` shows the newest finished frame at each refresh, which can reduce the lag while dragging but renders frames that are never shown. Falls back to `fifo` when the display does not support it. |
 | `--download-jobs COUNT` | Concurrent downloads for missing NOAA cells, from 1 to 8. Defaults to 4. The download queue gives priority to the visible area. |
 | `--vdatum-jobs COUNT` | Concurrent NOAA VDatum requests for relief datums, from 1 to 8. Defaults to 8. Each request is small, but VDatum can take seconds to answer one. |
@@ -211,7 +233,7 @@ Use `xvfb-run -a` on a machine without a desktop. The [NOAA US1 overview renders
 
 The [native portrayal comparison workflow](https://github.com/bareboat-necessities/bbn-chartplotter/actions/workflows/native-portrayal-comparison.yml) rerenders the three views after each push to `main` and refreshes the images here after the render checks pass. Each comparison frames the same area at the same resolution, with the native Vulkan render on the left and NOAA's S-52 ENC Viewer image on the right. The [source manifest](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/manifest.json) records the view extents, data sources, and code revision. Workflow artifacts also include both original images and IHO Chart 1 snapshots.
 
-The shared portrayal engine places encoded channel, anchorage, lighthouse, island and bridge names. It tries nearby positions when names collide with navigation marks or soundings and respects the source `SCAMIN` limits. Long fairways can repeat their names along the channel. Colour values, light-circle dimensions, symbol artwork and label placement can differ between the two portrayal catalogues. A neighboring ENC cell can still obscure part of a label that crosses the cell boundary.
+The native renderer places encoded channel, anchorage, lighthouse, island and bridge names across the active cells in screen space. It tries nearby positions when labels collide with navigation marks or soundings and applies source `SCAMIN` limits to chart geometry and symbols. Long fairways can repeat their names along the channel. Press `F9` for counts by suppression reason and details near the pointer. Colour values, light-circle dimensions, symbol artwork and label placement can differ between the two portrayal catalogues.
 
 ### Boston Outer Harbor
 
@@ -247,7 +269,7 @@ The [Render ECDIS Chart 1 PDFs workflow](.github/workflows/render-chart1.yml) up
 ./build/chart-pdf --pdf-layout furniture-reference --pdf compass-and-datums.pdf
 ```
 
-Without a source, `chart-pdf` uses the full IHO ECDIS Chart 1. Select one Chart 1 cell with `--panel ID` and list them with `--list-panels`, or export a NOAA cell with `--cell`, a local S-57 file with `--enc` or a remote single-cell ZIP with `--url`. The exporter fits the selected chart to one page, or prints it at `--pdf-scale N`, and draws vector chart geometry, the original S-101 SVG symbols and the chart text. It accepts the settings listed under [Chart portrayal](#chart-portrayal) except `--label-scale` and `--soundings`, and `--prepare-catalogue` and `--catalogue FILE` work as they do for the plotter. Chart 1 defaults to traditional symbols, symbolized boundaries, four shades, an 8 m safety depth, and a 10 m safety contour. Geographic ENCs default to simplified symbols, plain boundaries, two shades, and a 30 m safety depth and safety contour. It shares `$XDG_CACHE_HOME/chartplotter` with the plotter, so a catalogue prepared by either program serves both. Add `--offline` to export using previously downloaded sources and catalogue files. Export works without a desktop session.
+Without a source, `chart-pdf` uses the full IHO ECDIS Chart 1. Select one Chart 1 cell with `--panel ID` and list them with `--list-panels`, or export a NOAA cell with `--cell`, a local S-57 file with `--enc` or a remote single-cell ZIP with `--url`. The exporter fits the selected chart to one page, or prints it at `--pdf-scale N`, and draws vector chart geometry, the original S-101 SVG symbols and the chart text. It accepts the settings listed under [Chart portrayal](#chart-portrayal) except the plotter's layer, label-scale, and sounding controls, and `--prepare-catalogue` and `--catalogue FILE` work as they do for the plotter. Chart 1 defaults to traditional symbols, symbolized boundaries, four shades, an 8 m safety depth, and a 10 m safety contour. Geographic ENCs default to simplified symbols, plain boundaries, two shades, and a 30 m safety depth and safety contour. It shares `$XDG_CACHE_HOME/chartplotter` with the plotter, so a catalogue prepared by either program serves both. Add `--offline` to export using previously downloaded sources and catalogue files. Export works without a desktop session.
 
 The paper layout adds geographic grid lines, coordinate ticks, a border scale, the compass rose, datum notes, and a depth conversion table. It draws paper-style isogonic lines where the source encodes magnetic variation curves. The compass rose uses encoded variation at its reference year, along with annual change when supplied. When the chart has several distinct magnetic point values, pass `--pdf-magnetic-point LAT,LON` to use the nearest encoded point. The sidebar identifies its actual position. The standalone reference PDF draws the H20 tidal datum diagram and works offline without chart downloads.
 
@@ -270,15 +292,15 @@ For side-by-side review, pass `--reference-dir DIR` with reference PNGs named `p
 | --- | --- |
 | `src/app` | The `chartplotter` executable: command line, SDL window and event loop, and the background chart and NOAA image loaders. |
 | `src/core` | Shared chart, tile, view and raster types, Web Mercator helpers and view navigation. |
-| `src/charts` | Chart loading from NOAA downloads and local imports, chart selection, activation and residency, the prepared mesh cache and the saved session. |
-| `src/enc` | Conversion of S-57 cells into chart tiles, through the S-101 catalogue or the basic fallback, with ENC text and light and fog signal labels. |
-| `src/portrayal` | The S-101 portrayal engine: S-57 reading, the merged ECDIS Chart 1 scene, catalogue download and Lua rules, palettes, patterns and symbol atlases. |
+| `src/charts` | Chart loading, selection and residency, the prepared mesh cache, coastline and optional SQLite feature store. |
+| `src/enc` | S-57 and S-101 ingest, normalized feature model, and compilation to chart tiles. |
+| `src/portrayal` | S-101 catalogue rules, the merged ECDIS Chart 1 scene, palettes, patterns and symbol atlases. |
 | `src/pdf` | The `chart-pdf` executable and vector PDF export: chart pages, the paper layout with graticule, compass rose, isogonic lines and datum notes, tide and service tables, caution notes and the prepared scene cache. |
 | `src/downloader` | HTTPS downloads with resume, conditional refresh and cancellation; the NOAA cell, catalog and ENC Viewer image, IHO catalogue, relief raster and VDatum requests; ENC ZIP checks and extraction; and the ENC source cache. |
 | `src/noaa` | NOAA cell identifiers, the product catalog and its cell selection, and the NOAA ENC Viewer image cache. |
 | `src/relief` | Shaded relief: elevation tile selection and download, ENC terrain inputs, vertical datums and their VDatum separations, coastline masks and relief meshes. |
 | `src/terrain` | Elevation raster sampling and the chart-datum terrain mesh built from an S-57 cell's soundings, contours and land areas. Relief uses both. |
-| `src/render` | The Vulkan renderer for charts, relief and NOAA images. |
+| `src/render` | Shared screen-space annotation placement and Vulkan rendering of chart layers, relief and NOAA images. |
 | `src/util` | GDAL driver registration, the preparation worker pool, PNG snapshots and hashing. |
 | `shaders` | GLSL shaders, compiled to SPIR-V and embedded in the executable. |
 | `tests` | Unit tests run by `ctest`, the Vulkan and navigation checks run in CI, and in `tests/pdf` the S-57 fixtures for the PDF additions. |
@@ -288,7 +310,7 @@ Includes are written relative to `src`, for example `#include "enc/catalogue.hpp
 
 ## How it works
 
-Preprocessing reads S-57 features and updates, converts their attributes for the S-101 Lua rules, and batches the resulting areas, lines and atlas symbols into local Web Mercator tiles. A shared texture holds catalogue symbols, proportional chart text and sounding digits. The Vulkan renderer culls tiles against the view, uploads visible geometry as needed and redraws on demand. The mesh cache is keyed by the source data, atlas and portrayal settings.
+Ingest reads the base cell and updates into a feature model with typed S-101-aligned attributes, source identifiers, geographic geometry, associations and datum metadata. S-57 attributes and conversion provenance are retained. The portrayal stage compiles the model into scale-aware area, contour, symbol and sounding layers. The renderer culls the selected chart layers, lays out the active cells’ labels and point symbols in screen space, uploads visible geometry as needed and redraws on demand. The mesh cache is keyed by the source data, atlas and portrayal settings.
 
 Native views include encoded island and waterway names, light characteristics, fog signal marks and codes, channel and route line styles, quality overlays and isolated-danger symbols. Vulkan multisampling smooths light circles and other narrow geometry on supported devices. A cached official NOAA view remains available through the NOAA portrayal mode. Use an approved navigation system for navigation.
 

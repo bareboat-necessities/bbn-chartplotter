@@ -8,9 +8,14 @@
 #include "downloader/enc_archive.hpp"
 #include "enc/catalogue.hpp"
 #include "enc/enc.hpp"
+#include "enc/feature_model.hpp"
 #include "noaa/noaa_cell.hpp"
 #include "scheduler/job_window.hpp"
 #include "util/cache_file.hpp"
+
+#ifdef BBN_HAS_FEATURE_DATABASE
+#include "charts/feature_store.hpp"
+#endif
 
 #include <openssl/evp.h>
 
@@ -498,7 +503,6 @@ std::string portrayalKey(const NativePortrayalOptions& portrayal, std::string_vi
             << ',' << portrayal.date_range->last.time_since_epoch().count();
     }
     if (portrayal.labelScale != 100) key << ":labels=" << portrayal.labelScale;
-    if (!portrayal.showSoundings) key << ":soundings=off";
     return hashSources({}, stop, key.str());
 }
 
@@ -541,6 +545,13 @@ public:
     ChartCompiler(const ChartSources& sources, std::stop_token stop)
         : portrayal_(sources.portrayal), cacheDirectory_(sources.cacheDirectory) {
         checkStop(stop);
+        if (!sources.featureDatabase.empty()) {
+#ifdef BBN_HAS_FEATURE_DATABASE
+            featureStore_.emplace(sources.featureDatabase);
+#else
+            throw std::runtime_error("This build has no SQLite chart feature database support");
+#endif
+        }
         const auto cache = sources.cacheDirectory / "meshes" / CHART_CACHE_VERSION;
         try {
             catalogue_.emplace(sources.cacheDirectory, sources.catalogue, sources.offline, sources.portrayal.palette,
@@ -572,22 +583,57 @@ public:
         if (catalogue_) chart.atlas = catalogue_->atlas();
     }
 
-    Chart compile(const fs::path& path, std::stop_token stop) const {
+    Chart compile(const fs::path& path, std::stop_token stop, const ChartDataset* dataset = nullptr) const {
         checkStop(stop);
         std::osyncstream(std::cerr) << "Preprocessing " << path.filename().string() << '\n';
         if (catalogue_) {
-            auto result = catalogue_->compile(path, settingsFor(portrayal_, path), stop, portrayal_);
+            auto result = catalogue_->compile(path, settingsFor(portrayal_, path), stop, portrayal_, dataset);
             result.atlas = catalogue_->atlas();
             return result;
         }
+        if ((dataset && dataset->metadata.standard == EncStandard::s101) || (!dataset && isS101Cell(path))) {
+            throw std::runtime_error("S-101 charts require the IHO portrayal catalogue");
+        }
         return compileEnc(path, stop);
     }
+
+#ifdef BBN_HAS_FEATURE_DATABASE
+    FeatureStore* featureStore() const { return featureStore_ ? &*featureStore_ : nullptr; }
+#endif
 
 private:
     NativePortrayalOptions portrayal_;
     fs::path cacheDirectory_;
     std::optional<CatalogueCompiler> catalogue_;
+#ifdef BBN_HAS_FEATURE_DATABASE
+    mutable std::optional<FeatureStore> featureStore_;
+#endif
     fs::path meshes_;
+};
+
+struct ChartIndex {
+    const ChartCompiler& compiler;
+    std::string source;
+    std::string member;
+    const std::string& fingerprint;
+
+    [[nodiscard]] bool needed() const {
+#ifdef BBN_HAS_FEATURE_DATABASE
+        auto* store = compiler.featureStore();
+        return store && !store->contains(source, member, fingerprint);
+#else
+        return false;
+#endif
+    }
+
+    void write(const ChartDataset& dataset, std::stop_token stop) const {
+#ifdef BBN_HAS_FEATURE_DATABASE
+        compiler.featureStore()->replace(source, member, fingerprint, dataset, stop);
+#else
+        static_cast<void>(dataset);
+        static_cast<void>(stop);
+#endif
+    }
 };
 
 std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& compiler, const std::string& cell,
@@ -606,15 +652,18 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
 
     const auto& zip = staged ? staged->archive : saved;
     const auto key = fingerprint({zip}, stop, {}, sources.cacheDirectory);
+    const ChartIndex index{compiler, saved.string(), {}, key};
+    const bool needsIndex = index.needed();
+    std::optional<ChartDataset> dataset;
     // A refresh that NOAA answered as unchanged keeps the cached archive, so its mesh still applies.
     const bool unchanged = staged && staged->archive == saved;
     auto prepare = [&]() -> std::optional<Chart> {
         const auto mesh = meshes / ("noaa-" + cell + '-' + key + ".mesh");
+        std::optional<Chart> cached;
         if (!sources.refresh || unchanged) {
-            if (warmOnly && fs::is_regular_file(mesh)) return std::nullopt;
-            if (auto cached = compiler.read(mesh)) {
-                return std::move(*cached);
-            }
+            if (warmOnly && !needsIndex && fs::is_regular_file(mesh)) return std::nullopt;
+            cached = compiler.read(mesh);
+            if (cached && !needsIndex) return cached;
         }
         const auto paths = listEncArchiveCells(zip, stop);
         const auto base = std::ranges::find_if(paths, [&](const fs::path& path) {
@@ -623,7 +672,9 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
         if (base == paths.end()) {
             throw std::runtime_error("NOAA archive did not contain " + cell + ".000");
         }
-        auto result = compiler.compile(*base, stop);
+        if (needsIndex) dataset.emplace(readChartDataset(*base, stop));
+        if (cached) return cached;
+        auto result = compiler.compile(*base, stop, dataset ? &*dataset : nullptr);
         writeCache(mesh, result);
         compiler.display(result);
         return result;
@@ -635,6 +686,7 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
         commitNoaaCell(staged->archive, saved);
         renamedSource(staged->archive, saved, key, sources.cacheDirectory);
     }
+    if (dataset) index.write(*dataset, stop);
     if (result) result->encSource = {saved, std::nullopt, key};
     return result;
 }
@@ -643,81 +695,104 @@ Chart loadLocalCell(const fs::path& source, const ChartCompiler& compiler, std::
     const std::string key = fingerprint(localCellUpdates(source), stop, {}, compiler.cacheDirectory());
     const auto mesh = compiler.meshes() / ("cell-" + key + ".mesh");
     const CacheLock lock(mesh.string() + ".lock", stop);
-    if (auto cached = compiler.read(mesh)) {
+    auto cached = compiler.read(mesh);
+    const ChartIndex index{compiler, source.string(), {}, key};
+    const auto needsIndex = index.needed();
+    if (cached && !needsIndex) {
         cached->encSource = {source, std::nullopt, key};
         return std::move(*cached);
     }
-    auto result = compiler.compile(source, stop);
+    std::optional<ChartDataset> dataset;
+    if (needsIndex) dataset.emplace(readChartDataset(source, stop));
+    auto result = cached ? std::move(*cached) : compiler.compile(source, stop, dataset ? &*dataset : nullptr);
     if (fingerprint(localCellUpdates(source), stop, {}, compiler.cacheDirectory()) != key) {
         throw std::runtime_error("ENC cell changed during preprocessing: " + source.string());
     }
-    writeCache(mesh, result);
-    compiler.display(result);
+    if (!cached) writeCache(mesh, result);
+    if (dataset) index.write(*dataset, stop);
     result.encSource = {source, std::nullopt, key};
     return result;
 }
 
-std::vector<Chart> loadLocalArchive(const fs::path& source, const ChartCompiler& compiler,
-                                    WorkerPool& pool, std::stop_token stop) {
+void streamLocalArchive(const fs::path& source, const ChartCompiler& compiler, WorkerPool& pool,
+                        const std::function<void(Chart)>& onChart, std::stop_token stop) {
     const auto& meshes = compiler.meshes();
     const std::string key = fingerprint({source}, stop, {}, compiler.cacheDirectory());
     const auto group = meshes / ("archive-" + key);
     const CacheLock lock(group.string() + ".lock", stop);
+    const auto archiveRoot = fs::path("/vsizip/{" + source.string() + '}');
+    const auto indexFor = [&](const fs::path& base) {
+        return ChartIndex{compiler, source.string(), base.lexically_relative(archiveRoot).generic_string(), key};
+    };
+    const auto verifySource = [&] {
+        if (fingerprint({source}, stop, {}, compiler.cacheDirectory()) != key) {
+            throw std::runtime_error("ENC archive changed during preprocessing: " + source.string());
+        }
+    };
+    const auto paths = listEncArchiveCells(source, stop);
+    if (paths.empty()) throw std::runtime_error("ENC archive contains no base cells: " + source.string());
+    std::size_t delivered = 0;
+    const auto streamMeshes = [&] {
+        // An archive can contain thousands of cells. Only decode one cached
+        // member at a time, and resume at the same index after repairing it.
+        for (; delivered < paths.size(); ++delivered) {
+            checkStop(stop);
+            auto cached = compiler.read(group / (std::to_string(delivered + 1) + ".mesh"));
+            if (!cached) return false;
+            cached->encSource = {source, delivered, key};
+            onChart(std::move(*cached));
+        }
+        // Pruning ages an exchange set by its directory.
+        markCacheEntryUsed(group);
+        return true;
+    };
     std::ifstream manifest(group / "count");
     std::size_t count{};
-    if (manifest >> count && count > 0 && count <= 100'000) {
-        std::vector<Chart> result;
-        for (std::size_t index = 1; index <= count; ++index) {
-            checkStop(stop);
-            auto cached = compiler.read(group / (std::to_string(index) + ".mesh"));
-            if (!cached) {
-                break;
+    if (manifest >> count && count == paths.size()) {
+#ifdef BBN_HAS_FEATURE_DATABASE
+        if (auto* store = compiler.featureStore()) {
+            for (const auto& base : paths) {
+                checkStop(stop);
+                const auto index = indexFor(base);
+                if (!index.needed()) continue;
+                const auto dataset = readChartDataset(base, stop);
+                verifySource();
+                index.write(dataset, stop);
             }
-            cached->encSource = {source, index - 1, key};
-            result.push_back(std::move(*cached));
+            store->removeOlderMembers(source.string(), key);
         }
-        if (result.size() == count) {
-            // Pruning ages an exchange set by its directory.
-            markCacheEntryUsed(group);
-            return result;
-        }
+#endif
+        if (streamMeshes()) return;
     }
 
     const TemporaryDirectory temporary(meshes);
     const auto assembled = temporary.path() / "ready";
     fs::create_directory(assembled);
-    const auto paths = listEncArchiveCells(source, stop);
-    // Cells finish in any order; keep the archive's order for the manifest.
-    std::vector<std::optional<Chart>> prepared(paths.size());
+    // Cells finish in any order. Stage them on disk and publish in archive
+    // order after the source identity and complete group are validated.
     PreparationBatch batch(pool);
     batch.run(paths.size(), stop, [&](std::size_t index) {
         batch.post(index, Priority::visibleChart, [&, index] {
-            auto entry = compiler.compile(paths[index], stop);
+            const auto cellIndex = indexFor(paths[index]);
+            std::optional<ChartDataset> dataset;
+            if (cellIndex.needed()) dataset.emplace(readChartDataset(paths[index], stop));
+            auto entry = compiler.compile(paths[index], stop, dataset ? &*dataset : nullptr);
             writeCache(assembled / (std::to_string(index + 1) + ".mesh"), entry);
-            compiler.display(entry);
-            entry.encSource = {source, index, key};
-            return PreparationResult{.chart = std::move(entry)};
+            if (dataset) {
+                verifySource();
+                cellIndex.write(*dataset, stop);
+            }
+            return PreparationResult{};
         });
         return true;
-    }, [&](std::size_t index, PreparationResult entry) {
+    }, [&](std::size_t, PreparationResult entry) {
         if (entry.error) std::rethrow_exception(entry.error);
-        prepared[index] = std::move(entry.chart);
         return true;
     });
     checkStop(stop);
-    std::vector<Chart> result;
-    result.reserve(prepared.size());
-    for (auto& entry : prepared) {
-        if (entry) result.push_back(std::move(*entry));
-    }
-    if (result.empty()) {
-        throw std::runtime_error("ENC archive contains no base cells: " + source.string());
-    }
-    if (fingerprint({source}, stop, {}, compiler.cacheDirectory()) != key) {
-        throw std::runtime_error("ENC archive changed during preprocessing: " + source.string());
-    }
+    verifySource();
     std::ofstream newManifest(assembled / "count");
-    newManifest << result.size() << '\n';
+    newManifest << paths.size() << '\n';
     newManifest.close();
     if (!newManifest) {
         throw std::runtime_error("Cannot write ENC archive cache manifest");
@@ -726,7 +801,10 @@ std::vector<Chart> loadLocalArchive(const fs::path& source, const ChartCompiler&
         fs::rename(group, temporary.path() / "retired");
     }
     fs::rename(assembled, group);
-    return result;
+#ifdef BBN_HAS_FEATURE_DATABASE
+    if (auto* store = compiler.featureStore()) store->removeOlderMembers(source.string(), key);
+#endif
+    if (!streamMeshes()) throw std::runtime_error("Could not read the prepared ENC archive: " + source.string());
 }
 
 std::string lowerExtension(const fs::path& path) {
@@ -837,7 +915,7 @@ namespace {
 
 template <class EnsureCompiler, class Deliver>
 void prepareNoaa(WorkerPool& pool, const ChartSources& sources, const std::vector<std::string>& cells,
-                 std::stop_token stop, bool warmOnly, EnsureCompiler ensureCompiler, Deliver deliver,
+                 std::stop_token stop, bool warmOnly, Priority priority, EnsureCompiler ensureCompiler, Deliver deliver,
                  CellCancellation* cancellation = nullptr) {
     if (cells.empty() || stop.stop_requested()) return;
     std::vector<bool> retried(cells.size());
@@ -845,7 +923,6 @@ void prepareNoaa(WorkerPool& pool, const ChartSources& sources, const std::vecto
     const std::size_t ahead = pool.size() + (sources.refresh ? 0 : sources.downloadJobs);
     PreparationBatch batch(pool, ahead);
     NoaaDownloads downloads(sources, cells, ahead, batch, stop, cancellation);
-    const auto priority = warmOnly ? Priority::nearbyChart : Priority::visibleChart;
     const auto& compiler = ensureCompiler(priority);
     std::size_t delivered = 0;
     batch.run(cells.size(), stop, [&](std::size_t index) {
@@ -897,6 +974,17 @@ void prepareNoaa(WorkerPool& pool, const ChartSources& sources, const std::vecto
 
 } // namespace
 
+void ChartLoader::prefetchNoaa(const ChartSources& sources, const std::vector<std::string>& cells,
+                               const std::function<void(Chart)>& onChart, std::stop_token stop) {
+    prepareNoaa(impl_->pool, sources, cells, stop, false, Priority::nearbyChart,
+        [&](Priority priority) -> const ChartCompiler& {
+            return impl_->prepareCompiler(sources, stop, priority);
+        },
+        [&](std::size_t, PreparationResult result) {
+            if (result.chart && !stop.stop_requested()) onChart(std::move(*result.chart));
+        });
+}
+
 void ChartLoader::warmNoaa(const ChartSources& sources, const std::vector<std::string>& cells,
                            const std::function<void(const std::string&)>& onWarmed, std::stop_token stop) {
     if (cells.empty() || stop.stop_requested()) return;
@@ -904,7 +992,7 @@ void ChartLoader::warmNoaa(const ChartSources& sources, const std::vector<std::s
         return fs::is_regular_file(sources.cacheDirectory / "noaa" / (cell + ".zip"));
     })) return;
     bool reportedFailure = false;
-    prepareNoaa(impl_->pool, sources, cells, stop, true,
+    prepareNoaa(impl_->pool, sources, cells, stop, true, Priority::nearbyChart,
         [&](Priority priority) -> const ChartCompiler& {
             return impl_->prepareCompiler(sources, stop, priority);
         },
@@ -1000,7 +1088,7 @@ void ChartLoader::stream(const ChartSources& sources, const std::function<void(C
         ++completed;
     };
     if (!cells.empty() && !stop.stop_requested()) {
-        prepareNoaa(impl_->pool, sources, cells, stop, false,
+        prepareNoaa(impl_->pool, sources, cells, stop, false, Priority::visibleChart,
             [&](Priority priority) -> const ChartCompiler& {
                 const auto& compiler = ensureCompiler(priority);
                 progress(completed, total, cells.front());
@@ -1017,12 +1105,7 @@ void ChartLoader::stream(const ChartSources& sources, const std::function<void(C
         const auto& path = paths[index];
         progress(completed, total, path.filename().string());
         if (path.extension() != ".000") {
-            std::vector<Chart> archive;
-            attempt([&] { archive = loadLocalArchive(path, compiler, impl_->pool, stop); });
-            for (auto& entry : archive) {
-                if (stop.stop_requested()) return;
-                onChart(std::move(entry));
-            }
+            attempt([&] { streamLocalArchive(path, compiler, impl_->pool, onChart, stop); });
             ++completed;
             ++index;
             continue;

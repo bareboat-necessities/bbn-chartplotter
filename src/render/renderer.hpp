@@ -17,6 +17,24 @@ namespace chart {
 
 struct ReliefMesh;
 
+enum class VisibilityCause { scale, coverage, collision };
+
+struct VisibilityFinding {
+    std::string cell;
+    VisibilityCause cause;
+    LayoutKind kind{};
+    float scaleLimit{};
+};
+
+struct VisibilityReport {
+    std::size_t scaleTiles{};
+    std::size_t layerTiles{};
+    std::size_t coveredAnnotations{};
+    std::size_t collidingAnnotations{};
+    std::size_t dateFeatures{};
+    std::size_t categoryFeatures{};
+};
+
 struct RendererOptions {
     // Zero uses the automatic sample count for the current view.
     unsigned samples{};
@@ -43,6 +61,8 @@ public:
     // Draw exactly these registered charts, bottom first: the active plan.
     // Registered charts left out stay available for a later plan.
     void setActiveCharts(std::span<const Chart* const> charts);
+    // Change visible overlays and sounding numerals without replacing charts.
+    void setChartDisplay(ChartDisplay display);
     void setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes);
     // Show charts with this atlas's symbols, palette and background. The first
     // chart with an atlas sets one if none is set. Chart vertices hold palette
@@ -52,6 +72,13 @@ public:
     // Copy the north-up RGBA image and present it over the native charts.
     void setRaster(const Raster& raster);
     void clearRaster();
+    // Reserve logical window pixels for live overlays, relative to the center
+    // with positive Y up. Safety-critical point marks remain visible.
+    void setLayoutObstacles(std::span<const Bounds> pixels);
+    // Inspect suppressed annotations within a few logical pixels of the probe.
+    void inspectVisibility(Point pixel);
+    [[nodiscard]] VisibilityReport visibilityReport() const;
+    [[nodiscard]] std::span<const VisibilityFinding> visibilityFindings() const;
     // Capture the next successfully presented frame on the render thread.
     void requestSnapshot();
     [[nodiscard]] std::optional<Raster> takeSnapshot();

@@ -27,7 +27,7 @@ namespace {
 namespace fs = std::filesystem;
 
 // Advance the little-endian format signature whenever this layout changes.
-constexpr std::array<char, 8> cacheMagic{'E', 'N', 'C', 'M', 'E', 'S', 'H', '5'};
+constexpr std::array<char, 8> cacheMagic{'E', 'N', 'C', 'M', 'E', 'S', 'H', '6'};
 constexpr std::size_t maxCacheBytes = 512ULL * 1024 * 1024;
 constexpr std::size_t maxNameBytes = 1024;
 constexpr std::size_t maxTiles = 250'000;
@@ -44,8 +44,9 @@ struct ChartHeader {
     std::uint32_t usageBand;
     std::uint32_t nameBytes;
     std::uint32_t tileCount;
+    PortrayalRejections rejected;
 };
-static_assert(sizeof(ChartHeader) == 48);
+static_assert(sizeof(ChartHeader) == 56);
 
 struct ReliefRangeHeader {
     std::uint32_t kind;
@@ -53,6 +54,16 @@ struct ReliefRangeHeader {
     std::uint32_t vertexCount;
 };
 static_assert(sizeof(ReliefRangeHeader) == 12);
+
+struct LayoutRangeHeader {
+    std::uint32_t group;
+    std::uint32_t firstVertex;
+    std::uint32_t vertexCount;
+    float rank;
+    std::uint32_t flags;
+};
+static_assert(sizeof(LayoutRangeHeader) == 20);
+constexpr std::uint32_t movableFlag = 0x100;
 
 bool validHeader(const ChartHeader& header) {
     return header.bounds.valid() && header.usageBand <= 6 && header.nameBytes > 0 &&
@@ -62,6 +73,11 @@ bool validHeader(const ChartHeader& header) {
 bool validTile(Point origin, const Bounds& bounds, std::uint64_t vertexCount, float maxMetersPerPixel) {
     return bounds.valid() && std::isfinite(origin.x) && std::isfinite(origin.y) && std::isfinite(maxMetersPerPixel) &&
            maxMetersPerPixel >= 0 && vertexCount > 0 && vertexCount % 3 == 0;
+}
+
+bool validLayer(ChartLayer layer, SoundingUnit unit) {
+    return layer <= ChartLayer::coastline && unit <= SoundingUnit::fathoms &&
+           (layer == ChartLayer::soundings || unit == SoundingUnit::metres);
 }
 
 bool validVertices(std::span<const Vertex> vertices) {
@@ -110,6 +126,23 @@ bool validReliefRanges(const Tile& tile) {
     return true;
 }
 
+bool validLayoutRanges(const Tile& tile) {
+    std::size_t end = 0;
+    for (const auto& range : tile.layoutRanges) {
+        if (!range.group || range.kind == LayoutKind::none || range.kind > LayoutKind::text ||
+            !std::isfinite(range.rank) || range.firstVertex < end || range.firstVertex % 3 ||
+            range.firstVertex > tile.vertices.size() || !range.vertexCount || range.vertexCount % 3 ||
+            range.vertexCount > tile.vertices.size() - range.firstVertex) return false;
+        end = static_cast<std::size_t>(range.firstVertex) + range.vertexCount;
+        const auto corners = std::span(tile.vertices).subspan(range.firstVertex, range.vertexCount);
+        const auto& anchor = corners.front();
+        if (!std::ranges::all_of(corners, [&](const Vertex& vertex) {
+                return vertex.u >= 0 && vertex.x == anchor.x && vertex.y == anchor.y;
+            })) return false;
+    }
+    return true;
+}
+
 bool validView(const View& view) {
     return std::isfinite(view.metersPerPixel) && view.metersPerPixel > 0.0 && view.metersPerPixel <= worldWidth &&
            std::abs(view.center.x) <= worldWidth * 0.5 && std::abs(view.center.y) <= worldWidth * 0.5 &&
@@ -131,8 +164,12 @@ struct TileHeader {
     std::uint32_t plainCount; // Distinct plain solid vertices.
     std::uint32_t fullCount; // Distinct other vertices.
     std::uint32_t reliefRangeCount;
+    std::uint32_t layoutRangeCount;
+    ChartLayer layer;
+    SoundingUnit soundingUnit;
+    std::uint16_t reserved{};
 };
-static_assert(sizeof(TileHeader) == 72);
+static_assert(sizeof(TileHeader) == 80);
 
 // Untextured vertices: only position and colour are stored.
 bool plainSolid(const Vertex& vertex) {
@@ -253,7 +290,9 @@ void encodeTile(Payload& payload, const Tile& geometry) {
     payload.put(TileHeader{geometry.origin, geometry.bounds,
                                   static_cast<std::uint32_t>(geometry.vertices.size()), geometry.order,
                                   geometry.maxMetersPerPixel, plainCount, static_cast<std::uint32_t>(full.size()),
-                                  static_cast<std::uint32_t>(geometry.reliefRanges.size())});
+                                  static_cast<std::uint32_t>(geometry.reliefRanges.size()),
+                                  static_cast<std::uint32_t>(geometry.layoutRanges.size()),
+                                  geometry.layer, geometry.soundingUnit});
     payload.putAll(xs);
     payload.putAll(ys);
     payload.putAll(colors);
@@ -267,19 +306,26 @@ void encodeTile(Payload& payload, const Tile& geometry) {
     for (const auto& range : geometry.reliefRanges) {
         payload.put(ReliefRangeHeader{static_cast<std::uint32_t>(range.kind), range.firstVertex, range.vertexCount});
     }
+    for (const auto& range : geometry.layoutRanges) {
+        payload.put(LayoutRangeHeader{range.group, range.firstVertex, range.vertexCount, range.rank,
+            static_cast<std::uint32_t>(range.kind) | (range.movable ? movableFlag : 0U)});
+    }
 }
 
 void decodeTile(Cursor& cursor, Tile& geometry) {
     const auto tile = cursor.take<TileHeader>();
     const auto distinct = static_cast<std::uint64_t>(tile.plainCount) + tile.fullCount;
     if (!validTile(tile.origin, tile.bounds, tile.vertexCount, tile.maxMetersPerPixel) ||
-        distinct == 0 || distinct > tile.vertexCount || tile.reliefRangeCount > tile.vertexCount / 3) {
+        distinct == 0 || distinct > tile.vertexCount || tile.reliefRangeCount > tile.vertexCount / 3 ||
+        tile.layoutRangeCount > tile.vertexCount / 3 || !validLayer(tile.layer, tile.soundingUnit) || tile.reserved) {
         throw std::runtime_error("Invalid ENC render cache tile");
     }
     geometry.origin = tile.origin;
     geometry.bounds = tile.bounds;
     geometry.order = tile.order;
     geometry.maxMetersPerPixel = tile.maxMetersPerPixel;
+    geometry.layer = tile.layer;
+    geometry.soundingUnit = tile.soundingUnit;
     const auto xs = cursor.takeArray<float>(tile.plainCount);
     const auto ys = cursor.takeArray<float>(tile.plainCount);
     const auto colors = cursor.takeArray<std::uint32_t>(tile.plainCount);
@@ -306,6 +352,17 @@ void decodeTile(Cursor& cursor, Tile& geometry) {
         geometry.reliefRanges.push_back({static_cast<ReliefKind>(range.kind), range.firstVertex, range.vertexCount});
     }
     if (!validReliefRanges(geometry)) throw std::runtime_error("Invalid ENC relief vertex ranges");
+    const auto layout = cursor.takeArray<LayoutRangeHeader>(tile.layoutRangeCount);
+    geometry.layoutRanges.reserve(tile.layoutRangeCount);
+    for (std::uint32_t i = 0; i < tile.layoutRangeCount; ++i) {
+        const auto range = element<LayoutRangeHeader>(layout, i);
+        if ((range.flags & ~movableFlag) > static_cast<std::uint32_t>(LayoutKind::text)) {
+            throw std::runtime_error("Invalid ENC annotation kind");
+        }
+        geometry.layoutRanges.push_back({range.group, range.firstVertex, range.vertexCount, range.rank,
+            static_cast<LayoutKind>(range.flags & ~movableFlag), (range.flags & movableFlag) != 0});
+    }
+    if (!validLayoutRanges(geometry)) throw std::runtime_error("Invalid ENC annotation vertex ranges");
 }
 
 
@@ -345,6 +402,7 @@ Chart readCache(const fs::path& path) {
     result.bounds = header.bounds;
     result.compilationScale = header.compilationScale;
     result.usageBand = header.usageBand;
+    result.rejected = header.rejected;
     const auto name = cursor.take(header.nameBytes);
     result.name.assign(name.begin(), name.end());
     result.tiles.resize(header.tileCount);
@@ -359,7 +417,7 @@ void writeCache(const fs::path& path, const Chart& chart) {
     }
     const ChartHeader header{chart.bounds, chart.compilationScale, chart.usageBand,
                              static_cast<std::uint32_t>(chart.name.size()),
-                             static_cast<std::uint32_t>(chart.tiles.size())};
+                             static_cast<std::uint32_t>(chart.tiles.size()), chart.rejected};
     if (!validHeader(header)) {
         throw std::runtime_error("Cannot cache invalid or empty ENC geometry");
     }
@@ -369,7 +427,8 @@ void writeCache(const fs::path& path, const Chart& chart) {
     for (const auto& geometry : chart.tiles) {
         if (!validTile(geometry.origin, geometry.bounds, geometry.vertices.size(), geometry.maxMetersPerPixel) ||
             geometry.vertices.size() > maxCacheBytes / sizeof(Vertex) ||
-            !validVertices(geometry.vertices) || !validReliefRanges(geometry)) {
+            !validVertices(geometry.vertices) || !validReliefRanges(geometry) || !validLayoutRanges(geometry) ||
+            !validLayer(geometry.layer, geometry.soundingUnit)) {
             throw std::runtime_error("Cannot cache invalid ENC tile");
         }
         encodeTile(payload, geometry);

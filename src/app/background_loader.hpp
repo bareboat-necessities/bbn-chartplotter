@@ -20,6 +20,12 @@ namespace chart {
 
 class WorkerPool;
 
+struct ChartMemoryStatus {
+    std::size_t bytes{};
+    std::size_t budget{};
+    std::size_t limited{};
+};
+
 struct LoadUpdate {
     // Newly decoded charts. They become resident; the plan decides whether they are drawn.
     std::vector<Chart> charts;
@@ -28,6 +34,8 @@ struct LoadUpdate {
     std::optional<DesiredCharts> desired;
     // Cells that could not be loaded, with the generation current at the time.
     std::vector<std::pair<std::string, std::uint64_t>> failedCells;
+    std::vector<std::pair<std::string, std::uint64_t>> resourceLimitedCells;
+    std::optional<ChartMemoryStatus> memory;
     std::optional<LoadProgress> progress;
     std::string error;
     // A loading attempt ended. Its coverage can still be incomplete.
@@ -38,7 +46,8 @@ struct LoadUpdate {
 // SDL_PushEvent, and joins before the window and SDL are torn down.
 class BackgroundLoader {
 public:
-    BackgroundLoader(WorkerPool& preparation, ChartSources sources, bool followViewport, bool pinStartupCells);
+    BackgroundLoader(WorkerPool& preparation, ChartSources sources, bool followViewport, bool pinStartupCells,
+                     unsigned cacheMiB = 0);
     ~BackgroundLoader() = default;
     void cancel() { worker_.request_stop(); }
 
@@ -62,7 +71,7 @@ private:
     template <class Update>
     void publish(Update&& update);
     // Starts a new generation of desired charts. Requires mutex_.
-    void stageDesired(const NoaaViewport& viewport, const NoaaViewSelection& selection);
+    void stageDesired(const NoaaViewport& viewport, const NoaaViewSelection& selection, bool reselect = false);
     void load(WorkerPool& preparation, ChartSources sources, std::stop_token stop);
     // While a view's work runs, react to the next settled request: publish
     // its charts and cancel the cells it no longer shows, or all prefetch work.
@@ -72,10 +81,13 @@ private:
     const std::uint32_t wakeEvent_;
     const bool followViewport_;
     const bool pinStartupCells_;
+    const std::size_t cacheBytes_;
     // Explicitly requested cells: always desired and resident. Set before any watch starts.
     std::vector<std::string> pinned_;
-    // The newest desired charts, protected from eviction until the loop shows them.
+    // The newest desired charts lead the residency order, even if a prior batch is finishing.
     std::vector<std::string> desiredCells_;
+    std::vector<std::string> predictedCells_;
+    bool desiredReselected_{};
     mutable std::mutex mutex_;
     std::condition_variable_any changed_;
     std::optional<ViewRequest> viewport_;
