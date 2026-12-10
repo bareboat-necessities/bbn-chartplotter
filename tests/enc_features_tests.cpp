@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "app/background_loader.hpp"
 #include "charts/chart_plan.hpp"
 #include "charts/charts.hpp"
 #include "charts/inventory_store.hpp"
@@ -31,6 +32,7 @@
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <ranges>
 #include <set>
 #include <stdexcept>
 #include <thread>
@@ -40,6 +42,7 @@
 
 #include <gdal_priv.h>
 #include <ogrsf_frmts.h>
+#include <SDL.h>
 #include <sys/resource.h>
 
 namespace {
@@ -256,7 +259,127 @@ void testEmptyS57ReuseRecord() {
     throw std::runtime_error("An invalid S-57 reuse record was accepted");
 }
 
-void testGeometryScale() {
+void testViewportSafety(chart::ChartSources sources, const std::filesystem::path& secondCell, chart::Bounds bounds,
+                        chart::WorkerPool& workers, bool benchmark) {
+    struct Events {
+        Events() { require(SDL_InitSubSystem(SDL_INIT_EVENTS) == 0, "Cannot initialize safety fixture events"); }
+        ~Events() { SDL_QuitSubSystem(SDL_INIT_EVENTS); }
+    } events;
+    std::filesystem::copy_file(sources.localInputs.front(), secondCell);
+    sources.localInputs.push_back(secondCell);
+    sources.resources = std::make_shared<chart::ResourceManager>();
+    chart::BackgroundLoader loader(workers, sources, true, false, 16);
+    const auto await = [&](const auto& predicate) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (auto update = loader.take(); update && predicate(*update)) return;
+            SDL_Event event{};
+            SDL_WaitEventTimeout(&event, 100);
+        }
+        throw std::runtime_error("Viewport safety fixture did not reach the expected state");
+    };
+    auto view = chart::noaaViewport({bounds.center(), 10}, {800, 600});
+    loader.requestViewport(view);
+    std::set<std::string> resident;
+    await([&](const chart::LoadUpdate& update) {
+        for (const auto& chart : update.charts) resident.insert(chart.id());
+        return resident.size() == 2;
+    });
+    std::size_t frameChecks{};
+    const auto request = [&](std::uint64_t revision, double contour) {
+        chart::SafetyConfiguration configuration{revision, sources.portrayal};
+        configuration.portrayal.safety_depth = 7;
+        configuration.portrayal.safety_contour = contour;
+        loader.requestSafety(configuration, view);
+    };
+    const auto receive = [&](std::uint64_t revision, double contour, std::string_view phase) {
+        const auto start = std::chrono::steady_clock::now();
+        await([&](const chart::LoadUpdate& update) {
+            if (!update.safety || update.safety->requested.revision != revision) return false;
+            const auto& status = *update.safety;
+            if (status.state == chart::SafetyPreparationState::failed) {
+                const auto failure = !status.error.empty() ? status.error : status.unavailable.begin()->second;
+                throw std::runtime_error("Viewport safety fixture failed: " + failure);
+            }
+            if (status.state == chart::SafetyPreparationState::pending) {
+                ++frameChecks;
+                require(std::ranges::none_of(update.charts, [&](const auto& chart) {
+                    return chart.portrayalRevision == revision;
+                }), "A pending profile sent replacement charts to the viewer");
+                return false;
+            }
+            require(status.effective.revision == revision && status.prepared == 2 && update.charts.size() == 2 &&
+                    update.retiredCells.size() == 2 && update.desired && view.meshViewport &&
+                    update.desired->meshViewport == view.meshViewport->required &&
+                    std::ranges::all_of(update.charts, [&](const auto& chart) {
+                        return chart.portrayalRevision == revision && resident.contains(chart.id()) &&
+                               chart.safetyPortrayal == chart::CellSafetyPortrayal{7, contour, 10};
+                    }), "The viewer did not receive one consistent replacement of both visible charts");
+            if (benchmark) {
+                struct rusage process{};
+                getrusage(RUSAGE_SELF, &process);
+                const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start);
+                std::cout << "safety " << phase << " prepare_ms=" << status.elapsed.count()
+                          << " handoff_ms=" << elapsed.count()
+                          << " peak_managed_cpu_bytes=" << sources.resources->snapshot().peakCpuBytes
+                          << " peak_rss_kib=" << process.ru_maxrss << '\n';
+            }
+            return true;
+        });
+    };
+    request(1, 8);
+    receive(1, 8, "cold");
+    request(2, 9);
+    receive(2, 9, "alternate");
+    request(3, 8);
+    receive(3, 8, "warm");
+    if (benchmark) std::cout << "safety pending_updates=" << frameChecks << '\n';
+    if (!benchmark) {
+        std::promise<void> entered, release;
+        auto gate = release.get_future();
+        auto blocked = workers.submit(chart::Priority::visibleChart, [&] {
+            entered.set_value();
+            gate.wait();
+        });
+        entered.get_future().wait();
+        try {
+            request(4, 6);
+            await([](const chart::LoadUpdate& update) {
+                return update.safety && update.safety->requested.revision == 4 &&
+                       update.safety->state == chart::SafetyPreparationState::pending;
+            });
+            loader.requestViewport(chart::noaaViewport({bounds.center(), 12}, {800, 600}));
+            view = chart::noaaViewport({bounds.center(), 10, 30, 20}, {800, 600});
+            request(5, 7);
+        } catch (...) {
+            release.set_value();
+            blocked.get();
+            throw;
+        }
+        release.set_value();
+        blocked.get();
+        receive(5, 7, "superseding");
+
+        chart::SafetyConfiguration invalid{6, sources.portrayal};
+        invalid.portrayal.two_shades = false;
+        invalid.portrayal.shallow_contour = 20;
+        invalid.portrayal.safety_contour = 7;
+        loader.requestSafety(invalid, view);
+        await([](const chart::LoadUpdate& update) {
+            if (!update.safety || update.safety->requested.revision != 6 ||
+                update.safety->state == chart::SafetyPreparationState::pending) return false;
+            const auto& status = *update.safety;
+            require(status.state == chart::SafetyPreparationState::failed && status.effective.revision == 5 &&
+                    !status.error.empty() && update.charts.empty() && update.retiredCells.empty(),
+                    "A failed viewer preparation replaced the last effective safety profile");
+            return true;
+        });
+        request(7, 8);
+        receive(7, 8, "recovery after failure");
+    }
+}
+
+void testGeometryScale(bool safetyBenchmark = false) {
     struct TempCell {
         const std::filesystem::path path = std::string(CPLGenerateTempFilename("feature-scale")) + ".000";
         ~TempCell() { VSIUnlink(path.c_str()); }
@@ -465,16 +588,32 @@ void testGeometryScale() {
         });
     };
     const auto initial = loadPortrayal();
-    sources.portrayal.safety_contour = 10;
+    sources.portrayal.safety_contour = 8;
     ++sources.portrayalRevision;
     const auto changed = loadPortrayal();
     require(!hasSafetyContour(initial) && hasSafetyContour(changed) &&
-            initial.encSource.fingerprint == changed.encSource.fingerprint,
+            initial.encSource.fingerprint == changed.encSource.fingerprint &&
+            initial.safetyPortrayal == chart::CellSafetyPortrayal{30, 30, std::nullopt} &&
+            changed.safetyPortrayal == chart::CellSafetyPortrayal{30, 8, 10} && loader.isCurrentGeneration(changed),
             "Editing a contour should reportray the existing ENC generation");
+    const auto staticAreas = [](const chart::Tile& tile) { return tile.layer == chart::ChartLayer::areas; };
+    const auto vertexValues = [](const chart::Vertex& vertex) {
+        return std::tie(vertex.x, vertex.y, vertex.offsetX, vertex.offsetY, vertex.rgba, vertex.u, vertex.v,
+                        vertex.offsetScale);
+    };
+    const auto equalTile = [&](const chart::Tile& left, const chart::Tile& right) {
+        return left.origin == right.origin && left.bounds == right.bounds && left.order == right.order &&
+               std::ranges::equal(left.vertices, right.vertices, {}, vertexValues, vertexValues);
+    };
+    require(std::ranges::any_of(initial.tiles, staticAreas) && std::ranges::equal(
+                initial.tiles | std::views::filter(staticAreas), changed.tiles | std::views::filter(staticAreas), equalTile),
+            "Changing the safety profile altered unaffected land or structure geometry");
+    const auto warm = loadPortrayal();
+    require(warm.safetyPortrayal == changed.safetyPortrayal,
+            "Reopening a profile must preserve its requested and selected contour");
     sources.portrayal.safety_contour.reset();
     ++sources.portrayalRevision;
     require(!hasSafetyContour(loadPortrayal()), "Switching back should reuse the original contour portrayal");
-
     // A TXT-only local edit must produce a new complete source generation.
     // An inspector retaining the previous chart continues to see its notes.
     const ScratchDirectory notes("enc-text-generation");
@@ -505,6 +644,10 @@ void testGeometryScale() {
             previousNotes.documents[0].text == "Original chart notice\n" &&
             currentNotes.documents[0].text == "Replacement chart notice\n",
             "Loose TXT refresh mixed generation contents or failed after deleting the original");
+
+    sources.cacheDirectory = root / "viewport-cache";
+    sources.portrayalRevision = 0;
+    testViewportSafety(sources, root / "second.000", chart_data.bounds, workers, safetyBenchmark);
 }
 
 constexpr std::size_t MiB = 1024 * 1024;
@@ -1029,8 +1172,12 @@ int main(int argc, char** argv) {
     try {
         GDALAllRegister();
         if (argc != 1) {
+            if (argc == 2 && std::string_view(argv[1]) == "--benchmark-safety") {
+                testGeometryScale(true);
+                return 0;
+            }
             if (argc != 3 || std::string_view(argv[1]) != "--benchmark-cold-enc") {
-                throw std::invalid_argument("Usage: enc-features-tests [--benchmark-cold-enc ZONES_PER_SIDE]");
+                throw std::invalid_argument("Usage: enc-features-tests [--benchmark-safety | --benchmark-cold-enc ZONES_PER_SIDE]");
             }
             const auto zones = std::stoi(argv[2]);
             if (zones < 6 || zones > 24) throw std::invalid_argument("Use 6 through 24 zones per side");

@@ -10,6 +10,8 @@
 // renderer draws (forEachVisibleTile), with residency and arrival order varied.
 
 #include "charts/chart_plan.hpp"
+#include "charts/dataset_generation.hpp"
+#include "charts/safety_preparation.hpp"
 #include "core/navigation.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "relief/relief_loader.hpp"
@@ -858,6 +860,97 @@ void testExplicitInputs(const fs::path& root) {
            "I: --area selection dropped cells");
 }
 
+void testSafetyActivation(const fs::path& root) {
+    const chart::SafetyConfiguration effective{1, {}};
+    chart::SafetyConfiguration requested{2, {}};
+    requested.portrayal.safety_depth = 7;
+    requested.portrayal.safety_contour = 8;
+    requested.portrayal.shallow_water_dangers = true;
+    const auto version = std::make_shared<chart::DatasetGeneration>(root,
+        chart::DatasetVersionRef{"source", {}, std::string(64, 'a')}, root / "features.sqlite");
+    auto first = makeChart("US5FIRST", {0, 0, 1, 1});
+    auto second = makeChart("US5SECOND", {1, 0, 2, 1});
+    first.portrayalRevision = second.portrayalRevision = effective.revision;
+    first.generation = second.generation = version;
+    first.safetyPortrayal = second.safetyPortrayal = chart::CellSafetyPortrayal{30, 30, std::nullopt};
+
+    chart::ChartActivation activation;
+    activation.activatePortrayal(effective.revision);
+    activation.addResident(first);
+    activation.addResident(second);
+    const auto desired = wanted(1, 5, {0, 0, 2, 1}, {first.id(), second.id()});
+    activation.setDesired(desired);
+    activation.update();
+    expect(activation.plan().complete() && activation.plan().charts.size() == 2, "Old safety plan is incomplete");
+
+    auto firstReplacement = first;
+    auto secondReplacement = second;
+    firstReplacement.portrayalRevision = secondReplacement.portrayalRevision = requested.revision;
+    firstReplacement.safetyPortrayal = chart::CellSafetyPortrayal{7, 8, 10};
+    secondReplacement.safetyPortrayal = chart::CellSafetyPortrayal{7, 8, 8};
+    chart::SafetyPreparation preparation(requested, effective, 1U << 20);
+    preparation.require(desired);
+    preparation.accept(firstReplacement);
+    preparation.accept(second); // A completion from a superseded request.
+    expect(preparation.status().prepared == 1 && preparation.status().effective.revision == effective.revision,
+           "A stale or partial completion changed the effective safety profile");
+    activation.addResident(firstReplacement);
+    activation.update();
+    expect(activation.plan().complete() && activation.plan().charts.size() == 2 &&
+           std::ranges::all_of(activation.plan().charts, [&](const auto& active) {
+               return active.chart->portrayalRevision == effective.revision;
+           }), "A prepared replacement was drawn before activation");
+    preparation.accept(secondReplacement);
+    preparation.finish([](const auto&) { return true; });
+    auto replacements = preparation.release();
+    expect(preparation.status().state == chart::SafetyPreparationState::active && replacements.size() == 2,
+           "A complete safety profile failed to activate");
+    activation.removeResident(firstReplacement);
+    for (const auto& chart : replacements) activation.addResident(chart);
+    activation.activatePortrayal(preparation.status().effective.revision);
+    activation.update();
+    expect(activation.plan().complete() && activation.plan().charts.size() == 2 &&
+           std::ranges::all_of(activation.plan().charts, [&](const auto& active) {
+               return active.chart->portrayalRevision == requested.revision;
+           }), "The activated plan mixed safety profiles");
+
+    auto moved = wanted(2, 5, {0, 0, 3, 1}, {first.id(), second.id(), "US5NEWLYVISIBLE"});
+    const auto newlyVisible = makeChart("US5NEWLYVISIBLE", {2, 0, 3, 1});
+    activation.addResident(newlyVisible);
+    activation.setDesired(std::move(moved));
+    activation.update();
+    expect(activation.plan().pending == Strings{"US5NEWLYVISIBLE"} && activation.plan().charts.size() == 2,
+           "A newly visible chart bypassed the effective safety profile");
+
+    chart::SafetyPreparation limited(requested, effective, chart::residentBytes(firstReplacement));
+    limited.require(desired);
+    limited.accept(firstReplacement);
+    limited.accept(secondReplacement);
+    limited.finish([](const auto&) { return true; });
+    expect(limited.release().empty() && limited.status().state == chart::SafetyPreparationState::failed &&
+           limited.status().effective.revision == effective.revision && limited.status().unavailable.contains(second.id()),
+           "Memory pressure activated an incomplete replacement set");
+
+    chart::SafetyPreparation stale(requested, effective, 1U << 20);
+    stale.require(desired);
+    stale.accept(firstReplacement);
+    stale.accept(secondReplacement);
+    stale.finish([&](const auto& chart) { return chart.id() != first.id(); });
+    expect(stale.release().empty() && stale.status().unavailable.contains(first.id()),
+           "A superseded dataset generation entered the next profile");
+
+    auto missing = desired;
+    missing.unavailable.push_back("US5UNCACHED");
+    chart::SafetyPreparation coverage(requested, effective, 1U << 20);
+    coverage.require(missing);
+    coverage.accept(firstReplacement);
+    coverage.accept(secondReplacement);
+    coverage.finish([](const auto&) { return true; });
+    expect(coverage.release().empty() && coverage.status().effective.revision == effective.revision &&
+           coverage.status().unavailable.contains("US5UNCACHED"),
+           "A safety profile activated with unavailable coverage");
+}
+
 } // namespace
 
 int main() {
@@ -883,6 +976,7 @@ int main() {
         testLateAndFailedResults(root / "g");
         testReliefIndependence(root / "h");
         testExplicitInputs(root / "i");
+        testSafetyActivation(root / "safety");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         result = 1;
