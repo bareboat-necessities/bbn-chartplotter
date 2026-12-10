@@ -231,6 +231,16 @@ struct OverlayPaint {
         }
     }
 
+    void screenRaster(Bounds area) {
+        const auto ink = tint(style.stroke, style.opacity);
+        if (!(ink >> 24U)) return;
+        const std::array<Point, 4> corners{{{area.west, area.south}, {area.east, area.south},
+                                          {area.west, area.north}, {area.east, area.north}}};
+        for (const std::size_t i : {0, 1, 2, 2, 1, 3}) {
+            vertex(corners[i], ink, static_cast<float>(i % 2), static_cast<float>(i / 2));
+        }
+    }
+
 };
 
 std::vector<std::array<Point, 3>> triangulate(const std::vector<std::vector<Point>>& paths) {
@@ -368,19 +378,16 @@ std::optional<OverlayScene::Entry> OverlayScene::prepare(DynamicOverlay overlay,
     }
     const auto text = labelText(item.geometry);
     const auto* annotation = std::get_if<OverlayAnnotation>(&item.geometry);
-    const auto* previousAnnotation = previous ? std::get_if<OverlayAnnotation>(&previous->overlay.geometry) : nullptr;
     if (annotation) require(std::isfinite(annotation->maxWidthPixels) && annotation->maxWidthPixels >= 0);
-    if (previous && text == labelText(previous->overlay.geometry) &&
-        static_cast<bool>(annotation) == static_cast<bool>(previousAnnotation) &&
-        (!annotation || (annotation->maxWidthPixels == previousAnnotation->maxWidthPixels &&
-                         style.sizePixels == previous->overlay.style.sizePixels))) {
+    // Geographic labels keep the ENC raster convention. Screen annotations are
+    // rasterized at their final framebuffer size during projection, when DPI is
+    // known, and retain full coverage in an image instead of enlarged pixel runs.
+    if (!annotation && previous && !std::holds_alternative<OverlayAnnotation>(previous->overlay.geometry) &&
+        text == labelText(previous->overlay.geometry)) {
         entry.label = previous->label;
-    } else if (!text.empty()) {
+    } else if (!annotation && !text.empty()) {
         auto label = std::make_shared<Label>();
-        const auto width = annotation && annotation->maxWidthPixels > 0
-            ? static_cast<int>(std::clamp(annotation->maxWidthPixels * 11 / style.sizePixels, 16., 2048.))
-            : annotation ? 1024 : 150;
-        label->runs = rasterizeEncLabel(text, width);
+        label->runs = rasterizeEncLabel(text);
         if (!reserve(label->charge, sizeof(Label) + label->runs.capacity() * sizeof(TextRun),
                      ResourceKind::overlayGeometry)) return std::nullopt;
         entry.label = std::move(label);
@@ -618,7 +625,9 @@ OverlayBatchResult OverlayScene::apply(OverlayBatch batch) {
 
 bool OverlayScene::containsImage(const OverlayImage* image) const {
     return std::ranges::any_of(entries_, [&](const auto& entry) {
-        return entry.second.imageCharge && entry.second.imageCharge->image.get() == image;
+        const auto& value = entry.second;
+        return (value.imageCharge && value.imageCharge->image.get() == image) ||
+            (value.mesh && value.mesh->screenRaster && value.mesh->screenRaster->image.get() == image);
     });
 }
 
@@ -627,6 +636,8 @@ void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, Vi
     const auto& item = entry.overlay;
     const auto& geometry = *entry.geometry;
     const bool screenPath = std::holds_alternative<OverlayScreenPath>(item.geometry);
+    const auto* annotation = std::get_if<OverlayAnnotation>(&item.geometry);
+    const bool screenStroke = screenPath && !(item.style.fill >> 24U);
     const auto anchor = geometry.bounds.valid() ? geometry.bounds.center() : view.center;
     const auto shift = nearestWorldCopy(anchor, view.center.x).x - anchor.x;
     // The previous presentation may still own this mesh for picking.
@@ -641,7 +652,17 @@ void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, Vi
     }
     OverlayPaint paint{coordinates, item.style, item.policy, sampleElevation, shift, mesh->vertices, mesh->charge, {}};
     try {
-        for (const auto& shape : geometry.shapes) {
+        const auto priority = item.policy.safetyCritical ? Priority::criticalOverlay : Priority::visibleChart;
+        const auto pixelsPerLogical = coordinates.logicalToFramebuffer({1, 1});
+        if (annotation) {
+            mesh->screenRaster = rasterizeScreenText(*annotation, item.style.sizePixels, pixelsPerLogical,
+                                                     resources_.get(), priority);
+        } else if (screenStroke) {
+            mesh->screenRaster = rasterizeScreenStroke(std::get<OverlayScreenPath>(item.geometry),
+                item.style.lineWidthPixels, pixelsPerLogical, resources_.get(), priority);
+        }
+        if (mesh->screenRaster && mesh->screenRaster->image) paint.screenRaster(mesh->screenRaster->bounds);
+        if (!screenStroke) for (const auto& shape : geometry.shapes) {
             const auto centre = shape.bounds.center();
             paint.worldShift = nearestWorldCopy(centre, view.center.x).x - centre.x;
             if (!screenPath && geometry.shapes.size() > 1 && item.policy.depth == OverlayDepth::seaLevel) {
@@ -685,13 +706,6 @@ void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, Vi
                 center.x += part.offsetPixels.x;
                 center.y += part.offsetPixels.y;
                 if (entry.label) paint.text(center, entry.label->runs);
-            } else if constexpr (std::is_same_v<T, OverlayAnnotation>) {
-                auto anchor = part.position;
-                if (entry.label && part.leftAligned && !entry.label->runs.empty()) {
-                    const auto left = std::ranges::min(entry.label->runs, {}, &TextRun::x).x;
-                    anchor.x -= left * item.style.sizePixels / 11;
-                }
-                if (entry.label) paint.text(anchor, entry.label->runs);
             } else if constexpr (std::is_same_v<T, OverlayRaster>) {
                 paint.raster(geometry.corners);
             }
@@ -738,7 +752,9 @@ void OverlayScene::project(const ChartCoordinates& coordinates, View view, Point
         std::abs(referenceAtScreen.x - size.x * 0.5) > size.x * 4 ||
         std::abs(referenceAtScreen.y - size.y * 0.5) > size.y * 4;
     if (resetReference) referenceView_ = view;
-    const ChartCoordinates reference(*referenceView_, size, size);
+    const auto pixelsPerLogical = coordinates.logicalToFramebuffer({1, 1});
+    const bool dpiChanged = pixelsPerLogical_ != pixelsPerLogical;
+    const ChartCoordinates reference(*referenceView_, size, coordinates.logicalToFramebuffer(size));
     const Bounds screen{0, 0, size.x, size.y};
     ScreenLayout layout(screen, occupied);
     for (auto it = candidates_.rbegin(); it != candidates_.rend(); ++it) {
@@ -747,6 +763,10 @@ void OverlayScene::project(const ChartCoordinates& coordinates, View view, Point
         const auto& policy = item.policy;
         const bool geographic = !std::holds_alternative<OverlayAnnotation>(item.geometry) &&
                                 !std::holds_alternative<OverlayScreenPath>(item.geometry);
+        if (dpiChanged && (std::holds_alternative<OverlayAnnotation>(item.geometry) ||
+            (std::holds_alternative<OverlayScreenPath>(item.geometry) && !(item.style.fill >> 24U)))) {
+            entry.meshDirty = true;
+        }
         // A multipart highlight can use a different world copy for each
         // component. Only one shared translation is possible per draw.
         const bool canTranslate = geographic && policy.depth == OverlayDepth::seaLevel &&
@@ -805,7 +825,9 @@ void OverlayScene::project(const ChartCoordinates& coordinates, View view, Point
         draws_.push_back({item.id, placed, offset, entry.first,
                           static_cast<std::uint32_t>(entry.mesh->vertices.size()), entry.meshRevision,
                           policy.zOrder, policy.priority, policy.safetyCritical, policy.pickable,
-                          entry.imageCharge ? entry.imageCharge->image : nullptr, entry.mesh->vertices});
+                          entry.mesh->screenRaster ? entry.mesh->screenRaster->image :
+                              entry.imageCharge ? entry.imageCharge->image : nullptr, entry.mesh->vertices,
+                          entry.mesh->screenRaster.has_value()});
     }
     std::ranges::sort(draws_, {}, [](const OverlayDraw& draw) {
         return std::tuple{draw.safetyCritical, draw.zOrder, draw.priority, draw.id};
@@ -820,21 +842,61 @@ void OverlayScene::project(const ChartCoordinates& coordinates, View view, Point
     }
     view_ = view;
     size_ = size;
+    pixelsPerLogical_ = pixelsPerLogical;
     terrainRevision_ = terrainRevision;
 }
 
 namespace {
+double coverageDistance(const OverlayDraw& draw, Point point, double tolerance) {
+    const auto& image = *draw.image;
+    const auto stepX = (draw.bounds.east - draw.bounds.west) / image.width;
+    const auto stepY = (draw.bounds.north - draw.bounds.south) / image.height;
+    if (!(stepX > 0 && stepY > 0) || !std::isfinite(stepX) || !std::isfinite(stepY)) {
+        return std::numeric_limits<double>::infinity();
+    }
+    // Bounds already include the draw's translation. Consider only texels
+    // whose logical rectangles can meet the tolerance window. Include both
+    // neighbors when the point lies exactly on a texel boundary.
+    const auto first = [](double position, std::uint32_t size) {
+        return static_cast<std::uint32_t>(std::clamp(std::ceil(position) - 1, 0., static_cast<double>(size - 1)));
+    };
+    const auto last = [](double position, std::uint32_t size) {
+        return static_cast<std::uint32_t>(std::clamp(std::floor(position), 0., static_cast<double>(size - 1)));
+    };
+    const auto x0 = first((point.x - tolerance - draw.bounds.west) / stepX, image.width);
+    const auto y0 = first((point.y - tolerance - draw.bounds.south) / stepY, image.height);
+    const auto x1 = last((point.x + tolerance - draw.bounds.west) / stepX, image.width);
+    const auto y1 = last((point.y + tolerance - draw.bounds.south) / stepY, image.height);
+    auto distance = std::numeric_limits<double>::infinity();
+    for (auto y = y0; y <= y1; ++y) {
+        const auto top = draw.bounds.south + y * stepY;
+        const auto dy = std::max({top - point.y, 0., point.y - (top + stepY)});
+        for (auto x = x0; x <= x1; ++x) {
+            if (image.rgba[(static_cast<std::size_t>(y) * image.width + x) * 4 + 3] == 0) continue;
+            const auto left = draw.bounds.west + x * stepX;
+            const auto dx = std::max({left - point.x, 0., point.x - (left + stepX)});
+            distance = std::min(distance, std::hypot(dx, dy));
+            if (distance == 0) return 0;
+        }
+    }
+    return distance;
+}
+
 std::vector<OverlayHit> pickOverlayDraws(std::span<const OverlayDraw> draws, Point point, double tolerance) {
     if (!finite(point) || !(tolerance >= 0 && std::isfinite(tolerance))) return {};
     std::vector<OverlayHit> hits;
     for (auto it = draws.rbegin(); it != draws.rend(); ++it) {
         const auto& draw = *it;
         if (!draw.pickable || !close(draw.bounds, point, tolerance)) continue;
-        const Point local{point.x - draw.translation.x, point.y - draw.translation.y};
         auto distance = std::numeric_limits<double>::infinity();
-        for (std::size_t i = 0; i < draw.vertices.size(); i += 3) {
-            distance = std::min(distance, triangleDistance(std::span<const Vertex, 3>(draw.vertices.data() + i, 3), local));
-            if (distance == 0) break;
+        if (draw.coverageMask && draw.image) {
+            distance = coverageDistance(draw, point, tolerance);
+        } else {
+            const Point local{point.x - draw.translation.x, point.y - draw.translation.y};
+            for (std::size_t i = 0; i < draw.vertices.size(); i += 3) {
+                distance = std::min(distance, triangleDistance(std::span<const Vertex, 3>(draw.vertices.data() + i, 3), local));
+                if (distance == 0) break;
+            }
         }
         if (distance <= tolerance) hits.push_back({draw.id, distance});
     }

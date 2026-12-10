@@ -735,6 +735,7 @@ private:
     void inspectScale(View view, int width, int height);
     void prepareGeometry(Frame& frame);
     void projectOverlays(View view, int width, int height, Point drawable);
+    void retireUnusedOverlayTextures();
     void prepareOverlays(Frame& frame);
     void uploadOverlayImages(const Frame& frame);
     ResidentTile uploadTile(const Tile& tile, Frame& frame);
@@ -833,6 +834,7 @@ private:
     OverlayScene overlays_;
     std::optional<View> overlayView_;
     Point overlaySize_;
+    Point overlayDrawable_;
     std::vector<std::pair<const ReliefMesh*, double>> overlayTerrain_;
     std::uint64_t overlayTerrainRevision_{};
     std::uint64_t overlayGeneration_{};
@@ -1872,6 +1874,12 @@ OverlayBatchResult Renderer::Impl::applyOverlayBatch(OverlayBatch batch) {
     }
     auto report = overlays_.apply(std::move(batch));
     overlayView_.reset();
+    retireUnusedOverlayTextures();
+    geometryActivity_.overlayUpdateMilliseconds += millis(Clock::now() - started);
+    return report;
+}
+
+void Renderer::Impl::retireUnusedOverlayTextures() {
     for (auto it = overlayTextures_.begin(); it != overlayTextures_.end();) {
         if (overlays_.containsImage(it->first)) {
             ++it;
@@ -1880,8 +1888,6 @@ OverlayBatchResult Renderer::Impl::applyOverlayBatch(OverlayBatch batch) {
             it = overlayTextures_.erase(it);
         }
     }
-    geometryActivity_.overlayUpdateMilliseconds += millis(Clock::now() - started);
-    return report;
 }
 
 void Renderer::Impl::setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes) {
@@ -1918,7 +1924,8 @@ void Renderer::Impl::projectOverlays(View view, int width, int height, Point dra
         ++overlayTerrainRevision_;
         overlayView_.reset();
     }
-    if (overlayView_ == view && overlaySize_ == logical && !overlays_.projectionPending()) return;
+    if (overlayView_ == view && overlaySize_ == logical && overlayDrawable_ == drawable &&
+        !overlays_.projectionPending()) return;
     const auto started = Clock::now();
     const ChartCoordinates coordinates(view, logical, drawable);
     overlayObstacles_.clear();
@@ -1940,11 +1947,15 @@ void Renderer::Impl::projectOverlays(View view, int width, int height, Point dra
         return 0.0;
     };
     overlays_.project(coordinates, view, logical, overlayObstacles_, overlayTerrainRevision_, terrain);
+    // DPI-only changes can replace generated UI masks without an overlay batch.
+    // Retire the superseded textures through the normal in-flight frame fence.
+    retireUnusedOverlayTextures();
     geometryActivity_.overlayProjectionMilliseconds += millis(Clock::now() - started);
     geometryActivity_.overlayRebuiltMeshes = overlays_.rebuiltMeshes();
     geometryActivity_.overlayRebuiltVertices = overlays_.rebuiltVertices();
     overlayView_ = view;
     overlaySize_ = logical;
+    overlayDrawable_ = drawable;
     ++overlayGeneration_;
 
     overlayObstacles_.assign(layoutObstacles_.begin(), layoutObstacles_.end());

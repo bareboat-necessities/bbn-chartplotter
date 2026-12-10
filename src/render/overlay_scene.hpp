@@ -6,6 +6,7 @@
 
 #include "enc/enc_text.hpp"
 #include "render/overlays.hpp"
+#include "render/screen_overlay.hpp"
 #include "scheduler/resource_manager.hpp"
 
 #include <functional>
@@ -28,6 +29,8 @@ struct OverlayDraw {
     bool pickable{};
     std::shared_ptr<const OverlayImage> image;
     std::span<const Vertex> vertices;
+    // Generated screen masks pick covered texels, not their bounding quad.
+    bool coverageMask{};
 };
 
 // CPU scene in SDL logical pixels. A rendered snapshot supplies matching picks.
@@ -84,6 +87,7 @@ private:
     struct Mesh {
         std::vector<Vertex> vertices;
         Bounds bounds;
+        std::optional<ScreenOverlayRaster> screenRaster;
         ResourceReservation charge;
     };
     struct Entry {
@@ -126,6 +130,7 @@ private:
     std::optional<View> referenceView_;
     std::optional<View> view_;
     Point size_;
+    Point pixelsPerLogical_;
     std::uint64_t terrainRevision_{};
     std::uint64_t nextRevision_{};
     std::uint64_t rebuiltMeshes_{};

@@ -123,11 +123,18 @@ void fixedScreenGeometry() {
     scene.present();
     expect(scene.pickPresented({400, 300}, 5).empty(), "Reticle incorrectly became a picked chart object");
     const View moved{{300000, 900000}, 350, 125, 76};
-    scene.project(ChartCoordinates(moved, size, {2400, 1500}), moved, size, {}, 0);
+    scene.project(ChartCoordinates(moved, size, {1600, 1200}), moved, size, {}, 0);
     expect(scene.rebuiltMeshes() == before, "Camera move rebuilt fixed UI geometry");
     const auto after = scene.draws()[0].bounds;
     expect(bounds.west == after.west && bounds.east == after.east && bounds.south == after.south &&
-           bounds.north == after.north, "Rotation, tilt or HiDPI moved a screen-space reticle");
+           bounds.north == after.north, "Rotation or tilt moved a screen-space reticle");
+    scene.project(ChartCoordinates(moved, size, {2400, 1500}), moved, size, {}, 0);
+    expect(scene.rebuiltMeshes() == before + 2,
+           "A framebuffer scale change did not refresh the screen text and stroke masks");
+    const auto dpiBounds = scene.draws()[0].bounds;
+    expect(std::abs(bounds.center().x - dpiBounds.center().x) < 1 &&
+           std::abs(bounds.center().y - dpiBounds.center().y) < 1,
+           "HiDPI refresh moved the screen-space reticle");
 }
 
 } // namespace

@@ -16,12 +16,15 @@
 
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <numbers>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -130,6 +133,50 @@ bool hasColor(const chart::Raster& image, std::uint32_t color) {
         if (chart::color(image.rgba[index], image.rgba[index + 1], image.rgba[index + 2]) == color) return true;
     }
     return false;
+}
+
+void testScreenOverlayAntialiasing(chart::Renderer& renderer) {
+    using namespace chart;
+    const View view{{0, 0}, 2, 0, 0};
+    const auto before = snapshot(renderer, view);
+    OverlayScreenPath ring;
+    ring.closed = true;
+    for (int i = 0; i < 32; ++i) {
+        const auto angle = i * 2 * std::numbers::pi / 32;
+        ring.points.push_back({320 + 13 * std::cos(angle), 200 + 13 * std::sin(angle)});
+    }
+    const OverlayPolicy ui{.pickable = false, .zOrder = 200};
+    renderer.applyOverlayBatch({{
+        {801, ring, {color(255, 255, 255), 0, 2}, ui},
+        {802, OverlayAnnotation{{40, 85}, "NOAA ENC notes — 15 px", true, 260},
+            {color(255, 255, 255), 0, 1, 15}, ui}
+    }, {}});
+    const auto image = snapshot(renderer, view);
+    const auto colors = [&](Bounds bounds) {
+        std::set<std::uint32_t> values;
+        for (int y = static_cast<int>(bounds.south); y < bounds.north; ++y) {
+            for (int x = static_cast<int>(bounds.west); x < bounds.east; ++x) values.insert(pixel(image, x, y));
+        }
+        return values.size();
+    };
+    // This fixture uses one Vulkan sample. Curves and glyphs must retain real
+    // grayscale coverage even when relief or --msaa 1 disables chart MSAA.
+    expect(colors({303, 183, 337, 217}) > 16,
+           "Screen reticle lost antialiasing with one Vulkan sample");
+    expect(colors({39, 70, 300, 100}) > 16,
+           "Screen text lost its full grayscale coverage in the Vulkan pass");
+    expect(renderer.pickOverlays({320, 200}, 20).empty(), "UI masks became pickable chart objects");
+    snapshot(renderer, view); // Warm the other frame's persistent vertex buffer.
+    const auto warm = renderer.geometryActivity();
+    const auto moved = snapshot(renderer, {{9000, 16000}, 10, 37, 76});
+    expect(moved.rgba == image.rgba, "Camera orientation changed the fixed UI mask or its sampling");
+    const auto stable = renderer.geometryActivity();
+    expect(stable.overlayRebuiltMeshes == warm.overlayRebuiltMeshes &&
+           stable.overlayVertexUploadBytes == warm.overlayVertexUploadBytes &&
+           stable.overlayImageUploadBytes == warm.overlayImageUploadBytes,
+           "A camera move rerasterized or uploaded the fixed UI masks");
+    renderer.applyOverlayBatch({{}, {801, 802}});
+    expect(snapshot(renderer, view).rgba == before.rgba, "Removing UI masks did not restore the chart");
 }
 
 void testDecluttering(chart::Renderer& renderer, const chart::Chart& chart) {
@@ -723,6 +770,7 @@ int main(int argc, char** argv) {
         testDynamicOverlays(renderer, fixture, *resources);
         testMultipartHighlightAtDateline(renderer);
         testCriticalRasterAdmission(renderer, *resources);
+        testScreenOverlayAntialiasing(renderer);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
