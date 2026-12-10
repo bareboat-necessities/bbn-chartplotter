@@ -1399,8 +1399,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     auto lastSaved = saved;
     bool reportedSaveError = false;
     bool discoveredInventory = false;
-    const auto rememberView = [&] {
-        if (!nativeSession || charts.empty()) return;
+    const auto rememberView = [&](bool closing = false) {
+        if (!nativeSession) return;
         const auto view = interaction.view();
         const auto viewport = chart::viewportBounds(view, windowSize(window.get()));
         chart::NoaaSession session{view, {}};
@@ -1415,7 +1415,12 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 if (session.cells.size() == chart::maxNoaaSessionCells) break;
             }
         }
-        if (session.cells.empty()) return;
+        if (session.cells.empty()) {
+            if (!closing || !lastSaved) return;
+            // Replacement charts may still be preparing when the window closes.
+            // Save the current camera with the last confirmed restart hints.
+            session.cells = lastSaved->cells;
+        }
         std::ranges::sort(session.cells);
         if (lastSaved && view.center.x == lastSaved->view.center.x && view.center.y == lastSaved->view.center.y &&
             view.metersPerPixel == lastSaved->view.metersPerPixel && view.rotation == lastSaved->view.rotation &&
@@ -2082,7 +2087,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     loader.cancel();
     if (relief) relief->cancel();
     if (noaa) noaa->cancel();
-    rememberView();
+    rememberView(true);
     if (!options.snapshot.empty()) {
         throw std::runtime_error("The window closed before the Vulkan snapshot was captured");
     }
