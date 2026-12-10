@@ -9,8 +9,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -19,7 +21,6 @@
 namespace chart {
 
 class ResourceManager;
-
 
 struct FeatureQueryExtent {
     double west;
@@ -89,6 +90,36 @@ struct ResolvedFeatureLink {
     std::optional<ChartRecordKey> target;
 };
 
+// An opaque, connection-scoped keyset cursor. Publication invalidates it.
+struct SpatialQueryCursor {
+    std::uint64_t connection{};
+    std::int64_t databaseRevision{};
+    std::int64_t inventoryRevision{};
+    std::int64_t writes{};
+    std::int64_t after{};
+};
+
+struct IndexedFeatureDetails {
+    StoredDatasetMetadata dataset;
+    ChartFeature record;
+    std::vector<ResolvedFeatureLink> links;
+};
+
+struct IndexedFeature {
+    FeatureSearchResult summary;
+    std::span<const std::uint8_t> geometry;
+    // Valid during the visitor call. Reads from the same SQLite snapshot.
+    std::function<IndexedFeatureDetails()> details;
+};
+
+struct SpatialCandidateScan {
+    std::optional<SpatialQueryCursor> next;
+    bool cancelled{};
+    bool candidateLimit{};
+    bool coverageCandidateLimit{};
+    bool catalogueChanged{};
+};
+
 // A file-backed catalogue with indexed geographic and text queries, independent
 // of loaded meshes, rendering state and portrayal filters. Thread-safe per handle.
 class FeatureStore {
@@ -109,6 +140,7 @@ public:
     // exchange sets. Fingerprints identify complete source versions.
     [[nodiscard]] bool contains(std::string_view source, std::string_view member,
                                 std::string_view fingerprint) const;
+    [[nodiscard]] bool containsManaged(const DatasetVersionRef& version) const;
     void replace(std::string_view source, std::string_view member, std::string_view fingerprint,
                  const ChartDataset& dataset, std::stop_token stop = {});
     void removeOlderMembers(std::string_view source, std::string_view fingerprint);
@@ -133,6 +165,9 @@ public:
     [[nodiscard]] std::optional<ChartDataset> dataset(const DatasetVersionRef& version) const;
     [[nodiscard]] std::optional<ChartFeature> record(const DatasetVersionRef& version,
                                                      const ChartRecordKey& key) const;
+    // Zero-based normalized record order within this immutable source version.
+    [[nodiscard]] std::optional<ChartFeature> recordAtOrdinal(const DatasetVersionRef& version,
+                                                              std::size_t ordinal) const;
     [[nodiscard]] std::optional<std::vector<ResolvedFeatureLink>> resolveLinks(const DatasetVersionRef& version,
                                                                                const ChartRecordKey& key) const;
     // Intersect actual WGS 84 feature geometry after the R*Tree extent filter.
@@ -144,6 +179,14 @@ public:
     // projection. The radius is nautical miles and input is WGS 84 degrees.
     [[nodiscard]] std::vector<NearbyFeature> nearby(double lon, double lat, double radiusNm,
                                                     std::string_view type = {}, std::size_t limit = 50) const;
+
+    // Scan coverage records and candidates within a single read snapshot. A
+    // visitor returns false to leave its current candidate for the next page.
+    // Visitors must not reenter this FeatureStore connection.
+    [[nodiscard]] SpatialCandidateScan visitSpatialCandidates(FeatureQueryExtent extent,
+        std::string_view type, const std::optional<SpatialQueryCursor>& cursor, std::size_t candidateLimit,
+        const std::function<void(const IndexedFeature&)>& coverageVisitor,
+        const std::function<bool(const IndexedFeature&)>& visitor, std::stop_token stop = {}) const;
 
 private:
     void write(const DatasetVersionRef& version, const ChartDataset& dataset, bool managed, std::stop_token stop);

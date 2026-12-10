@@ -43,6 +43,8 @@ public:
                  const ElevationSampler& sampleElevation = {});
     [[nodiscard]] bool containsImage(const OverlayImage* image) const;
     [[nodiscard]] std::vector<OverlayHit> pick(Point logical, double tolerance) const;
+    void present();
+    [[nodiscard]] std::vector<OverlayHit> pickPresented(Point logical, double tolerance) const;
     [[nodiscard]] std::size_t vertexCapacity() const { return vertexCapacity_; }
     [[nodiscard]] std::span<const OverlayDraw> draws() const { return draws_; }
     [[nodiscard]] std::span<const Bounds> reservations() const { return reserved_; }
@@ -113,6 +115,10 @@ private:
     std::vector<std::shared_ptr<const Mesh>> drawnMeshes_;
     std::vector<std::shared_ptr<const ImageCharge>> drawnImages_;
     std::vector<OverlayDraw> draws_;
+    std::vector<std::shared_ptr<const Mesh>> presentedMeshes_;
+    std::vector<std::shared_ptr<const ImageCharge>> presentedImages_;
+    std::vector<OverlayDraw> presentedDraws_;
+    bool presentationPending_{};
     std::vector<Bounds> reserved_;
     std::vector<OverlayId> resourceLimited_;
     std::set<OverlayId> rejected_;

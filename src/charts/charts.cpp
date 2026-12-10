@@ -698,7 +698,7 @@ public:
         if ((dataset && dataset->metadata.standard == EncStandard::s101) || (!dataset && isS101Cell(path))) {
             throw std::runtime_error("S-101 charts require the IHO portrayal catalogue");
         }
-        return compileEnc(path, stop);
+        return compileEnc(path, stop, dataset, settingsFor(portrayal_, path));
     }
 
 #ifdef BBN_HAS_FEATURE_DATABASE

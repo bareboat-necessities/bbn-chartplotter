@@ -65,12 +65,23 @@ set(PORTRAYAL_SOURCES
 set(TERRAIN_SOURCES
     src/terrain/elevation_raster.cpp src/terrain/enc_features.cpp src/terrain/terrain.cpp)
 
+add_library(chart-scheduler STATIC src/scheduler/scheduler.cpp)
+target_include_directories(chart-scheduler PUBLIC src)
+target_link_libraries(chart-scheduler PUBLIC Threads::Threads)
+
+add_library(chart-geodesics STATIC src/core/geodesics.cpp)
+target_include_directories(chart-geodesics PUBLIC src)
+target_link_libraries(chart-geodesics PRIVATE PkgConfig::CHART_DATA)
+
+add_library(chart-feature-attributes STATIC src/enc/feature_attributes.cpp)
+target_include_directories(chart-feature-attributes PUBLIC src)
+
 add_library(chart-data STATIC
     ${PORTRAYAL_SOURCES}
     ${TERRAIN_SOURCES}
     src/core/navigation.cpp src/core/coordinates.cpp
     src/util/cache_file.cpp src/util/gdal_registration.cpp src/util/png_snapshot.cpp src/util/zstd_codec.cpp
-    src/scheduler/scheduler.cpp src/scheduler/worker_pool.cpp
+    src/scheduler/worker_pool.cpp
     src/downloader/downloads.cpp src/downloader/enc_archive.cpp src/downloader/enc_sources.cpp
     src/downloader/http_fetch.cpp
     src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp src/noaa/freshness.cpp
@@ -82,13 +93,13 @@ add_library(chart-data STATIC
     src/relief/relief_mesh.cpp src/relief/relief_profile.cpp src/relief/vdatum.cpp
     src/relief/vertical_datum.cpp)
 target_include_directories(chart-data PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(chart-data PRIVATE PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto SQLite::SQLite3
+target_link_libraries(chart-data PRIVATE chart-scheduler chart-geodesics chart-feature-attributes PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto SQLite::SQLite3
     Threads::Threads)
 
 if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
-    add_library(chart-feature-store STATIC src/charts/feature_store.cpp)
+    add_library(chart-feature-store STATIC src/charts/feature_store.cpp src/charts/navigation_queries.cpp)
     target_include_directories(chart-feature-store PUBLIC src)
-    target_link_libraries(chart-feature-store PRIVATE SQLite::SQLite3 PkgConfig::CHART_DATA)
+    target_link_libraries(chart-feature-store PRIVATE chart-scheduler chart-geodesics chart-feature-attributes Threads::Threads SQLite::SQLite3 PkgConfig::CHART_DATA)
     target_link_libraries(chart-data PRIVATE chart-feature-store)
     target_compile_definitions(chart-data PRIVATE BBN_HAS_FEATURE_DATABASE)
     add_executable(chart-query src/app/chart_query.cpp)
@@ -97,7 +108,7 @@ if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
 endif()
 
 # Bump the mesh generation when the stored format, projection or portrayal changes.
-set(CACHE_VERSION "feature-layers-2")
+set(CACHE_VERSION "feature-picking-3")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
 # Bump the relief mesh generation when relief sampling or meshing changes.
 set(RELIEF_MESH_VERSION "relief-mesh-4")
@@ -110,8 +121,12 @@ target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::
     PRIVATE PkgConfig::CHART_DATA)
 
 add_executable(chartplotter src/app/main.cpp src/app/background_loader.cpp src/app/noaa_view_loader.cpp
-    src/app/palette_loader.cpp)
+    src/app/palette_loader.cpp src/app/selection_inspector.cpp)
 target_link_libraries(chartplotter PRIVATE chart-renderer)
+if(TARGET chart-feature-store)
+    target_link_libraries(chartplotter PRIVATE chart-feature-store)
+    target_compile_definitions(chartplotter PRIVATE BBN_HAS_FEATURE_DATABASE)
+endif()
 
 # Vector PDF export of portrayed charts: paper layout, chart furniture and tables.
 add_library(chart-pdf-export STATIC
@@ -162,6 +177,11 @@ if(BUILD_TESTING)
         add_executable(feature-store-tests tests/feature_store_tests.cpp)
         target_link_libraries(feature-store-tests PRIVATE chart-data chart-feature-store PkgConfig::CHART_DATA SQLite::SQLite3)
         add_test(NAME feature-store-tests COMMAND feature-store-tests)
+        add_executable(navigation-query-tests tests/navigation_query_tests.cpp)
+        target_link_libraries(navigation-query-tests PRIVATE chart-feature-store PkgConfig::CHART_DATA)
+        add_test(NAME navigation-query-tests COMMAND navigation-query-tests)
+        set_tests_properties(navigation-query-tests PROPERTIES TIMEOUT 10)
+
     endif()
     add_executable(chart-tests tests/chart_tests.cpp)
     target_link_libraries(chart-tests PRIVATE chart-data)

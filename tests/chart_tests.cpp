@@ -309,7 +309,8 @@ void testCache(const fs::path& path) {
     const chart::Tile alternateSoundings{.origin = {100.0, 200.0}, .bounds = bounds, .order = 8,
         .vertices = {vertices.begin() + 3, vertices.end()}, .layer = chart::ChartLayer::soundings,
         .soundingUnit = chart::SoundingUnit::fathoms,
-        .layoutRanges = {{1, 0, 3, 4.5F, chart::LayoutKind::sounding, false}}};
+        .layoutRanges = {{1, 0, 3, 4.5F, chart::LayoutKind::sounding, false}},
+        .featureRanges = {{26, 0, 3, 4.5F}}};
     const chart::Chart source{
         "US5CACHE", bounds, 25000, 5,
         {{{100.0, 200.0}, bounds, 7, 12.0F, {vertices.begin(), vertices.end()},
@@ -360,6 +361,10 @@ void testCache(const fs::path& path) {
            layout.front().rank == 4.5F && layout.front().kind == chart::LayoutKind::sounding &&
            restored.rejected.date == 2 && restored.rejected.category == 3,
            "Cached layout or visibility diagnostics changed");
+    const auto& pickRanges = restored.tiles.back().featureRanges;
+    expect(pickRanges.size() == 1 && pickRanges.front().record == 26 &&
+           pickRanges.front().vertexCount == 3 && pickRanges.front().soundingDepth == 4.5F,
+           "Cached ENC pick records changed");
 
     auto invalid = source;
     auto& vertex = invalid.tiles.front().vertices.back();
@@ -394,6 +399,9 @@ void testCache(const fs::path& path) {
     invalid = source;
     invalid.tiles.back().layer = chart::ChartLayer::contours;
     expect(rejectsWrite(), "Accepted alternate sounding units on a contour tile");
+    invalid = source;
+    invalid.tiles.back().featureRanges.push_back({26, 0, 3, 9.0F});
+    expect(rejectsWrite(), "Accepted overlapping ENC pick ranges");
     expect(chart::readCache(path).tiles.front().vertices.back().u == vertices.back().u,
         "Failed cache writes replaced the previous mesh");
 

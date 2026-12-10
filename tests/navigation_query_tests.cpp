@@ -1,0 +1,308 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "charts/navigation_queries.hpp"
+
+#include <ogr_geometry.h>
+
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+
+using namespace chart;
+
+void require(bool condition, std::string_view reason) {
+    if (!condition) throw std::runtime_error(std::string(reason));
+}
+
+ChartFeature feature(std::string id, std::string type, std::string sourceType, const OGRGeometry& geometry) {
+    ChartFeature feature;
+    feature.sourceId = std::move(id);
+    feature.type = std::move(type);
+    feature.sourceType = std::move(sourceType);
+    feature.geometry.resize(geometry.WkbSize());
+    require(geometry.exportToWkb(wkbNDR, feature.geometry.data(), wkbVariantIso) == OGRERR_NONE,
+            "Cannot construct a test feature");
+    OGREnvelope bounds;
+    geometry.getEnvelope(&bounds);
+    feature.bounds = FeatureBounds{bounds.MinX, bounds.MinY, bounds.MaxX, bounds.MaxY};
+    // Analytical queries still include these features at any display scale.
+    feature.scaleMinimum = 1;
+    return feature;
+}
+
+OGRPolygon rectangle(double west, double south, double east, double north) {
+    OGRLinearRing ring;
+    ring.addPoint(west, south);
+    ring.addPoint(west, north);
+    ring.addPoint(east, north);
+    ring.addPoint(east, south);
+    ring.closeRings();
+    OGRPolygon polygon;
+    polygon.addRing(&ring);
+    return polygon;
+}
+
+ChartFeature coverage(std::string id, const OGRGeometry& geometry, std::int64_t category = 1) {
+    auto record = feature(std::move(id), "DataCoverage", "M_COVR", geometry);
+    record.sourceAttributes.push_back({"CATCOV", category});
+    return record;
+}
+
+ChartDataset coarseCell() {
+    ChartDataset cell;
+    cell.metadata.cell = "COARSE";
+    cell.metadata.edition = "3";
+    cell.metadata.update = "9";
+    cell.metadata.producer = "TEST";
+    cell.metadata.compilationScale = 40'000;
+    cell.metadata.depthDatum = "MLLW";
+    cell.metadata.elevationDatum = "MHW";
+    cell.metadata.depthUnits = "m";
+    cell.metadata.elevationUnits = "m";
+
+    auto shell = rectangle(179.9, -0.12, -179.9, 0.12);
+    const auto hole = rectangle(179.97, -0.01, -179.97, 0.01);
+    shell.addRing(hole.getExteriorRing());
+    cell.features.push_back(coverage("outer", shell));
+    cell.features.push_back(coverage("exclusion", rectangle(179.92, 0.065, 179.96, 0.085), 2));
+
+    auto depth = feature("depth", "DepthArea", "DEPARE", rectangle(179.9, 0.035, -179.9, 0.09));
+    depth.sourceAttributes = {{"DRVAL1", -1.2}, {"DRVAL2", 3.1}};
+    cell.features.push_back(std::move(depth));
+    const OGRPoint wreckPosition(179.97, 0.055);
+    auto wreck = feature("wreck", "Wreck", "WRECKS", wreckPosition);
+    wreck.sourceAttributes = {{"QUASOU", std::vector<std::int64_t>{7}}, {"VALSOU", 2.5}};
+    wreck.links.push_back({RecordKind::information, "Information", "missing", {}, "contains"});
+    cell.features.push_back(std::move(wreck));
+    auto prohibited = feature("restricted", "RestrictedArea", "RESARE", rectangle(179.91, 0.052, 179.96, 0.061));
+    prohibited.sourceAttributes = {{"RESTRN", std::vector<std::int64_t>{7}}};
+    cell.features.push_back(std::move(prohibited));
+    OGRLineString bridge;
+    bridge.addPoint(-179.97, 0.048);
+    bridge.addPoint(-179.97, 0.062);
+    auto overhead = feature("bridge", "Bridge", "BRIDGE", bridge);
+    overhead.sourceAttributes = {{"VERCLR", 21.4}};
+    cell.features.push_back(std::move(overhead));
+
+    const OGRPoint first(179.975, 0.056, 5.85);
+    const OGRPoint second(-179.975, 0.084, 18.2);
+    OGRMultiPoint sounding;
+    sounding.addGeometry(&first);
+    sounding.addGeometry(&second);
+    cell.features.push_back(feature("soundings", "Sounding", "SOUNDG", sounding));
+    return cell;
+}
+
+ChartDataset fineCell() {
+    auto cell = coarseCell();
+    cell.metadata.cell = "FINE";
+    cell.metadata.compilationScale = 5'000;
+    cell.features.clear();
+    cell.features.push_back(coverage("fine", rectangle(179.963, 0.015, -179.90, 0.11)));
+    cell.features.push_back(feature("rock", "UnderwaterAwashRock", "UWTROC", OGRPoint(179.98, 0.055)));
+    return cell;
+}
+
+const NavigationMatch& match(const NavigationQueryResult& result, std::string_view id) {
+    const auto item = std::ranges::find_if(result.matches, [&](const auto& item) { return item.feature.sourceId == id; });
+    require(item != result.matches.end(), "Expected matching feature was missing");
+    return *item;
+}
+
+void run(const std::filesystem::path& path) {
+    auto writer = std::make_shared<FeatureStore>(path);
+    writer->replace("coarse", "coarse.000", "c-3-9", coarseCell());
+    writer->replace("fine", "fine.000", "f-3-9", fineCell());
+    const auto store = std::make_shared<FeatureStore>(path, FeatureStore::Mode::readOnly);
+
+    NavigationQuery query;
+    query.points = {{179.999, 0.0}};
+    const auto hole = queryNavigation(*store, query);
+    require(hole.matches.empty() && hole.coverage == NavigationCoverageStatus::uncovered && !hole.coverageGaps.empty(),
+            "Chart coverage used the bounding box as geometry");
+
+    query.points = {{179.93, 0.075}};
+    require(queryNavigation(*store, query).coverage == NavigationCoverageStatus::uncovered,
+        "An explicit no-coverage area remained in the available coverage");
+
+    query.points = {{180, 0.057}};
+    const auto seam = queryNavigation(*store, query);
+    require(seam.coverage == NavigationCoverageStatus::covered && seam.coverageSources.size() == 2 &&
+        seam.coverageSources.front().metadata.cell == "FINE" && match(seam, "depth").dataset.version.fingerprint == "c-3-9",
+        "Dateline coverage missed the outer edges or dropped coarse observations");
+
+    query.kind = NavigationQueryKind::corridor;
+    query.points = {{179.93, 0.055}, {-179.89, 0.055}};
+    query.radiusMetres = 400;
+    query.shallowDepthMetres = 2.0;
+    const auto corridor = queryNavigationAsync(store, query).get();
+    require(corridor.coverage == NavigationCoverageStatus::partial && corridor.coverageSources.size() == 2,
+            "Route gap or overlapping coverage source was missed");
+    const auto& depth = match(corridor, "depth");
+    require(depth.chartedValues.front().value == -1.2 && depth.chartedValues.front().upperValue == 3.1 &&
+        depth.chartedValues.front().datum == "MLLW" &&
+        std::ranges::find(depth.roles, NavigationFeatureRole::shallowDepthArea) != depth.roles.end() &&
+        std::ranges::find(depth.roles, NavigationFeatureRole::dryingArea) != depth.roles.end(),
+        "Charted depth-area bounds or evidence tags changed");
+    const auto& wreck = match(corridor, "wreck");
+    require(wreck.chartedValues.front().kind == ChartedValueKind::clearanceAtUnknownLeastDepth &&
+        wreck.links.front().resolution == LinkResolution::missing,
+        "A coarse-cell hazard or its uncertainty was lost beneath finer chart coverage");
+    require(match(corridor, "rock").chartedValues.front().kind == ChartedValueKind::unknownDepth &&
+        corridor.depth == NavigationDepthStatus::incomplete, "Missing danger depth was not reported");
+    require(std::ranges::find(match(corridor, "restricted").roles, NavigationFeatureRole::prohibitedArea) !=
+        match(corridor, "restricted").roles.end(), "Charted anchoring, entry or activity prohibition was missed");
+    const auto& bridge = match(corridor, "bridge");
+    require(bridge.chartedValues.front().datum == "MHW" && bridge.chartedValues.front().value == 21.4,
+            "Charted vertical clearance inherited sounding datum");
+    const auto& soundings = match(corridor, "soundings").chartedValues;
+    require(soundings.size() == 1 && soundings.front().value == 5.85 &&
+        soundings.front().position == GeoPoint{179.975, 0.056}, "Individual sounding Z or geometry filter was lost");
+
+    query = {};
+    query.kind = NavigationQueryKind::nearest;
+    query.points = {{-179.971, 0.055}};
+    query.radiusMetres = 300;
+    query.featureClass = "BRIDGE";
+    const auto nearest = queryNavigation(*store, query);
+    const auto& line = match(nearest, "bridge");
+    require(line.nearestPoint && line.distanceMetres &&
+        std::abs(line.nearestPoint->longitude - -179.97) < 1e-7 && std::abs(*line.distanceMetres - 111.319) < 0.1,
+        "Nearest point used a record centroid or bounding box");
+
+    query = {};
+    query.kind = NavigationQueryKind::polygon;
+    query.points = {{179.91, 0.02}, {-179.91, 0.02}, {-179.91, 0.1}, {179.91, 0.1}};
+    query.holes = {{{179.965, 0.05}, {179.985, 0.05}, {179.985, 0.06}, {179.965, 0.06}}};
+    query.featureClass = "WRECKS";
+    require(queryNavigation(*store, query).matches.empty(), "A polygon query included objects inside its hole");
+
+    query = {};
+    query.kind = NavigationQueryKind::polyline;
+    query.points = {{179.96, 0.055}, {-179.95, 0.055}};
+    query.limit = 1;
+    const auto page = queryNavigation(*store, query);
+    require(page.matches.size() == 1 && page.next && !page.complete(), "A truncated result offered no continuation");
+    query.cursor = page.next;
+    const auto next = queryNavigation(*store, query);
+    require(next.matches.size() == 1 && next.matches.front().feature.sourceId != page.matches.front().feature.sourceId,
+            "Continuation returned the same feature");
+    writer->replace("coarse", "coarse.000", "c-3-10", coarseCell());
+    const auto stale = queryNavigation(*store, query);
+    require(stale.matches.empty() && std::ranges::find(stale.issues, NavigationQueryIssue::catalogueChanged) != stale.issues.end(),
+        "Pagination silently crossed a publication");
+
+    query.cursor.reset();
+    query.candidateLimit = 1;
+    const auto bounded = queryNavigation(*store, query);
+    require(bounded.next && std::ranges::find(bounded.issues, NavigationQueryIssue::candidateLimit) != bounded.issues.end() &&
+        std::ranges::find(bounded.issues, NavigationQueryIssue::coverageCandidateLimit) != bounded.issues.end(),
+        "Feature paging and incomplete coverage must be distinguishable");
+
+    ChartDataset world;
+    OGRLineString pathAcrossWorld;
+    pathAcrossWorld.addPoint(0, 0);
+    pathAcrossWorld.addPoint(100, 0);
+    pathAcrossWorld.addPoint(-160, 0);
+    world.features.push_back(feature("long-line", "NavigationLine", "NAVLNE", pathAcrossWorld));
+    writer->replace("world", "world.000", "w-1-0", world);
+    NavigationQuery spanning;
+    spanning.kind = NavigationQueryKind::polyline;
+    spanning.featureClass = "NAVLNE";
+    spanning.points = {{-90, -1}, {0, 0}};
+    require(match(queryNavigation(*store, spanning), "long-line").feature.source == "world",
+            "Exact intersection lost the overlapping copy of an unwrapped line");
+    std::ranges::reverse(spanning.points);
+    require(match(queryNavigation(*store, spanning), "long-line").feature.source == "world",
+            "Changing query direction changed the relevant world copy");
+
+    ChartDataset ranked;
+    ranked.metadata.depthDatum = "MLLW";
+    ranked.metadata.depthUnits = "m";
+    const GeoPoint centre{1, 1};
+    const auto danger = [&](std::string id, double distance) {
+        const auto location = geodesicDirect(centre, 0, distance);
+        return feature(std::move(id), "UnderwaterAwashRock", "UWTROC", OGRPoint(location.longitude, location.latitude));
+    };
+    ranked.features.push_back(danger("twenty-metres", 20));
+    auto farther = danger("forty-metres", 40);
+    for (unsigned i = 0; i < 512; ++i) {
+        farther.sourceAttributes.push_back({"extra-" + std::to_string(i), std::int64_t{i}});
+    }
+    ranked.features.push_back(std::move(farther));
+    ranked.features.push_back(danger("five-metres", 5));
+
+    // This lies between two GEOS buffer vertices near the true radius.
+    const auto edge = geodesicDirect(centre, 1.875, 59.995);
+    auto sounding = feature("near-radius-sounding", "Sounding", "SOUNDG", OGRPoint(edge.longitude, edge.latitude, 5.6));
+    sounding.attributes.push_back({"sourceVerticalCrs", std::string{"LAT"}});
+    ranked.features.push_back(std::move(sounding));
+    writer->replace("ranked", "ranked.000", "r-1-0", ranked);
+
+    NavigationQuery rankedSearch;
+    rankedSearch.kind = NavigationQueryKind::nearest;
+    rankedSearch.points = {centre};
+    rankedSearch.radiusMetres = 60;
+    rankedSearch.limit = 1;
+    rankedSearch.featureClass = "UWTROC";
+    rankedSearch.resources = std::make_shared<ResourceManager>(ResourceBudgets{
+        .cpuBytes = 192 * 1024, .temporaryBytes = 96 * 1024});
+    const auto rankedResults = queryNavigation(*store, rankedSearch);
+    require(match(rankedResults, "five-metres").distanceMetres.has_value() &&
+        std::ranges::find(rankedResults.issues, NavigationQueryIssue::resourcePressure) == rankedResults.issues.end(),
+        "A farther candidate exhausted the heap budget before the closest one was examined");
+
+    rankedSearch.featureClass = "SOUNDG";
+    const auto edgeResults = queryNavigation(*store, rankedSearch);
+    const auto& observation = match(edgeResults, "near-radius-sounding").chartedValues.front();
+    require(observation.kind == ChartedValueKind::sounding && observation.value == 5.6 &&
+        observation.datum == "LAT" && !observation.datumIsDatasetDefault,
+        "The true radius or per-sounding datum was replaced by a query approximation");
+
+    std::stop_source source;
+    source.request_stop();
+    const auto cancelled = queryNavigation(*store, query, source.get_token());
+    require(cancelled.matches.empty() && cancelled.issues == std::vector{NavigationQueryIssue::cancelled},
+            "A cancelled query returned a complete result");
+
+    std::stop_source queuedStop;
+    std::vector<std::future<NavigationQueryResult>> pending;
+    const auto lockScan = store->visitSpatialCandidates({-180, -90, 180, 90}, {}, {}, 1, [](const auto&) {},
+        [&](const auto&) {
+            NavigationQuery request;
+            request.points = {{179.9, 0.05}};
+            for (unsigned i = 0; i < 25; ++i) {
+                pending.push_back(queryNavigationAsync(store, request, queuedStop.get_token()));
+            }
+            return false;
+        });
+    require(lockScan.next.has_value() && pending.size() == 25, "The saturation fixture must hold the query connection");
+    queuedStop.request_stop();
+    std::size_t rejected{};
+    for (auto& task : pending) {
+        const auto result = task.get();
+        rejected += std::ranges::find(result.issues, NavigationQueryIssue::queryQueueUnavailable) != result.issues.end();
+    }
+    require(rejected > 0, "Query saturation spawned more workers or accepted an unbounded queue");
+}
+
+} // namespace
+
+int main() {
+    auto directory = (std::filesystem::temp_directory_path() / "navigation-queries-XXXXXX").string();
+    if (!mkdtemp(directory.data())) return 1;
+    int code = 0;
+    try {
+        run(std::filesystem::path(directory) / "features.sqlite");
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        code = 1;
+    }
+    std::filesystem::remove_all(directory);
+    return code;
+}

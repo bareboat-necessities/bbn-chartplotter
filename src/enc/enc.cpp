@@ -3,6 +3,7 @@
 */
 
 #include "enc/enc.hpp"
+#include "enc/feature_model.hpp"
 #include "enc/enc_text.hpp"
 #include "util/gdal_registration.hpp"
 
@@ -64,7 +65,7 @@ std::optional<double> number(const OGRFeature& feature, const char* field) {
     return std::isfinite(value) ? std::optional{value} : std::nullopt;
 }
 
-Color depthColor(const OGRFeature& feature) {
+Color depthColor(const OGRFeature& feature, double safetyContour) {
     auto depth = number(feature, "DRVAL1");
     if (!depth) {
         return covered;
@@ -75,6 +76,7 @@ Color depthColor(const OGRFeature& feature) {
     if (*depth < shallowContour) {
         return color(130, 189, 255);
     }
+    if (*depth < safetyContour) return color(145, 198, 250);
     return deep;
 }
 
@@ -106,15 +108,17 @@ bool renderedLayer(std::string_view name) {
     return !name.starts_with("M_") && name != "DSID" && name != "SOUNDG" && !name.starts_with('$');
 }
 
-Style styleFor(std::string_view name, const OGRFeature& feature) {
+Style styleFor(std::string_view name, const OGRFeature& feature, double safetyContour) {
     if (name == "DEPARE") {
-        return {Pass::depths, depthColor(feature)};
+        return {Pass::depths, depthColor(feature, safetyContour)};
     }
     if (name == "DRGARE") {
-        return {Pass::dredged, depthColor(feature), depthContour, 1.0F, Mark::none, false, LinePattern::dashed};
+        return {Pass::dredged, depthColor(feature, safetyContour), depthContour, 1.0F, Mark::none, false,
+                LinePattern::dashed};
     }
     if (name == "DEPCNT") {
         const auto depth = number(feature, "VALDCO");
+        if (depth == safetyContour) return {Pass::contours, 0, ink, 2.2F};
         const bool shallow = depth == shallowContour;
         return {Pass::contours, 0, shallow ? shore : depthContour, shallow ? 1.15F : 0.85F};
     }
@@ -278,15 +282,17 @@ constexpr std::array<double, 7> defaultScales{20'000, 3'000'000, 700'000, 180'00
 
 class MeshBuilder {
 public:
-    MeshBuilder(Chart chart, Point reference, std::stop_token stop)
-        : chart_(std::move(chart)), stop_(std::move(stop)), longitude_(reference.x),
+    MeshBuilder(Chart chart, Point reference, std::stop_token stop, double safetyDepth, double safetyContour)
+        : chart_(std::move(chart)), stop_(std::move(stop)), safetyDepth_(safetyDepth),
+          safetyContour_(safetyContour), longitude_(reference.x),
           projectedPixel_(metresPerDisplayPixel / std::cos(std::clamp(reference.y, -maximumLatitude, maximumLatitude) *
                                           (std::numbers::pi / 180.0))),
           nativePixel_(projectedPixel_ *
               (chart_.compilationScale ? chart_.compilationScale : defaultScales[chart_.usageBand])),
           tileSize_(std::clamp(512 * nativePixel_, 1024.0, 128'000.0)) {}
 
-    void read(std::string_view name, const OGRFeature& feature) {
+    void read(std::string_view name, const OGRFeature& feature, std::uint32_t sourceRecord) {
+        selectFeature(sourceRecord);
         const auto* geometry = feature.GetGeometryRef();
         if (!geometry || geometry->IsEmpty()) {
             return;
@@ -295,7 +301,7 @@ public:
             gatherCoverage(*geometry, number(feature, "CATCOV").value_or(1));
             return;
         }
-        const Style style = name == "SOUNDG" ? Style{} : styleFor(name, feature);
+        const Style style = name == "SOUNDG" ? Style{} : styleFor(name, feature, safetyContour_);
         if (name == "SOUNDG" || style.fill || style.edge || style.mark != Mark::none) {
             readGeometry(*geometry, name, feature, style);
         }
@@ -306,6 +312,7 @@ public:
 
     Chart finish() {
         checkStop(stop_);
+        selectFeature(0);
         if (coverage_) {
             if (excluded_) {
                 auto difference = shape(GEOSDifference_r(geos_.handle, coverage_.get(), excluded_.get()));
@@ -318,6 +325,7 @@ public:
         }
         drawSoundings();
         drawLabels();
+        selectFeature(0);
         chart_.tiles.reserve(tiles_.size());
         for (auto& [key, tile] : tiles_) {
             checkStop(stop_);
@@ -341,6 +349,7 @@ private:
         double cutoff{};
         std::optional<Point> offset;
         bool geographic{};
+        std::uint32_t sourceRecord{};
     };
 
     struct DepthObstacle {
@@ -424,7 +433,8 @@ private:
                     return;
                 }
             }
-            labels_.push_back({*point, std::move(*label), cutoff, std::nullopt, reliefGeographicClass(name)});
+            labels_.push_back({*point, std::move(*label), cutoff, std::nullopt, reliefGeographicClass(name),
+                sourceRecord_});
         }
     }
 
@@ -525,6 +535,7 @@ private:
                 if (!candidate.offset) {
                     continue;
                 }
+                selectFeature(candidate.sourceRecord);
                 const auto pass = candidate.label.kind == EncLabelKind::feature ? Pass::labels : Pass::signalLabels;
                 auto& tile = tileFor(pass, static_cast<float>(scale), candidate.point, ChartLayer::symbols);
                 const auto first = static_cast<std::uint32_t>(tile.vertices.size());
@@ -557,6 +568,7 @@ private:
         bool uncertain;
         bool swept;
         float visibleCutoff{};
+        std::uint32_t sourceRecord{};
     };
 
     std::optional<Point> project(double longitude, double latitude) const {
@@ -586,7 +598,8 @@ private:
     }
 
     float geometryLimit(std::string_view name, const OGRFeature& feature, const Style& style) const {
-        if (number(feature, "GRUP") == 1 || (name == "DEPCNT" && number(feature, "VALDCO") == shallowContour)) {
+        const auto contour = name == "DEPCNT" ? number(feature, "VALDCO") : std::nullopt;
+        if (number(feature, "GRUP") == 1 || contour == safetyContour_ || contour == shallowContour) {
             return 0;
         }
         if (style.details) return limit(feature, 2);
@@ -607,7 +620,23 @@ private:
             tile.layer = layer;
             tile.soundingUnit = unit;
         }
+        if (sourceRecord_ && sourceTile_ != &tile) {
+            finishFeatureRange();
+            sourceTile_ = &tile;
+            firstSourceVertex_ = static_cast<std::uint32_t>(tile.vertices.size());
+        }
         return tile;
+    }
+
+    void finishFeatureRange() {
+        if (sourceTile_) sourceTile_->markFeature(sourceRecord_, firstSourceVertex_, sourceDepth_);
+        sourceTile_ = nullptr;
+    }
+
+    void selectFeature(std::uint32_t sourceRecord, float sourceDepth = 0) {
+        finishFeatureRange();
+        sourceRecord_ = sourceRecord;
+        sourceDepth_ = sourceDepth;
     }
 
     static void append(Tile& tile, Point world, Point offset, Color color) {
@@ -1044,9 +1073,9 @@ private:
         return width;
     }
 
-    static void drawSounding(Tile& tile, const Sounding& sounding) {
+    void drawSounding(Tile& tile, const Sounding& sounding) const {
         constexpr double baseline = -4.5;
-        const auto color = sounding.depth && *sounding.depth > 30 ? shore : ink;
+        const auto color = sounding.depth && *sounding.depth > safetyDepth_ ? shore : ink;
         double width{};
         if (sounding.depth) {
             width = depthText(tile, sounding.point, displaySoundingDepth(*sounding.depth, tile.soundingUnit),
@@ -1126,7 +1155,8 @@ private:
             depth.reset();
         }
         const bool swept = hasCode(feature, "TECSOU", 4) || hasCode(feature, "TECSOU", 6);
-        soundings_.push_back({projected, depth, scaleLimit(feature), uncertain, swept});
+        soundings_.push_back({projected, depth, scaleLimit(feature), uncertain, swept,
+            0, sourceRecord_});
     }
 
     void drawSoundings() {
@@ -1248,6 +1278,8 @@ private:
                 checkStop(stop_);
                 auto& sounding = soundings_[index];
                 sounding.visibleCutoff = cutoffs[index];
+                selectFeature(sounding.sourceRecord, sounding.depth
+                    ? static_cast<float>(*sounding.depth) : std::numeric_limits<float>::quiet_NaN());
                 for (const auto unit : {SoundingUnit::metres, SoundingUnit::feet, SoundingUnit::fathoms}) {
                     auto& tile = tileFor(Pass::soundings, sounding.visibleCutoff, sounding.point,
                                          ChartLayer::soundings, unit);
@@ -1880,6 +1912,8 @@ private:
     std::vector<DepthObstacle> depthObstacles_;
     std::stop_token stop_;
     GeosContext geos_;
+    const double safetyDepth_;
+    const double safetyContour_;
     const double longitude_;
     const double projectedPixel_;
     const double nativePixel_;
@@ -1887,18 +1921,23 @@ private:
     Shape coverage_{nullptr, GeosDeleter{geos_.handle}};
     Shape excluded_{nullptr, GeosDeleter{geos_.handle}};
     std::map<TileKey, Tile> tiles_;
+    Tile* sourceTile_{};
+    std::uint32_t sourceRecord_{};
+    std::uint32_t firstSourceVertex_{};
+    float sourceDepth_{};
     std::vector<Sounding> soundings_;
     std::size_t failedPolygons_{};
 };
 
 } // namespace
 
-Chart compileEnc(const std::filesystem::path& baseCell, std::stop_token stop) {
+Chart compileEnc(const std::filesystem::path& baseCell, std::stop_token stop, const ChartDataset* ingested,
+                 const PortrayalSettings& settings) {
     checkStop(stop);
     registerGdalDrivers();
     const char* const drivers[] = {"S57", nullptr};
     const char* const options[] = {
-        "UPDATES=APPLY", "SPLIT_MULTIPOINT=ON", "ADD_SOUNDG_DEPTH=ON", "RECODE_BY_DSSI=ON", nullptr,
+        "UPDATES=APPLY", "SPLIT_MULTIPOINT=ON", "ADD_SOUNDG_DEPTH=ON", "RECODE_BY_DSSI=ON", "LNAM_REFS=ON", nullptr,
     };
     std::unique_ptr<GDALDataset, decltype(&GDALClose)> dataset(
         static_cast<GDALDataset*>(GDALOpenEx(baseCell.c_str(), GDAL_OF_VECTOR | GDAL_OF_VERBOSE_ERROR,
@@ -1919,7 +1958,35 @@ Chart compileEnc(const std::filesystem::path& baseCell, std::stop_token stop) {
             }
         }
     }
-    MeshBuilder builder(std::move(chart), referenceCoordinates(*dataset, stop), stop);
+    auto safetyContour = std::numeric_limits<double>::infinity();
+    if (auto* contours = dataset->GetLayerByName("DEPCNT")) {
+        contours->ResetReading();
+        for (Feature entry(contours->GetNextFeature(), OGRFeature::DestroyFeature); entry;
+             entry.reset(contours->GetNextFeature())) {
+            checkStop(stop);
+            if (const auto value = number(*entry, "VALDCO"); value && *value >= settings.safety_contour) {
+                safetyContour = std::min(safetyContour, *value);
+                if (safetyContour == settings.safety_contour) break;
+            }
+        }
+    }
+    if (!std::isfinite(safetyContour)) safetyContour = settings.safety_contour;
+    MeshBuilder builder(std::move(chart), referenceCoordinates(*dataset, stop), stop, settings.safety_depth,
+                        safetyContour);
+    std::map<std::pair<std::string_view, std::string_view>, std::uint32_t> sourceRecords;
+    if (ingested) {
+        if (ingested->features.size() > std::numeric_limits<std::uint32_t>::max()) {
+            throw std::runtime_error("ENC dataset has too many records for portrayal");
+        }
+        for (std::size_t i = 0; i < ingested->features.size(); ++i) {
+            const auto& entry = ingested->features[i];
+            if (entry.kind != RecordKind::feature) continue;
+            const auto [record, added] = sourceRecords.try_emplace(
+                std::pair{std::string_view(entry.sourceType), std::string_view(entry.sourceId)},
+                static_cast<std::uint32_t>(i + 1));
+            if (!added) record->second = 0;
+        }
+    }
     for (int index = 0; index < dataset->GetLayerCount(); ++index) {
         auto* layer = dataset->GetLayer(index);
         if (!layer) {
@@ -1933,7 +2000,12 @@ Chart compileEnc(const std::filesystem::path& baseCell, std::stop_token stop) {
         for (Feature feature(layer->GetNextFeature(), OGRFeature::DestroyFeature); feature;
              feature.reset(layer->GetNextFeature())) {
             checkStop(stop);
-            builder.read(name, *feature);
+            const std::string_view longName = feature->GetFieldAsString("LNAM");
+            const std::string localName = longName.empty() ? std::string(name) + ':' +
+                (feature->IsFieldSetAndNotNull(feature->GetFieldIndex("RCID"))
+                    ? feature->GetFieldAsString("RCID") : std::to_string(feature->GetFID())) : std::string{};
+            const auto record = sourceRecords.find({name, longName.empty() ? std::string_view(localName) : longName});
+            builder.read(name, *feature, record == sourceRecords.end() ? 0 : record->second);
         }
     }
     return builder.finish();

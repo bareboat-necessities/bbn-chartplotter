@@ -37,6 +37,10 @@ To install the plotter and `chart-pdf` locally, run `cmake --install build --pre
 | Control | Action |
 | --- | --- |
 | One-finger drag or left mouse drag | Pan |
+| Tap or left click | Inspect the visible object at the pointer and highlight its geographic geometry |
+| Repeated tap/click or `Tab` | Cycle the objects selected at that point |
+| Hold a finger still or Shift + click | Inspect the terrain surface at a point |
+| `T` | Switch between chart-plane and terrain-surface picking |
 | Two-finger pinch | Zoom around the center of the gesture |
 | Mouse wheel | Zoom around the pointer |
 | Right mouse drag or three-finger drag | Move horizontally to rotate and vertically to tilt. Drag up to increase tilt. |
@@ -50,6 +54,8 @@ To install the plotter and `chart-pdf` locally, run `cmake --install build --pre
 | `F9` | Report visibility decisions and inspect hidden annotations near the pointer |
 | `F11` | Toggle fullscreen |
 | `Esc` | Exit |
+
+Object inspection prints the selected ENC record, source edition and update, attributes, and associated records to the terminal. Soundings select the individual plotted observation. `--pick-tolerance` sets the tolerance in logical pixels. Terrain picking reports the supplemental elevation and its datum where relief is present. For analysis independent of the chart view, use `chart-query`.
 
 ## Choose charts and prepare the cache
 
@@ -114,6 +120,19 @@ chart-query boston.sqlite nearby -71.04 42.35 10 AnchorageArea
 ```
 
 Text queries accept an optional feature class. Nearby searches take longitude, latitude, and radius in nautical miles, with an optional S-101 feature class or S-57 acronym. The C++ feature store also supports geographic extent filters and retrieval of the normalized and source attributes and geometry of a specific object. SQLite support can be disabled with `-DBBN_FEATURE_DATABASE=OFF`.
+
+```sh
+chart-query boston.sqlite point -71.04 42.35
+chart-query boston.sqlite nearest -71.04 42.35 1 --type WRECKS
+chart-query boston.sqlite polyline -71.05,42.35 -71.02,42.36
+chart-query boston.sqlite polygon -71.06,42.34 -71.02,42.34 -71.02,42.37 -71.06,42.37
+chart-query boston.sqlite corridor 0.1 -71.05,42.35 -71.02,42.36 --shallow-metres 4 --all-pages
+```
+
+A corridor width is the nautical-mile distance on each side of the route. The C++ `queryNavigation` and `queryNavigationAsync` APIs return exact-predicate matches, charted depth and clearance evidence, and structured coverage and completeness. The query uses a local azimuthal-equidistant projection for each bounded route section. Routes use geodesic samples, and buffered boundaries are approximated at the query's spatial resolution. Polygon holes are supported by the C++ API. Nearest searches rank within a supplied radius and report the closest geometry point.
+
+Coverage reports the finest applicable source first, while retaining potentially relevant observations from all intersecting active sources. Each observation keeps its source record and available datum and units. Limits can leave coverage or hazard results incomplete. Use feature pagination to continue a bounded scan. A dataset activation invalidates older page cursors. A route result describes available chart evidence, and an empty match list gives no assurance of navigability.
+
 
 `FeatureStore::dataset(source, member)` reconstructs the full normalized cell from SQLite, including feature, information, and spatial records, typed attributes and source attributes, WKB with sounding depths, associations and roles, conversion provenance, and dataset metadata. Pass a chart's stored source key and, for exchange-set ZIPs, its member key. These keys are available in the C++ search results. SQLite clients can also join the `dataset_link` table to `dataset_record` by dataset and record ordinal to inspect associations.
 

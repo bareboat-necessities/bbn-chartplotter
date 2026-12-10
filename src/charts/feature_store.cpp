@@ -15,9 +15,11 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <charconv>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <mutex>
@@ -25,9 +27,11 @@
 #include <span>
 #include <stdexcept>
 #include <system_error>
+#include <thread>
 #include <tuple>
 #include <type_traits>
 #include <unordered_set>
+#include <utility>
 
 namespace chart {
 namespace {
@@ -106,6 +110,11 @@ public:
     [[nodiscard]] std::string text(int index) const {
         const auto* result = reinterpret_cast<const char*>(sqlite3_column_text(statement_, index));
         return result ? std::string(result, sqlite3_column_bytes(statement_, index)) : std::string{};
+    }
+    [[nodiscard]] std::span<const std::uint8_t> bytes(int index) const {
+        const auto* result = static_cast<const std::uint8_t*>(sqlite3_column_blob(statement_, index));
+        return result ? std::span(result, static_cast<std::size_t>(sqlite3_column_bytes(statement_, index)))
+                      : std::span<const std::uint8_t>{};
     }
     [[nodiscard]] std::vector<std::uint8_t> blob(int index) const {
         const auto* result = static_cast<const std::uint8_t*>(sqlite3_column_blob(statement_, index));
@@ -237,7 +246,7 @@ void setDatasetView(sqlite3* db, bool attached) {
             SELECT 1 FROM generation_inventory.head h JOIN generation_inventory.revision r ON h.active = r.id
             WHERE h.collection = 'installed' AND r.source = d.source AND r.member = d.member
               AND r.fingerprint = d.fingerprint
-        ) OR (d.managed = 0 AND NOT EXISTS (
+        ) OR (d.managed <> 1 AND NOT EXISTS (
             SELECT 1 FROM generation_inventory.head h JOIN generation_inventory.revision r ON h.active = r.id
             WHERE h.collection = 'installed' AND r.source = d.source AND r.member = d.member
         ))
@@ -249,19 +258,40 @@ void setDatasetView(sqlite3* db, bool attached) {
 // snapshot can always see its rows.
 class ActiveRead {
 public:
-    ActiveRead(sqlite3* db, bool attached, bool snapshot = false) : db_(attached || snapshot ? db : nullptr) {
-        if (!db_) return;
+    ActiveRead(sqlite3* db, bool attached, std::stop_token stop = {}) : db_(db) {
+        if (stop.stop_requested()) {
+            db_ = nullptr;
+            return;
+        }
         if (!attached) {
             execute(db_, "BEGIN");
+            try {
+                const Statement data(db_, "SELECT id FROM main.dataset LIMIT 1");
+                static_cast<void>(data.row());
+            } catch (...) {
+                close();
+                throw;
+            }
             return;
         }
         const auto lock = std::string(sqlite3_db_filename(db_, "generation_inventory")) + ".read.lock";
         const auto lease = ::open(lock.c_str(), O_RDONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
         if (lease < 0) throw std::system_error(errno, std::generic_category(), "Open inventory snapshot lock");
         try {
-            while (::flock(lease, LOCK_SH) != 0) {
-                if (errno == EINTR) continue;
-                throw std::system_error(errno, std::generic_category(), "Lock inventory snapshot");
+            const int mode = LOCK_SH | (stop.stop_possible() ? LOCK_NB : 0);
+            while (::flock(lease, mode) != 0) {
+                const int failure = errno;
+                if (stop.stop_requested()) {
+                    ::close(lease);
+                    db_ = nullptr;
+                    return;
+                }
+                if (failure == EINTR) continue;
+                if (stop.stop_possible() && failure == EWOULDBLOCK) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    continue;
+                }
+                throw std::system_error(failure, std::generic_category(), "Lock inventory snapshot");
             }
             execute(db_, "BEGIN");
             const Statement head(db_, "SELECT active FROM generation_inventory.head LIMIT 1");
@@ -270,12 +300,18 @@ public:
             static_cast<void>(data.row());
         } catch (...) {
             ::close(lease);
-            sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
+            close();
             throw;
         }
         ::close(lease);
     }
-    ~ActiveRead() { if (db_) sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr); }
+    ActiveRead(ActiveRead&& other) noexcept : db_(std::exchange(other.db_, nullptr)) {}
+    ActiveRead& operator=(ActiveRead&&) = delete;
+    ~ActiveRead() { close(); }
+
+    void close() noexcept {
+        if (auto* db = std::exchange(db_, nullptr)) sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+    }
 
 private:
     sqlite3* db_;
@@ -560,7 +596,10 @@ std::string matching(const FeatureSearch& query, std::string_view additionalJoin
     if (query.extent) {
         result += " AND e.north >= ?1 AND e.south <= ?2";
         result += query.extent->west <= query.extent->east
-            ? " AND e.east >= ?3 AND e.west <= ?4" : " AND (e.east >= ?3 OR e.west <= ?4)";
+            ? (wrappedGeometry ? " AND ((e.east >= ?3 AND e.west <= ?4) OR e.east - e.west > 180)"
+                               : " AND e.east >= ?3 AND e.west <= ?4")
+            : (wrappedGeometry ? " AND (e.east >= ?3 OR e.west <= ?4 OR e.east - e.west > 180)"
+                               : " AND (e.east >= ?3 OR e.west <= ?4)");
     }
     if (!query.type.empty()) result += " AND (f.type = ?5 OR f.source_type = ?5)";
     if (!query.text.empty()) result += " AND feature_text MATCH ?6";
@@ -596,11 +635,12 @@ void checkStop(std::stop_token stop) {
 }
 
 bool completeGeneration(sqlite3* db, std::string_view source, std::string_view member,
-                        std::string_view fingerprint) {
-    const Statement existing(db, R"sql(
+                        std::string_view fingerprint, bool managedOnly = false) {
+    const auto query = std::string(R"sql(
         SELECT 1 FROM dataset d JOIN dataset_model m ON m.dataset_id = d.id
         WHERE d.source = ?1 AND d.member = ?2 AND d.fingerprint = ?3
-    )sql");
+    )sql") + (managedOnly ? " AND d.managed <> 0" : "");
+    const Statement existing(db, query);
     existing.bind(1, source);
     existing.bind(2, member);
     existing.bind(3, fingerprint);
@@ -856,6 +896,10 @@ private:
 } // namespace
 
 struct FeatureStore::Impl {
+    const std::uint64_t connectionId = [] {
+        static std::atomic<std::uint64_t> next{};
+        return ++next;
+    }();
     std::shared_ptr<ResourceManager> resources;
     ResourceReservation pageCache, inventoryCache;
     std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database{nullptr, sqlite3_close};
@@ -910,6 +954,25 @@ struct FeatureStore::Impl {
         attached = true;
     }
 
+    // Keep the feature snapshot that established that there was no binding.
+    // Otherwise a writer could bind and stage rows between this check and
+    // the lookup through the standalone view.
+    ActiveRead beginVisibleRead(std::stop_token stop = {}) {
+        auto* db = database.get();
+        ActiveRead read(db, attached, stop);
+        if (attached || stop.stop_requested()) return read;
+        if (version < 3) version = readSchemaVersion(db);
+        if (version < 3) return read;
+        {
+            const Statement path(db, "SELECT path FROM generation_inventory_path");
+            if (!path.row()) return read;
+            inventoryPath = path.text(0);
+        }
+        read.close();
+        attachInventory();
+        return ActiveRead(db, true, stop);
+    }
+
     // Called with mutex held. A read-only v1 connection can outlive migration
     // and should see new models after the writing connection commits.
     bool supportsModel() const {
@@ -929,6 +992,12 @@ FeatureStore::~FeatureStore() = default;
 bool FeatureStore::contains(std::string_view source, std::string_view member, std::string_view fingerprint) const {
     const std::lock_guard lock(impl_->mutex);
     return impl_->supportsModel() && completeGeneration(impl_->database.get(), source, member, fingerprint);
+}
+
+bool FeatureStore::containsManaged(const DatasetVersionRef& version) const {
+    const std::lock_guard lock(impl_->mutex);
+    return impl_->version >= 3 &&
+        completeGeneration(impl_->database.get(), version.source, version.member, version.fingerprint, true);
 }
 
 void FeatureStore::replace(std::string_view source, std::string_view member, std::string_view fingerprint,
@@ -975,6 +1044,18 @@ void FeatureStore::write(const DatasetVersionRef& version, const ChartDataset& d
     auto* db = impl_->database.get();
     Transaction transaction(db, false);
     if (completeGeneration(db, source, member, fingerprint)) {
+        if (managed) {
+            // Adopt exact legacy rows without hiding previously visible data
+            // while the first inventory head is being prepared.
+            const Statement adopt(db, "UPDATE dataset SET managed=2 WHERE managed=0 AND "
+                                      "source=?1 AND member=?2 AND fingerprint=?3");
+            adopt.bind(1, source);
+            adopt.bind(2, member);
+            adopt.bind(3, fingerprint);
+            adopt.run();
+            checkStop(stop);
+            transaction.commit();
+        }
         return;
     }
     if (!managed) {
@@ -1136,7 +1217,7 @@ void FeatureStore::collectRetired(std::string_view fingerprint) {
     )sql");
     keep.bind(1, fingerprint);
     if (keep.row()) return;
-    const std::string selected = "SELECT id FROM dataset WHERE managed=1 AND fingerprint=?1";
+    const std::string selected = "SELECT id FROM dataset WHERE managed<>0 AND fingerprint=?1";
     const std::string records = "SELECT id FROM feature WHERE dataset_id IN (" + selected + ')';
     for (const auto& sql : {"DELETE FROM feature_extent WHERE id IN (" + records + ')',
                            "DELETE FROM feature_text WHERE rowid IN (" + records + ')',
@@ -1151,7 +1232,7 @@ void FeatureStore::collectRetired(std::string_view fingerprint) {
 std::vector<FeatureSearchResult> FeatureStore::search(const FeatureSearch& query) const {
     if (query.extent && !validExtent(*query.extent)) throw std::invalid_argument("Invalid feature search extent");
     const std::lock_guard lock(impl_->mutex);
-    const ActiveRead active(impl_->database.get(), impl_->attached);
+    const auto active = impl_->beginVisibleRead();
     const auto order = query.text.empty() ? " ORDER BY d.cell, f.source_id, f.id" :
                                           " ORDER BY rank, d.cell, f.source_id, f.id";
     const Statement rows(impl_->database.get(), "SELECT " + std::string(summaries) + matching(query) + order + " LIMIT ?7");
@@ -1165,7 +1246,7 @@ std::vector<FeatureSearchResult> FeatureStore::search(const FeatureSearch& query
 std::optional<StoredFeature> FeatureStore::feature(std::string_view source, std::string_view member,
                                                    std::string_view sourceId) const {
     const std::lock_guard lock(impl_->mutex);
-    const ActiveRead active(impl_->database.get(), impl_->attached);
+    const auto active = impl_->beginVisibleRead();
     const Statement row(impl_->database.get(), "SELECT " + std::string(summaries) +
         ", f.attributes, f.source_attributes, f.geometry, f.scale_minimum, f.scale_maximum" + std::string(features) +
         " JOIN visible_dataset v ON v.id=d.id WHERE d.source = ?1 AND d.member = ?2 AND f.source_id = ?3");
@@ -1179,13 +1260,13 @@ std::optional<StoredFeature> FeatureStore::feature(std::string_view source, std:
 std::optional<ChartDataset> FeatureStore::dataset(std::string_view source, std::string_view member) const {
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
-    const ActiveRead active(db, impl_->attached);
+    const auto active = impl_->beginVisibleRead();
     return loadDataset(db, DatasetSnapshot(db, impl_->supportsModel(), source, member));
 }
 
 std::optional<StoredDatasetMetadata> FeatureStore::metadata(std::string_view source, std::string_view member) const {
     const std::lock_guard lock(impl_->mutex);
-    const ActiveRead active(impl_->database.get(), impl_->attached);
+    const auto active = impl_->beginVisibleRead();
     const DatasetSnapshot snapshot(impl_->database.get(), impl_->supportsModel(), source, member);
     if (!snapshot.available()) return std::nullopt;
     return snapshot.summary();
@@ -1215,6 +1296,15 @@ std::optional<ChartFeature> FeatureStore::record(const DatasetVersionRef& versio
     const auto found = lookup.locate(key.kind, key.sourceId, key.sourceType);
     if (found.resolution != LinkResolution::resolved) return std::nullopt;
     return lookup.record(found.ordinal);
+}
+
+std::optional<ChartFeature> FeatureStore::recordAtOrdinal(const DatasetVersionRef& version, std::size_t ordinal) const {
+    const std::lock_guard lock(impl_->mutex);
+    const auto db = impl_->database.get();
+    const DatasetSnapshot snapshot(db, impl_->supportsModel(), version.source, version.member, version.fingerprint);
+    const auto count = snapshot.recordCount();
+    if (!count || ordinal >= *count) return std::nullopt;
+    return RecordLookup(db, snapshot.id()).record(static_cast<sqlite3_int64>(ordinal));
 }
 
 std::optional<std::vector<ResolvedFeatureLink>> FeatureStore::resolveLinks(const DatasetVersionRef& version,
@@ -1311,7 +1401,7 @@ std::vector<NearbyFeature> FeatureStore::nearby(double lon, double lat, double r
     if (!transform) throw std::runtime_error("Cannot create nearby feature projection");
 
     const std::lock_guard lock(impl_->mutex);
-    const ActiveRead active(impl_->database.get(), impl_->attached);
+    const auto active = impl_->beginVisibleRead();
     const auto radiusMetres = radiusNm * metresPerNm;
     const FeatureSearch query{{}, std::string(type), searchExtent(lon, lat, radiusMetres)};
     const Statement rows(impl_->database.get(), "SELECT " + std::string(summaries) + ", f.geometry" + matching(query));
@@ -1339,6 +1429,126 @@ std::vector<NearbyFeature> FeatureStore::nearby(double lon, double lat, double r
     }
     std::sort_heap(nearby.begin(), nearby.end(), less);
     return nearby;
+}
+
+SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent extent, std::string_view type,
+    const std::optional<SpatialQueryCursor>& cursor, std::size_t candidateLimit,
+    const std::function<void(const IndexedFeature&)>& coverageVisitor,
+    const std::function<bool(const IndexedFeature&)>& visitor, std::stop_token stop) const {
+    if (!validExtent(extent)) throw std::invalid_argument("Invalid navigation query extent");
+    if (candidateLimit == 0) throw std::invalid_argument("A spatial candidate limit must be positive");
+    if (stop.stop_requested()) return {.next = {}, .cancelled = true};
+    const std::lock_guard lock(impl_->mutex);
+    auto* db = impl_->database.get();
+
+    struct EndRead {
+        sqlite3* db;
+        ~EndRead() {
+            sqlite3_progress_handler(db, 0, nullptr, nullptr);
+        }
+    } endRead{db};
+    sqlite3_progress_handler(db, 512, [](void* data) -> int {
+        return static_cast<const std::stop_token*>(data)->stop_requested();
+    }, &stop);
+    SpatialCandidateScan result;
+    try {
+        const auto version = [&] {
+            return SpatialQueryCursor{impl_->connectionId, scalar(db, "PRAGMA main.data_version"),
+                impl_->attached ? scalar(db, "PRAGMA generation_inventory.data_version") : 0,
+                sqlite3_total_changes64(db)};
+        };
+        const auto sameCatalogue = [](const SpatialQueryCursor& a, const SpatialQueryCursor& b) {
+            return a.connection == b.connection && a.databaseRevision == b.databaseRevision &&
+                a.inventoryRevision == b.inventoryRevision && a.writes == b.writes;
+        };
+        // Compare revisions bracketing the acquisition of both snapshots. A
+        // commit between BEGIN's first reads and data_version must not stamp
+        // the old inventory rows with a cursor for the new inventory.
+        auto before = version();
+        std::optional<ActiveRead> read;
+        auto state = before;
+        for (int attempt = 0; ; ++attempt) {
+            read.emplace(impl_->beginVisibleRead(stop));
+            if (stop.stop_requested()) return {.next = {}, .cancelled = true};
+            state = version();
+            if (sameCatalogue(before, state)) break;
+            if (cursor || attempt == 1) return {.next = {}, .catalogueChanged = true};
+            read.reset();
+            before = version();
+        }
+        if (cursor) {
+            if (!sameCatalogue(*cursor, state)) return {.next = {}, .catalogueChanged = true};
+            state.after = cursor->after;
+        }
+
+        const bool supportsModel = impl_->supportsModel();
+        const auto scan = [&](std::string_view selectedType, std::int64_t after, bool coverageOnly, const auto& consume) {
+            const FeatureSearch query{{}, std::string(selectedType), extent};
+            const auto classes = coverageOnly
+                ? " AND (f.source_type = 'M_COVR' OR f.type = 'DataCoverage')" : "";
+            const Statement rows(db, "SELECT " + std::string(summaries) +
+                ", f.id, f.geometry" + matching(query, {}, true, true) +
+                " AND f.id > ?7" + classes + " ORDER BY f.id");
+            bindQuery(rows, query);
+            rows.bind(7, static_cast<sqlite3_int64>(after));
+            std::size_t count{};
+            while (rows.row()) {
+                if (stop.stop_requested()) {
+                    result.cancelled = true;
+                    return;
+                }
+                if (count == candidateLimit) {
+                    if (coverageOnly) result.coverageCandidateLimit = true;
+                    else {
+                        result.candidateLimit = true;
+                        result.next = state;
+                    }
+                    return;
+                }
+                ++count;
+                IndexedFeature candidate{summary(rows), rows.bytes(13), {}};
+                candidate.details = [&] {
+                    const auto& summary = candidate.summary;
+                    const DatasetSnapshot snapshot(db, supportsModel, summary.source, summary.member, summary.fingerprint);
+                    if (!snapshot.available()) invalidModel();
+                    IndexedFeatureDetails details{snapshot.summary(), {}, {}};
+                    if (!snapshot.recordCount()) {
+                        details.record.sourceId = summary.sourceId;
+                        details.record.type = summary.type;
+                        details.record.sourceType = summary.sourceType;
+                        details.record.geometry.assign(candidate.geometry.begin(), candidate.geometry.end());
+                        return details;
+                    }
+                    const RecordLookup lookup(db, snapshot.id());
+                    const auto loc = lookup.locate(RecordKind::feature, summary.sourceId, summary.sourceType);
+                    if (loc.resolution != LinkResolution::resolved) invalidModel();
+                    details.record = lookup.record(loc.ordinal);
+                    for (const auto& link : details.record.links) {
+                        const auto target = lookup.locate(link.kind, link.targetId, link.targetLayer);
+                        details.links.push_back({link, target.resolution, target.resolution == LinkResolution::resolved
+                            ? std::optional{ChartRecordKey{link.kind, link.targetId, target.sourceType}} : std::nullopt});
+                    }
+                    return details;
+                };
+                if (!consume(candidate)) {
+                    result.next = state;
+                    return;
+                }
+                if (!coverageOnly) state.after = rows.integer(12);
+            }
+        };
+        scan({}, 0, true, [&](const IndexedFeature& candidate) {
+            coverageVisitor(candidate);
+            return true;
+        });
+        if (!result.cancelled) scan(type, state.after, false, visitor);
+    } catch (const std::runtime_error&) {
+        if (!stop.stop_requested()) throw;
+        result.cancelled = true;
+    }
+    if (stop.stop_requested()) result.cancelled = true;
+    if (result.cancelled) result.next.reset();
+    return result;
 }
 
 } // namespace chart

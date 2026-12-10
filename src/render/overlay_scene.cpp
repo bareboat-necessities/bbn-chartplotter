@@ -605,8 +605,8 @@ void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, Vi
     const auto& geometry = *entry.geometry;
     const auto anchor = geometry.bounds.valid() ? geometry.bounds.center() : view.center;
     const auto shift = nearestWorldCopy(anchor, view.center.x).x - anchor.x;
-    // The previous frame may still own its GPU buffer, while the previous CPU
-    // meshes were already released when the new layout began.
+    // The previous presentation may still own this mesh for picking.
+    // Build a replacement for the next presentation.
     entry.mesh.reset();
     auto mesh = std::make_shared<Mesh>();
     if (resources_) {
@@ -680,6 +680,7 @@ void OverlayScene::project(const ChartCoordinates& coordinates, View view, Point
                            std::span<const Bounds> occupied, std::uint64_t terrainRevision,
                            const ElevationSampler& sampleElevation) {
     draws_.clear();
+    presentationPending_ = true;
     drawnMeshes_.clear();
     drawnImages_.clear();
     reserved_.clear();
@@ -787,10 +788,11 @@ void OverlayScene::project(const ChartCoordinates& coordinates, View view, Point
     terrainRevision_ = terrainRevision;
 }
 
-std::vector<OverlayHit> OverlayScene::pick(Point point, double tolerance) const {
+namespace {
+std::vector<OverlayHit> pickOverlayDraws(std::span<const OverlayDraw> draws, Point point, double tolerance) {
     if (!finite(point) || !(tolerance >= 0 && std::isfinite(tolerance))) return {};
     std::vector<OverlayHit> hits;
-    for (auto it = draws_.rbegin(); it != draws_.rend(); ++it) {
+    for (auto it = draws.rbegin(); it != draws.rend(); ++it) {
         const auto& draw = *it;
         if (!draw.pickable || !close(draw.bounds, point, tolerance)) continue;
         const Point local{point.x - draw.translation.x, point.y - draw.translation.y};
@@ -802,6 +804,24 @@ std::vector<OverlayHit> OverlayScene::pick(Point point, double tolerance) const 
         if (distance <= tolerance) hits.push_back({draw.id, distance});
     }
     return hits;
+}
+
+} // namespace
+
+std::vector<OverlayHit> OverlayScene::pick(Point point, double tolerance) const {
+    return pickOverlayDraws(draws_, point, tolerance);
+}
+
+void OverlayScene::present() {
+    if (!presentationPending_) return;
+    presentedMeshes_ = drawnMeshes_;
+    presentedImages_ = drawnImages_;
+    presentedDraws_ = draws_;
+    presentationPending_ = false;
+}
+
+std::vector<OverlayHit> OverlayScene::pickPresented(Point point, double tolerance) const {
+    return pickOverlayDraws(presentedDraws_, point, tolerance);
 }
 
 } // namespace chart
