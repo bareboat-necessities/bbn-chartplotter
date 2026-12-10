@@ -11,6 +11,7 @@
 #include "enc/enc.hpp"
 #include "enc/feature_model.hpp"
 #include "enc/feature_model_codec.hpp"
+#include "enc/feature_model_gdal.hpp"
 #include "enc/s57_slices.hpp"
 #include "portrayal/enc.hpp"
 #include "portrayal/portrayal.hpp"
@@ -88,6 +89,70 @@ void addPoint(OGRLayer& layer, double x, double north, NumericFields fields,
               const char* quality = nullptr) {
     const OGRPoint point(x, north);
     addFeature(layer, &point, fields, quality);
+}
+
+void testInlandProfile(const std::filesystem::path& workspace) {
+    auto* driver = GetGDALDriverManager()->GetDriverByName("Memory");
+    require(driver != nullptr, "GDAL Memory driver unavailable");
+    const Dataset fixture(driver->Create("", 0, 0, 0, GDT_Unknown, nullptr), &GDALClose);
+    require(fixture != nullptr, "Cannot create inland ENC fixture");
+    OGRSpatialReference srs;
+    srs.SetWellKnownGeogCS("WGS84");
+    auto& header = createLayer(*fixture, srs, "DSID", wkbNone,
+        {{"DSID_PRSP", OFTInteger}, {"DSID_PRED", OFTString}, {"DSID_INTU", OFTInteger}, {"DSPM_CSCL", OFTInteger}});
+    Feature metadata(OGRFeature::CreateFeature(header.GetLayerDefn()), &OGRFeature::DestroyFeature);
+    metadata->SetField("DSID_PRSP", 10);
+    metadata->SetField("DSID_PRED", "2.4");
+    metadata->SetField("DSID_INTU", 7);
+    metadata->SetField("DSPM_CSCL", 45'000);
+    require(header.CreateFeature(metadata.get()) == OGRERR_NONE, "Cannot create inland product header");
+    auto& bridge = createLayer(*fixture, srs, "bridge", wkbLineString,
+        {{"OBJL", OFTInteger}, {"PRIM", OFTInteger}, {"verdat", OFTInteger}, {"VERCLR", OFTReal}});
+    OGRLineString span;
+    span.addPoint(-80, 40);
+    span.addPoint(-80, 40.01);
+    addFeature(bridge, &span, {{"OBJL", 17011}, {"PRIM", 2}, {"verdat", 31}, {"VERCLR", 12}});
+    auto& lock = createLayer(*fixture, srs, "lokbsn", wkbPoint,
+        {{"OBJL", OFTInteger}, {"PRIM", OFTInteger}, {"horclw", OFTReal}});
+    addPoint(lock, -80, 40, {{"OBJL", 17016}, {"PRIM", 1}, {"horclw", 10.5}});
+    auto& unknown = createLayer(*fixture, srs, "Generic", wkbPoint, {{"OBJL", OFTInteger}, {"PRIM", OFTInteger}});
+    addPoint(unknown, -80.1, 40, {{"OBJL", 17067}, {"PRIM", 1}});
+    addPoint(unknown, -80.2, 40, {{"OBJL", 17199}, {"PRIM", 1}});
+
+    const auto dataset = chart::readChartDataset(*fixture, "INLAND.000", chart::EncStandard::s57, {});
+    require(chart::inlandEncProfileVersion(dataset.metadata) == "2.4" && dataset.metadata.usageBand == 7 &&
+                dataset.metadata.compilationScale == 45'000,
+            "Identify Inland ENC by its DSID profile and preserve inland usage and scale");
+    require(dataset.features.size() == 4, "Inland features were dropped");
+    const auto& spanRecord = dataset.features[0];
+    require(spanRecord.type == "Bridge" && spanRecord.sourceType == "bridge" &&
+                chart::portrayalAcronym(spanRecord, dataset.metadata.standard) == "BRIDGE" &&
+                chart::featureAttribute(spanRecord.sourceAttributes, "verdat") &&
+                chart::featureAttribute(spanRecord.attributes, "verticalDatum") &&
+                chart::featureAttribute(spanRecord.attributes, "verticalClearanceFixed.verticalClearanceValue"),
+            "Bridge geometry fallback must preserve its inland type, datum, and clearance");
+    require(dataset.features[1].type == "LockBasin" &&
+                chart::featureAttribute(dataset.features[1].attributes, "horizontalClearanceWidth"),
+            "Identify lock geometry and preserve horizontal clearance width");
+    require(dataset.features[2].type == "WaterwayGauge" && dataset.features[2].sourceType == "Generic" &&
+                dataset.features[3].type == "InlandEncObject:17199" &&
+                chart::portrayalAcronym(dataset.features[2], dataset.metadata.standard).empty() &&
+                chart::portrayalAcronym(dataset.features[3], dataset.metadata.standard).empty() &&
+                !dataset.features[3].geometry.empty() && chart::featureAttribute(dataset.features[3].sourceAttributes, "OBJL"),
+            "Identify known Generic objects and preserve unsupported types by their original codes");
+
+    chart::EncCellLayout layout;
+    chart::EncSceneConsumer consumer;
+    unsigned emittedBand{};
+    consumer.begin = [&](auto, double metresPerMm, unsigned band) {
+        require(metresPerMm == 45, "Use the Inland ENC compilation scale for geometry");
+        emittedBand = band;
+    };
+    consumer.point = [](chart::EncPoint) {};
+    consumer.sounding = [](chart::Sounding) {};
+    (void)chart::read_enc_streamed("INLAND.000", &layout, nullptr, {}, chart::chartRecords(dataset), workspace, consumer);
+    require(emittedBand == 5 && layout.usage_band == 5 && dataset.metadata.usageBand == 7,
+            "Stream a valid mesh display band while leaving the Inland ENC's own usage in the semantic model");
 }
 
 void writeS57Feature(GDALDataset& dataset, const char* name, const OGRGeometry* geometry,
@@ -1039,6 +1104,10 @@ int main(int argc, char** argv) {
         }
         testEmptyS57ReuseRecord();
         testS57SliceUpdates();
+        {
+            const ScratchDirectory scratch("inland-portrayal");
+            testInlandProfile(scratch.path);
+        }
         testGeometryScale();
         testColdPreparation(6);
         auto* driver = GetGDALDriverManager()->GetDriverByName("Memory");

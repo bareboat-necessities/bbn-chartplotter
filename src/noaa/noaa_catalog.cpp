@@ -65,13 +65,11 @@ bool withdrawn(std::string_view status) {
     return status == "obsolete" || status == "withdrawn" || status == "cancelled" || status == "canceled";
 }
 
-unsigned bandForScale(double scale) {
-    constexpr std::array bandScales{2'000'000.0, 700'000.0, 200'000.0, 65'000.0, 15'000.0};
-    return 1U + static_cast<unsigned>(std::ranges::count_if(bandScales, [&](double limit) { return scale <= limit; }));
-}
-
 unsigned localBand(const ChartInventoryCell& cell) {
-    return cell.usageBand >= 1 && cell.usageBand <= 6 ? cell.usageBand : bandForScale(cell.compilationScale);
+    if (cell.provider != ChartProvider::local) {
+        return cell.compilationScale ? chartBandForScale(cell.compilationScale) : 6;
+    }
+    return cell.usageBand >= 1 && cell.usageBand <= 6 ? cell.usageBand : chartBandForScale(cell.compilationScale);
 }
 
 class TemporaryCatalog {
@@ -647,9 +645,16 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
     for (const auto& cell : local) {
         const auto id = cell.id();
         const auto it = installedById.find(id);
-        const auto* prepared = it != installedById.end() && it->second->quality == CoverageQuality::cellPolygon &&
-            it->second->cell.fingerprint == cell.fingerprint ? it->second : nullptr;
-        add(id, localBand(cell), true, prepared ? prepared->cell.coverage : cell.coverage,
+        const auto* active = it == installedById.end() ? nullptr : it->second;
+        const bool localCell = cell.provider == ChartProvider::local;
+        const bool hasManifest = active && !active->generationManifest.empty() &&
+            fs::is_regular_file(downloadDir.parent_path() / active->generationManifest);
+        const bool sameVersion = localCell ? active && active->cell.fingerprint == cell.fingerprint
+            : active && (cell.edition.empty() || (active->cell.edition == cell.edition && active->cell.update == cell.update));
+        const auto* prepared = active && active->quality == CoverageQuality::cellPolygon &&
+            (sameVersion || (offline && hasManifest)) ? active : nullptr;
+        add(id, localBand(prepared ? prepared->cell : cell), localCell || !offline || hasManifest ||
+            fs::is_regular_file(cell.source), prepared ? prepared->cell.coverage : cell.coverage,
             prepared ? prepared->polygons : noPolygons);
     }
     return selectCoverage({bounds, viewport.maxUsageBand, minimumGapArea(viewport, bounds)}, ordered, stop);
@@ -789,7 +794,7 @@ NoaaViewport noaaViewport(View view, Point logicalSize) {
     // each NOAA usage band, using ground distance and the ENC display pixel size.
     const double scale = view.metersPerPixel / (std::cosh(view.center.y / radius) * metresPerDisplayPixel);
     const auto margin = chartSymbolMarginPixels + 0.25 * std::min(logicalSize.x, logicalSize.y);
-    return {area, bandForScale(scale), std::pair{longitude(view.center.x), latitude(view.center.y)}, view,
+    return {area, chartBandForScale(scale), std::pair{longitude(view.center.x), latitude(view.center.y)}, view,
             ChartPageRequest{viewportBounds(view, logicalSize, chartSymbolMarginPixels),
                              viewportBounds(view, logicalSize, margin)}};
 }

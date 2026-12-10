@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      provider_smoke:
+        description: Check live USACE and ELWIS downloads and offline reopen
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -104,6 +109,25 @@ jobs:
           test -x /usr/bin/chartplotter
           test -x /usr/bin/chart-pdf
           test -x /usr/bin/chart-query
+
+      - name: Check live inland chart providers and offline reopen
+        if: github.event_name == 'workflow_dispatch' && inputs.provider_smoke && matrix.architecture == 'amd64'
+        run: |
+          set -o pipefail
+          work_dir=$(mktemp -d)
+          trap 'rm -rf -- "$work_dir"' EXIT
+          plotter=/usr/bin/chartplotter
+          "$plotter" --prepare-catalogue --cache-dir "$work_dir/cache"
+          for probe in "usace -79.965,40.455,-79.928,40.483" "elwis 7.60,50.30,7.67,50.33"; do
+            read -r provider bounds <<< "$probe"
+            "$plotter" --chart-provider "$provider" --area="$bounds" --prepare-only \
+              --cache-dir "$work_dir/cache" --profile
+            HTTPS_PROXY=http://127.0.0.1:1 https_proxy=http://127.0.0.1:1 ALL_PROXY=http://127.0.0.1:1 \
+              xvfb-run -a "$plotter" --chart-provider "$provider" --area="$bounds" --offline --no-relief \
+                --cache-dir "$work_dir/cache" --size 800x480 --frames 2 --profile \
+                --snapshot "$work_dir/$provider.png"
+            test -s "$work_dir/$provider.png"
+          done
 
       - name: Prepare NOAA charts and present through Vulkan
         if: github.event_name != 'pull_request'

@@ -2,6 +2,32 @@
 
 BBN Chartplotter is a C++20 Vulkan chartplotter for NOAA S-57 Electronic Navigational Charts. It downloads selected cells, preprocesses their geometry into a disk cache, and lets you pan, zoom, rotate, and tilt the chart. It targets Debian 13 Trixie on PCs and 64-bit Raspberry Pi 4 and 5 desktops.
 
+## Additional official Inland ENCs
+
+NOAA marine ENC remains the default. Select USACE or ELWIS with
+`--chart-provider`. Repeat the option to enable several providers. Use the
+same option on later launches to use those providers' cached charts.
+
+```sh
+chartplotter --chart-provider usace --area=-79.965,40.455,-79.928,40.483
+chartplotter --chart-provider elwis --area=7.60,50.30,7.67,50.33
+chartplotter --chart-provider usace --offline --area=-79.965,40.455,-79.928,40.483
+chartplotter --chart-provider usace --refresh --area=-79.965,40.455,-79.928,40.483
+chartplotter --list-chart-providers
+```
+
+The loader selects cells from coverage metadata, downloads packages as the view
+needs them, and prepares and caches cells with the same pipeline as NOAA.
+`--prefetch-nm` defaults to 200. ELWIS delivers a waterway package shared by
+its cells, so package size can exceed the data for the visible cell. Use
+`--catalogue-max-age` and `--cell-max-age` in hours to request periodic checks
+as charts are encountered.
+
+Inland portrayal and inspection cover a subset of the Inland ENC 2.4 profile.
+Navigation queries mark Inland coverage incomplete while feature recognition,
+presentation rules, and reference-level transformations remain incomplete.
+See [provider access and limitations](docs/chart-provider-access.md).
+
 ## Install on Debian 13 Trixie
 
 Download the `.deb` for `amd64` or `arm64` from the [latest GitHub release](https://github.com/bareboat-necessities/bbn-chartplotter/releases/latest). Use `dpkg --print-architecture` to check which package matches your system. Install the downloaded file with `apt`, then run `chartplotter`. The package also installs the `chart-pdf` vector PDF generator.

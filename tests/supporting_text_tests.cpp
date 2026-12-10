@@ -4,6 +4,7 @@
 
 #include "charts/charts.hpp"
 #include "charts/supporting_text.hpp"
+#include "downloader/enc_archive.hpp"
 #include "enc/feature_model_gdal.hpp"
 
 #include <archive.h>
@@ -12,6 +13,7 @@
 #include <ogrsf_frmts.h>
 
 #include <algorithm>
+#include <clocale>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -64,6 +66,64 @@ void zip(const fs::path& path, Entries entries) {
     require(archive_write_close(writer.get()) == ARCHIVE_OK, "Cannot finish ZIP fixture");
 }
 
+void archiveManifest() {
+    const Scratch scratch;
+    const auto package = scratch.path / "waterway.zip";
+    zip(package, {{"IENC/UPPER.000", "UPPER"}, {"IENC/LOWER.000", "LOWER"},
+                  {"IENC/UPPER.001", "UPDATE"}, {"IENC/details/note.TXT", "NOTE"}});
+    const chart::ResourceManager resources;
+    {
+        const auto manifest = chart::readChartArchiveManifest(package, {}, 1024, &resources);
+        require(manifest.files.size() == 4 && manifest.expandedBytes == 20 &&
+                manifest.files.front().path == "IENC/LOWER.000",
+                "Multi-cell manifest lost a base, update or support document");
+        require(manifest.reservation.bytes() == resources.snapshot().temporaryBytes && manifest.reservation.bytes(),
+                "Retained archive metadata is not reserved");
+        const auto stage = scratch.path / "staging";
+        chart::extractChartArchiveFiles(package, manifest, stage, {"IENC/UPPER.000", "IENC/UPPER.001"}, {}, &resources);
+        require(fs::file_size(stage / "IENC/UPPER.000") == 5 && fs::file_size(stage / "IENC/UPPER.001") == 6 &&
+                !fs::exists(stage / "IENC/LOWER.000") && !fs::exists(stage / "IENC/details"),
+                "Selective extraction did not retain exactly the requested members");
+    }
+    require(resources.snapshot().cpuBytes == 0, "Archive memory charge was not released");
+    const auto rejected = [](auto&& read) {
+        try { read(); }
+        catch (const std::runtime_error&) { return true; }
+        return false;
+    };
+    require(rejected([&] { static_cast<void>(chart::readChartArchiveManifest(package, {}, 19)); }),
+            "Archive expansion limit was ignored");
+    std::stop_source stop;
+    stop.request_stop();
+    require(rejected([&] { static_cast<void>(chart::readChartArchiveManifest(package, stop.get_token())); }),
+            "Pre-canceled archive scan ran");
+    const auto appendedFooter = scratch.path / "footer.zip";
+    require(std::setlocale(LC_CTYPE, "C.UTF-8") != nullptr, "UTF-8 test locale unavailable");
+    zip(appendedFooter, {{"Küstenkanal/ENC_ROOT/CELL.000", "BASE"}, {"Küstenkanal/ENC_ROOT/NOTE.TXT", "NOTE"}});
+    std::setlocale(LC_CTYPE, "C");
+    {
+        std::ofstream output(appendedFooter, std::ios::binary | std::ios::app);
+        output << "<html>" << std::string(55 * 1024, ' ') << "</html>";
+        require(static_cast<bool>(output), "Cannot append the archive fixture footer");
+    }
+    const auto withFooter = chart::readChartArchiveManifest(appendedFooter);
+    require(withFooter.files.size() == 2 && withFooter.expandedBytes == 8 &&
+            withFooter.files[0].path == "Küstenkanal/ENC_ROOT/CELL.000",
+            "Server footer or non-ASCII names hid valid archive members");
+    const auto duplicate = scratch.path / "duplicate.zip";
+    zip(duplicate, {{"IENC/CELL.000", "first"}, {"IENC/./CELL.000", "second"}});
+    require(rejected([&] { chart::validateNoaaCellArchive(duplicate, "CELL", {}); }),
+            "NOAA validation admitted duplicate normalized members");
+    const auto traversal = scratch.path / "bad-path.zip";
+    zip(traversal, {{"IENC/CELL.000", "valid"}, {"IENC/../outside.TXT", "unsafe"}});
+    require(rejected([&] { static_cast<void>(chart::readChartArchiveManifest(traversal)); }),
+            "Archive manifest admitted parent traversal");
+    const auto fileAsDirectory = scratch.path / "file-as-directory.zip";
+    zip(fileAsDirectory, {{"IENC/CELL.000", "valid"}, {"IENC/CELL.000/NOTE.TXT", "invalid"}});
+    require(rejected([&] { static_cast<void>(chart::readChartArchiveManifest(fileAsDirectory)); }),
+            "Archive manifest admitted a file as a directory");
+}
+
 chart::ChartFeature feature(std::string reference, std::string national = {}) {
     chart::ChartFeature result;
     result.sourceId = "note";
@@ -93,6 +153,8 @@ void archiveText() {
         {"ENC_ROOT/CELL/CELL.000", "dummy"},
         {"ENC_ROOT/CELL/NOTE.TXT", "NOAA ENC\xae\r\nCaution: submerged rocks.\rDo not enter.\n"},
         {"ENC_ROOT/CELL/NATIONAL.TXT", "\xef\xbb\xbfR\xc3\xa9serve\r\n"},
+        {"ENC_ROOT/CELL/details/Harbor.TXT", "Use the west lock."},
+        {"ENC_ROOT/CELL/details/chart.PNG", "dummy binary"},
         {"ENC_ROOT/OTHER/NOTE.TXT", "Wrong dataset"},
         {"ENC_ROOT/README.TXT", "Wrong exchange-set document"},
     });
@@ -113,6 +175,14 @@ void archiveText() {
                 result.reservation.bytes() < 64 * 1024, "Retained text was not charged or temporary charge not released");
     }
     require(resources->snapshot().cpuBytes == 0, "Text memory charge was not released");
+    auto linked = feature("details/harbor.txt");
+    linked.sourceAttributes.push_back({"PICREP", "details/chart.PNG"});
+    const auto documents = chart::readSupportingText(generation, metadata(), linked);
+    require(documents.documents.size() == 2 && documents.documents[0].text == "Use the west lock." &&
+            documents.documents[0].member == "ENC_ROOT/CELL/details/Harbor.TXT" &&
+            documents.documents[1].status == SupportingTextStatus::unsupportedFormat &&
+            documents.documents[1].member == "ENC_ROOT/CELL/details/chart.PNG",
+            "Nested reference did not resolve as a generation-scoped document");
     const auto duplicate = chart::readSupportingText(generation, metadata(), feature("NOTE.TXT", "note.txt"));
     require(duplicate.documents.size() == 2 && !duplicate.documents[0].text.empty() &&
             duplicate.documents[0].text == duplicate.documents[1].text,
@@ -201,9 +271,11 @@ void looseFingerprints() {
     write(base, "base");
     write(scratch.path / "CELL.001", "update");
     write(note, "original note");
-    write(scratch.path / "ignored.png", "not text");
+    write(scratch.path / "photo.png", "supporting image");
+    write(scratch.path / "ignored.bin", "not a support file");
     const auto inputs = chart::encSourceFiles({base, {}});
-    require(inputs.size() == 3 && std::ranges::find(inputs, note) != inputs.end(),
+    require(inputs.size() == 4 && std::ranges::find(inputs, note) != inputs.end() &&
+            std::ranges::find(inputs, scratch.path / "photo.png") != inputs.end(),
             "Loose cell inputs omitted a supporting TXT with a different basename");
     const auto original = chart::encSourcesFingerprint(inputs, {});
     write(note, "new note");
@@ -259,6 +331,7 @@ void noaaSmoke(const fs::path& path) {
 
 int main(int argc, char** argv) {
     try {
+        archiveManifest();
         archiveText();
         invalidAndMissing();
         encodingAndLimits();

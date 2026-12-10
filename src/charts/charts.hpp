@@ -5,6 +5,7 @@
 #pragma once
 
 #include "core/chart.hpp"
+#include "downloader/chart_provider.hpp"
 #include "enc/native_portrayal_options.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "noaa/freshness.hpp"
@@ -35,6 +36,10 @@ struct ChartMeshRequest {
 struct ChartSources {
     std::filesystem::path cacheDirectory;
     std::vector<std::string> noaaCells;
+    bool enableNoaa{true};
+    std::vector<ChartProvider> providers;
+    std::shared_ptr<const ProviderCatalogue> providerCatalogue;
+    std::vector<std::string> remoteCells;
     std::vector<std::filesystem::path> localInputs;
     std::vector<const ChartInventoryCell*> localCells; // Immutable viewport-selected sources.
     bool refresh{};
@@ -101,6 +106,10 @@ private:
 };
 
 // Keep the compiler and atlas for successive loads with the same cache and portrayal settings.
+// Opens each configured provider independently, retaining cached catalogues when refresh fails.
+std::shared_ptr<const ProviderCatalogue> loadProviderCatalogues(const ChartSources& sources, std::stop_token stop);
+std::filesystem::path remoteChartArchive(const ChartSources& sources, const std::string& id);
+
 class ChartLoader {
 public:
     explicit ChartLoader(WorkerPool& pool);
@@ -111,11 +120,11 @@ public:
                 const std::function<void(LoadProgress)>& onProgress, std::stop_token stop,
                 CellCancellation* cancellation = nullptr);
     // Decode a few predicted NOAA cells at background preparation priority.
-    void prefetchNoaa(const ChartSources& sources, const std::vector<std::string>& cells,
+    void prefetchRemote(const ChartSources& sources, const std::vector<std::string>& cells,
                       const std::function<void(Chart)>& onChart, std::stop_token stop);
     void prefetchLocal(const ChartSources& sources, const std::vector<const ChartInventoryCell*>& cells,
                        const std::function<void(Chart)>& onChart, std::stop_token stop);
-    void warmNoaa(const ChartSources& sources, const std::vector<std::string>& cells,
+    void warmRemote(const ChartSources& sources, const std::vector<std::string>& cells,
                   const std::function<void(const std::string&)>& onWarmed, std::stop_token stop);
 
 private:

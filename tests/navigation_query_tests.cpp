@@ -114,6 +114,45 @@ const NavigationMatch& match(const NavigationQueryResult& result, std::string_vi
     return *item;
 }
 
+void testInlandReferences(FeatureStore& writer, const FeatureStore& store) {
+    ChartDataset cell;
+    cell.metadata.cell = "U37ZZ001";
+    cell.metadata.depthDatum = "31";
+    cell.metadata.elevationDatum = "31";
+    cell.metadata.depthUnits = "m";
+    cell.metadata.elevationUnits = "m";
+    cell.metadata.sourceAttributes = {{"DSID_PRSP", std::int64_t{10}}, {"DSID_PRED", std::string("2.4")}};
+    const auto area = rectangle(-80.01, 40, -79.99, 40.1);
+    cell.features.push_back(coverage("inland-coverage", area));
+    auto bridge = feature("inland-bridge", "Bridge", "bridge", area);
+    bridge.sourceAttributes = {{"VERCLR", 9.2}};
+    cell.features.push_back(std::move(bridge));
+    auto notice = feature("navigation-restriction", "RestrictedArea", "resare", area);
+    notice.sourceAttributes = {{"restrn", std::string("28")}};
+    cell.features.push_back(std::move(notice));
+    auto depth = feature("river-depth", "DepthArea", "DEPARE", area);
+    depth.sourceAttributes = {{"DRVAL1", 0.4}, {"DRVAL2", 2.0}};
+    cell.features.push_back(std::move(depth));
+    writer.replace("usace:U37ZZ001", "U37ZZ001.000", "u37-1-0", cell);
+
+    NavigationQuery query;
+    query.points = {{-80, 40.05}};
+    const auto result = queryNavigation(store, query);
+    require(result.coverage == NavigationCoverageStatus::covered &&
+                std::ranges::find(result.issues, NavigationQueryIssue::incompleteModel) != result.issues.end(),
+            "Geographic coverage of an Inland ENC must flag partial semantic support");
+    const auto& clearance = match(result, "inland-bridge").chartedValues.front();
+    require(clearance.value == 9.2 && clearance.datum.empty() && clearance.uncertain &&
+                !clearance.datumIsDatasetDefault, "Bridge clearance must not inherit the sounding or elevation datum");
+    const auto& chartedDepth = match(result, "river-depth").chartedValues.front();
+    require(chartedDepth.value == 0.4 && chartedDepth.datum == "31" && chartedDepth.uncertain &&
+                result.depth == NavigationDepthStatus::incomplete,
+            "A local low-water reference must remain visible with unresolved datum compatibility");
+    const auto& restrictions = match(result, "navigation-restriction").roles;
+    require(std::ranges::find(restrictions, NavigationFeatureRole::prohibitedArea) != restrictions.end(),
+            "An Inland ENC overtaking prohibition must use the Inland ENC enumeration");
+}
+
 void testMetricSourceEdges(FeatureStore& writer, const FeatureStore& store) {
     ChartDataset polar;
     OGRLineString latitudeLine;
@@ -212,6 +251,7 @@ void run(const std::filesystem::path& path) {
     writer->replace("fine", "fine.000", "f-3-9", fineCell());
     const auto store = std::make_shared<FeatureStore>(path, FeatureStore::Mode::readOnly);
     testMetricSourceEdges(*writer, *store);
+    testInlandReferences(*writer, *store);
     testCursorScope(*store);
 
     NavigationQuery query;

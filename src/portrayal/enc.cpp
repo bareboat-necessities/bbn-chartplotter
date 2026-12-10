@@ -3,6 +3,7 @@
 */
 
 #include "portrayal/enc.hpp"
+#include "charts/chart_viewport.hpp"
 #include "enc/feature_model_gdal.hpp"
 #include "portrayal/chart1_instructions.hpp"
 #include "portrayal/chart1_patterns.hpp"
@@ -2303,7 +2304,7 @@ private:
 };
 
 bool drawable_layer(std::string_view name) {
-    return name != "DSID" && name != "IsolatedNode" && name != "ConnectedNode" &&
+    return !name.empty() && name != "DSID" && name != "IsolatedNode" && name != "ConnectedNode" &&
         name != "Edge" && name != "Face" && !name.starts_with("M_") && !name.starts_with("$");
 }
 
@@ -2439,15 +2440,17 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
     const auto [origin, safety_contour] = scanEncRecords(records, layout ? layout->origin : std::nullopt,
                                                          settings.safety_contour, stop);
     const auto scale = records.metadata.compilationScale;
+    const auto displayBand = isInlandEnc(records.metadata) ? (scale ? chartBandForScale(scale) : 0U)
+                                                           : records.metadata.usageBand;
     const auto metres_per_mm = scale >= 1000 ? scale / 1000.0 : 14.0;
     if (layout) {
         layout->origin = origin;
         layout->data_coverage.clear();
         layout->no_data_coverage.clear();
         layout->metres_per_mm = metres_per_mm;
-        layout->usage_band = records.metadata.usageBand;
+        layout->usage_band = displayBand;
     }
-    if (output && output->begin) output->begin(origin, metres_per_mm, records.metadata.usageBand);
+    if (output && output->begin) output->begin(origin, metres_per_mm, displayBand);
     if (safety_contour != settings.safety_contour) {
         std::clog << cell_id << " uses the next deeper safety contour " << safety_contour
                   << " m (requested " << settings.safety_contour << " m)\n";

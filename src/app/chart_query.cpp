@@ -212,6 +212,7 @@ void printSupportingText(const chart::NavigationMatch& match, const std::filesys
         field("attribute", document.sourceAttribute);
         field("status", chart::supportingTextStatusName(document.status));
         field("encoding", document.encoding);
+        if (!document.member.empty()) field("member", document.member);
         std::cout << ",\"truncated\":" << (document.truncated ? "true" : "false");
         field("text", document.text);
         std::cout << "}\n";

@@ -91,7 +91,8 @@ public:
     // Swaps an entire provider catalogue as one transaction. A failed or
     // cancelled import leaves its previously published catalogue active.
     void replaceCatalogue(std::string_view collection, std::string_view fingerprint,
-                         std::span<const InventoryRevision> records, std::stop_token stop = {});
+                         std::span<const InventoryRevision> records, std::stop_token stop = {},
+                         bool retainWithdrawals = false);
 
     // Only a job that still sees the version it started with may publish.
     // An empty expected fingerprint means there was no active edition.

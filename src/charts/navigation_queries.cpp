@@ -621,8 +621,18 @@ bool encodedWith(const FeatureAttribute* attribute, const Predicate& predicate) 
     return false;
 }
 
-bool restrictionIncludesProhibition(const FeatureAttribute* restrictions) {
-    return encodedWith(restrictions, [](std::int64_t code) {
+bool restrictionIncludesProhibition(const FeatureAttribute* restrictions, bool inland) {
+    return encodedWith(restrictions, [inland](std::int64_t code) {
+        if (inland) {
+            // IEHG 2.4 uses its own enumeration for the lowercase restrn attribute.
+            switch (code) {
+            case 1: case 7: case 13: case 14: case 28: case 29: case 30:
+            case 31: case 33: case 35: case 38:
+                return true;
+            default:
+                return false;
+            }
+        }
         switch (code) {
         case 1:  // Anchoring prohibited.
         case 3:  // Fishing prohibited.
@@ -648,12 +658,18 @@ void classify(const NavigationQuery& query, NavigationMatch& match) {
     const auto& feature = match.feature;
     const auto& record = match.record;
     const auto* restrictions = firstAttribute(record, {"RESTRN", "restriction"});
+    const auto* inlandRestrictions = firstAttribute(record, {"restrn", "inlandRestrictionCode"});
     if (hasType(feature, {"LNDARE", "LandArea"})) match.roles.push_back(land);
     if (bathymetricDanger(feature)) match.roles.push_back(underwaterDanger);
-    if (restrictions || hasType(feature, {"RESARE", "RestrictedArea", "RestrictedAreaNavigational", "CTNARE", "CautionArea"})) {
+    if (restrictions || inlandRestrictions ||
+        hasType(feature, {"RESARE", "RestrictedArea", "RestrictedAreaNavigational", "CTNARE", "CautionArea"})) {
         match.roles.push_back(restrictedArea);
     }
-    if (restrictionIncludesProhibition(restrictions)) match.roles.push_back(prohibitedArea);
+    if (restrictionIncludesProhibition(restrictions, false) ||
+        (inlandEncProfileVersion(match.dataset.metadata) == "2.4" &&
+         restrictionIncludesProhibition(inlandRestrictions, true))) {
+        match.roles.push_back(prohibitedArea);
+    }
     if (hasType(feature, {"ACHARE", "AnchorageArea", "ACHBRT", "AnchorBerth"})) match.roles.push_back(anchorage);
     if (hasType(feature, {"BRIDGE", "Bridge", "BridgeArea", "CBLOHD", "CableOverhead", "PIPOHD", "PipelineOverhead"})) {
         match.roles.push_back(overhead);
@@ -723,10 +739,12 @@ void observations(const Geos& geos, const std::vector<QueryPart>& parts, const O
     });
     auto& values = match.chartedValues;
     const bool isSounding = hasType(feature, {"SOUNDG", "Sounding"});
+    const bool inland = isInlandEnc(meta);
     const auto* soundingDatum = isSounding ? firstAttribute(record, {"sourceVerticalCrs", "VERDAT", "verticalDatum"})
                                            : firstAttribute(record, {"VERDAT", "verticalDatum"});
     const auto depthDatum = soundingDatum ? attributeText(soundingDatum->value) : meta.depthDatum;
-    const auto clearanceDatum = soundingDatum ? attributeText(soundingDatum->value) : meta.elevationDatum;
+    const auto clearanceDatum = soundingDatum ? attributeText(soundingDatum->value)
+                                               : inland ? std::string{} : meta.elevationDatum;
     if (isSounding) {
         appendSoundings(geos, parts, geometry, meta, values);
         for (auto& value : values) value.datum = depthDatum;
@@ -773,6 +791,15 @@ void observations(const Geos& geos, const std::vector<QueryPart>& parts, const O
         value.datumIsDatasetDefault = !soundingDatum && !value.datum.empty();
         value.uncertain = sourceDepthUncertain || !value.value || value.datum.empty() || value.datum == "0" ||
             value.units.empty();
+        if (inland) {
+            // A river reference level is a local surface. Retain the charted
+            // number/code without asserting compatibility with water-level data.
+            unsigned code{};
+            const auto answer = std::from_chars(value.datum.data(), value.datum.data() + value.datum.size(), code);
+            const auto localLevel = answer.ec == std::errc{} &&
+                answer.ptr == value.datum.data() + value.datum.size() && code >= 31;
+            value.uncertain |= localLevel || value.kind == ChartedValueKind::verticalClearance;
+        }
     }
     if (!match.dataset.recordCount) issue(result, NavigationQueryIssue::incompleteModel);
     if (std::ranges::any_of(values, [](const auto& value) {
@@ -894,7 +921,13 @@ void finishCoverage(const Geos& geos, const std::vector<QueryPart>& parts, Navig
         if (const auto position = geoPoint(geos, part.projection, point.get())) result.coverageGaps.push_back(*position);
     }
     for (auto index = result.coverageSources.size(); index > 0; --index) {
-        if (!sourceCovered[index - 1]) result.coverageSources.erase(result.coverageSources.begin() + index - 1);
+        if (!sourceCovered[index - 1]) {
+            result.coverageSources.erase(result.coverageSources.begin() + index - 1);
+        } else if (isInlandEnc(result.coverageSources[index - 1].metadata)) {
+            // The current GDAL dictionary omits some Inland ENC classes and
+            // fields, including information needed for route restrictions.
+            issue(result, NavigationQueryIssue::incompleteModel);
+        }
     }
     std::ranges::sort(result.coverageSources, [](const auto& a, const auto& b) {
         const auto rank = [](const auto& source) {

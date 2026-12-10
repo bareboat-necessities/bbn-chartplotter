@@ -563,7 +563,8 @@ std::vector<InventoryRevision> InventoryStore::candidates(std::string_view colle
 }
 
 void InventoryStore::replaceCatalogue(std::string_view collection, std::string_view fingerprint,
-                                      std::span<const InventoryRevision> records, std::stop_token stop) {
+                                      std::span<const InventoryRevision> records, std::stop_token stop,
+                                      bool retainWithdrawals) {
     const std::scoped_lock lock(impl_->mutex);
     auto* database = impl_->database.get();
     Transaction update(database);
@@ -572,10 +573,27 @@ void InventoryStore::replaceCatalogue(std::string_view collection, std::string_v
         seen.bind(1, collection);
         if (seen.step() && seen.text(0) == fingerprint) return;
     }
+    std::vector<InventoryRevision> withdrawn;
+    if (retainWithdrawals) {
+        std::unordered_set<std::string_view> advertised;
+        for (const auto& record : records) advertised.insert(record.identity);
+        const auto query = std::string("SELECT ") + revisionColumns +
+            " FROM head h JOIN revision r ON r.id=h.active WHERE h.collection=?";
+        const Statement old(database, query.c_str());
+        old.bind(1, collection);
+        while (old.step()) {
+            checkStop(stop);
+            if (advertised.contains(old.text(1))) continue;
+            auto record = readRevision(database, old);
+            record.status = InventoryStatus::withdrawn;
+            record.statusDetail = "Removed from the provider catalogue";
+            withdrawn.push_back(std::move(record));
+        }
+    }
     const Statement remove(database, "DELETE FROM head WHERE collection=?");
     remove.bind(1, collection);
     remove.step();
-    for (const auto& record : records) {
+    const auto install = [&](const InventoryRevision& record) {
         checkStop(stop);
         const auto id = writeRevision(database, record);
         const Statement write(database, "INSERT INTO head(collection,identity,active) VALUES(?,?,?)");
@@ -583,7 +601,9 @@ void InventoryStore::replaceCatalogue(std::string_view collection, std::string_v
         write.bind(2, record.identity);
         write.bind(3, id);
         write.step();
-    }
+    };
+    for (const auto& record : records) install(record);
+    for (const auto& record : withdrawn) install(record);
     const Statement stamp(database, "INSERT INTO catalogue VALUES(?,?) "
                                    "ON CONFLICT(collection) DO UPDATE SET fingerprint=excluded.fingerprint");
     stamp.bind(1, collection);
@@ -915,7 +935,15 @@ std::vector<InventoryLifecycle> InventoryStore::lifecycle(std::string_view colle
                 entry.withdrawn |= remote.integer(0) == static_cast<sqlite3_int64>(InventoryStatus::withdrawn);
                 updateAvailable |= newerAdvertisedVersion(remote.text(1), remote.text(2), entry.revision->cell);
             }
-            if (!entry.withdrawn && updateAvailable) {
+            if (entry.withdrawn && entry.revision->cell.provider != ChartProvider::noaa) {
+                const auto seen = std::ranges::find_if(entry.observations, [](const auto& item) {
+                    return std::holds_alternative<SourceFreshness>(item.state);
+                });
+                if (seen == entry.observations.end()) setDefault(SourceFreshness::outdated);
+                else if (std::get<SourceFreshness>(seen->state) == SourceFreshness::current) {
+                    seen->state = SourceFreshness::outdated;
+                }
+            } else if (!entry.withdrawn && updateAvailable) {
                 const auto seen = std::ranges::find_if(entry.observations, [](const auto& item) {
                     return std::holds_alternative<SourceFreshness>(item.state);
                 });

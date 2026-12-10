@@ -6,23 +6,24 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <stop_token>
 #include <string_view>
 
 namespace chart {
 
-// Download a cell's ZIP into dir. An interrupted transfer resumes from
-// <cell>.zip.part on the next call. A refresh with the current cached archive
-// asks NOAA for it only if it changed, and returns current when it did not.
-// Callers hold the cell's cache lock for dir.
+// Download a validated version to destination. The caller serializes access
+// to the package aliases. If unchanged, the current artifact is returned.
+using PackageValidator = std::function<void(const std::filesystem::path&)>;
+std::filesystem::path downloadChartPackage(std::string_view url, const std::filesystem::path& destination,
+                                           std::uint64_t limit, const PackageValidator& validate,
+                                           std::stop_token stop, const std::filesystem::path& current = {});
 std::filesystem::path downloadNoaaCell(std::string_view cell, const std::filesystem::path& dir, bool refresh,
                                        std::stop_token stop = {}, const std::filesystem::path& current = {});
-// Move a refreshed archive and its HTTP validators over the cached copy.
-void commitNoaaCell(const std::filesystem::path& staged, const std::filesystem::path& saved);
-// Remove a staged archive that was not committed, with its HTTP validators.
-void discardNoaaCell(const std::filesystem::path& staged) noexcept;
-// Returns false, leaving destination untouched, if NOAA reports that the
-// catalog has not changed since the copy whose validators sit beside current.
+void commitChartDownload(const std::filesystem::path& staged, const std::filesystem::path& saved);
+void discardChartDownload(const std::filesystem::path& staged) noexcept;
+bool downloadChartCatalogue(std::string_view url, const std::filesystem::path& destination,
+                            std::uint64_t limit, std::stop_token stop, const std::filesystem::path& current = {});
 bool downloadNoaaCatalogXml(const std::filesystem::path& destination, std::stop_token stop,
                             const std::filesystem::path& current = {});
 void downloadPortrayalBundle(std::string_view url, const std::filesystem::path& destination, std::stop_token stop);
