@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include "enc/feature_model.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -15,8 +17,6 @@
 #include <vector>
 
 namespace chart {
-
-struct ChartDataset;
 
 struct FeatureQueryExtent {
     double west;
@@ -79,6 +79,9 @@ public:
     [[nodiscard]] std::vector<FeatureSearchResult> search(const FeatureSearch& query) const;
     [[nodiscard]] std::optional<StoredFeature> feature(std::string_view source, std::string_view member,
                                                        std::string_view sourceId) const;
+    // Returns the complete ingested model in source record order. A legacy
+    // search index remains searchable until the chart is reopened and indexed.
+    [[nodiscard]] std::optional<ChartDataset> dataset(std::string_view source, std::string_view member) const;
     // Sorts by distance to chart geometry in a local azimuthal equidistant
     // projection. The radius is nautical miles and input is WGS 84 degrees.
     [[nodiscard]] std::vector<NearbyFeature> nearby(double lon, double lat, double radiusNm,

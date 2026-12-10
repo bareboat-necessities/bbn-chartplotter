@@ -6,9 +6,14 @@
 #include "enc/feature_model.hpp"
 
 #include <ogr_geometry.h>
+#include <sqlite3.h>
 
+#include <algorithm>
 #include <iostream>
+#include <limits>
+#include <memory>
 #include <stdexcept>
+#include <tuple>
 
 namespace {
 
@@ -33,6 +38,203 @@ chart::ChartFeature feature(std::string id, std::string name, const OGRGeometry*
         result.bounds = chart::FeatureBounds{bounds.MinX, bounds.MinY, bounds.MaxX, bounds.MaxY};
     }
     return result;
+}
+
+bool sameAttributes(const std::vector<chart::FeatureAttribute>& left,
+                    const std::vector<chart::FeatureAttribute>& right) {
+    return std::ranges::equal(left, right, [](const auto& a, const auto& b) {
+        return a.code == b.code && a.value == b.value;
+    });
+}
+
+void requireSameDataset(const chart::ChartDataset& source, const chart::ChartDataset& restored) {
+    const auto metadata = [](const chart::DatasetMetadata& m) {
+        return std::tie(m.standard, m.cell, m.edition, m.update, m.producer, m.horizontalCrs, m.depthUnits,
+                        m.elevationUnits, m.depthDatum, m.elevationDatum, m.compilationScale, m.usageBand);
+    };
+    require(metadata(source.metadata) == metadata(restored.metadata), "reloaded dataset metadata changed");
+    require(sameAttributes(source.metadata.sourceAttributes, restored.metadata.sourceAttributes),
+            "reloaded dataset source attributes changed");
+    require(source.features.size() == restored.features.size(), "reloaded dataset omitted records");
+    for (std::size_t i = 0; i < source.features.size(); ++i) {
+        const auto& a = source.features[i];
+        const auto& b = restored.features[i];
+        const auto fields = [](const chart::ChartFeature& f) {
+            return std::tie(f.kind, f.sourceId, f.sourceType, f.type, f.conversion, f.geometry,
+                            f.scaleMinimum, f.scaleMaximum);
+        };
+        require(fields(a) == fields(b), "reloaded record identity, provenance, geometry or scale changed");
+        require(sameAttributes(a.attributes, b.attributes) && sameAttributes(a.sourceAttributes, b.sourceAttributes),
+                "reloaded record attributes changed type, value, or order");
+        require(a.bounds.has_value() == b.bounds.has_value(), "reloaded record bounds presence changed");
+        if (a.bounds) {
+            const auto bounds = [](const chart::FeatureBounds& box) {
+                return std::tie(box.minX, box.minY, box.maxX, box.maxY);
+            };
+            require(bounds(*a.bounds) == bounds(*b.bounds), "reloaded record bounds changed");
+        }
+        require(std::ranges::equal(a.links, b.links, [](const auto& x, const auto& y) {
+            const auto link = [](const chart::FeatureLink& l) {
+                return std::tie(l.kind, l.targetLayer, l.targetId, l.association, l.role);
+            };
+            return link(x) == link(y);
+        }), "reloaded associations changed or lost their target, role, or order");
+    }
+}
+
+chart::ChartDataset completeDataset() {
+    using namespace chart;
+    const std::vector<FeatureAttribute> typed{
+        {"absent", std::monostate{}}, {"large", std::numeric_limits<std::int64_t>::max()},
+        {"wholeReal", 1.0}, {"precise", 0x1.0000000000001p-22}, {"logical", true},
+        {"duplicate", std::string("Québec\0Harbor", 14)}, {"duplicate", std::string{}},
+        {"empty", std::vector<std::int64_t>{}}, {"empty", std::vector<double>{}},
+        {"empty", std::vector<std::string>{}},
+        {"numbers", std::vector<std::int64_t>{std::numeric_limits<std::int64_t>::min(), 17}},
+        {"values", std::vector<double>{1.0, 3.141592653589793}},
+        {"text", std::vector<std::string>{"Lower low water", "Port de Québec", ""}}
+    };
+    ChartDataset cell;
+    cell.metadata = {EncStandard::s101, "TEST", "4", "7", "CA00", "EPSG:4326", "m", "ft",
+                     "27", "28", 25'000, 5, typed};
+    const OGRPoint threeDimensional(-179.99, 42.5, 12.625);
+    auto sounding = feature("1", "Indexed Anchorage", &threeDimensional);
+    sounding.conversion = "Source sounding mapped to the S-101 feature class";
+    sounding.attributes.insert(sounding.attributes.end(), typed.begin(), typed.end());
+    sounding.sourceAttributes = typed;
+    sounding.scaleMaximum = 6000;
+    sounding.links = {
+        {RecordKind::information, "informationType", "1", "AdditionalInformation", "providesInformation"},
+        {RecordKind::spatial, "Point3D", "Point3D:2", "SpatialAssociation", "forward"},
+        {RecordKind::feature, "Light", "missing", "Equipment", "supports"}
+    };
+    cell.features.push_back(std::move(sounding));
+    ChartFeature information;
+    information.kind = RecordKind::information;
+    information.sourceId = "1";
+    information.sourceType = "informationType";
+    information.type = "ContactDetails";
+    information.attributes = {{"featureName", std::string("Unindexed Anchorage")}};
+    information.links.push_back({RecordKind::feature, "Sounding", "1", {}, "describes"});
+    cell.features.push_back(std::move(information));
+    auto spatial = feature("Point3D:2", "", &threeDimensional);
+    spatial.kind = RecordKind::spatial;
+    spatial.sourceType = "Point3D";
+    spatial.type.clear();
+    spatial.bounds = FeatureBounds{-180.25, 42, -179.5, 43};
+    spatial.links.push_back({RecordKind::information, "informationType", "1", {}, {}});
+    cell.features.push_back(std::move(spatial));
+    return cell;
+}
+
+void requireQueryableLink(const std::filesystem::path& path) {
+    sqlite3* handle{};
+    const auto opened = sqlite3_open_v2(path.c_str(), &handle, SQLITE_OPEN_READONLY, nullptr);
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(handle, sqlite3_close);
+    require(opened == SQLITE_OK, "failed to open the stored association fixture");
+    sqlite3_stmt* raw{};
+    const auto prepared = sqlite3_prepare_v2(db.get(), R"sql(
+        SELECT target.type
+        FROM dataset_link link
+          JOIN dataset_record origin ON origin.dataset_id = link.dataset_id AND origin.ordinal = link.record_ordinal
+          JOIN dataset_record target ON target.dataset_id = link.dataset_id AND target.record_kind = link.target_kind
+            AND target.source_id = link.target_id AND target.source_type = link.target_layer
+        WHERE origin.record_kind = 0 AND origin.source_id = '1' AND link.role = 'providesInformation'
+    )sql", -1, &raw, nullptr);
+    const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> query(raw, sqlite3_finalize);
+    require(prepared == SQLITE_OK && sqlite3_step(query.get()) == SQLITE_ROW,
+            "could not join an association to its information record");
+    const auto* type = sqlite3_column_text(query.get(), 0);
+    require(type && std::string_view(reinterpret_cast<const char*>(type)) == "ContactDetails" &&
+                sqlite3_step(query.get()) == SQLITE_DONE,
+            "association lookup resolved the wrong record kind");
+}
+
+void testRoundTrip(const std::filesystem::path& path) {
+    using namespace chart;
+    const auto original = completeDataset();
+    {
+        FeatureStore store(path);
+        store.replace("charts", "retired.000", "old-edition", original);
+        store.replace("charts", "test.000", "edition-4-update-7", original);
+        store.removeOlderMembers("charts", "edition-4-update-7");
+    }
+    const FeatureStore reopened(path, FeatureStore::Mode::readOnly);
+    const auto dataset = reopened.dataset("charts", "test.000");
+    require(dataset.has_value(), "complete dataset could not be reconstructed after reopening");
+    requireSameDataset(original, *dataset);
+    require(!reopened.dataset("charts", "missing.000"), "missing member returned a dataset");
+    require(!reopened.dataset("charts", "retired.000"), "retired member retained an authoritative dataset");
+    require(reopened.search({"Anchorage", {}, {}}).size() == 1, "search mixed information with chart features");
+    const auto indexed = reopened.feature("charts", "test.000", "1");
+    require(indexed && indexed->summary.name == "Indexed Anchorage",
+            "information record with the same source ID replaced the indexed feature");
+    requireQueryableLink(path);
+}
+
+void createLegacyDatabase(const std::filesystem::path& path) {
+    sqlite3* raw{};
+    const auto status = sqlite3_open(path.c_str(), &raw);
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+    require(status == SQLITE_OK, "failed to open the v1 test database");
+    if (sqlite3_exec(db.get(), R"sql(
+        PRAGMA application_id = 0x42424e46;
+        PRAGMA user_version = 1;
+        CREATE TABLE dataset (
+            id INTEGER PRIMARY KEY, source TEXT NOT NULL, member TEXT NOT NULL, fingerprint TEXT NOT NULL,
+            cell TEXT NOT NULL, standard TEXT NOT NULL, edition TEXT NOT NULL, update_number TEXT NOT NULL,
+            producer TEXT NOT NULL, horizontal_crs TEXT NOT NULL, depth_units TEXT NOT NULL,
+            elevation_units TEXT NOT NULL, depth_datum TEXT NOT NULL, elevation_datum TEXT NOT NULL,
+            compilation_scale INTEGER NOT NULL, usage_band INTEGER NOT NULL, source_attributes TEXT NOT NULL,
+            UNIQUE (source, member)
+        );
+        CREATE TABLE feature (
+            id INTEGER PRIMARY KEY, dataset_id INTEGER NOT NULL REFERENCES dataset(id) ON DELETE CASCADE,
+            source_id TEXT NOT NULL, type TEXT NOT NULL, source_type TEXT NOT NULL, name TEXT NOT NULL,
+            attributes TEXT NOT NULL, source_attributes TEXT NOT NULL, geometry BLOB,
+            scale_minimum REAL NOT NULL, scale_maximum REAL NOT NULL,
+            west REAL, south REAL, east REAL, north REAL,
+            UNIQUE (dataset_id, source_id)
+        );
+        CREATE INDEX feature_type ON feature (type);
+        CREATE INDEX feature_source_type ON feature (source_type);
+        CREATE VIRTUAL TABLE feature_extent USING rtree(id, west, east, south, north);
+        CREATE VIRTUAL TABLE feature_text USING fts5(type, source_type, name, attributes);
+        INSERT INTO dataset VALUES (1, 'charts', 'test.000', 'same-fingerprint', 'TEST', 'S-101',
+            '4', '7', 'CA00', 'EPSG:4326', 'm', 'ft', '27', '28', 25000, 5, '{}');
+        INSERT INTO feature VALUES (1, 1, '1', 'AnchorageArea', 'ACHARE', 'Legacy Anchorage',
+            '{}', '{}', NULL, 0, 0, NULL, NULL, NULL, NULL);
+        INSERT INTO feature_text(rowid, type, source_type, name, attributes)
+            VALUES (1, 'AnchorageArea', 'ACHARE', 'Legacy Anchorage', '{}');
+    )sql", nullptr, nullptr, nullptr) != SQLITE_OK) {
+        throw std::runtime_error(sqlite3_errmsg(db.get()));
+    }
+}
+
+void testLegacyDatabase(const std::filesystem::path& path) {
+    using namespace chart;
+    createLegacyDatabase(path);
+    const FeatureStore legacy(path, FeatureStore::Mode::readOnly);
+    require(legacy.search({"Legacy Anchorage", {}, {}}).size() == 1, "legacy read-only search failed");
+    require(!legacy.dataset("charts", "test.000"), "legacy projection was presented as a complete model");
+    const auto original = completeDataset();
+    {
+        FeatureStore upgraded(path);
+        require(!upgraded.contains("charts", "test.000", "same-fingerprint"),
+                "legacy dataset was marked complete before reindexing");
+        require(upgraded.search({"Legacy Anchorage", {}, {}}).size() == 1, "migration discarded the old search index");
+        upgraded.replace("charts", "test.000", "same-fingerprint", original);
+    }
+    const FeatureStore reopened(path, FeatureStore::Mode::readOnly);
+    require(reopened.contains("charts", "test.000", "same-fingerprint"),
+            "reindexing with the same fingerprint did not finish the migration");
+    require(reopened.search({"Legacy Anchorage", {}, {}}).empty(), "reindexed feature retained a stale text match");
+    const auto restored = reopened.dataset("charts", "test.000");
+    require(restored.has_value(), "the upgraded store could not reconstruct the reindexed dataset");
+    requireSameDataset(original, *restored);
+    const auto liveReader = legacy.dataset("charts", "test.000");
+    require(liveReader.has_value(), "an open reader did not see the committed schema upgrade and backfill");
+    requireSameDataset(original, *liveReader);
 }
 
 void run(const std::filesystem::path& path) {
@@ -105,7 +307,10 @@ int main() {
     if (!mkdtemp(directory.data())) return 1;
     int code = 0;
     try {
-        run(std::filesystem::path(directory) / "features.sqlite");
+        const std::filesystem::path root(directory);
+        run(root / "features.sqlite");
+        testRoundTrip(root / "roundtrip.sqlite");
+        testLegacyDatabase(root / "legacy.sqlite");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         code = 1;

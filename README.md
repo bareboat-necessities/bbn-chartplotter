@@ -105,6 +105,10 @@ chart-query boston.sqlite nearby -71.04 42.35 10 AnchorageArea
 
 Text queries accept an optional feature class. Nearby searches take longitude, latitude, and radius in nautical miles, with an optional S-101 feature class or S-57 acronym. The C++ feature store also supports geographic extent filters and retrieval of the normalized and source attributes and geometry of a specific object. SQLite support can be disabled with `-DBBN_FEATURE_DATABASE=OFF`.
 
+`FeatureStore::dataset(source, member)` reconstructs the full normalized cell from SQLite, including feature, information, and spatial records, typed attributes and source attributes, WKB with sounding depths, associations and roles, conversion provenance, and dataset metadata. Pass a chart's stored source key and, for exchange-set ZIPs, its member key. These keys are available in the C++ search results. SQLite clients can also join the `dataset_link` table to `dataset_record` by dataset and record ordinal to inspect associations.
+
+Version 1 databases keep their existing search results. To make a legacy cell available through `dataset()`, open or prepare its original ENC again with the same `--feature-db` path. The importer restores the complete model even when the source fingerprint and render cache already match.
+
 ## Shaded terrain and sea floor
 
 Tilt past 60° to see three-dimensional shaded relief. The relief view keeps selected names of places such as islands, harbors, and channels. At 4 ground metres per pixel or closer, it shows buoys that fit around other buoys and the selected names. Return to 60° or lower to display soundings, navigation lines, lights, and the full chart symbology.

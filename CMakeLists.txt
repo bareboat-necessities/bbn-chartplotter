@@ -98,7 +98,7 @@ if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
 endif()
 
 # Bump the mesh generation when the stored format, projection or portrayal changes.
-set(CACHE_VERSION "feature-layers-1")
+set(CACHE_VERSION "feature-layers-2")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
 # Bump the relief mesh generation when relief sampling or meshing changes.
 set(RELIEF_MESH_VERSION "relief-mesh-3")
@@ -159,7 +159,7 @@ include(CPack)
 if(BUILD_TESTING)
     if(TARGET chart-feature-store)
         add_executable(feature-store-tests tests/feature_store_tests.cpp)
-        target_link_libraries(feature-store-tests PRIVATE chart-feature-store PkgConfig::CHART_DATA)
+        target_link_libraries(feature-store-tests PRIVATE chart-feature-store PkgConfig::CHART_DATA SQLite::SQLite3)
         add_test(NAME feature-store-tests COMMAND feature-store-tests)
     endif()
     add_executable(chart-tests tests/chart_tests.cpp)

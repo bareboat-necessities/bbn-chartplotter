@@ -3,18 +3,19 @@
 */
 
 #include "charts/feature_store.hpp"
-#include "enc/feature_model.hpp"
 
 #include <ogr_geometry.h>
 #include <ogr_spatialref.h>
 #include <sqlite3.h>
 
 #include <algorithm>
+#include <bit>
 #include <charconv>
 #include <cmath>
 #include <limits>
 #include <mutex>
 #include <numbers>
+#include <span>
 #include <stdexcept>
 #include <tuple>
 #include <type_traits>
@@ -23,7 +24,9 @@ namespace chart {
 namespace {
 
 constexpr int applicationId = 0x42424E46; // BBNF
-constexpr int schemaVersion = 1;
+constexpr int schemaVersion = 2;
+static_assert(static_cast<int>(RecordKind::feature) == 0 && static_cast<int>(RecordKind::information) == 1 &&
+              static_cast<int>(RecordKind::spatial) == 2);
 constexpr double radians = std::numbers::pi / 180;
 constexpr double earthRadiusMetres = 6371008.8;
 constexpr double metresPerNm = 1852;
@@ -109,16 +112,17 @@ sqlite3_int64 scalar(sqlite3* db, const char* sql) {
     return statement.row() ? statement.integer(0) : 0;
 }
 
-void initialize(sqlite3* db, FeatureStore::Mode mode) {
-    const auto validate = [&] {
-        if (scalar(db, "PRAGMA application_id") != applicationId ||
-            scalar(db, "PRAGMA user_version") != schemaVersion) {
-            throw std::runtime_error("Unrecognized chart feature database or schema version");
-        }
-    };
+int readSchemaVersion(sqlite3* db) {
+    const auto version = scalar(db, "PRAGMA user_version");
+    if (scalar(db, "PRAGMA application_id") != applicationId || version < 1 || version > schemaVersion) {
+        throw std::runtime_error("Unrecognized chart feature database or schema version");
+    }
+    return static_cast<int>(version);
+}
+
+int initialize(sqlite3* db, FeatureStore::Mode mode) {
     if (mode == FeatureStore::Mode::readOnly) {
-        validate();
-        return;
+        return readSchemaVersion(db);
     }
     execute(db, "PRAGMA foreign_keys = ON");
     {
@@ -148,13 +152,41 @@ void initialize(sqlite3* db, FeatureStore::Mode mode) {
                 CREATE VIRTUAL TABLE feature_text USING fts5(type, source_type, name, attributes);
             )sql");
             execute(db, ("PRAGMA application_id = " + std::to_string(applicationId)).c_str());
-            execute(db, ("PRAGMA user_version = " + std::to_string(schemaVersion)).c_str());
+            execute(db, "PRAGMA user_version = 1");
         }
-        validate();
+        if (readSchemaVersion(db) == 1) {
+            execute(db, R"sql(
+                CREATE TABLE dataset_model (
+                    dataset_id INTEGER PRIMARY KEY REFERENCES dataset(id) ON DELETE CASCADE,
+                    source_attributes BLOB NOT NULL, record_count INTEGER NOT NULL
+                );
+                CREATE TABLE dataset_record (
+                    dataset_id INTEGER NOT NULL REFERENCES dataset_model(dataset_id) ON DELETE CASCADE,
+                    ordinal INTEGER NOT NULL, record_kind INTEGER NOT NULL CHECK (record_kind IN (0, 1, 2)),
+                    source_id TEXT NOT NULL, source_type TEXT NOT NULL, type TEXT NOT NULL, conversion TEXT NOT NULL,
+                    feature_id INTEGER REFERENCES feature(id) ON DELETE CASCADE,
+                    geometry BLOB, payload BLOB NOT NULL,
+                    PRIMARY KEY (dataset_id, ordinal)
+                ) WITHOUT ROWID;
+                CREATE INDEX dataset_record_identity ON dataset_record (dataset_id, record_kind, source_id, source_type);
+                CREATE INDEX dataset_record_feature ON dataset_record (feature_id) WHERE feature_id IS NOT NULL;
+                CREATE TABLE dataset_link (
+                    dataset_id INTEGER NOT NULL, record_ordinal INTEGER NOT NULL, ordinal INTEGER NOT NULL,
+                    target_kind INTEGER NOT NULL CHECK (target_kind IN (0, 1, 2)), target_layer TEXT NOT NULL,
+                    target_id TEXT NOT NULL, association TEXT NOT NULL, role TEXT NOT NULL,
+                    PRIMARY KEY (dataset_id, record_ordinal, ordinal),
+                    FOREIGN KEY (dataset_id, record_ordinal) REFERENCES dataset_record(dataset_id, ordinal)
+                        ON DELETE CASCADE
+                ) WITHOUT ROWID;
+                CREATE INDEX dataset_link_target ON dataset_link (dataset_id, target_kind, target_id, target_layer);
+                PRAGMA user_version = 2;
+            )sql");
+        }
         transaction.commit();
     }
     execute(db, "PRAGMA journal_mode = WAL");
     execute(db, "PRAGMA synchronous = NORMAL");
+    return schemaVersion;
 }
 
 void quoted(std::string& result, std::string_view text) {
@@ -209,6 +241,171 @@ std::string attributesJson(const std::vector<FeatureAttribute>& attributes) {
     }
     result += '}';
     return result;
+}
+
+// Model payloads use little-endian lengths, tagged attribute values and exact
+// IEEE floating point bits. The SQL search projection can round bounds and
+// omit non-geographic records independently of the retained source model.
+using Bytes = std::vector<std::uint8_t>;
+
+enum class AttributeTag : std::uint8_t {
+    absent = 0, integer = 1, number = 2, flag = 3, text = 4, integers = 5, numbers = 6, strings = 7,
+};
+
+class ModelWriter {
+public:
+    void byte(std::uint8_t value) { output_.push_back(value); }
+    void word(std::uint64_t value) {
+        for (unsigned shift = 0; shift < 64; shift += 8) byte(static_cast<std::uint8_t>(value >> shift));
+    }
+    void number(double value) { word(std::bit_cast<std::uint64_t>(value)); }
+    void integer(std::int64_t value) { word(std::bit_cast<std::uint64_t>(value)); }
+    void string(std::string_view value) {
+        word(value.size());
+        output_.insert(output_.end(), value.begin(), value.end());
+    }
+    template<class T, class Write>
+    void list(const std::vector<T>& values, Write write) {
+        word(values.size());
+        for (const auto& value : values) write(value);
+    }
+    void attributes(const std::vector<FeatureAttribute>& values) {
+        list(values, [&](const FeatureAttribute& item) {
+            string(item.code);
+            std::visit([&](const auto& value) { attribute(value); }, item.value);
+        });
+    }
+    Bytes take() && { return std::move(output_); }
+
+private:
+    void tag(AttributeTag value) { byte(static_cast<std::uint8_t>(value)); }
+    void attribute(std::monostate) { tag(AttributeTag::absent); }
+    void attribute(std::int64_t value) {
+        tag(AttributeTag::integer);
+        integer(value);
+    }
+    void attribute(double value) {
+        tag(AttributeTag::number);
+        number(value);
+    }
+    void attribute(bool value) {
+        tag(AttributeTag::flag);
+        byte(value);
+    }
+    void attribute(const std::string& value) {
+        tag(AttributeTag::text);
+        string(value);
+    }
+    void attribute(const std::vector<std::int64_t>& values) {
+        tag(AttributeTag::integers);
+        list(values, [&](std::int64_t value) { integer(value); });
+    }
+    void attribute(const std::vector<double>& values) {
+        tag(AttributeTag::numbers);
+        list(values, [&](double value) { number(value); });
+    }
+    void attribute(const std::vector<std::string>& values) {
+        tag(AttributeTag::strings);
+        list(values, [&](const std::string& value) { string(value); });
+    }
+
+    Bytes output_;
+};
+
+[[noreturn]] void invalidModel() {
+    throw std::runtime_error("Invalid chart dataset model in feature database");
+}
+
+RecordKind recordKind(sqlite3_int64 value) {
+    if (value < 0 || value > static_cast<sqlite3_int64>(RecordKind::spatial)) invalidModel();
+    return static_cast<RecordKind>(value);
+}
+
+class ModelReader {
+public:
+    explicit ModelReader(const Bytes& bytes) : input_(bytes) {}
+
+    std::uint8_t byte() { return take(1).front(); }
+    std::uint64_t word() {
+        std::uint64_t value{};
+        const auto bytes = take(8);
+        for (unsigned i = 0; i < bytes.size(); ++i) value |= static_cast<std::uint64_t>(bytes[i]) << (8 * i);
+        return value;
+    }
+    bool flag() {
+        const auto value = byte();
+        if (value > 1) invalidModel();
+        return value != 0;
+    }
+    double number() { return std::bit_cast<double>(word()); }
+    std::int64_t integer() { return std::bit_cast<std::int64_t>(word()); }
+    std::string string() {
+        const auto bytes = take(word());
+        return std::string(bytes.begin(), bytes.end());
+    }
+    template<class Read>
+    auto list(Read read) {
+        const auto count = word();
+        if (count > input_.size()) invalidModel();
+        std::vector<decltype(read())> values;
+        for (std::uint64_t i = 0; i < count; ++i) values.push_back(read());
+        return values;
+    }
+    std::vector<FeatureAttribute> attributes() {
+        return list([&] { return FeatureAttribute{string(), attribute()}; });
+    }
+    void finish() const { if (!input_.empty()) invalidModel(); }
+
+private:
+    std::span<const std::uint8_t> take(std::uint64_t size) {
+        if (size > input_.size()) invalidModel();
+        const auto chunk = input_.first(static_cast<std::size_t>(size));
+        input_ = input_.subspan(chunk.size());
+        return chunk;
+    }
+    AttributeValue attribute() {
+        switch (static_cast<AttributeTag>(byte())) {
+            case AttributeTag::absent: return std::monostate{};
+            case AttributeTag::integer: return integer();
+            case AttributeTag::number: return number();
+            case AttributeTag::flag: return flag();
+            case AttributeTag::text: return string();
+            case AttributeTag::integers: return list([&] { return integer(); });
+            case AttributeTag::numbers: return list([&] { return number(); });
+            case AttributeTag::strings: return list([&] { return string(); });
+            default: invalidModel();
+        }
+    }
+
+    std::span<const std::uint8_t> input_;
+};
+
+Bytes encode(const ChartFeature& feature) {
+    ModelWriter writer;
+    writer.attributes(feature.attributes);
+    writer.attributes(feature.sourceAttributes);
+    writer.byte(feature.bounds.has_value());
+    if (feature.bounds) {
+        writer.number(feature.bounds->minX);
+        writer.number(feature.bounds->minY);
+        writer.number(feature.bounds->maxX);
+        writer.number(feature.bounds->maxY);
+    }
+    writer.number(feature.scaleMinimum);
+    writer.number(feature.scaleMaximum);
+    return std::move(writer).take();
+}
+
+void decode(ChartFeature& feature, const Bytes& payload) {
+    ModelReader reader(payload);
+    feature.attributes = reader.attributes();
+    feature.sourceAttributes = reader.attributes();
+    if (reader.flag()) {
+        feature.bounds = FeatureBounds{reader.number(), reader.number(), reader.number(), reader.number()};
+    }
+    feature.scaleMinimum = reader.number();
+    feature.scaleMaximum = reader.number();
+    reader.finish();
 }
 
 std::string nameOf(const ChartFeature& feature) {
@@ -303,6 +500,18 @@ void checkStop(std::stop_token stop) {
     if (stop.stop_requested()) throw std::runtime_error("Chart feature indexing canceled");
 }
 
+bool completeGeneration(sqlite3* db, std::string_view source, std::string_view member,
+                        std::string_view fingerprint) {
+    const Statement existing(db, R"sql(
+        SELECT 1 FROM dataset d JOIN dataset_model m ON m.dataset_id = d.id
+        WHERE d.source = ?1 AND d.member = ?2 AND d.fingerprint = ?3
+    )sql");
+    existing.bind(1, source);
+    existing.bind(2, member);
+    existing.bind(3, fingerprint);
+    return existing.row();
+}
+
 // A slightly larger radius for the spherical index envelope covers the
 // ellipsoid used by the azimuthal distance query. The final check uses metres.
 FeatureQueryExtent searchExtent(double lon, double lat, double metres) {
@@ -319,6 +528,7 @@ FeatureQueryExtent searchExtent(double lon, double lat, double metres) {
 struct FeatureStore::Impl {
     std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database{nullptr, sqlite3_close};
     mutable std::mutex mutex;
+    mutable int version{};
 
     Impl(const std::filesystem::path& path, Mode mode) {
         sqlite3* handle{};
@@ -328,7 +538,14 @@ struct FeatureStore::Impl {
         if (!database) throw std::runtime_error("Could not allocate chart feature database");
         if (opened != SQLITE_OK) databaseError(handle, "Open chart feature database");
         sqlite3_busy_timeout(handle, 2000);
-        initialize(handle, mode);
+        version = initialize(handle, mode);
+    }
+
+    // Called with mutex held. A read-only v1 connection can outlive migration
+    // and should see new models after the writing connection commits.
+    bool supportsModel() const {
+        if (version == 1) version = readSchemaVersion(database.get());
+        return version >= 2;
     }
 };
 
@@ -339,12 +556,7 @@ FeatureStore::~FeatureStore() = default;
 
 bool FeatureStore::contains(std::string_view source, std::string_view member, std::string_view fingerprint) const {
     const std::lock_guard lock(impl_->mutex);
-    const Statement statement(impl_->database.get(),
-        "SELECT 1 FROM dataset WHERE source = ?1 AND member = ?2 AND fingerprint = ?3");
-    statement.bind(1, source);
-    statement.bind(2, member);
-    statement.bind(3, fingerprint);
-    return statement.row();
+    return impl_->supportsModel() && completeGeneration(impl_->database.get(), source, member, fingerprint);
 }
 
 void FeatureStore::replace(std::string_view source, std::string_view member, std::string_view fingerprint,
@@ -353,14 +565,7 @@ void FeatureStore::replace(std::string_view source, std::string_view member, std
     const std::lock_guard lock(impl_->mutex);
     auto* db = impl_->database.get();
     Transaction transaction(db);
-    {
-        const Statement existing(db,
-            "SELECT 1 FROM dataset WHERE source = ?1 AND member = ?2 AND fingerprint = ?3");
-        existing.bind(1, source);
-        existing.bind(2, member);
-        existing.bind(3, fingerprint);
-        if (existing.row()) return;
-    }
+    if (completeGeneration(db, source, member, fingerprint)) return;
     removeDatasets(db, "member = ?2", source, member);
     const Statement insertDataset(db, R"sql(
         INSERT INTO dataset (source, member, fingerprint, cell, standard, edition, update_number, producer,
@@ -386,6 +591,21 @@ void FeatureStore::replace(std::string_view source, std::string_view member, std
     insertDataset.bind(16, attributesJson(meta.sourceAttributes));
     insertDataset.run();
     const auto datasetId = sqlite3_last_insert_rowid(db);
+    ModelWriter metadata;
+    metadata.attributes(meta.sourceAttributes);
+    const Statement insertModel(db, "INSERT INTO dataset_model VALUES (?1, ?2, ?3)");
+    insertModel.bind(1, datasetId);
+    insertModel.bind(2, std::move(metadata).take());
+    insertModel.bind(3, static_cast<sqlite3_int64>(dataset.features.size()));
+    insertModel.run();
+    const Statement insertRecord(db, R"sql(
+        INSERT INTO dataset_record (dataset_id, ordinal, record_kind, source_id, source_type, type, conversion,
+            feature_id, geometry, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+    )sql");
+    const Statement insertLink(db, R"sql(
+        INSERT INTO dataset_link (dataset_id, record_ordinal, ordinal, target_kind, target_layer, target_id,
+            association, role) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+    )sql");
     const Statement insertFeature(db, R"sql(
         INSERT INTO feature (dataset_id, source_id, type, source_type, name, attributes, source_attributes,
             geometry, scale_minimum, scale_maximum, west, south, east, north)
@@ -394,9 +614,7 @@ void FeatureStore::replace(std::string_view source, std::string_view member, std
     const Statement insertExtent(db, "INSERT INTO feature_extent VALUES (?1, ?2, ?3, ?4, ?5)");
     const Statement insertText(db, "INSERT INTO feature_text(rowid, type, source_type, name, attributes) "
                                    "VALUES (?1, ?2, ?3, ?4, ?5)");
-    for (const auto& feature : dataset.features) {
-        checkStop(stop);
-        if (feature.kind != RecordKind::feature) continue;
+    const auto indexFeature = [&](const ChartFeature& feature) {
         const auto name = nameOf(feature);
         const auto attributes = attributesJson(feature.attributes);
         const auto sourceAttributes = attributesJson(feature.sourceAttributes);
@@ -409,8 +627,8 @@ void FeatureStore::replace(std::string_view source, std::string_view member, std
         insertFeature.bind(6, attributes);
         insertFeature.bind(7, sourceAttributes);
         insertFeature.bind(8, feature.geometry);
-        insertFeature.bind(9, feature.scaleMinimum);
-        insertFeature.bind(10, feature.scaleMaximum);
+        insertFeature.bind(9, std::isfinite(feature.scaleMinimum) ? feature.scaleMinimum : 0.);
+        insertFeature.bind(10, std::isfinite(feature.scaleMaximum) ? feature.scaleMaximum : 0.);
         if (extent) {
             insertFeature.bind(11, extent->west);
             insertFeature.bind(12, extent->south);
@@ -433,6 +651,39 @@ void FeatureStore::replace(std::string_view source, std::string_view member, std
         insertText.bind(4, name);
         insertText.bind(5, attributes + ' ' + sourceAttributes);
         insertText.run();
+        return id;
+    };
+    for (std::size_t ordinal = 0; ordinal < dataset.features.size(); ++ordinal) {
+        checkStop(stop);
+        const auto& record = dataset.features[ordinal];
+        insertRecord.bind(1, datasetId);
+        insertRecord.bind(2, static_cast<sqlite3_int64>(ordinal));
+        insertRecord.bind(3, static_cast<sqlite3_int64>(record.kind));
+        insertRecord.bind(4, record.sourceId);
+        insertRecord.bind(5, record.sourceType);
+        insertRecord.bind(6, record.type);
+        insertRecord.bind(7, record.conversion);
+        if (record.kind == RecordKind::feature) {
+            // The searchable row already holds the exact WKB, including Z.
+            insertRecord.bind(8, indexFeature(record));
+        } else {
+            insertRecord.bind(9, record.geometry);
+        }
+        insertRecord.bind(10, encode(record));
+        insertRecord.run();
+        for (std::size_t linkOrdinal = 0; linkOrdinal < record.links.size(); ++linkOrdinal) {
+            checkStop(stop);
+            const auto& link = record.links[linkOrdinal];
+            insertLink.bind(1, datasetId);
+            insertLink.bind(2, static_cast<sqlite3_int64>(ordinal));
+            insertLink.bind(3, static_cast<sqlite3_int64>(linkOrdinal));
+            insertLink.bind(4, static_cast<sqlite3_int64>(link.kind));
+            insertLink.bind(5, link.targetLayer);
+            insertLink.bind(6, link.targetId);
+            insertLink.bind(7, link.association);
+            insertLink.bind(8, link.role);
+            insertLink.run();
+        }
     }
     checkStop(stop);
     transaction.commit();
@@ -470,6 +721,72 @@ std::optional<StoredFeature> FeatureStore::feature(std::string_view source, std:
     row.bind(3, sourceId);
     if (!row.row()) return std::nullopt;
     return StoredFeature{summary(row), row.text(11), row.text(12), row.blob(13), row.real(14), row.real(15)};
+}
+
+std::optional<ChartDataset> FeatureStore::dataset(std::string_view source, std::string_view member) const {
+    const std::lock_guard lock(impl_->mutex);
+    if (!impl_->supportsModel()) return std::nullopt;
+    const auto db = impl_->database.get();
+    // Keep the selected metadata row open so the records are read from the same
+    // snapshot even if a different connection replaces the cell concurrently.
+    const Statement metadata(db, R"sql(
+        SELECT d.id, m.record_count, d.standard, d.cell, d.edition, d.update_number, d.producer,
+            d.horizontal_crs, d.depth_units, d.elevation_units, d.depth_datum, d.elevation_datum,
+            d.compilation_scale, d.usage_band, m.source_attributes
+        FROM dataset d JOIN dataset_model m ON m.dataset_id = d.id WHERE d.source = ?1 AND d.member = ?2
+    )sql");
+    metadata.bind(1, source);
+    metadata.bind(2, member);
+    if (!metadata.row()) return std::nullopt;
+    const auto standard = metadata.text(2);
+    if (standard != "S-57" && standard != "S-101") invalidModel();
+    const auto sourceAttributes = metadata.blob(14);
+    ModelReader reader(sourceAttributes);
+    const auto asUnsigned = [&](int column) {
+        const auto value = metadata.integer(column);
+        if (value < 0 || value > std::numeric_limits<unsigned>::max()) invalidModel();
+        return static_cast<unsigned>(value);
+    };
+    ChartDataset result{
+        {standard == "S-101" ? EncStandard::s101 : EncStandard::s57,
+         metadata.text(3), metadata.text(4), metadata.text(5), metadata.text(6), metadata.text(7),
+         metadata.text(8), metadata.text(9), metadata.text(10), metadata.text(11), asUnsigned(12),
+         asUnsigned(13), reader.attributes()},
+        {}};
+    reader.finish();
+    const Statement records(db, R"sql(
+        SELECT r.ordinal, r.record_kind, r.source_id, r.source_type, r.type, r.conversion,
+            r.payload, coalesce(f.geometry, r.geometry)
+        FROM dataset_record r LEFT JOIN feature f ON f.id = r.feature_id
+        WHERE r.dataset_id = ?1 ORDER BY r.ordinal
+    )sql");
+    const auto datasetId = metadata.integer(0);
+    records.bind(1, datasetId);
+    while (records.row()) {
+        if (records.integer(0) != static_cast<sqlite3_int64>(result.features.size())) invalidModel();
+        auto& record = result.features.emplace_back();
+        record.kind = recordKind(records.integer(1));
+        record.sourceId = records.text(2);
+        record.sourceType = records.text(3);
+        record.type = records.text(4);
+        record.conversion = records.text(5);
+        decode(record, records.blob(6));
+        record.geometry = records.blob(7);
+    }
+    if (metadata.integer(1) != static_cast<sqlite3_int64>(result.features.size())) invalidModel();
+    const Statement links(db, R"sql(
+        SELECT record_ordinal, ordinal, target_kind, target_layer, target_id, association, role
+        FROM dataset_link WHERE dataset_id = ?1 ORDER BY record_ordinal, ordinal
+    )sql");
+    links.bind(1, datasetId);
+    while (links.row()) {
+        const auto recordOrdinal = links.integer(0);
+        if (recordOrdinal < 0 || static_cast<std::uint64_t>(recordOrdinal) >= result.features.size()) invalidModel();
+        auto& recordLinks = result.features[static_cast<std::size_t>(recordOrdinal)].links;
+        if (links.integer(1) != static_cast<sqlite3_int64>(recordLinks.size())) invalidModel();
+        recordLinks.push_back({recordKind(links.integer(2)), links.text(3), links.text(4), links.text(5), links.text(6)});
+    }
+    return result;
 }
 
 std::vector<NearbyFeature> FeatureStore::nearby(double lon, double lat, double radiusNm,
