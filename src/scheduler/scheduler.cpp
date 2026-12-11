@@ -47,6 +47,9 @@ SchedulerSnapshot Scheduler::snapshot() const {
     SchedulerSnapshot result{{}, std::accumulate(running_.begin(), running_.end(), 0U),
                              concurrency(), workers_, waitingForCapacity_};
     for (std::size_t i = 0; i < queues_.size(); ++i) result.queued[i] = queues_[i].size();
+    result.peakRunning = peakRunning_;
+    result.finished = finished_;
+    result.finishedJobTime = finishedJobTime_;
     return result;
 }
 
@@ -131,7 +134,9 @@ void Scheduler::work(std::stop_token stop) {
         auto job = std::move(queues_[*next].front());
         queues_[*next].pop_front();
         ++running_[*next];
+        peakRunning_ = std::max(peakRunning_, std::accumulate(running_.begin(), running_.end(), 0U));
         lock.unlock();
+        const auto started = std::chrono::steady_clock::now();
         const auto previous = std::exchange(scheduler_detail::runningPriority, static_cast<Priority>(*next));
         try {
             job();
@@ -142,8 +147,11 @@ void Scheduler::work(std::stop_token stop) {
         }
         scheduler_detail::runningPriority = previous;
         job = {};
+        const auto elapsed = std::chrono::steady_clock::now() - started;
         lock.lock();
         --running_[*next];
+        ++finished_;
+        finishedJobTime_ += elapsed;
         if (std::ranges::any_of(queues_, [](const auto& queue) { return !queue.empty(); })) changed_->notify_all();
     }
 }
