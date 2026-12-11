@@ -66,7 +66,7 @@ ChartDataset coarseCell() {
     cell.metadata.elevationUnits = "m";
 
     auto shell = rectangle(179.9, -0.12, -179.9, 0.12);
-    const auto hole = rectangle(179.97, -0.01, -179.97, 0.01);
+    auto hole = rectangle(179.97, -0.01, -179.97, 0.01);
     shell.addRing(hole.getExteriorRing());
     cell.features.push_back(coverage("outer", shell));
     cell.features.push_back(coverage("exclusion", rectangle(179.92, 0.065, 179.96, 0.085), 2));

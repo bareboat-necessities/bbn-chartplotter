@@ -671,7 +671,7 @@ void testCoastalClaimHole() {
                                   chart::Point{east, north}, chart::Point{west, north}});
     };
     auto mainland = box(-120, -120, 120, 120);
-    const auto hole = box(-8, -12, 8, 12);
+    auto hole = box(-8, -12, 8, 12);
     if (mainland.addRing(hole.getExteriorRing()) != OGRERR_NONE || !mainland.IsValid()) {
         throw std::runtime_error("Cannot construct a coastal claim with a coverage hole");
     }
@@ -1792,7 +1792,7 @@ void testUnavailableWater(const std::filesystem::path& cache) {
     const auto county = encodePolygon(box(-220, -220, 220, 220));
     const auto coveredByFinerChart = encodePolygon(box(-10, -70, 30, -30));
     auto unsupported = box(1, -190, 3, 190);
-    const auto validHole = box(1.4, 38, 2.6, 63);
+    auto validHole = box(1.4, 38, 2.6, 63);
     if (unsupported.addRing(validHole.getExteriorRing()) != OGRERR_NONE || !unsupported.IsValid()) {
         throw std::runtime_error("Cannot create exact unresolved datum fixture");
     }

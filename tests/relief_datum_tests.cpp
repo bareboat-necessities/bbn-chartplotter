@@ -784,7 +784,7 @@ void testWarpedRasterFootprints(const std::filesystem::path& cache) {
     writeElevationFixture(defaultRaster, tile, [](double, double) { return -9.0F; });
     auto strip = polygon(std::array{chart::Point{-1, -200}, chart::Point{1, -200},
                                     chart::Point{1, 200}, chart::Point{-1, 200}});
-    const auto hole = polygon(std::array{chart::Point{-0.5, 18}, chart::Point{0.5, 18},
+    auto hole = polygon(std::array{chart::Point{-0.5, 18}, chart::Point{0.5, 18},
                                          chart::Point{0.5, 22}, chart::Point{-0.5, 22}});
     require(strip.addRing(hole.getExteriorRing()) == OGRERR_NONE, "Cannot encode narrow chart support hole");
     const auto wkb = encodePolygon(strip);

@@ -1,0 +1,4 @@
+# Ubuntu 24.04 GDAL's CPL mutex factory and its private mutexes take each
+# other in both orders during driver initialization. Both acquisition sites
+# in the reported cycle are inside GDAL. Keep application lock and race checks active.
+deadlock:^CPLCreateOrAcquireMutexEx$
