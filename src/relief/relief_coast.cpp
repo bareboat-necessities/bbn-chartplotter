@@ -52,6 +52,15 @@ struct Area {
     Bounds bounds;
 };
 
+constexpr int coastalBlockSide = 8;
+constexpr int denseCoastCoordinates = 1024;
+constexpr double coastalGridMargin = 0.00001;
+
+struct CoastalBlock {
+    std::array<Area, 2> areas;
+    bool dense{};
+};
+
 class TranslateToTile : public OGRDefaultGeometryVisitor {
 public:
     explicit TranslateToTile(Point offset) : offset_(offset) {}
@@ -302,6 +311,9 @@ public:
 
     std::vector<bool> cutCells(int intervals) const {
         std::vector<bool> cells(static_cast<std::size_t>(intervals) * intervals);
+        const bool dense = denseArea(land_) || denseArea(water_);
+        clippingIntervals_ = intervals;
+        clippingEnvelopes_.assign(dense ? cells.size() : 0, {});
         const auto step = (tile_.east - tile_.west) / intervals;
         const auto markRing = [&](const GEOSGeometry* ring) {
             const auto* sequence = GEOSGeom_getCoordSeq_r(handle(), ring);
@@ -309,16 +321,17 @@ public:
             if (!GEOSCoordSeq_getSize_r(handle(), sequence, &count)) {
                 throw std::runtime_error("Cannot read an ENC boundary ring");
             }
-            Point prior{};
+            Point prior{}, priorLocal{};
             // Include both neighboring squares when an edge falls on a grid
             // line. Extra candidates are cheap and go through exact clipping.
-            constexpr double margin = 0.00001;
+            constexpr double margin = coastalGridMargin;
             const auto gridCell = [&](double v) { return static_cast<int>(std::floor(v)); };
             for (unsigned int i = 0; i < count; ++i) {
                 Point point;
                 if (!GEOSCoordSeq_getXY_r(handle(), sequence, i, &point.x, &point.y)) {
                     throw std::runtime_error("Cannot read an ENC boundary vertex");
                 }
+                const auto local = point;
                 point = {(point.x - tile_.west) / step, (tile_.north - point.y) / step};
                 if (i != 0) {
                     const auto [minY, maxY] = std::minmax(prior.y, point.y);
@@ -333,10 +346,18 @@ public:
                         const double b = dy == 0 ? point.x : at(row + 1 + margin);
                         const int left = std::max(0, gridCell(std::min(a, b) - margin));
                         const int right = std::min(intervals - 1, gridCell(std::max(a, b) + margin));
-                        for (int col = left; col <= right; ++col) cells[row * intervals + col] = true;
+                        for (int col = left; col <= right; ++col) {
+                            const auto cell = row * intervals + col;
+                            cells[cell] = true;
+                            if (dense) {
+                                clippingEnvelopes_[cell].include(priorLocal);
+                                clippingEnvelopes_[cell].include(local);
+                            }
+                        }
                     }
                 }
                 prior = point;
+                priorLocal = local;
             }
         };
         for (const auto* area : {&land_, &water_}) {
@@ -353,9 +374,9 @@ public:
 
     std::optional<std::vector<CoastalFace>> split(std::array<Point, 3> vertices, int column, int row,
                                                   int intervals) const {
-        const auto& [land, water] = clipBlock(column, row, intervals);
         Bounds bounds;
         for (const auto vertex : vertices) bounds.include(vertex);
+        const auto& [land, water] = clipCell(column, row, intervals, bounds);
         const bool dry = land.bounds.intersects(bounds);
         const bool wet = water.bounds.intersects(bounds);
         if (!dry && !wet) return std::nullopt;
@@ -388,8 +409,12 @@ public:
     }
 
 private:
-    const std::array<Area, 2>& clipBlock(int column, int row, int intervals) const {
-        constexpr int side = 8;
+    bool denseArea(const Area& area) const {
+        return area.geometry && GEOSGetNumCoordinates_r(handle(), area.geometry.get()) > denseCoastCoordinates;
+    }
+
+    const CoastalBlock& clipBlock(int column, int row, int intervals) const {
+        constexpr int side = coastalBlockSide;
         const auto key = std::tuple{column / side, row / side, intervals};
         const auto [entry, inserted] = blocks_.try_emplace(key);
         if (!inserted) return entry->second;
@@ -401,11 +426,59 @@ private:
         const auto clip = polygon(corners({x - step, y - (side + 1) * step, x + (side + 1) * step, y + step}));
         for (const auto* area : {&land_, &water_}) {
             if (intersects(*area, clip.get())) {
-                entry->second[area == &land_ ? 0 : 1] = prepare(polygonal(checked(
+                auto& clipped = entry->second.areas[area == &land_ ? 0 : 1];
+                clipped = prepare(polygonal(checked(
                     GEOSIntersection_r(handle(), area->geometry.get(), clip.get()), "crop coastal grid block")));
+                entry->second.dense |= denseArea(clipped);
             }
         }
         return entry->second;
+    }
+
+    const std::array<Area, 2>& clipCell(int column, int row, int intervals, Bounds triangle) const {
+        const auto& block = clipBlock(column, row, intervals);
+        if (!block.dense || clippingIntervals_ != intervals || clippingEnvelopes_.empty() ||
+            column < 0 || column >= intervals || row < 0 || row >= intervals) return block.areas;
+        const auto& crossings = clippingEnvelopes_[row * intervals + column];
+        if (!crossings.valid()) return block.areas;
+
+        const double step = (tile_.east - tile_.west) / intervals;
+        const double x = tile_.west + column * step;
+        const double y = tile_.north - row * step;
+        const double margin = step * coastalGridMargin;
+        if (!Bounds{x - margin, y - step - margin, x + step + margin, y + margin}.contains(triangle)) {
+            return block.areas;
+        }
+        const auto key = std::tuple{column, row, intervals};
+        if (tightCell_ != key) {
+            tightCell_ = key;
+            // Keep both endpoints of every source edge that can cross the
+            // cell. Clipping an edge before it reaches the terrain triangle
+            // can move its intersection away from an adjacent face's seam.
+            const double padding = step / 32;
+            Bounds extent{x - padding, y - step - padding, x + step + padding, y + padding};
+            extent.merge({crossings.west - margin, crossings.south - margin,
+                          crossings.east + margin, crossings.north + margin});
+            tightAreas_.reset();
+            if (extent.east - extent.west < 4 * step && extent.north - extent.south < 4 * step) {
+                tightAreas_ = cropCell(block.areas, extent);
+            }
+        }
+        return tightAreas_ ? *tightAreas_ : block.areas;
+    }
+
+    std::optional<std::array<Area, 2>> cropCell(const std::array<Area, 2>& source, Bounds extent) const {
+        const auto clip = polygon(corners(extent));
+        std::array<Area, 2> cropped;
+        for (std::size_t i = 0; i < source.size(); ++i) {
+            const auto& area = source[i];
+            if (!area.bounds.intersects(extent) || !intersects(area, clip.get())) continue;
+            Geometry smaller(GEOSClipByRect_r(handle(), area.geometry.get(), extent.west, extent.south,
+                                            extent.east, extent.north), {handle()});
+            if (!smaller || GEOSisValid_r(handle(), smaller.get()) != 1) return std::nullopt;
+            cropped[i] = prepare(polygonal(std::move(smaller)));
+        }
+        return cropped;
     }
 
     GEOSContextHandle_t handle() const { return context_.handle; }
@@ -607,7 +680,11 @@ private:
     Bounds tile_;
     Area land_, water_, coast_;
     SegmentIndex shoreline_;
-    mutable std::map<std::tuple<int, int, int>, std::array<Area, 2>> blocks_;
+    mutable int clippingIntervals_{};
+    mutable std::vector<Bounds> clippingEnvelopes_;
+    mutable std::map<std::tuple<int, int, int>, CoastalBlock> blocks_;
+    mutable std::optional<std::tuple<int, int, int>> tightCell_;
+    mutable std::optional<std::array<Area, 2>> tightAreas_;
     ReliefMaterial uniform_{ReliefMaterial::inferred};
 };
 

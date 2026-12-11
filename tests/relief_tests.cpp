@@ -376,6 +376,71 @@ void testChartPrecedence() {
     }
 }
 
+void testDenseCoastalClipping() {
+    constexpr chart::Bounds tile{-200, -200, 200, 200};
+    constexpr int intervals = 16;
+    constexpr double step = (tile.east - tile.west) / intervals;
+    using chart::Point;
+    std::vector<Point> coast{{-250, -13}};
+    for (int i = 0; i <= 5000; ++i) {
+        const double x = std::lerp(-140.0, 160.0, i / 5000.0);
+        coast.push_back({x, 0.07 * x + std::sin(13 * x) + 0.07 * std::sin(102 * x)});
+    }
+    coast.push_back({250, 24});
+    auto dryOutline = coast;
+    dryOutline.insert(dryOutline.end(), {{250, 250}, {-250, 250}});
+    coast.insert(coast.end(), {{250, -250}, {-250, -250}});
+    const auto dry = polygon(dryOutline), wet = polygon(coast);
+    const auto inlet = polygon(std::array{Point{-0.0125, 4.25}, Point{4.2, 4.25},
+                                          Point{4.2, 4.4}, Point{-0.0125, 4.4}});
+    const OGRGeometryUniquePtr dryWithInlet(dry.Difference(&inlet));
+    OGRMultiPolygon water;
+    if (!dryWithInlet || water.addGeometry(&wet) != OGRERR_NONE || water.addGeometry(&inlet) != OGRERR_NONE) {
+        throw std::runtime_error("Cannot construct the dense shoreline fixture");
+    }
+    const auto landWkb = encodePolygon(*dryWithInlet), waterWkb = encodePolygon(water);
+    const std::array masks{chart::ReliefSurfaceMask{landWkb, waterWkb}};
+    const chart::ReliefCoast localized(tile, masks, {}), coarse(tile, masks, {});
+    const auto cuts = localized.cutCells(intervals);
+    for (int row = 0; row < intervals; ++row) {
+        for (int column = 0; column < intervals; ++column) {
+            if (!cuts[row * intervals + column]) continue;
+            const double x = tile.west + column * step, y = tile.north - row * step;
+            const Point nw{x, y}, ne{x + step, y}, sw{x, y - step}, se{x + step, y - step};
+            const auto geometry = [&](const std::vector<chart::CoastalFace>& faces) {
+                std::array<double, 3> areas{};
+                std::vector<std::tuple<long long, long long, chart::ReliefMaterial>> edges;
+                for (const auto& [points, material] : faces) {
+                    const auto [a, b, c] = points;
+                    const auto area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+                    areas[static_cast<std::size_t>(material)] += area * 0.5;
+                    for (const auto p : points) {
+                        if (std::abs(p.x - x) < 1e-9 || std::abs(p.x - ne.x) < 1e-9 ||
+                            std::abs(p.y - y) < 1e-9 || std::abs(p.y - sw.y) < 1e-9) {
+                            edges.emplace_back(std::llround(p.x * 1e8), std::llround(p.y * 1e8), material);
+                        }
+                    }
+                }
+                std::ranges::sort(edges);
+                const auto duplicates = std::ranges::unique(edges);
+                edges.erase(duplicates.begin(), duplicates.end());
+                return std::pair{areas, edges};
+            };
+            for (const auto points : {std::array{nw, sw, ne}, std::array{ne, sw, se}}) {
+                const auto exact = coarse.split(points, column, row, intervals);
+                const auto clipped = localized.split(points, column, row, intervals);
+                if (!exact || !clipped) throw std::runtime_error("Dense coastal clipping discarded charted coverage");
+                const auto [exactAreas, exactEdges] = geometry(*exact);
+                const auto [clippedAreas, clippedEdges] = geometry(*clipped);
+                if (exactEdges != clippedEdges || !std::ranges::equal(exactAreas, clippedAreas,
+                        [](double a, double b) { return std::abs(a - b) <= 1e-8; })) {
+                    throw std::runtime_error("Dense coastal clipping moved a grid edge or changed a material's area");
+                }
+            }
+        }
+    }
+}
+
 // The shoreline index lists a long diagonal edge only in the cells it
 // crosses and still finds it from anywhere; land and water that never meet
 // have no shoreline; an edge far shorter than a query's reach is still exact.
@@ -1242,6 +1307,7 @@ int main(int argc, char** argv) {
             testMesh(cache);
             testChartedLandPriority(cache);
             testChartPrecedence();
+            testDenseCoastalClipping();
             testShorelineIndex();
             testCoastUnmovedByDatum(cache);
             testEnrichedRelief(cache);
