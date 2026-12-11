@@ -277,6 +277,13 @@ jobs:
       - name: Publish images and source manifests
         shell: bash
         run: |
+          expected_open_sea_map="$RUNNER_TEMP/openseamap-fixtures.json"
+          if [ -d openseamap-comparisons ]; then
+            git -C previews show "$GITHUB_SHA:tools/fixtures/openseamap/sources.json" > "$expected_open_sea_map"
+            expected_filter_policy=$(git -C previews show "$GITHUB_SHA:src/enc/openseamap.hpp" | \
+              sed -n 's/.*openSeaMapFilterVersion = "\([^"]*\)".*/\1/p')
+            test -n "$expected_filter_policy"
+          fi
           # The first publication starts the image branch.
           if git -C previews fetch --depth=1 origin chart-comparisons; then
             git -C previews checkout -B chart-comparisons FETCH_HEAD
@@ -313,16 +320,25 @@ jobs:
           fi
           if [ -d openseamap-comparisons ]; then
             osm="openseamap-comparisons/openseamap"
-            jq -e --arg revision "$GITHUB_SHA" \
-              '.revision == $revision and ([.comparisons[].id] | sort) == ["malchow", "mirow", "warnemuende"]' \
+            jq -e --arg revision "$GITHUB_SHA" --arg policy "$expected_filter_policy" \
+              --slurpfile expected "$expected_open_sea_map" \
+              'def source: {id, sha256, camera, complementary_surfaces, required_objects, shoreline_context,
+                            accepted_names, excluded_names, water_body_names};
+               .revision == $revision and .ingestion_filter_version == $policy and
+               ([.comparisons[] | source] == [$expected[0].cases[] | source]) and
+               all(.comparisons[]; (.id | test("^[a-z0-9-]+$")) and
+                 .database_audit.ingestion_filter_version == $policy and
+                 (.id as $id | .images | keys == ["comparison", "native", "reference"] and
+                   all(to_entries[]; .value.path == ($id + "-" + .key + ".png") and
+                     (.value.sha256 | test("^[0-9a-f]{64}$")))))' \
               "$osm/manifest.json"
             jq -r '.comparisons[].images[] | "\(.sha256)  \(.path)"' "$osm/manifest.json" | \
               (cd "$osm"; sha256sum --check --strict)
-            for case in warnemuende malchow mirow; do
+            while IFS= read -r case; do
               for panel in native reference comparison; do
                 install -D -m 0644 "$osm/$case-$panel.png" "previews/openseamap/$case-$panel.png"
               done
-            done
+            done < <(jq -r '.cases[].id' "$expected_open_sea_map")
             install -m 0644 "$osm/manifest.json" "$osm/README.md" previews/openseamap/
             git -C previews add -- openseamap
           fi

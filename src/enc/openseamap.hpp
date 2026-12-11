@@ -12,7 +12,7 @@ class OGRGeometry;
 
 namespace chart {
 
-inline constexpr std::string_view openSeaMapFilterVersion = "nautical-1";
+inline constexpr std::string_view openSeaMapFilterVersion = "nautical-2";
 
 // Extracts may have an upstream replication timestamp in their PBF header.
 [[nodiscard]] std::optional<std::string> openSeaMapSnapshotTimestamp(const std::filesystem::path& input);

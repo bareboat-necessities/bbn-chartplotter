@@ -21,6 +21,7 @@
 #include "enc/openseamap.hpp"
 #include "enc/portrayal_sqlite.hpp"
 #include "noaa/noaa_cell.hpp"
+#include "portrayal/area_geometry_cache.hpp"
 #include "raster/raster_generation.hpp"
 #include "raster/raster_tile_cache.hpp"
 #include "relief/relief_loader.hpp"
@@ -1088,11 +1089,12 @@ public:
     }
 
     Chart compileToCache(const fs::path& path, const ChartRecordSource& dataset, const fs::path& workspace,
-                         const fs::path& mesh, bool indexedRecords, std::stop_token stop) const {
+                         const fs::path& mesh, const fs::path& areaPath, bool indexedRecords, std::stop_token stop) const {
         checkStop(stop);
         const bool community = dataset.metadata.standard == EncStandard::openSeaMap;
         const bool safetyProfile = !community && indexedRecords && (portrayal_.safety_depth ||
-                                   portrayal_.safety_contour || portrayal_.two_shades);
+                                   portrayal_.safety_contour || portrayal_.shallow_contour ||
+                                   portrayal_.deep_contour || portrayal_.two_shades);
         std::osyncstream(std::cerr) << (community ? "Preparing OpenSeaMap mesh for " : safetyProfile ?
                                       "Preparing safety portrayal for " : "Preprocessing ")
                                     << path.filename().string() << '\n';
@@ -1101,14 +1103,53 @@ public:
             throw std::runtime_error(std::string(chartStandardName(dataset.metadata.standard)) +
                                      " charts require the IHO portrayal catalogue");
         }
-        ChartCacheWriter writer(mesh, stop, resources_.get());
-        const auto emit = [&](const Tile& tile) { writer.append(tile); };
         const auto settings = settingsFor(portrayal_, path);
-        auto result = catalogue
-            ? catalogue->compileStreamed(path, settings, stop, portrayal_, dataset, workspace, emit)
-            : compileEnc(path, dataset, emit, workspace, stop, settings);
-        writer.finish(result);
-        return result;
+        const auto compile = [&](const fs::path& staging, AreaGeometryCache* geometry) {
+            ChartCacheWriter writer(mesh, stop, resources_.get());
+            const auto emit = [&](const Tile& tile) { writer.append(tile); };
+            auto result = catalogue
+                ? catalogue->compileStreamed(path, settings, stop, portrayal_, dataset, staging, emit, geometry)
+                : compileEnc(path, dataset, emit, staging, stop, settings);
+            if (geometry) geometry->commit();
+            writer.finish(result);
+            return result;
+        };
+        if (!catalogue) return compile(workspace, nullptr);
+        const auto reportGeometryFailure = [&](const std::exception& failure) {
+            checkStop(stop);
+            std::osyncstream(std::cerr) << path.filename().string() << ": " << failure.what()
+                                      << "; preparing without reusable area geometry\n";
+        };
+        std::optional<CacheLock> geometryLock;
+        try {
+            fs::create_directories(areaPath.parent_path());
+            geometryLock.emplace(areaPath.string() + ".lock", stop, LOCK_EX | LOCK_NB);
+        } catch (const std::system_error& failure) {
+            reportGeometryFailure(failure);
+            return compile(workspace, nullptr);
+        }
+        try {
+            const TemporaryDirectory attempt(workspace);
+            AreaGeometryCache geometry(areaPath, stop, resources_.get());
+            auto result = compile(attempt.path(), &geometry);
+            if (geometry.hits() || geometry.writes()) {
+                std::osyncstream(std::clog) << result.name << ": area triangulations reused " << geometry.hits()
+                    << ", generated " << geometry.writes() << '\n';
+            }
+            return result;
+        } catch (const AreaGeometryCache::Error& failure) {
+            reportGeometryFailure(failure);
+            if (failure.corrupt) {
+                std::error_code ignored;
+                fs::remove(areaPath, ignored);
+            }
+        } catch (const ResourcePressure& failure) {
+            reportGeometryFailure(failure);
+        } catch (const std::system_error& failure) {
+            reportGeometryFailure(failure);
+        }
+        geometryLock.reset();
+        return compile(workspace, nullptr);
     }
 
 #ifdef BBN_HAS_FEATURE_DATABASE
@@ -1523,6 +1564,9 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         const auto base = member.empty() ? source : fs::path("/vsizip/{" + source.string() + '}') / member;
         const auto prepared = generation->bundle() / "prepared" / configuration;
         const auto selector = fingerprint({}, stop, member);
+        // Polygon triangulation depends on normalized geometry and the cell
+        // projection, independently of the active portrayal catalogue and safety profile.
+        const auto areaGeometry = generation->bundle() / "geometry" / "enc-areas-1" / (selector + ".sqlite");
         const ChartIndex index{compiler, origin.string(), featureMember, key};
         const auto needsIndex = index.needed();
         const auto requiredMesh = prepared / (selector + ".mesh");
@@ -1687,7 +1731,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             compiler.workers().tryPost(currentJobPriority(), [write = parallelWrite] { write.wait(); });
             std::exception_ptr portrayalFailure;
             try {
-                result = compiler.compileToCache(base, *dataset, staging.path(), provisional, indexedRecords, stop);
+                result = compiler.compileToCache(base, *dataset, staging.path(), provisional, areaGeometry, indexedRecords, stop);
             } catch (...) {
                 portrayalFailure = std::current_exception();
             }
@@ -1702,11 +1746,11 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                 // A retained generation supplies the authoritative pick ordinals.
                 dataset = index.read(stop);
                 if (!dataset) throw std::runtime_error("Cannot replay the indexed ENC generation for " + origin.string());
-                result = compiler.compileToCache(base, *dataset, workspace->path(), mesh, true, stop);
+                result = compiler.compileToCache(base, *dataset, workspace->path(), mesh, areaGeometry, true, stop);
             }
         } else {
             result = cached ? std::move(*cached)
-                            : compiler.compileToCache(base, *dataset, workspace->path(), mesh, indexedRecords, stop);
+                            : compiler.compileToCache(base, *dataset, workspace->path(), mesh, areaGeometry, indexedRecords, stop);
         }
         if (!cached && !publishing) syncGenerationArtifact(mesh, compiler.cacheDirectory());
         try {

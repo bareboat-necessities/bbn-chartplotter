@@ -1,6 +1,6 @@
 # OpenSeaMap comparison snapshots
 
-The three compressed XML extracts contain original OpenStreetMap features for small European views. `sources.json` records the Map API requests, acquisition times, latest element timestamps, decompressed SHA-256 hashes, and comparison cameras. The Warnemünde extract also contains the complete, version-matched members of its harbour water relation. The accompanying marine-water and land GeoJSON files preserve the full-resolution FOSSGIS coastline geometry within the test bounds. Their sources, checksums, and crop commands are also in `sources.json`.
+The compressed XML extracts pin original OpenStreetMap features for Helsinki, Amsterdam, Warnemünde, Malchow, and Mirow. `sources.json` records the Map API requests, acquisition times, latest element timestamps, decompressed SHA-256 hashes, and comparison cameras. The Warnemünde extract also contains the complete, version-matched members of its harbour water relation. The GeoJSON surface files preserve the full-resolution FOSSGIS coastline geometry within the corresponding test bounds. Their sources, checksums, and crop commands are also in `sources.json`.
 
 The comparison script verifies all input hashes before it imports or renders them. BBN and JOSM read the same decompressed XML. CI archives those inputs, the separately sourced surfaces, and the exact camera alongside the rendered panels. The reference uses JOSM's standard OSM style with its street labels enabled at the comparison scale and the OpenSeaMap INT-1 style with locally pinned SVG assets.
 

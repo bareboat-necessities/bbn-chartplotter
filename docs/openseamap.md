@@ -110,13 +110,20 @@ refresh or preparation fails. Use `--profile` for preparation worker activity.
 
 The importer selects navigation-related features and useful chart geography
 before indexing records. It retains original IDs and accepted source tags for
-inspection. Ordinary buildings, streets, road-route references, addresses,
-shops, restaurants, and unrelated services are discarded. Road geometry used
-to assemble a navigation crossing does not bring the connected network into
-the feature store. An explicitly identified lighthouse retains its nautical
-attributes when the underlying OSM feature also carries building tags.
+inspection. At 1:15,000 and closer it draws a limited strip of local streets
+and building footprints as shoreline context. The importer clips eligible
+street lines to the 50 m shore zone and selects nearby compact building
+footprints. It stores these two classes with geometry and OSM identity.
+Names, addresses, road classifications and route references, building
+descriptions, and business tags are excluded from both classes. Street and
+building geometry beyond the shoreline criteria is discarded along with
+shops, restaurants, and unrelated service points.
 
-The filter is versioned as `nautical-1`. Geographic-name admission uses the
+An identified navigation crossing retains its chart attributes and dedicated
+structure name. A lighthouse retains its nautical attributes when its OSM
+feature also carries building tags. Both stay in the nautical classes.
+
+The filter is versioned as `nautical-2`. Geographic-name admission uses the
 object's class and nearby accepted water and coastline geometry. Named seas,
 bays, straits, headlands, and islands can be admitted on their geographic
 class. Cities, towns, villages, and hamlets are shown at progressively
@@ -147,15 +154,18 @@ indexes. The original cached file retains the upstream input.
 
 | OSM geometry or seamark family | Native treatment and limits |
 | --- | --- |
-| Coastlines, islands, land and water polygons, rivers, lakes and canals | Coastline and land palette, grey water polygons, and hydrographic labels. Polygon rings preserve islands and holes where source topology supplies them. |
+| Coastlines, islands, land and water polygons, rivers, lakes and canals | Coastline and land palette, blue water polygons, and source names for water bodies. Thin lines follow mapped river and canal banks and their island boundaries. Polygon rings preserve islands and holes where source topology supplies them. |
+| Tidal channels, fairways, leading lines and recommended tracks | Thin outlines follow mapped channel and fairway polygons. Navigation lines and recommended tracks retain their source geometry, supported categories, and bearings. Navigation depth stays unknown. |
 | Lateral, cardinal, isolated-danger, safe-water and special-purpose marks | Recognized buoy or beacon classes use the shared point-symbol catalogue. Supported shape, colour, pattern and topmark mappings use source values. |
-| Major, minor and attached lights | Shared light portrayal for supported characteristics, colours and sectors. Numbered source light attributes are associated with a stable source object. |
+| Lighthouses and major, minor and attached lights | Lighthouses retain landmark geometry and names. Shared light portrayal uses supported characteristics, colours and sectors. Numbered source light attributes are associated with a stable source object. |
 | Harbours, marinas, anchorages, piers, and breakwaters | Nautical facilities, point marks, structures and names from chart-relevant tags. |
 | Bridges, locks and inland notices | Source crossing geometry and available navigation clearances, opening properties and marking attributes. Unmapped inland symbols use the provider fallback. |
 | Seas, bays, headlands, islands, terrain and settlements | The ingestion policy retains chart-relevant names and applies proximity and prominence criteria to settlements and terrain. The normal scale hierarchy and decluttering apply to admitted labels. |
+| Shoreline streets and building footprints | `OpenSeaMapShorelineRoad` and `OpenSeaMapShorelineBuilding` supply unlabelled context. One-pixel street strokes and muted building areas sit below the navigation aids and use the active chart palette. |
 | Unsupported nautical attributes | Permitted source attributes remain available for inspection where there is no faithful symbol mapping. |
 
-Water is neutral grey in the day, dusk and night palettes. Depths are unknown.
+OpenSeaMap water is light blue in the day palette, with subdued blue variants
+for dusk and night. Depths are unknown.
 Depth-related tags can describe an individual source object. They supply no
 surveyed soundings, contours, safe-water classification, or seabed geometry.
 Official chart coverage retains priority over community portrayal. Nearby
@@ -201,13 +211,15 @@ WHERE h.collection = 'installed' AND d.standard = 'OpenSeaMap/OSM'
 GROUP BY d.id;
 ```
 
-The CI comparison archive provides original panels and composed PNGs for
-Warnemünde harbour, the Malchow drawbridge and inland waterway, and Mirower See
-and its island. The independent reference uses JOSM 19700 with its standard
-OpenStreetMap rendering and the OpenSeaMap INT-1 style. It reads the original
-snapshot, including the road and street detail BBN filters during ingestion.
-Warnemünde uses the same separately pinned FOSSGIS land and ocean-water
-polygon crops in both panels.
+The CI comparison archive includes Suomenlinna harbour in Helsinki, the
+Amstel and Magere Brug in Amsterdam, Warnemünde harbour, the Malchow drawbridge
+and inland waterway, and Mirower See and its island.
+The independent reference uses JOSM 19700 with its standard OpenStreetMap
+rendering and the OpenSeaMap INT-1 style. It reads the original snapshot,
+including the named streets, addresses, and general-map content. The BBN
+panel shows only the eligible near-shore road lines and building footprints
+in addition to nautical content. The coastal views use the same separately
+pinned FOSSGIS land and ocean-water polygon crops in both panels.
 The manifest records source digests, effective projected bounds, filter and
 renderer versions, and accepted and excluded examples for each view.
 [Published comparison gallery](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/openseamap/README.md) · [Comparison workflow](../.github/workflows/native-portrayal-comparison.yml) · [Opt-in sanitizer suites](runtime-reliability.md)

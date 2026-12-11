@@ -28,6 +28,7 @@ JOSM_HASH = "b35f7a1933266b931abd9bece07d3c2ec49a267af471aea5e70b0ad09c2dee46"
 STYLE_REVISION = "db044b03a59beff4cf9b9b5ce54acce15bf126d6"
 STYLE_URL = f"https://codeload.github.com/OpenSeaMap/josm/tar.gz/{STYLE_REVISION}"
 STYLE_HASH = "3c55ef22720a2a86dfeac4b89904418e3decce47f8ad3323e5a16423c267dece"
+UNKNOWN_DEPTH_DAY_RGB = (189, 223, 242)
 NATIVE_PROFILE = (
     "--offline", "--chart-provider", "openseamap", "--palette", "day", "--symbols", "traditional",
     "--no-relief", "--prefetch-nm", "0",
@@ -54,10 +55,18 @@ def renderer(cache, logs):
     local = style_dir / "INT1_Seamark_local.mapcss"
     local.write_text(re.sub(r"https?://raw\.githubusercontent\.com/OpenSeaMap/josm/master/", "",
                             upstream.read_text(encoding="utf-8")), encoding="utf-8")
-    # The upstream style generates these aliases for solid colours tagged as a horizontal pattern.
-    tower = style_dir / "icons" / "svg" / "Q" / "tower"
-    for colour in ("red", "green"):
-        shutil.copyfile(tower / f"{colour}.svg", tower / "horizontal" / f"{colour}.svg")
+    # Keep the upstream symbol artwork for combinations without their own SVG.
+    icons = style_dir / "icons" / "svg" / "Q"
+    icon_aliases = {
+        "tower/horizontal/red.svg": "tower/red.svg",
+        "tower/horizontal/green.svg": "tower/green.svg",
+        "Q9/board/vertical/generic.svg": "Q9/board/generic.svg",
+        "Q126/generic/no_wash;speed_limit.svg": "Q126/generic.svg",
+    }
+    for alias, original in icon_aliases.items():
+        destination = icons / alias
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(icons / original, destination)
     with zipfile.ZipFile(jar) as archive:
         standard = archive.read("styles/standard/elemstyles.mapcss").decode("utf-8")
     base_style = style_dir / "josm-standard-mapcss-local.mapcss"
@@ -80,7 +89,8 @@ def renderer(cache, logs):
         "localized_seamark_style_sha256": sha256(local),
         "base_style_sha256": sha256(base_style),
         "base_style_changes": "Use standard JOSM street labels starting at z16 instead of z18",
-        "local_style_changes": "Pinned local asset paths and red/green solid tower icon aliases",
+        "local_style_changes": "Use pinned local asset paths and upstream icon aliases for missing combinations",
+        "seamark_icon_aliases": icon_aliases,
         "font_set": {font.name: sha256(font) for font in font_files},
     }
     if os.environ.get("GITHUB_ACTIONS") == "true":
@@ -137,7 +147,7 @@ def reference_background(extent, surfaces):
     return result
 
 
-def audit_database(database, case, lonlat):
+def audit_database(database, case, lonlat, expected_policy=None):
     # Use a fresh read-only connection after the separate offline viewer process exits.
     with sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True) as db:
         db.execute("ATTACH DATABASE ? AS inventory", (f"{database.with_name('chart-inventory.sqlite').as_uri()}?mode=ro",))
@@ -148,13 +158,19 @@ def audit_database(database, case, lonlat):
               AND e.east >= ? AND e.north >= ? AND e.west <= ? AND e.south <= ?
         """, lonlat).fetchone()[0]
         generations = db.execute("""
-            SELECT d.cell, d.fingerprint, d.standard FROM dataset d
+            SELECT d.cell, d.fingerprint, d.standard, json_extract(d.source_attributes, '$.filterPolicy') FROM dataset d
             JOIN inventory.revision r ON r.source = d.source AND r.member = d.member AND r.fingerprint = d.fingerprint
             JOIN inventory.head h ON h.collection = 'installed' AND h.active = r.id
             WHERE d.standard = 'OpenSeaMap/OSM' ORDER BY d.cell
         """).fetchall()
         if not spatial or not generations:
             raise RuntimeError(f"No indexed OpenSeaMap geometry for {case['id']} in {database}")
+        policies = {row[3] for row in generations}
+        if len(policies) != 1 or None in policies:
+            raise RuntimeError(f"Inconsistent OpenSeaMap filter policy metadata for {case['id']}")
+        policy = policies.pop()
+        if expected_policy and policy != expected_policy:
+            raise RuntimeError(f"Expected filter policy {expected_policy} for {case['id']}, found {policy}")
         objects = {}
         for source_id, feature_type in case["required_objects"].items():
             rows = db.execute("""
@@ -177,10 +193,16 @@ def audit_database(database, case, lonlat):
             if not rows:
                 raise RuntimeError(f"Expected indexed geographical name or nautical structure {name!r}")
             accepted[name] = rows
+        water_names = {}
+        for name, feature_type in case["water_body_names"].items():
+            records = [source_id for source_id, kind in accepted[name] if kind == feature_type]
+            if not records:
+                raise RuntimeError(f"Expected water-body name {name!r} on an indexed {feature_type} feature")
+            water_names[name] = records
         for excluded in case["excluded_names"]:
             if db.execute("SELECT count(*) FROM feature_text WHERE feature_text MATCH ?", (f'"{excluded}"',)
                           ).fetchone()[0]:
-                raise RuntimeError(f"Excluded road name {excluded!r} reached the full-text index")
+                raise RuntimeError(f"Excluded source name {excluded!r} reached the full-text index")
         for term in [*case["excluded_names"], "addr:street", "addr:housenumber", "highway", "building:levels"]:
             # Seamark category values can mention 'highway'; reject the key only in JSON attributes.
             key_or_name = f'"{term}"' if term == "highway" else term
@@ -194,9 +216,43 @@ def audit_database(database, case, lonlat):
             if db.execute("SELECT count(*) FROM dataset_record WHERE instr(payload, ?)",
                           (sqlite3.Binary(serialized),)).fetchone()[0]:
                 raise RuntimeError(f"Excluded text {term!r} reached a serialized source record")
+        context = audit_shoreline_context(db, case, lonlat)
     return {"features_by_type": counts, "in_view_indexed_geometries": spatial,
-            "feature_store_generations": generations, "accepted_names": accepted,
-            "excluded_names": case["excluded_names"], "required_objects": objects}
+            "feature_store_generations": [row[:3] for row in generations], "ingestion_filter_version": policy,
+            "accepted_names": accepted, "water_body_names": water_names,
+            "excluded_names": case["excluded_names"], "required_objects": objects,
+            "shoreline_context": context}
+
+
+def audit_shoreline_context(db, case, lonlat):
+    expected = case.get("shoreline_context", {})
+    retained = {}
+    allowed_geometry = {"OpenSeaMapShorelineRoad": (2, 5), "OpenSeaMapShorelineBuilding": (3, 6)}
+    for source_id, feature_type in expected.get("nearby", {}).items():
+        rows = db.execute("""
+            SELECT f.geometry, f.name, f.attributes, f.source_attributes, t.name, t.attributes
+            FROM feature f JOIN feature_extent e ON e.id = f.id JOIN feature_text t ON t.rowid = f.id
+            WHERE f.source_id = ? AND f.type = ? AND length(f.geometry) > 5
+              AND e.east >= ? AND e.north >= ? AND e.west <= ? AND e.south <= ?
+        """, (source_id, feature_type, *lonlat)).fetchall()
+        if len(rows) != 1:
+            raise RuntimeError(f"Expected one {feature_type} geometry for {source_id} within the matched view")
+        geometry, name, attributes, source_attributes, indexed_name, indexed_attributes = rows[0]
+        byte_order = "little" if geometry[0] else "big"
+        geometry_type = int.from_bytes(geometry[1:5], byte_order)
+        if geometry_type not in allowed_geometry[feature_type]:
+            raise RuntimeError(f"Unexpected geometry type {geometry_type} for shoreline context object {source_id}")
+        if (name or indexed_name or json.loads(attributes) or
+                set(json.loads(source_attributes)) - {"osmVersion", "osmTimestamp"} or
+                indexed_attributes != f"{attributes} {source_attributes}"):
+            raise RuntimeError(f"Shoreline context record {source_id} retained unexpected metadata")
+        retained[source_id] = {"type": feature_type, "wkb_type": geometry_type, "geometry_bytes": len(geometry)}
+    outside = expected.get("outside", [])
+    for source_id in outside:
+        if any(db.execute(f"SELECT 1 FROM {table} WHERE source_id = ? LIMIT 1", (source_id,)).fetchone()
+               for table in ("feature", "dataset_record")):
+            raise RuntimeError(f"Distant shore context object {source_id} reached the feature database")
+    return {"retained_geometry_only": retained, "discarded_distant_objects": outside}
 
 
 def prepared_meshes(cache):
@@ -209,7 +265,7 @@ def prepared_meshes(cache):
     return files
 
 
-def compare_case(case, viewer, output, cache, catalogue, java, styles):
+def compare_case(case, viewer, output, cache, catalogue, java, styles, expected_policy=None):
     name = case["id"]
     area = Area(name, case["title"], **case["camera"])
     requested, lonlat = area.viewport()
@@ -255,10 +311,14 @@ def compare_case(case, viewer, output, cache, catalogue, java, styles):
     if (os.environ.get("VK_LOADER_DEBUG") == "layer" and
             'Inserted device layer "VK_LAYER_KHRONOS_validation"' not in native_log):
         raise RuntimeError(f"Khronos Vulkan validation layer was not loaded for {name}")
+    palette_pixels = {rgb: count for count, rgb in native.getcolors(SIZE[0] * SIZE[1])}
+    water_pixels = palette_pixels.get(UNKNOWN_DEPTH_DAY_RGB, 0)
+    if water_pixels < 1024:
+        raise RuntimeError(f"Too little light blue unknown-depth water in the native {name} view")
     effective = snapshot_bounds(native_log, requested)
     if "Decoding OpenSeaMap" in native_log or prepared_meshes(area_cache) != meshes:
         raise RuntimeError(f"Offline viewing rebuilt the cached OpenSeaMap generation for {name}")
-    audit = audit_database(database, case, lonlat)
+    audit = audit_database(database, case, lonlat, expected_policy)
     (log_dir / f"{name}-feature-audit.json").write_text(json.dumps(audit, indent=2, ensure_ascii=False) + "\n",
                                                       encoding="utf-8")
 
@@ -278,8 +338,8 @@ def compare_case(case, viewer, output, cache, catalogue, java, styles):
         raise RuntimeError(f"{area.title} native and reference images are identical")
     compose(area, native, reference, effective, case["source_url"], comparison_path, "JOSM + OpenSeaMap INT-1",
             native_title="BBN Chartplotter Vulkan • community data", footer=(
-                "© OpenStreetMap contributors · ODbL 1.0. BBN uses grey water and a nautical palette. "
-                "The reference preserves OSM street detail."
+                "© OpenStreetMap contributors · ODbL 1.0. BBN uses light blue water, source waterway banks, and "
+                "selected shoreline street and building geometry. The reference preserves named OSM streets."
             ))
     return {
         **case, "archived_input": str(xml.relative_to(output)), "crs": "EPSG:3857", "image_size": SIZE,
@@ -287,6 +347,8 @@ def compare_case(case, viewer, output, cache, catalogue, java, styles):
         "requested_bbox_epsg_3857": requested, "native_bbox_epsg_3857": effective,
         "reference_bbox_epsg_3857": reference_extent,
         "effective_projected_metres_per_pixel": (effective[2] - effective[0]) / SIZE[0],
+        "native_water": {"depth_status": "unknown", "day_rgb": UNKNOWN_DEPTH_DAY_RGB,
+                         "matching_map_pixels": water_pixels},
         "measurements": timings, "database_audit": audit,
         "images": {kind: {"path": path.name, "sha256": sha256(path)} for kind, path in
                    (("native", native_path), ("reference", reference_path), ("comparison", comparison_path))},
@@ -307,16 +369,25 @@ def write_reports(output, manifest, failures):
              "The left panels use the BBN native Vulkan renderer. The right panels use JOSM's standard OSM style "
              "and OpenSeaMap's INT-1 style on the same original vector snapshot. Each pair shares the same "
              "north-up EPSG:3857 view and 1200 × 800 map pixels.", "",
-             "BBN shows water with unknown depths in grey and filters streets and unrelated features at import. "
-             "The reference keeps the original road context. © OpenStreetMap contributors, ODbL 1.0. "
-             "[OpenStreetMap copyright](https://www.openstreetmap.org/copyright)", "",
-             f"[Source and camera manifest](manifest.json) · [CI run]({manifest['ci_run_url']})", ""]
+             "BBN shows water with unknown depths in light blue, traces waterway banks from source polygons, and retains "
+             "selected shoreline streets and buildings as geometry. Street names and general-purpose points of "
+             "interest are filtered during import. The reference "
+             "keeps the original road context. © OpenStreetMap contributors, ODbL 1.0. "
+             "[OpenStreetMap copyright](https://www.openstreetmap.org/copyright)", ""]
+    details = "[Source and camera manifest](manifest.json)"
+    if manifest["ci_run_url"]:
+        details += f" · [CI run]({manifest['ci_run_url']})"
+    lines.extend([details, ""])
     for case in manifest["comparisons"]:
         images = case["images"]
         lines.extend([f"## {case['title']}", "", f"![Matched comparison]({images['comparison']['path']})", "",
                       f"[Native panel]({images['native']['path']}) · [Reference panel]({images['reference']['path']})",
                       "", f"Searchable names in BBN include {', '.join(case['accepted_names'])}. "
-                      f"The source roads include {', '.join(case['excluded_names'])}.", ""])
+                      f"Excluded source names include {', '.join(case['excluded_names'])}.", ""])
+        lines.extend([f"Indexed water-body names include {', '.join(case['water_body_names'])}.", ""])
+        if case["database_audit"]["shoreline_context"]["retained_geometry_only"]:
+            lines.extend(["The SQLite audit confirms a shoreline street and building footprint without map labels "
+                          "or descriptive tags, and verifies that the distant controls were excluded.", ""])
     if failures:
         lines.extend(["## Failed captures", "", *[f"- {failure}" for failure in failures], ""])
     (gallery / "README.md").write_text("\n".join(lines), encoding="utf-8")
@@ -353,11 +424,12 @@ def main():
     # Match the policy identifier used by the C++ ingestion fingerprint.
     decoder_header = (TOOLS.parent / "src" / "enc" / "openseamap.hpp").read_text(encoding="utf-8")
     policy = re.search(r'openSeaMapFilterVersion\s*=\s*"([^"]+)"', decoder_header).group(1)
+    run_id = os.environ.get("GITHUB_RUN_ID")
+    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+    repository = os.environ.get("GITHUB_REPOSITORY", "bareboat-necessities/bbn-chartplotter")
     manifest = {
         "revision": args.revision, "plotter_sha256": sha256(viewer), "portrayal_catalogue_sha256": sha256(catalogue),
-        "ci_run_url": (f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/"
-                       f"{os.environ.get('GITHUB_REPOSITORY', 'bareboat-necessities/bbn-chartplotter')}/actions/runs/"
-                       f"{os.environ.get('GITHUB_RUN_ID', '')}"),
+        "ci_run_url": f"{server}/{repository}/actions/runs/{run_id}" if run_id else None,
         "capture_backend": "BBN Chartplotter native Vulkan framebuffer", "reference_renderer": reference,
         "ingestion_filter_version": policy, "comparisons": [],
         **{key: value for key, value in fixture_metadata.items() if key != "cases"},
@@ -366,7 +438,7 @@ def main():
     for case in fixture_metadata["cases"]:
         print(f"Capturing {case['title']}", flush=True)
         try:
-            manifest["comparisons"].append(compare_case(case, viewer, output, cache, catalogue, java, styles))
+            manifest["comparisons"].append(compare_case(case, viewer, output, cache, catalogue, java, styles, policy))
         except Exception as failure:
             summary = str(failure).partition("\n")[0] or type(failure).__name__
             failures.append(f"{case['id']}: {summary}")

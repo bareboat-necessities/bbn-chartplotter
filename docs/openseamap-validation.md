@@ -1,5 +1,25 @@
 # OpenSeaMap validation
 
+## Helsinki and Amsterdam comparison inputs
+
+Measured `nautical-2` on Debian Trixie amd64 with the portrayal catalogue
+already cached and eight preparation workers available. Local import times
+use the pinned XML files and any pinned coastal surfaces. Linux child-process
+peak RSS covers the entire preparation process. The decoder samples temporary
+ingestion storage separately from the size of the finished meshes.
+
+| Case | Cold / warm local import (s) | Cold / warm prepare (s) | Cold peak RSS | Approximate peak ingestion scratch | Prepared meshes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Helsinki, Suomenlinna harbour | 0.481 / 0.176 | 2.823 / 0.190 | 135,564 KiB | 911,980 B | 501,427 B |
+| Amsterdam, Amstel and Magere Brug | 0.172 / 0.138 | 1.812 / 0.159 | 120,204 KiB | 2,639,004 B | 482,028 B |
+
+The Helsinki input retained 694 and discarded 4,791 decoded candidates.
+It produced 821 indexed records including 144 shoreline roads and 214
+building footprints. Amsterdam retained 2,908 and discarded 16,471 decoded
+candidates and produced 2,908 indexed records including 365 shoreline roads
+and 2,033 building footprints. These counts cover each full extract. Repeat
+preparation reused the indexed generation and prepared meshes in both cases.
+
 The OpenSeaMap adapter passes filtered WGS84 objects through the existing
 SQLite staging, immutable generation activation, and paged Vulkan mesh
 compiler. The provider retains OpenStreetMap identity. The feature index and
@@ -9,8 +29,9 @@ The [provider guide](openseamap.md) documents the CLI, mappings, and SQL query.
 ## Regional PBF acquisition and preparation
 
 These December 11, 2026 measurements came from an x86-64 AMD EPYC host with
-nine logical CPUs exposed. Preparation used the optimized build, a cached IHO
-catalogue, and `--offline --prepare-jobs 8 --prepare-cached --chart-provider openseamap`.
+nine logical CPUs exposed. Preparation used the optimized build with the
+earlier `nautical-1` policy, a cached IHO catalogue, and
+`--offline --prepare-jobs 8 --prepare-cached --chart-provider openseamap`.
 Process wall time includes startup. Peak scratch is a sampled staging-file
 maximum, which excludes the durable raw source, feature database, and final
 mesh. Warm preparation reused the active generation and mesh in both areas.
@@ -54,7 +75,7 @@ size in the error and left no published partial archive.
 | USACE Pittsburgh | 2 | 54,512 | 16,569 | 16,505 | `0229000016A3000B`, 30th St Bridge (Back Channel) |
 | USACE Cincinnati | 1 | 17,657 | 4,463 | 4,444 | `022900032D380001`, Purple People Bridge |
 
-The OpenSeaMap raw filter accepted 117 objects and discarded 10,676 in
+The measured `nautical-1` OpenSeaMap filter accepted 117 objects and discarded 10,676 in
 Monaco. It retained 198 tag fields and excluded 44,282. In Bremen it accepted
 6,232 objects and discarded 446,213. It retained 10,705 tag fields and
 excluded 2,076,436. Counts from the active index also include derived
@@ -116,8 +137,9 @@ reference levels, and portrayal. [Inland provider limitations](chart-provider-ac
 ## Visual and runtime checks
 
 Monaco and Bremen reopened offline with the Khronos Vulkan instance and
-device layers and synchronization validation enabled. The 1200 × 800 captures
-showed grey water, the Monaco harbour lights, and geographic names in Bremen.
+device layers and synchronization validation enabled. The 1200 × 800 engineering
+captures showed harbour lights and geographic names. The comparison fixtures
+below use the updated blue water palette.
 The opt-in OpenSeaMap check also exercises the pinned Warnemünde XML and
 Malchow PBF cases, warm offline reuse, overlap, and rejection of malformed
 replacement data. The local ASan and UBSan run instrumented the decoder,
@@ -125,11 +147,22 @@ ingestion, marine-surface, catalogue, and feature-store translation units
 and linked those with the optimized application objects. LeakSanitizer
 was disabled for that run because it could not attach in the environment.
 
-The comparison fixtures are `warnemuende.osm.gz`, `malchow.osm.gz`, and
-`mirow.osm.gz`, plus `warnemuende-water.geojson` and `warnemuende-land.geojson`.
-The manifest pins the original vector input and supplemental surfaces. BBN
-and the independent JOSM/OpenSeaMap reference use the same fixture bytes and
-camera. Local captures passed extent and dimension checks with 165 indexed
-geometries in the Warnemünde view, 139 in Malchow, and 25 in Mirow. The
-Malchow source road is `Lange Straße` and the retained bridge is
-`Drehbrücke Malchow`. [Fixtures and provenance](../tools/fixtures/openseamap/sources.json) · [Comparison workflow](../.github/workflows/native-portrayal-comparison.yml) · [Comparison gallery](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/openseamap/README.md)
+The comparison fixtures cover Suomenlinna harbour in Helsinki, the Amstel and
+Magere Brug in Amsterdam, Warnemünde harbour, the Malchow drawbridge, and
+Mirower See. The manifest pins the original vector inputs and supplemental
+surfaces. BBN and the independent JOSM/OpenSeaMap reference use the same
+fixture bytes and camera. Local captures passed extent and dimension checks
+with 165 indexed geometries in the Warnemünde view, 139 in Malchow, and 25 in
+Mirow. The Malchow source road is `Lange Straße` and the retained bridge is
+`Drehbrücke Malchow`.
+
+The Amsterdam fixture includes the Amstel lock gates, a completed canal
+multipolygon, and the Magere Brug opening span. `Amstel`, `Prinsengracht`,
+and `Magere Brug` are searchable. `Kerkstraat` and `Nieuwe Kerkstraat` are
+absent from indexed text and serialized records. The `nautical-2` comparison
+audit also checks shoreline street way `7370350` and building footprint
+way `57856456` for geometry and absence of source names or street and
+building attributes. Street way `30196881` and footprint way `267116777`
+are over 80 m and 116 m from the nearest mapped bank respectively. The
+audit checks that both remain outside the feature store.
+[Fixtures and provenance](../tools/fixtures/openseamap/sources.json) · [Comparison workflow](../.github/workflows/native-portrayal-comparison.yml) · [Comparison gallery](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/openseamap/README.md)

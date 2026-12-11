@@ -53,7 +53,7 @@ See [provider access and limitations](docs/chart-provider-access.md).
 
 ## OpenSeaMap in European waters
 
-The OpenSeaMap provider uses OpenStreetMap vectors for coastal and inland geography and community seamarks. It shades mapped water grey and preserves unknown depth. In overlapping official chart coverage, the official chart takes precedence.
+The OpenSeaMap provider uses OpenStreetMap vectors for coastal and inland geography and community seamarks. It shades water light blue in the day palette, retains mapped water-body names, and outlines river and canal banks. At detailed chart scales it shows nearby shoreline streets and building footprints as unlabelled context. Water depth remains unknown and official charts take precedence in overlapping coverage.
 
 ```sh
 chartplotter --download-radius=7.4262,43.7343,0.15 --chart-provider openseamap --no-relief
@@ -236,6 +236,8 @@ Add `--profile` to either bulk preparation command to see the requested worker c
 `--prepare-cached` includes downloaded German ELWIS and U.S. Army Corps inland ENCs by default. The viewer loads ELWIS automatically in supported German waterways. Select USACE in the viewer with `--chart-provider usace`. Each downloaded package is kept in the provider's cache directory. A package with several cells supplies a separate prepared mesh for each cell. The offline viewer can reopen installed inland cells by area or chart ID even if the publisher catalogue or package alias is missing.
 
 Open the viewer with the same cache directory, feature database, and native portrayal settings to reuse these meshes. Pass any custom safety settings and depth shade count to both commands so the viewer can open those meshes immediately. Replace the example values with your settings and include any other custom portrayal flags on both commands.
+
+Catalogue-based preparation stores reusable geographic triangulations for complex valid area fills by source generation. A new safety profile can reuse those positions while running the catalogue rules for its fills, contours, patterns and symbols. The cache still writes a prepared portrayal mesh for each requested profile. Preparation logs report how many area triangulations were generated or reused.
 
 ```sh
 chartplotter --prepare-cached --offline --safety-depth 8 --safety-contour 10 --depth-shades 4

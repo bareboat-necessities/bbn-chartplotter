@@ -1682,6 +1682,7 @@ bool is_feature_name(LabelOrder order) {
 }
 
 LabelOrder feature_name_order(std::string_view feature_class) {
+    if (feature_class == "OSMBRIDGE") return LabelOrder::other;
     return feature_class == "ACHBRT" || feature_class == "BERTHS" ?
         LabelOrder::berth_name : LabelOrder::feature_name;
 }

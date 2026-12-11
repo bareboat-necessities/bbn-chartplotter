@@ -245,6 +245,13 @@ void testRegionalDiscovery() {
 }
 
 void testOpenSeaMap(const fs::path& cache) {
+    registerGdalDrivers();
+    const auto osm = GDALGetDriverByName("OSM");
+    expect(osm != nullptr, "GDAL builds for OpenSeaMap must include the OSM driver");
+    const auto* extensions = GDALGetMetadataItem(osm, GDAL_DMD_EXTENSIONS, nullptr);
+    expect(extensions && std::string_view(extensions).find("osm") != std::string_view::npos &&
+               std::string_view(extensions).find("pbf") != std::string_view::npos,
+           "The GDAL OSM driver must accept XML and PBF");
     constexpr auto parent = R"({"type":"Feature","properties":{"id":"germany","name":"Regional",
         "urls":{"pbf":"https://download.geofabrik.de/europe/germany/germany-latest.osm.pbf"}},
         "geometry":{"type":"Polygon","coordinates":[[[7,49],[9,49],[9,51],[7,51],[7,49]]]}})";

@@ -22,10 +22,12 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <numbers>
 #include <ranges>
 #include <set>
 #include <span>
 #include <syncstream>
+#include <type_traits>
 
 namespace chart {
 namespace {
@@ -40,6 +42,9 @@ using OgrDataset = std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
 constexpr std::string_view waterType = "OpenSeaMapWaterArea";
 constexpr std::string_view nameType = "OpenSeaMapGeographicName";
 constexpr std::string_view fallbackType = "OpenSeaMapSeamark";
+constexpr std::string_view shorelineRoad = "OpenSeaMapShorelineRoad";
+constexpr std::string_view shorelineBuilding = "OpenSeaMapShorelineBuilding";
+constexpr double shorelineMetres = 50.;
 constexpr std::size_t mib = 1024 * 1024;
 constexpr std::size_t minimumWorkspace = 32 * mib;
 
@@ -116,6 +121,28 @@ bool explicitlySet(std::string_view tag) {
     return !tag.empty() && tag != "no" && tag != "false" && tag != "0";
 }
 
+// The class is used to decide if the shape is worth staging. No source tag
+// from an ordinary street or building survives this stage.
+std::optional<GeoClass> shorelineContext(const Tags& tags, int dimension) {
+    if (dimension == 1 && !explicitlySet(value(tags, "tunnel")) && value(tags, "location") != "underground") {
+        constexpr std::string_view streets[]{"primary", "secondary", "tertiary", "unclassified", "residential",
+                                              "living_street", "service", "pedestrian"};
+        if (std::ranges::find(streets, value(tags, "highway")) != std::end(streets)) {
+            return GeoClass{shorelineRoad, "shoreline-road", 15000, shorelineMetres};
+        }
+    }
+    const auto building = value(tags, "building");
+    if (dimension == 2 && explicitlySet(building) && building != "construction" && building != "demolished" &&
+        building != "ruins" && building != "roof") {
+        return GeoClass{shorelineBuilding, "shoreline-building", 15000, shorelineMetres};
+    }
+    return {};
+}
+
+bool isShorelineContext(std::string_view type) {
+    return type == shorelineRoad || type == shorelineBuilding;
+}
+
 std::optional<GeoClass> geography(const Tags& tags, int dimension) {
     const auto natural = value(tags, "natural");
     const auto landuse = value(tags, "landuse");
@@ -132,9 +159,15 @@ std::optional<GeoClass> geography(const Tags& tags, int dimension) {
     }
     if (waterway == "dock" && dimension == 2) return GeoClass{"DockArea", "dock", 35000, 0, true};
     if (dimension == 2 && (natural == "water" || natural == "bay" || natural == "strait" ||
-                           landuse == "reservoir" || waterway == "riverbank")) {
+                           landuse == "reservoir" || waterway == "riverbank" ||
+                           (value(tags, "area") == "yes" &&
+                            (waterway == "river" || waterway == "canal" || waterway == "tidal_channel")))) {
         if (water == "river" || waterway == "riverbank") return GeoClass{"River", "river", 175000, 0, true};
-        if (water == "canal") return GeoClass{"Canal", "canal", 100000, 0, true};
+        if (waterway == "river") return GeoClass{"River", "river", 175000, 0, true};
+        if (water == "canal" || waterway == "canal") return GeoClass{"Canal", "canal", 100000, 0, true};
+        if (water == "tidal_channel" || water == "channel" || waterway == "tidal_channel") {
+            return GeoClass{waterType, "tidal-channel", 150000, 0, true};
+        }
         if (water == "lake" || water == "reservoir" || landuse == "reservoir") {
             return GeoClass{"Lake", "lake", 250000, 0, true};
         }
@@ -190,6 +223,7 @@ constexpr std::pair<std::string_view, std::string_view> seamarkTypes[]{
     {"fog_signal", "FogSignal"}, {"radar_transponder", "RadarTransponderBeacon"},
     {"pilot_boarding", "PilotBoardingPlace"}, {"signal_station_traffic", "SignalStationTraffic"},
     {"signal_station_warning", "SignalStationWarning"}, {"fairway", "Fairway"},
+    {"navigation_line", "NavigationLine"}, {"recommended_track", "RecommendedTrack"},
 };
 
 std::string_view seamarkType(std::string_view mark) {
@@ -261,7 +295,8 @@ std::vector<FeatureAttribute> filtered(const Tags& tags, const GeoClass& kind, s
             allowed = std::ranges::find(ways, text) != std::end(ways);
         }
         if (key == "water") {
-            constexpr std::string_view waters[]{"lake", "river", "canal", "reservoir", "pond", "lagoon", "oxbow", "stream_pool", "moat"};
+            constexpr std::string_view waters[]{"lake", "river", "canal", "reservoir", "pond", "lagoon", "oxbow",
+                "stream_pool", "moat", "tidal_channel", "channel"};
             allowed = std::ranges::find(waters, text) != std::end(waters);
         }
         if (key == "man_made") {
@@ -443,6 +478,22 @@ void normalize(ChartFeature& record, const GeoClass& kind, std::string_view mark
         };
         codedAttribute(record, "categoryOfDistanceMark", tag(record, prefix + "category"), distanceCategories);
         decimalAttribute(record, "waterwayDistance", tag(record, prefix + "distance"), " km");
+    }
+    if (mark == "navigation_line" || mark == "recommended_track") {
+        constexpr std::pair<std::string_view, std::int64_t> lineCategories[]{{"clearing", 1}, {"transit", 2}, {"leading", 3}};
+        constexpr std::pair<std::string_view, std::int64_t> trackCategories[]{{"fixed_marks", 1}, {"no_fixed_marks", 2}};
+        if (mark == "navigation_line") codedAttribute(record, "categoryOfNavigationLine", tag(record, prefix + "category"), lineCategories);
+        else codedAttribute(record, "categoryOfRecommendedTrack", tag(record, prefix + "category"), trackCategories);
+        decimalAttribute(record, "orientationValue", tag(record, prefix + "orientation"), "°", 360);
+    }
+    if (kind.type == "HarbourFacility") {
+        constexpr std::pair<std::string_view, std::int64_t> harbourCategories[]{
+            {"roro", 1}, {"ferry", 3}, {"fishing", 4}, {"marina", 5}, {"naval", 6}, {"tanker", 7},
+            {"passenger", 8}, {"shipyard", 9}, {"container", 10}, {"bulk", 11},
+        };
+        auto category = tag(record, prefix + "category");
+        if (category.empty() && tag(record, "leisure") == "marina") category = "marina";
+        codedAttribute(record, "categoryOfHarbourFacility", category, harbourCategories, true);
     }
     if (mark == "mooring") {
         constexpr std::pair<std::string_view, std::int64_t> mooringCategories[]{
@@ -636,6 +687,7 @@ public:
         sqliteCheck(database_, sqlite3_bind_text64(statement_, field, value.data(), value.size(), SQLITE_TRANSIENT, SQLITE_UTF8));
     }
     void real(int field, double value) { sqliteCheck(database_, sqlite3_bind_double(statement_, field, value)); }
+    void integer(int field, std::int64_t value) { sqliteCheck(database_, sqlite3_bind_int64(statement_, field, value)); }
     void bytes(int field, std::span<const std::uint8_t> payload) {
         sqliteCheck(database_, sqlite3_bind_blob64(statement_, field, payload.data(), payload.size(), SQLITE_TRANSIENT));
     }
@@ -651,6 +703,7 @@ public:
         return reinterpret_cast<const char*>(sqlite3_column_text(statement_, field));
     }
     double real(int field) const { return sqlite3_column_double(statement_, field); }
+    std::int64_t integer(int field) const { return sqlite3_column_int64(statement_, field); }
     std::span<const std::uint8_t> bytes(int field) const {
         return {static_cast<const std::uint8_t*>(sqlite3_column_blob(statement_, field)),
                 static_cast<std::size_t>(sqlite3_column_bytes(statement_, field))};
@@ -659,6 +712,128 @@ public:
 private:
     sqlite3* database_;
     sqlite3_stmt* statement_{};
+};
+
+struct DegreeMetres {
+    double x;
+    double y;
+};
+
+DegreeMetres degreeMetres(double latitude) {
+    // The local WGS 84 radii of curvature keep east-west distances accurate
+    // even in Finland, where one degree of longitude is only about 55 km.
+    constexpr auto radians = std::numbers::pi / 180.;
+    constexpr double equatorialRadius = 6378137.;
+    constexpr double eccentricitySquared = .0066943799901413165;
+    const auto phi = std::clamp(latitude, -85., 85.) * radians;
+    const auto sine = std::sin(phi);
+    const auto curvature = 1 - eccentricitySquared * sine * sine;
+    const auto radius = equatorialRadius / std::sqrt(curvature);
+    return {radians * radius * std::cos(phi), radians * radius * (1 - eccentricitySquared) / curvature};
+}
+
+class ShorelineCoordinates final : public OGRCoordinateTransformation {
+public:
+    explicit ShorelineCoordinates(const FeatureBounds& bounds) : longitude_((bounds.minX + bounds.maxX) / 2),
+        latitude_((bounds.minY + bounds.maxY) / 2), scale_(degreeMetres(latitude_)) {}
+
+    const OGRSpatialReference* GetSourceCS() const override { return nullptr; }
+    const OGRSpatialReference* GetTargetCS() const override { return nullptr; }
+    OGRCoordinateTransformation* Clone() const override { return new ShorelineCoordinates(*this); }
+    OGRCoordinateTransformation* GetInverse() const override {
+        auto* copy = new ShorelineCoordinates(*this);
+        copy->inverse_ = !inverse_;
+        return copy;
+    }
+
+#if GDAL_VERSION_NUM >= GDAL_COMPUTE_VERSION(3, 9, 0)
+    int Transform(std::size_t count, double* x, double* y, double*, double*, int* success) override {
+#else
+    int Transform(int count, double* x, double* y, double*, double*, int* success) override {
+#endif
+        for (decltype(count) index{}; index < count; ++index) {
+            if (inverse_) {
+                x[index] = x[index] / scale_.x + longitude_;
+                y[index] = y[index] / scale_.y + latitude_;
+            } else {
+                x[index] = (x[index] - longitude_) * scale_.x;
+                y[index] = (y[index] - latitude_) * scale_.y;
+            }
+            if (success) success[index] = TRUE;
+        }
+        return TRUE;
+    }
+
+private:
+    double longitude_;
+    double latitude_;
+    DegreeMetres scale_;
+    bool inverse_{};
+};
+
+bool compactBuilding(const OGRGeometry& geometry) {
+    OGREnvelope bounds{};
+    geometry.getEnvelope(&bounds);
+    const auto scale = degreeMetres((bounds.MinY + bounds.MaxY) / 2);
+    if ((bounds.MaxX - bounds.MinX) * scale.x > 180 || (bounds.MaxY - bounds.MinY) * scale.y > 180) return false;
+    const auto area = OGR_G_Area(OGRGeometry::ToHandle(const_cast<OGRGeometry*>(&geometry))) * scale.x * scale.y;
+    return area >= 8 && area <= 15000;
+}
+
+constexpr double contextTilesPerDegree = 100.;
+constexpr std::int64_t longitudeTiles = 36000;
+
+std::int64_t shorelineTile(const FeatureBounds& bounds) {
+    const auto x = static_cast<std::int64_t>(std::floor(((bounds.minX + bounds.maxX) / 2 + 180) * contextTilesPerDegree));
+    const auto y = static_cast<std::int64_t>(std::floor(((bounds.minY + bounds.maxY) / 2 + 90) * contextTilesPerDegree));
+    return 1 + y * longitudeTiles + std::min(x, longitudeTiles - 1);
+}
+
+FeatureBounds shorelineTileBounds(std::int64_t tile) {
+    const auto longitude = (tile - 1) % longitudeTiles / contextTilesPerDegree - 180;
+    const auto latitude = (tile - 1) / longitudeTiles / contextTilesPerDegree - 90;
+    return {longitude - .005, latitude - .005, longitude + .015, latitude + .015};
+}
+
+bool contains(const FeatureBounds& outer, const FeatureBounds& inner) {
+    return inner.minX >= outer.minX && inner.maxX <= outer.maxX && inner.minY >= outer.minY && inner.maxY <= outer.maxY;
+}
+
+FeatureBounds shorelineLookup(const FeatureBounds& bounds) {
+    const auto scale = degreeMetres(std::max(std::abs(bounds.minY), std::abs(bounds.maxY)) + .01);
+    const auto x = (shorelineMetres + 1) / scale.x;
+    const auto y = (shorelineMetres + 1) / scale.y;
+    return {bounds.minX - x, bounds.minY - y, bounds.maxX + x, bounds.maxY + y};
+}
+
+OGRPolygon rectangle(const FeatureBounds& bounds) {
+    OGRLinearRing ring;
+    ring.addPoint(bounds.minX, bounds.minY);
+    ring.addPoint(bounds.maxX, bounds.minY);
+    ring.addPoint(bounds.maxX, bounds.maxY);
+    ring.addPoint(bounds.minX, bounds.maxY);
+    ring.closeRings();
+    OGRPolygon polygon;
+    polygon.addRing(&ring);
+    return polygon;
+}
+
+template<class Collection>
+void collectParts(const OGRGeometry& geometry, OGRwkbGeometryType primitive, Collection& output) {
+    if (geometry.IsEmpty()) return;
+    const auto type = wkbFlatten(geometry.getGeometryType());
+    if (type == primitive) {
+        if (output.addGeometry(&geometry) != OGRERR_NONE) throw std::runtime_error("Cannot build OpenSeaMap shoreline context");
+    } else if (type == wkbMultiPolygon || type == wkbMultiLineString || type == wkbGeometryCollection) {
+        for (const auto* part : *geometry.toGeometryCollection()) collectParts(*part, primitive, output);
+    }
+}
+
+struct ShorelineMask {
+    ShorelineCoordinates coordinates;
+    std::unique_ptr<OGRGeometry> dryBand;
+    std::unique_ptr<std::remove_pointer_t<OGRPreparedGeometryH>, decltype(&OGRDestroyPreparedGeometry)>
+        prepared{nullptr, OGRDestroyPreparedGeometry};
 };
 
 class WaterContext {
@@ -670,21 +845,30 @@ public:
         if (!database) throw std::runtime_error("Cannot open OpenSeaMap staging database");
         sqliteCheck(database, result);
         sql("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-2048; PRAGMA temp_store=FILE;"
-            "CREATE TABLE water(id INTEGER PRIMARY KEY, geom BLOB NOT NULL);"
+            "CREATE TABLE water(id INTEGER PRIMARY KEY, geom BLOB NOT NULL, shore INTEGER NOT NULL);"
             "CREATE VIRTUAL TABLE water_extent USING rtree(id,min_x,max_x,min_y,max_y);"
             "CREATE TABLE pending(id TEXT PRIMARY KEY, source_type TEXT NOT NULL, type TEXT NOT NULL,"
-            " class TEXT NOT NULL, distance REAL NOT NULL, model BLOB NOT NULL, geom BLOB NOT NULL); BEGIN;");
-        storeWater_ = std::make_unique<Statement>(database, "INSERT INTO water(geom) VALUES(?1)");
+            " class TEXT NOT NULL, distance REAL NOT NULL, model BLOB NOT NULL, geom BLOB NOT NULL);"
+            "CREATE TABLE shoreline(tile INTEGER NOT NULL, osm_id INTEGER NOT NULL, building INTEGER NOT NULL,"
+            " version INTEGER NOT NULL, stamp TEXT NOT NULL, west REAL NOT NULL, south REAL NOT NULL,"
+            " east REAL NOT NULL, north REAL NOT NULL, geom BLOB NOT NULL);"
+            "CREATE INDEX shoreline_tile ON shoreline(tile); BEGIN;");
+        storeWater_ = std::make_unique<Statement>(database, "INSERT INTO water(geom,shore) VALUES(?1,?2)");
         storeExtent_ = std::make_unique<Statement>(database,
             "INSERT INTO water_extent VALUES(last_insert_rowid(),?1,?2,?3,?4)");
         storePending_ = std::make_unique<Statement>(database, "INSERT OR IGNORE INTO pending VALUES(?1,?2,?3,?4,?5,?6,?7)");
+        storeShoreline_ = std::make_unique<Statement>(database, "INSERT INTO shoreline VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)");
         fetchWater_ = std::make_unique<Statement>(database,
             "SELECT geom FROM water_extent e JOIN water USING(id)"
             " WHERE e.max_x>=?1 AND e.min_x<=?2 AND e.max_y>=?3 AND e.min_y<=?4");
+        fetchShore_ = std::make_unique<Statement>(database,
+            "SELECT geom FROM water_extent e JOIN water USING(id)"
+            " WHERE e.max_x>=?1 AND e.min_x<=?2 AND e.max_y>=?3 AND e.min_y<=?4 AND shore=1");
     }
 
-    void water(const ChartFeature& record) {
+    void water(const ChartFeature& record, bool shoreline) {
         storeWater_->bytes(1, record.geometry);
+        storeWater_->integer(2, shoreline);
         storeWater_->execute();
         const auto& extent = *record.bounds;
         storeExtent_->real(1, extent.minX);
@@ -705,10 +889,24 @@ public:
         storePending_->execute();
     }
 
+    void shoreline(const ChartFeature& record, std::int64_t sourceId, std::int64_t version, const std::string& timestamp) {
+        const auto& extent = *record.bounds;
+        storeShoreline_->integer(1, shorelineTile(extent));
+        storeShoreline_->integer(2, sourceId);
+        storeShoreline_->integer(3, record.type == shorelineBuilding);
+        storeShoreline_->integer(4, version);
+        storeShoreline_->text(5, timestamp);
+        storeShoreline_->real(6, extent.minX);
+        storeShoreline_->real(7, extent.minY);
+        storeShoreline_->real(8, extent.maxX);
+        storeShoreline_->real(9, extent.maxY);
+        storeShoreline_->bytes(10, record.geometry);
+        storeShoreline_->execute();
+    }
+
     void ready() { sql("COMMIT"); }
 
-    void visit(const std::function<void(ChartFeature&, const OGRGeometry&, const GeoClass&, bool)>& use,
-               std::stop_token stop) {
+    void visit(const std::function<void(ChartFeature&, const OGRGeometry&, const GeoClass&, bool)>& use, std::stop_token stop) {
         Statement rows(database_.get(), "SELECT * FROM pending ORDER BY rowid");
         while (rows.row()) {
             checkStop(stop);
@@ -731,8 +929,123 @@ public:
         }
     }
 
+    void visitShoreline(const std::function<void(std::string_view, bool)>& count, const ChartRecordConsumer& use,
+                        std::size_t workingBytes, std::stop_token stop) {
+        Statement rows(database_.get(), "SELECT * FROM shoreline ORDER BY tile,rowid");
+        std::int64_t lastTile{};
+        std::optional<ShorelineMask> lastMask;
+        while (rows.row()) {
+            checkStop(stop);
+            const auto tile = rows.integer(0);
+            const auto building = rows.integer(2) != 0;
+            const auto label = building ? "shoreline-building"sv : "shoreline-road"sv;
+            const FeatureBounds bounds{rows.real(5), rows.real(6), rows.real(7), rows.real(8)};
+            const auto tileBounds = shorelineTileBounds(tile);
+            const auto fitsTile = contains(tileBounds, bounds);
+            if (fitsTile && lastTile != tile) {
+                lastMask = buildShorelineMask(tileBounds, workingBytes, stop);
+                lastTile = tile;
+            }
+            auto customMask = fitsTile ? std::optional<ShorelineMask>{} : buildShorelineMask(bounds, workingBytes, stop);
+            auto& mask = fitsTile ? *lastMask : *customMask;
+            if (!mask.dryBand || mask.dryBand->IsEmpty()) {
+                count(label, false);
+                continue;
+            }
+            const auto bytes = rows.bytes(9);
+            const auto geometry = readGeometry(bytes);
+            ChartFeature record;
+            if (!applyShorelineMask(record, *geometry, mask, building, workingBytes)) {
+                count(label, false);
+                continue;
+            }
+            const auto osmId = rows.integer(1);
+            record.sourceId = osmId < 0 ? "openseamap:relation:" + std::to_string(-osmId) : "openseamap:way:" + std::to_string(osmId);
+            record.sourceType = "osm:" + std::string(label);
+            record.type = building ? shorelineBuilding : shorelineRoad;
+            record.conversion = "OpenSeaMap shoreline context";
+            record.scaleMinimum = 15000;
+            const auto version = rows.integer(3);
+            if (version > 0) record.sourceAttributes.push_back({"osmVersion", version});
+            auto timestamp = rows.text(4);
+            if (!timestamp.empty()) record.sourceAttributes.push_back({"osmTimestamp", std::move(timestamp)});
+            if (building) {
+                record.bounds = bounds;
+                record.geometry.assign(bytes.begin(), bytes.end());
+            }
+            use(record);
+            count(label, true);
+        }
+    }
+
 private:
     void sql(const char* statement) { sqliteCheck(database_.get(), sqlite3_exec(database_.get(), statement, nullptr, nullptr, nullptr)); }
+
+    ShorelineMask buildShorelineMask(const FeatureBounds& bounds, std::size_t workingBytes, std::stop_token stop) {
+        const auto lookup = shorelineLookup(bounds);
+        const auto window = rectangle(lookup);
+        ShorelineMask mask{ShorelineCoordinates(bounds), {}};
+        OGRMultiLineString lines;
+        OGRMultiPolygon water;
+        fetchShore_->real(1, lookup.minX);
+        fetchShore_->real(2, lookup.maxX);
+        fetchShore_->real(3, lookup.minY);
+        fetchShore_->real(4, lookup.maxY);
+        while (fetchShore_->row()) {
+            checkStop(stop);
+            const auto geometry = readGeometry(fetchShore_->bytes(0));
+            auto edge = geometry->getDimension() == 2 ? std::unique_ptr<OGRGeometry>(geometry->Boundary()) : nullptr;
+            if (!edge && geometry->getDimension() == 2) throw std::runtime_error("Cannot read OpenSeaMap water boundary");
+            std::unique_ptr<OGRGeometry> edgePart((edge ? *edge : *geometry).Intersection(&window));
+            if (!edgePart || edgePart->transform(&mask.coordinates) != OGRERR_NONE) {
+                throw std::runtime_error("Cannot clip OpenSeaMap shoreline boundary");
+            }
+            collectParts(*edgePart, wkbLineString, lines);
+            if (edge) {
+                std::unique_ptr<OGRGeometry> waterPart(geometry->Intersection(&window));
+                if (!waterPart || waterPart->transform(&mask.coordinates) != OGRERR_NONE) {
+                    throw std::runtime_error("Cannot clip OpenSeaMap shoreline water");
+                }
+                collectParts(*waterPart, wkbPolygon, water);
+            }
+            if (lines.WkbSize() + water.WkbSize() > workingBytes / 16) {
+                throw ResourcePressure("An OpenSeaMap shoreline window exceeds the ingestion memory budget");
+            }
+        }
+        fetchShore_->reset();
+        if (lines.IsEmpty()) return mask;
+        mask.dryBand.reset(lines.Buffer(shorelineMetres, 12));
+        if (!mask.dryBand) throw std::runtime_error("Cannot buffer OpenSeaMap shoreline boundary");
+        if (!water.IsEmpty()) {
+            const std::unique_ptr<OGRGeometry> wet(water.UnionCascaded());
+            if (!wet) throw std::runtime_error("Cannot combine OpenSeaMap shoreline water areas");
+            mask.dryBand.reset(mask.dryBand->Difference(wet.get()));
+            if (!mask.dryBand) throw std::runtime_error("Cannot subtract OpenSeaMap shoreline water areas");
+        }
+        if (!mask.dryBand->IsEmpty()) mask.prepared.reset(OGRCreatePreparedGeometry(OGRGeometry::ToHandle(mask.dryBand.get())));
+        return mask;
+    }
+
+    static bool applyShorelineMask(ChartFeature& record, const OGRGeometry& geometry, ShorelineMask& mask,
+                                   bool building, std::size_t workingBytes) {
+        std::unique_ptr<OGRGeometry> metric(geometry.clone());
+        if (metric->transform(&mask.coordinates) != OGRERR_NONE) {
+            throw std::runtime_error("Cannot project OpenSeaMap shoreline context");
+        }
+        const auto intersects = mask.prepared ? OGRPreparedGeometryIntersects(mask.prepared.get(), OGRGeometry::ToHandle(metric.get())) :
+                                               metric->Intersects(mask.dryBand.get());
+        if (!intersects) return false;
+        if (building) return geometry.IsValid();
+        const std::unique_ptr<OGRGeometry> clipped(metric->Intersection(mask.dryBand.get()));
+        if (!clipped) throw std::runtime_error("Cannot clip OpenSeaMap street to shoreline");
+        OGRMultiLineString street;
+        collectParts(*clipped, wkbLineString, street);
+        if (street.IsEmpty()) return false;
+        const std::unique_ptr<OGRCoordinateTransformation> wgs84(mask.coordinates.GetInverse());
+        if (street.transform(wgs84.get()) != OGRERR_NONE) throw std::runtime_error("Cannot restore OpenSeaMap street coordinates");
+        geometryOf(record, street, workingBytes);
+        return true;
+    }
 
     bool nearWater(const ChartFeature& record, const OGRGeometry& geometry, double distance, std::stop_token stop) {
         // Conservative central-angle distance in degrees. The longitude component
@@ -757,7 +1070,7 @@ private:
 
     StagedFile file_;
     std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database_{nullptr, sqlite3_close};
-    std::unique_ptr<Statement> storeWater_, storeExtent_, storePending_, fetchWater_;
+    std::unique_ptr<Statement> storeWater_, storeExtent_, storePending_, storeShoreline_, fetchWater_, fetchShore_;
 };
 
 class GdalThreadOption {
@@ -847,6 +1160,7 @@ std::optional<GeoClass> classify(const Tags& tags, int dimension, std::string_vi
     if (mark.empty()) return geographic;
     if (explicitLight(mark)) return GeoClass{"LightAllAround", "light"};
     auto type = seamarkType(mark);
+    if (dimension != 1 && (mark == "navigation_line" || mark == "recommended_track")) type = fallbackType;
     if (mark == "mooring") {
         const auto category = value(tags, "seamark:mooring:category");
         if (category == "dolphin" || category == "deviation_dolphin") type = "Dolphin";
@@ -875,7 +1189,7 @@ void writeOsmConfig(const fs::path& path) {
     stream << "[general]\n";
 #endif
     stream << "closed_ways_are_polygons=building,natural=water,natural=bay,natural=strait,"
-              "landuse=reservoir,place=island,place=islet,waterway=riverbank,waterway=dock,"
+              "landuse=reservoir,waterway=riverbank,waterway=dock,"
               "leisure=marina,harbour,man_made=breakwater,man_made=pier,man_made=bridge,"
               "seamark:type=anchorage,seamark:type=harbour_basin,seamark:type=lock_basin,seamark:type=fairway\n"
               "report_all_tags=yes\n";
@@ -895,6 +1209,21 @@ bool supportedTopology(const OGRGeometry& geometry) {
     }
 }
 
+std::unique_ptr<OGRPolygon> explicitlyClosedIsland(const Tags& tags, const OGRGeometry& geometry) {
+    const auto place = value(tags, "place");
+    if ((place != "island" && place != "islet") || wkbFlatten(geometry.getGeometryType()) != wkbLineString) return {};
+    const auto* line = geometry.toLineString();
+    if (line->getNumPoints() < 4 || !line->get_IsClosed()) return {};
+    // Keep independent tagged islands visible even when their coastline way
+    // is reused by an unrelated multipolygon. GDAL removes standalone area
+    // ways that are outer members, so the configuration reads these as lines.
+    OGRLinearRing ring;
+    ring.addSubLineString(line, 0, line->getNumPoints() - 1);
+    auto island = std::make_unique<OGRPolygon>();
+    island->addRing(&ring);
+    return island;
+}
+
 void sourceRecord(OGRFeature& row, std::string_view layer, std::size_t workingBytes, WaterContext& context,
                   DecoderCounts& counts, const ChartRecordConsumer& consume) {
     const auto data = std::string_view(row.GetFieldAsString("all_tags"));
@@ -904,15 +1233,23 @@ void sourceRecord(OGRFeature& row, std::string_view layer, std::size_t workingBy
     if (tags.empty()) return; // Untagged GDAL dependency records do not become chart objects.
     auto mark = value(tags, "seamark:type");
     if (!explicitLight(mark) && seamarkType(mark) == fallbackType && !knownFallbackMark(mark)) mark = {};
-    const auto kind = geometry && !geometry->IsEmpty() && supportedTopology(*geometry) ?
-                      classify(tags, geometry->getDimension(), mark) : std::nullopt;
+    const auto island = geometry && mark.empty() ? explicitlyClosedIsland(tags, *geometry) : nullptr;
+    if (island) geometry = island.get();
+    std::optional<GeoClass> kind;
+    if (geometry && !geometry->IsEmpty() && supportedTopology(*geometry)) {
+        const auto dimension = geometry->getDimension();
+        kind = classify(tags, dimension, mark);
+        if (!kind) kind = shorelineContext(tags, dimension);
+        if (kind && kind->type == shorelineBuilding && !compactBuilding(*geometry)) kind = {};
+    }
     if (!kind) {
         ++counts.byClass[std::string(discardedClass(tags))].discarded;
         counts.discardedAttributes += tags.size();
         return;
     }
     if (geometry->WkbSize() > workingBytes / 8) throw ResourcePressure("An OpenSeaMap geometry exceeds the ingestion memory budget");
-    if (geometry->getDimension() == 2 && !geometry->IsValid()) {
+    const auto contextOnly = isShorelineContext(kind->type);
+    if (!contextOnly && geometry->getDimension() == 2 && !geometry->IsValid()) {
         ++counts.byClass["invalid-polygon"].discarded;
         counts.discardedAttributes += tags.size();
         return;
@@ -920,26 +1257,45 @@ void sourceRecord(OGRFeature& row, std::string_view layer, std::size_t workingBy
     const auto polygonWay = layer == "multipolygons" && *row.GetFieldAsString("osm_way_id");
     const auto id = number<std::int64_t>(row.GetFieldAsString(polygonWay ? "osm_way_id" : "osm_id"));
     if (!id || *id <= 0) throw std::runtime_error("OpenSeaMap features require a stable positive OSM identifier");
+    const auto element = elementType(layer, polygonWay);
     ChartFeature record;
-    record.sourceId = "openseamap:" + std::string(elementType(layer, polygonWay)) + ":" + std::to_string(*id);
+    record.sourceId = "openseamap:" + std::string(element) + ":" + std::to_string(*id);
     record.type = kind->type;
+    const auto version = number<std::int64_t>(row.GetFieldAsString("osm_version")).value_or(0);
+    const auto timestamp = std::string(row.GetFieldAsString("osm_timestamp"));
+    if (contextOnly) {
+        counts.discardedAttributes += tags.size();
+        geometryOf(record, *geometry, workingBytes);
+        context.shoreline(record, element == "relation" ? -*id : *id, version, timestamp);
+        return;
+    }
     record.sourceType = mark.empty() ? "osm:" + std::string(kind->label) : "seamark:" + std::string(mark);
     record.conversion = "OpenSeaMap community feature";
     record.scaleMinimum = kind->scale;
     record.sourceAttributes = filtered(tags, *kind, mark, counts.discardedAttributes);
     counts.retainedAttributes += record.sourceAttributes.size();
-    const auto version = number<std::int64_t>(row.GetFieldAsString("osm_version"));
-    if (version && *version > 0) record.sourceAttributes.push_back({"osmVersion", *version});
-    if (const auto timestamp = std::string_view(row.GetFieldAsString("osm_timestamp")); !timestamp.empty()) {
-        record.sourceAttributes.push_back({"osmTimestamp", std::string(timestamp)});
-    }
+    if (version > 0) record.sourceAttributes.push_back({"osmVersion", version});
+    if (!timestamp.empty()) record.sourceAttributes.push_back({"osmTimestamp", timestamp});
     normalize(record, *kind, mark);
     if ((record.type == "LateralBuoy" || record.type == "LateralBeacon") &&
         !featureAttribute(record.attributes, "categoryOfLateralMark")) record.type = fallbackType;
     if ((record.type == "CardinalBuoy" || record.type == "CardinalBeacon") &&
         !featureAttribute(record.attributes, "categoryOfCardinalMark")) record.type = fallbackType;
     geometryOf(record, *geometry, workingBytes);
-    if (kind->waterContext) context.water(record);
+    const auto natural = value(tags, "natural");
+    if (natural == "coastline" && record.type == "LandArea") {
+        // GDAL classifies a closed coastline tagged place=island/islet as a
+        // land polygon. Its ring still delineates a mapped shoreline.
+        const std::unique_ptr<OGRGeometry> boundary(geometry->Boundary());
+        if (!boundary) throw std::runtime_error("Cannot read OpenSeaMap island coastline");
+        ChartFeature shore;
+        shore.sourceId = record.sourceId;
+        geometryOf(shore, *boundary, workingBytes);
+        context.water(shore, true);
+    } else if (kind->waterContext) {
+        context.water(record, record.type == "Coastline" ||
+            (geometry->getDimension() == 2 && natural != "bay" && natural != "strait"));
+    }
     if (kind->waterDistanceM != 0) {
         context.pending(record, *kind);
         return;
@@ -1135,6 +1491,12 @@ void decodeOpenSeaMap(const fs::path& input, const fs::path& workspace, std::siz
         publishObject(record, geometry, kind, {}, workingBytes, consume);
         budget.check();
     }, stop);
+    context.visitShoreline([&](std::string_view label, bool retained) {
+        auto& count = counts.byClass[std::string(label)];
+        if (retained) ++count.retained;
+        else ++count.discarded;
+        budget.check();
+    }, consume, workingBytes, stop);
     budget.check(true);
     counts.log(budget.peak);
 }

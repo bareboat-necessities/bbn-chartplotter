@@ -5,6 +5,7 @@
 #include "portrayal/enc.hpp"
 #include "charts/chart_viewport.hpp"
 #include "enc/feature_model_gdal.hpp"
+#include "portrayal/area_geometry_cache.hpp"
 #include "portrayal/chart1_instructions.hpp"
 #include "portrayal/chart1_patterns.hpp"
 #include "portrayal/chart_projection.hpp"
@@ -188,7 +189,7 @@ Color depth_color(const OGRFeature& feature, double safety_contour) {
 }
 
 enum class Pass : std::size_t {
-    water, land, structures, boundaries, hazards, count
+    water, land, shorelineContext, structures, boundaries, hazards, count
 };
 
 struct PositionedSymbol {
@@ -259,6 +260,10 @@ bool geographic_name_class(std::string_view acronym) {
     return std::ranges::find(classes, acronym) != std::end(classes);
 }
 
+bool named_community_facility(std::string_view acronym) {
+    return acronym == "SMCFAC" || acronym == "HRBFAC";
+}
+
 std::string catalogue_text_instruction(const PositionedText& text) {
     std::string escaped;
     escaped.reserve(text.label.size());
@@ -305,6 +310,7 @@ struct Style {
     PlaceName* place_name{};
     float max_scale{};
     float fill_max_scale{};
+    bool compact_line_motifs{};
 };
 
 using CatalogueCommands = std::array<std::vector<std::string>, soundingUnits.size()>;
@@ -835,7 +841,7 @@ private:
     }
 
     // Both triangle and line batches must end at primitive boundaries.
-    static constexpr std::size_t batchSize = 3'072;
+    static constexpr std::size_t batchSize = AreaGeometryCache::chunkVertices;
     std::vector<ChartVertex> vertices_;
     std::filesystem::path path_;
     std::ofstream stream_;
@@ -1118,12 +1124,14 @@ public:
                             const ApproximateEdges& approximate_edges, const NodeQualities& node_qualities,
                             const EncSceneConsumer* consumer = nullptr,
                             const std::filesystem::path& workspace = {}, const EncTopology* topology = nullptr,
-                            std::stop_token stop = {})
+                            std::stop_token stop = {}, AreaGeometryCache* areaGeometry = nullptr,
+                            EncOrigin origin = {})
         : projection_(projection), surrounding_depths_(geos_.context), layout_(layout),
           patterns_(patterns), metres_per_mm_(metres_per_mm), line_metres_per_mm_(line_metres_per_mm),
           settings_(settings),
           safety_contour_(safety_contour), approximate_edges_(approximate_edges),
-          node_qualities_(node_qualities), consumer_(consumer), topology_(topology), stop_(stop) {
+          node_qualities_(node_qualities), consumer_(consumer), topology_(topology), stop_(stop),
+          areaGeometry_(areaGeometry), origin_(origin) {
         if (consumer_) {
             area_triangle_file_ = workspace / "area-triangles";
             for (std::size_t i = 0; i < triangles_.size(); ++i) {
@@ -1167,6 +1175,8 @@ public:
     void read(std::string_view acronym, const OGRFeature& feature, const ChartFeature& object, EncStandard standard,
               std::uint32_t source_record) {
         current_feature_ = &object;
+        areaDigest_.reset();
+        polygonComponent_ = 0;
         current_standard_ = standard;
         source_record_ = source_record;
         const auto* geometry = feature.GetGeometryRef();
@@ -1174,6 +1184,17 @@ public:
             return;
         }
         const auto primitive = static_cast<int>(number(feature, "PRIM").value_or(0));
+        if (acronym == "OSMROAD" || acronym == "OSMBUILD") {
+            const bool road = acronym == "OSMROAD";
+            if (primitive != (road ? 2 : 3)) return;
+            const auto colors = shorelineContextColors(land_fill, land_feature);
+            const auto paint = patterns_
+                ? paletteToken(road ? shorelineRoadPaletteIndex : shorelineBuildingPaletteIndex)
+                : (road ? colors.road : colors.building);
+            read_geometry(*geometry, acronym, feature, {.fill = road ? 0 : paint, .edge = road ? paint : 0,
+                          .pass = Pass::shorelineContext, .max_scale = feature_scale_limit(feature)});
+            return;
+        }
         if (patterns_ && primitive >= 2 && primitive <= 3 && underwater_hazard(acronym)) {
             // Hazard portrayal needs the deepest surrounding depth over its full geometry.
             // Capture the geometry and anchor now, then style it after the depth index runs.
@@ -1220,12 +1241,14 @@ public:
         style.max_scale = safety_line || number(feature, "GRUP") == 1 ? 0 : feature_scale_limit(feature);
         const bool inlandWaterwayLine = acronym == "WTWAXS" || acronym == "WTWPRF";
         const bool community = standard == EncStandard::openSeaMap;
-        const bool marinaLine = community && acronym == "SMCFAC" && primitive == 2;
+        const bool communityFacilityLine = community && named_community_facility(acronym) && primitive == 2;
         const bool communityWaterwayLine = community && primitive == 2 &&
             (object.sourceType == "osm:waterway" || object.sourceType == "osm:lock");
+        const bool navigationLine = acronym == "NAVLNE" || acronym == "RECTRC";
+        const bool communityChannelOutline = community && (acronym == "FAIRWY" || (navigationLine && primitive == 3));
         const bool manualCommunityStyle = community &&
             (acronym == "OSMWATER" || acronym == "OSMNAME" || acronym == "OSMMARK" ||
-             marinaLine || communityWaterwayLine);
+             communityFacilityLine || communityWaterwayLine || communityChannelOutline);
         if (patterns_ && (inlandWaterwayLine || acronym == "HRBBSN")) {
             // Inland ENC 2.4 line and area lookups leave depth fills to their own objects.
             style.catalogue_strokes.push_back(simple_stroke(inlandWaterwayLine ? "dot,0.32,CHGRD" : "dash,0.32,CHGRF"));
@@ -1254,28 +1277,44 @@ public:
             style.edge = 0;
         }
         if (community) {
+            const auto waterline = patterns_ ? patterns_->palette.color("DEPCN") : contour;
             // Water outlines are chart geography. They carry no safety
             // classification and cannot use a catalogue depth-area fill.
             constexpr std::array waterAreas{"OSMWATER", "RIVERS", "LAKARE", "CANALS", "DOCARE", "LOKBSN"};
             if (primitive == 3 && std::ranges::find(waterAreas, acronym) != waterAreas.end()) {
+                const auto tidalChannel = [&] {
+                    for (const auto* key : {"waterway", "water"}) {
+                        if (const auto* tag = featureAttribute(object.sourceAttributes, key);
+                            tag && attributeText(*tag) == "tidal_channel") return true;
+                    }
+                    return false;
+                };
                 style.fill = patterns_ ? paletteToken(unknownDepthWaterPaletteIndex) : unknownDepthWaterColor(ChartPalette::day);
                 style.pass = Pass::structures;
                 style.pattern_fill = {};
                 style.catalogue_fills.clear();
-                style.edge = 0;
+                style.edge = acronym == "RIVERS" || acronym == "CANALS" || (acronym == "OSMWATER" && tidalChannel())
+                    ? waterline : 0;
                 style.complex_line = {};
                 style.catalogue_strokes.clear();
             }
-            // Polygon edges are already shown by the water fill. Where no
-            // banks are mapped, a subdued one-pixel centreline shows the waterway.
-            if (communityWaterwayLine) style.edge = patterns_ ? patterns_->palette.color("DEPCN") : contour;
+            // Keep mapped banks and centreline-only waterways as thin chart lines.
+            if (communityWaterwayLine || communityChannelOutline) style.edge = waterline;
+            if (acronym == "BRIDGE" || navigationLine) {
+                const auto maximumWidth = 1.5 / line_metres_per_mm_;
+                for (auto& stroke : style.catalogue_strokes) stroke.width = std::min(stroke.width, maximumWidth);
+            }
+            style.compact_line_motifs = acronym == "RECTRC";
             if (acronym == "OSMMARK" && primitive > 1) {
                 style.catalogue_symbols.push_back({.glyph = "NEWOBJ01"});
             }
-            if (marinaLine) style.catalogue_symbols.push_back({.glyph = "SMCFAC02"});
+            if (communityFacilityLine) {
+                const bool marina = acronym == "SMCFAC" || (list_flags(feature, "CATHAF") & (1U << 5));
+                style.catalogue_symbols.push_back({.glyph = marina ? "SMCFAC02" : "CHINFO07"});
+            }
         }
         const bool namedClass = geographic_name_class(acronym) ||
-            (community && acronym == "LOKBSN");
+            (community && (acronym == "LOKBSN" || named_community_facility(acronym)));
         const auto name = !settings_.chart_one && primitive >= 2 && primitive <= 3 && namedClass
             ? encoded_feature_name(text_field(feature, "OBJNAM"), text_field(feature, "NOBJNM"))
             : std::string{};
@@ -1306,9 +1345,10 @@ public:
         read_geometry(*geometry, acronym, feature, style);
         if (placement.anchor) {
             const auto instruction = catalogue_text_instruction(name_text);
-            add_chart_instruction(*placement.anchor, feature, instruction, true, name_text.max_scale, name, acronym);
+            const auto labelClass = community && acronym == "BRIDGE" ? "OSMBRIDGE" : acronym;
+            add_chart_instruction(*placement.anchor, feature, instruction, true, name_text.max_scale, name, labelClass);
             for (const auto anchor : placement.repeats) {
-                add_chart_instruction(anchor, feature, instruction, true, name_text.max_scale, name, acronym);
+                add_chart_instruction(anchor, feature, instruction, true, name_text.max_scale, name, labelClass);
             }
         }
     }
@@ -1827,11 +1867,15 @@ private:
             const auto name = encoded_feature_name(text_field(feature, "OBJNAM"), text_field(feature, "NOBJNM"));
             if (!name.empty()) {
                 const auto instruction = catalogue_text_instruction({.label = name});
-                add_chart_instruction(position, feature, instruction, true, 0, name, acronym);
+                add_chart_instruction(position, feature, instruction, true, 0, name, "OSMBRIDGE");
             }
             return;
         }
         auto point = feature_point(position, acronym, feature);
+        if (current_standard_ == EncStandard::openSeaMap && named_community_facility(acronym)) {
+            auto name = encoded_feature_name(text_field(feature, "OBJNAM"), text_field(feature, "NOBJNM"));
+            if (!name.empty()) point.attributes.emplace_back("ENC_PLACE_NAME", std::move(name));
+        }
         if (shape) {
             if (consumer_) surrounding_depths_.annotateSpilled(point, shape.get());
             else surrounding_depths_.hazard(std::move(shape), scene_.points.size());
@@ -1928,7 +1972,7 @@ private:
     void line_run(const OGRLineString& source, const Style& style) {
         if (!style.catalogue_strokes.empty()) {
             for (const auto& stroke : style.catalogue_strokes) {
-                line_stroke(source, stroke, style.max_scale);
+                line_stroke(source, stroke, style.max_scale, 0, style.compact_line_motifs);
             }
             return;
         }
@@ -2010,10 +2054,14 @@ private:
     }
 
     void line_stroke(const OGRLineString& source, const Chart1Stroke& stroke, float feature_limit,
-                     Color override_color = 0) {
+                     Color override_color = 0, bool compact_motifs = false) {
         const auto interval = stroke.interval * line_metres_per_mm_;
         const auto color = override_color ? override_color : chart_one_color(stroke.color, patterns_);
         const auto max_scale = stricter_scale_limit(feature_limit, stroke.max_scale);
+        // OpenSeaMap extracts have a common compilation scale. Keep the
+        // recommended-track glyphs legible at much larger display scales
+        // while preserving their catalogue spacing and chart alignment.
+        const auto motif_scale = compact_motifs ? std::min(line_metres_per_mm_, 1.5) : line_metres_per_mm_;
         double accumulated = 0;
         std::size_t repeats = 0;
         for (int index = 1; index < source.getNumPoints(); ++index) {
@@ -2055,7 +2103,7 @@ private:
                         const auto glyph_position = repeat + glyph.position * line_metres_per_mm_;
                         if (!glyph.glyph.empty() && glyph_position >= accumulated && glyph_position < end_distance) {
                             motif(point_at(glyph_position - accumulated), glyph.glyph, max_scale,
-                                  line_metres_per_mm_, rotation);
+                                  motif_scale, rotation);
                         }
                     }
                 }
@@ -2087,6 +2135,7 @@ private:
 
     void polygon(const OGRPolygon& source, std::string_view acronym, const OGRFeature& feature,
                  const Style& style) {
+        const auto component = polygonComponent_++;
         const auto* exterior = source.getExteriorRing();
         if (!exterior) {
             return;
@@ -2106,8 +2155,28 @@ private:
             !style.place_name) {
             return;
         }
-        if (auto projected = projectPolygon(source)) fill_and_symbol(*projected, acronym, feature, style);
-        else rejected_polygons_ += style.fill != 0;
+        // Keep tiny areas on the fast in-process triangulation path. Cached
+        // fills contain positions only. Colors, scale and source ordinals are
+        // assigned after running the current catalogue rules.
+        const auto* digest = areaGeometry_ && !deferredPaint_ && style.fill &&
+                             source.WkbSize() >= (max_area_part_coordinates * 2 * sizeof(double))
+            ? &areaGeometryDigest() : nullptr;
+        const auto maxScale = stricter_scale_limit(style.max_scale, style.fill_max_scale);
+        const auto replayed = digest && areaGeometry_->replay(*digest, origin_, component,
+            [&](std::span<const AreaGeometryCache::Position> points) {
+                auto& output = areaOutput(style);
+                for (const auto& [x, y] : points) {
+                    output.push_back(vertex({x, y}, style.fill, maxScale));
+                    geometry_bounds_.include({x, y});
+                }
+            });
+        if (replayed && !style.surface_symbol && style.pattern_fill.empty() && style.catalogue_fills.empty() &&
+            style.catalogue_symbols.empty() && style.catalogue_text.empty() && !style.place_name) return;
+        if (auto projected = projectPolygon(source)) {
+            fill_and_symbol(*projected, acronym, feature, style, digest, component, replayed);
+        } else if (!replayed) {
+            rejected_polygons_ += style.fill != 0;
+        }
     }
 
     std::optional<OGRPolygon> projectPolygon(const OGRPolygon& source) const {
@@ -2166,8 +2235,18 @@ private:
         return polygon.addRingDirectly(ring.release()) == OGRERR_NONE;
     }
 
+    const AreaGeometryCache::Digest& areaGeometryDigest() {
+        if (!areaDigest_) areaDigest_ = AreaGeometryCache::digest(current_feature_->geometry);
+        return *areaDigest_;
+    }
+
+    VertexBatch& areaOutput(const Style& style) {
+        return (deferredPaint_ ? deferredTriangles_ : triangles_)[static_cast<std::size_t>(style.pass)];
+    }
+
     void fill_and_symbol(const OGRPolygon& polygon, std::string_view acronym,
-                         const OGRFeature& feature, const Style& style) {
+                         const OGRFeature& feature, const Style& style, const AreaGeometryCache::Digest* digest,
+                         std::size_t component, bool replayed) {
         const auto ctx = geos_.context;
         GeosGeometry shape(polygon.exportToGEOS(ctx), GeosDeleter{ctx});
         if (!shape) {
@@ -2189,11 +2268,11 @@ private:
             }
         }
 
-        if (style.fill) {
-            auto& output = (deferredPaint_ ? deferredTriangles_ : triangles_)[static_cast<std::size_t>(style.pass)];
+        if (style.fill && !replayed) {
+            auto& output = areaOutput(style);
             const auto start = output.size();
             const auto max_scale = stricter_scale_limit(style.max_scale, style.fill_max_scale);
-            if (!append_area_triangles(shape.get(), style.fill, max_scale, output)) {
+            if (!append_area_triangles(shape.get(), style.fill, max_scale, output, digest, component)) {
                 GeosGeometry triangulation(GEOSConstrainedDelaunayTriangulation_r(ctx, shape.get()),
                                            GeosDeleter{ctx});
                 if (!triangulation) {
@@ -2236,29 +2315,39 @@ private:
     static constexpr int min_certified_coordinates = 32;
     static constexpr int max_area_part_coordinates = 512;
 
-    bool append_area_triangles(const GEOSGeometry* area, Color color, float max_scale, VertexBatch& output) {
+    bool append_area_triangles(const GEOSGeometry* area, Color color, float max_scale, VertexBatch& output,
+                               const AreaGeometryCache::Digest* digest, std::size_t component) {
         const auto ctx = geos_.context;
         const auto count = GEOSGetNumCoordinates_r(ctx, area);
         if (count < min_certified_coordinates || GEOSisValid_r(ctx, area) != 1) return false;
         checkPortrayalStop(stop_);
-        if (count <= max_area_part_coordinates) {
-            return append_certified_area(area, static_cast<unsigned>(count), color, max_scale, output);
-        }
+        const bool small = count <= max_area_part_coordinates;
+        if (small && !digest) return append_certified_area(area, static_cast<unsigned>(count), color, max_scale, output);
 
         // Commit a complete area at once. Stream its provisional triangles to
         // disk during native preparation so a large ring cannot grow RAM use.
         std::optional<StagedFile> file;
         VertexBatch staged;
-        if (!area_triangle_file_.empty()) {
+        if (!small && !area_triangle_file_.empty()) {
             file.emplace(area_triangle_file_);
             staged.spillTo(file->path());
         }
         const auto previous_bounds = geometry_bounds_;
-        if (!triangulate_area_part(area, color, max_scale, staged, 0) || staged.size() == 0) {
+        const auto accepted = small ? append_certified_area(area, static_cast<unsigned>(count), color, max_scale, staged)
+                                    : triangulate_area_part(area, color, max_scale, staged, 0);
+        if (!accepted || staged.size() == 0) {
             geometry_bounds_ = previous_bounds;
             return false;
         }
-        staged.replay([&](std::span<const ChartVertex> vertices) { output.append(vertices); }, stop_);
+
+        // Cache only successful triangulations of original valid areas.
+        // The fallback can repair and replace the shape used by catalogue marks.
+        std::size_t chunk{};
+        staged.replay([&](std::span<const ChartVertex> vertices) {
+            if (digest) areaGeometry_->append(*digest, origin_, component, chunk++, vertices);
+            output.append(vertices);
+        }, stop_);
+        if (digest) areaGeometry_->complete(*digest, origin_, component, chunk);
         return true;
     }
 
@@ -2636,6 +2725,10 @@ private:
     const EncSceneConsumer* consumer_;
     const EncTopology* topology_;
     std::stop_token stop_;
+    AreaGeometryCache* areaGeometry_{};
+    EncOrigin origin_{};
+    std::optional<AreaGeometryCache::Digest> areaDigest_;
+    std::size_t polygonComponent_{};
     std::filesystem::path area_triangle_file_;
     bool bufferPoints_{};
     bool deferredPaint_{};
@@ -2783,7 +2876,7 @@ std::pair<EncOrigin, std::optional<double>> scanEncRecords(const ChartRecordSour
 EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Chart1Patterns* patterns,
                             const PortrayalSettings& settings, bool feature_info, const ChartRecordSource& records,
                             std::stop_token stop, const EncSceneConsumer* output = nullptr,
-                            const std::filesystem::path& workspace = {}) {
+                            const std::filesystem::path& workspace = {}, AreaGeometryCache* areaGeometry = nullptr) {
     const auto standard = records.metadata.standard;
     const auto& cell_id = records.metadata.cell;
     const auto s57 = standard == EncStandard::s57;
@@ -2837,7 +2930,7 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
     }
     GeometryReader reader(Projection(origin.longitude, origin.latitude), layout, patterns, metres_per_mm, line_metres_per_mm,
                           settings, safety_contour, approximate_edges, node_qualities,
-                          stream ? &*stream : nullptr, workspace, topology.get(), stop);
+                          stream ? &*stream : nullptr, workspace, topology.get(), stop, areaGeometry, origin);
     if (input && s57 && input->GetLayerByName("NEWOBJ")) {
         if (auto* systems = input->GetLayerByName("M_NSYS")) {
             reader.read_buoyage_systems(*systems);
@@ -2943,9 +3036,9 @@ EncScene read_enc(const std::filesystem::path& base_cell, EncCellLayout* layout,
 EncScene read_enc_streamed(const std::filesystem::path&, EncCellLayout* layout,
                            const Chart1Patterns* patterns, const PortrayalSettings& settings,
                            const ChartRecordSource& records, const std::filesystem::path& workspace,
-                           const EncSceneConsumer& consumer, std::stop_token stop) {
+                           const EncSceneConsumer& consumer, std::stop_token stop, AreaGeometryCache* areaGeometry) {
     if (!consumer.point || !consumer.sounding) throw std::invalid_argument("Incomplete ENC primitive consumer");
-    return readEncodedRecords(nullptr, layout, patterns, settings, false, records, stop, &consumer, workspace);
+    return readEncodedRecords(nullptr, layout, patterns, settings, false, records, stop, &consumer, workspace, areaGeometry);
 }
 
 } // namespace chart

@@ -71,6 +71,9 @@ PortrayalAtlas openAtlas(const std::filesystem::path& directory, const std::file
 // Takes the atlas pixels. Portrayal reads only the symbol positions and colors.
 std::shared_ptr<const SymbolAtlas> symbolAtlas(PortrayalAtlas& atlas) {
     auto colors = paletteTokenColors(atlas.colors);
+    const auto context = shorelineContextColors(atlas.colors.color("LANDA"), atlas.colors.color("LANDF"));
+    colors[shorelineRoadPaletteIndex] = context.road;
+    colors[shorelineBuildingPaletteIndex] = context.building;
     colors[unknownDepthWaterPaletteIndex] = unknownDepthWaterColor(atlas.palette);
     return std::make_shared<const SymbolAtlas>(SymbolAtlas{
         std::move(atlas.image.rgba), atlas.image.width, atlas.image.height, atlas.colors.color("NODTA"),
@@ -622,7 +625,7 @@ Chart CatalogueCompiler::compile(const std::filesystem::path& base, const Portra
 Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, const PortrayalSettings& settings,
                                          std::stop_token stop, const NativePortrayalOptions& portrayal,
                                          const ChartRecordSource& records, const std::filesystem::path& stagingDirectory,
-                                         const TileSink& sink) const {
+                                         const TileSink& sink, AreaGeometryCache* areaGeometry) const {
     checkStop(stop);
     if (!sink) throw std::invalid_argument("Streamed ENC portrayal requires a tile sink");
     auto patterns = read_chart1_patterns(impl_->engine, settings);
@@ -698,7 +701,7 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
         .coverage = [&](bool included, auto geometry) { coverage.add(included, geometry); },
         .deferredPoint = [&](EncPoint point) { marks.append(std::move(point), true); },
     };
-    const auto scene = read_enc_streamed(base, &layout, &patterns, settings, records, stagingDirectory, consumer, stop);
+    const auto scene = read_enc_streamed(base, &layout, &patterns, settings, records, stagingDirectory, consumer, stop, areaGeometry);
     if (!tiles) throw std::runtime_error("The catalogue compiler did not establish an ENC projection");
     result.rejected = scene.rejected;
     const auto community = records.metadata.standard == EncStandard::openSeaMap;

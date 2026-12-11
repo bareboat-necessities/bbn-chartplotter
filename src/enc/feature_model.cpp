@@ -129,6 +129,7 @@ constexpr FieldAlias additionalAliases[]{
     {"OSMMAJ", "openSeaMapMajorLight"}, {"CATBRG", "categoryOfBridge"},
     {"wtwdis", "waterwayDistance"},
     {"CATMOR", "categoryOfMooringWarpingFacility"},
+    {"CATNAV", "categoryOfNavigationLine"}, {"CATTRK", "categoryOfRecommendedTrack"},
     {"SECTR1", "sectorLimit.sectorLimitOne"}, {"SECTR2", "sectorLimit.sectorLimitTwo"},
     {"VERDAT", "verticalDatum"}, {"POSACC", "horizontalPositionUncertainty"},
     {"VERACC", "verticalUncertainty"}, {"QUAPOS", "qualityOfHorizontalMeasurement"},
@@ -851,6 +852,8 @@ std::string_view portrayalAcronym(const ChartFeature& feature, EncStandard stand
     if (standard == EncStandard::openSeaMap) {
         if (feature.type == "OpenSeaMapWaterArea") return "OSMWATER";
         if (feature.type == "OpenSeaMapGeographicName") return "OSMNAME";
+        if (feature.type == "OpenSeaMapShorelineRoad") return "OSMROAD";
+        if (feature.type == "OpenSeaMapShorelineBuilding") return "OSMBUILD";
         if (feature.type == "OpenSeaMapLightStation") return {};
         if (feature.type == "Topmark") return "TOPMAR";
         const auto acronym = s101FeatureAcronym(feature.type);
