@@ -187,7 +187,8 @@ fs::path providerCataloguePath(const fs::path& cache, ChartProvider provider) {
 }
 
 static std::shared_ptr<const ProviderCatalogue> openRemoteProviderCatalogue(ChartProvider provider, const fs::path& cache,
-        RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources) {
+        RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources,
+        bool indexCatalogue) {
     const auto& descriptor = chartProvider(provider);
     if (!descriptor.readCatalogue) throw std::invalid_argument("Provider has no shared catalogue adapter");
     const auto path = providerCataloguePath(cache, provider);
@@ -208,7 +209,7 @@ static std::shared_ptr<const ProviderCatalogue> openRemoteProviderCatalogue(Char
         try {
             if (downloadChartCatalogue(descriptor.catalogUrl, stage.path(), descriptor.catalogLimit, stop, path)) {
                 const auto catalogue = readCatalogue(descriptor, stage.path(), stop);
-                publishCatalogue(descriptor, stage.path(), cache, *catalogue, stop);
+                if (indexCatalogue) publishCatalogue(descriptor, stage.path(), cache, *catalogue, stop);
                 commitChartDownload(stage.path(), path);
                 noteRefresh(path);
                 return catalogue;
@@ -223,7 +224,7 @@ static std::shared_ptr<const ProviderCatalogue> openRemoteProviderCatalogue(Char
     }
     if (!cached) throw std::runtime_error(std::string(descriptor.title) + " catalogue unavailable: " + status.failure);
     const auto catalogue = readCatalogue(descriptor, path, stop);
-    if (!offline) publishCatalogue(descriptor, path, cache, *catalogue, stop);
+    if (!offline && indexCatalogue) publishCatalogue(descriptor, path, cache, *catalogue, stop);
     return catalogue;
 }
 
@@ -261,16 +262,21 @@ std::shared_ptr<ProviderCatalogue> openInstalledBrazilRasterCatalogue(const fs::
     return openInstalledProviderCatalogue(ChartProvider::brasil, cache, stop);
 }
 
+std::shared_ptr<const ProviderCatalogue> openProviderDownloadCatalogue(ChartProvider provider, const fs::path& cache,
+        RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources) {
+    return openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources, false);
+}
+
 std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(ChartProvider provider, const fs::path& cache,
         RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources) {
     const bool brazil = provider == ChartProvider::brasil;
     const bool inland = chartProvider(provider).profile == ProductProfile::inlandEnc24;
     if (!brazil && !inland) {
-        return openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources);
+        return openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources, true);
     }
     auto installed = brazil || offline ? openInstalledProviderCatalogue(provider, cache, stop) : nullptr;
     try {
-        const auto remote = openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources);
+        const auto remote = openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources, true);
         if (!installed || installed->empty()) return remote;
         if (inland || (!offline && policy.manualSince != RefreshTime{})) {
             // Publisher metadata takes precedence over an inland fallback. A

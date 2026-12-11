@@ -137,6 +137,9 @@ jobs:
           cache="$work_dir/cache"
           plotter=/usr/bin/chartplotter
 
+          # Download the Boston ENC headlessly before preparing it below.
+          timeout 90s bash tests/download_radius.sh "$plotter" "$cache"
+
           # Download the catalogue and prepare every palette once, up front.
           env -u DISPLAY -u WAYLAND_DISPLAY "$plotter" \
             --prepare-catalogue --cache-dir "$cache" 2>&1 | tee "$work_dir/catalogue.log"

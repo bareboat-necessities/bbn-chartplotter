@@ -72,6 +72,10 @@ inline constexpr std::array automaticChartProviders{ChartProvider::elwis, ChartP
 [[nodiscard]] std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(
     ChartProvider provider, const std::filesystem::path& cache, RefreshPolicy policy, bool offline,
     std::stop_token stop, const ResourceManager* resources = nullptr);
+// Keep the publisher catalogue in the normal cache without indexing installed datasets.
+[[nodiscard]] std::shared_ptr<const ProviderCatalogue> openProviderDownloadCatalogue(
+    ChartProvider provider, const std::filesystem::path& cache, RefreshPolicy policy, bool offline,
+    std::stop_token stop, const ResourceManager* resources = nullptr);
 [[nodiscard]] std::shared_ptr<ProviderCatalogue> openInstalledBrazilRasterCatalogue(
     const std::filesystem::path& cache, std::stop_token stop = {});
 [[nodiscard]] std::filesystem::path providerCataloguePath(const std::filesystem::path& cache, ChartProvider provider);

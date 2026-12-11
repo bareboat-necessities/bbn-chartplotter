@@ -192,6 +192,14 @@ Details text and the center target use antialiasing at the display's actual pixe
 
 Open the viewer with the same cache directory, feature database, and native portrayal settings to reuse these meshes. New chart downloads, updates, and changes to the mesh format or baked portrayal settings can require additional preprocessing.
 
+To download source files for a trip without opening the viewer or preparing meshes, give the center longitude and latitude in decimal degrees and a radius up to 500 nautical miles.
+
+```sh
+chartplotter --download-radius=-79.945,40.469,25
+```
+
+The command downloads chart packages whose catalogued coverage meets the radius. It checks NOAA and the regional providers that cover the area, including USACE where applicable, and caches relief rasters from ETOPO and USGS 3DEP where available. Relief resolution follows the scale needed to fit the area. Existing downloads are reused. Use `--refresh` to check for chart updates, `--cache-dir DIR` to choose the cache, `--no-relief` for charts alone, or `--chart-provider` to restrict chart providers. With `--offline`, the command checks the selected files using cached catalogues. You can run `--prepare-cached` later to build ENC meshes from the downloaded packages.
+
 While navigating NOAA charts, the viewer loads ENC cells for the current view and zoom first. It picks every chart of the usage band that suits the display scale, or coarser, and adds finer charts only where they are the only coverage. Online and offline views follow the same rule, and a view has no fixed cell limit. A finer chart replaces coarser ones exactly within its ENC coverage, and areas outside chart coverage show the world coastline. The window title reports charts that are still loading, unavailable or beyond the per-view limit. It then downloads and prepares cells whose coverage comes within 200 nautical miles of the view center, nearest first. Cells ahead of the direction of travel, and in the scale band you are zooming toward, rank closer. Moving to a new view reprioritizes the queues. Once the view has been still for a moment, downloads and preparation for cells that have left it stop, and visible cells appear as soon as each is ready. Downloaded ZIPs and prepared meshes remain on disk for later visits.
 
 The decoded chart cache budgets one eighth of physical memory by default, between 64 MiB and 1 GiB. It gives visible charts priority, followed by nearby charts predicted for the next pan or zoom. Evicted charts reload from disk when you return. The window title reports when the budget limits chart coverage.

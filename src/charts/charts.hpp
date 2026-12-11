@@ -136,6 +136,12 @@ std::shared_ptr<const ProviderCatalogue> loadProviderCatalogues(const ChartSourc
     std::span<const ChartProvider> providers, std::stop_token stop);
 std::filesystem::path remoteChartArchive(const ChartSources& sources, const std::string& id);
 
+// Download each publisher package that meets the radius into the normal cache.
+// No feature ingestion, dataset activation, or portrayal runs. With offline
+// sources, report missing selected archives without making network requests.
+void downloadChartsForRadius(const ChartSources& sources, Point longitudeLatitude, ChartArea bounds, double radiusNm,
+                             const std::function<void(LoadProgress)>& onProgress = {}, std::stop_token stop = {});
+
 class ChartLoader {
 public:
     explicit ChartLoader(WorkerPool& pool);

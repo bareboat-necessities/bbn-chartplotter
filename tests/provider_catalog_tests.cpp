@@ -11,6 +11,7 @@
 
 #include <cpl_conv.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <filesystem>
@@ -236,6 +237,61 @@ void testRegionalDiscovery() {
            "Discovery hints must recognize overlapping coverage across the longitude seam");
 }
 
+void testDownloadRadiusCachedPackages(const fs::path& cache) {
+    using namespace std::string_view_literals;
+    fs::create_directories(cache / "noaa");
+    write(cache / "noaa" / "catalog-v1.txt", "NOAA-ENC-COVERAGE-1 1\nUS3TST01 13.65 53.82 13.74 53.90\n");
+    write(cache / "noaa" / "US3TST01.zip", "cached NOAA archive");
+
+    auto catalogue = std::make_shared<ProviderCatalogue>();
+    ProviderCell cell;
+    cell.provider = ChartProvider::elwis;
+    cell.cell = "1W7TEST1";
+    cell.packageId = "WW155";
+    cell.packageUrl = "https://example.invalid/WW155.zip";
+    cell.packageVersion = "test-version";
+    cell.coverage = {{13.68, 53.83, 13.72, 53.85}};
+    const auto archive = providerPackagePath(cache, cell);
+    fs::create_directories(archive.parent_path());
+    write(archive, "cached regional archive");
+    catalogue->emplace(cell.id(), cell);
+    cell.cell = "1W7TEST2";
+    cell.coverage = {{13.65, 53.85, 13.74, 53.87}};
+    catalogue->emplace(cell.id(), cell);
+
+    ChartSources sources;
+    sources.cacheDirectory = cache;
+    sources.providers = {ChartProvider::elwis};
+    sources.automaticRegionalProviders = true;
+    sources.providerCatalogue = catalogue;
+    std::vector<LoadProgress> updates;
+    const auto download = [&] {
+        downloadChartsForRadius(sources, {13.7, 53.85}, {13.5, 53.7, 13.9, 54.0}, 7.5,
+            [&](LoadProgress update) { updates.push_back(std::move(update)); });
+    };
+    download();
+    expect(updates.size() == 2 && updates.back().completed == 2 && updates.back().total == 2 &&
+               std::ranges::any_of(updates, [](const auto& update) { return update.label == "US3TST01: cached"sv; }) &&
+               std::ranges::any_of(updates, [](const auto& update) {
+                   return update.label.starts_with("elwis:"sv) && update.label.ends_with(": cached"sv);
+               }), "Radius downloads must reuse NOAA and one shared regional archive without refetching either");
+    expect(!fs::exists(cache / "chart-inventory.sqlite") && !fs::exists(cache / generationDirectory),
+           "Download-only archive reuse must not prepare datasets or create an inventory");
+
+    fs::remove(archive);
+    updates.clear();
+    sources.offline = true;
+    bool rejected = false;
+    try {
+        download();
+    } catch (const std::runtime_error&) {
+        rejected = true;
+    }
+    expect(rejected && updates.size() == 2 && std::ranges::any_of(updates, [](const auto& update) {
+               return update.label.starts_with("elwis:"sv) && update.label.ends_with(": archive not cached"sv);
+           }), "An offline check must report a missing shared regional archive once");
+}
+
 void testCachedEncDiscovery(const fs::path& cache) {
     fs::create_directories(cache / "noaa");
     const auto noaa = cache / "noaa" / "US5BOSCD.zip";
@@ -416,6 +472,7 @@ int main() {
         testBrazil(fs::path(temp) / "brazil.html");
         testPeru(fs::path(temp) / "peru.html");
         testRegionalDiscovery();
+        testDownloadRadiusCachedPackages(fs::path(temp) / "download-radius");
         testCachedEncDiscovery(fs::path(temp) / "cached-encs");
         testInstalledEncCatalogues(fs::path(temp) / "installed-encs");
         testViewportTransferCancellation();

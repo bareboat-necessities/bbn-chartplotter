@@ -147,6 +147,16 @@ struct ReliefDatumSource {
 using ReliefDownload =
     std::function<void(std::string_view url, const std::filesystem::path& destination, std::stop_token stop)>;
 
+using ReliefDownloadProgress = std::function<void(std::size_t completed, std::size_t total, std::string_view message)>;
+
+// Cache the raw relief rasters and their source metadata for a geographic
+// circle. The center is longitude/latitude in degrees. Use the raw tile grid
+// the viewer uses for an overview of the area. No meshes are built.
+void downloadReliefRasters(Point geographicCenter, double radiusNm, const std::filesystem::path& cache,
+                           bool offline, const ResourceManager* resources,
+                           const ReliefDownloadProgress& progress = {}, std::stop_token stop = {},
+                           const ReliefDownload& download = {});
+
 // How tile rasters are downloaded. An empty download asks the servers over HTTPS.
 struct ReliefRasterSource {
     ReliefDownload download{};

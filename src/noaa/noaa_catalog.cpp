@@ -663,9 +663,23 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
     return selectCoverage({bounds, viewport.maxUsageBand, minimumGapArea(viewport, bounds)}, ordered, stop);
 }
 
+std::vector<Record> coverageRecords(std::span<const ChartInventoryCell> cells, std::stop_token stop) {
+    std::vector<Record> records;
+    for (const auto& cell : cells) {
+        checkStop(stop);
+        const auto band = localBand(cell);
+        const auto id = cell.id();
+        for (auto coverage : cell.coverage) {
+            if (coverage.east < coverage.west) coverage.east += 360;
+            if (coverage.valid()) records.push_back({id, coverage, {}, {}, {}, {}, cell.compilationScale, band});
+        }
+    }
+    return records;
+}
+
 NoaaViewSelection nearestCells(Point center, std::span<const std::span<const Record>> sources,
                                const std::vector<std::string>& visible, const fs::path& downloadDir,
-                               bool offline, std::stop_token stop, unsigned prefetchNm,
+                               bool offline, std::stop_token stop, double prefetchNm,
                                unsigned band = 0, NoaaMotion motion = {}, const std::optional<View>& view = {}) {
     const double heading = std::hypot(motion.east, motion.north);
     const std::set<std::string_view> visibleIds(visible.begin(), visible.end());
@@ -829,15 +843,7 @@ NoaaViewSelection chartCellsForViewportAndNearby(const NoaaViewport& viewport,
     const auto bounds = areaBounds(viewport.area);
     const auto downloads = cacheDir / "noaa";
     const auto catalog = includeNoaa ? openCatalog(downloads, refresh, offline, stop) : nullptr;
-    std::vector<Record> localRecords;
-    for (const auto& cell : local) {
-        checkStop(stop);
-        const auto band = localBand(cell);
-        const auto id = cell.id();
-        for (const auto coverage : cell.coverage) {
-            localRecords.push_back({id, coverage, {}, {}, {}, {}, cell.compilationScale, band});
-        }
-    }
+    const auto localRecords = coverageRecords(local, stop);
     const std::array sources{catalog ? std::span<const Record>{catalog->records} : std::span<const Record>{},
                              std::span<const Record>{localRecords}};
     auto visible = visibleCells(viewport, bounds, catalog.get(), local, downloads, offline, unavailable, stop);
@@ -859,6 +865,18 @@ NoaaViewSelection chartCellsForViewportAndNearby(const NoaaViewport& viewport,
     selection.unavailable = std::move(visible.unavailable);
     selection.truncated = visible.truncated;
     return selection;
+}
+
+std::vector<std::string> chartCellsWithinRadius(Point longitudeLatitude, double radiusNm,
+    std::span<const ChartInventoryCell> regional, const fs::path& cacheDir,
+    bool includeNoaa, bool refresh, bool offline, std::stop_token stop) {
+    const auto downloads = cacheDir / "noaa";
+    // A download plan only needs published coverage, not the inventory of
+    // installed or prepared generations used for viewport selection.
+    const auto noaa = includeNoaa ? loadCatalog(downloads, refresh && !offline, offline, stop) : std::vector<Record>{};
+    const auto regionalRecords = coverageRecords(regional, stop);
+    const std::array records{std::span<const Record>(noaa), std::span<const Record>(regionalRecords)};
+    return nearestCells(longitudeLatitude, records, {}, downloads, /*offline=*/false, stop, radiusNm).nearby;
 }
 
 std::vector<ChartInventoryCell> noaaChartInventory(const fs::path& cacheDir, bool refresh, bool offline,

@@ -22,6 +22,7 @@
 #include <deque>
 #include <cstdlib>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <iostream>
 #include <limits>
@@ -330,6 +331,13 @@ TileRange tileRange(Bounds bounds, int zoom) {
             std::clamp(index(-bounds.south), 0, count - 1)};
 }
 
+int reliefZoom(Bounds footprint, double metersPerPixel) {
+    auto zoom = static_cast<int>(std::floor(std::clamp(
+        std::log2(worldWidth / (metersPerPixel * 384)), 1.0, 18.0)));
+    while (zoom > 1 && tileRange(footprint, zoom).count() > maxVisible) --zoom;
+    return zoom;
+}
+
 std::vector<ReliefTile> tilesIn(Bounds bounds, int zoom) {
     const auto range = tileRange(bounds, zoom);
     const int count = 1 << zoom;
@@ -354,8 +362,7 @@ Bounds prefetchExtent(Point center, double angle) {
             mercator(0, latitudeRadians / radians + latitudeDelta).y};
 }
 
-double distanceRank(ReliefTile tile, Point center) {
-    const auto bounds = geographic(reliefTileBounds(tile));
+double distanceRank(Bounds bounds, Point center) {
     const double sine = std::sin(center.y * radians);
     const double cosine = std::cos(center.y * radians);
     const double delta = std::abs(std::remainder(bounds.center().x - center.x, 360.0));
@@ -366,6 +373,10 @@ double distanceRank(ReliefTile tile, Point center) {
     const double north = bounds.north * radians;
     const double closest = std::clamp(std::atan2(sine, factor), south, north);
     return 1 - std::min(1.0, std::max({proximity(closest), proximity(south), proximity(north)}));
+}
+
+double distanceRank(ReliefTile tile, Point center) {
+    return distanceRank(geographic(reliefTileBounds(tile)), center);
 }
 
 void sortByDistance(std::vector<ReliefTile>& tiles, Point center) {
@@ -392,15 +403,60 @@ ReliefTile sourceTile(Source source, ReliefTile tile) {
 
 std::string_view sourceName(Source source) { return source == Source::etopo ? "etopo" : "3dep"; }
 
+constexpr std::array usgsRanges{
+    Bounds{-125, 23, -65, 50}, Bounds{-180, 50, -129, 72}, Bounds{171, 50, 180, 54},
+    Bounds{-161, 18, -154, 23}, Bounds{-68, 17, -64, 19},
+    Bounds{144, 13, 147, 21}, Bounds{-171, -15, -168, -10}
+};
+constexpr int usgsDetailZoom = 9;
+
 bool usgsCoverage(ReliefTile tile) {
-    if (tile.zoom < 9) return false;
+    if (tile.zoom < usgsDetailZoom) return false;
     const auto area = geographic(reliefTileBounds(tile));
-    constexpr std::array ranges{
-        Bounds{-125, 23, -65, 50}, Bounds{-180, 50, -129, 72}, Bounds{171, 50, 180, 54},
-        Bounds{-161, 18, -154, 23}, Bounds{-68, 17, -64, 19},
-        Bounds{144, 13, 147, 21}, Bounds{-171, -15, -168, -10}
+    return std::ranges::any_of(usgsRanges, [&](Bounds range) { return area.intersects(range); });
+}
+
+std::array<std::vector<ReliefTile>, sources.size()> reliefDownloadTiles(Point center, double radiusNm) {
+    const auto radius = radiusNm * 1852.0 / earthRadius;
+    const auto extent = prefetchExtent(mercator(center.x, center.y), radius);
+    const auto limit = 1 - std::cos(radius) + 8 * std::numeric_limits<double>::epsilon();
+    // Match the nominal scale for an area fitted in the default window. A
+    // finer-only cache cannot be reused at the overview's coarser zoom.
+    constexpr Point overviewSize{1280, 800};
+    const auto metersPerPixel = std::max((extent.east - extent.west) / overviewSize.x,
+                                         (extent.north - extent.south) / overviewSize.y);
+    const auto detail = reliefZoom(extent, metersPerPixel);
+    const auto insideCircle = [&](ReliefTile tile) { return distanceRank(tile, center) <= limit; };
+    const auto insideUsgs = [&](ReliefTile tile) {
+        const auto area = geographic(reliefTileBounds(tile));
+        return std::ranges::any_of(usgsRanges, [&](Bounds range) {
+            if (!area.intersects(range)) return false;
+            const Bounds overlap{std::max(area.west, range.west), std::max(area.south, range.south),
+                                 std::min(area.east, range.east), std::min(area.north, range.north)};
+            return distanceRank(overlap, center) <= limit;
+        });
     };
-    return std::ranges::any_of(ranges, [&](Bounds range) { return area.intersects(range); });
+
+    std::set<ReliefTile> etopo;
+    std::set<ReliefTile> usgs;
+    for (const auto tile : tilesIn(extent, detail)) {
+        if (!insideCircle(tile)) continue;
+        etopo.insert(sourceTile(Source::etopo, tile));
+        if (insideUsgs(tile)) usgs.insert(tile);
+    }
+    // Include the first level normally requested by the viewer for 3DEP when
+    // it fits the budget, alongside the single overview level.
+    if (detail != usgsDetailZoom && !usgs.empty()) {
+        auto standardUsgs = tilesIn(extent, usgsDetailZoom);
+        std::erase_if(standardUsgs, [&](ReliefTile tile) { return !insideUsgs(tile); });
+        if (standardUsgs.size() <= maxVisible) usgs.insert(standardUsgs.begin(), standardUsgs.end());
+    }
+
+    std::array<std::vector<ReliefTile>, sources.size()> requests;
+    requests[0].assign(etopo.begin(), etopo.end());
+    requests[1].assign(usgs.begin(), usgs.end());
+    for (auto& tiles : requests) sortByDistance(tiles, center);
+    return requests;
 }
 
 fs::path rawPath(const fs::path& cache, Source source, ReliefTile tile, std::string_view suffix) {
@@ -624,9 +680,7 @@ Bounds reliefTileBounds(ReliefTile tile) {
 ReliefSelection selectReliefTiles(View view, Point logicalSize, unsigned prefetchNm) {
     if (!(view.metersPerPixel > 0) || !std::isfinite(view.metersPerPixel)) return {};
     const auto footprint = viewportBounds(view, displayedSize(view, logicalSize), 1);
-    auto zoom = static_cast<int>(std::floor(std::clamp(
-        std::log2(worldWidth / (view.metersPerPixel * 384)), 1.0, 18.0)));
-    while (zoom > 1 && tileRange(footprint, zoom).count() > maxVisible) --zoom;
+    const auto zoom = reliefZoom(footprint, view.metersPerPixel);
 
     ReliefSelection selection{tilesIn(footprint, zoom), {}};
     const Point center{view.center.x / metersPerDegree, latitude(view.center.y)};
@@ -666,6 +720,65 @@ ReliefSelection selectReliefTiles(View view, Point logicalSize, unsigned prefetc
     }
     sortByDistance(selection.nearby, center);
     return selection;
+}
+
+void downloadReliefRasters(Point center, double radiusNm, const fs::path& cache,
+                           bool offline, const ResourceManager* resources, const ReliefDownloadProgress& progress,
+                           std::stop_token stop, const ReliefDownload& download) {
+    if (!std::isfinite(center.x) || !std::isfinite(center.y) || !std::isfinite(radiusNm) ||
+        std::abs(center.x) > 180 || std::abs(center.y) > maximumLatitude || radiusNm <= 0 || radiusNm > 500) {
+        throw std::invalid_argument("Relief downloads require a valid map center and a radius from 0 to 500 NM");
+    }
+    const auto requests = reliefDownloadTiles(center, radiusNm);
+    const auto total = requests[0].size() + requests[1].size();
+    const auto transport = download ? download : ReliefDownload(downloadReliefRaster);
+    std::mutex results;
+    std::size_t completed{};
+    std::size_t failed{};
+    std::string firstFailure;
+    const auto fetch = [&](Source source, const std::vector<ReliefTile>& tiles) {
+        for (const auto tile : tiles) {
+            if (stop.stop_requested()) return;
+            const auto name = std::string(sourceName(source)) + ' ' + std::to_string(tile.zoom) + '/' +
+                              std::to_string(tile.x) + '/' + std::to_string(tile.y);
+            std::string status;
+            bool failure = false;
+            try {
+                const auto existing = cachedRaw(cache, source, tile);
+                const auto missingMetadata = source == Source::usgs && !existing.empty() &&
+                                             !fs::is_regular_file(datumSidecar(existing));
+                if (existing.empty() || (!offline && missingMetadata)) {
+                    if (offline) throw std::runtime_error("no cached raster");
+                    std::optional<ResourceReservation> buffer;
+                    if (resources) {
+                        buffer = resources->reserve(ResourceKind::download, 256 * 1024, stop, Priority::visibleRelief);
+                        if (!buffer) throw std::runtime_error("relief download memory budget is unavailable");
+                    }
+                    if (fetchRaw(cache, source, tile, transport, stop).empty()) return;
+                }
+                status = existing.empty() ? " downloaded" : " cached";
+            } catch (const std::exception& error) {
+                if (stop.stop_requested()) return;
+                failure = true;
+                status = " failed (" + std::string(error.what()) + ')';
+            }
+            const std::lock_guard lock(results);
+            ++completed;
+            if (failure && failed++ == 0) firstFailure = name + status;
+            if (progress) progress(completed, total, name + status);
+        }
+    };
+    // The viewer allows one transfer per relief provider at a time.
+    std::vector<std::future<void>> downloads;
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        if (!requests[i].empty()) downloads.push_back(std::async(std::launch::async, fetch, sources[i], std::cref(requests[i])));
+    }
+    for (auto& task : downloads) task.get();
+    if (stop.stop_requested()) throw std::runtime_error("Relief download canceled");
+    if (failed != 0) {
+        throw std::runtime_error(std::to_string(failed) + " of " + std::to_string(total) +
+                                 " relief raster requests failed. " + firstFailure);
+    }
 }
 
 VerticalDatum reliefFrame(std::span<const ReliefMeshInputs::Layer> cells) {

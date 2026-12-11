@@ -18,10 +18,12 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <numbers>
@@ -68,6 +70,72 @@ void writeBostonRelief(const std::filesystem::path& cache) {
     navigation.fit({lower.x, lower.y, upper.x, upper.y}, viewport, 1, 0, 80);
     for (const auto tile : chart::selectReliefTiles(navigation.view(), viewport, 0).visible) {
         writeReliefTile(cache, tile, true);
+    }
+}
+
+void testRawReliefDownload(const std::filesystem::path& cache) {
+    const auto pacific = cache / "antimeridian";
+    const auto boston = cache / "boston";
+    std::atomic_size_t netcdfRequests{};
+    std::atomic_size_t tiffRequests{};
+    const auto transport = [&](std::string_view url, const std::filesystem::path& staged, std::stop_token) {
+        std::array<char, 4> signature;
+        if (url.find("ETOPO_2022") != std::string_view::npos) {
+            signature = {'C', 'D', 'F', 1};
+            ++netcdfRequests;
+        } else if (url.find("3DEPElevation") != std::string_view::npos) {
+            signature = {'I', 'I', 42, 0};
+            ++tiffRequests;
+            // Supply the existing metadata record so this unit test never
+            // contacts the USGS catalogue.
+            auto sidecar = staged.parent_path().parent_path() / staged.filename();
+            sidecar += ".vdatum";
+            std::ofstream(sidecar) << R"({"VerticalDatum":"NAVD 88"})";
+        } else {
+            throw std::runtime_error("Unexpected raw relief provider");
+        }
+        std::ofstream(staged, std::ios::binary).write(signature.data(), signature.size());
+    };
+    std::size_t completed{};
+    std::size_t total{};
+    const auto progress = [&](auto done, auto count, std::string_view) {
+        if (done != ++completed) throw std::runtime_error("Raw relief download progress is out of order");
+        total = count;
+    };
+
+    chart::downloadReliefRasters({179.99, 0}, 10, pacific, false, nullptr, progress, {}, transport);
+    const auto etopo = pacific / "relief-v1" / "etopo";
+    auto tileset = std::filesystem::directory_iterator(etopo);
+    if (tileset == std::filesystem::directory_iterator{}) {
+        throw std::runtime_error("Raw relief did not cache an ETOPO zoom level");
+    }
+    const auto zoom = tileset->path();
+    const auto eastIndex = (1 << std::stoi(zoom.filename().string())) - 1;
+    if (completed == 0 || completed != total || completed != netcdfRequests || tiffRequests != 0 ||
+        ++tileset != std::filesystem::directory_iterator{} || !std::filesystem::is_directory(zoom / "0") ||
+        !std::filesystem::is_directory(zoom / std::to_string(eastIndex))) {
+        throw std::runtime_error("Raw relief around the antimeridian must cover both sides with ETOPO");
+    }
+    const std::size_t firstDownload = netcdfRequests;
+    completed = 0;
+    chart::downloadReliefRasters({179.99, 0}, 10, pacific, true, nullptr, progress, {}, transport);
+    if (completed != total || netcdfRequests != firstDownload) {
+        throw std::runtime_error("Offline relief verification must reuse all raw rasters");
+    }
+
+    completed = 0;
+    chart::downloadReliefRasters({-71.06, 42.35}, 64, boston, false, nullptr, progress, {}, transport);
+    const auto usgs = boston / "relief-v1" / "3dep";
+    if (completed != total || tiffRequests == 0 || !std::filesystem::is_directory(usgs / "8") ||
+        !std::filesystem::is_directory(usgs / "9")) {
+        throw std::runtime_error("Raw US relief must include 3DEP at the overview and eligible detail levels");
+    }
+    for (const auto& dir : {pacific, boston}) {
+        for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+            if (entry.path().filename() != "relief-v1") {
+                throw std::runtime_error("Raw relief download created a prepared artifact");
+            }
+        }
     }
 }
 
@@ -1026,6 +1094,7 @@ int main(int argc, char** argv) {
             benchmarkRelief(cache);
             testStitchedSeams(cache, true);
         } else {
+            testRawReliefDownload(cache / "raw-download");
             testMesh(cache);
             testChartedLandPriority(cache);
             testChartPrecedence();
