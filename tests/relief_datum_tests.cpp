@@ -1372,6 +1372,48 @@ void testCachedNativeRelief(const std::filesystem::path& cache) {
     }
 }
 
+void testPanKeepsStitchedRelief(const std::filesystem::path& cache) {
+    const std::array tiles{chart::ReliefTile{fixtureZoom, 309, 378},
+                           chart::ReliefTile{fixtureZoom, 310, 378},
+                           chart::ReliefTile{fixtureZoom, 311, 378}};
+    for (const auto tile : tiles) writeReliefTile(cache, tile, false, 400);
+    const auto middle = chart::reliefTileBounds(tiles[1]);
+    const double width = middle.east - middle.west;
+    chart::View view{middle.center(), width / 512, 0, 70};
+    constexpr chart::Point viewport{1100, 20};
+
+    chart::WorkerPool pool(1);
+    chart::ReliefLoader loader(pool, cache, true, false, 0);
+    loader.requestViewport(view, viewport, chart::Activity::idle, true);
+    loader.wait();
+    const auto first = loader.take();
+    require(first && first->ready && first->meshes.size() == tiles.size(), "Could not prepare the initial stitched view");
+
+    // Keep the stitch worker occupied so the next update is the exact
+    // publication the viewer can draw immediately after the pan.
+    std::promise<void> release;
+    auto entered = std::make_shared<std::promise<void>>();
+    const auto started = entered->get_future();
+    auto worker = pool.submit(chart::Priority::shownRelief, [gate = release.get_future().share(), entered] {
+        entered->set_value();
+        gate.wait();
+    });
+    require(started.wait_for(std::chrono::seconds(5)) == std::future_status::ready, "Could not hold the stitch worker");
+    view.center.x += width;
+    const bool changed = loader.requestViewport(view, viewport, chart::Activity::idle, true);
+    const auto panned = loader.take();
+    release.set_value();
+    worker.get();
+
+    require(changed && panned && !panned->ready && panned->meshes.size() == 2 &&
+                std::ranges::equal(panned->meshes, std::span(first->meshes).last(2)),
+            "Panning withdrew or replaced compatible relief while waiting for shared-edge stitching");
+    loader.wait();
+    const auto settled = loader.take();
+    require(settled && settled->ready && settled->meshes.size() == 2,
+            "The panned terrain did not settle after shared-edge stitching");
+}
+
 // Without charts a tile's frame is EGM2008: VDatum is asked for EGM2008
 // alone, once per node, and its answers serve later sessions offline.
 void testVdatumLoader(const std::filesystem::path& cache) {
@@ -2046,7 +2088,7 @@ int main(int argc, char** argv) {
         cache = temporary;
         const bool benchmark = argc == 2 && std::string_view(argv[1]) == "--progressive-benchmark";
         if (argc != 1 && !benchmark) throw std::invalid_argument("Usage: relief-datum-tests [--progressive-benchmark]");
-        const std::array<std::pair<const char*, std::function<void()>>, 27> tests{{
+        const std::array<std::pair<const char*, std::function<void()>>, 28> tests{{
             {"identity and sign", testIdentityAndSign},
             {"separation grids", testGridModel},
             {"offline local datum grids", [&] { testLocalDatumGrids(cache / "grids"); }},
@@ -2067,6 +2109,7 @@ int main(int argc, char** argv) {
             {"3DEP catalogue responses", testUsgsCatalogue},
             {"loader warm reuse and unverified ETOPO", [&] { testLoader(cache / "loader"); }},
             {"cached native relief leaves incompatible heights out", [&] { testCachedNativeRelief(cache / "native-relief"); }},
+            {"pan retains visible relief while stitching", [&] { testPanKeepsStitchedRelief(cache / "pan"); }},
             {"loader with VDatum on demand", [&] { testVdatumLoader(cache / "vdatum-loader"); }},
             {"preview and refinement while datum is queued separately", [&] { testProgressiveLoader(cache / "progressive"); }},
             {"stationary relief recovers as reservations are released", [&] { testReliefResourceRecovery(cache / "pressure"); }},

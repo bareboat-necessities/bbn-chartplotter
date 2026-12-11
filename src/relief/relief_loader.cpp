@@ -361,11 +361,23 @@ TileRange tileRange(Bounds bounds, int zoom) {
             std::clamp(index(-bounds.south), 0, count - 1)};
 }
 
-int reliefZoom(Bounds footprint, double metersPerPixel) {
+int reliefZoom(double metersPerPixel, const auto& tileCount) {
     auto zoom = static_cast<int>(std::floor(std::clamp(
         std::log2(worldWidth / (metersPerPixel * 384)), 1.0, 18.0)));
-    while (zoom > 1 && tileRange(footprint, zoom).count() > maxVisible) --zoom;
+    while (zoom > 1 && tileCount(zoom) > maxVisible) --zoom;
     return zoom;
+}
+
+std::size_t maximumTileCount(Bounds footprint, int zoom) {
+    const int side = 1 << zoom;
+    const double span = worldWidth / side;
+    // A partly covered tile at either edge can increase the count as the view pans.
+    // Leave room for rounding when a translated edge lands on a tile boundary.
+    constexpr double roundoff = 8 * std::numeric_limits<double>::epsilon() * worldWidth;
+    const auto axis = [&](double extent) {
+        return static_cast<std::size_t>(std::min<double>(side, std::ceil((extent + roundoff) / span) + 1));
+    };
+    return axis(footprint.east - footprint.west) * axis(footprint.north - footprint.south);
 }
 
 std::vector<ReliefTile> tilesIn(Bounds bounds, int zoom) {
@@ -455,7 +467,7 @@ std::array<std::vector<ReliefTile>, sources.size()> reliefDownloadTiles(Point ce
     constexpr Point overviewSize{1280, 800};
     const auto metersPerPixel = std::max((extent.east - extent.west) / overviewSize.x,
                                          (extent.north - extent.south) / overviewSize.y);
-    const auto detail = reliefZoom(extent, metersPerPixel);
+    const auto detail = reliefZoom(metersPerPixel, [&](int zoom) { return tileRange(extent, zoom).count(); });
     const auto insideCircle = [&](ReliefTile tile) { return distanceRank(tile, center) <= limit; };
     const auto insideUsgs = [&](ReliefTile tile) {
         const auto area = geographic(reliefTileBounds(tile));
@@ -994,8 +1006,12 @@ Bounds reliefTileBounds(ReliefTile tile) {
 
 ReliefSelection selectReliefTiles(View view, Point logicalSize, unsigned prefetchNm) {
     if (!(view.metersPerPixel > 0) || !std::isfinite(view.metersPerPixel)) return {};
-    const auto footprint = viewportBounds(view, displayedSize(view, logicalSize), 1);
-    const auto zoom = reliefZoom(footprint, view.metersPerPixel);
+    auto centered = view;
+    centered.center = {};
+    const auto relative = viewportBounds(centered, displayedSize(view, logicalSize), 1);
+    const auto zoom = reliefZoom(view.metersPerPixel, [&](int level) { return maximumTileCount(relative, level); });
+    const Bounds footprint{relative.west + view.center.x, relative.south + view.center.y,
+                           relative.east + view.center.x, relative.north + view.center.y};
 
     ReliefSelection selection{tilesIn(footprint, zoom), {}};
     const Point center{view.center.x / metersPerDegree, latitude(view.center.y)};
@@ -1882,23 +1898,31 @@ private:
         pendingStitch_ = next;
         scheduleStitch();
 
-        // The last compatible publication stays active while the next one
-        // is prepared. Withdraw a superseded surface and its dependants.
-        std::erase_if(next.meshes, [&](auto& entry) {
+        // Interactive views can draw the compatible local meshes while seams
+        // are prepared. Reuse a stitched variant if its visible neighbors
+        // are unchanged. An offscreen neighbor no longer needs to match.
+        for (auto& entry : next.meshes) {
             const auto found = std::ranges::find(stitchedBases_, entry);
-            if (found == stitchedBases_.end()) return true;
-            if (stitched_.tiles.empty()) return false;
+            if (found == stitchedBases_.end()) {
+                if (viewportOnly_) entry.second.reset();
+                continue;
+            }
+            if (stitched_.tiles.empty()) continue;
             const auto& variant = stitched_.tiles[static_cast<std::size_t>(found - stitchedBases_.begin())];
             const auto current = [&](const auto& weak) {
                 const auto mesh = weak.lock();
-                return mesh && std::ranges::any_of(pendingStitch_->meshes, [&](const auto& base) {
+                if (!mesh) return false;
+                const auto previous = std::ranges::find_if(stitchedBases_, [&](const auto& base) {
                     return base.second == mesh;
                 });
+                if (previous == stitchedBases_.end()) return false;
+                if (!viewportOnly_ && !std::ranges::binary_search(visible_, previous->first)) return true;
+                return std::ranges::find(pendingStitch_->meshes, *previous) != pendingStitch_->meshes.end();
             };
-            if (!std::ranges::all_of(variant.neighbors, current)) return true;
-            entry.second = variant.mesh;
-            return false;
-        });
+            if (std::ranges::all_of(variant.neighbors, current)) entry.second = variant.mesh;
+            else if (viewportOnly_) entry.second.reset();
+        }
+        if (viewportOnly_) std::erase_if(next.meshes, [](const auto& entry) { return !entry.second; });
         next.ready = false;
         emitUpdate(std::move(next));
     }

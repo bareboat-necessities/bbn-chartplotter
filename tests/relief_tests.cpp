@@ -1216,6 +1216,25 @@ void testTileSelection() {
         std::ranges::find(crossing.visible, 1023, &chart::ReliefTile::x) == crossing.visible.end()) {
         throw std::runtime_error("Relief viewport did not wrap across the antimeridian");
     }
+
+    constexpr chart::View newYork{{-8236257.08, 4944362.05}, 16.61608686, 0, 70};
+    constexpr chart::Point desktop{1280, 800};
+    const auto initial = chart::selectReliefTiles(newYork, desktop, 0);
+    if (initial.visible.empty()) throw std::runtime_error("The New York relief viewport is empty");
+    const int zoom = initial.visible.front().zoom;
+    constexpr std::array centers{newYork.center, chart::Point{newYork.center.x - 1000, newYork.center.y},
+                                 chart::Point{newYork.center.x - 3000, newYork.center.y},
+                                 chart::Point{chart::worldWidth * 0.5 - 50, newYork.center.y},
+                                 chart::Point{newYork.center.x, chart::worldWidth * 0.5 - 50}};
+    for (const auto center : centers) {
+        auto panned = newYork;
+        panned.center = center;
+        const auto selection = chart::selectReliefTiles(panned, desktop, 0);
+        if (selection.visible.empty() || selection.visible.size() > 24 ||
+            std::ranges::any_of(selection.visible, [zoom](auto entry) { return entry.zoom != zoom; })) {
+            throw std::runtime_error("Panning changed the relief zoom or exceeded its tile budget");
+        }
+    }
 }
 
 void testHiddenReliefYields(const std::filesystem::path& cache) {
