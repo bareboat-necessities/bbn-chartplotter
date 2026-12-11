@@ -4,11 +4,14 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <span>
+#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -19,6 +22,7 @@ namespace chart {
 
 enum class EncStandard { s57, s101 };
 enum class RecordKind { feature, information, spatial };
+enum class ChartRecordLinks { required, optional };
 
 // A verified source generation. An exchange-set member uses its path within
 // the archive. Provider identifiers and cell names live in the inventory and metadata.
@@ -94,11 +98,14 @@ using ChartRecordConsumer = std::function<void(const ChartFeature&)>;
 using ChartRecordReplay = std::function<void(const ChartRecordConsumer&)>;
 using IndexedChartRecordConsumer = std::function<void(const ChartFeature&, std::size_t)>;
 using ChartRecordKindReplay = std::function<void(RecordKind, const IndexedChartRecordConsumer&)>;
+using ChartSourceTypeReplay = std::function<void(std::span<const std::string_view>, ChartRecordLinks,
+                                                 const IndexedChartRecordConsumer&, std::stop_token)>;
 
 struct ChartRecordSource {
     DatasetMetadata metadata;
     ChartRecordReplay replay;
     ChartRecordKindReplay filteredReplay{};
+    ChartSourceTypeReplay sourceTypeReplay{};
 
     // A filtered replay reports each record's original 1-based ordinal.
     void replayKind(RecordKind kind, const IndexedChartRecordConsumer& consume) const {
@@ -111,6 +118,25 @@ struct ChartRecordSource {
             ++ordinal;
             if (record.kind == kind) consume(record, ordinal);
         });
+    }
+
+    // Select original source classes across record kinds and preserve their ordinals.
+    // Ignore associations in the consumer when link loading is optional.
+    void replaySourceTypes(std::span<const std::string_view> types, ChartRecordLinks links,
+                           const IndexedChartRecordConsumer& consume, std::stop_token stop = {}) const {
+        if (types.empty()) return;
+        if (stop.stop_requested()) throw std::runtime_error("ENC record replay canceled");
+        if (sourceTypeReplay) {
+            sourceTypeReplay(types, links, consume, stop);
+        } else {
+            std::size_t ordinal{};
+            replay([&](const ChartFeature& record) {
+                if (stop.stop_requested()) throw std::runtime_error("ENC record replay canceled");
+                ++ordinal;
+                if (std::ranges::find(types, record.sourceType) != types.end()) consume(record, ordinal);
+            });
+        }
+        if (stop.stop_requested()) throw std::runtime_error("ENC record replay canceled");
     }
 };
 
