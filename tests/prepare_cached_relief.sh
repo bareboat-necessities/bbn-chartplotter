@@ -65,7 +65,32 @@ for mesh in "${meshes[@]}"; do
 done
 sha256sum --check --status "$work/raw.sha256"
 
+# A scoped offline pass can use cached terrain alone, with or without an ENC catalogue.
+scoped=(--prepare-relief --offline --size 640x400 --view=-71.41,42.31,-70.95,42.53 --prepare-jobs 2)
+headless_offline "$plotter" "${scoped[@]}" --cache-dir "$cache" > "$work/scoped.log" 2>&1
+grep -Fq 'Prepared 2 relief tile(s)' "$work/scoped.log"
+mkdir -p "$cache/noaa"
+printf 'NOAA-ENC-COVERAGE-1 1\nUS4GAPAA 2 2 4 4\n' > "$cache/noaa/catalog-v1.txt"
+headless_offline "$plotter" "${scoped[@]}" --chart-provider noaa --cache-dir "$cache" > "$work/catalogue.log" 2>&1
+grep -Fq 'Prepared 2 relief tile(s)' "$work/catalogue.log"
+if headless_offline "$plotter" "${scoped[@]}" --cell US4GAPAA --cache-dir "$cache" > "$work/missing-cell.log" 2>&1; then
+    printf '%s\n' 'Scoped relief accepted an unavailable explicitly requested ENC.' >&2
+    exit 1
+fi
+printf 'Broken offline catalogue\n' > "$cache/noaa/catalog-v1.txt"
+if headless_offline "$plotter" "${scoped[@]}" --chart-provider noaa --cache-dir "$cache" > "$work/catalogue-error.log" 2>&1; then
+    printf '%s\n' 'Scoped relief accepted a corrupt chart catalogue.' >&2
+    exit 1
+fi
+grep -Fq 'Cannot read the cached NOAA ENC catalog' "$work/catalogue-error.log"
+rm "$cache/noaa/catalog-v1.txt"
+
 empty_cache="$work/empty-cache"
+if headless_offline "$plotter" "${scoped[@]}" --cache-dir "$empty_cache" > "$work/missing-terrain.log" 2>&1; then
+    printf '%s\n' 'Scoped relief accepted an area without terrain or charts.' >&2
+    exit 1
+fi
+grep -Fq 'Relief unavailable for the preparation area' "$work/missing-terrain.log"
 headless_offline "$plotter" --prepare-cached-relief --cache-dir "$empty_cache" > "$work/empty.log" 2>&1
 grep -Fq 'Cached relief meshes ready: 0/0' "$work/empty.log"
 

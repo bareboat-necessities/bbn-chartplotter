@@ -2311,8 +2311,10 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
     // The relief pass uses chart bounds and source identities. Only 2D cache
     // preparation needs to confirm every prepared portrayal frame here.
     sources.meshRequest.verifyFrames = !steep;
+    sources.optionalAreaCoverage = options.prepareRelief && sources.offline && (options.view || sources.area)
+        && sources.noaaCells.empty() && sources.remoteCells.empty() && sources.localInputs.empty();
     if (!hasSources(sources)) {
-        if (!sources.providers.empty() && options.view) sources.area = options.view;
+        if (options.view && (sources.optionalAreaCoverage || !sources.providers.empty())) sources.area = options.view;
         else if (sources.enableNoaa) sources.noaaCells.push_back(defaultCell(sources, false));
         else throw std::invalid_argument("--prepare-only requires --area, --view or local charts");
     }
@@ -2321,7 +2323,7 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
         bounds.push_back(entry.bounds);
         if (steep) reliefSources.add(entry);
     }, {}, {}, &preparation);
-    if (stats.cells == 0 && stats.rasterCharts == 0) {
+    if (!sources.optionalAreaCoverage && stats.cells == 0 && stats.rasterCharts == 0) {
         throw std::runtime_error("No charts were loaded");
     }
     stats.print();

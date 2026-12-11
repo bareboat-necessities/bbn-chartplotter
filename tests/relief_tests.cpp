@@ -10,8 +10,10 @@
 #include "relief/relief_coast.hpp"
 #include "relief/relief_loader.hpp"
 #include "relief/relief_profile.hpp"
+#include "relief/raster_sidecars.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "scheduler/resource_manager.hpp"
+#include "terrain/elevation_raster.hpp"
 
 #include <gdal_priv.h>
 #include <ogr_spatialref.h>
@@ -26,6 +28,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <iostream>
 #include <memory>
 #include <numbers>
@@ -302,6 +305,103 @@ void testRawGridMemo(const std::filesystem::path& cache) {
     if (prepareAuxiliary().ready != 0) throw std::runtime_error("Removing the GDAL sidecar kept its datum");
 }
 
+void testUnavailableRasterCoverage(const std::filesystem::path& cache) {
+    const chart::Bounds tile{-200, -200, 200, 200};
+    // Only half of the target tile intersects the source, so the omitted
+    // count also checks the boundary of the GDAL warp and its normal halo.
+    const chart::Bounds sourceBounds{-395, -195, 5, 205}; // Half a target pixel off axis.
+    const auto path = cache / "unavailable-coverage.tif";
+    const auto water = encodePolygon(polygon(std::array{chart::Point{-250, -250}, chart::Point{250, -250},
+                                                        chart::Point{250, 250}, chart::Point{-250, 250}}));
+    const std::array masks{chart::ReliefSurfaceMask{{}, water}};
+    const auto coverageWarps = [] {
+        return chart::relief_profile::snapshot().counters[
+            static_cast<std::size_t>(chart::relief_profile::Counter::coverageWarps)];
+    };
+    for (const auto positive : {false, true}) {
+        writeElevationFixture(path, sourceBounds, [positive](double, double) { return positive ? 8.0F : -8.0F; });
+        auto source = raster(path, chart::ReliefRasterKind::regional, false, chart::VerticalDatum::egm2008());
+        source.identity = chart::relief_detail::rawTiffIdentity(path);
+        if (source.identity.empty()) throw std::runtime_error("Missing elevation fixture");
+        const auto prepare = [&](const chart::ReliefFrame& frame) {
+            return chart::prepareReliefMesh(tile, frame, std::span(&source, 1), 40, {}, {}, {}, masks);
+        };
+        const auto original = prepare(chartFrame());
+        source.coverage = positive ? chart::ReliefRasterCoverage::positive : chart::ReliefRasterCoverage::nonPositive;
+        const auto before = coverageWarps();
+        const auto candidate = prepare(chartFrame());
+        if (coverageWarps() != before + 1 || original.indices != candidate.indices || original.provenance != candidate.provenance ||
+            candidate.provenance.front().omitted == 0 || surfaceAt(candidate, {-100, 0}).has_value() != positive ||
+            !surfaceAt(candidate, {100, 0}).has_value()) {
+            throw std::runtime_error("Unavailable DEM coverage changed the extent, sign, or omitted sample count");
+        }
+
+        // Only part of the incoming source can be transformed to the chart.
+        // Even one usable node requires full height sampling.
+        const auto model = constantModel(source.datum, chartDatum(), 1.5,
+                                         {-0.0015, -0.001, -0.0003, 0.001});
+        const auto partial = prepare(chartFrame(&model));
+        source.coverage = chart::ReliefRasterCoverage::unchecked;
+        const auto reference = prepare(chartFrame(&model));
+        const auto equalHeight = [](float a, float b) { return a == b || (std::isnan(a) && std::isnan(b)); };
+        if (coverageWarps() != before + 1 || !std::ranges::equal(partial.physical, reference.physical, equalHeight) ||
+            partial.indices != reference.indices ||
+            partial.provenance.front().used == 0 || partial.provenance.front().omitted == 0) {
+            throw std::runtime_error("A partially transformable DEM lost its measured heights");
+        }
+
+        // A changed file may now have holes despite the old dense certificate.
+        const auto replacement = cache / "replacement.tif";
+        writeElevationFixture(replacement, sourceBounds, [positive](double x, double) {
+            return x < -120 ? noElevation : positive ? 8.0F : -8.0F;
+        });
+        std::filesystem::rename(replacement, path);
+        // The old build must fail. A fresh probe can use the replacement's real mask.
+        source.coverage = positive ? chart::ReliefRasterCoverage::positive : chart::ReliefRasterCoverage::nonPositive;
+        bool rejected = false;
+        try {
+            static_cast<void>(prepare(chartFrame()));
+        } catch (const harbor::ElevationRasterChanged&) {
+            rejected = true;
+        }
+        source.coverage = chart::ReliefRasterCoverage::unchecked;
+        source.identity = chart::relief_detail::rawTiffIdentity(path);
+        const auto replaced = prepare(chartFrame());
+        if (!rejected || coverageWarps() != before + 1 ||
+            replaced.provenance.front().omitted >= original.provenance.front().omitted) {
+            throw std::runtime_error("A stale dense certificate filled a changed DEM's missing data");
+        }
+    }
+}
+
+void testNearNoDataCoverage(const std::filesystem::path& cache) {
+    const chart::ReliefTile tile{fixtureZoom, 309, 378};
+    const auto bounds = chart::reliefTileBounds(tile);
+    const auto path = reliefPath(cache, tile);
+    std::filesystem::create_directories(path.parent_path());
+    constexpr float noData = -9999.0F;
+    const float nearNoData = std::nextafter(noData, 0.0F);
+    writeElevationFixture(path, bounds, [&](double x, double) {
+        return x < bounds.center().x ? nearNoData : -250.0F;
+    });
+    {
+        const std::unique_ptr<GDALDataset, decltype(&GDALClose)> raster(
+            static_cast<GDALDataset*>(GDALOpen(path.c_str(), GA_Update)), &GDALClose);
+        if (!raster || raster->GetRasterBand(1)->SetNoDataValue(noData) != CE_None ||
+            raster->SetMetadataItem("summary", "ETOPO 2022 test fixture") != CE_None ||
+            raster->SetMetadataItem("description", "Topography; EGM2008 height") != CE_None) {
+            throw std::runtime_error("Could not set Float32 NoData and datum on the fixture");
+        }
+    }
+    chart::WorkerPool pool(1);
+    const auto prepared = chart::prepareCachedRelief(pool, cache, {}, {}, {});
+    std::ifstream input(cache / "relief-mesh-v7" / "raw-grid-v3-etopo-10-309-378.tif.memo");
+    const std::string memo(std::istreambuf_iterator<char>(input), {});
+    if (prepared.ready != 1 || !memo.ends_with("\nEGM2008")) {
+        throw std::runtime_error("A GeoTIFF with near-NoData pixels was certified as dense");
+    }
+}
+
 void testMesh(const std::filesystem::path& cache) {
     const chart::ReliefTile westTile{fixtureZoom, 309, 378};
     const chart::ReliefTile eastTile{fixtureZoom, 310, 378};
@@ -344,6 +444,151 @@ void testMesh(const std::filesystem::path& cache) {
         if (a.nz <= 0 || std::abs(std::hypot(a.nx, a.ny, a.nz) - 1.0F) > 1e-5F) {
             throw std::runtime_error("Relief normals must point up and have unit length");
         }
+    }
+}
+
+void testOpenOceanMesh(const std::filesystem::path& cache) {
+    constexpr int intervals = 40;
+    constexpr double step = 1024;
+    constexpr double half = intervals * step * 0.5;
+    constexpr chart::Bounds tile{-half, -half, half, half};
+    const auto path = cache / "open-ocean.tif";
+    const auto datum = chart::VerticalDatum::egm2008();
+    const chart::ReliefFrame frame{datum};
+    const std::array sources{raster(path, chart::ReliefRasterKind::regional, false, datum)};
+    // A smooth inclined plain with modest ripples and a single-sample shoal.
+    writeElevationFixture(path, tile, [](double x, double y) {
+        const auto col = x / step, row = y / step;
+        const auto shoal = col == 7 && row == -9 ? 350.0 : 0.0;
+        return static_cast<float>(-4010.0 + col * 0.25 + row * 0.125 +
+                                  std::sin(col + row * 0.4) * 0.06 + shoal);
+    });
+    const auto dense = chart::prepareReliefMesh(tile, frame, sources, intervals, {}, {}, {}, {}, {}, false);
+    const auto sparse = chart::prepareReliefMesh(tile, frame, sources, intervals);
+    chart::writeReliefMesh(cache / "offshore.mesh", sparse);
+    const auto reopened = chart::readReliefMesh(cache / "offshore.mesh");
+    if (dense.offshoreGrid.width || !reopened || reopened->offshoreGrid.width != intervals + 3 ||
+        reopened->offshoreGrid.elevations != sparse.offshoreGrid.elevations) {
+        throw std::runtime_error("Cached offshore mesh did not preserve its original elevation grid and halo");
+    }
+    if (sparse.indices.size() >= dense.indices.size() / 2 || sparse.vertices.size() >= dense.vertices.size() / 2 ||
+        sparse.frame != dense.frame || sparse.minimumElevation != dense.minimumElevation ||
+        sparse.maximumElevation != dense.maximumElevation || sparse.provenance.empty() ||
+        sparse.provenance.front().used != dense.provenance.front().used) {
+        throw std::runtime_error("Smooth offshore terrain did not reduce geometry while retaining the source datum and samples");
+    }
+    // Both surfaces are piecewise planar. Their largest difference is at an
+    // original vertex, a new vertex, or a crossing between the two triangulations.
+    constexpr double tolerance = 0.2505;
+    for (const auto& vertex : dense.vertices) {
+        const chart::Point point{vertex.x, vertex.y};
+        if (reopened->offshoreGrid.elevationAt(point, tile) != vertex.elevation) {
+            throw std::runtime_error("Cached offshore picking lost an original elevation");
+        }
+        if (point.x < half && point.y > -half && std::fmod(point.x, step * 5) == 0 &&
+            std::fmod(point.y, step * 5) == 0) {
+            for (const auto fractional : {chart::Point{0.2, 0.3}, chart::Point{0.75, 0.55}}) {
+                const chart::Point interior{point.x + step * fractional.x, point.y - step * fractional.y};
+                const auto reference = surfaceAt(dense, interior);
+                if (!reference || std::abs(reopened->offshoreGrid.elevationAt(interior, tile) - *reference) > 0.0005) {
+                    throw std::runtime_error("Cached offshore picking crossed the original triangle diagonal");
+                }
+            }
+        }
+        const auto sparseHeight = surfaceAt(sparse, point);
+        if (!sparseHeight || std::abs(*sparseHeight - vertex.elevation) > tolerance) {
+            throw std::runtime_error("Offshore triangulation lost coverage or a measured seabed height");
+        }
+        if (std::abs(point.x) != half && std::abs(point.y) != half) continue;
+        const auto index = vertexAt(sparse, point);
+        if (!index) throw std::runtime_error("Offshore triangulation skipped a tile-edge sample");
+        const auto& edge = sparse.vertices[*index];
+        if (edge.elevation != vertex.elevation || edge.nx != vertex.nx ||
+            edge.ny != vertex.ny || edge.nz != vertex.nz) {
+            throw std::runtime_error("Offshore triangulation changed tile-edge height or lighting");
+        }
+    }
+    std::map<std::pair<std::uint32_t, std::uint32_t>, unsigned> edgeUses;
+    for (std::size_t face = 0; face < sparse.indices.size(); face += 3) {
+        for (std::size_t i = 0; i < 3; ++i) {
+            const auto first = sparse.indices[face + i];
+            const auto last = sparse.indices[face + (i + 1) % 3];
+            ++edgeUses[std::minmax(first, last)];
+            const auto& a = sparse.vertices.at(first);
+            const auto& b = sparse.vertices.at(last);
+            if (a.elevation != sparse.physical.at(first)) throw std::runtime_error("Offshore physical elevation changed");
+            if (first > last) continue; // Shared edges need only one check.
+            // Dense grid edges lie on integer x, y, and x-y in grid-step units.
+            for (const double delta : {double(b.x - a.x), double(b.y - a.y), double((b.x - b.y) - (a.x - a.y))}) {
+                const int steps = std::lround(std::abs(delta) / step);
+                for (int k = 1; k < steps; ++k) {
+                    const auto t = static_cast<double>(k) / steps;
+                    const chart::Point point{std::lerp(a.x, b.x, t), std::lerp(a.y, b.y, t)};
+                    const auto reference = surfaceAt(dense, point);
+                    if (!reference || std::abs(std::lerp(a.elevation, b.elevation, t) - *reference) > tolerance) {
+                        throw std::runtime_error("Offshore triangle crossed the error bound between regular samples");
+                    }
+                }
+            }
+        }
+    }
+    std::size_t perimeter = 0;
+    for (const auto& [edge, uses] : edgeUses) {
+        const auto& a = sparse.vertices[edge.first];
+        const auto& b = sparse.vertices[edge.second];
+        const bool exterior = (a.x == b.x && std::abs(a.x) == half) || (a.y == b.y && std::abs(a.y) == half);
+        if (uses != (exterior ? 1U : 2U)) throw std::runtime_error("Offshore mesh contains a crack or overlapping faces");
+        if (exterior) {
+            ++perimeter;
+            if (std::abs(a.x - b.x) + std::abs(a.y - b.y) != step) {
+                throw std::runtime_error("Offshore tile edge skipped an original grid interval");
+            }
+        }
+    }
+    if (perimeter != 4 * intervals) throw std::runtime_error("Offshore mesh perimeter is incomplete");
+    // Stitching a boundary knot must affect exactly the same first row of
+    // source triangles as before simplification, including its diagonals.
+    const auto perimeterFaces = [half](const chart::ReliefMesh& mesh) {
+        using Triangle = std::array<std::pair<float, float>, 3>;
+        std::vector<Triangle> result;
+        for (std::size_t face = 0; face < mesh.indices.size(); face += 3) {
+            Triangle points;
+            for (std::size_t i = 0; i < 3; ++i) {
+                const auto& vertex = mesh.vertices[mesh.indices[face + i]];
+                points[i] = {vertex.x, vertex.y};
+            }
+            const auto onEdge = [half](const auto& p) { return std::abs(p.first) == half || std::abs(p.second) == half; };
+            if (std::ranges::none_of(points, onEdge)) continue;
+            std::rotate(points.begin(), std::ranges::min_element(points), points.end());
+            result.push_back(points);
+        }
+        std::ranges::sort(result);
+        return result;
+    };
+    if (perimeterFaces(dense) != perimeterFaces(sparse)) {
+        throw std::runtime_error("Offshore stitching collar changed its dense faces");
+    }
+    const std::array observation{chart::ReliefObservationSource{datum, "survey"}};
+    const std::array controls{chart::ReliefControl{{120, -150}, -3511.5F, chart::ReliefControlKind::depth}};
+    const auto charted = chart::prepareReliefMesh(tile, {datum, nullptr, observation}, sources, intervals, {}, controls);
+    if (physicalAt(charted, controls.front().position) != controls.front().elevation ||
+        charted.vertices.size() < dense.vertices.size()) {
+        throw std::runtime_error("Offshore simplification suppressed an ENC sounding");
+    }
+    // Even one shallow sample excludes a regional tile from offshore decimation.
+    writeElevationFixture(path, tile, [](double x, double y) { return x == 0 && y == 0 ? -50.0F : -4000.0F; });
+    const auto shallow = chart::prepareReliefMesh(tile, frame, sources, intervals);
+    if (shallow.indices != dense.indices || physicalAt(shallow, {0, 0}) != -50.0F) {
+        throw std::runtime_error("Offshore simplification changed a shallow tile");
+    }
+    // A no-data patch is a hole in the source bathymetry, even on a flat plain.
+    writeElevationFixture(path, tile, [](double x, double y) {
+        return std::abs(x) <= step * 2 && std::abs(y) <= step * 2 ? noElevation : -4000.0F;
+    });
+    const auto hole = chart::prepareReliefMesh(tile, frame, sources, intervals);
+    const auto denseHole = chart::prepareReliefMesh(tile, frame, sources, intervals, {}, {}, {}, {}, {}, false);
+    if (hole.indices != denseHole.indices || surfaceAt(hole, {0, 0}) || !surfaceAt(hole, {6 * step, 0})) {
+        throw std::runtime_error("Offshore triangulation bridged an unsampled part of the seabed");
     }
 }
 
@@ -1411,7 +1656,10 @@ int main(int argc, char** argv) {
         } else {
             testRawReliefDownload(cache / "raw-download");
             testRawGridMemo(cache / "raw-grid-memo");
+            testNearNoDataCoverage(cache / "near-nodata");
             testMesh(cache);
+            testOpenOceanMesh(cache);
+            testUnavailableRasterCoverage(cache);
             testChartedLandPriority(cache);
             testChartPrecedence();
             testEncCoverageUnion();

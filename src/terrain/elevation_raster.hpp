@@ -5,17 +5,31 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <span>
+#include <stdexcept>
 #include <stop_token>
+#include <string_view>
 #include <vector>
 
 class OGRSpatialReference;
 
 namespace harbor {
 
+class ElevationRasterChanged : public std::runtime_error {
+public:
+    explicit ElevationRasterChanged(const std::filesystem::path& path)
+        : std::runtime_error("Elevation raster changed during preparation: " + path.string()), path(path) {}
+    const std::filesystem::path path;
+};
+
 struct ElevationRaster {
     std::filesystem::path path;
     double offsetMeters{};
+    // A verified, unmasked band with dense finite coverage. Warp its coverage
+    // using the actual source georeference, without decoding its heights.
+    std::optional<float> coverageValue{};
+    std::string_view verifiedIdentity{};
 };
 
 // The local raster and any sidecar files GDAL consulted, in stable path order.

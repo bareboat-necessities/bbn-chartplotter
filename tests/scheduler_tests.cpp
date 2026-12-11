@@ -115,6 +115,26 @@ void testPriority() {
            "Preparation should run visible charts first and preserve FIFO within each priority");
 }
 
+void testOptionalWorkAtQueueLimit() {
+    chart::Scheduler scheduler(1);
+    unsigned executed = 0;
+    auto job = [&] { ++executed; };
+    unsigned accepted = 0;
+    while (accepted < 100 && scheduler.tryPost(Priority::visibleChart, job)) ++accepted;
+    expect(accepted > 0 && accepted < 100, "Optional work should stop at the queue limit");
+    bool requiredRejected = false;
+    try { scheduler.post(Priority::visibleChart, job); }
+    catch (const std::runtime_error&) { requiredRejected = true; }
+    expect(requiredRejected, "Required submissions must report a full queue");
+    scheduler.close();
+    bool closedRejected = false;
+    try { scheduler.tryPost(Priority::visibleChart, job); }
+    catch (const std::runtime_error&) { closedRejected = true; }
+    expect(closedRejected, "A closed queue must report shutdown even for optional work");
+    scheduler.work();
+    expect(executed == accepted, "Only accepted jobs should run");
+}
+
 void testResourceReservations() {
     using chart::ResourceKind;
     chart::ResourceManager memory({105, 40, 60, 200});
@@ -214,6 +234,7 @@ int main() {
                     WorkerPool::CountPolicy::automaticLimit);
         testOverlap(2, Priority::shownRelief, WorkerPool::CountPolicy::headless);
         testPriority();
+        testOptionalWorkAtQueueLimit();
         testResourceReservations();
         testSharedMemoryAndAdaptiveConcurrency();
         testViewportReprioritization();

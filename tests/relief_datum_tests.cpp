@@ -711,6 +711,13 @@ void testCacheIdentity() {
         change(copy);
         return copy;
     };
+    auto chartLayer = std::make_shared<chart::EncReliefData>();
+    chartLayer->cacheKey = "offshore-enc";
+    const auto charted = variant([&](auto& input) { input.enc.push_back({{1, 3500000}, chartLayer}); });
+    const auto chartedKey = charted.cacheKey(id, 64);
+    require(key->find("|offshore-lod-") != std::string::npos &&
+                chartedKey && chartedKey->find("|offshore-lod-") == std::string::npos,
+            "Only uncharted single-raster tiles should migrate to the offshore mesh cache key");
     const std::vector<chart::ReliefMeshInputs> changed{
         variant([&](auto& input) { input.model = second; }),
         variant([&](auto& input) { input.frame = lowestAstronomicalTide(); }),

@@ -373,7 +373,7 @@ public:
     }
 
     std::optional<std::vector<CoastalFace>> split(std::array<Point, 3> vertices, int column, int row,
-                                                  int intervals) const {
+                                                  int intervals, bool includeInferred) const {
         Bounds bounds;
         for (const auto vertex : vertices) bounds.include(vertex);
         const auto& [land, water] = clipCell(column, row, intervals, bounds);
@@ -388,17 +388,17 @@ public:
         if (!meetsLand && !meetsWater) return std::nullopt;
 
         std::vector<CoastalFace> faces;
-        const auto partition = [&](const Area& area, ReliefMaterial material) {
+        const auto partition = [&](const Area& area, ReliefMaterial material, bool needRemainder) {
             const auto overlap = checked(GEOSIntersection_r(handle(), triangle.get(), area.geometry.get()),
                                          "clip relief to charted surface");
             if (GEOSGeom_getDimensions_r(handle(), overlap.get()) != 2) return;
             triangulate(overlap.get(), material, faces);
-            triangle = difference(std::move(triangle), area.geometry.get());
+            if (needRemainder) triangle = difference(std::move(triangle), area.geometry.get());
         };
-        if (meetsLand) partition(land, ReliefMaterial::land);
-        if (meetsWater && triangle) partition(water, ReliefMaterial::water);
+        if (meetsLand) partition(land, ReliefMaterial::land, includeInferred || meetsWater);
+        if (meetsWater && triangle) partition(water, ReliefMaterial::water, includeInferred);
         if (faces.empty()) return std::nullopt;
-        if (triangle) triangulate(triangle.get(), ReliefMaterial::inferred, faces);
+        if (includeInferred && triangle) triangulate(triangle.get(), ReliefMaterial::inferred, faces);
         return faces;
     }
 
@@ -711,8 +711,8 @@ std::vector<bool> ReliefCoast::cutCells(int intervals) const {
 }
 
 std::optional<std::vector<CoastalFace>> ReliefCoast::split(std::array<Point, 3> local, int column, int row,
-                                                          int intervals) const {
-    return impl_ ? impl_->split(local, column, row, intervals) : std::nullopt;
+                                                          int intervals, bool includeInferred) const {
+    return impl_ ? impl_->split(local, column, row, intervals, includeInferred) : std::nullopt;
 }
 
 double ReliefCoast::shorelineDistance(Point local, double limit) const {

@@ -32,15 +32,20 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_compile_options(-Wall -Wextra -Wpedantic)
 
 set(SHADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
-foreach(SHADER chart.vert chart.frag raster.vert raster.frag relief.vert relief.frag)
+foreach(SHADER chart.vert chart.frag raster.vert raster.frag relief.vert relief.frag offshore.vert offshore.frag)
     string(REPLACE "." "_" SYMBOL "${SHADER}")
     set(SPV "${SHADER_DIR}/${SHADER}.spv")
     set(HEADER "${SHADER_DIR}/${SYMBOL}_spv.hpp")
-    set(INPUT "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER}")
+    string(REPLACE "offshore." "relief." SOURCE_SHADER "${SHADER}")
+    set(SHADER_FLAGS)
+    if(NOT SHADER STREQUAL SOURCE_SHADER)
+        set(SHADER_FLAGS -DOFFSHORE_NORMALS=1)
+    endif()
+    set(INPUT "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SOURCE_SHADER}")
     add_custom_command(
         OUTPUT "${HEADER}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${SHADER_DIR}"
-        COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.0 -o "${SPV}" "${INPUT}"
+        COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.0 ${SHADER_FLAGS} -o "${SPV}" "${INPUT}"
         COMMAND "${CMAKE_COMMAND}" "-DINPUT=${SPV}" "-DOUTPUT=${HEADER}"
             "-DSYMBOL=${SYMBOL}_spv" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spirv.cmake"
         DEPENDS "${INPUT}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spirv.cmake"
@@ -122,7 +127,7 @@ endif()
 set(CACHE_VERSION "enc-pages-11")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
 # Bump the relief mesh generation when relief sampling or meshing changes.
-set(RELIEF_MESH_VERSION "relief-mesh-8")
+set(RELIEF_MESH_VERSION "relief-mesh-9")
 target_compile_definitions(chart-data PRIVATE "RELIEF_MESH_VERSION=\"${RELIEF_MESH_VERSION}\"")
 
 add_library(chart-renderer STATIC

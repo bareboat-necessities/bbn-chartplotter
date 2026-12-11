@@ -16,6 +16,8 @@
 #include "chart_vert_spv.hpp"
 #include "raster_frag_spv.hpp"
 #include "raster_vert_spv.hpp"
+#include "offshore_frag_spv.hpp"
+#include "offshore_vert_spv.hpp"
 #include "relief_frag_spv.hpp"
 #include "relief_vert_spv.hpp"
 
@@ -493,7 +495,7 @@ struct PipelineSet {
     VkSampleCountFlagBits samples{VK_SAMPLE_COUNT_1_BIT};
     VkFormat depth{VK_FORMAT_UNDEFINED};
     VkRenderPass renderPass{};
-    VkPipeline chart{}, raster{}, relief{}, reliefLine{}, reliefFill{};
+    VkPipeline chart{}, raster{}, relief{}, reliefLine{}, reliefFill{}, offshore{};
 };
 
 struct ChartTransform {
@@ -528,6 +530,8 @@ struct ReliefTransform {
     float landExaggeration;
     float depthExaggeration;
     float shorelineDepthBias;
+    float inverseTileWidth;
+    std::uint32_t stitchedEdges;
 };
 
 class ReliefHeightIndex {
@@ -587,6 +591,7 @@ struct ReliefGeometry {
     Buffer buffer;
     std::uint64_t lastUse{};
     std::unique_ptr<ReliefHeightIndex> overlayHeightIndex;
+    std::unique_ptr<Texture> normalTexture;
 };
 
 struct VisibleRelief {
@@ -594,11 +599,11 @@ struct VisibleRelief {
     double shift;
 };
 
-enum class DrawPass { chart, raster, relief, reliefLine, reliefFill };
+enum class DrawPass { chart, raster, relief, reliefLine, reliefFill, offshore };
 
 static_assert(sizeof(ChartTransform) == 64);
 static_assert(sizeof(RasterTransform) == 48);
-static_assert(sizeof(ReliefTransform) == 64);
+static_assert(sizeof(ReliefTransform) == 72);
 static_assert(sizeof(ReliefVertex) == 32);
 static_assert(static_cast<std::uint32_t>(ReliefMaterial::inferred) == 0);
 static_assert(static_cast<std::uint32_t>(ReliefMaterial::land) == 1);
@@ -610,6 +615,32 @@ double dot(Point a, Point b) {
 
 bool hasReliefSurface(const ReliefMesh& mesh) {
     return !mesh.vertices.empty() && !mesh.indices.empty();
+}
+
+// Sum the gradients of the six regular faces incident on each knot. The
+// original mesh uses the SW–NE diagonal and area-weighted normals; its
+// one-sample halo supplies the required neighbors even along tile edges.
+void writeOffshoreNormals(const ReliefMesh& mesh, std::byte* target) {
+    const auto& grid = mesh.offshoreGrid;
+    const auto stride = grid.width;
+    const double step = (mesh.bounds.east - mesh.bounds.west) / (stride - 3);
+    const auto& z = grid.elevations;
+    for (std::uint32_t y = 1; y + 1 < stride; ++y) {
+        for (std::uint32_t x = 1; x + 1 < stride; ++x) {
+            const auto i = y * stride + x;
+            const double east = z[i + 1], west = z[i - 1];
+            const double north = z[i - stride], south = z[i + stride];
+            const double ne = z[i - stride + 1], sw = z[i + stride - 1];
+            const double nx = 2 * (west - east) + north - ne + sw - south;
+            const double ny = 2 * (south - north) + east - ne + sw - west;
+            const double scale = 32767.0 / (std::abs(nx) + std::abs(ny) + 6 * step);
+            for (const auto value : {nx, ny}) {
+                const auto packed = static_cast<std::uint16_t>(std::lround(32767.0 + value * scale));
+                *target++ = static_cast<std::byte>(packed & 255);
+                *target++ = static_cast<std::byte>(packed >> 8);
+            }
+        }
+    }
 }
 
 VkDeviceSize shorelineBufferOffset(const ReliefMesh& mesh) {
@@ -776,6 +807,8 @@ private:
     void rebuildAttachments();
     void createBuffer(Buffer& buffer, VkDeviceSize capacity, BufferPurpose purpose,
                       Priority priority = currentJobPriority()) const;
+    [[nodiscard]] std::unique_ptr<Texture> createWritableTexture(VkExtent2D extent, const SymbolAtlas* symbols,
+                                                                 Priority priority) const;
     [[nodiscard]] std::unique_ptr<Texture> createTexture(VkExtent2D extent, std::span<const std::uint8_t> rgba,
                                                         const SymbolAtlas* symbols = nullptr,
                                                         Priority priority = currentJobPriority()) const;
@@ -862,6 +895,7 @@ private:
     VkPipeline rasterPipeline_{};
     VkPipelineLayout reliefLayout_{};
     VkPipeline reliefPipeline_{};
+    VkPipeline offshorePipeline_{};
     VkPipeline reliefLinePipeline_{};
     VkPipeline reliefFillPipeline_{};
     VkFormat depthFormat_{VK_FORMAT_UNDEFINED};
@@ -931,7 +965,7 @@ Renderer::Impl::~Impl() {
         vkDestroyQueryPool(device_, timestamps_, nullptr);
         destroyImages();
         PipelineSet active{{}, {}, {}, renderPass_, pipeline_, rasterPipeline_, reliefPipeline_,
-                           reliefLinePipeline_, reliefFillPipeline_};
+                           reliefLinePipeline_, reliefFillPipeline_, offshorePipeline_};
         destroyPipelines(active);
         for (auto& set : pipelineSets_) destroyPipelines(set);
         vkDestroyPipelineLayout(device_, pipelineLayout_, nullptr);
@@ -943,12 +977,12 @@ Renderer::Impl::~Impl() {
         chartRasterTextures_.clear();
         overlayTextures_.clear();
         retiredTextures_.clear();
+        reliefGeometry_.clear();
+        retiredRelief_.clear();
         vkDestroyDescriptorSetLayout(device_, textureDescriptors_, nullptr);
         vkDestroyDescriptorSetLayout(device_, symbolDescriptors_, nullptr);
         vkDestroySampler(device_, textureSampler_, nullptr);
         pages_.clear();
-        reliefGeometry_.clear();
-        retiredRelief_.clear();
         snapshotBuffer_.reset();
         for (auto& frame : frames_) {
             frame.staging.reset();
@@ -1217,8 +1251,7 @@ void Renderer::Impl::createTextureResources() {
     check(vkCreatePipelineLayout(device_, &layout, nullptr, &rasterLayout_),
           "Vulkan raster pipeline layout creation");
     pushConstants.size = sizeof(ReliefTransform);
-    layout.setLayoutCount = 0;
-    layout.pSetLayouts = nullptr;
+    // Only the offshore relief shader samples a texture.
     check(vkCreatePipelineLayout(device_, &layout, nullptr, &reliefLayout_),
           "Vulkan relief pipeline layout creation");
 
@@ -1267,7 +1300,7 @@ VkFormat Renderer::Impl::depthFormat(VkSampleCountFlagBits samples, VkExtent2D e
 }
 
 void Renderer::Impl::destroyPipelines(PipelineSet& set) const {
-    for (auto pipeline : {set.chart, set.raster, set.relief, set.reliefLine, set.reliefFill}) {
+    for (auto pipeline : {set.chart, set.raster, set.relief, set.reliefLine, set.reliefFill, set.offshore}) {
         vkDestroyPipeline(device_, pipeline, nullptr);
     }
     vkDestroyRenderPass(device_, set.renderPass, nullptr);
@@ -1279,11 +1312,12 @@ void Renderer::Impl::createPipeline(VkFormat format) {
     // and forth across the relief threshold alternates between two sets.
     if (renderPass_) {
         pipelineSets_.push_back({pipelineFormat_, pipelineSamples_, pipelineDepth_, renderPass_, pipeline_,
-                                 rasterPipeline_, reliefPipeline_, reliefLinePipeline_, reliefFillPipeline_});
+                                 rasterPipeline_, reliefPipeline_, reliefLinePipeline_, reliefFillPipeline_, offshorePipeline_});
     }
     pipeline_ = {};
     rasterPipeline_ = {};
     reliefPipeline_ = {};
+    offshorePipeline_ = {};
     reliefLinePipeline_ = {};
     reliefFillPipeline_ = {};
     renderPass_ = {};
@@ -1298,6 +1332,7 @@ void Renderer::Impl::createPipeline(VkFormat format) {
         pipeline_ = cached->chart;
         rasterPipeline_ = cached->raster;
         reliefPipeline_ = cached->relief;
+        offshorePipeline_ = cached->offshore;
         reliefLinePipeline_ = cached->reliefLine;
         reliefFillPipeline_ = cached->reliefFill;
         pipelineSets_.erase(cached);
@@ -1385,10 +1420,11 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
     const bool rasterOverlay = pass == DrawPass::raster;
     const bool reliefLine = pass == DrawPass::reliefLine;
     const bool reliefFill = pass == DrawPass::reliefFill;
-    const bool relief = pass == DrawPass::relief || reliefLine;
-    const Shader vertex(device_, relief ? Words(relief_vert_spv)
+    const bool offshore = pass == DrawPass::offshore;
+    const bool relief = pass == DrawPass::relief || reliefLine || offshore;
+    const Shader vertex(device_, offshore ? Words(offshore_vert_spv) : relief ? Words(relief_vert_spv)
                                         : rasterOverlay ? Words(raster_vert_spv) : Words(chart_vert_spv));
-    const Shader fragment(device_, relief ? Words(relief_frag_spv)
+    const Shader fragment(device_, offshore ? Words(offshore_frag_spv) : relief ? Words(relief_frag_spv)
                                           : rasterOverlay ? Words(raster_frag_spv) : Words(chart_frag_spv));
     const VkBool32 srgbTarget = srgbFormat(format);
     const VkSpecializationMapEntry map{0, 0, sizeof(srgbTarget)};
@@ -1451,7 +1487,7 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
     depth.depthCompareOp = reliefFill ? VK_COMPARE_OP_EQUAL :
                           reliefLine ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_LESS;
     VkPipelineColorBlendAttachmentState attachment{};
-    attachment.blendEnable = pass != DrawPass::relief;
+    attachment.blendEnable = pass != DrawPass::relief && !offshore;
     attachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
     attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
@@ -1820,10 +1856,19 @@ void Renderer::Impl::createBuffer(Buffer& target, VkDeviceSize capacity, BufferP
 
 std::unique_ptr<Texture> Renderer::Impl::createTexture(VkExtent2D extent, std::span<const std::uint8_t> rgba,
                                                        const SymbolAtlas* symbols, Priority priority) const {
+    if (rgba.size() % 4 != 0 || rgba.size() / 4 != VkDeviceSize{extent.width} * extent.height) {
+        throw std::invalid_argument("Invalid Vulkan chart texture pixels");
+    }
+    auto texture = createWritableTexture(extent, symbols, priority);
+    std::memcpy(texture->staging.mapped, rgba.data(), rgba.size());
+    return texture;
+}
+
+std::unique_ptr<Texture> Renderer::Impl::createWritableTexture(VkExtent2D extent, const SymbolAtlas* symbols,
+                                                               Priority priority) const {
     const auto limit = deviceProperties_.limits.maxImageDimension2D;
     if (extent.width == 0 || extent.height == 0 || extent.width > limit || extent.height > limit ||
-        static_cast<std::size_t>(extent.width) > std::numeric_limits<std::size_t>::max() / 4 / extent.height ||
-        rgba.size() != static_cast<std::size_t>(extent.width) * extent.height * 4) {
+        static_cast<std::size_t>(extent.width) > std::numeric_limits<std::size_t>::max() / 4 / extent.height) {
         throw std::invalid_argument("Invalid Vulkan chart texture dimensions or pixels");
     }
     auto texture = std::make_unique<Texture>(device_);
@@ -1901,8 +1946,7 @@ std::unique_ptr<Texture> Renderer::Impl::createTexture(VkExtent2D extent, std::s
     }
     vkUpdateDescriptorSets(device_, symbols ? 2U : 1U, writes.data(), 0, nullptr);
 
-    createBuffer(texture->staging, rgba.size(), BufferPurpose::upload, priority);
-    std::memcpy(texture->staging.mapped, rgba.data(), rgba.size());
+    createBuffer(texture->staging, VkDeviceSize{extent.width} * extent.height * 4, BufferPurpose::upload, priority);
     return texture;
 }
 
@@ -2201,7 +2245,19 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
                 const auto offset = shorelineBufferOffset(mesh);
                 const auto shorelines = mesh.shorelines.size() * sizeof(ReliefVertex);
                 try {
+                    std::unique_ptr<Texture> normals;
+                    const auto& grid = mesh.offshoreGrid;
+                    // Public callers can also supply meshes assembled without a cache reader.
+                    const bool mapped = grid.width >= 4 && grid.elevations.size() == VkDeviceSize{grid.width} * grid.width &&
+                        mesh.bounds.east > mesh.bounds.west && mesh.bounds.north > mesh.bounds.south &&
+                        std::ranges::all_of(grid.elevations, [](float z) { return std::isfinite(z); });
+                    if (mapped) {
+                        const auto side = mesh.offshoreGrid.width - 2;
+                        normals = createWritableTexture({side, side}, nullptr, Priority::visibleRelief);
+                        writeOffshoreNormals(mesh, normals->staging.mapped);
+                    }
                     createBuffer(item->buffer, offset + shorelines, BufferPurpose::relief);
+                    item->normalTexture = std::move(normals);
                 } catch (const GpuBudgetExceeded&) {
                     ++resourceLimited;
                     break;
@@ -2218,8 +2274,16 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
                 if (options_.profile) {
                     ++profile_.reliefUploads;
                     profile_.reliefUploadBytes += offset + shorelines;
+                    if (item->normalTexture) {
+                        profile_.reliefUploadBytes += VkDeviceSize{item->normalTexture->extent.width} *
+                                                      item->normalTexture->extent.height * 4;
+                    }
                     profile_.reliefUpload += millis(Clock::now() - uploadStart);
                 }
+            }
+            // A render pass change can replace pipelines while geometry remains resident.
+            if (item->normalTexture && !offshorePipeline_) {
+                createDrawPipeline(format_, DrawPass::offshore, offshorePipeline_);
             }
             const double near = (forwardCenter - halfForward) * sine - maximumHeight * cosine;
             const double far = (forwardCenter + halfForward) * sine - minimumHeight * cosine;
@@ -2244,7 +2308,7 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
         static_cast<float>(projection.cosine), static_cast<float>(projection.sine),
         static_cast<float>(0.49 / depthHalfSpan_), static_cast<float>(projection.groundToMercator),
         static_cast<float>(projection.heightLimit), ReliefProjection::landExaggeration,
-        ReliefProjection::depthExaggeration, 0};
+        ReliefProjection::depthExaggeration, 0, 0, 0};
     // A one-pixel line can be sampled slightly above or below its center. Convert
     // a pixel's vertical span at sea level to depth to keep coplanar lines visible.
     const auto shorelineDepthBias = 0.00004F + transform.depthScale *
@@ -2254,15 +2318,28 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
         transform.origin = {static_cast<float>(mesh.origin.x + draw.shift - view.center.x),
                             static_cast<float>(mesh.origin.y - view.center.y)};
         transform.shorelineDepthBias = shoreline ? shorelineDepthBias : 0.0F;
+        if (draw.geometry->normalTexture) {
+            transform.inverseTileWidth = static_cast<float>(1.0 / (mesh.bounds.east - mesh.bounds.west));
+            transform.stitchedEdges = mesh.offshoreGrid.stitched;
+        }
         vkCmdPushConstants(commands, reliefLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), &transform);
     };
     constexpr VkDeviceSize bufferOffset{};
     std::size_t terrainDraws{};
+    VkPipeline bound{};
     for (auto draw : visibleRelief_) {
         const auto& geometry = *draw.geometry;
         const auto& mesh = *geometry.mesh;
         if (!hasReliefSurface(mesh)) continue;
-        if (terrainDraws == 0) vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, reliefPipeline_);
+        const auto pipeline = geometry.normalTexture ? offshorePipeline_ : reliefPipeline_;
+        if (bound != pipeline) {
+            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            bound = pipeline;
+        }
+        if (geometry.normalTexture) {
+            vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, reliefLayout_, 0, 1,
+                                    &geometry.normalTexture->descriptor, 0, nullptr);
+        }
         pushTransform(draw, false);
         vkCmdBindVertexBuffers(commands, 0, 1, &geometry.buffer.buffer, &bufferOffset);
         vkCmdBindIndexBuffer(commands, geometry.buffer.buffer, mesh.vertices.size() * sizeof(ReliefVertex),
@@ -2806,6 +2883,12 @@ void Renderer::Impl::releaseCompletedTextures() {
     }
     for (const auto& [image, texture] : overlayTextures_) {
         if (texture->uploadSerial != 0 && texture->uploadSerial <= completedSerial_) texture->staging.reset();
+    }
+    for (const auto& tile : reliefGeometry_) {
+        auto* texture = tile->normalTexture.get();
+        if (texture && texture->uploadSerial != 0 && texture->uploadSerial <= completedSerial_) {
+            texture->staging.reset();
+        }
     }
     for (const auto& [chart, texture] : chartRasterTextures_) {
         if (texture->uploadSerial != 0 && texture->uploadSerial <= completedSerial_) texture->staging.reset();
@@ -3371,6 +3454,11 @@ bool Renderer::Impl::draw(View view) {
         activeRaster_->lastUse = serial_;
     }
     uploadChartRasters(frame.commands);
+    for (const auto& draw : visibleRelief_) {
+        if (auto* texture = draw.geometry->normalTexture.get(); texture && texture->uploadSerial == 0) {
+            uploadTexture(frame.commands, *texture);
+        }
+    }
     uploadOverlayImages(frame);
     const auto& image = images_[index];
     const auto firstQuery = static_cast<std::uint32_t>(2 * frameIndex_);

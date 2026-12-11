@@ -41,6 +41,10 @@ SchedulerSnapshot Scheduler::snapshot() const {
 }
 
 void Scheduler::post(Priority priority, Job job) {
+    if (!tryPost(priority, std::move(job))) throw std::runtime_error("Preparation queue is full");
+}
+
+bool Scheduler::tryPost(Priority priority, Job job) {
     {
         const std::lock_guard lock(mutex_);
         if (closed_) throw std::runtime_error("Scheduler is closed");
@@ -48,12 +52,11 @@ void Scheduler::post(Priority priority, Job job) {
                                             [](std::size_t n, const auto& queue) { return n + queue.size(); });
         // Each batch can post one job per worker. Leave room for coexisting
         // chart, relief, and catalogue work while bounding producer mistakes.
-        if (queued >= 4 * static_cast<std::size_t>(workers_) + 16) {
-            throw std::runtime_error("Preparation queue is full");
-        }
+        if (queued >= 4 * static_cast<std::size_t>(workers_) + 16) return false;
         queues_[static_cast<std::size_t>(priority)].push_back(std::move(job));
     }
     changed_.notify_one();
+    return true;
 }
 
 void Scheduler::requeue(Priority from, Priority to) {

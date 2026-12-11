@@ -58,6 +58,15 @@ struct ReliefBoundaryPin {
     bool nominalCoast; // Only the drawn surface was pinned.
 };
 
+// The source grid underlying a simplified offshore surface. Width includes
+// the one-knot halo used by the dense mesh's lighting. Rows run north to south.
+struct OffshoreElevationGrid {
+    std::uint32_t width{};
+    std::vector<float> elevations{};
+    bool stitched{};
+    [[nodiscard]] double elevationAt(Point local, Bounds bounds) const;
+};
+
 struct ReliefMesh {
     Bounds bounds;
     Point origin;
@@ -78,9 +87,15 @@ struct ReliefMesh {
     std::vector<ReliefProvenance> provenance{};
     std::vector<ReliefBoundaryPin> boundaryPins{}; // Sorted by index, immutable after preparation.
     std::vector<std::string> sharedEdgeModels{}; // Additional datum models used on a stitched boundary.
+    OffshoreElevationGrid offshoreGrid{};
+    [[nodiscard]] double physicalOnTriangle(std::array<std::uint32_t, 3> indices,
+                                            std::array<double, 3> weights) const;
 };
 
 enum class ReliefRasterKind { regional, encDepth, landDem };
+
+// Certified by a full scan of an unmasked, unscaled, finite Float32 grid.
+enum class ReliefRasterCoverage { unchecked, dense, positive, nonPositive };
 
 struct ReliefRaster {
     std::filesystem::path path;
@@ -97,6 +112,7 @@ struct ReliefRaster {
     // Optional WKB with the exact support of a normalized ENC depth surface.
     std::filesystem::path footprint{};
 
+    ReliefRasterCoverage coverage{};
     bool operator==(const ReliefRaster&) const = default;
 };
 
@@ -153,7 +169,7 @@ ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<co
                              std::span<const ReliefControl> controls = {},
                              std::span<const ReliefContourSegment> shorelines = {},
                              std::span<const ReliefSurfaceMask> surfaceMasks = {},
-                             std::span<const ReliefSurfaceMask> datumMasks = {});
+                             std::span<const ReliefSurfaceMask> datumMasks = {}, bool allowOffshoreDecimation = true);
 
 // Relief meshes are stored by a key over all their inputs. A missing,
 // damaged or foreign file reads as nothing; writes are atomic.
