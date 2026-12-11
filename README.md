@@ -383,11 +383,12 @@ For a specific offshore viewport, use `--offline --prepare-relief --view=west,so
 
 In chart-free water deeper than 200 m, one regional raster or a mosaic of same-datum regional rasters can use larger triangles where the projected surface changes little. The sampled tile and its halo must have continuous coverage. The mesh retains the source elevation grid for cursor depths and seabed lighting, including the original edge samples used for stitching. Chart-constrained tiles, shallow water, gaps in the elevation data and mixed vertical datums use the detailed mesh. Run `build/relief-tests --benchmark` to compare dense and adaptive geometry for a synthetic four-raster mosaic.
 
-To compare two builds on your own downloaded chart packages and elevation tiles, run the offline benchmark. It copies the inputs and their sidecars to a temporary directory. Each build prepares fresh meshes and then verifies them in a second process. The report gives separate cold and warm wall-clock medians, target counts, mesh file counts and bytes. Use `--install-enc` to install 2D generations before timing relief. Choose `--work-dir` on a filesystem with room for two copies of the downloaded inputs plus prepared products.
+To compare two builds on your own downloaded chart packages and elevation tiles, run the offline benchmark. It copies the inputs and their sidecars to a temporary directory. Each build prepares fresh meshes and then verifies them in a second process. The report gives separate cold and warm wall-clock medians, throughput, process peak RSS, average CPU cores used, filesystem I/O operations, and logical on-disk file sizes. Use `--install-enc` to install 2D generations before timing relief, `--safety-reopen` to time changing safety settings on the prepared chart cache, and `--stage-profile` to see the chartplotter’s internal counters and stage timings. Use `--work-dir` on a filesystem with room for two copies of the downloaded inputs plus prepared products. The operating system’s page cache is shared across runs. Relief stage times are elapsed durations summed across calls and may overlap.
 
 ```sh
 python3 tools/benchmark_preparation.py /path/to/old/chartplotter ./build/chartplotter \
-  --cache-dir ~/.cache/chartplotter --mode both --install-enc --jobs 8 --runs 3
+  --cache-dir ~/.cache/chartplotter --mode both --install-enc --safety-reopen \
+  --stage-profile --jobs 8 --runs 3
 ```
 
 `build/relief-tests --benchmark` measures cold mesh construction and warm cache reopening on two deterministic, synthetic tile pairs at zoom 6 and zoom 10. It writes no repository artifacts and makes no network requests. The normal CTest suite omits this benchmark.
