@@ -899,22 +899,37 @@ public:
     // feature index, and select the cache for this safety profile.
     void updateSafety(const ChartSources& sources, std::stop_token stop, bool needsVector) {
         if (needsVector && (meshes_.empty() || portrayal_ != sources.portrayal)) {
-            const auto& catalogue = vectorPortrayal_->catalogue;
-            auto portrayal = sources.portrayal;
-            auto configuration = catalogue ? portrayalKey(portrayal, catalogue->layoutDigest(), stop) : "basic";
-            if (!catalogue && portrayal != NativePortrayalOptions{}) {
-                configuration += '-' + portrayalKey(portrayal, {}, stop);
-            }
-            auto meshes = cacheDirectory_ / "meshes" / CHART_CACHE_VERSION / configuration;
-            fs::create_directories(meshes);
-            meshes_ = std::move(meshes);
-            portrayal_ = std::move(portrayal);
+            meshes_ = meshDirectory(sources.portrayal, stop);
+            portrayal_ = sources.portrayal;
         }
         portrayalRevision_ = sources.portrayalRevision;
     }
 
     std::uint64_t portrayalRevision() const { return portrayalRevision_; }
-    const fs::path& meshes() const { return meshes_; }
+    fs::path meshesFor(const fs::path& base, std::stop_token stop) const {
+        if (!portrayal_.safety_depth && !portrayal_.safety_contour) return meshes_;
+        const auto equivalent = implicitSafetyDefaults(settingsFor({}, base));
+        return equivalent == portrayal_ ? meshes_ : meshDirectory(equivalent, stop);
+    }
+
+    std::vector<fs::path> previousDefaultMeshDirectories(const fs::path& base, std::stop_token stop) const {
+        const auto defaults = settingsFor({}, base);
+        const auto canonical = implicitSafetyDefaults(defaults);
+        std::vector<fs::path> variants;
+        const auto add = [&](bool explicitDepth, bool explicitContour) {
+            if ((explicitDepth && canonical.safety_depth) || (explicitContour && canonical.safety_contour)) return;
+            auto variant = canonical;
+            if (explicitDepth) variant.safety_depth = defaults.safety_depth;
+            if (explicitContour) variant.safety_contour = defaults.safety_contour;
+            if (variant == portrayal_) variants.insert(variants.begin(), meshes_);
+            else variants.push_back(meshDirectory(variant, stop));
+        };
+        add(true, false);
+        add(false, true);
+        add(true, true);
+        return variants;
+    }
+
     const fs::path& cacheDirectory() const { return cacheDirectory_; }
     const fs::path& featureDatabase() const { return vector_->featureDatabase; }
     const ResourceManager* resources() const { return resources_.get(); }
@@ -978,9 +993,11 @@ public:
     }
 
     Chart compileToCache(const fs::path& path, const ChartRecordSource& dataset, const fs::path& workspace,
-                         const fs::path& mesh, std::stop_token stop) const {
+                         const fs::path& mesh, bool indexedRecords, std::stop_token stop) const {
         checkStop(stop);
-        std::osyncstream(std::cerr) << "Preprocessing " << path.filename().string() << '\n';
+        const bool safetyProfile = indexedRecords && (portrayal_.safety_depth || portrayal_.safety_contour);
+        std::osyncstream(std::cerr) << (safetyProfile ? "Preparing safety portrayal for " : "Preprocessing ")
+                                    << path.filename().string() << '\n';
         const auto& catalogue = vectorPortrayal_->catalogue;
         if (!catalogue && dataset.metadata.standard == EncStandard::s101) {
             throw std::runtime_error("S-101 charts require the IHO portrayal catalogue");
@@ -1000,6 +1017,22 @@ public:
 #endif
 
 private:
+    NativePortrayalOptions implicitSafetyDefaults(const PortrayalSettings& defaults) const {
+        auto equivalent = portrayal_;
+        if (equivalent.safety_depth == defaults.safety_depth) equivalent.safety_depth.reset();
+        if (equivalent.safety_contour == defaults.safety_contour) equivalent.safety_contour.reset();
+        return equivalent;
+    }
+
+    fs::path meshDirectory(const NativePortrayalOptions& portrayal, std::stop_token stop) const {
+        const auto& catalogue = vectorPortrayal_->catalogue;
+        auto configuration = catalogue ? portrayalKey(portrayal, catalogue->layoutDigest(), stop) : "basic";
+        if (!catalogue && portrayal != NativePortrayalOptions{}) {
+            configuration += '-' + portrayalKey(portrayal, {}, stop);
+        }
+        return cacheDirectory_ / "meshes" / CHART_CACHE_VERSION / configuration;
+    }
+
     NativePortrayalOptions portrayal_;
     fs::path cacheDirectory_;
     std::shared_ptr<ResourceManager> resources_;
@@ -1325,7 +1358,10 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
     const InventoryGenerationKey lifecycle{"installed", identity, key};
     const auto needsPublication = !installed || installed->cell.fingerprint != key ||
                                   installed->generationManifest.empty();
-    const auto configuration = compiler.meshes().lexically_relative(compiler.cacheDirectory() / "meshes");
+    const auto meshRoot = compiler.cacheDirectory() / "meshes";
+    const auto baseName = member.empty() ? input.filename() : fs::path(member).filename();
+    const auto meshes = compiler.meshesFor(baseName, stop);
+    const auto configuration = meshes.lexically_relative(meshRoot);
     const auto configName = configuration.generic_string();
     const auto observe = [&](InventoryObservation state) { observeLifecycle(compiler.inventory(), lifecycle, state); };
     bool publishing = needsPublication && !preserveActive;
@@ -1364,20 +1400,34 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         readRequest.verifyFrames |= needsPublication || (request.metadataOnly && !warmOnly);
         auto cached = needsIndex ? std::optional<Chart>{} : compiler.read(mesh, stop, readRequest);
         if (!needsIndex && !needsPublication && !cached && !fs::exists(requiredMesh)) {
-            const auto legacyMesh = compiler.meshes() / (key + '-' + selector + ".mesh");
-            if (fs::is_regular_file(legacyMesh)) {
-                const CacheLock legacyLock(legacyMesh.string() + ".lock", stop);
-                cached = compiler.read(legacyMesh, stop, readRequest);
-                if (cached) mesh = legacyMesh;
+            const auto reuse = [&](const fs::path& variant) {
+                if (fs::is_regular_file(variant)) {
+                    const CacheLock variantLock(variant.string() + ".lock", stop);
+                    cached = compiler.read(variant, stop, readRequest);
+                    if (cached) mesh = variant;
+                }
+            };
+            const auto legacyName = key + '-' + selector + ".mesh";
+            reuse(meshes / legacyName);
+            if (!cached) {
+                // Older builds hashed explicit defaults as separate variants.
+                // Look for just those equivalent settings without scanning the cache.
+                for (const auto& variant : compiler.previousDefaultMeshDirectories(baseName, stop)) {
+                    reuse(generation->bundle() / "prepared" / variant.lexically_relative(meshRoot) / requiredMesh.filename());
+                    if (!cached) reuse(variant / legacyName);
+                    if (cached) break;
+                }
             }
         }
         if (warmOnly && !needsIndex && !needsPublication && cached) return std::nullopt;
         ResourceReservation work;
         std::optional<TemporaryDirectory> workspace;
         std::optional<ChartRecordSource> dataset;
+        bool indexedRecords = false;
         if (!cached || needsPublication) {
             // Mesh pick IDs refer to the record order of the exact managed generation.
             if (!needsIndex) dataset = index.read(stop);
+            indexedRecords = dataset.has_value();
             const auto updates = updateFiles(base);
             const auto estimate = driverPreparationBytes(base, updates, stop);
             const auto workspaceBytes = std::min(preparationWorkspaceBytes, estimate);
@@ -1455,7 +1505,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             portraying = true;
         }
         auto result = cached ? std::move(*cached)
-                             : compiler.compileToCache(base, *dataset, workspace->path(), mesh, stop);
+                             : compiler.compileToCache(base, *dataset, workspace->path(), mesh, indexedRecords, stop);
         if (!cached && !publishing) syncGenerationArtifact(mesh, compiler.cacheDirectory());
         try {
             compiler.inventory().recordPreparedPortrayal(lifecycle, configName,
