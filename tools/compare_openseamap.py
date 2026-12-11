@@ -3,6 +3,8 @@
 
 import argparse
 import gzip
+import hashlib
+import io
 import json
 import math
 import os
@@ -29,6 +31,11 @@ STYLE_REVISION = "db044b03a59beff4cf9b9b5ce54acce15bf126d6"
 STYLE_URL = f"https://codeload.github.com/OpenSeaMap/josm/tar.gz/{STYLE_REVISION}"
 STYLE_HASH = "3c55ef22720a2a86dfeac4b89904418e3decce47f8ad3323e5a16423c267dece"
 UNKNOWN_DEPTH_DAY_RGB = (189, 223, 242)
+SURVEY_PATTERN = "PRTSUR01"
+SURVEY_PATTERN_SYMBOL = "PRTSUR01P"
+SURVEY_PATTERN_DAY_RGB = (108, 163, 197)
+CATALOGUE_SOURCE_COMMIT = "05063500e898544c90078ab78a61efc72b7e62f3"
+CATALOGUE_SOURCE_SHA256 = "dba87e1a54bebf2d23bdeca7db0601416cf5978faefef57c87bb5b16b9604112"
 NATIVE_PROFILE = (
     "--offline", "--chart-provider", "openseamap", "--palette", "day", "--symbols", "traditional",
     "--no-relief", "--prefetch-nm", "0",
@@ -38,6 +45,69 @@ NATIVE_PROFILE = (
 def verify_hash(file, expected):
     if sha256(file) != expected:
         raise RuntimeError(f"SHA-256 does not match the pinned revision of {file.name}")
+
+
+def survey_pattern_catalogue(catalogue):
+    assets = {
+        "area_fill": f"/PortrayalCatalog/AreaFills/{SURVEY_PATTERN}.xml",
+        "glyph": f"/PortrayalCatalog/Symbols/{SURVEY_PATTERN_SYMBOL}.svg",
+    }
+
+    def asset_hashes(archive):
+        result = {}
+        for kind, suffix in assets.items():
+            matches = [name for name in archive.namelist() if name.replace("\\", "/").endswith(suffix)]
+            if len(matches) != 1:
+                raise RuntimeError(f"Expected one S-101 asset ending in {suffix}")
+            path = matches[0]
+            result[kind] = {"member": path, "sha256": hashlib.sha256(archive.read(path)).hexdigest()}
+        return result
+
+    digest = sha256(catalogue)
+    with zipfile.ZipFile(catalogue) as wrapper:
+        if digest == CATALOGUE_SOURCE_SHA256:
+            provenance = {
+                "format": "IHO source archive",
+                "source_commit": CATALOGUE_SOURCE_COMMIT,
+                "url": f"https://codeload.github.com/iho-ohi/S-101_Portrayal-Catalogue/zip/{CATALOGUE_SOURCE_COMMIT}",
+            }
+            hashes = asset_hashes(wrapper)
+        else:
+            members = [name for name in wrapper.namelist() if name.lower().endswith(".zip")]
+            if len(members) != 1:
+                raise RuntimeError("Expected one inner ZIP in the signed S-101 portrayal catalogue")
+            provenance = {"format": "IHO signed registry bundle", "inner_archive": members[0]}
+            with zipfile.ZipFile(io.BytesIO(wrapper.read(members[0]))) as archive:
+                hashes = asset_hashes(archive)
+    provenance["sha256"] = digest
+    return {"pattern": SURVEY_PATTERN, "symbol": SURVEY_PATTERN_SYMBOL,
+            "catalogue": provenance, "catalogue_assets": hashes}
+
+
+def survey_pattern_pixels(native, case_id):
+    base = UNKNOWN_DEPTH_DAY_RGB
+    ink = SURVEY_PATTERN_DAY_RGB
+    pixels = native.load()
+    width, height = native.size
+    on_water = 0
+    occupied = set()
+    for y in range(2, height - 2):
+        for x in range(2, width - 2):
+            red, green, blue = pixels[x, y]
+            if not ink[0] - 2 <= red <= base[0] - 12:
+                continue
+            # Texture filtering blends antialiased glyph edges with the water palette.
+            opacity = (base[0] - red) / (base[0] - ink[0])
+            if (abs(green - (base[1] - opacity * (base[1] - ink[1]))) > 2 or
+                    abs(blue - (base[2] - opacity * (base[2] - ink[2]))) > 2):
+                continue
+            if base not in (pixels[x - 2, y], pixels[x + 2, y], pixels[x, y - 2], pixels[x, y + 2]):
+                continue
+            on_water += 1
+            occupied.add((x // 96, y // 96))
+    if on_water < 64 or len(occupied) < 3:
+        raise RuntimeError(f"The native {case_id} view lacks repeated {SURVEY_PATTERN} ink over light blue water")
+    return {"day_rgb": ink, "ink_pixels_adjacent_to_water": on_water, "occupied_96px_blocks": len(occupied)}
 
 
 def renderer(cache, logs):
@@ -181,6 +251,19 @@ def audit_database(database, case, lonlat, expected_policy=None):
             if len(rows) != 1:
                 raise RuntimeError(f"Expected one {feature_type} record with source ID {source_id} in the view")
             objects[source_id] = {"type": feature_type, "geometry_bytes": rows[0][1]}
+        source_tags = case.get("required_source_tags", {})
+        for source_id, expected in source_tags.items():
+            row = db.execute("""
+                SELECT f.source_attributes, r.payload FROM feature f JOIN dataset_record r ON r.feature_id = f.id
+                WHERE f.source_id = ?
+            """, (source_id,)).fetchone()
+            if row is None:
+                raise RuntimeError(f"Missing source record for {source_id}")
+            attributes, payload = row
+            original = json.loads(attributes)
+            for key, value in expected.items():
+                if original.get(key) != value or key.encode() not in payload or value.encode() not in payload:
+                    raise RuntimeError(f"Expected original {key} in the persisted source record {source_id}")
         accepted = {}
         for name in case["accepted_names"]:
             rows = db.execute("""
@@ -221,6 +304,7 @@ def audit_database(database, case, lonlat, expected_policy=None):
             "feature_store_generations": [row[:3] for row in generations], "ingestion_filter_version": policy,
             "accepted_names": accepted, "water_body_names": water_names,
             "excluded_names": case["excluded_names"], "required_objects": objects,
+            "retained_source_tags": source_tags,
             "shoreline_context": context}
 
 
@@ -315,6 +399,7 @@ def compare_case(case, viewer, output, cache, catalogue, java, styles, expected_
     water_pixels = palette_pixels.get(UNKNOWN_DEPTH_DAY_RGB, 0)
     if water_pixels < 1024:
         raise RuntimeError(f"Too little light blue unknown-depth water in the native {name} view")
+    pattern_pixels = survey_pattern_pixels(native, name)
     effective = snapshot_bounds(native_log, requested)
     if "Decoding OpenSeaMap" in native_log or prepared_meshes(area_cache) != meshes:
         raise RuntimeError(f"Offline viewing rebuilt the cached OpenSeaMap generation for {name}")
@@ -338,8 +423,8 @@ def compare_case(case, viewer, output, cache, catalogue, java, styles, expected_
         raise RuntimeError(f"{area.title} native and reference images are identical")
     compose(area, native, reference, effective, case["source_url"], comparison_path, "JOSM + OpenSeaMap INT-1",
             native_title="BBN Chartplotter Vulkan • community data", footer=(
-                "© OpenStreetMap contributors · ODbL 1.0. BBN uses light blue water, source waterway banks, and "
-                "selected shoreline street and building geometry. The reference preserves named OSM streets."
+                "© OpenStreetMap contributors · ODbL 1.0. Darker blue PRTSUR01 marks water with unknown depths. "
+                "The reference preserves named OSM streets."
             ))
     return {
         **case, "archived_input": str(xml.relative_to(output)), "crs": "EPSG:3857", "image_size": SIZE,
@@ -348,7 +433,7 @@ def compare_case(case, viewer, output, cache, catalogue, java, styles, expected_
         "reference_bbox_epsg_3857": reference_extent,
         "effective_projected_metres_per_pixel": (effective[2] - effective[0]) / SIZE[0],
         "native_water": {"depth_status": "unknown", "day_rgb": UNKNOWN_DEPTH_DAY_RGB,
-                         "matching_map_pixels": water_pixels},
+                         "matching_map_pixels": water_pixels, "survey_pattern": pattern_pixels},
         "measurements": timings, "database_audit": audit,
         "images": {kind: {"path": path.name, "sha256": sha256(path)} for kind, path in
                    (("native", native_path), ("reference", reference_path), ("comparison", comparison_path))},
@@ -369,7 +454,8 @@ def write_reports(output, manifest, failures):
              "The left panels use the BBN native Vulkan renderer. The right panels use JOSM's standard OSM style "
              "and OpenSeaMap's INT-1 style on the same original vector snapshot. Each pair shares the same "
              "north-up EPSG:3857 view and 1200 × 800 map pixels.", "",
-             "BBN shows water with unknown depths in light blue, traces waterway banks from source polygons, and retains "
+             "BBN uses the darker blue S-101 `PRTSUR01` incompletely surveyed pattern over light blue water with "
+             "unknown depths. It traces waterway banks from source polygons and retains "
              "selected shoreline streets and buildings as geometry. Street names and general-purpose points of "
              "interest are filtered during import. The reference "
              "keeps the original road context. © OpenStreetMap contributors, ODbL 1.0. "
@@ -385,9 +471,12 @@ def write_reports(output, manifest, failures):
                       "", f"Searchable names in BBN include {', '.join(case['accepted_names'])}. "
                       f"Excluded source names include {', '.join(case['excluded_names'])}.", ""])
         lines.extend([f"Indexed water-body names include {', '.join(case['water_body_names'])}.", ""])
-        if case["database_audit"]["shoreline_context"]["retained_geometry_only"]:
-            lines.extend(["The SQLite audit confirms a shoreline street and building footprint without map labels "
-                          "or descriptive tags, and verifies that the distant controls were excluded.", ""])
+        context = case["database_audit"]["shoreline_context"]
+        if context["retained_geometry_only"]:
+            context_note = "The SQLite audit confirms a shoreline street and building footprint without map labels or descriptive tags."
+            if context["discarded_distant_objects"]:
+                context_note += " The distant controls were excluded."
+            lines.extend([context_note, ""])
     if failures:
         lines.extend(["## Failed captures", "", *[f"- {failure}" for failure in failures], ""])
     (gallery / "README.md").write_text("\n".join(lines), encoding="utf-8")
@@ -431,6 +520,7 @@ def main():
         "revision": args.revision, "plotter_sha256": sha256(viewer), "portrayal_catalogue_sha256": sha256(catalogue),
         "ci_run_url": f"{server}/{repository}/actions/runs/{run_id}" if run_id else None,
         "capture_backend": "BBN Chartplotter native Vulkan framebuffer", "reference_renderer": reference,
+        "unknown_depth_survey_pattern": survey_pattern_catalogue(catalogue),
         "ingestion_filter_version": policy, "comparisons": [],
         **{key: value for key, value in fixture_metadata.items() if key != "cases"},
     }

@@ -9,6 +9,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -54,6 +55,8 @@ struct Chart1Patterns {
     std::shared_ptr<S101GeometryPortrayal> geometry_portrayal;
     bool runtimeDepthUnits{};
 };
+
+[[nodiscard]] std::optional<Chart1Fill> read_chart1_fill(const PortrayalAtlas& atlas, const std::string& name);
 
 Chart1Patterns read_chart1_patterns(const std::filesystem::path& catalogue, const PortrayalSettings& settings);
 // Prefer these: they reuse the catalogue the atlas was loaded with.

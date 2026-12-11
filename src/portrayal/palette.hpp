@@ -22,6 +22,7 @@ inline constexpr unsigned shorelineRoadPaletteIndex = 252;
 inline constexpr unsigned shorelineBuildingPaletteIndex = 253;
 inline constexpr unsigned unknownDepthWaterPaletteIndex = 254;
 [[nodiscard]] std::uint32_t unknownDepthWaterColor(ChartPalette palette);
+[[nodiscard]] std::uint32_t unknownDepthWaterPatternColor(ChartPalette palette);
 
 struct ShorelineContextColors {
     std::uint32_t road;

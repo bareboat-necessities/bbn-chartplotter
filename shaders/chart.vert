@@ -14,6 +14,9 @@ layout(constant_id = 0) const bool srgbTarget = false;
 // Display colors of the palette tokens, packed like the vertex colors.
 layout(set = 0, binding = 1) uniform Palette {
     uvec4 tokens[64];
+    vec4 waterPatternUv;
+    vec4 waterPatternSizeAndRepeat;
+    vec4 waterPatternInkAndShift;
 } palette;
 
 layout(push_constant) uniform Transform {
@@ -27,6 +30,7 @@ layout(push_constant) uniform Transform {
     uint flags;
     uint reliefFill;
     vec2 layoutOffset;
+    vec4 waterPattern;
 } transform;
 
 vec3 toLinear(vec3 srgb) {
@@ -72,6 +76,13 @@ void main() {
     gl_Position = vec4(transform.tileCenter + projected * transform.worldToClip +
                        (offset + transform.layoutOffset) * transform.pixelToClip, depth, 1.0);
     color = vec4(srgbTarget ? toLinear(ink) : ink, display.a);
-    texturePosition = uv;
-    usesAtlas = uv.x >= 0.0 ? 1u : 0u;
+    // The OpenSeaMap unknown-depth water token selects PRTSUR01. Solid
+    // polygons supply chart-space coordinates to repeat the atlas glyph.
+    bool patternedWater = uv.x < 0.0 && transform.reliefFill == 0u && (transform.flags & 2u) == 0u &&
+                          all(equal(uvec3(round(rgba.rgb * 255.0)), uvec3(1u, 2u, 254u)));
+    texturePosition = patternedWater
+        ? (vec2(position.x, -position.y) + transform.waterPattern.xy) * transform.pixelsPerMeter +
+          transform.waterPattern.zw
+        : uv;
+    usesAtlas = patternedWater ? 2u : (uv.x >= 0.0 ? 1u : 0u);
 }

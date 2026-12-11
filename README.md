@@ -53,7 +53,7 @@ See [provider access and limitations](docs/chart-provider-access.md).
 
 ## OpenSeaMap in European waters
 
-The OpenSeaMap provider uses OpenStreetMap vectors for coastal and inland geography and community seamarks. It shades water light blue in the day palette, retains mapped water-body names, and outlines river and canal banks. At detailed chart scales it shows nearby shoreline streets and building footprints as unlabelled context. Water depth remains unknown and official charts take precedence in overlapping coverage.
+The OpenSeaMap provider uses OpenStreetMap vectors for coastal and inland geography and community seamarks. It uses light-blue water with the darker-blue `PRTSUR01` survey pattern in the day palette, retains mapped water-body names, and outlines river and canal banks. At detailed chart scales it shows nearby shoreline streets and building footprints as unlabelled context. Water depth remains unknown and official charts take precedence in overlapping coverage.
 
 ```sh
 chartplotter --download-radius=7.4262,43.7343,0.15 --chart-provider openseamap --no-relief
@@ -458,7 +458,7 @@ Pass `--portrayal noaa` to opt into rendered images from the [NOAA ENC Viewer](h
 
 Use `--prepare-only --portrayal noaa --size 1280x800` to cache the first official view without opening a window. Open later with the same chart selection and size to reuse it.
 
-The native renderer uses the S-101 portrayal engine in `src/portrayal`, taken from [Chart Experiment 2 at revision `6903c13`](https://github.com/bareboat-necessities/chart-experiment2/commit/6903c1394c865ce932f063c7910ad3a4119e151c). The signed IHO S-101 2.1.0 catalogue is downloaded and its hash verified on first use. The first use also compiles the catalogue's Lua rules to bytecode and stores them, with its patterns and palettes, in a prepared bundle in the cache. Later runs read the bundle and do not open the catalogue ZIP again. Pass `--catalogue /path/to/Signed101_PC_2.1.0.zip` to prepare with a local copy. Once the default catalogue and charts are cached, native views run offline. Selecting explicit native portrayal or custom portrayal settings requires the catalogue.
+The native renderer uses the S-101 portrayal engine in `src/portrayal`, taken from [Chart Experiment 2 at revision `6903c13`](https://github.com/bareboat-necessities/chart-experiment2/commit/6903c1394c865ce932f063c7910ad3a4119e151c). The first run downloads and verifies the signed IHO S-101 2.1.0 catalogue from the IHO Registry. If the registry download fails, BBN verifies a pinned archive from the official IHO portrayal repository with the same portrayal files. The first run compiles the Lua rules to bytecode and stores them with the patterns and palettes in a prepared cache bundle. Later runs read that bundle. Pass `--catalogue /path/to/Signed101_PC_2.1.0.zip` to prepare with a local copy. Once the default catalogue and charts are cached, native views run offline. Selecting explicit native portrayal or custom portrayal settings requires the catalogue. [IHO Registry download](https://registry.iho.int/cmm/downLoad.do?idx=1138) · [Pinned IHO catalogue source](https://github.com/iho-ohi/S-101_Portrayal-Catalogue/tree/05063500e898544c90078ab78a61efc72b7e62f3/PortrayalCatalog)
 
 To make the one catalogue download and all preparation happen up front, run:
 

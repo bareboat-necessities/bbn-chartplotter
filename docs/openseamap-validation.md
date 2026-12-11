@@ -1,24 +1,31 @@
 # OpenSeaMap validation
 
-## Helsinki and Amsterdam comparison inputs
+## Coastal and inland preparation
 
-Measured `nautical-2` on Debian Trixie amd64 with the portrayal catalogue
-already cached and eight preparation workers available. Local import times
-use the pinned XML files and any pinned coastal surfaces. Linux child-process
-peak RSS covers the entire preparation process. The decoder samples temporary
-ingestion storage separately from the size of the finished meshes.
+Measured `nautical-3` on Debian Trixie amd64 with the portrayal catalogue
+already cached and eight preparation workers available. The binary SHA-256
+was `525525589ee8cf327699000d1b613af5b2cee6cdf55243f6f5555529eeefaef6`.
+The coastal cases use the pinned OSM XML files and their separate land and
+water polygons. The Malchow case uses a 324,856-byte PBF converted from the
+pinned comparison XML. Linux child-process peak RSS covers the entire
+preparation process. The decoder samples temporary ingestion storage
+separately from the size of the finished meshes.
 
-| Case | Cold / warm local import (s) | Cold / warm prepare (s) | Cold peak RSS | Approximate peak ingestion scratch | Prepared meshes |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Helsinki, Suomenlinna harbour | 0.481 / 0.176 | 2.823 / 0.190 | 135,564 KiB | 911,980 B | 501,427 B |
-| Amsterdam, Amstel and Magere Brug | 0.172 / 0.138 | 1.812 / 0.159 | 120,204 KiB | 2,639,004 B | 482,028 B |
+| Case | OSM input | Cold / warm local import (s) | Cold / warm prepare (s) | Cold / warm peak preparation RSS | Approximate peak ingestion scratch | Prepared meshes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Helsinki, Suomenlinna harbour | 8,210,482 B | 0.130 / 0.079 | 2.820 / 0.173 | 137,060 / 78,164 KiB | 984,731 B | 637,515 B |
+| Amsterdam North Sea entrance, IJmuiden | 2,813,945 B | 0.494 / 0.102 | 0.363 / 0.138 | 111,500 / 77,876 KiB | 420,216 B | 224,835 B |
+| Malchow inland waterway | 324,856 B | 0.108 / 0.095 | 0.476 / 0.126 | 114,332 / 78,192 KiB | 1,059,684 B | 95,458 B |
 
-The Helsinki input retained 694 and discarded 4,791 decoded candidates.
-It produced 821 indexed records including 144 shoreline roads and 214
-building footprints. Amsterdam retained 2,908 and discarded 16,471 decoded
-candidates and produced 2,908 indexed records including 365 shoreline roads
-and 2,033 building footprints. These counts cover each full extract. Repeat
-preparation reused the indexed generation and prepared meshes in both cases.
+| Case | Retained / discarded source candidates | Retained / discarded tag fields | Indexed records |
+| --- | ---: | ---: | ---: |
+| Helsinki | 866 / 4,619 | 1,652 / 16,254 | 993 |
+| IJmuiden | 841 / 949 | 1,018 / 7,772 | 867 |
+| Malchow | 883 / 5,069 | 333 / 17,378 | 883 |
+
+These counts cover each full extract. The indexed totals include derived
+components and separately supplied marine geometry. Each warm run reused
+the indexed generation and prepared meshes.
 
 The OpenSeaMap adapter passes filtered WGS84 objects through the existing
 SQLite staging, immutable generation activation, and paged Vulkan mesh
@@ -102,16 +109,22 @@ The four inland cases prepared real publisher packages, checked the selected
 nearby search, and object inspection after an offline restart. The
 comparison also checked the indexed geometry, serialized record payload,
 source identifiers and attributes, unchanged fingerprints, and absence of
-warm decoding. The checks ran under ASan and UBSan on the shared Inland ENC
-base and also passed on the optimized implementation build. They rendered
-overview and rotated detail views. [Opt-in workflow and reproduction](runtime-reliability.md)
+warm decoding. Fresh downloads passed on both optimized and ASan/UBSan
+builds, with two offline Vulkan views per case and no validation errors.
+When the IHO Registry returned HTTP 404, the application prepared the
+catalogue from the verified official fallback. [Opt-in workflow and reproduction](runtime-reliability.md)
+
+A repeat Mainz test on binary `525525589ee8` downloaded and prepared the
+same three charts in 26.144 seconds. Warm preparation took 0.177 seconds.
+The run verified the same 4,319 indexed spatial objects and repeated its two
+offline Vulkan views.
 
 | Area | Download and prepare / warm prepare | Identification-only / limited semantics or portrayal / no S-101 mapping |
 | --- | ---: | ---: |
-| ELWIS Koblenz | 28.810 s / 0.407 s | 80 / 39 / 18 |
-| ELWIS Mainz | 31.613 s / 0.301 s | 173 / 64 / 16 |
-| USACE Pittsburgh | 52.490 s / 0.956 s | 219 / 19 / 164 |
-| USACE Cincinnati | 17.682 s / 0.777 s | 92 / 17 / 100 |
+| ELWIS Koblenz | 26.107 s / 0.137 s | 80 / 39 / 18 |
+| ELWIS Mainz | 24.559 s / 0.196 s | 173 / 64 / 16 |
+| USACE Pittsburgh | 15.690 s / 0.199 s | 219 / 19 / 164 |
+| USACE Cincinnati | 14.900 s / 0.152 s | 92 / 17 / 100 |
 
 | Area | Seed package | SHA-256 |
 | --- | --- | --- |
@@ -134,35 +147,55 @@ unsupported point portrayals in Pittsburgh and 80 in Cincinnati. Indexed
 storage and retrieval coexist with limits in attribute interpretation,
 reference levels, and portrayal. [Inland provider limitations](chart-provider-access.md)
 
-## Visual and runtime checks
+## Catalogue fallback and runtime checks
+
+First-time catalogue preparation prefers the signed IHO Registry ZIP with
+SHA-256 `33cd0ac8bb883eb4484ab8c7e538f6701247e28ce02abd45326d50412bbbce6c`.
+The fallback IHO GitHub archive is pinned to commit
+`05063500e898544c90078ab78a61efc72b7e62f3`, with SHA-256
+`dba87e1a54bebf2d23bdeca7db0601416cf5978faefef57c87bb5b16b9604112`.
+All 1,038 portrayal files were verified byte for byte against the registry
+archive. Offline preparation from each ZIP produced identical prepared bundles
+and day, dusk, and night atlases. [IHO Registry ZIP](https://registry.iho.int/cmm/downLoad.do?idx=1138) · [Pinned source archive](https://codeload.github.com/iho-ohi/S-101_Portrayal-Catalogue/zip/05063500e898544c90078ab78a61efc72b7e62f3)
+
+The `nautical-3` regression checked 18 indexed objects covering marine fuel,
+repair and supply, a sanitation dock, diving and kayaking sites, a temporary
+regatta buoy, a restricted area, ferry and traffic routes, and submarine cable
+and pipeline ways. It checks type, geometry, supported normalized attributes,
+and retained raw `seamark:*` values on recognized and unknown classes. Untyped
+seamark-tagged ways and a multipolygon keep geometry and source attributes.
+Ordinary fuel stations, unrelated shops, and address metadata remain outside
+the index and serialized records. The lateral-aid checks verify explicit IALA B,
+explicit CEVNI, and an unqualified mark whose stored system remains unspecified.
+[Fixture](../tests/openseamap_nautical_families.osm) · [Database assertions](../tests/check_openseamap_families.py)
 
 Monaco and Bremen reopened offline with the Khronos Vulkan instance and
 device layers and synchronization validation enabled. The 1200 × 800 engineering
 captures showed harbour lights and geographic names. The comparison fixtures
-below use the updated blue water palette.
-The opt-in OpenSeaMap check also exercises the pinned Warnemünde XML and
-Malchow PBF cases, warm offline reuse, overlap, and rejection of malformed
-replacement data. The local ASan and UBSan run instrumented the decoder,
-ingestion, marine-surface, catalogue, and feature-store translation units
-and linked those with the optimized application objects. LeakSanitizer
-was disabled for that run because it could not attach in the environment.
+below use light-blue water with the darker-blue `PRTSUR01` incompletely
+surveyed area pattern. Their manifests record water-body name and pattern
+checks alongside the retained nautical geometry.
+The local full application build configured with
+`BBN_SANITIZER=address-undefined` passed the Warnemünde XML and Malchow PBF
+cases, the 16-object deterministic fixture, warm offline reuse, overlap,
+malformed replacement rejection, and Vulkan captures with the official
+fallback catalogue. LeakSanitizer was disabled locally because it could not
+attach in the environment.
 
-The comparison fixtures cover Suomenlinna harbour in Helsinki, the Amstel and
-Magere Brug in Amsterdam, Warnemünde harbour, the Malchow drawbridge, and
-Mirower See. The manifest pins the original vector inputs and supplemental
-surfaces. BBN and the independent JOSM/OpenSeaMap reference use the same
-fixture bytes and camera. Local captures passed extent and dimension checks
-with 165 indexed geometries in the Warnemünde view, 139 in Malchow, and 25 in
-Mirow. The Malchow source road is `Lange Straße` and the retained bridge is
-`Drehbrücke Malchow`.
+The comparison fixtures cover Suomenlinna harbour in Helsinki, the Port of
+Amsterdam’s North Sea entrance at IJmuiden, Warnemünde harbour, the Malchow
+drawbridge, and Mirower See. The manifest pins the original vector inputs and
+supplemental surfaces and records each case’s preparation and index checks.
+BBN and the independent JOSM/OpenSeaMap reference use the same fixture bytes
+and camera. The Malchow source road is `Lange Straße` and the retained bridge
+is `Drehbrücke Malchow`.
 
-The Amsterdam fixture includes the Amstel lock gates, a completed canal
-multipolygon, and the Magere Brug opening span. `Amstel`, `Prinsengracht`,
-and `Magere Brug` are searchable. `Kerkstraat` and `Nieuwe Kerkstraat` are
-absent from indexed text and serialized records. The `nautical-2` comparison
-audit also checks shoreline street way `7370350` and building footprint
-way `57856456` for geometry and absence of source names or street and
-building attributes. Street way `30196881` and footprint way `267116777`
-are over 80 m and 116 m from the nearest mapped bank respectively. The
-audit checks that both remain outside the feature store.
-[Fixtures and provenance](../tools/fixtures/openseamap/sources.json) · [Comparison workflow](../.github/workflows/native-portrayal-comparison.yml) · [Comparison gallery](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/openseamap/README.md)
+The five local matched captures passed extent, image, and Vulkan validation
+checks. The in-view indexes held 327 geometries in Helsinki, 739 at IJmuiden,
+225 in Warnemünde, 555 in Malchow, and 92 in Mirow. The IJmuiden audit kept the
+two harbour water bodies, `Oude Buitenhaven` and `Nieuwe Buitenhaven`, and
+verified original navigation aid tags and geometry. `Kennemerboulevard` and
+`Kwelderpad` stayed absent from indexed names and serialized attributes. A
+shoreline section of Kennemerboulevard retained its road geometry as a
+geometry-only record.
+[Fixtures and provenance](../tools/fixtures/openseamap/sources.json) · [Comparison workflow](../.github/workflows/native-portrayal-comparison.yml) · [Comparison gallery](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/openseamap/README.md) · [Port of Amsterdam waterway information](https://www.portofamsterdam.com/en/shipping/sea-shipping/regulations/waterways)

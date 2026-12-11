@@ -40,6 +40,15 @@ std::uint32_t unknownDepthWaterColor(ChartPalette palette) {
     throw std::invalid_argument("Unknown chart palette");
 }
 
+std::uint32_t unknownDepthWaterPatternColor(ChartPalette palette) {
+    switch (palette) {
+        case ChartPalette::day: return rgba(108, 163, 197);
+        case ChartPalette::dusk: return rgba(36, 66, 89);
+        case ChartPalette::night: return rgba(12, 30, 45);
+    }
+    throw std::invalid_argument("Unknown chart palette");
+}
+
 ShorelineContextColors shorelineContextColors(std::uint32_t land, std::uint32_t landDetail) {
     const auto blend = [&](unsigned detailPercent) {
         const auto channel = [&](unsigned shift) {

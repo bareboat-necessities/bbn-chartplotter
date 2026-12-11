@@ -44,6 +44,8 @@ constexpr std::string_view nameType = "OpenSeaMapGeographicName";
 constexpr std::string_view fallbackType = "OpenSeaMapSeamark";
 constexpr std::string_view shorelineRoad = "OpenSeaMapShorelineRoad";
 constexpr std::string_view shorelineBuilding = "OpenSeaMapShorelineBuilding";
+constexpr std::string_view divingSite = "OpenSeaMapDivingSite";
+constexpr std::string_view kayakAccess = "OpenSeaMapKayakAccess";
 constexpr double shorelineMetres = 50.;
 constexpr std::size_t mib = 1024 * 1024;
 constexpr std::size_t minimumWorkspace = 32 * mib;
@@ -143,6 +145,42 @@ bool isShorelineContext(std::string_view type) {
     return type == shorelineRoad || type == shorelineBuilding;
 }
 
+std::optional<GeoClass> waterService(const Tags& tags, int dimension) {
+    constexpr double localScale = 35000;
+    constexpr double shoreDistance = 300;
+    const auto waterway = value(tags, "waterway");
+    const auto amenity = value(tags, "amenity");
+    const auto leisure = value(tags, "leisure");
+    const auto boat = value(tags, "boat");
+    const auto canoe = value(tags, "canoe");
+    const auto boatAccess = boat == "yes" || boat == "designated";
+    if (waterway == "fuel" || (amenity == "fuel" && boatAccess)) {
+        return GeoClass{"SmallCraftFacility", "marine-fuel", localScale, shoreDistance};
+    }
+    if (waterway == "boatyard" || (value(tags, "shop") == "boat" && value(tags, "boat:repair") == "yes")) {
+        return GeoClass{"SmallCraftFacility", "boatyard", localScale, shoreDistance};
+    }
+    if (value(tags, "industrial") == "shipyard" || value(tags, "man_made") == "shipyard") {
+        return GeoClass{"HarbourFacility", "shipyard", localScale, shoreDistance};
+    }
+    if (value(tags, "shop") == "boat" && value(tags, "boat:parts") == "yes") {
+        return GeoClass{"SmallCraftFacility", "marine-supply", localScale, shoreDistance};
+    }
+    if (waterway == "sanitary_dump_station" || (amenity == "sanitary_dump_station" && boatAccess)) {
+        return GeoClass{"SmallCraftFacility", "marine-sanitation", localScale, shoreDistance};
+    }
+    if (leisure == "slipway") return GeoClass{"SmallCraftFacility", "slipway", localScale, shoreDistance};
+    if (dimension == 0 && ((waterway == "access_point" && (canoe == "yes" || canoe == "designated" || canoe == "permissive")) ||
+        canoe == "put_in" || canoe == "take_out" || canoe == "put_in;take_out" || canoe == "take_out;put_in")) {
+        return GeoClass{kayakAccess, "kayak-access", localScale, shoreDistance};
+    }
+    if (value(tags, "sport") == "scuba_diving" && value(tags, "scuba_diving:divespot") == "yes" &&
+        leisure != "swimming_pool" && leisure != "sports_centre" && value(tags, "indoor") != "yes") {
+        return GeoClass{divingSite, "diving-site", localScale, shoreDistance};
+    }
+    return {};
+}
+
 std::optional<GeoClass> geography(const Tags& tags, int dimension) {
     const auto natural = value(tags, "natural");
     const auto landuse = value(tags, "landuse");
@@ -151,6 +189,8 @@ std::optional<GeoClass> geography(const Tags& tags, int dimension) {
     const auto manMade = value(tags, "man_made");
     const auto place = value(tags, "place");
     const auto named = !value(tags, "name").empty() || !value(tags, "name:en").empty();
+    if (dimension == 1 && value(tags, "route") == "ferry") return GeoClass{"FerryRoute", "ferry-route"};
+    if (dimension == 1 && waterway == "fairway") return GeoClass{"Fairway", "fairway"};
     if (natural == "coastline" && dimension == 1) return GeoClass{"Coastline", "coastline", 0, 0, true};
     if ((place == "island" || place == "islet") && dimension == 2) return GeoClass{"LandArea", "island", 250000};
     if (waterway == "lock_gate") return GeoClass{"Gate", "lock"};
@@ -179,7 +219,7 @@ std::optional<GeoClass> geography(const Tags& tags, int dimension) {
         return GeoClass{waterway == "river" ? "River" : "Canal", "waterway", 175000, 0, true};
     }
     if (manMade == "lighthouse" || value(tags, "building") == "lighthouse") return GeoClass{"Landmark", "lighthouse", 300000};
-    if (manMade == "pier" || manMade == "breakwater" || manMade == "groyne" || manMade == "quay") {
+    if (manMade == "pier" || manMade == "breakwater" || manMade == "groyne" || manMade == "quay" || manMade == "seawall") {
         return GeoClass{"ShorelineConstruction", manMade, 45000};
     }
     if (manMade == "harbour" || explicitlySet(value(tags, "harbour"))) return GeoClass{"HarbourFacility", "harbour", 180000};
@@ -188,6 +228,7 @@ std::optional<GeoClass> geography(const Tags& tags, int dimension) {
         (dimension == 1 && explicitlySet(value(tags, "bridge")))) {
         return GeoClass{value(tags, "bridge") == "movable" ? "SpanOpening" : "Bridge", "bridge", 40000, -1};
     }
+    if (auto service = waterService(tags, dimension)) return service;
     if (!named) return {};
     if (place == "sea" || place == "ocean" || natural == "bay" || natural == "strait" || natural == "cape" ||
         place == "island" || place == "islet") {
@@ -224,6 +265,19 @@ constexpr std::pair<std::string_view, std::string_view> seamarkTypes[]{
     {"pilot_boarding", "PilotBoardingPlace"}, {"signal_station_traffic", "SignalStationTraffic"},
     {"signal_station_warning", "SignalStationWarning"}, {"fairway", "Fairway"},
     {"navigation_line", "NavigationLine"}, {"recommended_track", "RecommendedTrack"},
+    {"ferry_route", "FerryRoute"}, {"recommended_route_centreline", "RecommendedRouteCentreline"},
+    {"recommended_traffic_lane", "RecommendedTrafficLanePart"}, {"two-way_route", "TwoWayRoutePart"},
+    {"deep_water_route_centreline", "DeepWaterRouteCentreline"}, {"deep_water_route", "DeepWaterRoutePart"},
+    {"restricted_area", "RestrictedArea"}, {"caution_area", "CautionArea"}, {"precautionary_area", "PrecautionaryArea"},
+    {"inshore_traffic_zone", "InshoreTrafficZone"}, {"separation_line", "SeparationZoneOrLine"},
+    {"separation_zone", "SeparationZoneOrLine"}, {"separation_lane", "TrafficSeparationSchemeLanePart"},
+    {"separation_boundary", "TrafficSeparationSchemeBoundary"}, {"separation_crossing", "TrafficSeparationSchemeCrossing"},
+    {"separation_roundabout", "TrafficSeparationSchemeRoundabout"},
+    {"cable_submarine", "CableSubmarine"}, {"cable_area", "CableArea"},
+    {"pipeline_submarine", "PipelineSubmarineOnLand"}, {"pipeline_area", "SubmarinePipelineArea"},
+    {"crane", "Crane"}, {"dry_dock", "DryDock"}, {"floating_dock", "FloatingDock"}, {"pontoon", "Pontoon"},
+    {"rescue_station", "RescueStation"}, {"offshore_platform", "OffshorePlatform"}, {"dolphin", "Dolphin"},
+    {"bollard", "Bollard"}, {"rapids", "Rapids"}, {"sea_area", "SeaAreaNamedWaterArea"}, {"topmark", "Topmark"},
 };
 
 std::string_view seamarkType(std::string_view mark) {
@@ -235,52 +289,26 @@ bool explicitLight(std::string_view seamark) {
     return seamark == "light_major" || seamark == "light_minor" || seamark == "light";
 }
 
-bool knownFallbackMark(std::string_view mark) {
-    constexpr std::string_view marks[]{"notice", "notice_mark", "navigation_area", "restricted_area",
-        "separation_boundary", "separation_lane", "separation_line", "separation_zone", "warning",
-        "waterway", "waterway_axis", "seabed_area", "rapids", "weed", "ferry_route", "calling-in_point",
-        "shoreline", "tide_gauge", "crane", "radio_station", "rescue_station", "offshore_platform",
-        "dolphin", "bollard", "distance_mark", "water_turbulence", "buoy_special", "beacon_special"};
-    return std::ranges::find(marks, mark) != std::end(marks);
-}
-
-bool permitSeamark(std::string_view key, std::string_view mark) {
-    if (key == "type" || key == "name" || key == "ref" || key == "reference") return true;
-    const auto typeEnd = key.find(':');
-    if (typeEnd == std::string_view::npos) return false;
-    const auto group = key.substr(0, typeEnd);
-    auto attribute = key.substr(typeEnd + 1);
-    if (group != mark && group != "light" && group != "light_major" && group != "light_minor" &&
-        group != "topmark" && group != "daymark" && group != "notice" && group != "fog_signal" &&
-        group != "radar_transponder" && seamarkType(group) == fallbackType && !knownFallbackMark(group)) return false;
-    if (const auto separator = attribute.find(':'); separator != std::string_view::npos) {
-        const auto index = number<unsigned>(attribute.substr(0, separator));
-        if (!index || *index == 0) return false;
-        attribute.remove_prefix(separator + 1);
-    }
-    constexpr std::string_view attributes[]{"shape", "colour", "colour_pattern", "category", "system", "name", "ref", "reference",
-        "character", "exhibition", "group", "height", "multiple", "orientation", "orient", "period", "range",
-        "sector_start", "sector_end", "sequence", "visibility", "status", "reflectivity", "conspicuity",
-        "construction", "depth", "depth_minimum", "depth_maximum", "water_level", "clearance_height", "clearance_width",
-        "clearance_height_closed", "clearance_height_open", "clearance_height_safe", "clearance_width_open",
-        "function", "surface", "restriction", "bank", "impact", "addition", "direction", "channel",
-        "frequency", "signal_group", "signal_period", "clearance", "diameter", "width", "length", "seabed",
-        "minimum_depth", "maximum_depth", "vertical_clearance", "horizontal_clearance", "distance", "accuracy"};
-    return std::ranges::find(attributes, attribute) != std::end(attributes);
-}
-
-std::vector<FeatureAttribute> filtered(const Tags& tags, const GeoClass& kind, std::string_view mark,
-                                       std::size_t& countDiscarded) {
+std::vector<FeatureAttribute> filtered(const Tags& tags, const GeoClass& kind, std::size_t& countDiscarded) {
     const auto mixedBridge = kind.label == "bridge" && (!value(tags, "highway").empty() || !value(tags, "railway").empty());
+    const auto nauticalService = kind.type == "SmallCraftFacility" || kind.type == "HarbourFacility" ||
+                                 kind.type == kayakAccess || kind.type == divingSite;
+    const auto nauticalBusiness = kind.label == "marine-fuel" || kind.label == "boatyard" ||
+        kind.label == "marine-supply" || kind.label == "shipyard" || kind.label == "marine-sanitation";
+    const auto namedSeamark = !value(tags, "seamark:name").empty();
     const auto hasGenericBusiness = !value(tags, "shop").empty() || !value(tags, "office").empty() ||
         (!value(tags, "amenity").empty() && value(tags, "amenity") != "ferry_terminal");
     std::vector<FeatureAttribute> accepted;
     for (const auto& [tag, text] : tags) {
         const std::string_view key(tag);
+        if (key.starts_with("seamark:")) {
+            accepted.push_back({tag, text});
+            continue;
+        }
         bool allowed{};
-        if (key.starts_with("seamark:")) allowed = permitSeamark(key.substr(8), mark) && (key != "seamark:type" || !mark.empty());
         if (key == "name" || key == "name:en") {
-            allowed = !mixedBridge && !hasGenericBusiness && value(tags, "highway").empty() && value(tags, "railway").empty();
+            allowed = !mixedBridge && !namedSeamark && (!hasGenericBusiness || nauticalBusiness) &&
+                      value(tags, "highway").empty() && value(tags, "railway").empty();
         }
         if (key == "natural") {
             constexpr std::string_view natural[]{"coastline", "water", "bay", "strait", "cape", "peak"};
@@ -291,8 +319,11 @@ std::vector<FeatureAttribute> filtered(const Tags& tags, const GeoClass& kind, s
             allowed = std::ranges::find(places, text) != std::end(places) && (kind.type == nameType || kind.label == "island");
         }
         if (key == "waterway") {
-            constexpr std::string_view ways[]{"canal", "river", "riverbank", "tidal_channel", "dock", "lock_gate"};
+            constexpr std::string_view ways[]{"canal", "river", "riverbank", "tidal_channel", "dock", "lock_gate", "fairway"};
             allowed = std::ranges::find(ways, text) != std::end(ways);
+            if (nauticalService && (text == "fuel" || text == "boatyard" || text == "sanitary_dump_station" || text == "access_point")) {
+                allowed = true;
+            }
         }
         if (key == "water") {
             constexpr std::string_view waters[]{"lake", "river", "canal", "reservoir", "pond", "lagoon", "oxbow",
@@ -300,11 +331,19 @@ std::vector<FeatureAttribute> filtered(const Tags& tags, const GeoClass& kind, s
             allowed = std::ranges::find(waters, text) != std::end(waters);
         }
         if (key == "man_made") {
-            constexpr std::string_view structures[]{"pier", "breakwater", "groyne", "quay", "lighthouse", "harbour", "bridge"};
+            constexpr std::string_view structures[]{"pier", "breakwater", "groyne", "quay", "seawall", "lighthouse", "harbour", "bridge"};
             allowed = std::ranges::find(structures, text) != std::end(structures);
+            if (kind.label == "shipyard" && text == "shipyard") allowed = true;
         }
         if (key == "landuse") allowed = text == "reservoir";
-        if (key == "leisure") allowed = text == "marina";
+        if (key == "leisure") allowed = text == "marina" || (kind.label == "slipway" && text == "slipway");
+        if (key == "route") allowed = kind.type == "FerryRoute" && text == "ferry";
+        if (key == "industrial") allowed = kind.label == "shipyard" && text == "shipyard";
+        if (key == "boat:repair") allowed = kind.label == "boatyard" && text == "yes";
+        if (key == "boat:parts") allowed = kind.label == "marine-supply" && text == "yes";
+        if (key == "canoe" && kind.type == kayakAccess) allowed = true;
+        if (key == "sport" && kind.type == divingSite) allowed = text == "scuba_diving";
+        if (key == "scuba_diving:divespot" && kind.type == divingSite) allowed = text == "yes";
         if (key == "harbour") {
             constexpr std::string_view harbours[]{"yes", "ferry", "fishing", "marina", "naval", "container", "industrial"};
             allowed = std::ranges::find(harbours, text) != std::end(harbours);
@@ -418,6 +457,164 @@ constexpr std::pair<std::string_view, std::int64_t> specialPurposes[]{
     {"foul_ground", 45}, {"yachting", 46}, {"work_in_progress", 51},
 };
 
+std::string calendarDate(std::string_view date, bool periodic) {
+    using namespace std::chrono;
+    if (periodic && !date.starts_with("--")) return {};
+    auto part = periodic ? date.substr(2) : date;
+    std::string compact = periodic ? "--" : "";
+    if (!periodic) {
+        if (part.size() < 4) return {};
+        const auto y = number<unsigned>(part.substr(0, 4));
+        if (!y || *y == 0) return {};
+        compact += part.substr(0, 4);
+        part.remove_prefix(4);
+        if (part.empty()) return compact;
+        if (part.starts_with('-')) part.remove_prefix(1);
+    }
+    if (part.size() < 2) return {};
+    const auto m = number<unsigned>(part.substr(0, 2));
+    if (!m || !month(*m).ok()) return {};
+    compact += part.substr(0, 2);
+    part.remove_prefix(2);
+    if (part.empty()) return compact;
+    if (part.starts_with('-')) part.remove_prefix(1);
+    if (part.size() != 2) return {};
+    const auto d = number<unsigned>(part);
+    auto y = periodic ? 2000U : number<unsigned>(date.substr(0, 4)).value_or(0);
+    if (!d || !(year(static_cast<int>(y)) / month(*m) / day(*d)).ok()) return {};
+    return compact + std::string(part);
+}
+
+void normalizeService(ChartFeature& record, const GeoClass& kind, std::string_view mark, std::string_view category) {
+    if (kind.type == "SmallCraftFacility") {
+        constexpr std::pair<std::string_view, std::int64_t> codes[]{
+            {"visitor_berth", 1}, {"nautical_club", 2}, {"boat_hoist", 3}, {"sailmaker", 4}, {"boatyard", 5},
+            {"public_inn", 6}, {"restaurant", 7}, {"chandler", 8}, {"provisions", 9}, {"doctor", 10}, {"pharmacy", 11},
+            {"water_tap", 12}, {"fuel_station", 13}, {"electricity", 14}, {"bottle_gas", 15}, {"showers", 16},
+            {"launderette", 17}, {"toilets", 18}, {"post_box", 19}, {"telephone", 20}, {"refuse_bin", 21},
+            {"car_park", 22}, {"boat_trailers_park", 23}, {"caravan_site", 24}, {"camping_site", 25},
+            {"pump-out", 26}, {"pump_out", 26}, {"emergency_telephone", 27}, {"slipway", 28}, {"launching", 28},
+            {"visitors_mooring", 29}, {"scrubbing_berth", 30}, {"picnic_area", 31},
+        };
+        if (mark.empty()) {
+            if (kind.label == "marine-fuel") category = "fuel_station";
+            else if (kind.label == "boatyard") category = "boatyard";
+            else if (kind.label == "marine-supply") category = "chandler";
+            else if (kind.label == "marine-sanitation") category = "pump-out";
+            else if (kind.label == "slipway") category = "slipway";
+        }
+        codedAttribute(record, "categoryOfSmallCraftFacility", category, codes, true);
+    }
+    if (kind.type == "HarbourFacility") {
+        constexpr std::pair<std::string_view, std::int64_t> codes[]{
+            {"roro", 1}, {"ferry", 3}, {"fishing", 4}, {"marina", 5}, {"marina_no_facilities", 5},
+            {"naval", 6}, {"tanker", 7}, {"passenger", 8}, {"shipyard", 9}, {"container", 10}, {"bulk", 11},
+        };
+        if (category.empty() && tag(record, "leisure") == "marina") category = "marina";
+        if (mark.empty() && kind.label == "shipyard") category = "shipyard";
+        codedAttribute(record, "categoryOfHarbourFacility", category, codes, true);
+    }
+}
+
+void normalizeNautical(ChartFeature& record, std::string_view mark, const std::string& prefix) {
+    const auto field = [&](std::string_view name) {
+        const auto scoped = tag(record, prefix + std::string(name));
+        return scoped.empty() ? tag(record, "seamark:" + std::string(name)) : scoped;
+    };
+    constexpr std::pair<std::string_view, std::int64_t> status[]{
+        {"permanent", 1}, {"occasional", 2}, {"recommended", 3}, {"not_in_use", 4}, {"disused", 4},
+        {"intermittent", 5}, {"reserved", 6}, {"temporary", 7}, {"private", 8}, {"mandatory", 9},
+        {"extinguished", 11}, {"illuminated", 12}, {"historic", 13}, {"public", 14}, {"synchronised", 15},
+        {"watched", 16}, {"unwatched", 17}, {"existence_doubtful", 18},
+    };
+    constexpr std::pair<std::string_view, std::int64_t> flow[]{
+        {"inbound", 1}, {"outbound", 2}, {"one-way", 3}, {"two-way", 4},
+    };
+    constexpr std::pair<std::string_view, std::int64_t> conditions[]{
+        {"construction", 1}, {"under_construction", 1}, {"ruined", 2}, {"reclamation", 3}, {"planned", 5},
+    };
+    constexpr std::pair<std::string_view, std::int64_t> restrictions[]{
+        {"no_anchoring", 1}, {"restricted_anchoring", 2}, {"no_fishing", 3}, {"restricted_fishing", 4},
+        {"no_trawling", 5}, {"restricted_trawling", 6}, {"no_entry", 7}, {"restricted_entry", 8},
+        {"no_dredging", 9}, {"restricted_dredging", 10}, {"no_diving", 11}, {"restricted_diving", 12},
+        {"no_wake", 13}, {"to_be_avoided", 14}, {"no_construction", 15},
+    };
+    codedAttribute(record, "status", field("status"), status, true);
+    codedAttribute(record, "condition", field("condition"), conditions);
+    codedAttribute(record, "restriction", field("restriction"), restrictions, true);
+    codedAttribute(record, "trafficFlow", field("traffic_flow"), flow);
+    auto bearing = field("orientation");
+    if (bearing.empty()) bearing = field("direction");
+    if (!explicitLight(mark)) decimalAttribute(record, "orientationValue", bearing, "°", 360);
+    auto date = field("date_start");
+    if (date.empty()) date = field("start_date");
+    textAttribute(record, "fixedDateRange.dateStart", calendarDate(date, false));
+    date = field("date_end");
+    if (date.empty()) date = field("end_date");
+    textAttribute(record, "fixedDateRange.dateEnd", calendarDate(date, false));
+    textAttribute(record, "periodicDateRange.dateStart", calendarDate(field("period_start"), true));
+    textAttribute(record, "periodicDateRange.dateEnd", calendarDate(field("period_end"), true));
+    const auto category = field("category");
+    if (mark == "restricted_area") {
+        constexpr std::pair<std::string_view, std::int64_t> codes[]{
+            {"offshore_safety", 1}, {"nature_reserve", 4}, {"bird_sanctuary", 5}, {"game_preserve", 6}, {"seal_sanctuary", 7},
+            {"degaussing_range", 8}, {"military", 9}, {"historic_wreck", 10}, {"navigation_aid_safety", 12},
+            {"minefield", 14}, {"swimming", 18}, {"waiting", 19}, {"research", 20}, {"dredging", 21},
+            {"fish_sanctuary", 22}, {"ecological_reserve", 23}, {"no_wake", 24}, {"swinging", 25},
+        };
+        codedAttribute(record, "categoryOfRestrictedArea", category, codes, true);
+    }
+    if (mark.starts_with("separation_")) {
+        constexpr std::pair<std::string_view, std::int64_t> codes[]{{"imo", 1}, {"not_imo", 2}, {"non_imo", 2}};
+        codedAttribute(record, "categoryOfTrafficSeparationScheme", category, codes);
+    }
+    if (mark == "ferry_route") {
+        constexpr std::pair<std::string_view, std::int64_t> codes[]{{"free-moving", 1}, {"free_moving", 1}, {"cable", 2}, {"ice", 3}};
+        codedAttribute(record, "categoryOfFerry", category, codes, true);
+    }
+    if (mark == "cable_submarine" || mark == "cable_area") {
+        constexpr std::pair<std::string_view, std::int64_t> codes[]{
+            {"power", 1}, {"transmission", 3}, {"telephone", 4}, {"telegraph", 5}, {"mooring", 6},
+        };
+        codedAttribute(record, "categoryOfCable", category, codes);
+    }
+    if (mark == "pipeline_submarine" || mark == "pipeline_area") {
+        constexpr std::pair<std::string_view, std::int64_t> codes[]{
+            {"outfall", 2}, {"intake", 3}, {"sewer", 4}, {"bubbler", 5}, {"supply", 6},
+        };
+        constexpr std::pair<std::string_view, std::int64_t> products[]{
+            {"oil", 1}, {"gas", 2}, {"water", 3}, {"chemical", 7}, {"chemicals", 7}, {"drinking_water", 8}, {"lng", 18}, {"lpg", 19},
+        };
+        codedAttribute(record, "categoryOfPipelinePipe", category, codes, true);
+        codedAttribute(record, "product", field("product"), products, true);
+    }
+    if (mark == "anchorage") {
+        constexpr std::pair<std::string_view, std::int64_t> codes[]{
+            {"unrestricted", 1}, {"deep_water", 2}, {"tanker", 3}, {"explosives", 4}, {"quarantine", 5},
+            {"seaplane", 6}, {"small_craft", 7}, {"small_craft_mooring", 8}, {"24_hour", 9},
+        };
+        codedAttribute(record, "categoryOfAnchorage", category, codes, true);
+    }
+    if (mark == "crane") {
+        constexpr std::pair<std::string_view, std::int64_t> codes[]{
+            {"container", 2}, {"sheerlegs", 3}, {"travelling", 4}, {"a-frame", 5},
+        };
+        codedAttribute(record, "categoryOfCrane", category, codes);
+    }
+    if (mark == "rock" || mark == "wreck" || mark == "obstruction") {
+        constexpr std::pair<std::string_view, std::int64_t> waterLevels[]{
+            {"partly_submerged", 1}, {"dry", 2}, {"submerged", 3}, {"covers", 4}, {"awash", 5}, {"floods", 6},
+        };
+        codedAttribute(record, "waterLevelEffect", field("water_level"), waterLevels);
+        if (mark == "wreck") {
+            constexpr std::pair<std::string_view, std::int64_t> codes[]{
+                {"non-dangerous", 1}, {"dangerous", 2}, {"distributed_remains", 3}, {"mast_showing", 4}, {"hull_showing", 5},
+            };
+            codedAttribute(record, "categoryOfWreck", category, codes);
+        }
+    }
+}
+
 void normalize(ChartFeature& record, const GeoClass& kind, std::string_view mark) {
     const auto prefix = "seamark:" + std::string(mark) + ":";
     auto name = tag(record, "seamark:name");
@@ -462,6 +659,9 @@ void normalize(ChartFeature& record, const GeoClass& kind, std::string_view mark
         if (category.empty()) category = kind.label;
         codedAttribute(record, "categoryOfShorelineConstruction", category, constructions);
     }
+    normalizeService(record, kind, mark, tag(record, prefix + "category"));
+    if (mark.empty() && !record.sourceType.starts_with("seamark:")) return;
+    normalizeNautical(record, mark, prefix);
     if (mark.empty()) return;
     codedAttribute(record, "colour", tag(record, prefix + "colour"), colours, true);
     codedAttribute(record, "colourPattern", tag(record, prefix + "colour_pattern"), patterns, true);
@@ -484,16 +684,6 @@ void normalize(ChartFeature& record, const GeoClass& kind, std::string_view mark
         constexpr std::pair<std::string_view, std::int64_t> trackCategories[]{{"fixed_marks", 1}, {"no_fixed_marks", 2}};
         if (mark == "navigation_line") codedAttribute(record, "categoryOfNavigationLine", tag(record, prefix + "category"), lineCategories);
         else codedAttribute(record, "categoryOfRecommendedTrack", tag(record, prefix + "category"), trackCategories);
-        decimalAttribute(record, "orientationValue", tag(record, prefix + "orientation"), "°", 360);
-    }
-    if (kind.type == "HarbourFacility") {
-        constexpr std::pair<std::string_view, std::int64_t> harbourCategories[]{
-            {"roro", 1}, {"ferry", 3}, {"fishing", 4}, {"marina", 5}, {"naval", 6}, {"tanker", 7},
-            {"passenger", 8}, {"shipyard", 9}, {"container", 10}, {"bulk", 11},
-        };
-        auto category = tag(record, prefix + "category");
-        if (category.empty() && tag(record, "leisure") == "marina") category = "marina";
-        codedAttribute(record, "categoryOfHarbourFacility", category, harbourCategories, true);
     }
     if (mark == "mooring") {
         constexpr std::pair<std::string_view, std::int64_t> mooringCategories[]{
@@ -513,7 +703,9 @@ void normalize(ChartFeature& record, const GeoClass& kind, std::string_view mark
         codedAttribute(record, "visualProminence", tag(record, prefix + "conspicuity"), prominence);
     }
     constexpr std::pair<std::string_view, std::int64_t> systems[]{{"iala-a", 1}, {"iala-b", 2}};
-    codedAttribute(record, "marksNavigationalSystemOf", tag(record, prefix + "system"), systems);
+    auto system = tag(record, prefix + "system");
+    if (system.empty()) system = tag(record, "seamark:system");
+    codedAttribute(record, "marksNavigationalSystemOf", system, systems);
 }
 
 std::unique_ptr<OGRGeometry> readGeometry(std::span<const std::uint8_t> bytes) {
@@ -641,6 +833,13 @@ void publishObject(ChartFeature& parent, const OGRGeometry& geometry, const GeoC
                 if (!attribute.code.starts_with(prefix)) continue;
                 if (rawNumber.empty() && std::string_view(attribute.code).substr(prefix.size()).find(':') != std::string_view::npos) continue;
                 light.sourceAttributes.push_back(attribute);
+            }
+            normalizeNautical(light, "light", prefix);
+            for (const auto& attribute : parent.attributes) {
+                if ((attribute.code == "status" || attribute.code.starts_with("fixedDateRange.") ||
+                     attribute.code.starts_with("periodicDateRange.")) && !featureAttribute(light.attributes, attribute.code)) {
+                    light.attributes.push_back(attribute);
+                }
             }
             light.links.push_back({RecordKind::feature, parent.sourceType, parent.sourceId, "OpenSeaMapComponent", "parent"});
             parent.links.push_back({RecordKind::feature, light.sourceType, light.sourceId, "OpenSeaMapComponent", "light"});
@@ -1173,11 +1372,13 @@ std::optional<GeoClass> classify(const Tags& tags, int dimension, std::string_vi
         constexpr std::string_view openings[]{"opening", "swing", "lifting", "lift", "bascule", "drawbridge", "retractable"};
         if (value(tags, "bridge") == "movable" || std::ranges::find(openings, category) != std::end(openings)) type = "SpanOpening";
     }
-    const auto system = value(tags, "seamark:" + std::string(mark) + ":system");
+    auto system = value(tags, "seamark:" + std::string(mark) + ":system");
+    if (system.empty()) system = value(tags, "seamark:system");
     if ((mark.starts_with("buoy_") || mark.starts_with("beacon_")) && !system.empty() && system != "iala-a" && system != "iala-b") {
         type = fallbackType;
     }
-    return GeoClass{type, mark, geographic ? geographic->scale : 0., 0., geographic && geographic->waterContext};
+    const auto label = seamarkType(mark) == fallbackType ? "unknown-seamark"sv : mark;
+    return GeoClass{type, label, geographic ? geographic->scale : 0., 0., geographic && geographic->waterContext};
 }
 
 void writeOsmConfig(const fs::path& path) {
@@ -1190,8 +1391,7 @@ void writeOsmConfig(const fs::path& path) {
 #endif
     stream << "closed_ways_are_polygons=building,natural=water,natural=bay,natural=strait,"
               "landuse=reservoir,waterway=riverbank,waterway=dock,"
-              "leisure=marina,harbour,man_made=breakwater,man_made=pier,man_made=bridge,"
-              "seamark:type=anchorage,seamark:type=harbour_basin,seamark:type=lock_basin,seamark:type=fairway\n"
+              "leisure=marina,harbour,man_made=breakwater,man_made=pier,man_made=bridge\n"
               "report_all_tags=yes\n";
     for (const char* layer : {"points", "lines", "multipolygons", "multilinestrings", "other_relations"}) {
         stream << '[' << layer << "]\nosm_id=yes\nosm_version=yes\nosm_timestamp=yes\nall_tags=yes\n";
@@ -1204,19 +1404,26 @@ bool supportedTopology(const OGRGeometry& geometry) {
     case wkbPoint: case wkbMultiPoint: case wkbLineString: case wkbMultiLineString:
     case wkbPolygon: case wkbMultiPolygon:
         return true;
+    case wkbGeometryCollection:
+        for (const auto* part : *geometry.toGeometryCollection()) if (!supportedTopology(*part)) return false;
+        return true;
     default:
         return false;
     }
 }
 
-std::unique_ptr<OGRPolygon> explicitlyClosedIsland(const Tags& tags, const OGRGeometry& geometry) {
+std::unique_ptr<OGRPolygon> explicitlyClosedArea(const Tags& tags, const OGRGeometry& geometry) {
+    if (wkbFlatten(geometry.getGeometryType()) != wkbLineString || value(tags, "area") == "no") return {};
     const auto place = value(tags, "place");
-    if ((place != "island" && place != "islet") || wkbFlatten(geometry.getGeometryType()) != wkbLineString) return {};
+    const auto mark = value(tags, "seamark:type");
+    constexpr std::string_view areas[]{"anchorage", "harbour_basin", "lock_basin", "fairway", "restricted_area", "caution_area",
+        "precautionary_area", "separation_lane", "separation_zone", "separation_crossing", "separation_roundabout",
+        "inshore_traffic_zone", "cable_area", "pipeline_area", "sea_area", "dry_dock", "floating_dock"};
+    if (place != "island" && place != "islet" && std::ranges::find(areas, mark) == std::end(areas)) return {};
     const auto* line = geometry.toLineString();
     if (line->getNumPoints() < 4 || !line->get_IsClosed()) return {};
-    // Keep independent tagged islands visible even when their coastline way
-    // is reused by an unrelated multipolygon. GDAL removes standalone area
-    // ways that are outer members, so the configuration reads these as lines.
+    // GDAL removes standalone area ways reused as outer relation members.
+    // Interpret these independently tagged, already closed shapes after reading.
     OGRLinearRing ring;
     ring.addSubLineString(line, 0, line->getNumPoints() - 1);
     auto island = std::make_unique<OGRPolygon>();
@@ -1231,14 +1438,15 @@ void sourceRecord(OGRFeature& row, std::string_view layer, std::size_t workingBy
     const auto tags = readTags(data);
     const auto* geometry = row.GetGeometryRef();
     if (tags.empty()) return; // Untagged GDAL dependency records do not become chart objects.
-    auto mark = value(tags, "seamark:type");
-    if (!explicitLight(mark) && seamarkType(mark) == fallbackType && !knownFallbackMark(mark)) mark = {};
-    const auto island = geometry && mark.empty() ? explicitlyClosedIsland(tags, *geometry) : nullptr;
-    if (island) geometry = island.get();
+    const auto mark = value(tags, "seamark:type");
+    const auto marked = std::ranges::any_of(tags, [](const auto& tag) { return tag.first.starts_with("seamark:"); });
+    const auto closedArea = geometry ? explicitlyClosedArea(tags, *geometry) : nullptr;
+    if (closedArea) geometry = closedArea.get();
     std::optional<GeoClass> kind;
     if (geometry && !geometry->IsEmpty() && supportedTopology(*geometry)) {
         const auto dimension = geometry->getDimension();
         kind = classify(tags, dimension, mark);
+        if (marked && (!kind || (mark.empty() && kind->waterDistanceM != 0))) kind = GeoClass{fallbackType, "untyped-seamark"};
         if (!kind) kind = shorelineContext(tags, dimension);
         if (kind && kind->type == shorelineBuilding && !compactBuilding(*geometry)) kind = {};
     }
@@ -1262,17 +1470,22 @@ void sourceRecord(OGRFeature& row, std::string_view layer, std::size_t workingBy
     record.sourceId = "openseamap:" + std::string(element) + ":" + std::to_string(*id);
     record.type = kind->type;
     const auto version = number<std::int64_t>(row.GetFieldAsString("osm_version")).value_or(0);
-    const auto timestamp = std::string(row.GetFieldAsString("osm_timestamp"));
+    auto timestamp = std::string(row.GetFieldAsString("osm_timestamp"));
+    if (timestamp.starts_with("1970/01/01")) timestamp.clear();
     if (contextOnly) {
         counts.discardedAttributes += tags.size();
         geometryOf(record, *geometry, workingBytes);
         context.shoreline(record, element == "relation" ? -*id : *id, version, timestamp);
         return;
     }
-    record.sourceType = mark.empty() ? "osm:" + std::string(kind->label) : "seamark:" + std::string(mark);
+    if (marked) {
+        record.sourceType = mark.empty() ? "seamark:untyped" : mark.size() <= 128 ? "seamark:" + std::string(mark) : "seamark:unknown";
+    } else {
+        record.sourceType = "osm:" + std::string(kind->label);
+    }
     record.conversion = "OpenSeaMap community feature";
     record.scaleMinimum = kind->scale;
-    record.sourceAttributes = filtered(tags, *kind, mark, counts.discardedAttributes);
+    record.sourceAttributes = filtered(tags, *kind, counts.discardedAttributes);
     counts.retainedAttributes += record.sourceAttributes.size();
     if (version > 0) record.sourceAttributes.push_back({"osmVersion", version});
     if (!timestamp.empty()) record.sourceAttributes.push_back({"osmTimestamp", timestamp});

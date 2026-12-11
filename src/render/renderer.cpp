@@ -317,6 +317,7 @@ struct Texture {
     VkDescriptorPool descriptors{};
     VkDescriptorSet descriptor{};
     VkExtent2D extent{};
+    AtlasWaterPattern waterPattern{};
     std::shared_ptr<const PickAlpha> pickAlpha;
     // Validate the original ownership generation before reusing a raw-address
     // cache key. A newly allocated image can occupy a retired image's address.
@@ -577,6 +578,14 @@ struct ChartTransform {
     std::uint32_t flags;
     std::uint32_t reliefFill;
     std::array<float, 2> layoutOffset;
+    std::array<float, 4> waterPattern{};
+};
+
+struct ChartShaderPalette {
+    std::array<std::uint32_t, paletteTokenCount> colors{};
+    std::array<float, 4> waterPatternUv{};
+    std::array<float, 4> waterPatternSizeAndRepeat{};
+    std::array<float, 4> waterPatternInkAndShift{};
 };
 
 struct RasterTransform {
@@ -669,7 +678,8 @@ struct VisibleRelief {
 
 enum class DrawPass { chart, raster, relief, reliefLine, reliefFill, offshore };
 
-static_assert(sizeof(ChartTransform) == 64);
+static_assert(sizeof(ChartTransform) == 80);
+static_assert(sizeof(ChartShaderPalette) == 1072);
 static_assert(sizeof(RasterTransform) == 48);
 static_assert(sizeof(ReliefTransform) == 72);
 static_assert(sizeof(ReliefVertex) == 32);
@@ -1316,7 +1326,7 @@ void Renderer::Impl::createTextureResources() {
     check(vkCreateDescriptorSetLayout(device_, &descriptors, nullptr, &textureDescriptors_),
           "Vulkan chart texture descriptor layout creation");
     const std::array symbolBindings{textureBinding, VkDescriptorSetLayoutBinding{
-        1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr}};
+        1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
     descriptors.bindingCount = static_cast<std::uint32_t>(symbolBindings.size());
     descriptors.pBindings = symbolBindings.data();
     check(vkCreateDescriptorSetLayout(device_, &descriptors, nullptr, &symbolDescriptors_),
@@ -2010,16 +2020,25 @@ std::unique_ptr<Texture> Renderer::Impl::createWritableTexture(VkExtent2D extent
     writes[0].pImageInfo = &descriptor;
     VkDescriptorBufferInfo palette{};
     if (symbols) {
-        // chart.vert reads the token colors as uvec4 tokens[64].
-        std::array<std::uint32_t, paletteTokenCount> colors{};
+        ChartShaderPalette shaderPalette;
+        auto& colors = shaderPalette.colors;
         for (std::uint32_t index = 0; index < colors.size(); ++index) {
             colors[index] = index < symbols->palette.size() ? symbols->palette[index] : paletteToken(index);
         }
         colors[worldCoastlinePaletteIndex] = worldCoastlineColor(symbols->background);
-        createBuffer(texture->palette, sizeof(colors), BufferPurpose::uniform, priority);
+        const auto& pattern = symbols->waterPattern;
+        texture->waterPattern = pattern;
+        shaderPalette.waterPatternUv = pattern.uv;
+        shaderPalette.waterPatternSizeAndRepeat = {pattern.glyphSize[0], pattern.glyphSize[1],
+                                                   pattern.repeat[0], pattern.repeat[1]};
+        const auto channel = [&](unsigned shift) {
+            return static_cast<float>((pattern.ink >> shift) & 0xffU) / 255;
+        };
+        shaderPalette.waterPatternInkAndShift = {channel(0), channel(8), channel(16), pattern.rowShift};
+        createBuffer(texture->palette, sizeof(shaderPalette), BufferPurpose::uniform, priority);
         if (!texture->palette.mapped) throw std::runtime_error("No host-visible memory for the Vulkan palette");
-        std::memcpy(texture->palette.mapped, colors.data(), sizeof(colors));
-        palette = {texture->palette.buffer, 0, sizeof(colors)};
+        std::memcpy(texture->palette.mapped, &shaderPalette, sizeof(shaderPalette));
+        palette = {texture->palette.buffer, 0, sizeof(shaderPalette)};
         writes[1] = vkInfo<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
         writes[1].dstSet = texture->descriptor;
         writes[1].dstBinding = 1;
@@ -3537,6 +3556,16 @@ std::size_t Renderer::Impl::recordNative(VkCommandBuffer commands, View view, Vi
     const double scaleX = 2.0 / (width * view.metersPerPixel);
     const double scaleY = -2.0 / (height * view.metersPerPixel);
     const auto oriented = view.rotation != 0.0 || view.tilt != 0.0 ? 1U : 0U;
+    const auto& pattern = symbolTexture_->waterPattern;
+    Point patternPhase{};
+    if (!reliefFill && pattern.repeat[0] > 0 && pattern.repeat[1] > 0) {
+        // Retain a world-anchored phase across tiles, with double precision
+        // for the global coordinates and small relative values in the shader.
+        const auto y = -view.center.y / view.metersPerPixel;
+        const auto row = std::floor(y / pattern.repeat[1]);
+        patternPhase.x = std::fmod(view.center.x / view.metersPerPixel - row * pattern.rowShift, pattern.repeat[0]);
+        patternPhase.y = y - row * pattern.repeat[1];
+    }
     const VkDeviceSize bufferOffset{};
     const Page* boundPage{};
     std::size_t drawCount{};
@@ -3571,7 +3600,9 @@ std::size_t Renderer::Impl::recordNative(VkCommandBuffer commands, View view, Vi
             {static_cast<float>(basis.horizontal.x), static_cast<float>(basis.horizontal.y)},
             {static_cast<float>(basis.vertical.x), static_cast<float>(basis.vertical.y)},
             static_cast<float>(1.0 / view.metersPerPixel), oriented, uprightOffsets ? 1U : 0U, reliefFill ? 1U : 0U,
-            {static_cast<float>(draw.layoutOffset.x), static_cast<float>(draw.layoutOffset.y)}};
+            {static_cast<float>(draw.layoutOffset.x), static_cast<float>(draw.layoutOffset.y)},
+            {static_cast<float>(delta.x), static_cast<float>(-delta.y),
+             static_cast<float>(patternPhase.x), static_cast<float>(patternPhase.y)}};
         vkCmdPushConstants(commands, pipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), &transform);
         vkCmdDraw(commands, count, 1, firstVertex, 0);
         ++drawCount;

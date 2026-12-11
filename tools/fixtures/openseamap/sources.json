@@ -45,7 +45,10 @@
         "openseamap:way:171746210": "Fairway",
         "openseamap:way:171753802": "NavigationLine",
         "openseamap:way:804379556": "RecommendedTrack",
-        "openseamap:node:1550185999": "Landmark"
+        "openseamap:node:1550185999": "Landmark",
+        "openseamap:way:123403659": "FerryRoute",
+        "openseamap:way:804556381": "CableSubmarine",
+        "openseamap:way:804556370": "PipelineSubmarineOnLand"
       },
       "source_dependency_check": {
         "nodes": 31800,
@@ -98,92 +101,108 @@
       "water_body_names": {
         "Varvilahti": "OpenSeaMapGeographicName",
         "Länsi-Mustan salmi": "OpenSeaMapGeographicName"
+      },
+      "required_source_tags": {
+        "openseamap:way:804556370": {
+          "seamark:pipeline_submarine:product": "water"
+        }
       }
     },
     {
       "id": "amsterdam",
-      "title": "Amsterdam’s Amstel canals and Magere Brug",
+      "title": "Amsterdam North Sea entrance (IJmuiden)",
       "archive": "amsterdam.osm.gz",
-      "source_url": "https://api.openstreetmap.org/api/0.6/map?bbox=4.8917,52.3600,4.9128,52.3693",
-      "retrieved_utc": "2026-12-11T20:07:11Z",
+      "source_url": "https://api.openstreetmap.org/api/0.6/map?bbox=4.485,52.447,4.564,52.482",
+      "latest_source_element_timestamp_utc": "2026-12-10T15:44:37Z",
+      "retrieved_utc": "2026-12-11T20:44:39+00:00",
+      "sha256": "d3eb571a66f1abd236b9f6ca82eb1162030f9acde0efd2e087157894307a28d5",
+      "size_bytes": 2813945,
       "source_bbox_epsg_4326": [
-        4.8917,
-        52.36,
-        4.9128,
-        52.3693
+        4.485,
+        52.447,
+        4.564,
+        52.482
       ],
       "camera": {
-        "longitude": 4.9022,
-        "latitude": 52.3647,
-        "projected_metres_per_pixel": 1.65
+        "longitude": 4.5447,
+        "latitude": 52.464,
+        "projected_metres_per_pixel": 3.4
       },
       "accepted_names": [
-        "Amstel",
-        "Magere Brug",
-        "Prinsengracht"
+        "Oude Buitenhaven",
+        "Nieuwe Buitenhaven",
+        "Marina Seaport IJmuiden",
+        "Groene HL Nieuwe Zuiderhoofd kop"
       ],
       "excluded_names": [
-        "Kerkstraat",
-        "Nieuwe Kerkstraat",
-        "Oranjerie"
+        "Kennemerboulevard",
+        "Kwelderpad"
       ],
       "required_objects": {
-        "openseamap:node:2606003209": "SpanOpening",
-        "openseamap:way:527004196": "Gate",
-        "openseamap:relation:12113080": "Canal",
-        "openseamap:way:27311768": "SpanOpening"
+        "openseamap:way:6638360": "ShorelineConstruction",
+        "openseamap:way:159407517": "ShorelineConstruction",
+        "openseamap:node:1333828160": "LateralBuoy",
+        "openseamap:node:992796340": "OpenSeaMapSeamark",
+        "openseamap:node:1452276336": "OpenSeaMapSeamark",
+        "openseamap:way:132368273": "NavigationLine",
+        "openseamap:node:988968420": "SmallCraftFacility",
+        "openseamap:node:992796340:light:0": "LightAllAround",
+        "openseamap:node:1452276336:light:1": "LightAllAround",
+        "openseamap:relation:1521138": "HarbourFacility",
+        "openseamap:node:4286726299": "OpenSeaMapSeamark"
       },
-      "primary_response_sha256": "ad4ad8b64f3e1197ee64094b1f8dc4b8a2b7bff5ac02e9434145bfbf96294ded",
-      "additional_vector_sources": [
-        {
-          "url": "https://api.openstreetmap.org/api/0.6/relation/12113080/full",
-          "reason": "Complete the in-frame canal water multipolygon and its cross-boundary members.",
-          "relation_id": 12113080,
-          "relation_version": 2,
-          "response_sha256": "1f28b6b3aa9213a50e93375ef5bb4c09d0577736d5e3fde8b3af5e1364d8d3de",
-          "retrieved_utc": "2026-12-11T20:07:48Z"
+      "required_source_tags": {
+        "openseamap:node:1333828160": {
+          "seamark:source:id": "1493899"
         },
-        {
-          "url": "https://api.openstreetmap.org/api/0.6/relation/14235038/full",
-          "reason": "Complete the in-frame moat multipolygon and its cross-boundary members.",
-          "relation_id": 14235038,
-          "relation_version": 1,
-          "response_sha256": "9a4407c0df0ce7b7d2c4e4747c35d1ebe84795452731cee5ca1d7b7bdfffd77d",
-          "retrieved_utc": "2026-12-11T20:07:48Z"
-        },
-        {
-          "url": "https://api.openstreetmap.org/api/0.6/relation/12882829/full",
-          "reason": "Complete the Amstel named waterway relation across the Map API bounds.",
-          "relation_id": 12882829,
-          "relation_version": 12,
-          "response_sha256": "20902116150d399a7246c03af87a3a00c526b2943f6f0fd40f2593a97a13f2b0",
-          "retrieved_utc": "2026-12-11T20:07:48Z"
+        "openseamap:node:4286726299": {
+          "seamark:type": "mooring"
         }
-      ],
-      "assembly": "Union original OSM elements by type and ID, verifying equal versions of shared elements. Preserve original Map API bounds, then sort nodes, ways and relations by type and numeric ID.",
-      "size_bytes": 16648081,
-      "sha256": "e3ca06d566e9103a81f2a2ae9ec4e5d463dc788d478fc700b0aa5e7ebdc31b8c",
-      "latest_source_element_timestamp_utc": "2026-12-11T12:27:01Z",
-      "shoreline_context": {
-        "nearby": {
-          "openseamap:way:7370350": "OpenSeaMapShorelineRoad",
-          "openseamap:way:57856456": "OpenSeaMapShorelineBuilding"
-        },
-        "outside": [
-          "openseamap:way:30196881",
-          "openseamap:way:267116777"
-        ],
-        "source_distance_to_shore_metres": {
-          "openseamap:way:7370350": 0.5,
-          "openseamap:way:57856456": 6.5,
-          "openseamap:way:30196881": 80.1,
-          "openseamap:way:267116777": 116.7
-        },
-        "distance_method": "Nearest complete source geometry to the pinned OSM inland water polygon boundary in UTM zone 31N."
       },
       "water_body_names": {
-        "Amstel": "River",
-        "Prinsengracht": "Canal"
+        "Oude Buitenhaven": "OpenSeaMapWaterArea",
+        "Nieuwe Buitenhaven": "OpenSeaMapWaterArea"
+      },
+      "source_dependency_check": {
+        "nodes": 8957,
+        "ways": 1047,
+        "relations": 43,
+        "resolved_way_node_references": 11514,
+        "assembly": "Unmodified OSM Map API response. Every referenced way node is present."
+      },
+      "complementary_surfaces": {
+        "source_url": "https://osmdata.openstreetmap.de/download/water-polygons-split-4326.zip",
+        "documentation_url": "https://osmdata.openstreetmap.de/data/water-polygons.html",
+        "source_timestamp_utc": "2026-12-10T01:00:00Z",
+        "retrieved_utc": "2026-12-11T19:38:09+00:00",
+        "source_sha256": "e8bce9636c2f813a95ed8bec53bd09aedcd883bbcf137413276fe7f92dcf3800",
+        "source_crs": "EPSG:4326",
+        "gdal_version": "GDAL 3.10.3",
+        "water": {
+          "path": "amsterdam-water.geojson",
+          "crop_command": "ogr2ogr -f GeoJSON -nlt PROMOTE_TO_MULTI -lco RFC7946=YES -spat 4.488 52.443 4.590 52.483 -clipsrc 4.488 52.443 4.590 52.483 amsterdam-water.geojson /vsizip/water-polygons-split-4326.zip/water-polygons-split-4326/water_polygons.shp",
+          "sha256": "5f7b253f4c86c90755cb748ce06087cf248d0d67c013a97636d31b697ea94ea8"
+        },
+        "land": {
+          "path": "amsterdam-land.geojson",
+          "source_url": "https://osmdata.openstreetmap.de/download/land-polygons-split-4326.zip",
+          "documentation_url": "https://osmdata.openstreetmap.de/data/land-polygons.html",
+          "source_timestamp_utc": "2026-12-10T01:00:00Z",
+          "retrieved_utc": "2026-12-11T20:09:05Z",
+          "source_sha256": "0a871afa8344762dd042bf67170e818fcf7e4be882e71048d1c9c2332d96f885",
+          "crop_command": "ogr2ogr -f GeoJSON -nlt PROMOTE_TO_MULTI -lco RFC7946=YES -spat 4.488 52.443 4.590 52.483 -clipsrc 4.488 52.443 4.590 52.483 amsterdam-land.geojson /vsizip/land-polygons-split-4326.zip/land-polygons-split-4326/land_polygons.shp",
+          "sha256": "24f28b7760db284248620522e0a309fdc36258809e3d8dcb0ab6eae3a57a8784"
+        }
+      },
+      "shoreline_context": {
+        "nearby": {
+          "openseamap:way:123008096": "OpenSeaMapShorelineRoad",
+          "openseamap:way:272667189": "OpenSeaMapShorelineBuilding"
+        },
+        "source_examples": {
+          "openseamap:way:123008096": "Kennemerboulevard tertiary road near Nieuwe Buitenhaven",
+          "openseamap:way:272667189": "Building footprint by the marina, with BAG metadata in the source"
+        }
       }
     },
     {
@@ -218,7 +237,8 @@
         "openseamap:node:288181185": "LateralBuoy",
         "openseamap:node:9220487639": "LateralBeacon",
         "openseamap:node:295188001:light:1": "LightSectored",
-        "openseamap:way:34329207": "Landmark"
+        "openseamap:way:34329207": "Landmark",
+        "openseamap:way:13976956": "FerryRoute"
       },
       "complementary_surfaces": {
         "source_url": "https://osmdata.openstreetmap.de/download/water-polygons-split-4326.zip",
@@ -256,6 +276,11 @@
       },
       "water_body_names": {
         "Alter Strom": "River"
+      },
+      "required_source_tags": {
+        "openseamap:node:288181185": {
+          "seamark:lnam": "00B44010D19200A2"
+        }
       }
     },
     {

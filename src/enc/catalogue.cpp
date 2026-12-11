@@ -4,7 +4,6 @@
 
 #include "enc/catalogue.hpp"
 #include "enc/feature_model.hpp"
-#include "downloader/downloads.hpp"
 #include "enc/catalogue_mark_spool.hpp"
 #include "enc/coverage_spool.hpp"
 #include "enc/enc_signals.hpp"
@@ -59,7 +58,7 @@ PortrayalAtlas openAtlas(const std::filesystem::path& directory, const std::file
     };
     const std::unique_ptr<const std::string, decltype(cleanup)> staging(&temporary, cleanup);
     const auto candidate = std::filesystem::path(*staging) / "bundle.zip";
-    downloadPortrayalBundle(portrayal_catalogue_url, candidate, stop);
+    download_official_portrayal_bundle(candidate, stop);
     checkStop(stop);
     auto atlas = load_portrayal_atlas(directory, candidate, true, palette);
     const auto destination = directory / "Signed101_PC_2.1.0.zip";
@@ -75,9 +74,20 @@ std::shared_ptr<const SymbolAtlas> symbolAtlas(PortrayalAtlas& atlas) {
     colors[shorelineRoadPaletteIndex] = context.road;
     colors[shorelineBuildingPaletteIndex] = context.building;
     colors[unknownDepthWaterPaletteIndex] = unknownDepthWaterColor(atlas.palette);
+    AtlasWaterPattern waterPattern;
+    if (const auto fill = read_chart1_fill(atlas, "PRTSUR01")) {
+        const auto& glyph = atlas.symbols.at(fill->glyph);
+        waterPattern = {
+            {glyph.u0, glyph.v0, glyph.u1, glyph.v1}, {glyph.width, glyph.height},
+            {static_cast<float>(fill->repeat_x * portrayal_pixels_per_mm),
+             static_cast<float>(fill->repeat_y * portrayal_pixels_per_mm)},
+            // Screen glyph rows run south. The catalogue lattice uses northing.
+            static_cast<float>(-fill->stagger_x * portrayal_pixels_per_mm),
+            unknownDepthWaterPatternColor(atlas.palette)};
+    }
     return std::make_shared<const SymbolAtlas>(SymbolAtlas{
         std::move(atlas.image.rgba), atlas.image.width, atlas.image.height, atlas.colors.color("NODTA"),
-        std::move(colors), atlas.layout_digest});
+        std::move(colors), atlas.layout_digest, waterPattern});
 }
 
 class Tiles {

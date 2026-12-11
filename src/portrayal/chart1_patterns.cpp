@@ -152,6 +152,12 @@ std::shared_ptr<const ParsedPatterns> parsed_patterns(const std::shared_ptr<cons
 
 } // namespace
 
+std::optional<Chart1Fill> read_chart1_fill(const PortrayalAtlas& atlas, const std::string& name) {
+    const auto parsed = parsed_patterns(atlas.prepared ? atlas.prepared : prepared_catalogue(atlas.catalogue));
+    const auto found = parsed->fills.find(name);
+    return found == parsed->fills.end() ? std::nullopt : std::optional{found->second};
+}
+
 Chart1Patterns read_chart1_patterns(std::shared_ptr<const PreparedCatalogue> catalogue,
                                     const PortrayalSettings& settings) {
     const auto parsed = parsed_patterns(catalogue);

@@ -229,10 +229,16 @@ jobs:
         if: always() && steps.review.outcome == 'success'
         env:
           REVIEW_URL: ${{ steps.review.outputs.artifact-url }}
+          CAPTURE_OUTCOME: ${{ steps.render.outcome }}
         run: |
           printf '%s\n\n' '### OpenSeaMap matched views' >> "$GITHUB_STEP_SUMMARY"
-          printf '[Original inputs, native and JOSM panels, camera manifest, and diagnostics](%s)\n' \
-            "$REVIEW_URL" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$CAPTURE_OUTCOME" = success ]; then
+            printf '[Original inputs, native and JOSM panels, camera manifest, and diagnostics](%s)\n' \
+              "$REVIEW_URL" >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf 'Capture failed. [Available diagnostics and any completed panels](%s)\n' \
+              "$REVIEW_URL" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   publish:
     name: Refresh README images
@@ -323,11 +329,15 @@ jobs:
             jq -e --arg revision "$GITHUB_SHA" --arg policy "$expected_filter_policy" \
               --slurpfile expected "$expected_open_sea_map" \
               'def source: {id, sha256, camera, complementary_surfaces, required_objects, shoreline_context,
-                            accepted_names, excluded_names, water_body_names};
+                            accepted_names, excluded_names, water_body_names, required_source_tags};
                .revision == $revision and .ingestion_filter_version == $policy and
+               .unknown_depth_survey_pattern.pattern == "PRTSUR01" and
+               .unknown_depth_survey_pattern.symbol == "PRTSUR01P" and
                ([.comparisons[] | source] == [$expected[0].cases[] | source]) and
                all(.comparisons[]; (.id | test("^[a-z0-9-]+$")) and
                  .database_audit.ingestion_filter_version == $policy and
+                 .native_water.survey_pattern.ink_pixels_adjacent_to_water >= 64 and
+                 .native_water.survey_pattern.occupied_96px_blocks >= 3 and
                  (.id as $id | .images | keys == ["comparison", "native", "reference"] and
                    all(to_entries[]; .value.path == ($id + "-" + .key + ".png") and
                      (.value.sha256 | test("^[0-9a-f]{64}$")))))' \

@@ -4,6 +4,8 @@ set -euo pipefail
 plotter=$(realpath "${1:?pass the chartplotter executable}")
 catalogue=$(realpath "${2:?pass a prepared portrayal directory}")
 query=$(dirname "$plotter")/chart-query
+test_dir=$(dirname -- "${BASH_SOURCE[0]}")
+families_fixture="$test_dir/openseamap_nautical_families.osm"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 export http_proxy=http://127.0.0.1:1 https_proxy=http://127.0.0.1:1
@@ -54,8 +56,10 @@ XML
 import() { "$plotter" "${args[@]}" --import-openseamap "$1" --openseamap-id "$2"; }
 prepare() { "$plotter" "${args[@]}" --prepare-cached --prepare-jobs 2 "$@"; }
 search() { "$query" "$db" search "$1"; }
+check_families() { python3 "$test_dir/check_openseamap_families.py" "$db" "$families_fixture"; }
 
 import "$work/region.osm" primary
+import "$families_fixture" families
 prepare
 search 'Harbour Settlement' | grep -q 'openseamap:node:110'
 search 'Fixture Lake' | grep -q 'openseamap:way:121'
@@ -66,6 +70,10 @@ search 'Fixture Channel Beacon' | grep -q 'LateralBeacon.*openseamap:node:115'
 search 'Fixture Fairway' | grep -q 'Fairway.*openseamap:way:128'
 search 'Fixture Leading Line' | grep -q 'NavigationLine.*openseamap:way:129'
 search 'Fixture Track' | grep -q 'RecommendedTrack.*openseamap:way:130'
+search 'Fixture Traffic Lane' | grep -q 'TrafficSeparationSchemeLanePart.*openseamap:way:404'
+search 'Fixture Regatta Buoy' | grep -q 'SpecialPurposeGeneralBuoy.*openseamap:node:326'
+search 'Fixture Untyped Seamark Area' | grep -q 'OpenSeaMapSeamark.*openseamap:relation:501'
+check_families
 for text in 'Excluded Street' 'Excluded Road' 'Excluded Shop' 'Hidden Shore Street' 'Hidden Shore Building'; do
     [[ -z $(search "$text") ]]
 done
@@ -98,11 +106,19 @@ if prepare; then
     exit 1
 fi
 [[ $(search 'Refreshed Beacon' | wc -l) -eq 1 ]]
+check_families
 python3 - "$db" <<'PY'
+import json
 import sqlite3
 import sys
 
 with sqlite3.connect(sys.argv[1]) as db:
+    unqualified = db.execute("SELECT attributes, source_attributes FROM feature "
+                            "WHERE source_id = 'openseamap:node:111' AND type = 'LateralBuoy'").fetchall()
+    assert unqualified
+    for attributes, source in unqualified:
+        assert "marksNavigationalSystemOf" not in json.loads(attributes), attributes
+        assert "seamark:buoy_lateral:system" not in json.loads(source), source
     assert db.execute("SELECT count(*) FROM dataset WHERE standard = 'OpenSeaMap/OSM'").fetchone()[0] >= 2
     assert db.execute("SELECT count(*) FROM feature_extent JOIN feature ON feature.id = feature_extent.id "
                       "WHERE feature.source_id = 'openseamap:way:121' AND length(geometry) > 0").fetchone()[0] >= 2
