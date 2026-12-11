@@ -59,6 +59,8 @@ public:
 
     // Throws when closed or at the queue limit.
     void post(Priority priority, Job job);
+    // Optional work can run inline when the queue is full. A closed scheduler still throws.
+    bool tryPost(Priority priority, Job job);
     // Moves the jobs queued at one priority behind those queued at another.
     void requeue(Priority from, Priority to);
     // Keeps `workers` of the workers free of jobs less urgent than `priority`,

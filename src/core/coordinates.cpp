@@ -146,7 +146,7 @@ ReliefProjection::ReliefProjection(View view, double logicalHeight) {
     sine = std::sin(angle);
     cosine = std::cos(angle);
     groundToMercator = std::cosh(view.center.y / mercatorRadius);
-    heightLimit = sine > 0.0 ? std::max(1.0, 0.35 * logicalHeight * view.metersPerPixel / sine)
+    heightLimit = sine > 0.0 ? std::max(1.0, heightLimitFraction * logicalHeight * view.metersPerPixel / sine)
                              : std::numeric_limits<double>::infinity();
 }
 
@@ -214,8 +214,7 @@ std::optional<TerrainHit> ChartCoordinates::terrainAtScreen(Point pixel,
                 hitProjected = {u * wa.x + v * wb.x + w * wc.x, u * wa.y + v * wb.y + w * wc.y};
                 hitElevation.reset();
                 if (mesh->physical.size() == mesh->vertices.size()) {
-                    const double physical = u * mesh->physical[indices[0]] +
-                                            v * mesh->physical[indices[1]] + w * mesh->physical[indices[2]];
+                    const double physical = mesh->physicalOnTriangle(indices, {u, v, w});
                     if (std::isfinite(physical)) hitElevation = physical;
                 }
             }

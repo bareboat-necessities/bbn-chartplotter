@@ -736,6 +736,55 @@ void writeArchiveCell(const std::filesystem::path& path, double longitude, const
                      {"FIDS", 1}, {"AGEN", 540}, {"BOYSHP", 1}, {"CATLAM", 1}});
 }
 
+void testParallelIndexFailure(const std::filesystem::path& root) {
+    using namespace chart;
+    namespace fs = std::filesystem;
+    fs::create_directories(root);
+    registerGdalDrivers();
+    ChartInventoryCell cell;
+    cell.source = root / "US5FAIL1.000";
+    writeArchiveCell(cell.source, -72);
+    cell.fingerprint = encSourcesFingerprint(encSourceFiles({cell.source, {}}), {});
+
+    ChartSources sources;
+    sources.offline = true;
+    sources.cacheDirectory = root / "cache";
+    sources.featureDatabase = sources.cacheDirectory / "features.sqlite";
+    sources.meshRequest.verifyFrames = true;
+    fs::create_directories(sources.cacheDirectory);
+    FeatureStore store(sources.featureDatabase);
+    sqlite3* raw{};
+    const auto opened = sqlite3_open(sources.featureDatabase.c_str(), &raw);
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+    require(opened == SQLITE_OK, "could not open parallel index test database");
+    require(sqlite3_exec(db.get(), "CREATE TRIGGER fail_index BEFORE INSERT ON dataset_record BEGIN"
+                         " SELECT RAISE(ABORT,'test index failure'); END", nullptr, nullptr, nullptr) == SQLITE_OK,
+            "could not inject an index failure");
+
+    WorkerPool pool(2, {}, WorkerPool::CountPolicy::headless);
+    ChartLoader loader(pool);
+    const std::array<const ChartInventoryCell*, 1> cells{&cell};
+    const auto prepare = [&] {
+        std::exception_ptr failure;
+        std::size_t completions = 0;
+        loader.warmCached(sources, cells, {}, [&](const auto&, auto error) { ++completions; failure = error; },
+                          {}, Priority::visibleChart);
+        require(completions == 1, "parallel preparation omitted its completion");
+        return failure;
+    };
+    const auto meshCount = [&] {
+        return std::ranges::count_if(fs::recursive_directory_iterator(sources.cacheDirectory),
+                                     [](const auto& f) { return f.path().extension() == ".mesh"; });
+    };
+    const DatasetVersionRef version{cell.source.string(), {}, cell.fingerprint};
+    require(prepare() && !store.containsManaged(version) && meshCount() == 0,
+            "failed index write published an unindexed mesh or incomplete features");
+    require(sqlite3_exec(db.get(), "DROP TRIGGER fail_index", nullptr, nullptr, nullptr) == SQLITE_OK,
+            "could not release the index failure");
+    require(!prepare() && store.containsManaged(version) && meshCount() == 1,
+            "parallel preparation did not recover both artifacts on retry");
+}
+
 void testReissuedPickReplay(const std::filesystem::path& root) {
     using namespace chart;
     namespace fs = std::filesystem;
@@ -952,6 +1001,7 @@ int main() {
         testLegacyDatabase(root / "legacy.sqlite");
         testManagedPublication(root / "generation-test");
         testStreamedGeneration(root / "streamed-generation-test");
+        testParallelIndexFailure(root / "parallel-index-failure");
         testReissuedPickReplay(root / "reissued-pick-replay");
         testArchiveReconciliation(root / "archive-reconciliation");
         testManagedAdoption(root / "adoption-test");

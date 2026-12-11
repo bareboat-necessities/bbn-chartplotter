@@ -56,6 +56,8 @@ struct ChartSources {
     unsigned downloadJobs{4};
     unsigned prefetchNm{200};
     std::optional<NoaaArea> area;
+    // An offline relief view can use terrain where no cached chart covers the area.
+    bool optionalAreaCoverage{};
     // The view `area` was taken from: limits its usage band and loads its
     // cells from the middle of the screen outward.
     std::optional<NoaaViewport> areaView;

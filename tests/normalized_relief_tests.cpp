@@ -10,8 +10,10 @@
 #include "relief/relief_profile.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
+#include "terrain/terrain.hpp"
 #include "util/cache_file.hpp"
 
+#include <gdal_priv.h>
 #include <ogrsf_frmts.h>
 
 #include <algorithm>
@@ -61,6 +63,52 @@ ChartFeature feature(std::string type, std::string id, const char* wkt, std::vec
     feature.geometry.resize(shape->WkbSize());
     require(shape->exportToWkb(wkbNDR, feature.geometry.data(), wkbVariantIso) == OGRERR_NONE, "bad fixture WKB");
     return feature;
+}
+
+void testOccludedSoundings(const fs::path& path) {
+    const auto coverage = feature("DEPARE", "water", "POLYGON ((0 0,200 0,200 200,0 200,0 0))").geometry;
+    const auto island = feature("LNDARE", "barrier", "POLYGON ((103 60,106 60,106 140,103 140,103 60))").geometry;
+    const std::array areas{harbor::ChartedWaterArea{coverage, 0, 10, false}};
+    std::vector<harbor::ChartedWaterSample> samples;
+    // The nearest eight soundings to (100,100) are behind a narrow island.
+    // The ninth is visible. At (104,100) the island itself must stay empty.
+    for (int i = 0; i < 8; ++i) samples.push_back({110.0 + i, 100, 9, true});
+    samples.push_back({70, 100, 7, true});
+    require(harbor::writeChartedWaterRaster(path, 2.0, coverage, island, {}, areas, samples),
+            "could not prepare the depth visibility fixture");
+    const std::unique_ptr<GDALDataset, decltype(&GDALClose)> raster(
+        static_cast<GDALDataset*>(GDALOpen(path.c_str(), GA_ReadOnly)), &GDALClose);
+    float depths[3]{};
+    require(raster && raster->GetRasterBand(1)->RasterIO(GF_Read, 50, 50, 3, 1, depths, 3, 1,
+            GDT_Float32, 0, 0, nullptr) == CE_None, "could not read the depth visibility fixture");
+    require(depths[0] == -7.0F, "an occluded sounding hid the nearest eligible depth");
+    require(depths[2] == raster->GetRasterBand(1)->GetNoDataValue(), "an island acquired a charted water depth");
+}
+
+void testRasterScanlines(const fs::path& directory) {
+    const auto coverage = feature("DEPARE", "water", "POLYGON ((0 0,200 0,200 200,0 200,0 0))").geometry;
+    const std::array areas{harbor::ChartedWaterArea{coverage, 2, 8, false}};
+    const auto chart = [&](const fs::path& path, bool dense) {
+        OGRLinearRing ring;
+        // With 2 m spacing the center scanlines bracket this subpixel shoreline.
+        // Its top edge sits exactly on a scanline. Both versions must burn identically.
+        ring.addPoint(10, 57);
+        if (dense) {
+            for (int i = 1; i < 800; ++i) ring.addPoint(10.0 + 0.2 * i, 57.0 + 0.45 * std::sin(i));
+        }
+        ring.addPoint(170, 57);
+        ring.addPoint(170, 100);
+        ring.addPoint(10, 100);
+        ring.closeRings();
+        OGRPolygon island;
+        island.addRing(&ring);
+        std::vector<std::uint8_t> geometry(island.WkbSize());
+        require(static_cast<const OGRGeometry&>(island).exportToWkb(wkbNDR, geometry.data(), wkbVariantIso) == OGRERR_NONE, "bad test island");
+        require(harbor::writeChartedWaterRaster(path, 2, coverage, geometry, {}, areas, {}), "scanline raster failed");
+        return readWholeFile(path, 1U << 20);
+    };
+    require(chart(directory / "dense.tif", true) == chart(directory / "sparse.tif", false),
+            "subpixel shoreline vertices changed the depth grid");
 }
 
 ChartDataset fixture(EncStandard standard, double leastDepth = 2.0) {
@@ -196,6 +244,36 @@ void testRecords(const EncReliefData& data) {
         return control.elevation == -99 || control.elevation == -101 || control.elevation == -5000 ||
                control.elevation == -1 || control.elevation == 81;
     }), "out-of-coverage, no-data, clearance, or building elevation became terrain");
+}
+
+void testSmallSpatialQuery(const fs::path& database) {
+    ChartDataset dataset;
+    dataset.metadata.cell = "SPATIAL";
+    dataset.features.push_back(feature("COALNE", "wrapped", "LINESTRING (178 10,-178 10)"));
+    dataset.features.push_back(feature("COALNE", "nearby", "POINT (179.75 10)"));
+    for (unsigned i = 0; i < 300; ++i) {
+        dataset.features.push_back(feature("COALNE", std::to_string(i), "POINT (-71 42)"));
+    }
+    const DatasetVersionRef version{"spatial.000", {}, std::string(64, 'f')};
+    const auto inventoryPath = database.parent_path() / "small-spatial-inventory.sqlite";
+    InventoryStore inventory(inventoryPath);
+    FeatureStore store(database);
+    store.bindInventory(inventoryPath);
+    store.stage(version, dataset);
+    const auto hits = [&](FeatureQueryExtent extent) {
+        std::vector<std::string> ids;
+        const std::array types{std::string_view{"COALNE"}};
+        require(store.visitVersionSpatialRecords(version, extent, types,
+            [&](std::size_t, const ChartFeature& record) { ids.push_back(record.sourceId); }),
+            "spatial candidate selection was incomplete");
+        return ids;
+    };
+    // The wrapped line's stored envelope misses this tile. Keeping it as a
+    // candidate must also leave an ordinary query near Greenwich empty.
+    require(hits({179.5, 9, 179.9, 11}) == std::vector<std::string>{"wrapped", "nearby"},
+            "R-tree selection missed a wrapped line or lost source order");
+    require(hits({-.1, 9, .1, 11}).empty(), "a wrapped envelope became a Greenwich intersection");
+    require(hits({-72, 41, -70, 43}).size() == 300, "dense version selection lost records");
 }
 
 void testCacheAndVersions(const fs::path& path, EncStandard standard, bool benchmark) {
@@ -412,6 +490,9 @@ void testExactDatumRegions(const fs::path& path, EncStandard standard, bool benc
         dataset.features.push_back(feature("Sounding", "narrow-spot", "POINT Z (.0003 .0000115 -.5)",
                                            {{"sourceVerticalCrs", std::string("MLLW")}}));
     }
+    dataset.features.push_back(feature(standard == EncStandard::s57 ? "M_QUAL" : "QualityOfBathymetricData",
+        "narrow-quality", "POLYGON ((0 -.000338,.003 -.000338,.003 -.000337,0 -.000337,0 -.000338))",
+        {{standard == EncStandard::s57 ? "CATZOC" : "categoryOfZoneOfConfidenceInData", std::int64_t{3}}}));
     auto version = installed.version;
     version.fingerprint.assign(64, 'e');
     installed.install(version, dataset);
@@ -457,6 +538,12 @@ void testExactDatumRegions(const fs::path& path, EncStandard standard, bool benc
         require(contour != observations.controls.end() && contour->elevation == -4 &&
                 data.datums.soundings.at(contour->datum) == VerticalDatum::lat(),
                 "datum region between contour samples lost its source-preserving constraint");
+        const auto quality = mercator(.0008, -.0003375);
+        require(std::ranges::any_of(observations.controls, [&](const ReliefControl& control) {
+            return control.sourceOrdinal == contourOrdinal && control.kind == ReliefControlKind::depth &&
+                   std::abs(control.position.x - quality.x) < 1e-6 && std::abs(control.position.y - quality.y) < 1e-6 &&
+                   control.elevation == -4 && data.datums.soundings.at(control.datum) == VerticalDatum::mllw();
+        }), "quality boundary lost its charted contour constraint or changed its datum");
         const auto drying = std::ranges::find_if(observations.controls, [&](const ReliefControl& control) {
             return control.sourceOrdinal == soundingOrdinal && control.elevation == .5F;
         });
@@ -490,6 +577,9 @@ int main(int argc, char** argv) {
     try {
         const bool benchmark = argc == 2 && std::string_view(argv[1]) == "--benchmark";
         Workspace root;
+        testOccludedSoundings(root.path / "occluded.tif");
+        testRasterScanlines(root.path);
+        testSmallSpatialQuery(root.path / "small-spatial.sqlite");
         testCacheAndVersions(root.path / "s57", EncStandard::s57, benchmark);
         testCacheAndVersions(root.path / "s101", EncStandard::s101, benchmark);
         testLoader(root.path / "loader");

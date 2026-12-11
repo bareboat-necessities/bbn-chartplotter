@@ -400,7 +400,6 @@ using feature_model_codec::Bytes;
 using feature_model_codec::ModelReader;
 using feature_model_codec::ModelWriter;
 using feature_model_codec::decode;
-using feature_model_codec::encode;
 using feature_model_codec::invalidModel;
 
 RecordKind recordKind(sqlite3_int64 value) {
@@ -875,7 +874,9 @@ struct FeatureStore::Impl {
         }
         sqlite3* handle{};
         const int flags = mode == Mode::readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE;
-        const auto opened = sqlite3_open_v2(path.c_str(), &handle, flags, nullptr);
+        // Public operations serialize this connection with mutex. Record replays
+        // open an independent connection owned by their calling thread.
+        const auto opened = sqlite3_open_v2(path.c_str(), &handle, flags | SQLITE_OPEN_NOMUTEX, nullptr);
         database.reset(handle);
         if (!database) throw std::runtime_error("Could not allocate chart feature database");
         if (opened != SQLITE_OK) databaseError(handle, "Open chart feature database");
@@ -1086,6 +1087,7 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
     const Statement insertExtent(db, "INSERT INTO feature_extent VALUES (?1, ?2, ?3, ?4, ?5)");
     const Statement insertText(db, "INSERT INTO feature_text(rowid, type, source_type, name, attributes) "
                                    "VALUES (?1, ?2, ?3, ?4, ?5)");
+    ModelWriter recordPayload;
     const auto indexFeature = [&](const ChartFeature& feature) {
         const auto name = nameOf(feature);
         const auto attributes = attributesJson(feature.attributes);
@@ -1142,7 +1144,9 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
         } else {
             insertRecord.bind(9, record.geometry);
         }
-        insertRecord.bind(10, encode(record));
+        recordPayload.clear();
+        feature_model_codec::writeFeatureModel(recordPayload, record);
+        insertRecord.bind(10, recordPayload.data());
         insertRecord.run();
         for (std::size_t linkOrdinal = 0; linkOrdinal < record.links.size(); ++linkOrdinal) {
             checkStop(stop);
@@ -1576,9 +1580,32 @@ bool FeatureStore::visitVersionSpatialRecords(const DatasetVersionRef& version, 
         classes = " AND (f.type IN (" + parameters + ") OR f.source_type IN (" + parameters + "))";
     }
     const FeatureSearch query{{}, {}, extent};
-    const Statement candidates(db, "SELECT r.ordinal, f.id" + matching(query,
-        " JOIN dataset_record r ON r.feature_id = f.id", false, true) +
-        " AND d.id = ?7" + classes + " ORDER BY r.ordinal");
+    // A detailed relief tile usually touches a small fraction of a cell. SQLite's
+    // generic join plan walks every feature in the version and probes the R-tree
+    // by rowid. Drive the join from spatial hits when that is the smaller scan.
+    std::string from;
+    if (extent.west <= extent.east && *count >= 256) {
+        constexpr auto boxes = R"sql(
+            SELECT id FROM feature_extent WHERE north >= ?1 AND south <= ?2 AND east >= ?3 AND west <= ?4
+            UNION ALL
+            SELECT id FROM feature_extent WHERE north >= ?1 AND south <= ?2 AND east >= 0 AND west <= 0
+                AND east - west > 180 AND (east < ?3 OR west > ?4)
+        )sql";
+        // Every stored box wider than 180 degrees spans Greenwich. Its geometry
+        // may wrap across the date line into the tile even if the box misses it.
+        // The second scan includes only these additional hits.
+        const Statement many(db, std::string(boxes) + " LIMIT 1 OFFSET ?5");
+        bindQuery(many, query);
+        many.bind(5, static_cast<sqlite3_int64>(std::min<std::size_t>(2048, *count / 8)));
+        if (!many.row()) {
+            from = " FROM (" + std::string(boxes) + ") e CROSS JOIN feature f ON f.id = e.id"
+                   " CROSS JOIN dataset_record r ON r.feature_id = f.id WHERE f.dataset_id = ?7";
+        }
+    }
+    if (from.empty()) {
+        from = matching(query, " JOIN dataset_record r ON r.feature_id = f.id", false, true) + " AND d.id = ?7";
+    }
+    const Statement candidates(db, "SELECT r.ordinal, f.id" + from + classes + " ORDER BY r.ordinal");
     const Statement sizes(db, R"sql(
         SELECT length(f.geometry), length(r.payload), (SELECT coalesce(sum(192 + length(l.target_layer) +
             length(l.target_id) + length(l.association) + length(l.role)), 0) FROM dataset_link l

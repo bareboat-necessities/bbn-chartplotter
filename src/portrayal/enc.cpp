@@ -841,6 +841,44 @@ private:
     std::size_t size_{};
 };
 
+struct DepthArea {
+    struct PreparedDeleter {
+        GEOSContextHandle_t context;
+        void operator()(const GEOSPreparedGeometry* prepared) const {
+            GEOSPreparedGeom_destroy_r(context, prepared);
+        }
+    };
+    using Prepared = std::unique_ptr<const GEOSPreparedGeometry, PreparedDeleter>;
+    GeosGeometry shape;
+    double minimum;
+    Prepared prepared;
+
+    DepthArea(GeosGeometry area, double depth)
+        : shape(std::move(area)), minimum(depth), prepared(nullptr, PreparedDeleter{shape.get_deleter().context}) {}
+    bool crosses(const GEOSGeometry* hazard, bool is_point) {
+        const auto context = shape.get_deleter().context;
+        if (!prepared) {
+            prepared.reset(GEOSPrepare_r(context, shape.get()));
+        }
+        if (!prepared) {
+            return is_point ? GEOSCovers_r(context, shape.get(), hazard) == 1
+                            : GEOSRelatePattern_r(context, shape.get(), hazard, "T********") == 1;
+        }
+        if (is_point) {
+            return GEOSPreparedCovers_r(context, prepared.get(), hazard) == 1;
+        }
+        // A non-point hazard must enter the area's interior. Merely touching
+        // the boundary should not make it a hazard in a different depth band.
+        if (GEOSPreparedIntersects_r(context, prepared.get(), hazard) != 1) {
+            return false;
+        }
+        if (GEOSPreparedContainsProperly_r(context, prepared.get(), hazard) == 1) {
+            return true;
+        }
+        return GEOSRelatePattern_r(context, shape.get(), hazard, "T********") == 1;
+    }
+};
+
 class DepthSpool {
 public:
     DepthSpool(const std::filesystem::path& path, GEOSContextHandle_t context, std::stop_token stop)
@@ -900,17 +938,29 @@ public:
         int status{};
         while ((status = sqlite3_step(query)) == SQLITE_ROW) {
             checkPortrayalStop(stop_);
-            auto* read = readShape_.get();
-            check(sqlite3_bind_int64(read, 1, sqlite3_column_int64(query, 0)));
-            if (sqlite3_step(read) != SQLITE_ROW) fail();
-            const auto* wkb = static_cast<const unsigned char*>(sqlite3_column_blob(read, 0));
-            const auto length = sqlite3_column_bytes(read, 0);
-            GeosGeometry area(GEOSGeomFromWKB_buf_r(context_, wkb, length), GeosDeleter{context_});
-            check(sqlite3_reset(read));
-            if (!area) throw std::runtime_error("Cannot decode ENC depth geometry");
-            const auto crosses = point ? GEOSCovers_r(context_, area.get(), hazard)
-                : GEOSRelatePattern_r(context_, area.get(), hazard, "T********");
-            if (crosses == 1) {
+            const auto id = sqlite3_column_int64(query, 0);
+            auto& entry = recentAreas_[static_cast<std::size_t>(id) % recentAreas_.size()];
+            bool crosses = false;
+            if (entry && entry->first == id) {
+                crosses = entry->second.crosses(hazard, point);
+            } else {
+                auto* read = readShape_.get();
+                check(sqlite3_bind_int64(read, 1, id));
+                if (sqlite3_step(read) != SQLITE_ROW) fail();
+                const auto* wkb = static_cast<const unsigned char*>(sqlite3_column_blob(read, 0));
+                const auto length = sqlite3_column_bytes(read, 0);
+                GeosGeometry area(GEOSGeomFromWKB_buf_r(context_, wkb, length), GeosDeleter{context_});
+                check(sqlite3_reset(read));
+                if (!area) throw std::runtime_error("Cannot decode ENC depth geometry");
+                if (length <= 32 * 1024) {
+                    entry.emplace(id, DepthArea(std::move(area), sqlite3_column_double(query, 1)));
+                    crosses = entry->second.crosses(hazard, point);
+                } else {
+                    crosses = (point ? GEOSCovers_r(context_, area.get(), hazard)
+                        : GEOSRelatePattern_r(context_, area.get(), hazard, "T********")) == 1;
+                }
+            }
+            if (crosses) {
                 depth = sqlite3_column_double(query, 1);
                 break;
             }
@@ -961,6 +1011,9 @@ private:
     Statement writeExtent_{nullptr, sqlite3_finalize};
     Statement query_{nullptr, sqlite3_finalize};
     Statement readShape_{nullptr, sqlite3_finalize};
+    // Nearby hazards repeatedly hit the same depth bands. Keep a small,
+    // bounded set of decoded areas and their lazy predicate indexes.
+    std::array<std::optional<std::pair<sqlite3_int64, DepthArea>>, 8> recentAreas_;
 };
 
 class SurroundingDepths {
@@ -973,7 +1026,7 @@ public:
             if (spool_) {
                 if (!indexed_) spool_->add(shape.get(), minimum);
             } else {
-                areas_.push_back({std::move(shape), minimum, Prepared(nullptr, PreparedDeleter{context_})});
+                areas_.emplace_back(std::move(shape), minimum);
             }
         }
     }
@@ -1025,7 +1078,7 @@ public:
             std::ranges::sort(candidates, std::ranges::greater{}, &DepthArea::minimum);
             const bool is_point = GEOSGeomTypeId_r(context_, hazard.shape.get()) == GEOS_POINT;
             for (auto* area : candidates) {
-                if (!crosses(*area, hazard.shape.get(), is_point)) {
+                if (!area->crosses(hazard.shape.get(), is_point)) {
                     continue;
                 }
                 annotate(points[hazard.symbol], area->minimum);
@@ -1043,40 +1096,10 @@ private:
         }
     }
 
-    struct PreparedDeleter {
-        GEOSContextHandle_t context;
-        void operator()(const GEOSPreparedGeometry* prepared) const {
-            GEOSPreparedGeom_destroy_r(context, prepared);
-        }
-    };
-    using Prepared = std::unique_ptr<const GEOSPreparedGeometry, PreparedDeleter>;
-    struct DepthArea { GeosGeometry shape; double minimum; Prepared prepared; };
     struct Hazard { GeosGeometry shape; std::size_t symbol; };
 
     static void collect(void* item, void* user) {
         static_cast<std::vector<DepthArea*>*>(user)->push_back(static_cast<DepthArea*>(item));
-    }
-
-    bool crosses(DepthArea& area, const GEOSGeometry* hazard, bool is_point) const {
-        if (!area.prepared) {
-            area.prepared.reset(GEOSPrepare_r(context_, area.shape.get()));
-        }
-        if (!area.prepared) {
-            return is_point ? GEOSCovers_r(context_, area.shape.get(), hazard) == 1
-                            : GEOSRelatePattern_r(context_, area.shape.get(), hazard, "T********") == 1;
-        }
-        if (is_point) {
-            return GEOSPreparedCovers_r(context_, area.prepared.get(), hazard) == 1;
-        }
-        // A non-point hazard must enter the area's interior. Merely touching
-        // the boundary should not make it a hazard in a different depth band.
-        if (GEOSPreparedIntersects_r(context_, area.prepared.get(), hazard) != 1) {
-            return false;
-        }
-        if (GEOSPreparedContainsProperly_r(context_, area.prepared.get(), hazard) == 1) {
-            return true;
-        }
-        return GEOSRelatePattern_r(context_, area.shape.get(), hazard, "T********") == 1;
     }
 
     GEOSContextHandle_t context_;

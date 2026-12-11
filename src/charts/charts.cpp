@@ -48,6 +48,7 @@
 #include <cstdlib>
 #include <deque>
 #include <fstream>
+#include <future>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -833,9 +834,9 @@ class ChartCompiler {
     };
 
 public:
-    ChartCompiler(const ChartSources& sources, std::stop_token stop,
+    ChartCompiler(WorkerPool& workers, const ChartSources& sources, std::stop_token stop,
                   std::shared_ptr<const VectorPortrayal> portrayal)
-        : portrayal_(sources.portrayal), cacheDirectory_(fs::weakly_canonical(fs::absolute(sources.cacheDirectory))),
+        : workers_(workers), portrayal_(sources.portrayal), cacheDirectory_(fs::weakly_canonical(fs::absolute(sources.cacheDirectory))),
           resources_(sources.resources), inventory_(cacheDirectory_ / "chart-inventory.sqlite"),
           rasterCache_(cacheDirectory_, resources_.get()), vectorPortrayal_(std::move(portrayal)) {
         checkStop(stop);
@@ -954,6 +955,7 @@ public:
     const fs::path& cacheDirectory() const { return cacheDirectory_; }
     const fs::path& featureDatabase() const { return vector_->featureDatabase; }
     const ResourceManager* resources() const { return resources_.get(); }
+    WorkerPool& workers() const { return workers_; }
     InventoryStore& inventory() const { return inventory_; }
     RasterTileCache& rasterCache() const { return rasterCache_; }
 
@@ -1059,6 +1061,7 @@ private:
         return cacheDirectory_ / "meshes" / CHART_CACHE_VERSION / configuration;
     }
 
+    WorkerPool& workers_;
     NativePortrayalOptions portrayal_;
     fs::path cacheDirectory_;
     std::shared_ptr<ResourceManager> resources_;
@@ -1506,6 +1509,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                 throw std::runtime_error("Superseded ENC edition or update for " + origin.string());
             }
         }
+        std::optional<ResourceReservation> writeWorkspace;
         if ((needsIndex || needsPublication) && !generation->featureDatabase().empty()) {
             const auto database = generation->featureDatabase().string();
             const auto ledger = generation->bundle() / "feature-stores" / fingerprint({}, stop, database);
@@ -1516,22 +1520,61 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             syncGenerationArtifact(ledger, compiler.cacheDirectory());
             // SQLite commits the staged index with WAL and synchronous=FULL.
             // Opening and closing the database directly would release process locks.
-            if (needsIndex && !index.write(*dataset, stop)) {
+            if (needsIndex && warmOnly && request.verifyFrames && compiler.workers().size() > 1) {
+                if (compiler.resources()) {
+                    writeWorkspace = compiler.resources()->tryReserve(ResourceKind::preparation, preparationWorkspaceBytes);
+                } else {
+                    writeWorkspace.emplace();
+                }
+            }
+            if (needsIndex && !writeWorkspace && !index.write(*dataset, stop)) {
                 // A concurrent preparation or an adopted legacy version may
                 // already have assigned ordinals. Use that version's order.
                 dataset = index.read(stop);
                 if (!dataset) throw std::runtime_error("Cannot replay the indexed ENC generation for " + origin.string());
             }
-            observe({IngestionState::indexed});
-            ingesting = false;
+            if (!writeWorkspace) {
+                observe({IngestionState::indexed});
+                ingesting = false;
+            }
         }
         if (!cached) {
             observe({PortrayalState::queued, configName});
             observe({PortrayalState::preparing, configName});
             portraying = true;
         }
-        auto result = cached ? std::move(*cached)
-                             : compiler.compileToCache(base, *dataset, workspace->path(), mesh, indexedRecords, stop);
+        Chart result;
+        if (writeWorkspace) {
+            const TemporaryDirectory staging(workspace->path());
+            const auto provisional = staging.path() / "unpublished.mesh";
+            // Each spool replay opens its own cursor. An idle worker can
+            // index this cell alongside portrayal. With a full pool, get()
+            // below runs the deferred write on this worker instead.
+            const auto parallelWrite = std::async(std::launch::deferred, [&] { return index.write(*dataset, stop); }).share();
+            compiler.workers().tryPost(currentJobPriority(), [write = parallelWrite] { write.wait(); });
+            std::exception_ptr portrayalFailure;
+            try {
+                result = compiler.compileToCache(base, *dataset, staging.path(), provisional, indexedRecords, stop);
+            } catch (...) {
+                portrayalFailure = std::current_exception();
+            }
+            const bool wrote = parallelWrite.get();
+            writeWorkspace.reset();
+            observe({IngestionState::indexed});
+            ingesting = false;
+            if (wrote) {
+                if (portrayalFailure) std::rethrow_exception(portrayalFailure);
+                fs::rename(provisional, mesh);
+            } else {
+                // A retained generation supplies the authoritative pick ordinals.
+                dataset = index.read(stop);
+                if (!dataset) throw std::runtime_error("Cannot replay the indexed ENC generation for " + origin.string());
+                result = compiler.compileToCache(base, *dataset, workspace->path(), mesh, true, stop);
+            }
+        } else {
+            result = cached ? std::move(*cached)
+                            : compiler.compileToCache(base, *dataset, workspace->path(), mesh, indexedRecords, stop);
+        }
         if (!cached && !publishing) syncGenerationArtifact(mesh, compiler.cacheDirectory());
         try {
             compiler.inventory().recordPreparedPortrayal(lifecycle, configName,
@@ -2303,7 +2346,7 @@ struct ChartLoader::Impl {
         }
         if (!compiler || (needsVector && !compiler->vectorReady())) {
             pool.submit(priority, [&] {
-                if (!compiler) compiler.emplace(sources, stop, std::move(sharedPortrayal));
+                if (!compiler) compiler.emplace(pool, sources, stop, std::move(sharedPortrayal));
                 if (needsVector) compiler->prepareVector(sources, stop, parallelIndexReads);
                 compiler->updateSafety(sources, stop, needsVector);
             }).get();
@@ -2639,23 +2682,39 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
         attempt([&] { if (!remoteProviderCell(sources, id)) throw std::invalid_argument("Unknown chart cell: " + id);
                       addCell(id); });
     }
-    if (sources.area && sources.enableNoaa && requestedProviders.empty()) {
+    const auto noaaIndex = sources.cacheDirectory / "noaa" / "catalog-v1.txt";
+    const bool useInstalledNoaa = sources.optionalAreaCoverage && sources.area && sources.enableNoaa &&
+                                  !fs::exists(noaaIndex);
+    if (useInstalledNoaa) {
+        // Without an offline catalogue, installed generations still have indexed coverage.
+        const auto inventoryPath = sources.cacheDirectory / "chart-inventory.sqlite";
+        if (fs::is_regular_file(inventoryPath)) {
+            const auto& area = *sources.area;
+            const Bounds view{area.west, area.south, area.east < area.west ? area.east + 360 : area.east, area.north};
+            const InventoryStore inventory(inventoryPath);
+            for (const auto& revision : inventory.candidates("installed", view, ChartProvider::noaa)) {
+                if (revision.status != InventoryStatus::withdrawn && !revision.generationManifest.empty()) {
+                    addCell(revision.identity);
+                }
+            }
+        }
+    }
+    if (sources.area && sources.enableNoaa && requestedProviders.empty() && !useInstalledNoaa) {
         progress(0, 0, "Finding NOAA cells for this area");
         attempt([&] {
-            const auto index = sources.cacheDirectory / "noaa" / "catalog-v1.txt";
             auto matches = withNoaaCatalogueRefresh(sources.cacheDirectory, sources.catalogueRefresh,
                 sources.offline, stop, [&](bool refresh) {
                     refresh |= sources.refresh && sources.catalogueRefresh.manualSince == RefreshTime{};
-                    if (!sources.areaView) {
+                    if (!sources.areaView && !sources.optionalAreaCoverage) {
                         return noaaCellsForArea(*sources.area, sources.cacheDirectory, refresh, sources.offline, stop);
                     }
-                    auto viewport = *sources.areaView;
+                    auto viewport = sources.areaView.value_or(ChartViewport{*sources.area, 6});
                     viewport.area = *sources.area;
                     return noaaCellsForViewport(viewport, sources.cacheDirectory, refresh, sources.offline, stop);
                 }, [&](std::string) {
-                    if (sources.refreshStatus) sources.refreshStatus("NOAA catalogue", readRefreshStatus(index));
+                    if (sources.refreshStatus) sources.refreshStatus("NOAA catalogue", readRefreshStatus(noaaIndex));
                 });
-            if (matches.empty() && !stop.stop_requested()) {
+            if (matches.empty() && !sources.optionalAreaCoverage && !stop.stop_requested()) {
                 throw std::runtime_error("No NOAA ENC cells overlap the requested area");
             }
             for (auto& cell : matches) {
@@ -2694,7 +2753,7 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
                                                            false, sources.offline, stop, 0);
             }
             for (const auto& cell : selection.visible) addCell(cell);
-            if (cells.empty() && !stop.stop_requested()) {
+            if (cells.empty() && !sources.optionalAreaCoverage && !stop.stop_requested()) {
                 throw std::runtime_error("No usable chart cells overlap the requested area");
             }
         });

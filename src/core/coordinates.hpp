@@ -58,6 +58,7 @@ struct TerrainHit {
 struct ReliefProjection {
     static constexpr float landExaggeration = 2.0F;
     static constexpr float depthExaggeration = 12.0F;
+    static constexpr double heightLimitFraction = 0.35;
 
     ReliefProjection(View view, double logicalHeight);
     [[nodiscard]] double height(double surfaceElevationMetres) const;

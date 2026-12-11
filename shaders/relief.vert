@@ -10,6 +10,11 @@ layout(location = 2) flat out uint shoreline;
 layout(location = 3) flat out uint material;
 layout(location = 4) out float classificationElevation;
 
+#ifdef OFFSHORE_NORMALS
+layout(location = 5) out vec2 normalUv;
+layout(location = 6) flat out vec2 normalSettings;
+#endif
+
 layout(push_constant) uniform Transform {
     vec2 origin;
     vec2 right;
@@ -23,6 +28,10 @@ layout(push_constant) uniform Transform {
     float landExaggeration;
     float depthExaggeration;
     float shorelineDepthBias;
+#ifdef OFFSHORE_NORMALS
+    float inverseTileWidth;
+    uint stitchedEdges;
+#endif
 } frame;
 
 void main() {
@@ -44,6 +53,10 @@ void main() {
     float depth = 0.5 + cameraDepth * frame.depthScale;
     // Clip-space depth can reach the near plane after biasing a shoreline.
     gl_Position = vec4(projected * frame.worldToClip, max(0.0, depth - frame.shorelineDepthBias), 1.0);
+#ifdef OFFSHORE_NORMALS
+    normalUv = position.xy * vec2(frame.inverseTileWidth, -frame.inverseTileWidth) + vec2(0.5);
+    normalSettings = vec2(1.0 / heightScale, float(frame.stitchedEdges));
+#endif
     reliefNormal = vec3(normal.xy, normal.z / heightScale);
     elevation = position.z;
     shoreline = frame.shorelineDepthBias > 0.0 ? 1u : 0u;

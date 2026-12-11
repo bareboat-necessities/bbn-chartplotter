@@ -14,6 +14,12 @@
 
 namespace chart::relief_detail {
 
+inline std::string fileIdentity(const struct stat& info) {
+    return std::to_string(info.st_size) + ":" + std::to_string(info.st_mtim.tv_sec) + "." +
+           std::to_string(info.st_mtim.tv_nsec) + ":" + std::to_string(info.st_ctim.tv_sec) + "." +
+           std::to_string(info.st_ctim.tv_nsec);
+}
+
 // These local NetCDF and GeoTIFF inputs may have GDAL metadata, masks,
 // overviews, or georeferencing alongside the main file. Stat the recognized
 // companions even on a cache hit so adding or removing one changes identity.
@@ -55,6 +61,17 @@ inline std::string rasterSidecarIdentity(const std::filesystem::path& path, bool
         }
     }
     return found ? "-sidecars-" + std::to_string(fingerprint.value()) : std::string{};
+}
+
+inline std::string rawTiffIdentity(const struct stat& info) {
+    // Separate these keys from meshes prepared with the older coverage test.
+    return "tiff-v2:" + std::to_string(info.st_dev) + ':' + std::to_string(info.st_ino) + ':' + fileIdentity(info);
+}
+
+inline std::string rawTiffIdentity(const std::filesystem::path& path) {
+    struct stat info{};
+    if (::lstat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) return {};
+    return rawTiffIdentity(info) + rasterSidecarIdentity(path, false);
 }
 
 } // namespace chart::relief_detail

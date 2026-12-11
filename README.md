@@ -368,6 +368,17 @@ chartplotter --prepare-cached-relief --offline
 
 The command processes the tile levels already present in the cache and uses cached ENC data for shorelines and depths where available. It reports progress per tile, accepts `--prepare-jobs COUNT` to limit parallel preparation, and returns an error if any tile could not be prepared. `--prepare-relief --offline` with no chart or view selection runs the same bulk preparation.
 
+For a specific offshore viewport, use `--offline --prepare-relief --view=west,south,east,north` with the elevation tiles already downloaded. An area with no overlapping ENC can use regional relief on its own. To see geometry counts during a cold run, add `--profile`. `triangles_built` counts output faces across mesh builds and `offshore_triangles_saved` counts the regular-grid faces eliminated by offshore simplification.
+
+In chart-free water deeper than 200 m, a fully sampled regional raster in the tile's vertical datum can use larger triangles where the projected surface changes little. The mesh retains the source elevation grid for cursor depths and for seabed lighting. Tile edges retain their original samples so adjoining meshes can stitch. Chart-constrained tiles, shallow water, gaps in the elevation data and mixed sources use the detailed mesh.
+
+To compare two builds on your own downloaded chart packages and elevation tiles, run the offline benchmark. It copies the inputs and their sidecars to a temporary directory. Each build prepares fresh meshes and then verifies them in a second process. The report gives separate cold and warm wall-clock medians, target counts, mesh file counts and bytes. Use `--install-enc` to install 2D generations before timing relief. Choose `--work-dir` on a filesystem with room for two copies of the downloaded inputs plus prepared products.
+
+```sh
+python3 tools/benchmark_preparation.py /path/to/old/chartplotter ./build/chartplotter \
+  --cache-dir ~/.cache/chartplotter --mode both --install-enc --jobs 8 --runs 3
+```
+
 `build/relief-tests --benchmark` measures cold mesh construction and warm cache reopening on two deterministic, synthetic tile pairs at zoom 6 and zoom 10. It writes no repository artifacts and makes no network requests. The normal CTest suite omits this benchmark.
 
 `build/normalized-relief-tests --benchmark` times one cold feature partition and warm cache read for equivalent S-57 and normalized S-101 fixtures. One Debian Trixie amd64 Release run measured 32.5 ms cold and 0.047 ms warm for S-57 and 15.5 ms cold and 0.071 ms warm for S-101. Peak managed temporary memory was 6.54 MiB and process peak RSS was 64 MiB. These fixtures characterize a harbor-scale partition. Raspberry Pi measurements remain outstanding.
