@@ -1,6 +1,6 @@
 {
-  "revision": "d9f189460f6ca90d90f14f646dc6c03e78bd4b17",
-  "plotter_sha256": "be5bb7b2a623e3ef44744ba1bb6aaf570c290f48bd320c9c3daeda22fdd3f5c1",
+  "revision": "46afc35400b0591018f8e3ade7b97564a9884ce6",
+  "plotter_sha256": "edb4dc743634c82f5a1a8f4e92f982cc1c720db715786db3660b5a079e710b8d",
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
   "native_profile": [
     "--palette",
@@ -46,7 +46,7 @@
           "package_sha256": "7a302d4382602b6a1ccfaf8acd6857f0e9438641dede0373c2fa4cb5621560ac"
         }
       ],
-      "retrieved_utc": "2026-12-11T01:57:49.502917+00:00",
+      "retrieved_utc": "2026-12-11T03:12:14.946446+00:00",
       "native": {
         "path": "usace/allegheny-harmar-native.png",
         "sha256": "5cb66b76d170bcddcc3186ba995d6bdeb40d9a2d964c110011f424f592c7e057"
@@ -102,10 +102,10 @@
           "package_sha256": "ecf2246699ddaecb9b0d4e7d0a44df6f437c62e47c0c910d3ce6a190ca537cb7"
         }
       ],
-      "retrieved_utc": "2026-12-11T01:57:56.224240+00:00",
+      "retrieved_utc": "2026-12-11T03:12:21.763972+00:00",
       "native": {
         "path": "usace/monongahela-braddock-native.png",
-        "sha256": "822e5cf9366e23b12e8b3f3e8bea8808058effdceb46f4b170119396059ba12d"
+        "sha256": "a2c7db349d6139aa48b9e6905cca6d4e48e6dbf88fc17343949b9b3793985ff1"
       },
       "reference": {
         "url": "https://ienccloud.us/arcgis/rest/services/IENC/USACE_IENC_Master_Service/MapServer/export?bbox=-8892331.1322047953%2C4921871.2395681227%2C-8888731.1322047953%2C4924271.2395681227&bboxSR=3857&imageSR=3857&size=1200%2C800&format=png32&dpi=96&transparent=false&f=json",
@@ -122,7 +122,7 @@
         "sha256": "6368d92d7f627b747a8beabdf529c7c467a0fb6916e4b40b9e202f2172737608"
       },
       "comparison": "usace/monongahela-braddock-comparison.png",
-      "comparison_sha256": "4f791782b0a0a893c3a80dacbb18f47149596212776e42d6c413f1da04ef9c0c"
+      "comparison_sha256": "1b56e893e5989be05529c1fd67c33d99a8f6e6cf5a7f7a431b1219765c0dea6f"
     },
     {
       "id": "lahn-lahnstein",
@@ -178,10 +178,10 @@
           "package_sha256": "e440112ec47ecc5306c41b4b1e801dc1277758b6718814d622d0bc47b7bc09e7"
         }
       ],
-      "retrieved_utc": "2026-12-11T01:58:14.061427+00:00",
+      "retrieved_utc": "2026-12-11T03:12:43.201355+00:00",
       "native": {
         "path": "elwis/lahn-lahnstein-native.png",
-        "sha256": "09db14d56c24a19d3166344f0fa9f2af5a4a7b1832edd67a425895d14fd81db6"
+        "sha256": "a366067074f6bb9faf91d31f1faba7f90394dbb760809da125d1c8333b7d8b83"
       },
       "reference": {
         "url": "https://via.bund.de/wsv/ienc/wms?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=IENC&STYLES=&CRS=EPSG%3A3857&BBOX=845811.11729871028%2C6497962.1704035848%2C851811.11729871167%2C6501962.1704035848&WIDTH=1200&HEIGHT=800&FORMAT=image%2Fpng&TRANSPARENT=FALSE",
@@ -199,7 +199,7 @@
         "sha256": "41119a992490e856123bd6f13d35026b64b266be717181545cc77b7a962ba85f"
       },
       "comparison": "elwis/lahn-lahnstein-comparison.png",
-      "comparison_sha256": "7263efadc56a55ce5d34ea59c4e4c54f457c56a04fe244d304026474e9a032a5"
+      "comparison_sha256": "db463c5fb882c901bcbd3acc770fbef436b5701b68cf7bc205546f0a8c086d2b"
     },
     {
       "id": "peene-anklam",
@@ -245,10 +245,10 @@
           "package_sha256": "d18bdf9976d348dbe6641f89b592ba40f06d1bbcc6152cda5973a90f692f16f7"
         }
       ],
-      "retrieved_utc": "2026-12-11T01:58:19.758235+00:00",
+      "retrieved_utc": "2026-12-11T03:12:50.396358+00:00",
       "native": {
         "path": "elwis/peene-anklam-native.png",
-        "sha256": "f4a5e2a0a8ac02351e5ccc94e8c16900f06a25e5a5b17cea70895d61e881eafd"
+        "sha256": "7544cb0d33d478411662724dd288b0c43ce0f5cd01c868af1dd1b57f18d927d8"
       },
       "reference": {
         "url": "https://via.bund.de/wsv/ienc/wms?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=IENC&STYLES=&CRS=EPSG%3A3857&BBOX=1518873.2730335691%2C7140320.1884241123%2C1527273.2730335691%2C7145920.1884241123&WIDTH=1200&HEIGHT=800&FORMAT=image%2Fpng&TRANSPARENT=FALSE",
@@ -266,7 +266,7 @@
         "sha256": "78155d5bb01f211b1c0e1dae80bd9dc8a2f1fb7d918688fbf8f742f291c6715b"
       },
       "comparison": "elwis/peene-anklam-comparison.png",
-      "comparison_sha256": "c08903caee4fe53272c393ee19a96020361e6172a6d28f1e2b465bab9a6bf8a2"
+      "comparison_sha256": "aed20476a1e07a3cbd8dc1756c0f885ad6ae763054cef779801d0dd3ed30a710"
     }
   ]
 }
