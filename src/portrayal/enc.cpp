@@ -192,6 +192,7 @@ struct PositionedSymbol {
     double offset_x{};
     double offset_y{};
     float max_scale{};
+    SoundingUnit depth_unit{SoundingUnit::any};
 };
 
 struct PositionedText {
@@ -203,6 +204,7 @@ struct PositionedText {
     int vertical{2};
     bool magenta{};
     float max_scale{};
+    SoundingUnit depth_unit{SoundingUnit::any};
 };
 
 struct PositionedFill {
@@ -298,6 +300,8 @@ struct Style {
     float max_scale{};
     float fill_max_scale{};
 };
+
+using CatalogueCommands = std::array<std::vector<std::string>, soundingUnits.size()>;
 
 Color chart_one_color(std::string_view token, const Chart1Patterns* patterns = nullptr) {
     if (patterns) {
@@ -569,14 +573,19 @@ Chart1Stroke simple_stroke(std::string_view token) {
 }
 
 Style expand_catalogue_commands(const Chart1Patterns& patterns, std::span<const std::string> commands,
-                                Pass pass, bool shallow_pattern, bool contour_label) {
+                                Pass pass, bool shallow_pattern, bool contour_label,
+                                SoundingUnit depth_unit = SoundingUnit::any) {
     Style result{.pass = pass};
     Chart1Stroke pen;
     PositionedSymbol placement;
     PositionedText text;
     for (std::string_view command : commands) {
-        if (command.starts_with("TextInstruction:")) {
-            text.label = command.substr(16);
+        constexpr std::string_view label_prefix = "TextInstruction:";
+        constexpr std::string_view depth_prefix = "DepthTextInstruction:";
+        const bool depth_text = command.starts_with(depth_prefix);
+        if (depth_text || command.starts_with(label_prefix)) {
+            text.label = command.substr(depth_text ? depth_prefix.size() : label_prefix.size());
+            text.depth_unit = depth_text ? depth_unit : SoundingUnit::any;
             result.catalogue_text.push_back(text);
             continue;
         }
@@ -632,6 +641,7 @@ Style expand_catalogue_commands(const Chart1Patterns& patterns, std::span<const 
             } else if (verb == "PointInstruction") {
                 placement.glyph = take_token(argument, ',');
                 if (contour_label || !placement.glyph.starts_with("SAFCON")) {
+                    placement.depth_unit = isDepthPortrayalSymbol(placement.glyph) ? depth_unit : SoundingUnit::any;
                     result.catalogue_symbols.push_back(placement);
                 }
             }
@@ -1157,7 +1167,7 @@ public:
             style.fill = patterns_->palette.from_day(style.fill);
             style.edge = patterns_->palette.from_day(style.edge);
         }
-        std::vector<std::string> commands;
+        CatalogueCommands commands;
         ApproximateBoundary approximate;
         const bool safety_line = acronym == "DEPCNT" && number(feature, "VALDCO") == safety_contour_;
         // S-57 Group 1 provides continuous land/water coverage and the
@@ -1205,6 +1215,7 @@ public:
         const auto berth_name = acronym == "ACHBRT" ? "Nr " + name : std::string{};
         bool has_catalogue_style = false;
         std::erase_if(style.catalogue_text, [&](const PositionedText& text) {
+            if (text.depth_unit != SoundingUnit::any) return false;
             const auto label = encoded_feature_name(text.label);
             if (label != name && (berth_name.empty() || label != berth_name)) return false;
             if (!has_catalogue_style) {
@@ -1436,12 +1447,33 @@ private:
         return result;
     }
 
-    void resolve_catalogue_style(const EncPoint& feature, int primitive, std::vector<std::string>& commands,
+    void resolve_catalogue_style(const EncPoint& feature, int primitive, CatalogueCommands& commands,
                                  Style& style, bool safety_line = false) {
         try {
-            commands = patterns_->geometry_portrayal->commands(feature, primitive);
-            auto resolved = expand_catalogue_commands(*patterns_, commands, style.pass,
-                settings_.shallow_pattern, settings_.show_contour_labels || safety_line);
+            const auto expand = [&](std::size_t index, SoundingUnit unit) {
+                return expand_catalogue_commands(*patterns_, commands[index], style.pass,
+                    settings_.shallow_pattern, settings_.show_contour_labels || safety_line, unit);
+            };
+            bool uses_depth = false;
+            const auto primary = patterns_->runtimeDepthUnits ? std::optional{SoundingUnit::metres} : std::nullopt;
+            auto& rules = *patterns_->geometry_portrayal;
+            commands.front() = rules.commands(feature, primitive, primary, &uses_depth);
+            auto resolved = expand(0, primary.value_or(SoundingUnit::any));
+            const auto depth_mark = [](const auto& mark) { return mark.depth_unit == SoundingUnit::metres; };
+            if (uses_depth && (std::ranges::any_of(resolved.catalogue_symbols, depth_mark) ||
+                               std::ranges::any_of(resolved.catalogue_text, depth_mark))) {
+                for (std::size_t i = 1; i < soundingUnits.size(); ++i) {
+                    const auto unit = soundingUnits[i];
+                    commands[i] = rules.commands(feature, primitive, unit);
+                    const auto alternate = expand(i, unit);
+                    for (const auto& mark : alternate.catalogue_symbols) {
+                        if (mark.depth_unit == unit) resolved.catalogue_symbols.push_back(mark);
+                    }
+                    for (const auto& text : alternate.catalogue_text) {
+                        if (text.depth_unit == unit) resolved.catalogue_text.push_back(text);
+                    }
+                }
+            }
             if (resolved.fill || !resolved.catalogue_strokes.empty() || !resolved.catalogue_fills.empty() ||
                 !resolved.catalogue_symbols.empty() || !resolved.catalogue_text.empty()) {
                 ++catalogue_geometries_;
@@ -1484,7 +1516,7 @@ private:
             // Apply the catalogue with the data-derived surrounding-depth attribute.
             // Keeping an old representative point remains the fallback if the rule
             // returns neither a symbol nor a numerical label for this geometry.
-            std::vector<std::string> commands;
+            CatalogueCommands commands;
             ApproximateBoundary approximate;
             if (patterns_->geometry_portrayal) {
                 resolve_catalogue_style(scene_.points[hazard.first_point], hazard.primitive, commands, style);
@@ -1714,12 +1746,16 @@ private:
 
     void add_chart_instruction(XY position, const OGRFeature& feature, std::string instruction,
                                bool catalogue_text = false, float max_scale = 0,
-                               std::string_view place_name = {}, std::string_view place_class = {}) {
+                               std::string_view place_name = {}, std::string_view place_class = {},
+                               SoundingUnit depth_unit = SoundingUnit::any) {
         EncPoint point{static_cast<float>(position.x), static_cast<float>(position.y), "NEWOBJ", {}};
         point.source_record = source_record_;
         point.attributes.emplace_back("SYMINS", std::move(instruction));
         if (catalogue_text) {
             point.attributes.emplace_back("S101_TEXT", "1");
+        }
+        if (depth_unit != SoundingUnit::any) {
+            point.attributes.emplace_back("S101_DEPTH_UNIT", std::to_string(static_cast<unsigned>(depth_unit)));
         }
         if (!place_name.empty()) point.attributes.emplace_back("ENC_PLACE_NAME", place_name);
         if (!place_class.empty()) point.attributes.emplace_back("ENC_PLACE_CLASS", place_class);
@@ -1737,23 +1773,26 @@ private:
             const auto offset_y = mark.offset_y * metres_per_mm_;
             const auto angle = std::fmod(std::fmod(mark.rotation, 360.0) + 360.0, 360.0);
             add_chart_instruction({center.x + offset_x, center.y + offset_y}, feature,
-                "SY(" + std::string(mark.glyph) + ',' + std::to_string(angle) + ')', false, mark.max_scale);
+                "SY(" + std::string(mark.glyph) + ',' + std::to_string(angle) + ')', false, mark.max_scale,
+                {}, {}, mark.depth_unit);
         }
         std::string text_block;
         float text_scale{};
+        SoundingUnit text_unit{SoundingUnit::any};
         for (const auto& text : style.catalogue_text) {
             const auto instruction = catalogue_text_instruction(text);
             if (instruction.empty()) continue;
-            if (!text_block.empty() && text.max_scale != text_scale) {
-                add_chart_instruction(center, feature, std::move(text_block), true, text_scale, {}, acronym);
+            if (!text_block.empty() && (text.max_scale != text_scale || text.depth_unit != text_unit)) {
+                add_chart_instruction(center, feature, std::move(text_block), true, text_scale, {}, acronym, text_unit);
                 text_block.clear();
             }
             if (!text_block.empty()) text_block += ';';
             text_block += instruction;
             text_scale = text.max_scale;
+            text_unit = text.depth_unit;
         }
         if (!text_block.empty()) {
-            add_chart_instruction(center, feature, std::move(text_block), true, text_scale, {}, acronym);
+            add_chart_instruction(center, feature, std::move(text_block), true, text_scale, {}, acronym, text_unit);
         }
     }
 

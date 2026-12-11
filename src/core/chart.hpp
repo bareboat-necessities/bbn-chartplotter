@@ -148,7 +148,7 @@ struct Tile {
     // share an anchor and leave the ordinary chart's vertex order intact.
     std::vector<ReliefRange> reliefRanges{};
     ChartLayer layer{ChartLayer::areas};
-    SoundingUnit soundingUnit{SoundingUnit::metres};
+    SoundingUnit soundingUnit{SoundingUnit::any};
     std::vector<LayoutRange> layoutRanges{};
     std::vector<FeatureRange> featureRanges{};
 

@@ -96,7 +96,7 @@ public:
                   float maxScale, bool reliefArea = false, std::uint32_t sourceRecord = 0) {
         checkStop(stop_);
         const Point anchor = world(vertices[0].x, vertices[0].y);
-        auto& batch = tile(anchor, order, cutoff(maxScale), layer, SoundingUnit::metres, vertices.size());
+        auto& batch = tile(anchor, order, cutoff(maxScale), layer, SoundingUnit::any, vertices.size());
         const auto first = static_cast<std::uint32_t>(batch.vertices.size());
         for (auto vertex : vertices) {
             const auto position = world(vertex.x, vertex.y);
@@ -144,7 +144,11 @@ public:
         checkStop(stop_);
         const auto position = world(symbol.x, symbol.y);
         const bool clipped = symbol.clip_triangle != SymbolClipTriangle{};
-        auto& batch = tile(position, std::numeric_limits<std::uint32_t>::max(), cutoff(symbol.max_scale),
+        // Hazard backplates are shared by all units. Paint depth glyphs above
+        // them even when they occupy a different tile from the backplate.
+        constexpr auto lastOrder = std::numeric_limits<std::uint32_t>::max();
+        const bool depthAnnotation = symbol.layer == ChartLayer::symbols && symbol.soundingUnit != SoundingUnit::any;
+        auto& batch = tile(position, depthAnnotation ? lastOrder : lastOrder - 1, cutoff(symbol.max_scale),
                            symbol.layer, symbol.soundingUnit, clipped ? 3 : 6);
         const auto first = static_cast<std::uint32_t>(batch.vertices.size());
         const auto localX = static_cast<float>(position.x - batch.origin.x);
@@ -563,6 +567,7 @@ Chart CatalogueCompiler::compile(const std::filesystem::path& base, const Portra
     auto patterns = read_chart1_patterns(impl_->engine, settings);
     patterns.palette = impl_->engine.colors;
     patterns.symbol_atlas = &impl_->engine;
+    patterns.runtimeDepthUnits = true;
     EncCellLayout layout;
     // The native renderer reads no per-feature information records.
     auto scene = read_enc(base, &layout, &patterns, settings, false, ingested, stop);
@@ -617,6 +622,7 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
     auto patterns = read_chart1_patterns(impl_->engine, settings);
     patterns.palette = impl_->engine.colors;
     patterns.symbol_atlas = &impl_->engine;
+    patterns.runtimeDepthUnits = true;
     Chart result;
     result.name = base.stem().string();
     result.atlas = atlas();

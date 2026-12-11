@@ -797,7 +797,7 @@ private:
     }
 
     Tile& tileFor(Pass pass, float cutoff, Point center, ChartLayer layer,
-                  SoundingUnit unit = SoundingUnit::metres) {
+                  SoundingUnit unit = SoundingUnit::any) {
         const int x = static_cast<int>(std::floor(center.x / tileSize_));
         const int y = static_cast<int>(std::floor(center.y / tileSize_));
         const TileKey key{pass, cutoff, x, y, layer, unit};
@@ -1211,10 +1211,11 @@ private:
         unsigned tenth{};
     };
 
-    static std::optional<DepthDigits> depthDigits(double depth) {
-        if (!std::isfinite(depth) || std::abs(depth) > 40'000) {
+    static std::optional<DepthDigits> depthDigits(double metres, SoundingUnit unit) {
+        if (!std::isfinite(metres) || std::abs(metres) > 40'000) {
             return std::nullopt;
         }
+        const auto depth = displaySoundingDepth(metres, unit);
         const int precision = depth < 31 ? 10 : 1;
         // Truncate toward the shoaler value. nextafter protects exact
         // decimal values from binary representation error.
@@ -1241,11 +1242,6 @@ private:
         return width;
     }
 
-    static int depthTextWidth(std::optional<double> depth) {
-        const auto digits = depth ? depthDigits(*depth) : std::nullopt;
-        return digits ? depthDigitsWidth(*digits) : depthFont().unknown.advance;
-    }
-
     static void drawDepthGlyph(Tile& tile, Point point, Point offset, const DepthGlyph& glyph, Color color) {
         for (const auto& box : glyph.ink) {
             const auto alpha = ((color >> 24) * box.alpha + 127) / 255;
@@ -1255,7 +1251,7 @@ private:
     }
 
     static double depthText(Tile& tile, Point point, double depth, double baseline, Color color) {
-        const auto digits = depthDigits(depth);
+        const auto digits = depthDigits(depth, tile.soundingUnit);
         if (!digits) {
             return 0;
         }
@@ -1277,13 +1273,21 @@ private:
         return width;
     }
 
+    double drawDepthLabel(Pass pass, float cutoff, Point point, double depth, double baseline) {
+        double width = 0;
+        for (const auto unit : soundingUnits) {
+            auto& tile = tileFor(pass, cutoff, point, ChartLayer::symbols, unit);
+            width = std::max(width, depthText(tile, point, depth, baseline, ink));
+        }
+        return width;
+    }
+
     void drawSounding(Tile& tile, const Sounding& sounding) const {
         constexpr double baseline = -4.5;
         const auto color = sounding.depth && *sounding.depth > safetyDepth_ ? shore : ink;
         double width{};
         if (sounding.depth) {
-            width = depthText(tile, sounding.point, displaySoundingDepth(*sounding.depth, tile.soundingUnit),
-                              baseline, color);
+            width = depthText(tile, sounding.point, *sounding.depth, baseline, color);
         } else {
             const auto& glyph = depthFont().unknown;
             width = glyph.advance;
@@ -1307,10 +1311,15 @@ private:
     }
 
     static Bounds soundingTextOffsets(const Sounding& sounding) {
-        int width = depthTextWidth(sounding.depth);
+        int width = 0;
         if (sounding.depth) {
-            width = std::max({width, depthTextWidth(displaySoundingDepth(*sounding.depth, SoundingUnit::feet)),
-                              depthTextWidth(displaySoundingDepth(*sounding.depth, SoundingUnit::fathoms))});
+            for (const auto unit : soundingUnits) {
+                if (const auto digits = depthDigits(*sounding.depth, unit)) {
+                    width = std::max(width, depthDigitsWidth(*digits));
+                }
+            }
+        } else {
+            width = depthFont().unknown.advance;
         }
         const double halfWidth = width * 0.5 +
             (sounding.uncertain ? 3.5 : sounding.swept ? 2.0 : 0.75);
@@ -1422,7 +1431,7 @@ private:
             checkStop(stop_);
             selectFeature(sounding.sourceRecord, sounding.depth ? static_cast<float>(*sounding.depth)
                                                                  : std::numeric_limits<float>::quiet_NaN());
-            for (const auto unit : {SoundingUnit::metres, SoundingUnit::feet, SoundingUnit::fathoms}) {
+            for (const auto unit : soundingUnits) {
                 auto& tile = tileFor(Pass::soundings, sounding.visibleCutoff, sounding.point,
                                      ChartLayer::soundings, unit);
                 drawSounding(tile, sounding);
@@ -1912,8 +1921,7 @@ private:
         if (hazardous) {
             if (const auto depth = hazardDepth(feature)) {
                 const auto cutoff = limit(feature, 1.5);
-                auto& label = tileFor(Pass::hazardSymbols, cutoff, point, ChartLayer::symbols);
-                const auto width = depthText(label, point, *depth, -15, ink);
+                const auto width = drawDepthLabel(Pass::hazardSymbols, cutoff, point, *depth, -15);
                 if (width > 0) {
                     const double extent = width * 0.5 + 1.5;
                     store_.addObstacle({point, {-extent, -19, extent, -3}, cutoff});
@@ -1938,8 +1946,7 @@ private:
         const auto b = project(line.getX(middle + 4), line.getY(middle + 4));
         const auto point = project(line.getX(middle), line.getY(middle));
         if (point && a && b && std::hypot(a->x - b->x, a->y - b->y) > 17 * nativePixel_) {
-            auto& tile = tileFor(Pass::labels, limit(feature, 1.8), *point, ChartLayer::symbols);
-            depthText(tile, *point, *contour, 3, ink);
+            drawDepthLabel(Pass::labels, limit(feature, 1.8), *point, *contour, 3);
         }
     }
 

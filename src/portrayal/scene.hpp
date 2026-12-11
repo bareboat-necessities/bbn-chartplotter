@@ -139,7 +139,7 @@ struct SymbolInstance {
     float world_units_per_pixel{};
     SymbolClipTriangle clip_triangle{};
     ChartLayer layer{ChartLayer::symbols};
-    SoundingUnit soundingUnit{SoundingUnit::metres};
+    SoundingUnit soundingUnit{SoundingUnit::any};
     std::uint32_t layout_group{};
     float layout_rank{};
     LayoutKind layout_kind{};

@@ -52,6 +52,7 @@ struct Chart1Patterns {
     std::unordered_map<std::string, std::vector<Chart1Stroke>> lines;
     std::unordered_map<std::string, Chart1Fill> fills;
     std::shared_ptr<S101GeometryPortrayal> geometry_portrayal;
+    bool runtimeDepthUnits{};
 };
 
 Chart1Patterns read_chart1_patterns(const std::filesystem::path& catalogue, const PortrayalSettings& settings);
