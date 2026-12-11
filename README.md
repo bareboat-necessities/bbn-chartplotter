@@ -2,6 +2,25 @@
 
 BBN Chartplotter is a C++20 Vulkan chartplotter for vector ENCs and BSB/KAP raster charts. It downloads and prepares selected charts for offline use and lets you pan, zoom, rotate, and tilt the chart. It targets Debian 13 Trixie on PCs and 64-bit Raspberry Pi 4 and 5 desktops.
 
+## Running
+
+The following commands download and prepare NY charts (100nm radius):
+
+```bash
+chartplotter --download-radius -74.0060,40.7128,100
+chartplotter --offline --prepare-jobs 8 --prepare-cached \
+  --safety-depth 10 --safety-contour 10 --shallow-contour 2 --deep-contour 30 --depth-shades 4
+chartplotter --offline --prepare-jobs 8 --prepare-relief \
+  --safety-depth 10 --safety-contour 10 --shallow-contour 2 --deep-contour 30 --depth-shades 4
+```
+
+Then running the chartplotter is done:
+
+```bash
+chartplotter --offline --safety-depth 10 --safety-contour 10 \
+  --shallow-contour 2 --deep-contour 30 --depth-shades 4
+```
+
 ## Additional official Inland ENCs
 
 NOAA marine ENC is enabled by default. Zoom into a supported German waterway
