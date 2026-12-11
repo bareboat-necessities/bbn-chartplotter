@@ -64,6 +64,7 @@ enum class Counter : std::uint8_t {
     vdatumRequestsAvoided, // Another worker published an in-flight node.
     trianglesBuilt,   // Faces emitted by relief mesh builds, excluding cache hits.
     offshoreTrianglesSaved, // Dense grid faces avoided by simplification.
+    coverageWarps,    // Warps that substituted a certified constant band.
     count
 };
 

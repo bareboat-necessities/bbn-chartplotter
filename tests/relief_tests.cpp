@@ -13,6 +13,7 @@
 #include "relief/raster_sidecars.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "scheduler/resource_manager.hpp"
+#include "terrain/elevation_raster.hpp"
 
 #include <gdal_priv.h>
 #include <ogr_spatialref.h>
@@ -313,20 +314,23 @@ void testUnavailableRasterCoverage(const std::filesystem::path& cache) {
     const auto water = encodePolygon(polygon(std::array{chart::Point{-250, -250}, chart::Point{250, -250},
                                                         chart::Point{250, 250}, chart::Point{-250, 250}}));
     const std::array masks{chart::ReliefSurfaceMask{{}, water}};
+    const auto coverageWarps = [] {
+        return chart::relief_profile::snapshot().counters[
+            static_cast<std::size_t>(chart::relief_profile::Counter::coverageWarps)];
+    };
     for (const auto positive : {false, true}) {
         writeElevationFixture(path, sourceBounds, [positive](double, double) { return positive ? 8.0F : -8.0F; });
         auto source = raster(path, chart::ReliefRasterKind::regional, false, chart::VerticalDatum::egm2008());
-        struct stat info{};
-        if (::stat(path.c_str(), &info) != 0) throw std::runtime_error("Missing elevation fixture");
-        source.identity = chart::relief_detail::fileIdentity(info) +
-                          chart::relief_detail::rasterSidecarIdentity(path, false);
+        source.identity = chart::relief_detail::rawTiffIdentity(path);
+        if (source.identity.empty()) throw std::runtime_error("Missing elevation fixture");
         const auto prepare = [&](const chart::ReliefFrame& frame) {
             return chart::prepareReliefMesh(tile, frame, std::span(&source, 1), 40, {}, {}, {}, masks);
         };
         const auto original = prepare(chartFrame());
         source.coverage = positive ? chart::ReliefRasterCoverage::positive : chart::ReliefRasterCoverage::nonPositive;
+        const auto before = coverageWarps();
         const auto candidate = prepare(chartFrame());
-        if (original.indices != candidate.indices || original.provenance != candidate.provenance ||
+        if (coverageWarps() != before + 1 || original.indices != candidate.indices || original.provenance != candidate.provenance ||
             candidate.provenance.front().omitted == 0 || surfaceAt(candidate, {-100, 0}).has_value() != positive ||
             !surfaceAt(candidate, {100, 0}).has_value()) {
             throw std::runtime_error("Unavailable DEM coverage changed the extent, sign, or omitted sample count");
@@ -340,24 +344,61 @@ void testUnavailableRasterCoverage(const std::filesystem::path& cache) {
         source.coverage = chart::ReliefRasterCoverage::unchecked;
         const auto reference = prepare(chartFrame(&model));
         const auto equalHeight = [](float a, float b) { return a == b || (std::isnan(a) && std::isnan(b)); };
-        if (!std::ranges::equal(partial.physical, reference.physical, equalHeight) ||
+        if (coverageWarps() != before + 1 || !std::ranges::equal(partial.physical, reference.physical, equalHeight) ||
             partial.indices != reference.indices ||
             partial.provenance.front().used == 0 || partial.provenance.front().omitted == 0) {
             throw std::runtime_error("A partially transformable DEM lost its measured heights");
         }
 
         // A changed file may now have holes despite the old dense certificate.
-        // Keep the old identity and check that it no longer enables substitution.
-        writeElevationFixture(path, sourceBounds, [positive](double x, double) {
+        const auto replacement = cache / "replacement.tif";
+        writeElevationFixture(replacement, sourceBounds, [positive](double x, double) {
             return x < -120 ? noElevation : positive ? 8.0F : -8.0F;
         });
-        const auto replaced = prepare(chartFrame());
+        std::filesystem::rename(replacement, path);
+        // The old build must fail. A fresh probe can use the replacement's real mask.
         source.coverage = positive ? chart::ReliefRasterCoverage::positive : chart::ReliefRasterCoverage::nonPositive;
-        const auto stale = prepare(chartFrame());
-        if (replaced.provenance != stale.provenance || replaced.indices != stale.indices ||
-            stale.provenance.front().omitted >= original.provenance.front().omitted) {
+        bool rejected = false;
+        try {
+            static_cast<void>(prepare(chartFrame()));
+        } catch (const harbor::ElevationRasterChanged&) {
+            rejected = true;
+        }
+        source.coverage = chart::ReliefRasterCoverage::unchecked;
+        source.identity = chart::relief_detail::rawTiffIdentity(path);
+        const auto replaced = prepare(chartFrame());
+        if (!rejected || coverageWarps() != before + 1 ||
+            replaced.provenance.front().omitted >= original.provenance.front().omitted) {
             throw std::runtime_error("A stale dense certificate filled a changed DEM's missing data");
         }
+    }
+}
+
+void testNearNoDataCoverage(const std::filesystem::path& cache) {
+    const chart::ReliefTile tile{fixtureZoom, 309, 378};
+    const auto bounds = chart::reliefTileBounds(tile);
+    const auto path = reliefPath(cache, tile);
+    std::filesystem::create_directories(path.parent_path());
+    constexpr float noData = -9999.0F;
+    const float nearNoData = std::nextafter(noData, 0.0F);
+    writeElevationFixture(path, bounds, [&](double x, double) {
+        return x < bounds.center().x ? nearNoData : -250.0F;
+    });
+    {
+        const std::unique_ptr<GDALDataset, decltype(&GDALClose)> raster(
+            static_cast<GDALDataset*>(GDALOpen(path.c_str(), GA_Update)), &GDALClose);
+        if (!raster || raster->GetRasterBand(1)->SetNoDataValue(noData) != CE_None ||
+            raster->SetMetadataItem("summary", "ETOPO 2022 test fixture") != CE_None ||
+            raster->SetMetadataItem("description", "Topography; EGM2008 height") != CE_None) {
+            throw std::runtime_error("Could not set Float32 NoData and datum on the fixture");
+        }
+    }
+    chart::WorkerPool pool(1);
+    const auto prepared = chart::prepareCachedRelief(pool, cache, {}, {}, {});
+    std::ifstream input(cache / "relief-mesh-v7" / "raw-grid-v3-etopo-10-309-378.tif.memo");
+    const std::string memo(std::istreambuf_iterator<char>(input), {});
+    if (prepared.ready != 1 || !memo.ends_with("\nEGM2008")) {
+        throw std::runtime_error("A GeoTIFF with near-NoData pixels was certified as dense");
     }
 }
 
@@ -1615,6 +1656,7 @@ int main(int argc, char** argv) {
         } else {
             testRawReliefDownload(cache / "raw-download");
             testRawGridMemo(cache / "raw-grid-memo");
+            testNearNoDataCoverage(cache / "near-nodata");
             testMesh(cache);
             testOpenOceanMesh(cache);
             testUnavailableRasterCoverage(cache);

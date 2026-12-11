@@ -63,4 +63,15 @@ inline std::string rasterSidecarIdentity(const std::filesystem::path& path, bool
     return found ? "-sidecars-" + std::to_string(fingerprint.value()) : std::string{};
 }
 
+inline std::string rawTiffIdentity(const struct stat& info) {
+    // Separate these keys from meshes prepared with the older coverage test.
+    return "tiff-v2:" + std::to_string(info.st_dev) + ':' + std::to_string(info.st_ino) + ':' + fileIdentity(info);
+}
+
+inline std::string rawTiffIdentity(const std::filesystem::path& path) {
+    struct stat info{};
+    if (::lstat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) return {};
+    return rawTiffIdentity(info) + rasterSidecarIdentity(path, false);
+}
+
 } // namespace chart::relief_detail

@@ -510,13 +510,9 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
                                source.coverage == ReliefRasterCoverage::nonPositive;
         if (!encoded && source.coverage != ReliefRasterCoverage::unchecked && (landOnly || knownSign) &&
             normalizer.unavailable(source.datum)) {
-            struct stat info {};
-            if (::lstat(path.c_str(), &info) == 0 &&
-                source.identity == relief_detail::fileIdentity(info) + relief_detail::rasterSidecarIdentity(path, false)) {
-                coverageValue = source.coverage == ReliefRasterCoverage::positive ? 1.0F : 0.0F;
-            }
+            coverageValue = source.coverage == ReliefRasterCoverage::positive ? 1.0F : 0.0F;
         }
-        const std::array input{harbor::ElevationRaster{path, 0.0, coverageValue}};
+        const std::array input{harbor::ElevationRaster{path, 0.0, coverageValue, source.identity}};
         auto elevations = harbor::sampleElevationRasters(input, webMercator, tile.west - halo * step,
             -(tile.north + halo * step), step, width, width, stop);
         if (stop.stop_requested()) return {};

@@ -315,6 +315,43 @@ void testOffshoreLighting(chart::Renderer& renderer) {
     renderer.setRelief({});
 }
 
+void testResidentOffshorePipeline() {
+    using namespace chart;
+    constexpr std::size_t pixels = width * height;
+    const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
+        SDL_CreateWindow("Offshore multisampling test", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+                         width, height, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE), SDL_DestroyWindow);
+    if (!window) throw std::runtime_error(SDL_GetError());
+    const auto resources = std::make_shared<ResourceManager>();
+    Renderer renderer(window.get(), {.samples = 4, .resources = resources});
+    auto mesh = surface({-3000, -3000, 3000, 3000}, -3500);
+    mesh->offshoreGrid.width = 5;
+    mesh->offshoreGrid.elevations.assign(25, -3500);
+    renderer.setRelief({mesh});
+    const View view{{0, 0}, 8, 0, 70};
+    for (int frame = 0; frame < 3; ++frame) snapshot(renderer, view);
+    const auto before = resources->snapshot();
+    constexpr auto attachments = static_cast<std::size_t>(ResourceKind::gpuOther);
+    // Some devices cannot create multisampled relief in the first place.
+    if (before.bytes[attachments] < pixels * 16) return;
+    // Growing the drawable under pressure leaves the old attachment budget
+    // available. That admits single-sample depth and readback at the new size.
+    auto pressure = resources->tryReserve(ResourceKind::gpuOther,
+        before.budget.gpuBytes - before.gpuBytes - (128U << 10));
+    expect(pressure.has_value(), "Could not set up multisample attachment pressure");
+    const auto uploads = renderer.geometryActivity().reliefUploads;
+    SDL_SetWindowSize(window.get(), 1120, 700);
+    SDL_PumpEvents();
+    renderer.resize();
+    const auto result = snapshot(renderer, view);
+    const auto singleSampleAttachments = resources->snapshot().bytes[attachments] - pressure->bytes();
+    expect(result.width > width && result.height > height &&
+               singleSampleAttachments > 0 && singleSampleAttachments < before.bytes[attachments] &&
+               renderer.geometryActivity().reliefUploads == uploads &&
+               pixel(result, result.width / 2, result.height * 3 / 4) != pixel(result, 0, 0),
+           "Resident offshore terrain must still draw after the single-sample fallback");
+}
+
 void testChartedMaterials(chart::Renderer& renderer) {
     renderer.setRelief({surface({-220, -80, -100, 80}, 0, chart::ReliefMaterial::land),
                         surface({-50, -80, 50, 80}, 0),
@@ -1149,6 +1186,7 @@ int main(int argc, char** argv) {
         testExaggeration(renderer);
         testChartedMaterials(renderer);
         testOffshoreLighting(renderer);
+        testResidentOffshorePipeline();
         testInferredCoastlineAfterNormalization(renderer);
         testSteepShoreline(renderer);
         testPaletteSwitch(renderer);

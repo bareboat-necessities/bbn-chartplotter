@@ -14,6 +14,7 @@
 #include "relief/relief_profile.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "scheduler/resource_manager.hpp"
+#include "terrain/elevation_raster.hpp"
 #include "util/cache_file.hpp"
 #include "util/gdal_registration.hpp"
 
@@ -501,7 +502,7 @@ struct GridMetadata {
 };
 
 std::optional<GridMetadata> readableRawGrid(const fs::path& path, Source source, bool netcdf,
-                                         std::uint64_t bytes, std::stop_token stop) {
+                                         std::uint64_t bytes, bool hasSidecars, std::stop_token stop) {
     std::ifstream input(path, std::ios::binary);
     std::array<char, 4> signature{};
     if (!input.read(signature.data(), signature.size())) return {};
@@ -542,7 +543,7 @@ std::optional<GridMetadata> readableRawGrid(const fs::path& path, Source source,
     auto* firstBand = raster->GetRasterBand(1);
     // A pure elevation band with no missing samples can be warped as a
     // constant coverage band when none of its heights can enter the mesh.
-    bool dense = !netcdf && bandCount == 1 && reference && !reference->IsCompound() &&
+    bool dense = !netcdf && !hasSidecars && bandCount == 1 && reference && !reference->IsCompound() &&
         raster->GetGCPCount() == 0 && !raster->GetMetadata("RPC") && !raster->GetMetadata("GEOLOCATION") &&
         firstBand->GetRasterDataType() == GDT_Float32 && firstBand->GetOverviewCount() == 0 &&
         (firstBand->GetMaskFlags() == GMF_ALL_VALID || firstBand->GetMaskFlags() == GMF_NODATA) &&
@@ -554,6 +555,7 @@ std::optional<GridMetadata> readableRawGrid(const fs::path& path, Source source,
         if (type == GDT_Unknown || GDALDataTypeIsComplex(type)) return {};
         int hasNoData = 0;
         const auto noData = band->GetNoDataValue(&hasNoData);
+        const bool finiteFloatNoData = hasNoData && std::abs(noData) <= std::numeric_limits<float>::max();
         for (int y = 0; y < height; y += rowsPerRead) {
             if (stop.stop_requested()) return {};
             const int rows = std::min(rowsPerRead, height - y);
@@ -561,7 +563,9 @@ std::optional<GridMetadata> readableRawGrid(const fs::path& path, Source source,
                                GDT_Float64, 0, 0, nullptr) != CE_None) return {};
             if (dense) {
                 for (double value : std::span(samples).first(width * rows)) {
-                    if (!(std::abs(value) <= 12'000) || (hasNoData && value == noData)) {
+                    // The Float32 GDAL warp masks values within its NoData tolerance.
+                    if (!(std::abs(value) <= 12'000) ||
+                        (finiteFloatNoData && ARE_REAL_EQUAL(static_cast<float>(value), static_cast<float>(noData)))) {
                         dense = false;
                         break;
                     }
@@ -589,6 +593,7 @@ std::optional<GridMetadata> readableRawGrid(const fs::path& path, Source source,
         }
     }
     auto coverage = ReliefRasterCoverage::unchecked;
+    if (dense) dense = CPLStringList(raster->GetFileList()).Count() == 1;
     if (dense) coverage = positive ? ReliefRasterCoverage::positive :
         nonPositive ? ReliefRasterCoverage::nonPositive : ReliefRasterCoverage::dense;
     return GridMetadata{etopo && egm2008 ? GridDatum::egm2008 : GridDatum::unknown, coverage};
@@ -620,7 +625,7 @@ public:
             return inspectResult(info, sidecars, found->metadata);
         }
         const auto stored = useMemos_ && !memo.empty() ? memoMetadata(memo, info, sidecars) : std::nullopt;
-        const auto metadata = stored ? stored : readableRawGrid(path, source, netcdf, info.st_size, stop);
+        const auto metadata = stored ? stored : readableRawGrid(path, source, netcdf, info.st_size, !sidecars.empty(), stop);
         struct stat after {};
         if (stop.stop_requested() || ::lstat(path.c_str(), &after) != 0 || !sameFile(info, after) ||
             sidecars != relief_detail::rasterSidecarIdentity(path, netcdf)) return {};
@@ -730,7 +735,8 @@ private:
 };
 
 fs::path rawGridMemo(const fs::path& cache, Source source, ReliefTile tile, bool netcdf) {
-    return cache / meshCacheDirectory / ("raw-grid-v2-" + std::string(sourceName(source)) + '-' +
+    return cache / meshCacheDirectory / (std::string(netcdf ? "raw-grid-v2-" : "raw-grid-v3-") +
+        std::string(sourceName(source)) + '-' +
         std::to_string(tile.zoom) + '-' + std::to_string(tile.x) + '-' + std::to_string(tile.y) +
         (netcdf ? ".nc.memo" : ".tif.memo"));
 }
@@ -2092,7 +2098,8 @@ private:
                     failed = available;
                 }
                 if (raster && !token.stop_requested()) {
-                    identity = relief_detail::fileIdentity(raster.grid.info) + raster.grid.sidecars;
+                    identity = (raster.path.extension() == ".tif" ? relief_detail::rawTiffIdentity(raster.grid.info) :
+                        relief_detail::fileIdentity(raster.grid.info)) + raster.grid.sidecars;
                     if (source == Source::etopo) {
                         datum = raster.grid.metadata.datum == GridDatum::egm2008 ? VerticalDatum::egm2008() :
                             VerticalDatum::unknown("ETOPO without EGM2008 metadata");
@@ -2495,6 +2502,15 @@ private:
 
     PreparedMesh prepareOrLoadMesh(ReliefTile tile, const MeshInput& input, ResourceReservation& work,
                                    std::stop_token stop) const {
+        const auto verifyRasters = [&] {
+            for (const auto& raster : input.rasters) {
+                if (raster.kind != ReliefRasterKind::encDepth && raster.path.extension() == ".tif" &&
+                    relief_detail::rawTiffIdentity(raster.path) != raster.identity) {
+                    throw harbor::ElevationRasterChanged(raster.path);
+                }
+            }
+        };
+        verifyRasters();
         const auto key = input.cacheKey(tile, meshIntervals(tile));
         if (cacheOnly_ && !key) throw std::runtime_error("Relief inputs have no stable cache identity");
         const auto cacheFile = [&](std::string_view suffix) -> fs::path {
@@ -2511,11 +2527,13 @@ private:
             return stored;
         };
         const auto hit = [&](ReliefMesh mesh) {
+            verifyRasters();
             relief_profile::count(relief_profile::Counter::meshCacheHits);
             const bool fallback = mesh.frame != input.frame.id;
             return PreparedMesh{std::move(mesh), true, fallback};
         };
         const auto write = [&](const fs::path& file, const ReliefMesh& mesh) {
+            verifyRasters();
             if (file.empty() || stop.stop_requested()) return;
             try {
                 const relief_profile::Scope writing(relief_profile::Stage::meshCacheWrite);
@@ -2529,6 +2547,7 @@ private:
             const auto reserved = work.bytes();
             relief_profile::count(relief_profile::Counter::meshesBuilt);
             auto result = buildMesh(tile, candidate, work, stop, offshoreRasterOnly(input));
+            verifyRasters();
             const auto faces = result.indices.size() / 3;
             relief_profile::count(relief_profile::Counter::trianglesBuilt, faces);
             if (!result.offshoreGrid.elevations.empty()) {
@@ -2648,6 +2667,7 @@ private:
             std::shared_ptr<const ReliefMesh> mesh;
             ReliefDatumSummary summary;
             std::string error;
+            fs::path changedRaster;
             std::string cachedStatus;
             bool limited = false;
             bool fallback = false;
@@ -2697,6 +2717,8 @@ private:
                         mesh = std::shared_ptr<const ReliefMesh>(held, &held->mesh);
                     }
                 }
+            } catch (const harbor::ElevationRasterChanged& failure) {
+                changedRaster = failure.path;
             } catch (const ResourcePressure& failure) {
                 error = failure.what();
                 limited = true;
@@ -2705,7 +2727,19 @@ private:
             }
             timer.reset();
             lock.lock();
-            if (!cancelled_ && !token.stop_requested() && active(tile) && tile.visible) {
+            if (!changedRaster.empty() && !cancelled_ && !token.stop_requested() && active(tile)) {
+                const auto source = std::ranges::find(input.rasters, changedRaster, &ReliefRaster::path);
+                for (auto& part : tile.parts) {
+                    if (source == input.rasters.end() || part.path != changedRaster || part.identity != source->identity) continue;
+                    part.path.clear();
+                    part.identity.clear();
+                    part.coverage = ReliefRasterCoverage::unchecked;
+                    if (part.phase != Phase::checking && part.phase != Phase::loading) part.phase = Phase::unchecked;
+                    tile.input.reset();
+                    tile.cachedResult = {};
+                }
+                relief_profile::count(relief_profile::Counter::meshesDiscarded);
+            } else if (!cancelled_ && !token.stop_requested() && active(tile) && tile.visible) {
                 if (!cacheOnly_ && !error.empty() && !warnedMesh_) {
                     std::cerr << "Relief mesh: " << error << '\n';
                     warnedMesh_ = true;

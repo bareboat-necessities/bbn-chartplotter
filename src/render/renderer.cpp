@@ -2247,7 +2247,6 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
                         mesh.bounds.east > mesh.bounds.west && mesh.bounds.north > mesh.bounds.south &&
                         std::ranges::all_of(grid.elevations, [](float z) { return std::isfinite(z); });
                     if (mapped) {
-                        if (!offshorePipeline_) createDrawPipeline(format_, DrawPass::offshore, offshorePipeline_);
                         const auto side = mesh.offshoreGrid.width - 2;
                         normals = createWritableTexture({side, side}, nullptr, Priority::visibleRelief);
                         writeOffshoreNormals(mesh, normals->staging.mapped);
@@ -2276,6 +2275,10 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
                     }
                     profile_.reliefUpload += millis(Clock::now() - uploadStart);
                 }
+            }
+            // A render pass change can replace pipelines while geometry remains resident.
+            if (item->normalTexture && !offshorePipeline_) {
+                createDrawPipeline(format_, DrawPass::offshore, offshorePipeline_);
             }
             const double near = (forwardCenter - halfForward) * sine - maximumHeight * cosine;
             const double far = (forwardCenter + halfForward) * sine - minimumHeight * cosine;
