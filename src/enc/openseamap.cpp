@@ -1536,6 +1536,7 @@ private:
         if (auto mask = buildShorelineMask(bounds, workingBytes, stop)) {
             return applyShorelineMask(streets, geometry, *mask, building);
         }
+        if (building && !geometry.IsValid()) return false;
 
         // Long ways can cross a large window without following its shoreline.
         // Clip the way before querying each half. The mask's lookup still adds
