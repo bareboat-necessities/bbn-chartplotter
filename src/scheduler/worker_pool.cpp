@@ -13,25 +13,32 @@
 
 namespace chart {
 
-unsigned defaultWorkerCount() noexcept {
+namespace {
+
+constexpr unsigned maximumExplicitHeadlessWorkers = 64;
+
+unsigned availableWorkerCount() noexcept {
     cpu_set_t affinity;
     CPU_ZERO(&affinity);
     const auto available = sched_getaffinity(0, sizeof(affinity), &affinity) == 0
         ? static_cast<unsigned>(CPU_COUNT(&affinity)) : std::thread::hardware_concurrency();
-    return available > 1 ? available - 1 : 1;
+    return std::max(1U, available);
 }
-
-namespace {
 
 unsigned workerCount(unsigned requested, WorkerPool::CountPolicy policy) {
     if (policy == WorkerPool::CountPolicy::automaticLimit) return std::clamp(requested, 1U, defaultWorkerCount());
-    if (requested == 0 || requested > WorkerPool::maximumExplicitWorkers) {
-        throw std::invalid_argument("Requested preparation worker count is out of range");
+    if (requested == 0) return availableWorkerCount();
+    if (requested > maximumExplicitHeadlessWorkers) {
+        throw std::invalid_argument("Headless preparation accepts at most 64 explicit workers");
     }
     return requested;
 }
 
 } // namespace
+
+unsigned defaultWorkerCount() noexcept {
+    return std::max(1U, availableWorkerCount() - 1);
+}
 
 WorkerPool::WorkerPool(unsigned workers, std::shared_ptr<ResourceManager> resources, CountPolicy policy)
     : size_(workerCount(workers, policy)),

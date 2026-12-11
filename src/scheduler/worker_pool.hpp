@@ -24,8 +24,8 @@ class ResourceManager;
 // separate. Jobs should check their own cancellation before working.
 class WorkerPool {
 public:
-    enum class CountPolicy { automaticLimit, exact };
-    static constexpr unsigned maximumExplicitWorkers = 64;
+    // In headless mode, zero uses all available CPUs. A positive count is explicit.
+    enum class CountPolicy { automaticLimit, headless };
 
     explicit WorkerPool(unsigned workers = defaultWorkerCount(), std::shared_ptr<ResourceManager> resources = {},
                         CountPolicy policy = CountPolicy::automaticLimit);

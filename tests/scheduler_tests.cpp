@@ -39,24 +39,27 @@ void testWorkerCap() {
     expect(overspecified.size() == expected, "Requested preparation workers should be capped by affinity");
 }
 
-void testExplicitWorkerCount() {
+void testHeadlessWorkerCount() {
     auto workers = std::async(std::launch::async, [] {
-        // Limit this thread and any workers it starts to one CPU.
+        // Limit this thread and any workers it starts to at most two CPUs.
         cpu_set_t available;
         CPU_ZERO(&available);
         if (sched_getaffinity(0, sizeof(available), &available) == 0) {
-            for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
-                if (!CPU_ISSET(cpu, &available)) continue;
-                cpu_set_t single;
-                CPU_ZERO(&single);
-                CPU_SET(cpu, &single);
-                static_cast<void>(sched_setaffinity(0, sizeof(single), &single));
-                break;
+            cpu_set_t restricted;
+            CPU_ZERO(&restricted);
+            for (int cpu = 0; cpu < CPU_SETSIZE && CPU_COUNT(&restricted) < 2; ++cpu) {
+                if (CPU_ISSET(cpu, &available)) CPU_SET(cpu, &restricted);
+            }
+            if (CPU_COUNT(&restricted) > 0 && sched_setaffinity(0, sizeof(restricted), &restricted) == 0) {
+                expect(WorkerPool(8).size() == 1, "The viewer should still leave a CPU free when possible");
+                expect(WorkerPool(0, {}, WorkerPool::CountPolicy::headless).size() ==
+                           static_cast<unsigned>(CPU_COUNT(&restricted)),
+                       "Automatic headless preparation should use all available CPUs");
             }
         }
-        return WorkerPool(8, {}, WorkerPool::CountPolicy::exact).size();
+        return WorkerPool(8, {}, WorkerPool::CountPolicy::headless).size();
     });
-    expect(workers.get() == 8, "An explicit worker count should override the automatic CPU limit");
+    expect(workers.get() == 8, "Headless preparation should honor its explicit worker count");
 }
 
 void testOverlap() {
@@ -207,7 +210,7 @@ void testViewportReprioritization() {
 int main() {
     try {
         testWorkerCap();
-        testExplicitWorkerCount();
+        testHeadlessWorkerCount();
         testOverlap();
         testPriority();
         testResourceReservations();
