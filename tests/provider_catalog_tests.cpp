@@ -254,11 +254,17 @@ void testViewportTransferCancellation() {
     const auto other = batch.transferToken(unrelated);
     const auto noaaTransfer = batch.transferToken(noaa);
     expect(batch.rank(original) < batch.rank(noaa), "Regional and NOAA cells use the same viewport order");
+    expect(!batch.packageTransferring(adjacent), "A queued chart has not started a package transfer");
+    batch.setPackageTransferring(original, true);
+    expect(batch.packageTransferring(adjacent) && !batch.packageTransferring(unrelated),
+           "A newly visible member sees its provider's in-progress package transfer");
     batch.keepOnly({adjacent});
     expect(batch.cancelled(original), "A pan stops preparation for the previous chart");
     expect(!shared.stop_requested(), "A newly visible cell can use an in-flight package");
     expect(other.stop_requested() && noaaTransfer.stop_requested(),
            "A pan cancels unrelated regional and NOAA transfers");
+    batch.setPackageTransferring(original, false);
+    expect(!batch.packageTransferring(adjacent), "A finished transfer releases the viewport wait");
     batch.keepOnly({unrelated});
     expect(shared.stop_requested(), "A package stops once no visible cell needs it");
     expect(other.stop_requested(), "A stopped transfer is retried in a new batch");

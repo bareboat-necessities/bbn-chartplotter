@@ -249,7 +249,7 @@ public:
     // Downloads run at most `ahead` cells beyond those delivered.
     RemoteDownloads(const ChartSources& sources, const std::vector<std::string>& cells, std::size_t ahead,
                   PreparationBatch& preparation, Priority priority, std::stop_token stop,
-                  const CellCancellation* skip = nullptr)
+                  CellCancellation* skip = nullptr)
         : sources_(sources), directory_(sources.cacheDirectory / "noaa"), cells_(cells), preparation_(preparation), skip_(skip),
           parentStop_(stop, [this] { cancellation_.request_stop(); }),
           policy_(sources.cellRefresh), refresh_(sources.refresh), offline_(sources.offline),
@@ -288,6 +288,21 @@ public:
     }
 
 private:
+    struct PackageTransfer {
+        PackageTransfer(CellCancellation* cancellation, const std::string& cell)
+            : cancellation(cancellation), cell(cell) {
+            if (cancellation) cancellation->setPackageTransferring(cell, true);
+        }
+        ~PackageTransfer() {
+            if (cancellation) cancellation->setPackageTransferring(cell, false);
+        }
+        PackageTransfer(const PackageTransfer&) = delete;
+        PackageTransfer& operator=(const PackageTransfer&) = delete;
+
+        CellCancellation* cancellation;
+        const std::string& cell;
+    };
+
     void download(std::stop_token stop) {
         const std::stop_callback cancel(stop, [this] { cancellation_.request_stop(); });
         const auto token = cancellation_.get_token();
@@ -364,6 +379,7 @@ private:
                     const OriginTransfer origin(provider->packageUrl, descriptor.perOrigin, cellToken);
                     const auto incoming = saved.parent_path() /
                         (provider->packageId + ".incoming" + std::string(descriptor.archiveExtension));
+                    const PackageTransfer transferring(skip_, cell);
                     const auto downloaded = downloadChartPackage(provider->packageUrl, incoming, descriptor.transferLimit,
                         [&](const fs::path& path) {
                             if (descriptor.profile == ProductProfile::rasterBsb) {
@@ -443,7 +459,7 @@ private:
     const fs::path directory_;
     const std::vector<std::string>& cells_;
     PreparationBatch& preparation_;
-    const CellCancellation* skip_;
+    CellCancellation* skip_;
     std::stop_source cancellation_;
     std::stop_callback<std::function<void()>> parentStop_;
     RefreshPolicy policy_;
@@ -1531,18 +1547,18 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
     try {
         packageLock.emplace(saved.string() + ".lock", stop, LOCK_SH);
         const auto key = fingerprint({saved}, stop, {}, compiler.cacheDirectory());
+        auto available = cell;
+        available.packageVersion = cachedPackageVersion(saved);
+        const bool currentPackage = !available.packageVersion.empty() && available.packageVersion == cell.packageVersion;
         if (isRasterProvider(cell.provider)) {
-            auto available = cell;
-            available.packageVersion = cachedPackageVersion(saved);
             auto result = loadRasterGeneration(available, saved, key, compiler.cacheDirectory(), compiler.inventory(),
                                                installed, sources.meshRequest, warmOnly, compiler.portrayalRevision(),
                                                compiler.resources(), stop, &compiler.rasterCache());
             if (result) {
                 compiler.retain(*result, sources.meshRequest);
                 const InventoryGenerationKey generation{"installed", cell.id(), result->generation->version().fingerprint};
-                if (!sources.offline && refreshFailure.empty() && !available.packageVersion.empty() &&
-                    result->sourcePackageVersion == available.packageVersion &&
-                    available.packageVersion == cell.packageVersion) {
+                if (!sources.offline && refreshFailure.empty() && currentPackage &&
+                    result->sourcePackageVersion == available.packageVersion) {
                     const auto fresh = cell.provider == ChartProvider::peru
                         ? InventoryObservation{SourceFreshness::publisherCurrencyUnknown, {},
                                                "The publisher catalogue does not report chart currency"}
@@ -1556,11 +1572,22 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
             }
             return result;
         }
+        // The catalogue's edition and update describe the advertised archive.
+        // A viewport may render an older cached package while refresh is deferred.
+        if (!currentPackage) {
+            available.edition.clear();
+            available.update.clear();
+        }
+        const auto observeCurrent = [&] {
+            if (currentPackage) observeLifecycle(compiler.inventory(), {"installed", cell.id(), key},
+                                                {SourceFreshness::current});
+        };
         if (installed && !installed->generationManifest.empty() && installed->cell.fingerprint == key &&
-            (cell.edition.empty() || (installed->cell.edition == cell.edition && installed->cell.update == cell.update))) {
+            (available.edition.empty() || updateNumber(installed->cell.edition) == updateNumber(available.edition)) &&
+            (available.update.empty() || updateNumber(installed->cell.update) == updateNumber(available.update))) {
             auto result = loadPublished(compiler, *installed, stop, sources.meshRequest, warmOnly);
-            if (result) result->sourcePackageVersion = cell.packageVersion;
-            observeLifecycle(compiler.inventory(), {"installed", cell.id(), key}, {SourceFreshness::current});
+            if (result) result->sourcePackageVersion = available.packageVersion;
+            observeCurrent();
             return result;
         }
         const auto bases = listEncArchiveCells(saved, stop, maxChartArchiveExpandedBytes, sources.resources.get());
@@ -1573,11 +1600,11 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
         const auto member = base->lexically_relative(archive).generic_string();
         const auto index = static_cast<std::size_t>(base - bases.begin());
         auto result = prepareGeneration(compiler, cell.provider, cell.id(), saved, saved, member, index, key,
-                                        installed, stop, sources.meshRequest, warmOnly, false, &cell);
-        observeLifecycle(compiler.inventory(), {"installed", cell.id(), key}, {SourceFreshness::current});
+                                        installed, stop, sources.meshRequest, warmOnly, false, &available);
+        observeCurrent();
         if (!warmOnly) std::osyncstream(std::clog) << cell.id() << " | " << cell.producer
-            << " | edition " << (cell.edition.empty() ? "see chart record" : cell.edition)
-            << " update " << (cell.update.empty() ? "see chart record" : cell.update) << '\n';
+            << " | edition " << (available.edition.empty() ? "see chart record" : available.edition)
+            << " update " << (available.update.empty() ? "see chart record" : available.update) << '\n';
         return result;
     } catch (const ResourcePressure&) {
         throw;
@@ -1789,8 +1816,8 @@ void CellCancellation::keepOnly(const std::vector<std::string>& keep) {
     for (auto& [cell, task] : cells_) {
         if (!wanted.contains(cell)) task.stop.request_stop();
     }
-    for (auto& [id, stop] : packages_) {
-        if (!wantedPackages.contains(id)) stop.request_stop();
+    for (auto& [id, transfer] : packages_) {
+        if (!wantedPackages.contains(id)) transfer.stop.request_stop();
     }
 }
 
@@ -1808,9 +1835,25 @@ std::stop_token CellCancellation::transferToken(const std::string& cell) const {
     if (const auto id = package(cell)) {
         const std::lock_guard lock(mutex_);
         const auto found = packages_.find(*id);
-        if (found != packages_.end()) return found->second.get_token();
+        if (found != packages_.end()) return found->second.stop.get_token();
     }
     return token(cell);
+}
+
+bool CellCancellation::packageTransferring(const std::string& cell) const {
+    const auto id = package(cell);
+    if (!id) return false;
+    const std::lock_guard lock(mutex_);
+    const auto found = packages_.find(*id);
+    return found != packages_.end() && found->second.active && !found->second.stop.stop_requested();
+}
+
+void CellCancellation::setPackageTransferring(const std::string& cell, bool active) {
+    const auto id = package(cell);
+    if (!id) return;
+    const std::lock_guard lock(mutex_);
+    const auto found = packages_.find(*id);
+    if (found != packages_.end()) found->second.active = active;
 }
 
 std::size_t CellCancellation::rank(const std::string& cell) const {

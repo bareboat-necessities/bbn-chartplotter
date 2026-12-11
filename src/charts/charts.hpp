@@ -103,6 +103,8 @@ public:
     [[nodiscard]] std::stop_token token(const std::string& cell) const;
     // A shared package transfer can serve another visible cell after a pan.
     [[nodiscard]] std::stop_token transferToken(const std::string& cell) const;
+    [[nodiscard]] bool packageTransferring(const std::string& cell) const;
+    void setPackageTransferring(const std::string& cell, bool active);
     [[nodiscard]] std::size_t rank(const std::string& cell) const;
 
 private:
@@ -110,13 +112,17 @@ private:
         std::size_t rank;
         std::stop_source stop;
     };
+    struct Transfer {
+        std::stop_source stop;
+        bool active{};
+    };
     using Package = std::pair<ChartProvider, std::string_view>;
     [[nodiscard]] std::optional<Package> package(const std::string& cell) const;
 
     const std::shared_ptr<const ProviderCatalogue> catalogue_;
     mutable std::mutex mutex_;
     std::unordered_map<std::string, Cell> cells_;
-    std::map<Package, std::stop_source> packages_;
+    std::map<Package, Transfer> packages_;
 };
 
 // Keep the compiler and atlas for successive loads with the same cache and portrayal settings.

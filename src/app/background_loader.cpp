@@ -213,10 +213,11 @@ void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, 
             }
             const bool restart = restartChartBatch(pending, visible, ready,
                 [&](const auto& cell) { return cells.cancelled(cell); });
-            if (obsoletePage && !restart) {
-                // An in-flight package serves every zoom level. Keep the transfer for the
-                // first needed sheet, then cancel its obsolete page as soon as the ZIP is ready.
-                while (rasterPackagePending(sources, *nextNeeded)) {
+            if (nextNeeded != visible.end() && (obsoletePage || restart)) {
+                // A package can serve another cell and every zoom level. Let a still-needed
+                // transfer finish before restarting preparation for the current view.
+                while (cells.packageTransferring(*nextNeeded) ||
+                       (obsoletePage && !restart && rasterPackagePending(sources, *nextNeeded))) {
                     if (changed_.wait_for(lock, done, packageReadyPoll, [&] { return *viewport_ != next; })) break;
                     if (done.stop_requested()) return;
                 }
