@@ -4,6 +4,11 @@ The **Runtime reliability** workflow runs weekly and on demand. Add the
 `runtime-reliability` label to a pull request to run it before merge. The
 ordinary Trixie CI keeps its short offline unit and Vulkan fixtures.
 
+Enable `live_inland` on a manual run or label a PR `runtime-reliability-inland`
+to add live ELWIS and USACE coverage. The job prepares the Koblenz, Mainz,
+Pittsburgh, and Cincinnati inland ENCs under ASan and UBSan, then presents
+an offline overview and a rotated close-up for each area.
+
 ## Local checks
 
 With the regular build dependencies and a Clang or GCC sanitizer runtime installed,
@@ -34,15 +39,24 @@ stacks. The suppression files identify Fontconfig pattern and configuration allo
 and an internal GDAL CPL lock report observed on the Ubuntu runner.
 
 The Vulkan job uses Mesa lavapipe and the Khronos synchronization validation
-layer. On a Debian system with `vulkan-validationlayers`, `mesa-vulkan-drivers`,
+layer. Its Xvfb processes run without the host's desktop D-Bus services. On a
+Debian system with `vulkan-validationlayers`, `mesa-vulkan-drivers`,
 and `xvfb` installed, run the offline renderer fixture with the same checks.
 
 ```sh
 SDL_VIDEODRIVER=x11 VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
+DBUS_SESSION_BUS_ADDRESS=disabled: DBUS_SYSTEM_BUS_ADDRESS=disabled: \
 VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT \
 VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)" \
   xvfb-run -a -s '-screen 0 1280x800x24 -noreset' build/relief-render-tests
 ```
+
+To repeat the inland check with local data, use
+`xvfb-run -a bash tests/live_inland_sanitizer.sh build-asan/chartplotter RAW_SEED_ROOT`
+with the sanitizer and Vulkan settings above. The seed root contains
+`elwis-koblenz`, `elwis-mainz`, `usace-pittsburgh`, and `usace-cincinnati`, each
+with its `providers` and `portrayal` cache directories. The script copies those
+inputs to a temporary cache and prepares them offline.
 
 ## Thread ownership
 
