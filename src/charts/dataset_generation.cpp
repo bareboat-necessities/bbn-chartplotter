@@ -6,6 +6,7 @@
 
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -21,6 +22,23 @@ namespace chart {
 
 namespace fs = std::filesystem;
 
+namespace {
+
+int openGenerationPath(const fs::path& path, int flags) {
+    const int descriptor = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | flags, 0600);
+    if (descriptor < 0 || (flags & O_DIRECTORY)) return descriptor;
+
+    struct stat info {};
+    const int inspected = ::fstat(descriptor, &info);
+    if (inspected == 0 && S_ISREG(info.st_mode)) return descriptor;
+    const int error = inspected == 0 ? EINVAL : errno;
+    ::close(descriptor);
+    errno = error;
+    return -1;
+}
+
+} // namespace
+
 bool datasetGenerationFingerprint(std::string_view fingerprint) {
     return fingerprint.size() == 64 && std::ranges::all_of(fingerprint, [](char character) {
         return (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f');
@@ -31,13 +49,17 @@ fs::path datasetGenerationLock(const fs::path& bundle) {
     return bundle.string() + ".lease";
 }
 
+int openDatasetGenerationLease(const fs::path& bundle, bool create) {
+    return openGenerationPath(datasetGenerationLock(bundle), create ? O_CREAT : 0);
+}
+
 DatasetGeneration::DatasetGeneration(const fs::path& cacheDirectory, DatasetVersionRef version,
                                      fs::path featureDatabase, std::stop_token stop)
     : version_(std::move(version)), featureDatabase_(std::move(featureDatabase)),
       bundle_(cacheDirectory / generationDirectory / version_.fingerprint) {
     if (!datasetGenerationFingerprint(version_.fingerprint)) throw std::invalid_argument("Invalid generation digest");
     fs::create_directories(bundle_.parent_path());
-    lease_ = ::open(datasetGenerationLock(bundle_).c_str(), O_RDONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    lease_ = openDatasetGenerationLease(bundle_, true);
     if (lease_ < 0) throw std::system_error(errno, std::generic_category(), "Open chart generation lease");
     try {
         while (::flock(lease_, LOCK_SH | LOCK_NB) != 0) {
@@ -59,7 +81,7 @@ DatasetGeneration::~DatasetGeneration() { ::close(lease_); }
 namespace {
 
 void syncPath(const fs::path& path, int flags) {
-    const auto fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | flags);
+    const auto fd = openGenerationPath(path, flags);
     if (fd < 0) throw std::system_error(errno, std::generic_category(), "Open " + path.string());
     int error{};
     while (::fsync(fd) != 0) {
