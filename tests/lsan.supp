@@ -1,0 +1,3 @@
+# Ubuntu 24.04 Cairo's toy font backend retains a Fontconfig pattern after
+# its Cairo contexts and surfaces have been destroyed (684 bytes per process).
+leak:FcPatternDuplicate
