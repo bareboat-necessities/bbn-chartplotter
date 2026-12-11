@@ -6,7 +6,6 @@
 #include "charts/dataset_generation.hpp"
 
 #include <sqlite3.h>
-#include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -868,8 +867,7 @@ bool newerAdvertisedVersion(std::string_view edition, std::string_view update, c
 
 bool unleased(const std::filesystem::path& cache, std::string_view fingerprint) {
     if (!datasetGenerationFingerprint(fingerprint)) return false;
-    const auto path = datasetGenerationLock(cache / generationDirectory / fingerprint);
-    const int descriptor = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    const int descriptor = openDatasetGenerationLease(cache / generationDirectory / fingerprint);
     if (descriptor < 0) return false;
     const bool free = ::flock(descriptor, LOCK_EX | LOCK_NB) == 0;
     ::close(descriptor);

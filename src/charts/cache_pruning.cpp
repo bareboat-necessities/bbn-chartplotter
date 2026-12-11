@@ -144,8 +144,7 @@ public:
         for (const auto& bundle : entries(directory)) {
             const auto fingerprint = bundle.filename().string();
             if (!datasetGenerationFingerprint(fingerprint)) continue;
-            const auto descriptor = ::open(datasetGenerationLock(bundle).c_str(),
-                                           O_CREAT | O_RDONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
+            const auto descriptor = openDatasetGenerationLease(bundle, true);
             if (descriptor < 0) continue;
             try {
                 if (::flock(descriptor, LOCK_EX | LOCK_NB) == 0) {

@@ -291,6 +291,7 @@ if(BUILD_TESTING)
     add_executable(chart-inventory-tests tests/chart_inventory_tests.cpp)
     target_link_libraries(chart-inventory-tests PRIVATE chart-data)
     add_test(NAME chart-inventory-tests COMMAND chart-inventory-tests)
+    set_tests_properties(chart-inventory-tests PROPERTIES TIMEOUT 10)
 
     add_executable(elwis-catalog-tests tests/elwis_catalog_tests.cpp)
     target_link_libraries(elwis-catalog-tests PRIVATE chart-data)
