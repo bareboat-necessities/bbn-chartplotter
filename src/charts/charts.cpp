@@ -1690,7 +1690,10 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                 const auto limit = compiler.resources() ? compiler.resources()->snapshot().budget.diskBytes :
                                                           std::numeric_limits<std::size_t>::max();
                 const auto available = std::min<std::uintmax_t>(fs::space(workspace->path()).available, limit);
-                const auto scratchBytes = std::min(available, 6 * std::min(rawBytes, available / 6) + (24U << 20));
+                // Compressed PBF node and way data can expand substantially in GDAL's SQLite index.
+                const auto expansion = base.extension() == ".pbf" ? 16U : 6U;
+                const auto overhead = std::min<std::uintmax_t>(24U << 20, available);
+                const auto scratchBytes = overhead + expansion * std::min(rawBytes, (available - overhead) / expansion);
                 if (scratchBytes < (8U << 20)) throw ResourcePressure("Insufficient temporary disk for OpenSeaMap ingestion");
                 scratch = compiler.resources() ? compiler.resources()->tryReserve(ResourceKind::disk, scratchBytes)
                                                : std::optional<ResourceReservation>{ResourceReservation{}};

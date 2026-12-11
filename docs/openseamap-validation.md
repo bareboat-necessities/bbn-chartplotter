@@ -249,4 +249,10 @@ audit kept the two harbour water bodies, `Oude Buitenhaven` and
 `Kwelderpad` stayed absent from indexed names and serialized attributes. A
 shoreline section of Kennemerboulevard retained its road geometry as a
 geometry-only record.
+
+The Melbourne comparison stored 660 features in SQLite and found 452 indexed
+geometries within the matched view. A second offline preparation and the
+Vulkan capture reused the same generation and mesh. The two renders matched
+projected bounds to within 4.1 × 10⁻⁸ m.
+
 [Fixtures and provenance](../tools/fixtures/openseamap/sources.json) · [Comparison workflow](../.github/workflows/native-portrayal-comparison.yml) · [Comparison gallery](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/openseamap/README.md) · [Port of Amsterdam waterway information](https://www.portofamsterdam.com/en/shipping/sea-shipping/regulations/waterways)

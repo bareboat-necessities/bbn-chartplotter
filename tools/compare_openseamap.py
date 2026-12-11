@@ -129,6 +129,10 @@ def renderer(cache, logs):
     # Keep the upstream symbol artwork for combinations without their own SVG.
     icons = style_dir / "icons" / "svg" / "Q"
     icon_aliases = {
+        "buoyant/red_green_red.svg": "buoyant/horizontal/red_green_red.svg",
+        "pole/generic.svg": "stake/black.svg",
+        "pole/red.svg": "stake/red.svg",
+        "pole/yellow.svg": "stake/yellow.svg",
         "tower/horizontal/red.svg": "tower/red.svg",
         "tower/horizontal/green.svg": "tower/green.svg",
         "Q9/board/vertical/generic.svg": "Q9/board/generic.svg",
