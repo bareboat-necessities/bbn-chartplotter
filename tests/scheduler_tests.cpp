@@ -39,19 +39,41 @@ void testWorkerCap() {
     expect(overspecified.size() == expected, "Requested preparation workers should be capped by affinity");
 }
 
-void testOverlap() {
-    const unsigned workers = std::min(3U, chart::defaultWorkerCount());
+void testHeadlessWorkerCount() {
+    auto workers = std::async(std::launch::async, [] {
+        // Limit this thread and any workers it starts to at most two CPUs.
+        cpu_set_t available;
+        CPU_ZERO(&available);
+        if (sched_getaffinity(0, sizeof(available), &available) == 0) {
+            cpu_set_t restricted;
+            CPU_ZERO(&restricted);
+            for (int cpu = 0; cpu < CPU_SETSIZE && CPU_COUNT(&restricted) < 2; ++cpu) {
+                if (CPU_ISSET(cpu, &available)) CPU_SET(cpu, &restricted);
+            }
+            if (CPU_COUNT(&restricted) > 0 && sched_setaffinity(0, sizeof(restricted), &restricted) == 0) {
+                expect(WorkerPool(8).size() == 1, "The viewer should still leave a CPU free when possible");
+                expect(WorkerPool(0, {}, WorkerPool::CountPolicy::headless).size() ==
+                           static_cast<unsigned>(CPU_COUNT(&restricted)),
+                       "Automatic headless preparation should use all available CPUs");
+            }
+        }
+        return WorkerPool(8, {}, WorkerPool::CountPolicy::headless).size();
+    });
+    expect(workers.get() == 8, "Headless preparation should honor its explicit worker count");
+}
+
+void testOverlap(unsigned workers, Priority priority, WorkerPool::CountPolicy policy) {
     if (workers == 1) return;
 
     std::atomic<unsigned> active{};
-    WorkerPool pool(workers);
+    WorkerPool pool(workers, {}, policy);
     std::promise<void> release;
     const auto gate = release.get_future().share();
     const auto started = std::make_shared<std::promise<void>>();
     const auto ready = started->get_future();
     std::vector<std::future<void>> work;
     for (unsigned i = 0; i < workers; ++i) {
-        work.push_back(pool.submit(Priority::visibleChart, [&, workers, gate, started] {
+        work.push_back(pool.submit(priority, [&, workers, gate, started] {
             if (++active == workers) started->set_value();
             gate.wait();
             --active;
@@ -187,7 +209,10 @@ void testViewportReprioritization() {
 int main() {
     try {
         testWorkerCap();
-        testOverlap();
+        testHeadlessWorkerCount();
+        testOverlap(std::min(3U, chart::defaultWorkerCount()), Priority::visibleChart,
+                    WorkerPool::CountPolicy::automaticLimit);
+        testOverlap(2, Priority::shownRelief, WorkerPool::CountPolicy::headless);
         testPriority();
         testResourceReservations();
         testSharedMemoryAndAdaptiveConcurrency();

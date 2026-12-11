@@ -828,6 +828,7 @@ class ChartCompiler {
         fs::path featureDatabase;
 #ifdef BBN_HAS_FEATURE_DATABASE
         std::optional<FeatureStore> featureStore;
+        std::optional<FeatureStore> featureReader;
 #endif
     };
 
@@ -843,7 +844,7 @@ public:
     bool vectorReady() const { return static_cast<bool>(vector_); }
     const std::shared_ptr<const VectorPortrayal>& vectorPortrayal() const { return vectorPortrayal_; }
 
-    void prepareVector(const ChartSources& sources, std::stop_token stop) {
+    void prepareVector(const ChartSources& sources, std::stop_token stop, bool parallelIndexReads) {
         checkStop(stop);
         auto vector = std::make_unique<VectorResources>();
 #ifdef BBN_HAS_FEATURE_DATABASE
@@ -854,11 +855,23 @@ public:
         vector->featureDatabase = fs::canonical(vector->featureDatabase);
         vector->featureStore->bindInventory(cacheDirectory_ / "chart-inventory.sqlite");
 #else
+        static_cast<void>(parallelIndexReads);
         if (!sources.featureDatabase.empty()) {
             throw std::runtime_error("This build has no SQLite chart feature database support");
         }
 #endif
         if (!vectorPortrayal_) prepareVectorPortrayal(sources, stop);
+#ifdef BBN_HAS_FEATURE_DATABASE
+        if (parallelIndexReads) {
+            // SQLite WAL lets bulk jobs look up exact versions while another cell is being indexed.
+            try {
+                vector->featureReader.emplace(vector->featureDatabase, FeatureStore::Mode::readOnly,
+                    FeatureStore::Options{.pageCacheKiB = 512, .resources = resources_});
+            } catch (const ResourcePressure&) {
+                // The existing connection can serve reads when there is no room for another page cache.
+            }
+        }
+#endif
         checkStop(stop);
         vector_ = std::move(vector);
     }
@@ -899,22 +912,45 @@ public:
     // feature index, and select the cache for this safety profile.
     void updateSafety(const ChartSources& sources, std::stop_token stop, bool needsVector) {
         if (needsVector && (meshes_.empty() || portrayal_ != sources.portrayal)) {
-            const auto& catalogue = vectorPortrayal_->catalogue;
-            auto portrayal = sources.portrayal;
-            auto configuration = catalogue ? portrayalKey(portrayal, catalogue->layoutDigest(), stop) : "basic";
-            if (!catalogue && portrayal != NativePortrayalOptions{}) {
-                configuration += '-' + portrayalKey(portrayal, {}, stop);
-            }
-            auto meshes = cacheDirectory_ / "meshes" / CHART_CACHE_VERSION / configuration;
-            fs::create_directories(meshes);
-            meshes_ = std::move(meshes);
-            portrayal_ = std::move(portrayal);
+            meshes_ = meshDirectory(sources.portrayal, stop);
+            portrayal_ = sources.portrayal;
         }
         portrayalRevision_ = sources.portrayalRevision;
     }
 
     std::uint64_t portrayalRevision() const { return portrayalRevision_; }
-    const fs::path& meshes() const { return meshes_; }
+    fs::path meshesFor(const fs::path& base, std::stop_token stop) const {
+        if (!portrayal_.safety_depth && !portrayal_.safety_contour && !portrayal_.two_shades) return meshes_;
+        const auto equivalent = implicitSafetyDefaults(settingsFor({}, base));
+        return equivalent == portrayal_ ? meshes_ : meshDirectory(equivalent, stop);
+    }
+
+    std::vector<fs::path> previousDefaultMeshDirectories(const fs::path& base, std::stop_token stop) const {
+        const auto defaults = settingsFor({}, base);
+        const auto canonical = implicitSafetyDefaults(defaults);
+        std::vector<NativePortrayalOptions> options{canonical};
+        const auto addExplicitDefault = [&](auto member, auto value) {
+            if ((canonical.*member).has_value()) return;
+            const auto implicitCount = options.size();
+            for (std::size_t i = 0; i < implicitCount; ++i) {
+                auto variant = options[i];
+                variant.*member = value;
+                options.push_back(std::move(variant));
+            }
+        };
+        addExplicitDefault(&NativePortrayalOptions::safety_depth, defaults.safety_depth);
+        addExplicitDefault(&NativePortrayalOptions::safety_contour, defaults.safety_contour);
+        addExplicitDefault(&NativePortrayalOptions::two_shades, defaults.two_shades);
+
+        std::vector<fs::path> variants;
+        variants.reserve(options.size() - 1);
+        for (const auto& variant : std::span(options).subspan(1)) {
+            if (variant == portrayal_) variants.insert(variants.begin(), meshes_);
+            else variants.push_back(meshDirectory(variant, stop));
+        }
+        return variants;
+    }
+
     const fs::path& cacheDirectory() const { return cacheDirectory_; }
     const fs::path& featureDatabase() const { return vector_->featureDatabase; }
     const ResourceManager* resources() const { return resources_.get(); }
@@ -978,9 +1014,12 @@ public:
     }
 
     Chart compileToCache(const fs::path& path, const ChartRecordSource& dataset, const fs::path& workspace,
-                         const fs::path& mesh, std::stop_token stop) const {
+                         const fs::path& mesh, bool indexedRecords, std::stop_token stop) const {
         checkStop(stop);
-        std::osyncstream(std::cerr) << "Preprocessing " << path.filename().string() << '\n';
+        const bool safetyProfile = indexedRecords && (portrayal_.safety_depth || portrayal_.safety_contour ||
+                                                       portrayal_.two_shades);
+        std::osyncstream(std::cerr) << (safetyProfile ? "Preparing safety portrayal for " : "Preprocessing ")
+                                    << path.filename().string() << '\n';
         const auto& catalogue = vectorPortrayal_->catalogue;
         if (!catalogue && dataset.metadata.standard == EncStandard::s101) {
             throw std::runtime_error("S-101 charts require the IHO portrayal catalogue");
@@ -997,9 +1036,29 @@ public:
 
 #ifdef BBN_HAS_FEATURE_DATABASE
     FeatureStore* featureStore() const { return vector_->featureStore ? &*vector_->featureStore : nullptr; }
+    const FeatureStore* featureReader() const {
+        return vector_->featureReader ? &*vector_->featureReader : featureStore();
+    }
 #endif
 
 private:
+    NativePortrayalOptions implicitSafetyDefaults(const PortrayalSettings& defaults) const {
+        auto equivalent = portrayal_;
+        if (equivalent.safety_depth == defaults.safety_depth) equivalent.safety_depth.reset();
+        if (equivalent.safety_contour == defaults.safety_contour) equivalent.safety_contour.reset();
+        if (equivalent.two_shades == defaults.two_shades) equivalent.two_shades.reset();
+        return equivalent;
+    }
+
+    fs::path meshDirectory(const NativePortrayalOptions& portrayal, std::stop_token stop) const {
+        const auto& catalogue = vectorPortrayal_->catalogue;
+        auto configuration = catalogue ? portrayalKey(portrayal, catalogue->layoutDigest(), stop) : "basic";
+        if (!catalogue && portrayal != NativePortrayalOptions{}) {
+            configuration += '-' + portrayalKey(portrayal, {}, stop);
+        }
+        return cacheDirectory_ / "meshes" / CHART_CACHE_VERSION / configuration;
+    }
+
     NativePortrayalOptions portrayal_;
     fs::path cacheDirectory_;
     std::shared_ptr<ResourceManager> resources_;
@@ -1019,7 +1078,7 @@ struct ChartIndex {
 
     [[nodiscard]] bool needed() const {
 #ifdef BBN_HAS_FEATURE_DATABASE
-        auto* store = compiler.featureStore();
+        const auto* store = compiler.featureReader();
         return store && !store->containsManaged({source, member, fingerprint});
 #else
         return false;
@@ -1039,7 +1098,7 @@ struct ChartIndex {
 
     std::optional<ChartRecordSource> read(std::stop_token stop) const {
 #ifdef BBN_HAS_FEATURE_DATABASE
-        return compiler.featureStore()->records({source, member, fingerprint}, stop, 512);
+        return compiler.featureReader()->records({source, member, fingerprint}, stop, 512);
 #else
         static_cast<void>(stop);
         return std::nullopt;
@@ -1325,7 +1384,10 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
     const InventoryGenerationKey lifecycle{"installed", identity, key};
     const auto needsPublication = !installed || installed->cell.fingerprint != key ||
                                   installed->generationManifest.empty();
-    const auto configuration = compiler.meshes().lexically_relative(compiler.cacheDirectory() / "meshes");
+    const auto meshRoot = compiler.cacheDirectory() / "meshes";
+    const auto baseName = member.empty() ? input.filename() : fs::path(member).filename();
+    const auto meshes = compiler.meshesFor(baseName, stop);
+    const auto configuration = meshes.lexically_relative(meshRoot);
     const auto configName = configuration.generic_string();
     const auto observe = [&](InventoryObservation state) { observeLifecycle(compiler.inventory(), lifecycle, state); };
     bool publishing = needsPublication && !preserveActive;
@@ -1359,25 +1421,39 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             observe({IngestionState::queued});
             ingesting = true;
         }
-        // Activation and explicit preparation must verify every frame, even
-        // when the caller only reads the directory or displays a viewport page.
-        readRequest.verifyFrames |= needsPublication || (request.metadataOnly && !warmOnly);
+        // Activation must verify every frame, even when the caller only
+        // reads the directory or displays a viewport page.
+        readRequest.verifyFrames |= needsPublication;
         auto cached = needsIndex ? std::optional<Chart>{} : compiler.read(mesh, stop, readRequest);
         if (!needsIndex && !needsPublication && !cached && !fs::exists(requiredMesh)) {
-            const auto legacyMesh = compiler.meshes() / (key + '-' + selector + ".mesh");
-            if (fs::is_regular_file(legacyMesh)) {
-                const CacheLock legacyLock(legacyMesh.string() + ".lock", stop);
-                cached = compiler.read(legacyMesh, stop, readRequest);
-                if (cached) mesh = legacyMesh;
+            const auto reuse = [&](const fs::path& variant) {
+                if (fs::is_regular_file(variant)) {
+                    const CacheLock variantLock(variant.string() + ".lock", stop);
+                    cached = compiler.read(variant, stop, readRequest);
+                    if (cached) mesh = variant;
+                }
+            };
+            const auto legacyName = key + '-' + selector + ".mesh";
+            reuse(meshes / legacyName);
+            if (!cached) {
+                // Older builds hashed explicit defaults as separate variants.
+                // Look for just those equivalent settings without scanning the cache.
+                for (const auto& variant : compiler.previousDefaultMeshDirectories(baseName, stop)) {
+                    reuse(generation->bundle() / "prepared" / variant.lexically_relative(meshRoot) / requiredMesh.filename());
+                    if (!cached) reuse(variant / legacyName);
+                    if (cached) break;
+                }
             }
         }
         if (warmOnly && !needsIndex && !needsPublication && cached) return std::nullopt;
         ResourceReservation work;
         std::optional<TemporaryDirectory> workspace;
         std::optional<ChartRecordSource> dataset;
+        bool indexedRecords = false;
         if (!cached || needsPublication) {
             // Mesh pick IDs refer to the record order of the exact managed generation.
             if (!needsIndex) dataset = index.read(stop);
+            indexedRecords = dataset.has_value();
             const auto updates = updateFiles(base);
             const auto estimate = driverPreparationBytes(base, updates, stop);
             const auto workspaceBytes = std::min(preparationWorkspaceBytes, estimate);
@@ -1455,7 +1531,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             portraying = true;
         }
         auto result = cached ? std::move(*cached)
-                             : compiler.compileToCache(base, *dataset, workspace->path(), mesh, stop);
+                             : compiler.compileToCache(base, *dataset, workspace->path(), mesh, indexedRecords, stop);
         if (!cached && !publishing) syncGenerationArtifact(mesh, compiler.cacheDirectory());
         try {
             compiler.inventory().recordPreparedPortrayal(lifecycle, configName,
@@ -2219,7 +2295,7 @@ struct ChartLoader::Impl {
     std::shared_ptr<const VectorPortrayal> sharedPortrayal;
 
     const ChartCompiler& prepareCompiler(const ChartSources& sources, std::stop_token stop,
-                                         Priority priority, bool needsVector) {
+                                         Priority priority, bool needsVector, bool parallelIndexReads = false) {
         if (!compiler && !needsVector && !sources.featureDatabase.empty() && !sources.enableNoaa &&
             sources.localInputs.empty() && sources.localCells.empty() && !sources.providers.empty() &&
             std::ranges::all_of(sources.providers, isRasterProvider)) {
@@ -2228,7 +2304,7 @@ struct ChartLoader::Impl {
         if (!compiler || (needsVector && !compiler->vectorReady())) {
             pool.submit(priority, [&] {
                 if (!compiler) compiler.emplace(sources, stop, std::move(sharedPortrayal));
-                if (needsVector) compiler->prepareVector(sources, stop);
+                if (needsVector) compiler->prepareVector(sources, stop, parallelIndexReads);
                 compiler->updateSafety(sources, stop, needsVector);
             }).get();
         } else {
@@ -2467,7 +2543,9 @@ void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartI
                              const std::function<void(const std::string&, std::exception_ptr)>& onFinished,
                              std::stop_token stop, Priority priority) {
     if ((local.empty() && remote.empty()) || stop.stop_requested()) return;
-    const auto& compiler = impl_->prepareCompiler(sources, stop, priority, true);
+    const bool parallelIndexReads = sources.meshRequest.verifyFrames && priority == Priority::visibleChart &&
+                                    impl_->pool.size() > 1;
+    const auto& compiler = impl_->prepareCompiler(sources, stop, priority, true, parallelIndexReads);
     auto cached = sources;
     cached.offline = true;
     cached.meshRequest = {};

@@ -11,10 +11,15 @@
 #include "util/zstd_codec.hpp"
 
 #include <zstd.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <array>
 #include <bit>
+#include <cerrno>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <locale>
@@ -254,11 +259,15 @@ private:
 
 using Decoder = std::unique_ptr<ZSTD_DStream, decltype(&ZSTD_freeDStream)>;
 
+bool readBytes(std::FILE& input, void* output, std::size_t bytes) {
+    return std::fread(output, 1, bytes, &input) == bytes;
+}
+
 // Consume one length-bounded frame and its checksum, reusing the decoder
 // across independently readable frames.
 class Cursor {
 public:
-    Cursor(std::istream& file, FileHeader header, Xxh64 checksum, ZSTD_DStream* decoder, std::stop_token stop)
+    Cursor(std::FILE& file, FileHeader header, Xxh64 checksum, ZSTD_DStream* decoder, std::stop_token stop)
         : file_(file), checksum_(checksum), stop_(stop), frameLeft_(header.frameBytes),
           remaining_(header.payloadBytes), decoder_(decoder) {
         if (!decoder_ || ZSTD_isError(ZSTD_initDStream(decoder_)) ||
@@ -303,7 +312,7 @@ public:
         }
         std::uint64_t trailer{};
         if (frameLeft_ != 0 || incoming_.pos != incoming_.size ||
-            !file_.read(reinterpret_cast<char*>(&trailer), sizeof(trailer)) ||
+            !readBytes(file_, &trailer, sizeof(trailer)) ||
             trailer != checksum_.value()) fail();
     }
 
@@ -315,7 +324,7 @@ private:
     void fill() {
         if (stop_.stop_requested()) throw std::runtime_error("Chart preparation cancelled");
         const auto count = std::min<std::size_t>(frameLeft_, buffer_.size());
-        if (count != 0 && !file_.read(reinterpret_cast<char*>(buffer_.data()), count)) fail();
+        if (count != 0 && !readBytes(file_, buffer_.data(), count)) fail();
         checksum_.add(buffer_.data(), count);
         incoming_ = {buffer_.data(), count, 0};
         frameLeft_ -= count;
@@ -331,7 +340,7 @@ private:
         ended_ = result == 0;
     }
 
-    std::istream& file_;
+    std::FILE& file_;
     Xxh64 checksum_;
     std::stop_token stop_;
     std::size_t frameLeft_;
@@ -586,58 +595,79 @@ struct FrameLocation {
     std::size_t offset;
 };
 
-void verifyFrameChecksums(std::istream& input, const ChartHeader& header, std::size_t directoryOffset,
-                          std::stop_token stop, ChartCacheRead options) {
-    auto entryOffset = directoryOffset + header.nameBytes;
-    auto frameOffset = meshFramesOffset;
-    std::array<PageEntry, 128> entries;
-    std::array<std::uint8_t, 64 * 1024> buffer;
-    const auto invalid = [] { throw std::runtime_error("ENC render cache frame checksum mismatch"); };
-    for (std::size_t i = 0; i < header.tileCount;) {
-        checkCacheCancellation(stop);
-        const auto count = std::min(entries.size(), header.tileCount - i);
-        const auto bytes = count * sizeof(PageEntry);
-        if (!input.seekg(static_cast<std::streamoff>(entryOffset)) ||
-            !input.read(reinterpret_cast<char*>(entries.data()), bytes) ||
-            !input.seekg(static_cast<std::streamoff>(frameOffset))) invalid();
-        for (const auto& entry : std::span(entries).first(count)) {
-            checkCacheCancellation(stop);
-            Xxh64 checksum;
-            checksum.add(&entry, sizeof(entry));
-            auto remaining = entry.frame.frameBytes;
-            while (remaining) {
-                checkCacheCancellation(stop);
-                const auto block = std::min<std::uint64_t>(remaining, buffer.size());
-                if (!input.read(reinterpret_cast<char*>(buffer.data()), block)) invalid();
-                checksum.add(buffer.data(), block);
-                remaining -= block;
-            }
-            std::uint64_t trailer{};
-            if (!input.read(reinterpret_cast<char*>(&trailer), sizeof(trailer)) ||
-                checksum.value() != trailer) invalid();
-            recordFrame(options, entry.frame);
-            frameOffset += entry.frame.frameBytes + sizeof(trailer);
-        }
-        entryOffset += bytes;
-        i += count;
-    }
-}
+// Walk the compressed frames in order while stdio walks the directory. Both
+// cursors refer to the same open file even if the cache is atomically replaced.
+class FrameVerifier {
+public:
+    FrameVerifier(int descriptor, std::size_t end, std::stop_token stop)
+        : descriptor_(descriptor), end_(end), stop_(stop) {}
 
-Chart readPaged(std::istream& input, const ResourceManager* resources, std::stop_token stop,
+    bool verify(const PageEntry& entry) {
+        Xxh64 checksum;
+        checksum.add(&entry, sizeof(entry));
+        for (auto remaining = static_cast<std::size_t>(entry.frame.frameBytes); remaining;) {
+            const auto bytes = take(remaining);
+            if (bytes.empty()) return false;
+            checksum.add(bytes.data(), bytes.size());
+            remaining -= bytes.size();
+        }
+        std::uint64_t trailer{};
+        auto remaining = std::as_writable_bytes(std::span(&trailer, 1));
+        while (!remaining.empty()) {
+            const auto bytes = take(remaining.size());
+            if (bytes.empty()) return false;
+            std::memcpy(remaining.data(), bytes.data(), bytes.size());
+            remaining = remaining.subspan(bytes.size());
+        }
+        return trailer == checksum.value();
+    }
+
+private:
+    std::span<const std::uint8_t> take(std::size_t count) {
+        if (available_.empty() && !refill()) return {};
+        const auto bytes = available_.first(std::min(count, available_.size()));
+        available_ = available_.subspan(bytes.size());
+        return bytes;
+    }
+
+    bool refill() {
+        const auto count = std::min(end_ - next_, buffer_.size());
+        if (!count) return false;
+        ssize_t bytes;
+        do {
+            checkCacheCancellation(stop_);
+            bytes = ::pread(descriptor_, buffer_.data(), count, static_cast<off_t>(next_));
+        } while (bytes < 0 && errno == EINTR);
+        if (bytes <= 0) return false;
+        const auto size = static_cast<std::size_t>(bytes);
+        next_ += size;
+        available_ = std::span(buffer_).first(size);
+        return true;
+    }
+
+    int descriptor_;
+    std::size_t end_;
+    std::stop_token stop_;
+    std::size_t next_{meshFramesOffset};
+    std::array<std::uint8_t, 64 * 1024> buffer_;
+    std::span<const std::uint8_t> available_;
+};
+
+Chart readPaged(std::FILE& input, const ResourceManager* resources, std::stop_token stop,
                 ChartCacheRead options) {
     const auto fail = [] { throw std::runtime_error("Invalid ENC mesh page directory or file length"); };
-    input.seekg(0, std::ios::end);
-    const auto fileEnd = input.tellg();
-    if (fileEnd < 0) fail();
-    input.seekg(static_cast<std::streamoff>(pageMagic.size()));
+    const auto descriptor = ::fileno(&input);
+    struct stat info{};
+    if (::fstat(descriptor, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0) fail();
+    const auto fileEnd = static_cast<std::uint64_t>(info.st_size);
     ChartHeader header{};
-    if (!input.read(reinterpret_cast<char*>(&header), sizeof(header)) || !validHeader(header)) fail();
+    if (!readBytes(input, &header, sizeof(header)) || !validHeader(header)) fail();
     const auto directoryBytes = directorySize(header);
-    if (meshFramesOffset + directoryBytes > static_cast<std::uint64_t>(fileEnd)) fail();
+    if (meshFramesOffset + directoryBytes > fileEnd || fileEnd > std::numeric_limits<std::size_t>::max()) fail();
     const auto directoryOffset = static_cast<std::size_t>(fileEnd) - directoryBytes;
-    if (!input.seekg(static_cast<std::streamoff>(directoryOffset))) fail();
+    if (::fseeko(&input, static_cast<off_t>(directoryOffset), SEEK_SET) != 0) fail();
     ChartReader reader(header, options, resources);
-    if (!input.read(reader.chart.name.data(), reader.chart.name.size())) fail();
+    if (!readBytes(input, reader.chart.name.data(), reader.chart.name.size())) fail();
 
     Xxh64 checksum;
     checksum.add(pageMagic.data(), pageMagic.size());
@@ -669,10 +699,12 @@ Chart readPaged(std::istream& input, const ResourceManager* resources, std::stop
     std::size_t largestTileWorkspace = 0;
     std::size_t triangles = 0;
     bool hasCoverageTiles = false;
+    auto verifier = options.verifyFrames ? std::make_unique<FrameVerifier>(descriptor, directoryOffset, stop) : nullptr;
+    bool framesValid = true;
     for (std::uint32_t i = 0; i < header.tileCount; ++i) {
         checkCacheCancellation(stop);
         PageEntry entry{};
-        if (!input.read(reinterpret_cast<char*>(&entry), sizeof(entry))) fail();
+        if (!readBytes(input, &entry, sizeof(entry))) fail();
         checksum.add(&entry, sizeof(entry));
         const auto payload = tilePayloadBytes(entry.tile);
         if (entry.frame.payloadBytes != payload || payload + sizeof(TileHeader) > remainingPayload ||
@@ -690,12 +722,17 @@ Chart readPaged(std::istream& input, const ResourceManager* resources, std::stop
             largestTileWorkspace = std::max(largestTileWorkspace, tileWorkspaceBytes(entry.tile, payload));
         }
         offset += static_cast<std::size_t>(entry.frame.frameBytes) + sizeof(std::uint64_t);
+        if (offset > directoryOffset) fail();
+        if (verifier && framesValid) {
+            framesValid = verifier->verify(entry);
+            if (framesValid) recordFrame(options, entry.frame);
+        }
     }
     std::uint64_t trailer{};
-    if (!input.read(reinterpret_cast<char*>(&trailer), sizeof(trailer)) ||
+    if (!readBytes(input, &trailer, sizeof(trailer)) ||
         trailer != checksum.value() || offset != directoryOffset) fail();
 
-    if (options.verifyFrames) verifyFrameChecksums(input, header, directoryOffset, stop, options);
+    if (!framesValid) throw std::runtime_error("ENC render cache frame checksum mismatch");
     if (options.metadataOnly) {
         reader.chart.geometryCounts = ChartGeometryCounts{header.tileCount, triangles};
         return reader.finish(hasCoverageTiles);
@@ -708,10 +745,10 @@ Chart readPaged(std::istream& input, const ResourceManager* resources, std::stop
     reader.reserveTiles(selected.size());
     auto working = reserveDecoder(resources, required - workspace.bytes(), stop);
     const Decoder decoder(selected.empty() ? nullptr : ZSTD_createDStream(), ZSTD_freeDStream);
-    auto next = options.verifyFrames ? directoryOffset : static_cast<std::size_t>(fileEnd);
+    auto next = static_cast<std::size_t>(fileEnd);
     for (const auto& location : selected) {
         checkCacheCancellation(stop);
-        if (location.offset != next && !input.seekg(static_cast<std::streamoff>(location.offset))) fail();
+        if (location.offset != next && ::fseeko(&input, static_cast<off_t>(location.offset), SEEK_SET) != 0) fail();
         Xxh64 frameChecksum;
         frameChecksum.add(&location.entry, sizeof(location.entry));
         Cursor cursor(input, location.entry.frame, frameChecksum, decoder.get(), stop);
@@ -738,12 +775,13 @@ Chart readCache(const fs::path& path, const ResourceManager* resources, std::sto
     if (options.statistics) *options.statistics = {};
     if (options.region && !options.region->valid()) throw std::invalid_argument("Invalid ENC mesh page region");
     checkCacheCancellation(stop);
-    std::ifstream input(path, std::ios::binary);
+    const auto close = [](std::FILE* input) { std::fclose(input); };
+    const std::unique_ptr<std::FILE, decltype(close)> input(std::fopen(path.c_str(), "rb"), close);
     std::array<char, pageMagic.size()> magic{};
-    if (!input.read(magic.data(), magic.size()) || magic != pageMagic) {
+    if (!input || !readBytes(*input, magic.data(), magic.size()) || magic != pageMagic) {
         throw std::runtime_error("Unsupported or truncated ENC render cache");
     }
-    return readPaged(input, resources, stop, options);
+    return readPaged(*input, resources, stop, options);
 }
 
 struct ChartCacheWriter::Impl {

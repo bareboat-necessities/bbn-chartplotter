@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <sys/resource.h>
@@ -286,13 +287,85 @@ void testLoader(const fs::path& path) {
     ReliefLoader loader(pool, path, true, true, 0);
     const auto area = partition();
     const std::array inputs{EncReliefCell{"TEST", area, {}, 20000, 5, fixture.pin(fixture.version)}};
-    loader.requestViewport(View{mercator(.0003, .0001), 2, 0, 80}, {100, 100}, Activity::idle, true, inputs);
+    const View view{mercator(.0003, .0001), 2, 0, 80};
+    constexpr Point size{100, 100};
+    loader.requestViewport(view, size, Activity::idle, true, inputs);
     loader.wait();
     const auto update = loader.take();
     require(update && update->ready && !update->meshes.empty(), "viewport did not use the persistent source");
     require(std::ranges::any_of(update->meshes, [](const auto& tile) {
         return tile.second->frame == "S57:12" && !tile.second->indices.empty();
     }), "normalized ENC relief did not reach the mesh");
+
+    // The warm ENC partitions fit the memory budget, but a tile mesh cannot be prepared within it.
+    const auto resources = std::make_shared<ResourceManager>(
+        ResourceBudgets{.cpuBytes = 32U << 20, .temporaryBytes = 1U << 20});
+    ReliefLoader constrained(pool, path, true, true, 0, {}, {}, {}, resources);
+    relief_profile::reset();
+    constrained.requestViewport(view, size, Activity::idle, true, inputs);
+    constrained.wait();
+    const auto blocked = constrained.take();
+    constexpr auto meshPrepare = static_cast<std::size_t>(relief_profile::Stage::meshPrepare);
+    const auto preparations = relief_profile::snapshot().calls[meshPrepare];
+    require(blocked && blocked->ready && blocked->resourceLimited > 0 && blocked->meshes.empty() && preparations > 0,
+            "fixture did not hit the relief tile mesh memory limit");
+
+    constrained.requestViewport(view, size, Activity::idle, true);
+    constrained.wait();
+    const auto retired = constrained.take();
+    require(retired && retired->ready && retired->visible == blocked->visible && retired->resourceLimited == 0 &&
+                retired->meshes.empty() && relief_profile::snapshot().calls[meshPrepare] == preparations,
+            "removing ENC input did not clear the tile memory limit without scheduling another mesh");
+}
+
+void testEmptyPartitionCache(const fs::path& path) {
+    const InstalledFixture installed(path, EncStandard::s57);
+    const auto generation = installed.pin(installed.version);
+    const auto sw = mercator(.01, -.002);
+    const auto ne = mercator(.014, .002);
+    const Bounds area{sw.x, sw.y, ne.x, ne.y};
+    const auto bundles = path / "relief-enc-v12";
+    std::stop_source canceled;
+    canceled.request_stop();
+    require(!prepareEncRelief(path, "TEST", generation, area, canceled.get_token()) && !fs::exists(bundles),
+            "a canceled partition left a cache entry");
+
+    relief_profile::reset();
+    require(!prepareEncRelief(path, "TEST", generation, area), "empty partition created relief input");
+    const auto cold = relief_profile::snapshot();
+    const auto marker = fs::directory_iterator(bundles)->path() / "empty";
+    require(fs::is_regular_file(marker), "successful empty partition did not leave a cache entry");
+
+    const auto held = installed.database.string() + ".held";
+    fs::rename(installed.database, held);
+    require(!prepareEncRelief(path, "TEST", generation, area), "cached empty partition created relief input");
+    fs::rename(held, installed.database);
+    const auto warm = relief_profile::snapshot();
+    const auto prepareStage = static_cast<std::size_t>(relief_profile::Stage::encPrepare);
+    const auto cacheHits = static_cast<std::size_t>(relief_profile::Counter::encCacheHits);
+    require(cold.calls[prepareStage] == 1 && warm.calls[prepareStage] == cold.calls[prepareStage] &&
+                warm.counters[cacheHits] == cold.counters[cacheHits] + 1,
+            "warm empty partition replayed the source query");
+
+    std::ofstream(marker, std::ios::trunc) << "damaged";
+    require(!prepareEncRelief(path, "TEST", generation, area) &&
+                relief_profile::snapshot().calls[prepareStage] == warm.calls[prepareStage] + 1,
+            "a damaged empty partition was accepted without repair");
+
+    auto next = installed.version;
+    next.fingerprint.assign(64, 'b');
+    const auto nextGeneration = installed.pin(next);
+    require(!prepareEncRelief(path, "TEST", nextGeneration, area) &&
+                std::ranges::distance(fs::directory_iterator(bundles), fs::directory_iterator{}) == 1,
+            "a missing source generation left an empty cache entry");
+    auto expanded = fixture(EncStandard::s57);
+    constexpr auto local = "POLYGON ((.009 -.003,.015 -.003,.015 .003,.009 .003,.009 -.003))";
+    expanded.features.push_back(feature("M_COVR", "new-cover", local, {{"CATCOV", std::int64_t{1}}}));
+    expanded.features.push_back(feature("LNDARE", "new-land", local));
+    installed.install(next, expanded);
+    const auto added = prepareEncRelief(path, "TEST", nextGeneration, area);
+    require(added && added->generation == nextGeneration && !added->observations().landWkb.empty(),
+            "an empty partition from the older generation hid new chart coverage");
 }
 
 const ReliefDatumRegionStorage& maskAt(const EncReliefObservations& observations, Point position) {
@@ -420,6 +493,7 @@ int main(int argc, char** argv) {
         testCacheAndVersions(root.path / "s57", EncStandard::s57, benchmark);
         testCacheAndVersions(root.path / "s101", EncStandard::s101, benchmark);
         testLoader(root.path / "loader");
+        testEmptyPartitionCache(root.path / "empty");
         testExactDatumRegions(root.path / "mixed-s57", EncStandard::s57, benchmark);
         testExactDatumRegions(root.path / "mixed-s101", EncStandard::s101, benchmark);
         std::cout << "Normalized relief tests passed\n";

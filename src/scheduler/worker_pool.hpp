@@ -24,7 +24,11 @@ class ResourceManager;
 // separate. Jobs should check their own cancellation before working.
 class WorkerPool {
 public:
-    explicit WorkerPool(unsigned workers = defaultWorkerCount(), std::shared_ptr<ResourceManager> resources = {});
+    // In headless mode, zero uses all available CPUs. A positive count is explicit.
+    enum class CountPolicy { automaticLimit, headless };
+
+    explicit WorkerPool(unsigned workers = defaultWorkerCount(), std::shared_ptr<ResourceManager> resources = {},
+                        CountPolicy policy = CountPolicy::automaticLimit);
     ~WorkerPool();
 
     WorkerPool(const WorkerPool&) = delete;

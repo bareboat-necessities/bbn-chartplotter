@@ -14,6 +14,8 @@
 #include "terrain/elevation_raster.hpp"
 #include "terrain/mesh.hpp"
 
+class GDALDataset;
+
 namespace harbor {
 
 inline constexpr double minGridMeters = 2.0;
@@ -27,10 +29,9 @@ Mesh buildTerrain(const std::filesystem::path& cell, double gridMeters,
                   double elevationOffsetMeters = 0.0,
                   std::span<const ElevationRaster> rasters = {}, std::stop_token stop = {});
 
-// The cell's charted water surface for depth grids. It skips land heights and
-// chart features; water triangles match buildTerrain's unless a land height
-// falls inside a charted water face, which buildTerrain would split.
-Mesh buildChartedWater(const std::filesystem::path& cell, double gridMeters, std::stop_token stop = {});
+// Reuse an open S-57 cell for depth grids. Keep land triangles that constrain
+// water anchors. Skip the rendering normals, land heights and chart features.
+Mesh buildChartedWater(GDALDataset& cell, double gridMeters, std::stop_token stop = {});
 
 // Bounded, normalized inputs in the same local copy of Web Mercator.
 // All numeric values must already use the same sounding datum and metres.

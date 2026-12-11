@@ -1012,6 +1012,17 @@ std::vector<Node> sampleGrid(const Bathymetry& data, const Grid& grid, const Mas
 
 using Face = std::array<std::uint32_t, 3>;
 
+template<class Visit>
+void visitNeighborPatches(const Grid& grid, const SurfaceAnchor& anchor, Visit visit) {
+    const int column = static_cast<int>(std::floor((anchor.x - grid.x0) / grid.step));
+    const int row = static_cast<int>(std::floor((anchor.z - grid.z0) / grid.step));
+    for (int z = std::max(0, row - 2); z <= std::min(grid.height - 2, row + 2); ++z) {
+        for (int x = std::max(0, column - 2); x <= std::min(grid.width - 2, column + 2); ++x) {
+            visit(static_cast<std::size_t>(z) * static_cast<std::size_t>(grid.width - 1) + static_cast<std::size_t>(x));
+        }
+    }
+}
+
 class AnchorMesh {
 public:
     AnchorMesh(Mesh& mesh, const Grid& grid, std::span<const std::uint32_t> patchOffsets,
@@ -1095,16 +1106,10 @@ private:
     };
 
     Neighborhood surroundingPatches(const SurfaceAnchor& sounding) const {
-        const int column = static_cast<int>(std::floor((sounding.x - grid_.x0) / grid_.step));
-        const int row = static_cast<int>(std::floor((sounding.z - grid_.z0) / grid_.step));
         Neighborhood neighborhood;
-        for (int z = std::max(0, row - 2); z <= std::min(grid_.height - 2, row + 2); ++z) {
-            for (int x = std::max(0, column - 2); x <= std::min(grid_.width - 2, column + 2); ++x) {
-                neighborhood.patches[neighborhood.size++] =
-                    static_cast<std::size_t>(z) * static_cast<std::size_t>(grid_.width - 1) +
-                    static_cast<std::size_t>(x);
-            }
-        }
+        visitNeighborPatches(grid_, sounding, [&](std::size_t patch) {
+            neighborhood.patches[neighborhood.size++] = patch;
+        });
         return neighborhood;
     }
 
@@ -1342,19 +1347,29 @@ public:
     }
 
     Mesh triangulate(std::span<const SurfaceAnchor> soundings, const ChartedSurface& water,
-                     std::span<const SurfaceAnchor> elevations, const ChartedSurface& land, std::stop_token stop) {
+                     std::span<const SurfaceAnchor> elevations, const ChartedSurface* land, std::stop_token stop) {
+        std::vector<bool> landNeeded;
+        if (!land) {
+            landNeeded.resize(grid_.size());
+            for (const auto& sounding : soundings) {
+                checkStop(stop);
+                // A water anchor checks land triangles only within its neighborhood.
+                visitNeighborPatches(grid_, sounding, [&](std::size_t patch) { landNeeded[patch] = true; });
+            }
+        }
         std::vector<std::uint32_t> patchOffsets;
         patchOffsets.reserve(grid_.size());
         for (int row = 0; row < grid_.height - 1; ++row) {
             checkStop(stop);
             for (int column = 0; column < grid_.width - 1; ++column) {
+                const bool retainLand = land || landNeeded[patchOffsets.size()];
                 patchOffsets.push_back(static_cast<std::uint32_t>(mesh_.indices.size()));
                 const auto northwest = grid_.index(column, row);
                 const auto northeast = grid_.index(column + 1, row);
                 const auto southwest = grid_.index(column, row + 1);
                 const auto southeast = grid_.index(column + 1, row + 1);
-                triangle({northwest, southwest, northeast});
-                triangle({northeast, southwest, southeast});
+                triangle({northwest, southwest, northeast}, retainLand);
+                triangle({northeast, southwest, southeast}, retainLand);
             }
         }
         if (!hasWater_) {
@@ -1365,7 +1380,8 @@ public:
             placeAnchors(soundings, water, elevations, land, patchOffsets, stop);
         }
         checkStop(stop);
-        computeNormals();
+        // The depth-raster builder consumes only positions and triangles.
+        if (land) computeNormals();
         return std::move(mesh_);
     }
 
@@ -1373,7 +1389,7 @@ private:
     using Triangle = std::array<std::size_t, 3>;
 
     void placeAnchors(std::span<const SurfaceAnchor> soundings, const ChartedSurface& water,
-                      std::span<const SurfaceAnchor> elevations, const ChartedSurface& land,
+                      std::span<const SurfaceAnchor> elevations, const ChartedSurface* land,
                       std::span<const std::uint32_t> patchOffsets, std::stop_token stop) {
         std::unordered_set<std::uint32_t> coastline;
         coastline.reserve(coastVertices_.size() * 2);
@@ -1386,9 +1402,11 @@ private:
             checkStop(stop);
             anchored.insert(sounding, water);
         }
-        for (const auto& elevation : elevations) {
-            checkStop(stop);
-            anchored.insert(elevation, land);
+        if (land) {
+            for (const auto& elevation : elevations) {
+                checkStop(stop);
+                anchored.insert(elevation, *land);
+            }
         }
         anchored.replaceIndices();
     }
@@ -1444,7 +1462,7 @@ private:
         }
     }
 
-    void triangle(const Triangle& corners) {
+    void triangle(const Triangle& corners, bool retainLand) {
         const auto a = nodes_[corners[0]].material;
         const auto b = nodes_[corners[1]].material;
         const auto c = nodes_[corners[2]].material;
@@ -1452,13 +1470,14 @@ private:
             return;
         }
         if (a == b && a == c) {
+            if (!retainLand && a == Material::land) return;
             const auto first = nodeVertex(corners[0]);
             const auto second = nodeVertex(corners[1]);
             const auto third = nodeVertex(corners[2]);
             emit(first, second, third, a);
         } else {
             clipCoast(corners, Material::water);
-            clipCoast(corners, Material::land);
+            if (retainLand) clipCoast(corners, Material::land);
         }
     }
 
@@ -1506,34 +1525,36 @@ private:
 
 namespace {
 
-Mesh build(const std::filesystem::path& cell, double gridMeters, double elevationOffsetMeters,
-           std::span<const ElevationRaster> rasters, bool waterOnly, std::stop_token stop) {
+void validateTerrainSpacing(double gridMeters, double elevationOffsetMeters) {
     if (!std::isfinite(gridMeters) || gridMeters < minGridMeters || gridMeters > maxGridMeters) {
         throw std::runtime_error("Terrain grid spacing must be between 2 and 500 meters");
     }
     if (!std::isfinite(elevationOffsetMeters)) {
         throw std::runtime_error("Elevation datum offset must be a finite number of meters");
     }
-    chart::registerGdalDrivers();
-    const auto dataset = openCell(cell);
-    const auto projection = localProjection(geographicBounds(*dataset));
-    const auto bathymetry = readBathymetry(*dataset, *projection, stop);
+}
+
+Mesh build(GDALDataset& dataset, double gridMeters, double elevationOffsetMeters,
+           std::span<const ElevationRaster> rasters, bool waterOnly, std::stop_token stop) {
+    const auto projection = localProjection(geographicBounds(dataset));
+    const auto bathymetry = readBathymetry(dataset, *projection, stop);
     const auto grid = createGrid(bathymetry, gridMeters);
     const auto masks = rasterize(bathymetry, grid, stop);
-    auto samplesRead = readSamples(*dataset, *projection, gridMeters, stop);
+    auto samplesRead = readSamples(dataset, *projection, gridMeters, stop);
     const ChartedSurface water(bathymetry, Material::water);
     const auto soundings = surfaceAnchors(water, samplesRead, Material::water);
     const SampleTree samples(std::move(samplesRead));
 
-    const ChartedSurface land(bathymetry, Material::land);
-    // Land heights shape only land nodes, anchors and triangles.
-    auto elevationSamples = waterOnly ? std::vector<Sample>{}
-                                      : readLandSamples(*dataset, *projection, gridMeters, elevationOffsetMeters, stop);
-    std::erase_if(elevationSamples, [&](const Sample& sample) { return !land.contains(sample); });
-    const auto elevationAnchors = surfaceAnchors(land, elevationSamples, Material::land);
+    std::optional<ChartedSurface> land;
+    std::vector<SurfaceAnchor> elevationAnchors;
     std::optional<SampleTree> elevations;
-    if (!elevationSamples.empty()) {
-        elevations.emplace(std::move(elevationSamples));
+    if (!waterOnly) {
+        land.emplace(bathymetry, Material::land);
+        // Land heights shape only land nodes, anchors and triangles.
+        auto elevationSamples = readLandSamples(dataset, *projection, gridMeters, elevationOffsetMeters, stop);
+        std::erase_if(elevationSamples, [&](const Sample& sample) { return !land->contains(sample); });
+        elevationAnchors = surfaceAnchors(*land, elevationSamples, Material::land);
+        if (!elevationSamples.empty()) elevations.emplace(std::move(elevationSamples));
     }
 
     std::vector<float> rasterElevations;
@@ -1552,8 +1573,8 @@ Mesh build(const std::filesystem::path& cell, double gridMeters, double elevatio
     checkStop(stop);
     const auto nodes = sampleGrid(bathymetry, grid, masks, samples, elevations ? &*elevations : nullptr,
                                   rasterElevations, stop);
-    auto mesh = Surface(grid, nodes).triangulate(soundings, water, elevationAnchors, land, stop);
-    if (!waterOnly) appendChartFeatures(*dataset, *projection, mesh, gridMeters, elevationOffsetMeters, stop);
+    auto mesh = Surface(grid, nodes).triangulate(soundings, water, elevationAnchors, land ? &*land : nullptr, stop);
+    if (!waterOnly) appendChartFeatures(dataset, *projection, mesh, gridMeters, elevationOffsetMeters, stop);
     return mesh;
 }
 
@@ -1561,10 +1582,14 @@ Mesh build(const std::filesystem::path& cell, double gridMeters, double elevatio
 
 Mesh buildTerrain(const std::filesystem::path& cell, double gridMeters, double elevationOffsetMeters,
                   std::span<const ElevationRaster> rasters, std::stop_token stop) {
-    return build(cell, gridMeters, elevationOffsetMeters, rasters, false, stop);
+    validateTerrainSpacing(gridMeters, elevationOffsetMeters);
+    chart::registerGdalDrivers();
+    const auto dataset = openCell(cell);
+    return build(*dataset, gridMeters, elevationOffsetMeters, rasters, false, stop);
 }
 
-Mesh buildChartedWater(const std::filesystem::path& cell, double gridMeters, std::stop_token stop) {
+Mesh buildChartedWater(GDALDataset& cell, double gridMeters, std::stop_token stop) {
+    validateTerrainSpacing(gridMeters, 0.0);
     return build(cell, gridMeters, 0.0, {}, true, stop);
 }
 

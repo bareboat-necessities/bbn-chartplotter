@@ -33,6 +33,7 @@
 #include <limits>
 #include <memory>
 #include <numbers>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -645,6 +646,34 @@ void testMeshPaging(const fs::path& path) {
     }
     expect(unsupported && resources.snapshot().cpuBytes == 0,
            "An obsolete mesh cache signature must be rejected before decoding");
+}
+
+void testStreamedMeshVerification(const fs::path& path) {
+    const chart::Bounds bounds{0, 0, 10, 10};
+    chart::Tile tile{.origin = {0, 0}, .bounds = bounds, .order = 1, .vertices = {}};
+    std::mt19937 random(17);
+    std::uniform_real_distribution<float> coordinate(0, 10);
+    constexpr std::size_t triangleCount = 8192;
+    for (std::size_t i = 0; i < triangleCount * 3; ++i) {
+        tile.vertices.push_back({.x = coordinate(random), .y = coordinate(random),
+                                 .rgba = static_cast<std::uint32_t>(random())});
+    }
+    chart::writeCache(path, {.name = "ENC-VERIFY", .bounds = bounds, .tiles = {std::move(tile)}});
+    chart::ChartCacheReadStatistics statistics;
+    const chart::ChartCacheRead options{.statistics = &statistics, .metadataOnly = true, .verifyFrames = true};
+    const auto metadata = chart::readCache(path, nullptr, {}, options);
+    constexpr std::streamoff corruptionOffset = 128 * 1024;
+    expect(metadata.tiles.empty() && statistics.tileFramesRead == 1 &&
+           statistics.compressedBytesRead > static_cast<std::size_t>(corruptionOffset),
+           "Verify a single compressed frame that spans multiple buffer reads");
+    flipCacheByte(path, corruptionOffset);
+    bool rejected = false;
+    try {
+        static_cast<void>(chart::readCache(path, nullptr, {}, options));
+    } catch (const std::runtime_error& error) {
+        rejected = std::string_view(error.what()).find("frame checksum mismatch") != std::string_view::npos;
+    }
+    expect(rejected, "Detect corruption in a compressed frame after refilling the verification buffer");
 }
 
 void testStreamedMeshPublication(const fs::path& path) {
@@ -1459,6 +1488,7 @@ int main(int argc, char** argv) {
         fs::create_directory(fs::path(temp) / "cache");
         testCache(fs::path(temp) / "cache" / "cache.mesh");
         testMeshPaging(fs::path(temp) / "cache" / "paged.mesh");
+        testStreamedMeshVerification(fs::path(temp) / "cache" / "verified.mesh");
         testStreamedMeshPublication(fs::path(temp) / "cache" / "streamed.mesh");
         testTileSpoolCoalescing(fs::path(temp) / "cache");
         testStagedCatalogueAttribution(fs::path(temp) / "cache");

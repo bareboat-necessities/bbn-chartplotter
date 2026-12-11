@@ -6,6 +6,7 @@
 #include "relief_fixtures.hpp"
 #include "downloader/enc_archive.hpp"
 #include "relief/enc_relief.hpp"
+#include "relief/enc_polygon_union.hpp"
 #include "relief/relief_coast.hpp"
 #include "relief/relief_loader.hpp"
 #include "relief/relief_profile.hpp"
@@ -24,6 +25,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <iostream>
 #include <memory>
 #include <numbers>
@@ -218,6 +220,88 @@ void testRawReliefDownload(const std::filesystem::path& cache) {
     }
 }
 
+void testRawGridMemo(const std::filesystem::path& cache) {
+    const chart::ReliefTile tile{fixtureZoom, 309, 378};
+    writeReliefTile(cache, tile, true);
+    auto raw = reliefPath(cache, tile);
+    raw.replace_extension(".nc");
+    const auto memo = cache / "relief-mesh-v7" / "raw-grid-v2-etopo-10-309-378.nc.memo";
+    const auto memoText = [&] {
+        std::ifstream input(memo);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    chart::WorkerPool pool(1);
+    const auto prepare = [&] { return chart::prepareCachedRelief(pool, cache, {}, {}, {}); };
+    const auto cold = prepare();
+    const auto verified = memoText();
+    if (cold.ready != 1 || cold.total != 1 || !verified.ends_with("\nEGM2008")) {
+        throw std::runtime_error("Relief preparation did not memoize the verified ETOPO grid and datum");
+    }
+
+    std::ofstream(memo, std::ios::trunc) << "partial memo";
+    chart::relief_profile::reset();
+    const auto warm = prepare();
+    const auto profile = chart::relief_profile::snapshot();
+    using chart::relief_profile::Counter;
+    if (warm.ready != 1 || memoText() != verified ||
+        profile.counters[static_cast<std::size_t>(Counter::meshCacheHits)] != 1) {
+        throw std::runtime_error("An unreadable raster memo did not fall back to validation and reuse the mesh");
+    }
+
+    const auto conversion = [&] {
+        for (const auto& entry : std::filesystem::directory_iterator(raw.parent_path())) {
+            if (entry.path().extension() == ".tif") return entry.path();
+        }
+        throw std::runtime_error("The NetCDF relief tile did not produce a converted TIFF");
+    };
+    const auto converted = conversion();
+    auto netcdfPam = raw;
+    netcdfPam += ".aux.xml";
+    std::ofstream(netcdfPam) << "<PAMDataset><Metadata><MDI key='fixture'>sidecar</MDI></Metadata></PAMDataset>";
+    if (prepare().ready != 1 || conversion() == converted) {
+        throw std::runtime_error("Changing GDAL sidecar identity reused the old NetCDF conversion");
+    }
+    std::filesystem::remove(netcdfPam);
+
+    auto replacement = raw;
+    replacement += ".new";
+    std::filesystem::copy_file(raw, replacement);
+    {
+        std::fstream corrupted(replacement, std::ios::in | std::ios::out | std::ios::binary);
+        corrupted.write("bad!", 4);
+    }
+    std::filesystem::last_write_time(replacement, std::filesystem::last_write_time(raw));
+    std::filesystem::rename(replacement, raw);
+    const auto stale = prepare();
+    if (stale.ready != 0 || stale.total != 1) {
+        throw std::runtime_error("A memo allowed a replaced corrupt raster with the same size and mtime");
+    }
+
+    const auto auxiliaryCache = cache / "auxiliary";
+    const auto tiff = reliefPath(auxiliaryCache, tile);
+    writeReliefTile(auxiliaryCache, tile, false, 0, {}, false);
+    auto pam = tiff;
+    pam += ".aux.xml";
+    const auto prepareAuxiliary = [&] { return chart::prepareCachedRelief(pool, auxiliaryCache, {}, {}, {}); };
+    const auto writePam = [&](double scale) {
+        std::ofstream(pam, std::ios::trunc)
+            << "<PAMDataset><Metadata><MDI key='source'>ETOPO 2022</MDI>"
+               "<MDI key='vertical'>EGM2008 height</MDI></Metadata><PAMRasterBand band='1'><Scale>"
+            << scale << "</Scale></PAMRasterBand></PAMDataset>";
+    };
+    if (prepareAuxiliary().ready != 0) throw std::runtime_error("Untagged ETOPO tile had a usable datum");
+    writePam(1);
+    if (prepareAuxiliary().ready != 1) throw std::runtime_error("The added GDAL sidecar did not supply the datum");
+    writePam(2);
+    chart::relief_profile::reset();
+    if (prepareAuxiliary().ready != 1 ||
+        chart::relief_profile::snapshot().counters[static_cast<std::size_t>(Counter::meshCacheHits)] != 0) {
+        throw std::runtime_error("Changing the GDAL sidecar reused the old relief mesh");
+    }
+    std::filesystem::remove(pam);
+    if (prepareAuxiliary().ready != 0) throw std::runtime_error("Removing the GDAL sidecar kept its datum");
+}
+
 void testMesh(const std::filesystem::path& cache) {
     const chart::ReliefTile westTile{fixtureZoom, 309, 378};
     const chart::ReliefTile eastTile{fixtureZoom, 310, 378};
@@ -329,6 +413,138 @@ void testChartPrecedence() {
     if (std::abs(coast.shorelineDistance({-90, 0}, 50) - 10) > 1e-9 ||
         std::abs(coast.shorelineDistance({-180, 0}, 50) - 10) > 1e-9 || coast.shorelineDistance({0, 0}, 50) != 50) {
         throw std::runtime_error("The shoreline between charts is not where their land meets water");
+    }
+}
+
+void testEncCoverageUnion() {
+    const auto square = [](double west, double south, double east, double north, bool reverse = false) {
+        constexpr unsigned intervals = 4096;
+        const std::array points{chart::Point{west, south}, chart::Point{east, south},
+                                chart::Point{east, north}, chart::Point{west, north}};
+        OGRLinearRing ring;
+        for (std::size_t edge = 0; edge < points.size(); ++edge) {
+            const auto a = points[edge];
+            const auto b = points[(edge + 1) % points.size()];
+            for (unsigned n = 0; n < intervals; ++n) {
+                const auto t = static_cast<double>(n) / intervals;
+                ring.addPoint(std::lerp(a.x, b.x, t), std::lerp(a.y, b.y, t));
+            }
+        }
+        ring.closeRings();
+        if (reverse) ring.reversePoints();
+        return ring;
+    };
+    OGRPolygon west, east;
+    auto westernShell = square(-4.0, 0.0, -0.0, 4.0);
+    auto easternShell = square(+0.0, 0.0, 4.0, 4.0, true);
+    auto hole = square(-3.0, 1.0, -2.0, 2.0);
+    west.addRing(&westernShell);
+    west.addRing(&hole);
+    east.addRing(&easternShell);
+    OGRMultiPolygon footprints;
+    footprints.addGeometry(&west);
+    footprints.addGeometry(&east);
+    const auto merged = chart::tryUnionEncReliefCoverage(footprints, {}, nullptr);
+    const auto reference = std::unique_ptr<OGRGeometry>(footprints.UnionCascaded());
+    if (!merged || !reference || !merged->IsValid()) {
+        throw std::runtime_error("A verified edge-matched ENC coverage did not use the faster union");
+    }
+    const auto difference = std::unique_ptr<OGRGeometry>(merged->SymDifference(reference.get()));
+    if (!difference || !difference->IsEmpty()) {
+        throw std::runtime_error("The faster ENC coverage union changed the charted footprint");
+    }
+
+    OGRMultiPolygon overlap, nested, duplicate;
+    OGRPolygon crossing, inside;
+    auto crossingShell = square(-1.0, 0.0, 3.0, 4.0);
+    auto insideShell = square(1.0, 1.0, 2.0, 2.0);
+    crossing.addRing(&crossingShell);
+    inside.addRing(&insideShell);
+    overlap.addGeometry(&west);
+    overlap.addGeometry(&crossing);
+    nested.addGeometry(&east);
+    nested.addGeometry(&inside);
+    duplicate.addGeometry(&east);
+    duplicate.addGeometry(&east);
+    if (chart::tryUnionEncReliefCoverage(overlap, {}, nullptr) ||
+        chart::tryUnionEncReliefCoverage(nested, {}, nullptr) ||
+        chart::tryUnionEncReliefCoverage(duplicate, {}, nullptr)) {
+        throw std::runtime_error("An unproven ENC coverage bypassed general polygon overlay");
+    }
+    std::stop_source stopped;
+    stopped.request_stop();
+    if (chart::tryUnionEncReliefCoverage(footprints, stopped.get_token(), nullptr)) {
+        throw std::runtime_error("A canceled ENC coverage still used the faster union");
+    }
+    chart::ResourceManager resources({.cpuBytes = 1024, .temporaryBytes = 1024});
+    if (chart::tryUnionEncReliefCoverage(footprints, {}, &resources) ||
+        resources.snapshot().temporaryBytes != 0) {
+        throw std::runtime_error("The faster ENC coverage union exceeded its scratch budget");
+    }
+}
+
+void testDenseCoastalClipping() {
+    constexpr chart::Bounds tile{-200, -200, 200, 200};
+    constexpr int intervals = 16;
+    constexpr double step = (tile.east - tile.west) / intervals;
+    using chart::Point;
+    std::vector<Point> coast{{-250, -13}};
+    for (int i = 0; i <= 5000; ++i) {
+        const double x = std::lerp(-140.0, 160.0, i / 5000.0);
+        coast.push_back({x, 0.07 * x + std::sin(13 * x) + 0.07 * std::sin(102 * x)});
+    }
+    coast.push_back({250, 24});
+    auto dryOutline = coast;
+    dryOutline.insert(dryOutline.end(), {{250, 250}, {-250, 250}});
+    coast.insert(coast.end(), {{250, -250}, {-250, -250}});
+    const auto dry = polygon(dryOutline), wet = polygon(coast);
+    const auto inlet = polygon(std::array{Point{-0.0125, 4.25}, Point{4.2, 4.25},
+                                          Point{4.2, 4.4}, Point{-0.0125, 4.4}});
+    const OGRGeometryUniquePtr dryWithInlet(dry.Difference(&inlet));
+    OGRMultiPolygon water;
+    if (!dryWithInlet || water.addGeometry(&wet) != OGRERR_NONE || water.addGeometry(&inlet) != OGRERR_NONE) {
+        throw std::runtime_error("Cannot construct the dense shoreline fixture");
+    }
+    const auto landWkb = encodePolygon(*dryWithInlet), waterWkb = encodePolygon(water);
+    const std::array masks{chart::ReliefSurfaceMask{landWkb, waterWkb}};
+    const chart::ReliefCoast localized(tile, masks, {}), coarse(tile, masks, {});
+    const auto cuts = localized.cutCells(intervals);
+    for (int row = 0; row < intervals; ++row) {
+        for (int column = 0; column < intervals; ++column) {
+            if (!cuts[row * intervals + column]) continue;
+            const double x = tile.west + column * step, y = tile.north - row * step;
+            const Point nw{x, y}, ne{x + step, y}, sw{x, y - step}, se{x + step, y - step};
+            const auto geometry = [&](const std::vector<chart::CoastalFace>& faces) {
+                std::array<double, 3> areas{};
+                std::vector<std::tuple<long long, long long, chart::ReliefMaterial>> edges;
+                for (const auto& [points, material] : faces) {
+                    const auto [a, b, c] = points;
+                    const auto area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+                    areas[static_cast<std::size_t>(material)] += area * 0.5;
+                    for (const auto p : points) {
+                        if (std::abs(p.x - x) < 1e-9 || std::abs(p.x - ne.x) < 1e-9 ||
+                            std::abs(p.y - y) < 1e-9 || std::abs(p.y - sw.y) < 1e-9) {
+                            edges.emplace_back(std::llround(p.x * 1e8), std::llround(p.y * 1e8), material);
+                        }
+                    }
+                }
+                std::ranges::sort(edges);
+                const auto duplicates = std::ranges::unique(edges);
+                edges.erase(duplicates.begin(), duplicates.end());
+                return std::pair{areas, edges};
+            };
+            for (const auto points : {std::array{nw, sw, ne}, std::array{ne, sw, se}}) {
+                const auto exact = coarse.split(points, column, row, intervals);
+                const auto clipped = localized.split(points, column, row, intervals);
+                if (!exact || !clipped) throw std::runtime_error("Dense coastal clipping discarded charted coverage");
+                const auto [exactAreas, exactEdges] = geometry(*exact);
+                const auto [clippedAreas, clippedEdges] = geometry(*clipped);
+                if (exactEdges != clippedEdges || !std::ranges::equal(exactAreas, clippedAreas,
+                        [](double a, double b) { return std::abs(a - b) <= 1e-8; })) {
+                    throw std::runtime_error("Dense coastal clipping moved a grid edge or changed a material's area");
+                }
+            }
+        }
     }
 }
 
@@ -1194,9 +1410,12 @@ int main(int argc, char** argv) {
             testStitchedSeams(cache, true);
         } else {
             testRawReliefDownload(cache / "raw-download");
+            testRawGridMemo(cache / "raw-grid-memo");
             testMesh(cache);
             testChartedLandPriority(cache);
             testChartPrecedence();
+            testEncCoverageUnion();
+            testDenseCoastalClipping();
             testShorelineIndex();
             testCoastUnmovedByDatum(cache);
             testEnrichedRelief(cache);

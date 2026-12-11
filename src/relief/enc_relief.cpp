@@ -3,6 +3,7 @@
 */
 
 #include "relief/enc_relief.hpp"
+#include "relief/enc_polygon_union.hpp"
 #include "relief/relief_profile.hpp"
 #include "charts/charts.hpp"
 #include "downloader/enc_archive.hpp"
@@ -20,10 +21,12 @@
 
 #include <cpl_error.h>
 #include <gdal_priv.h>
+#include <geos_c.h>
 #include <ogr_api.h>
 #include <ogr_spatialref.h>
 #include <ogrsf_frmts.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <cstring>
@@ -266,6 +269,148 @@ EncReliefDatums readEncSoundingDatums(GDALDataset& cell, std::string_view name, 
 
 namespace {
 
+using CoveragePoint = std::array<double, 2>;
+
+struct DirectedEdge {
+    std::array<CoveragePoint, 2> endpoints;
+    int weight;
+};
+
+class CoverageBoundary {
+public:
+    CoverageBoundary(GEOSContextHandle_t context, std::size_t coordinates, std::stop_token stop)
+        : context_(context), stop_(stop) {
+        edges_.reserve(coordinates);
+    }
+
+    bool add(const GEOSGeometry* geometry, int weight) {
+        if (stop_.stop_requested() || GEOSisValid_r(context_, geometry) != 1) return false;
+        return addPolygon(geometry, weight);
+    }
+
+    bool addCoverage(const GEOSGeometry* geometry, int weight, bool validCollection) {
+        const auto type = GEOSGeomTypeId_r(context_, geometry);
+        if (type == GEOS_POLYGON) return add(geometry, weight);
+        if (type != GEOS_MULTIPOLYGON ||
+            (validCollection && GEOSisValid_r(context_, geometry) != 1)) return false;
+        const auto count = GEOSGetNumGeometries_r(context_, geometry);
+        for (int i = 0; i < count; ++i) {
+            const auto* part = GEOSGetGeometryN_r(context_, geometry, i);
+            if (!part || stop_.stop_requested()) return false;
+            if (!validCollection && GEOSisValid_r(context_, part) != 1) return false;
+            if (!addPolygon(part, weight)) return false;
+        }
+        return count >= 0;
+    }
+
+    bool balanced() {
+        if (stop_.stop_requested()) return false;
+        std::ranges::sort(edges_, {}, &DirectedEdge::endpoints);
+        for (std::size_t i = 0; i < edges_.size();) {
+            const auto begin = i;
+            int balance = 0;
+            do {
+                balance += edges_[i++].weight;
+            } while (i < edges_.size() && edges_[begin].endpoints == edges_[i].endpoints);
+            if (balance != 0) return false;
+        }
+        return !stop_.stop_requested();
+    }
+
+private:
+    bool addPolygon(const GEOSGeometry* polygon, int weight) {
+        const auto empty = GEOSisEmpty_r(context_, polygon);
+        if (empty) return empty == 1;
+        const auto* shell = GEOSGetExteriorRing_r(context_, polygon);
+        const auto holes = GEOSGetNumInteriorRings_r(context_, polygon);
+        if (!shell || holes < 0 || !addRing(shell, weight)) return false;
+        for (int i = 0; i < holes; ++i) {
+            const auto* hole = GEOSGetInteriorRingN_r(context_, polygon, i);
+            if (!hole || !addRing(hole, -weight)) return false;
+        }
+        return true;
+    }
+
+    bool addRing(const GEOSGeometry* ring, int weight) {
+        const auto* coordinates = GEOSGeom_getCoordSeq_r(context_, ring);
+        unsigned count{};
+        char counterclockwise{};
+        if (!coordinates || !GEOSCoordSeq_getSize_r(context_, coordinates, &count) || count < 4 ||
+            !GEOSCoordSeq_isCCW_r(context_, coordinates, &counterclockwise)) return false;
+        if (!counterclockwise) weight = -weight;
+        CoveragePoint previous{};
+        for (unsigned i = 0; i < count; ++i) {
+            CoveragePoint current{};
+            if ((i % 1024 == 0 && stop_.stop_requested()) ||
+                !GEOSCoordSeq_getXY_r(context_, coordinates, i, &current[0], &current[1]) ||
+                !std::isfinite(current[0]) || !std::isfinite(current[1])) return false;
+            if (i != 0 && previous != current) {
+                // Numeric coordinate equality treats positive and negative zero alike.
+                if (previous < current) edges_.push_back({{previous, current}, weight});
+                else edges_.push_back({{current, previous}, -weight});
+            }
+            previous = current;
+        }
+        return true;
+    }
+
+    GEOSContextHandle_t context_;
+    std::stop_token stop_;
+    std::vector<DirectedEdge> edges_;
+};
+
+} // namespace
+
+std::unique_ptr<OGRGeometry> tryUnionEncReliefCoverage(const OGRMultiPolygon& polygons, std::stop_token stop,
+                                                      const ResourceManager* resources) {
+    constexpr std::size_t minimumCoordinates = 24'000;
+    constexpr std::size_t maximumCoordinates = 512'000;
+    constexpr std::size_t coordinateBytes = 2 * sizeof(double);
+    const auto wkbBytes = polygons.WkbSize();
+    if (polygons.getNumGeometries() < 2 || stop.stop_requested() || wkbBytes < minimumCoordinates * coordinateBytes) {
+        return {};
+    }
+    const auto estimatedCoordinates = std::min(maximumCoordinates, wkbBytes / coordinateBytes);
+    if (wkbBytes > maximumCoordinates * (coordinateBytes + sizeof(std::uint32_t))) return {};
+    ResourceReservation scratch;
+    if (resources) {
+        // Both directed-edge lists plus the additional GEOS coverage geometry.
+        const auto bytes = estimatedCoordinates * (2 * sizeof(DirectedEdge) + 4 * coordinateBytes);
+        auto reservation = resources->tryReserve(ResourceKind::topology, bytes);
+        if (!reservation) return {};
+        scratch = std::move(*reservation);
+    }
+
+    const std::unique_ptr<GEOSContextHandle_HS, decltype(&GEOS_finish_r)> context(GEOS_init_r(), GEOS_finish_r);
+    if (!context) return {};
+    const auto destroy = [&](GEOSGeometry* geometry) { GEOSGeom_destroy_r(context.get(), geometry); };
+    using GeosGeometry = std::unique_ptr<GEOSGeometry, decltype(destroy)>;
+    const GeosGeometry input(polygons.exportToGEOS(context.get()), destroy);
+    if (!input || stop.stop_requested()) return {};
+    const int size = GEOSGetNumCoordinates_r(context.get(), input.get());
+    if (size < static_cast<int>(minimumCoordinates) || size > static_cast<int>(maximumCoordinates)) return {};
+
+    // Check each member before asking GEOS to union the coverage.
+    CoverageBoundary boundary(context.get(), 2 * static_cast<std::size_t>(size), stop);
+    if (!boundary.addCoverage(input.get(), 1, false) || stop.stop_requested()) return {};
+    const GeosGeometry candidate(GEOSCoverageUnion_r(context.get(), input.get()), destroy);
+    if (!candidate || stop.stop_requested()) return {};
+    const int candidateSize = GEOSGetNumCoordinates_r(context.get(), candidate.get());
+    if (candidateSize <= 0 || candidateSize > size) return {};
+
+    // A valid polygon's oriented shell and holes encode its interior by
+    // their winding number. Equal directed boundaries give equal winding
+    // everywhere off those edges. Subtract the valid candidate's boundary
+    // from the sum of the validated inputs: a zero balance proves that the
+    // candidate covers each input, preserves holes and introduces no overlap.
+    // Unmatched edges, including differently noded ones, take the general
+    // overlay path without rounding coordinates or trusting chart topology.
+    if (!boundary.addCoverage(candidate.get(), -1, true) || !boundary.balanced()) return {};
+    return Geometry(OGRGeometryFactory::createFromGEOS(context.get(), candidate.get()));
+}
+
+namespace {
+
 Point projectedPosition(double longitude, double latitude, double referenceLongitude) {
     if (!std::isfinite(latitude) || std::abs(latitude) > 90) {
         const auto invalid = std::numeric_limits<double>::quiet_NaN();
@@ -306,9 +451,10 @@ void collectProjectedPolygon(OGRMultiPolygon& output, const OGRGeometry& geometr
     output.addGeometryDirectly(projected.release());
 }
 
-Geometry mergePolygons(const OGRMultiPolygon& polygons) {
+Geometry mergePolygons(const OGRMultiPolygon& polygons, std::stop_token stop, const ResourceManager* resources) {
     if (polygons.getNumGeometries() == 1) return Geometry(polygons.getGeometryRef(0)->clone());
-    return Geometry(polygons.UnionCascaded());
+    if (auto merged = tryUnionEncReliefCoverage(polygons, stop, resources)) return merged;
+    return stop.stop_requested() ? Geometry{} : Geometry(polygons.UnionCascaded());
 }
 
 std::vector<unsigned char> encodePolygon(const Geometry& polygon, std::stop_token stop) {
@@ -319,7 +465,8 @@ std::vector<unsigned char> encodePolygon(const Geometry& polygon, std::stop_toke
     return encoded;
 }
 
-Geometry collectCoverage(GDALDataset& cell, double longitude, std::stop_token stop) {
+Geometry collectCoverage(GDALDataset& cell, double longitude, std::stop_token stop,
+                         const ResourceManager* resources) {
     OGRMultiPolygon included, excluded;
     visitLayer(cell, "M_COVR", stop, [&](const OGRFeature& feature, const OGRGeometry& geometry) {
         const auto category = number(feature, "CATCOV");
@@ -330,10 +477,10 @@ Geometry collectCoverage(GDALDataset& cell, double longitude, std::stop_token st
 
     // Never infer an overlap mask from chart bounds. Subtract actual encoded
     // no-data areas so a coarser chart can still fill holes in finer coverage.
-    auto coverage = mergePolygons(included);
+    auto coverage = mergePolygons(included, stop, resources);
     if (!coverage || stop.stop_requested()) return {};
     if (!excluded.IsEmpty()) {
-        auto noData = mergePolygons(excluded);
+        auto noData = mergePolygons(excluded, stop, resources);
         if (!noData) return {};
         coverage.reset(coverage->Difference(noData.get()));
     }
@@ -341,7 +488,7 @@ Geometry collectCoverage(GDALDataset& cell, double longitude, std::stop_token st
 }
 
 Geometry collectSurface(GDALDataset& cell, std::initializer_list<const char*> layers, double longitude,
-                        const Geometry& coverage, std::stop_token stop) {
+                        const Geometry& coverage, std::stop_token stop, const ResourceManager* resources) {
     OGRMultiPolygon polygons;
     for (const auto* layer : layers) {
         visitLayer(cell, layer, stop, [&](const OGRFeature&, const OGRGeometry& geometry) {
@@ -349,7 +496,7 @@ Geometry collectSurface(GDALDataset& cell, std::initializer_list<const char*> la
         });
     }
     if (stop.stop_requested() || polygons.IsEmpty()) return {};
-    auto surface = mergePolygons(polygons);
+    auto surface = mergePolygons(polygons, stop, resources);
     if (surface && coverage && coverage->IsValid() && !stop.stop_requested()) {
         surface.reset(surface->Intersection(coverage.get()));
     }
@@ -1052,6 +1199,19 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     const auto key = version.fingerprint + '-' + std::to_string(selector.value());
     const auto cache = cacheDirectory / "relief-enc-v12";
     const auto target = cache / key;
+    const auto emptyRecord = "empty ENC relief partition v1\n" + key + '\n' + std::string(cell) + '\n';
+    const auto cachedEmpty = [&] {
+        const auto marker = target / "empty";
+        std::error_code error;
+        if (!fs::is_regular_file(fs::symlink_status(marker, error))) return false;
+        try {
+            if (!std::ranges::equal(readWholeFile(marker, emptyRecord.size()), emptyRecord)) return false;
+        } catch (const std::runtime_error&) {
+            return false;
+        }
+        markCacheEntryUsed(target);
+        return true;
+    };
     const auto open = [&]() -> std::optional<EncReliefData> {
         auto cached = probeCache(target, cell);
         if (cached) {
@@ -1066,6 +1226,10 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
         relief_profile::count(relief_profile::Counter::encCacheHits);
         return cached;
     }
+    if (cachedEmpty()) {
+        relief_profile::count(relief_profile::Counter::encCacheHits);
+        return std::nullopt;
+    }
     const relief_profile::Scope timer(relief_profile::Stage::encPrepare);
     fs::create_directories(cache);
     const EncStaging temporary(cache);
@@ -1073,24 +1237,34 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     fs::create_directory(bundle);
     const auto data = readNormalizedReliefPartition(*generation, cell, partition, bundle / "depth.tif", stop, resources);
     if (!data || stop.stop_requested()) return std::nullopt;
+    const auto& observations = data->observations;
+    const bool empty = observations.controls.empty() && observations.shorelines.empty() &&
+        observations.coverageWkb.empty() && observations.landWkb.empty() && observations.waterWkb.empty();
     ResourceReservation staging;
-    if (resources) {
-        const auto bytes = observationBytes(data->observations);
-        auto charge = resources->tryReserve(ResourceKind::preparation, (2U << 20) + bytes * 3);
-        if (!charge) throw ResourcePressure("Normalized relief observation serialization");
-        staging = std::move(*charge);
+    if (empty) {
+        const auto bytes = std::span(reinterpret_cast<const std::uint8_t*>(emptyRecord.data()), emptyRecord.size());
+        publishFile(bundle / "empty", {bytes});
+    } else {
+        if (resources) {
+            const auto bytes = observationBytes(observations);
+            auto charge = resources->tryReserve(ResourceKind::preparation, (2U << 20) + bytes * 3);
+            if (!charge) throw ResourcePressure("Normalized relief observation serialization");
+            staging = std::move(*charge);
+        }
+        if (!saveObservations(bundle, observations, data->hasDepth, stop) || stop.stop_requested()) return std::nullopt;
+        saveDatums(bundle, data->datums);
     }
-    if (!saveObservations(bundle, data->observations, data->hasDepth, stop) || stop.stop_requested()) return std::nullopt;
-    saveDatums(bundle, data->datums);
+    if (stop.stop_requested()) return std::nullopt;
     std::error_code error;
     fs::rename(bundle, target, error);
     if (error) {
         if (auto cached = open()) return cached;
-        if (stop.stop_requested()) return std::nullopt;
+        if (cachedEmpty() || stop.stop_requested()) return std::nullopt;
         fs::rename(target, temporary.path() / "damaged", error);
         if (!error) fs::rename(bundle, target, error);
         if (error) throw std::runtime_error("Cannot publish normalized ENC relief cache: " + error.message());
     }
+    if (empty) return std::nullopt;
     relief_profile::count(relief_profile::Counter::encPrepared);
     return open();
 #else
@@ -1149,8 +1323,7 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     auto reading = std::make_optional<relief_profile::Scope>(relief_profile::Stage::encRead);
     const auto base = prepareSource(temporary.path(), cell, source, files, source.path.extension() == ".000", stop);
     if (base.empty() || stop.stop_requested()) return std::nullopt;
-    auto driverSource = base;
-    auto dataset = openCell(driverSource);
+    auto dataset = openCell(base);
     const auto hasExpectedUpdate = [&] {
         if (!dataset || !source.expectedUpdate) return static_cast<bool>(dataset);
         auto* header = dataset->GetLayerByName("DSID");
@@ -1163,10 +1336,7 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     };
     if (!hasExpectedUpdate() && source.expectedUpdate) {
         const auto driver = stageReissuedEncForDriver(base, temporary.path() / "driver", stop);
-        if (!driver.empty()) {
-            driverSource = driver;
-            dataset = openCell(driverSource);
-        }
+        if (!driver.empty()) dataset = openCell(driver);
         if (!hasExpectedUpdate()) return std::nullopt;
     }
     if (!dataset) return std::nullopt;
@@ -1176,13 +1346,13 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     reading.reset();
     {
         const relief_profile::Scope geometry(relief_profile::Stage::encGeometry);
-        const auto coverage = collectCoverage(*dataset, info.longitude, stop);
+        const auto coverage = collectCoverage(*dataset, info.longitude, stop, resources.get());
         observations.coverageWkb = encodePolygon(coverage, stop);
-        observations.landWkb = encodePolygon(collectSurface(*dataset, {"LNDARE"}, info.longitude, coverage, stop),
-                                             stop);
+        observations.landWkb = encodePolygon(
+            collectSurface(*dataset, {"LNDARE"}, info.longitude, coverage, stop, resources.get()), stop);
         // Use the charted footprint even for depth ranges that dry at chart datum.
         observations.waterWkb = encodePolygon(
-            collectSurface(*dataset, {"DEPARE", "DRGARE"}, info.longitude, coverage, stop), stop);
+            collectSurface(*dataset, {"DEPARE", "DRGARE"}, info.longitude, coverage, stop, resources.get()), stop);
     }
     {
         const relief_profile::Scope collecting(relief_profile::Stage::encObservations);
@@ -1198,7 +1368,7 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
         const relief_profile::Scope depthGrid(relief_profile::Stage::encDepthGrid);
         std::optional<harbor::Mesh> mesh;
         try {
-            mesh.emplace(harbor::buildChartedWater(driverSource, *step, stop));
+            mesh.emplace(harbor::buildChartedWater(*dataset, *step, stop));
         } catch (const std::runtime_error&) {
             // Some cells encode observations but no complete water areas.
             // Their exact ENC controls still complement regional relief.

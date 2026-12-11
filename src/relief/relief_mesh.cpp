@@ -4,6 +4,7 @@
 
 #include "relief/relief_mesh.hpp"
 #include "relief/relief_coast.hpp"
+#include "relief/raster_sidecars.hpp"
 #include "relief/relief_profile.hpp"
 #include "terrain/elevation_raster.hpp"
 #include "util/cache_file.hpp"
@@ -208,7 +209,7 @@ std::string fileIdentity(const fs::path& path) {
     // download always has a new identity.
     return std::to_string(status.st_size) + "-" + std::to_string(status.st_mtim.tv_sec) + "." +
            std::to_string(status.st_mtim.tv_nsec) + "-" + std::to_string(status.st_ctim.tv_sec) + "." +
-           std::to_string(status.st_ctim.tv_nsec);
+           std::to_string(status.st_ctim.tv_nsec) + relief_detail::rasterSidecarIdentity(path, true);
 }
 
 // A converted grid. When the download's directory cannot be written, the
@@ -235,7 +236,8 @@ private:
 // The elevation sampler reads GeoTIFF or HGT. ERDDAP serves signed NOAA
 // elevation samples in NetCDF, so copy the numeric band and georeference it.
 // The copy is kept beside the download, named by the download's size,
-// modification and change times, and reused until the download is replaced.
+// modification and change times and any sidecar identity. Reuse the copy
+// until the download or its companions change.
 ConvertedGrid netCdfAsGeoTiff(const fs::path& source, double targetLongitude, std::stop_token stop) {
     registerGdalDrivers();
     const auto identity = fileIdentity(source);
@@ -774,7 +776,12 @@ std::vector<ReliefControl> normalizeControls(const ReliefFrame& frame, std::span
 class RefinedSurface {
 public:
     RefinedSurface(ReliefMesh& mesh, const ElevationGrid& grid)
-        : mesh_(mesh), grid_(grid), side_(grid.width - 3), half_(side_ * grid.step * 0.5) {}
+        : mesh_(mesh), grid_(grid), side_(grid.width - 3), half_(side_ * grid.step * 0.5),
+          cells_(static_cast<std::size_t>(side_) * side_) {}
+
+    ~RefinedSurface() {
+        relief_profile::count(relief_profile::Counter::controlsInserted, controlsInserted_);
+    }
 
     void partition(const ReliefCoast& coast, const std::vector<bool>& cut, std::stop_token stop) {
         for (int cell = 0; cell < side_ * side_; ++cell) {
@@ -812,7 +819,7 @@ public:
                     pieces.push_back(inferred);
                 }
             }
-            refinements_.emplace(cell, std::move(pieces));
+            cells_[cell] = std::make_unique<std::vector<Face>>(std::move(pieces));
         }
     }
 
@@ -858,7 +865,7 @@ public:
                     }
                 }
             });
-            refinements_.insert_or_assign(cell, std::move(accepted));
+            cells_[cell] = std::make_unique<std::vector<Face>>(std::move(accepted));
         }
     }
 
@@ -880,7 +887,8 @@ public:
         position.x = std::clamp(position.x, -half_, half_);
         position.y = std::clamp(position.y, -half_, half_);
 
-        auto hits = locate(position);
+        locate(position);
+        auto& hits = hits_;
         if (hits.empty()) return withheldAt(position) ? Placement::withheld : Placement::skipped;
         if (!nominalShoreline) {
             // Drying heights remain water observations. Natural heights may
@@ -892,7 +900,8 @@ public:
             });
         }
         if (hits.empty()) return Placement::skipped;
-        std::vector<std::uint32_t> existing;
+        auto& existing = existing_;
+        existing.clear();
         for (const auto& hit : hits) {
             for (const auto index : hit.face) {
                 const auto& vertex = mesh_.vertices[index];
@@ -902,7 +911,7 @@ public:
                 }
             }
         }
-        if (!nominalShoreline) relief_profile::count(relief_profile::Counter::controlsInserted);
+        if (!nominalShoreline) ++controlsInserted_;
         if (!existing.empty()) {
             for (const auto index : existing) apply(index, control, nominalShoreline);
             return Placement::placed;
@@ -912,8 +921,8 @@ public:
         // the surrounding squares and distant parts of the tile independent.
         constexpr std::size_t maxFacesPerCell = 256;
         if (std::ranges::any_of(hits, [&](const Hit& hit) {
-                const auto found = refinements_.find(hit.cell);
-                return found != refinements_.end() && found->second.size() >= maxFacesPerCell;
+                const auto& faces = cells_[hit.cell];
+                return faces && faces->size() >= maxFacesPerCell;
             })) return Placement::skipped;
 
         const auto elevation = height(hits.front());
@@ -930,13 +939,7 @@ public:
                 mesh_.physical.push_back(physical);
                 apply(*index, control, nominalShoreline);
             }
-            auto& faces = editCell(hit->cell);
-            faces.erase(faces.begin() + static_cast<std::ptrdiff_t>(hit->index));
-            for (std::size_t edge = 0; edge < 3; ++edge) {
-                if (hit->weights[edge] > tolerance) {
-                    faces.push_back({hit->face[(edge + 1) % 3], hit->face[(edge + 2) % 3], *index});
-                }
-            }
+            splitFace(*hit, *index);
         }
         return Placement::placed;
     }
@@ -992,6 +995,26 @@ public:
     }
 
 private:
+    // The vertices' XY positions stay fixed as controls change elevation.
+    // Cache the in-plane coefficients until topology changes.
+    struct LocatedFace {
+        Face indices;
+        float x;
+        float y;
+        Point ab;
+        Point ac;
+        double area;
+        double minimumNumerator;
+    };
+
+    static constexpr std::size_t maxCachedFaces = 384;
+    static constexpr std::size_t maxDenseCachedFaces = 2560;
+
+    struct LocationCache {
+        int cell = -1;
+        std::vector<LocatedFace> faces;
+    };
+
     struct Hit {
         int cell;
         std::size_t index;
@@ -1152,9 +1175,8 @@ private:
 
     template<class Visitor>
     void visitCell(int cell, Visitor visit) const {
-        if (const auto found = refinements_.find(cell); found != refinements_.end()) {
-            const auto& faces = found->second;
-            for (std::size_t i = 0; i < faces.size(); ++i) visit(faces[i], i);
+        if (const auto& faces = cells_[cell]) {
+            for (std::size_t i = 0; i < faces->size(); ++i) visit((*faces)[i], i);
         } else {
             std::size_t index = 0;
             for (const auto face : grid_.faces(cell % side_ + 1, cell / side_ + 1)) {
@@ -1164,36 +1186,88 @@ private:
     }
 
     std::vector<Face>& editCell(int cell) {
-        if (const auto found = refinements_.find(cell); found != refinements_.end()) return found->second;
-        std::vector<Face> faces;
-        visitCell(cell, [&](Face face, std::size_t) { faces.push_back(face); });
-        return refinements_.emplace(cell, std::move(faces)).first->second;
+        auto& faces = cells_[cell];
+        if (faces) return *faces;
+        std::vector<Face> initial;
+        initial.reserve(2);
+        visitCell(cell, [&](Face face, std::size_t) { initial.push_back(face); });
+        faces = std::make_unique<std::vector<Face>>(std::move(initial));
+        return *faces;
     }
 
-    std::optional<std::array<double, 3>> weights(const Face& face, Point point) const {
+    LocationCache& locationCache(int cell) {
+        // Include the row in the slot so that nearby cells at the same
+        // column use different slots even on power-of-two grids.
+        const auto row = cell / side_;
+        return locations_[static_cast<std::size_t>(cell + 3 * row) % locations_.size()];
+    }
+
+    void splitFace(const Hit& hit, std::uint32_t index) {
+        auto& faces = editCell(hit.cell);
+        auto& location = denseLocation_.cell == hit.cell ? denseLocation_ : locationCache(hit.cell);
+        const auto limit = &location == &denseLocation_ ? maxDenseCachedFaces : maxCachedFaces;
+        const auto offset = static_cast<std::ptrdiff_t>(hit.index);
+        faces.erase(faces.begin() + offset);
+        if (location.cell == hit.cell) location.faces.erase(location.faces.begin() + offset);
+        for (std::size_t edge = 0; edge < 3; ++edge) {
+            if (!(hit.weights[edge] > tolerance)) continue;
+            const Face triangle{hit.face[(edge + 1) % 3], hit.face[(edge + 2) % 3], index};
+            faces.push_back(triangle);
+            if (location.cell != hit.cell) continue;
+            if (location.faces.size() >= limit) location.cell = -1;
+            else location.faces.push_back(locatedFace(triangle));
+        }
+    }
+
+    LocatedFace locatedFace(const Face& face) const {
         const auto& a = mesh_.vertices[face[0]];
         const auto& b = mesh_.vertices[face[1]];
         const auto& c = mesh_.vertices[face[2]];
         const Point ab{static_cast<double>(b.x) - a.x, static_cast<double>(b.y) - a.y};
         const Point ac{static_cast<double>(c.x) - a.x, static_cast<double>(c.y) - a.y};
-        const Point ap{point.x - a.x, point.y - a.y};
         const double area = cross(ab, ac);
-        if (!(area > grid_.step * grid_.step * 1e-12)) return std::nullopt;
-        const double wb = cross(ap, ac) / area;
-        const double wc = cross(ab, ap) / area;
+        // Only reject clear misses before dividing. Keep the original
+        // barycentric tests for points near an edge.
+        constexpr double relaxedTolerance = tolerance * (1 + 4 * std::numeric_limits<double>::epsilon());
+        return {face, a.x, a.y, ab, ac, area, -area * relaxedTolerance};
+    }
+
+    std::optional<std::array<double, 3>> weights(const LocatedFace& face, Point point, double minimumArea) const {
+        if (!(face.area > minimumArea)) return std::nullopt;
+        const Point ap{point.x - face.x, point.y - face.y};
+        const double numeratorB = cross(ap, face.ac);
+        if (numeratorB < face.minimumNumerator) return std::nullopt;
+        const double numeratorC = cross(face.ab, ap);
+        if (numeratorC < face.minimumNumerator) return std::nullopt;
+
+        const double wb = numeratorB / face.area;
+        const double wc = numeratorC / face.area;
         const double wa = 1.0 - wb - wc;
         if (wa < -tolerance || wb < -tolerance || wc < -tolerance) return std::nullopt;
         return std::array{wa, wb, wc};
     }
 
-    std::vector<Hit> locate(Point point) const {
-        std::vector<Hit> hits;
+    void locate(Point point) {
+        hits_.clear();
+        const double minimumArea = grid_.step * grid_.step * 1e-12;
         visitCellsAt(point, [&](int cell) {
-            visitCell(cell, [&](const Face& face, std::size_t index) {
-                if (auto hit = weights(face, point)) hits.push_back({cell, index, face, *hit});
-            });
+            const auto addHit = [&](const LocatedFace& face, std::size_t index) {
+                if (auto hit = weights(face, point, minimumArea)) hits_.push_back({cell, index, face.indices, *hit});
+            };
+            if (const auto& faces = cells_[cell]; faces && faces->size() <= maxDenseCachedFaces) {
+                auto& regular = locationCache(cell);
+                auto& location = denseLocation_.cell == cell || faces->size() > maxCachedFaces ? denseLocation_ : regular;
+                if (location.cell != cell) {
+                    location.faces.clear();
+                    location.faces.reserve(&location == &denseLocation_ ? maxDenseCachedFaces : maxCachedFaces);
+                    for (const auto& face : *faces) location.faces.push_back(locatedFace(face));
+                    location.cell = cell;
+                }
+                for (std::size_t i = 0; i < location.faces.size(); ++i) addHit(location.faces[i], i);
+            } else {
+                visitCell(cell, [&](Face face, std::size_t index) { addHit(locatedFace(face), index); });
+            }
         });
-        return hits;
     }
 
     float height(const Hit& hit) const {
@@ -1276,7 +1350,14 @@ private:
     const ElevationGrid& grid_;
     int side_;
     double half_;
-    std::map<int, std::vector<Face>> refinements_;
+    std::vector<std::unique_ptr<std::vector<Face>>> cells_;
+    // Dense source polygons may have many faces. Bound this acceleration
+    // cache per tile and keep the ordinary scan for unusually large cells.
+    std::array<LocationCache, 8> locations_;
+    LocationCache denseLocation_;
+    std::vector<Hit> hits_;
+    std::vector<std::uint32_t> existing_;
+    std::uint64_t controlsInserted_{};
     std::map<std::uint32_t, Measurement> measurements_;
     std::map<std::tuple<float, float, ReliefMaterial>, std::uint32_t> coastVertices_;
     std::set<std::uint32_t> undrawable_;
@@ -1353,16 +1434,19 @@ ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<co
     const ReliefCoast unavailable(tile, datumMasks, stop, false);
     surface.withhold(unavailable, coast, stop);
     timer.emplace(Stage::meshControls);
+    const bool hasUnavailable = unavailable.hasLand();
     for (const auto& control : normalized) {
         if (stop.stop_requested()) return {};
-        const auto position = Point{std::remainder(control.position.x - mesh.origin.x, worldWidth),
-                                    control.position.y - mesh.origin.y};
-        const bool unresolved = unavailable.materialAt(position) == ReliefMaterial::land;
-        // An observation in a hole left by withheld seabed is left out too,
-        // and counted, rather than dropped silently.
         const auto placement = surface.add(control);
-        if (placement == RefinedSurface::Placement::placed ||
-            (placement == RefinedSurface::Placement::skipped && !unresolved)) continue;
+        if (placement == RefinedSurface::Placement::placed) continue;
+        if (placement == RefinedSurface::Placement::skipped) {
+            // Count a skipped observation if an unresolved datum left a
+            // hole in the seabed at its position.
+            if (!hasUnavailable) continue;
+            const Point position{std::remainder(control.position.x - mesh.origin.x, worldWidth),
+                                 control.position.y - mesh.origin.y};
+            if (unavailable.materialAt(position) != ReliefMaterial::land) continue;
+        }
         auto& record = provenance[observationRecords + control.datum];
         --record.used;
         ++record.omitted;

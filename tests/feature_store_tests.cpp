@@ -580,7 +580,10 @@ void testStreamedGeneration(const std::filesystem::path& root) {
     writer.bindInventory(authority);
     const DatasetVersionRef first{"/test/streamed.zip", "TEST.000", std::string(64, 'a')};
     const DatasetVersionRef second{first.source, first.member, std::string(64, 'b')};
-    const auto expected = completeDataset();
+    auto expected = completeDataset();
+    auto last = feature("4", "Second Anchorage", nullptr);
+    last.links.push_back({RecordKind::information, "informationType", "1", "AdditionalInformation", "providesInformation"});
+    expected.features.push_back(std::move(last));
 
     std::size_t yielded = 0;
     const ChartRecordSource source{expected.metadata, [&](const ChartRecordConsumer& consume) {
@@ -610,6 +613,37 @@ void testStreamedGeneration(const std::filesystem::path& root) {
         replay->replay([&](const ChartFeature& record) { restored.features.push_back(record); });
         requireSameDataset(expected, restored);
     }
+    require(static_cast<bool>(replay->filteredReplay), "stored record replay lacks its kind filter");
+    for (const auto kind : {RecordKind::feature, RecordKind::information, RecordKind::spatial}) {
+        ChartDataset matching{expected.metadata, {}}, restored{replay->metadata, {}};
+        std::vector<std::size_t> expectedOrdinals, ordinals;
+        for (std::size_t index = 0; index < expected.features.size(); ++index) {
+            if (expected.features[index].kind != kind) continue;
+            matching.features.push_back(expected.features[index]);
+            expectedOrdinals.push_back(index + 1);
+        }
+        replay->replayKind(kind, [&](const ChartFeature& record, std::size_t ordinal) {
+            restored.features.push_back(record);
+            ordinals.push_back(ordinal);
+        });
+        require(ordinals == expectedOrdinals, "filtered replay changed the original record ordinals");
+        requireSameDataset(matching, restored);
+    }
+
+    std::stop_source readStop;
+    const auto interrupted = writer.records(first, readStop.get_token());
+    require(interrupted.has_value(), "could not open a cancelable filtered replay");
+    std::size_t delivered = 0;
+    bool canceledRead = false;
+    try {
+        interrupted->replayKind(RecordKind::feature, [&](const ChartFeature&, std::size_t) {
+            ++delivered;
+            readStop.request_stop();
+        });
+    } catch (const std::runtime_error&) {
+        canceledRead = true;
+    }
+    require(canceledRead && delivered == 1, "an interrupted filtered replay kept delivering records");
 
     std::stop_source stop;
     const ChartRecordSource canceled{expected.metadata, [&](const ChartRecordConsumer& consume) {

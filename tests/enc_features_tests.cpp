@@ -603,6 +603,86 @@ void testMixedProviderOverview(const std::filesystem::path& base, chart::WorkerP
             "Suppressing inland charts on an overview must preserve cached NOAA selection");
 }
 
+void testExplicitSafetyDefaultsReuseMesh(const std::filesystem::path& base, chart::WorkerPool& workers) {
+    namespace fs = std::filesystem;
+    for (const auto& [name, depth, contour, twoShades] :
+         {std::tuple{"ordinary.000", 30, 30, true}, std::tuple{"AA4C1XMS.000", 8, 10, false}}) {
+        const ScratchDirectory scratch("default-safety-mesh");
+        const auto input = scratch.path / name;
+        fs::copy_file(base, input);
+        chart::ChartSources sources;
+        sources.cacheDirectory = scratch.path / "cache";
+        sources.localInputs = {input};
+        sources.offline = true;
+        sources.meshRequest.verifyFrames = true;
+        chart::ChartLoader loader(workers);
+        const auto load = [&](double expectedDepth) {
+            bool delivered = false;
+            loader.stream(sources, [&](chart::Chart loaded) {
+                require(loaded.safetyPortrayal && loaded.safetyPortrayal->depth == expectedDepth &&
+                            loaded.safetyPortrayal->requestedContour == contour,
+                        "A reused mesh must report the exact requested safety settings");
+                delivered = true;
+            }, {}, {});
+            require(delivered, "Could not load the default safety fixture");
+        };
+        const auto meshes = [&] {
+            std::vector<fs::path> found;
+            for (const auto& entry : fs::recursive_directory_iterator(sources.cacheDirectory / "dataset-generations")) {
+                if (entry.path().extension() == ".mesh") found.push_back(entry.path());
+            }
+            return found;
+        };
+
+        load(depth);
+        const auto initial = meshes();
+        require(initial.size() == 1, "Could not prepare the initial default safety mesh");
+        const auto mesh = initial.front();
+        const auto witness = scratch.path / "initial-mesh";
+        fs::create_hard_link(mesh, witness);
+        sources.portrayal.two_shades = twoShades;
+        load(depth);
+        require(meshes().size() == 1 && fs::equivalent(mesh, witness),
+                "Explicit default depth shades must reuse the prepared mesh");
+        sources.portrayal.safety_depth = depth;
+        sources.portrayal.safety_contour = contour;
+        load(depth);
+        require(meshes().size() == 1 && fs::equivalent(mesh, witness),
+                "Explicit default safety settings must reuse the prepared mesh");
+
+        // Move the same mesh between the keys older builds stored for explicit defaults.
+        const auto oldMesh = [&](const std::string& serializedKey) {
+            const auto digest = chart::encSourcesFingerprint({}, {}, serializedKey);
+            return mesh.parent_path().parent_path() / ("basic-" + digest) / mesh.filename();
+        };
+        const auto safetyKey = ':' + std::to_string(depth) + ':' + std::to_string(contour);
+        const auto oldSafety = oldMesh(safetyKey + "::::::0:::");
+        fs::create_directories(oldSafety.parent_path());
+        fs::rename(mesh, oldSafety);
+        sources.portrayal = {};
+        load(depth);
+        require(meshes().size() == 1 && fs::equivalent(oldSafety, witness),
+                "Default settings must reuse the legacy explicit-safety variant if it is the only prepared mesh");
+
+        const auto oldSafetyAndShades = oldMesh(safetyKey + ":::" + (twoShades ? "1" : "0") + ":::0:::");
+        fs::create_directories(oldSafetyAndShades.parent_path());
+        fs::rename(oldSafety, oldSafetyAndShades);
+        load(depth);
+        require(meshes().size() == 1 && fs::equivalent(oldSafetyAndShades, witness),
+                "Default settings must reuse the legacy explicit depth-shade and safety variant");
+
+        sources.portrayal.two_shades = !twoShades;
+        load(depth);
+        require(meshes().size() == 2 && fs::equivalent(oldSafetyAndShades, witness),
+                "An actual change in the depth shade count must prepare a distinct portrayal");
+
+        sources.portrayal = {};
+        sources.portrayal.safety_depth = depth + 1;
+        load(depth + 1);
+        require(meshes().size() == 3, "A different safety depth must prepare a distinct portrayal");
+    }
+}
+
 void testCachedRemoteBypassesDownload(const std::filesystem::path& base, chart::WorkerPool& workers) {
     const ScratchDirectory scratch("cached-remote-first");
     const auto noaa = scratch.path / "noaa";
@@ -933,6 +1013,7 @@ void testGeometryScale(bool safetyBenchmark = false) {
     sources.offline = true;
     chart::WorkerPool workers(1);
     testMixedProviderOverview(cell.path, workers);
+    testExplicitSafetyDefaultsReuseMesh(cell.path, workers);
     testCachedRemoteBypassesDownload(cell.path, workers);
     testExplicitPreparationChecksDownloadAlias(cell.path, workers);
     testIdlePreparesCachedEnc(cell.path, chart_data.bounds, workers);
