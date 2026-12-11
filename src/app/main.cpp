@@ -150,6 +150,12 @@ void reportResources(const chart::ResourceManager& resources, const chart::Worke
     for (const auto count : queued.queued) std::clog << ' ' << count;
     std::clog << " (highest priority first) | window results " << managed.queuedResults << '/'
               << managed.peakQueuedResults << " current/peak\n";
+    const std::chrono::duration<double> jobSeconds = queued.finishedJobTime;
+    std::clog << "Preparation utilization | " << queued.peakRunning << '/' << queued.upperConcurrency
+              << " peak/total workers, " << queued.upperConcurrency - queued.running << " idle now"
+              << " | " << queued.finished << '/' << queued.finished + queued.running << " finished/started jobs"
+              << " | " << jobSeconds.count() << " s summed elapsed in finished jobs"
+              << " | " << managed.peakPending << " peak pending reservations\n";
     for (std::size_t i = 0; i < chart::resourceKindCount; ++i) {
         if (managed.peakBytes[i] == 0) continue;
         std::clog << "  " << chart::resourceKindNames[i] << ' ' << managed.bytes[i] / 1024 << '/'
@@ -2634,7 +2640,16 @@ int main(int argc, char** argv) {
         const auto defaultWorkers = headlessPreparation ? 0U : chart::defaultWorkerCount();
         chart::WorkerPool preparation(options.preparationJobs.value_or(defaultWorkers),
                                       options.sources.resources, workerPolicy);
-        if (options.rendering.profile) std::clog << "Preparation workers: " << preparation.size() << '\n';
+        if (options.rendering.profile) {
+            std::clog << "Preparation workers: " << preparation.size() << '\n';
+            if (options.preparationJobs) {
+                std::clog << "Preparation worker request | " << *options.preparationJobs << " explicit";
+                if (*options.preparationJobs > preparation.size()) std::clog << " | limited by viewer CPU budget";
+                std::clog << '\n';
+            } else {
+                std::clog << "Preparation worker request | automatic\n";
+            }
+        }
         if (options.prepareCached) {
             prepareCachedEnc(options, preparation);
         } else if (options.prepareCachedRelief) {

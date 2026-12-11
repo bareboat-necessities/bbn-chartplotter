@@ -5,6 +5,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <deque>
@@ -37,6 +38,12 @@ struct SchedulerSnapshot {
     unsigned concurrency{};
     unsigned upperConcurrency{};
     unsigned waitingForCapacity{};
+
+    // Lifetime totals. A finished callable may have reported failure through
+    // its own result. Elapsed time includes time spent blocked inside jobs.
+    unsigned peakRunning{};
+    std::size_t finished{};
+    std::chrono::steady_clock::duration finishedJobTime{};
 };
 
 // The most urgent work a loader has outstanding, including its downloads.
@@ -92,6 +99,9 @@ private:
     std::array<unsigned, priorityCount> reserved_{};
     unsigned waitingForCapacity_{};
     bool closed_{};
+    unsigned peakRunning_{};
+    std::size_t finished_{};
+    std::chrono::steady_clock::duration finishedJobTime_{};
 };
 
 } // namespace chart

@@ -64,6 +64,7 @@ struct ResourceSnapshot {
     std::size_t pending{}, rejected{}, cancelled{}, evictionRequests{}, evictions{};
     std::size_t queuedResults{}, peakQueuedResults{};
     std::uint64_t releaseSequence{};
+    std::size_t peakPending{};
 
     [[nodiscard]] bool pressured() const noexcept {
         const auto high = [](std::size_t used, std::size_t limit) {
@@ -320,6 +321,7 @@ public:
                                            [static_cast<std::size_t>(priority)];
             ++waiting;
             ++state_->snapshot.pending;
+            state_->snapshot.peakPending = std::max(state_->snapshot.peakPending, state_->snapshot.pending);
             ++state_->snapshot.evictionRequests;
             if (timeout == std::chrono::steady_clock::duration::max()) state_->changed.wait(lock, stop, ready);
             else state_->changed.wait_for(lock, stop, timeout, ready);

@@ -80,9 +80,12 @@ void testOverlap(unsigned workers, Priority priority, WorkerPool::CountPolicy po
         }));
     }
     const bool overlapped = ready.wait_for(10s) == std::future_status::ready;
+    const auto snapshot = pool.snapshot();
     release.set_value();
     for (auto& job : work) job.get();
     expect(overlapped, "Independent preparations should overlap up to the worker budget");
+    expect(snapshot.running == workers && snapshot.peakRunning == workers && snapshot.finished == 0,
+           "A gated batch should report the actual overlap before any job finishes");
 }
 
 void testPriority() {
@@ -133,6 +136,9 @@ void testOptionalWorkAtQueueLimit() {
     expect(closedRejected, "A closed queue must report shutdown even for optional work");
     scheduler.work();
     expect(executed == accepted, "Only accepted jobs should run");
+    const auto settled = scheduler.snapshot();
+    expect(settled.running == 0 && settled.peakRunning == 1 && settled.finished == accepted,
+           "A drained scheduler should retain peak overlap and completed job totals");
 }
 
 void testResourceReservations() {
@@ -192,6 +198,9 @@ void testSharedMemoryAndAdaptiveConcurrency() {
     expect(gpu.has_value(), "Joint capacity should admit a fitting texture");
     expect(!memory->reserve(ResourceKind::preparation, 1, {}, Priority::visibleChart, 1ms),
            "A timed reservation must finish when resources remain pinned");
+    const auto pressure = memory->snapshot();
+    expect(pressure.pending == 0 && pressure.peakPending == 1,
+           "A finished reservation wait should remain visible in the peak count");
     const WorkerPool pool(4, memory);
     expect(pool.snapshot().concurrency == std::max(1U, pool.size() / 2),
            "Pressure must reduce preparation concurrency");
