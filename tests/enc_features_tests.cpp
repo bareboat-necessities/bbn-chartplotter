@@ -51,6 +51,7 @@
 #include <ogrsf_frmts.h>
 #include <SDL.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 
 namespace {
 
@@ -1214,6 +1215,22 @@ void testCoincidentMotifBatches(const std::filesystem::path& scratch) {
             "Distinct ENC anchor groups should share bounded portrayal batches");
 }
 
+void testAreaGeometryLockRejectsFifo() {
+    const ScratchDirectory workspace("area-geometry-lock");
+    const auto path = workspace.path / "areas.sqlite.lock";
+    require(::mkfifo(path.c_str(), 0600) == 0, "Cannot create FIFO cache lock fixture");
+    // Hold both ends open so the old blocking open fails the assertion promptly.
+    const std::fstream endpoints(path, std::ios::in | std::ios::out);
+    require(endpoints.is_open(), "Cannot open both ends of the FIFO fixture");
+    std::error_code failure;
+    try {
+        const chart::CacheLock lock(path, {});
+    } catch (const std::system_error& error) {
+        failure = error.code();
+    }
+    require(failure == std::errc::invalid_argument, "An ENC area geometry cache lock must be a regular file");
+}
+
 void testLargePolygonHoles() {
     const ScratchDirectory workspace("large-polygon-holes");
     constexpr chart::EncOrigin origin{12, 54};
@@ -1809,6 +1826,7 @@ int main(int argc, char** argv) {
         }
         testInlandLineScale();
         testGeometryScale();
+        testAreaGeometryLockRejectsFifo();
         testLargePolygonHoles();
         testColdPreparation(6);
         auto* driver = GetGDALDriverManager()->GetDriverByName("Memory");

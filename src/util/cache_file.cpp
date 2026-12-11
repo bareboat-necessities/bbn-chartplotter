@@ -35,6 +35,14 @@ private:
     int descriptor_;
 };
 
+int openRegularCacheFile(const fs::path& path, struct stat& info) {
+    Descriptor opened(::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK));
+    if (opened.get() < 0 || ::fstat(opened.get(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0) {
+        throw std::runtime_error("Cannot read cache file: " + path.string());
+    }
+    return opened.release();
+}
+
 void writeAll(int descriptor, std::span<const std::uint8_t> bytes, const fs::path& path) {
     while (!bytes.empty()) {
         const auto count = ::write(descriptor, bytes.data(), bytes.size());
@@ -46,12 +54,20 @@ void writeAll(int descriptor, std::span<const std::uint8_t> bytes, const fs::pat
 
 } // namespace
 
-std::vector<std::uint8_t> readWholeFile(const fs::path& path, std::size_t maxBytes) {
-    const Descriptor file(::open(path.c_str(), O_RDONLY | O_CLOEXEC));
+CacheReadStream openCacheReadStream(const fs::path& path) {
     struct stat info {};
-    if (file.get() < 0 || ::fstat(file.get(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0 ||
-        static_cast<std::uint64_t>(info.st_size) > maxBytes) {
-        throw std::runtime_error("Cannot read cache file or invalid size: " + path.string());
+    Descriptor file(openRegularCacheFile(path, info));
+    auto* stream = ::fdopen(file.get(), "rb");
+    if (!stream) throw std::system_error(errno, std::generic_category(), "Open " + path.string());
+    file.release();
+    return CacheReadStream(stream);
+}
+
+std::vector<std::uint8_t> readWholeFile(const fs::path& path, std::size_t maxBytes) {
+    struct stat info {};
+    const Descriptor file(openRegularCacheFile(path, info));
+    if (static_cast<std::uint64_t>(info.st_size) > maxBytes) {
+        throw std::runtime_error("Invalid cache file size: " + path.string());
     }
     std::vector<std::uint8_t> bytes(static_cast<std::size_t>(info.st_size));
     for (std::size_t done = 0; done < bytes.size();) {

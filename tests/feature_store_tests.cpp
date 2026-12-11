@@ -630,6 +630,56 @@ void testStreamedGeneration(const std::filesystem::path& root) {
         requireSameDataset(matching, restored);
     }
 
+    const std::array<std::string_view, 3> sourceTypes{
+        expected.features.front().sourceType, "Point3D", "unmapped-source-class"};
+    ChartDataset matching{expected.metadata, {}}, selected{replay->metadata, {}};
+    std::vector<std::size_t> expectedOrdinals, selectedOrdinals;
+    for (std::size_t index = 0; index < expected.features.size(); ++index) {
+        if (std::ranges::find(sourceTypes, expected.features[index].sourceType) == sourceTypes.end()) continue;
+        matching.features.push_back(expected.features[index]);
+        expectedOrdinals.push_back(index + 1);
+    }
+    require(static_cast<bool>(replay->sourceTypeReplay), "stored record replay lacks its source class filter");
+    replay->replaySourceTypes(sourceTypes, ChartRecordLinks::required, [&](const ChartFeature& record, std::size_t ordinal) {
+        selected.features.push_back(record);
+        selectedOrdinals.push_back(ordinal);
+    });
+    require(selectedOrdinals == expectedOrdinals, "source class replay changed the original record ordinals");
+    requireSameDataset(matching, selected);
+    ChartDataset geometryOnly{replay->metadata, {}};
+    replay->replaySourceTypes(sourceTypes, ChartRecordLinks::optional, [&](const ChartFeature& record, std::size_t ordinal) {
+        require(ordinal == expectedOrdinals.at(geometryOnly.features.size()) && record.links.empty(),
+                "geometry replay loaded unused associations or changed the ordinal");
+        geometryOnly.features.push_back(record);
+    });
+    auto withoutLinks = matching;
+    for (auto& record : withoutLinks.features) record.links.clear();
+    requireSameDataset(withoutLinks, geometryOnly);
+    ChartDataset fallback{expected.metadata, {}};
+    const auto direct = chartRecords(expected);
+    direct.replaySourceTypes(sourceTypes, ChartRecordLinks::required, [&](const ChartFeature& record, std::size_t ordinal) {
+        require(ordinal == expectedOrdinals.at(fallback.features.size()), "in-memory replay changed the ordinal");
+        fallback.features.push_back(record);
+    });
+    requireSameDataset(matching, fallback);
+    const auto cancelsOnFirst = [&](const ChartRecordSource& records) {
+        std::stop_source stop;
+        std::size_t delivered{};
+        try {
+            records.replaySourceTypes(sourceTypes, ChartRecordLinks::required,
+                [&](const ChartFeature&, std::size_t) {
+                    ++delivered;
+                    stop.request_stop();
+                }, stop.get_token());
+        } catch (const std::runtime_error&) {
+            return delivered == 1;
+        }
+        return false;
+    };
+    require(cancelsOnFirst(*replay), "stored source class replay ignored the invocation stop token");
+    const ChartDataset singleRecord{expected.metadata, {expected.features.front()}};
+    require(cancelsOnFirst(chartRecords(singleRecord)), "source class replay ignored a stop in the last callback");
+
     std::stop_source readStop;
     const auto interrupted = writer.records(first, readStop.get_token());
     require(interrupted.has_value(), "could not open a cancelable filtered replay");

@@ -3,13 +3,15 @@ r"""Compare offline BBN preparation using a snapshot of downloaded chart/terrain
 
 Example:
     python3 tools/benchmark_preparation.py ./old/chartplotter ./new/chartplotter \
-        --cache-dir ~/.cache/chartplotter --mode both --install-enc --jobs 8
+        --cache-dir ~/.cache/chartplotter --mode both --install-enc --safety-reopen --stage-profile --jobs 8
 
 Cold means no prepared meshes, feature database or relief observations for that run.
 File copying is outside the timer. The OS filesystem cache is shared between runs.
 """
 import argparse
 from collections import defaultdict
+from dataclasses import dataclass
+import os
 from pathlib import Path
 import re
 import shutil
@@ -26,18 +28,47 @@ def copy_inputs(source, target):
                     "--", str(source), str(target)], check=True)
 
 
-def run(binary, cache, kind, jobs):
+SAFETY_REOPEN = ("--safety-depth", "3", "--safety-contour", "5", "--shallow-contour", "2",
+                 "--deep-contour", "20", "--depth-shades", "2")
+
+
+@dataclass
+class Run:
+    wall: float
+    cpu_seconds: float
+    peak_rss_kib: int
+    input_ops: int
+    output_ops: int
+    targets: frozenset
+    products: dict
+    cache_bytes: int
+    scanned: int
+    reportrayed: int
+    diagnostics: list
+
+
+def run(binary, cache, kind, jobs, extra=()):
     option = "--prepare-cached" if kind == "enc" else "--prepare-cached-relief"
-    start = time.monotonic()
-    result = subprocess.run([binary, option, "--offline", "--prepare-jobs", str(jobs),
-                             "--cache-dir", cache], stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True, errors="replace")
-    wall = time.monotonic() - start
-    output = result.stdout
+    command = [binary, option, "--offline", "--profile", "--prepare-jobs", str(jobs),
+               "--cache-dir", cache, *extra]
+    # Wait on the specific child to measure its process peak and CPU time. A
+    # temporary log lets the child write without waiting for a pipe reader.
+    with tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as log:
+        start = time.monotonic()
+        with subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT) as process:
+            try:
+                _, status, usage = os.wait4(process.pid, 0)
+            except BaseException:
+                process.kill()
+                raise
+            process.returncode = os.waitstatus_to_exitcode(status)
+        wall = time.monotonic() - start
+        log.seek(0)
+        output = log.read()
     summary = re.search(r"^Cached (?:ENC|relief) meshes ready: (\d+)/(\d+) ", output, re.M)
     entries = re.findall(r"^\[\d+/\d+\] (?:relief )?(\S+) ", output, re.M)
     targets = frozenset(entries)
-    if (result.returncode or not summary or int(summary[1]) == 0 or summary[1] != summary[2]
+    if (process.returncode or not summary or int(summary[1]) == 0 or summary[1] != summary[2]
             or int(summary[1]) != len(entries) or len(entries) != len(targets)):
         raise RuntimeError(f"{binary} failed to prepare a complete nonempty {kind} batch\n{output}")
     pattern = "dataset-generations/*/prepared/**/*.mesh" if kind == "enc" else "relief-mesh-v*/*.mesh"
@@ -49,7 +80,32 @@ def run(binary, cache, kind, jobs):
         products[mesh.relative_to(cache)] = (stat.st_size, stat.st_mtime_ns)
     if not products:
         raise RuntimeError(f"No prepared {kind} meshes found")
-    return wall, targets, products
+    cache_bytes = sum(path.stat().st_size for path in cache.rglob("*") if path.is_file())
+    diagnostics = [line for line in output.splitlines() if line.startswith((
+        "Preparation ", "Managed estimates,", "Relief profile (", "Relief counters:", "Relief memory:"))]
+    return Run(wall, usage.ru_utime + usage.ru_stime, usage.ru_maxrss,
+               usage.ru_inblock, usage.ru_oublock, targets, products, cache_bytes,
+               len(re.findall(r"^Preprocessing ", output, re.M)),
+               len(re.findall(r"^Preparing safety portrayal for ", output, re.M)), diagnostics)
+
+
+def report(repetition, label, kind, state, result, prior=None, diagnostics=False):
+    changed = len(result.products)
+    if prior is not None:
+        paths = result.products.keys() | prior.products.keys()
+        changed = sum(result.products.get(path) != prior.products.get(path) for path in paths)
+    print(f"Run {repetition + 1} {label} {kind} {state}: {len(result.targets)} targets, "
+          f"{result.wall:.3f} s, {len(result.targets) / result.wall:.2f} targets/s, "
+          f"{result.cpu_seconds / result.wall:.2f} mean active CPU cores, "
+          f"RSS {result.peak_rss_kib / 1024:.1f} MiB, "
+          f"filesystem input/output ops {result.input_ops}/{result.output_ops}, "
+          f"{changed}/{len(result.products)} mesh files changed, "
+          f"{sum(size for size, _ in result.products.values()):,} mesh bytes, "
+          f"{result.cache_bytes:,} total cache bytes, "
+          f"{result.scanned} source preprocesses, {result.reportrayed} safety portrayals", flush=True)
+    if diagnostics:
+        for line in result.diagnostics:
+            print(f"  {line}", flush=True)
 
 
 def benchmark(args, root):
@@ -80,24 +136,27 @@ def benchmark(args, root):
                 copy_inputs(raw, cache)
                 try:
                     if kind == "relief" and args.install_enc:
-                        _, installed, _ = run(binary, cache, "enc", args.jobs)
-                        compare_targets("enc", installed)
-                    cold, targets, fresh = run(binary, cache, kind, args.jobs)
-                    warm, checked, reused = run(binary, cache, kind, args.jobs)
+                        installed = run(binary, cache, "enc", args.jobs)
+                        compare_targets("enc", installed.targets)
+                    cold = run(binary, cache, kind, args.jobs)
+                    warm = run(binary, cache, kind, args.jobs)
+                    phases = [("cold", cold, None), ("warm", warm, cold)]
+                    if kind == "enc" and args.safety_reopen:
+                        reopen = run(binary, cache, kind, args.jobs, SAFETY_REOPEN)
+                        phases.append(("safety", reopen, warm))
                 finally:
                     shutil.rmtree(cache)
-                compare_targets(kind, targets)
-                if checked != targets or fresh != reused:
-                    raise RuntimeError(f"{binary} warm {kind} run changed its targets or rewrote meshes")
-                for state, wall in (("cold", cold), ("warm", warm)):
-                    times[kind, state, label].append(wall)
-                print(f"Run {repetition + 1} {label} {kind}: {len(targets)} targets, "
-                      f"{len(fresh)} mesh files, {sum(s for s, _ in fresh.values()):,} bytes, "
-                      f"cold {cold:.3f} s, warm {warm:.3f} s", flush=True)
+                if cold.products != warm.products:
+                    raise RuntimeError(f"{binary} warm {kind} run rewrote meshes")
+                for state, result, prior in phases:
+                    compare_targets(kind, result.targets)
+                    times[kind, state, label].append(result.wall)
+                    report(repetition, label, kind, state, result, prior, args.stage_profile)
 
     print("\nMode     State    Baseline (s)   Candidate (s)   Speedup")
     for kind in modes:
-        for state in ("cold", "warm"):
+        states = ("cold", "warm", "safety") if kind == "enc" and args.safety_reopen else ("cold", "warm")
+        for state in states:
             old, new = (median(times[kind, state, label]) for label, _ in builds)
             print(f"{kind:8} {state:6} {old:14.3f} {new:15.3f} {old / new:8.2f}x")
 
@@ -109,6 +168,10 @@ def main():
     parser.add_argument("--cache-dir", required=True, type=Path, help="cache containing downloaded source packages or elevation tiles")
     parser.add_argument("--mode", choices=["enc", "relief", "both"], default="both")
     parser.add_argument("--install-enc", action="store_true", help="run untimed 2D preparation before measuring cold relief")
+    parser.add_argument("--safety-reopen", action="store_true",
+                        help="also measure a prepared ENC cache with changed safety settings and two depth shades")
+    parser.add_argument("--stage-profile", action="store_true",
+                        help="print the engine's resource, worker and relief stage diagnostics")
     parser.add_argument("--jobs", type=int, default=8)
     parser.add_argument("--runs", type=int, default=3, help="number of cold/warm pairs per binary")
     parser.add_argument("--work-dir", type=Path, default=Path(tempfile.gettempdir()),

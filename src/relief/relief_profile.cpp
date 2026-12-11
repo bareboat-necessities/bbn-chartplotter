@@ -79,7 +79,7 @@ void reset() noexcept {
 
 std::string report(const Snapshot& snapshot) {
     std::ostringstream text;
-    text << std::fixed << std::setprecision(3) << "Relief profile (CPU seconds summed over workers):";
+    text << std::fixed << std::setprecision(3) << "Relief profile (elapsed seconds summed over calls, including nested stages):";
     for (std::size_t i = 0; i < stages; ++i) {
         if (snapshot.calls[i] == 0) continue;
         text << ' ' << stageNames[i] << '=' << snapshot.seconds[i] << "s/" << snapshot.calls[i];

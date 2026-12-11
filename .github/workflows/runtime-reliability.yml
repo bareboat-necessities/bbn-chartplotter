@@ -1,0 +1,148 @@
+name: Runtime reliability
+
+on:
+  workflow_dispatch:
+    inputs:
+      live_inland:
+        description: Download and exercise real ELWIS and USACE charts under sanitizers
+        type: boolean
+        default: false
+  pull_request:
+    types: [labeled, synchronize]
+  schedule:
+    - cron: '37 4 * * 2'
+
+permissions:
+  contents: read
+
+jobs:
+  instrumented:
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'runtime-reliability') ||
+      contains(github.event.pull_request.labels.*.name, 'runtime-reliability-inland')
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: ASan, UBSan and LSan
+            sanitizer: address-undefined
+          - suite: TSan CPU tests
+            sanitizer: thread
+          - suite: Vulkan synchronization and lifetime validation
+            sanitizer: none
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            build-essential clang-18 libclang-rt-18-dev cmake fonts-dejavu-core glslang-tools ninja-build pkg-config \
+            libarchive-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev liblua5.4-dev \
+            libpng-dev librsvg2-dev libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev \
+            libzstd-dev mesa-vulkan-drivers vulkan-validationlayers xauth xvfb zlib1g-dev
+
+      - name: Build instrumented fixtures
+        id: instrumented-build
+        env:
+          BBN_SANITIZER: ${{ matrix.sanitizer }}
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_COMPILER=clang++-18 -DBBN_SANITIZER="$BBN_SANITIZER"
+          if [[ "$BBN_SANITIZER" == thread ]]; then
+            cmake --build build --parallel 4 --target scheduler-tests feature-store-tests \
+              feature-inspection-tests chart-inventory-tests enc-features-tests normalized-relief-tests
+          elif [[ "$BBN_SANITIZER" == none ]]; then
+            cmake --build build --parallel 4 --target relief-render-tests chartplotter
+          else
+            cmake --build build --parallel 4
+          fi
+
+      - name: Run offline CPU tests with address, undefined behavior and leak checks
+        if: matrix.sanitizer == 'address-undefined'
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          LSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/lsan.supp
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --test-dir build --output-on-failure --timeout 120
+
+      - name: Stress scheduling and publication under TSan
+        if: matrix.sanitizer == 'thread'
+        env:
+          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1:suppressions=${{ github.workspace }}/tests/tsan.supp
+        run: |
+          # Keep ASLR enabled on the runner and use a compatible address layout only for these tests.
+          setarch "$(uname -m)" -R ctest --test-dir build --output-on-failure \
+            -R '^(scheduler|feature-store|feature-inspection|chart-inventory|enc-features|normalized-relief)-tests$' \
+            --repeat until-fail:5 --timeout 120
+
+      - name: Validate Vulkan chart, relief, raster and overlay fixtures
+        if: matrix.sanitizer != 'thread'
+        env:
+          BBN_SANITIZER: ${{ matrix.sanitizer }}
+          SDL_VIDEODRIVER: x11
+          DBUS_SESSION_BUS_ADDRESS: 'disabled:'
+          DBUS_SYSTEM_BUS_ADDRESS: 'disabled:'
+          VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
+          VK_LAYER_ENABLES: VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          LSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/lsan.supp
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          work_dir=$(mktemp -d)
+          trap 'rm -rf -- "$work_dir"' EXIT
+          export XDG_RUNTIME_DIR="$work_dir/runtime"
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          test -r "$VK_DRIVER_FILES"
+          repetitions=1
+          if [[ "$BBN_SANITIZER" == none ]]; then repetitions=3; fi
+          for ((iteration=0; iteration<repetitions; ++iteration)); do
+            timeout 120s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' \
+              build/relief-render-tests 2>&1 | tee -a "$work_dir/vulkan.log"
+            timeout 60s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' \
+              build/chartplotter --offline --overlay-demo --touch-crosshair --tilt 75 \
+              --size 640x400 --frames 4 --cache-dir "$work_dir/cache" \
+              --snapshot "$work_dir/overlays.png" 2>&1 | tee -a "$work_dir/vulkan.log"
+          done
+          test -s "$work_dir/overlays.png"
+          if grep -Eq 'Validation Error|VUID-[^ ]+|SYNC-HAZARD' "$work_dir/vulkan.log"; then
+            exit 1
+          fi
+
+      - name: Exercise real inland ENC providers with ASan and UBSan
+        if: >-
+          !cancelled() && steps.instrumented-build.outcome == 'success' &&
+          matrix.sanitizer == 'address-undefined' &&
+          ((github.event_name == 'workflow_dispatch' && inputs.live_inland) ||
+           (github.event_name == 'pull_request' &&
+            contains(github.event.pull_request.labels.*.name, 'runtime-reliability-inland')))
+        env:
+          SDL_VIDEODRIVER: x11
+          DBUS_SESSION_BUS_ADDRESS: 'disabled:'
+          DBUS_SYSTEM_BUS_ADDRESS: 'disabled:'
+          VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
+          VK_LAYER_ENABLES: VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          LSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/lsan.supp
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          work_dir=$(mktemp -d)
+          trap 'rm -rf -- "$work_dir"' EXIT
+          export XDG_RUNTIME_DIR="$work_dir/runtime"
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          test -r "$VK_DRIVER_FILES"
+          xvfb-run -a -s '-screen 0 1280x800x24 -noreset' \
+            bash tests/live_inland_sanitizer.sh build/chartplotter

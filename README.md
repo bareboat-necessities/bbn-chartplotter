@@ -130,6 +130,15 @@ The default cell is `US5NYCBG` in New York Lower Bay. Run the plotter from an X1
 
 All sources are in this repository, so the build needs no network access. See [Source layout](#source-layout).
 
+To run the optional cache-reader robustness checks, build the separate target and provide a case count and seed.
+
+```sh
+cmake --build build --target cache-reader-robustness
+build/cache-reader-robustness 4096 5248590
+```
+
+The checks mutate small, generated ENC mesh and compressed cache fixtures in a temporary directory. They exercise full, paged, and verified metadata reads offline and check that rejected reads release their managed memory. The manual **Cache reader robustness** workflow runs the same checks with AddressSanitizer and UndefinedBehaviorSanitizer. Apply the `cache-reader-robustness` label to a pull request to run the workflow there.
+
 To install the plotter and `chart-pdf` locally, run `cmake --install build --prefix "$HOME/.local"`. The plotter's shaders are compiled into the executable.
 
 | Control | Action |
@@ -208,6 +217,8 @@ Details text and the center target use antialiasing at the display's actual pixe
 `--area` takes west, south, east and north in decimal degrees. The viewer looks up overlapping cell coverage in the NOAA product catalog and starts fitted to that box. Charts appear as they finish preparing, and you can pan or zoom during loading. The catalog and finished cells remain cached if you close the window during preparation. Add `--prepare-only` to cache an area without a desktop, or `--refresh` to fetch a fresh catalog and chart updates. `--refresh` asks the server whether each cached file has changed and downloads only those that have, so unchanged cells keep their prepared meshes. An interrupted cell download or refresh resumes where it stopped on the next run.
 
 `--prepare-cached` verifies existing native ENC meshes and builds any missing or invalid ones in parallel. It covers downloaded NOAA and regional ENC packages as well as previously installed local cells. It needs no view, remote chart index, or display. It can download the IHO portrayal catalogue if needed. Add `--offline` when the catalogue is already cached. Headless preparation uses all available logical CPUs by default. Use `--prepare-jobs COUNT` to set the worker count explicitly, even if it exceeds the number of logical CPUs. The command prints a running count with each completed cell and its result. It exits with an error if any cached source could not be prepared.
+
+Add `--profile` to either bulk preparation command to see the requested worker count, peak simultaneous jobs, and reservation waits that cleared before the report. Summed job elapsed time includes waits inside jobs. Compare it with process CPU time to distinguish worker occupancy from CPU utilization.
 
 `--prepare-cached` includes downloaded German ELWIS and U.S. Army Corps inland ENCs by default. The viewer loads ELWIS automatically in supported German waterways. Select USACE in the viewer with `--chart-provider usace`. Each downloaded package is kept in the provider's cache directory. A package with several cells supplies a separate prepared mesh for each cell. The offline viewer can reopen installed inland cells by area or chart ID even if the publisher catalogue or package alias is missing.
 
@@ -327,7 +338,7 @@ The default read limit is eight references and 64 KiB of decoded text per object
 
 ## Shaded terrain and sea floor
 
-Tilt past 60° to see three-dimensional shaded relief. The relief view keeps selected names of places such as islands, harbors, and channels. At 4 ground metres per pixel or closer, it shows buoys that fit around other buoys and the selected names. Return to 60° or lower to display soundings, navigation lines, lights, and the full chart symbology.
+Tilt past 60° to see three-dimensional shaded relief. The relief view keeps selected names of places such as islands, harbors, and channels. At 4 ground metres per pixel or closer, it shows buoys that fit around other buoys and the selected names. Lower the tilt to 58° to return to soundings, navigation lines, lights, and the full chart symbology. The 2° difference keeps small tilt changes around 60° from switching modes repeatedly.
 
 The relief mesh follows the finest loaded ENC land and water polygons, including small islands and enclosed water. The two surfaces meet at zero display elevation along their shared charted shoreline. Charted drying areas use the seabed colors at their charted heights. Where no chart classifies the surface, relief shades land and water using the interpolated elevation sign in the source raster's frame. Elevation rasters supply inland heights, with finer USGS 3DEP data where available. Land elevation is exaggerated 2× and depth 12×.
 
@@ -341,7 +352,7 @@ Relief interprets ENC depths in their charted sounding datums and keeps those va
 
 Supplemental sources are transformed with applicable local grids or NOAA VDatum. Datum samples are keyed by provider version, epochs, coordinate frames, surface and location. Nearby tiles and zooms can open the same stored nodes, and active fetches share claims on those nodes. Unsupported answers expire and can be retried. The online model uses regional node grids with bounded interpolation and leaves sources out at overview zooms where spacing would be too coarse. Inland MLLW continuation applies only to land visualization. When a datum model is unavailable, the renderer can still draw dry land from cached terrain while keeping charted shorelines and depths. Land drawn this way supplies no physical height for terrain picking. The loader reports sources left out of the physical surface. [NOAA VDatum](https://vdatum.noaa.gov/) · [NOAA ETOPO 2022](https://www.ncei.noaa.gov/products/etopo-global-relief-model) · [USGS 3DEP](https://www.usgs.gov/3d-elevation-program)
 
-The relief queue downloads tiles for the visible view first, then nearby tiles by distance within `--prefetch-nm`. ENC downloads take priority. Relief preparation can use visible ENC sources already on disk while nearby downloads continue. Each relief host has one active transfer at a time, except NOAA VDatum, which takes up to `--vdatum-jobs` small requests at once. Downloaded elevation grids, prepared ENC terrain and finished relief meshes are cached for offline use. A relief tile whose inputs are unchanged reloads from its cached mesh. NOAA archives, local exchange-set ZIPs, and loose ENC cells all supply detail. The optional NOAA raster portrayal applies through 60°.
+The relief queue downloads tiles for the visible view first, then nearby tiles by distance within `--prefetch-nm`. ENC downloads take priority. Relief preparation can use visible ENC sources already on disk while nearby downloads continue. Each relief host has one active transfer at a time, except NOAA VDatum, which takes up to `--vdatum-jobs` small requests at once. Downloaded elevation grids, prepared ENC terrain and finished relief meshes are cached for offline use. A relief tile whose inputs are unchanged reloads from its cached mesh. NOAA archives, local exchange-set ZIPs, and loose ENC cells all supply detail. The optional NOAA raster portrayal is available in the ordinary chart view.
 
 Interactive relief waits for local ENC data and cache probes before preparing each tile. Compatible tiles appear while missing rasters and datum samples are fetched on separate workers. A worker brings each visible shared edge into agreement using the union of both tiles' boundary vertices, including coastline intersections and charted depth constraints. Both sides adopt the same physical heights and display heights along a shared edge, with explicit charted observations taking priority. The interior mesh and its material classification stay local to each tile. Updated edge meshes become visible together and only changed inputs and their edge dependants need new topology. Adjacent tiles with unrelated physical frames retain their own terrain. Structured status identifies unrelated frames, conflicting chart constraints, missing edge coverage and memory pressure. Where an edge cannot be reconciled, it can remain visibly discontinuous and missing surface remains covered by the underlying chart portrayal.
 
@@ -374,13 +385,14 @@ The command processes the tile levels already present in the cache and uses cach
 
 For a specific offshore viewport, use `--offline --prepare-relief --view=west,south,east,north` with the elevation tiles already downloaded. An area with no overlapping ENC can use regional relief on its own. To see geometry counts during a cold run, add `--profile`. `triangles_built` counts output faces across mesh builds and `offshore_triangles_saved` counts the regular-grid faces eliminated by offshore simplification.
 
-In chart-free water deeper than 200 m, a fully sampled regional raster in the tile's vertical datum can use larger triangles where the projected surface changes little. The mesh retains the source elevation grid for cursor depths and for seabed lighting. Tile edges retain their original samples so adjoining meshes can stitch. Chart-constrained tiles, shallow water, gaps in the elevation data and mixed sources use the detailed mesh.
+In chart-free water deeper than 200 m, one regional raster or a mosaic of same-datum regional rasters can use larger triangles where the projected surface changes little. The sampled tile and its halo must have continuous coverage. The mesh retains the source elevation grid for cursor depths and seabed lighting, including the original edge samples used for stitching. Chart-constrained tiles, shallow water, gaps in the elevation data and mixed vertical datums use the detailed mesh. Run `build/relief-tests --benchmark` to compare dense and adaptive geometry for a synthetic four-raster mosaic.
 
-To compare two builds on your own downloaded chart packages and elevation tiles, run the offline benchmark. It copies the inputs and their sidecars to a temporary directory. Each build prepares fresh meshes and then verifies them in a second process. The report gives separate cold and warm wall-clock medians, target counts, mesh file counts and bytes. Use `--install-enc` to install 2D generations before timing relief. Choose `--work-dir` on a filesystem with room for two copies of the downloaded inputs plus prepared products.
+To compare two builds on your own downloaded chart packages and elevation tiles, run the offline benchmark. It copies the inputs and their sidecars to a temporary directory. Each build prepares fresh meshes and then verifies them in a second process. The report gives separate cold and warm wall-clock medians, throughput, process peak RSS, average CPU cores used, filesystem I/O operations, and logical on-disk file sizes. Use `--install-enc` to install 2D generations before timing relief, `--safety-reopen` to time changing safety settings on the prepared chart cache, and `--stage-profile` to see the chartplotter’s internal counters and stage timings. Use `--work-dir` on a filesystem with room for two copies of the downloaded inputs plus prepared products. The operating system’s page cache is shared across runs. Relief stage times are elapsed durations summed across calls and may overlap.
 
 ```sh
 python3 tools/benchmark_preparation.py /path/to/old/chartplotter ./build/chartplotter \
-  --cache-dir ~/.cache/chartplotter --mode both --install-enc --jobs 8 --runs 3
+  --cache-dir ~/.cache/chartplotter --mode both --install-enc --safety-reopen \
+  --stage-profile --jobs 8 --runs 3
 ```
 
 `build/relief-tests --benchmark` measures cold mesh construction and warm cache reopening on two deterministic, synthetic tile pairs at zoom 6 and zoom 10. It writes no repository artifacts and makes no network requests. The normal CTest suite omits this benchmark.

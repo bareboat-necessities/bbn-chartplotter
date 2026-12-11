@@ -144,11 +144,18 @@ void reportResources(const chart::ResourceManager& resources, const chart::Worke
     std::clog << "Reservations " << managed.pending << " pending, " << managed.rejected << " rejected, "
               << managed.cancelled << " cancelled | eviction " << managed.evictions << " completed, "
               << managed.evictionRequests << " requests\n";
-    std::clog << "Preparation " << queued.running << " running, "
-              << queued.concurrency << '/' << queued.upperConcurrency << " worker limit | queued";
+    std::clog << "Preparation " << queued.running << " running, " << queued.waitingForCapacity
+              << " waiting for capacity, " << queued.concurrency << '/' << queued.upperConcurrency
+              << " worker limit | queued";
     for (const auto count : queued.queued) std::clog << ' ' << count;
     std::clog << " (highest priority first) | window results " << managed.queuedResults << '/'
               << managed.peakQueuedResults << " current/peak\n";
+    const std::chrono::duration<double> jobSeconds = queued.finishedJobTime;
+    std::clog << "Preparation utilization | " << queued.peakRunning << '/' << queued.upperConcurrency
+              << " peak/total workers, " << queued.upperConcurrency - queued.running << " idle now"
+              << " | " << queued.finished << '/' << queued.finished + queued.running << " finished/started jobs"
+              << " | " << jobSeconds.count() << " s summed elapsed in finished jobs"
+              << " | " << managed.peakPending << " peak pending reservations\n";
     for (std::size_t i = 0; i < chart::resourceKindCount; ++i) {
         if (managed.peakBytes[i] == 0) continue;
         std::clog << "  " << chart::resourceKindNames[i] << ' ' << managed.bytes[i] / 1024 << '/'
@@ -1809,8 +1816,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         SDL_Event event{};
         // The worker wakes this loop when a chart or progress update is ready.
         const bool visible = (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED) == 0;
+        const bool rasterUploadBlocked = visible && renderer.visibilityReport().resourceLimitedRasterPages != 0;
         if (!dirty || !visible) {
-            if (crosshair.waiting() || !finished || rasterPending || reliefLimited || (batchMode && relief && !reliefReady)) {
+            if (crosshair.waiting() || !finished || rasterPending || reliefLimited || rasterUploadBlocked ||
+                (visible && gpuLimitedRelief) || (batchMode && relief && !reliefReady)) {
                 if (SDL_WaitEventTimeout(&event, crosshair.waiting() ? 40 : 250)) {
                     handle(event);
                 }
@@ -2072,6 +2081,11 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             }
             reliefWasActive = reliefActive;
         }
+        if (!dirty && reliefActive && gpuLimitedRelief && renderer.reliefUploadMayRetry()) {
+            dirty = true;
+            crosshair.invalidate(renderer, inspector, false);
+        }
+        if (!dirty && rasterUploadBlocked) dirty = renderer.chartRasterUploadMayRetry();
         dirty |= crosshair.waiting();
         if (!dirty) {
             continue;
@@ -2235,7 +2249,9 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                           << " | date " << report.dateFeatures << " features"
                           << " | category " << report.categoryFeatures << " features"
                           << " | resource pressure " << plan.resourceLimited.size() << " cells, "
-                          << report.resourceLimitedTiles << " GPU tiles, " << report.resourceLimitedRelief
+                          << report.resourceLimitedTiles << " GPU tiles, " << report.resourceLimitedRasterPages
+                          << " GPU raster pages, " << report.retainedRasterDraws << " retained raster draws, "
+                          << report.resourceLimitedRelief
                           << " GPU relief meshes, " << report.resourceLimitedOverlays << " GPU overlays\n";
                 for (const auto& cell : plan.resourceLimited) {
                     const auto reason = coverageLimits.find(cell);
@@ -2624,7 +2640,16 @@ int main(int argc, char** argv) {
         const auto defaultWorkers = headlessPreparation ? 0U : chart::defaultWorkerCount();
         chart::WorkerPool preparation(options.preparationJobs.value_or(defaultWorkers),
                                       options.sources.resources, workerPolicy);
-        if (options.rendering.profile) std::clog << "Preparation workers: " << preparation.size() << '\n';
+        if (options.rendering.profile) {
+            std::clog << "Preparation workers: " << preparation.size() << '\n';
+            if (options.preparationJobs) {
+                std::clog << "Preparation worker request | " << *options.preparationJobs << " explicit";
+                if (*options.preparationJobs > preparation.size()) std::clog << " | limited by viewer CPU budget";
+                std::clog << '\n';
+            } else {
+                std::clog << "Preparation worker request | automatic\n";
+            }
+        }
         if (options.prepareCached) {
             prepareCachedEnc(options, preparation);
         } else if (options.prepareCachedRelief) {

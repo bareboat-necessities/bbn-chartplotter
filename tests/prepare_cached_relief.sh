@@ -97,6 +97,9 @@ grep -Fq 'Cached relief meshes ready: 0/0' "$work/empty.log"
 headless_offline "$plotter" --prepare-cached --offline --prepare-jobs 8 --profile --cache-dir "$empty_cache" \
     > "$work/explicit-workers.log" 2>&1
 grep -Fxq 'Preparation workers: 8' "$work/explicit-workers.log"
+grep -Fxq 'Preparation worker request | 8 explicit' "$work/explicit-workers.log"
+grep -Fq 'Preparation utilization | 0/8 peak/total workers, 8 idle now | 0/0 finished/started jobs' \
+    "$work/explicit-workers.log"
 grep -Fq 'Cached ENC meshes ready: 0/0' "$work/explicit-workers.log"
 
 denied="$empty_cache/relief-v1/etopo"

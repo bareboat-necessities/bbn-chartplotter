@@ -619,59 +619,79 @@ constexpr std::string_view linksSelect = R"sql(
 
 template <class Consume>
 void replayRecords(sqlite3* db, const DatasetSnapshot& snapshot, std::size_t count,
-                   const Consume& consume, std::stop_token stop = {}, std::optional<RecordKind> kind = {}) {
-    checkStop(stop);
+                   const Consume& consume, std::stop_token stop = {}, std::optional<RecordKind> kind = {},
+                   std::span<const std::string_view> sourceTypes = {},
+                   ChartRecordLinks associations = ChartRecordLinks::required, std::stop_token replayStop = {}) {
+    const auto checkReplayStop = [&] {
+        checkStop(stop);
+        checkStop(replayStop);
+    };
+    checkReplayStop();
+    std::string filter = kind ? " AND r.record_kind = ?2" : "";
+    const int firstType = kind ? 3 : 2;
+    if (!sourceTypes.empty()) {
+        if (sourceTypes.size() > static_cast<std::size_t>(sqlite3_limit(db, SQLITE_LIMIT_VARIABLE_NUMBER, -1) - firstType + 1)) {
+            throw std::invalid_argument("Too many source record types for feature replay");
+        }
+        filter += " AND r.source_type IN (";
+        for (int i = 0; i < static_cast<int>(sourceTypes.size()); ++i) {
+            if (i != 0) filter += ',';
+            filter += '?' + std::to_string(firstType + i);
+        }
+        filter += ')';
+    }
+    const auto bind = [&](const Statement& statement) {
+        statement.bind(1, snapshot.id());
+        if (kind) statement.bind(2, static_cast<sqlite3_int64>(*kind));
+        for (int i = 0; i < static_cast<int>(sourceTypes.size()); ++i) statement.bind(firstType + i, sourceTypes[i]);
+    };
     std::size_t expected = count;
-    if (kind) {
+    if (!filter.empty()) {
         // Ordinals are unique in this generation. Their endpoints and total
         // still have to describe the complete sequence during filtered replay.
-        const Statement cardinality(db, R"sql(
-            SELECT count(*), count(CASE WHEN record_kind = ?2 THEN 1 END),
+        const Statement cardinality(db, "SELECT count(*), count(CASE WHEN 1" + filter + R"sql( THEN 1 END),
                 coalesce(min(ordinal), 0), coalesce(max(ordinal), -1)
-            FROM dataset_record WHERE dataset_id = ?1
+            FROM dataset_record r WHERE dataset_id = ?1
         )sql");
-        cardinality.bind(1, snapshot.id());
-        cardinality.bind(2, static_cast<sqlite3_int64>(*kind));
+        bind(cardinality);
         const auto total = static_cast<sqlite3_int64>(count);
         if (!cardinality.row() || cardinality.integer(0) != total || cardinality.integer(2) != 0 ||
             cardinality.integer(3) != total - 1) invalidModel();
         expected = static_cast<std::size_t>(cardinality.integer(1));
-        checkStop(stop);
+        checkReplayStop();
     }
-    const Statement records(db, std::string(recordSelect) + (kind ? " AND r.record_kind = ?2" : "") +
-                          " ORDER BY r.ordinal");
-    records.bind(1, snapshot.id());
-    const Statement links(db, std::string(linksSelect) + (kind ? R"sql(
-        AND EXISTS (SELECT 1 FROM dataset_record r WHERE r.dataset_id = dataset_link.dataset_id
-                    AND r.ordinal = dataset_link.record_ordinal AND r.record_kind = ?2)
-    )sql" : "") + " ORDER BY record_ordinal, ordinal");
-    links.bind(1, snapshot.id());
-    if (kind) {
-        records.bind(2, static_cast<sqlite3_int64>(*kind));
-        links.bind(2, static_cast<sqlite3_int64>(*kind));
+    const Statement records(db, std::string(recordSelect) + filter + " ORDER BY r.ordinal");
+    bind(records);
+    std::optional<Statement> links;
+    if (associations == ChartRecordLinks::required) {
+        links.emplace(db, std::string(linksSelect) + (!filter.empty() ? R"sql(
+            AND EXISTS (SELECT 1 FROM dataset_record r WHERE r.dataset_id = dataset_link.dataset_id
+                        AND r.ordinal = dataset_link.record_ordinal
+        )sql" + filter + ')' : "") + " ORDER BY record_ordinal, ordinal");
+        bind(*links);
     }
-    bool hasLink = links.row();
+    bool hasLink = links && links->row();
     sqlite3_int64 previousOrdinal = -1;
     std::size_t visited = 0;
     while (records.row()) {
-        checkStop(stop);
+        checkReplayStop();
         const auto recordOrdinal = records.integer(0);
         if (visited >= expected || recordOrdinal <= previousOrdinal ||
             static_cast<std::uint64_t>(recordOrdinal) >= count ||
-            (!kind && recordOrdinal != static_cast<sqlite3_int64>(visited))) invalidModel();
+            (filter.empty() && recordOrdinal != static_cast<sqlite3_int64>(visited))) invalidModel();
         auto record = readRecord(records);
-        while (hasLink && links.integer(0) == recordOrdinal) {
-            checkStop(stop);
-            if (links.integer(1) != static_cast<sqlite3_int64>(record.links.size())) invalidModel();
-            record.links.push_back(readLink(links));
-            hasLink = links.row();
+        while (hasLink && links->integer(0) == recordOrdinal) {
+            checkReplayStop();
+            if (links->integer(1) != static_cast<sqlite3_int64>(record.links.size())) invalidModel();
+            record.links.push_back(readLink(*links));
+            hasLink = links->row();
         }
-        if (hasLink && links.integer(0) < recordOrdinal) invalidModel();
+        if (hasLink && links->integer(0) < recordOrdinal) invalidModel();
         consume(std::move(record), static_cast<std::size_t>(recordOrdinal) + 1);
         previousOrdinal = recordOrdinal;
         ++visited;
     }
-    checkStop(stop);
+    checkReplayStop();
     if (visited != expected || hasLink) invalidModel();
 }
 
@@ -1288,8 +1308,11 @@ std::optional<ChartRecordSource> FeatureStore::records(const DatasetVersionRef& 
     const Options options = reservedCacheKiB ? Options{std::min(impl_->pageCacheKiB, reservedCacheKiB), {}}
                                              : Options{impl_->pageCacheKiB, impl_->resources};
     const auto replay = [version, stop, path = std::filesystem::path(filename), options](
-                            const auto& consume, std::optional<RecordKind> kind = {}) {
+                            const auto& consume, std::optional<RecordKind> kind = {},
+                            std::span<const std::string_view> sourceTypes = {},
+                            ChartRecordLinks associations = ChartRecordLinks::required, std::stop_token replayStop = {}) {
         checkStop(stop);
+        checkStop(replayStop);
         // Run long record scans on their own bounded read connection. Consumers
         // may stage another generation in the source store during replay.
         const Impl reader(path, Mode::readOnly, options, true);
@@ -1297,13 +1320,17 @@ std::optional<ChartRecordSource> FeatureStore::records(const DatasetVersionRef& 
         const DatasetSnapshot snapshot(db, reader.supportsModel(), version.source, version.member, version.fingerprint);
         const auto count = snapshot.recordCount();
         if (!count) throw std::runtime_error("Chart feature records were retired before replay");
-        replayRecords(db, snapshot, *count, consume, stop, kind);
+        replayRecords(db, snapshot, *count, consume, stop, kind, sourceTypes, associations, replayStop);
     };
     return ChartRecordSource{snapshot.metadata(),
         [replay](const ChartRecordConsumer& consume) {
             replay([&](const ChartFeature& record, std::size_t) { consume(record); });
         },
-        [replay](RecordKind kind, const IndexedChartRecordConsumer& consume) { replay(consume, kind); }};
+        [replay](RecordKind kind, const IndexedChartRecordConsumer& consume) { replay(consume, kind); },
+        [replay](std::span<const std::string_view> types, ChartRecordLinks associations,
+                 const IndexedChartRecordConsumer& consume, std::stop_token replayStop) {
+            replay(consume, std::nullopt, types, associations, replayStop);
+        }};
 }
 
 std::optional<ChartFeature> FeatureStore::record(const DatasetVersionRef& version, const ChartRecordKey& key) const {

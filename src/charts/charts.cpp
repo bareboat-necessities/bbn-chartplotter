@@ -2307,11 +2307,12 @@ void CellCancellation::keepOnly(const std::vector<std::string>& keep) {
             if (const auto id = package(cell)) wantedPackages.insert(*id);
         }
     }
-    const std::lock_guard lock(mutex_);
-    for (auto& [cell, task] : cells_) {
+    // request_stop runs callbacks synchronously. No cancellation lock may be
+    // held here because a callback can inspect cell or transfer state.
+    for (const auto& [cell, task] : cells_) {
         if (!wanted.contains(cell)) task.stop.request_stop();
     }
-    for (auto& [id, transfer] : packages_) {
+    for (const auto& [id, transfer] : packages_) {
         if (!wantedPackages.contains(id)) transfer.stop.request_stop();
     }
 }
@@ -2321,14 +2322,12 @@ bool CellCancellation::cancelled(const std::string& cell) const {
 }
 
 std::stop_token CellCancellation::token(const std::string& cell) const {
-    const std::lock_guard lock(mutex_);
     const auto found = cells_.find(cell);
     return found == cells_.end() ? std::stop_token{} : found->second.stop.get_token();
 }
 
 std::stop_token CellCancellation::transferToken(const std::string& cell) const {
     if (const auto id = package(cell)) {
-        const std::lock_guard lock(mutex_);
         const auto found = packages_.find(*id);
         if (found != packages_.end()) return found->second.stop.get_token();
     }
@@ -2338,7 +2337,7 @@ std::stop_token CellCancellation::transferToken(const std::string& cell) const {
 bool CellCancellation::packageTransferring(const std::string& cell) const {
     const auto id = package(cell);
     if (!id) return false;
-    const std::lock_guard lock(mutex_);
+    const std::lock_guard lock(transferMutex_);
     const auto found = packages_.find(*id);
     return found != packages_.end() && found->second.active && !found->second.stop.stop_requested();
 }
@@ -2346,7 +2345,7 @@ bool CellCancellation::packageTransferring(const std::string& cell) const {
 void CellCancellation::setPackageTransferring(const std::string& cell, bool active) {
     const auto id = package(cell);
     if (!id) return;
-    const std::lock_guard lock(mutex_);
+    const std::lock_guard lock(transferMutex_);
     const auto found = packages_.find(*id);
     if (found != packages_.end()) found->second.active = active;
 }

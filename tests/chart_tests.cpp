@@ -19,6 +19,7 @@
 #include "noaa/noaa_raster.hpp"
 #include "portrayal/portrayal.hpp"
 #include "portrayal/portrayal_bundle.hpp"
+#include "util/cache_file.hpp"
 
 #include <algorithm>
 #include <array>
@@ -43,6 +44,7 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 
 namespace {
 
@@ -253,6 +255,42 @@ void testOrientation() {
                latitude >= noaa.area.south - tolerance && latitude <= noaa.area.north + tolerance,
                "The oriented NOAA viewport omitted a visible corner");
     }
+}
+
+void testReliefTiltHysteresis() {
+    const chart::Point viewport{1000, 600};
+    const chart::Point center{500, 300};
+    chart::Navigation navigation;
+    navigation.restore({{0, 0}, 10, 0, 59}, viewport);
+    expect(!chart::usesRelief(navigation.view()), "A fresh view entered relief below the entry threshold");
+    navigation.orient(0, 1, center);
+    expect(!chart::usesRelief(navigation.view()), "Relief entered at the 60-degree threshold");
+    navigation.orient(0, 1, center);
+    expect(chart::usesRelief(navigation.view()), "Relief did not enter above 60 degrees");
+
+    navigation.transform(0.5, center, {540, 320}, 10, -2);
+    expect(close(navigation.view().tilt, 59) && chart::usesRelief(navigation.view()),
+           "Tilt jitter and a combined navigation gesture dropped visible relief");
+    expect(chart::displayedSize(navigation.view(), viewport).y > viewport.y,
+           "The retained relief view lost its terrain coverage margin");
+    navigation.orient(10, 1, center);
+    navigation.orient(-10, -1, center);
+    expect(chart::usesRelief(navigation.view()), "Reversing tilt in the hysteresis band dropped relief");
+    navigation.orient(0, -1, center);
+    expect(!chart::usesRelief(navigation.view()), "Relief persisted at the 58-degree exit threshold");
+    navigation.orient(0, 1, center);
+    expect(!chart::usesRelief(navigation.view()), "Relief re-entered before crossing the entry threshold");
+
+    navigation.orient(0, 2, center);
+    navigation.orient(0, -2, center);
+    navigation.setReliefEnabled(false);
+    expect(!chart::usesRelief(navigation.view()), "Disabling relief did not clear the hysteresis state");
+    navigation.setReliefEnabled(true);
+    expect(!chart::usesRelief(navigation.view()), "Enabling relief reused a cleared hysteresis state");
+
+    navigation.orient(0, 2, center);
+    navigation.fit({-4000, -2000, 4000, 2000}, viewport, 0.88, 0, 59);
+    expect(!chart::usesRelief(navigation.view()), "Fitting a new view reused relief from the old view");
 }
 
 void testReliefDisabled() {
@@ -864,6 +902,20 @@ void benchmarkMeshPaging(std::string_view mode, const fs::path& path) {
               << " peak_managed_bytes=" << managed.peakCpuBytes << " peak_rss_kib=" << statistics.ru_maxrss
               << " compressed_bytes_read=" << io.compressedBytesRead << " tile_frames_read=" << io.tileFramesRead
               << " decode_ms=" << elapsed.count() << '\n';
+}
+
+void testNonregularCache(const fs::path& path) {
+    expect(::mkfifo(path.c_str(), 0600) == 0, "Could not create the nonregular cache fixture");
+    const auto rejects = [](auto&& read) {
+        try {
+            read();
+            return false;
+        } catch (const std::runtime_error&) {
+            return true;
+        }
+    };
+    expect(rejects([&] { static_cast<void>(chart::readCache(path)); }), "Chart mesh cache reader accepted a pipe");
+    expect(rejects([&] { static_cast<void>(chart::readWholeFile(path, 32)); }), "Cache file reader accepted a pipe");
 }
 
 void testCache(const fs::path& path) {
@@ -1480,12 +1532,14 @@ int main(int argc, char** argv) {
         testInlandNoticeMarks();
         testCatalogueDepthAnnotations();
         testNavigation();
+        testReliefTiltHysteresis();
         testReliefDisabled();
         testOrientation();
         testNoaaRasterPadding();
         testPaletteTokens();
         testNoaaSession(fs::path(temp) / "session");
         fs::create_directory(fs::path(temp) / "cache");
+        testNonregularCache(fs::path(temp) / "nonregular.mesh");
         testCache(fs::path(temp) / "cache" / "cache.mesh");
         testMeshPaging(fs::path(temp) / "cache" / "paged.mesh");
         testStreamedMeshVerification(fs::path(temp) / "cache" / "verified.mesh");

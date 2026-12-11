@@ -7,6 +7,7 @@
 #include "charts/charts.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/world_coastline.hpp"
+#include "core/navigation.hpp"
 #include "relief/relief_mesh.hpp"
 #include "render/renderer.hpp"
 #include "scheduler/resource_manager.hpp"
@@ -14,6 +15,7 @@
 #include <SDL.h>
 #include <SDL_vulkan.h>
 #include <unistd.h>
+#include <vulkan/vulkan.h>
 
 #include <algorithm>
 #include <array>
@@ -24,11 +26,32 @@
 #include <filesystem>
 #include <iostream>
 #include <memory>
+#include <new>
 #include <optional>
 #include <numbers>
 #include <set>
 #include <stdexcept>
 #include <utility>
+
+namespace {
+
+// Redirect application allocations in this executable only. The Vulkan driver
+// remains active for validation and for every allocation outside the fault.
+VkResult injectedAllocationResult = VK_SUCCESS;
+unsigned injectedAllocationCalls = 0;
+
+} // namespace
+
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL __real_vkAllocateMemory(
+    VkDevice, const VkMemoryAllocateInfo*, const VkAllocationCallbacks*, VkDeviceMemory*);
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkAllocateMemory(
+    VkDevice device, const VkMemoryAllocateInfo* info, const VkAllocationCallbacks* allocator, VkDeviceMemory* memory) {
+    if (injectedAllocationResult != VK_SUCCESS) {
+        ++injectedAllocationCalls;
+        return injectedAllocationResult;
+    }
+    return __real_vkAllocateMemory(device, info, allocator, memory);
+}
 
 namespace {
 
@@ -181,6 +204,32 @@ void testScreenOverlayAntialiasing(chart::Renderer& renderer) {
     expect(snapshot(renderer, view).rgba == before.rgba, "Removing UI masks did not restore the chart");
 }
 
+void testReliefTiltContinuity(chart::Renderer& renderer) {
+    const chart::Point viewport{width, height};
+    const chart::Point probe{width * 0.5, height * 0.5};
+    chart::Navigation navigation;
+    navigation.restore({{0, 0}, 2, 0, 61}, viewport);
+    renderer.setRelief({surface({-2000, -2000, 2000, 2000}, 0)});
+    snapshot(renderer, navigation.view());
+    expect(renderer.pick(probe).terrain.has_value(), "The tilt fixture did not present relief");
+    const auto uploads = renderer.geometryActivity().reliefUploads;
+
+    for (double tilt : {59.0, 60.0, 61.0, 59.0}) {
+        navigation.orient(7, tilt - navigation.view().tilt, probe);
+        snapshot(renderer, navigation.view());
+        expect(renderer.pick(probe).terrain.has_value(), "A small tilt reversal dropped presented relief");
+        expect(renderer.geometryActivity().reliefUploads == uploads,
+               "A small tilt reversal uploaded unchanged relief geometry");
+    }
+    navigation.orient(0, -1, probe);
+    snapshot(renderer, navigation.view());
+    expect(!renderer.pick(probe).terrain.has_value(), "Relief stayed visible at the exit tilt");
+    navigation.orient(0, 2, probe);
+    snapshot(renderer, navigation.view());
+    expect(!renderer.pick(probe).terrain.has_value(), "Relief reappeared before the entry tilt");
+    renderer.setRelief({});
+}
+
 void testDecluttering(chart::Renderer& renderer, const chart::Chart& chart) {
     renderer.addChart(chart);
     const std::array active{&chart};
@@ -218,6 +267,54 @@ void testDecluttering(chart::Renderer& renderer, const chart::Chart& chart) {
            !hasColor(noDem, soundingColor) && !hasColor(noDem, otherSymbolColor),
            "Steep relief decluttering should also apply while the DEM is unavailable");
     renderer.removeChart(chart);
+}
+
+thread_local std::optional<std::size_t> allocationsBeforeFailure;
+
+struct FailAllocation {
+    explicit FailAllocation(std::size_t after) { allocationsBeforeFailure = after; }
+    ~FailAllocation() { allocationsBeforeFailure.reset(); }
+};
+
+void testReliefReplacementAllocationFailure(chart::Renderer& renderer, const chart::ResourceManager& resources) {
+    using namespace chart;
+    const View view{{0, 0}, 1, 0, 70};
+    constexpr Point centre{width / 2, height / 2};
+    constexpr Point previousProbe{width / 2 + 125, height / 2};
+    constexpr Point replacementProbe{width / 2 - 125, height / 2};
+    const auto kept = surface({-40, -80, 40, 80}, 0, ReliefMaterial::land);
+    const auto previous = surface({100, -80, 150, 80}, 0, ReliefMaterial::land);
+    const auto replacement = surface({-150, -80, -100, 80}, 0, ReliefMaterial::land);
+    renderer.setRelief({kept, previous});
+    snapshot(renderer, view);
+    expect(renderer.pick(centre).terrain && renderer.pick(previousProbe).terrain,
+           "The original terrain must be resident and presented");
+    const auto uploads = renderer.geometryActivity().reliefUploads;
+    for (std::size_t allocation = 0; allocation < 16; ++allocation) {
+        std::vector<std::shared_ptr<const ReliefMesh>> next{kept, replacement};
+        expect(renderer.draw(view), "A frame must submit before replacing its terrain");
+        const auto gpuBytes = resources.snapshot().gpuBytes;
+        try {
+            const FailAllocation fault(allocation);
+            renderer.setRelief(std::move(next));
+        } catch (const std::bad_alloc&) {
+            expect(resources.snapshot().gpuBytes == gpuBytes,
+                   "A failed replacement released GPU resources belonging to the current terrain");
+            snapshot(renderer, view);
+            expect(renderer.pick(centre).terrain && renderer.pick(previousProbe).terrain &&
+                       !renderer.pick(replacementProbe).terrain && renderer.geometryActivity().reliefUploads == uploads,
+                   "A failed replacement must leave both original meshes visible and resident");
+            continue;
+        }
+        expect(allocation > 0, "The fixture must fail at least one replacement allocation");
+        snapshot(renderer, view);
+        expect(renderer.pick(centre).terrain && !renderer.pick(previousProbe).terrain &&
+                   renderer.pick(replacementProbe).terrain && renderer.geometryActivity().reliefUploads == uploads + 1,
+               "A successful retry must upload only newly admitted geometry");
+        renderer.setRelief({});
+        return;
+    }
+    throw std::runtime_error("The fixture could not reach a successful terrain replacement");
 }
 
 double surfaceRow(const chart::Raster& image, int x) {
@@ -966,6 +1063,44 @@ void testChartRasterTiles(chart::Renderer& renderer) {
     renderer.removeChart(*replacement);
 }
 
+void testDriverRasterAllocationFailure(chart::Renderer& renderer) {
+    using namespace chart;
+    constexpr auto rasterColor = color(181, 71, 34);
+    const Bounds bounds{-160, -110, 160, 110};
+    const View view{{0, 0}, 1};
+    const auto raster = std::make_shared<ChartRasterPage>();
+    raster->raster = {bounds, 1, 1, {181, 71, 34, 255}};
+    const auto chart = std::make_shared<Chart>();
+    chart->inventoryId = "test:driver-allocation-failure";
+    chart->bounds = bounds;
+    chart->rasterPage = raster;
+    renderer.setActiveCharts({});
+    snapshot(renderer, view);
+    renderer.addChart(chart);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{chart.get()});
+
+    const auto uploads = renderer.geometryActivity().chartRasterUploads;
+    for (const auto result : {VK_ERROR_OUT_OF_DEVICE_MEMORY, VK_ERROR_OUT_OF_HOST_MEMORY}) {
+        const auto injected = injectedAllocationCalls;
+        struct ResetFault {
+            ~ResetFault() { injectedAllocationResult = VK_SUCCESS; }
+        } reset;
+        injectedAllocationResult = result;
+        const auto denied = snapshot(renderer, view);
+        expect(injectedAllocationCalls > injected, "The raster upload must reach the Vulkan allocation fault");
+        expect(renderer.visibilityReport().resourceLimitedRasterPages == 1 &&
+               renderer.geometryActivity().chartRasterUploads == uploads &&
+               pixel(denied, width / 2, height / 2) != rasterColor,
+               "A driver allocation failure must defer only the raster page");
+    }
+    const auto admitted = snapshot(renderer, view);
+    expect(renderer.visibilityReport().resourceLimitedRasterPages == 0 &&
+           renderer.geometryActivity().chartRasterUploads == uploads + 1 &&
+           pixel(admitted, width / 2, height / 2) == rasterColor,
+           "The next frame must present the raster when the driver accepts the allocation");
+    renderer.removeChart(*chart);
+}
+
 void testRasterPanHandoff(chart::Renderer& renderer) {
     using namespace chart;
     const double edge = worldWidth * 0.5;
@@ -1078,6 +1213,132 @@ void testRasterPanHandoff(chart::Renderer& renderer) {
     renderer.setActiveCharts({});
 }
 
+void testChartRasterReplacementUnderPressure(chart::Renderer& renderer, const chart::ResourceManager& resources) {
+    using namespace chart;
+    auto temporary = (std::filesystem::temp_directory_path() / "chart-raster-replacement-XXXXXX").string();
+    if (!mkdtemp(temporary.data())) throw std::runtime_error("Cannot create raster replacement test directory");
+    struct Cleanup {
+        std::filesystem::path directory;
+        ~Cleanup() {
+            std::error_code ignored;
+            std::filesystem::remove_all(directory, ignored);
+        }
+    } cleanup{temporary};
+    const auto generation = [&](char revision) {
+        return std::make_shared<DatasetGeneration>(temporary,
+            DatasetVersionRef{"synthetic", "sheet", std::string(64, revision)}, "fixture.sqlite");
+    };
+    constexpr Bounds coverage{-300, -180, 300, 180};
+    constexpr Bounds west{coverage.west, coverage.south, 0, coverage.north};
+    constexpr Bounds east{0, coverage.south, coverage.east, coverage.north};
+    constexpr auto coarseColor = color(234, 100, 33);
+    constexpr auto eastColor = color(38, 105, 201);
+    const auto tile = [](Bounds bounds, unsigned size, std::array<std::uint8_t, 4> pixel) {
+        Raster raster{bounds, size, size, {}};
+        raster.rgba.reserve(size * size * pixel.size());
+        for (unsigned i = 0; i < size * size; ++i) raster.rgba.insert(raster.rgba.end(), pixel.begin(), pixel.end());
+        return std::make_shared<ChartRasterTile>(ChartRasterTile{std::move(raster), bounds, {}});
+    };
+    const auto sheet = [&](std::shared_ptr<const DatasetGeneration> source,
+                           std::vector<std::shared_ptr<const ChartRasterTile>> tiles) {
+        auto result = std::make_shared<Chart>();
+        result->inventoryId = "peru:synthetic";
+        result->bounds = coverage;
+        result->generation = std::move(source);
+        auto page = std::make_shared<ChartRasterPage>();
+        page->tiles = std::move(tiles);
+        result->rasterPage = std::move(page);
+        return result;
+    };
+    struct LegacyChartStorage {
+        alignas(Chart) std::array<std::byte, sizeof(Chart)> bytes;
+    };
+    const auto storage = std::make_shared<LegacyChartStorage>();
+    const auto legacy = [&](std::array<std::uint8_t, 4> ink) {
+        // Reuse the exact chart address to exercise the texture cache's ownership check.
+        auto result = std::shared_ptr<Chart>(std::construct_at(reinterpret_cast<Chart*>(storage->bytes.data())),
+            [storage](Chart* chart) { std::destroy_at(chart); });
+        result->inventoryId = "peru:synthetic";
+        result->bounds = coverage;
+        result->generation = generation('a');
+        auto page = std::make_shared<ChartRasterPage>();
+        page->raster = tile(coverage, 4, ink)->raster;
+        result->rasterPage = std::move(page);
+        return result;
+    };
+    const auto activate = [&](const std::shared_ptr<const Chart>& chart) {
+        renderer.addChart(chart);
+        const std::array active{chart.get()};
+        renderer.setActiveCharts(active);
+    };
+    const View before{{0, 0}, 2};
+    const View zoomed{{20, 0}, 1};
+    constexpr Point leftProbe{width / 2 - 100, height / 2};
+    constexpr Point rightProbe{width / 2 + 100, height / 2};
+    for (int i = 0; i < 3; ++i) snapshot(renderer, zoomed);
+    const auto background = pixel(snapshot(renderer, zoomed), leftProbe.x, leftProbe.y);
+    const auto originalUsage = resources.snapshot().gpuBytes;
+    auto coarse = legacy({234, 100, 33, 255});
+    const std::weak_ptr<const Chart> coarseOwner = coarse;
+    activate(coarse);
+    expect(pixel(snapshot(renderer, before), rightProbe.x, rightProbe.y) == coarseColor,
+           "The initial coarse raster did not cover the view");
+    const auto smallUploadBytes = resources.snapshot().gpuBytes - originalUsage;
+    for (int i = 0; i < 2; ++i) snapshot(renderer, before);
+    const auto warmUsage = resources.snapshot();
+    auto pressure = resources.tryReserve(ResourceKind::gpuOther,
+        warmUsage.budget.gpuBytes - warmUsage.gpuBytes - smallUploadBytes, Priority::criticalOverlay);
+    expect(pressure.has_value(), "Could not leave room for just the small raster upload");
+
+    // A different lease for the same immutable generation is compatible.
+    const auto finer = sheet(generation('a'), {tile(west, 4, {0, 0, 0, 0}), tile(east, 256, {38, 105, 201, 255})});
+    renderer.removeChart(*coarse);
+    coarse.reset();
+    activate(finer);
+    const auto uploads = renderer.geometryActivity().chartRasterUploads;
+    const auto assertPartial = [&] {
+        const auto image = snapshot(renderer, zoomed);
+        const auto diagnostics = renderer.visibilityReport();
+        expect(diagnostics.resourceLimitedRasterPages == 1 && diagnostics.retainedRasterDraws == 1 &&
+               pixel(image, rightProbe.x, rightProbe.y) == coarseColor &&
+               renderer.pick(rightProbe).rasterChart == coarseOwner.lock(),
+               "A denied raster refinement lost compatible presented coverage or picking");
+        expect(pixel(image, leftProbe.x, leftProbe.y) == background && !renderer.pick(leftProbe).rasterChart,
+               "The retained raster extended over a ready replacement's neatline");
+        expect(renderer.geometryActivity().chartRasterUploads == uploads + 1,
+               "The ready raster uploaded more than once while retaining its neighbor");
+    };
+    assertPartial();
+    assertPartial();
+    pressure.reset();
+    expect(renderer.chartRasterUploadMayRetry(), "Releasing GPU memory did not wake the stationary raster retry");
+    expect(pixel(snapshot(renderer, zoomed), rightProbe.x, rightProbe.y) == eastColor &&
+           renderer.pick(rightProbe).rasterChart == finer && coarseOwner.expired() &&
+           renderer.visibilityReport().retainedRasterDraws == 0,
+           "The ready refinement did not replace and release retained raster coverage");
+
+    const auto reused = legacy({206, 29, 133, 255});
+    renderer.removeChart(*finer);
+    activate(reused);
+    expect(pixel(snapshot(renderer, zoomed), rightProbe.x, rightProbe.y) == color(206, 29, 133),
+           "A new single-image chart reused raster pixels from a destroyed owner at the same address");
+
+    const auto revised = sheet(generation('b'), {tile(coverage, 512, {20, 230, 10, 255})});
+    const auto refinedUsage = resources.snapshot();
+    pressure = resources.tryReserve(ResourceKind::gpuOther,
+        refinedUsage.budget.gpuBytes - refinedUsage.gpuBytes, Priority::criticalOverlay);
+    expect(pressure.has_value(), "Could not deny the new dataset's raster upload");
+    renderer.removeChart(*reused);
+    activate(revised);
+    snapshot(renderer, zoomed);
+    expect(renderer.visibilityReport().resourceLimitedRasterPages == 1 &&
+           renderer.visibilityReport().retainedRasterDraws == 0 && !renderer.pick(rightProbe).rasterChart,
+           "The renderer silently reused a raster from a superseded dataset generation");
+    pressure.reset();
+    renderer.removeChart(*revised);
+    renderer.setActiveCharts({});
+}
+
 void testVectorAdmissionAfterRasterPan(chart::Renderer& renderer, const chart::ResourceManager& resources) {
     using namespace chart;
     const View rasterView{{0, 0}, 1};
@@ -1177,6 +1438,64 @@ void testReliefAdmissionAfterPan(chart::Renderer& renderer, const chart::Resourc
     snapshot(renderer, far);
     expect(renderer.geometryActivity().reliefUploads == uploads + 2,
            "Evicted GPU terrain should be uploaded on return");
+    renderer.setRelief({});
+
+    snapshot(renderer, center);
+    snapshot(renderer, center);
+    const auto idle = resources.snapshot();
+    pressure = resources.tryReserve(ResourceKind::gpuOther, idle.budget.gpuBytes - idle.gpuBytes,
+                                    Priority::criticalOverlay);
+    expect(pressure.has_value(), "Fixture did not exhaust GPU memory at the stationary view");
+    renderer.setRelief({tile(center)});
+    snapshot(renderer, center);
+    expect(renderer.visibilityReport().resourceLimitedRelief == 1 && !renderer.pick(probe).terrain.has_value(),
+           "Fixture terrain must be denied under GPU pressure");
+    auto cpu = resources.tryReserve(ResourceKind::decodedChart, 4096);
+    expect(cpu.has_value(), "Fixture could not obtain unrelated CPU memory");
+    cpu.reset();
+    expect(!renderer.reliefUploadMayRetry(), "Relief must wait if GPU memory headroom is unchanged");
+    pressure.reset();
+    expect(renderer.reliefUploadMayRetry(), "Released GPU memory must allow a stationary relief retry");
+    snapshot(renderer, center);
+    expect(renderer.visibilityReport().resourceLimitedRelief == 0 && renderer.pick(probe).terrain.has_value() &&
+           !renderer.reliefUploadMayRetry(), "The stationary relief retry did not complete");
+    renderer.setRelief({});
+}
+
+void testReliefRetryAfterChartRetirement(chart::Renderer& renderer, const chart::ResourceManager& resources) {
+    using namespace chart;
+    const View view{{0, 0}, 1, 0, 70};
+    constexpr Point probe{width / 2, height / 2};
+    constexpr auto geometry = static_cast<std::size_t>(ResourceKind::gpuGeometry);
+    snapshot(renderer, view);
+    snapshot(renderer, view);
+    const auto idle = resources.snapshot().bytes[geometry];
+
+    auto chart = testChart();
+    // Give the retiring chart its own page without adding fragment work.
+    chart.tiles.resize(1);
+    chart.tiles.front().vertices.resize(150'000);
+    renderer.addChart(chart);
+    const std::array<const Chart*, 1> active{&chart};
+    renderer.setActiveCharts(active);
+    snapshot(renderer, view);
+    const auto occupied = resources.snapshot();
+    expect(occupied.bytes[geometry] > idle, "Fixture did not allocate a GPU chart geometry page");
+    const auto pressure = resources.tryReserve(ResourceKind::gpuOther, occupied.budget.gpuBytes - occupied.gpuBytes,
+                                               Priority::criticalOverlay);
+    expect(pressure.has_value(), "Fixture did not exhaust GPU memory with the chart page resident");
+
+    renderer.removeChart(chart);
+    renderer.setRelief({surface({-60, -60, 60, 60}, 0, ReliefMaterial::land)});
+    snapshot(renderer, view);
+    expect(renderer.visibilityReport().resourceLimitedRelief == 1 && !renderer.pick(probe).terrain.has_value() &&
+           resources.snapshot().bytes[geometry] == occupied.bytes[geometry],
+           "The retired chart page must block the first relief draw");
+    expect(renderer.reliefUploadMayRetry() && resources.snapshot().bytes[geometry] == idle,
+           "A completed retired chart page should free memory for the idle relief retry");
+    snapshot(renderer, view);
+    expect(renderer.visibilityReport().resourceLimitedRelief == 0 && renderer.pick(probe).terrain.has_value(),
+           "Released chart geometry memory did not restore stationary relief");
     renderer.setRelief({});
 }
 
@@ -1316,6 +1635,18 @@ void testPresentedOverlayAvailability(chart::Renderer& renderer,
 
 } // namespace
 
+// GNU-compatible linker wrappers for scalar operator new in the test binary.
+extern "C" void* __real__Znwm(std::size_t size);
+extern "C" void* __wrap__Znwm(std::size_t size) {
+    if (allocationsBeforeFailure && *allocationsBeforeFailure == 0) {
+        allocationsBeforeFailure.reset();
+        throw std::bad_alloc{};
+    }
+    if (allocationsBeforeFailure) --*allocationsBeforeFailure;
+    return __real__Znwm(size);
+}
+
+
 int main(int argc, char** argv) {
     try {
         if (argc == 2) testBostonMetadata(argv[1]);
@@ -1328,6 +1659,8 @@ int main(int argc, char** argv) {
         const auto fixture = testChart();
         const auto resources = std::make_shared<chart::ResourceManager>();
         chart::Renderer renderer(window.get(), {.samples = 1, .resources = resources});
+        testReliefReplacementAllocationFailure(renderer, *resources);
+        testReliefTiltContinuity(renderer);
         testDecluttering(renderer, fixture);
         testExaggeration(renderer);
         testChartedMaterials(renderer);
@@ -1340,7 +1673,9 @@ int main(int argc, char** argv) {
         testPresentedPicking(renderer, window.get());
         testChartRasterPages(renderer);
         testChartRasterTiles(renderer);
+        testDriverRasterAllocationFailure(renderer);
         testRasterPanHandoff(renderer);
+        testChartRasterReplacementUnderPressure(renderer, *resources);
         testDynamicOverlays(renderer, fixture, *resources);
         testMultipartHighlightAtDateline(renderer);
         testCriticalRasterAdmission(renderer, *resources);
@@ -1349,6 +1684,7 @@ int main(int argc, char** argv) {
         testPresentedOverlayAvailability(renderer, *resources);
         testVectorAdmissionAfterRasterPan(renderer, *resources);
         testReliefAdmissionAfterPan(renderer, *resources);
+        testReliefRetryAfterChartRetirement(renderer, *resources);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

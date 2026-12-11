@@ -5,14 +5,25 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdio>
 #include <cstdint>
 #include <filesystem>
 #include <initializer_list>
+#include <memory>
 #include <span>
 #include <string_view>
 #include <vector>
 
 namespace chart {
+
+struct CacheReadStreamCloser {
+    void operator()(std::FILE* stream) const noexcept { std::fclose(stream); }
+};
+
+using CacheReadStream = std::unique_ptr<std::FILE, CacheReadStreamCloser>;
+
+// Open a regular cache file for seekable reads without waiting for a pipe.
+CacheReadStream openCacheReadStream(const std::filesystem::path& path);
 
 // Throws std::runtime_error unless path is a regular file of at most maxBytes.
 std::vector<std::uint8_t> readWholeFile(const std::filesystem::path& path, std::size_t maxBytes);
