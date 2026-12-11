@@ -39,6 +39,26 @@ void testWorkerCap() {
     expect(overspecified.size() == expected, "Requested preparation workers should be capped by affinity");
 }
 
+void testExplicitWorkerCount() {
+    auto workers = std::async(std::launch::async, [] {
+        // Limit this thread and any workers it starts to one CPU.
+        cpu_set_t available;
+        CPU_ZERO(&available);
+        if (sched_getaffinity(0, sizeof(available), &available) == 0) {
+            for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+                if (!CPU_ISSET(cpu, &available)) continue;
+                cpu_set_t single;
+                CPU_ZERO(&single);
+                CPU_SET(cpu, &single);
+                static_cast<void>(sched_setaffinity(0, sizeof(single), &single));
+                break;
+            }
+        }
+        return WorkerPool(8, {}, WorkerPool::CountPolicy::exact).size();
+    });
+    expect(workers.get() == 8, "An explicit worker count should override the automatic CPU limit");
+}
+
 void testOverlap() {
     const unsigned workers = std::min(3U, chart::defaultWorkerCount());
     if (workers == 1) return;
@@ -187,6 +207,7 @@ void testViewportReprioritization() {
 int main() {
     try {
         testWorkerCap();
+        testExplicitWorkerCount();
         testOverlap();
         testPriority();
         testResourceReservations();

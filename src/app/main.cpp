@@ -255,7 +255,7 @@ constexpr std::string_view usage =
     "  --present fifo|mailbox    Queue frames in order (default) or show the newest at each refresh\n"
     "  --download-jobs COUNT     Concurrent chart package downloads (1–8, default 4)\n"
     "  --vdatum-jobs COUNT       Concurrent NOAA VDatum requests for relief datums (1–8, default 8)\n"
-    "  --prepare-jobs COUNT      Limit CPU workers shared by ENC and relief preparation\n"
+    "  --prepare-jobs COUNT      Set ENC and relief preparation workers (1-64)\n"
     "  --prefetch-nm RADIUS      Nearby chart and relief download radius (0–500, default 200)\n";
 
 int integer(std::string_view input, std::string_view option, int minimum, int maximum) {
@@ -530,7 +530,7 @@ Options parse(int argc, char** argv) {
             options.datumGridManifest = next();
             if (options.datumGridManifest.empty()) throw std::invalid_argument("--datum-grids requires a manifest");
         } else if (argument == "--prepare-jobs") {
-            options.preparationJobs = integer(next(), argument, 1, std::numeric_limits<int>::max());
+            options.preparationJobs = integer(next(), argument, 1, chart::WorkerPool::maximumExplicitWorkers);
         } else if (argument == "--prefetch-nm") {
             options.sources.prefetchNm = integer(next(), argument, 0, 500);
         } else if (argument == "--refresh") {
@@ -2599,9 +2599,10 @@ int main(int argc, char** argv) {
                                                                   options.sources.resources);
         }
         if (!options.prepareCached && !options.prepareCachedRelief) pruneDaily(options.sources.cacheDirectory);
-        const auto maximumWorkers = chart::defaultWorkerCount();
-        chart::WorkerPool preparation(std::min(maximumWorkers, options.preparationJobs.value_or(maximumWorkers)),
-                                      options.sources.resources);
+        const auto workerPolicy = options.preparationJobs ? chart::WorkerPool::CountPolicy::exact
+                                                          : chart::WorkerPool::CountPolicy::automaticLimit;
+        chart::WorkerPool preparation(options.preparationJobs.value_or(chart::defaultWorkerCount()),
+                                      options.sources.resources, workerPolicy);
         if (options.rendering.profile) std::clog << "Preparation workers: " << preparation.size() << '\n';
         if (options.prepareCached) {
             prepareCachedEnc(options, preparation);

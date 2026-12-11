@@ -9,6 +9,7 @@
 #include <sched.h>
 
 #include <algorithm>
+#include <stdexcept>
 
 namespace chart {
 
@@ -20,8 +21,20 @@ unsigned defaultWorkerCount() noexcept {
     return available > 1 ? available - 1 : 1;
 }
 
-WorkerPool::WorkerPool(unsigned workers, std::shared_ptr<ResourceManager> resources)
-    : size_(std::clamp(workers, 1U, defaultWorkerCount())),
+namespace {
+
+unsigned workerCount(unsigned requested, WorkerPool::CountPolicy policy) {
+    if (policy == WorkerPool::CountPolicy::automaticLimit) return std::clamp(requested, 1U, defaultWorkerCount());
+    if (requested == 0 || requested > WorkerPool::maximumExplicitWorkers) {
+        throw std::invalid_argument("Requested preparation worker count is out of range");
+    }
+    return requested;
+}
+
+} // namespace
+
+WorkerPool::WorkerPool(unsigned workers, std::shared_ptr<ResourceManager> resources, CountPolicy policy)
+    : size_(workerCount(workers, policy)),
       scheduler_(size_, [resources = std::move(resources)] { return resources && resources->snapshot().pressured(); }) {
     registerGdalDrivers();
     // Prefetch never occupies every worker, so visible work starts at once.

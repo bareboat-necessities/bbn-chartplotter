@@ -24,7 +24,11 @@ class ResourceManager;
 // separate. Jobs should check their own cancellation before working.
 class WorkerPool {
 public:
-    explicit WorkerPool(unsigned workers = defaultWorkerCount(), std::shared_ptr<ResourceManager> resources = {});
+    enum class CountPolicy { automaticLimit, exact };
+    static constexpr unsigned maximumExplicitWorkers = 64;
+
+    explicit WorkerPool(unsigned workers = defaultWorkerCount(), std::shared_ptr<ResourceManager> resources = {},
+                        CountPolicy policy = CountPolicy::automaticLimit);
     ~WorkerPool();
 
     WorkerPool(const WorkerPool&) = delete;
