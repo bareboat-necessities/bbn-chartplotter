@@ -283,6 +283,7 @@ if(BUILD_TESTING)
     add_executable(provider-catalog-tests tests/provider_catalog_tests.cpp)
     target_link_libraries(provider-catalog-tests PRIVATE chart-data PkgConfig::CHART_DATA)
     add_test(NAME provider-catalog-tests COMMAND provider-catalog-tests)
+    set_tests_properties(provider-catalog-tests PROPERTIES TIMEOUT 15)
 
     add_executable(chart-inventory-tests tests/chart_inventory_tests.cpp)
     target_link_libraries(chart-inventory-tests PRIVATE chart-data)
