@@ -127,7 +127,7 @@ endif()
 set(CACHE_VERSION "enc-pages-11")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
 # Bump the relief mesh generation when relief sampling or meshing changes.
-set(RELIEF_MESH_VERSION "relief-mesh-7")
+set(RELIEF_MESH_VERSION "relief-mesh-9")
 target_compile_definitions(chart-data PRIVATE "RELIEF_MESH_VERSION=\"${RELIEF_MESH_VERSION}\"")
 
 add_library(chart-renderer STATIC

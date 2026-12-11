@@ -349,6 +349,7 @@ struct ElevationGrid {
     std::vector<float> elevation; // Drawn: the coastline at nominal zero.
     std::vector<float> physical;  // In the frame; NaN without a source.
     std::vector<float> dry;
+    std::vector<float> drawnDry;  // Includes native DEM preview where physical land height is unavailable.
     std::vector<float> wet;
     // Charted water whose seabed a source has but the frame cannot express.
     std::vector<std::uint8_t> withheld;
@@ -370,7 +371,8 @@ struct ElevationGrid {
     }
 
     float interpolate(Point point, ReliefMaterial kind, bool classify = false) const {
-        const auto& values = classify ? classification : kind == ReliefMaterial::land ? dry :
+        const auto& values = classify ? classification : kind == ReliefMaterial::land ?
+                             (drawnDry.empty() ? dry : drawnDry) :
                              kind == ReliefMaterial::water ? wet : elevation;
         const double x = std::clamp(point.x / step + (width - 1) * 0.5, 0.0, width - 1.0);
         const double y = std::clamp((width - 1) * 0.5 - point.y / step, 0.0, width - 1.0);
@@ -467,10 +469,14 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
             }
         }
     }
+    const bool hasNonWaterSamples = !coast.empty() && std::ranges::any_of(material, [](ReliefMaterial kind) {
+        return kind != ReliefMaterial::water;
+    });
     std::vector<float> regional(count, missing);
     std::vector<float> land(count, missing);
     std::vector<float> surveyedLand(count, missing);
     std::vector<float> charted(count, missing);
+    std::vector<float> landPreview;
     std::vector<std::uint8_t> withheldSeabed(count, 0);
     // Source-space values keep the inferred shoreline independent of the
     // physical datum shift and interpolate through triangles.
@@ -493,6 +499,9 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
         const bool encoded = source.kind == ReliefRasterKind::encDepth;
         const bool landDem = source.kind == ReliefRasterKind::landDem;
         const bool landOnly = !encoded && (landDem || source.landOnly);
+        const bool knownDatum = source.datum.known();
+        const bool canPreview = !encoded && hasNonWaterSamples && (knownDatum || landDem) &&
+            source.coverage != ReliefRasterCoverage::nonPositive;
         auto& remaining = encoded ? missingCharted : landDem ? missingSurveyedLand : landOnly ? missingLand : missingSurface;
         if (!encoded && missingCharted == 0 && (landOnly || !modulate)) continue;
         if (remaining == 0) continue;
@@ -503,12 +512,12 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
         }
         const auto& path = converted ? converted->path() : source.path;
         if (stop.stop_requested()) return {};
-        // If no datum transformation reaches any sampled position then only the
-        // valid footprint and (for withheld seabed) sign affect the result.
+        // Without a datum transformation, a coverage-only warp can preserve
+        // the valid footprint and seabed sign. Dry land preview needs the DEM heights.
         std::optional<float> coverageValue;
         const bool knownSign = source.coverage == ReliefRasterCoverage::positive ||
                                source.coverage == ReliefRasterCoverage::nonPositive;
-        if (!encoded && source.coverage != ReliefRasterCoverage::unchecked && (landOnly || knownSign) &&
+        if (!encoded && !canPreview && source.coverage != ReliefRasterCoverage::unchecked && (landOnly || knownSign) &&
             normalizer.unavailable(source.datum)) {
             coverageValue = source.coverage == ReliefRasterCoverage::positive ? 1.0F : 0.0F;
         }
@@ -543,6 +552,13 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
         auto& target = encoded ? charted : landDem ? surveyedLand : landOnly ? land : regional;
         for (std::size_t i = 0; i < count; ++i) {
             const float value = elevations[i];
+            // Keep a dry visual surface when the model cannot transform the DEM.
+            // An unverified land DEM can contribute only inside an ENC land mask.
+            if (canPreview && !std::isfinite(value) && sourceOriginal[i] > 0 && sourceOriginal[i] <= maxElevation &&
+                material[i] != ReliefMaterial::water && (knownDatum || material[i] == ReliefMaterial::land)) {
+                if (landPreview.empty()) landPreview.assign(count, missing);
+                if (!std::isfinite(landPreview[i])) landPreview[i] = sourceOriginal[i];
+            }
             // A land polygon is stronger evidence than a wet sample from
             // its own resampled grid or from a less detailed chart.
             if (encoded && material[i] == ReliefMaterial::land) continue;
@@ -584,7 +600,10 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
                               relief_profile::Counter::datumNormalized);
     }
     const int gridWidth = intervals + 3;
-    ElevationGrid grid{gridWidth, step, {}, {}, {}, {}, {}, {}, {}};
+    ElevationGrid grid{};
+    grid.width = gridWidth;
+    grid.step = step;
+    const bool hasLandPreview = !landPreview.empty();
     const auto gridSize = static_cast<std::size_t>(gridWidth) * gridWidth;
     grid.elevation.reserve(gridSize);
     grid.physical.reserve(gridSize);
@@ -592,6 +611,7 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
     grid.classification.reserve(gridSize);
     if (!coast.empty()) {
         grid.dry.reserve(gridSize);
+        if (hasLandPreview) grid.drawnDry.reserve(gridSize);
         grid.wet.reserve(gridSize);
         grid.withheld.reserve(gridSize);
     }
@@ -615,14 +635,21 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
                 classification = std::abs(height);
             }
             float physical = height;
+            const auto preview = hasLandPreview ? landPreview[i] : missing;
+            if (!std::isfinite(height) && std::isfinite(preview)) {
+                height = preview;
+                classification = preview;
+            }
             if (!coast.empty()) {
                 const auto dry = kind == ReliefMaterial::water ? missing :
                     std::isfinite(surveyedLand[i]) ? surveyedLand[i] :
                     std::isfinite(land[i]) ? land[i] :
                     std::isfinite(regional[i]) && inferredLand ? regional[i] : missing;
+                const auto drawnDry = std::isfinite(dry) ? dry : preview;
                 const auto wet = kind == ReliefMaterial::land ? missing : std::isfinite(depth) ? depth :
                     std::isfinite(regional[i]) && regionalOriginal[i] <= 0 ? regional[i] : missing;
                 grid.dry.push_back(dry);
+                if (hasLandPreview) grid.drawnDry.push_back(drawnDry);
                 grid.wet.push_back(wet);
                 const bool withheld = kind == ReliefMaterial::water && !std::isfinite(wet) && withheldSeabed[i];
                 grid.withheld.push_back(withheld);
@@ -636,7 +663,8 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
                     // zero. Seabed a source has but the frame cannot express is
                     // left out of the mesh: drawn at zero it would read as
                     // charted ground at the sounding datum.
-                    const float drawn = std::isfinite(elevation) || withheld ? elevation : 0.0F;
+                    const auto displayElevation = kind == ReliefMaterial::land ? drawnDry : wet;
+                    const float drawn = std::isfinite(displayElevation) || withheld ? displayElevation : 0.0F;
                     height = nearCoast ? coastalHeight(drawn, coast, position(x, y), step, kind) : drawn;
                 }
             }

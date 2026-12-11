@@ -53,7 +53,7 @@ struct ReliefDatumSummary {
     std::vector<ReliefBoundaryIssue> boundaries{};
 
     // One line for a status display, e.g. "Relief datum MLLW" or
-    // "Relief datum MLLW; elevation omitted where no datum model applies (3 tiles)".
+    // "Relief datum MLLW | some elevations lack a datum conversion (3 tiles)".
     [[nodiscard]] std::string text() const;
     bool operator==(const ReliefDatumSummary&) const = default;
 };

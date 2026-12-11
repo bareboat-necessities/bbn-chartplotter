@@ -398,6 +398,7 @@ struct PresentedView {
     std::optional<Bounds> raster;
     std::shared_ptr<const PickAlpha> rasterAlpha;
     std::vector<PresentedChartRaster> chartRasters;
+    std::optional<Bounds> chartRasterClip;
     std::shared_ptr<const PickAlpha> atlasAlpha;
     std::vector<std::shared_ptr<const Chart>> charts;
     std::vector<VisibleTile> tiles;
@@ -729,7 +730,7 @@ public:
     void addChart(const Chart& chart);
     void addChart(std::shared_ptr<const Chart> chart);
     void removeChart(const Chart& chart);
-    void setActiveCharts(std::span<const Chart* const> charts);
+    void setActiveCharts(std::span<const Chart* const> charts, std::optional<ChartRasterViewport> rasterViewport);
     void setChartDisplay(ChartDisplay display) {
         if (display_ == display) return;
         display_ = display;
@@ -828,9 +829,11 @@ private:
     void releaseUnusedPages();
     void recordUploads(Frame& frame);
     void releaseCompletedTextures();
+    bool waitForSubmittedFrame(std::uint64_t lastUse);
     bool waitForRetiredTextures();
     void uploadTexture(VkCommandBuffer commands, Texture& texture) const;
     void uploadRaster(VkCommandBuffer commands);
+    [[nodiscard]] std::optional<Bounds> chartRasterClip(View view) const;
     ChartRasterSelection selectChartRasters(View view, int width, int height);
     RasterTextureCache::iterator retireChartRasterTexture(RasterTextureCache::iterator item);
     bool reclaimRasterTextureBudget(std::vector<RasterTextureKey>& inactive);
@@ -840,7 +843,7 @@ private:
     std::size_t recordRelief(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
                              std::span<const VisibleTile> fills) const;
     std::size_t recordRaster(VkCommandBuffer commands, const Texture& texture, Bounds bounds, View view, ViewBasis basis,
-                             int width, int height) const;
+                             int width, int height, std::optional<Bounds> clip = {}) const;
     std::size_t recordNative(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
                              std::span<const VisibleTile> draws, bool uprightOffsets = false,
                              bool reliefFill = false) const;
@@ -910,6 +913,7 @@ private:
     std::unique_ptr<Texture> activeRaster_;
     RasterTextureCache chartRasterTextures_;
     std::vector<ChartRasterDraw> chartRasterDraws_;
+    std::optional<ChartRasterViewport> chartRasterViewport_;
     std::vector<std::unique_ptr<Texture>> retiredTextures_;
     std::vector<SwapImage> images_;
     AttachmentImage multisampleColor_;
@@ -1029,12 +1033,14 @@ void Renderer::Impl::addChart(std::shared_ptr<const Chart> chart) {
     presentedGeometryDirty_ |= chartOwners_.try_emplace(reference, std::move(chart)).second;
 }
 
-void Renderer::Impl::setActiveCharts(std::span<const Chart* const> charts) {
+void Renderer::Impl::setActiveCharts(std::span<const Chart* const> charts,
+                                    std::optional<ChartRasterViewport> rasterViewport) {
     std::vector<const ChartTiles*> active;
     active.reserve(charts.size());
     for (const auto* chart : charts) {
         if (const auto found = charts_.find(chart); found != charts_.end()) active.push_back(&found->second);
     }
+    chartRasterViewport_ = rasterViewport;
     if (active == active_) return;
     // The cached tile selection belongs to the previous plan.
     active_ = std::move(active);
@@ -2205,10 +2211,23 @@ void Renderer::Impl::uploadOverlayImages(const Frame& frame) {
 }
 
 std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
-    std::erase_if(retiredRelief_, [this](const auto& geometry) { return geometry->lastUse <= completedSerial_; });
+    const auto releaseRetired = [this] {
+        std::erase_if(retiredRelief_, [this](const auto& geometry) { return geometry->lastUse <= completedSerial_; });
+    };
+    releaseRetired();
     visibleRelief_.clear();
     if (!showsRelief(view, width, height) || !reliefPipeline_) return 0;
 
+    struct ReliefCandidate {
+        ReliefGeometry* geometry;
+        double distance;
+    };
+    struct ProjectedRelief {
+        VisibleRelief draw;
+        double depth;
+    };
+    std::vector<ReliefCandidate> pending, offscreen;
+    std::vector<ProjectedRelief> projected;
     std::size_t resourceLimited{};
     const auto& projection = reliefProjection_.emplace(view, height);
     const double sine = projection.sine, cosine = projection.cosine;
@@ -2227,65 +2246,113 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
         const auto halfAlong = [half](Point axis) { return std::abs(axis.x) * half.x + std::abs(axis.y) * half.y; };
         const double halfForward = halfAlong(forward);
         const double nearest = std::round((view.center.x - center.x) / worldWidth);
+        double distance = std::numeric_limits<double>::infinity();
+        const auto firstDraw = projected.size();
         for (int copy = -1; copy <= 1; ++copy) {
             const auto shift = (nearest + copy) * worldWidth;
             const Point delta{center.x + shift - view.center.x, center.y - view.center.y};
             const auto forwardCenter = dot(delta, forward);
-            if (std::abs(dot(delta, basis.horizontal)) > halfWidth + halfAlong(basis.horizontal) ||
+            const auto rightCenter = dot(delta, basis.horizontal);
+            if (std::abs(rightCenter) > halfWidth + halfAlong(basis.horizontal) ||
                 (forwardCenter - halfForward) * cosine + minimumHeight * sine > halfHeight ||
                 (forwardCenter + halfForward) * cosine + maximumHeight * sine < -halfHeight) continue;
 
-            if (!item->buffer.buffer) {
-                const auto uploadStart = Clock::now();
-                const auto offset = shorelineBufferOffset(mesh);
-                const auto shorelines = mesh.shorelines.size() * sizeof(ReliefVertex);
-                try {
-                    std::unique_ptr<Texture> normals;
-                    const auto& grid = mesh.offshoreGrid;
-                    // Public callers can also supply meshes assembled without a cache reader.
-                    const bool mapped = grid.width >= 4 && grid.elevations.size() == VkDeviceSize{grid.width} * grid.width &&
-                        mesh.bounds.east > mesh.bounds.west && mesh.bounds.north > mesh.bounds.south &&
-                        std::ranges::all_of(grid.elevations, [](float z) { return std::isfinite(z); });
-                    if (mapped) {
-                        const auto side = mesh.offshoreGrid.width - 2;
-                        normals = createWritableTexture({side, side}, nullptr, Priority::visibleRelief);
-                        writeOffshoreNormals(mesh, normals->staging.mapped);
-                    }
-                    createBuffer(item->buffer, offset + shorelines, BufferPurpose::relief);
-                    item->normalTexture = std::move(normals);
-                } catch (const GpuBudgetExceeded&) {
+            const auto projectedCenter = forwardCenter * cosine + (minimumHeight + maximumHeight) * 0.5 * sine;
+            distance = std::min(distance, rightCenter * rightCenter + projectedCenter * projectedCenter);
+            const double near = (forwardCenter - halfForward) * sine - maximumHeight * cosine;
+            const double far = (forwardCenter + halfForward) * sine - minimumHeight * cosine;
+            projected.push_back({{item.get(), shift}, std::max(std::abs(near), std::abs(far))});
+        }
+        if (projected.size() != firstDraw) {
+            if (!item->buffer.buffer) pending.push_back({item.get(), distance});
+        } else if (item->buffer.buffer) {
+            const Point delta{center.x + nearest * worldWidth - view.center.x, center.y - view.center.y};
+            const auto x = dot(delta, basis.horizontal);
+            const auto y = dot(delta, forward) * cosine + (minimumHeight + maximumHeight) * 0.5 * sine;
+            offscreen.push_back({item.get(), x * x + y * y});
+        }
+    }
+
+    const auto reclaim = [&] {
+        // Reclaim the farthest completed offscreen buffer first. A submitted
+        // frame can be waited on only when earlier fences have not released enough memory.
+        const auto victim = std::ranges::max_element(offscreen, {}, [&](const ReliefCandidate& item) {
+            return item.geometry->lastUse <= completedSerial_ ? item.distance : -1.0;
+        });
+        if (victim != offscreen.end() && victim->geometry->lastUse <= completedSerial_) {
+            victim->geometry->normalTexture.reset();
+            victim->geometry->buffer.reset();
+            offscreen.erase(victim);
+            return true;
+        }
+        const auto retired = std::ranges::min_element(retiredRelief_, {}, &ReliefGeometry::lastUse);
+        const auto distant = std::ranges::max_element(offscreen, {}, &ReliefCandidate::distance);
+        const auto lastUse = retired != retiredRelief_.end() ? (*retired)->lastUse :
+            distant != offscreen.end() ? distant->geometry->lastUse : 0;
+        if (!waitForSubmittedFrame(lastUse)) return false;
+        releaseRetired();
+        return true;
+    };
+
+    std::ranges::stable_sort(pending, {}, &ReliefCandidate::distance);
+    for (const auto& candidate : pending) {
+        auto& item = *candidate.geometry;
+        const auto& mesh = *item.mesh;
+        const auto uploadStart = Clock::now();
+        const auto offset = shorelineBufferOffset(mesh);
+        const auto shorelines = mesh.shorelines.size() * sizeof(ReliefVertex);
+        const auto& grid = mesh.offshoreGrid;
+        // Public callers can also supply meshes assembled without a cache reader.
+        const bool mapped = grid.width >= 4 && grid.elevations.size() == VkDeviceSize{grid.width} * grid.width &&
+            mesh.bounds.east > mesh.bounds.west && mesh.bounds.north > mesh.bounds.south &&
+            std::ranges::all_of(grid.elevations, [](float z) { return std::isfinite(z); });
+        while (!item.buffer.buffer) {
+            try {
+                std::unique_ptr<Texture> normals;
+                if (mapped) {
+                    const auto side = grid.width - 2;
+                    normals = createWritableTexture({side, side}, nullptr, Priority::visibleRelief);
+                    writeOffshoreNormals(mesh, normals->staging.mapped);
+                }
+                createBuffer(item.buffer, offset + shorelines, BufferPurpose::relief);
+                item.normalTexture = std::move(normals);
+            } catch (const GpuBudgetExceeded&) {
+                if (!reclaim()) {
                     ++resourceLimited;
                     break;
                 }
-                ++geometryActivity_.reliefUploads;
-                if (offset) {
-                    const auto vertices = mesh.vertices.size() * sizeof(ReliefVertex);
-                    std::memcpy(item->buffer.mapped, mesh.vertices.data(), vertices);
-                    std::memcpy(item->buffer.mapped + vertices, mesh.indices.data(), offset - vertices);
-                }
-                if (shorelines) {
-                    std::memcpy(item->buffer.mapped + offset, mesh.shorelines.data(), shorelines);
-                }
-                if (options_.profile) {
-                    ++profile_.reliefUploads;
-                    profile_.reliefUploadBytes += offset + shorelines;
-                    if (item->normalTexture) {
-                        profile_.reliefUploadBytes += VkDeviceSize{item->normalTexture->extent.width} *
-                                                      item->normalTexture->extent.height * 4;
-                    }
-                    profile_.reliefUpload += millis(Clock::now() - uploadStart);
-                }
             }
-            // A render pass change can replace pipelines while geometry remains resident.
-            if (item->normalTexture && !offshorePipeline_) {
-                createDrawPipeline(format_, DrawPass::offshore, offshorePipeline_);
-            }
-            const double near = (forwardCenter - halfForward) * sine - maximumHeight * cosine;
-            const double far = (forwardCenter + halfForward) * sine - minimumHeight * cosine;
-            depthHalfSpan_ = std::max({depthHalfSpan_, std::abs(near), std::abs(far)});
-            item->lastUse = serial_;
-            visibleRelief_.push_back({item.get(), shift});
         }
+        if (!item.buffer.buffer) continue;
+        ++geometryActivity_.reliefUploads;
+        if (offset) {
+            const auto vertices = mesh.vertices.size() * sizeof(ReliefVertex);
+            std::memcpy(item.buffer.mapped, mesh.vertices.data(), vertices);
+            std::memcpy(item.buffer.mapped + vertices, mesh.indices.data(), offset - vertices);
+        }
+        if (shorelines) {
+            std::memcpy(item.buffer.mapped + offset, mesh.shorelines.data(), shorelines);
+        }
+        if (options_.profile) {
+            ++profile_.reliefUploads;
+            profile_.reliefUploadBytes += offset + shorelines;
+            if (item.normalTexture) {
+                profile_.reliefUploadBytes += VkDeviceSize{item.normalTexture->extent.width} *
+                                              item.normalTexture->extent.height * 4;
+            }
+            profile_.reliefUpload += millis(Clock::now() - uploadStart);
+        }
+    }
+    for (const auto& entry : projected) {
+        auto& item = *entry.draw.geometry;
+        if (!item.buffer.buffer) continue;
+        // A render pass change can replace pipelines while geometry remains resident.
+        if (item.normalTexture && !offshorePipeline_) {
+            createDrawPipeline(format_, DrawPass::offshore, offshorePipeline_);
+        }
+        depthHalfSpan_ = std::max(depthHalfSpan_, entry.depth);
+        item.lastUse = serial_;
+        visibleRelief_.push_back(entry.draw);
     }
     return resourceLimited;
 }
@@ -2730,7 +2797,9 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
             result.chartFeatures.push_back({chart.generation, ordinal, sounding, best, toGeographic(position)});
         }
     }
+    const Bounds pickPoint{projected.x, projected.y, projected.x, projected.y};
     if (result.chartFeatures.empty() && !frame.chartRasters.empty() &&
+        (!frame.chartRasterClip || frame.chartRasterClip->contains(pickPoint)) &&
         std::ranges::none_of(frame.tiles, [&](const VisibleTile& fill) { return fillAt(fill, projected); })) {
         for (const auto& draw : frame.chartRasters | std::views::reverse) {
             const auto& raster = draw.tile ? draw.tile->raster : draw.chart->rasterPage->raster;
@@ -2888,9 +2957,7 @@ void Renderer::Impl::releaseCompletedTextures() {
     }
 }
 
-bool Renderer::Impl::waitForRetiredTextures() {
-    std::uint64_t lastUse{};
-    for (const auto& texture : retiredTextures_) lastUse = std::max(lastUse, texture->lastUse);
+bool Renderer::Impl::waitForSubmittedFrame(std::uint64_t lastUse) {
     if (lastUse <= completedSerial_ || lastUse >= serial_) return false;
     const Frame* pending{};
     for (const auto& frame : frames_) {
@@ -2899,10 +2966,16 @@ bool Renderer::Impl::waitForRetiredTextures() {
     }
     if (!pending) return false;
     check(vkWaitForFences(device_, 1, &pending->ready, VK_TRUE, waitForever),
-          "Vulkan retired texture frame wait");
+          "Vulkan resource retirement frame wait");
     completedSerial_ = std::max(completedSerial_, pending->serial);
     releaseCompletedTextures();
     return true;
+}
+
+bool Renderer::Impl::waitForRetiredTextures() {
+    std::uint64_t lastUse{};
+    for (const auto& texture : retiredTextures_) lastUse = std::max(lastUse, texture->lastUse);
+    return waitForSubmittedFrame(lastUse);
 }
 
 void Renderer::Impl::uploadTexture(VkCommandBuffer commands, Texture& texture) const {
@@ -2942,6 +3015,16 @@ void Renderer::Impl::uploadRaster(VkCommandBuffer commands) {
     activeRaster_ = std::move(pendingRaster_);
 }
 
+std::optional<Bounds> Renderer::Impl::chartRasterClip(View view) const {
+    if (!chartRasterViewport_ || !chartRasterViewport_->sameProjection(view)) return {};
+    auto bounds = chartRasterViewport_->bounds;
+    const auto center = bounds.center();
+    const auto shift = nearestWorldCopy(center, view.center.x).x - center.x;
+    bounds.west += shift;
+    bounds.east += shift;
+    return bounds;
+}
+
 ChartRasterSelection Renderer::Impl::selectChartRasters(View view, int width, int height) {
     chartRasterDraws_.clear();
     ChartRasterSelection selection;
@@ -2950,12 +3033,14 @@ ChartRasterSelection Renderer::Impl::selectChartRasters(View view, int width, in
         !showsWorldOverview(view, width, height);
     if (showRasters) {
         const ViewFootprint footprint(view, {static_cast<double>(width), static_cast<double>(height)});
+        const auto clip = chartRasterClip(view);
         const auto add = [&](ChartRasterDraw draw) {
             const auto bounds = draw.bounds();
             if (!bounds.valid() || bounds.west == bounds.east || bounds.south == bounds.north ||
                 !draw.raster().bounds.contains(bounds)) return;
             if (std::ranges::any_of(footprint.shifts(bounds), [&](double shift) {
-                return footprint.intersects(bounds, shift);
+                return footprint.intersects(bounds, shift) && (!clip || clip->intersects(
+                    {bounds.west + shift, bounds.south, bounds.east + shift, bounds.north}));
             })) {
                 visible.insert(draw.key());
                 selection.visible.push_back(std::move(draw));
@@ -3065,19 +3150,23 @@ void Renderer::Impl::uploadChartRasters(VkCommandBuffer commands) {
 }
 
 std::size_t Renderer::Impl::recordRaster(VkCommandBuffer commands, const Texture& texture, Bounds bounds, View view,
-                                         ViewBasis basis, int width, int height) const {
+                                         ViewBasis basis, int width, int height, std::optional<Bounds> clip) const {
     if (!bounds.valid() || bounds.west == bounds.east || bounds.south == bounds.north) return 0;
     const auto footprint = viewportBounds(view, {static_cast<double>(width), static_cast<double>(height)});
     const double scaleX = 2.0 / (width * view.metersPerPixel);
     const double scaleY = -2.0 / (height * view.metersPerPixel);
     const double nearest = std::round((view.center.x - bounds.center().x) / worldWidth);
-    const auto start = rasterCoordinates(texture.bounds, {bounds.west, bounds.north});
-    const auto end = rasterCoordinates(texture.bounds, {bounds.east, bounds.south});
     std::size_t draws{};
     for (int copy = -1; copy <= 1; ++copy) {
         const double shift = (nearest + copy) * worldWidth;
         if (!Bounds{bounds.west + shift, bounds.south, bounds.east + shift, bounds.north}.intersects(footprint)) {
             continue;
+        }
+        auto draw = bounds;
+        if (clip) {
+            draw = {std::max(draw.west, clip->west - shift), std::max(draw.south, clip->south),
+                    std::min(draw.east, clip->east - shift), std::min(draw.north, clip->north)};
+            if (draw.west >= draw.east || draw.south >= draw.north) continue;
         }
         if (draws == 0) {
             vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, rasterLayout_,
@@ -3088,8 +3177,10 @@ std::size_t Renderer::Impl::recordRaster(VkCommandBuffer commands, const Texture
             return std::array{static_cast<float>(dot(delta, basis.horizontal) * scaleX),
                               static_cast<float>(dot(delta, basis.vertical) * scaleY)};
         };
-        const RasterTransform transform{{corner(bounds.west, bounds.north), corner(bounds.east, bounds.north),
-                                         corner(bounds.west, bounds.south), corner(bounds.east, bounds.south)},
+        const auto start = rasterCoordinates(texture.bounds, {draw.west, draw.north});
+        const auto end = rasterCoordinates(texture.bounds, {draw.east, draw.south});
+        const RasterTransform transform{{corner(draw.west, draw.north), corner(draw.east, draw.north),
+                                         corner(draw.west, draw.south), corner(draw.east, draw.south)},
                                         {static_cast<float>(start.x), static_cast<float>(start.y)},
                                         {static_cast<float>(end.x), static_cast<float>(end.y)}};
         vkCmdPushConstants(commands, rasterLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), &transform);
@@ -3179,8 +3270,9 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
             const auto coastlineTiles = static_cast<std::size_t>(firstChart - native.begin());
             draws += recordNative(commands, view, basis, width, height, native.first(coastlineTiles));
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, rasterPipeline_);
+            const auto clip = chartRasterClip(view);
             for (const auto& draw : chartRasterDraws_) {
-                draws += recordRaster(commands, *draw.texture, draw.bounds(), view, basis, width, height);
+                draws += recordRaster(commands, *draw.texture, draw.bounds(), view, basis, width, height, clip);
             }
             chartTiles = native.subspan(coastlineTiles);
         }
@@ -3505,6 +3597,7 @@ bool Renderer::Impl::draw(View view) {
         presentedView_.rasterAlpha = activeRaster_->pickAlpha;
     }
     presentedView_.chartRasters.clear();
+    presentedView_.chartRasterClip = chartRasterClip(view);
     for (const auto& draw : chartRasterDraws_) {
         if (const auto owner = chartOwners_.find(draw.chart); owner != chartOwners_.end()) {
             presentedView_.chartRasters.push_back({owner->second, draw.tile.get()});
@@ -3555,7 +3648,10 @@ void Renderer::addChart(std::shared_ptr<const Chart> chart) { impl_->addChart(st
 
 void Renderer::removeChart(const Chart& chart) { impl_->removeChart(chart); }
 
-void Renderer::setActiveCharts(std::span<const Chart* const> charts) { impl_->setActiveCharts(charts); }
+void Renderer::setActiveCharts(std::span<const Chart* const> charts,
+                               std::optional<ChartRasterViewport> rasterViewport) {
+    impl_->setActiveCharts(charts, rasterViewport);
+}
 
 void Renderer::setChartDisplay(ChartDisplay display) { impl_->setChartDisplay(display); }
 

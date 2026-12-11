@@ -111,7 +111,8 @@ public:
     void removeChart(const Chart& chart);
     // Draw exactly these registered charts, bottom first: the active plan.
     // Registered charts left out stay available for a later plan.
-    void setActiveCharts(std::span<const Chart* const> charts);
+    void setActiveCharts(std::span<const Chart* const> charts,
+                         std::optional<ChartRasterViewport> rasterViewport = {});
     // Change visible overlays and sounding numerals without replacing charts.
     void setChartDisplay(ChartDisplay display);
     void setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes);

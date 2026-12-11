@@ -67,13 +67,6 @@ std::optional<CachedMeshSource> cachedMeshSource(const std::filesystem::path& pa
     return CachedMeshSource{path, modified, bytes};
 }
 
-bool sameRasterScale(double previous, double requested) {
-    // A wheel notch changes scale by about 19%. Retain the old page for
-    // immediate feedback, then ask for a new tile level after the gesture.
-    constexpr double tolerance = 1.14;
-    return previous > 0 && requested >= previous / tolerance && requested <= previous * tolerance;
-}
-
 bool overlapsWrapped(Bounds area, Bounds other, double period) {
     const auto shift = std::round((area.center().x - other.center().x) / period) * period;
     return area.intersects({other.west + shift, other.south, other.east + shift, other.north});
@@ -298,6 +291,7 @@ void BackgroundLoader::stageDesired(const NoaaViewport& viewport, const NoaaView
         update.progress.emplace();
         update.error.clear();
         update.finished = false;
+        update.finishedViewportGeneration.reset();
         update.resourceLimitedCells.clear();
         update.resourceLimits.clear();
     })) {
@@ -513,7 +507,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         }
         nextTrim = Clock::now() + (token.stop_requested() ? quotaRetryDelay : quotaInterval);
     };
-    const auto finish = [&](std::string error) {
+    const auto finish = [&](std::string error, const ViewRequest* completedViewport = nullptr) {
         trimPending = true;
         publish([&](LoadUpdate& update) {
             syncResidency();
@@ -521,6 +515,9 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             update.progress.reset();
             update.error = std::move(error);
             update.finished = true;
+            if (completedViewport && !viewportPending_ && viewport_ == *completedViewport) {
+                update.finishedViewportGeneration = generation_;
+            }
         });
     };
 
@@ -1180,7 +1177,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             }
             activity_ = nearby.empty() && maintenance.empty() ? Activity::idle : Activity::background;
             lock.unlock();
-            finish(std::move(error));
+            finish(std::move(error), &view);
             if (!nearby.empty() || !maintenance.empty()) {
                 try {
                     if (std::ranges::any_of(maintenance, unknownRegionalCell)) {

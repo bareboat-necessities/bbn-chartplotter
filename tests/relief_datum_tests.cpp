@@ -542,7 +542,7 @@ void testUnavailableDatums(const std::filesystem::path& cache) {
             "A sounding in withheld seabed was dropped without being counted");
 
     chart::ReliefDatumSummary summary{{"MLLW"}, 1, 0, {"peak-regional"}};
-    require(summary.text() == "Relief datum MLLW; elevation omitted where no datum model applies (1 tile)" &&
+    require(summary.text() == "Relief datum MLLW | some elevations lack a datum conversion (1 tile)" &&
                 chart::ReliefDatumSummary{{"MLLW"}, 0, 0, {}}.text() == "Relief datum MLLW",
             "The degraded datum status was not concise: " + summary.text());
 }
@@ -1249,7 +1249,7 @@ void testLoader(const std::filesystem::path& cache) {
         const auto run = collect(loader, available);
         require(run.last.meshes.empty() && run.last.datum.omitted == 2 &&
                     run.last.datum.text() ==
-                        "Relief datum EGM2008; elevation omitted where no datum model applies (2 tiles)" &&
+                        "Relief datum EGM2008 | some elevations lack a datum conversion (2 tiles)" &&
                     run.last.datum.unavailable == std::vector<std::string>{"ETOPO 2022"},
                 "ETOPO without documented EGM2008 heights was not left out with a status: " +
                     run.last.datum.text());
@@ -1271,13 +1271,8 @@ void testLoader(const std::filesystem::path& cache) {
     }
 }
 
-void testCachedNativeRelief(const std::filesystem::path& cache) {
-    using Counter = chart::relief_profile::Counter;
-    const std::array tiles{chart::ReliefTile{fixtureZoom, 309, 378}, chart::ReliefTile{fixtureZoom, 310, 378}};
-    const auto west = chart::reliefTileBounds(tiles.front());
-    const auto east = chart::reliefTileBounds(tiles.back());
-    const auto encPath = cache / "US5COAST.000";
-    std::filesystem::create_directories(cache);
+void writeCoastlineCell(const std::filesystem::path& encPath, chart::Point west, chart::Point east) {
+    std::filesystem::create_directories(encPath.parent_path());
     {
         auto* driver = GetGDALDriverManager()->GetDriverByName("S57");
         require(driver, "S-57 fixture driver is unavailable");
@@ -1302,14 +1297,14 @@ void testCachedNativeRelief(const std::filesystem::path& cache) {
             }
             require(layer->CreateFeature(feature.get()) == OGRERR_NONE, "Cannot write S-57 coastline fixture record");
         };
-        const auto latitude = latitudeOf(west.center().y);
-        const OGRPoint start(longitudeOf(west.center().x), latitude);
-        const OGRPoint end(longitudeOf(east.center().x), latitude);
+        const auto latitude = latitudeOf(west.y);
+        const OGRPoint start(longitudeOf(west.x), latitude);
+        const OGRPoint end(longitudeOf(east.x), latitude);
         write("ConnectedNode", &start, {{"RCNM", 120}, {"RCID", 1}, {"RVER", 1}, {"RUIN", 1}});
         write("ConnectedNode", &end, {{"RCNM", 120}, {"RCID", 2}, {"RVER", 1}, {"RUIN", 1}});
         OGRLineString edge;
-        edge.addPoint(longitudeOf(std::midpoint(west.center().x, west.east)), latitude);
-        edge.addPoint(longitudeOf(std::midpoint(east.west, east.center().x)), latitude);
+        edge.addPoint(longitudeOf(std::lerp(west.x, east.x, 0.25)), latitude);
+        edge.addPoint(longitudeOf(std::lerp(west.x, east.x, 0.75)), latitude);
         write("Edge", &edge, {{"RCNM", 130}, {"RCID", 1}, {"RVER", 1}, {"RUIN", 1},
             {"NAME_RCNM_0", 120}, {"NAME_RCID_0", 1}, {"ORNT_0", 255}, {"USAG_0", 255},
             {"TOPI_0", 1}, {"MASK_0", 255}, {"NAME_RCNM_1", 120}, {"NAME_RCID_1", 2},
@@ -1317,6 +1312,15 @@ void testCachedNativeRelief(const std::filesystem::path& cache) {
         write("COALNE", nullptr, {{"RCID", 1}, {"PRIM", 2}, {"GRUP", 2}, {"OBJL", 30}, {"RVER", 1},
             {"FIDN", 1}, {"FIDS", 1}, {"AGEN", 540}});
     }
+}
+
+void testCachedNativeRelief(const std::filesystem::path& cache) {
+    using Counter = chart::relief_profile::Counter;
+    const std::array tiles{chart::ReliefTile{fixtureZoom, 309, 378}, chart::ReliefTile{fixtureZoom, 310, 378}};
+    const auto west = chart::reliefTileBounds(tiles.front());
+    const auto east = chart::reliefTileBounds(tiles.back());
+    const auto encPath = cache / "US5COAST.000";
+    writeCoastlineCell(encPath, west.center(), east.center());
     const std::array cells{chart::EncReliefCell{"US5COAST", {west.west, west.south, east.east, east.north},
         {.path = encPath, .archiveIndex = std::nullopt}, 14000, 5}};
     const auto writeDem = [&](chart::ReliefTile tile, float lift) {
@@ -1370,6 +1374,108 @@ void testCachedNativeRelief(const std::filesystem::path& cache) {
                     std::ranges::all_of(mesh->indices, [&](auto index) { return mesh->physical.at(index) > 150; }),
                 "Native relief mixed in the heights of a raster with an undocumented datum");
     }
+}
+
+void testPanKeepsStitchedRelief(const std::filesystem::path& cache) {
+    const std::array tiles{chart::ReliefTile{fixtureZoom, 309, 378},
+                           chart::ReliefTile{fixtureZoom, 310, 378},
+                           chart::ReliefTile{fixtureZoom, 311, 378}};
+    for (const auto tile : tiles) writeReliefTile(cache, tile, false, 400);
+    const auto middle = chart::reliefTileBounds(tiles[1]);
+    const double width = middle.east - middle.west;
+    chart::View view{middle.center(), width / 512, 0, 70};
+    constexpr chart::Point viewport{1100, 20};
+
+    chart::WorkerPool pool(1);
+    chart::ReliefLoader loader(pool, cache, true, false, 0);
+    loader.requestViewport(view, viewport, chart::Activity::idle, true);
+    loader.wait();
+    const auto first = loader.take();
+    require(first && first->ready && first->meshes.size() == tiles.size(), "Could not prepare the initial stitched view");
+
+    // Keep the stitch worker occupied so the next update is the exact
+    // publication the viewer can draw immediately after the pan.
+    std::promise<void> release;
+    auto entered = std::make_shared<std::promise<void>>();
+    const auto started = entered->get_future();
+    auto worker = pool.submit(chart::Priority::shownRelief, [gate = release.get_future().share(), entered] {
+        entered->set_value();
+        gate.wait();
+    });
+    require(started.wait_for(std::chrono::seconds(5)) == std::future_status::ready, "Could not hold the stitch worker");
+    view.center.x += width;
+    const bool changed = loader.requestViewport(view, viewport, chart::Activity::idle, true);
+    const auto panned = loader.take();
+    release.set_value();
+    worker.get();
+
+    require(changed && panned && !panned->ready && panned->meshes.size() == 2 &&
+                std::ranges::equal(panned->meshes, std::span(first->meshes).last(2)),
+            "Panning withdrew or replaced compatible relief while waiting for shared-edge stitching");
+    loader.wait();
+    const auto settled = loader.take();
+    require(settled && settled->ready && settled->meshes.size() == 2,
+            "The panned terrain did not settle after shared-edge stitching");
+}
+
+void testChangedNeighborRestitchesGroup(const std::filesystem::path& cache) {
+    const std::array tiles{chart::ReliefTile{fixtureZoom, 309, 378},
+                           chart::ReliefTile{fixtureZoom, 310, 378},
+                           chart::ReliefTile{fixtureZoom, 311, 378}};
+    for (std::size_t i = 0; i < tiles.size(); ++i) {
+        writeReliefTile(cache, tiles[i], false, 300.F + 200.F * static_cast<float>(i));
+    }
+    const auto west = chart::reliefTileBounds(tiles.front());
+    const auto middle = chart::reliefTileBounds(tiles[1]);
+    const double width = middle.east - middle.west;
+    const auto center = west.center();
+    const double inset = width * 0.1;
+    const auto enc = cache / "US5COAST.000";
+    writeCoastlineCell(enc, {center.x - inset, center.y}, {center.x + inset, center.y});
+    const std::array cells{chart::EncReliefCell{"US5COAST",
+        {center.x - inset, center.y - inset, center.x + inset, center.y + inset},
+        {.path = enc, .archiveIndex = std::nullopt}, 14000, 5}};
+
+    chart::View view{middle.center(), width / 512, 0, 70};
+    constexpr chart::Point viewport{1100, 20};
+    chart::WorkerPool pool(1);
+    chart::ReliefLoader loader(pool, cache, true, false, 0);
+    loader.requestViewport(view, viewport, chart::Activity::idle, true);
+    loader.wait();
+    const auto initial = loader.take();
+    require(initial && initial->ready && initial->meshes.size() == tiles.size(), "Could not prepare the stitched group");
+
+    // Load the ENC that invalidates the west tile, and hold the worker before
+    // it can replace the mesh or restitch its neighbors.
+    std::promise<void> startEnc, resume;
+    auto beforeEnc = pool.submit(chart::Priority::shownRelief, [gate = startEnc.get_future().share()] { gate.wait(); });
+    loader.requestViewport(view, viewport, chart::Activity::idle, true, cells);
+    const auto entered = std::make_shared<std::promise<void>>();
+    const auto started = entered->get_future();
+    auto afterEnc = pool.submit(chart::Priority::shownRelief, [gate = resume.get_future().share(), entered] {
+        entered->set_value();
+        gate.wait();
+    });
+    const auto before = counter(chart::relief_profile::Counter::encPrepared);
+    startEnc.set_value();
+    require(started.wait_for(std::chrono::seconds(5)) == std::future_status::ready &&
+                counter(chart::relief_profile::Counter::encPrepared) == before + 1,
+            "Could not pause with the replacement relief inputs ready");
+
+    view.center.x += width * 0.5;
+    const bool changed = loader.requestViewport(view, viewport, chart::Activity::idle, true, cells);
+    const auto interim = loader.take();
+    require(changed && interim && !interim->ready && interim->meshes.size() == 2 &&
+                std::ranges::find(interim->visible, tiles.front()) != interim->visible.end(),
+            "Changing a visible neighbor did not yield both compatible local meshes");
+    require(interim->meshes[0].first == tiles[1] && interim->meshes[1].first == tiles[2] &&
+                interim->meshes[0].second != initial->meshes[1].second &&
+                interim->meshes[1].second != initial->meshes[2].second,
+            "The preview mixed local and previously stitched variants across a shared edge");
+    resume.set_value();
+    beforeEnc.get();
+    afterEnc.get();
+    loader.wait();
 }
 
 // Without charts a tile's frame is EGM2008: VDatum is asked for EGM2008
@@ -1429,7 +1535,7 @@ void testVdatumLoader(const std::filesystem::path& cache) {
         const auto run = collect(loader, available);
         require(unused.urls.empty() && run.last.datum.unavailable == std::vector<std::string>{"USGS 3DEP"} &&
                     run.last.datum.text() ==
-                        "Relief datum EGM2008; elevation omitted where no datum model applies (2 tiles)",
+                        "Relief datum EGM2008 | some elevations lack a datum conversion (2 tiles)",
                 "Offline relief without VDatum answers did not leave 3DEP out with a status: " +
                     run.last.datum.text());
     }
@@ -2046,7 +2152,7 @@ int main(int argc, char** argv) {
         cache = temporary;
         const bool benchmark = argc == 2 && std::string_view(argv[1]) == "--progressive-benchmark";
         if (argc != 1 && !benchmark) throw std::invalid_argument("Usage: relief-datum-tests [--progressive-benchmark]");
-        const std::array<std::pair<const char*, std::function<void()>>, 27> tests{{
+        const std::array<std::pair<const char*, std::function<void()>>, 29> tests{{
             {"identity and sign", testIdentityAndSign},
             {"separation grids", testGridModel},
             {"offline local datum grids", [&] { testLocalDatumGrids(cache / "grids"); }},
@@ -2067,6 +2173,8 @@ int main(int argc, char** argv) {
             {"3DEP catalogue responses", testUsgsCatalogue},
             {"loader warm reuse and unverified ETOPO", [&] { testLoader(cache / "loader"); }},
             {"cached native relief leaves incompatible heights out", [&] { testCachedNativeRelief(cache / "native-relief"); }},
+            {"pan retains visible relief while stitching", [&] { testPanKeepsStitchedRelief(cache / "pan"); }},
+            {"visible stitch variants retire together", [&] { testChangedNeighborRestitchesGroup(cache / "restitch"); }},
             {"loader with VDatum on demand", [&] { testVdatumLoader(cache / "vdatum-loader"); }},
             {"preview and refinement while datum is queued separately", [&] { testProgressiveLoader(cache / "progressive"); }},
             {"stationary relief recovers as reservations are released", [&] { testReliefResourceRecovery(cache / "pressure"); }},

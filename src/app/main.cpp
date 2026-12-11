@@ -1580,6 +1580,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     chart::ChartMemoryStatus chartMemory;
     bool diskCacheOverBudget = false;
     std::size_t gpuLimitedTiles{};
+    std::size_t gpuLimitedRelief{};
     std::map<std::string, std::string, std::less<>> coverageLimits;
     std::string error;
     const int targetFrames = std::max(1, options.frames);
@@ -1882,6 +1883,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 activation.markResourceLimited(cell, generation);
                 planStale = true;
             }
+            if (update->finishedViewportGeneration) {
+                activation.finishViewport(*update->finishedViewportGeneration);
+                planStale = true;
+            }
             if (update->memory) chartMemory = *update->memory;
             if (update->diskCacheOverBudget) {
                 if (*update->diskCacheOverBudget && !diskCacheOverBudget) {
@@ -1892,9 +1897,13 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             if (planStale) {
                 // The renderer ignores an unchanged list, and a list it lost to
                 // removeChart is restored here even if the plan looks the same.
+                const auto previousRasterViewport = activation.plan().presentedRasterViewport;
                 activeChartsChanged |= activation.update();
                 loader.protectDisplayedCharts(activation.plan().charts);
-                renderer.setActiveCharts(activation.plan().drawOrder());
+                renderer.setActiveCharts(activation.plan().drawOrder(), activation.plan().presentedRasterViewport);
+                if (update->finishedViewportGeneration && previousRasterViewport != activation.plan().presentedRasterViewport) {
+                    crosshair.invalidate(renderer, inspector, false);
+                }
                 planStale = false;
             }
             if ((!initialReady || firstChart) && !saved && !requestedView && !update->charts.empty()) {
@@ -2035,12 +2044,12 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 }
                 if (update->datum != reliefDatum) {
                     reliefDatum = update->datum;
-                    // Say once, in a line, when relief leaves a source out.
+                    // Report the sources whose physical elevations could not be converted.
                     if (reliefDatum.omitted > 0 && reliefDatum.text() != reportedDatum) {
                         reportedDatum = reliefDatum.text();
                         std::cerr << reportedDatum;
                         for (std::size_t i = 0; i < reliefDatum.unavailable.size(); ++i) {
-                            std::cerr << (i ? ", " : " — left out: ") << reliefDatum.unavailable[i];
+                            std::cerr << (i ? ", " : " | affected sources ") << reliefDatum.unavailable[i];
                         }
                         std::cerr << '\n';
                     }
@@ -2110,8 +2119,9 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 if (const auto datum = reliefDatum.text(); !datum.empty()) label << " | " << datum;
             }
             else if (reliefReady) label << " | Relief unavailable";
-            if (reliefLimited) label << " | " << reliefLimited << " relief tile(s) limited by memory";
+            if (reliefLimited) label << " | " << reliefLimited << " relief tile(s) limited by CPU memory";
             else if (!reliefReady) label << " | Loading relief";
+            if (gpuLimitedRelief) label << " | " << gpuLimitedRelief << " relief tile(s) limited by GPU memory";
         }
         const auto& plan = activation.plan();
         if (std::ranges::any_of(plan.charts, [](const auto& entry) { return bool(entry.chart->rasterPage); })) {
@@ -2210,8 +2220,9 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             const bool cursorChanged = crosshair.presented(renderer, inspector);
             const auto report = renderer.visibilityReport();
             const auto limitedCharts = report.resourceLimitedTiles + report.resourceLimitedRasterPages;
-            const bool limitsChanged = gpuLimitedTiles != limitedCharts;
+            const bool limitsChanged = gpuLimitedTiles != limitedCharts || gpuLimitedRelief != report.resourceLimitedRelief;
             gpuLimitedTiles = limitedCharts;
+            gpuLimitedRelief = report.resourceLimitedRelief;
             if (batchFrame && (!plan.resourceLimited.empty() || limitedCharts)) {
                 throw std::runtime_error("Degraded chart coverage under the configured memory budgets");
             }
@@ -2348,7 +2359,7 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
                 std::cout << "Prepared " << update->meshes.size() << " relief tile(s)";
                 if (const auto datum = update->datum.text(); !datum.empty()) std::cout << " | " << datum;
                 for (std::size_t i = 0; i < update->datum.unavailable.size(); ++i) {
-                    std::cout << (i ? ", " : " — left out: ") << update->datum.unavailable[i];
+                    std::cout << (i ? ", " : " | affected sources ") << update->datum.unavailable[i];
                 }
                 std::cout << '\n';
             } else if (options.prepareRelief) {

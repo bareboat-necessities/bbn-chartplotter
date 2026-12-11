@@ -48,6 +48,8 @@ struct LoadUpdate {
     std::string error;
     // A loading attempt ended. Its coverage can still be incomplete.
     bool finished{};
+    // The viewport generation whose resource retry has ended.
+    std::optional<std::uint64_t> finishedViewportGeneration;
 };
 
 // Created and read on the SDL thread. Its worker only talks to SDL via

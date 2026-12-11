@@ -4,17 +4,19 @@ BBN Chartplotter is a C++20 Vulkan chartplotter for vector ENCs and BSB/KAP rast
 
 ## Running
 
-The following commands download and prepare NY charts (100nm radius):
+The following commands download and prepare charts within 100 NM of New York.
+On a fresh cache, prepare the IHO portrayal catalogue while still online.
 
 ```bash
 chartplotter --download-radius -74.0060,40.7128,100
+chartplotter --prepare-catalogue
 chartplotter --offline --prepare-jobs 8 --prepare-cached \
   --safety-depth 10 --safety-contour 10 --shallow-contour 2 --deep-contour 30 --depth-shades 4
 chartplotter --offline --prepare-jobs 8 --prepare-relief \
   --safety-depth 10 --safety-contour 10 --shallow-contour 2 --deep-contour 30 --depth-shades 4
 ```
 
-Then running the chartplotter is done:
+Open the charts offline. Tilt past 60° to show 3D relief.
 
 ```bash
 chartplotter --offline --safety-depth 10 --safety-contour 10 \
@@ -335,7 +337,7 @@ The S-57 Use of the Object Catalogue and S-101 Data Classification and Encoding 
 
 Relief interprets ENC depths in their charted sounding datums and keeps those values available to chart queries. A tile expresses physical elevations in a common frame when an applicable datum model relates all its chart datums across the tile and sampling halo. The choice prefers EGM2008, NAVD 88, EGM96, and then a shared model reference in identifier order. Otherwise the tile uses its finest applicable chart datum, or EGM2008 outside chart coverage. Each mesh keeps its frame and transformation provenance. The charted shoreline's zero display elevation remains independent of the physical elevations. IHO S-57 UOC §§2.1.3 and 5.4 and S-101 DCEG §§3.9 and 11.7 describe the sounding reference and intertidal range. [IHO S-57 UOC 4.4.0](https://iho.int/uploads/user/pubs/standards/s-57/S-57%20Appendix%20B.1%20Annex%20A_Ed%204.4.0_FINAL.pdf) · [IHO S-101 DCEG](https://registry.iho.int/cmm/downLoad.do?idx=1144)
 
-Supplemental sources are transformed with applicable local grids or NOAA VDatum. Datum samples are keyed by provider version, epochs, coordinate frames, surface and location. Nearby tiles and zooms can open the same stored nodes, and active fetches share claims on those nodes. Unsupported answers expire and can be retried. The online model uses regional node grids with bounded interpolation and leaves sources out at overview zooms where spacing would be too coarse. Inland MLLW continuation applies only to land visualization. The loader reports sources left out of the physical surface. [NOAA VDatum](https://vdatum.noaa.gov/) · [NOAA ETOPO 2022](https://www.ncei.noaa.gov/products/etopo-global-relief-model) · [USGS 3DEP](https://www.usgs.gov/3d-elevation-program)
+Supplemental sources are transformed with applicable local grids or NOAA VDatum. Datum samples are keyed by provider version, epochs, coordinate frames, surface and location. Nearby tiles and zooms can open the same stored nodes, and active fetches share claims on those nodes. Unsupported answers expire and can be retried. The online model uses regional node grids with bounded interpolation and leaves sources out at overview zooms where spacing would be too coarse. Inland MLLW continuation applies only to land visualization. When a datum model is unavailable, the renderer can still draw dry land from cached terrain while keeping charted shorelines and depths. Land drawn this way supplies no physical height for terrain picking. The loader reports sources left out of the physical surface. [NOAA VDatum](https://vdatum.noaa.gov/) · [NOAA ETOPO 2022](https://www.ncei.noaa.gov/products/etopo-global-relief-model) · [USGS 3DEP](https://www.usgs.gov/3d-elevation-program)
 
 The relief queue downloads tiles for the visible view first, then nearby tiles by distance within `--prefetch-nm`. ENC downloads take priority. Relief preparation can use visible ENC sources already on disk while nearby downloads continue. Each relief host has one active transfer at a time, except NOAA VDatum, which takes up to `--vdatum-jobs` small requests at once. Downloaded elevation grids, prepared ENC terrain and finished relief meshes are cached for offline use. A relief tile whose inputs are unchanged reloads from its cached mesh. NOAA archives, local exchange-set ZIPs, and loose ENC cells all supply detail. The optional NOAA raster portrayal applies through 60°.
 

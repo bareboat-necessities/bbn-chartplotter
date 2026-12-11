@@ -361,11 +361,23 @@ TileRange tileRange(Bounds bounds, int zoom) {
             std::clamp(index(-bounds.south), 0, count - 1)};
 }
 
-int reliefZoom(Bounds footprint, double metersPerPixel) {
+int reliefZoom(double metersPerPixel, const auto& tileCount) {
     auto zoom = static_cast<int>(std::floor(std::clamp(
         std::log2(worldWidth / (metersPerPixel * 384)), 1.0, 18.0)));
-    while (zoom > 1 && tileRange(footprint, zoom).count() > maxVisible) --zoom;
+    while (zoom > 1 && tileCount(zoom) > maxVisible) --zoom;
     return zoom;
+}
+
+std::size_t maximumTileCount(Bounds footprint, int zoom) {
+    const int side = 1 << zoom;
+    const double span = worldWidth / side;
+    // A partly covered tile at either edge can increase the count as the view pans.
+    // Leave room for rounding when a translated edge lands on a tile boundary.
+    constexpr double roundoff = 8 * std::numeric_limits<double>::epsilon() * worldWidth;
+    const auto axis = [&](double extent) {
+        return static_cast<std::size_t>(std::min<double>(side, std::ceil((extent + roundoff) / span) + 1));
+    };
+    return axis(footprint.east - footprint.west) * axis(footprint.north - footprint.south);
 }
 
 std::vector<ReliefTile> tilesIn(Bounds bounds, int zoom) {
@@ -455,7 +467,7 @@ std::array<std::vector<ReliefTile>, sources.size()> reliefDownloadTiles(Point ce
     constexpr Point overviewSize{1280, 800};
     const auto metersPerPixel = std::max((extent.east - extent.west) / overviewSize.x,
                                          (extent.north - extent.south) / overviewSize.y);
-    const auto detail = reliefZoom(extent, metersPerPixel);
+    const auto detail = reliefZoom(metersPerPixel, [&](int zoom) { return tileRange(extent, zoom).count(); });
     const auto insideCircle = [&](ReliefTile tile) { return distanceRank(tile, center) <= limit; };
     const auto insideUsgs = [&](ReliefTile tile) {
         const auto area = geographic(reliefTileBounds(tile));
@@ -994,8 +1006,12 @@ Bounds reliefTileBounds(ReliefTile tile) {
 
 ReliefSelection selectReliefTiles(View view, Point logicalSize, unsigned prefetchNm) {
     if (!(view.metersPerPixel > 0) || !std::isfinite(view.metersPerPixel)) return {};
-    const auto footprint = viewportBounds(view, displayedSize(view, logicalSize), 1);
-    const auto zoom = reliefZoom(footprint, view.metersPerPixel);
+    auto centered = view;
+    centered.center = {};
+    const auto relative = viewportBounds(centered, displayedSize(view, logicalSize), 1);
+    const auto zoom = reliefZoom(view.metersPerPixel, [&](int level) { return maximumTileCount(relative, level); });
+    const Bounds footprint{relative.west + view.center.x, relative.south + view.center.y,
+                           relative.east + view.center.x, relative.north + view.center.y};
 
     ReliefSelection selection{tilesIn(footprint, zoom), {}};
     const Point center{view.center.x / metersPerDegree, latitude(view.center.y)};
@@ -1158,7 +1174,7 @@ std::string ReliefDatumSummary::text() const {
     std::string result = "Relief datum ";
     for (std::size_t i = 0; i < frames.size(); ++i) result += (i ? ", " : "") + frames[i];
     if (omitted > 0) {
-        result += "; elevation omitted where no datum model applies (" + std::to_string(omitted) + " tile" +
+        result += " | some elevations lack a datum conversion (" + std::to_string(omitted) + " tile" +
                   (omitted == 1 ? ")" : "s)");
     }
     if (mixedFrameEdges > 0) {
@@ -1253,6 +1269,11 @@ public:
                     tile->prepareStop.request_stop();
                     stopTransfers(*tile);
                 }
+                if (onScreen && !tile->visible && offline_ && !cacheOnly_) {
+                    for (auto& part : tile->parts) {
+                        if (part.phase == Phase::done && part.rasters.empty()) part.phase = Phase::unchecked;
+                    }
+                }
                 tile->visible = onScreen;
                 next.emplace(id, tile);
                 ordered.push_back(std::move(tile));
@@ -1273,9 +1294,7 @@ public:
             if (tile->visible) {
                 tile->distance = screenDistance(view, reliefTileBounds(tile->id));
             } else if (pressured && tile->mesh) {
-                holdMesh(*tile, {});
-                tile->prepared = {};
-                tile->datum = {};
+                evictRetainedMesh(*tile);
                 ++evicted;
             }
             if (!mayTransfer(*tile)) stopDownloads(*tile);
@@ -1473,10 +1492,7 @@ private:
         bool retry{};
         // When the raster was last asked for.
         std::chrono::steady_clock::time_point asked{};
-        fs::path path;
-        VerticalDatum datum;
-        std::string identity;
-        ReliefRasterCoverage coverage{};
+        std::vector<ReliefRaster> rasters;
         std::stop_source stop;
     };
 
@@ -1622,6 +1638,26 @@ private:
         tile.mesh = std::move(mesh);
     }
 
+    static void evictRetainedMesh(Tile& tile) {
+        holdMesh(tile, {});
+        tile.prepared = {};
+        tile.input.reset();
+        tile.datum = {};
+    }
+
+    bool reclaimOffscreenMesh() {
+        // Nearby tiles follow the visible set in order of distance. Drop one
+        // from the far end. A publication or stitch keeps its own reference
+        // until it is safe to release the reservation.
+        const auto victim = std::find_if(ordered_.rbegin(), ordered_.rend(), [](const auto& tile) {
+            return !tile->visible && tile->mesh;
+        });
+        if (victim == ordered_.rend()) return false;
+        evictRetainedMesh(**victim);
+        resources_->recordEvictions(1);
+        return true;
+    }
+
     static void stopDownloads(Tile& tile) {
         for (auto& part : tile.parts) part.stop.request_stop();
         tile.vdatum.stop.request_stop();
@@ -1702,13 +1738,8 @@ private:
             result.rasters.insert(result.rasters.end(), rasters.begin(), rasters.end());
         }
         result.frame = reliefFrame(result.enc);
-        if (const auto& usgs = tile.parts[1]; !usgs.path.empty()) {
-            result.rasters.push_back({usgs.path, true, ReliefRasterKind::landDem, usgs.datum, "USGS 3DEP",
-                                      usgs.identity, {}, usgs.coverage});
-        }
-        if (const auto& etopo = tile.parts[0]; !etopo.path.empty()) {
-            result.rasters.push_back({etopo.path, false, ReliefRasterKind::regional, etopo.datum, "ETOPO 2022",
-                                      etopo.identity, {}, etopo.coverage});
+        for (auto part = tile.parts.rbegin(); part != tile.parts.rend(); ++part) {
+            result.rasters.insert(result.rasters.end(), part->rasters.begin(), part->rasters.end());
         }
         result.model = fixedModel_ ? fixedModel_ : tile.vdatum.model;
         if (!tile.vdatum.physical.id.empty()) result.frame = tile.vdatum.physical;
@@ -1736,7 +1767,7 @@ private:
                 std::ranges::any_of(tile.parts, [&](const auto& part) { return probing(part.phase); })) return false;
             return std::ranges::any_of(enc_, [&](const auto& cell) {
                 return cell->data && appliesTo(*cell, tile.id);
-            }) || std::ranges::any_of(tile.parts, [](const auto& part) { return !part.path.empty(); }) ||
+            }) || std::ranges::any_of(tile.parts, [](const auto& part) { return !part.rasters.empty(); }) ||
                 tile.vdatum.phase == Phase::done;
         }
         // Snapshots and offline preparation consume the final mesh.
@@ -1748,9 +1779,19 @@ private:
     // A raster already used by a preview remains valid when a new source
     // arrives or a finer crop of the same source replaces it. A replacement
     // at the same path may change both the data and its interpretation.
-    static bool compatiblePreview(const MeshInput& previous, const MeshInput& current) {
-        if (previous.enc != current.enc || previous.frame != current.frame ||
-            (previous.model && !previous.sameFrame(current))) return false;
+    bool compatiblePreview(const MeshInput& previous, const MeshInput& current) const {
+        if (previous.frame != current.frame || (previous.model && !previous.sameFrame(current))) return false;
+        if (previous.enc != current.enc) {
+            if (viewportOnly_ || !previous.sameFrame(current)) return false;
+            // A preview can stay visible while additional ENC layers refine it.
+            // Every immutable layer already used must still be current and in order.
+            auto candidate = current.enc.begin();
+            for (const auto& layer : previous.enc) {
+                candidate = std::find(candidate, current.enc.end(), layer);
+                if (candidate == current.enc.end()) return false;
+                ++candidate;
+            }
+        }
         return std::ranges::all_of(previous.rasters, [&](const ReliefRaster& raster) {
             return std::ranges::any_of(current.rasters, [&](const ReliefRaster& candidate) {
                 return raster == candidate || (raster.path != candidate.path && raster.kind == candidate.kind &&
@@ -1760,7 +1801,7 @@ private:
         });
     }
 
-    static bool compatiblePreview(const Tile& tile, const MeshInput& current) {
+    bool compatiblePreview(const Tile& tile, const MeshInput& current) const {
         return tile.fallbackMesh ? tile.prepared == current : compatiblePreview(tile.prepared, current);
     }
 
@@ -1804,7 +1845,7 @@ private:
                 });
                 status.omitted |= usesGeneration && tile.datum.omitted != 0;
                 status.failed |= usesGeneration && tile.preparationFailed;
-                status.missing |= tile.parts[0].path.empty() || (usgsCoverage(id) && tile.parts[1].path.empty());
+                status.missing |= tile.parts[0].rasters.empty() || (usgsCoverage(id) && tile.parts[1].rasters.empty());
                 if (tile.resourceBlock) {
                     status.limited |= std::ranges::any_of(inputs(tile).enc, [&](const auto& layer) {
                         return layer.data == part->data;
@@ -1823,7 +1864,7 @@ private:
             } else if (status.failed) {
                 observeRelief(part, ReliefState::failed, "Viewport relief preparation failed");
             } else if (status.omitted) {
-                observeRelief(part, ReliefState::unsupportedDatum, "Input elevations were omitted in the chart datum");
+                observeRelief(part, ReliefState::unsupportedDatum, "Some elevations lack a conversion to the relief datum");
             } else if (status.missing || !status.usable) {
                 observeRelief(part, ReliefState::missingSources,
                               status.usable ? "ENC relief is available with missing inputs"
@@ -1882,23 +1923,48 @@ private:
         pendingStitch_ = next;
         scheduleStitch();
 
-        // The last compatible publication stays active while the next one
-        // is prepared. Withdraw a superseded surface and its dependants.
-        std::erase_if(next.meshes, [&](auto& entry) {
+        // Keep a stitched group only while its visible members can all draw
+        // their previous variants. A single member reverting to its base can
+        // reopen an edge for a neighbor whose own base did not change.
+        std::vector<bool> reuse(stitchedBases_.size());
+        for (std::size_t i = 0; i < stitchedBases_.size(); ++i) {
+            reuse[i] = std::ranges::find(next.meshes, stitchedBases_[i]) != next.meshes.end();
+        }
+        if (!stitched_.tiles.empty()) {
+            bool changed;
+            do {
+                changed = false;
+                for (std::size_t i = 0; i < reuse.size(); ++i) {
+                    if (!reuse[i]) continue;
+                    const auto current = [&](const auto& weak) {
+                        const auto mesh = weak.lock();
+                        const auto previous = std::ranges::find_if(stitchedBases_, [&](const auto& base) {
+                            return base.second == mesh;
+                        });
+                        if (previous == stitchedBases_.end()) return false;
+                        if (!viewportOnly_ && !std::ranges::binary_search(visible_, previous->first)) return true;
+                        return static_cast<bool>(reuse[static_cast<std::size_t>(previous - stitchedBases_.begin())]);
+                    };
+                    if (!std::ranges::all_of(stitched_.tiles[i].neighbors, current)) {
+                        reuse[i] = false;
+                        changed = true;
+                    }
+                }
+            } while (changed);
+        }
+
+        // Interactive views can draw local meshes while new seams are prepared.
+        for (auto& entry : next.meshes) {
             const auto found = std::ranges::find(stitchedBases_, entry);
-            if (found == stitchedBases_.end()) return true;
-            if (stitched_.tiles.empty()) return false;
-            const auto& variant = stitched_.tiles[static_cast<std::size_t>(found - stitchedBases_.begin())];
-            const auto current = [&](const auto& weak) {
-                const auto mesh = weak.lock();
-                return mesh && std::ranges::any_of(pendingStitch_->meshes, [&](const auto& base) {
-                    return base.second == mesh;
-                });
-            };
-            if (!std::ranges::all_of(variant.neighbors, current)) return true;
-            entry.second = variant.mesh;
-            return false;
-        });
+            if (found != stitchedBases_.end() && reuse[static_cast<std::size_t>(found - stitchedBases_.begin())]) {
+                if (!stitched_.tiles.empty()) {
+                    entry.second = stitched_.tiles[static_cast<std::size_t>(found - stitchedBases_.begin())].mesh;
+                }
+            } else if (viewportOnly_) {
+                entry.second.reset();
+            }
+        }
+        if (viewportOnly_) std::erase_if(next.meshes, [](const auto& entry) { return !entry.second; });
         next.ready = false;
         emitUpdate(std::move(next));
     }
@@ -2067,8 +2133,7 @@ private:
             if (fetching) part.asked = Clock::now();
             lock.unlock();
             RawRaster raster;
-            VerticalDatum datum;
-            std::string identity;
+            std::vector<ReliefRaster> rasters;
             bool exact = false;
             bool unverified = false;
             bool failed = false;
@@ -2097,21 +2162,41 @@ private:
                     // A download failed moments ago: go ahead without the raster for now.
                     failed = available;
                 }
-                if (raster && !token.stop_requested()) {
-                    identity = (raster.path.extension() == ".tif" ? relief_detail::rawTiffIdentity(raster.grid.info) :
-                        relief_detail::fileIdentity(raster.grid.info)) + raster.grid.sidecars;
+                const auto add = [&](RawRaster raw) {
+                    if (!raw || token.stop_requested()) return;
+                    auto identity = (raw.path.extension() == ".tif" ? relief_detail::rawTiffIdentity(raw.grid.info) :
+                        relief_detail::fileIdentity(raw.grid.info)) + raw.grid.sidecars;
+                    VerticalDatum datum;
                     if (source == Source::etopo) {
-                        datum = raster.grid.metadata.datum == GridDatum::egm2008 ? VerticalDatum::egm2008() :
+                        datum = raw.grid.metadata.datum == GridDatum::egm2008 ? VerticalDatum::egm2008() :
                             VerticalDatum::unknown("ETOPO without EGM2008 metadata");
                     } else {
                         datum = VerticalDatum::unknown("3DEP vertical datum not verified");
-                        const auto recorded = fetching ? fetchUsgsDatums(raster.path, requested, downloadReliefMetadata, token) :
-                                                        cachedUsgsDatum(raster.path);
+                        const auto recorded = fetching ? fetchUsgsDatums(raw.path, requested, downloadReliefMetadata, token) :
+                                                        cachedUsgsDatum(raw.path);
                         if (recorded) datum = *recorded;
                         else if (fetching) {
                             failed = true;
                             retryAfter = Clock::now() + rasterRetry_;
                         } else unverified = exact;
+                    }
+                    const bool land = source == Source::usgs;
+                    rasters.push_back({std::move(raw.path), land, land ? ReliefRasterKind::landDem : ReliefRasterKind::regional,
+                                       std::move(datum), land ? "USGS 3DEP" : "ETOPO 2022", std::move(identity),
+                                       {}, raw.grid.metadata.coverage});
+                };
+                if (raster) {
+                    add(std::move(raster));
+                } else if (checking && offline_ && !cacheOnly_ && onScreen && requested.zoom < 18) {
+                    // Radius downloads made for a finer view can still supply a
+                    // coarser offline tile. Sample the available children in
+                    // their original footprints and vertical datums.
+                    for (const int y : {0, 1}) {
+                        for (const int x : {0, 1}) {
+                            if (token.stop_requested()) break;
+                            const ReliefTile child{requested.zoom + 1, requested.x * 2 + x, requested.y * 2 + y};
+                            add(cachedRaw(cache_, source, child, checks, token));
+                        }
                     }
                 }
             } catch (const std::exception& error) {
@@ -2131,11 +2216,13 @@ private:
                 part.phase = checking ? Phase::unchecked : Phase::missing;
                 continue;
             }
-            if (raster && (part.path != raster.path || part.datum != datum || part.identity != identity)) {
-                part.path = std::move(raster.path);
-                part.datum = std::move(datum);
-                part.identity = std::move(identity);
-                part.coverage = raster.grid.metadata.coverage;
+            if (checking && offline_ && !cacheOnly_ && !onScreen && tile->visible && rasters.empty()) {
+                // The offscreen probe did not search for ancestors or children.
+                part.phase = Phase::unchecked;
+                continue;
+            }
+            if (!rasters.empty() && part.rasters != rasters) {
+                part.rasters = std::move(rasters);
                 tile->input.reset();
             }
             const bool missing = available && !offline_ && checking && (!exact || unverified);
@@ -2680,7 +2767,7 @@ private:
                     if (resources_) {
                         const auto side = static_cast<std::size_t>(meshIntervals(tile.id)) + 5;
                         auto raster = resources_->tryReserve(ResourceKind::elevation,
-                            512 * 1024 + side * side * 144);
+                            512 * 1024 + side * side * 152);
                         if (!raster) throw ResourcePressure("Relief raster working memory");
                         rasterWork = std::move(*raster);
                         auto topology = resources_->tryReserve(ResourceKind::topology,
@@ -2730,10 +2817,7 @@ private:
             if (!changedRaster.empty() && !cancelled_ && !token.stop_requested() && active(tile)) {
                 const auto source = std::ranges::find(input.rasters, changedRaster, &ReliefRaster::path);
                 for (auto& part : tile.parts) {
-                    if (source == input.rasters.end() || part.path != changedRaster || part.identity != source->identity) continue;
-                    part.path.clear();
-                    part.identity.clear();
-                    part.coverage = ReliefRasterCoverage::unchecked;
+                    if (source == input.rasters.end() || !std::erase(part.rasters, *source)) continue;
                     if (part.phase != Phase::checking && part.phase != Phase::loading) part.phase = Phase::unchecked;
                     tile.input.reset();
                     tile.cachedResult = {};
@@ -2760,6 +2844,11 @@ private:
                     if (limited) {
                         rememberResourceBlock(tile.resourceBlock, residencyWorkingSet);
                         tile.rejected = std::move(input);
+                        // A relief reservation can be refused below the general
+                        // high-water mark. Retry only if reclaim releases memory.
+                        if (residencyWorkingSet && reclaimOffscreenMesh()) {
+                            retryBlockedResources(resources_->snapshot());
+                        }
                     } else {
                         tile.preparationFailed = failed;
                         tile.datum = std::move(summary);
