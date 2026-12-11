@@ -157,7 +157,7 @@ ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<co
                              std::span<const ReliefControl> controls = {},
                              std::span<const ReliefContourSegment> shorelines = {},
                              std::span<const ReliefSurfaceMask> surfaceMasks = {},
-                             std::span<const ReliefSurfaceMask> datumMasks = {});
+                             std::span<const ReliefSurfaceMask> datumMasks = {}, bool allowOffshoreDecimation = true);
 
 // Relief meshes are stored by a key over all their inputs. A missing,
 // damaged or foreign file reads as nothing; writes are atomic.

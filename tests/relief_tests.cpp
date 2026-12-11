@@ -27,6 +27,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <iostream>
 #include <memory>
 #include <numbers>
@@ -402,6 +403,110 @@ void testMesh(const std::filesystem::path& cache) {
         if (a.nz <= 0 || std::abs(std::hypot(a.nx, a.ny, a.nz) - 1.0F) > 1e-5F) {
             throw std::runtime_error("Relief normals must point up and have unit length");
         }
+    }
+}
+
+void testOpenOceanMesh(const std::filesystem::path& cache) {
+    constexpr int intervals = 40;
+    constexpr double step = 1024;
+    constexpr double half = intervals * step * 0.5;
+    constexpr chart::Bounds tile{-half, -half, half, half};
+    const auto path = cache / "open-ocean.tif";
+    const auto datum = chart::VerticalDatum::egm2008();
+    const chart::ReliefFrame frame{datum};
+    const std::array sources{raster(path, chart::ReliefRasterKind::regional, false, datum)};
+    // A smooth inclined plain with modest ripples and a single-sample shoal.
+    writeElevationFixture(path, tile, [](double x, double y) {
+        const auto col = x / step, row = y / step;
+        const auto shoal = col == 7 && row == -9 ? 350.0 : 0.0;
+        return static_cast<float>(-4010.0 + col * 0.25 + row * 0.125 +
+                                  std::sin(col + row * 0.4) * 0.06 + shoal);
+    });
+    const auto dense = chart::prepareReliefMesh(tile, frame, sources, intervals, {}, {}, {}, {}, {}, false);
+    const auto sparse = chart::prepareReliefMesh(tile, frame, sources, intervals);
+    if (sparse.indices.size() >= dense.indices.size() / 2 || sparse.vertices.size() >= dense.vertices.size() / 2 ||
+        sparse.frame != dense.frame || sparse.minimumElevation != dense.minimumElevation ||
+        sparse.maximumElevation != dense.maximumElevation || sparse.provenance.empty() ||
+        sparse.provenance.front().used != dense.provenance.front().used) {
+        throw std::runtime_error("Smooth offshore terrain did not reduce geometry while retaining the source datum and samples");
+    }
+    // Both surfaces are piecewise planar. Their largest difference is at an
+    // original vertex, a new vertex, or a crossing between the two triangulations.
+    constexpr double tolerance = 0.2505;
+    for (const auto& vertex : dense.vertices) {
+        const chart::Point point{vertex.x, vertex.y};
+        const auto sparseHeight = surfaceAt(sparse, point);
+        if (!sparseHeight || std::abs(*sparseHeight - vertex.elevation) > tolerance) {
+            throw std::runtime_error("Offshore triangulation lost coverage or a measured seabed height");
+        }
+        if (std::abs(point.x) != half && std::abs(point.y) != half) continue;
+        const auto index = vertexAt(sparse, point);
+        if (!index) throw std::runtime_error("Offshore triangulation skipped a tile-edge sample");
+        const auto& edge = sparse.vertices[*index];
+        if (edge.elevation != vertex.elevation || edge.nx != vertex.nx ||
+            edge.ny != vertex.ny || edge.nz != vertex.nz) {
+            throw std::runtime_error("Offshore triangulation changed tile-edge height or lighting");
+        }
+    }
+    std::map<std::pair<std::uint32_t, std::uint32_t>, unsigned> edgeUses;
+    for (std::size_t face = 0; face < sparse.indices.size(); face += 3) {
+        for (std::size_t i = 0; i < 3; ++i) {
+            const auto first = sparse.indices[face + i];
+            const auto last = sparse.indices[face + (i + 1) % 3];
+            ++edgeUses[std::minmax(first, last)];
+            const auto& a = sparse.vertices.at(first);
+            const auto& b = sparse.vertices.at(last);
+            if (a.elevation != sparse.physical.at(first)) throw std::runtime_error("Offshore physical elevation changed");
+            if (first > last) continue; // Shared edges need only one check.
+            // Dense grid edges lie on integer x, y, and x-y in grid-step units.
+            for (const double delta : {double(b.x - a.x), double(b.y - a.y), double((b.x - b.y) - (a.x - a.y))}) {
+                const int steps = std::lround(std::abs(delta) / step);
+                for (int k = 1; k < steps; ++k) {
+                    const auto t = static_cast<double>(k) / steps;
+                    const chart::Point point{std::lerp(a.x, b.x, t), std::lerp(a.y, b.y, t)};
+                    const auto reference = surfaceAt(dense, point);
+                    if (!reference || std::abs(std::lerp(a.elevation, b.elevation, t) - *reference) > tolerance) {
+                        throw std::runtime_error("Offshore triangle crossed the error bound between regular samples");
+                    }
+                }
+            }
+        }
+    }
+    std::size_t perimeter = 0;
+    for (const auto& [edge, uses] : edgeUses) {
+        const auto& a = sparse.vertices[edge.first];
+        const auto& b = sparse.vertices[edge.second];
+        const bool exterior = (a.x == b.x && std::abs(a.x) == half) || (a.y == b.y && std::abs(a.y) == half);
+        if (uses != (exterior ? 1U : 2U)) throw std::runtime_error("Offshore mesh contains a crack or overlapping faces");
+        if (exterior) {
+            ++perimeter;
+            if (std::abs(a.x - b.x) + std::abs(a.y - b.y) != step) {
+                throw std::runtime_error("Offshore tile edge skipped an original grid interval");
+            }
+        }
+    }
+    if (perimeter != 4 * intervals) throw std::runtime_error("Offshore mesh perimeter is incomplete");
+    const std::array observation{chart::ReliefObservationSource{datum, "survey"}};
+    const std::array controls{chart::ReliefControl{{120, -150}, -3511.5F, chart::ReliefControlKind::depth}};
+    const auto charted = chart::prepareReliefMesh(tile, {datum, nullptr, observation}, sources, intervals, {}, controls);
+    if (physicalAt(charted, controls.front().position) != controls.front().elevation ||
+        charted.vertices.size() < dense.vertices.size()) {
+        throw std::runtime_error("Offshore simplification suppressed an ENC sounding");
+    }
+    // Even one shallow sample excludes a regional tile from offshore decimation.
+    writeElevationFixture(path, tile, [](double x, double y) { return x == 0 && y == 0 ? -50.0F : -4000.0F; });
+    const auto shallow = chart::prepareReliefMesh(tile, frame, sources, intervals);
+    if (shallow.indices != dense.indices || physicalAt(shallow, {0, 0}) != -50.0F) {
+        throw std::runtime_error("Offshore simplification changed a shallow tile");
+    }
+    // A no-data patch is a hole in the source bathymetry, even on a flat plain.
+    writeElevationFixture(path, tile, [](double x, double y) {
+        return std::abs(x) <= step * 2 && std::abs(y) <= step * 2 ? noElevation : -4000.0F;
+    });
+    const auto hole = chart::prepareReliefMesh(tile, frame, sources, intervals);
+    const auto denseHole = chart::prepareReliefMesh(tile, frame, sources, intervals, {}, {}, {}, {}, {}, false);
+    if (hole.indices != denseHole.indices || surfaceAt(hole, {0, 0}) || !surfaceAt(hole, {6 * step, 0})) {
+        throw std::runtime_error("Offshore triangulation bridged an unsampled part of the seabed");
     }
 }
 
@@ -1470,6 +1575,7 @@ int main(int argc, char** argv) {
             testRawReliefDownload(cache / "raw-download");
             testRawGridMemo(cache / "raw-grid-memo");
             testMesh(cache);
+            testOpenOceanMesh(cache);
             testUnavailableRasterCoverage(cache);
             testChartedLandPriority(cache);
             testChartPrecedence();

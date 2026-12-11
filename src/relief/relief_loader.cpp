@@ -149,6 +149,13 @@ int meshIntervals(ReliefTile tile) {
     return 32;
 }
 
+bool offshoreRasterOnly(const ReliefMeshInputs& input) {
+    if (!input.enc.empty() || input.rasters.size() != 1) return false;
+    const auto& raster = input.rasters.front();
+    return raster.kind == ReliefRasterKind::regional && !raster.landOnly &&
+           raster.datum.known() && raster.footprint.empty();
+}
+
 using EncReliefKey = std::tuple<std::string, fs::path, std::optional<std::size_t>, std::string, std::string,
                                std::optional<ReliefTile>>;
 
@@ -1123,6 +1130,8 @@ std::optional<std::string> ReliefMeshInputs::cacheKey(ReliefTile tile, int gridI
     key.imbue(std::locale::classic());
     key << RELIEF_MESH_VERSION << '|' << tile.zoom << ',' << tile.x << ',' << tile.y << '|' << gridIntervals
         << "|frame=" << frame.id << "|model=" << (model ? model->identity() : "none");
+    // Only these inputs can produce a simplified mesh, including in a native fallback frame.
+    if (offshoreRasterOnly(*this)) key << "|offshore-lod-1";
     for (const auto& raster : rasters) {
         if (raster.identity.empty()) return std::nullopt;
         key << '|' << raster.path.string() << ':' << raster.identity << ':' << raster.datum.id << ':'
@@ -2390,7 +2399,7 @@ private:
     }
 
     static ReliefMesh buildMesh(ReliefTile tile, const MeshInput& input, ResourceReservation& work,
-                                std::stop_token stop) {
+                                std::stop_token stop, bool allowOffshoreDecimation) {
         // Every cell's sounding datums, in one table for the tile's observations.
         std::vector<ReliefObservationSource> observationSources;
         const auto limit = tileWithHalo(tile);
@@ -2467,7 +2476,7 @@ private:
         const ReliefFrame frame{input.frame, input.model.get(), observationSources};
         if (datumIssues.empty()) datumMasks.clear();
         auto result = prepareReliefMesh(reliefTileBounds(tile), frame, input.rasters, meshIntervals(tile), stop,
-                                        controls, shorelines, surfaceMasks, datumMasks);
+                                        controls, shorelines, surfaceMasks, datumMasks, allowOffshoreDecimation);
         result.provenance.insert(result.provenance.end(), std::make_move_iterator(datumIssues.begin()),
                                  std::make_move_iterator(datumIssues.end()));
         return result;
@@ -2518,7 +2527,7 @@ private:
         const auto build = [&](const MeshInput& candidate) {
             const auto reserved = work.bytes();
             relief_profile::count(relief_profile::Counter::meshesBuilt);
-            auto result = buildMesh(tile, candidate, work, stop);
+            auto result = buildMesh(tile, candidate, work, stop, offshoreRasterOnly(input));
             work.shrink(reserved);
             return result;
         };

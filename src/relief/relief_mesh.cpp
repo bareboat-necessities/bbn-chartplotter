@@ -3,6 +3,7 @@
 */
 
 #include "relief/relief_mesh.hpp"
+#include "core/coordinates.hpp"
 #include "relief/relief_coast.hpp"
 #include "relief/raster_sidecars.hpp"
 #include "relief/relief_profile.hpp"
@@ -13,6 +14,7 @@
 #include "util/zstd_codec.hpp"
 
 #include <array>
+#include <bit>
 #include <algorithm>
 #include <type_traits>
 #include <fstream>
@@ -678,6 +680,131 @@ std::vector<Normal> normals(const ElevationGrid& grid, std::stop_token stop) {
         }
     }
     return result;
+}
+
+// The original grid and every replacement triangle respect the SW-NE
+// diagonal of a block. On each side, subtract its corner plane. Every
+// interpolated residual in either mesh is bounded by the grid's lowest and
+// highest residual on that side, even where finer triangle edges cross.
+struct OffshoreBlock {
+    int x, y, size;
+
+    bool fits(const ElevationGrid& grid, double tolerance) const {
+        const auto height = [&](int dx, int dy) { return grid.elevation[grid.index(x + dx + 1, y + dy + 1)]; };
+        const double nw = height(0, 0), ne = height(size, 0), sw = height(0, size), se = height(size, size);
+        const double dxNorth = (ne - nw) / size, dyWest = (sw - nw) / size;
+        const double dxSouth = (se - sw) / size, dyEast = (se - ne) / size;
+        double low[2]{}, high[2]{};
+        const auto within = [&](int side, double residual) {
+            low[side] = std::min(low[side], residual);
+            high[side] = std::max(high[side], residual);
+            return high[side] - low[side] <= tolerance;
+        };
+        for (int row = 0; row <= size; ++row) {
+            const double nwBase = nw + row * dyWest, seBase = se + (row - size) * dyEast;
+            for (int col = 0; col <= size; ++col) {
+                const double value = height(col, row);
+                if (col + row <= size && !within(0, value - (nwBase + col * dxNorth))) return false;
+                if (col + row >= size && !within(1, value - (seBase + (col - size) * dxSouth))) return false;
+            }
+        }
+        return true;
+    }
+
+    template<class Visit>
+    void perimeter(Visit visit) const {
+        for (int d = 0; d < size; ++d) visit(x, y + d);
+        for (int d = 0; d < size; ++d) visit(x + d, y + size);
+        for (int d = 0; d < size; ++d) visit(x + size, y + size - d);
+        for (int d = 0; d < size; ++d) visit(x + size - d, y);
+    }
+};
+
+// Mark the corners of all accepted blocks before triangulating. Neighboring
+// leaves then use identical breakpoints along their common edge regardless of
+// their sizes. The entire tile perimeter keeps the dense mesh's original knots.
+template<class AddVertex>
+bool triangulateOffshore(ReliefMesh& mesh, const ElevationGrid& grid, double tolerance,
+                        AddVertex&& addVertex, std::stop_token stop) {
+    const int n = grid.width - 3, stride = n + 1;
+    if (n < 4 || n % 2 != 0) return false;
+    auto index = [stride](int x, int y) { return y * stride + x; };
+    std::vector<std::uint8_t> corner(stride * stride);
+    for (int i = 0; i <= n; ++i) {
+        corner[index(i, 0)] = corner[index(i, n)] = corner[index(0, i)] = corner[index(n, i)] = 1;
+    }
+    std::vector<OffshoreBlock> leaves;
+    const auto partition = [&](auto&& self, OffshoreBlock block) -> void {
+        if (stop.stop_requested()) return;
+        const auto [x, y, size] = block;
+        if (size > 1 && !block.fits(grid, tolerance)) {
+            const int half = size / 2;
+            self(self, {x, y, half});
+            self(self, {x + half, y, half});
+            self(self, {x, y + half, half});
+            self(self, {x + half, y + half, half});
+            return;
+        }
+        leaves.push_back(block);
+        corner[index(x, y)] = corner[index(x + size, y)] = 1;
+        corner[index(x, y + size)] = corner[index(x + size, y + size)] = 1;
+    };
+    // Some zoom levels use a 48- or 96-interval grid. Cover those with
+    // equally sized dyadic roots, preserving their true extent and spacing.
+    const int root = 1 << std::countr_zero(static_cast<unsigned>(n));
+    for (int y = 0; y < n; y += root) {
+        for (int x = 0; x < n; x += root) partition(partition, {x, y, root});
+    }
+    // Keep the regular mesh and its compact regular encoding when little
+    // would be removed, as on rugged seabed at overview zooms.
+    const auto triangleLimit = static_cast<std::size_t>(n * n * 2) * 9 / 10;
+    if (stop.stop_requested() || 2 * leaves.size() > triangleLimit) return false;
+    std::size_t triangles = 0;
+    for (const auto& block : leaves) {
+        if (block.size == 1) {
+            triangles += 2;
+            continue;
+        }
+        unsigned edgeKnots = 0;
+        block.perimeter([&](int x, int y) { edgeKnots += corner[index(x, y)] == 1; });
+        triangles += edgeKnots == 4 ? 2 : edgeKnots;
+        if (edgeKnots > 4) corner[index(block.x + block.size / 2, block.y + block.size / 2)] = 2;
+    }
+    if (triangles > triangleLimit || stop.stop_requested()) return false;
+
+    const auto vertexCount = std::ranges::count_if(corner, [](auto mark) { return mark != 0; });
+    mesh.vertices.reserve(vertexCount);
+    mesh.physical.reserve(vertexCount);
+    mesh.indices.reserve(triangles * 3);
+    std::vector<std::uint32_t> remap(corner.size());
+    for (int y = 0; y <= n; ++y) {
+        if (stop.stop_requested()) return false;
+        for (int x = 0; x <= n; ++x) {
+            if (corner[index(x, y)]) remap[index(x, y)] = addVertex(x + 1, y + 1);
+        }
+    }
+    const auto vertex = [&](int x, int y) { return remap[index(x, y)]; };
+    for (const auto& block : leaves) {
+        if (stop.stop_requested()) return false;
+        const auto [x, y, size] = block;
+        const int middle = index(x + size / 2, y + size / 2);
+        if (size == 1 || corner[middle] != 2) {
+            const auto nw = vertex(x, y), sw = vertex(x, y + size);
+            const auto ne = vertex(x + size, y), se = vertex(x + size, y + size);
+            mesh.indices.insert(mesh.indices.end(), {nw, sw, ne, ne, sw, se});
+        } else {
+            const auto center = remap[middle];
+            auto previous = vertex(x, y);
+            block.perimeter([&](int i, int j) {
+                if (corner[index(i, j)] != 1 || (i == x && j == y)) return;
+                const auto next = vertex(i, j);
+                mesh.indices.insert(mesh.indices.end(), {center, previous, next});
+                previous = next;
+            });
+            mesh.indices.insert(mesh.indices.end(), {center, previous, vertex(x, y)});
+        }
+    }
+    return true;
 }
 
 Face meshFace(const ElevationGrid& grid, Face face) {
@@ -1389,7 +1516,7 @@ ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<co
                              int gridIntervals, std::stop_token stop, std::span<const ReliefControl> controls,
                              std::span<const ReliefContourSegment> shorelines,
                              std::span<const ReliefSurfaceMask> surfaceMasks,
-                             std::span<const ReliefSurfaceMask> datumMasks) {
+                             std::span<const ReliefSurfaceMask> datumMasks, bool allowOffshoreDecimation) {
     const double width = tile.east - tile.west;
     const double height = tile.north - tile.south;
     if (!tile.valid() || width <= 0 || width > worldWidth || std::abs(width - height) > width * 1e-9 ||
@@ -1414,35 +1541,65 @@ ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<co
     ReliefMesh mesh{tile, tile.center(), {}, {}};
     mesh.frame = frame.datum.id;
     mesh.model = frame.model ? frame.model->identity() : "none";
+    mesh.minimumElevation = std::numeric_limits<float>::infinity();
+    mesh.maximumElevation = -std::numeric_limits<float>::infinity();
+    const auto addVertex = [&](int x, int y) {
+        const auto index = grid.index(x, y);
+        auto [nx, ny, nz] = normal[index];
+        if (const auto length = std::hypot(nx, ny, nz); length > 0.0) {
+            nx /= length;
+            ny /= length;
+            nz /= length;
+        } else {
+            nz = 1.0;
+        }
+        const auto elevation = grid.elevation[index];
+        const bool valid = std::isfinite(elevation);
+        if (valid) {
+            mesh.minimumElevation = std::min(mesh.minimumElevation, elevation);
+            mesh.maximumElevation = std::max(mesh.maximumElevation, elevation);
+        }
+        const auto result = static_cast<std::uint32_t>(mesh.vertices.size());
+        mesh.vertices.push_back({static_cast<float>((x - 1) * grid.step - width * 0.5),
+            static_cast<float>(height * 0.5 - (y - 1) * grid.step), valid ? elevation : 0,
+            static_cast<float>(nx), static_cast<float>(ny), static_cast<float>(nz),
+            grid.material[index], grid.classification[index]});
+        mesh.physical.push_back(grid.physical[index]);
+        return result;
+    };
+
+    // A single native regional raster supplies all three fields identically
+    // (drawn, classified and physical). Require continuous deep water even in
+    // the halo. Never simplify chart constraints, a fill across nodata, or a
+    // change of datum, material or source.
+    if (allowOffshoreDecimation && controls.empty() && shorelines.empty() && surfaceMasks.empty() &&
+        datumMasks.empty() && rasters.size() == 1 && rasters[0].kind == ReliefRasterKind::regional &&
+        !rasters[0].landOnly && rasters[0].footprint.empty() && frame.datum.known() && rasters[0].datum == frame.datum &&
+        std::ranges::all_of(grid.elevation, [](float z) { return std::isfinite(z) && z < -200.0F; })) {
+        const double latitude = mercatorLatitude(std::max(std::abs(tile.south), std::abs(tile.north))) * degree;
+        // One quarter pixel at the nominal 384-pixel tile size, after seabed
+        // exaggeration and local Mercator stretch, with an absolute 25 cm cap.
+        const double tolerance = std::min(0.25, width * std::cos(latitude) /
+                                                (4 * 384 * ReliefProjection::depthExaggeration));
+        if (triangulateOffshore(mesh, grid, tolerance, addVertex, stop)) {
+            // Keep conservative culling bounds even for extrema between kept knots.
+            for (int y = 1; y <= gridIntervals + 1; ++y) {
+                const auto begin = grid.elevation.begin() + grid.index(1, y);
+                const auto [lo, hi] = std::minmax_element(begin, begin + gridIntervals + 1);
+                mesh.minimumElevation = std::min(mesh.minimumElevation, *lo);
+                mesh.maximumElevation = std::max(mesh.maximumElevation, *hi);
+            }
+            mesh.provenance = std::move(provenance);
+            return mesh;
+        }
+        if (stop.stop_requested()) return {};
+    }
     mesh.vertices.reserve(static_cast<std::size_t>(gridIntervals + 1) * (gridIntervals + 1));
     mesh.physical.reserve(mesh.vertices.capacity());
     mesh.indices.reserve(static_cast<std::size_t>(gridIntervals) * gridIntervals * 6);
-    mesh.minimumElevation = std::numeric_limits<float>::infinity();
-    mesh.maximumElevation = -std::numeric_limits<float>::infinity();
     for (int y = 1; y <= gridIntervals + 1; ++y) {
         if (stop.stop_requested()) return {};
-        for (int x = 1; x <= gridIntervals + 1; ++x) {
-            const auto index = grid.index(x, y);
-            auto [nx, ny, nz] = normal[index];
-            if (const auto length = std::hypot(nx, ny, nz); length > 0.0) {
-                nx /= length;
-                ny /= length;
-                nz /= length;
-            } else {
-                nz = 1.0;
-            }
-            const auto elevation = grid.elevation[index];
-            const bool valid = std::isfinite(elevation);
-            if (valid) {
-                mesh.minimumElevation = std::min(mesh.minimumElevation, elevation);
-                mesh.maximumElevation = std::max(mesh.maximumElevation, elevation);
-            }
-            mesh.vertices.push_back({static_cast<float>((x - 1) * grid.step - width * 0.5),
-                static_cast<float>(height * 0.5 - (y - 1) * grid.step), valid ? elevation : 0,
-                static_cast<float>(nx), static_cast<float>(ny), static_cast<float>(nz),
-                grid.material[index], grid.classification[index]});
-            mesh.physical.push_back(grid.physical[index]);
-        }
+        for (int x = 1; x <= gridIntervals + 1; ++x) addVertex(x, y);
     }
     timer.emplace(Stage::meshDatum);
     const auto observationRecords = provenance.size();
