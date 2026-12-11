@@ -1318,6 +1318,111 @@ void testOfflineCoarseReliefFromChildren(const std::filesystem::path& cache) {
     }
 }
 
+void testOfflineOffshoreMosaic(const std::filesystem::path& cache, bool benchmark = false) {
+    constexpr chart::ReliefTile parent{6, 23, 26};
+    const auto bounds = chart::reliefTileBounds(parent);
+    const auto origin = bounds.center();
+    const auto datum = chart::VerticalDatum::egm2008();
+    const auto seabed = [origin](double x, double y) {
+        return -4020.0F + static_cast<float>((x - origin.x) / 200000 + (y - origin.y) / 300000);
+    };
+    std::vector<chart::ReliefRaster> sources;
+    for (int y = 0; y < 2; ++y) {
+        for (int x = 0; x < 2; ++x) {
+            const chart::ReliefTile child{parent.zoom + 1, parent.x * 2 + x, parent.y * 2 + y};
+            const auto path = reliefPath(cache, child);
+            std::filesystem::create_directories(path.parent_path());
+            writeElevationFixture(path, chart::reliefTileBounds(child), seabed);
+            const std::unique_ptr<GDALDataset, decltype(&GDALClose)> grid(
+                static_cast<GDALDataset*>(GDALOpen(path.c_str(), GA_Update)), &GDALClose);
+            if (!grid || grid->SetMetadataItem("summary", "ETOPO 2022 test mosaic") != CE_None ||
+                grid->SetMetadataItem("description", "Topography; EGM2008 height") != CE_None) {
+                throw std::runtime_error("Could not describe a regional coverage fixture");
+            }
+            sources.push_back(raster(path, chart::ReliefRasterKind::regional, false, datum));
+        }
+    }
+
+    if (benchmark) {
+        constexpr int intervals = 128;
+        constexpr std::size_t trials = 9;
+        std::array<std::array<double, trials>, 2> timings{};
+        for (std::size_t trial = 0; trial < trials; ++trial) {
+            for (std::size_t variant = 0; variant < 2; ++variant) {
+                const std::size_t adaptive = (trial + variant) % 2;
+                const auto start = std::chrono::steady_clock::now();
+                const auto mesh = chart::prepareReliefMesh(bounds, {datum}, sources, intervals,
+                                                           {}, {}, {}, {}, {}, adaptive != 0);
+                timings[adaptive][trial] = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - start).count();
+                if (trial != 0) continue;
+                const auto file = cache / (adaptive ? "adaptive.mesh" : "dense.mesh");
+                chart::writeReliefMesh(file, mesh);
+                const auto geometryBytes = mesh.vertices.size() * sizeof(chart::ReliefVertex) +
+                                           mesh.indices.size() * sizeof(std::uint32_t);
+                std::cout << (adaptive ? "adaptive" : "dense") << " mosaic | " << mesh.indices.size() / 3
+                          << " triangles | " << geometryBytes << " geometry bytes | "
+                          << std::filesystem::file_size(file) << " cache bytes\n";
+            }
+        }
+        for (auto& batch : timings) std::ranges::sort(batch);
+        std::cout << "mosaic preparation median | dense " << timings[0][trials / 2]
+                  << " ms | adaptive " << timings[1][trials / 2] << " ms\n";
+        return;
+    }
+
+    constexpr int intervals = 32;
+    const auto dense = chart::prepareReliefMesh(bounds, {datum}, sources, intervals, {}, {}, {}, {}, {}, false);
+    const auto readOverview = [&] {
+        chart::WorkerPool pool(1);
+        chart::ReliefLoader loader(pool, cache, true, false, 0, {});
+        loader.requestViewport({origin, 1000, 0, 70}, {320, 200}, chart::Activity::idle, true);
+        loader.wait();
+        const auto update = loader.take();
+        if (!update || !update->ready) throw std::runtime_error("The offshore overview did not finish loading");
+        const auto mesh = std::ranges::find_if(update->meshes, [parent](const auto& entry) { return entry.first == parent; });
+        if (mesh == update->meshes.end()) throw std::runtime_error("Offline child grids did not supply their parent tile");
+        return mesh->second;
+    };
+    auto adaptive = readOverview();
+    if (adaptive->offshoreGrid.width != intervals + 3 || adaptive->indices.size() >= dense.indices.size() / 2 ||
+        adaptive->frame != dense.frame || adaptive->provenance.size() != sources.size() ||
+        dense.indices.size() != intervals * intervals * 6) {
+        throw std::runtime_error("A smooth, compatible regional raster mosaic did not simplify on the offline loader");
+    }
+    const auto half = static_cast<float>((bounds.east - bounds.west) / 2);
+    for (const auto& sample : dense.vertices) {
+        const chart::Point local{sample.x, sample.y};
+        const auto physical = adaptive->offshoreGrid.elevationAt(local, bounds);
+        if (!std::isfinite(physical) || std::abs(physical - sample.elevation) > 0.002) {
+            throw std::runtime_error("Adaptive offshore mosaic changed an original physical elevation");
+        }
+        const auto drawn = surfaceAt(*adaptive, {origin.x + sample.x, origin.y + sample.y});
+        if (!drawn || std::abs(*drawn - sample.elevation) > 0.25) {
+            throw std::runtime_error("Adaptive offshore mosaic lost coverage or changed seabed relief");
+        }
+        if (std::abs(sample.x) != half && std::abs(sample.y) != half) continue;
+        const auto edge = vertexAt(*adaptive, {origin.x + sample.x, origin.y + sample.y});
+        if (!edge || std::abs(adaptive->vertices[*edge].elevation - sample.elevation) > 0.002F) {
+            throw std::runtime_error("Adaptive offshore mosaic omitted or moved a shared boundary knot");
+        }
+    }
+    chart::relief_profile::reset();
+    const auto reopened = readOverview();
+    const auto profile = chart::relief_profile::snapshot();
+    using chart::relief_profile::Counter;
+    if (reopened->offshoreGrid.elevations != adaptive->offshoreGrid.elevations ||
+        profile.counters[static_cast<std::size_t>(Counter::meshCacheHits)] == 0 ||
+        profile.counters[static_cast<std::size_t>(Counter::meshesBuilt)] != 0) {
+        throw std::runtime_error("The offline loader rebuilt a prepared regional mosaic");
+    }
+
+    sources.front().datum = chart::VerticalDatum::navd88();
+    if (chart::prepareReliefMesh(bounds, {datum}, sources, intervals).offshoreGrid.width != 0) {
+        throw std::runtime_error("The adaptive regional mosaic accepted a different source datum");
+    }
+}
+
 void testOffscreenReliefReclaim(const std::filesystem::path& cache) {
     constexpr chart::ReliefTile west{fixtureZoom, 309, 378}, east{fixtureZoom, 310, 378};
     for (const auto id : {west, east}) writeReliefTile(cache, id);
@@ -1766,6 +1871,7 @@ int main(int argc, char** argv) {
         } else if (benchmark) {
             benchmarkRelief(cache);
             testStitchedSeams(cache, true);
+            testOfflineOffshoreMosaic(cache / "offshore-mosaic", true);
         } else {
             testRawReliefDownload(cache / "raw-download");
             testRawGridMemo(cache / "raw-grid-memo");
@@ -1787,6 +1893,7 @@ int main(int argc, char** argv) {
             testTileSelection();
             testHiddenReliefYields(cache / "hidden");
             testOfflineCoarseReliefFromChildren(cache / "coarse-offline");
+            testOfflineOffshoreMosaic(cache / "offshore-mosaic");
             testOffscreenReliefReclaim(cache / "offscreen-reclaim");
             testParallelPreparation(cache);
             testStitchedSeams(cache);

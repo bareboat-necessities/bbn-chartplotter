@@ -116,6 +116,10 @@ struct ReliefRaster {
     bool operator==(const ReliefRaster&) const = default;
 };
 
+// Raster inputs that can share the error-bounded offshore mesh path if their
+// fused surface is completely submerged, covered and free of ENC constraints.
+[[nodiscard]] bool offshoreRasterInputs(std::span<const ReliefRaster> rasters, const VerticalDatum& datum);
+
 enum class ReliefControlKind { depth, depthLimit, landElevation };
 
 // Positions are global Web Mercator coordinates. Elevations are signed

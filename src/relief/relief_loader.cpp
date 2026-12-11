@@ -151,10 +151,8 @@ int meshIntervals(ReliefTile tile) {
 }
 
 bool offshoreRasterOnly(const ReliefMeshInputs& input) {
-    if (!input.enc.empty() || input.rasters.size() != 1) return false;
-    const auto& raster = input.rasters.front();
-    return raster.kind == ReliefRasterKind::regional && !raster.landOnly &&
-           raster.datum.known() && raster.footprint.empty();
+    return input.enc.empty() && !input.rasters.empty() &&
+           offshoreRasterInputs(input.rasters, input.rasters.front().datum);
 }
 
 using EncReliefKey = std::tuple<std::string, fs::path, std::optional<std::size_t>, std::string, std::string,
@@ -1153,7 +1151,9 @@ std::optional<std::string> ReliefMeshInputs::cacheKey(ReliefTile tile, int gridI
     key << RELIEF_MESH_VERSION << '|' << tile.zoom << ',' << tile.x << ',' << tile.y << '|' << gridIntervals
         << "|frame=" << frame.id << "|model=" << (model ? model->identity() : "none");
     // Only these inputs can produce a simplified mesh, including in a native fallback frame.
-    if (offshoreRasterOnly(*this)) key << "|offshore-lod-3";
+    if (offshoreRasterOnly(*this)) {
+        key << (rasters.size() == 1 ? "|offshore-lod-3" : "|offshore-mosaic-lod-1");
+    }
     for (const auto& raster : rasters) {
         if (raster.identity.empty()) return std::nullopt;
         key << '|' << raster.path.string() << ':' << raster.identity << ':' << raster.datum.id << ':'
