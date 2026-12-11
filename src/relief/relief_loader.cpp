@@ -1326,7 +1326,7 @@ public:
         auto visible = selection.visible;
         std::ranges::sort(visible);
         const bool changed = visible_ != visible;
-        const bool previewChanged = updateLevelPreview(visible, cells, generation, shownChanged, pressured);
+        const bool previewChanged = updateLevelPreview(visible, cells, generation, shownChanged);
         if (ids != ids_ || changed) {
             std::map<ReliefTile, std::shared_ptr<Tile>> next;
             std::vector<std::shared_ptr<Tile>> ordered;
@@ -1825,10 +1825,10 @@ private:
     }
 
     bool updateLevelPreview(std::span<const ReliefTile> visible, std::span<const EncReliefCell> cells,
-                            std::optional<std::uint64_t> generation, bool shownChanged, bool pressured) {
+                            std::optional<std::uint64_t> generation, bool shownChanged) {
         if (viewportOnly_ || cacheOnly_) return false;
         const bool holding = levelPreview_;
-        if (!shown_ || shownChanged || pressured || visible.empty()) {
+        if (!shown_ || shownChanged || visible.empty()) {
             clearLevelPreview();
             return holding;
         }
@@ -2176,8 +2176,8 @@ private:
         const bool notify = !update_;
         reportViewportRelief(next);
         updateUsesLevelPreview_ = false;
-        if (next.resourceLimited) clearLevelPreview();
-        if (levelPreview_ && !next.ready) {
+        // Resource-denied preparation may be settled without a replacement surface.
+        if (levelPreview_ && (!next.ready || next.resourceLimited)) {
             const bool replacementCoversPreview = std::ranges::all_of(next.visible, [&](ReliefTile tile) {
                 const auto replacement = std::ranges::find(next.meshes, tile, [](const auto& entry) {
                     return entry.first;
