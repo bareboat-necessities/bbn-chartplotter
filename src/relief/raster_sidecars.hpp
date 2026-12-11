@@ -1,0 +1,60 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#pragma once
+
+#include "util/xxhash64.hpp"
+
+#include <array>
+#include <filesystem>
+#include <string>
+#include <string_view>
+#include <sys/stat.h>
+
+namespace chart::relief_detail {
+
+// These local NetCDF and GeoTIFF inputs may have GDAL metadata, masks,
+// overviews, or georeferencing alongside the main file. Stat the recognized
+// companions even on a cache hit so adding or removing one changes identity.
+inline std::string rasterSidecarIdentity(const std::filesystem::path& path, bool netcdf) {
+    Xxh64 fingerprint;
+    bool found = false;
+    const auto include = [&](const auto& sidecar) {
+        struct stat info{};
+        if (::stat(sidecar.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) return;
+        found = true;
+        const auto& name = sidecar.native();
+        fingerprint.add(name.data(), name.size() + 1);
+        const std::array fields{
+            static_cast<std::uint64_t>(info.st_dev), static_cast<std::uint64_t>(info.st_ino),
+            static_cast<std::uint64_t>(info.st_size), static_cast<std::uint64_t>(info.st_mtim.tv_sec),
+            static_cast<std::uint64_t>(info.st_mtim.tv_nsec), static_cast<std::uint64_t>(info.st_ctim.tv_sec),
+            static_cast<std::uint64_t>(info.st_ctim.tv_nsec)
+        };
+        fingerprint.add(fields.data(), sizeof(fields));
+    };
+    for (std::string_view suffix : {".aux.xml", ".aux", ".ovr", ".OVR", ".ovr.aux.xml", ".msk", ".msk.ovr", ".msk.aux.xml"}) {
+        auto sidecar = path;
+        sidecar += suffix;
+        include(sidecar);
+    }
+    if (!netcdf) {
+        for (std::string_view extension : {".tfw", ".TFW", ".tifw", ".TIFW", ".wld", ".WLD",
+                                           ".tab", ".TAB", ".xml", ".XML", ".aux", ".AUX",
+                                           ".rpb", ".RPB"}) {
+            auto sidecar = path;
+            sidecar.replace_extension(extension);
+            include(sidecar);
+        }
+        for (std::string_view suffix : {"_rpc.txt", "_RPC.TXT"}) {
+            auto sidecar = path;
+            sidecar.replace_extension();
+            sidecar += suffix;
+            include(sidecar);
+        }
+    }
+    return found ? "-sidecars-" + std::to_string(fingerprint.value()) : std::string{};
+}
+
+} // namespace chart::relief_detail

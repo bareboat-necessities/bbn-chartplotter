@@ -225,7 +225,7 @@ void testRawGridMemo(const std::filesystem::path& cache) {
     writeReliefTile(cache, tile, true);
     auto raw = reliefPath(cache, tile);
     raw.replace_extension(".nc");
-    const auto memo = cache / "relief-mesh-v7" / "raw-grid-v1-etopo-10-309-378.nc.memo";
+    const auto memo = cache / "relief-mesh-v7" / "raw-grid-v2-etopo-10-309-378.nc.memo";
     const auto memoText = [&] {
         std::ifstream input(memo);
         return std::string(std::istreambuf_iterator<char>(input), {});
@@ -248,6 +248,21 @@ void testRawGridMemo(const std::filesystem::path& cache) {
         throw std::runtime_error("An unreadable raster memo did not fall back to validation and reuse the mesh");
     }
 
+    const auto conversion = [&] {
+        for (const auto& entry : std::filesystem::directory_iterator(raw.parent_path())) {
+            if (entry.path().extension() == ".tif") return entry.path();
+        }
+        throw std::runtime_error("The NetCDF relief tile did not produce a converted TIFF");
+    };
+    const auto converted = conversion();
+    auto netcdfPam = raw;
+    netcdfPam += ".aux.xml";
+    std::ofstream(netcdfPam) << "<PAMDataset><Metadata><MDI key='fixture'>sidecar</MDI></Metadata></PAMDataset>";
+    if (prepare().ready != 1 || conversion() == converted) {
+        throw std::runtime_error("Changing GDAL sidecar identity reused the old NetCDF conversion");
+    }
+    std::filesystem::remove(netcdfPam);
+
     auto replacement = raw;
     replacement += ".new";
     std::filesystem::copy_file(raw, replacement);
@@ -261,6 +276,30 @@ void testRawGridMemo(const std::filesystem::path& cache) {
     if (stale.ready != 0 || stale.total != 1) {
         throw std::runtime_error("A memo allowed a replaced corrupt raster with the same size and mtime");
     }
+
+    const auto auxiliaryCache = cache / "auxiliary";
+    const auto tiff = reliefPath(auxiliaryCache, tile);
+    writeReliefTile(auxiliaryCache, tile, false, 0, {}, false);
+    auto pam = tiff;
+    pam += ".aux.xml";
+    const auto prepareAuxiliary = [&] { return chart::prepareCachedRelief(pool, auxiliaryCache, {}, {}, {}); };
+    const auto writePam = [&](double scale) {
+        std::ofstream(pam, std::ios::trunc)
+            << "<PAMDataset><Metadata><MDI key='source'>ETOPO 2022</MDI>"
+               "<MDI key='vertical'>EGM2008 height</MDI></Metadata><PAMRasterBand band='1'><Scale>"
+            << scale << "</Scale></PAMRasterBand></PAMDataset>";
+    };
+    if (prepareAuxiliary().ready != 0) throw std::runtime_error("Untagged ETOPO tile had a usable datum");
+    writePam(1);
+    if (prepareAuxiliary().ready != 1) throw std::runtime_error("The added GDAL sidecar did not supply the datum");
+    writePam(2);
+    chart::relief_profile::reset();
+    if (prepareAuxiliary().ready != 1 ||
+        chart::relief_profile::snapshot().counters[static_cast<std::size_t>(Counter::meshCacheHits)] != 0) {
+        throw std::runtime_error("Changing the GDAL sidecar reused the old relief mesh");
+    }
+    std::filesystem::remove(pam);
+    if (prepareAuxiliary().ready != 0) throw std::runtime_error("Removing the GDAL sidecar kept its datum");
 }
 
 void testMesh(const std::filesystem::path& cache) {

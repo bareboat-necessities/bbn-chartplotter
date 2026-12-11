@@ -10,6 +10,7 @@
 #include "downloader/downloads.hpp"
 #include "relief/enc_relief.hpp"
 #include "relief/netcdf_extent.hpp"
+#include "relief/raster_sidecars.hpp"
 #include "relief/relief_profile.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "scheduler/resource_manager.hpp"
@@ -552,6 +553,7 @@ std::string fileIdentity(const struct stat& info) {
 
 struct RawGrid {
     struct stat info{};
+    std::string sidecars;
     GridDatum datum{};
 };
 
@@ -569,27 +571,33 @@ public:
         struct stat info {};
         if (stop.stop_requested() || ::lstat(path.c_str(), &info) != 0 ||
             !S_ISREG(info.st_mode) || info.st_size < 4) return {};
+        const auto sidecars = relief_detail::rasterSidecarIdentity(path, netcdf);
         const auto found = std::ranges::find(entries_, path, &Entry::path);
-        if (found != entries_.end() && sameFile(found->info, info)) return inspectResult(info, found->datum);
-        const auto stored = useMemos_ && !memo.empty() ? memoDatum(memo, info) : std::nullopt;
+        if (found != entries_.end() && sameFile(found->info, info) && found->sidecars == sidecars) {
+            return inspectResult(info, sidecars, found->datum);
+        }
+        const auto stored = useMemos_ && !memo.empty() ? memoDatum(memo, info, sidecars) : std::nullopt;
         const auto datum = stored ? stored : readableRawGrid(path, source, netcdf, info.st_size, stop);
         struct stat after {};
-        if (stop.stop_requested() || ::lstat(path.c_str(), &after) != 0 || !sameFile(info, after)) return {};
-        remember(path, info, datum);
-        if (datum) {
+        if (stop.stop_requested() || ::lstat(path.c_str(), &after) != 0 || !sameFile(info, after) ||
+            sidecars != relief_detail::rasterSidecarIdentity(path, netcdf)) return {};
+        remember(path, info, sidecars, datum);
+        const auto result = inspectResult(info, sidecars, datum);
+        if (result) {
             if (stored) markCacheEntryUsed(memo);
-            else storeMemo(memo, {info, *datum});
+            else storeMemo(memo, *result);
         }
-        return inspectResult(info, datum);
+        return result;
     }
 
-    std::optional<RawGrid> renamed(const fs::path& path, const RawGrid& grid, const fs::path& memo) {
+    std::optional<RawGrid> renamed(const fs::path& path, const RawGrid& grid, bool netcdf, const fs::path& memo) {
         struct stat info {};
         // A rename can change ctime; check the published inode, size and mtime
         // before carrying the verification result to its new cache path.
         if (::lstat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode) || !sameData(info, grid.info)) return {};
-        const RawGrid published{info, grid.datum};
-        remember(path, info, grid.datum);
+        if (grid.sidecars != relief_detail::rasterSidecarIdentity(path, netcdf)) return {};
+        const RawGrid published{info, grid.sidecars, grid.datum};
+        remember(path, info, grid.sidecars, grid.datum);
         storeMemo(memo, published);
         return published;
     }
@@ -598,19 +606,22 @@ private:
     struct Entry {
         fs::path path;
         struct stat info;
+        std::string sidecars;
         std::optional<GridDatum> datum;
     };
 
-    void remember(const fs::path& path, const struct stat& info, std::optional<GridDatum> datum) {
+    void remember(const fs::path& path, const struct stat& info, const std::string& sidecars,
+                  std::optional<GridDatum> datum) {
         const auto found = std::ranges::find(entries_, path, &Entry::path);
         if (found != entries_.end()) entries_.erase(found);
         if (entries_.size() == 64) entries_.pop_front();
-        entries_.push_back({path, info, datum});
+        entries_.push_back({path, info, sidecars, datum});
     }
 
-    static std::optional<RawGrid> inspectResult(const struct stat& info, std::optional<GridDatum> datum) {
+    static std::optional<RawGrid> inspectResult(const struct stat& info, const std::string& sidecars,
+                                                std::optional<GridDatum> datum) {
         if (!datum) return {};
-        return RawGrid{info, *datum};
+        return RawGrid{info, sidecars, *datum};
     }
 
     static bool sameData(const struct stat& a, const struct stat& b) {
@@ -622,15 +633,16 @@ private:
         return sameData(a, b) && a.st_ctim.tv_sec == b.st_ctim.tv_sec && a.st_ctim.tv_nsec == b.st_ctim.tv_nsec;
     }
 
-    static std::string memoStamp(const struct stat& info) {
-        return std::to_string(info.st_dev) + ':' + std::to_string(info.st_ino) + ':' + fileIdentity(info) + '\n';
+    static std::string memoStamp(const struct stat& info, const std::string& sidecars) {
+        return std::to_string(info.st_dev) + ':' + std::to_string(info.st_ino) + ':' + fileIdentity(info) + sidecars + '\n';
     }
 
-    static std::optional<GridDatum> memoDatum(const fs::path& memo, const struct stat& info) {
+    static std::optional<GridDatum> memoDatum(const fs::path& memo, const struct stat& info,
+                                              const std::string& sidecars) {
         try {
             const auto bytes = readWholeFile(memo, 256);
             const std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-            const auto stamp = memoStamp(info);
+            const auto stamp = memoStamp(info, sidecars);
             if (text.starts_with(stamp)) {
                 const auto datum = text.substr(stamp.size());
                 if (datum == "EGM2008") return GridDatum::egm2008;
@@ -644,7 +656,7 @@ private:
 
     void storeMemo(const fs::path& memo, const RawGrid& grid) const {
         if (!useMemos_ || memo.empty()) return;
-        const auto body = memoStamp(grid.info) + (grid.datum == GridDatum::egm2008 ? "EGM2008" : "unknown");
+        const auto body = memoStamp(grid.info, grid.sidecars) + (grid.datum == GridDatum::egm2008 ? "EGM2008" : "unknown");
         try {
             publishFile(memo, {std::span(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())});
         } catch (const std::runtime_error&) {
@@ -657,7 +669,7 @@ private:
 };
 
 fs::path rawGridMemo(const fs::path& cache, Source source, ReliefTile tile, bool netcdf) {
-    return cache / meshCacheDirectory / ("raw-grid-v1-" + std::string(sourceName(source)) + '-' +
+    return cache / meshCacheDirectory / ("raw-grid-v2-" + std::string(sourceName(source)) + '-' +
         std::to_string(tile.zoom) + '-' + std::to_string(tile.x) + '-' + std::to_string(tile.y) +
         (netcdf ? ".nc.memo" : ".tif.memo"));
 }
@@ -858,7 +870,7 @@ RawRaster fetchRaw(const fs::path& cache, Source source, ReliefTile tile, const 
         throw std::runtime_error("Relief server returned an incomplete or unreadable elevation raster");
     }
     fs::rename(pending, output);
-    if (const auto published = checks.renamed(output, *verified, rawGridMemo(cache, source, tile, etopo))) {
+    if (const auto published = checks.renamed(output, *verified, etopo, rawGridMemo(cache, source, tile, etopo))) {
         return {output, *published};
     }
     if (auto replaced = cachedRaw(cache, source, tile, checks, stop)) return replaced;
@@ -2003,7 +2015,7 @@ private:
                     failed = available;
                 }
                 if (raster && !token.stop_requested()) {
-                    identity = fileIdentity(raster.grid.info);
+                    identity = fileIdentity(raster.grid.info) + raster.grid.sidecars;
                     if (source == Source::etopo) {
                         datum = raster.grid.datum == GridDatum::egm2008 ? VerticalDatum::egm2008() :
                             VerticalDatum::unknown("ETOPO without EGM2008 metadata");

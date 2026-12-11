@@ -4,6 +4,7 @@
 
 #include "relief/relief_mesh.hpp"
 #include "relief/relief_coast.hpp"
+#include "relief/raster_sidecars.hpp"
 #include "relief/relief_profile.hpp"
 #include "terrain/elevation_raster.hpp"
 #include "util/cache_file.hpp"
@@ -208,7 +209,7 @@ std::string fileIdentity(const fs::path& path) {
     // download always has a new identity.
     return std::to_string(status.st_size) + "-" + std::to_string(status.st_mtim.tv_sec) + "." +
            std::to_string(status.st_mtim.tv_nsec) + "-" + std::to_string(status.st_ctim.tv_sec) + "." +
-           std::to_string(status.st_ctim.tv_nsec);
+           std::to_string(status.st_ctim.tv_nsec) + relief_detail::rasterSidecarIdentity(path, true);
 }
 
 // A converted grid. When the download's directory cannot be written, the
@@ -235,7 +236,8 @@ private:
 // The elevation sampler reads GeoTIFF or HGT. ERDDAP serves signed NOAA
 // elevation samples in NetCDF, so copy the numeric band and georeference it.
 // The copy is kept beside the download, named by the download's size,
-// modification and change times, and reused until the download is replaced.
+// modification and change times and any sidecar identity. Reuse the copy
+// until the download or its companions change.
 ConvertedGrid netCdfAsGeoTiff(const fs::path& source, double targetLongitude, std::stop_token stop) {
     registerGdalDrivers();
     const auto identity = fileIdentity(source);
