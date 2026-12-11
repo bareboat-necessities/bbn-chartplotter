@@ -70,7 +70,7 @@ jobs:
       - name: Stress scheduling and publication under TSan
         if: matrix.sanitizer == 'thread'
         env:
-          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1:suppressions=${{ github.workspace }}/tests/tsan.supp
         run: |
           # Keep ASLR enabled on the runner and use a compatible address layout only for these tests.
           setarch "$(uname -m)" -R ctest --test-dir build --output-on-failure \

@@ -1583,7 +1583,7 @@ void testUnavailableWater(const std::filesystem::path& cache) {
     const auto county = encodePolygon(box(-220, -220, 220, 220));
     const auto coveredByFinerChart = encodePolygon(box(-10, -70, 30, -30));
     auto unsupported = box(1, -190, 3, 190);
-    const auto validHole = box(1.4, 38, 2.6, 63);
+    auto validHole = box(1.4, 38, 2.6, 63);
     if (unsupported.addRing(validHole.getExteriorRing()) != OGRERR_NONE || !unsupported.IsValid()) {
         throw std::runtime_error("Cannot create exact unresolved datum fixture");
     }
