@@ -1418,6 +1418,73 @@ void testPanKeepsStitchedRelief(const std::filesystem::path& cache) {
             "The panned terrain did not settle after shared-edge stitching");
 }
 
+void testLevelChangeKeepsRelief(const std::filesystem::path& cache) {
+    constexpr chart::View initial{{-8236257.08, 4944362.05}, 16.61608686, 30, 70};
+    constexpr chart::Point viewport{1280, 800};
+    const std::array changes{
+        chart::View{initial.center, initial.metersPerPixel, 45, initial.tilt},
+        chart::View{initial.center, initial.metersPerPixel, initial.rotation, 80},
+        chart::View{initial.center, initial.metersPerPixel * 2, initial.rotation, initial.tilt},
+    };
+    const auto selection = chart::selectReliefTiles(initial, viewport, 0);
+    require(!selection.visible.empty(), "Could not select the initial relief tiles");
+    const auto oldZoom = selection.visible.front().zoom;
+    writeReliefTile(cache, selection.visible.front(), false, 400);
+    for (const auto& view : changes) {
+        const auto replacement = chart::selectReliefTiles(view, viewport, 0);
+        require(!replacement.visible.empty() && replacement.visible.front().zoom != oldZoom,
+                "The camera change did not switch terrain levels");
+        writeReliefTile(cache, replacement.visible.front(), false, 400);
+
+        chart::WorkerPool pool(1);
+        chart::ReliefLoader loader(pool, cache, true, false, 0);
+        loader.requestViewport(initial, viewport, chart::Activity::idle, true);
+        loader.wait();
+        const auto first = loader.take();
+        require(first && first->ready && !first->meshes.empty(), "Could not prepare initial relief");
+
+        const auto requestPaused = [&](chart::View target) {
+            std::promise<void> release;
+            auto entered = std::make_shared<std::promise<void>>();
+            const auto started = entered->get_future();
+            auto worker = pool.submit(chart::Priority::shownRelief, [gate = release.get_future().share(), entered] {
+                entered->set_value();
+                gate.wait();
+            });
+            require(started.wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+                    "Could not pause replacement terrain preparation");
+            const bool changed = loader.requestViewport(target, viewport, chart::Activity::idle, true);
+            auto pending = loader.take();
+            release.set_value();
+            worker.get();
+            require(changed && pending && !pending->ready && !pending->meshes.empty(),
+                    "Could not retain visible terrain with the replacement pending");
+            return *std::move(pending);
+        };
+        const auto retained = [](const auto& preview, const auto& shown) {
+            return std::ranges::all_of(preview.meshes, [&](const auto& entry) {
+                return std::ranges::find(shown.meshes, entry) != shown.meshes.end();
+            });
+        };
+        require(retained(requestPaused(view), *first),
+                "Changing terrain levels dropped or mixed the visible relief while waiting for replacements");
+        loader.wait();
+        const auto settled = loader.take();
+        require(settled && settled->ready && !settled->meshes.empty() &&
+                    std::ranges::all_of(settled->meshes, [&](const auto& entry) {
+                        return entry.first.zoom == replacement.visible.front().zoom;
+                    }),
+                "The replacement terrain did not take over the view");
+        if (view.rotation != initial.rotation) {
+            loader.requestViewport(initial, viewport, chart::Activity::idle, true);
+            loader.wait();
+            // Reverse the move after a replacement was published, but before the renderer received it.
+            require(retained(requestPaused(view), *settled),
+                    "Returning to the displayed terrain level dropped meshes that had never been replaced");
+        }
+    }
+}
+
 void testChangedNeighborRestitchesGroup(const std::filesystem::path& cache) {
     const std::array tiles{chart::ReliefTile{fixtureZoom, 309, 378},
                            chart::ReliefTile{fixtureZoom, 310, 378},
@@ -2152,7 +2219,7 @@ int main(int argc, char** argv) {
         cache = temporary;
         const bool benchmark = argc == 2 && std::string_view(argv[1]) == "--progressive-benchmark";
         if (argc != 1 && !benchmark) throw std::invalid_argument("Usage: relief-datum-tests [--progressive-benchmark]");
-        const std::array<std::pair<const char*, std::function<void()>>, 29> tests{{
+        const std::array<std::pair<const char*, std::function<void()>>, 30> tests{{
             {"identity and sign", testIdentityAndSign},
             {"separation grids", testGridModel},
             {"offline local datum grids", [&] { testLocalDatumGrids(cache / "grids"); }},
@@ -2174,6 +2241,7 @@ int main(int argc, char** argv) {
             {"loader warm reuse and unverified ETOPO", [&] { testLoader(cache / "loader"); }},
             {"cached native relief leaves incompatible heights out", [&] { testCachedNativeRelief(cache / "native-relief"); }},
             {"pan retains visible relief while stitching", [&] { testPanKeepsStitchedRelief(cache / "pan"); }},
+            {"camera changes retain visible relief until replacement", [&] { testLevelChangeKeepsRelief(cache / "level-change"); }},
             {"visible stitch variants retire together", [&] { testChangedNeighborRestitchesGroup(cache / "restitch"); }},
             {"loader with VDatum on demand", [&] { testVdatumLoader(cache / "vdatum-loader"); }},
             {"preview and refinement while datum is queued separately", [&] { testProgressiveLoader(cache / "progressive"); }},

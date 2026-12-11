@@ -144,6 +144,8 @@ public:
     void inspectVisibility(Point pixel);
     [[nodiscard]] VisibilityReport visibilityReport() const;
     [[nodiscard]] std::span<const VisibilityFinding> visibilityFindings() const;
+    // Reclaim completed staging and check for more room after a relief upload was denied.
+    [[nodiscard]] bool reliefUploadMayRetry();
     // Capture the next successfully presented frame on the render thread.
     void requestSnapshot();
     [[nodiscard]] std::optional<Raster> takeSnapshot();

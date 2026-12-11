@@ -768,6 +768,7 @@ public:
     }
     [[nodiscard]] VisibilityReport visibilityReport() const { return visibilityReport_; }
     [[nodiscard]] std::span<const VisibilityFinding> visibilityFindings() const { return visibilityFindings_; }
+    [[nodiscard]] bool reliefUploadMayRetry();
     void requestSnapshot() {
         snapshot_.reset();
         snapshotRequested_ = true;
@@ -829,6 +830,8 @@ private:
     void releaseUnusedPages();
     void recordUploads(Frame& frame);
     void releaseCompletedTextures();
+    void releaseRetiredRelief();
+    [[nodiscard]] std::size_t reliefUploadHeadroom() const;
     bool waitForSubmittedFrame(std::uint64_t lastUse);
     bool waitForRetiredTextures();
     void uploadTexture(VkCommandBuffer commands, Texture& texture) const;
@@ -904,6 +907,7 @@ private:
     std::vector<std::unique_ptr<ReliefGeometry>> reliefGeometry_;
     std::vector<std::unique_ptr<ReliefGeometry>> retiredRelief_;
     std::vector<VisibleRelief> visibleRelief_;
+    std::optional<std::size_t> blockedReliefHeadroom_;
     double depthHalfSpan_{};
     std::optional<ReliefProjection> reliefProjection_;
     std::unique_ptr<Texture> symbolTexture_;
@@ -2211,11 +2215,9 @@ void Renderer::Impl::uploadOverlayImages(const Frame& frame) {
 }
 
 std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
-    const auto releaseRetired = [this] {
-        std::erase_if(retiredRelief_, [this](const auto& geometry) { return geometry->lastUse <= completedSerial_; });
-    };
-    releaseRetired();
+    releaseRetiredRelief();
     visibleRelief_.clear();
+    blockedReliefHeadroom_.reset();
     if (!showsRelief(view, width, height) || !reliefPipeline_) return 0;
 
     struct ReliefCandidate {
@@ -2290,7 +2292,7 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
         const auto lastUse = retired != retiredRelief_.end() ? (*retired)->lastUse :
             distant != offscreen.end() ? distant->geometry->lastUse : 0;
         if (!waitForSubmittedFrame(lastUse)) return false;
-        releaseRetired();
+        releaseRetiredRelief();
         return true;
     };
 
@@ -2319,6 +2321,10 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
             } catch (const GpuBudgetExceeded&) {
                 if (!reclaim()) {
                     ++resourceLimited;
+                    // A failed upload may have unwound its own staging buffers.
+                    // Measure the available space after that work is released.
+                    const auto headroom = reliefUploadHeadroom();
+                    blockedReliefHeadroom_ = std::min(headroom, blockedReliefHeadroom_.value_or(headroom));
                     break;
                 }
             }
@@ -2355,6 +2361,32 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
         visibleRelief_.push_back(entry.draw);
     }
     return resourceLimited;
+}
+
+std::size_t Renderer::Impl::reliefUploadHeadroom() const {
+    const auto usage = options_.resources->snapshot();
+    const auto available = [](std::size_t capacity, std::size_t used) { return capacity - std::min(capacity, used); };
+    const auto gpuFree = available(usage.budget.gpuBytes, usage.gpuBytes);
+    if (usage.budget.sharedBytes == 0) return gpuFree;
+    const auto sharedFree = available(available(usage.budget.sharedBytes, usage.cpuBytes), usage.gpuBytes);
+    return std::min(gpuFree, sharedFree);
+}
+
+bool Renderer::Impl::reliefUploadMayRetry() {
+    if (!blockedReliefHeadroom_) return false;
+    const auto previous = completedSerial_;
+    for (const auto& frame : frames_) {
+        if (frame.serial <= completedSerial_) continue;
+        const auto status = vkGetFenceStatus(device_, frame.ready);
+        if (status == VK_NOT_READY) continue;
+        check(status, "Vulkan relief retirement frame status");
+        completedSerial_ = frame.serial;
+    }
+    if (completedSerial_ != previous) {
+        releaseCompletedTextures();
+        releaseRetiredRelief();
+    }
+    return reliefUploadHeadroom() > *blockedReliefHeadroom_;
 }
 
 std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, ViewBasis basis,
@@ -2955,6 +2987,10 @@ void Renderer::Impl::releaseCompletedTextures() {
     for (const auto& [chart, texture] : chartRasterTextures_) {
         if (texture->uploadSerial != 0 && texture->uploadSerial <= completedSerial_) texture->staging.reset();
     }
+}
+
+void Renderer::Impl::releaseRetiredRelief() {
+    std::erase_if(retiredRelief_, [this](const auto& geometry) { return geometry->lastUse <= completedSerial_; });
 }
 
 bool Renderer::Impl::waitForSubmittedFrame(std::uint64_t lastUse) {
@@ -3688,6 +3724,8 @@ VisibilityReport Renderer::visibilityReport() const { return impl_->visibilityRe
 void Renderer::inspectVisibility(Point pixel) { impl_->inspectVisibility(pixel); }
 
 std::span<const VisibilityFinding> Renderer::visibilityFindings() const { return impl_->visibilityFindings(); }
+
+bool Renderer::reliefUploadMayRetry() { return impl_->reliefUploadMayRetry(); }
 
 void Renderer::requestSnapshot() { impl_->requestSnapshot(); }
 

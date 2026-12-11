@@ -1178,6 +1178,27 @@ void testReliefAdmissionAfterPan(chart::Renderer& renderer, const chart::Resourc
     expect(renderer.geometryActivity().reliefUploads == uploads + 2,
            "Evicted GPU terrain should be uploaded on return");
     renderer.setRelief({});
+
+    snapshot(renderer, center);
+    snapshot(renderer, center);
+    const auto idle = resources.snapshot();
+    pressure = resources.tryReserve(ResourceKind::gpuOther, idle.budget.gpuBytes - idle.gpuBytes,
+                                    Priority::criticalOverlay);
+    expect(pressure.has_value(), "Fixture did not exhaust GPU memory at the stationary view");
+    renderer.setRelief({tile(center)});
+    snapshot(renderer, center);
+    expect(renderer.visibilityReport().resourceLimitedRelief == 1 && !renderer.pick(probe).terrain.has_value(),
+           "Fixture terrain must be denied under GPU pressure");
+    auto cpu = resources.tryReserve(ResourceKind::decodedChart, 4096);
+    expect(cpu.has_value(), "Fixture could not obtain unrelated CPU memory");
+    cpu.reset();
+    expect(!renderer.reliefUploadMayRetry(), "Relief must wait if GPU memory headroom is unchanged");
+    pressure.reset();
+    expect(renderer.reliefUploadMayRetry(), "Released GPU memory must allow a stationary relief retry");
+    snapshot(renderer, center);
+    expect(renderer.visibilityReport().resourceLimitedRelief == 0 && renderer.pick(probe).terrain.has_value() &&
+           !renderer.reliefUploadMayRetry(), "The stationary relief retry did not complete");
+    renderer.setRelief({});
 }
 
 void testCriticalRasterAdmission(chart::Renderer& renderer, const chart::ResourceManager& resources) {

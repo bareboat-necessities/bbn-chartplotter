@@ -1273,6 +1273,7 @@ void testHiddenReliefYields(const std::filesystem::path& cache) {
 
 void testOfflineCoarseReliefFromChildren(const std::filesystem::path& cache) {
     const chart::View view{chart::mercator(-74.0060, 40.7128), 500, 0, 70};
+    const chart::View wideView{view.center, view.metersPerPixel * 2, view.rotation, view.tilt};
     constexpr chart::Point viewport{1280, 800};
     const auto selected = chart::selectReliefTiles(view, viewport, 0);
     const chart::Bounds center{view.center.x, view.center.y, view.center.x, view.center.y};
@@ -1284,37 +1285,49 @@ void testOfflineCoarseReliefFromChildren(const std::filesystem::path& cache) {
     }
     const chart::ReliefTile west{7, parent->x * 2, parent->y * 2};
     const chart::ReliefTile east{7, west.x + 1, west.y};
+    const chart::ReliefTile grandparent{5, parent->x / 2, parent->y / 2};
     writeReliefTile(cache, west, false, 400);
     writeReliefTile(cache, east, false, 1000);
 
-    const auto load = [&] {
+    const auto load = [&](chart::View camera, chart::ReliefTile expected) {
         chart::WorkerPool pool(2);
         chart::ReliefLoader loader(pool, cache, true, false, 0, {});
-        loader.requestViewport(view, viewport, chart::Activity::idle, true);
+        loader.requestViewport(camera, viewport, chart::Activity::idle, true);
         loader.wait();
         const auto update = loader.take();
         if (!update || !update->ready) throw std::runtime_error("The offline overview did not finish loading");
-        const auto mesh = std::ranges::find_if(update->meshes, [&](const auto& entry) { return entry.first == *parent; });
+        const auto mesh = std::ranges::find(update->meshes, expected, [](const auto& entry) { return entry.first; });
         if (mesh == update->meshes.end()) throw std::runtime_error("The zoom-7 cache did not supply the tilted overview");
         return mesh->second;
     };
     const auto westCenter = chart::reliefTileBounds(west).center();
     const auto eastCenter = chart::reliefTileBounds(east).center();
-    const auto first = load();
+    const auto first = load(view, *parent);
     const auto westHeight = surfaceAt(*first, westCenter);
     const auto eastHeight = surfaceAt(*first, eastCenter);
     if (!westHeight || !eastHeight || !(*westHeight < 650 && *eastHeight > 750)) {
         throw std::runtime_error("Both cached child footprints must contribute their own elevations");
+    }
+    const auto wide = load(wideView, grandparent);
+    const auto wideWest = surfaceAt(*wide, westCenter);
+    const auto wideEast = surfaceAt(*wide, eastCenter);
+    if (!wideWest || !wideEast || !(*wideWest < 650 && *wideEast > 750)) {
+        throw std::runtime_error("The wider offline view lost relief beyond the direct child level");
     }
 
     const auto original = reliefPath(cache, east);
     const auto replacement = original.parent_path() / "replacement.tif";
     writeReliefTile(cache, east, false, 1800, replacement);
     std::filesystem::rename(replacement, original);
-    const auto revised = load();
+    const auto revised = load(view, *parent);
     const auto revisedEast = surfaceAt(*revised, eastCenter);
     if (surfaceAt(*revised, westCenter) != westHeight || !revisedEast || *revisedEast < 1500) {
         throw std::runtime_error("Changing one child must rebuild the overview mesh with that child's new data");
+    }
+    const auto wideRevised = load(wideView, grandparent);
+    const auto wideRevisedEast = surfaceAt(*wideRevised, eastCenter);
+    if (surfaceAt(*wideRevised, westCenter) != wideWest || !wideRevisedEast || *wideRevisedEast < 1500) {
+        throw std::runtime_error("Changing a finer crop must rebuild the wider offline overview mesh");
     }
 }
 
