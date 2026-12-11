@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <iostream>
 #include <memory>
+#include <new>
 #include <optional>
 #include <numbers>
 #include <set>
@@ -218,6 +219,54 @@ void testDecluttering(chart::Renderer& renderer, const chart::Chart& chart) {
            !hasColor(noDem, soundingColor) && !hasColor(noDem, otherSymbolColor),
            "Steep relief decluttering should also apply while the DEM is unavailable");
     renderer.removeChart(chart);
+}
+
+thread_local std::optional<std::size_t> allocationsBeforeFailure;
+
+struct FailAllocation {
+    explicit FailAllocation(std::size_t after) { allocationsBeforeFailure = after; }
+    ~FailAllocation() { allocationsBeforeFailure.reset(); }
+};
+
+void testReliefReplacementAllocationFailure(chart::Renderer& renderer, const chart::ResourceManager& resources) {
+    using namespace chart;
+    const View view{{0, 0}, 1, 0, 70};
+    constexpr Point centre{width / 2, height / 2};
+    constexpr Point previousProbe{width / 2 + 125, height / 2};
+    constexpr Point replacementProbe{width / 2 - 125, height / 2};
+    const auto kept = surface({-40, -80, 40, 80}, 0, ReliefMaterial::land);
+    const auto previous = surface({100, -80, 150, 80}, 0, ReliefMaterial::land);
+    const auto replacement = surface({-150, -80, -100, 80}, 0, ReliefMaterial::land);
+    renderer.setRelief({kept, previous});
+    snapshot(renderer, view);
+    expect(renderer.pick(centre).terrain && renderer.pick(previousProbe).terrain,
+           "The original terrain must be resident and presented");
+    const auto uploads = renderer.geometryActivity().reliefUploads;
+    for (std::size_t allocation = 0; allocation < 16; ++allocation) {
+        std::vector<std::shared_ptr<const ReliefMesh>> next{kept, replacement};
+        expect(renderer.draw(view), "A frame must submit before replacing its terrain");
+        const auto gpuBytes = resources.snapshot().gpuBytes;
+        try {
+            const FailAllocation fault(allocation);
+            renderer.setRelief(std::move(next));
+        } catch (const std::bad_alloc&) {
+            expect(resources.snapshot().gpuBytes == gpuBytes,
+                   "A failed replacement released GPU resources belonging to the current terrain");
+            snapshot(renderer, view);
+            expect(renderer.pick(centre).terrain && renderer.pick(previousProbe).terrain &&
+                       !renderer.pick(replacementProbe).terrain && renderer.geometryActivity().reliefUploads == uploads,
+                   "A failed replacement must leave both original meshes visible and resident");
+            continue;
+        }
+        expect(allocation > 0, "The fixture must fail at least one replacement allocation");
+        snapshot(renderer, view);
+        expect(renderer.pick(centre).terrain && !renderer.pick(previousProbe).terrain &&
+                   renderer.pick(replacementProbe).terrain && renderer.geometryActivity().reliefUploads == uploads + 1,
+               "A successful retry must upload only newly admitted geometry");
+        renderer.setRelief({});
+        return;
+    }
+    throw std::runtime_error("The fixture could not reach a successful terrain replacement");
 }
 
 double surfaceRow(const chart::Raster& image, int x) {
@@ -1374,6 +1423,18 @@ void testPresentedOverlayAvailability(chart::Renderer& renderer,
 
 } // namespace
 
+// GNU-compatible linker wrappers for scalar operator new in the test binary.
+extern "C" void* __real__Znwm(std::size_t size);
+extern "C" void* __wrap__Znwm(std::size_t size) {
+    if (allocationsBeforeFailure && *allocationsBeforeFailure == 0) {
+        allocationsBeforeFailure.reset();
+        throw std::bad_alloc{};
+    }
+    if (allocationsBeforeFailure) --*allocationsBeforeFailure;
+    return __real__Znwm(size);
+}
+
+
 int main(int argc, char** argv) {
     try {
         if (argc == 2) testBostonMetadata(argv[1]);
@@ -1386,6 +1447,7 @@ int main(int argc, char** argv) {
         const auto fixture = testChart();
         const auto resources = std::make_shared<chart::ResourceManager>();
         chart::Renderer renderer(window.get(), {.samples = 1, .resources = resources});
+        testReliefReplacementAllocationFailure(renderer, *resources);
         testDecluttering(renderer, fixture);
         testExaggeration(renderer);
         testChartedMaterials(renderer);

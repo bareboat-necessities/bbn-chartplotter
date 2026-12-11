@@ -2013,23 +2013,41 @@ void Renderer::Impl::retireUnusedOverlayTextures() {
 }
 
 void Renderer::Impl::setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes) {
-    std::vector<std::unique_ptr<ReliefGeometry>> next;
+    using Geometry = std::unique_ptr<ReliefGeometry>;
+    struct Reuse {
+        std::size_t destination;
+        Geometry* source;
+    };
+    const auto inFlight = [this](const Geometry& geometry) {
+        return geometry && geometry->lastUse > completedSerial_;
+    };
+    auto retiring = static_cast<std::size_t>(std::ranges::count_if(reliefGeometry_, inFlight));
+    std::vector<Geometry> next;
     next.reserve(meshes.size());
+    std::vector<Reuse> reused;
+    reused.reserve(std::min(meshes.size(), reliefGeometry_.size()));
     for (auto& mesh : meshes) {
         if (!mesh || !mesh->bounds.valid() || (!hasReliefSurface(*mesh) && mesh->shorelines.empty())) continue;
-        const auto existing = std::ranges::find_if(reliefGeometry_, [&](const auto& geometry) {
-            return geometry && geometry->mesh == mesh;
+        const auto existing = std::ranges::find_if(reliefGeometry_, [&](auto& geometry) {
+            return geometry && geometry->mesh == mesh &&
+                std::ranges::find(reused, std::addressof(geometry), &Reuse::source) == reused.end();
         });
         if (existing != reliefGeometry_.end()) {
-            next.push_back(std::move(*existing));
+            reused.push_back({next.size(), std::addressof(*existing)});
+            next.emplace_back();
+            if (inFlight(*existing)) --retiring;
         } else {
             auto geometry = std::make_unique<ReliefGeometry>();
             geometry->mesh = std::move(mesh);
             next.push_back(std::move(geometry));
         }
     }
+    // Allocate the replacement and retirement storage before moving any
+    // owners. An exception during staging must leave submitted buffers alive.
+    retiredRelief_.reserve(retiredRelief_.size() + retiring);
+    for (const auto& [destination, source] : reused) next[destination] = std::move(*source);
     for (auto& geometry : reliefGeometry_) {
-        if (geometry && geometry->lastUse > completedSerial_) retiredRelief_.push_back(std::move(geometry));
+        if (inFlight(geometry)) retiredRelief_.push_back(std::move(geometry));
     }
     reliefGeometry_ = std::move(next);
     overlayView_.reset();
