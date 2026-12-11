@@ -335,9 +335,9 @@ CachedEncSources discoverCachedEncSources(const fs::path& cache, bool includeNoa
                     auto id = cell.id();
                     if (result.archives.try_emplace(id, path).second) catalogue->try_emplace(std::move(id), std::move(cell));
                 }
-            } catch (const std::exception&) {
+            } catch (const std::exception& failure) {
                 checkCacheDiscoveryStop(stop);
-                // A failed archive read must not block preparation of other cached cells.
+                result.errors.push_back(path.string() + ": " + failure.what());
             }
         }
     }
@@ -354,6 +354,9 @@ CachedEncSources discoverCachedEncSources(const fs::path& cache, bool includeNoa
             if (!enabled(installed.provider) || installed.manifest.is_absolute()) continue;
             const auto manifest = cache / installed.manifest;
             if (fs::is_regular_file(manifest, error)) result.archives.try_emplace(std::move(installed.identity), manifest);
+            else if (!result.archives.contains(installed.identity)) {
+                result.errors.push_back(installed.identity + ": missing generation manifest " + manifest.string());
+            }
         }
     }
     result.providerCatalogue = std::move(catalogue);

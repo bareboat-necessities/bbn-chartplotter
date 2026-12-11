@@ -51,6 +51,7 @@ struct CachedEncSources {
     // active generation manifest when it is the only copy still on disk.
     std::map<std::string, std::filesystem::path, std::less<>> archives;
     std::shared_ptr<const ProviderCatalogue> providerCatalogue;
+    std::vector<std::string> errors;
 };
 
 inline constexpr std::array activeChartProviders{ChartProvider::noaa, ChartProvider::usace,
