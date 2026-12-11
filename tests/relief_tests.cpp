@@ -638,10 +638,13 @@ void testChartPrecedence() {
     // Two fine charts apart, a coarse chart under both, and a last chart.
     const auto westLand = box(-150, -50, -100, 50);
     const auto eastWater = box(50, -50, 150, 80);
+    const auto hiddenLand = box(55, -45, 145, 75);
+    const auto hiddenWater = box(-145, -45, -105, 45);
     const auto coarseLand = box(-170, -60, -140, 60);
     const auto coarseWater = box(-190, -190, 190, 190);
     const auto lastLand = box(80, 40, 240, 240);
     const std::array masks{chart::ReliefSurfaceMask{westLand, {}}, chart::ReliefSurfaceMask{{}, eastWater},
+                           chart::ReliefSurfaceMask{hiddenLand, hiddenWater},
                            chart::ReliefSurfaceMask{coarseLand, coarseWater},
                            chart::ReliefSurfaceMask{lastLand, {}}};
     const chart::ReliefCoast coast(tile, masks, {});
@@ -658,6 +661,40 @@ void testChartPrecedence() {
     if (std::abs(coast.shorelineDistance({-90, 0}, 50) - 10) > 1e-9 ||
         std::abs(coast.shorelineDistance({-180, 0}, 50) - 10) > 1e-9 || coast.shorelineDistance({0, 0}, 50) != 50) {
         throw std::runtime_error("The shoreline between charts is not where their land meets water");
+    }
+}
+
+void testCoastalClaimHole() {
+    constexpr chart::Bounds tile{-200, -200, 200, 200};
+    const auto box = [](double west, double south, double east, double north) {
+        return polygon(std::array{chart::Point{west, south}, chart::Point{east, south},
+                                  chart::Point{east, north}, chart::Point{west, north}});
+    };
+    auto mainland = box(-120, -120, 120, 120);
+    const auto hole = box(-8, -12, 8, 12);
+    if (mainland.addRing(hole.getExteriorRing()) != OGRERR_NONE || !mainland.IsValid()) {
+        throw std::runtime_error("Cannot construct a coastal claim with a coverage hole");
+    }
+    const auto land = encodePolygon(mainland);
+    // The finer claim's bounds contain both squares, but only one square
+    // overlaps its polygon. The narrow uncovered patch must stay water.
+    const auto inHole = encodePolygon(box(-5, -10, 5, 10));
+    const auto underLand = encodePolygon(box(10, -10, 20, 10));
+    const auto sea = encodePolygon(box(-180, -180, 180, 180));
+    const std::array masks{chart::ReliefSurfaceMask{land, {}}, chart::ReliefSurfaceMask{{}, inHole},
+                           chart::ReliefSurfaceMask{{}, underLand}, chart::ReliefSurfaceMask{{}, sea}};
+    using Material = chart::ReliefMaterial;
+    const chart::ReliefCoast partial(tile, std::span(masks).first<3>(), {});
+    if (partial.materialAt({0, 0}) != Material::water ||
+        partial.materialAt({15, 0}) != Material::land ||
+        partial.materialAt({6, 11}) != Material::inferred) {
+        throw std::runtime_error("ENC coastal claim pruning changed the priority inside an incomplete coverage hole");
+    }
+    const chart::ReliefCoast coast(tile, masks, {});
+    if (coast.materialAt({6, 11}) != Material::water ||
+        coast.materialAt({160, 40}) != Material::water ||
+        std::abs(coast.shorelineDistance({0, 0}, 20) - 8) > 1e-9) {
+        throw std::runtime_error("ENC coastal claim pruning changed a shoreline or hid its coverage hole");
     }
 }
 
@@ -1552,6 +1589,47 @@ void benchmarkRelief(const std::filesystem::path& cache) {
     }
 }
 
+void benchmarkCoastalClaims() {
+    constexpr chart::Bounds tile{-2500, -2500, 2500, 2500};
+    const auto strip = [](double west, bool dry) {
+        constexpr int segments = 900;
+        const double east = west + 500;
+        std::vector<chart::Point> outline;
+        outline.reserve(segments + 3);
+        for (int i = 0; i <= segments; ++i) {
+            const double x = std::lerp(west, east, static_cast<double>(i) / segments);
+            outline.push_back({x, 100 * std::sin(x / 300) + 20 * std::sin(x / 5)});
+        }
+        const double edge = dry ? 1000 : -1000;
+        outline.insert(outline.end(), {{east, edge}, {west, edge}});
+        return encodePolygon(polygon(outline));
+    };
+    std::vector<std::vector<unsigned char>> land, water;
+    for (int layer = 0; layer < 5; ++layer) {
+        for (int part = 0; part < 11; ++part) {
+            const double west = -2700 + 500 * part + layer * 0.35;
+            land.push_back(strip(west, true));
+            water.push_back(strip(west, false));
+        }
+    }
+    std::vector<chart::ReliefSurfaceMask> masks;
+    masks.reserve(land.size());
+    for (std::size_t i = 0; i < land.size(); ++i) masks.push_back({land[i], water[i]});
+
+    for (int run = 0; run < 3; ++run) {
+        const auto start = std::chrono::steady_clock::now();
+        const chart::ReliefCoast coast(tile, masks, {});
+        const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start);
+        std::uint64_t materialHash = 0;
+        for (double x = -2450; x <= 2450; x += 3) {
+            for (double y = -1200; y < 1200; y += 31) {
+                materialHash = materialHash * 37 + static_cast<unsigned>(coast.materialAt({x, y}));
+            }
+        }
+        std::cout << "Coastal claim overlay " << elapsed.count() << " ms; material hash " << materialHash << '\n';
+    }
+}
+
 void testParallelPreparation(const std::filesystem::path& cache) {
     const auto serial = prepareTilePair(cache, 1, false);
     const auto parallel = prepareTilePair(cache, 4, true);
@@ -1882,11 +1960,16 @@ int main(int argc, char** argv) {
             checkCachedRelief(argv[2]);
             return 0;
         }
+        if (argc == 2 && std::string_view(argv[1]) == "--benchmark-coastal-claims") {
+            benchmarkCoastalClaims();
+            return 0;
+        }
         const bool checkEnc = argc == 3 && std::string_view(argv[1]) == "--check-enc";
         const bool benchmark = argc == 2 && std::string_view(argv[1]) == "--benchmark";
         if (argc != 1 && !checkEnc && !benchmark) {
             std::cerr << "Usage: relief-tests [--write-boston-dem CACHE_DIR | --check-enc SEED_CACHE | "
-                         "--write-cached-relief CACHE_DIR | --check-cached-relief CACHE_DIR | --benchmark]\n";
+                         "--write-cached-relief CACHE_DIR | --check-cached-relief CACHE_DIR | "
+                         "--benchmark | --benchmark-coastal-claims]\n";
             return 2;
         }
         auto temporary = (std::filesystem::temp_directory_path() / "chart-relief-test-XXXXXX").string();
@@ -1907,6 +1990,7 @@ int main(int argc, char** argv) {
             testUnavailableRasterCoverage(cache);
             testChartedLandPriority(cache);
             testChartPrecedence();
+            testCoastalClaimHole();
             testEncCoverageUnion();
             testDenseCoastalClipping();
             testShorelineIndex();
