@@ -1,8 +1,8 @@
 {
-  "revision": "0c51f8bbcb03196e031192b68b23b7d5c8f495eb",
-  "plotter_sha256": "d171a4ce495b2d852012a0443876674971fac461af9197cbb949b471ec8d59e0",
+  "revision": "23614c58a76a0b247849b8347806aa6a8a39d1eb",
+  "plotter_sha256": "ae38a35ee352611505f9d632159be8f064bb17da1df9d718f8b12b28b25dccbe",
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
-  "retrieved_utc": "2026-12-11T04:26:22.433411+00:00",
+  "retrieved_utc": "2026-12-11T06:52:46.285883+00:00",
   "relief_views": [
     {
       "id": "new-york-harbor",
@@ -84,9 +84,11 @@
         800
       ],
       "enc_cells": 8,
-      "unavailable_elevation_sources": [],
+      "unavailable_elevation_sources": [
+        "datum"
+      ],
       "image": "relief/hudson-highlands.png",
-      "sha256": "55ecf2cbc96e77185c13123de0c21c4689254b5cd7120e04417bbc8b73d1c8bc"
+      "sha256": "6cc6623b50f09d487aacb8d8a736e13a214608f5b6de24e21eb99d2caa3e6eb3"
     }
   ]
 }
