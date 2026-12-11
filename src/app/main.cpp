@@ -60,6 +60,12 @@ using chart::Point;
 
 enum class Portrayal { noaa, native };
 
+struct RadiusSelection {
+    Point center; // Longitude and latitude in degrees.
+    chart::ChartArea bounds;
+    double nauticalMiles;
+};
+
 struct Options {
     chart::ChartSources sources;
     chart::RendererOptions rendering;
@@ -67,6 +73,7 @@ struct Options {
     std::optional<Portrayal> portrayal;
     std::optional<chart::NoaaArea> view;
     std::optional<chart::NoaaArea> reliefRadiusArea;
+    std::optional<RadiusSelection> downloadRadius;
     std::optional<double> rotation;
     std::optional<double> tilt;
     std::filesystem::path snapshot;
@@ -85,6 +92,7 @@ struct Options {
     chart::ReliefDatumSource reliefDatums;
     bool prepareOnly{};
     bool prepareCached{};
+    bool prepareCachedRelief{};
     bool prepareRelief{};
     bool reliefEnabled{true};
     bool prepareCatalogue{};
@@ -169,6 +177,8 @@ constexpr std::string_view usage =
     "       chartplotter --download-brazil-raster-snapshot [--cache-dir DIR]\n"
     "       chartplotter --import-brazil-raster DIR [--cache-dir DIR]\n"
     "       chartplotter --prepare-cached [--cache-dir DIR] [--offline] [--prepare-jobs COUNT]\n"
+    "       chartplotter --prepare-cached-relief [--cache-dir DIR] [--offline] [--prepare-jobs COUNT]\n"
+    "       chartplotter --download-radius LON,LAT,NM [--cache-dir DIR] [--no-relief]\n"
     "\n"
     "An interactive launch without chart inputs reopens the last chart view, if saved.\n"
     "The initial default cell is US5NYCBG (New York Lower Bay).\n"
@@ -196,7 +206,11 @@ constexpr std::string_view usage =
     "--offline uses downloaded charts and local inputs without network access.\n"
     "--prepare-only builds the cache without opening a window.\n"
     "--prepare-cached builds or verifies every cached ENC mesh without a window or new chart downloads.\n"
+    "--prepare-cached-relief builds or verifies 3D meshes for every cached elevation tile offline.\n"
+    "--download-radius caches chart packages and relief rasters within a geographic radius (up to 500 NM).\n"
+    "  It selects providers by coverage and exits without opening a window or preparing charts or relief.\n"
     "--prepare-relief also prepares relief for the supplied --view, --area or local charts.\n"
+    "  With --offline and no chart or view selection, it prepares the cached relief tiles only.\n"
     "--relief-radius LON,LAT,NM prepares the bounding area of a geographic radius.\n"
     "--datum-grids FILE prefers local vertical datum grids from a manifest.\n"
     "--snapshot writes a PNG of the rendered Vulkan frame after chart preparation and exits.\n"
@@ -273,31 +287,30 @@ double angle(std::string_view input, std::string_view option) {
     return result;
 }
 
-chart::NoaaArea reliefRadius(std::string_view input) {
-    constexpr std::string_view flag = "--relief-radius";
+RadiusSelection radiusSelection(std::string_view input, std::string_view flag) {
     std::array<double, 3> components{};
     for (std::size_t index = 0; index < components.size(); ++index) {
         const auto comma = input.find(',');
         if ((comma == std::string_view::npos) != (index == components.size() - 1)) {
-            throw std::invalid_argument("--relief-radius requires longitude,latitude,nautical-miles");
+            throw std::invalid_argument(std::string(flag) + " requires longitude,latitude,nautical-miles");
         }
         components[index] = angle(input.substr(0, comma), flag);
         if (comma != std::string_view::npos) input.remove_prefix(comma + 1);
     }
     const auto [longitude, latitude, nauticalMiles] = components;
     if (std::abs(longitude) > 180 || std::abs(latitude) > 85 || nauticalMiles <= 0 || nauticalMiles > 500) {
-        throw std::invalid_argument("--relief-radius requires a map center and a radius from 0 to 500 NM");
+        throw std::invalid_argument(std::string(flag) + " requires a map center and a radius greater than 0 and at most 500 NM");
     }
     constexpr double radians = std::numbers::pi / 180;
     constexpr double earthRadiusMetres = 6'371'008.8;
     const double radius = nauticalMiles * 1852 / earthRadiusMetres;
     const double latitudeSpan = radius / radians;
-    if (std::abs(latitude) + latitudeSpan >= 90) {
-        return {-180, std::max(-90.0, latitude - latitudeSpan), 180, std::min(90.0, latitude + latitudeSpan)};
-    }
+    const double south = std::max(-90.0, latitude - latitudeSpan);
+    const double north = std::min(90.0, latitude + latitudeSpan);
+    if (south == -90 || north == 90) return {{longitude, latitude}, {-180, south, 180, north}, nauticalMiles};
     const double longitudeSpan = std::asin(std::sin(radius) / std::cos(latitude * radians)) / radians;
-    return {std::remainder(longitude - longitudeSpan, 360.0), latitude - latitudeSpan,
-            std::remainder(longitude + longitudeSpan, 360.0), latitude + latitudeSpan};
+    return {{longitude, latitude}, {std::remainder(longitude - longitudeSpan, 360.0), south,
+            std::remainder(longitude + longitudeSpan, 360.0), north}, nauticalMiles};
 }
 
 bool selection(std::string_view input, std::string_view option, std::string_view enabled = "on",
@@ -534,11 +547,16 @@ Options parse(int argc, char** argv) {
             options.prepareOnly = true;
         } else if (argument == "--prepare-cached") {
             options.prepareCached = true;
+        } else if (argument == "--prepare-cached-relief") {
+            options.prepareCachedRelief = true;
+        } else if (argument == "--download-radius") {
+            if (options.downloadRadius) throw std::invalid_argument("--download-radius takes one location and radius");
+            options.downloadRadius = radiusSelection(next(), argument);
         } else if (argument == "--prepare-relief") {
             options.prepareOnly = true;
             options.prepareRelief = true;
         } else if (argument == "--relief-radius") {
-            options.reliefRadiusArea = reliefRadius(next());
+            options.reliefRadiusArea = radiusSelection(next(), argument).bounds;
             options.prepareOnly = true;
             options.prepareRelief = true;
         } else if (argument == "--prepare-catalogue") {
@@ -591,10 +609,19 @@ Options parse(int argc, char** argv) {
         if (!hasSources(options.sources)) options.sources.area = options.reliefRadiusArea;
         options.view = options.reliefRadiusArea;
     }
+    if (options.prepareRelief && options.sources.offline && !hasSources(options.sources) && !options.view) {
+        options.prepareCachedRelief = true;
+        options.prepareRelief = false;
+        options.prepareOnly = false;
+    }
     if (!options.sources.enableNoaa && !options.sources.noaaCells.empty()) {
         throw std::invalid_argument("--cell requires the NOAA provider");
     }
-    if (!explicitProviders && options.prepareCached) {
+    if (!explicitProviders && options.downloadRadius) {
+        options.sources.automaticRegionalProviders = true;
+        std::ranges::copy_if(chart::activeChartProviders, std::back_inserter(options.sources.providers),
+            [](auto provider) { return provider != chart::ChartProvider::noaa; });
+    } else if (!explicitProviders && (options.prepareCached || options.prepareCachedRelief)) {
         std::ranges::copy_if(chart::activeChartProviders, std::back_inserter(options.sources.providers),
             [](auto provider) { return provider != chart::ChartProvider::noaa && !chart::isRasterProvider(provider); });
     } else if (!explicitProviders && options.sources.localInputs.empty() && options.portrayal != Portrayal::noaa) {
@@ -614,6 +641,19 @@ Options parse(int argc, char** argv) {
     }
     if (options.sources.refresh && options.sources.offline) {
         throw std::invalid_argument("Choose one of --refresh and --offline");
+    }
+    if (options.downloadRadius && (hasSources(options.sources) || options.view || options.prepareOnly ||
+        options.prepareCached || options.prepareCachedRelief || options.prepareCatalogue || options.pruneCache || options.listChartProviders ||
+        options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty() || options.overlayDemo ||
+        options.portrayal == Portrayal::noaa || options.frames || !options.snapshot.empty())) {
+        throw std::invalid_argument("--download-radius is a separate headless command without chart inputs, view selections, or preparation");
+    }
+    if (options.prepareCachedRelief && (hasSources(options.sources) || options.view || options.prepareOnly ||
+        options.prepareCached || options.sources.refresh || options.prepareCatalogue || options.pruneCache ||
+        options.listChartProviders || options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty() ||
+        options.overlayDemo || options.portrayal == Portrayal::noaa || !options.reliefEnabled || options.tilt ||
+        options.rotation || options.explicitSize || options.frames || !options.snapshot.empty())) {
+        throw std::invalid_argument("--prepare-cached-relief is a headless offline command for cached relief without chart or view selections");
     }
     if (options.prepareCached && (hasSources(options.sources) || options.view || options.prepareRelief ||
         options.portrayal == Portrayal::noaa || options.sources.refresh || options.prepareCatalogue ||
@@ -1842,7 +1882,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             if (update->memory) chartMemory = *update->memory;
             if (update->diskCacheOverBudget) {
                 if (*update->diskCacheOverBudget && !diskCacheOverBudget) {
-                    std::clog << "Chart cache exceeds its quota with protected source or generation artifacts\n";
+                    std::clog << "Disposable chart cache remains above its disk quota\n";
                 }
                 diskCacheOverBudget = *update->diskCacheOverBudget;
             }
@@ -2149,7 +2189,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             constexpr std::size_t mebibyte = 1024 * 1024;
             label << " | Chart memory " << chartMemory.bytes / mebibyte << '/' << chartMemory.budget / mebibyte << " MiB";
         }
-        if (diskCacheOverBudget) label << " | Chart cache over quota";
+        if (diskCacheOverBudget) label << " | Disposable chart cache over quota";
         if (title != label.str()) {
             title = label.str();
             SDL_SetWindowTitle(window.get(), title.c_str());
@@ -2326,6 +2366,43 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
     }
 }
 
+void downloadRadius(const Options& options) {
+    const auto& area = *options.downloadRadius;
+    std::clog << (options.sources.offline ? "Checking cached sources within " : "Caching sources within ")
+              << area.nauticalMiles << " NM of " << area.center.x << ", " << area.center.y << std::endl;
+    const auto report = [](std::string_view group, std::size_t completed, std::size_t total,
+                           std::string_view label) {
+        std::osyncstream line(std::clog);
+        line << group;
+        if (total) line << " [" << completed << '/' << total << ']';
+        line << ' ' << label << std::endl;
+    };
+    bool failed = false;
+    const auto download = [&](std::string_view group, const auto& action) {
+        try {
+            action();
+        } catch (const std::exception& error) {
+            std::cerr << group << " cache operation failed. " << error.what() << '\n';
+            failed = true;
+        }
+    };
+    download("Chart", [&] {
+        chart::downloadChartsForRadius(options.sources, area.center, area.bounds, area.nauticalMiles,
+            [&](chart::LoadProgress progress) { report("Charts", progress.completed, progress.total, progress.label); });
+    });
+    if (options.reliefEnabled) {
+        download("Relief", [&] {
+            chart::downloadReliefRasters(area.center, area.nauticalMiles, options.sources.cacheDirectory,
+                options.sources.offline, options.sources.resources.get(),
+                [&](std::size_t completed, std::size_t total, std::string_view label) {
+                    report("Relief", completed, total, label);
+                });
+        });
+    }
+    if (failed) throw std::runtime_error("Some sources could not be cached");
+    std::cout << (options.sources.offline ? "Cached sources checked\n" : "Cache downloads complete\n");
+}
+
 void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
     const auto started = std::chrono::steady_clock::now();
     auto sources = options.sources;
@@ -2397,6 +2474,27 @@ void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
     if (ready != cells.size() || !cached.errors.empty()) {
         throw std::runtime_error("Some cached ENC sources could not be prepared");
     }
+}
+
+void prepareCachedRelief(const Options& options, chart::WorkerPool& preparation) {
+    const auto started = std::chrono::steady_clock::now();
+    chart::relief_profile::reset();
+    std::clog << "Scanning cached elevation rasters and ENC sources" << std::endl;
+    auto sources = options.sources;
+    sources.offline = true;
+    const auto cells = chart::cachedEncReliefCells(sources);
+    const auto outcome = chart::prepareCachedRelief(preparation, sources.cacheDirectory, cells,
+        options.reliefDatums, sources.resources,
+        [&](std::size_t completed, std::size_t count, std::string_view label) {
+            std::osyncstream line(std::clog);
+            line << '[' << completed << '/' << count << "] relief " << label << std::endl;
+        });
+    const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - started;
+    std::cout << "Cached relief meshes ready: " << outcome.ready << '/' << outcome.total << " (" << elapsed.count() << " s)\n";
+    if (options.rendering.profile) {
+        std::clog << chart::relief_profile::report(chart::relief_profile::snapshot()) << '\n';
+    }
+    if (outcome.ready != outcome.total) throw std::runtime_error("Some cached relief tiles could not be prepared");
 }
 
 void reportPruned(const chart::CachePruneResult& pruned) {
@@ -2473,6 +2571,10 @@ int main(int argc, char** argv) {
         options.sources.resources = std::make_shared<chart::ResourceManager>(chart::ResourceBudgets{
             cpu, temporary, gpu, options.diskCacheMiB * mebibyte, sharedPhysicalBudget()
         });
+        if (options.downloadRadius) {
+            downloadRadius(options);
+            return 0;
+        }
         if (options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty()) {
             if (options.downloadBrazilRasterSnapshot) {
                 std::cout << "OpenCPN Brazil raster snapshot " << chart::brazilRasterSnapshotDate << std::endl;
@@ -2496,20 +2598,22 @@ int main(int argc, char** argv) {
             options.reliefDatums.local = chart::loadLocalDatumGrids(options.datumGridManifest,
                                                                   options.sources.resources);
         }
-        if (!options.prepareCached) pruneDaily(options.sources.cacheDirectory);
+        if (!options.prepareCached && !options.prepareCachedRelief) pruneDaily(options.sources.cacheDirectory);
         const auto maximumWorkers = chart::defaultWorkerCount();
         chart::WorkerPool preparation(std::min(maximumWorkers, options.preparationJobs.value_or(maximumWorkers)),
                                       options.sources.resources);
         if (options.rendering.profile) std::clog << "Preparation workers: " << preparation.size() << '\n';
         if (options.prepareCached) {
             prepareCachedEnc(options, preparation);
+        } else if (options.prepareCachedRelief) {
+            prepareCachedRelief(options, preparation);
         } else if (options.prepareOnly) {
             prepare(options, preparation);
             const auto disk = chart::trimChartCacheToBudget(options.sources.cacheDirectory,
                                                             options.sources.resources->snapshot().budget.diskBytes);
             options.sources.resources->observeDiskCache(disk.retainedBytes);
             options.sources.resources->recordEvictions(disk.removed.entries);
-            if (disk.overBudget) std::clog << "Chart cache exceeds its quota with protected source or generation artifacts\n";
+            if (disk.overBudget) std::clog << "Disposable chart cache remains above its disk quota\n";
         } else {
             show(options, preparation);
         }

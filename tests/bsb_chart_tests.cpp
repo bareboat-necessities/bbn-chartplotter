@@ -320,14 +320,24 @@ void testRasterTileDiskCache() {
     const auto trimmed = trimChartCacheToBudget(scratch.path, 0);
     require(trimmed.removed.entries == 1 && !fs::exists(stored.front()) && fs::is_regular_file(chartSource),
         "The disk budget did not evict disposable raster tiles while retaining chart data");
-    std::ofstream(chartSource, std::ios::binary) << std::string(4'096, 'K');
-    const ResourceManager tightDisk({.diskBytes = 4'096});
-    RasterTileCache constrained(scratch.path, &tightDisk);
-    constrained.remember(key, original);
-    constrained.flushWrites();
-    require(constrained.lookup(key, interior, padded, edge, edge) == original &&
-        !fs::exists(stored.front()) && fs::file_size(chartSource) == 4'096,
-        "Deferred raster writes exceeded the disk quota or removed the original chart data");
+    constexpr std::size_t diskLimit = 4'096;
+    std::ofstream(chartSource, std::ios::binary) << std::string(diskLimit, 'K');
+    const ResourceManager tightDisk({.diskBytes = diskLimit});
+    {
+        RasterTileCache constrained(scratch.path, &tightDisk);
+        constrained.remember(key, original);
+        constrained.flushWrites();
+        require(constrained.lookup(key, interior, padded, edge, edge) == original &&
+            fs::is_regular_file(stored.front()) && fs::file_size(chartSource) == diskLimit,
+            "Protected chart data prevented a valid raster tile from being cached within the disk quota");
+    }
+    const auto tileBytes = fs::file_size(stored.front());
+    require(tileBytes > 0 && tightDisk.snapshot().observedDiskBytes == diskLimit + tileBytes,
+        "Disk usage reporting omitted the protected chart data or the disposable raster tile");
+    const auto overLimit = trimChartCacheToBudget(scratch.path, tileBytes - 1);
+    require(!overLimit.overBudget && overLimit.retainedBytes == diskLimit && overLimit.removed.bytes == tileBytes &&
+        !fs::exists(stored.front()) && fs::file_size(chartSource) == diskLimit,
+        "Quota trimming did not reclaim the over-limit raster tile and retain its protected source");
 }
 
 

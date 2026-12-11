@@ -416,7 +416,8 @@ void testViewportSafety(chart::ChartSources sources, const std::filesystem::path
     std::filesystem::copy_file(sources.localInputs.front(), secondCell);
     sources.localInputs.push_back(secondCell);
     sources.resources = std::make_shared<chart::ResourceManager>();
-    chart::BackgroundLoader loader(workers, sources, true, false, 16);
+    // This fixture gates the sole worker. Cache warming has its own test.
+    chart::BackgroundLoader loader(workers, sources, true, false, 16, /*warmCachedMeshes=*/false);
     const auto await = [&](const auto& predicate) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (std::chrono::steady_clock::now() < deadline) {
@@ -528,16 +529,59 @@ void testViewportSafety(chart::ChartSources sources, const std::filesystem::path
 }
 
 void cacheNoaaFixture(const std::filesystem::path& base, const std::filesystem::path& directory,
-                     const std::string& cell) {
+                     const std::string& cell, std::string_view supportingText = {}) {
     auto* archive = CPLCreateZip((directory / (cell + ".zip")).c_str(), nullptr);
     require(archive != nullptr, "Cannot create a NOAA ZIP fixture");
     std::ifstream input(base, std::ios::binary);
     const std::string bytes{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
-    const bool written = !bytes.empty() &&
+    bool written = !bytes.empty() &&
         CPLCreateFileInZip(archive, (cell + ".000").c_str(), nullptr) == CE_None &&
         CPLWriteFileInZip(archive, bytes.data(), static_cast<int>(bytes.size())) == CE_None &&
         CPLCloseFileInZip(archive) == CE_None;
+    if (written && !supportingText.empty()) {
+        written = CPLCreateFileInZip(archive, (cell + ".TXT").c_str(), nullptr) == CE_None &&
+            CPLWriteFileInZip(archive, supportingText.data(), static_cast<int>(supportingText.size())) == CE_None &&
+            CPLCloseFileInZip(archive) == CE_None;
+    }
     require(CPLCloseZip(archive) == CE_None && written, "Cannot write the NOAA ZIP fixture");
+}
+
+void testExplicitPreparationChecksDownloadAlias(const std::filesystem::path& base, chart::WorkerPool& workers) {
+    namespace fs = std::filesystem;
+    const ScratchDirectory scratch("updated-download-alias");
+    const auto directory = scratch.path / "noaa";
+    const std::string cell = "US5TEST1";
+    const auto archive = directory / (cell + ".zip");
+    fs::create_directories(directory);
+    cacheNoaaFixture(base, directory, cell);
+
+    chart::ChartSources sources;
+    sources.cacheDirectory = scratch.path;
+    sources.offline = true;
+    chart::ChartLoader loader(workers);
+    const auto prepare = [&](bool explicitSweep) {
+        sources.meshRequest.verifyFrames = explicitSweep;
+        bool finished = false;
+        loader.warmCached(sources, {}, std::span(&cell, 1), [&](const auto& id, std::exception_ptr failure) {
+            if (failure) std::rethrow_exception(failure);
+            finished = (id == cell);
+        }, {});
+        require(finished, "Cannot prepare the downloaded alias fixture");
+    };
+    prepare(true);
+    chart::InventoryStore inventory(scratch.path / "chart-inventory.sqlite");
+    const auto installedFingerprint = [&] {
+        const auto installed = inventory.active("installed", cell, /*includeCoverage=*/false);
+        require(installed && !installed->generationManifest.empty(), "No installed NOAA generation");
+        return installed->cell.fingerprint;
+    };
+    const auto original = installedFingerprint();
+    fs::remove(archive);
+    cacheNoaaFixture(base, directory, cell, "Revised supporting text");
+    prepare(false);
+    require(installedFingerprint() == original, "A background sweep replaced the active NOAA generation");
+    prepare(true);
+    require(installedFingerprint() != original, "Explicit preparation ignored the changed raw NOAA archive");
 }
 
 void testMixedProviderOverview(const std::filesystem::path& base, chart::WorkerPool& workers) {
@@ -890,6 +934,7 @@ void testGeometryScale(bool safetyBenchmark = false) {
     chart::WorkerPool workers(1);
     testMixedProviderOverview(cell.path, workers);
     testCachedRemoteBypassesDownload(cell.path, workers);
+    testExplicitPreparationChecksDownloadAlias(cell.path, workers);
     testIdlePreparesCachedEnc(cell.path, chart_data.bounds, workers);
     std::size_t charts{};
     chart::streamCharts(sources, [&](chart::Chart) { ++charts; }, {}, {}, &workers);

@@ -147,6 +147,27 @@ struct ReliefDatumSource {
 using ReliefDownload =
     std::function<void(std::string_view url, const std::filesystem::path& destination, std::stop_token stop)>;
 
+using ReliefDownloadProgress = std::function<void(std::size_t completed, std::size_t total, std::string_view message)>;
+
+// Cache the raw relief rasters and their source metadata for a geographic
+// circle. The center is longitude/latitude in degrees. Use the raw tile grid
+// the viewer uses for an overview of the area. No meshes are built.
+void downloadReliefRasters(Point geographicCenter, double radiusNm, const std::filesystem::path& cache,
+                           bool offline, const ResourceManager* resources,
+                           const ReliefDownloadProgress& progress = {}, std::stop_token stop = {},
+                           const ReliefDownload& download = {}, const ReliefDownload& metadata = {});
+
+struct ReliefPreparationResult {
+    std::size_t ready{};
+    std::size_t total{};
+};
+
+// Prepare or reopen a mesh for every distinct cached raw relief tile. Only
+// cached rasters, cached datum models and the supplied ENC sources are used.
+[[nodiscard]] ReliefPreparationResult prepareCachedRelief(WorkerPool& preparation, const std::filesystem::path& cache,
+    std::span<const EncReliefCell> cells, ReliefDatumSource datums, std::shared_ptr<ResourceManager> resources,
+    const ReliefDownloadProgress& progress = {}, std::stop_token stop = {});
+
 // How tile rasters are downloaded. An empty download asks the servers over HTTPS.
 struct ReliefRasterSource {
     ReliefDownload download{};
@@ -176,6 +197,9 @@ public:
     void cancel();
 
 private:
+    friend ReliefPreparationResult prepareCachedRelief(WorkerPool&, const std::filesystem::path&,
+        std::span<const EncReliefCell>, ReliefDatumSource, std::shared_ptr<ResourceManager>,
+        const ReliefDownloadProgress&, std::stop_token);
     class Impl;
     std::unique_ptr<Impl> impl_;
 };

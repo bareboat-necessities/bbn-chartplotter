@@ -238,6 +238,10 @@ if(BUILD_TESTING)
     add_executable(relief-tests tests/relief_tests.cpp)
     target_link_libraries(relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
     add_test(NAME relief-tests COMMAND relief-tests)
+    add_test(NAME prepare-cached-relief-cli
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/prepare_cached_relief.sh"
+                $<TARGET_FILE:chartplotter> $<TARGET_FILE:relief-tests>)
+    set_tests_properties(prepare-cached-relief-cli PROPERTIES TIMEOUT 60)
     add_executable(relief-datum-tests tests/relief_datum_tests.cpp)
     target_link_libraries(relief-datum-tests PRIVATE chart-data PkgConfig::CHART_DATA)
     add_test(NAME relief-datum-tests COMMAND relief-datum-tests)

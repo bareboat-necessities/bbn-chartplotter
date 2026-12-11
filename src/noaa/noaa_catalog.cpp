@@ -663,18 +663,34 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
     return selectCoverage({bounds, viewport.maxUsageBand, minimumGapArea(viewport, bounds)}, ordered, stop);
 }
 
+std::vector<Record> coverageRecords(std::span<const ChartInventoryCell> cells, std::stop_token stop) {
+    std::vector<Record> records;
+    for (const auto& cell : cells) {
+        checkStop(stop);
+        const auto band = localBand(cell);
+        const auto id = cell.id();
+        for (auto coverage : cell.coverage) {
+            if (coverage.east < coverage.west) coverage.east += 360;
+            if (coverage.valid()) records.push_back({id, coverage, {}, {}, {}, {}, cell.compilationScale, band});
+        }
+    }
+    return records;
+}
+
 NoaaViewSelection nearestCells(Point center, std::span<const std::span<const Record>> sources,
                                const std::vector<std::string>& visible, const fs::path& downloadDir,
-                               bool offline, std::stop_token stop, unsigned prefetchNm,
+                               bool offline, std::stop_token stop, double prefetchNm,
                                unsigned band = 0, NoaaMotion motion = {}, const std::optional<View>& view = {}) {
     const double heading = std::hypot(motion.east, motion.north);
     const std::set<std::string_view> visibleIds(visible.begin(), visible.end());
-    const double sine = std::sin(center.y * radians);
-    const double cosine = std::cos(center.y * radians);
+    const double centerLatitude = center.y * radians;
+    const double sine = std::sin(centerLatitude);
+    const double cosine = std::cos(centerLatitude);
     const double angularRadius = prefetchNm * metresPerNauticalMile / meanEarthRadius;
-    const double limit = std::cos(angularRadius);
+    const double halfRadiusSine = std::sin(angularRadius * 0.5);
+    const double limit = halfRadiusSine * halfRadiusSine;
     struct Candidate {
-        double negativeCosineDistance;
+        double haversineDistance;
         double rank;
         bool local;
     };
@@ -701,15 +717,21 @@ NoaaViewSelection nearestCells(Point center, std::span<const std::span<const Rec
         const double longitudeFactor = cosine * std::cos(longitudeGap * radians);
         const double south = bounds.south * radians;
         const double north = bounds.north * radians;
-        const auto proximity = [&](double latitude) {
-            return sine * std::sin(latitude) + longitudeFactor * std::cos(latitude);
+        const double closest = std::clamp(longitudeGap == 0 ? centerLatitude : std::atan2(sine, longitudeFactor),
+                                          south, north);
+        // Compare half-angle distances so a tiny radius does not round to the
+        // same cosine as a point either inside or outside the chart.
+        const double halfLongitudeSine = std::sin(longitudeGap * radians * 0.5);
+        const double longitudeHaversine = halfLongitudeSine * halfLongitudeSine;
+        const auto haversine = [&](double latitude) {
+            const double halfLatitudeSine = std::sin((latitude - centerLatitude) * 0.5);
+            return halfLatitudeSine * halfLatitudeSine + cosine * std::cos(latitude) * longitudeHaversine;
         };
-        const double closest = std::clamp(std::atan2(sine, longitudeFactor), south, north);
-        const double cosineDistance = std::min(1.0, std::max({proximity(closest), proximity(south), proximity(north)}));
-        if (onScreen || cosineDistance >= limit) {
+        const double distance = std::min({1.0, haversine(closest), haversine(south), haversine(north)});
+        if (onScreen || distance <= limit) {
             // Rank by distance, scaled down for cells ahead of the motion and
             // in the band being zoomed toward, and up for cells behind.
-            double rank = std::acos(cosineDistance);
+            double rank = 2 * std::asin(std::sqrt(distance));
             if (heading > 0) {
                 const double east = std::remainder(bounds.center().x - center.x, 360.0) * cosine;
                 const double north = bounds.center().y - center.y;
@@ -719,9 +741,9 @@ NoaaViewSelection nearestCells(Point center, std::span<const std::span<const Rec
             }
             const auto cellBand = record.band();
             if ((motion.zoom > 0 && cellBand > band) || (motion.zoom < 0 && cellBand < band)) rank *= 0.6;
-            const Candidate candidate{-cosineDistance, rank, record.localBand != 0};
+            const Candidate candidate{distance, rank, record.localBand != 0};
             const auto [entry, inserted] = distances.try_emplace(record.cell, candidate);
-            if (!inserted && -cosineDistance < entry->second.negativeCosineDistance) {
+            if (!inserted && distance < entry->second.haversineDistance) {
                 entry->second = candidate;
             }
         }
@@ -735,15 +757,15 @@ NoaaViewSelection nearestCells(Point center, std::span<const std::span<const Rec
         const auto onScreen = onScreenDistances.find(cell);
         ordered.emplace_back(!visibleIds.contains(cell),
                              onScreen != onScreenDistances.end() ? onScreen->second : candidate.rank,
-                             candidate.negativeCosineDistance, cell);
+                             candidate.haversineDistance, cell);
     }
     std::ranges::sort(ordered);
     NoaaViewSelection selection;
-    for (const auto& [offScreen, rank, negativeCosineDistance, cell] : ordered) {
+    for (const auto& [offScreen, rank, haversineDistance, cell] : ordered) {
         checkStop(stop);
         if (visibleIds.contains(cell)) {
             selection.visible.emplace_back(cell);
-        } else if (prefetchNm != 0 && -negativeCosineDistance >= limit &&
+        } else if (prefetchNm != 0 && haversineDistance <= limit &&
                    (distances.at(cell).local || !offline || fs::is_regular_file(downloadDir / (std::string(cell) + ".zip")))) {
             selection.nearby.emplace_back(cell);
         }
@@ -829,15 +851,7 @@ NoaaViewSelection chartCellsForViewportAndNearby(const NoaaViewport& viewport,
     const auto bounds = areaBounds(viewport.area);
     const auto downloads = cacheDir / "noaa";
     const auto catalog = includeNoaa ? openCatalog(downloads, refresh, offline, stop) : nullptr;
-    std::vector<Record> localRecords;
-    for (const auto& cell : local) {
-        checkStop(stop);
-        const auto band = localBand(cell);
-        const auto id = cell.id();
-        for (const auto coverage : cell.coverage) {
-            localRecords.push_back({id, coverage, {}, {}, {}, {}, cell.compilationScale, band});
-        }
-    }
+    const auto localRecords = coverageRecords(local, stop);
     const std::array sources{catalog ? std::span<const Record>{catalog->records} : std::span<const Record>{},
                              std::span<const Record>{localRecords}};
     auto visible = visibleCells(viewport, bounds, catalog.get(), local, downloads, offline, unavailable, stop);
@@ -859,6 +873,18 @@ NoaaViewSelection chartCellsForViewportAndNearby(const NoaaViewport& viewport,
     selection.unavailable = std::move(visible.unavailable);
     selection.truncated = visible.truncated;
     return selection;
+}
+
+std::vector<std::string> chartCellsWithinRadius(Point longitudeLatitude, double radiusNm,
+    std::span<const ChartInventoryCell> regional, const fs::path& cacheDir,
+    bool includeNoaa, bool refresh, bool offline, std::stop_token stop) {
+    const auto downloads = cacheDir / "noaa";
+    // A download plan only needs published coverage, not the inventory of
+    // installed or prepared generations used for viewport selection.
+    const auto noaa = includeNoaa ? loadCatalog(downloads, refresh && !offline, offline, stop) : std::vector<Record>{};
+    const auto regionalRecords = coverageRecords(regional, stop);
+    const std::array records{std::span<const Record>(noaa), std::span<const Record>(regionalRecords)};
+    return nearestCells(longitudeLatitude, records, {}, downloads, /*offline=*/false, stop, radiusNm).nearby;
 }
 
 std::vector<ChartInventoryCell> noaaChartInventory(const fs::path& cacheDir, bool refresh, bool offline,

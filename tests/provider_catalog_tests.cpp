@@ -8,14 +8,19 @@
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
 #include "charts/charts.hpp"
+#include "enc/feature_model_gdal.hpp"
+#include "relief/relief_loader.hpp"
+#include "util/gdal_registration.hpp"
 
 #include <cpl_conv.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 
 namespace {
@@ -236,6 +241,97 @@ void testRegionalDiscovery() {
            "Discovery hints must recognize overlapping coverage across the longitude seam");
 }
 
+void testDownloadRadiusCachedPackages(const fs::path& cache) {
+    using namespace std::string_view_literals;
+    fs::create_directories(cache / "noaa");
+    write(cache / "noaa" / "catalog-v1.txt", "NOAA-ENC-COVERAGE-1 1\nUS3TST01 13.65 53.82 13.74 53.90\n");
+    write(cache / "noaa" / "US3TST01.zip", "cached NOAA archive");
+
+    auto catalogue = std::make_shared<ProviderCatalogue>();
+    ProviderCell cell;
+    cell.provider = ChartProvider::elwis;
+    cell.cell = "1W7TEST1";
+    cell.packageId = "WW155";
+    cell.packageUrl = "https://example.invalid/WW155.zip";
+    cell.packageVersion = "test-version";
+    cell.coverage = {{13.68, 53.83, 13.72, 53.85}};
+    const auto archive = providerPackagePath(cache, cell);
+    fs::create_directories(archive.parent_path());
+    write(archive, "cached regional archive");
+    catalogue->emplace(cell.id(), cell);
+    cell.cell = "1W7TEST2";
+    cell.coverage = {{13.65, 53.85, 13.74, 53.87}};
+    catalogue->emplace(cell.id(), cell);
+
+    ChartSources sources;
+    sources.cacheDirectory = cache;
+    sources.providers = {ChartProvider::elwis};
+    sources.automaticRegionalProviders = true;
+    sources.providerCatalogue = catalogue;
+    std::vector<LoadProgress> updates;
+    const auto download = [&] {
+        downloadChartsForRadius(sources, {13.7, 53.85}, {13.5, 53.7, 13.9, 54.0}, 7.5,
+            [&](LoadProgress update) { updates.push_back(std::move(update)); });
+    };
+    download();
+    expect(updates.size() == 2 && updates.back().completed == 2 && updates.back().total == 2 &&
+               std::ranges::any_of(updates, [](const auto& update) { return update.label == "US3TST01: cached"sv; }) &&
+               std::ranges::any_of(updates, [](const auto& update) {
+                   return update.label.starts_with("elwis:"sv) && update.label.ends_with(": cached"sv);
+               }), "Radius downloads must reuse NOAA and one shared regional archive without refetching either");
+    expect(!fs::exists(cache / "chart-inventory.sqlite") && !fs::exists(cache / generationDirectory),
+           "Download-only archive reuse must not prepare datasets or create an inventory");
+
+    fs::remove(archive);
+    updates.clear();
+    sources.offline = true;
+    bool rejected = false;
+    try {
+        download();
+    } catch (const std::runtime_error&) {
+        rejected = true;
+    }
+    expect(rejected && updates.size() == 2 && std::ranges::any_of(updates, [](const auto& update) {
+               return update.label.starts_with("elwis:"sv) && update.label.ends_with(": archive not cached"sv);
+           }), "An offline check must report a missing shared regional archive once");
+}
+
+void testDownloadRadiusCatalogue(const fs::path& cache) {
+    ChartSources sources;
+    sources.cacheDirectory = cache;
+    sources.providers = {ChartProvider::usace};
+    sources.automaticRegionalProviders = true;
+    sources.offline = true;
+    std::vector<LoadProgress> updates;
+    const auto progress = [&](LoadProgress update) { updates.push_back(std::move(update)); };
+
+    bool rejected = false;
+    try {
+        downloadChartsForRadius(sources, {-80.5, 39.5}, {-80.55, 39.45, -80.45, 39.55}, 1, progress);
+    } catch (const std::runtime_error& error) {
+        rejected = std::string_view(error.what()).find("cached chart catalogue") != std::string_view::npos;
+    }
+    expect(rejected, "An offline radius check must report when no cached catalogue can establish coverage");
+
+    const auto catalogue = providerCataloguePath(cache, ChartProvider::usace);
+    fs::create_directories(catalogue.parent_path() / "packages");
+    constexpr auto coverage = "<west>-81</west><south>39</south><east>-80</east><north>40</north>";
+    write(catalogue, std::string(header) + cell("U37ZZ001", "7.7 MB", coverage, "02/29/2024") + std::string(footer));
+    write(catalogue.parent_path() / "packages/U37ZZ001.zip", "cached regional archive");
+
+    downloadChartsForRadius(sources, {-79.5, 39.5}, {-79.55, 39.45, -79.45, 39.55}, 1, progress);
+    expect(updates.size() == 1 && updates.front().label == "No chart packages selected within the radius",
+           "A cached catalogue can establish that no chart packages meet the radius");
+
+    updates.clear();
+    sources.offline = false;
+    sources.enableNoaa = false;
+    downloadChartsForRadius(sources, {-80.5, 39.5}, {-80.55, 39.45, -80.45, 39.55}, 1, progress);
+    expect(updates.size() == 1 && updates.front().label == "usace:U37ZZ001: cached" &&
+               !fs::exists(cache / "chart-inventory.sqlite") && !fs::exists(cache / generationDirectory),
+           "An online radius check must read the on-disk publisher catalogue without publishing chart inventory");
+}
+
 void testCachedEncDiscovery(const fs::path& cache) {
     fs::create_directories(cache / "noaa");
     const auto noaa = cache / "noaa" / "US5BOSCD.zip";
@@ -351,6 +447,17 @@ void testInstalledEncCatalogues(const fs::path& cache) {
     };
     verify(ChartProvider::usace, usace, "U37ZZ001", usaceCoverage);
     verify(ChartProvider::elwis, elwis, "WW155", elwisCoverage);
+    ChartSources reliefSources;
+    reliefSources.cacheDirectory = cache;
+    reliefSources.enableNoaa = false;
+    reliefSources.providers = {ChartProvider::usace};
+    reliefSources.offline = true;
+    const auto relief = cachedEncReliefCells(reliefSources);
+    expect(relief.size() == 1 && relief.front().name == "U37ZZ001" && relief.front().generation &&
+               relief.front().source.path == fs::canonical(cache) / generationDirectory / std::string(64, 'a') /
+                   "source/U37ZZ001.zip" && relief.front().source.expectedUpdate == 1 &&
+               !fs::exists(cache / "features.sqlite"),
+           "Relief-only discovery must lease the installed ENC source without a download alias or feature database");
 
     const auto retained = install(ChartProvider::usace, "U37ZZ004", "U37ZZ004", 'd', usaceCoverage);
     const auto catalogue = providerCataloguePath(cache, ChartProvider::usace);
@@ -363,6 +470,73 @@ void testInstalledEncCatalogues(const fs::path& cache) {
                combined->contains(usace) && combined->at(usace).edition == "10" && !combined->at(usace).installedOnly() &&
                combined->contains("usace:U37ZZ002"),
            "A publisher catalogue must keep its advertised entries and append usable installed ENCs it omits");
+    const auto duplicate = providerPackagePath(cache, combined->at(usace));
+    fs::create_directories(duplicate.parent_path());
+    write(duplicate, "downloaded archive");
+    const auto merged = cachedEncReliefCells(reliefSources);
+    expect(merged.size() == 2 && std::ranges::count_if(merged, [](const auto& source) {
+               return source.name == "U37ZZ001";
+           }) == 1 &&
+               std::ranges::none_of(merged, [&](const auto& source) { return source.source.path == duplicate; }),
+           "Relief-only discovery must prefer the installed generation to a duplicate raw archive");
+}
+
+void testRawEncReliefSources(const fs::path& cache) {
+    const auto catalogue = providerCataloguePath(cache, ChartProvider::usace);
+    fs::create_directories(catalogue.parent_path());
+    constexpr auto coverage = "<west>-81</west><south>39</south><east>-80</east><north>40</north>";
+    write(catalogue, std::string(header) + cell("U37ZZ001", "7.7 MB", coverage, "02/29/2024") + std::string(footer));
+    const auto advertised = readUsaceCatalogue(catalogue, {});
+    expect(advertised.size() == 1 && !advertised.front().compilationScale,
+           "The cached USACE catalogue does not report the ENC compilation scale");
+    const auto archive = providerPackagePath(cache, advertised.front());
+    fs::create_directories(archive.parent_path());
+    const auto base = cache / "U37ZZ001.000";
+    registerGdalDrivers();
+    {
+        auto* driver = GetGDALDriverManager()->GetDriverByName("S57");
+        expect(driver, "Find the S-57 fixture writer");
+        const char* const options[]{"S57_CSCL=12000", "S57_INTU=7", nullptr};
+        const GdalChart dataset(driver->Create(base.c_str(), 0, 0, 0, GDT_Unknown, options), GDALClose);
+        expect(static_cast<bool>(dataset), "Create the relief-only S-57 cell");
+        auto* layer = dataset->GetLayerByName("ConnectedNode");
+        expect(layer, "Find the S-57 fixture's connected node layer");
+        const PortrayalRecord node(OGRFeature::CreateFeature(layer->GetLayerDefn()), OGRFeature::DestroyFeature);
+        node->SetField("RCNM", 120);
+        node->SetField("RCID", 1);
+        node->SetField("RVER", 1);
+        node->SetField("RUIN", 1);
+        const OGRPoint position(-80.5, 39.5);
+        expect(node->SetGeometry(&position) == OGRERR_NONE && layer->CreateFeature(node.get()) == OGRERR_NONE,
+               "Write a point for the relief-only S-57 footprint");
+    }
+    std::ifstream input(base, std::ios::binary);
+    const std::string bytes{std::istreambuf_iterator<char>(input), {}};
+    auto* zip = CPLCreateZip(archive.c_str(), nullptr);
+    expect(zip, "Create the raw relief ENC archive");
+    const bool written = !bytes.empty() && CPLCreateFileInZip(zip, "ENC_ROOT/U37ZZ001.000", nullptr) == CE_None &&
+        CPLWriteFileInZip(zip, bytes.data(), static_cast<int>(bytes.size())) == CE_None && CPLCloseFileInZip(zip) == CE_None;
+    expect(CPLCloseZip(zip) == CE_None && written, "Write the raw relief ENC archive");
+    write(archive.string() + ".version", advertised.front().packageVersion);
+
+    ChartSources sources;
+    sources.cacheDirectory = cache;
+    sources.enableNoaa = false;
+    sources.providers = {ChartProvider::usace};
+    sources.offline = true;
+    const auto found = cachedEncReliefCells(sources);
+    expect(found.size() == 1 && found.front().name == "U37ZZ001" && !found.front().generation &&
+               found.front().source.path == fs::canonical(archive) && !found.front().source.fingerprint.empty() &&
+               found.front().source.expectedUpdate == 12 && found.front().compilationScale == 12'000 &&
+               found.front().usageBand == chartBandForScale(12'000),
+           "Relief-only discovery must read a missing compilation scale from the raw ENC and preserve its publisher update");
+    const auto position = mercator(-80.5, 39.5);
+    const auto& bounds = found.front().bounds;
+    expect(bounds.contains({position.x, position.y, position.x, position.y}) && bounds.east - bounds.west < 1,
+           "Relief-only discovery with a missing catalogue scale must use the raw ENC footprint");
+    expect(!fs::exists(cache / "chart-inventory.sqlite") && !fs::exists(cache / "features.sqlite") &&
+               !fs::exists(cache / generationDirectory),
+           "Discovering raw relief inputs must create no 2D chart state");
 }
 
 void testViewportTransferCancellation() {
@@ -416,8 +590,11 @@ int main() {
         testBrazil(fs::path(temp) / "brazil.html");
         testPeru(fs::path(temp) / "peru.html");
         testRegionalDiscovery();
+        testDownloadRadiusCachedPackages(fs::path(temp) / "download-radius");
+        testDownloadRadiusCatalogue(fs::path(temp) / "download-radius-catalogue");
         testCachedEncDiscovery(fs::path(temp) / "cached-encs");
         testInstalledEncCatalogues(fs::path(temp) / "installed-encs");
+        testRawEncReliefSources(fs::path(temp) / "raw-relief-encs");
         testViewportTransferCancellation();
         fs::remove_all(temp);
     } catch (const std::exception& error) {

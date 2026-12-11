@@ -192,6 +192,14 @@ Details text and the center target use antialiasing at the display's actual pixe
 
 Open the viewer with the same cache directory, feature database, and native portrayal settings to reuse these meshes. New chart downloads, updates, and changes to the mesh format or baked portrayal settings can require additional preprocessing.
 
+To download source files for a trip without opening the viewer or preparing meshes, give the center longitude and latitude in decimal degrees and a radius up to 500 nautical miles.
+
+```sh
+chartplotter --download-radius=-79.945,40.469,25
+```
+
+The command downloads chart packages whose catalogued coverage meets the radius. It checks NOAA and the regional providers that cover the area, including USACE where applicable, and caches relief rasters from ETOPO and USGS 3DEP where available. Relief resolution follows the scale needed to fit the area. Existing downloads are reused. Use `--refresh` to check for chart updates, `--cache-dir DIR` to choose the cache, `--no-relief` for charts alone, or `--chart-provider` to restrict chart providers. With `--offline`, the command checks the selected files using cached catalogues. After downloading, run `--prepare-cached` for ENC meshes or `--prepare-cached-relief` for 3D relief meshes.
+
 While navigating NOAA charts, the viewer loads ENC cells for the current view and zoom first. It picks every chart of the usage band that suits the display scale, or coarser, and adds finer charts only where they are the only coverage. Online and offline views follow the same rule, and a view has no fixed cell limit. A finer chart replaces coarser ones exactly within its ENC coverage, and areas outside chart coverage show the world coastline. The window title reports charts that are still loading, unavailable or beyond the per-view limit. It then downloads and prepares cells whose coverage comes within 200 nautical miles of the view center, nearest first. Cells ahead of the direction of travel, and in the scale band you are zooming toward, rank closer. Moving to a new view reprioritizes the queues. Once the view has been still for a moment, downloads and preparation for cells that have left it stop, and visible cells appear as soon as each is ready. Downloaded ZIPs and prepared meshes remain on disk for later visits.
 
 The decoded chart cache budgets one eighth of physical memory by default, between 64 MiB and 1 GiB. It gives visible charts priority, followed by nearby charts predicted for the next pan or zoom. Evicted charts reload from disk when you return. The window title reports when the budget limits chart coverage.
@@ -326,6 +334,14 @@ Use scoped identifiers such as `regional:AUTHORITY:NAME` and `local:AUTHORITY:NA
 
 `--prepare-relief` prepares the initial relief view and its cache without opening a window. Give it a chart selection and `--view`, or use `--area` to select NOAA charts by bounding box. `--relief-radius LON,LAT,NM` prepares the bounding view of a geographic radius. Reopen with the same view, window size and tilt under `--offline`. Leave local datum files in place if the relief was prepared with them.
 
+Use `--prepare-cached-relief` to build or verify just the 3D relief meshes for all cached elevation tiles in one offline run.
+
+```sh
+chartplotter --prepare-cached-relief --offline
+```
+
+The command processes the tile levels already present in the cache and uses cached ENC data for shorelines and depths where available. It reports progress per tile, accepts `--prepare-jobs COUNT` to limit parallel preparation, and returns an error if any tile could not be prepared. `--prepare-relief --offline` with no chart or view selection runs the same bulk preparation.
+
 `build/relief-tests --benchmark` measures cold mesh construction and warm cache reopening on two deterministic, synthetic tile pairs at zoom 6 and zoom 10. It writes no repository artifacts and makes no network requests. The normal CTest suite omits this benchmark.
 
 `build/normalized-relief-tests --benchmark` times one cold feature partition and warm cache read for equivalent S-57 and normalized S-101 fixtures. One Debian Trixie amd64 Release run measured 32.5 ms cold and 0.047 ms warm for S-57 and 15.5 ms cold and 0.071 ms warm for S-101. Peak managed temporary memory was 6.54 MiB and process peak RSS was 64 MiB. These fixtures characterize a harbor-scale partition. Raspberry Pi measurements remain outstanding.
@@ -441,7 +457,7 @@ Overlay vertices use persistent buffers per frame in flight. The renderer batche
 | `--prepare-memory-mib MIB` | Budget for concurrent chart preparation reservations. The automatic range is 32–192 MiB. |
 | `--managed-cpu-mib MIB` | Combined estimated chart residency and preparation budget. Temporary allocations retain headroom inside the total. |
 | `--gpu-memory-mib MIB` | Total budget for tracked Vulkan allocations. Defaults to the geometry cache target plus 256 MiB for attachments, staging and textures. Allocations stay charged until their owning GPU work retires. |
-| `--disk-cache-mib MIB` | Quota for disposable chart meshes and raster tiles. Defaults to 2,048 MiB. Eviction skips locked meshes and preserves source charts. |
+| `--disk-cache-mib MIB` | Quota for disposable chart meshes and raster tiles. Defaults to 2,048 MiB. Eviction skips locked meshes and preserves downloaded chart and relief data, prepared relief, and installed chart generations. |
 | `--present fifo\|mailbox` | Choose Vulkan presentation. The default, `fifo`, shows every frame in order at the display's refresh. `mailbox` shows the newest finished frame at each refresh, which can reduce the lag while dragging but renders frames that are never shown. Falls back to `fifo` when the display does not support it. |
 | `--download-jobs COUNT` | Concurrent chart package downloads across providers, from 1 to 8. Defaults to 4. The download queue gives priority to the visible area. |
 | `--vdatum-jobs COUNT` | Concurrent NOAA VDatum requests for relief datums, from 1 to 8. Defaults to 8. Each request is small, but VDatum can take seconds to answer one. |

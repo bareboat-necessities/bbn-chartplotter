@@ -52,6 +52,12 @@ NoaaViewSelection chartCellsForViewportAndNearby(const NoaaViewport& viewport,
                                                  NoaaMotion motion = {},
                                                  std::span<const std::string> unavailable = {});
 
+// Select every advertised scale band whose coverage meets the radius. Offline
+// selection still includes missing archives so the caller can report them.
+std::vector<std::string> chartCellsWithinRadius(Point longitudeLatitude, double radiusNm,
+    std::span<const ChartInventoryCell> regional, const std::filesystem::path& cacheDir,
+    bool includeNoaa, bool refresh, bool offline, std::stop_token stop = {});
+
 std::vector<ChartInventoryCell> noaaChartInventory(const std::filesystem::path& cacheDir, bool refresh, bool offline,
                                                   std::stop_token stop = {});
 
