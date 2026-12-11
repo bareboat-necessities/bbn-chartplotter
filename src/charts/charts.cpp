@@ -907,7 +907,7 @@ public:
 
     std::uint64_t portrayalRevision() const { return portrayalRevision_; }
     fs::path meshesFor(const fs::path& base, std::stop_token stop) const {
-        if (!portrayal_.safety_depth && !portrayal_.safety_contour) return meshes_;
+        if (!portrayal_.safety_depth && !portrayal_.safety_contour && !portrayal_.two_shades) return meshes_;
         const auto equivalent = implicitSafetyDefaults(settingsFor({}, base));
         return equivalent == portrayal_ ? meshes_ : meshDirectory(equivalent, stop);
     }
@@ -915,18 +915,26 @@ public:
     std::vector<fs::path> previousDefaultMeshDirectories(const fs::path& base, std::stop_token stop) const {
         const auto defaults = settingsFor({}, base);
         const auto canonical = implicitSafetyDefaults(defaults);
+        std::vector<NativePortrayalOptions> options{canonical};
+        const auto addExplicitDefault = [&](auto member, auto value) {
+            if ((canonical.*member).has_value()) return;
+            const auto implicitCount = options.size();
+            for (std::size_t i = 0; i < implicitCount; ++i) {
+                auto variant = options[i];
+                variant.*member = value;
+                options.push_back(std::move(variant));
+            }
+        };
+        addExplicitDefault(&NativePortrayalOptions::safety_depth, defaults.safety_depth);
+        addExplicitDefault(&NativePortrayalOptions::safety_contour, defaults.safety_contour);
+        addExplicitDefault(&NativePortrayalOptions::two_shades, defaults.two_shades);
+
         std::vector<fs::path> variants;
-        const auto add = [&](bool explicitDepth, bool explicitContour) {
-            if ((explicitDepth && canonical.safety_depth) || (explicitContour && canonical.safety_contour)) return;
-            auto variant = canonical;
-            if (explicitDepth) variant.safety_depth = defaults.safety_depth;
-            if (explicitContour) variant.safety_contour = defaults.safety_contour;
+        variants.reserve(options.size() - 1);
+        for (const auto& variant : std::span(options).subspan(1)) {
             if (variant == portrayal_) variants.insert(variants.begin(), meshes_);
             else variants.push_back(meshDirectory(variant, stop));
-        };
-        add(true, false);
-        add(false, true);
-        add(true, true);
+        }
         return variants;
     }
 
@@ -995,7 +1003,8 @@ public:
     Chart compileToCache(const fs::path& path, const ChartRecordSource& dataset, const fs::path& workspace,
                          const fs::path& mesh, bool indexedRecords, std::stop_token stop) const {
         checkStop(stop);
-        const bool safetyProfile = indexedRecords && (portrayal_.safety_depth || portrayal_.safety_contour);
+        const bool safetyProfile = indexedRecords && (portrayal_.safety_depth || portrayal_.safety_contour ||
+                                                       portrayal_.two_shades);
         std::osyncstream(std::cerr) << (safetyProfile ? "Preparing safety portrayal for " : "Preprocessing ")
                                     << path.filename().string() << '\n';
         const auto& catalogue = vectorPortrayal_->catalogue;
@@ -1021,6 +1030,7 @@ private:
         auto equivalent = portrayal_;
         if (equivalent.safety_depth == defaults.safety_depth) equivalent.safety_depth.reset();
         if (equivalent.safety_contour == defaults.safety_contour) equivalent.safety_contour.reset();
+        if (equivalent.two_shades == defaults.two_shades) equivalent.two_shades.reset();
         return equivalent;
     }
 

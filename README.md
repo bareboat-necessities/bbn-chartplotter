@@ -190,14 +190,14 @@ Details text and the center target use antialiasing at the display's actual pixe
 
 `--prepare-cached` includes downloaded German ELWIS and U.S. Army Corps inland ENCs by default. The viewer loads ELWIS automatically in supported German waterways. Select USACE in the viewer with `--chart-provider usace`. Each downloaded package is kept in the provider's cache directory. A package with several cells supplies a separate prepared mesh for each cell. The offline viewer can reopen installed inland cells by area or chart ID even if the publisher catalogue or package alias is missing.
 
-Open the viewer with the same cache directory, feature database, and native portrayal settings to reuse these meshes. If you use custom safety settings, pass them to both commands so the viewer can open those meshes immediately. Replace the example values with your settings and include any other custom portrayal flags on both commands.
+Open the viewer with the same cache directory, feature database, and native portrayal settings to reuse these meshes. Pass any custom safety settings and depth shade count to both commands so the viewer can open those meshes immediately. Replace the example values with your settings and include any other custom portrayal flags on both commands.
 
 ```sh
-chartplotter --prepare-cached --offline --safety-depth 8 --safety-contour 10
-chartplotter --offline --safety-depth 8 --safety-contour 10
+chartplotter --prepare-cached --offline --safety-depth 8 --safety-contour 10 --depth-shades 4
+chartplotter --offline --safety-depth 8 --safety-contour 10 --depth-shades 4
 ```
 
-A safety setting change through F7 or F8 can require a new portrayal mesh. The viewer can use the existing chart data and feature index to build that mesh and save it for the next time you select those settings. New chart downloads, updates, and changes to the mesh format can require additional preprocessing.
+A safety setting change through F7 or F8 or a switch between two and four depth shades can require a new portrayal mesh. The viewer can use the existing chart data and feature index to build that mesh and save it for the next time you select those settings. Preparing each shade count once lets later launches reuse either profile. Ordinary ENCs default to two shades and Chart 1 defaults to four. Spelling out the default reuses the same mesh. New chart downloads, updates, and changes to the mesh format can require additional preprocessing.
 
 To download source files for a trip without opening the viewer or preparing meshes, give the center longitude and latitude in decimal degrees and a radius up to 500 nautical miles.
 
