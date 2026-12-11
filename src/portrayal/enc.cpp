@@ -5,6 +5,7 @@
 #include "portrayal/enc.hpp"
 #include "charts/chart_viewport.hpp"
 #include "enc/feature_model_gdal.hpp"
+#include "portrayal/area_geometry_cache.hpp"
 #include "portrayal/chart1_instructions.hpp"
 #include "portrayal/chart1_patterns.hpp"
 #include "portrayal/chart_projection.hpp"
@@ -834,7 +835,7 @@ private:
     }
 
     // Both triangle and line batches must end at primitive boundaries.
-    static constexpr std::size_t batchSize = 3'072;
+    static constexpr std::size_t batchSize = AreaGeometryCache::chunkVertices;
     std::vector<ChartVertex> vertices_;
     std::filesystem::path path_;
     std::ofstream stream_;
@@ -1117,12 +1118,14 @@ public:
                             const ApproximateEdges& approximate_edges, const NodeQualities& node_qualities,
                             const EncSceneConsumer* consumer = nullptr,
                             const std::filesystem::path& workspace = {}, const EncTopology* topology = nullptr,
-                            std::stop_token stop = {})
+                            std::stop_token stop = {}, AreaGeometryCache* areaGeometry = nullptr,
+                            EncOrigin origin = {})
         : projection_(projection), surrounding_depths_(geos_.context), layout_(layout),
           patterns_(patterns), metres_per_mm_(metres_per_mm), line_metres_per_mm_(line_metres_per_mm),
           settings_(settings),
           safety_contour_(safety_contour), approximate_edges_(approximate_edges),
-          node_qualities_(node_qualities), consumer_(consumer), topology_(topology), stop_(stop) {
+          node_qualities_(node_qualities), consumer_(consumer), topology_(topology), stop_(stop),
+          areaGeometry_(areaGeometry), origin_(origin) {
         if (consumer_) {
             area_triangle_file_ = workspace / "area-triangles";
             for (std::size_t i = 0; i < triangles_.size(); ++i) {
@@ -1166,6 +1169,8 @@ public:
     void read(std::string_view acronym, const OGRFeature& feature, const ChartFeature& object, EncStandard standard,
               std::uint32_t source_record) {
         current_feature_ = &object;
+        areaDigest_.reset();
+        polygonComponent_ = 0;
         current_standard_ = standard;
         source_record_ = source_record;
         const auto* geometry = feature.GetGeometryRef();
@@ -2031,6 +2036,7 @@ private:
 
     void polygon(const OGRPolygon& source, std::string_view acronym, const OGRFeature& feature,
                  const Style& style) {
+        const auto component = polygonComponent_++;
         const auto* exterior = source.getExteriorRing();
         if (!exterior) {
             return;
@@ -2050,8 +2056,28 @@ private:
             !style.place_name) {
             return;
         }
-        if (auto projected = projectPolygon(source)) fill_and_symbol(*projected, acronym, feature, style);
-        else rejected_polygons_ += style.fill != 0;
+        // Keep tiny areas on the fast in-process triangulation path. Cached
+        // fills contain positions only. Colors, scale and source ordinals are
+        // assigned after running the current catalogue rules.
+        const auto* digest = areaGeometry_ && !deferredPaint_ && style.fill &&
+                             source.WkbSize() >= (max_area_part_coordinates * 2 * sizeof(double))
+            ? &areaGeometryDigest() : nullptr;
+        const auto maxScale = stricter_scale_limit(style.max_scale, style.fill_max_scale);
+        const auto replayed = digest && areaGeometry_->replay(*digest, origin_, component,
+            [&](std::span<const AreaGeometryCache::Position> points) {
+                auto& output = areaOutput(style);
+                for (const auto& [x, y] : points) {
+                    output.push_back(vertex({x, y}, style.fill, maxScale));
+                    geometry_bounds_.include({x, y});
+                }
+            });
+        if (replayed && !style.surface_symbol && style.pattern_fill.empty() && style.catalogue_fills.empty() &&
+            style.catalogue_symbols.empty() && style.catalogue_text.empty() && !style.place_name) return;
+        if (auto projected = projectPolygon(source)) {
+            fill_and_symbol(*projected, acronym, feature, style, digest, component, replayed);
+        } else if (!replayed) {
+            rejected_polygons_ += style.fill != 0;
+        }
     }
 
     std::optional<OGRPolygon> projectPolygon(const OGRPolygon& source) const {
@@ -2110,8 +2136,18 @@ private:
         return polygon.addRingDirectly(ring.release()) == OGRERR_NONE;
     }
 
+    const AreaGeometryCache::Digest& areaGeometryDigest() {
+        if (!areaDigest_) areaDigest_ = AreaGeometryCache::digest(current_feature_->geometry);
+        return *areaDigest_;
+    }
+
+    VertexBatch& areaOutput(const Style& style) {
+        return (deferredPaint_ ? deferredTriangles_ : triangles_)[static_cast<std::size_t>(style.pass)];
+    }
+
     void fill_and_symbol(const OGRPolygon& polygon, std::string_view acronym,
-                         const OGRFeature& feature, const Style& style) {
+                         const OGRFeature& feature, const Style& style, const AreaGeometryCache::Digest* digest,
+                         std::size_t component, bool replayed) {
         const auto ctx = geos_.context;
         GeosGeometry shape(polygon.exportToGEOS(ctx), GeosDeleter{ctx});
         if (!shape) {
@@ -2133,11 +2169,11 @@ private:
             }
         }
 
-        if (style.fill) {
-            auto& output = (deferredPaint_ ? deferredTriangles_ : triangles_)[static_cast<std::size_t>(style.pass)];
+        if (style.fill && !replayed) {
+            auto& output = areaOutput(style);
             const auto start = output.size();
             const auto max_scale = stricter_scale_limit(style.max_scale, style.fill_max_scale);
-            if (!append_area_triangles(shape.get(), style.fill, max_scale, output)) {
+            if (!append_area_triangles(shape.get(), style.fill, max_scale, output, digest, component)) {
                 GeosGeometry triangulation(GEOSConstrainedDelaunayTriangulation_r(ctx, shape.get()),
                                            GeosDeleter{ctx});
                 if (!triangulation) {
@@ -2180,29 +2216,39 @@ private:
     static constexpr int min_certified_coordinates = 32;
     static constexpr int max_area_part_coordinates = 512;
 
-    bool append_area_triangles(const GEOSGeometry* area, Color color, float max_scale, VertexBatch& output) {
+    bool append_area_triangles(const GEOSGeometry* area, Color color, float max_scale, VertexBatch& output,
+                               const AreaGeometryCache::Digest* digest, std::size_t component) {
         const auto ctx = geos_.context;
         const auto count = GEOSGetNumCoordinates_r(ctx, area);
         if (count < min_certified_coordinates || GEOSisValid_r(ctx, area) != 1) return false;
         checkPortrayalStop(stop_);
-        if (count <= max_area_part_coordinates) {
-            return append_certified_area(area, static_cast<unsigned>(count), color, max_scale, output);
-        }
+        const bool small = count <= max_area_part_coordinates;
+        if (small && !digest) return append_certified_area(area, static_cast<unsigned>(count), color, max_scale, output);
 
         // Commit a complete area at once. Stream its provisional triangles to
         // disk during native preparation so a large ring cannot grow RAM use.
         std::optional<StagedFile> file;
         VertexBatch staged;
-        if (!area_triangle_file_.empty()) {
+        if (!small && !area_triangle_file_.empty()) {
             file.emplace(area_triangle_file_);
             staged.spillTo(file->path());
         }
         const auto previous_bounds = geometry_bounds_;
-        if (!triangulate_area_part(area, color, max_scale, staged, 0) || staged.size() == 0) {
+        const auto accepted = small ? append_certified_area(area, static_cast<unsigned>(count), color, max_scale, staged)
+                                    : triangulate_area_part(area, color, max_scale, staged, 0);
+        if (!accepted || staged.size() == 0) {
             geometry_bounds_ = previous_bounds;
             return false;
         }
-        staged.replay([&](std::span<const ChartVertex> vertices) { output.append(vertices); }, stop_);
+
+        // Cache only successful triangulations of original valid areas.
+        // The fallback can repair and replace the shape used by catalogue marks.
+        std::size_t chunk{};
+        staged.replay([&](std::span<const ChartVertex> vertices) {
+            if (digest) areaGeometry_->append(*digest, origin_, component, chunk++, vertices);
+            output.append(vertices);
+        }, stop_);
+        if (digest) areaGeometry_->complete(*digest, origin_, component, chunk);
         return true;
     }
 
@@ -2580,6 +2626,10 @@ private:
     const EncSceneConsumer* consumer_;
     const EncTopology* topology_;
     std::stop_token stop_;
+    AreaGeometryCache* areaGeometry_{};
+    EncOrigin origin_{};
+    std::optional<AreaGeometryCache::Digest> areaDigest_;
+    std::size_t polygonComponent_{};
     std::filesystem::path area_triangle_file_;
     bool bufferPoints_{};
     bool deferredPaint_{};
@@ -2725,7 +2775,7 @@ std::pair<EncOrigin, std::optional<double>> scanEncRecords(const ChartRecordSour
 EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Chart1Patterns* patterns,
                             const PortrayalSettings& settings, bool feature_info, const ChartRecordSource& records,
                             std::stop_token stop, const EncSceneConsumer* output = nullptr,
-                            const std::filesystem::path& workspace = {}) {
+                            const std::filesystem::path& workspace = {}, AreaGeometryCache* areaGeometry = nullptr) {
     const auto standard = records.metadata.standard;
     const auto& cell_id = records.metadata.cell;
     const auto s57 = standard == EncStandard::s57;
@@ -2779,7 +2829,7 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
     }
     GeometryReader reader(Projection(origin.longitude, origin.latitude), layout, patterns, metres_per_mm, line_metres_per_mm,
                           settings, safety_contour, approximate_edges, node_qualities,
-                          stream ? &*stream : nullptr, workspace, topology.get(), stop);
+                          stream ? &*stream : nullptr, workspace, topology.get(), stop, areaGeometry, origin);
     if (input && s57 && input->GetLayerByName("NEWOBJ")) {
         if (auto* systems = input->GetLayerByName("M_NSYS")) {
             reader.read_buoyage_systems(*systems);
@@ -2882,9 +2932,9 @@ EncScene read_enc(const std::filesystem::path& base_cell, EncCellLayout* layout,
 EncScene read_enc_streamed(const std::filesystem::path&, EncCellLayout* layout,
                            const Chart1Patterns* patterns, const PortrayalSettings& settings,
                            const ChartRecordSource& records, const std::filesystem::path& workspace,
-                           const EncSceneConsumer& consumer, std::stop_token stop) {
+                           const EncSceneConsumer& consumer, std::stop_token stop, AreaGeometryCache* areaGeometry) {
     if (!consumer.point || !consumer.sounding) throw std::invalid_argument("Incomplete ENC primitive consumer");
-    return readEncodedRecords(nullptr, layout, patterns, settings, false, records, stop, &consumer, workspace);
+    return readEncodedRecords(nullptr, layout, patterns, settings, false, records, stop, &consumer, workspace, areaGeometry);
 }
 
 } // namespace chart

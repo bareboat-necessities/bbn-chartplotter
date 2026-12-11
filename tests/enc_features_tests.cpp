@@ -14,6 +14,7 @@
 #include "enc/feature_model_codec.hpp"
 #include "enc/feature_model_gdal.hpp"
 #include "enc/s57_slices.hpp"
+#include "portrayal/area_geometry_cache.hpp"
 #include "portrayal/chart1_patterns.hpp"
 #include "portrayal/chart_projection.hpp"
 #include "portrayal/enc.hpp"
@@ -1305,11 +1306,57 @@ void testLargePolygonHoles() {
             filledHole |= contains(holeProbe);
         }
     };
-    const auto scene = chart::read_enc_streamed("POLYGON.000", &layout, nullptr, {},
-                                               chart::chartRecords(dataset), workspace.path, consumer);
-    require(scene.origin == origin && filledLand && !filledHole &&
-            std::abs(filledArea - expectedArea) <= expectedArea * 1e-6,
-            "Triangulating a large ENC polygon changed its projected fill or closed an interior hole");
+    const auto geometryPath = workspace.path / "areas.sqlite";
+    std::vector<chart::AreaGeometryCache::Position> originalTriangles;
+    const auto verifyLand = std::move(consumer.triangles);
+    consumer.triangles = [&](std::span<const chart::ChartVertex> vertices) {
+        verifyLand(vertices);
+        for (const auto& vertex : vertices) originalTriangles.push_back({vertex.x, vertex.y});
+    };
+    {
+        chart::AreaGeometryCache geometry(geometryPath, {});
+        const auto scene = chart::read_enc_streamed("POLYGON.000", &layout, nullptr, {},
+            chart::chartRecords(dataset), workspace.path, consumer, {}, &geometry);
+        require(scene.origin == origin && filledLand && !filledHole &&
+                std::abs(filledArea - expectedArea) <= expectedArea * 1e-6,
+                "Triangulating a large ENC polygon changed its projected fill or closed an interior hole");
+        require(geometry.hits() == 0 && geometry.writes() == 1, "Cold preparation did not store geographic triangles");
+        geometry.commit();
+    }
+
+    // Replay the same geographic polygon with a different paint pass,
+    // safety settings and feature ordinal. A cache hit must not reuse any
+    // of the previous portrayal or picking attributes.
+    land.sourceType = "DEPARE";
+    land.type = "DepthArea";
+    land.sourceAttributes.push_back({"DRVAL1", 12.0});
+    land.sourceAttributes.push_back({"DRVAL2", 20.0});
+    chart::ChartFeature information;
+    information.kind = chart::RecordKind::information;
+    dataset.features.insert(dataset.features.begin(), std::move(information));
+    chart::PortrayalSettings settings;
+    settings.safety_depth = 8;
+    settings.safety_contour = 10;
+    settings.two_shades = false;
+    std::size_t cursor{};
+    consumer.triangles = [&](std::span<const chart::ChartVertex> vertices) {
+        for (const auto& vertex : vertices) {
+            require(vertex.source_record == 3 && vertex.max_scale == scaleLimit &&
+                    vertex.color == chart::rgba(201, 237, 255),
+                    "Replayed geometry used stale picking, scale or depth-area color");
+            require(cursor < originalTriangles.size() &&
+                    originalTriangles[cursor++] == chart::AreaGeometryCache::Position{vertex.x, vertex.y},
+                    "Replayed triangles changed the exact projected fill");
+        }
+    };
+    const ScratchDirectory replayWorkspace("replay-polygon-holes");
+    chart::AreaGeometryCache geometry(geometryPath, {});
+    const auto scene = chart::read_enc_streamed("POLYGON.000", &layout, nullptr, settings,
+        chart::chartRecords(dataset), replayWorkspace.path, consumer, {}, &geometry);
+    require(scene.origin == origin && layout.safety.depth == 8 && layout.safety.requestedContour == 10 &&
+            cursor == originalTriangles.size() && geometry.hits() == 1 && geometry.writes() == 0,
+            "Changed safety settings did not reuse the prepared triangles");
+    geometry.commit();
 }
 
 void testSoundingObstacleLookup(const std::filesystem::path& scratch) {

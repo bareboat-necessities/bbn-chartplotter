@@ -63,7 +63,7 @@ configure_file(cmake/world_coastline_data.hpp.in generated/world_coastline_data.
 set(PORTRAYAL_SOURCES
     src/enc/feature_model.cpp
     src/portrayal/chart1_instructions.cpp src/portrayal/chart1_patterns.cpp src/portrayal/chart1_scene.cpp
-    src/portrayal/enc.cpp
+    src/portrayal/area_geometry_cache.cpp src/portrayal/enc.cpp
     src/portrayal/feature_info.cpp src/portrayal/palette.cpp src/portrayal/point_portrayal.cpp
     src/portrayal/portrayal.cpp src/portrayal/portrayal_dates.cpp src/portrayal/safety_edges.cpp)
 # Terrain sampling: elevation rasters and ENC soundings, contours and land areas.

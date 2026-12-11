@@ -213,6 +213,8 @@ Details text and the center target use antialiasing at the display's actual pixe
 
 Open the viewer with the same cache directory, feature database, and native portrayal settings to reuse these meshes. Pass any custom safety settings and depth shade count to both commands so the viewer can open those meshes immediately. Replace the example values with your settings and include any other custom portrayal flags on both commands.
 
+Catalogue-based preparation stores reusable geographic triangulations for complex valid area fills by source generation. A new safety profile can reuse those positions while running the catalogue rules for its fills, contours, patterns and symbols. The cache still writes a prepared portrayal mesh for each requested profile. Preparation logs report how many area triangulations were generated or reused.
+
 ```sh
 chartplotter --prepare-cached --offline --safety-depth 8 --safety-contour 10 --depth-shades 4
 chartplotter --offline --safety-depth 8 --safety-contour 10 --depth-shades 4

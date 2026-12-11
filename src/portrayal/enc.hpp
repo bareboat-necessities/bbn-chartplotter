@@ -15,6 +15,7 @@
 
 namespace chart {
 
+class AreaGeometryCache;
 struct Chart1Patterns;
 struct ChartDataset;
 struct ChartRecordSource;
@@ -59,6 +60,7 @@ struct EncSceneConsumer {
 EncScene read_enc_streamed(const std::filesystem::path& base_cell, EncCellLayout* layout,
                            const Chart1Patterns* patterns, const PortrayalSettings& settings,
                            const ChartRecordSource& records, const std::filesystem::path& workspace,
-                           const EncSceneConsumer& consumer, std::stop_token stop = {});
+                           const EncSceneConsumer& consumer, std::stop_token stop = {},
+                           AreaGeometryCache* areaGeometry = nullptr);
 
 } // namespace chart
