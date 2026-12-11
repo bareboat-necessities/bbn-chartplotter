@@ -1,8 +1,8 @@
 {
-  "revision": "46afc35400b0591018f8e3ade7b97564a9884ce6",
-  "plotter_sha256": "edb4dc743634c82f5a1a8f4e92f982cc1c720db715786db3660b5a079e710b8d",
+  "revision": "0c51f8bbcb03196e031192b68b23b7d5c8f495eb",
+  "plotter_sha256": "d171a4ce495b2d852012a0443876674971fac461af9197cbb949b471ec8d59e0",
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
-  "retrieved_utc": "2026-12-11T03:14:14.217198+00:00",
+  "retrieved_utc": "2026-12-11T04:26:22.433411+00:00",
   "relief_views": [
     {
       "id": "new-york-harbor",
