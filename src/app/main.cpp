@@ -1894,7 +1894,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 // removeChart is restored here even if the plan looks the same.
                 activeChartsChanged |= activation.update();
                 loader.protectDisplayedCharts(activation.plan().charts);
-                renderer.setActiveCharts(activation.plan().drawOrder());
+                renderer.setActiveCharts(activation.plan().drawOrder(), activation.plan().presentedRasterViewport);
                 planStale = false;
             }
             if ((!initialReady || firstChart) && !saved && !requestedView && !update->charts.empty()) {
@@ -2035,12 +2035,12 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 }
                 if (update->datum != reliefDatum) {
                     reliefDatum = update->datum;
-                    // Say once, in a line, when relief leaves a source out.
+                    // Report the sources whose physical elevations could not be converted.
                     if (reliefDatum.omitted > 0 && reliefDatum.text() != reportedDatum) {
                         reportedDatum = reliefDatum.text();
                         std::cerr << reportedDatum;
                         for (std::size_t i = 0; i < reliefDatum.unavailable.size(); ++i) {
-                            std::cerr << (i ? ", " : " — left out: ") << reliefDatum.unavailable[i];
+                            std::cerr << (i ? ", " : " | affected sources ") << reliefDatum.unavailable[i];
                         }
                         std::cerr << '\n';
                     }
@@ -2346,7 +2346,7 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
                 std::cout << "Prepared " << update->meshes.size() << " relief tile(s)";
                 if (const auto datum = update->datum.text(); !datum.empty()) std::cout << " | " << datum;
                 for (std::size_t i = 0; i < update->datum.unavailable.size(); ++i) {
-                    std::cout << (i ? ", " : " — left out: ") << update->datum.unavailable[i];
+                    std::cout << (i ? ", " : " | affected sources ") << update->datum.unavailable[i];
                 }
                 std::cout << '\n';
             } else if (options.prepareRelief) {

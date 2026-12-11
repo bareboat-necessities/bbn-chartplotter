@@ -8,6 +8,7 @@
 #include "relief/enc_relief.hpp"
 #include "relief/relief_loader.hpp"
 #include "relief/relief_profile.hpp"
+#include "relief_fixtures.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "util/cache_file.hpp"
@@ -318,6 +319,52 @@ void testLoader(const fs::path& path) {
             "removing ENC input did not clear the tile memory limit without scheduling another mesh");
 }
 
+void testOfflineLandRelief(const fs::path& path) {
+    const InstalledFixture fixture(path, EncStandard::s57);
+    const std::array cells{EncReliefCell{"TEST", partition(), {}, 20000, 5, fixture.pin(fixture.version)}};
+    const View view{mercator(0, 0), 1, 0, 70};
+    constexpr Point size{640, 360};
+    const auto tiles = selectReliefTiles(view, size, 0).visible;
+    for (auto tile : tiles) {
+        relief_fixtures::writeReliefTile(path, tile, false, 400);
+    }
+
+    WorkerPool pool(2);
+    const auto prepared = prepareCachedRelief(pool, path, cells, {}, {});
+    require(!tiles.empty() && prepared.ready == tiles.size(), "could not prepare cached relief offline");
+
+    relief_profile::reset();
+    ReliefLoader loader(pool, path, true, false, 0);
+    loader.requestViewport(view, size, Activity::idle, true, cells);
+    loader.wait();
+    const auto update = loader.take();
+    require(update && update->ready, "could not reopen prepared relief offline");
+    require(relief_profile::snapshot().counters[static_cast<std::size_t>(relief_profile::Counter::meshCacheHits)] ==
+                tiles.size(), "the offline viewer did not reuse the prepared relief tiles");
+
+    bool landDrawn = false;
+    bool soundingPreserved = false;
+    const auto sounding = mercator(.002, -.001);
+    for (const auto& [id, mesh] : update->meshes) {
+        if (mesh->frame != VerticalDatum::mllw().id) continue;
+        for (auto index : mesh->indices) {
+            const auto& vertex = mesh->vertices[index];
+            if (vertex.material == ReliefMaterial::land && vertex.elevation > 100) {
+                require(std::isnan(mesh->physical[index]), "native DEM land was published as a physical ENC height");
+                landDrawn = true;
+            }
+            if (vertex.material == ReliefMaterial::water) {
+                require(vertex.elevation < 2, "native DEM land raised charted water");
+            }
+        }
+        if (const auto index = relief_fixtures::vertexAt(*mesh, sounding)) {
+            soundingPreserved |= mesh->physical[*index] == -8 && mesh->vertices[*index].elevation == -8;
+        }
+    }
+    require(landDrawn, "cached DEM land was flat when no vertical datum model was available");
+    require(soundingPreserved, "land relief changed the charted sounding or its datum");
+}
+
 void testEmptyPartitionCache(const fs::path& path) {
     const InstalledFixture installed(path, EncStandard::s57);
     const auto generation = installed.pin(installed.version);
@@ -493,6 +540,7 @@ int main(int argc, char** argv) {
         testCacheAndVersions(root.path / "s57", EncStandard::s57, benchmark);
         testCacheAndVersions(root.path / "s101", EncStandard::s101, benchmark);
         testLoader(root.path / "loader");
+        testOfflineLandRelief(root.path / "offline-land");
         testEmptyPartitionCache(root.path / "empty");
         testExactDatumRegions(root.path / "mixed-s57", EncStandard::s57, benchmark);
         testExactDatumRegions(root.path / "mixed-s101", EncStandard::s101, benchmark);

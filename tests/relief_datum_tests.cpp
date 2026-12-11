@@ -542,7 +542,7 @@ void testUnavailableDatums(const std::filesystem::path& cache) {
             "A sounding in withheld seabed was dropped without being counted");
 
     chart::ReliefDatumSummary summary{{"MLLW"}, 1, 0, {"peak-regional"}};
-    require(summary.text() == "Relief datum MLLW; elevation omitted where no datum model applies (1 tile)" &&
+    require(summary.text() == "Relief datum MLLW | some elevations lack a datum conversion (1 tile)" &&
                 chart::ReliefDatumSummary{{"MLLW"}, 0, 0, {}}.text() == "Relief datum MLLW",
             "The degraded datum status was not concise: " + summary.text());
 }
@@ -1242,7 +1242,7 @@ void testLoader(const std::filesystem::path& cache) {
         const auto run = collect(loader, available);
         require(run.last.meshes.empty() && run.last.datum.omitted == 2 &&
                     run.last.datum.text() ==
-                        "Relief datum EGM2008; elevation omitted where no datum model applies (2 tiles)" &&
+                        "Relief datum EGM2008 | some elevations lack a datum conversion (2 tiles)" &&
                     run.last.datum.unavailable == std::vector<std::string>{"ETOPO 2022"},
                 "ETOPO without documented EGM2008 heights was not left out with a status: " +
                     run.last.datum.text());
@@ -1422,7 +1422,7 @@ void testVdatumLoader(const std::filesystem::path& cache) {
         const auto run = collect(loader, available);
         require(unused.urls.empty() && run.last.datum.unavailable == std::vector<std::string>{"USGS 3DEP"} &&
                     run.last.datum.text() ==
-                        "Relief datum EGM2008; elevation omitted where no datum model applies (2 tiles)",
+                        "Relief datum EGM2008 | some elevations lack a datum conversion (2 tiles)",
                 "Offline relief without VDatum answers did not leave 3DEP out with a status: " +
                     run.last.datum.text());
     }

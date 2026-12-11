@@ -18,6 +18,25 @@ struct Raster {
     std::vector<std::uint8_t> rgba;
 };
 
+// The latest viewport whose raster layers were all ready to paint.
+struct ChartRasterViewport {
+    View camera;
+    Bounds bounds;
+
+    [[nodiscard]] bool sameProjection(View view) const {
+        return view.metersPerPixel == camera.metersPerPixel && view.rotation == camera.rotation &&
+            view.tilt == camera.tilt;
+    }
+
+    bool operator==(const ChartRasterViewport&) const = default;
+};
+
+[[nodiscard]] inline bool sameRasterScale(double previous, double requested) {
+    // A wheel notch changes the scale by about 19%. Smaller scale changes can reuse the page.
+    constexpr double tolerance = 1.14;
+    return previous > 0 && requested >= previous / tolerance && requested <= previous * tolerance;
+}
+
 struct ChartRasterTile {
     Raster raster;
     // Draw only this interior. The surrounding pixels are used by filtering.

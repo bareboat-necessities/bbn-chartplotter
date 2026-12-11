@@ -352,8 +352,11 @@ void SelectionInspector::describe(Renderer& renderer, bool full) {
         }
         const auto& hit = *selection_.terrain;
         label_ = "Terrain surface " + location(hit.geo);
-        if (hit.physicalElevationMetres) label_ += " | " + std::to_string(*hit.physicalElevationMetres) + " m";
-        label_ += " | Datum " + known(hit.verticalDatum);
+        if (hit.physicalElevationMetres) {
+            label_ += " | " + std::to_string(*hit.physicalElevationMetres) + " m | Datum " + known(hit.verticalDatum);
+        } else {
+            label_ += " | Physical elevation unavailable";
+        }
         highlight(renderer, OverlayPoint{hit.geo}, OverlayDepth::terrain);
         return;
     }

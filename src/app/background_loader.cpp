@@ -67,13 +67,6 @@ std::optional<CachedMeshSource> cachedMeshSource(const std::filesystem::path& pa
     return CachedMeshSource{path, modified, bytes};
 }
 
-bool sameRasterScale(double previous, double requested) {
-    // A wheel notch changes scale by about 19%. Retain the old page for
-    // immediate feedback, then ask for a new tile level after the gesture.
-    constexpr double tolerance = 1.14;
-    return previous > 0 && requested >= previous / tolerance && requested <= previous * tolerance;
-}
-
 bool overlapsWrapped(Bounds area, Bounds other, double period) {
     const auto shift = std::round((area.center().x - other.center().x) / period) * period;
     return area.intersects({other.west + shift, other.south, other.east + shift, other.north});

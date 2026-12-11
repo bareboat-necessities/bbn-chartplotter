@@ -2,8 +2,9 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "charts/charts.hpp"
 #include "charts/cache.hpp"
+#include "charts/chart_plan.hpp"
+#include "charts/charts.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/world_coastline.hpp"
 #include "relief/relief_mesh.hpp"
@@ -859,6 +860,106 @@ void testChartRasterTiles(chart::Renderer& renderer) {
     renderer.removeChart(*replacement);
 }
 
+void testRasterPanHandoff(chart::Renderer& renderer) {
+    using namespace chart;
+    const double edge = worldWidth * 0.5;
+    const Point size{width, height};
+    const View original{{edge - 180, 0}, 1};
+    const View panned{{-edge + 20, 0}, 1};
+    const auto viewport = noaaViewport(original, size);
+    const auto next = noaaViewport(panned, size);
+    const Bounds coverage{edge - 600, -height, edge + 600, height};
+    const auto sheet = [&](std::string id, unsigned band, Bounds resident, Bounds pixels,
+                          std::vector<std::uint8_t> texel) {
+        auto chart = std::make_shared<Chart>();
+        chart->inventoryId = std::move(id);
+        chart->usageBand = band;
+        chart->bounds = coverage;
+        chart->meshPage = ChartMeshPage{resident, true};
+        auto page = std::make_shared<ChartRasterPage>();
+        page->raster = {pixels, 1, 1, std::move(texel)};
+        page->requestedMetresPerPixel = 1;
+        chart->rasterPage = std::move(page);
+        return chart;
+    };
+    const auto overview = sheet("brasil:overview", 2, coverage, coverage, {30, 120, 180, 255});
+    const auto coast = sheet("brasil:coast", 3, coverage, coverage, {120, 30, 180, 255});
+    const auto oldDetail = sheet("brasil:detail", 5, *viewport.meshViewport->rasterRequired,
+        {edge - 500, -height / 2, edge, height / 2}, {230, 100, 30, 255});
+    const auto newDetail = sheet("brasil:detail", 5, coverage, coverage, {230, 100, 30, 255});
+    const std::array pinned{oldDetail->id()};
+    const ChartViewSelection firstSelection{{overview->id()}, {}, 5, {}, false};
+    const ChartViewSelection nextSelection{{coast->id(), "US5VECTR"}, {}, 5, {}, false};
+
+    constexpr Point overlap{width / 2 - 50, height / 2};
+    constexpr Point retainedCoarse{width / 2 + 60, height / 2};
+    constexpr Point exposed{width / 2 + 230, height / 2};
+    const auto at = [](const Raster& raster, Point point) {
+        return pixel(raster, static_cast<int>(point.x), static_cast<int>(point.y));
+    };
+    const auto background = at(snapshot(renderer, panned), exposed);
+    ChartActivation activation;
+    const auto add = [&](const std::shared_ptr<Chart>& chart) {
+        activation.addResident(*chart);
+        renderer.addChart(chart);
+    };
+    const auto remove = [&](const std::shared_ptr<Chart>& chart) {
+        activation.removeResident(*chart);
+        renderer.removeChart(*chart);
+    };
+    const auto update = [&] {
+        activation.update();
+        renderer.setActiveCharts(activation.plan().drawOrder(), activation.plan().presentedRasterViewport);
+    };
+    add(overview);
+    add(oldDetail);
+    activation.setDesired(desiredCharts(1, viewport, firstSelection, pinned));
+    update();
+    snapshot(renderer, original);
+
+    const auto intermediate = [&] {
+        const auto image = snapshot(renderer, panned);
+        expect(at(image, overlap) == color(230, 100, 30) && renderer.pick(overlap).rasterChart == oldDetail &&
+               at(image, retainedCoarse) == color(30, 120, 180) && renderer.pick(retainedCoarse).rasterChart == overview &&
+               at(image, exposed) == background && !renderer.pick(exposed).rasterChart,
+               "A panned strip changed raster scales before the complete raster layer was available");
+    };
+    intermediate();
+    activation.setDesired(desiredCharts(2, next, nextSelection, pinned));
+    update();
+    intermediate();
+    add(coast);
+    update();
+    intermediate();
+
+    const View zoomed{panned.center, 2};
+    snapshot(renderer, zoomed);
+    expect(renderer.pick(exposed).rasterChart == overview,
+           "A different zoom should display available raster coverage while the replacement loads");
+    const auto narrower = noaaViewport(panned, {size.x - 20, size.y});
+    activation.setDesired(desiredCharts(3, narrower, nextSelection, pinned));
+    update();
+    intermediate();
+
+    activation.markResourceLimited(oldDetail->id(), 3);
+    update();
+    expect(at(snapshot(renderer, panned), exposed) == color(120, 30, 180) &&
+           renderer.pick(exposed).rasterChart == coast,
+           "A memory-limited sheet must release the pan handoff and leave the usable sheets visible");
+    remove(oldDetail);
+    add(newDetail);
+    update();
+    expect(!activation.plan().settled() && at(snapshot(renderer, panned), exposed) == color(230, 100, 30) &&
+           renderer.pick(exposed).rasterChart == newDetail &&
+           std::ranges::find(activation.plan().charts, overview.get(), &ActiveChart::chart) ==
+               activation.plan().charts.end(),
+           "A settled raster layer must fill the new strip even while vector coverage is pending");
+    remove(newDetail);
+    remove(coast);
+    remove(overview);
+    renderer.setActiveCharts({});
+}
+
 void testVectorAdmissionAfterRasterPan(chart::Renderer& renderer, const chart::ResourceManager& resources) {
     using namespace chart;
     const View rasterView{{0, 0}, 1};
@@ -1086,6 +1187,7 @@ int main(int argc, char** argv) {
         testPresentedPicking(renderer, window.get());
         testChartRasterPages(renderer);
         testChartRasterTiles(renderer);
+        testRasterPanHandoff(renderer);
         testDynamicOverlays(renderer, fixture, *resources);
         testMultipartHighlightAtDateline(renderer);
         testCriticalRasterAdmission(renderer, *resources);

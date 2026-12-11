@@ -18,6 +18,7 @@
 
 #include "core/chart.hpp"
 #include "core/navigation.hpp"
+#include "core/raster.hpp"
 #include "charts/geographic_coverage.hpp"
 #include "noaa/noaa_catalog.hpp"
 
@@ -108,6 +109,9 @@ struct DesiredCharts {
     bool truncated{};
     std::optional<Bounds> meshViewport;
     std::optional<Bounds> rasterViewport{};
+    std::optional<View> camera{};
+    std::vector<std::string> rasterCells{};
+    double rasterMetresPerPixel{};
 };
 
 [[nodiscard]] DesiredCharts desiredCharts(std::uint64_t generation, const NoaaViewport& viewport,
@@ -138,6 +142,7 @@ struct ActivePlan {
     // Desired charts dropped by the decoded chart memory manager.
     std::vector<std::string> resourceLimited;
     bool truncated{};
+    std::optional<ChartRasterViewport> presentedRasterViewport{};
 
     // Loading has finished for this generation. Coverage may still be incomplete.
     [[nodiscard]] bool settled() const { return pending.empty(); }
@@ -174,6 +179,8 @@ private:
     std::unordered_map<std::string, std::uint64_t> resourceLimits_;
     // Charts active when the current generation began.
     std::vector<const Chart*> previous_;
+    // Paint tiers of the last complete raster layer, indexed by sheet identity.
+    std::unordered_map<std::string, ChartRole> presentedRasterTiers_;
     std::uint64_t portrayalRevision_{};
     ActivePlan plan_;
 };

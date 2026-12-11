@@ -4,11 +4,13 @@
 
 #include "charts/chart_plan.hpp"
 #include "core/raster.hpp"
+#include "downloader/chart_provider.hpp"
 
 #include <geos_c.h>
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
@@ -279,6 +281,13 @@ bool overlapsArea(Bounds bounds, Bounds area) {
     return false;
 }
 
+bool rasterIdentity(std::string_view cell) {
+    const auto separator = cell.find(':');
+    if (separator == std::string_view::npos) return false;
+    const auto provider = chartProviderById(cell.substr(0, separator));
+    return provider && isRasterProvider(*provider);
+}
+
 double cross(Point origin, Point a, Point b) {
     return (a.x - origin.x) * (b.y - origin.y) - (a.y - origin.y) * (b.x - origin.x);
 }
@@ -380,7 +389,9 @@ DesiredCharts desiredCharts(std::uint64_t generation, const NoaaViewport& viewpo
     DesiredCharts desired{generation, selection.targetBand, viewport.area, selection.visible,
                           {}, selection.unavailable, selection.truncated,
                           viewport.meshViewport ? std::optional{viewport.meshViewport->required} : std::nullopt,
-                          viewport.meshViewport ? viewport.meshViewport->rasterRequired : std::nullopt};
+                          viewport.meshViewport ? viewport.meshViewport->rasterRequired : std::nullopt,
+                          viewport.view, {}, viewport.meshViewport ? viewport.meshViewport->metresPerPixel : 0};
+    std::ranges::copy_if(selection.visible, std::back_inserter(desired.rasterCells), rasterIdentity);
     for (const auto& cell : pinned) {
         if (std::ranges::find(desired.charts, cell) == desired.charts.end()) desired.charts.push_back(cell);
         desired.pinned.push_back(cell);
@@ -444,10 +455,15 @@ bool ChartActivation::update() {
         next.targetBand = desired.targetBand;
         next.truncated = desired.truncated;
         next.missing = desired.unavailable;
+        bool expectsRaster = false;
+        bool rasterPending = false;
+        bool rasterDegraded = std::ranges::any_of(desired.unavailable, rasterIdentity);
         std::unordered_set<std::string_view> wanted;
         for (const auto& cell : desired.charts) {
             if (!wanted.insert(cell).second) continue;
             bool found = false;
+            bool staleRasterPage = false;
+            bool raster = std::ranges::find(desired.rasterCells, cell) != desired.rasterCells.end();
             const Chart* partialPage = nullptr;
             for (const auto* chart : residents_) {
                 if (chart->id() != cell || (!chart->rasterPage && chart->portrayalRevision != portrayalRevision_)) {
@@ -455,6 +471,11 @@ bool ChartActivation::update() {
                 }
                 const auto& required = chart->rasterPage && desired.rasterViewport
                     ? desired.rasterViewport : desired.meshViewport;
+                if (chart->rasterPage && required && overlapsArea(chart->bounds, *required)) {
+                    raster = true;
+                    staleRasterPage = desired.rasterMetresPerPixel > 0 &&
+                        !sameRasterScale(chart->rasterPage->requestedMetresPerPixel, desired.rasterMetresPerPixel);
+                }
                 if (required && !chartMeshCovers(chart->bounds, chart->meshPage, *required)) {
                     if ((chart->rasterPage ? chart->rasterPage->hasPixels() : !chart->tiles.empty()) && chart->meshPage &&
                         overlapsArea(chart->meshPage->region, *required)) {
@@ -465,30 +486,36 @@ bool ChartActivation::update() {
                 next.charts.push_back({chart, roleFor(*chart, desired)});
                 found = true;
             }
+            expectsRaster |= raster;
+            if (found && !staleRasterPage) continue;
+            const auto limited = resourceLimits_.find(cell);
+            const auto failed = failures_.find(cell);
+            const bool resourceLimited = limited != resourceLimits_.end() && limited->second >= desired.generation;
+            const bool loadFailed = failed != failures_.end() && failed->second >= desired.generation;
+            rasterDegraded |= raster && (resourceLimited || loadFailed);
+            rasterPending |= raster && !resourceLimited && !loadFailed;
             if (found) continue;
             if (partialPage) {
                 // Keep the available part in its paint tier while the next
                 // page fills the part of the view just exposed.
                 next.charts.push_back({partialPage, roleFor(*partialPage, desired)});
             }
-            if (const auto limited = resourceLimits_.find(cell);
-                limited != resourceLimits_.end() && limited->second >= desired.generation) {
+            if (resourceLimited) {
                 next.resourceLimited.push_back(cell);
                 continue;
             }
-            const auto failed = failures_.find(cell);
-            (failed != failures_.end() && failed->second >= desired.generation ? next.missing : next.pending)
-                .push_back(cell);
+            (loadFailed ? next.missing : next.pending).push_back(cell);
         }
         // Keep what was shown beneath the new charts until they cover the view,
         // or while some coverage cannot be shown at all.
-        if (!next.pending.empty() || !next.missing.empty() || !next.resourceLimited.empty()) {
+        if (rasterPending || !next.pending.empty() || !next.missing.empty() || !next.resourceLimited.empty()) {
             const Bounds view = desired.view ? mercatorArea(*desired.view) : Bounds{};
             for (const auto* chart : previous_) {
                 // Only resident charts are alive: check that before reading one.
                 if (std::ranges::find(residents_, chart) == residents_.end()) continue;
                 if (!chart->rasterPage && chart->portrayalRevision != portrayalRevision_) continue;
                 if (chart->rasterPage && chart->rasterPage->hasPixels()) {
+                    if (desired.camera && !rasterPending && !rasterDegraded) continue;
                     const auto bounds = chart->meshPage ? chart->meshPage->region : chart->bounds;
                     const auto visible = desired.rasterViewport.value_or(desired.meshViewport.value_or(view));
                     // Let the raster renderer clip the old coverage to the new view.
@@ -507,9 +534,32 @@ bool ChartActivation::update() {
                 next.charts.push_back({chart, ChartRole::fallback});
             }
         }
+        if (desired.camera && desired.rasterViewport && expectsRaster) {
+            if (rasterPending) {
+                next.presentedRasterViewport = plan_.presentedRasterViewport;
+                if (next.presentedRasterViewport && next.presentedRasterViewport->sameProjection(*desired.camera)) {
+                    // Keep the previous raster composition while the newly exposed area
+                    // loads. Replace it in one draw after the selected sheets have settled.
+                    std::erase_if(next.charts, [&](const ActiveChart& entry) {
+                        return entry.chart->rasterPage && !presentedRasterTiers_.contains(entry.chart->id());
+                    });
+                    for (auto& entry : next.charts) {
+                        if (entry.chart->rasterPage) entry.role = presentedRasterTiers_.at(entry.chart->id());
+                    }
+                }
+            } else {
+                next.presentedRasterViewport = ChartRasterViewport{*desired.camera, *desired.rasterViewport};
+                presentedRasterTiers_.clear();
+                for (const auto& entry : next.charts) {
+                    if (entry.chart->rasterPage && entry.chart->rasterPage->hasPixels()) {
+                        presentedRasterTiers_.emplace(entry.chart->id(), entry.role);
+                    }
+                }
+            }
+        }
     }
     std::ranges::sort(next.charts, paintsBelow);
-    const bool changed = next.charts != plan_.charts;
+    const bool changed = next.charts != plan_.charts || next.presentedRasterViewport != plan_.presentedRasterViewport;
     plan_ = std::move(next);
     return changed;
 }

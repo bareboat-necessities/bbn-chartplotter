@@ -396,6 +396,7 @@ struct PresentedView {
     std::optional<Bounds> raster;
     std::shared_ptr<const PickAlpha> rasterAlpha;
     std::vector<PresentedChartRaster> chartRasters;
+    std::optional<Bounds> chartRasterClip;
     std::shared_ptr<const PickAlpha> atlasAlpha;
     std::vector<std::shared_ptr<const Chart>> charts;
     std::vector<VisibleTile> tiles;
@@ -698,7 +699,7 @@ public:
     void addChart(const Chart& chart);
     void addChart(std::shared_ptr<const Chart> chart);
     void removeChart(const Chart& chart);
-    void setActiveCharts(std::span<const Chart* const> charts);
+    void setActiveCharts(std::span<const Chart* const> charts, std::optional<ChartRasterViewport> rasterViewport);
     void setChartDisplay(ChartDisplay display) {
         if (display_ == display) return;
         display_ = display;
@@ -798,6 +799,7 @@ private:
     bool waitForRetiredTextures();
     void uploadTexture(VkCommandBuffer commands, Texture& texture) const;
     void uploadRaster(VkCommandBuffer commands);
+    [[nodiscard]] std::optional<Bounds> chartRasterClip(View view) const;
     ChartRasterSelection selectChartRasters(View view, int width, int height);
     RasterTextureCache::iterator retireChartRasterTexture(RasterTextureCache::iterator item);
     bool reclaimRasterTextureBudget(std::vector<RasterTextureKey>& inactive);
@@ -807,7 +809,7 @@ private:
     std::size_t recordRelief(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
                              std::span<const VisibleTile> fills) const;
     std::size_t recordRaster(VkCommandBuffer commands, const Texture& texture, Bounds bounds, View view, ViewBasis basis,
-                             int width, int height) const;
+                             int width, int height, std::optional<Bounds> clip = {}) const;
     std::size_t recordNative(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
                              std::span<const VisibleTile> draws, bool uprightOffsets = false,
                              bool reliefFill = false) const;
@@ -876,6 +878,7 @@ private:
     std::unique_ptr<Texture> activeRaster_;
     RasterTextureCache chartRasterTextures_;
     std::vector<ChartRasterDraw> chartRasterDraws_;
+    std::optional<ChartRasterViewport> chartRasterViewport_;
     std::vector<std::unique_ptr<Texture>> retiredTextures_;
     std::vector<SwapImage> images_;
     AttachmentImage multisampleColor_;
@@ -995,12 +998,14 @@ void Renderer::Impl::addChart(std::shared_ptr<const Chart> chart) {
     presentedGeometryDirty_ |= chartOwners_.try_emplace(reference, std::move(chart)).second;
 }
 
-void Renderer::Impl::setActiveCharts(std::span<const Chart* const> charts) {
+void Renderer::Impl::setActiveCharts(std::span<const Chart* const> charts,
+                                    std::optional<ChartRasterViewport> rasterViewport) {
     std::vector<const ChartTiles*> active;
     active.reserve(charts.size());
     for (const auto* chart : charts) {
         if (const auto found = charts_.find(chart); found != charts_.end()) active.push_back(&found->second);
     }
+    chartRasterViewport_ = rasterViewport;
     if (active == active_) return;
     // The cached tile selection belongs to the previous plan.
     active_ = std::move(active);
@@ -2653,7 +2658,9 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
             result.chartFeatures.push_back({chart.generation, ordinal, sounding, best, toGeographic(position)});
         }
     }
+    const Bounds pickPoint{projected.x, projected.y, projected.x, projected.y};
     if (result.chartFeatures.empty() && !frame.chartRasters.empty() &&
+        (!frame.chartRasterClip || frame.chartRasterClip->contains(pickPoint)) &&
         std::ranges::none_of(frame.tiles, [&](const VisibleTile& fill) { return fillAt(fill, projected); })) {
         for (const auto& draw : frame.chartRasters | std::views::reverse) {
             const auto& raster = draw.tile ? draw.tile->raster : draw.chart->rasterPage->raster;
@@ -2859,6 +2866,16 @@ void Renderer::Impl::uploadRaster(VkCommandBuffer commands) {
     activeRaster_ = std::move(pendingRaster_);
 }
 
+std::optional<Bounds> Renderer::Impl::chartRasterClip(View view) const {
+    if (!chartRasterViewport_ || !chartRasterViewport_->sameProjection(view)) return {};
+    auto bounds = chartRasterViewport_->bounds;
+    const auto center = bounds.center();
+    const auto shift = nearestWorldCopy(center, view.center.x).x - center.x;
+    bounds.west += shift;
+    bounds.east += shift;
+    return bounds;
+}
+
 ChartRasterSelection Renderer::Impl::selectChartRasters(View view, int width, int height) {
     chartRasterDraws_.clear();
     ChartRasterSelection selection;
@@ -2867,12 +2884,14 @@ ChartRasterSelection Renderer::Impl::selectChartRasters(View view, int width, in
         !showsWorldOverview(view, width, height);
     if (showRasters) {
         const ViewFootprint footprint(view, {static_cast<double>(width), static_cast<double>(height)});
+        const auto clip = chartRasterClip(view);
         const auto add = [&](ChartRasterDraw draw) {
             const auto bounds = draw.bounds();
             if (!bounds.valid() || bounds.west == bounds.east || bounds.south == bounds.north ||
                 !draw.raster().bounds.contains(bounds)) return;
             if (std::ranges::any_of(footprint.shifts(bounds), [&](double shift) {
-                return footprint.intersects(bounds, shift);
+                return footprint.intersects(bounds, shift) && (!clip || clip->intersects(
+                    {bounds.west + shift, bounds.south, bounds.east + shift, bounds.north}));
             })) {
                 visible.insert(draw.key());
                 selection.visible.push_back(std::move(draw));
@@ -2982,19 +3001,23 @@ void Renderer::Impl::uploadChartRasters(VkCommandBuffer commands) {
 }
 
 std::size_t Renderer::Impl::recordRaster(VkCommandBuffer commands, const Texture& texture, Bounds bounds, View view,
-                                         ViewBasis basis, int width, int height) const {
+                                         ViewBasis basis, int width, int height, std::optional<Bounds> clip) const {
     if (!bounds.valid() || bounds.west == bounds.east || bounds.south == bounds.north) return 0;
     const auto footprint = viewportBounds(view, {static_cast<double>(width), static_cast<double>(height)});
     const double scaleX = 2.0 / (width * view.metersPerPixel);
     const double scaleY = -2.0 / (height * view.metersPerPixel);
     const double nearest = std::round((view.center.x - bounds.center().x) / worldWidth);
-    const auto start = rasterCoordinates(texture.bounds, {bounds.west, bounds.north});
-    const auto end = rasterCoordinates(texture.bounds, {bounds.east, bounds.south});
     std::size_t draws{};
     for (int copy = -1; copy <= 1; ++copy) {
         const double shift = (nearest + copy) * worldWidth;
         if (!Bounds{bounds.west + shift, bounds.south, bounds.east + shift, bounds.north}.intersects(footprint)) {
             continue;
+        }
+        auto draw = bounds;
+        if (clip) {
+            draw = {std::max(draw.west, clip->west - shift), std::max(draw.south, clip->south),
+                    std::min(draw.east, clip->east - shift), std::min(draw.north, clip->north)};
+            if (draw.west >= draw.east || draw.south >= draw.north) continue;
         }
         if (draws == 0) {
             vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, rasterLayout_,
@@ -3005,8 +3028,10 @@ std::size_t Renderer::Impl::recordRaster(VkCommandBuffer commands, const Texture
             return std::array{static_cast<float>(dot(delta, basis.horizontal) * scaleX),
                               static_cast<float>(dot(delta, basis.vertical) * scaleY)};
         };
-        const RasterTransform transform{{corner(bounds.west, bounds.north), corner(bounds.east, bounds.north),
-                                         corner(bounds.west, bounds.south), corner(bounds.east, bounds.south)},
+        const auto start = rasterCoordinates(texture.bounds, {draw.west, draw.north});
+        const auto end = rasterCoordinates(texture.bounds, {draw.east, draw.south});
+        const RasterTransform transform{{corner(draw.west, draw.north), corner(draw.east, draw.north),
+                                         corner(draw.west, draw.south), corner(draw.east, draw.south)},
                                         {static_cast<float>(start.x), static_cast<float>(start.y)},
                                         {static_cast<float>(end.x), static_cast<float>(end.y)}};
         vkCmdPushConstants(commands, rasterLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), &transform);
@@ -3096,8 +3121,9 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
             const auto coastlineTiles = static_cast<std::size_t>(firstChart - native.begin());
             draws += recordNative(commands, view, basis, width, height, native.first(coastlineTiles));
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, rasterPipeline_);
+            const auto clip = chartRasterClip(view);
             for (const auto& draw : chartRasterDraws_) {
-                draws += recordRaster(commands, *draw.texture, draw.bounds(), view, basis, width, height);
+                draws += recordRaster(commands, *draw.texture, draw.bounds(), view, basis, width, height, clip);
             }
             chartTiles = native.subspan(coastlineTiles);
         }
@@ -3417,6 +3443,7 @@ bool Renderer::Impl::draw(View view) {
         presentedView_.rasterAlpha = activeRaster_->pickAlpha;
     }
     presentedView_.chartRasters.clear();
+    presentedView_.chartRasterClip = chartRasterClip(view);
     for (const auto& draw : chartRasterDraws_) {
         if (const auto owner = chartOwners_.find(draw.chart); owner != chartOwners_.end()) {
             presentedView_.chartRasters.push_back({owner->second, draw.tile.get()});
@@ -3467,7 +3494,10 @@ void Renderer::addChart(std::shared_ptr<const Chart> chart) { impl_->addChart(st
 
 void Renderer::removeChart(const Chart& chart) { impl_->removeChart(chart); }
 
-void Renderer::setActiveCharts(std::span<const Chart* const> charts) { impl_->setActiveCharts(charts); }
+void Renderer::setActiveCharts(std::span<const Chart* const> charts,
+                               std::optional<ChartRasterViewport> rasterViewport) {
+    impl_->setActiveCharts(charts, rasterViewport);
+}
 
 void Renderer::setChartDisplay(ChartDisplay display) { impl_->setChartDisplay(display); }
 

@@ -42,9 +42,8 @@ struct ReliefProvenance {
     std::string source;
     std::string datum;          // VerticalDatum::id of the source's elevations.
     DatumStatus status{DatumStatus::identity};
-    std::uint32_t used{};       // Samples or observations fused into the mesh.
-    // Samples or observations left out for want of a transformation: their
-    // own, or, for an observation, that of the seabed around it.
+    std::uint32_t used{};       // Samples or observations fused into the physical surface.
+    // Physical samples or observations omitted because a transformation was unavailable.
     std::uint32_t omitted{};
     float uncertainty{};        // Largest separation uncertainty used, in metres; NaN if unstated.
     bool continued{};           // Used a tidal surface continued over land.
@@ -62,8 +61,8 @@ struct ReliefBoundaryPin {
 struct ReliefMesh {
     Bounds bounds;
     Point origin;
-    // Vertex elevations are the drawn surface: physical elevations in the
-    // frame, except that the charted coastline is drawn at nominal zero.
+    // The drawn surface can include native DEM land where the physical
+    // frame is unavailable. The charted coastline is drawn at nominal zero.
     std::vector<ReliefVertex> vertices;
     std::vector<std::uint32_t> indices;
     float minimumElevation{}, maximumElevation{};
@@ -144,8 +143,9 @@ struct ReliefSurfaceMask {
 // Charted depth samples hold their encoded elevations. Between samples,
 // local regional bathymetry shape can soften charted interpolation. The DEM
 // supplies inland heights, with the charted shoreline drawn at nominal zero.
-// Every source is first expressed in the frame's datum. Sources should
-// include two mesh intervals of padding around the tile.
+// Every physical elevation is expressed in the frame's datum. Native DEM
+// heights can shade dry land where a datum conversion is unavailable.
+// Sources should include two mesh intervals of padding around the tile.
 // Unavailable water is clipped from the mesh by datumMasks, using landWkb
 // for unavailable areas and waterWkb for authoritative coverage.
 ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<const ReliefRaster> rasters,

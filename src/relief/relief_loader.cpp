@@ -1089,7 +1089,7 @@ std::string ReliefDatumSummary::text() const {
     std::string result = "Relief datum ";
     for (std::size_t i = 0; i < frames.size(); ++i) result += (i ? ", " : "") + frames[i];
     if (omitted > 0) {
-        result += "; elevation omitted where no datum model applies (" + std::to_string(omitted) + " tile" +
+        result += " | some elevations lack a datum conversion (" + std::to_string(omitted) + " tile" +
                   (omitted == 1 ? ")" : "s)");
     }
     if (mixedFrameEdges > 0) {
@@ -1752,7 +1752,7 @@ private:
             } else if (status.failed) {
                 observeRelief(part, ReliefState::failed, "Viewport relief preparation failed");
             } else if (status.omitted) {
-                observeRelief(part, ReliefState::unsupportedDatum, "Input elevations were omitted in the chart datum");
+                observeRelief(part, ReliefState::unsupportedDatum, "Some elevations lack a conversion to the relief datum");
             } else if (status.missing || !status.usable) {
                 observeRelief(part, ReliefState::missingSources,
                               status.usable ? "ENC relief is available with missing inputs"
@@ -2581,7 +2581,7 @@ private:
                     if (resources_) {
                         const auto side = static_cast<std::size_t>(meshIntervals(tile.id)) + 5;
                         auto raster = resources_->tryReserve(ResourceKind::elevation,
-                            512 * 1024 + side * side * 144);
+                            512 * 1024 + side * side * 152);
                         if (!raster) throw ResourcePressure("Relief raster working memory");
                         rasterWork = std::move(*raster);
                         auto topology = resources_->tryReserve(ResourceKind::topology,
