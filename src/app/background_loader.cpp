@@ -205,12 +205,13 @@ void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, 
             const auto& required = next.viewport.meshViewport;
             const auto nextNeeded = std::ranges::find_if_not(visible, ready);
             bool obsoletePage = false;
-            if (nextNeeded != visible.end() && loading && required) {
-                const bool raster = isRasterCell(sources, *nextNeeded);
-                const auto bounds = raster ? required->rasterRequired.value_or(required->required) : required->required;
+            if (nextNeeded != visible.end() && loading && required && isRasterCell(sources, *nextNeeded)) {
+                const auto bounds = required->rasterRequired.value_or(required->required);
                 obsoletePage = !chartMeshCovers(bounds, ChartMeshPage{loading->preferred}, bounds) ||
-                    (raster && !sameRasterScale(loading->metresPerPixel, required->metresPerPixel));
+                    !sameRasterScale(loading->metresPerPixel, required->metresPerPixel);
             }
+            // ENC preparation writes a full mesh independent of the requested page. If the
+            // same cell still comes first, let it finish and read the latest page from that mesh.
             const bool restart = restartChartBatch(pending, visible, ready,
                 [&](const auto& cell) { return cells.cancelled(cell); });
             if (nextNeeded != visible.end() && (obsoletePage || restart)) {
