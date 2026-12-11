@@ -1300,6 +1300,18 @@ public:
             }
             tile->input.reset();
             recheckDatum(*tile);
+            const auto& input = inputs(*tile);
+            if (input.rasters.empty() && input.enc.empty()) {
+                tile->prepareStop.request_stop();
+                holdMesh(*tile, {});
+                tile->prepared = {};
+                tile->datum = {};
+                tile->cachedResult = {};
+                tile->fallbackMesh = false;
+                tile->preparationFailed = false;
+                tile->rejected.reset();
+                tile->resourceBlock.reset();
+            }
         }
         retryBlockedResources(resources);
         prioritizeVisibleTransfers();

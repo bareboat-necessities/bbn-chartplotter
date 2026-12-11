@@ -287,13 +287,35 @@ void testLoader(const fs::path& path) {
     ReliefLoader loader(pool, path, true, true, 0);
     const auto area = partition();
     const std::array inputs{EncReliefCell{"TEST", area, {}, 20000, 5, fixture.pin(fixture.version)}};
-    loader.requestViewport(View{mercator(.0003, .0001), 2, 0, 80}, {100, 100}, Activity::idle, true, inputs);
+    const View view{mercator(.0003, .0001), 2, 0, 80};
+    constexpr Point size{100, 100};
+    loader.requestViewport(view, size, Activity::idle, true, inputs);
     loader.wait();
     const auto update = loader.take();
     require(update && update->ready && !update->meshes.empty(), "viewport did not use the persistent source");
     require(std::ranges::any_of(update->meshes, [](const auto& tile) {
         return tile.second->frame == "S57:12" && !tile.second->indices.empty();
     }), "normalized ENC relief did not reach the mesh");
+
+    // The warm ENC partitions fit the memory budget, but a tile mesh cannot be prepared within it.
+    const auto resources = std::make_shared<ResourceManager>(
+        ResourceBudgets{.cpuBytes = 32U << 20, .temporaryBytes = 1U << 20});
+    ReliefLoader constrained(pool, path, true, true, 0, {}, {}, {}, resources);
+    relief_profile::reset();
+    constrained.requestViewport(view, size, Activity::idle, true, inputs);
+    constrained.wait();
+    const auto blocked = constrained.take();
+    constexpr auto meshPrepare = static_cast<std::size_t>(relief_profile::Stage::meshPrepare);
+    const auto preparations = relief_profile::snapshot().calls[meshPrepare];
+    require(blocked && blocked->ready && blocked->resourceLimited > 0 && blocked->meshes.empty() && preparations > 0,
+            "fixture did not hit the relief tile mesh memory limit");
+
+    constrained.requestViewport(view, size, Activity::idle, true);
+    constrained.wait();
+    const auto retired = constrained.take();
+    require(retired && retired->ready && retired->visible == blocked->visible && retired->resourceLimited == 0 &&
+                retired->meshes.empty() && relief_profile::snapshot().calls[meshPrepare] == preparations,
+            "removing ENC input did not clear the tile memory limit without scheduling another mesh");
 }
 
 void testEmptyPartitionCache(const fs::path& path) {

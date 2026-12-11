@@ -82,7 +82,11 @@ test ! "$mesh" -ef "$work/prepared.mesh"
 # Prepare the exact options a viewer can later request.
 safety_profile=(--safety-depth 8 --safety-contour 10 --shallow-contour 2 --deep-contour 30 --depth-shades 4)
 prepare_cached --offline "${safety_profile[@]}" > "$work/custom-cold.log" 2>&1
-grep -Fq 'Preparing safety portrayal for US5BOSCD.000' "$work/custom-cold.log"
+if [[ -s "$cache/features.sqlite" ]]; then
+    grep -Fxq 'Preparing safety portrayal for US5BOSCD.000' "$work/custom-cold.log"
+else
+    grep -Fxq 'Preprocessing US5BOSCD.000' "$work/custom-cold.log"
+fi
 grep -Fq 'Cached ENC meshes ready: 1/1' "$work/custom-cold.log"
 "$plotter" --prepare-only --offline --cell US5BOSCD --cache-dir "$cache" \
     "${safety_profile[@]}" > "$work/custom-warm.log" 2>&1
