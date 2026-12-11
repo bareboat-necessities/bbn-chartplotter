@@ -2682,23 +2682,39 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
         attempt([&] { if (!remoteProviderCell(sources, id)) throw std::invalid_argument("Unknown chart cell: " + id);
                       addCell(id); });
     }
-    if (sources.area && sources.enableNoaa && requestedProviders.empty()) {
+    const auto noaaIndex = sources.cacheDirectory / "noaa" / "catalog-v1.txt";
+    const bool useInstalledNoaa = sources.optionalAreaCoverage && sources.area && sources.enableNoaa &&
+                                  !fs::exists(noaaIndex);
+    if (useInstalledNoaa) {
+        // Without an offline catalogue, installed generations still have indexed coverage.
+        const auto inventoryPath = sources.cacheDirectory / "chart-inventory.sqlite";
+        if (fs::is_regular_file(inventoryPath)) {
+            const auto& area = *sources.area;
+            const Bounds view{area.west, area.south, area.east < area.west ? area.east + 360 : area.east, area.north};
+            const InventoryStore inventory(inventoryPath);
+            for (const auto& revision : inventory.candidates("installed", view, ChartProvider::noaa)) {
+                if (revision.status != InventoryStatus::withdrawn && !revision.generationManifest.empty()) {
+                    addCell(revision.identity);
+                }
+            }
+        }
+    }
+    if (sources.area && sources.enableNoaa && requestedProviders.empty() && !useInstalledNoaa) {
         progress(0, 0, "Finding NOAA cells for this area");
         attempt([&] {
-            const auto index = sources.cacheDirectory / "noaa" / "catalog-v1.txt";
             auto matches = withNoaaCatalogueRefresh(sources.cacheDirectory, sources.catalogueRefresh,
                 sources.offline, stop, [&](bool refresh) {
                     refresh |= sources.refresh && sources.catalogueRefresh.manualSince == RefreshTime{};
-                    if (!sources.areaView) {
+                    if (!sources.areaView && !sources.optionalAreaCoverage) {
                         return noaaCellsForArea(*sources.area, sources.cacheDirectory, refresh, sources.offline, stop);
                     }
-                    auto viewport = *sources.areaView;
+                    auto viewport = sources.areaView.value_or(ChartViewport{*sources.area, 6});
                     viewport.area = *sources.area;
                     return noaaCellsForViewport(viewport, sources.cacheDirectory, refresh, sources.offline, stop);
                 }, [&](std::string) {
-                    if (sources.refreshStatus) sources.refreshStatus("NOAA catalogue", readRefreshStatus(index));
+                    if (sources.refreshStatus) sources.refreshStatus("NOAA catalogue", readRefreshStatus(noaaIndex));
                 });
-            if (matches.empty() && !stop.stop_requested()) {
+            if (matches.empty() && !sources.optionalAreaCoverage && !stop.stop_requested()) {
                 throw std::runtime_error("No NOAA ENC cells overlap the requested area");
             }
             for (auto& cell : matches) {
@@ -2737,7 +2753,7 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
                                                            false, sources.offline, stop, 0);
             }
             for (const auto& cell : selection.visible) addCell(cell);
-            if (cells.empty() && !stop.stop_requested()) {
+            if (cells.empty() && !sources.optionalAreaCoverage && !stop.stop_requested()) {
                 throw std::runtime_error("No usable chart cells overlap the requested area");
             }
         });
