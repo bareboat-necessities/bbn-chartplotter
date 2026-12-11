@@ -6,6 +6,7 @@
 
 #include "scheduler/worker_pool.hpp"
 
+#include <algorithm>
 #include <condition_variable>
 #include <cstddef>
 #include <exception>
@@ -13,6 +14,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <stop_token>
 #include <utility>
 
@@ -25,6 +27,13 @@ namespace chart {
 // place them by index. A job's exception is stored in Result::error.
 template <class Result>
 class JobWindow {
+    struct Slot {
+        std::optional<Result> result;
+        std::exception_ptr error;
+        bool ready{};
+    };
+    using Slots = std::map<std::size_t, Slot>;
+
 public:
     // Each admission pass skips at most `lookahead` inputs that are not ready
     // yet, by default as many as there are workers.
@@ -48,27 +57,34 @@ public:
 
     template <class Work>
     void post(std::size_t index, Priority priority, Work work) {
+        Slot* slot;
         {
             const std::lock_guard lock(mutex_);
+            const auto [position, fresh] = slots_.try_emplace(index);
+            if (!fresh) throw std::logic_error("Job window index is already in use");
+            slot = &position->second;
             ++running_;
         }
         try {
-            pool_.post(priority, [this, index, work = std::move(work)]() mutable {
-                std::optional<Result> result;
+            pool_.post(priority, [this, slot, work = std::move(work)]() mutable {
                 try {
-                    result.emplace(work());
+                    slot->result.emplace(work());
                 } catch (...) {
-                    result.emplace(failed(std::current_exception()));
+                    slot->error = std::current_exception();
                 }
+                // The coordinator allocated the slot before posting. Once
+                // ready, its result and error are owned by the coordinator.
                 const std::lock_guard lock(mutex_);
-                finished_.insert_or_assign(index, std::move(*result));
+                slot->ready = true;
                 --running_;
                 ++generation_;
                 changed_.notify_all();
             });
         } catch (...) {
             const std::lock_guard lock(mutex_);
+            slots_.erase(index);
             --running_;
+            changed_.notify_all();
             throw;
         }
     }
@@ -76,7 +92,9 @@ public:
     // Finishes an admitted index without running a job.
     void complete(std::size_t index, Result result) {
         const std::lock_guard lock(mutex_);
-        finished_.insert_or_assign(index, std::move(result));
+        if (!slots_.try_emplace(index, Slot{std::move(result), {}, true}).second) {
+            throw std::logic_error("Job window index is already in use");
+        }
         ++generation_;
         changed_.notify_all();
     }
@@ -109,21 +127,22 @@ public:
                     else ++retry;
                 }
             }
-            std::optional<std::pair<std::size_t, Result>> ready;
+            typename Slots::node_type ready;
             {
                 std::unique_lock lock(mutex_);
-                if (finished_.empty()) {
+                const auto first = std::ranges::find_if(slots_, [](const auto& item) { return item.second.ready; });
+                if (first == slots_.end()) {
                     changed_.wait(lock, stop, [&] { return generation_ != generation; });
                     continue;
                 }
-                auto node = finished_.extract(finished_.begin());
-                ready.emplace(node.key(), std::move(node.mapped()));
+                ready = slots_.extract(first);
             }
             --inFlight;
-            if (deliver(ready->first, std::move(ready->second))) {
+            auto& slot = ready.mapped();
+            if (deliver(ready.key(), slot.result ? std::move(*slot.result) : failed(std::move(slot.error)))) {
                 ++delivered;
             } else {
-                waiting.insert(ready->first);
+                waiting.insert(ready.key());
             }
         }
     }
@@ -145,7 +164,7 @@ private:
     const std::size_t lookahead_;
     std::mutex mutex_;
     std::condition_variable_any changed_;
-    std::map<std::size_t, Result> finished_;
+    Slots slots_;
     std::size_t running_{};
     std::size_t generation_{};
 };
