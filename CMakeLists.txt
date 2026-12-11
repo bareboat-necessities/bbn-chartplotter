@@ -271,7 +271,7 @@ if(BUILD_TESTING)
     add_test(NAME chart-plan-tests COMMAND chart-plan-tests)
     set_tests_properties(chart-plan-tests PROPERTIES TIMEOUT 15)
     add_executable(provider-catalog-tests tests/provider_catalog_tests.cpp)
-    target_link_libraries(provider-catalog-tests PRIVATE chart-data)
+    target_link_libraries(provider-catalog-tests PRIVATE chart-data PkgConfig::CHART_DATA)
     add_test(NAME provider-catalog-tests COMMAND provider-catalog-tests)
 
     add_executable(chart-inventory-tests tests/chart_inventory_tests.cpp)

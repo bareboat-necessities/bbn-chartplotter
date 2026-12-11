@@ -10,6 +10,7 @@
 #include "noaa/noaa_catalog.hpp"
 #include "noaa/freshness.hpp"
 
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <limits>
@@ -17,6 +18,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <stop_token>
 #include <string_view>
 #include <unordered_map>
@@ -149,6 +151,13 @@ public:
                        const std::function<void(Chart)>& onChart, std::stop_token stop);
     void warmRemote(const ChartSources& sources, const std::vector<std::string>& cells,
                   const std::function<void(const std::string&)>& onWarmed, std::stop_token stop);
+    // Prepare full ENC meshes from installed generations or existing packages.
+    // No ENC transfers or viewport pages are created. Results are delivered on
+    // the calling thread, with an empty exception pointer for a reusable mesh.
+    void warmCached(const ChartSources& sources, std::span<const ChartInventoryCell* const> local,
+                    std::span<const std::string> remote,
+                    const std::function<void(const std::string&, std::exception_ptr)>& onFinished,
+                    std::stop_token stop);
     // Validate a prepared chart against the installation head on the loading thread.
     [[nodiscard]] bool isCurrentGeneration(const Chart& chart) const;
 

@@ -1449,7 +1449,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     const bool expectInitialCharts = hasSources(startupSources);
     chart::BackgroundLoader loader(preparation, std::move(startupSources), followViewport,
                                   !options.sources.noaaCells.empty() || !options.sources.remoteCells.empty(),
-                                  options.chartCacheMiB);
+                                  options.chartCacheMiB, !batchMode);
     std::optional<chart::ReliefLoader> relief;
     const auto startReliefLoader = [&] {
         const auto type = SDL_RegisterEvents(1);

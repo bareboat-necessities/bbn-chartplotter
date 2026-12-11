@@ -565,6 +565,22 @@ std::vector<InventoryRevision> InventoryStore::candidates(std::string_view colle
     return result;
 }
 
+std::vector<InstalledChartGeneration> InventoryStore::installedGenerations(std::stop_token stop) const {
+    checkStop(stop);
+    const std::scoped_lock lock(impl_->mutex);
+    const Statement rows(impl_->database.get(), R"sql(
+        SELECT r.provider,h.identity,r.generation_manifest
+        FROM head h JOIN revision r ON r.id=h.active
+        WHERE h.collection='installed' AND r.generation_manifest<>'' ORDER BY h.identity
+    )sql");
+    std::vector<InstalledChartGeneration> result;
+    while (rows.step()) {
+        checkStop(stop);
+        result.push_back({static_cast<ChartProvider>(rows.integer(0)), rows.text(1), rows.text(2)});
+    }
+    return result;
+}
+
 void InventoryStore::replaceCatalogue(std::string_view collection, std::string_view fingerprint,
                                       std::span<const InventoryRevision> records, std::stop_token stop,
                                       bool retainWithdrawals) {

@@ -1278,10 +1278,9 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         const ChartIndex index{compiler, origin.string(), featureMember, key};
         const auto needsIndex = index.needed();
         const auto requiredMesh = prepared / (selector + ".mesh");
-        const auto mesh = needsPublication || fs::is_regular_file(requiredMesh) ? requiredMesh :
-            compiler.meshes() / (key + '-' + selector + ".mesh");
-        fs::create_directories(mesh.parent_path());
-        const CacheLock meshLock(mesh.string() + ".lock", stop);
+        auto mesh = requiredMesh;
+        fs::create_directories(prepared);
+        const CacheLock meshLock(requiredMesh.string() + ".lock", stop);
         auto readRequest = request;
         if (warmOnly) {
             readRequest = {};
@@ -1295,6 +1294,14 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         // when the caller only reads the directory or displays a viewport page.
         readRequest.verifyFrames |= needsPublication || (request.metadataOnly && !warmOnly);
         auto cached = needsIndex ? std::optional<Chart>{} : compiler.read(mesh, stop, readRequest);
+        if (!needsIndex && !needsPublication && !cached && !fs::exists(requiredMesh)) {
+            const auto legacyMesh = compiler.meshes() / (key + '-' + selector + ".mesh");
+            if (fs::is_regular_file(legacyMesh)) {
+                const CacheLock legacyLock(legacyMesh.string() + ".lock", stop);
+                cached = compiler.read(legacyMesh, stop, readRequest);
+                if (cached) mesh = legacyMesh;
+            }
+        }
         if (warmOnly && !needsIndex && !needsPublication && cached) return std::nullopt;
         ResourceReservation work;
         std::optional<TemporaryDirectory> workspace;
@@ -1366,6 +1373,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         }
         auto result = cached ? std::move(*cached)
                              : compiler.compileToCache(base, *dataset, workspace->path(), mesh, stop);
+        if (!cached && !publishing) syncGenerationArtifact(mesh, compiler.cacheDirectory());
         try {
             compiler.inventory().recordPreparedPortrayal(lifecycle, configName,
                                                           mesh.lexically_relative(compiler.cacheDirectory()));
@@ -1531,15 +1539,15 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
 
 std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCompiler& compiler,
                                       const ProviderCell& cell, std::stop_token stop, bool warmOnly,
-                                      std::string& refreshFailure) {
+                                      std::string& refreshFailure, bool useCachedArchive = false) {
     const auto saved = providerPackagePath(compiler.cacheDirectory(), cell);
     fs::create_directories(saved.parent_path());
     const CacheLock cellLock(saved.parent_path() / (cell.id() + ".cell.lock"), stop);
     const auto installed = compiler.inventory().active("installed", cell.id(), /*includeCoverage=*/false);
-    if (cell.installedOnly() && (!installed || installed->generationManifest.empty())) {
+    if (!useCachedArchive && cell.installedOnly() && (!installed || installed->generationManifest.empty())) {
         throw std::runtime_error("No installed raster chart for " + cell.id());
     }
-    if (installed && !installed->generationManifest.empty() &&
+    if (!useCachedArchive && installed && !installed->generationManifest.empty() &&
         (cell.installedOnly() || sources.offline || !refreshFailure.empty())) {
         return loadPublished(compiler, *installed, stop, sources.meshRequest, warmOnly);
     }
@@ -1630,9 +1638,10 @@ fs::path localArchiveLock(const fs::path& lockDir, const fs::path& origin, std::
     return lockDir / ("archive-" + fingerprint({}, stop, origin.generic_string()));
 }
 
-Chart loadLocalGeneration(const ChartCompiler& compiler, const fs::path& source, const std::string& member,
-                          std::optional<std::size_t> archiveIndex, std::string_view expectedFingerprint,
-                          std::stop_token stop, const ChartMeshRequest& request) {
+std::optional<Chart> loadLocalGeneration(const ChartCompiler& compiler, const fs::path& source,
+                          const std::string& member, std::optional<std::size_t> archiveIndex,
+                          std::string_view expectedFingerprint, std::stop_token stop, const ChartMeshRequest& request,
+                          bool warmOnly = false) {
     const auto origin = fs::absolute(source).lexically_normal();
     const auto identity = inventoryKey(origin, member);
     const auto lockDir = localLockDirectory(compiler);
@@ -1646,25 +1655,26 @@ Chart loadLocalGeneration(const ChartCompiler& compiler, const fs::path& source,
         if (!expectedFingerprint.empty() && key != expectedFingerprint) {
             throw std::runtime_error("ENC source changed after inventory discovery: " + origin.string());
         }
-        return std::move(*prepareGeneration(compiler, ChartProvider::local, identity, origin, origin, member,
-                                            archiveIndex, key, installed, stop, request));
+        return prepareGeneration(compiler, ChartProvider::local, identity, origin, origin, member,
+                                 archiveIndex, key, installed, stop, request, warmOnly);
     } catch (const std::exception& error) {
         if (stop.stop_requested() || !installed || installed->generationManifest.empty()) throw;
-        auto chart = loadPublished(compiler, *installed, stop, request);
+        auto chart = loadPublished(compiler, *installed, stop, request, warmOnly);
         std::osyncstream(std::cerr) << "Still using the installed generation of " << origin
                                     << ": " << error.what() << '\n';
-        return std::move(*chart);
+        return chart;
     }
 }
 
 Chart loadLocalCell(const fs::path& source, const ChartCompiler& compiler, std::stop_token stop,
                     const ChartMeshRequest& request) {
-    return loadLocalGeneration(compiler, source, {}, {}, {}, stop, request);
+    return std::move(*loadLocalGeneration(compiler, source, {}, {}, {}, stop, request));
 }
 
 Chart loadInventoryCell(const ChartInventoryCell& cell, const ChartCompiler& compiler, std::stop_token stop,
                         const ChartMeshRequest& request) {
-    auto result = loadLocalGeneration(compiler, cell.source, cell.member, cell.archiveIndex, cell.fingerprint, stop, request);
+    auto result = std::move(*loadLocalGeneration(compiler, cell.source, cell.member, cell.archiveIndex,
+                                                 cell.fingerprint, stop, request));
     result.inventoryId = cell.id();
     return result;
 }
@@ -2113,6 +2123,51 @@ void ChartLoader::warmRemote(const ChartSources& sources, const std::vector<std:
             }
             if (result.warmed) onWarmed(cells[index]);
         });
+}
+
+void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartInventoryCell* const> local,
+                             std::span<const std::string> remote,
+                             const std::function<void(const std::string&, std::exception_ptr)>& onFinished,
+                             std::stop_token stop) {
+    if ((local.empty() && remote.empty()) || stop.stop_requested()) return;
+    const auto& compiler = impl_->prepareCompiler(sources, stop, Priority::nearbyChart, true);
+    auto cached = sources;
+    cached.offline = true;
+    cached.meshRequest = {};
+    const auto warmRemoteCell = [&](const std::string& id) {
+        std::string failure;
+        if (const auto* provider = remoteProviderCell(cached, id); provider &&
+            !isRasterProvider(provider->provider) &&
+            fs::is_regular_file(providerPackagePath(compiler.cacheDirectory(), *provider))) {
+            loadProviderCell(cached, compiler, *provider, stop, true, failure, true);
+            if (!failure.empty()) throw std::runtime_error(failure);
+        } else if (const auto installed = compiler.inventory().active("installed", id, false);
+                   installed && !installed->generationManifest.empty() && !isRasterProvider(installed->cell.provider)) {
+            loadPublished(compiler, *installed, stop, {}, true);
+        } else {
+            loadNoaa(cached, compiler, normalizeNoaaCell(id), stop, failure, nullptr, true);
+        }
+    };
+    PreparationBatch batch(impl_->pool);
+    batch.run(local.size() + remote.size(), stop, [&](std::size_t index) {
+        batch.post(index, Priority::nearbyChart, [&, index] {
+            checkStop(stop);
+            if (index < local.size()) {
+                const auto& cell = *local[index];
+                loadLocalGeneration(compiler, cell.source, cell.member, cell.archiveIndex, cell.fingerprint,
+                                    stop, {}, true);
+            } else {
+                warmRemoteCell(remote[index - local.size()]);
+            }
+            return PreparationResult{};
+        });
+        return true;
+    }, [&](std::size_t index, PreparationResult result) {
+        if (!stop.stop_requested()) {
+            onFinished(index < local.size() ? local[index]->id() : remote[index - local.size()], result.error);
+        }
+        return true;
+    });
 }
 
 void ChartLoader::stream(const ChartSources& inputSources, const std::function<void(Chart)>& onChart,

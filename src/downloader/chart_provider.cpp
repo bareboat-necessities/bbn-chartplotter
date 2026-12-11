@@ -11,12 +11,15 @@
 #include "downloader/elwis_catalog.hpp"
 #include "downloader/peru_raster_catalog.hpp"
 #include "downloader/usace_catalog.hpp"
+#include "noaa/noaa_cell.hpp"
 #include "raster/brazil_chart_import.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "util/cache_file.hpp"
 #include "util/cache_lock.hpp"
 
+#include <algorithm>
 #include <stdexcept>
+#include <unordered_set>
 
 namespace chart {
 namespace {
@@ -46,6 +49,25 @@ constexpr ProviderDescriptor peru{ChartProvider::peru, "peru", "bsb-kap", "Peru 
 bool safeIdentifier(std::string_view value) {
     return !value.empty() && value.size() < 128 && value.find_first_not_of(
         "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-") == std::string_view::npos;
+}
+
+void checkCacheDiscoveryStop(std::stop_token stop) {
+    if (stop.stop_requested()) throw std::runtime_error("Cached ENC discovery canceled");
+}
+
+std::map<std::string, fs::path, std::less<>> cachedPackages(const fs::path& directory,
+        std::string_view extension, std::stop_token stop) {
+    std::map<std::string, fs::path, std::less<>> result;
+    std::error_code error;
+    for (fs::directory_iterator file(directory, error), end; !error && file != end; file.increment(error)) {
+        checkCacheDiscoveryStop(stop);
+        const auto& path = file->path();
+        if (path.extension() != extension) continue;
+        const auto id = path.stem().string();
+        std::error_code status;
+        if (safeIdentifier(id) && file->is_regular_file(status)) result.emplace(id, path);
+    }
+    return result;
 }
 
 std::shared_ptr<const ProviderCatalogue> readCatalogue(const ProviderDescriptor& provider, const fs::path& path,
@@ -250,6 +272,92 @@ std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(ChartProvider pro
         if (installed->empty() || stop.stop_requested()) throw;
     }
     return installed;
+}
+
+CachedEncSources discoverCachedEncSources(const fs::path& cache, bool includeNoaa,
+        std::span<const ChartProvider> providers, std::shared_ptr<const ProviderCatalogue> current,
+        std::stop_token stop, const ResourceManager* resources) {
+    checkCacheDiscoveryStop(stop);
+    CachedEncSources result;
+    auto catalogue = std::make_shared<ProviderCatalogue>();
+    if (includeNoaa) {
+        for (const auto& [name, path] : cachedPackages(cache / "noaa", ".zip", stop)) {
+            checkCacheDiscoveryStop(stop);
+            try {
+                // The loader resolves the canonical uppercase archive name.
+                if (normalizeNoaaCell(name) == name) result.archives.emplace(name, path);
+            } catch (const std::runtime_error&) {
+                // Another ZIP in this directory does not identify a NOAA cell.
+            }
+        }
+    }
+    for (const auto provider : providers) {
+        checkCacheDiscoveryStop(stop);
+        if (provider == ChartProvider::noaa || provider == ChartProvider::local || isRasterProvider(provider)) continue;
+        const auto& descriptor = chartProvider(provider);
+        auto packages = cachedPackages(cache / "providers" / descriptor.id / "packages", descriptor.archiveExtension, stop);
+        if (packages.empty()) continue;
+        auto metadata = current;
+        if (!metadata || std::ranges::none_of(*metadata, [&](const auto& entry) { return entry.second.provider == provider; })) {
+            try {
+                metadata = openProviderCatalogue(provider, cache, {}, /*offline=*/true, stop, resources);
+            } catch (const std::exception&) {
+                checkCacheDiscoveryStop(stop);
+                metadata.reset(); // A package can also be discovered from its base members.
+            }
+        }
+        std::unordered_set<std::string> describedPackages;
+        if (metadata) {
+            for (const auto& [id, cell] : *metadata) {
+                checkCacheDiscoveryStop(stop);
+                if (cell.provider != provider) continue;
+                const auto package = packages.find(cell.packageId);
+                if (package == packages.end()) continue;
+                result.archives.emplace(id, package->second);
+                catalogue->try_emplace(id, cell);
+                describedPackages.insert(cell.packageId);
+            }
+        }
+        for (const auto& [package, path] : packages) {
+            checkCacheDiscoveryStop(stop);
+            // USACE packages named by the catalogue contain one cell. A waterway
+            // archive can contain additional cells alongside its catalogued members.
+            if (provider == ChartProvider::usace && describedPackages.contains(package)) continue;
+            try {
+                for (const auto& base : listEncArchiveCells(path, stop, maxChartArchiveExpandedBytes, resources)) {
+                    checkCacheDiscoveryStop(stop);
+                    ProviderCell cell;
+                    cell.cell = base.stem().string();
+                    if (!safeIdentifier(cell.cell)) continue;
+                    cell.packageId = package;
+                    cell.provider = provider;
+                    cell.producer = descriptor.producer;
+                    auto id = cell.id();
+                    if (result.archives.try_emplace(id, path).second) catalogue->try_emplace(std::move(id), std::move(cell));
+                }
+            } catch (const std::exception&) {
+                checkCacheDiscoveryStop(stop);
+                // A failed archive read must not block preparation of other cached cells.
+            }
+        }
+    }
+    std::error_code error;
+    const auto database = cache / "chart-inventory.sqlite";
+    if (fs::is_regular_file(database, error)) {
+        const auto enabled = [&](ChartProvider provider) {
+            if (provider == ChartProvider::local) return true;
+            if (provider == ChartProvider::noaa) return includeNoaa;
+            return !isRasterProvider(provider) && std::ranges::find(providers, provider) != providers.end();
+        };
+        for (auto& installed : InventoryStore(database).installedGenerations(stop)) {
+            checkCacheDiscoveryStop(stop);
+            if (!enabled(installed.provider) || installed.manifest.is_absolute()) continue;
+            const auto manifest = cache / installed.manifest;
+            if (fs::is_regular_file(manifest, error)) result.archives.try_emplace(std::move(installed.identity), manifest);
+        }
+    }
+    result.providerCatalogue = std::move(catalogue);
+    return result;
 }
 
 } // namespace chart

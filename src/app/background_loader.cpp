@@ -14,8 +14,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
+#include <exception>
 #include <unistd.h>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 #include <syncstream>
 #include <unordered_map>
@@ -35,6 +38,8 @@ constexpr auto networkSettle = std::chrono::milliseconds(220);
 constexpr auto packageReadyPoll = std::chrono::milliseconds(80);
 // Idle discovery retries wait briefly between attempts under sustained pressure.
 constexpr auto inventoryRetryDelay = std::chrono::milliseconds(250);
+constexpr auto cachedMeshRescanDelay = std::chrono::minutes(2);
+constexpr unsigned cachedMeshWorkers = 2;
 // After cells fail, the same view is selected again without them at most this
 // often, so other charts can cover their area.
 constexpr int maxReselections = 2;
@@ -43,6 +48,22 @@ constexpr std::size_t decodedPrefetchCells = 8;
 // Backpressure keeps a busy or suspended window from accumulating decoded results.
 constexpr std::size_t pendingChartLimit = 2;
 constexpr std::size_t mebibyte = 1024 * 1024;
+
+struct CachedMeshSource {
+    std::filesystem::path path;
+    std::filesystem::file_time_type modified;
+    std::uintmax_t bytes;
+    bool operator==(const CachedMeshSource&) const = default;
+};
+
+std::optional<CachedMeshSource> cachedMeshSource(const std::filesystem::path& path) {
+    std::error_code error;
+    const auto modified = std::filesystem::last_write_time(path, error);
+    if (error) return {};
+    const auto bytes = std::filesystem::file_size(path, error);
+    if (error) return {};
+    return CachedMeshSource{path, modified, bytes};
+}
 
 bool sameRasterScale(double previous, double requested) {
     // A wheel notch changes scale by about 19%. Retain the old page for
@@ -87,10 +108,11 @@ std::uint32_t registerWakeEvent() {
 } // namespace
 
 BackgroundLoader::BackgroundLoader(WorkerPool& preparation, ChartSources sources, bool followViewport,
-                                   bool pinStartupCells, unsigned cacheMiB)
+                                   bool pinStartupCells, unsigned cacheMiB, bool warmCachedMeshes)
     : wakeEvent_(registerWakeEvent()),
       followViewport_(followViewport),
       pinStartupCells_(pinStartupCells),
+      warmCachedMeshes_(warmCachedMeshes),
       cacheBytes_(decodedChartBudget(cacheMiB)),
       resources_(sources.resources),
       safety_{sources.portrayalRevision, sources.portrayal},
@@ -550,7 +572,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
     bool awaitingInventory = inventory.cells.empty() && !inventory.deferred.empty() &&
         !(requestedNoaa && noaaCatalogueForView(sources, false)) && initialError.empty();
     if (!awaitingInventory) finish(std::move(initialError));
-    if (!followViewport_) return;
+    if (!followViewport_ && !warmCachedMeshes_) return;
 
     sources.area.reset();
     sources.localInputs.clear();
@@ -562,12 +584,98 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         for (const auto& cell : inventory.cells) localById.emplace(cell.id(), &cell);
     };
     indexLocal();
+
+    // Keep the sweep cursor across viewport changes. A cancelled candidate is
+    // retried when the loader is idle again, and a completed one is only
+    // revisited when its source or the portrayal configuration changes.
+    struct CachedMeshJob {
+        std::string cell;
+        CachedMeshSource source;
+        bool finished{};
+    };
+    std::deque<CachedMeshJob> cachedMeshJobs;
+    std::unordered_map<std::string, CachedMeshSource> preparedMeshSources;
+    std::shared_ptr<const ProviderCatalogue> cachedMeshCatalogue;
+    auto nextMeshScan = Clock::time_point::min();
+    const auto scanCachedMeshes = [&](std::stop_token token) {
+        auto found = discoverCachedEncSources(sources.cacheDirectory, true, activeChartProviders,
+                                              sources.providerCatalogue, token, sources.resources.get());
+        if (token.stop_requested()) return;
+        std::deque<CachedMeshJob> jobs;
+        const auto add = [&](std::string id, const std::filesystem::path& path) {
+            if (auto source = cachedMeshSource(path)) {
+                const auto prior = preparedMeshSources.find(id);
+                if (prior == preparedMeshSources.end() || prior->second != *source) {
+                    jobs.push_back({std::move(id), std::move(*source)});
+                }
+            }
+        };
+        for (const auto& cell : inventory.cells) {
+            if (token.stop_requested()) return;
+            add(cell.id(), cell.source);
+        }
+        for (const auto& [id, path] : found.archives) {
+            if (token.stop_requested()) return;
+            if (!localById.contains(id) && !localById.contains("file:" + id)) add(id, path);
+        }
+        std::erase_if(preparedMeshSources, [&](const auto& entry) {
+            return !localById.contains(entry.first) && !found.archives.contains(entry.first);
+        });
+        cachedMeshJobs = std::move(jobs);
+        cachedMeshCatalogue = std::move(found.providerCatalogue);
+        nextMeshScan = Clock::now() + cachedMeshRescanDelay;
+    };
+    const auto prepareCachedMeshes = [&](std::stop_token token) {
+        const auto count = std::min<std::size_t>(cachedMeshJobs.size(), std::min(preparation.size(), cachedMeshWorkers));
+        std::vector<CachedMeshJob> jobs;
+        std::vector<const ChartInventoryCell*> local;
+        std::vector<std::string> remote;
+        for (std::size_t index = 0; index < count; ++index) {
+            jobs.push_back(std::move(cachedMeshJobs.front()));
+            cachedMeshJobs.pop_front();
+            const auto& cell = jobs.back().cell;
+            if (const auto found = localById.find(cell); found != localById.end()) local.push_back(found->second);
+            else remote.push_back(cell);
+        }
+        try {
+            auto cached = sources;
+            cached.providerCatalogue = cachedMeshCatalogue;
+            loader.warmCached(cached, local, remote, [&](const std::string& cell, std::exception_ptr failure) {
+                if (const auto job = std::ranges::find(jobs, cell, &CachedMeshJob::cell); job != jobs.end()) {
+                    job->finished = true;
+                    if (!failure) preparedMeshSources.insert_or_assign(cell, std::move(job->source));
+                }
+                if (failure) {
+                    try {
+                        std::rethrow_exception(failure);
+                    } catch (const ResourcePressure&) {
+                        // Admission may succeed on the next sweep.
+                    } catch (const std::exception& error) {
+                        std::osyncstream(std::cerr) << "Cached ENC " << cell << ": " << error.what() << '\n';
+                    }
+                }
+            }, token);
+        } catch (const std::exception& failure) {
+            if (!token.stop_requested()) {
+                std::osyncstream(std::cerr) << "Cached ENC preparation: " << failure.what() << '\n';
+                cachedMeshJobs.clear();
+                nextMeshScan = Clock::now() + cachedMeshRescanDelay;
+            }
+        }
+        if (token.stop_requested()) {
+            for (auto job = jobs.rbegin(); job != jobs.rend(); ++job) {
+                if (!job->finished) cachedMeshJobs.push_front(std::move(*job));
+            }
+        }
+    };
+
     const auto retryInventory = [&](std::stop_token token) {
         try {
             const auto result = retryLocalChartInventory(inventory, sources.cacheDirectory, token,
                                                          sources.resources.get());
             if (result == InventoryRetry::added) {
                 indexLocal();
+                nextMeshScan = Clock::time_point::min();
                 if (const auto home = inventory.projectedBounds(); home.valid()) {
                     publish([&](LoadUpdate& update) { update.inventoryBounds = home; });
                 }
@@ -609,6 +717,8 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
     };
     std::unordered_map<std::string, Clock::time_point> retryAfter;
     std::unordered_set<std::string> warmed;
+    std::deque<std::string> nearbyToWarm;
+    bool preferCachedMeshes = true;
     std::optional<NoaaViewport> previousView;
     NoaaMotion motion;
     const auto unavailable = [&] {
@@ -730,6 +840,10 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
                     sources.portrayalRevision = requested.revision;
                     retryAfter.clear();
                     warmed.clear();
+                    nearbyToWarm.clear();
+                    cachedMeshJobs.clear();
+                    preparedMeshSources.clear();
+                    nextMeshScan = Clock::time_point::min();
                     stageDesired(view, *selected);
                     syncResidency();
                     auto replacement = batch.release();
@@ -764,25 +878,62 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             continue;
         }
         if (!viewportPending_) {
-            if (inventory.deferred.empty()) {
+            const auto now = Clock::now();
+            const auto inventoryAt = inventory.deferred.empty() ? Clock::time_point::max() : retryInventoryAt;
+            const auto meshAt = !warmCachedMeshes_ ? Clock::time_point::max() : cachedMeshJobs.empty()
+                ? nextMeshScan : now;
+            const auto nearbyAt = nearbyToWarm.empty() ? Clock::time_point::max() : now;
+            const auto idleWorkAt = std::min({inventoryAt, meshAt, nearbyAt});
+            if (idleWorkAt == Clock::time_point::max()) {
                 changed_.wait(lock, stop, [&] { return viewportPending_; });
                 continue;
             }
-            if (changed_.wait_until(lock, stop, retryInventoryAt, [&] { return viewportPending_; }) ||
+            if (changed_.wait_until(lock, stop, idleWorkAt, [&] { return viewportPending_; }) ||
                 stop.stop_requested()) continue;
 
-            // Run one idle retry at a time so a pending view takes priority.
+            // Run a bounded amount of idle work before checking the viewport again.
             activity_ = Activity::background;
             viewportStop_ = std::stop_source{};
             const std::stop_callback cancel(stop, [source = viewportStop_]() mutable { source.request_stop(); });
             const auto token = viewportStop_.get_token();
             lock.unlock();
-            const auto retried = retryInventory(token);
+            auto retried = InventoryRetry::idle;
+            const bool runMeshSweep = inventoryAt != idleWorkAt &&
+                (nearbyToWarm.empty() || (preferCachedMeshes && meshAt <= now));
+            if (inventoryAt == idleWorkAt) {
+                retried = retryInventory(token);
+                retryInventoryAt = Clock::now();
+                if (retried == InventoryRetry::deferred) retryInventoryAt += inventoryRetryDelay;
+            } else if (runMeshSweep) {
+                preferCachedMeshes = false;
+                try {
+                    if (cachedMeshJobs.empty()) scanCachedMeshes(token);
+                    if (!cachedMeshJobs.empty() && !token.stop_requested()) prepareCachedMeshes(token);
+                } catch (const std::exception& failure) {
+                    if (!token.stop_requested()) {
+                        std::osyncstream(std::cerr) << "Cached ENC discovery: " << failure.what() << '\n';
+                        nextMeshScan = Clock::now() + cachedMeshRescanDelay;
+                    }
+                }
+            } else {
+                preferCachedMeshes = true;
+                // Give the local sweep a turn between small speculative download batches.
+                std::vector<std::string> batch;
+                const auto count = std::min<std::size_t>(nearbyToWarm.size(), std::max(1U, sources.downloadJobs));
+                for (std::size_t index = 0; index < count; ++index) {
+                    batch.push_back(std::move(nearbyToWarm.front()));
+                    nearbyToWarm.pop_front();
+                }
+                try {
+                    loader.warmRemote(sources, batch, [&](const auto& cell) { warmed.insert(cell); }, token);
+                } catch (const std::exception& failure) {
+                    if (!token.stop_requested()) std::osyncstream(std::cerr) << "ENC prefetch: " << failure.what() << '\n';
+                }
+            }
             lock.lock();
             activity_ = Activity::idle;
-            retryInventoryAt = Clock::now();
-            if (retried == InventoryRetry::deferred) retryInventoryAt += inventoryRetryDelay;
             if (retried == InventoryRetry::added && viewport_) viewportPending_ = true;
+            if (cachedMeshJobs.empty() && nearbyToWarm.empty() && !viewportPending_) wake();
             continue;
         }
         const auto view = *viewport_;
@@ -795,6 +946,8 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         // Catalogue selection may refresh over the network. Use the same
         // cancellable token as the batch so a safety request can interrupt it.
         activity_ = Activity::visible;
+        nearbyToWarm.clear();
+        preferCachedMeshes = true;
         selectingViewport_ = true;
         viewportStop_ = std::stop_source{};
         const std::stop_callback cancel(stop, [source = viewportStop_]() mutable { source.request_stop(); });
@@ -1003,7 +1156,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
                         return localById.contains(cell) || resident.contains(cell) || warmed.contains(cell);
                     });
                     if (canPrefetch()) {
-                        loader.warmRemote(sources, nearby, [&](const std::string& cell) { warmed.insert(cell); }, token);
+                        nearbyToWarm.assign(std::make_move_iterator(nearby.begin()), std::make_move_iterator(nearby.end()));
                     }
                 } catch (const std::exception& failure) {
                     if (!token.stop_requested()) {

@@ -81,6 +81,12 @@ struct InventoryLifecycle {
     bool withdrawn{};
 };
 
+struct InstalledChartGeneration {
+    ChartProvider provider;
+    std::string identity;
+    std::filesystem::path manifest;
+};
+
 class InventoryStore {
 public:
     explicit InventoryStore(const std::filesystem::path& database);
@@ -90,6 +96,7 @@ public:
                                                           bool includeCoverage = true) const;
     [[nodiscard]] std::vector<InventoryRevision> candidates(std::string_view collection, Bounds view,
         std::optional<ChartProvider> provider = {}) const;
+    [[nodiscard]] std::vector<InstalledChartGeneration> installedGenerations(std::stop_token stop = {}) const;
 
     // Swaps an entire provider catalogue as one transaction. A failed or
     // cancelled import leaves its previously published catalogue active.

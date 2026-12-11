@@ -54,7 +54,7 @@ struct LoadUpdate {
 class BackgroundLoader {
 public:
     BackgroundLoader(WorkerPool& preparation, ChartSources sources, bool followViewport, bool pinStartupCells,
-                     unsigned cacheMiB = 0);
+                     unsigned cacheMiB = 0, bool warmCachedMeshes = true);
     ~BackgroundLoader() = default;
     void cancel() { worker_.request_stop(); }
 
@@ -63,7 +63,7 @@ public:
     void protectDisplayedCharts(std::span<const ActiveChart> charts);
     std::optional<LoadUpdate> take();
     // Visible while a view is settling or its charts load, background while
-    // nearby charts are warmed.
+    // cached or nearby charts are warmed.
     [[nodiscard]] Activity activity() const;
 private:
     struct ViewRequest {
@@ -92,6 +92,7 @@ private:
     const std::uint32_t wakeEvent_;
     const bool followViewport_;
     const bool pinStartupCells_;
+    const bool warmCachedMeshes_;
     const std::size_t cacheBytes_;
     const std::shared_ptr<ResourceManager> resources_;
     // Explicitly requested cells: always desired and resident. Set before any watch starts.

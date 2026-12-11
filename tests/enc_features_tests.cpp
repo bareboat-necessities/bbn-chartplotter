@@ -236,6 +236,11 @@ struct ScratchDirectory {
     }
 };
 
+struct FixtureEvents {
+    FixtureEvents() { require(SDL_InitSubSystem(SDL_INIT_EVENTS) == 0, "Cannot initialize ENC fixture events"); }
+    ~FixtureEvents() { SDL_QuitSubSystem(SDL_INIT_EVENTS); }
+};
+
 std::string iso8211Record(char type, std::initializer_list<std::pair<std::string_view, std::string>> fields = {}) {
     const auto decimal = [](std::size_t number) {
         auto digits = std::to_string(number);
@@ -403,10 +408,7 @@ void testInlandLineScale() {
 
 void testViewportSafety(chart::ChartSources sources, const std::filesystem::path& secondCell, chart::Bounds bounds,
                         chart::WorkerPool& workers, bool benchmark) {
-    struct Events {
-        Events() { require(SDL_InitSubSystem(SDL_INIT_EVENTS) == 0, "Cannot initialize safety fixture events"); }
-        ~Events() { SDL_QuitSubSystem(SDL_INIT_EVENTS); }
-    } events;
+    const FixtureEvents events;
     std::filesystem::copy_file(sources.localInputs.front(), secondCell);
     sources.localInputs.push_back(secondCell);
     sources.resources = std::make_shared<chart::ResourceManager>();
@@ -521,23 +523,25 @@ void testViewportSafety(chart::ChartSources sources, const std::filesystem::path
     }
 }
 
+void cacheNoaaFixture(const std::filesystem::path& base, const std::filesystem::path& directory,
+                     const std::string& cell) {
+    auto* archive = CPLCreateZip((directory / (cell + ".zip")).c_str(), nullptr);
+    require(archive != nullptr, "Cannot create a NOAA ZIP fixture");
+    std::ifstream input(base, std::ios::binary);
+    const std::string bytes{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    const bool written = !bytes.empty() &&
+        CPLCreateFileInZip(archive, (cell + ".000").c_str(), nullptr) == CE_None &&
+        CPLWriteFileInZip(archive, bytes.data(), static_cast<int>(bytes.size())) == CE_None &&
+        CPLCloseFileInZip(archive) == CE_None;
+    require(CPLCloseZip(archive) == CE_None && written, "Cannot write the NOAA ZIP fixture");
+}
+
 void testMixedProviderOverview(const std::filesystem::path& base, chart::WorkerPool& workers) {
     const ScratchDirectory cache("mixed-provider-overview");
     const auto noaa = cache.path / "noaa";
     std::filesystem::create_directories(noaa);
     std::ofstream(noaa / "catalog-v1.txt") << "NOAA-ENC-COVERAGE-1 1\nUS1TEST1 -1 -1 1 1\n";
-    {
-        auto* archive = CPLCreateZip((noaa / "US1TEST1.zip").c_str(), nullptr);
-        require(archive != nullptr, "Cannot create an overview ZIP fixture");
-        std::ifstream input(base, std::ios::binary);
-        const std::string bytes{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
-        const bool written = !bytes.empty() &&
-            CPLCreateFileInZip(archive, "US1TEST1.000", nullptr) == CE_None &&
-            CPLWriteFileInZip(archive, bytes.data(), static_cast<int>(bytes.size())) == CE_None &&
-            CPLCloseFileInZip(archive) == CE_None;
-        require(CPLCloseZip(archive) == CE_None && written, "Cannot write the overview chart fixture");
-    }
-
+    cacheNoaaFixture(base, noaa, "US1TEST1");
     chart::ChartSources sources;
     sources.cacheDirectory = cache.path;
     sources.area = chart::ChartArea{-10, -15, 10, 15};
@@ -549,6 +553,97 @@ void testMixedProviderOverview(const std::filesystem::path& base, chart::WorkerP
     chart::streamCharts(sources, [&](chart::Chart entry) { cells.emplace_back(entry.id()); }, {}, {}, &workers);
     require(cells == std::vector<std::string>{"US1TEST1"},
             "Suppressing inland charts on an overview must preserve cached NOAA selection");
+}
+
+void testIdlePreparesCachedEnc(const std::filesystem::path& base, chart::Bounds bounds, chart::WorkerPool& workers) {
+    using namespace chart;
+    namespace fs = std::filesystem;
+    const FixtureEvents events;
+    const ScratchDirectory scratch("idle-enc-cache");
+    const auto cache = scratch.path / "cache";
+    const auto noaa = cache / "noaa";
+    fs::create_directories(noaa);
+
+    const auto remoteBase = scratch.path / "US5DIST1.000";
+    {
+        auto* driver = GetGDALDriverManager()->GetDriverByName("S57");
+        require(driver != nullptr, "GDAL S-57 driver unavailable");
+        const Dataset fixture(driver->Create(remoteBase.c_str(), 0, 0, 0, GDT_Unknown, nullptr), &GDALClose);
+        require(fixture != nullptr, "Cannot create the distant ENC fixture");
+        writeS57Node(*fixture, 1, OGRPoint(100, -25));
+        writeS57Node(*fixture, 2, OGRPoint(100.02, -25));
+        OGRLineString edge;
+        edge.addPoint(100.01, -24.995);
+        writeS57Edge(*fixture, 1, 1, 2, edge);
+        writeS57Feature(*fixture, "DEPCNT", nullptr, {
+            {"RCID", 1}, {"PRIM", 2}, {"GRUP", 2}, {"OBJL", 43}, {"RVER", 1},
+            {"FIDN", 1}, {"FIDS", 1}, {"AGEN", 540}, {"VALDCO", 10},
+        }, 1);
+    }
+    std::ofstream(noaa / "catalog-v1.txt") << "NOAA-ENC-COVERAGE-1 2\n"
+        "US5NEAR1 -0.1 -0.1 0.1 0.1\n"
+        "US5DIST1 99.9 -25.1 100.1 -24.9\n";
+    cacheNoaaFixture(base, noaa, "US5NEAR1");
+    cacheNoaaFixture(remoteBase, noaa, "US5DIST1");
+    cacheNoaaFixture(remoteBase, noaa, "US5CACH1");
+
+    ChartSources sources;
+    sources.cacheDirectory = cache;
+    sources.offline = true;
+    sources.prefetchNm = 0;
+    sources.resources = std::make_shared<ResourceManager>();
+    InventoryStore store(cache / "chart-inventory.sqlite");
+    const auto preparedMesh = [&](std::string_view cell) -> fs::path {
+        const auto revision = store.active("installed", cell, /*includeCoverage=*/false);
+        if (!revision || revision->generationManifest.empty()) return {};
+        auto mesh = cache / revision->generationManifest;
+        mesh.replace_extension(".mesh");
+        return fs::is_regular_file(mesh) ? mesh : fs::path{};
+    };
+    const auto await = [&](BackgroundLoader& loader, std::string_view visible, const auto& idle,
+                           const char* timeout) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+        bool rendered = false;
+        const auto takeCharts = [&] {
+            if (auto update = loader.take()) {
+                require(update->error.empty(), update->error.c_str());
+                for (const auto& chart : update->charts) {
+                    require(chart.id() == visible && !chart.tiles.empty(), "Idle preparation handed off a nonvisible ENC");
+                    rendered = true;
+                }
+            }
+        };
+        while (std::chrono::steady_clock::now() < deadline) {
+            takeCharts();
+            if (rendered && idle()) {
+                takeCharts(); // Catch any final handoff staged before the worker became idle.
+                return;
+            }
+            SDL_Event event{};
+            SDL_WaitEventTimeout(&event, 10);
+        }
+        throw std::runtime_error(timeout);
+    };
+    {
+        BackgroundLoader loader(workers, sources, true, false, 16);
+        loader.requestViewport(noaaViewport({bounds.center(), 5}, {800, 600}));
+        await(loader, "US5NEAR1", [&] {
+            return loader.activity() == Activity::idle && !preparedMesh("US5DIST1").empty() &&
+                !preparedMesh("US5CACH1").empty();
+        }, "Idle loading did not persist both distant and uncatalogued cached NOAA meshes");
+    }
+    const auto distantMesh = preparedMesh("US5DIST1");
+    const auto witness = scratch.path / "first-distant.mesh";
+    fs::create_hard_link(distantMesh, witness);
+    {
+        BackgroundLoader loader(workers, sources, true, false, 16);
+        const auto remoteView = noaaViewport({mercator(100.01, -24.997), 5}, {800, 600});
+        loader.requestViewport(remoteView);
+        await(loader, "US5DIST1", [&] {
+            return loader.activity() == Activity::idle;
+        }, "Reopening the distant view did not load the previously prepared ENC");
+    }
+    require(fs::equivalent(distantMesh, witness), "Reopening the distant view rebuilt its prepared mesh");
 }
 
 void testGeometryScale(bool safetyBenchmark = false) {
@@ -719,6 +814,7 @@ void testGeometryScale(bool safetyBenchmark = false) {
     sources.offline = true;
     chart::WorkerPool workers(1);
     testMixedProviderOverview(cell.path, workers);
+    testIdlePreparesCachedEnc(cell.path, chart_data.bounds, workers);
     std::size_t charts{};
     chart::streamCharts(sources, [&](chart::Chart) { ++charts; }, {}, {}, &workers);
     require(charts == 1, "A symlinked cache root prevented chart publication");

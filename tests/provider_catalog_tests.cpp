@@ -8,6 +8,8 @@
 #include "charts/inventory_store.hpp"
 #include "charts/charts.hpp"
 
+#include <cpl_conv.h>
+
 #include <array>
 #include <cstdlib>
 #include <filesystem>
@@ -233,6 +235,64 @@ void testRegionalDiscovery() {
            "Discovery hints must recognize overlapping coverage across the longitude seam");
 }
 
+void testCachedEncDiscovery(const fs::path& cache) {
+    fs::create_directories(cache / "noaa");
+    const auto noaa = cache / "noaa" / "US5BOSCD.zip";
+    write(noaa, "cached cell");
+    write(cache / "noaa" / "US5BOSCE.incoming.zip", "unpublished transfer");
+    write(cache / "noaa" / "catalog.zip", "catalogue");
+
+    const auto catalogue = providerCataloguePath(cache, ChartProvider::usace);
+    const auto packages = catalogue.parent_path() / "packages";
+    fs::create_directories(packages);
+    constexpr auto coverage = "<west>-81</west><south>39</south><east>-80</east><north>40</north>";
+    write(catalogue, std::string(header) + cell("U37ZZ001", "7.7 MB", coverage, "02/29/2024") +
+          cell("U37ZZ002", "7.7 MB", coverage, "02/29/2024") + std::string(footer));
+    write(packages / "U37ZZ001.zip", "catalogued archive");
+
+    const auto unlisted = packages / "U37ZZ003.zip";
+    auto* archive = CPLCreateZip(unlisted.c_str(), nullptr);
+    expect(archive, "Create an uncatalogued ENC archive fixture");
+    const bool written = CPLCreateFileInZip(archive, "ENC_ROOT/U37ZZ003.000", nullptr) == CE_None &&
+        CPLWriteFileInZip(archive, "ENC", 3) == CE_None && CPLCloseFileInZip(archive) == CE_None;
+    expect(CPLCloseZip(archive) == CE_None && written, "Write the uncatalogued ENC archive fixture");
+
+    InventoryStore inventory(cache / "chart-inventory.sqlite");
+    const auto install = [&](ChartProvider provider, std::string identity, std::string file) {
+        InventoryRevision revision;
+        revision.cell.cell = identity.substr(identity.find(':') + 1);
+        revision.identity = std::move(identity);
+        revision.cell.provider = provider;
+        revision.cell.fingerprint = file;
+        revision.status = InventoryStatus::prepared;
+        revision.generationManifest = file + ".manifest";
+        write(cache / revision.generationManifest, "immutable source manifest");
+        expect(inventory.activateGeneration(revision, 0), "Install a generation for cache discovery");
+    };
+    install(ChartProvider::usace, "usace:U37ZZ004", "retained-usace");
+    install(ChartProvider::brasil, "brasil:1712", "retained-raster");
+
+    const auto found = discoverCachedEncSources(cache, true, activeChartProviders, {}, {});
+    expect(found.archives.size() == 4 && found.archives.at("US5BOSCD") == noaa &&
+               found.archives.at("usace:U37ZZ001") == packages / "U37ZZ001.zip" &&
+               found.archives.at("usace:U37ZZ003") == unlisted &&
+               found.archives.at("usace:U37ZZ004") == cache / "retained-usace.manifest",
+           "Enumerate downloaded NOAA and regional ENCs and retained generations outside the view");
+    expect(found.providerCatalogue->at("usace:U37ZZ001").packageVersion == "10.12@2024-02-29T06:15" &&
+               found.providerCatalogue->at("usace:U37ZZ003").installedOnly(),
+           "Reuse publisher metadata where available and keep inferred cache-only entries offline");
+
+    std::stop_source stopped;
+    stopped.request_stop();
+    bool canceled{};
+    try {
+        (void)discoverCachedEncSources(cache, true, activeChartProviders, {}, stopped.get_token());
+    } catch (const std::runtime_error&) {
+        canceled = true;
+    }
+    expect(canceled, "Cancel the disk sweep when interactive work takes priority");
+}
+
 void testViewportTransferCancellation() {
     auto catalogue = std::make_shared<ProviderCatalogue>();
     const auto add = [&](ChartProvider provider, std::string cell, std::string package) {
@@ -284,6 +344,7 @@ int main() {
         testBrazil(fs::path(temp) / "brazil.html");
         testPeru(fs::path(temp) / "peru.html");
         testRegionalDiscovery();
+        testCachedEncDiscovery(fs::path(temp) / "cached-encs");
         testViewportTransferCancellation();
         fs::remove_all(temp);
     } catch (const std::exception& error) {
