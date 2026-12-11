@@ -2392,7 +2392,7 @@ void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude,
         const auto& descriptor = chartProvider(provider);
         if (!descriptor.readCatalogue) continue;
         if (provider == ChartProvider::openseamap && !openseamapRadiusOverlapsCoverage(longitudeLatitude, radiusNm)) {
-            if (onProgress) onProgress({0, 0, "OpenSeaMap: radius lies outside the supported European footprint"});
+            if (onProgress) onProgress({0, 0, "OpenSeaMap: radius lies outside the supported footprint"});
             continue;
         }
         if (!sources.automaticRegionalProviders || !descriptor.overlapsCoverageHint ||
@@ -2431,7 +2431,7 @@ void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude,
                                            sources.cacheDirectory, stop);
         std::ostringstream description;
         description << std::fixed << std::setprecision(3)
-                    << "OpenSeaMap: " << openSeaMap.supportedFraction * 100.0 << "% of radius in the European footprint, "
+                    << "OpenSeaMap: " << openSeaMap.supportedFraction * 100.0 << "% of radius in the supported footprint, "
                     << openSeaMap.sourceFraction * 100.0 << "% in selected raw extract footprints, "
                     << (1.0 - openSeaMap.sourceFraction) * 100.0 << "% without an OpenSeaMap extract";
         progress(0, 0, std::move(description).str());

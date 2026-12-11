@@ -41,9 +41,9 @@ Geometry readGeometry(std::span<const std::uint8_t> bytes) {
 }
 
 Geometry sourceFootprint(const fs::path& source) {
-    const auto& europe = openseamapCoverageGeometry();
+    const auto& service = openseamapCoverageGeometry();
     const auto path = sidecar(source, ".coverage.wkb");
-    if (!fs::is_regular_file(path)) return Geometry(europe.clone());
+    if (!fs::is_regular_file(path)) return Geometry(service.clone());
     const auto bytes = fs::file_size(path);
     if (!bytes || bytes > openSeaMapFootprintBytes) throw std::runtime_error("Invalid OpenSeaMap source footprint size");
     std::vector<std::uint8_t> wkb(bytes);
@@ -52,9 +52,9 @@ Geometry sourceFootprint(const fs::path& source) {
         throw std::runtime_error("Cannot read OpenSeaMap source footprint");
     }
     const auto package = readGeometry(wkb);
-    Geometry clipped(europe.Intersection(package.get()));
+    Geometry clipped(service.Intersection(package.get()));
     if (!clipped || clipped->IsEmpty() || clipped->getDimension() != 2) {
-        throw std::runtime_error("OpenSeaMap source has no supported European footprint");
+        throw std::runtime_error("OpenSeaMap source has no supported footprint");
     }
     return clipped;
 }
@@ -71,7 +71,7 @@ void filterRecord(const OGRGeometry& footprint, OGRPreparedGeometryH prepared, c
     if (!(prepared ? OGRPreparedGeometryIntersects(prepared, OGRGeometry::ToHandle(geometry.get()))
                    : footprint.Intersects(geometry.get()))) return;
     Geometry clipped(geometry->Intersection(&footprint));
-    if (!clipped) throw std::runtime_error("Cannot clip OpenSeaMap geometry to its European footprint");
+    if (!clipped) throw std::runtime_error("Cannot clip OpenSeaMap geometry to its supported footprint");
     if (clipped->IsEmpty() || clipped->getDimension() != geometry->getDimension()) return;
     auto record = feature;
     record.geometry.resize(clipped->WkbSize());
@@ -175,13 +175,20 @@ ChartRecordSource readOpenSeaMapRecords(const fs::path& raw, std::string_view ce
         }
     }
     std::osyncstream(std::clog) << "Decoding OpenSeaMap " << cell << '\n';
+    bool hasGeometry = false;
     auto dataset = spoolNormalizedChartDataset(std::move(metadata), workspace, [&](const ChartRecordConsumer& append) {
-        const auto accept = [&](const ChartFeature& feature) { filterRecord(*scope, prepared.get(), feature, append); };
+        const auto appendGeometry = [&](const ChartFeature& feature) {
+            hasGeometry = true;
+            append(feature);
+        };
+        const auto accept = [&](const ChartFeature& feature) {
+            filterRecord(*scope, prepared.get(), feature, appendGeometry);
+        };
         const auto appendSurface = [&](const ChartFeature& feature) {
             // Allow for the encoded source metadata and buffered bytes the spool has yet to write.
             constexpr std::uintmax_t spoolOverhead = 96 * 1024;
             checkSurfaceWorkspace(workspace, temporaryDiskBytes, feature.geometry.size() + spoolOverhead);
-            append(feature);
+            appendGeometry(feature);
         };
         const auto water = sidecar(raw, ".water.geojson");
         const auto land = sidecar(raw, ".land.geojson");
@@ -198,6 +205,7 @@ ChartRecordSource readOpenSeaMapRecords(const fs::path& raw, std::string_view ce
         decodeOpenSeaMap(raw, workspace, workingBytes, stop, accept, temporaryDiskBytes, supplementalWater);
         if (fs::is_regular_file(land)) decodeOpenSeaMapSurface(land, *scope, false, workingBytes, stop, appendSurface);
     }, stop);
+    if (!hasGeometry) throw std::runtime_error("No OpenSeaMap geometry in the supported footprint for " + std::string(cell));
     checkSurfaceWorkspace(workspace, temporaryDiskBytes, 0);
     return dataset;
 }

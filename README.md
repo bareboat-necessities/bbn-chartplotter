@@ -1,6 +1,6 @@
 # BBN Chartplotter
 
-BBN Chartplotter is a C++20 Vulkan chartplotter for vector ENCs, BSB/KAP raster charts, and European OpenSeaMap community data. It downloads and prepares selected charts for offline use and lets you pan, zoom, rotate, and tilt the chart. It targets Debian 13 Trixie on PCs and 64-bit Raspberry Pi 4 and 5 desktops.
+BBN Chartplotter is a C++20 Vulkan chartplotter for vector ENCs, BSB/KAP raster charts, and OpenSeaMap community data in Europe and eastern and southern Australia. It downloads and prepares selected charts for offline use and lets you pan, zoom, rotate, and tilt the chart. It targets Debian 13 Trixie on PCs and 64-bit Raspberry Pi 4 and 5 desktops.
 
 ## Running
 
@@ -51,7 +51,7 @@ Navigation queries mark Inland coverage incomplete while feature recognition,
 presentation rules, and reference-level transformations remain incomplete.
 See [provider access and limitations](docs/chart-provider-access.md).
 
-## OpenSeaMap in European waters
+## OpenSeaMap in Europe and Australia
 
 The OpenSeaMap provider uses OpenStreetMap vectors for coastal and inland geography and community seamarks. It uses light-blue water with the darker-blue `PRTSUR01` survey pattern in the day palette, retains mapped water-body names, and outlines river and canal banks. At detailed chart scales it shows nearby shoreline streets and building footprints as unlabelled context. Water depth remains unknown and official charts take precedence in overlapping coverage.
 
@@ -62,7 +62,7 @@ chartplotter --offline --prepare-jobs 8 --prepare-cached --chart-provider opense
 chartplotter --offline --chart-provider openseamap --area=7.418,43.728,7.439,43.746
 ```
 
-Radius downloads also consider OpenSeaMap automatically in supported parts of Europe when no provider is selected. Regional packages are larger than a small download radius. To supply your own input, use `chartplotter --import-openseamap /path/to/region.osm.pbf` or pass an OSM XML `.osm` file, then run the same cached preparation and viewing commands. See the [OpenSeaMap provider guide](docs/openseamap.md) for coverage, storage, filtering, and query examples.
+Radius downloads also consider OpenSeaMap automatically in supported parts of Europe and eastern and southern Australia when no provider is selected. Australian coverage includes Melbourne, Adelaide, the east coast and Tasmania. Downloads use whole regional packages, even for a small radius. To supply your own input, use `chartplotter --import-openseamap /path/to/region.osm.pbf` or pass an OSM XML `.osm` file, then run the same cached preparation and viewing commands. See the [OpenSeaMap provider guide](docs/openseamap.md) for coverage, storage, filtering, and query examples.
 
 ## Brazil and Peru raster charts
 
@@ -612,6 +612,10 @@ Each pair shows BBN's native Vulkan render on the left and an independent JOSM/O
 ### Amsterdam's North Sea entrance at IJmuiden
 
 [![IJmuiden breakwaters, entrance lights and Seaport Marina in BBN and OpenSeaMap](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/openseamap/amsterdam-comparison.png)](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/openseamap/amsterdam-comparison.png)
+
+### Hobsons Bay and the port approaches, Melbourne
+
+[![Hobsons Bay, Williamstown Marina, and the approaches to Station Pier in BBN and OpenSeaMap](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/openseamap/melbourne-comparison.png)](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/openseamap/melbourne-comparison.png)
 
 ### Malchow drawbridge and the Müritz–Elde waterway
 

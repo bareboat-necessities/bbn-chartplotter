@@ -166,14 +166,25 @@ bool geographicId(std::string_view value) {
         "0123456789abcdefghijklmnopqrstuvwxyz-_") == std::string_view::npos;
 }
 
-bool isEuropePackage(std::string_view identity, std::string_view url) {
-    constexpr std::array excluded{"alps", "britain-and-ireland", "ceuta", "dach", "europe", "georgia",
-                                  "great-britain", "melilla", "turkey"};
-    if (!geographicId(identity) || std::ranges::find(excluded, identity) != excluded.end()) return false;
-    if (!url.starts_with(geofabrikPrefix) || url.find_first_not_of(
+bool isSupportedPackage(std::string_view identity, std::string_view url) {
+    if (!geographicId(identity) || !url.starts_with(geofabrikPrefix) || url.find_first_not_of(
             "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_.:/") != std::string_view::npos ||
         url.find("/../") != std::string_view::npos || !url.ends_with("-latest.osm.pbf")) return false;
+
     const auto path = url.substr(geofabrikPrefix.size());
+    constexpr std::string_view australianPrefix = "australia-oceania/australia/";
+    if (path.starts_with(australianPrefix)) {
+        // Use the state extracts directly, as in the service footprint generator.
+        constexpr std::array<std::string_view, 6> supported{
+            "act", "new-south-wales", "queensland", "south-australia", "tasmania", "victoria"};
+        if (std::ranges::find(supported, identity) == supported.end()) return false;
+        const std::string id(identity);
+        return path.substr(australianPrefix.size()) == id + "/" + id + "-latest.osm.pbf";
+    }
+
+    constexpr std::array excluded{"alps", "britain-and-ireland", "ceuta", "dach", "europe", "georgia",
+                                  "great-britain", "melilla", "turkey"};
+    if (std::ranges::find(excluded, identity) != excluded.end()) return false;
     if (identity == "kaliningrad") return path == "russia/kaliningrad/kaliningrad-latest.osm.pbf";
     return path.starts_with("europe/");
 }
@@ -201,7 +212,7 @@ void writeSidecar(const fs::path& source, std::string_view suffix, std::span<con
 const OGRGeometry& openseamapCoverageGeometry() {
     static const auto footprint = [] {
         Geometry result(OGRGeometryFactory::createFromGeoJson(serviceFootprint));
-        if (!result || !result->IsValid()) throw std::runtime_error("Cannot open the OpenSeaMap Europe footprint");
+        if (!result || !result->IsValid()) throw std::runtime_error("Cannot open the OpenSeaMap service footprint");
         return result;
     }();
     return *footprint;
@@ -247,7 +258,7 @@ std::vector<ProviderCell> readOpenSeaMapCatalogue(const fs::path& file, std::sto
         const auto properties = feature.GetObj("properties");
         const auto identity = properties.GetString("id");
         const auto url = properties.GetObj("urls").GetString("pbf");
-        if (!isEuropePackage(identity, url)) continue;
+        if (!isSupportedPackage(identity, url)) continue;
         const auto json = feature.GetObj("geometry").Format(CPLJSONObject::PrettyFormat::Plain);
         Geometry footprint(OGRGeometryFactory::createFromGeoJson(json.c_str()));
         if (!footprint || footprint->IsEmpty()) throw std::runtime_error("Invalid Geofabrik footprint for " + identity);

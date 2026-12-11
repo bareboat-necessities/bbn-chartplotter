@@ -228,12 +228,16 @@ attach in the environment. The local Vulkan comparisons ran on amd64 using
 llvmpipe. Raspberry Pi and arm64 execution were outside this local run.
 
 The comparison fixtures cover Suomenlinna harbour in Helsinki, the Port of
-Amsterdam’s North Sea entrance at IJmuiden, Warnemünde harbour, the Malchow
-drawbridge, and Mirower See. The manifest pins the original vector inputs and
-supplemental surfaces and records each case’s preparation and index checks.
+Amsterdam’s North Sea entrance at IJmuiden, Melbourne’s Hobsons Bay and port
+approaches, Warnemünde harbour, the Malchow drawbridge, and Mirower See. The
+manifest pins the original vector inputs and supplemental surfaces and records
+each case’s preparation and index checks.
 BBN and the independent JOSM/OpenSeaMap reference use the same fixture bytes
-and camera. The Malchow source road is `Lange Straße` and the retained bridge
-is `Drehbrücke Malchow`.
+and camera. The Melbourne checks cover the charted ferry terminal, marina,
+channel approach marks, and shoreline structures. `Nelson Place` and the
+nearby restaurant name are excluded from SQLite search and stored attributes.
+The Malchow source road is `Lange Straße` and the retained bridge is
+`Drehbrücke Malchow`.
 
 The five local `nautical-4` captures on binary `1c5884b7af8642ea` passed
 extent, image, and Vulkan validation checks. All 15 PNG hashes matched the

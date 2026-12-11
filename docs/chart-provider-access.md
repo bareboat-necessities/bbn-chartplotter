@@ -28,7 +28,7 @@ The application ships a small discovery index for the 479 distinct base cells in
 
 To refresh the checked-in metadata, save the Atom feed and its corresponding official waterway ZIPs. Name each ZIP after the basename in its Atom entry ID. Run `python3 tools/update_elwis_coverage.py feed.xml /path/to/packages > elwis_coverage.inc` and review the resulting metadata before replacing `src/downloader/elwis_coverage.inc`. The tool reads existing local files and emits no chart binaries.
 
-## Europe OpenSeaMap community data
+## OpenSeaMap community data in Europe and Australia
 
 OpenSeaMap vectors carry OpenStreetMap contributor data under ODbL. The separate provider uses the shared vector preparation and feature database and identifies its sources as community data. Coverage, upstream download granularity, use of separate marine water polygons, and retention rules are documented in the [OpenSeaMap provider guide](openseamap.md).
 

@@ -1,8 +1,8 @@
 # OpenSeaMap and OpenStreetMap vectors
 
-`openseamap` supplies community nautical geography and seamarks in European
-waters. It uses the native Vulkan viewer, immutable chart generations, and
-the same SQLite feature index as other vector providers. Inspection and
+`openseamap` supplies community nautical geography and seamarks in Europe
+and eastern and southern Australia. It uses the native Vulkan viewer,
+immutable chart generations, and the shared SQLite feature index. Inspection and
 inventory identify the source as `OpenSeaMap/OSM`. OpenStreetMap attribution
 appears when the viewer shows the provider. Data © OpenStreetMap contributors,
 distributed under the Open Database License (ODbL). [Data licence and attribution](https://www.openstreetmap.org/copyright) · [OpenSeaMap](https://www.openseamap.org/)
@@ -37,6 +37,11 @@ cached sources without a network connection. The viewer can load prepared
 OpenSeaMap data by area from the cache with or without an internet connection.
 Dataset provenance preserves the publisher URL and any available source date.
 
+The same steps apply in Australia. Use `--download-radius=144.905,-37.864,2`
+for Melbourne's Hobsons Bay and `--download-radius=138.485,-34.789,2` for
+Port Adelaide. Preparation makes the downloaded features available in
+`features.sqlite` and records the installed generations in `chart-inventory.sqlite`.
+
 On a fresh cache, `--prepare-catalogue` first requests the signed IHO S-101
 2.1.0 ZIP from the IHO Registry. If the registry download fails, BBN fetches a
 pinned archive from the IHO's official GitHub repository and checks that
@@ -47,13 +52,17 @@ identity. You can also pass either verified ZIP via `--catalogue FILE`.
 
 ## Coverage and source sizes
 
-The Europe footprint follows the union of admitted regional extract polygons
-from Geofabrik's GeoJSON index. It includes covered inland waterways,
+The provider footprint follows the union of admitted regional extract polygons
+from Geofabrik's GeoJSON index. European coverage includes inland waterways,
 coastal waters within the extract boundaries, Iceland, the Faroe Islands,
 the British Isles and dependencies, Svalbard and Jan Mayen, the Azores and
 Madeira, and Mediterranean islands including Cyprus. The footprint excludes
 the Canary Islands, Spanish enclaves in Africa, Türkiye, Georgia, and most of
-Russia. Kaliningrad is included. The [Geofabrik index](https://download.geofabrik.de/index-v1.json) describes each regional boundary. [Geofabrik extract process](https://download.geofabrik.de/technical.html)
+Russia. Kaliningrad is included. Australian coverage uses the Queensland,
+New South Wales, Victoria, South Australia, and Tasmania extracts, including
+their published coastal waters and inland waterways. The selector can use the
+smaller Australian Capital Territory extract for requests it covers.
+[Geofabrik index](https://download.geofabrik.de/index-v1.json) · [Australian state extracts](https://download.geofabrik.de/australia-oceania/australia/) · [Geofabrik extract process](https://download.geofabrik.de/technical.html)
 
 Geofabrik publishes complete regional `.osm.pbf` files. The selector uses the
 catalogue footprints to prefer practical subregion packages. Some requests
@@ -71,7 +80,7 @@ The requested circle, the upstream package footprint, and installed geometry
 describe different things. Offshore seamarks beyond upstream extract boundaries
 may be missing. Source availability and chart coverage are independent of
 mapping completeness within the published footprint. OpenSeaMap alone supplies
-geography wherever the prepared chart includes it. A radius outside the Europe
+geography wherever the prepared chart includes it. A radius outside the provider
 footprint selects no OpenSeaMap packages. For a crossing radius the download
 reports the share in the provider footprint, the share in the chosen sources,
 and the uncovered share. [Footprint generator](../tools/update_openseamap_coverage.py)
@@ -299,14 +308,15 @@ GROUP BY d.id;
 ```
 
 The CI comparison archive includes Suomenlinna harbour in Helsinki, the
-Port of Amsterdam’s North Sea entrance at IJmuiden, Warnemünde harbour, the
-Malchow drawbridge and inland waterway, and Mirower See and its island.
+Port of Amsterdam’s North Sea entrance at IJmuiden, Melbourne’s Hobsons Bay
+and port approaches, Warnemünde harbour, the Malchow drawbridge and inland
+waterway, and Mirower See and its island.
 The independent reference uses JOSM 19700 with its standard OpenStreetMap
 rendering and the OpenSeaMap INT-1 style. It reads the original snapshot,
 including the named streets, addresses, and general-map content. The BBN
 panel shows only the eligible near-shore road lines and building footprints
-in addition to nautical content. The coastal views use the same separately
-pinned FOSSGIS land and ocean-water polygon crops in both panels.
+in addition to nautical content. Both panels in each coastal view use the
+same pinned land and ocean-water surfaces from FOSSGIS coastline geometry.
 The manifest records source digests, effective projected bounds, filter and
 renderer versions, and accepted and excluded examples for each view.
 [Published comparison gallery](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/openseamap/README.md) · [Comparison workflow](../.github/workflows/native-portrayal-comparison.yml) · [Opt-in sanitizer suites](runtime-reliability.md)

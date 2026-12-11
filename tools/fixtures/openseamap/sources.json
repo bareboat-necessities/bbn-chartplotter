@@ -233,6 +233,94 @@
       }
     },
     {
+      "id": "melbourne",
+      "title": "Hobsons Bay and the port approaches, Melbourne",
+      "archive": "melbourne.osm.gz",
+      "source_url": "https://api.openstreetmap.org/api/0.6/map?bbox=144.888,-37.875,144.945,-37.840",
+      "latest_source_element_timestamp_utc": "2026-12-11T13:17:23Z",
+      "retrieved_utc": "2026-12-11T22:24:43+00:00",
+      "sha256": "05bfec5fd1aca2d2c97dd44c380c5aaf7707d221ed7f8f6b56a533304c603ec5",
+      "size_bytes": 12094131,
+      "source_bbox_epsg_4326": [
+        144.888,
+        -37.875,
+        144.945,
+        -37.84
+      ],
+      "camera": {
+        "longitude": 144.915,
+        "latitude": -37.8555,
+        "projected_metres_per_pixel": 4.7
+      },
+      "accepted_names": [
+        "Hobsons Bay",
+        "Williamstown Marina",
+        "Gem Pier",
+        "Gem Pier Ferry Dock",
+        "Station Pier"
+      ],
+      "excluded_names": [
+        "Nelson Place",
+        "Off the Pier Fish & Chippery"
+      ],
+      "required_objects": {
+        "openseamap:node:1191089395": "LateralBeacon",
+        "openseamap:node:1191089395:light:0": "LightAllAround",
+        "openseamap:node:9691747863": "LateralBuoy",
+        "openseamap:node:11832271664": "CardinalBeacon",
+        "openseamap:node:1390575046": "HarbourFacility",
+        "openseamap:way:125132431": "HarbourFacility",
+        "openseamap:way:44644863": "ShorelineConstruction",
+        "openseamap:way:1274325102": "NavigationLine",
+        "openseamap:way:566236454": "FerryRoute",
+        "openseamap:relation:13644885": "ShorelineConstruction"
+      },
+      "required_source_tags": {
+        "openseamap:node:1191089395": {
+          "seamark:beacon_lateral:colour": "green",
+          "seamark:beacon_lateral:system": "iala-a"
+        },
+        "openseamap:node:9691747863": {
+          "seamark:buoy_lateral:colour": "red"
+        },
+        "openseamap:node:11832271664": {
+          "seamark:beacon_cardinal:category": "west"
+        },
+        "openseamap:node:1390575046": {
+          "amenity": "ferry_terminal"
+        }
+      },
+      "water_body_names": {
+        "Hobsons Bay": "OpenSeaMapGeographicName"
+      },
+      "source_dependency_check": {
+        "nodes": 41799,
+        "ways": 4099,
+        "relations": 110,
+        "resolved_way_node_references": 38244,
+        "assembly": "Unmodified OSM Map API response. Every way-node reference and every Station Pier member resolves. The wider Port Phillip relation has members beyond the Map API bounds."
+      },
+      "complementary_surfaces": {
+        "source_url": "https://osmdata.openstreetmap.de/download/water-polygons-split-4326.zip",
+        "documentation_url": "https://osmdata.openstreetmap.de/data/water-polygons.html",
+        "source_timestamp_utc": "2026-12-10T01:00:00Z",
+        "retrieved_utc": "2026-12-11T19:38:09+00:00",
+        "source_sha256": "e8bce9636c2f813a95ed8bec53bd09aedcd883bbcf137413276fe7f92dcf3800",
+        "source_crs": "EPSG:4326",
+        "gdal_version": "GDAL 3.10.3",
+        "water": {
+          "path": "melbourne-water.geojson",
+          "crop_command": "ogr2ogr -f GeoJSON -nlt PROMOTE_TO_MULTI -lco RFC7946=YES -spat 144.888 -37.875 144.945 -37.840 -clipsrc 144.888 -37.875 144.945 -37.840 melbourne-water.geojson /vsizip/water-polygons-split-4326.zip/water-polygons-split-4326/water_polygons.shp",
+          "sha256": "fb5766a81b9b73eee796d396c3a127af4859da7f30b8d272bc608001546358e9"
+        },
+        "land": {
+          "path": "melbourne-land.geojson",
+          "derivation": "Subtract the GEOS union of the cropped water polygons from source_bbox_epsg_4326, promote the result to MultiPolygon, and export with the GDAL GeoJSON RFC7946 option.",
+          "sha256": "196b82ed4239a85a1c8ab6529fd6f654a0328caeb87f309abbd140570ee0f5c8"
+        }
+      }
+    },
+    {
       "id": "warnemuende",
       "title": "Warnemünde harbour",
       "archive": "warnemuende.osm.gz",

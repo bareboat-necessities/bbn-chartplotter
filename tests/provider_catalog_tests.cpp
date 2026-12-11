@@ -24,6 +24,7 @@
 #include <iostream>
 #include <iterator>
 #include <latch>
+#include <sstream>
 #include <stdexcept>
 #include <thread>
 
@@ -233,6 +234,11 @@ void testRegionalDiscovery() {
            "A settled Callao view must discover Peru without loading foreign catalogues");
     expect(discover({13.65, 53.83, 13.73, 53.88}) == std::vector{ChartProvider::elwis, ChartProvider::openseamap},
            "A settled Anklam view must discover ELWIS and cached OpenSeaMap");
+    expect(discover({144.86, -37.91, 144.96, -37.82}) == std::vector{ChartProvider::openseamap} &&
+               discover({138.41, -34.89, 138.52, -34.78}) == std::vector{ChartProvider::openseamap},
+           "Settled Melbourne and Adelaide views must discover cached OpenSeaMap");
+    expect(discover({115.69, -32.09, 115.89, -31.92}).empty(),
+           "A settled Perth view is outside the OpenSeaMap service footprint");
     expect(discover({-180, -80, 180, 80}, 1).empty() &&
                discover({-175, -8, 150, 8}).empty(),
            "World and very wide views must not start regional downloads");
@@ -297,7 +303,7 @@ void testOpenSeaMap(const fs::path& cache) {
     expect(!openseamapRadiusOverlapsCoverage({0.0, 30.0}, 10.0), "North African requests are outside the footprint");
     expect(openseamapRadiusOverlapsCoverage({20.0, 84.0}, 500.0),
            "A radius containing the North Pole can still intersect the Svalbard footprint");
-    expect(select({-74.0, 40.0}, 50.0).ids.empty(), "Non-European radii yield no OpenSeaMap sources");
+    expect(select({-74.0, 40.0}, 50.0).ids.empty(), "Unsupported radii yield no OpenSeaMap sources");
     write(childPath.parent_path() / "local-test.osm", "<osm/>");
     const std::array providers{ChartProvider::openseamap};
     const auto cached = discoverCachedEncSources(cache, false, providers, {}, {});
@@ -348,6 +354,90 @@ void testOpenSeaMap(const fs::path& cache) {
                std::ranges::find(inputs, marine) != inputs.end() &&
                std::ranges::find(inputs, marineAlias) == inputs.end(),
            "Preparation resolves regional and marine aliases to their matching sidecars");
+}
+
+void testOpenSeaMapAustralia(const fs::path& cache) {
+    const auto feature = [](std::string_view id, std::string_view directory, Bounds bounds) {
+        const auto [west, south, east, north] = bounds;
+        std::ostringstream row;
+        row << R"({"type":"Feature","properties":{"id":")" << id << R"(","name":")" << id
+            << R"(","urls":{"pbf":"https://download.geofabrik.de/)" << directory << id << R"(-latest.osm.pbf"}})"
+            << R"(,"geometry":{"type":"Polygon","coordinates":[[[)" << west << ',' << south << "],["
+            << east << ',' << south << "],[" << east << ',' << north << "],[" << west << ',' << north
+            << "],[" << west << ',' << south << "]]]}}";
+        return row.str();
+    };
+    const auto state = [&](std::string_view id, Bounds bounds) {
+        return feature(id, "australia-oceania/australia/" + std::string(id) + '/', bounds);
+    };
+    const auto cataloguePath = providerCataloguePath(cache, ChartProvider::openseamap);
+    fs::create_directories(cataloguePath.parent_path() / "packages");
+    write(cataloguePath, R"({"type":"FeatureCollection","features":[)" +
+        state("victoria", {141, -39.2, 150.4, -34}) + ',' +
+        state("south-australia", {129, -39.8, 141, -26}) + ',' +
+        state("new-south-wales", {141, -37.7, 154.1, -28.17}) + ',' +
+        state("queensland", {138, -28.17, 154.2, -8.9}) + ',' +
+        state("tasmania", {143.5, -45, 150, -39.2}) + ',' +
+        state("act", {148.8, -35.9, 149.4, -35.12}) + ',' +
+        state("western-australia", {109.9, -41.2, 130.3, -12.8}) + ',' +
+        feature("australia", "australia-oceania/australia/", {109, -45, 155, -8}) + ',' +
+        feature("australia-oceania", "", {108, -47, 157, -7}) + "]}");
+
+    const auto catalogue = openProviderDownloadCatalogue(ChartProvider::openseamap, cache, {}, true, {});
+    constexpr std::string_view prefix = "openseamap:geofabrik-";
+    expect(catalogue->size() == 6 && !catalogue->contains("openseamap:geofabrik-australia") &&
+               !catalogue->contains("openseamap:geofabrik-australia-oceania") &&
+               !catalogue->contains("openseamap:geofabrik-western-australia"),
+           "OpenSeaMap must admit eastern and southern Australian extracts without admitting whole-continent or western extracts");
+    const auto select = [&](Point center) {
+        return selectOpenSeaMapRadius(center, 3.0, *catalogue, cache, {});
+    };
+    struct Port {
+        std::string_view state;
+        Point center;
+    };
+    constexpr std::array ports{
+        Port{"victoria", {144.91, -37.87}},
+        Port{"south-australia", {138.47, -34.83}},
+        Port{"new-south-wales", {151.25, -33.86}},
+        Port{"queensland", {153.18, -27.35}},
+        Port{"tasmania", {147.34, -42.89}}
+    };
+    for (const auto& port : ports) {
+        const auto selection = select(port.center);
+        expect(selection.ids == std::vector{std::string(prefix) + std::string(port.state)} &&
+                   selection.sourceFraction > 0.9999 && selection.marineWater,
+               "An Australian port radius must use its state extract and shared marine geometry");
+    }
+    const auto canberra = select({149.13, -35.28});
+    expect(canberra.ids == std::vector{std::string(prefix) + "act"} && !canberra.marineWater,
+           "Canberra selects the smaller ACT extract without marine geometry");
+    const auto tweed = select({153.54, -28.17});
+    expect(tweed.ids.size() == 2 && tweed.sourceFraction > 0.9999 && tweed.marineWater &&
+               std::ranges::find(tweed.ids, "openseamap:geofabrik-new-south-wales") != tweed.ids.end() &&
+               std::ranges::find(tweed.ids, "openseamap:geofabrik-queensland") != tweed.ids.end(),
+           "A radius crossing the eastern state border selects both required extracts");
+    constexpr Point perth{115.8, -32.0};
+    expect(!openseamapRadiusOverlapsCoverage(perth, 50.0) && select(perth).ids.empty(),
+           "Western Australian radii must not select Australian OpenSeaMap downloads");
+
+    const auto& victoria = catalogue->at("openseamap:geofabrik-victoria");
+    write(providerPackagePath(cache, victoria), "cached regional PBF fixture");
+    write(openseamapMarineWaterPath(cache), "cached marine polygon archive fixture");
+    ChartSources sources;
+    sources.cacheDirectory = cache;
+    sources.enableNoaa = false;
+    sources.offline = true;
+    sources.providers = {ChartProvider::openseamap};
+    sources.automaticRegionalProviders = true;
+    std::vector<LoadProgress> updates;
+    downloadChartsForRadius(sources, ports.front().center, {144.84, -37.93, 144.98, -37.81}, 3.0,
+        [&](LoadProgress update) { updates.push_back(std::move(update)); });
+    expect(std::ranges::any_of(updates, [](const auto& update) {
+               return update.label == "openseamap:geofabrik-victoria: cached";
+           }) && std::ranges::any_of(updates, [](const auto& update) {
+               return update.label == "openseamap:osm-marine-water: cached";
+           }), "Automatic radius download uses the same cache for the Melbourne extract and coastal geometry as Europe");
 }
 
 void testDownloadRadiusCachedPackages(const fs::path& cache) {
@@ -716,6 +806,7 @@ int main() {
         testPeru(fs::path(temp) / "peru.html");
         testRegionalDiscovery();
         testOpenSeaMap(fs::path(temp) / "openseamap");
+        testOpenSeaMapAustralia(fs::path(temp) / "openseamap-australia");
         testDownloadRadiusCachedPackages(fs::path(temp) / "download-radius");
         testDownloadRadiusCatalogue(fs::path(temp) / "download-radius-catalogue");
         testCachedEncDiscovery(fs::path(temp) / "cached-encs");

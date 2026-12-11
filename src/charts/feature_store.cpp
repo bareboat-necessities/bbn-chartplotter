@@ -534,14 +534,18 @@ void checkStop(std::stop_token stop) {
 
 bool completeGeneration(sqlite3* db, std::string_view source, std::string_view member,
                         std::string_view fingerprint, bool managedOnly = false) {
+    // An OpenSeaMap extract can have zero records after coverage clipping.
+    // Retry such a generation when a later provider footprint admits the extract.
     const auto query = std::string(R"sql(
         SELECT 1 FROM dataset d JOIN dataset_model m ON m.dataset_id = d.id
         WHERE d.source = ?1 AND d.member = ?2 AND d.fingerprint = ?3
+          AND (d.standard <> ?4 OR m.record_count > 0)
     )sql") + (managedOnly ? " AND d.managed <> 0" : "");
     const Statement existing(db, query);
     existing.bind(1, source);
     existing.bind(2, member);
     existing.bind(3, fingerprint);
+    existing.bind(4, chartStandardName(EncStandard::openSeaMap));
     return existing.row();
 }
 
