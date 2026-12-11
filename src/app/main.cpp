@@ -2073,7 +2073,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             }
             reliefWasActive = reliefActive;
         }
-        if (!dirty && reliefActive && gpuLimitedRelief) dirty = renderer.reliefUploadMayRetry();
+        if (!dirty && reliefActive && gpuLimitedRelief && renderer.reliefUploadMayRetry()) {
+            dirty = true;
+            crosshair.invalidate(renderer, inspector, false);
+        }
         dirty |= crosshair.waiting();
         if (!dirty) {
             continue;

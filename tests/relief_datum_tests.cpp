@@ -1485,7 +1485,9 @@ void testLevelChangeKeepsRelief(const std::filesystem::path& cache) {
     }
 }
 
-void testCoastlineDoesNotReplaceTerrain(const std::filesystem::path& cache) {
+enum class LocalReliefPreview { coastline, partialRaster, completeRaster };
+
+void testReliefPreviewCoverage(const std::filesystem::path& cache, LocalReliefPreview local) {
     using Counter = chart::relief_profile::Counter;
     constexpr chart::ReliefTile original{10, 500, 350};
     constexpr chart::ReliefTile target{9, 250, 175};
@@ -1497,11 +1499,30 @@ void testCoastlineDoesNotReplaceTerrain(const std::filesystem::path& cache) {
     constexpr chart::Point viewport{40, 20};
     require(chart::selectReliefTiles(initial, viewport, 0).visible == std::vector{original} &&
                 chart::selectReliefTiles(wider, viewport, 0).visible == std::vector{target},
-            "The coastline fixture did not select a single tile at each level");
+            "The coverage fixture did not select a single tile at each level");
     writeReliefTile(cache, original, false, 400);
-    const auto enc = cache / "COAST.000";
-    writeCoastlineCell(enc, {center.x - 500, center.y}, {center.x + 500, center.y});
-    const std::array cells{chart::EncReliefCell{"COAST", bounds, {.path = enc}, 14000, 5}};
+    std::vector<chart::EncReliefCell> cells;
+    if (local == LocalReliefPreview::coastline) {
+        const auto enc = cache / "COAST.000";
+        writeCoastlineCell(enc, {center.x - 500, center.y}, {center.x + 500, center.y});
+        cells.push_back({"COAST", bounds, {.path = enc, .archiveIndex = std::nullopt}, 14000, 5});
+    } else {
+        constexpr chart::ReliefTile ancestor{8, 125, 87};
+        writeReliefTile(cache, ancestor, false, 400);
+        if (local == LocalReliefPreview::partialRaster) {
+            const std::unique_ptr<GDALDataset, decltype(&GDALClose)> raster(GDALDataset::Open(
+                reliefPath(cache, ancestor).c_str(), GDAL_OF_RASTER | GDAL_OF_UPDATE), GDALClose);
+            require(raster != nullptr, "Could not open the ancestor raster fixture");
+            const auto columns = raster->GetRasterXSize() / 4;
+            const auto rows = raster->GetRasterYSize();
+            std::vector<float> mask(static_cast<std::size_t>(columns) * rows, noElevation);
+            auto* band = raster->GetRasterBand(1);
+            require(band->SetNoDataValue(noElevation) == CE_None &&
+                        band->RasterIO(GF_Write, 0, 0, columns, rows, mask.data(), columns, rows, GDT_Float32,
+                                       0, 0) == CE_None,
+                    "Could not leave part of the ancestor raster uncovered");
+        }
+    }
 
     std::mutex transportMutex;
     std::condition_variable_any transport;
@@ -1523,21 +1544,32 @@ void testCoastlineDoesNotReplaceTerrain(const std::filesystem::path& cache) {
             "Could not prepare the initial terrain surface");
 
     const auto published = counter(Counter::meshesPublished);
+    const auto triangles = counter(Counter::trianglesBuilt);
     loader.requestViewport(wider, viewport, chart::Activity::idle, true, cells);
+    bool sawReplacement = false;
     const auto checkPending = [&] {
         if (auto update = loader.take()) {
-            require(!update->ready && update->meshes == shown->meshes,
-                    "A shoreline-only preview replaced visible terrain while the raster was pending");
+            require(!update->ready, "The view settled before the raster arrived");
+            if (update->meshes == shown->meshes) return;
+            require(local == LocalReliefPreview::completeRaster && update->meshes.size() == 1 &&
+                        update->meshes.front().first == target && !update->meshes.front().second->indices.empty(),
+                    "An incomplete preview replaced visible terrain while the raster was pending");
+            sawReplacement = true;
         }
     };
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (counter(Counter::meshesPublished) == published) {
         checkPending();
         if (counter(Counter::meshesPublished) == published) {
-            require(available.try_acquire_until(deadline), "The local coastline was not prepared before the raster");
+            require(available.try_acquire_until(deadline), "The local preview was not prepared before the raster");
         }
     }
     checkPending();
+    const auto localTriangles = counter(Counter::trianglesBuilt) - triangles;
+    require((local != LocalReliefPreview::coastline) == (localTriangles > 0),
+            "The local preview used an unexpected surface type");
+    require((local == LocalReliefPreview::completeRaster) == sawReplacement,
+            "A complete local surface was not displayed before the raster arrived");
 
     {
         const std::lock_guard lock(transportMutex);
@@ -1549,6 +1581,10 @@ void testCoastlineDoesNotReplaceTerrain(const std::filesystem::path& cache) {
     require(settled && settled->ready && settled->meshes.size() == 1 && settled->meshes.front().first == target &&
                 !settled->meshes.front().second->indices.empty(),
             "The new terrain surface did not take over after the raster arrived");
+    const auto settledTriangles = settled->meshes.front().second->indices.size() / 3;
+    require(local == LocalReliefPreview::completeRaster ? localTriangles == settledTriangles :
+                                                        localTriangles < settledTriangles,
+            "The local preview did not have the expected surface coverage");
 }
 
 void testChangedNeighborRestitchesGroup(const std::filesystem::path& cache) {
@@ -2285,7 +2321,7 @@ int main(int argc, char** argv) {
         cache = temporary;
         const bool benchmark = argc == 2 && std::string_view(argv[1]) == "--progressive-benchmark";
         if (argc != 1 && !benchmark) throw std::invalid_argument("Usage: relief-datum-tests [--progressive-benchmark]");
-        const std::array<std::pair<const char*, std::function<void()>>, 31> tests{{
+        const std::array<std::pair<const char*, std::function<void()>>, 33> tests{{
             {"identity and sign", testIdentityAndSign},
             {"separation grids", testGridModel},
             {"offline local datum grids", [&] { testLocalDatumGrids(cache / "grids"); }},
@@ -2308,7 +2344,15 @@ int main(int argc, char** argv) {
             {"cached native relief leaves incompatible heights out", [&] { testCachedNativeRelief(cache / "native-relief"); }},
             {"pan retains visible relief while stitching", [&] { testPanKeepsStitchedRelief(cache / "pan"); }},
             {"camera changes retain visible relief until replacement", [&] { testLevelChangeKeepsRelief(cache / "level-change"); }},
-            {"coastline previews retain visible terrain", [&] { testCoastlineDoesNotReplaceTerrain(cache / "coastline-preview"); }},
+            {"coastline previews retain visible terrain", [&] {
+                testReliefPreviewCoverage(cache / "coastline-preview", LocalReliefPreview::coastline);
+            }},
+            {"partial surfaces retain visible terrain", [&] {
+                testReliefPreviewCoverage(cache / "partial-preview", LocalReliefPreview::partialRaster);
+            }},
+            {"complete local surfaces replace visible terrain early", [&] {
+                testReliefPreviewCoverage(cache / "complete-preview", LocalReliefPreview::completeRaster);
+            }},
             {"visible stitch variants retire together", [&] { testChangedNeighborRestitchesGroup(cache / "restitch"); }},
             {"loader with VDatum on demand", [&] { testVdatumLoader(cache / "vdatum-loader"); }},
             {"preview and refinement while datum is queued separately", [&] { testProgressiveLoader(cache / "progressive"); }},

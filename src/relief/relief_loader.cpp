@@ -1652,6 +1652,7 @@ private:
         MeshInput prepared;
         std::optional<MeshInput> rejected;
         std::shared_ptr<const ReliefMesh> mesh;
+        bool fullSurface{};
         ReliefDatumSummary datum; // Of the prepared inputs, with or without a mesh.
         CachedResult cachedResult;
         bool fallbackMesh{};
@@ -1728,9 +1729,10 @@ private:
         return retry;
     }
 
-    static void holdMesh(Tile& tile, std::shared_ptr<const ReliefMesh> mesh) {
+    static void holdMesh(Tile& tile, std::shared_ptr<const ReliefMesh> mesh, bool fullSurface = false) {
         relief_profile::adjust(relief_profile::Gauge::meshBytes, meshBytes(mesh) - meshBytes(tile.mesh));
         tile.mesh = std::move(mesh);
+        tile.fullSurface = fullSurface;
     }
 
     static void evictRetainedMesh(Tile& tile) {
@@ -2180,10 +2182,11 @@ private:
                 const auto replacement = std::ranges::find(next.meshes, tile, [](const auto& entry) {
                     return entry.first;
                 });
-                // A shoreline can arrive before the rasters needed for the terrain surface.
+                // Shorelines and partial raster coverage can arrive before a full surface.
                 return std::ranges::all_of(presented_->meshes, [&](const auto& entry) {
                     return !overlaps(tile, entry.first) || (replacement != next.meshes.end() &&
-                        (entry.second->indices.empty() || !replacement->second->indices.empty()));
+                        (entry.second->indices.empty() || replacement->second == entry.second ||
+                         tiles_.at(tile)->fullSurface));
                 });
             });
             if (!replacementCoversPreview) {
@@ -2744,6 +2747,36 @@ private:
         return !mesh.indices.empty() || !mesh.shorelines.empty();
     }
 
+    static bool coversTile(const ReliefMesh& mesh, ReliefTile id) {
+        const auto bounds = reliefTileBounds(id);
+        if (mesh.indices.empty() || mesh.bounds != bounds || mesh.origin != bounds.center()) return false;
+        // Only the full, continuous native raster path emits an offshore grid.
+        if (mesh.offshoreGrid.width != 0) return true;
+
+        // Verify the two regular triangles in every cell. Refined meshes are
+        // allowed to be partial, so wait for those inputs to settle.
+        const auto intervals = static_cast<std::uint32_t>(meshIntervals(id));
+        const auto side = intervals + 1;
+        if (mesh.vertices.size() != side * side || mesh.indices.size() != intervals * intervals * 6) return false;
+        const auto width = bounds.east - bounds.west;
+        const auto height = bounds.north - bounds.south;
+        const auto step = width / intervals;
+        const std::span indices(mesh.indices);
+        for (std::uint32_t y = 0; y < side; ++y) {
+            for (std::uint32_t x = 0; x < side; ++x) {
+                const auto nw = y * side + x;
+                const auto& vertex = mesh.vertices[nw];
+                if (vertex.x != static_cast<float>(x * step - width * 0.5) ||
+                    vertex.y != static_cast<float>(height * 0.5 - y * step)) return false;
+                if (x == intervals || y == intervals) continue;
+                const auto ne = nw + 1, sw = nw + side, se = sw + 1;
+                const std::array faces{nw, sw, ne, ne, sw, se};
+                if (!std::ranges::equal(indices.subspan((y * intervals + x) * 6, 6), faces)) return false;
+            }
+        }
+        return true;
+    }
+
     PreparedMesh prepareOrLoadMesh(ReliefTile tile, const MeshInput& input, ResourceReservation& work,
                                    std::stop_token stop) const {
         const auto verifyRasters = [&] {
@@ -2915,6 +2948,7 @@ private:
             std::string cachedStatus;
             bool limited = false;
             bool fallback = false;
+            bool fullSurface = false;
             std::size_t residencyWorkingSet = 0;
             try {
                 if (!input.rasters.empty() || !input.enc.empty()) {
@@ -2943,6 +2977,7 @@ private:
                         summary = summarize(result);
                     }
                     if (!cacheOnly_ && usable) {
+                        fullSurface = !viewportOnly_ && coversTile(result, tile.id);
                         ResourceReservation charge;
                         if (resources_) {
                             const auto bytes = meshBytes(result);
@@ -3009,7 +3044,7 @@ private:
                     } else {
                         tile.preparationFailed = failed;
                         tile.datum = std::move(summary);
-                        holdMesh(tile, std::move(mesh));
+                        holdMesh(tile, std::move(mesh), fullSurface);
                         tile.fallbackMesh = fallback;
                         tile.prepared = std::move(input);
                         tile.rejected.reset();
