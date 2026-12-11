@@ -207,7 +207,8 @@ function ChartViewerRun(rule, feature, context, colocatedText, dateHighlight)
                 text = feature._seabedLabel or text
             end
             if text and #text > 0 then
-                output[#output + 1] = {text, textPriority or 23, lightDescription or false}
+                local caption, depths = text:gsub('\1', '')
+                output[#output + 1] = {caption, textPriority or 23, lightDescription or false, depths > 0}
             end
         end,
         GetColocatedTextCount = function() return colocatedText end,
@@ -242,6 +243,62 @@ function ChartViewerRun(rule, feature, context, colocatedText, dateHighlight)
         if dateHighlight then AddDateDependentSymbol(feature, portrayal, context, viewingGroup) end
     end
     return output
+end
+
+local chartDepthFields = {'depthRangeMinimumValue', 'depthRangeMaximumValue', 'valueOfDepthContour',
+                          'valueOfSounding', 'defaultClearanceDepth'}
+
+function ChartViewerRunWithDepth(rule, feature, context, colocatedText, dateHighlight, factor, suffix)
+    local depthFields
+    for _, field in ipairs(chartDepthFields) do
+        local value = feature[field]
+        if type(value) == 'table' then
+            depthFields = depthFields or {}
+            depthFields[value] = true
+        end
+    end
+    if not depthFields and feature.Code ~= 'DepthContour' then
+        return ChartViewerRun(rule, feature, context, colocatedText, dateHighlight), false
+    end
+    -- The catalogue's comparisons use metric attributes. Convert only when a
+    -- rule asks its sounding, contour, or depth-caption formatter to draw a value.
+    local sounding, contour, encode = SNDFRM04, SAFCON01, EncodeString
+    local usedDepth = false
+    local function converted(depth)
+        return CreateScaledDecimal(math.floor(depth:ToNumber() * factor * 1000 + 0.5), 3)
+    end
+    SNDFRM04 = function(object, portrayal, parameters, point, depth)
+        usedDepth = true
+        if factor ~= 1 then
+            local shallow = depth <= parameters.SafetyDepth
+            depth = converted(depth)
+            local limit = shallow and depth or CreateScaledDecimal(depth.Value - 1, depth.Scale)
+            parameters = setmetatable({SafetyDepth = limit}, {__index = parameters})
+        end
+        return sounding(object, portrayal, parameters, point, depth)
+    end
+    if contour then
+        SAFCON01 = function(parameters, depth)
+            usedDepth = true
+            return contour(parameters, factor == 1 and depth or converted(depth))
+        end
+    end
+    EncodeString = function(value, format)
+        if not depthFields or not depthFields[value] then return encode(value, format) end
+        usedDepth = true
+        if factor ~= 1 then
+            if format and format:sub(-1) == 'm' then format = format:sub(1, -2) end
+            local depth = math.floor(value:ToNumber() * factor * 10 + 0.5) / 10
+            -- The marker survives concatenation with a dredged date and is
+            -- stripped when the rule emits the completed caption.
+            return '\1' .. encode(depth, format) .. suffix
+        end
+        return '\1' .. encode(value, format)
+    end
+    local ok, output = pcall(ChartViewerRun, rule, feature, context, colocatedText, dateHighlight)
+    SNDFRM04, SAFCON01, EncodeString = sounding, contour, encode
+    if not ok then error(output) end
+    return output, usedDepth
 end
 
 function ChartViewerSounding(depth, scale, context, quality, technique, status, horizontal, shallow)
@@ -1189,13 +1246,14 @@ public:
         soundings_.clear();
     }
 
-    void point(const EncPoint& point, const char* module, std::optional<int> topmark, int primitive,
+    bool point(const EncPoint& point, const char* module, std::optional<int> topmark, int primitive,
                int colocated_text, auto emit, auto text, const char* colocated_light = nullptr,
-               std::span<const EncPoint* const> additional_sectors = {}) {
+               std::span<const EncPoint* const> additional_sectors = {},
+               std::optional<SoundingUnit> depthUnit = {}) {
         auto* state = state_.get();
         const LuaStack frame(state);
         load_module(module);
-        lua_getglobal(state, "ChartViewerRun");
+        lua_getglobal(state, depthUnit ? "ChartViewerRunWithDepth" : "ChartViewerRun");
         if (lua_getglobal(state, module) != LUA_TFUNCTION) {
             throw std::runtime_error("IHO rule does not implement the expected point entry");
         }
@@ -1216,7 +1274,17 @@ public:
         const bool highlight_date = chart_one_ && date_portrayal({get(point, "DATSTA"), get(point, "DATEND"),
             get(point, "PERSTA"), get(point, "PEREND")}, date_range_).highlight;
         lua_pushboolean(state, highlight_date);
-        call(state, 5, 1);
+        bool usesDepth = false;
+        if (depthUnit) {
+            lua_pushnumber(state, displaySoundingDepth(1.0, *depthUnit));
+            lua_pushstring(state, *depthUnit == SoundingUnit::feet ? " ft" :
+                                  *depthUnit == SoundingUnit::fathoms ? " fathoms" : "");
+            call(state, 7, 2);
+            usesDepth = lua_toboolean(state, -1);
+            lua_pop(state, 1);
+        } else {
+            call(state, 5, 1);
+        }
         for (std::size_t index = 1; index <= lua_rawlen(state, -1); ++index) {
             lua_geti(state, -1, static_cast<lua_Integer>(index));
             std::size_t size = 0;
@@ -1229,7 +1297,10 @@ public:
                     lua_geti(state, -2, 3);
                     const bool light_description = lua_toboolean(state, -1) != 0;
                     lua_pop(state, 1);
-                    text(std::string_view(label, size), priority, light_description);
+                    lua_geti(state, -2, 4);
+                    const bool depth = lua_toboolean(state, -1) != 0;
+                    lua_pop(state, 1);
+                    text(std::string_view(label, size), priority, light_description, depth);
                 }
                 lua_pop(state, 1);
             } else if (const auto* instruction = lua_tolstring(state, -1, &size)) {
@@ -1237,6 +1308,7 @@ public:
             }
             lua_pop(state, 1);
         }
+        return usesDepth;
     }
 
     void sounding(const Sounding& sounding, SoundingUnit unit, auto emit) {
@@ -2279,6 +2351,8 @@ bool label(SymbolOutput& output, const EncPoint& point, const Chart1PointInstruc
 void chart1_symbols(SymbolOutput& output, Rules& rules, const EncPoint& point, float max_scale, bool chart1,
                     bool inland) {
     const auto first = output.layers[text_layer].size();
+    const auto unitIndex = number<std::size_t>(get(point, "S101_DEPTH_UNIT"));
+    const auto unit = unitIndex && *unitIndex < soundingUnits.size() ? soundingUnits[*unitIndex] : SoundingUnit::any;
     bool drawn = false;
     bool drawn_symbol = false;
     bool has_info_symbol = false;
@@ -2286,10 +2360,12 @@ void chart1_symbols(SymbolOutput& output, Rules& rules, const EncPoint& point, f
                                                                get(point, "S101_TEXT").empty())) {
         if (!command.symbol.empty()) {
             has_info_symbol |= command.symbol == "INFORM01";
-            drawn_symbol |= output.emit(command.symbol, point.x, point.y,
+            const auto emitted = output.emit(command.symbol, point.x, point.y,
                                         {.priority = 24, .x = command.offset_x_mm, .y = command.offset_y_mm,
                                          .rotation_degrees = command.rotation_degrees, .max_scale = max_scale,
                                          .world_units_per_pixel = point.world_units_per_pixel});
+            if (emitted) output.layers[24].back().soundingUnit = unit;
+            drawn_symbol |= emitted;
         } else if (!command.text.empty()) {
             drawn |= label(output, point, command, max_scale);
         }
@@ -2301,7 +2377,7 @@ void chart1_symbols(SymbolOutput& output, Rules& rules, const EncPoint& point, f
                 instructions(list, placement, max_scale, [&](auto symbol, const auto& options) {
                     drawn_symbol |= output.emit(symbol, point.x, point.y, options);
                 }, [](auto, auto) {});
-            }, [](auto, auto, auto) {});
+            }, [](auto, auto, auto, auto) {});
     }
     drawn |= drawn_symbol;
     if (chart1 && !has_info_symbol && (!get(point, "INFORM").empty() || !get(point, "NINFOM").empty() ||
@@ -2310,7 +2386,7 @@ void chart1_symbols(SymbolOutput& output, Rules& rules, const EncPoint& point, f
                              {.priority = 24, .max_scale = max_scale,
                               .world_units_per_pixel = point.world_units_per_pixel});
     }
-    if (!drawn) {
+    if (!drawn && unit == SoundingUnit::any) {
         drawn = output.emit("NEWOBJ01", point.x, point.y,
                             {.priority = 24, .max_scale = max_scale,
                              .world_units_per_pixel = point.world_units_per_pixel});
@@ -2322,7 +2398,12 @@ void chart1_symbols(SymbolOutput& output, Rules& rules, const EncPoint& point, f
     const bool bridge_clearance = !chart1 && inland && !feature_name && feature_class == "BRIDGE";
     const auto order = chart1 ? LabelOrder::demonstration : feature_name ? feature_name_order(feature_class) :
         bridge_clearance ? LabelOrder::navigation : LabelOrder::other;
-    output.label_footprint(text_layer, first, order, 0.0F, feature_name || bridge_clearance);
+    for (auto i = first; i < output.layers[text_layer].size(); ++i) {
+        output.layers[text_layer][i].soundingUnit = unit;
+    }
+    if (!chart1 || unit == SoundingUnit::any || unit == SoundingUnit::metres) {
+        output.label_footprint(text_layer, first, order, 0.0F, feature_name || bridge_clearance);
+    }
     output.stats.mapped_points += drawn ? 1U : 0U;
 }
 
@@ -2453,7 +2534,9 @@ void S101GeometryPortrayal::set_safety_contour(double depth) {
     implementation_->rules->set_safety_contour(depth);
 }
 
-std::vector<std::string> S101GeometryPortrayal::commands(const EncPoint& feature, int primitive) {
+std::vector<std::string> S101GeometryPortrayal::commands(const EncPoint& feature, int primitive,
+                                                       std::optional<SoundingUnit> depthUnit, bool* usesDepth) {
+    if (usesDepth) *usesDepth = false;
     const auto geometry_rule = std::ranges::find(geometry_codes, feature.acronym,
                                                 &std::pair<std::string_view, const char*>::first);
     const auto* module = !feature.s101_type.empty() || geometry_rule == std::ranges::end(geometry_codes)
@@ -2466,8 +2549,8 @@ std::vector<std::string> S101GeometryPortrayal::commands(const EncPoint& feature
         return output;
     }
     const auto add_instruction = [&](std::string_view instruction) { output.emplace_back(instruction); };
-    const auto add_text = [&](std::string_view label, int, bool) {
-        output.emplace_back("TextInstruction:" + std::string(label));
+    const auto add_text = [&](std::string_view label, int, bool, bool depth) {
+        output.emplace_back((depth ? "DepthTextInstruction:" : "TextInstruction:") + std::string(label));
     };
     try {
         // S-65 §4.8.10 publishes clearance-bearing bridge stretches as spans.
@@ -2494,8 +2577,9 @@ std::vector<std::string> S101GeometryPortrayal::commands(const EncPoint& feature
                     }
                 }, add_text);
         }
-        implementation_->rules->point(feature, span ? span : module, std::nullopt, primitive, 0,
-                                     add_instruction, add_text);
+        const bool emittedDepth = implementation_->rules->point(feature, span ? span : module, std::nullopt,
+            primitive, 0, add_instruction, add_text, nullptr, {}, depthUnit);
+        if (usesDepth) *usesDepth = emittedDepth;
     } catch (const std::runtime_error& error) {
         if (implementation_->diagnosed.insert(module).second) {
             std::clog << "S-101 geometry rule " << module << ": " << error.what() << '\n';
@@ -2611,7 +2695,7 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
     for (const auto& sounding : scene.soundings) {
         output.source_record = sounding.source_record;
         output.sourceOrder = sounding.sourceOrder;
-        for (const auto unit : {SoundingUnit::metres, SoundingUnit::feet, SoundingUnit::fathoms}) {
+        for (const auto unit : soundingUnits) {
             if (unit != SoundingUnit::metres && !runtimeLayers) break;
             auto& layer = output.layers[sounding_layer];
             const auto first = layer.size();
@@ -2732,13 +2816,19 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
         }
         const auto mark_group = ++output.next_group;
         const auto mark_kind = safety_mark(point.acronym) ? LayoutKind::aid : LayoutKind::symbol;
+        const bool depthVariants = runtimeLayers;
+        auto unit = depthVariants ? SoundingUnit::metres : SoundingUnit::any;
+        const auto alternateUnit = [&] { return unit != SoundingUnit::any && unit != SoundingUnit::metres; };
         const auto emit = [&](std::string_view list) {
             instructions(list, placement, max_scale, [&](auto symbol, const auto& options) {
+                const bool depth = isDepthPortrayalSymbol(symbol);
+                if (alternateUnit() && !depth) return;
                 if (topmark && symbol.starts_with("TOPMAR")) {
                     output.source_record = topmarkRecord;
                 }
                 const bool drawn = output.emit(symbol, point.x, point.y, options);
                 output.source_record = point.source_record;
+                if (drawn && depth) output.layers[options.priority].back().soundingUnit = unit;
                 if (drawn && point.world_units_per_pixel <= 0) {
                     output.mark(static_cast<std::size_t>(options.priority), mark_group, mark_kind);
                 }
@@ -2748,14 +2838,15 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
                     directional_flare = rotated_symbol_bounds(output.layers[options.priority].back());
                 }
             }, [&](auto operation, auto argument) {
-                symbol_drawn |= geometry.instruction(operation, argument, placement.max_scale);
+                if (!alternateUnit()) symbol_drawn |= geometry.instruction(operation, argument, placement.max_scale);
             });
         };
-        const auto text = [&](std::string_view content, int priority, bool light_description) {
+        const auto text = [&](std::string_view content, int priority, bool light_description, bool depth) {
+            if (alternateUnit() && !depth) return;
             if (!signal_caption.empty() && point.acronym == "FOGSIG" && content == "(man)") return;
             std::string rendered_name;
             bool feature_name = false;
-            if (!light_description && named_point != names.end()) {
+            if (!depth && !light_description && named_point != names.end()) {
                 rendered_name = encoded_feature_name(content);
                 const auto& name = named_point->second.text;
                 const bool berth = point.acronym == "ACHBRT" || point.acronym == "BERTHS";
@@ -2788,6 +2879,11 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
             const auto order = feature_name ? feature_name_order(point.acronym) :
                                light || inland_chainage ? LabelOrder::navigation : LabelOrder::other;
             const bool drawn = label(output, point, command, feature_name ? max_scale : placement.max_scale);
+            if (depth) {
+                for (auto i = first; i < output.layers[text_layer].size(); ++i) {
+                    output.layers[text_layer][i].soundingUnit = unit;
+                }
+            }
             if (feature_name) {
                 name_drawn |= drawn;
             } else {
@@ -2798,24 +2894,34 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
                                                      : LightLabelObstacles{};
             const bool movable = feature_name || light_description || inland_chainage ||
                                  (chart1 && point.acronym == "DISMAR");
-            output.label_footprint(text_layer, first, order, -static_cast<float>(priority), movable, obstacles);
+            if (!chart1 || !alternateUnit()) {
+                output.label_footprint(text_layer, first, order, -static_cast<float>(priority), movable, obstacles);
+            }
             if (location && light_description && drawn) {
                 ++location->descriptions;
             }
         };
         try {
             const auto primitive = point.acronym == "RESARE" || point.acronym == "SWPARE" ? 3 : 1;
-            rules.point(point, rule, topmark, primitive, location ? location->descriptions : 0,
-                        emit, text, colocated_light, additional_sectors);
+            const bool hasDepth = rules.point(point, rule, topmark, primitive, location ? location->descriptions : 0,
+                emit, text, colocated_light, additional_sectors, depthVariants ? std::optional{unit} : std::nullopt);
+            if (hasDepth) {
+                for (const auto alternate : {SoundingUnit::feet, SoundingUnit::fathoms}) {
+                    unit = alternate;
+                    placement = {.max_scale = max_scale, .world_units_per_pixel = point.world_units_per_pixel};
+                    rules.point(point, rule, topmark, primitive, 0, emit, text, colocated_light, additional_sectors, unit);
+                }
+                unit = SoundingUnit::metres;
+            }
             if (!symbol_drawn && light) {
                 // Sector and major-light arcs are geometric instructions; retain the
                 // catalogue's local light flare on this point-only rendering pass.
                 EncPoint flare = point;
                 std::erase_if(flare.attributes, [](const auto& item) { return item.first == "VALNMR"; });
                 rules.point(flare, "LightAllAround", std::nullopt, 1, location->descriptions,
-                            emit, [&](std::string_view label, int priority, bool description) {
+                            emit, [&](std::string_view label, int priority, bool description, bool depth) {
                                 if (!label_drawn) {
-                                    text(label, priority, description);
+                                    text(label, priority, description, depth);
                                 }
                             }, colocated_light);
             }

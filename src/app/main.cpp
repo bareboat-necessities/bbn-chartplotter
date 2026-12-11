@@ -218,7 +218,7 @@ constexpr std::string_view usage =
     "  --date-range YYYY-MM-DD,YYYY-MM-DD\n"
     "  --label-scale PERCENT    Limit text visibility to closer zooms (0–100, default 100)\n"
     "  --soundings on|off       Show depth soundings (default on)\n"
-    "  --sounding-units meters|feet|fathoms (default meters). U cycles the units.\n"
+    "  --sounding-units meters|feet|fathoms for vector chart depths. U cycles the units.\n"
     "  --layer all|areas|contours|symbols|soundings|coverage|coastline\n"
     "  1–6 isolate those layers, Shift+1–6 toggle them, and 0 restores the normal view.\n"
     "\nPerformance options\n"
@@ -334,6 +334,7 @@ std::string_view soundingUnitLabel(chart::SoundingUnit unit) {
     case chart::SoundingUnit::metres: return "m";
     case chart::SoundingUnit::feet: return "ft";
     case chart::SoundingUnit::fathoms: return "fathoms";
+    case chart::SoundingUnit::any: return {};
     }
     return {};
 }
@@ -1998,9 +1999,9 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             if (display.layers == 0) label << "hidden";
         }
         if (!worldOverview && !reliefActive && !official &&
-            display.shows(chart::ChartLayer::soundings, display.soundingUnit) &&
+            (display.shows(chart::ChartLayer::soundings) || display.shows(chart::ChartLayer::symbols)) &&
             (display.inspecting() || display.soundingUnit != chart::SoundingUnit::metres)) {
-            label << " | Soundings in " << soundingUnitLabel(display.soundingUnit);
+            label << " | Depths in " << soundingUnitLabel(display.soundingUnit);
         }
         if (view.rotation != 0 || view.tilt != 0) {
             label << std::fixed << std::setprecision(0) << " | Rotation " << view.rotation << "° | Tilt "

@@ -29,7 +29,7 @@ namespace {
 namespace fs = std::filesystem;
 
 // Advance the little-endian format signature whenever this layout changes.
-constexpr std::array<char, 8> pageMagic{'E', 'N', 'C', 'P', 'A', 'G', 'E', '9'};
+constexpr std::array<char, 8> pageMagic{'E', 'N', 'C', 'P', 'A', 'G', '1', '0'};
 constexpr std::size_t maxCacheBytes = 512ULL * 1024 * 1024;
 constexpr std::size_t maxNameBytes = 1024;
 constexpr std::size_t maxTiles = 250'000;
@@ -90,8 +90,8 @@ bool validTile(Point origin, const Bounds& bounds, std::uint64_t vertexCount, fl
 }
 
 bool validLayer(ChartLayer layer, SoundingUnit unit) {
-    return layer <= ChartLayer::coastline && unit <= SoundingUnit::fathoms &&
-           (layer == ChartLayer::soundings || unit == SoundingUnit::metres);
+    return layer <= ChartLayer::coastline && (unit == SoundingUnit::any ||
+        (unit <= SoundingUnit::fathoms && (layer == ChartLayer::symbols || layer == ChartLayer::soundings)));
 }
 
 bool validVertices(std::span<const Vertex> vertices) {

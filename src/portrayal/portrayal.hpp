@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -75,6 +76,10 @@ bool current_portrayal_cache_file(std::string_view name);
 int prepare_portrayal_catalogue(const std::filesystem::path& cache_directory,
                                 const std::filesystem::path& local_catalogue = {}, bool offline = false);
 
+inline bool isDepthPortrayalSymbol(std::string_view symbol) {
+    return symbol.starts_with("SOUNDS") || symbol.starts_with("SOUNDG") || symbol.starts_with("SAFCON");
+}
+
 class S101GeometryPortrayal {
 public:
     S101GeometryPortrayal(const std::filesystem::path& catalogue, const PortrayalSettings& settings);
@@ -82,7 +87,8 @@ public:
     ~S101GeometryPortrayal();
 
     void set_safety_contour(double depth);
-    std::vector<std::string> commands(const EncPoint& feature, int primitive);
+    std::vector<std::string> commands(const EncPoint& feature, int primitive,
+                                      std::optional<SoundingUnit> depthUnit = {}, bool* usesDepth = nullptr);
 
 private:
     struct Implementation;

@@ -12,13 +12,17 @@
 #include "core/navigation.hpp"
 #include "enc/catalogue.hpp"
 #include "enc/catalogue_mark_spool.hpp"
+#include "enc/enc.hpp"
+#include "enc/feature_model.hpp"
 #include "enc/tile_spool.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "noaa/noaa_raster.hpp"
 #include "portrayal/portrayal.hpp"
 #include "portrayal/portrayal_bundle.hpp"
 
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -61,16 +65,105 @@ void testChartDisplay() {
            close(chart::displaySoundingDepth(-1.8288, SoundingUnit::fathoms), -1) &&
            close(chart::displaySoundingDepth(1.8288, SoundingUnit::metres), 1.8288),
            "Alternate sounding numerals did not preserve source magnitude and sign");
-    expect(display.shows(ChartLayer::soundings) && !display.shows(ChartLayer::soundings, SoundingUnit::feet),
+    expect(display.shows(ChartLayer::soundings, SoundingUnit::metres) &&
+           !display.shows(ChartLayer::soundings, SoundingUnit::feet),
            "Default display included alternate sounding numerals");
-    display.layers &= ~chart::layerBit(ChartLayer::soundings);
-    expect(!display.inspecting() && !display.shows(ChartLayer::soundings) && display.shows(ChartLayer::contours),
-           "Hiding soundings also disabled ordinary chart presentation");
-    display.layers = chart::layerBit(ChartLayer::soundings);
     display.soundingUnit = SoundingUnit::feet;
+    expect(display.shows(ChartLayer::symbols, SoundingUnit::any) &&
+           display.shows(ChartLayer::symbols, SoundingUnit::feet) &&
+           !display.shows(ChartLayer::symbols, SoundingUnit::metres) &&
+           !display.shows(ChartLayer::symbols, SoundingUnit::fathoms),
+           "Depth units must select only the matching annotation while retaining ordinary symbols");
+    display.layers &= ~chart::layerBit(ChartLayer::soundings);
+    expect(!display.inspecting() && !display.shows(ChartLayer::soundings, SoundingUnit::feet) &&
+           display.shows(ChartLayer::contours, SoundingUnit::any) &&
+           display.shows(ChartLayer::symbols, SoundingUnit::feet),
+           "Hiding free-standing soundings also hid other chart annotations");
+    display.layers = chart::layerBit(ChartLayer::soundings);
     expect(display.inspecting() && display.shows(ChartLayer::soundings, SoundingUnit::feet) &&
-           !display.shows(ChartLayer::soundings) && !display.shows(ChartLayer::symbols) &&
+           !display.shows(ChartLayer::soundings, SoundingUnit::metres) && !display.shows(ChartLayer::symbols) &&
            !display.shows(ChartLayer::areas), "Sounding isolation showed another layer or unit");
+}
+
+void testBasicDepthAnnotations(const fs::path& directory) {
+    using chart::ChartLayer;
+    using chart::SoundingUnit;
+    chart::ChartDataset fixture;
+    fixture.metadata.compilationScale = 14'000;
+    fixture.metadata.usageBand = 5;
+    const auto feature = [&](std::string_view type, chart::FeatureBounds bounds, std::uint32_t geometryType)
+        -> chart::ChartFeature& {
+        auto& record = fixture.features.emplace_back();
+        record.sourceId = std::to_string(fixture.features.size());
+        record.sourceType = type;
+        record.bounds = bounds;
+        record.geometry = {1, static_cast<std::uint8_t>(geometryType),
+                           static_cast<std::uint8_t>(geometryType >> 8), 0, 0};
+        return record;
+    };
+    // Write the coordinates of the synthetic ISO WKB point and line records.
+    const auto coordinate = [](chart::ChartFeature& record, double value) {
+        const auto bits = std::bit_cast<std::uint64_t>(value);
+        for (unsigned shift = 0; shift < 64; shift += 8) {
+            record.geometry.push_back(static_cast<std::uint8_t>(bits >> shift));
+        }
+    };
+    auto& wreck = feature("WRECKS", {-71, 42, -71, 42}, 1);
+    wreck.sourceAttributes.push_back({"VALSOU", 7.3152});
+    coordinate(wreck, -71);
+    coordinate(wreck, 42);
+    auto& contour = feature("DEPCNT", {-71, 42.01, -70.99, 42.01}, 2);
+    contour.sourceAttributes.push_back({"VALDCO", 10.0});
+    contour.geometry.insert(contour.geometry.end(), {11, 0, 0, 0});
+    for (unsigned point = 0; point <= 10; ++point) {
+        coordinate(contour, -71.0 + point * 0.001);
+        coordinate(contour, 42.01);
+    }
+    auto& sounding = feature("SOUNDG", {-71, 42.02, -71, 42.02}, 1001);
+    coordinate(sounding, -71);
+    coordinate(sounding, 42.02);
+    coordinate(sounding, 5.0);
+
+    using Glyph = std::vector<std::pair<float, float>>;
+    std::array<std::array<Glyph, 3>, 3> numerals;
+    bool wreckSymbol = false;
+    bool contourLine = false;
+    std::optional<std::uint32_t> soundingColour;
+    chart::PortrayalSettings settings;
+    settings.safety_depth = 8;
+    settings.safety_contour = 8;
+    const auto compiled = chart::compileEnc(directory / "TESTDEPTH.000", chart::chartRecords(fixture),
+        [&](const chart::Tile& tile) {
+            for (const auto& range : tile.featureRanges) {
+                if (tile.soundingUnit == SoundingUnit::any) {
+                    wreckSymbol |= range.record == 1 && tile.layer == ChartLayer::symbols;
+                    contourLine |= range.record == 2 && tile.layer == ChartLayer::contours;
+                    continue;
+                }
+                const auto expectedLayer = range.record == 3 ? ChartLayer::soundings : ChartLayer::symbols;
+                expect(tile.layer == expectedLayer, "A depth label moved out of its chart layer");
+                auto& glyph = numerals.at(range.record - 1).at(static_cast<unsigned>(tile.soundingUnit));
+                for (std::uint32_t index = range.firstVertex; index < range.firstVertex + range.vertexCount; ++index) {
+                    const auto& vertex = tile.vertices[index];
+                    glyph.emplace_back(vertex.offsetX, vertex.offsetY);
+                }
+                if (range.record == 3) {
+                    expect(range.soundingDepth == 5.0F, "Changing the sounding display units changed the picked depth");
+                    const auto rgb = tile.vertices[range.firstVertex].rgba & 0x00FFFFFFU;
+                    expect(rgb == soundingColour.value_or(rgb), "Changing display units changed the safety colour");
+                    soundingColour = rgb;
+                }
+            }
+        }, directory, {}, settings);
+
+    expect(wreckSymbol && contourLine, "Depth labels replaced unit-independent wreck or contour geometry");
+    expect(compiled.safetyPortrayal && compiled.safetyPortrayal->effectiveContour == 10.0,
+           "Display conversion changed the selected safety contour");
+    for (const auto& [metres, feet, fathoms] : numerals) {
+        expect(!metres.empty() && !feet.empty() && !fathoms.empty() &&
+               metres != feet && feet != fathoms && fathoms != metres,
+               "Basic wreck, contour, and sounding labels must each have three distinct portrayals");
+    }
 }
 
 void testNavigation() {
@@ -885,6 +978,18 @@ void testCache(const fs::path& path) {
     fs::resize_file(path, fs::file_size(path) - 1);
     expect(rejects(), "Accepted truncated mesh");
 
+    auto withAnnotation = source;
+    auto& annotation = withAnnotation.tiles.back();
+    annotation.layer = chart::ChartLayer::symbols;
+    annotation.soundingUnit = chart::SoundingUnit::feet;
+    annotation.layoutRanges.front().kind = chart::LayoutKind::text;
+    annotation.featureRanges.front().soundingDepth = 0;
+    chart::writeCache(path, withAnnotation);
+    const auto reopened = chart::readCache(path);
+    expect(reopened.tiles.back().layer == chart::ChartLayer::symbols &&
+           reopened.tiles.back().soundingUnit == chart::SoundingUnit::feet,
+           "Cache did not preserve the chart layer and display unit of a depth annotation");
+
     for (const auto& entry : fs::directory_iterator(path.parent_path())) {
         expect(entry.path() == path, "A cache write left a staged file behind");
     }
@@ -1166,6 +1271,106 @@ void testInlandNoticeMarks() {
     expect(symbols.back().source_record == 1, "Co-located prohibitions must paint above other notices");
 }
 
+void testCatalogueDepthAnnotations() {
+    using chart::SoundingUnit;
+    auto catalogue = std::make_shared<chart::PreparedCatalogue>();
+    catalogue->rules.emplace("S100Scripting", R"(
+        local decimal = {}
+        function decimal:ToNumber() return self.Value / 10 ^ self.Scale end
+        function CreateScaledDecimal(value, scale)
+            return setmetatable({Value = value, Scale = scale}, {
+                __index = decimal,
+                __le = function(a, b) return a:ToNumber() <= b:ToNumber() end,
+            })
+        end
+        function EncodeString(value, format)
+            if type(value) == 'table' then value = value:ToNumber() end
+            return string.format(format or '%s', value)
+        end
+        return {}
+    )");
+    catalogue->rules.emplace("SNDFRM04", R"(
+        function SNDFRM04(feature, portrayal, context, point, depth)
+            local prefix = depth <= context.SafetyDepth and 'SOUNDS' or 'SOUNDG'
+            return {prefix .. math.floor(depth:ToNumber() + 0.5)}, 0
+        end
+    )");
+    catalogue->rules.emplace("Wreck", R"(
+        function Wreck(feature, portrayal, context)
+            portrayal:AddInstructions('PointInstruction:DANGER02')
+            local symbols = SNDFRM04(feature, portrayal, context, nil, feature.valueOfSounding)
+            for _, symbol in ipairs(symbols) do portrayal:AddInstructions('PointInstruction:' .. symbol) end
+        end
+    )");
+    catalogue->rules.emplace("DredgedArea", R"(
+        function DredgedArea(feature, portrayal, context)
+            local depth = EncodeString(feature.depthRangeMinimumValue, '%gm')
+            portrayal:AddTextInstruction(EncodeString(depth .. ' (2026)', '%s'))
+            portrayal:AddTextInstruction(EncodeString('Port 6'))
+        end
+    )");
+    catalogue->rules.emplace("SAFCON01", R"(
+        function SAFCON01(context, depth)
+            return {'PointInstruction:SAFCON' .. math.floor(depth:ToNumber() + 0.5)}
+        end
+    )");
+    catalogue->rules.emplace("DepthContour", R"(
+        require 'SAFCON01'
+        function DepthContour(feature, portrayal, context)
+            portrayal:AddInstructions('SimpleLineStyle:solid,0.64,DEPSC')
+            for _, instruction in ipairs(SAFCON01(context, feature.valueOfDepthContour)) do
+                portrayal:AddInstructions(instruction)
+            end
+        end
+    )");
+    chart::PortrayalAtlas atlas;
+    atlas.prepared = catalogue;
+    atlas.symbols.emplace("SOUNDS6", chart::AtlasSymbol{10, 10, 5, 5, 0.1F, 0, 0.2F, 1});
+    atlas.symbols.emplace("SOUNDS20", chart::AtlasSymbol{10, 10, 5, 5, 0.3F, 0, 0.4F, 1});
+    atlas.symbols.emplace("SOUNDS3", chart::AtlasSymbol{10, 10, 5, 5, 0.5F, 0, 0.6F, 1});
+    atlas.symbols.emplace("DANGER02", chart::AtlasSymbol{14, 14, 7, 7, 0.7F, 0, 0.8F, 1});
+    chart::PortrayalSettings settings;
+    settings.safety_depth = 8;
+    chart::EncScene scene;
+    scene.points.push_back({0, 0, "WRECKS", {{"VALSOU", "6"}}});
+    scene.points.back().source_record = 1;
+    std::vector<chart::SymbolInstance> symbols;
+    const auto stats = chart::portray(scene, atlas, symbols, settings, false, true);
+    expect(stats.rule_errors == 0 && stats.missing_symbols == 0 && symbols.size() == 4,
+           "Catalogue wreck portrayal must emit its mark and three depth numerals in the original safety class");
+    constexpr std::array expected{0.1F, 0.3F, 0.5F, 0.7F};
+    std::array<bool, expected.size()> emitted{};
+    for (const auto& symbol : symbols) {
+        const auto index = static_cast<unsigned>(symbol.soundingUnit);
+        expect(symbol.layer == chart::ChartLayer::symbols && symbol.source_record == 1 &&
+               symbol.u0 == expected.at(index) && !emitted.at(index),
+               "Catalogue wreck glyph, layer, or source record did not match its depth unit");
+        emitted[index] = true;
+    }
+
+    chart::S101GeometryPortrayal geometry(catalogue, settings);
+    chart::EncPoint channel{0, 0, "DRGARE", {{"DRVAL1", "6"}}};
+    channel.s101_type = "DredgedArea";
+    channel.native_s101 = true;
+    const chart::EncPoint contour{0, 0, "DEPCNT", {{"VALDCO", "6"}}};
+    const std::array units{SoundingUnit::metres, SoundingUnit::feet, SoundingUnit::fathoms};
+    const std::array labels{"6m (2026)", "19.7 ft (2026)", "3.3 fathoms (2026)"};
+    const std::array contourCommands{"PointInstruction:SAFCON6", "PointInstruction:SAFCON20",
+                                     "PointInstruction:SAFCON3"};
+    for (std::size_t index = 0; index < units.size(); ++index) {
+        bool hasDepth = false;
+        const auto channelCommands = geometry.commands(channel, 3, units[index], &hasDepth);
+        expect(hasDepth && std::ranges::any_of(channelCommands, [&](const auto& command) {
+            return command.ends_with(labels[index]);
+        }) && std::ranges::find(channelCommands, "TextInstruction:Port 6") != channelCommands.end(),
+            "Dredged depth must use the selected units while retaining its date and other text");
+        const auto commands = geometry.commands(contour, 2, units[index]);
+        expect(std::ranges::find(commands, contourCommands[index]) != commands.end() &&
+               std::ranges::find(commands, "SimpleLineStyle:solid,0.64,DEPSC") != commands.end(),
+               "Contour numerals must use the selected units while retaining the metric safety line");
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc != 1) {
         if (argc != 4 || std::string_view(argv[1]) != "--benchmark-mesh") {
@@ -1187,7 +1392,9 @@ int main(int argc, char** argv) {
     int result = 0;
     try {
         testChartDisplay();
+        testBasicDepthAnnotations(temp);
         testInlandNoticeMarks();
+        testCatalogueDepthAnnotations();
         testNavigation();
         testReliefDisabled();
         testOrientation();

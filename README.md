@@ -383,7 +383,7 @@ It downloads the catalogue if needed, compiles its rules and builds the symbol a
 | `--symbols traditional\|simplified` | Select buoy and beacon artwork. Traditional is the default. |
 | `--label-scale PERCENT` | Bring chart text in at closer zoom levels. Defaults to 100. Use 50 for half the normal scale denominator or 0 to hide atlas text. |
 | `--soundings on\|off` | Show depth soundings. Defaults to on. |
-| `--sounding-units meters\|feet\|fathoms` | Set the units shown on the sounding layer. Press `U` to cycle units while the chart is open. Safety thresholds remain in metres. |
+| `--sounding-units meters\|feet\|fathoms` | Set the units for vector chart depth labels. Press `U` to cycle units while the chart is open. Safety thresholds remain in metres. |
 | `--layer all\|areas\|contours\|symbols\|soundings\|coverage\|coastline` | Start with the complete view or isolate one vector layer. |
 | `--boundaries symbolized\|plain` | Select the area boundary style. |
 | `--safety-depth M` and `--safety-contour M` | Set the sounding and contour thresholds. |
