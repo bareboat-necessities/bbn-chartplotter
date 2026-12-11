@@ -52,6 +52,11 @@ struct Area {
     Bounds bounds;
 };
 
+struct SurfaceClaim {
+    Area area;
+    ReliefMaterial material;
+};
+
 constexpr int coastalBlockSide = 8;
 constexpr int denseCoastCoordinates = 1024;
 constexpr double coastalGridMargin = 0.00001;
@@ -240,26 +245,26 @@ public:
         const auto clip = polygon(corners(clipBounds));
         // Resolve the finer charts first, and prefer explicit land when a
         // single chart encodes overlapping land and water polygons. A chart
-        // keeps only what no earlier chart's land or water claimed; only the
-        // earlier surfaces it overlaps take part, and each material is
-        // united once at the end.
-        std::vector<Area> claims;
-        std::vector<Geometry> land, water;
+        // keeps only what no earlier chart's land or water claimed. Retain
+        // only the exposed part of each claim for subsequent overlays.
+        std::vector<SurfaceClaim> claims;
         for (const auto& mask : masks) {
             if (stop.stop_requested()) return;
             auto dry = bounded(decode(mask.landWkb, origin, clipBounds, clip.get()));
             auto wet = bounded(decode(mask.waterWkb, origin, clipBounds, clip.get()));
             if (!dry.geometry && !wet.geometry) continue;
-            Bounds reach = dry.bounds;
-            reach.merge(wet.bounds);
-            const auto claimed = unionOf(claims, reach);
-            auto ownDry = difference(clone(dry.geometry.get()), claimed.get());
-            auto ownWet = difference(difference(clone(wet.geometry.get()), claimed.get()), ownDry.get());
-            if (ownDry) land.push_back(std::move(ownDry));
-            if (ownWet) water.push_back(std::move(ownWet));
-            for (auto* surface : {&dry, &wet}) {
-                if (surface->geometry) claims.push_back(std::move(*surface));
-            }
+            const auto claimed = overlappingClaims(claims, dry, wet);
+            auto ownDry = prepare(polygonal(difference(std::move(dry.geometry), claimed.get())));
+            auto ownWet = prepare(polygonal(difference(
+                difference(std::move(wet.geometry), claimed.get()), ownDry.geometry.get())));
+            if (ownDry.geometry) claims.push_back({std::move(ownDry), ReliefMaterial::land});
+            if (ownWet.geometry) claims.push_back({std::move(ownWet), ReliefMaterial::water});
+        }
+        std::vector<Geometry> land, water;
+        for (auto& [area, type] : claims) {
+            area.prepared.reset();
+            auto& material = type == ReliefMaterial::land ? land : water;
+            material.push_back(std::move(area.geometry));
         }
         land_ = prepare(polygonal(unionOf(std::move(land))));
         water_ = prepare(polygonal(unionOf(std::move(water))));
@@ -551,11 +556,37 @@ private:
         return checked(GEOSUnaryUnion_r(handle(), collection.get()), "join ENC surface polygons");
     }
 
-    // The union of the surfaces whose bounds meet reach.
-    Geometry unionOf(std::span<const Area> surfaces, Bounds reach) const {
+    Geometry overlappingClaims(std::span<const SurfaceClaim> claims, Area& dry, Area& wet) const {
+        // Most bounding-box overlaps among detailed coast polygons do not
+        // cover the same ground. A prepared predicate is cheaper than noding
+        // these unrelated edges again in every later chart's union.
+        struct Overlap {
+            const Area& claim;
+            bool dry;
+            bool wet;
+        };
+        std::vector<Overlap> touching;
+        const auto blocks = [&](const Area& claim, Area& area) {
+            if (!area.geometry || !claim.bounds.intersects(area.bounds)) return false;
+            if (claim.bounds.contains(area.bounds) && covers(claim, area.geometry.get())) {
+                area.geometry.reset();
+                return false;
+            }
+            return intersects(claim, area.geometry.get());
+        };
+        for (const auto& [claim, material] : claims) {
+            const bool blocksDry = blocks(claim, dry);
+            const bool blocksWet = blocks(claim, wet);
+            if (blocksDry || blocksWet) {
+                touching.push_back({claim, blocksDry, blocksWet});
+            }
+            if (!dry.geometry && !wet.geometry) return {};
+        }
         std::vector<Geometry> parts;
-        for (const auto& surface : surfaces) {
-            if (surface.bounds.intersects(reach)) parts.push_back(clone(surface.geometry.get()));
+        for (const auto& overlap : touching) {
+            if ((dry.geometry && overlap.dry) || (wet.geometry && overlap.wet)) {
+                parts.push_back(clone(overlap.claim.geometry.get()));
+            }
         }
         return unionOf(std::move(parts));
     }
