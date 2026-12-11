@@ -306,13 +306,16 @@ struct Texture {
     // Validate the original ownership generation before reusing a raw-address
     // cache key. A newly allocated image can occupy a retired image's address.
     std::weak_ptr<const OverlayImage> overlaySource;
-    std::weak_ptr<const ChartRasterTile> rasterSource;
+    // A cached raster is owned by its tile or by a legacy single-image chart.
+    std::optional<std::weak_ptr<const void>> rasterSource;
     Bounds bounds;
     Buffer staging;
     // The token colors of a symbol atlas's palette, written once.
     Buffer palette;
     std::uint64_t uploadSerial{};
     std::uint64_t lastUse{};
+
+    [[nodiscard]] bool rasterSourceExpired() const { return rasterSource && rasterSource->expired(); }
 
     explicit Texture(VkDevice owner) : device(owner) {}
     Texture(const Texture&) = delete;
@@ -3091,7 +3094,10 @@ ChartRasterSelection Renderer::Impl::selectChartRasters(View view, int width, in
             std::vector<Bounds> uploadNeeded;
             if (generation) {
                 for (const auto& draw : sheet.requested) {
-                    if (!chartRasterTextures_.contains(draw.key())) uploadNeeded.push_back(draw.bounds());
+                    const auto texture = chartRasterTextures_.find(draw.key());
+                    if (texture == chartRasterTextures_.end() || texture->second->rasterSourceExpired()) {
+                        uploadNeeded.push_back(draw.bounds());
+                    }
                 }
             }
             if (!uploadNeeded.empty()) {
@@ -3128,7 +3134,7 @@ ChartRasterSelection Renderer::Impl::selectChartRasters(View view, int width, in
         // A stale address must never reuse another tile's pixels. The weak
         // owner also lets the CPU evict inactive tiles without a GPU pin.
         const bool needed = visible.contains(item->first);
-        if (tile ? item->second->rasterSource.expired() : !needed) {
+        if (item->second->rasterSourceExpired() || (!tile && !needed)) {
             item = retireChartRasterTexture(item);
             continue;
         }
@@ -3180,7 +3186,10 @@ void Renderer::Impl::prepareChartRasters(ChartRasterSelection& selection) {
             try {
                 auto texture = createTexture({raster.width, raster.height}, raster.rgba, nullptr, Priority::visibleChart);
                 texture->bounds = raster.bounds;
-                texture->rasterSource = draw.tile;
+                if (draw.tile) texture->rasterSource.emplace(draw.tile);
+                else if (const auto owner = chartOwners_.find(draw.chart); owner != chartOwners_.end()) {
+                    texture->rasterSource.emplace(owner->second);
+                }
                 return chartRasterTextures_.emplace(key, std::move(texture)).first->second.get();
             } catch (const GpuBudgetExceeded&) {
                 if (reclaimRasterTextureBudget(selection.inactive)) continue;

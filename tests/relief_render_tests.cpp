@@ -1115,6 +1115,22 @@ void testChartRasterReplacementUnderPressure(chart::Renderer& renderer, const ch
         result->rasterPage = std::move(page);
         return result;
     };
+    struct LegacyChartStorage {
+        alignas(Chart) std::array<std::byte, sizeof(Chart)> bytes;
+    };
+    const auto storage = std::make_shared<LegacyChartStorage>();
+    const auto legacy = [&](std::array<std::uint8_t, 4> ink) {
+        // Reuse the exact chart address to exercise the texture cache's ownership check.
+        auto result = std::shared_ptr<Chart>(std::construct_at(reinterpret_cast<Chart*>(storage->bytes.data())),
+            [storage](Chart* chart) { std::destroy_at(chart); });
+        result->inventoryId = "peru:synthetic";
+        result->bounds = coverage;
+        result->generation = generation('a');
+        auto page = std::make_shared<ChartRasterPage>();
+        page->raster = tile(coverage, 4, ink)->raster;
+        result->rasterPage = std::move(page);
+        return result;
+    };
     const auto activate = [&](const std::shared_ptr<const Chart>& chart) {
         renderer.addChart(chart);
         const std::array active{chart.get()};
@@ -1127,7 +1143,7 @@ void testChartRasterReplacementUnderPressure(chart::Renderer& renderer, const ch
     for (int i = 0; i < 3; ++i) snapshot(renderer, zoomed);
     const auto background = pixel(snapshot(renderer, zoomed), leftProbe.x, leftProbe.y);
     const auto originalUsage = resources.snapshot().gpuBytes;
-    auto coarse = sheet(generation('a'), {tile(coverage, 4, {234, 100, 33, 255})});
+    auto coarse = legacy({234, 100, 33, 255});
     const std::weak_ptr<const Chart> coarseOwner = coarse;
     activate(coarse);
     expect(pixel(snapshot(renderer, before), rightProbe.x, rightProbe.y) == coarseColor,
@@ -1166,12 +1182,18 @@ void testChartRasterReplacementUnderPressure(chart::Renderer& renderer, const ch
            renderer.visibilityReport().retainedRasterDraws == 0,
            "The ready refinement did not replace and release retained raster coverage");
 
+    const auto reused = legacy({206, 29, 133, 255});
+    renderer.removeChart(*finer);
+    activate(reused);
+    expect(pixel(snapshot(renderer, zoomed), rightProbe.x, rightProbe.y) == color(206, 29, 133),
+           "A new single-image chart reused raster pixels from a destroyed owner at the same address");
+
     const auto revised = sheet(generation('b'), {tile(coverage, 512, {20, 230, 10, 255})});
     const auto refinedUsage = resources.snapshot();
     pressure = resources.tryReserve(ResourceKind::gpuOther,
         refinedUsage.budget.gpuBytes - refinedUsage.gpuBytes, Priority::criticalOverlay);
     expect(pressure.has_value(), "Could not deny the new dataset's raster upload");
-    renderer.removeChart(*finer);
+    renderer.removeChart(*reused);
     activate(revised);
     snapshot(renderer, zoomed);
     expect(renderer.visibilityReport().resourceLimitedRasterPages == 1 &&
