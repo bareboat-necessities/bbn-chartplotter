@@ -1178,6 +1178,64 @@ void testReliefAdmissionAfterPan(chart::Renderer& renderer, const chart::Resourc
     expect(renderer.geometryActivity().reliefUploads == uploads + 2,
            "Evicted GPU terrain should be uploaded on return");
     renderer.setRelief({});
+
+    snapshot(renderer, center);
+    snapshot(renderer, center);
+    const auto idle = resources.snapshot();
+    pressure = resources.tryReserve(ResourceKind::gpuOther, idle.budget.gpuBytes - idle.gpuBytes,
+                                    Priority::criticalOverlay);
+    expect(pressure.has_value(), "Fixture did not exhaust GPU memory at the stationary view");
+    renderer.setRelief({tile(center)});
+    snapshot(renderer, center);
+    expect(renderer.visibilityReport().resourceLimitedRelief == 1 && !renderer.pick(probe).terrain.has_value(),
+           "Fixture terrain must be denied under GPU pressure");
+    auto cpu = resources.tryReserve(ResourceKind::decodedChart, 4096);
+    expect(cpu.has_value(), "Fixture could not obtain unrelated CPU memory");
+    cpu.reset();
+    expect(!renderer.reliefUploadMayRetry(), "Relief must wait if GPU memory headroom is unchanged");
+    pressure.reset();
+    expect(renderer.reliefUploadMayRetry(), "Released GPU memory must allow a stationary relief retry");
+    snapshot(renderer, center);
+    expect(renderer.visibilityReport().resourceLimitedRelief == 0 && renderer.pick(probe).terrain.has_value() &&
+           !renderer.reliefUploadMayRetry(), "The stationary relief retry did not complete");
+    renderer.setRelief({});
+}
+
+void testReliefRetryAfterChartRetirement(chart::Renderer& renderer, const chart::ResourceManager& resources) {
+    using namespace chart;
+    const View view{{0, 0}, 1, 0, 70};
+    constexpr Point probe{width / 2, height / 2};
+    constexpr auto geometry = static_cast<std::size_t>(ResourceKind::gpuGeometry);
+    snapshot(renderer, view);
+    snapshot(renderer, view);
+    const auto idle = resources.snapshot().bytes[geometry];
+
+    auto chart = testChart();
+    // Give the retiring chart its own page without adding fragment work.
+    chart.tiles.resize(1);
+    chart.tiles.front().vertices.resize(150'000);
+    renderer.addChart(chart);
+    const std::array<const Chart*, 1> active{&chart};
+    renderer.setActiveCharts(active);
+    snapshot(renderer, view);
+    const auto occupied = resources.snapshot();
+    expect(occupied.bytes[geometry] > idle, "Fixture did not allocate a GPU chart geometry page");
+    const auto pressure = resources.tryReserve(ResourceKind::gpuOther, occupied.budget.gpuBytes - occupied.gpuBytes,
+                                               Priority::criticalOverlay);
+    expect(pressure.has_value(), "Fixture did not exhaust GPU memory with the chart page resident");
+
+    renderer.removeChart(chart);
+    renderer.setRelief({surface({-60, -60, 60, 60}, 0, ReliefMaterial::land)});
+    snapshot(renderer, view);
+    expect(renderer.visibilityReport().resourceLimitedRelief == 1 && !renderer.pick(probe).terrain.has_value() &&
+           resources.snapshot().bytes[geometry] == occupied.bytes[geometry],
+           "The retired chart page must block the first relief draw");
+    expect(renderer.reliefUploadMayRetry() && resources.snapshot().bytes[geometry] == idle,
+           "A completed retired chart page should free memory for the idle relief retry");
+    snapshot(renderer, view);
+    expect(renderer.visibilityReport().resourceLimitedRelief == 0 && renderer.pick(probe).terrain.has_value(),
+           "Released chart geometry memory did not restore stationary relief");
+    renderer.setRelief({});
 }
 
 void testCriticalRasterAdmission(chart::Renderer& renderer, const chart::ResourceManager& resources) {
@@ -1349,6 +1407,7 @@ int main(int argc, char** argv) {
         testPresentedOverlayAvailability(renderer, *resources);
         testVectorAdmissionAfterRasterPan(renderer, *resources);
         testReliefAdmissionAfterPan(renderer, *resources);
+        testReliefRetryAfterChartRetirement(renderer, *resources);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
