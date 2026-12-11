@@ -962,12 +962,13 @@ void FeatureStore::stage(const DatasetVersionRef& version, const ChartDataset& d
     stage(version, chartRecords(dataset), stop);
 }
 
-void FeatureStore::stage(const DatasetVersionRef& version, const ChartRecordSource& source, std::stop_token stop) {
-    write(version, source, true, stop);
+FeatureStore::StageResult FeatureStore::stage(const DatasetVersionRef& version, const ChartRecordSource& source,
+                                             std::stop_token stop) {
+    return write(version, source, true, stop);
 }
 
-void FeatureStore::write(const DatasetVersionRef& version, const ChartRecordSource& records, bool managed,
-                         std::stop_token stop) {
+FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, const ChartRecordSource& records,
+                                             bool managed, std::stop_token stop) {
     checkStop(stop);
     const std::lock_guard lock(impl_->mutex);
     if (managed && !impl_->attached) throw std::logic_error("Bind a generation inventory before staging charts");
@@ -990,7 +991,7 @@ void FeatureStore::write(const DatasetVersionRef& version, const ChartRecordSour
             checkStop(stop);
             transaction.commit();
         }
-        return;
+        return StageResult::retained;
     }
     if (!managed) {
         if (impl_->attached) throw std::logic_error("Direct replacement is unavailable for a generation-managed index");
@@ -1135,6 +1136,7 @@ void FeatureStore::write(const DatasetVersionRef& version, const ChartRecordSour
     count.bind(2, ordinal);
     count.run();
     transaction.commit();
+    return StageResult::written;
 }
 
 void FeatureStore::removeOlderMembers(std::string_view source, std::string_view fingerprint) {

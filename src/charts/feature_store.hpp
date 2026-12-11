@@ -156,6 +156,7 @@ struct SpatialCandidateScan {
 class FeatureStore {
 public:
     enum class Mode { readOnly, readWrite };
+    enum class StageResult { written, retained };
 
     struct Options {
         // Target for the SQLite page cache per connection. Pages may spill to disk.
@@ -179,7 +180,9 @@ public:
     // see them only after the inventory publishes the corresponding revision.
     void bindInventory(const std::filesystem::path& inventory);
     void stage(const DatasetVersionRef& version, const ChartDataset& dataset, std::stop_token stop = {});
-    void stage(const DatasetVersionRef& version, const ChartRecordSource& source, std::stop_token stop = {});
+    // `written` preserves the supplied record order. `retained` keeps the order
+    // of the existing version, including when an unmanaged version was adopted.
+    StageResult stage(const DatasetVersionRef& version, const ChartRecordSource& source, std::stop_token stop = {});
     // Called by the cache collector holding the exclusive bundle lease and
     // the inventory snapshot lock. Returns true when no managed rows still
     // need the collection ledger, including any retained legacy fallbacks.
@@ -252,7 +255,8 @@ public:
         const std::function<bool(const IndexedFeature&)>& visitor, std::stop_token stop = {}) const;
 
 private:
-    void write(const DatasetVersionRef& version, const ChartRecordSource& records, bool managed, std::stop_token stop);
+    StageResult write(const DatasetVersionRef& version, const ChartRecordSource& records, bool managed,
+                      std::stop_token stop);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

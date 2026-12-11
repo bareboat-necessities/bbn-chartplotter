@@ -555,11 +555,15 @@ public:
 
     template<class Read>
     DatasetMetadata write(const Read& read) {
-        std::ofstream output(file_.path(), std::ios::binary);
+        std::array<char, bufferSize> buffer;
+        std::ofstream output;
+        output.rdbuf()->pubsetbuf(buffer.data(), buffer.size());
         output.exceptions(std::ios::badbit | std::ios::failbit);
+        output.open(file_.path(), std::ios::binary);
+        using namespace feature_model_codec;
+        ModelWriter writer;
         auto metadata = read([&](const ChartFeature& record) {
-            using namespace feature_model_codec;
-            ModelWriter writer;
+            writer.clear();
             writer.byte(static_cast<std::uint8_t>(record.kind));
             writer.string(record.sourceId);
             writer.string(record.sourceType);
@@ -574,7 +578,7 @@ public:
                 writer.string(link.role);
             });
             writer.bytes(record.geometry);
-            const auto payload = std::move(writer).take();
+            const auto& payload = writer.data();
             const auto length = static_cast<std::uint64_t>(payload.size());
             output.write(reinterpret_cast<const char*>(&length), sizeof(length));
             output.write(reinterpret_cast<const char*>(payload.data()), payload.size());
@@ -585,8 +589,12 @@ public:
         return metadata;
     }
 
-    void read(const ChartRecordConsumer& consume, std::stop_token stop) const {
-        std::ifstream input(file_.path(), std::ios::binary);
+    template<class Consume>
+    void read(const Consume& consume, std::stop_token stop, std::optional<RecordKind> selected = {}) const {
+        std::array<char, bufferSize> buffer;
+        std::ifstream input;
+        input.rdbuf()->pubsetbuf(buffer.data(), buffer.size());
+        input.open(file_.path(), std::ios::binary);
         if (!input) throw std::runtime_error("Cannot open the normalized ENC record file");
         using namespace feature_model_codec;
         Bytes payload;
@@ -598,8 +606,19 @@ public:
         for (std::size_t index = 0; index < count_; ++index) {
             if (stop.stop_requested()) throw std::runtime_error("ENC record replay canceled");
             std::uint64_t length{};
-            if (!input.read(reinterpret_cast<char*>(&length), sizeof(length)) || length > largestRecord_) {
+            if (!input.read(reinterpret_cast<char*>(&length), sizeof(length)) || !length || length > largestRecord_) {
                 throw std::runtime_error("Invalid normalized ENC record length");
+            }
+            if (selected) {
+                const auto recordKind = input.peek();
+                if (recordKind < 0 || recordKind > static_cast<int>(RecordKind::spatial)) invalidModel();
+                if (recordKind != static_cast<int>(*selected)) {
+                    const auto bytes = static_cast<std::streamsize>(length);
+                    if (!input.ignore(bytes) || input.gcount() != bytes) {
+                        throw std::runtime_error("Truncated normalized ENC record");
+                    }
+                    continue;
+                }
             }
             payload.resize(static_cast<std::size_t>(length));
             if (!input.read(reinterpret_cast<char*>(payload.data()), payload.size())) {
@@ -618,7 +637,7 @@ public:
             });
             record.geometry = reader.bytes();
             reader.finish();
-            consume(record);
+            consume(record, index + 1);
         }
         if (input.peek() != std::char_traits<char>::eof()) {
             throw std::runtime_error("Unexpected data after the normalized ENC records");
@@ -626,10 +645,20 @@ public:
     }
 
 private:
+    static constexpr std::size_t bufferSize = 64 * 1024;
     StagedFile file_;
     std::uint64_t largestRecord_{};
     std::size_t count_{};
 };
+
+ChartRecordSource spoolSource(DatasetMetadata metadata, std::shared_ptr<const NormalizedSpool> spool,
+                              std::stop_token stop) {
+    return {std::move(metadata), [spool, stop](const ChartRecordConsumer& consume) {
+        spool->read([&](const ChartFeature& record, std::size_t) { consume(record); }, stop);
+    }, [spool = std::move(spool), stop](RecordKind selected, const IndexedChartRecordConsumer& consume) {
+        spool->read(consume, stop, selected);
+    }};
+}
 
 OGRFieldType gdalType(const AttributeValue& value, bool numericListsAsString) {
     return std::visit([&]<typename T>(const T&) {
@@ -763,9 +792,7 @@ ChartRecordSource spoolChartDataset(const std::filesystem::path& path, const std
     auto metadata = spool->write([&](const auto& append) {
         return readDatasetRecords(*input, path, standard, stop, append);
     });
-    return {std::move(metadata), [spool = std::move(spool), stop](const ChartRecordConsumer& consume) {
-        spool->read(consume, stop);
-    }};
+    return spoolSource(std::move(metadata), std::move(spool), stop);
 }
 
 ChartRecordSource spoolS57ChartDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,
@@ -794,9 +821,7 @@ ChartRecordSource spoolS57ChartDataset(const std::filesystem::path& path, const 
         if (!metadata) throw std::runtime_error("No metadata returned by S-57 preparation");
         return std::move(*metadata);
     });
-    return {std::move(metadata), [spool = std::move(spool), stop](const ChartRecordConsumer& consume) {
-        spool->read(consume, stop);
-    }};
+    return spoolSource(std::move(metadata), std::move(spool), stop);
 }
 
 DatasetMetadata readChartMetadata(GDALDataset& dataset, const std::filesystem::path& path, EncStandard standard) {

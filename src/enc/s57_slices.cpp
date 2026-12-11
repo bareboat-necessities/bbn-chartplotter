@@ -107,6 +107,8 @@ public:
     char type() const { return record_[6]; }
     std::string_view record() const { return bytes(record_); }
     std::size_t fieldCount() const { return (fieldsAt_ - leaderLength - 1) / entryWidth_; }
+    // GDAL clones the input bytes and field descriptors, then materializes geometry and indexes.
+    std::size_t workingCost() const { return record_.size() * 8 + fieldCount() * 128 + 512; }
 
     template<class Consume>
     void fields(const Consume& consume) const {
@@ -415,10 +417,7 @@ private:
 
     static void addPayload(Statement& insert, const ExchangeRecords& input, unsigned update, std::size_t position,
                            RecordKey key) {
-        // The GDAL reader clones both the input bytes and field descriptors.
-        // Include margins for geometry and the class index in the batch size.
-        const auto cost = input.record().size() * 8 + input.fieldCount() * 128 + 512;
-        insert.integers(update, position, key.name, key.id, cost);
+        insert.integers(update, position, key.name, key.id, input.workingCost());
         insert.blob(6, input.record());
         insert.run();
     }
@@ -485,6 +484,31 @@ private:
 };
 
 } // namespace
+
+std::optional<std::size_t> wholeS57CellWorkingBytes(const std::filesystem::path& base,
+    std::span<const unsigned> updates, std::size_t workingLimit, std::size_t scanBytes, std::stop_token stop) {
+    auto remaining = workingLimit;
+    const auto account = [&](unsigned update) {
+        checkStop(stop);
+        auto path = base;
+        path.replace_extension(updateExtension(update));
+        try {
+            ExchangeRecords input(path, scanBytes);
+            if (!input.next() || input.type() != 'L') invalidRecord();
+            do {
+                checkStop(stop);
+                const auto cost = input.workingCost();
+                if (cost > remaining) return false;
+                remaining -= cost;
+            } while (input.next());
+            return true;
+        } catch (const ResourcePressure&) {
+            return false;
+        }
+    };
+    if (!account(0) || !std::ranges::all_of(updates, account)) return std::nullopt;
+    return workingLimit - remaining;
+}
 
 void visitS57Slices(const fs::path& base, const fs::path& workspace, std::size_t workingBytes, std::stop_token stop,
                     const S57SliceConsumer& consume) {

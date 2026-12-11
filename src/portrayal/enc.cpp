@@ -14,6 +14,10 @@
 #include "portrayal/portrayal_bundle.hpp"
 #include "portrayal/portrayal_dates.hpp"
 #include "portrayal/safety_edges.hpp"
+#include "util/cache_file.hpp"
+
+// Mapbox Earcut v2.2.4, commit 4811a2b69b91f6127a75e780de6e2113609ddabb (ISC).
+#include "third_party/mapbox/earcut.hpp"
 
 #include <gdal_priv.h>
 #include <geos_c.h>
@@ -29,6 +33,7 @@
 #include <limits>
 #include <memory>
 #include <numbers>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <span>
@@ -775,6 +780,21 @@ public:
         if (!path_.empty() && vertices_.size() == batchSize) flush();
     }
 
+    void append(std::span<const ChartVertex> vertices) {
+        size_ += vertices.size();
+        if (path_.empty()) {
+            vertices_.insert(vertices_.end(), vertices.begin(), vertices.end());
+            return;
+        }
+        while (!vertices.empty()) {
+            const auto count = std::min(batchSize - vertices_.size(), vertices.size());
+            const auto batch = vertices.first(count);
+            vertices_.insert(vertices_.end(), batch.begin(), batch.end());
+            if (vertices_.size() == batchSize) flush();
+            vertices = vertices.subspan(count);
+        }
+    }
+
     [[nodiscard]] std::size_t size() const { return size_; }
 
     std::vector<ChartVertex> take() { return std::move(vertices_); }
@@ -1079,8 +1099,9 @@ public:
           patterns_(patterns), metres_per_mm_(metres_per_mm), line_metres_per_mm_(line_metres_per_mm),
           settings_(settings),
           safety_contour_(safety_contour), approximate_edges_(approximate_edges),
-          node_qualities_(node_qualities), consumer_(consumer), topology_(topology) {
+          node_qualities_(node_qualities), consumer_(consumer), topology_(topology), stop_(stop) {
         if (consumer_) {
+            area_triangle_file_ = workspace / "area-triangles";
             for (std::size_t i = 0; i < triangles_.size(); ++i) {
                 triangles_[i].spillTo(workspace / ("triangle-pass-" + std::to_string(i)));
                 lines_[i].spillTo(workspace / ("line-pass-" + std::to_string(i)));
@@ -2039,8 +2060,13 @@ private:
     }
 
     bool add_projected_ring(OGRPolygon& polygon, const OGRLinearRing& source, bool match_vertices = false) const {
+        const auto sourceCount = source.getNumPoints();
         auto ring = std::make_unique<OGRLinearRing>();
-        for (int i = 0; i < source.getNumPoints(); ++i) {
+        ring->setNumPoints(sourceCount, false);
+        if (ring->getNumPoints() != sourceCount) return false;
+        int count = 0;
+        XY previous{};
+        for (int i = 0; i < sourceCount; ++i) {
             auto position = project(source, i);
             if (!finite(position)) {
                 return false;
@@ -2048,11 +2074,12 @@ private:
             if (match_vertices) {
                 position = {static_cast<float>(position.x), static_cast<float>(position.y)};
             }
-            if (i == 0 || position.x != ring->getX(ring->getNumPoints() - 1) ||
-                          position.y != ring->getY(ring->getNumPoints() - 1)) {
-                ring->addPoint(position.x, position.y);
+            if (count == 0 || position.x != previous.x || position.y != previous.y) {
+                ring->setPoint(count++, position.x, position.y);
+                previous = position;
             }
         }
+        if (count != sourceCount) ring->setNumPoints(count, false);
         ring->closeRings();
         if (ring->getNumPoints() < 4) {
             return false;
@@ -2084,20 +2111,20 @@ private:
         }
 
         if (style.fill) {
-            GeosGeometry triangulation(GEOSConstrainedDelaunayTriangulation_r(ctx, shape.get()),
-                                       GeosDeleter{ctx});
-            if (!triangulation) {
-                GeosGeometry repaired(GEOSMakeValid_r(ctx, shape.get()), GeosDeleter{ctx});
-                if (repaired) {
-                    shape = std::move(repaired);
-                    triangulation.reset(GEOSConstrainedDelaunayTriangulation_r(ctx, shape.get()));
-                }
-            }
             auto& output = (deferredPaint_ ? deferredTriangles_ : triangles_)[static_cast<std::size_t>(style.pass)];
             const auto start = output.size();
-            if (triangulation) {
-                append_triangles(triangulation.get(), style.fill,
-                                 stricter_scale_limit(style.max_scale, style.fill_max_scale), output);
+            const auto max_scale = stricter_scale_limit(style.max_scale, style.fill_max_scale);
+            if (!append_area_triangles(shape.get(), style.fill, max_scale, output)) {
+                GeosGeometry triangulation(GEOSConstrainedDelaunayTriangulation_r(ctx, shape.get()),
+                                           GeosDeleter{ctx});
+                if (!triangulation) {
+                    GeosGeometry repaired(GEOSMakeValid_r(ctx, shape.get()), GeosDeleter{ctx});
+                    if (repaired) {
+                        shape = std::move(repaired);
+                        triangulation.reset(GEOSConstrainedDelaunayTriangulation_r(ctx, shape.get()));
+                    }
+                }
+                if (triangulation) append_triangles(triangulation.get(), style.fill, max_scale, output);
             }
             rejected_polygons_ += output.size() == start;
         }
@@ -2125,6 +2152,188 @@ private:
                 surrounding_depths_.area(std::move(shape), *minimum);
             }
         }
+    }
+
+    static constexpr int min_certified_coordinates = 32;
+    static constexpr int max_area_part_coordinates = 512;
+
+    bool append_area_triangles(const GEOSGeometry* area, Color color, float max_scale, VertexBatch& output) {
+        const auto ctx = geos_.context;
+        const auto count = GEOSGetNumCoordinates_r(ctx, area);
+        if (count < min_certified_coordinates || GEOSisValid_r(ctx, area) != 1) return false;
+        checkPortrayalStop(stop_);
+        if (count <= max_area_part_coordinates) {
+            return append_certified_area(area, static_cast<unsigned>(count), color, max_scale, output);
+        }
+
+        // Commit a complete area at once. Stream its provisional triangles to
+        // disk during native preparation so a large ring cannot grow RAM use.
+        std::optional<StagedFile> file;
+        VertexBatch staged;
+        if (!area_triangle_file_.empty()) {
+            file.emplace(area_triangle_file_);
+            staged.spillTo(file->path());
+        }
+        const auto previous_bounds = geometry_bounds_;
+        if (!triangulate_area_part(area, color, max_scale, staged, 0) || staged.size() == 0) {
+            geometry_bounds_ = previous_bounds;
+            return false;
+        }
+        staged.replay([&](std::span<const ChartVertex> vertices) { output.append(vertices); }, stop_);
+        return true;
+    }
+
+    GeosGeometry clip_area(const GEOSGeometry* area, const chart::Bounds& bounds) const {
+        const auto ctx = geos_.context;
+        GeosGeometry clipped(GEOSClipByRect_r(ctx, area, bounds.west, bounds.south, bounds.east, bounds.north),
+                             GeosDeleter{ctx});
+        if (clipped && GEOSisValid_r(ctx, clipped.get()) == 1) return clipped;
+        // Fast rectangle clipping may return invalid rings where it meets
+        // holes or shared vertices. Use a full intersection for those cuts.
+        GeosGeometry rectangle(GEOSGeom_createRectangle_r(ctx, bounds.west, bounds.south, bounds.east, bounds.north),
+                               GeosDeleter{ctx});
+        clipped.reset(rectangle ? GEOSIntersection_r(ctx, area, rectangle.get()) : nullptr);
+        if (clipped && GEOSisValid_r(ctx, clipped.get()) != 1) clipped.reset();
+        return clipped;
+    }
+
+    bool append_certified_area(const GEOSGeometry* area, unsigned coordinate_count, Color color,
+                               float max_scale, VertexBatch& output) {
+        const auto ctx = geos_.context;
+        using Coordinate = std::array<double, 2>;
+        using Ring = std::vector<Coordinate>;
+        using Index = std::uint32_t;
+        std::vector<Ring> rings;
+        std::vector<Coordinate> vertices;
+        std::vector<std::uint32_t> edges;
+        vertices.reserve(coordinate_count);
+        edges.reserve(coordinate_count * 5);
+        const auto edge = [&](Index from, Index to) {
+            const auto lo = std::min(from, to);
+            const auto hi = std::max(from, to);
+            edges.push_back((lo * coordinate_count + hi) * 2 + (from < to));
+        };
+        const auto append_ring = [&](const GEOSGeometry* ring, bool exterior) {
+            const auto* seq = ring ? GEOSGeom_getCoordSeq_r(ctx, ring) : nullptr;
+            unsigned size{};
+            char ccw{};
+            if (!seq || !GEOSCoordSeq_getSize_r(ctx, seq, &size) || size < 4 ||
+                !GEOSCoordSeq_isCCW_r(ctx, seq, &ccw)) return false;
+            const auto start = static_cast<Index>(vertices.size());
+            auto& points = rings.emplace_back(size - 1);
+            for (Index i = 0; i < points.size(); ++i) {
+                auto& [x, y] = points[i];
+                if (!GEOSCoordSeq_getXY_r(ctx, seq, i, &x, &y) || !std::isfinite(x) || !std::isfinite(y)) return false;
+                vertices.push_back(points[i]);
+                const auto current = start + i;
+                const auto next = start + (i + 1) % static_cast<Index>(points.size());
+                if ((ccw != 0) == exterior) edge(next, current);
+                else edge(current, next);
+            }
+            return true;
+        };
+        if (!append_ring(GEOSGetExteriorRing_r(ctx, area), true)) return false;
+        const auto holes = GEOSGetNumInteriorRings_r(ctx, area);
+        if (holes < 0) return false;
+        for (int i = 0; i < holes; ++i) {
+            if (!append_ring(GEOSGetInteriorRingN_r(ctx, area, i), false)) return false;
+        }
+        auto indices = mapbox::earcut<Index>(rings);
+        if (indices.empty() || indices.size() % 3 != 0 ||
+            indices.size() > 3 * (vertices.size() + 2 * static_cast<unsigned>(holes) - 2)) return false;
+        for (std::size_t i = 0; i < indices.size(); i += 3) {
+            auto& a = indices[i];
+            auto& b = indices[i + 1];
+            auto& c = indices[i + 2];
+            if (std::max({a, b, c}) >= vertices.size()) return false;
+            const auto orient = GEOSOrientationIndex_r(ctx, vertices[a][0], vertices[a][1], vertices[b][0], vertices[b][1],
+                                                       vertices[c][0], vertices[c][1]);
+            if (orient == -1) std::swap(b, c);
+            else if (orient != 1) return false;
+            edge(a, b);
+            edge(b, c);
+            edge(c, a);
+        }
+        // Positive triangles cover the same region as the source exactly if
+        // their directed interior edges cancel and only its rings remain.
+        std::ranges::sort(edges);
+        for (std::size_t i = 0; i < edges.size();) {
+            const auto key = edges[i] / 2;
+            int winding = 0;
+            do {
+                winding += (edges[i++] & 1) ? 1 : -1;
+            } while (i < edges.size() && edges[i] / 2 == key);
+            if (winding) return false;
+        }
+        std::vector<ChartVertex> part;
+        part.reserve(indices.size());
+        for (const auto index : indices) {
+            const auto& [x, y] = vertices[index];
+            const XY position{x, y};
+            part.push_back(vertex(position, color, max_scale));
+            geometry_bounds_.include(position);
+        }
+        output.append(part);
+        return true;
+    }
+
+    bool triangulate_area_part(const GEOSGeometry* area, Color color, float max_scale,
+                               VertexBatch& output, unsigned level) {
+        checkPortrayalStop(stop_);
+        const auto ctx = geos_.context;
+        const auto type = GEOSGeomTypeId_r(ctx, area);
+        if (type == GEOS_GEOMETRYCOLLECTION || type == GEOS_MULTIPOLYGON) {
+            const auto count = GEOSGetNumGeometries_r(ctx, area);
+            if (count < 0) return false;
+            for (int index = 0; index < count; ++index) {
+                const auto* part = GEOSGetGeometryN_r(ctx, area, index);
+                if (!part || !triangulate_area_part(part, color, max_scale, output, level + 1)) return false;
+            }
+            return true;
+        }
+        if (type < 0) return false;
+        // The intersection of a block edge and an adjacent polygon can be a
+        // line or point. It has no area to fill.
+        if (type != GEOS_POLYGON || GEOSisEmpty_r(ctx, area) == 1) return true;
+        const auto count = GEOSGetNumCoordinates_r(ctx, area);
+        if (count < 0) return false;
+        if (count <= max_area_part_coordinates) {
+            if (count >= min_certified_coordinates &&
+                append_certified_area(area, static_cast<unsigned>(count), color, max_scale, output)) {
+                return true;
+            }
+            const GeosGeometry triangles(GEOSConstrainedDelaunayTriangulation_r(ctx, area), GeosDeleter{ctx});
+            if (!triangles) return false;
+            const auto start = output.size();
+            append_triangles(triangles.get(), color, max_scale, output);
+            return output.size() != start;
+        }
+
+        chart::Bounds bounds;
+        if (level >= 20 || !GEOSGeom_getExtent_r(ctx, area, &bounds.west, &bounds.south, &bounds.east, &bounds.north)) {
+            return false;
+        }
+        auto first = bounds;
+        auto second = bounds;
+        if (bounds.east - bounds.west >= bounds.north - bounds.south) {
+            const auto mid = std::midpoint(bounds.west, bounds.east);
+            if (!(mid > bounds.west && mid < bounds.east)) return false;
+            first.east = second.west = mid;
+        } else {
+            const auto mid = std::midpoint(bounds.south, bounds.north);
+            if (!(mid > bounds.south && mid < bounds.north)) return false;
+            first.north = second.south = mid;
+        }
+        const auto lower = clip_area(area, first);
+        const auto upper = clip_area(area, second);
+        double total{}, left{}, right{};
+        if (!lower || !upper || !GEOSArea_r(ctx, area, &total) || !GEOSArea_r(ctx, lower.get(), &left) ||
+            !GEOSArea_r(ctx, upper.get(), &right) || !(total > 0) ||
+            std::abs((left + right) - total) > total * 1e-8) {
+            return false;
+        }
+        return triangulate_area_part(lower.get(), color, max_scale, output, level + 1) &&
+               triangulate_area_part(upper.get(), color, max_scale, output, level + 1);
     }
 
     void fairway_area_labels(const OGRPolygon& polygon, const GEOSGeometry* shape, PlaceName& name) const {
@@ -2347,6 +2556,8 @@ private:
     const NodeQualities& node_qualities_;
     const EncSceneConsumer* consumer_;
     const EncTopology* topology_;
+    std::stop_token stop_;
+    std::filesystem::path area_triangle_file_;
     bool bufferPoints_{};
     bool deferredPaint_{};
     std::unordered_set<std::string> unsupported_geometry_rules_;
@@ -2458,9 +2669,9 @@ std::pair<EncOrigin, std::optional<double>> scanEncRecords(const ChartRecordSour
     std::optional<FeatureBounds> coverage, drawable;
     const auto inland24 = inlandEncProfileVersion(source.metadata) == "2.4";
     double best = std::numeric_limits<double>::infinity();
-    source.replay([&](const ChartFeature& object) {
+    source.replayKind(RecordKind::feature, [&](const ChartFeature& object, std::size_t) {
         if (stop.stop_requested()) throw std::runtime_error("ENC portrayal canceled");
-        if (!origin && object.bounds && object.kind == RecordKind::feature) {
+        if (!origin && object.bounds) {
             const auto acronym = portrayalAcronym(object, source.metadata.standard, inland24);
             if (!coverage && acronym == "M_COVR") {
                 const auto* category = featureAttribute(object.sourceAttributes, "CATCOV");
@@ -2469,8 +2680,7 @@ std::pair<EncOrigin, std::optional<double>> scanEncRecords(const ChartRecordSour
                 drawable = object.bounds;
             }
         }
-        if (object.kind != RecordKind::feature || object.type != "DepthContour" || object.geometry.empty() ||
-            best == requested) return;
+        if (object.type != "DepthContour" || object.geometry.empty() || best == requested) return;
         const auto* attribute = featureAttribute(object.attributes, "valueOfDepthContour");
         if (!attribute) return;
         double depth{};
@@ -2557,9 +2767,8 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
     auto* systems = input && s57 && settings.chart_one ? input->GetLayerByName("M_NSYS") : nullptr;
     if (output) {
         if (topology) topology->beginSectorOwners();
-        records.replay([&](const ChartFeature& object) {
+        records.replayKind(RecordKind::feature, [&](const ChartFeature& object, std::size_t) {
             if (stop.stop_requested()) throw std::runtime_error("ENC portrayal canceled");
-            if (object.kind != RecordKind::feature) return;
             const auto acronym = portrayalAcronym(object, standard, inland24);
             const bool depths = acronym == "DEPARE";
             const bool lights = s57 && SectorLightRelationships::considers(acronym);
@@ -2575,14 +2784,12 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
     const bool chart1Metadata = settings.chart_one &&
         (systems ? systems->GetFeatureCount() > 1 : topology && topology->buoyageAreaCount() > 1);
     PortrayalRejections rejected;
-    std::uint32_t sourceRecord = 0;
-    records.replay([&](const ChartFeature& object) {
+    records.replayKind(RecordKind::feature, [&](const ChartFeature& object, std::size_t ordinal) {
         if (stop.stop_requested()) throw std::runtime_error("ENC portrayal canceled");
-        if (sourceRecord == std::numeric_limits<std::uint32_t>::max()) {
+        if (ordinal > std::numeric_limits<std::uint32_t>::max()) {
             throw std::runtime_error("ENC dataset has too many records for portrayal");
         }
-        ++sourceRecord;
-        if (object.kind != RecordKind::feature) return;
+        const auto sourceRecord = static_cast<std::uint32_t>(ordinal);
         const auto acronym = portrayalAcronym(object, standard, inland24);
         if (acronym != "M_COVR" && acronym != "M_QUAL" && !drawable_layer(acronym) &&
             !(chart1Metadata && acronym == "M_NSYS")) {

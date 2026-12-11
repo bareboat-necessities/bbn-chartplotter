@@ -589,11 +589,19 @@ void testStreamedGeneration(const std::filesystem::path& root) {
             ++yielded;
         }
     }};
-    writer.stage(first, source);
+    require(writer.stage(first, source) == FeatureStore::StageResult::written,
+            "a new streamed generation did not report its records as authoritative");
     const auto staged = writer.metadata(first);
     require(yielded == expected.features.size() && writer.containsManaged(first) &&
             staged && staged->recordCount == expected.features.size() && writer.search({}).empty(),
             "streaming changed the count or publication status of staged records");
+    {
+        FeatureStore competing(root / "features.sqlite");
+        competing.bindInventory(authority);
+        require(competing.stage(first, source) == FeatureStore::StageResult::retained &&
+                yielded == expected.features.size(),
+                "staging an existing generation did not retain the authoritative record order");
+    }
 
     const auto replay = writer.records(first);
     require(replay.has_value(), "a complete generation was unavailable for ordered replay");
@@ -642,8 +650,8 @@ void testManagedAdoption(const std::filesystem::path& root) {
     const FeatureStore reader(index, FeatureStore::Mode::readOnly);
     writer.bindInventory(authority);
     require(!writer.containsManaged(legacy), "a standalone version was already enrolled in collection");
-    writer.stage(legacy, cell);
-    require(writer.containsManaged(legacy) && reader.metadata(legacy.source, legacy.member).has_value(),
+    require(writer.stage(legacy, chartRecords(cell)) == FeatureStore::StageResult::retained &&
+            writer.containsManaged(legacy) && reader.metadata(legacy.source, legacy.member).has_value(),
             "adoption did not retain visible legacy rows");
     require(!writer.collectRetired(legacy.fingerprint) && reader.metadata(legacy).has_value(),
             "abandoned preparation collected a visible legacy fallback or allowed its ledger to be removed");

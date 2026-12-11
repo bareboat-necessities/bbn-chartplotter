@@ -11,6 +11,7 @@
 #include "charts/cache.hpp"
 #include "charts/cache_pruning.hpp"
 #include "charts/charts.hpp"
+#include "charts/inventory_store.hpp"
 #include "core/navigation.hpp"
 #include "enc/catalogue.hpp"
 #include "noaa/noaa_cell.hpp"
@@ -675,6 +676,23 @@ Options parse(int argc, char** argv) {
 bool cachedNoaaArchive(const std::filesystem::path& cacheDirectory, const std::string& cell) {
     std::error_code error;
     return std::filesystem::is_regular_file(cacheDirectory / "noaa" / (cell + ".zip"), error);
+}
+
+bool hasInstalledInlandCharts(const chart::ChartSources& sources) {
+    const auto database = sources.cacheDirectory / "chart-inventory.sqlite";
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(database, error)) return false;
+    try {
+        const auto installed = chart::InventoryStore(database).installedGenerations();
+        return std::ranges::any_of(installed, [&](const auto& cell) {
+            return (cell.provider == chart::ChartProvider::elwis || cell.provider == chart::ChartProvider::usace) &&
+                std::ranges::find(sources.providers, cell.provider) != sources.providers.end() &&
+                !cell.manifest.is_absolute() && std::filesystem::is_regular_file(sources.cacheDirectory / cell.manifest, error);
+        });
+    } catch (const std::exception& failure) {
+        std::clog << "Inland chart inventory: " << failure.what() << '\n';
+        return false;
+    }
 }
 
 std::string defaultCell(const chart::ChartSources& sources, bool recoverOffline) {
@@ -1399,7 +1417,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         std::ranges::any_of(options.sources.providers, [&](const auto provider) {
             return std::filesystem::is_regular_file(chart::providerCataloguePath(options.sources.cacheDirectory, provider),
                                                     catalogError);
-        });
+        }) || (nativeSession && startupSources.offline && hasInstalledInlandCharts(startupSources));
     auto saved = resume ? chart::readNoaaSession(options.sources.cacheDirectory) : std::nullopt;
     if (saved) {
         for (const auto& cell : saved->cells) {
@@ -2319,9 +2337,19 @@ void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
     sources.meshRequest.verifyFrames = true;
     for (const auto& error : cached.errors) std::cerr << error << '\n';
 
+    std::vector<std::pair<std::string, std::uintmax_t>> archiveSizes;
+    archiveSizes.reserve(cached.archives.size());
+    for (const auto& [id, archive] : cached.archives) {
+        std::error_code error;
+        const auto bytes = std::filesystem::file_size(archive, error);
+        archiveSizes.emplace_back(id, error ? 0 : bytes);
+    }
+    // Give larger archives a head start so the last worker does not get
+    // stuck with an expensive cell after the other workers have gone idle.
+    std::ranges::stable_sort(archiveSizes, std::greater{}, &decltype(archiveSizes)::value_type::second);
     std::vector<std::string> cells;
-    cells.reserve(cached.archives.size());
-    for (const auto& entry : cached.archives) cells.push_back(entry.first);
+    cells.reserve(archiveSizes.size());
+    for (auto& [id, bytes] : archiveSizes) cells.push_back(std::move(id));
     if (!cells.empty()) {
         std::clog << "Checking " << cells.size() << " cached ENC cell(s) with up to "
                   << preparation.size() << " workers\n";

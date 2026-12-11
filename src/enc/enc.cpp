@@ -2134,9 +2134,8 @@ Chart compileEnc(const std::filesystem::path& baseCell, const ChartRecordSource&
     auto safetyContour = std::numeric_limits<double>::infinity();
     std::optional<Point> fallback;
     std::optional<Point> coverage;
-    records.replay([&](const ChartFeature& feature) {
+    records.replayKind(RecordKind::feature, [&](const ChartFeature& feature, std::size_t) {
         checkStop(stop);
-        if (feature.kind != RecordKind::feature) return;
         const auto name = std::string_view(feature.sourceType);
         if (name == "DEPCNT" && !feature.geometry.empty() && safetyContour > settings.safety_contour) {
             if (const auto* attribute = featureAttribute(feature.sourceAttributes, "VALDCO")) {
@@ -2173,18 +2172,15 @@ Chart compileEnc(const std::filesystem::path& baseCell, const ChartRecordSource&
     if (!std::isfinite(safetyContour)) safetyContour = settings.safety_contour;
     MeshBuilder builder(std::move(chart), coverage ? *coverage : *fallback, stop, workspace,
                         settings.safety_depth, safetyContour, sink);
-    std::uint32_t sourceRecord = 0;
-    records.replay([&](const ChartFeature& feature) {
+    records.replayKind(RecordKind::feature, [&](const ChartFeature& feature, std::size_t ordinal) {
         checkStop(stop);
-        if (sourceRecord == std::numeric_limits<std::uint32_t>::max()) {
+        if (ordinal > std::numeric_limits<std::uint32_t>::max()) {
             throw std::runtime_error("ENC dataset has too many records for portrayal");
         }
-        ++sourceRecord;
         const auto name = std::string_view(feature.sourceType);
-        if (feature.kind != RecordKind::feature || feature.geometry.empty() ||
-            (!renderedLayer(name) && name != "M_COVR" && name != "SOUNDG")) return;
+        if (feature.geometry.empty() || (!renderedLayer(name) && name != "M_COVR" && name != "SOUNDG")) return;
         const auto row = makePortrayalRecord(feature, EncStandard::s57);
-        builder.read(name, *row, sourceRecord);
+        builder.read(name, *row, static_cast<std::uint32_t>(ordinal));
     });
     return builder.finish();
 }
