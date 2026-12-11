@@ -9,6 +9,7 @@
 #include "noaa/freshness.hpp"
 
 #include <array>
+#include <map>
 #include <memory>
 #include <unordered_map>
 
@@ -45,6 +46,13 @@ struct ProviderDescriptor {
 
 using ProviderCatalogue = std::unordered_map<std::string, ProviderCell>;
 
+struct CachedEncSources {
+    // Keyed by loader identity. The path refers to the archive, or to the
+    // active generation manifest when it is the only copy still on disk.
+    std::map<std::string, std::filesystem::path, std::less<>> archives;
+    std::shared_ptr<const ProviderCatalogue> providerCatalogue;
+};
+
 inline constexpr std::array activeChartProviders{ChartProvider::noaa, ChartProvider::usace,
     ChartProvider::elwis, ChartProvider::brasil, ChartProvider::peru};
 inline constexpr std::array automaticChartProviders{ChartProvider::elwis, ChartProvider::brasil, ChartProvider::peru};
@@ -66,5 +74,10 @@ inline constexpr std::array automaticChartProviders{ChartProvider::elwis, ChartP
 [[nodiscard]] std::shared_ptr<ProviderCatalogue> openInstalledBrazilRasterCatalogue(
     const std::filesystem::path& cache, std::stop_token stop = {});
 [[nodiscard]] std::filesystem::path providerCataloguePath(const std::filesystem::path& cache, ChartProvider provider);
+
+// Discover local archives and installed generations without opening any network sources.
+[[nodiscard]] CachedEncSources discoverCachedEncSources(const std::filesystem::path& cache, bool includeNoaa,
+    std::span<const ChartProvider> providers, std::shared_ptr<const ProviderCatalogue> current,
+    std::stop_token stop, const ResourceManager* resources = nullptr);
 
 } // namespace chart

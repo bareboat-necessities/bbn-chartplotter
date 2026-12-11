@@ -448,6 +448,7 @@ bool ChartActivation::update() {
         for (const auto& cell : desired.charts) {
             if (!wanted.insert(cell).second) continue;
             bool found = false;
+            const Chart* partialRaster = nullptr;
             for (const auto* chart : residents_) {
                 if (chart->id() != cell || (!chart->rasterPage && chart->portrayalRevision != portrayalRevision_)) {
                     continue;
@@ -455,12 +456,21 @@ bool ChartActivation::update() {
                 const auto& required = chart->rasterPage && desired.rasterViewport
                     ? desired.rasterViewport : desired.meshViewport;
                 if (required && !chartMeshCovers(chart->bounds, chart->meshPage, *required)) {
+                    if (chart->rasterPage && chart->rasterPage->hasPixels() && chart->meshPage &&
+                        overlapsArea(chart->meshPage->region, *required)) {
+                        partialRaster = chart;
+                    }
                     continue;
                 }
                 next.charts.push_back({chart, roleFor(*chart, desired)});
                 found = true;
             }
             if (found) continue;
+            if (partialRaster) {
+                // Keep the selected sheet in its paint tier while its next
+                // page fills the part of the view just exposed.
+                next.charts.push_back({partialRaster, roleFor(*partialRaster, desired)});
+            }
             if (const auto limited = resourceLimits_.find(cell);
                 limited != resourceLimits_.end() && limited->second >= desired.generation) {
                 next.resourceLimited.push_back(cell);

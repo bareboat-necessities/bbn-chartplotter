@@ -211,9 +211,10 @@ std::optional<ChartCoverage> chartCoverage(std::span<const unsigned char> wkb, B
 }
 
 void appendUncovered(ReliefContourSegment segment, std::span<const ChartCoverage> masks,
-                     std::vector<ReliefContourSegment>& output) {
+                     std::vector<ReliefContourSegment>& output, std::stop_token stop) {
     const auto bounds = segmentBounds(segment);
     for (std::size_t i = 0; i < masks.size(); ++i) {
+        if (stop.stop_requested()) return;
         const auto& mask = masks[i];
         if (!bounds.intersects(mask.bounds)) continue;
         OGRLineString line;
@@ -227,9 +228,10 @@ void appendUncovered(ReliefContourSegment segment, std::span<const ChartCoverage
             if (type == wkbLineString) {
                 const auto& remaining = *part.toLineString();
                 for (int p = 1; p < remaining.getNumPoints(); ++p) {
+                    if (stop.stop_requested()) return;
                     const Point start{remaining.getX(p - 1) + mask.worldOffset, remaining.getY(p - 1)};
                     const Point end{remaining.getX(p) + mask.worldOffset, remaining.getY(p)};
-                    appendUncovered({start, end, segment.elevation}, masks.subspan(i + 1), output);
+                    appendUncovered({start, end, segment.elevation}, masks.subspan(i + 1), output, stop);
                 }
             } else if (type == wkbMultiLineString || type == wkbGeometryCollection) {
                 for (const auto* child : *part.toGeometryCollection()) visit(visit, *child);
@@ -780,6 +782,7 @@ public:
         const std::lock_guard lock(mutex_);
         if (cancelled_) return false;
         lastRequest_ = request;
+        const bool wasPreparing = mayPrepare();
         charts_ = charts;
         const bool shown = enabled && usesRelief(view);
         const bool shownChanged = shown != shown_;
@@ -787,6 +790,11 @@ public:
             const auto previous = reliefPriority();
             shown_ = shown;
             preparation_.requeue(previous, reliefPriority());
+        }
+        if (wasPreparing && !mayPrepare()) {
+            stitchStop_.request_stop();
+            for (const auto& tile : ordered_) tile->prepareStop.request_stop();
+            for (const auto& cell : enc_) cell->stop.request_stop();
         }
         auto visible = selection.visible;
         std::ranges::sort(visible);
@@ -828,8 +836,7 @@ public:
                 tile->datum = {};
                 ++evicted;
             }
-            if (mayDownload(*tile)) continue;
-            stopTransfers(*tile);
+            if (!mayTransfer(*tile)) stopDownloads(*tile);
         }
         if (evicted) resources_->recordEvictions(evicted);
         // Nearer the middle of the screen first, then finer charts.
@@ -922,9 +929,10 @@ public:
             recheckDatum(*tile);
         }
         retryBlockedResources(resources);
-        prioritizeCacheProbes();
+        prioritizeVisibleTransfers();
         // Their order only ranks preparation, so only a change of sources publishes.
         if (changed || partsChanged) publish();
+        scheduleStitch();
         schedulePreparation();
         changed_.notify_all();
         return changed;
@@ -1139,16 +1147,24 @@ private:
         if (tile.vdatum.phase == Phase::loading) tile.vdatum.stop.request_stop();
     }
 
-    void prioritizeCacheProbes() const {
-        // A retained tile's optional transfer must not hold the only source
-        // worker when the new view still needs its local files inspected.
+    void prioritizeVisibleTransfers() const {
+        // One worker handles each source. Local visible inputs come before
+        // downloads, and both come before any pending prefetch.
         const auto prioritize = [&](auto part, auto eligible) {
-            if (!std::ranges::any_of(ordered_, [&](const auto& tile) {
-                    return tile->visible && part(*tile).phase == Phase::unchecked && eligible(*tile);
-                })) return;
+            bool needsProbe = false, needsDownload = false;
+            for (const auto& tile : ordered_) {
+                if (!tile->visible || !mayTransfer(*tile) || !eligible(*tile)) continue;
+                const auto phase = part(*tile).phase;
+                needsProbe |= phase == Phase::unchecked;
+                needsDownload |= phase == Phase::missing;
+            }
+            if (!needsProbe && !needsDownload) return;
             for (const auto& tile : ordered_) {
                 auto& job = part(*tile);
-                if (job.phase == Phase::loading) job.stop.request_stop();
+                if ((job.phase == Phase::loading && (needsProbe || !tile->visible)) ||
+                    (job.phase == Phase::checking && !tile->visible)) {
+                    job.stop.request_stop();
+                }
             }
         };
         for (std::size_t index = 0; index < sources.size(); ++index) {
@@ -1402,14 +1418,14 @@ private:
     }
 
     void scheduleStitch() {
-        if (stitching_ || !pendingStitch_ || cancelled_) return;
+        if (stitching_ || !pendingStitch_ || !mayPrepare()) return;
         stitching_ = true;
         preparation_.post(reliefPriority(), [this] { prepareStitch(); });
     }
 
     void prepareStitch() {
         std::unique_lock lock(mutex_);
-        if (!cancelled_ && pendingStitch_) {
+        if (mayPrepare() && pendingStitch_) {
             const auto generation = stitchGeneration_;
             stitchStop_ = std::stop_source{};
             const auto stop = stitchStop_.get_token();
@@ -1481,10 +1497,16 @@ private:
         return summary;
     }
 
-    // Shown relief downloads its visible tiles at once; otherwise downloads yield to chart work.
-    bool mayDownload(const Tile& tile) const {
+    // Shown tiles can refine while charts load. Unseen relief I/O yields to chart I/O.
+    bool mayTransfer(const Tile& tile) const {
         if (tile.visible && shown_) return true;
         return transferMayRun(tile.visible ? Activity::visible : Activity::background, charts_);
+    }
+
+    // Hidden relief is speculative. Keep its progress, but release workers
+    // and stop I/O while any chart work in the new view is outstanding.
+    bool mayPrepare() const {
+        return !cancelled_ && (shown_ || charts_ != Activity::visible);
     }
 
     Priority reliefPriority() const { return shown_ ? Priority::shownRelief : Priority::visibleRelief; }
@@ -1511,11 +1533,11 @@ private:
         for (const bool visible : {true, false}) {
             std::shared_ptr<Tile> next;
             for (const auto& tile : ordered_) {
-                if (tile->visible != visible || !eligible(*tile)) continue;
+                if (tile->visible != visible || !mayTransfer(*tile) || !eligible(*tile)) continue;
                 const auto& part = partOf(*tile);
                 if (part.phase == Phase::unchecked) return tile;
                 if ((part.phase == Phase::missing || (retrying && part.phase == Phase::done && part.retry)) &&
-                    mayDownload(*tile) && (!next || part.asked < partOf(*next).asked)) {
+                    (!next || part.asked < partOf(*next).asked)) {
                     next = tile;
                 }
             }
@@ -1566,7 +1588,7 @@ private:
                     unverified = exact && source == Source::usgs && !fs::exists(datumSidecar(path));
                     if (!exact && onScreen) {
                         auto parent = requested;
-                        while (parent.zoom > 1 && path.empty()) {
+                        while (parent.zoom > 1 && path.empty() && !token.stop_requested()) {
                             parent = {parent.zoom - 1, parent.x / 2, parent.y / 2};
                             path = cachedRaw(cache_, source, parent);
                         }
@@ -1584,7 +1606,7 @@ private:
                     // A download failed moments ago: go ahead without the raster for now.
                     failed = available;
                 }
-                if (!path.empty()) {
+                if (!path.empty() && !token.stop_requested()) {
                     // Read the datum off the interaction and render threads, once per file.
                     datum = source == Source::etopo ? etopoDatum(path) : usgsDatum(path);
                     identity = fileIdentity(path);
@@ -1602,14 +1624,17 @@ private:
             lock.lock();
             if (shutdown.stop_requested()) return;
             if (!active(*tile)) continue;
+            if (token.stop_requested()) {
+                part.phase = checking ? Phase::unchecked : Phase::missing;
+                continue;
+            }
             if (!path.empty() && (part.path != path || part.datum != datum || part.identity != identity)) {
                 part.path = std::move(path);
                 part.datum = std::move(datum);
                 part.identity = std::move(identity);
                 tile->input.reset();
             }
-            const bool missing = available && !offline_ &&
-                                 ((checking && (!exact || unverified)) || token.stop_requested());
+            const bool missing = available && !offline_ && checking && (!exact || unverified);
             part.phase = missing ? Phase::missing : Phase::done;
             part.retry = failed && !missing;
             if (tile->visible && ready()) publish();
@@ -1744,6 +1769,10 @@ private:
             lock.lock();
             if (shutdown.stop_requested()) return;
             if (!active(*tile) || part.phase == Phase::unchecked) continue;
+            if (token.stop_requested()) {
+                part.phase = checking ? Phase::unchecked : Phase::missing;
+                continue;
+            }
             if (fetching) part.asked = Clock::now();
             if (checking || model || !available) {
                 part.model = merged.identity() == "none" ? nullptr
@@ -1751,7 +1780,7 @@ private:
                 part.physical = common.value_or(part.frame);
                 tile->input.reset();
             }
-            const bool missing = available && !offline_ && ((checking && !complete) || token.stop_requested());
+            const bool missing = available && !offline_ && checking && !complete;
             part.phase = missing ? Phase::missing : Phase::done;
             part.retry = failed && !missing;
             recheckDatum(*tile);
@@ -1792,7 +1821,7 @@ private:
     // A posted job picks its work only when it starts, so work nearer the
     // middle of the screen that becomes due meanwhile still goes first.
     void schedulePreparation() {
-        if (!cancelled_ && preparing_ < preparation_.size()) {
+        if (mayPrepare() && preparing_ < preparation_.size()) {
             const auto wanted = waiting_ + preparation_.size() - preparing_;
             for (const auto jobs = pendingWork(wanted); waiting_ < jobs; ++preparing_, ++waiting_) {
                 preparation_.post(reliefPriority(), [this] { prepareNext(); });
@@ -1806,8 +1835,8 @@ private:
     void prepareNext() {
         std::unique_lock lock(mutex_);
         --waiting_;
-        auto tile = cancelled_ ? nullptr : nextMesh();
-        auto cell = cancelled_ ? nullptr : nextEnc();
+        auto tile = mayPrepare() ? nextMesh() : nullptr;
+        auto cell = mayPrepare() ? nextEnc() : nullptr;
         if (tile && (!cell || tile->distance <= cell->distance)) {
             tile->prepareStop = std::stop_source{};
             preparingTiles_.insert(tile->id);
@@ -1866,7 +1895,7 @@ private:
                 }
             }
             cell->done = true;
-            prioritizeCacheProbes();
+            prioritizeVisibleTransfers();
             if (limited || !cell->data || ready()) publish();
         }
         preparingCells_.erase(cell->key);
@@ -1918,6 +1947,7 @@ private:
             relief_profile::count(relief_profile::Counter::controlsConsidered, data.controls.size());
             relief_profile::count(relief_profile::Counter::shorelineSegments, data.shorelines.size());
             for (auto point : data.controls) {
+                if (stop.stop_requested()) return {};
                 point.datum = point.datum < datums.size() ? static_cast<std::uint16_t>(firstDatum + point.datum)
                                                           : std::numeric_limits<std::uint16_t>::max();
                 point.position = rebase(point.position);
@@ -1928,10 +1958,11 @@ private:
                 }
             }
             for (auto segment : data.shorelines) {
+                if (stop.stop_requested()) return {};
                 const double dx = std::remainder(segment.end.x - segment.start.x, worldWidth);
                 segment.start = rebase(segment.start);
                 segment.end.x = segment.start.x + dx;
-                if (limit.intersects(segmentBounds(segment))) appendUncovered(segment, finer, shorelines);
+                if (limit.intersects(segmentBounds(segment))) appendUncovered(segment, finer, shorelines, stop);
             }
             if (resolution != input.enc.back().resolution) {
                 auto mask = chartCoverage(data.coverageWkb, limit);

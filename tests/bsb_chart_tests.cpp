@@ -468,6 +468,30 @@ void testRasterGeneration() {
     require(zoomedOut && sameTiles(page, *zoomedOut->rasterPage),
         "Returning to the first zoom level rebuilt its tiles");
 
+    // Both pans have the same viewport and zoom. At the ideal level, the
+    // second pan exposes a third column and exceeds the four-tile budget.
+    constexpr double panScale = 100;
+    const auto probe = projected(179.65, 0.4, 179.66, 0.41);
+    const auto sample = loadPublishedRaster(*active, cache, {ChartPageRequest{probe, probe, panScale}},
+                                            false, 3, &resources, {}, &tileCache);
+    require(sample && !sample->rasterPage->tiles.empty(), "Cannot find the raster grid at the test zoom");
+    const double span = sample->rasterPage->tiles.front()->bounds.east - sample->rasterPage->tiles.front()->bounds.west;
+    const auto edge = [&](double coordinate) {
+        return std::round((coordinate + 0.5 * worldWidth) / span) * span - 0.5 * worldWidth;
+    };
+    const auto panCentre = Point{edge(probe.west), edge(probe.south)};
+    const auto renderPan = [&](double x) {
+        const Bounds window{x - 0.75 * span, panCentre.y - 0.25 * span,
+                            x + 0.75 * span, panCentre.y + 0.25 * span};
+        const ChartMeshRequest pan{ChartPageRequest{window, window, panScale}, 4 * (258 * 258 * 4 + 1024)};
+        return loadPublishedRaster(*active, cache, pan, false, 3, &resources, {}, &tileCache);
+    };
+    const auto left = renderPan(panCentre.x);
+    const auto right = renderPan(panCentre.x + 0.5 * span);
+    require(left && right && !left->rasterPage->tiles.empty() && !right->rasterPage->tiles.empty() &&
+        left->rasterPage->metresPerPixel == right->rasterPage->metresPerPixel,
+        "Panning at a fixed zoom changed the raster sampling level at a tile boundary");
+
     require(!fs::exists(published->generation->bundle() / "raster-window.cache"),
         "Tiled rendering rewrote the legacy viewport-specific cache");
     ChartMeshRequest metadataOnly;

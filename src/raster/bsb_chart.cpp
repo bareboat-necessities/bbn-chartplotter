@@ -379,6 +379,7 @@ std::unique_ptr<BsbChart> BsbChart::openPanel(const std::filesystem::path& path,
         impl->dataset.reset(static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_RASTER,
                                                               drivers.data(), nullptr, nullptr)));
     }
+    if (stop.stop_requested()) return {};
     impl->memory.shrink(impl->residentBytes);
     if (!impl->dataset) throw std::runtime_error("The BSB driver cannot open the KAP panel");
     auto& source = *impl->dataset;
@@ -623,14 +624,16 @@ std::optional<BsbWindow> BsbReaderCache::readWindow(const std::filesystem::path&
         if (!impl_->releaseIdle() && !dropBuffer) throw;
         window = read(BsbChart::VsiBuffer::disabled);
     }
-    if (stop.stop_requested()) return {};
-    if (window) {
+    // Cancellation stops between scanlines. The immutable reader can still
+    // serve the next viewport without reopening and reindexing the panel.
+    if (reader) {
         try {
             impl_->retain(immutableGenerationPanel, std::move(reader), epoch);
         } catch (const std::bad_alloc&) {
             // A valid window does not depend on keeping its reader idle.
         }
     }
+    if (stop.stop_requested()) return {};
     return window;
 }
 

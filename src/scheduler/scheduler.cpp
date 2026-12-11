@@ -15,16 +15,14 @@
 namespace chart {
 
 bool restartChartBatch(std::span<const std::string> pending, std::span<const std::string> visible,
-                       std::size_t activeSlots, const std::function<bool(const std::string&)>& resident) {
+                       const std::function<bool(const std::string&)>& resident,
+                       const std::function<bool(const std::string&)>& cancelled) {
     const auto next = std::ranges::find_if_not(visible, resident);
     if (next == visible.end()) return false;
-    auto slots = std::max<std::size_t>(1, activeSlots);
-    for (const auto& cell : pending) {
-        if (resident(cell) || std::ranges::find(visible, cell) == visible.end()) continue;
-        if (cell == *next) return false;
-        if (--slots == 0) break;
-    }
-    return true;
+    const auto first = std::ranges::find_if(pending, [&](const std::string& cell) {
+        return std::ranges::find(visible, cell) != visible.end() && !resident(cell) && !cancelled(cell);
+    });
+    return first == pending.end() || *first != *next;
 }
 
 Scheduler::Scheduler(unsigned workers, std::function<bool()> pressured)

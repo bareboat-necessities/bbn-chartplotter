@@ -160,17 +160,25 @@ void testSharedMemoryAndAdaptiveConcurrency() {
 
 void testViewportReprioritization() {
     const std::vector<std::string> pending{"A", "B", "C", "D"};
+    const std::vector<std::string> stillNeeded{"A", "B", "D"};
     const std::vector<std::string> zoomed{"C", "A", "B"};
+    const std::vector<std::string> withoutOldCenter{"C", "A", "D"};
     const std::vector<std::string> panned{"new", "B", "C"};
     const std::vector<std::string> residentView{"A"};
     const auto resident = [](const std::string& cell) { return cell == "A"; };
-    expect(!chart::restartChartBatch(pending, zoomed, 2, resident),
-           "Keep a useful active slot after zooming");
-    expect(chart::restartChartBatch(pending, zoomed, 1, resident),
-           "A low-concurrency worker must reprioritize the new center");
-    expect(chart::restartChartBatch(pending, panned, 3, resident),
+    const auto neverCancelled = [](const std::string&) { return false; };
+    const auto cancelled = [](const std::string& cell) { return cell == "C"; };
+    expect(!chart::restartChartBatch(pending, stillNeeded, resident, neverCancelled),
+           "Keep the batch when its first needed chart still leads");
+    expect(chart::restartChartBatch(pending, zoomed, resident, neverCancelled),
+           "Restart in screen order when a different chart takes priority");
+    expect(!chart::restartChartBatch(pending, withoutOldCenter, resident, neverCancelled),
+           "An offscreen chart can be cancelled while the new center stays in the batch");
+    expect(chart::restartChartBatch(pending, withoutOldCenter, resident, cancelled),
+           "A chart cancelled in an earlier view must be requested again");
+    expect(chart::restartChartBatch(pending, panned, resident, neverCancelled),
            "A newly visible center must preempt preparation for the old view");
-    expect(!chart::restartChartBatch(pending, residentView, 1, resident),
+    expect(!chart::restartChartBatch(pending, residentView, resident, neverCancelled),
            "A fully resident view needs no replacement batch");
 }
 

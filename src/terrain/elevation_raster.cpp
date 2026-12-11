@@ -117,7 +117,7 @@ std::unique_ptr<VRTDataset> sourceWithMask(GDALRasterBand& elevation, std::array
 }
 
 void mergeRaster(const ElevationRaster& source, GDALDataset& target, const std::string& targetWkt,
-                 std::vector<float>& scratch, std::vector<float>& elevations) {
+                 std::vector<float>& scratch, std::vector<float>& elevations, std::stop_token stop) {
     if (!std::isfinite(source.offsetMeters)) {
         throw std::invalid_argument("Elevation raster offset must be finite");
     }
@@ -169,19 +169,27 @@ void mergeRaster(const ElevationRaster& source, GDALDataset& target, const std::
     options->papszWarpOptions = CSLSetNameValue(options->papszWarpOptions, "INIT_DEST", "NO_DATA");
     options->pfnTransformer = GDALGenImgProjTransform;
     options->pTransformerArg = reproject.get();
+    options->pfnProgress = [](double, const char*, void* data) {
+        return static_cast<int>(!static_cast<const std::stop_token*>(data)->stop_requested());
+    };
+    options->pProgressArg = &stop;
 
     const auto width = target.GetRasterXSize();
     const auto height = target.GetRasterYSize();
     auto* targetBand = target.GetRasterBand(1);
     GDALWarpOperation operation;
-    if (targetBand->Fill(missing) != CE_None || operation.Initialize(options.get()) != CE_None ||
-        operation.ChunkAndWarpImage(0, 0, width, height) != CE_None ||
-        targetBand->RasterIO(GF_Read, 0, 0, width, height, scratch.data(),
-                             width, height, GDT_Float32, 0, 0, nullptr) != CE_None) {
+    if (stop.stop_requested()) return;
+    const bool warped = targetBand->Fill(missing) == CE_None &&
+                        operation.Initialize(options.get()) == CE_None &&
+                        operation.ChunkAndWarpImage(0, 0, width, height) == CE_None;
+    if (stop.stop_requested()) return;
+    if (!warped || targetBand->RasterIO(GF_Read, 0, 0, width, height, scratch.data(),
+                                       width, height, GDT_Float32, 0, 0, nullptr) != CE_None) {
         throw std::runtime_error("Cannot sample elevation raster " + source.path.string());
     }
 
     for (std::size_t i = 0; i < elevations.size(); ++i) {
+        if (i % 256 == 0 && stop.stop_requested()) return;
         if (!std::isfinite(elevations[i]) && std::isfinite(scratch[i])) {
             const double heightMeters = (scratch[i] * scale + offset) * units + source.offsetMeters;
             if (std::isfinite(heightMeters) && std::abs(heightMeters) <= std::numeric_limits<float>::max()) {
@@ -212,11 +220,13 @@ std::vector<std::filesystem::path> elevationRasterDependencies(const std::filesy
 
 std::vector<float> sampleElevationRasters(std::span<const ElevationRaster> sources,
                                           const OGRSpatialReference& sceneSrs,
-                                          double x0, double z0, double step, int width, int height) {
+                                          double x0, double z0, double step, int width, int height,
+                                          std::stop_token stop) {
     if (width < 1 || height < 1 || !std::isfinite(step) || step <= 0.0 ||
         !std::isfinite(x0) || !std::isfinite(z0)) {
         throw std::invalid_argument("Invalid elevation raster target grid");
     }
+    if (stop.stop_requested()) return {};
     const auto count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
     std::vector<float> elevations(count, missing);
     if (sources.empty()) {
@@ -237,7 +247,8 @@ std::vector<float> sampleElevationRasters(std::span<const ElevationRaster> sourc
 
     std::vector<float> scratch(count);
     for (const auto& source : sources) {
-        mergeRaster(source, *target, targetWkt, scratch, elevations);
+        mergeRaster(source, *target, targetWkt, scratch, elevations, stop);
+        if (stop.stop_requested()) return {};
     }
     return elevations;
 }

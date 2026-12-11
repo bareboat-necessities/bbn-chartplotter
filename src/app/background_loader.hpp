@@ -54,7 +54,7 @@ struct LoadUpdate {
 class BackgroundLoader {
 public:
     BackgroundLoader(WorkerPool& preparation, ChartSources sources, bool followViewport, bool pinStartupCells,
-                     unsigned cacheMiB = 0);
+                     unsigned cacheMiB = 0, bool warmCachedMeshes = true);
     ~BackgroundLoader() = default;
     void cancel() { worker_.request_stop(); }
 
@@ -63,7 +63,7 @@ public:
     void protectDisplayedCharts(std::span<const ActiveChart> charts);
     std::optional<LoadUpdate> take();
     // Visible while a view is settling or its charts load, background while
-    // nearby charts are warmed.
+    // cached or nearby charts are warmed.
     [[nodiscard]] Activity activity() const;
 private:
     struct ViewRequest {
@@ -85,12 +85,14 @@ private:
     // its charts and cancel the cells it no longer shows, or all prefetch work.
     void watch(std::stop_token done, const ChartSources& sources, CellCancellation& cells,
                const std::vector<std::string>& unavailable, std::span<const ChartInventoryCell> local,
-               bool includeNoaa, std::span<const std::string> pending, std::size_t activeSlots,
+               bool includeNoaa, std::span<const std::string> pending,
+               const std::function<bool(const std::string&, const NoaaViewport&)>& pinnedOnScreen,
                const std::function<bool(const std::string&, const NoaaViewport&)>& resident);
 
     const std::uint32_t wakeEvent_;
     const bool followViewport_;
     const bool pinStartupCells_;
+    const bool warmCachedMeshes_;
     const std::size_t cacheBytes_;
     const std::shared_ptr<ResourceManager> resources_;
     // Explicitly requested cells: always desired and resident. Set before any watch starts.
@@ -103,9 +105,10 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable_any changed_;
     std::optional<ViewRequest> viewport_;
+    std::optional<NoaaViewport> loadingViewport_;
     SafetyConfiguration safety_;
     bool viewportPending_{};
-    bool selectingViewport_{};
+    bool selectingViewport_{true};
     Activity activity_{Activity::visible};
     std::stop_source viewportStop_;
     std::uint64_t generation_{};

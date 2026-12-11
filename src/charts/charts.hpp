@@ -10,16 +10,18 @@
 #include "noaa/noaa_catalog.hpp"
 #include "noaa/freshness.hpp"
 
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <stop_token>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 
 namespace chart {
 
@@ -45,6 +47,7 @@ struct ChartSources {
     std::vector<const ChartInventoryCell*> localCells; // Immutable viewport-selected sources.
     bool refresh{};
     bool offline{};
+    bool refreshCachedCells{true};
     RefreshPolicy cellRefresh;
     RefreshPolicy catalogueRefresh;
     std::function<void(std::string, RefreshStatus)> refreshStatus;
@@ -87,23 +90,41 @@ std::string encSourcesFingerprint(const std::vector<std::filesystem::path>& path
                                   std::stop_token stop, std::string_view context = {},
                                   const std::filesystem::path& cacheDirectory = {});
 
-// Lets a viewport change cancel the NOAA cells of a batch that it no longer
+// Lets a viewport change cancel the cells of a batch that it no longer
 // shows while the rest of the batch keeps preparing. A cancelled cell stays
 // cancelled for the batch; a later batch prepares it again if needed. Thread safe.
 class CellCancellation {
 public:
-    explicit CellCancellation(const std::vector<std::string>& cells);
+    explicit CellCancellation(const std::vector<std::string>& cells,
+                              std::shared_ptr<const ProviderCatalogue> catalogue = {});
 
     // Cancel every cell of the batch not in keep, including cells that have not started.
     void keepOnly(const std::vector<std::string>& keep);
     [[nodiscard]] bool cancelled(const std::string& cell) const;
     // A token that stops when the cell is cancelled.
     [[nodiscard]] std::stop_token token(const std::string& cell) const;
+    // A shared package transfer can serve another visible cell after a pan.
+    [[nodiscard]] std::stop_token transferToken(const std::string& cell) const;
+    [[nodiscard]] bool packageTransferring(const std::string& cell) const;
+    void setPackageTransferring(const std::string& cell, bool active);
+    [[nodiscard]] std::size_t rank(const std::string& cell) const;
 
 private:
+    struct Cell {
+        std::size_t rank;
+        std::stop_source stop;
+    };
+    struct Transfer {
+        std::stop_source stop;
+        bool active{};
+    };
+    using Package = std::pair<ChartProvider, std::string_view>;
+    [[nodiscard]] std::optional<Package> package(const std::string& cell) const;
+
+    const std::shared_ptr<const ProviderCatalogue> catalogue_;
     mutable std::mutex mutex_;
-    std::unordered_map<std::string, std::stop_source> cells_;
-    std::unordered_set<std::string> cancelled_;
+    std::unordered_map<std::string, Cell> cells_;
+    std::map<Package, Transfer> packages_;
 };
 
 // Keep the compiler and atlas for successive loads with the same cache and portrayal settings.
@@ -130,6 +151,13 @@ public:
                        const std::function<void(Chart)>& onChart, std::stop_token stop);
     void warmRemote(const ChartSources& sources, const std::vector<std::string>& cells,
                   const std::function<void(const std::string&)>& onWarmed, std::stop_token stop);
+    // Prepare full ENC meshes from installed generations or existing packages.
+    // No ENC transfers or viewport pages are created. Results are delivered on
+    // the calling thread, with an empty exception pointer for a reusable mesh.
+    void warmCached(const ChartSources& sources, std::span<const ChartInventoryCell* const> local,
+                    std::span<const std::string> remote,
+                    const std::function<void(const std::string&, std::exception_ptr)>& onFinished,
+                    std::stop_token stop);
     // Validate a prepared chart against the installation head on the loading thread.
     [[nodiscard]] bool isCurrentGeneration(const Chart& chart) const;
 

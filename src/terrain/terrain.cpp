@@ -1543,7 +1543,8 @@ Mesh build(const std::filesystem::path& cell, double gridMeters, double elevatio
             throw std::runtime_error("Cannot determine the projection for land elevation rasters");
         }
         rasterElevations = sampleElevationRasters(rasters, *sceneSrs, grid.x0, grid.z0,
-                                                   grid.step, grid.width, grid.height);
+                                                   grid.step, grid.width, grid.height, stop);
+        checkStop(stop);
         if (rasterElevations.size() != grid.size()) {
             throw std::runtime_error("Land elevation raster did not produce the expected terrain grid");
         }
