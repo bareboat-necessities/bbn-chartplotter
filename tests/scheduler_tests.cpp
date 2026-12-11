@@ -200,6 +200,50 @@ void testSharedMemoryAndAdaptiveConcurrency() {
     expect(pool.snapshot().concurrency == pool.size(), "Concurrency should recover after release");
 }
 
+bool awaitState(const auto& ready) {
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (!ready()) {
+        if (std::chrono::steady_clock::now() >= deadline) return false;
+        std::this_thread::yield();
+    }
+    return true;
+}
+
+void testCapacityWake(bool cancelReservation) {
+    using chart::ResourceKind;
+    auto memory = std::make_shared<chart::ResourceManager>(chart::ResourceBudgets{100, 20, 100, 200});
+    auto texture = memory->tryReserve(ResourceKind::gpuTexture, cancelReservation ? 70 : 80);
+    expect(texture.has_value(), "The initial GPU charge should fit");
+    std::jthread waiter;
+    if (cancelReservation) {
+        waiter = std::jthread([&](std::stop_token stop) {
+            static_cast<void>(memory->reserve(ResourceKind::gpuTexture, 40, stop));
+        });
+        expect(awaitState([&] { return memory->snapshot().pending != 0; }),
+               "The blocked reservation should raise pressure below the byte limit");
+    }
+
+    WorkerPool pool(2, memory, WorkerPool::CountPolicy::headless);
+    std::promise<void> release;
+    const auto started = std::make_shared<std::promise<void>>();
+    const auto gate = release.get_future().share();
+    auto active = pool.submit(Priority::visibleChart, [gate, started] {
+        started->set_value();
+        gate.wait();
+    });
+    expect(started->get_future().wait_for(2s) == std::future_status::ready, "The first worker should run under pressure");
+    auto next = pool.submit(Priority::visibleChart, [] {});
+    const bool blocked = awaitState([&] { return pool.snapshot().waitingForCapacity == 1; });
+    if (cancelReservation) waiter.request_stop();
+    else texture->shrink(79);
+    const bool resumed = next.wait_for(2s) == std::future_status::ready;
+    release.set_value();
+    active.get();
+    next.get();
+    expect(blocked, "The second worker should initially wait for capacity");
+    expect(resumed, "Relieving pressure must wake a queued worker before the running job finishes");
+}
+
 void testViewportReprioritization() {
     const std::vector<std::string> pending{"A", "B", "C", "D"};
     const std::vector<std::string> stillNeeded{"A", "B", "D"};
@@ -237,6 +281,8 @@ int main() {
         testOptionalWorkAtQueueLimit();
         testResourceReservations();
         testSharedMemoryAndAdaptiveConcurrency();
+        testCapacityWake(false);
+        testCapacityWake(true);
         testViewportReprioritization();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
