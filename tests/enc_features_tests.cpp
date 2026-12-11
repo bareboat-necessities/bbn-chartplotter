@@ -50,6 +50,7 @@
 #include <gdal_priv.h>
 #include <ogrsf_frmts.h>
 #include <SDL.h>
+#include <sqlite3.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 
@@ -1231,6 +1232,52 @@ void testAreaGeometryLockRejectsFifo() {
     require(failure == std::errc::invalid_argument, "An ENC area geometry cache lock must be a regular file");
 }
 
+void testNonblockingCacheLockReportsContention() {
+    const ScratchDirectory workspace("nonblocking-cache-lock");
+    const auto path = workspace.path / "areas.sqlite.lock";
+    std::optional<chart::CacheLock> holder(std::in_place, path, std::stop_token{});
+    std::promise<void> dispatch;
+    auto started = dispatch.get_future();
+    auto attempt = std::async(std::launch::async, [&] {
+        dispatch.set_value();
+        try {
+            const chart::CacheLock lock(path, {}, LOCK_EX | LOCK_NB);
+        } catch (const std::system_error& failure) {
+            return failure.code();
+        }
+        return std::error_code{};
+    });
+    started.wait();
+    // Release the holder even when the candidate has regressed to blocking.
+    const bool reported = attempt.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    holder.reset();
+    const auto failure = attempt.get();
+    require(reported && failure == std::errc::operation_would_block,
+            "An explicitly nonblocking cache lock must report contention while another holder owns it");
+    const chart::CacheLock acquired(path, {}, LOCK_EX | LOCK_NB);
+}
+
+void testAreaGeometryCacheRejectsIncompatibleSchema() {
+    const ScratchDirectory workspace("area-geometry-schema");
+    const auto path = workspace.path / "areas.sqlite";
+    {
+        sqlite3* handle{};
+        const auto status = sqlite3_open(path.c_str(), &handle);
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(handle, sqlite3_close);
+        require(status == SQLITE_OK &&
+                sqlite3_exec(db.get(), "CREATE TABLE areas (digest BLOB, old_format INTEGER);",
+                             nullptr, nullptr, nullptr) == SQLITE_OK,
+                "Cannot create an incompatible geometry cache fixture");
+    }
+    bool incompatible = false;
+    try {
+        const chart::AreaGeometryCache cache(path, {});
+    } catch (const chart::AreaGeometryCache::Error& error) {
+        incompatible = error.corrupt;
+    }
+    require(incompatible, "An obsolete geometry schema must be recognized as a disposable cache");
+}
+
 void testLargePolygonHoles() {
     const ScratchDirectory workspace("large-polygon-holes");
     constexpr chart::EncOrigin origin{12, 54};
@@ -1346,8 +1393,11 @@ void testLargePolygonHoles() {
     // of the previous portrayal or picking attributes.
     land.sourceType = "DEPARE";
     land.type = "DepthArea";
-    land.sourceAttributes.push_back({"DRVAL1", 12.0});
-    land.sourceAttributes.push_back({"DRVAL2", 20.0});
+    constexpr int replayScaleLimit = 24'000;
+    land.sourceAttributes = {
+        {"PRIM", std::int64_t{3}}, {"GRUP", std::int64_t{2}}, {"SCAMIN", std::int64_t{replayScaleLimit}},
+        {"DRVAL1", 12.0}, {"DRVAL2", 20.0}
+    };
     chart::ChartFeature information;
     information.kind = chart::RecordKind::information;
     dataset.features.insert(dataset.features.begin(), std::move(information));
@@ -1358,7 +1408,7 @@ void testLargePolygonHoles() {
     std::size_t cursor{};
     consumer.triangles = [&](std::span<const chart::ChartVertex> vertices) {
         for (const auto& vertex : vertices) {
-            require(vertex.source_record == 3 && vertex.max_scale == scaleLimit &&
+            require(vertex.source_record == 3 && vertex.max_scale == replayScaleLimit &&
                     vertex.color == chart::rgba(201, 237, 255),
                     "Replayed geometry used stale picking, scale or depth-area color");
             require(cursor < originalTriangles.size() &&
@@ -1827,6 +1877,8 @@ int main(int argc, char** argv) {
         testInlandLineScale();
         testGeometryScale();
         testAreaGeometryLockRejectsFifo();
+        testAreaGeometryCacheRejectsIncompatibleSchema();
+        testNonblockingCacheLockReportsContention();
         testLargePolygonHoles();
         testColdPreparation(6);
         auto* driver = GetGDALDriverManager()->GetDriverByName("Memory");

@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstring>
 #include <optional>
+#include <string_view>
 
 namespace chart {
 namespace {
@@ -27,6 +28,27 @@ using Positions = std::array<AreaGeometryCache::Position, AreaGeometryCache::chu
 constexpr std::size_t maxFrameBytes = ZSTD_COMPRESSBOUND(sizeof(Positions));
 constexpr std::size_t pageBytes = 4 * 1024;
 using Database = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
+
+struct Column {
+    std::string_view name;
+    std::string_view type;
+    int key{};
+};
+
+constexpr std::array areaColumns{Column{"digest", "BLOB", 1}, Column{"lon", "REAL", 2},
+    Column{"lat", "REAL", 3}, Column{"component", "INTEGER", 4}, Column{"count", "INTEGER"}};
+constexpr std::array chunkColumns{Column{"digest", "BLOB", 1}, Column{"lon", "REAL", 2},
+    Column{"lat", "REAL", 3}, Column{"component", "INTEGER", 4}, Column{"sequence", "INTEGER", 5},
+    Column{"size", "INTEGER"}, Column{"checksum", "INTEGER"}, Column{"positions", "BLOB"}};
+
+bool matchesSchema(sqlite3* db, const char* pragma, std::span<const Column> expected) {
+    Statement columns(db, pragma);
+    for (const auto& column : expected) {
+        if (!columns.next() || columns.text(1) != column.name || columns.text(2) != column.type ||
+            columns.integer(5) != column.key) return false;
+    }
+    return !columns.next();
+}
 
 std::int64_t checksum(const AreaGeometryCache::Digest& digest, EncOrigin origin, std::size_t component,
                       std::int64_t chunk, std::int64_t size, std::span<const std::uint8_t> bytes) {
@@ -87,6 +109,14 @@ struct AreaGeometryCache::State {
                 "digest BLOB,lon REAL,lat REAL,component INTEGER,sequence INTEGER,size INTEGER,checksum INTEGER,positions BLOB,"
                 "PRIMARY KEY(digest,lon,lat,component,sequence)) WITHOUT ROWID; "
                 "BEGIN;");
+        });
+        if (!run([&] {
+                return matchesSchema(db.get(), "PRAGMA table_info(areas)", areaColumns) &&
+                       matchesSchema(db.get(), "PRAGMA table_info(chunks)", chunkColumns);
+            })) {
+            throw Error("ENC area geometry: incompatible sidecar schema", true);
+        }
+        run([&] {
             area.emplace(db.get(), "SELECT count FROM areas WHERE digest=? AND lon=? AND lat=? AND component=?");
             chunks.emplace(db.get(), "SELECT sequence,size,checksum,positions FROM chunks "
                                      "WHERE digest=? AND lon=? AND lat=? AND component=? ORDER BY sequence");
@@ -95,9 +125,9 @@ struct AreaGeometryCache::State {
         });
     }
 
-    void run(const auto& operation) {
+    auto run(const auto& operation) -> decltype(operation()) {
         try {
-            operation();
+            return operation();
         } catch (const std::runtime_error& failure) {
             error(db.get(), failure.what());
         }
@@ -183,7 +213,13 @@ void AreaGeometryCache::append(const Digest& digest, EncOrigin origin, std::size
     for (std::size_t i = 0; i < vertices.size(); ++i) positions[i] = {vertices[i].x, vertices[i].y};
     const auto bytes = std::span(reinterpret_cast<const std::uint8_t*>(positions.data()),
                                  vertices.size() * sizeof(Position));
-    const auto frame = zstdCompress(bytes, 1);
+    const auto frame = [&] {
+        try {
+            return zstdCompress(bytes, 1);
+        } catch (const std::runtime_error& failure) {
+            throw Error(std::string("ENC area geometry: ") + failure.what(), false);
+        }
+    }();
     // Account for new pages and the rollback journal while the transaction is live.
     const auto pages = 2 + (frame.size() + pageBytes - 1) / pageBytes;
     if (!state_->disk.tryGrow(2 * pages * pageBytes)) {

@@ -1039,36 +1039,41 @@ public:
             return result;
         };
         if (!catalogue) return compile(workspace, nullptr);
-        std::optional<CacheLock> geometryLock;
-        try {
-            fs::create_directories(areaPath.parent_path());
-            geometryLock.emplace(areaPath.string() + ".lock", stop);
-        } catch (const std::system_error& failure) {
+        const auto reportGeometryFailure = [&](const std::exception& failure) {
             checkStop(stop);
             std::osyncstream(std::cerr) << path.filename().string() << ": " << failure.what()
                                       << "; preparing without reusable area geometry\n";
+        };
+        std::optional<CacheLock> geometryLock;
+        try {
+            fs::create_directories(areaPath.parent_path());
+            geometryLock.emplace(areaPath.string() + ".lock", stop, LOCK_EX | LOCK_NB);
+        } catch (const std::system_error& failure) {
+            reportGeometryFailure(failure);
             return compile(workspace, nullptr);
         }
         try {
+            const TemporaryDirectory attempt(workspace);
             AreaGeometryCache geometry(areaPath, stop, resources_.get());
-            auto result = compile(workspace, &geometry);
+            auto result = compile(attempt.path(), &geometry);
             if (geometry.hits() || geometry.writes()) {
                 std::osyncstream(std::clog) << result.name << ": area triangulations reused " << geometry.hits()
                     << ", generated " << geometry.writes() << '\n';
             }
             return result;
         } catch (const AreaGeometryCache::Error& failure) {
-            checkStop(stop);
-            std::osyncstream(std::cerr) << path.filename().string() << ": " << failure.what()
-                                      << "; preparing without reusable area geometry\n";
+            reportGeometryFailure(failure);
             if (failure.corrupt) {
                 std::error_code ignored;
                 fs::remove(areaPath, ignored);
             }
+        } catch (const ResourcePressure& failure) {
+            reportGeometryFailure(failure);
+        } catch (const std::system_error& failure) {
+            reportGeometryFailure(failure);
         }
         geometryLock.reset();
-        const TemporaryDirectory retry(workspace);
-        return compile(retry.path(), nullptr);
+        return compile(workspace, nullptr);
     }
 
 #ifdef BBN_HAS_FEATURE_DATABASE

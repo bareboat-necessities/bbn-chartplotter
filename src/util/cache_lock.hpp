@@ -45,7 +45,7 @@ public:
                 while (::flock(descriptor_, mode) != 0) {
                     const int error = errno;
                     if (stop.stop_requested()) throw std::runtime_error("Chart cache lock canceled");
-                    if (error == EWOULDBLOCK) {
+                    if (error == EWOULDBLOCK && (operation & LOCK_NB) == 0) {
                         std::this_thread::sleep_for(delay);
                         delay = std::min<std::chrono::microseconds>(delay * 2, std::chrono::milliseconds(20));
                     } else if (error != EINTR) {
