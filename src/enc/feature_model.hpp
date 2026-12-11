@@ -92,10 +92,26 @@ struct ChartDataset {
 
 using ChartRecordConsumer = std::function<void(const ChartFeature&)>;
 using ChartRecordReplay = std::function<void(const ChartRecordConsumer&)>;
+using IndexedChartRecordConsumer = std::function<void(const ChartFeature&, std::size_t)>;
+using ChartRecordKindReplay = std::function<void(RecordKind, const IndexedChartRecordConsumer&)>;
 
 struct ChartRecordSource {
     DatasetMetadata metadata;
     ChartRecordReplay replay;
+    ChartRecordKindReplay filteredReplay{};
+
+    // A filtered replay reports each record's original 1-based ordinal.
+    void replayKind(RecordKind kind, const IndexedChartRecordConsumer& consume) const {
+        if (filteredReplay) {
+            filteredReplay(kind, consume);
+            return;
+        }
+        std::size_t ordinal{};
+        replay([&](const ChartFeature& record) {
+            ++ordinal;
+            if (record.kind == kind) consume(record, ordinal);
+        });
+    }
 };
 
 // Borrows the dataset's records until the last replay has completed.

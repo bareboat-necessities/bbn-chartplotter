@@ -49,6 +49,8 @@ public:
             std::visit([&](const auto& value) { attribute(value); }, item.value);
         });
     }
+    [[nodiscard]] const Bytes& data() const { return output_; }
+    void clear() { output_.clear(); }
     Bytes take() && { return std::move(output_); }
 
 private:

@@ -5,13 +5,20 @@
 #include "enc/tile_spool.hpp"
 #include "util/cache_file.hpp"
 
+#include <fcntl.h>
 #include <sqlite3.h>
+#include <sys/uio.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <array>
+#include <cerrno>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <system_error>
 #include <tuple>
 #include <type_traits>
 
@@ -68,13 +75,98 @@ void copyBytes(sqlite3_stmt* statement, int column, std::span<T> values) {
 }
 
 template <typename T>
-std::vector<T> loadVector(sqlite3_stmt* statement, int column) {
-    const auto bytes = static_cast<std::size_t>(sqlite3_column_bytes(statement, column));
-    if (bytes % sizeof(T) != 0) throw std::runtime_error("Invalid staged ENC tile");
-    std::vector<T> values(bytes / sizeof(T));
-    copyBytes(statement, column, std::span(values));
-    return values;
+iovec payloadBytes(std::span<T> values) {
+    static_assert(std::is_trivially_copyable_v<T>);
+    // writev uses the same iovec type as preadv but only reads these buffers.
+    return {const_cast<std::remove_const_t<T>*>(values.data()), values.size_bytes()};
 }
+
+template <typename T>
+iovec resizePayload(std::vector<T>& values, sqlite3_int64 count, std::size_t& remaining) {
+    if (count < 0 || static_cast<std::uint64_t>(count) > remaining / sizeof(T)) {
+        throw std::runtime_error("Invalid staged ENC tile payload size");
+    }
+    values.resize(static_cast<std::size_t>(count));
+    const auto bytes = payloadBytes(std::span(values));
+    remaining -= bytes.iov_len;
+    return bytes;
+}
+
+template <typename Transfer>
+void transferPayload(std::span<iovec> buffers, const Transfer& transfer) {
+    while (!buffers.empty()) {
+        const auto count = transfer(buffers.data(), static_cast<int>(buffers.size()));
+        if (count < 0 && errno == EINTR) continue;
+        if (count < 0) throw std::system_error(errno, std::generic_category(), "Transfer staged ENC tile payload");
+        if (count == 0) throw std::runtime_error("Incomplete staged ENC tile payload");
+        auto remaining = static_cast<std::size_t>(count);
+        while (!buffers.empty() && remaining >= buffers.front().iov_len) {
+            remaining -= buffers.front().iov_len;
+            buffers = buffers.subspan(1);
+        }
+        if (!buffers.empty()) {
+            auto& next = buffers.front();
+            next.iov_base = static_cast<char*>(next.iov_base) + remaining;
+            next.iov_len -= remaining;
+        }
+    }
+}
+
+// Keep large geometry out of SQLite overflow pages. The index stores offsets
+// into this private append-only file and reads each chunk in its paint order.
+class TilePayload {
+public:
+    explicit TilePayload(const std::filesystem::path& path)
+        : staging_(path), file_(::open(staging_.path().c_str(), O_RDWR | O_CLOEXEC)) {
+        if (file_ < 0) throw std::system_error(errno, std::generic_category(), "Open staged ENC tile payload");
+    }
+    ~TilePayload() { ::close(file_); }
+    TilePayload(const TilePayload&) = delete;
+    TilePayload& operator=(const TilePayload&) = delete;
+
+    off_t append(const Tile& tile) {
+        std::array buffers{payloadBytes(std::span(tile.vertices)), payloadBytes(std::span(tile.reliefRanges)),
+                           payloadBytes(std::span(tile.layoutRanges)), payloadBytes(std::span(tile.featureRanges))};
+        std::size_t bytes{};
+        const auto available = static_cast<std::uint64_t>(std::numeric_limits<off_t>::max() - size_);
+        for (const auto& buffer : buffers) {
+            if (buffer.iov_len > available - bytes || buffer.iov_len > std::numeric_limits<std::size_t>::max() - bytes) {
+                throw std::runtime_error("Staged ENC tile payload exceeds the file size limit");
+            }
+            bytes += buffer.iov_len;
+        }
+        transferPayload(buffers, [&](const iovec* parts, int count) { return ::writev(file_, parts, count); });
+        const auto offset = size_;
+        size_ += static_cast<off_t>(bytes);
+        largestChunk_ = std::max(largestChunk_, bytes);
+        return offset;
+    }
+
+    void read(sqlite3_stmt* row, Tile& tile) const {
+        const auto offset = sqlite3_column_int64(row, 6);
+        if (offset < 0 || offset >= size_) throw std::runtime_error("Invalid staged ENC tile payload offset");
+        auto remaining = static_cast<std::size_t>(std::min<std::uint64_t>(largestChunk_, size_ - offset));
+        std::array buffers{resizePayload(tile.vertices, sqlite3_column_int64(row, 7), remaining),
+                           resizePayload(tile.reliefRanges, sqlite3_column_int64(row, 8), remaining),
+                           resizePayload(tile.layoutRanges, sqlite3_column_int64(row, 9), remaining),
+                           resizePayload(tile.featureRanges, sqlite3_column_int64(row, 10), remaining)};
+        if (tile.vertices.empty() || tile.vertices.size() % 3 != 0) {
+            throw std::runtime_error("Invalid staged ENC triangle count");
+        }
+        auto position = static_cast<off_t>(offset);
+        transferPayload(buffers, [&](const iovec* parts, int count) {
+            const auto read = ::preadv(file_, parts, count, position);
+            if (read > 0) position += read;
+            return read;
+        });
+    }
+
+private:
+    StagedFile staging_;
+    int file_;
+    off_t size_{};
+    std::size_t largestChunk_{};
+};
 
 template <typename Range>
 void appendRanges(std::vector<Range>& output, const std::vector<Range>& ranges, std::size_t offset,
@@ -108,7 +200,7 @@ struct TileSpool::Impl {
     static constexpr std::string_view basicKeys = "paint,cutoff,x,y,layer,unit,sequence";
 
     Impl(const std::filesystem::path& directory, bool basicOrder)
-        : staging(directory / "tiles.sqlite"), database(open(staging.path())),
+        : staging(directory / "tiles.sqlite"), database(open(staging.path())), payload(directory / "tile-payload"),
           keys(basicOrder ? basicKeys : nativeKeys) {
         // This private scratch store never becomes part of a published generation.
         // A small spillable page cache keeps its RAM use independent of the cell.
@@ -116,14 +208,15 @@ struct TileSpool::Impl {
                                 "PRAGMA cache_size=-512; PRAGMA cache_spill=ON; PRAGMA mmap_size=0;"
                                 "CREATE TABLE tiles (paint INTEGER, cutoff REAL, layer INTEGER, unit INTEGER,"
                                 " x INTEGER, y INTEGER, sequence INTEGER, origin BLOB, bounds BLOB,"
-                                " vertices BLOB, relief BLOB, layout BLOB, features BLOB,"
+                               " offset INTEGER, vertices INTEGER, relief INTEGER, layout INTEGER, features INTEGER,"
                                 " PRIMARY KEY (" + keys + ")) WITHOUT ROWID;"
                                 "BEGIN;");
-        insert = prepare(database.get(), "INSERT INTO tiles VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)");
+        insert = prepare(database.get(), "INSERT INTO tiles VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)");
     }
 
     StagedFile staging;
     Database database;
+    TilePayload payload;
     std::string keys;
     Statement insert{nullptr, sqlite3_finalize};
     std::int64_t sequence{};
@@ -150,10 +243,11 @@ void TileSpool::append(const Tile& tile, std::int64_t x, std::int64_t y) {
     integer(7, impl_->sequence++);
     bindBytes(statement, 8, std::span(&tile.origin, 1));
     bindBytes(statement, 9, std::span(&tile.bounds, 1));
-    bindBytes(statement, 10, std::span(tile.vertices));
-    bindBytes(statement, 11, std::span(tile.reliefRanges));
-    bindBytes(statement, 12, std::span(tile.layoutRanges));
-    bindBytes(statement, 13, std::span(tile.featureRanges));
+    integer(10, impl_->payload.append(tile));
+    integer(11, tile.vertices.size());
+    integer(12, tile.reliefRanges.size());
+    integer(13, tile.layoutRanges.size());
+    integer(14, tile.featureRanges.size());
     const auto status = sqlite3_step(statement);
     sqlite3_reset(statement);
     sqlite3_clear_bindings(statement);
@@ -163,11 +257,12 @@ void TileSpool::append(const Tile& tile, std::int64_t x, std::int64_t y) {
 void TileSpool::replay(const TileSink& sink, std::stop_token stop) {
     auto* const database = impl_->database.get();
     execute(database, "COMMIT");
-    const auto selected = prepare(database, "SELECT paint,cutoff,layer,unit,origin,bounds,vertices,relief,layout,"
+    const auto selected = prepare(database, "SELECT paint,cutoff,layer,unit,origin,bounds,offset,vertices,relief,layout,"
                                             "features,x,y FROM tiles ORDER BY " + impl_->keys);
     using Key = std::tuple<std::uint32_t, float, ChartLayer, SoundingUnit, Point, std::int64_t, std::int64_t>;
     std::optional<Key> active;
     Tile frame;
+    Tile tile;
     frame.vertices.reserve(maxFrameVertices);
     const auto flush = [&] {
         if (frame.vertices.empty()) return;
@@ -184,20 +279,15 @@ void TileSpool::replay(const TileSink& sink, std::stop_token stop) {
         const auto status = sqlite3_step(row);
         if (status == SQLITE_DONE) break;
         check(status, SQLITE_ROW, database);
-        Tile tile;
         tile.order = static_cast<std::uint32_t>(sqlite3_column_int64(row, 0));
         tile.maxMetersPerPixel = static_cast<float>(sqlite3_column_double(row, 1));
         tile.layer = static_cast<ChartLayer>(sqlite3_column_int(row, 2));
         tile.soundingUnit = static_cast<SoundingUnit>(sqlite3_column_int(row, 3));
         copyBytes(row, 4, std::span(&tile.origin, 1));
         copyBytes(row, 5, std::span(&tile.bounds, 1));
-        tile.vertices = loadVector<Vertex>(row, 6);
-        tile.reliefRanges = loadVector<ReliefRange>(row, 7);
-        tile.layoutRanges = loadVector<LayoutRange>(row, 8);
-        tile.featureRanges = loadVector<FeatureRange>(row, 9);
-        if (tile.vertices.size() % 3 != 0) throw std::runtime_error("Invalid staged ENC triangle count");
+        impl_->payload.read(row, tile);
         const Key key{tile.order, tile.maxMetersPerPixel, tile.layer, tile.soundingUnit, tile.origin,
-                      sqlite3_column_int64(row, 10), sqlite3_column_int64(row, 11)};
+                      sqlite3_column_int64(row, 11), sqlite3_column_int64(row, 12)};
         if (active != key) {
             flush();
             frame.order = tile.order;

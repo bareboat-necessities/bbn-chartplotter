@@ -12,6 +12,7 @@
 #include "downloader/downloads.hpp"
 #include "downloader/enc_archive.hpp"
 #include "enc/catalogue.hpp"
+#include "enc/s57_slices.hpp"
 #include "enc/enc.hpp"
 #include "enc/feature_model.hpp"
 #include "enc/portrayal_sqlite.hpp"
@@ -71,6 +72,8 @@ namespace fs = std::filesystem;
 
 constexpr std::size_t preparationWorkspaceBytes = 8 * 1024 * 1024;
 constexpr std::size_t wholeCellDecoderOverhead = 4 * 1024 * 1024;
+constexpr std::size_t smallS57DecoderLimit = 64 * 1024 * 1024;
+constexpr std::size_t s57SpoolOverhead = 2 * 1024 * 1024;
 
 void checkStop(const std::stop_token& stop) {
     if (stop.stop_requested()) {
@@ -1002,12 +1005,14 @@ struct ChartIndex {
 #endif
     }
 
-    void write(const ChartRecordSource& dataset, std::stop_token stop) const {
+    [[nodiscard]] bool write(const ChartRecordSource& dataset, std::stop_token stop) const {
 #ifdef BBN_HAS_FEATURE_DATABASE
-        compiler.featureStore()->stage({source, member, fingerprint}, dataset, stop);
+        return compiler.featureStore()->stage({source, member, fingerprint}, dataset, stop) ==
+            FeatureStore::StageResult::written;
 #else
         static_cast<void>(dataset);
         static_cast<void>(stop);
+        return false;
 #endif
     }
 
@@ -1063,9 +1068,9 @@ InventoryRevision preparedRevision(ChartProvider provider, std::string identity,
     // Collect the bounded source-quality summary during the coverage scan.
     // The original records stay in the normalized, disk-backed feature index.
     const ChartRecordSource coverageSource{metadata, [&](const ChartRecordConsumer& consume) {
-        dataset.replay([&](const ChartFeature& feature) {
+        dataset.replayKind(RecordKind::feature, [&](const ChartFeature& feature, std::size_t) {
             constexpr std::size_t qualityLimit = 1024;
-            if (revision.qualitySummary.size() < qualityLimit && feature.kind == RecordKind::feature &&
+            if (revision.qualitySummary.size() < qualityLimit &&
                 (feature.sourceType == "M_QUAL" || feature.type == "QualityOfBathymetricData")) {
                 const auto* quality = featureAttribute(feature.sourceAttributes, "CATZOC");
                 if (!quality) quality = featureAttribute(feature.attributes, "categoryOfZoneOfConfidenceInData");
@@ -1123,7 +1128,7 @@ void writeGenerationManifest(const fs::path& path, const DatasetGeneration& gene
              << std::quoted(std::string(member)) << '\n';
     const auto bytes = std::move(manifest).str();
     publishFile(path, {std::span(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size())}, true);
-    syncGenerationArtifact(path, cacheRoot);
+    syncGenerationArtifacts(std::array{mesh, path}, cacheRoot);
 }
 
 void copyGenerationInput(const fs::path& source, const fs::path& target, std::stop_token stop) {
@@ -1161,7 +1166,7 @@ fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGener
         !fs::is_regular_file(temporary.path() / input.filename())) {
         throw std::runtime_error("Chart source changed while copying " + input.string());
     }
-    for (const auto& output : staged) syncGenerationArtifact(output, compiler.cacheDirectory());
+    syncGenerationArtifacts(staged, compiler.cacheDirectory());
     fs::rename(temporary.path(), directory);
     syncGenerationArtifact(path, compiler.cacheDirectory());
     return path;
@@ -1198,7 +1203,7 @@ std::vector<unsigned> updateFiles(const fs::path& base) {
 
 ChartRecordSource readGenerationDataset(const fs::path& base, const std::vector<unsigned>& updates,
                                         const fs::path& workspace, std::stop_token stop, bool s101,
-                                        std::size_t decoderBytes) {
+                                        std::size_t decoderBytes, bool wholeCellFits) {
     struct ReadErrors {
         bool incomplete{};
         bool missingAttributeField{};
@@ -1225,9 +1230,13 @@ ChartRecordSource readGenerationDataset(const fs::path& base, const std::vector<
     } errors;
     // Keep room for the on-disk ISO 8211 index cache and normalized record
     // staging alongside the active S-57 driver slice.
-    constexpr std::size_t spoolOverhead = 2 * 1024 * 1024;
-    auto dataset = s101 ? spoolChartDataset(base, workspace, stop)
-                        : spoolS57ChartDataset(base, workspace, decoderBytes - spoolOverhead, stop);
+    if (!wholeCellFits && decoderBytes <= s57SpoolOverhead) {
+        throw ResourcePressure("S-57 preparation workspace exceeds the memory budget");
+    }
+    // A fitting cell can go straight through GDAL into the normalized spool.
+    // Large cells still use the bounded topology index and independent slices.
+    auto dataset = wholeCellFits ? spoolChartDataset(base, workspace, stop)
+                                 : spoolS57ChartDataset(base, workspace, decoderBytes - s57SpoolOverhead, stop);
     const auto reported = updateNumber(dataset.metadata.update);
     const bool inland24 = !s101 && inlandEncProfileVersion(dataset.metadata) == "2.4";
     if (errors.incomplete || (errors.missingAttributeField && !inland24) ||
@@ -1357,8 +1366,22 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             if (ingesting) observe({IngestionState::running});
             workspace.emplace(generation->bundle());
             if (!dataset) {
+                bool wholeCellFits = s101;
+                const auto wholeBudget = compiler.decoderBudget(smallS57DecoderLimit, false);
+                if (!s101 && estimate <= wholeBudget && wholeBudget > s57SpoolOverhead) {
+                    // The scan uses one raw record at a time. Keep room for its
+                    // buffer to grow within the reservation we already hold.
+                    const auto measured = wholeS57CellWorkingBytes(base, updates, wholeBudget - s57SpoolOverhead,
+                                                                  workspaceBytes / 2, stop);
+                    if (measured) {
+                        const auto required = std::max(workspaceBytes, *measured + s57SpoolOverhead);
+                        wholeCellFits = work.tryGrow(required - std::min(required, work.bytes()));
+                        if (wholeCellFits) work.shrink(required);
+                    }
+                }
                 try {
-                    dataset = readGenerationDataset(base, updates, workspace->path(), stop, s101, decoderBytes);
+                    dataset = readGenerationDataset(base, updates, workspace->path(), stop, s101, decoderBytes,
+                                                    wholeCellFits);
                 } catch (const ResourcePressure&) {
                     throw;
                 } catch (const std::exception&) {
@@ -1366,7 +1389,8 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                     if (updates.empty() || updates.front() == 1 || s101) throw;
                     const TemporaryDirectory driverStaging(workspace->path());
                     const auto driverPath = reissuedDriverPath(base, updates, driverStaging.path(), stop);
-                    dataset = readGenerationDataset(driverPath, updates, workspace->path(), stop, false, decoderBytes);
+                    dataset = readGenerationDataset(driverPath, updates, workspace->path(), stop, false, decoderBytes,
+                                                    wholeCellFits);
                 }
                 work.shrink(workspaceBytes);
             }
@@ -1395,10 +1419,9 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             syncGenerationArtifact(ledger, compiler.cacheDirectory());
             // SQLite commits the staged index with WAL and synchronous=FULL.
             // Opening and closing the database directly would release process locks.
-            if (needsIndex) {
-                index.write(*dataset, stop);
-                // A concurrent preparation may have installed this exact version
-                // first. Always compile from the order that the store retained.
+            if (needsIndex && !index.write(*dataset, stop)) {
+                // A concurrent preparation or an adopted legacy version may
+                // already have assigned ordinals. Use that version's order.
                 dataset = index.read(stop);
                 if (!dataset) throw std::runtime_error("Cannot replay the indexed ENC generation for " + origin.string());
             }
@@ -1473,7 +1496,6 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             if (fingerprint(encSourceFiles({input, archiveIndex, key}), stop, {}, compiler.cacheDirectory()) != key) {
                 throw std::runtime_error("ENC source changed during preprocessing: " + origin.string());
             }
-            syncGenerationArtifact(mesh, compiler.cacheDirectory());
             const auto manifest = prepared / (selector + ".manifest");
             writeGenerationManifest(manifest, *generation, source, mesh, member, compiler.cacheDirectory());
             revision->generationManifest = manifest.lexically_relative(compiler.cacheDirectory());
@@ -1584,7 +1606,7 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
     const CacheLock cellLock(saved.parent_path() / (cell.id() + ".cell.lock"), stop);
     const auto installed = compiler.inventory().active("installed", cell.id(), /*includeCoverage=*/false);
     if (!useCachedArchive && cell.installedOnly() && (!installed || installed->generationManifest.empty())) {
-        throw std::runtime_error("No installed raster chart for " + cell.id());
+        throw std::runtime_error("No installed chart for " + cell.id());
     }
     std::error_code archiveError;
     const bool localGenerationOnly = !sources.refresh && !sources.refreshCachedCells &&

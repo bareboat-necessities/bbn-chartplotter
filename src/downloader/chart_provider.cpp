@@ -227,19 +227,23 @@ static std::shared_ptr<const ProviderCatalogue> openRemoteProviderCatalogue(Char
     return catalogue;
 }
 
-std::shared_ptr<ProviderCatalogue> openInstalledBrazilRasterCatalogue(const fs::path& cache, std::stop_token stop) {
+static std::shared_ptr<ProviderCatalogue> openInstalledProviderCatalogue(ChartProvider provider, const fs::path& cache,
+                                                                        std::stop_token stop) {
     auto result = std::make_shared<ProviderCatalogue>();
     const auto database = cache / "chart-inventory.sqlite";
     if (!fs::is_regular_file(database)) return result;
     const InventoryStore inventory(database);
-    for (auto& revision : inventory.candidates("installed", {-180, -90, 180, 90}, ChartProvider::brasil)) {
-        if (stop.stop_requested()) throw std::runtime_error("Brazil raster inventory read canceled");
-        if (!isImportedBrazilRaster(revision) || revision.generationManifest.empty() ||
+    const bool brazil = provider == ChartProvider::brasil;
+    for (auto& revision : inventory.candidates("installed", {-180, -90, 180, 90}, provider)) {
+        if (stop.stop_requested()) throw std::runtime_error("Provider inventory read canceled");
+        if ((brazil && !isImportedBrazilRaster(revision)) || revision.status == InventoryStatus::withdrawn ||
+            revision.generationManifest.empty() || revision.generationManifest.is_absolute() ||
             !fs::is_regular_file(cache / revision.generationManifest)) continue;
         ProviderCell cell;
-        cell.provider = ChartProvider::brasil;
+        cell.provider = provider;
         cell.cell = std::move(revision.cell.cell);
-        cell.packageId = cell.cell;
+        cell.packageId = brazil ? cell.cell : revision.cell.source.stem().string();
+        if (!safeIdentifier(cell.cell) || !safeIdentifier(cell.packageId)) continue;
         cell.edition = std::move(revision.cell.edition);
         cell.update = std::move(revision.cell.update);
         cell.issueDate = std::move(revision.issueDate);
@@ -253,23 +257,32 @@ std::shared_ptr<ProviderCatalogue> openInstalledBrazilRasterCatalogue(const fs::
     return result;
 }
 
+std::shared_ptr<ProviderCatalogue> openInstalledBrazilRasterCatalogue(const fs::path& cache, std::stop_token stop) {
+    return openInstalledProviderCatalogue(ChartProvider::brasil, cache, stop);
+}
+
 std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(ChartProvider provider, const fs::path& cache,
         RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources) {
-    if (provider != ChartProvider::brasil) {
+    const bool brazil = provider == ChartProvider::brasil;
+    const bool inland = chartProvider(provider).profile == ProductProfile::inlandEnc24;
+    if (!brazil && !inland) {
         return openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources);
     }
-    const auto installed = openInstalledBrazilRasterCatalogue(cache, stop);
+    auto installed = brazil || offline ? openInstalledProviderCatalogue(provider, cache, stop) : nullptr;
     try {
         const auto remote = openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources);
-        if (installed->empty()) return remote;
-        if (!offline && policy.manualSince != RefreshTime{}) {
-            // An explicit refresh can replace an imported sheet from CHM.
+        if (!installed || installed->empty()) return remote;
+        if (inland || (!offline && policy.manualSince != RefreshTime{})) {
+            // Publisher metadata takes precedence over an inland fallback. A
+            // manual refresh can also replace an imported sheet from CHM.
             for (const auto& [id, cell] : *remote) installed->insert_or_assign(id, cell);
         } else {
             installed->insert(remote->begin(), remote->end());
         }
     } catch (const std::exception&) {
-        if (installed->empty() || stop.stop_requested()) throw;
+        if (stop.stop_requested()) throw;
+        if (!installed) installed = openInstalledProviderCatalogue(provider, cache, stop);
+        if (installed->empty()) throw;
     }
     return installed;
 }

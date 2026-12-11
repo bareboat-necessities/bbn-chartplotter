@@ -15,6 +15,7 @@
 #include "enc/feature_model_gdal.hpp"
 #include "enc/s57_slices.hpp"
 #include "portrayal/chart1_patterns.hpp"
+#include "portrayal/chart_projection.hpp"
 #include "portrayal/enc.hpp"
 #include "portrayal/portrayal.hpp"
 #include "scheduler/resource_manager.hpp"
@@ -776,6 +777,20 @@ void testGeometryScale(bool safetyBenchmark = false) {
                     "Bounded S-57 preparation changed a source record or its ordinal");
         });
         require(next == model.features.size(), "Bounded S-57 preparation changed the record count");
+        const auto checkFeatureOrdinals = [&](const chart::ChartRecordSource& records) {
+            std::size_t index = 0;
+            records.replayKind(chart::RecordKind::feature, [&](const chart::ChartFeature& feature, std::size_t ordinal) {
+                while (model.features.at(index).kind != chart::RecordKind::feature) ++index;
+                const auto& expected = model.features.at(index++);
+                require(ordinal == index && feature.kind == expected.kind && feature.sourceId == expected.sourceId &&
+                        feature.geometry == expected.geometry, "Filtered replay changed the original feature ordinal");
+            });
+            require(std::ranges::none_of(std::span(model.features).subspan(index), [](const auto& record) {
+                return record.kind == chart::RecordKind::feature;
+            }), "Filtered replay omitted a feature");
+        };
+        checkFeatureOrdinals(paged);
+        checkFeatureOrdinals(chart::chartRecords(model));
     }
     chart::ResourceManager inventoryBudget({.temporaryBytes = 3 * 1024 * 1024});
     const std::array inputs{cell.path};
@@ -1070,6 +1085,105 @@ void testCoincidentMotifBatches(const std::filesystem::path& scratch) {
             "Cold motif staging changed pick order or dropped a coincident mark");
     require(ordinaryBatches > 1 && ordinaryBatches < 10,
             "Distinct ENC anchor groups should share bounded portrayal batches");
+}
+
+void testLargePolygonHoles() {
+    const ScratchDirectory workspace("large-polygon-holes");
+    constexpr chart::EncOrigin origin{12, 54};
+    constexpr int holesPerSide = 33;
+    constexpr double spacing = 0.01;
+    constexpr double holeWidth = spacing / 2;
+    constexpr double halfSpan = spacing * holesPerSide / 2;
+    constexpr double west = origin.longitude - halfSpan;
+    constexpr double east = origin.longitude + halfSpan;
+    constexpr double south = origin.latitude - halfSpan;
+    constexpr double north = origin.latitude + halfSpan;
+    constexpr int scaleLimit = 18'000;
+    const chart::Projection project(origin.longitude, origin.latitude);
+    const auto area = [&](double x1, double y1, double x2, double y2) {
+        const auto a = project(x1, y1);
+        const auto b = project(x2, y2);
+        return (b.x - a.x) * (b.y - a.y);
+    };
+    OGRPolygon polygon;
+    const auto addRectangle = [&](double x1, double y1, double x2, double y2) {
+        OGRLinearRing ring;
+        ring.addPoint(x1, y1);
+        ring.addPoint(x2, y1);
+        ring.addPoint(x2, y2);
+        ring.addPoint(x1, y2);
+        ring.closeRings();
+        require(polygon.addRing(&ring) == OGRERR_NONE, "Cannot build a complex ENC polygon fixture");
+    };
+    addRectangle(west, south, east, north);
+    auto expectedArea = area(west, south, east, north);
+    for (int row = 0; row < holesPerSide; ++row) {
+        for (int column = 0; column < holesPerSide; ++column) {
+            const double x = west + spacing * column + spacing / 4;
+            const double y = south + spacing * row + spacing / 4;
+            addRectangle(x, y, x + holeWidth, y + holeWidth);
+            expectedArea -= area(x, y, x + holeWidth, y + holeWidth);
+        }
+    }
+
+    chart::ChartDataset dataset;
+    dataset.metadata.cell = "POLYGON";
+    dataset.metadata.compilationScale = 14'000;
+    dataset.metadata.usageBand = 5;
+    dataset.features.emplace_back().kind = chart::RecordKind::information;
+    auto& land = dataset.features.emplace_back();
+    land.sourceId = "land-polygon";
+    land.sourceType = "LNDARE";
+    land.type = "LandArea";
+    land.bounds = chart::FeatureBounds{west, south, east, north};
+    land.sourceAttributes = {
+        {"PRIM", std::int64_t{3}}, {"GRUP", std::int64_t{2}}, {"SCAMIN", std::int64_t{scaleLimit}}
+    };
+    land.geometry.resize(polygon.WkbSize());
+    require(static_cast<const OGRGeometry&>(polygon).exportToWkb(wkbNDR, land.geometry.data(), wkbVariantIso)
+                == OGRERR_NONE,
+            "Cannot encode the complex ENC polygon");
+
+    chart::EncCellLayout layout;
+    layout.origin = origin;
+    using Position = chart::Projection::Position;
+    const auto twiceArea = [](Position a, Position b, Position c) {
+        return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    };
+    const auto holeProbe = project(origin.longitude, origin.latitude);
+    const auto landProbe = project(west + spacing / 8, south + spacing / 8);
+    bool filledLand = false;
+    bool filledHole = false;
+    double filledArea = 0;
+    chart::EncSceneConsumer consumer;
+    consumer.point = [](chart::EncPoint) {};
+    consumer.sounding = [](chart::Sounding) {};
+    consumer.triangles = [&](std::span<const chart::ChartVertex> vertices) {
+        require(vertices.size() % 3 == 0 && std::ranges::all_of(vertices, [](const auto& vertex) {
+            return vertex.layer == chart::ChartLayer::areas && vertex.color == chart::rgba(191, 190, 143) &&
+                vertex.max_scale == scaleLimit && vertex.source_record == 2;
+        }), "Complex polygon fill lost the land color, scale or source feature ordinal");
+        for (std::size_t i = 0; i < vertices.size(); i += 3) {
+            const Position a{vertices[i].x, vertices[i].y};
+            const Position b{vertices[i + 1].x, vertices[i + 1].y};
+            const Position c{vertices[i + 2].x, vertices[i + 2].y};
+            const auto winding = twiceArea(a, b, c);
+            if (winding == 0) continue;
+            filledArea += std::abs(winding) / 2;
+            const auto sign = std::copysign(1.0, winding);
+            const auto contains = [&](Position point) {
+                return sign * twiceArea(a, b, point) >= 0 && sign * twiceArea(b, c, point) >= 0 &&
+                       sign * twiceArea(c, a, point) >= 0;
+            };
+            filledLand |= contains(landProbe);
+            filledHole |= contains(holeProbe);
+        }
+    };
+    const auto scene = chart::read_enc_streamed("POLYGON.000", &layout, nullptr, {},
+                                               chart::chartRecords(dataset), workspace.path, consumer);
+    require(scene.origin == origin && filledLand && !filledHole &&
+            std::abs(filledArea - expectedArea) <= expectedArea * 1e-6,
+            "Triangulating a large ENC polygon changed its projected fill or closed an interior hole");
 }
 
 void testSoundingObstacleLookup(const std::filesystem::path& scratch) {
@@ -1522,6 +1636,7 @@ int main(int argc, char** argv) {
         }
         testInlandLineScale();
         testGeometryScale();
+        testLargePolygonHoles();
         testColdPreparation(6);
         auto* driver = GetGDALDriverManager()->GetDriverByName("Memory");
         require(driver != nullptr, "GDAL Memory driver unavailable");

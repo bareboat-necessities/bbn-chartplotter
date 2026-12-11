@@ -7,6 +7,7 @@
 #include "enc/feature_model.hpp"
 
 #include <filesystem>
+#include <span>
 #include <stop_token>
 
 namespace chart {
@@ -41,5 +42,6 @@ inline constexpr std::string_view generationDirectory = "dataset-generations";
 // Flush the artifact and its directories through the cache root before any
 // SQLite transaction can make a reference to it visible.
 void syncGenerationArtifact(const std::filesystem::path& artifact, const std::filesystem::path& cacheRoot);
+void syncGenerationArtifacts(std::span<const std::filesystem::path> artifacts, const std::filesystem::path& cacheRoot);
 
 } // namespace chart

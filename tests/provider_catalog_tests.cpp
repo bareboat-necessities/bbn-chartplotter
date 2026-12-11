@@ -5,6 +5,7 @@
 #include "downloader/usace_catalog.hpp"
 #include "downloader/brazil_raster_catalog.hpp"
 #include "downloader/peru_raster_catalog.hpp"
+#include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
 #include "charts/charts.hpp"
 
@@ -293,6 +294,77 @@ void testCachedEncDiscovery(const fs::path& cache) {
     expect(canceled, "Cancel the disk sweep when interactive work takes priority");
 }
 
+void testInstalledEncCatalogues(const fs::path& cache) {
+    fs::create_directories(cache);
+    InventoryStore inventory(cache / "chart-inventory.sqlite");
+    const std::vector<Bounds> usaceCoverage{{-81, 39, -80.75, 39.25}, {-80.5, 39.5, -80, 40}};
+    const std::vector<Bounds> elwisCoverage{{13.65, 53.83, 13.7, 53.85}, {13.71, 53.86, 13.73, 53.88}};
+    const auto install = [&](ChartProvider provider, std::string name, std::string package, char digest,
+                             const std::vector<Bounds>& coverage, bool manifestExists = true) {
+        ProviderCell cell;
+        cell.provider = provider;
+        cell.cell = std::move(name);
+        cell.packageId = std::move(package);
+        cell.edition = "2";
+        cell.update = "1";
+        cell.coverage = coverage;
+        cell.compilationScale = 12'000;
+
+        InventoryRevision revision;
+        revision.identity = cell.id();
+        revision.cell = cell.inventoryCell(cache);
+        revision.cell.fingerprint = std::string(64, digest);
+        revision.cell.member = "ENC_ROOT/" + cell.cell + ".000";
+        revision.cell.archiveIndex = 0;
+        revision.status = InventoryStatus::prepared;
+        revision.providerFingerprint = "installed-version";
+        const auto bundle = fs::path(generationDirectory) / revision.cell.fingerprint;
+        revision.generationManifest = bundle / "prepared" / "cell.manifest";
+        if (manifestExists) {
+            fs::create_directories(cache / bundle / "source");
+            fs::create_directories(cache / bundle / "prepared");
+            const auto source = "source/" + cell.packageId + ".zip";
+            write(cache / bundle / source, "retained archive");
+            write(cache / bundle / "prepared/cell.mesh", "retained mesh");
+            write(cache / revision.generationManifest, "BBN-GENERATION-1\n" + revision.cell.fingerprint +
+                "\n\"" + source + "\"\n\"prepared/cell.mesh\"\n\"" + revision.cell.member + "\"\n");
+        }
+        expect(inventory.activateGeneration(revision, 0), "Install a regional generation for offline discovery");
+        expect(!fs::exists(revision.cell.source), "Offline discovery fixture must have no archive alias");
+        return revision.identity;
+    };
+    const auto usace = install(ChartProvider::usace, "U37ZZ001", "U37ZZ001", 'a', usaceCoverage);
+    const auto elwis = install(ChartProvider::elwis, "1W7PE080", "WW155", 'b', elwisCoverage);
+    install(ChartProvider::usace, "U37ZZ099", "U37ZZ099", 'c', usaceCoverage, false);
+
+    const auto verify = [&](ChartProvider provider, const std::string& id, std::string_view package,
+                            const std::vector<Bounds>& coverage) {
+        expect(!fs::exists(providerCataloguePath(cache, provider)), "Fixture must have no publisher catalogue");
+        const auto found = openProviderCatalogue(provider, cache, {}, true, {});
+        expect(found->size() == 1 && found->contains(id),
+               "Offline provider discovery must return only usable installed ENCs for that provider");
+        const auto& cell = found->at(id);
+        expect(cell.provider == provider && cell.packageId == package && cell.installedOnly() &&
+                   cell.coverage == coverage && cell.compilationScale == 12'000 &&
+                   cell.edition == "2" && cell.update == "1" && cell.packageVersion == "installed-version",
+               "Offline discovery must preserve installed identity and footprint without offering a download");
+    };
+    verify(ChartProvider::usace, usace, "U37ZZ001", usaceCoverage);
+    verify(ChartProvider::elwis, elwis, "WW155", elwisCoverage);
+
+    const auto retained = install(ChartProvider::usace, "U37ZZ004", "U37ZZ004", 'd', usaceCoverage);
+    const auto catalogue = providerCataloguePath(cache, ChartProvider::usace);
+    fs::create_directories(catalogue.parent_path());
+    constexpr auto advertisedCoverage = "<west>-81</west><south>39</south><east>-80</east><north>40</north>";
+    write(catalogue, std::string(header) + cell("U37ZZ001", "7.7 MB", advertisedCoverage, "02/29/2024") +
+        cell("U37ZZ002", "7.7 MB", advertisedCoverage, "02/29/2024") + std::string(footer));
+    const auto combined = openProviderCatalogue(ChartProvider::usace, cache, {}, true, {});
+    expect(combined->size() == 3 && combined->contains(retained) && combined->at(retained).installedOnly() &&
+               combined->contains(usace) && combined->at(usace).edition == "10" && !combined->at(usace).installedOnly() &&
+               combined->contains("usace:U37ZZ002"),
+           "A publisher catalogue must keep its advertised entries and append usable installed ENCs it omits");
+}
+
 void testViewportTransferCancellation() {
     auto catalogue = std::make_shared<ProviderCatalogue>();
     const auto add = [&](ChartProvider provider, std::string cell, std::string package) {
@@ -345,6 +417,7 @@ int main() {
         testPeru(fs::path(temp) / "peru.html");
         testRegionalDiscovery();
         testCachedEncDiscovery(fs::path(temp) / "cached-encs");
+        testInstalledEncCatalogues(fs::path(temp) / "installed-encs");
         testViewportTransferCancellation();
         fs::remove_all(temp);
     } catch (const std::exception& error) {

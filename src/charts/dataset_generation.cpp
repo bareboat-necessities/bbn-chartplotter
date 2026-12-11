@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <set>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
@@ -73,14 +74,26 @@ void syncPath(const fs::path& path, int flags) {
 } // namespace
 
 void syncGenerationArtifact(const fs::path& artifact, const fs::path& cacheRoot) {
-    const auto relative = artifact.lexically_normal().lexically_relative(cacheRoot.lexically_normal());
-    if (relative.empty() || *relative.begin() == "..") {
-        throw std::invalid_argument("Generation artifact outside chart cache");
+    syncGenerationArtifacts(std::span(&artifact, 1), cacheRoot);
+}
+
+void syncGenerationArtifacts(std::span<const fs::path> artifacts, const fs::path& cacheRoot) {
+    if (artifacts.empty()) return;
+    std::set<fs::path, std::greater<>> directories;
+    const auto root = cacheRoot.lexically_normal();
+    for (const auto& artifact : artifacts) {
+        const auto relative = artifact.lexically_normal().lexically_relative(root);
+        if (relative.empty() || *relative.begin() == "..") {
+            throw std::invalid_argument("Generation artifact outside chart cache");
+        }
+        syncPath(artifact, 0);
+        for (auto parent = relative.parent_path(); !parent.empty(); parent = parent.parent_path()) {
+            directories.insert(parent);
+        }
     }
-    syncPath(artifact, 0);
-    for (auto parent = relative.parent_path(); !parent.empty(); parent = parent.parent_path()) {
-        syncPath(cacheRoot / parent, O_DIRECTORY);
-    }
+    // A child path sorts after its parent. Flush children first and sync
+    // every shared directory once after all contents are on disk.
+    for (const auto& directory : directories) syncPath(cacheRoot / directory, O_DIRECTORY);
     syncPath(cacheRoot, O_DIRECTORY);
 }
 
