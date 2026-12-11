@@ -449,7 +449,7 @@ Overlay vertices use persistent buffers per frame in flight. The renderer batche
 | `--prepare-memory-mib MIB` | Budget for concurrent chart preparation reservations. The automatic range is 32–192 MiB. |
 | `--managed-cpu-mib MIB` | Combined estimated chart residency and preparation budget. Temporary allocations retain headroom inside the total. |
 | `--gpu-memory-mib MIB` | Total budget for tracked Vulkan allocations. Defaults to the geometry cache target plus 256 MiB for attachments, staging and textures. Allocations stay charged until their owning GPU work retires. |
-| `--disk-cache-mib MIB` | Quota for disposable chart meshes and raster tiles. Defaults to 2,048 MiB. Eviction skips locked meshes and preserves source charts. |
+| `--disk-cache-mib MIB` | Quota for disposable chart meshes and raster tiles. Defaults to 2,048 MiB. Eviction skips locked meshes and preserves downloaded chart and relief data, prepared relief, and installed chart generations. |
 | `--present fifo\|mailbox` | Choose Vulkan presentation. The default, `fifo`, shows every frame in order at the display's refresh. `mailbox` shows the newest finished frame at each refresh, which can reduce the lag while dragging but renders frames that are never shown. Falls back to `fifo` when the display does not support it. |
 | `--download-jobs COUNT` | Concurrent chart package downloads across providers, from 1 to 8. Defaults to 4. The download queue gives priority to the visible area. |
 | `--vdatum-jobs COUNT` | Concurrent NOAA VDatum requests for relief datums, from 1 to 8. Defaults to 8. Each request is small, but VDatum can take seconds to answer one. |

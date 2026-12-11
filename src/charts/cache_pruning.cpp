@@ -357,6 +357,8 @@ struct ChartCacheBytes {
     std::uintmax_t total{};
     std::uintmax_t meshes{};
     std::uintmax_t rasterTiles{};
+
+    [[nodiscard]] std::uintmax_t disposable() const { return meshes + rasterTiles; }
 };
 
 ChartCacheBytes chartCacheBytes(const fs::path& cacheDirectory, std::stop_token stop) {
@@ -367,9 +369,10 @@ ChartCacheBytes chartCacheBytes(const fs::path& cacheDirectory, std::stop_token 
          !error && it != end && !stop.stop_requested(); it.increment(error)) {
         struct stat info{};
         if (::lstat(it->path().c_str(), &info) != 0 || !S_ISREG(info.st_mode)) continue;
-        if (info.st_nlink > 1 && !linked.emplace(info.st_dev, info.st_ino).second) continue;
         const auto bytes = static_cast<std::uintmax_t>(info.st_size);
-        usage.total += bytes;
+        if (info.st_nlink <= 1 || linked.emplace(info.st_dev, info.st_ino).second) usage.total += bytes;
+        // The eviction routines account for each disposable path. The total
+        // footprint above counts hard links to the same file only once.
         const auto relative = it->path().lexically_relative(cacheDirectory);
         if (relative.begin() == relative.end()) continue;
         if (*relative.begin() == "meshes" && relative.extension() == ".mesh") usage.meshes += bytes;
@@ -387,22 +390,21 @@ ChartCacheQuota trimChartCacheToBudget(const fs::path& cacheDirectory, std::uint
     auto usage = chartCacheBytes(cacheDirectory, stop);
     const auto before = usage.total;
     ChartCacheQuota result;
-    if (!stop.stop_requested() && usage.total > limit && usage.rasterTiles != 0) {
-        const auto excess = std::min(usage.rasterTiles, usage.total - limit);
+    if (!stop.stop_requested() && usage.disposable() > limit && usage.rasterTiles != 0) {
+        const auto excess = std::min(usage.rasterTiles, usage.disposable() - limit);
         const auto raster = pruneRasterTileCache(cacheDirectory, usage.rasterTiles - excess, {}, stop);
         result.removed.entries += raster.entries;
         if (raster.entries && !stop.stop_requested()) usage = chartCacheBytes(cacheDirectory, stop);
     }
-    if (!stop.stop_requested() && usage.total > limit && usage.meshes != 0) {
-        const auto protectedBytes = usage.total - usage.meshes;
-        const auto meshes = trimPreparedCharts(cacheDirectory, limit - std::min(limit, protectedBytes), stop);
+    if (!stop.stop_requested() && usage.disposable() > limit && usage.meshes != 0) {
+        const auto meshes = trimPreparedCharts(cacheDirectory, limit - std::min(limit, usage.rasterTiles), stop);
         result.removed.entries += meshes.removed.entries;
         if (meshes.removed.entries && !stop.stop_requested()) usage = chartCacheBytes(cacheDirectory, stop);
     }
     if (stop.stop_requested()) return result;
     result.removed.bytes = before - std::min(before, usage.total);
     result.retainedBytes = usage.total;
-    result.overBudget = usage.total > limit;
+    result.overBudget = usage.disposable() > limit;
     return result;
 }
 

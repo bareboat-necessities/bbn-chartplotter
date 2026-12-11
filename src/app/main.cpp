@@ -1864,7 +1864,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             if (update->memory) chartMemory = *update->memory;
             if (update->diskCacheOverBudget) {
                 if (*update->diskCacheOverBudget && !diskCacheOverBudget) {
-                    std::clog << "Chart cache exceeds its quota with protected source or generation artifacts\n";
+                    std::clog << "Disposable chart cache remains above its disk quota\n";
                 }
                 diskCacheOverBudget = *update->diskCacheOverBudget;
             }
@@ -2171,7 +2171,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             constexpr std::size_t mebibyte = 1024 * 1024;
             label << " | Chart memory " << chartMemory.bytes / mebibyte << '/' << chartMemory.budget / mebibyte << " MiB";
         }
-        if (diskCacheOverBudget) label << " | Chart cache over quota";
+        if (diskCacheOverBudget) label << " | Disposable chart cache over quota";
         if (title != label.str()) {
             title = label.str();
             SDL_SetWindowTitle(window.get(), title.c_str());
@@ -2572,7 +2572,7 @@ int main(int argc, char** argv) {
                                                             options.sources.resources->snapshot().budget.diskBytes);
             options.sources.resources->observeDiskCache(disk.retainedBytes);
             options.sources.resources->recordEvictions(disk.removed.entries);
-            if (disk.overBudget) std::clog << "Chart cache exceeds its quota with protected source or generation artifacts\n";
+            if (disk.overBudget) std::clog << "Disposable chart cache remains above its disk quota\n";
         } else {
             show(options, preparation);
         }

@@ -29,7 +29,8 @@ struct ChartCacheQuota {
 ChartCacheQuota trimPreparedCharts(const std::filesystem::path& cacheDirectory, std::uintmax_t limit,
                                   std::stop_token stop = {});
 
-// Measure unique regular files in the cache and reclaim disposable meshes up to the total quota.
+// Apply the quota to disposable chart meshes and raster tiles. Report the full
+// cache footprint and freed bytes separately, counting hard links only once.
 // A cancelled scan reports the number of completed evictions but no final usage measurement.
 ChartCacheQuota trimChartCacheToBudget(const std::filesystem::path& cacheDirectory, std::uintmax_t limit,
                                       std::stop_token stop = {});

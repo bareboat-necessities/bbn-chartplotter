@@ -1239,8 +1239,47 @@ void testHardlinkedQuota(const fs::path& root) {
     std::ofstream(mesh) << "abcd";
     fs::create_hard_link(mesh, source);
     const auto result = chart::trimChartCacheToBudget(root, 3);
-    expect(result.overBudget && result.retainedBytes == 4 && result.removed.bytes == 0 && fs::exists(source),
+    expect(!result.overBudget && result.retainedBytes == 4 && result.removed.entries == 1 &&
+               result.removed.bytes == 0 && !fs::exists(mesh) && fs::is_regular_file(source),
            "Unlinking an alias must not report the remaining file's bytes as freed");
+}
+
+void testProtectedCacheQuota(const fs::path& root) {
+    const auto mesh = root / "meshes" / "chart.mesh";
+    const auto generation = root / chart::generationDirectory / std::string(64, 'a');
+    const std::array protectedFiles{
+        root / "noaa" / "US5TEST.zip",
+        root / "relief-v1" / "etopo" / "12" / "100" / "200.nc",
+        root / "relief-mesh-v7" / "terrain.mesh",
+        generation / "source" / "source.zip",
+        generation / "prepared" / "profile" / "chart.mesh",
+    };
+    constexpr std::string_view meshData = "mesh";
+    constexpr std::string_view protectedData = "protected";
+    for (const auto& path : protectedFiles) {
+        fs::create_directories(path.parent_path());
+        std::ofstream(path) << protectedData;
+    }
+    fs::create_directories(mesh.parent_path());
+    std::ofstream(mesh) << meshData;
+
+    const auto retained = meshData.size() + protectedFiles.size() * protectedData.size();
+    const auto result = chart::trimChartCacheToBudget(root, meshData.size());
+    expect(!result.overBudget && result.retainedBytes == retained && result.removed.entries == 0 &&
+               fs::is_regular_file(mesh) && std::ranges::all_of(protectedFiles, [](const auto& path) {
+                   return fs::is_regular_file(path);
+               }),
+           "Protected chart and relief data must not consume the disposable quota");
+
+    const auto lock = mesh.string() + ".lock";
+    const auto handle = ::open(lock.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    expect(handle >= 0, "Cannot open disposable quota lock fixture");
+    const bool locked = ::flock(handle, LOCK_EX | LOCK_NB) == 0;
+    const auto blocked = chart::trimChartCacheToBudget(root, meshData.size() - 1);
+    ::close(handle);
+    expect(locked && blocked.overBudget && blocked.retainedBytes == retained && blocked.removed.entries == 0 &&
+               fs::is_regular_file(mesh),
+           "A locked disposable mesh above the quota must still be reported");
 }
 
 void testInlandNoticeMarks() {
@@ -1420,6 +1459,7 @@ int main(int argc, char** argv) {
         testCachePruning(fs::path(temp) / "pruning");
         testHardlinkedQuota(fs::path(temp) / "hardlinks");
         testPreparedCacheQuota(fs::path(temp) / "quota");
+        testProtectedCacheQuota(fs::path(temp) / "protected-quota");
         testPendingGenerationCollection(fs::path(temp) / "pending-collection");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
