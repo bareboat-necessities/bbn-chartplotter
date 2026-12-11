@@ -1323,8 +1323,7 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     auto reading = std::make_optional<relief_profile::Scope>(relief_profile::Stage::encRead);
     const auto base = prepareSource(temporary.path(), cell, source, files, source.path.extension() == ".000", stop);
     if (base.empty() || stop.stop_requested()) return std::nullopt;
-    auto driverSource = base;
-    auto dataset = openCell(driverSource);
+    auto dataset = openCell(base);
     const auto hasExpectedUpdate = [&] {
         if (!dataset || !source.expectedUpdate) return static_cast<bool>(dataset);
         auto* header = dataset->GetLayerByName("DSID");
@@ -1337,10 +1336,7 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     };
     if (!hasExpectedUpdate() && source.expectedUpdate) {
         const auto driver = stageReissuedEncForDriver(base, temporary.path() / "driver", stop);
-        if (!driver.empty()) {
-            driverSource = driver;
-            dataset = openCell(driverSource);
-        }
+        if (!driver.empty()) dataset = openCell(driver);
         if (!hasExpectedUpdate()) return std::nullopt;
     }
     if (!dataset) return std::nullopt;
@@ -1372,7 +1368,7 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
         const relief_profile::Scope depthGrid(relief_profile::Stage::encDepthGrid);
         std::optional<harbor::Mesh> mesh;
         try {
-            mesh.emplace(harbor::buildChartedWater(driverSource, *step, stop));
+            mesh.emplace(harbor::buildChartedWater(*dataset, *step, stop));
         } catch (const std::runtime_error&) {
             // Some cells encode observations but no complete water areas.
             // Their exact ENC controls still complement regional relief.
