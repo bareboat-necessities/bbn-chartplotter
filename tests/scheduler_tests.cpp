@@ -62,19 +62,18 @@ void testHeadlessWorkerCount() {
     expect(workers.get() == 8, "Headless preparation should honor its explicit worker count");
 }
 
-void testOverlap() {
-    const unsigned workers = std::min(3U, chart::defaultWorkerCount());
+void testOverlap(unsigned workers, Priority priority, WorkerPool::CountPolicy policy) {
     if (workers == 1) return;
 
     std::atomic<unsigned> active{};
-    WorkerPool pool(workers);
+    WorkerPool pool(workers, {}, policy);
     std::promise<void> release;
     const auto gate = release.get_future().share();
     const auto started = std::make_shared<std::promise<void>>();
     const auto ready = started->get_future();
     std::vector<std::future<void>> work;
     for (unsigned i = 0; i < workers; ++i) {
-        work.push_back(pool.submit(Priority::visibleChart, [&, workers, gate, started] {
+        work.push_back(pool.submit(priority, [&, workers, gate, started] {
             if (++active == workers) started->set_value();
             gate.wait();
             --active;
@@ -211,7 +210,9 @@ int main() {
     try {
         testWorkerCap();
         testHeadlessWorkerCount();
-        testOverlap();
+        testOverlap(std::min(3U, chart::defaultWorkerCount()), Priority::visibleChart,
+                    WorkerPool::CountPolicy::automaticLimit);
+        testOverlap(2, Priority::shownRelief, WorkerPool::CountPolicy::headless);
         testPriority();
         testResourceReservations();
         testSharedMemoryAndAdaptiveConcurrency();

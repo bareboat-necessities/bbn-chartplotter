@@ -828,6 +828,7 @@ class ChartCompiler {
         fs::path featureDatabase;
 #ifdef BBN_HAS_FEATURE_DATABASE
         std::optional<FeatureStore> featureStore;
+        std::optional<FeatureStore> featureReader;
 #endif
     };
 
@@ -843,7 +844,7 @@ public:
     bool vectorReady() const { return static_cast<bool>(vector_); }
     const std::shared_ptr<const VectorPortrayal>& vectorPortrayal() const { return vectorPortrayal_; }
 
-    void prepareVector(const ChartSources& sources, std::stop_token stop) {
+    void prepareVector(const ChartSources& sources, std::stop_token stop, bool parallelIndexReads) {
         checkStop(stop);
         auto vector = std::make_unique<VectorResources>();
 #ifdef BBN_HAS_FEATURE_DATABASE
@@ -854,11 +855,23 @@ public:
         vector->featureDatabase = fs::canonical(vector->featureDatabase);
         vector->featureStore->bindInventory(cacheDirectory_ / "chart-inventory.sqlite");
 #else
+        static_cast<void>(parallelIndexReads);
         if (!sources.featureDatabase.empty()) {
             throw std::runtime_error("This build has no SQLite chart feature database support");
         }
 #endif
         if (!vectorPortrayal_) prepareVectorPortrayal(sources, stop);
+#ifdef BBN_HAS_FEATURE_DATABASE
+        if (parallelIndexReads) {
+            // SQLite WAL lets bulk jobs look up exact versions while another cell is being indexed.
+            try {
+                vector->featureReader.emplace(vector->featureDatabase, FeatureStore::Mode::readOnly,
+                    FeatureStore::Options{.pageCacheKiB = 512, .resources = resources_});
+            } catch (const ResourcePressure&) {
+                // The existing connection can serve reads when there is no room for another page cache.
+            }
+        }
+#endif
         checkStop(stop);
         vector_ = std::move(vector);
     }
@@ -1023,6 +1036,9 @@ public:
 
 #ifdef BBN_HAS_FEATURE_DATABASE
     FeatureStore* featureStore() const { return vector_->featureStore ? &*vector_->featureStore : nullptr; }
+    const FeatureStore* featureReader() const {
+        return vector_->featureReader ? &*vector_->featureReader : featureStore();
+    }
 #endif
 
 private:
@@ -1062,7 +1078,7 @@ struct ChartIndex {
 
     [[nodiscard]] bool needed() const {
 #ifdef BBN_HAS_FEATURE_DATABASE
-        auto* store = compiler.featureStore();
+        const auto* store = compiler.featureReader();
         return store && !store->containsManaged({source, member, fingerprint});
 #else
         return false;
@@ -1082,7 +1098,7 @@ struct ChartIndex {
 
     std::optional<ChartRecordSource> read(std::stop_token stop) const {
 #ifdef BBN_HAS_FEATURE_DATABASE
-        return compiler.featureStore()->records({source, member, fingerprint}, stop, 512);
+        return compiler.featureReader()->records({source, member, fingerprint}, stop, 512);
 #else
         static_cast<void>(stop);
         return std::nullopt;
@@ -1405,9 +1421,9 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             observe({IngestionState::queued});
             ingesting = true;
         }
-        // Activation and explicit preparation must verify every frame, even
-        // when the caller only reads the directory or displays a viewport page.
-        readRequest.verifyFrames |= needsPublication || (request.metadataOnly && !warmOnly);
+        // Activation must verify every frame, even when the caller only
+        // reads the directory or displays a viewport page.
+        readRequest.verifyFrames |= needsPublication;
         auto cached = needsIndex ? std::optional<Chart>{} : compiler.read(mesh, stop, readRequest);
         if (!needsIndex && !needsPublication && !cached && !fs::exists(requiredMesh)) {
             const auto reuse = [&](const fs::path& variant) {
@@ -2279,7 +2295,7 @@ struct ChartLoader::Impl {
     std::shared_ptr<const VectorPortrayal> sharedPortrayal;
 
     const ChartCompiler& prepareCompiler(const ChartSources& sources, std::stop_token stop,
-                                         Priority priority, bool needsVector) {
+                                         Priority priority, bool needsVector, bool parallelIndexReads = false) {
         if (!compiler && !needsVector && !sources.featureDatabase.empty() && !sources.enableNoaa &&
             sources.localInputs.empty() && sources.localCells.empty() && !sources.providers.empty() &&
             std::ranges::all_of(sources.providers, isRasterProvider)) {
@@ -2288,7 +2304,7 @@ struct ChartLoader::Impl {
         if (!compiler || (needsVector && !compiler->vectorReady())) {
             pool.submit(priority, [&] {
                 if (!compiler) compiler.emplace(sources, stop, std::move(sharedPortrayal));
-                if (needsVector) compiler->prepareVector(sources, stop);
+                if (needsVector) compiler->prepareVector(sources, stop, parallelIndexReads);
                 compiler->updateSafety(sources, stop, needsVector);
             }).get();
         } else {
@@ -2527,7 +2543,9 @@ void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartI
                              const std::function<void(const std::string&, std::exception_ptr)>& onFinished,
                              std::stop_token stop, Priority priority) {
     if ((local.empty() && remote.empty()) || stop.stop_requested()) return;
-    const auto& compiler = impl_->prepareCompiler(sources, stop, priority, true);
+    const bool parallelIndexReads = sources.meshRequest.verifyFrames && priority == Priority::visibleChart &&
+                                    impl_->pool.size() > 1;
+    const auto& compiler = impl_->prepareCompiler(sources, stop, priority, true, parallelIndexReads);
     auto cached = sources;
     cached.offline = true;
     cached.meshRequest = {};

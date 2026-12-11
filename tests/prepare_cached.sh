@@ -78,3 +78,16 @@ grep -Fq 'Preprocessing US5BOSCD.000' "$work/repair.log"
 grep -Fq 'Cached ENC meshes ready: 1/1' "$work/repair.log"
 test -s "$mesh"
 test ! "$mesh" -ef "$work/prepared.mesh"
+
+# Prepare the exact options a viewer can later request.
+safety_profile=(--safety-depth 8 --safety-contour 10 --shallow-contour 2 --deep-contour 30 --depth-shades 4)
+prepare_cached --offline "${safety_profile[@]}" > "$work/custom-cold.log" 2>&1
+grep -Fq 'Preparing safety portrayal for US5BOSCD.000' "$work/custom-cold.log"
+grep -Fq 'Cached ENC meshes ready: 1/1' "$work/custom-cold.log"
+"$plotter" --prepare-only --offline --cell US5BOSCD --cache-dir "$cache" \
+    "${safety_profile[@]}" > "$work/custom-warm.log" 2>&1
+grep -Fq 'Ready with 1 ENC cell(s)' "$work/custom-warm.log"
+if grep -Eq '^Preprocessing |^Preparing safety portrayal' "$work/custom-warm.log"; then
+    printf '%s\n' 'Opening the prepared custom safety profile rebuilt its mesh.' >&2
+    exit 1
+fi

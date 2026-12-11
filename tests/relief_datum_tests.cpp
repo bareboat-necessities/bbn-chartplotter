@@ -1247,6 +1247,21 @@ void testLoader(const std::filesystem::path& cache) {
                 "ETOPO without documented EGM2008 heights was not left out with a status: " +
                     run.last.datum.text());
     }
+    {
+        chart::WorkerPool singleWorker(1);
+        std::counting_semaphore<1024> available{0};
+        chart::ReliefLoader loader(singleWorker, cache / "empty", true, true, 0, [&] { available.release(); });
+        // Keep the CPU worker occupied so an unnecessary mesh job would stay
+        // queued. Source probes and an empty viewport can finish independently.
+        std::promise<void> resume;
+        singleWorker.post(chart::Priority::visibleChart, [gate = resume.get_future().share()] { gate.wait(); });
+        const auto run = collect(loader, available);
+        const auto queued = singleWorker.snapshot().queued;
+        resume.set_value();
+        require(!run.last.visible.empty() && run.last.meshes.empty() &&
+                    queued[static_cast<std::size_t>(chart::Priority::shownRelief)] == 0,
+                "An empty relief viewport scheduled a mesh job");
+    }
 }
 
 void testCachedNativeRelief(const std::filesystem::path& cache) {

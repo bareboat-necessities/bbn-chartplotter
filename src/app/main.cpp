@@ -177,6 +177,8 @@ constexpr std::string_view usage =
     "       chartplotter --download-brazil-raster-snapshot [--cache-dir DIR]\n"
     "       chartplotter --import-brazil-raster DIR [--cache-dir DIR]\n"
     "       chartplotter --prepare-cached [--cache-dir DIR] [--offline] [--prepare-jobs COUNT]\n"
+    "                                   [--safety-depth M] [--safety-contour M] [--depth-shades 2|4]\n"
+    "                                   [--shallow-contour M] [--deep-contour M]\n"
     "       chartplotter --prepare-cached-relief [--cache-dir DIR] [--offline] [--prepare-jobs COUNT]\n"
     "       chartplotter --download-radius LON,LAT,NM [--cache-dir DIR] [--no-relief]\n"
     "\n"
@@ -206,6 +208,7 @@ constexpr std::string_view usage =
     "--offline uses downloaded charts and local inputs without network access.\n"
     "--prepare-only builds the cache without opening a window.\n"
     "--prepare-cached builds or verifies every cached ENC mesh without a window or new chart downloads.\n"
+    "  Pass the same native portrayal options you plan to use in the viewer.\n"
     "--prepare-cached-relief builds or verifies 3D meshes for every cached elevation tile offline.\n"
     "--download-radius caches chart packages and relief rasters within a geographic radius (up to 500 NM).\n"
     "  It selects providers by coverage and exits without opening a window or preparing charts or relief.\n"
@@ -2305,6 +2308,9 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
     const bool steep = options.reliefEnabled && options.tilt.value_or(0) > chart::reliefTiltThreshold;
     auto sources = options.sources;
     sources.meshRequest.metadataOnly = true;
+    // The relief pass uses chart bounds and source identities. Only 2D cache
+    // preparation needs to confirm every prepared portrayal frame here.
+    sources.meshRequest.verifyFrames = !steep;
     if (!hasSources(sources)) {
         if (!sources.providers.empty() && options.view) sources.area = options.view;
         else if (sources.enableNoaa) sources.noaaCells.push_back(defaultCell(sources, false));

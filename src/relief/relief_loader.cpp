@@ -13,6 +13,7 @@
 #include "relief/relief_profile.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "scheduler/resource_manager.hpp"
+#include "util/cache_file.hpp"
 #include "util/gdal_registration.hpp"
 
 #include <algorithm>
@@ -468,17 +469,20 @@ fs::path rawPath(const fs::path& cache, Source source, ReliefTile tile, std::str
            std::to_string(tile.x) / (std::to_string(tile.y) + std::string(suffix));
 }
 
-bool readableRawGrid(const fs::path& path, bool netcdf, std::uint64_t bytes, std::stop_token stop) {
+enum class GridDatum { unknown, egm2008 };
+
+std::optional<GridDatum> readableRawGrid(const fs::path& path, Source source, bool netcdf,
+                                         std::uint64_t bytes, std::stop_token stop) {
     std::ifstream input(path, std::ios::binary);
     std::array<char, 4> signature{};
-    if (!input.read(signature.data(), signature.size())) return false;
+    if (!input.read(signature.data(), signature.size())) return {};
     if (netcdf) {
         if (signature[0] != 'C' || signature[1] != 'D' || signature[2] != 'F' ||
             (signature[3] != 1 && signature[3] != 2 && signature[3] != 5) ||
-            !relief_detail::NetcdfExtent(input, bytes, signature[3]).complete()) return false;
+            !relief_detail::NetcdfExtent(input, bytes, signature[3]).complete()) return {};
     } else if (signature != std::array<char, 4>{'I', 'I', 42, 0} &&
                signature != std::array<char, 4>{'M', 'M', 0, 42}) {
-        return false;
+        return {};
     }
 
     registerGdalDrivers();
@@ -487,11 +491,11 @@ bool readableRawGrid(const fs::path& path, bool netcdf, std::uint64_t bytes, std
     const std::unique_ptr<GDALDataset, decltype(&GDALClose)> raster(
         static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY,
                                              drivers.data(), nullptr, nullptr)), &GDALClose);
-    if (!raster) return false;
+    if (!raster) return {};
     const auto width = raster->GetRasterXSize();
     const auto height = raster->GetRasterYSize();
     constexpr int maxGridDimension = 2048;
-    if (width < 1 || width > maxGridDimension || height < 1 || height > maxGridDimension) return false;
+    if (width < 1 || width > maxGridDimension || height < 1 || height > maxGridDimension) return {};
     const auto bandCount = raster->GetRasterCount();
     const auto hasAlpha = !netcdf && bandCount == 2 &&
         raster->GetRasterBand(2)->GetColorInterpretation() == GCI_AlphaBand;
@@ -501,7 +505,7 @@ bool readableRawGrid(const fs::path& path, bool netcdf, std::uint64_t bytes, std
         (reference && !reference->IsGeographic() && !reference->IsProjected()) ||
         raster->GetGeoTransform(transform.data()) != CE_None ||
         !std::ranges::all_of(transform, [](double value) { return std::isfinite(value); }) ||
-        !GDALInvGeoTransform(transform.data(), inverse.data())) return false;
+        !GDALInvGeoTransform(transform.data(), inverse.data())) return {};
 
     std::array<double, 4096> samples{};
     const int rowsPerRead = static_cast<int>(samples.size()) / width;
@@ -509,14 +513,14 @@ bool readableRawGrid(const fs::path& path, bool netcdf, std::uint64_t bytes, std
     for (int i = 1; i <= bandCount; ++i) {
         auto* band = raster->GetRasterBand(i);
         const auto type = band->GetRasterDataType();
-        if (type == GDT_Unknown || GDALDataTypeIsComplex(type)) return false;
+        if (type == GDT_Unknown || GDALDataTypeIsComplex(type)) return {};
         int hasNoData = 0;
         const auto noData = band->GetNoDataValue(&hasNoData);
         for (int y = 0; y < height; y += rowsPerRead) {
-            if (stop.stop_requested()) return false;
+            if (stop.stop_requested()) return {};
             const int rows = std::min(rowsPerRead, height - y);
             if (band->RasterIO(GF_Read, 0, y, width, rows, samples.data(), width, rows,
-                               GDT_Float64, 0, 0, nullptr) != CE_None) return false;
+                               GDT_Float64, 0, 0, nullptr) != CE_None) return {};
             if (i == 1 && !hasElevation) {
                 hasElevation = std::ranges::any_of(std::span(samples).first(width * rows), [&](double sample) {
                     return std::isfinite(sample) && (!hasNoData || sample != noData);
@@ -524,50 +528,155 @@ bool readableRawGrid(const fs::path& path, bool netcdf, std::uint64_t bytes, std
             }
         }
     }
-    return hasElevation;
+    if (!hasElevation) return {};
+    // ERDDAP ETOPO 2022 raster metadata describes its EGM2008 heights.
+    // Read this from the validated GDAL handle instead of reopening the file.
+    bool etopo = false, egm2008 = false;
+    if (source == Source::etopo) {
+        for (auto item = raster->GetMetadata(); item && *item; ++item) {
+            const std::string_view entry(*item);
+            etopo |= entry.find("ETOPO 2022") != std::string_view::npos;
+            egm2008 |= entry.find("EGM2008 height") != std::string_view::npos;
+        }
+    }
+    return etopo && egm2008 ? GridDatum::egm2008 : GridDatum::unknown;
 }
+
+// Preserve the established relief mesh key while using a stronger identity
+// for the memo that lets the loader skip checking an unchanged raster.
+std::string fileIdentity(const struct stat& info) {
+    return std::to_string(info.st_size) + ":" + std::to_string(info.st_mtim.tv_sec) + "." +
+           std::to_string(info.st_mtim.tv_nsec) + ":" + std::to_string(info.st_ctim.tv_sec) + "." +
+           std::to_string(info.st_ctim.tv_nsec);
+}
+
+struct RawGrid {
+    struct stat info{};
+    GridDatum datum{};
+};
 
 // Each provider's transfer thread remembers recent results, including broken
 // entries, until the actual file changes. Panning should not rescan the grid.
 class RawGridChecks {
 public:
-    bool valid(const fs::path& path, bool netcdf, std::stop_token stop) {
+    // The viewer and the mesh preparation command may reuse verification
+    // from a previous process. An explicit raw download/check always reads
+    // the grid and leaves the disposable mesh directory untouched.
+    explicit RawGridChecks(bool useMemos = false) : useMemos_(useMemos) {}
+
+    std::optional<RawGrid> inspect(const fs::path& path, Source source, bool netcdf, const fs::path& memo,
+                                  std::stop_token stop) {
         struct stat info {};
         if (stop.stop_requested() || ::lstat(path.c_str(), &info) != 0 ||
-            !S_ISREG(info.st_mode) || info.st_size < 4) return false;
+            !S_ISREG(info.st_mode) || info.st_size < 4) return {};
         const auto found = std::ranges::find(entries_, path, &Entry::path);
-        if (found != entries_.end() && sameFile(found->info, info)) return found->valid;
-        const auto readable = readableRawGrid(path, netcdf, static_cast<std::uint64_t>(info.st_size), stop);
+        if (found != entries_.end() && sameFile(found->info, info)) return inspectResult(info, found->datum);
+        const auto stored = useMemos_ && !memo.empty() ? memoDatum(memo, info) : std::nullopt;
+        const auto datum = stored ? stored : readableRawGrid(path, source, netcdf, info.st_size, stop);
         struct stat after {};
-        if (stop.stop_requested() || ::lstat(path.c_str(), &after) != 0 || !sameFile(info, after)) return false;
-        if (found != entries_.end()) entries_.erase(found);
-        if (entries_.size() == 64) entries_.pop_front();
-        entries_.push_back({path, info, readable});
-        return readable;
+        if (stop.stop_requested() || ::lstat(path.c_str(), &after) != 0 || !sameFile(info, after)) return {};
+        remember(path, info, datum);
+        if (datum) {
+            if (stored) markCacheEntryUsed(memo);
+            else storeMemo(memo, {info, *datum});
+        }
+        return inspectResult(info, datum);
+    }
+
+    std::optional<RawGrid> renamed(const fs::path& path, const RawGrid& grid, const fs::path& memo) {
+        struct stat info {};
+        // A rename can change ctime; check the published inode, size and mtime
+        // before carrying the verification result to its new cache path.
+        if (::lstat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode) || !sameData(info, grid.info)) return {};
+        const RawGrid published{info, grid.datum};
+        remember(path, info, grid.datum);
+        storeMemo(memo, published);
+        return published;
     }
 
 private:
     struct Entry {
         fs::path path;
         struct stat info;
-        bool valid;
+        std::optional<GridDatum> datum;
     };
-    static bool sameFile(const struct stat& a, const struct stat& b) {
-        return a.st_ino == b.st_ino && a.st_dev == b.st_dev && a.st_size == b.st_size &&
-               a.st_mtim.tv_sec == b.st_mtim.tv_sec && a.st_mtim.tv_nsec == b.st_mtim.tv_nsec &&
-               a.st_ctim.tv_sec == b.st_ctim.tv_sec && a.st_ctim.tv_nsec == b.st_ctim.tv_nsec;
+
+    void remember(const fs::path& path, const struct stat& info, std::optional<GridDatum> datum) {
+        const auto found = std::ranges::find(entries_, path, &Entry::path);
+        if (found != entries_.end()) entries_.erase(found);
+        if (entries_.size() == 64) entries_.pop_front();
+        entries_.push_back({path, info, datum});
     }
+
+    static std::optional<RawGrid> inspectResult(const struct stat& info, std::optional<GridDatum> datum) {
+        if (!datum) return {};
+        return RawGrid{info, *datum};
+    }
+
+    static bool sameData(const struct stat& a, const struct stat& b) {
+        return a.st_ino == b.st_ino && a.st_dev == b.st_dev && a.st_size == b.st_size &&
+               a.st_mtim.tv_sec == b.st_mtim.tv_sec && a.st_mtim.tv_nsec == b.st_mtim.tv_nsec;
+    }
+
+    static bool sameFile(const struct stat& a, const struct stat& b) {
+        return sameData(a, b) && a.st_ctim.tv_sec == b.st_ctim.tv_sec && a.st_ctim.tv_nsec == b.st_ctim.tv_nsec;
+    }
+
+    static std::string memoStamp(const struct stat& info) {
+        return std::to_string(info.st_dev) + ':' + std::to_string(info.st_ino) + ':' + fileIdentity(info) + '\n';
+    }
+
+    static std::optional<GridDatum> memoDatum(const fs::path& memo, const struct stat& info) {
+        try {
+            const auto bytes = readWholeFile(memo, 256);
+            const std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+            const auto stamp = memoStamp(info);
+            if (text.starts_with(stamp)) {
+                const auto datum = text.substr(stamp.size());
+                if (datum == "EGM2008") return GridDatum::egm2008;
+                if (datum == "unknown") return GridDatum::unknown;
+            }
+        } catch (const std::runtime_error&) {
+            // A memo is an optional shortcut. The raster itself is authoritative.
+        }
+        return {};
+    }
+
+    void storeMemo(const fs::path& memo, const RawGrid& grid) const {
+        if (!useMemos_ || memo.empty()) return;
+        const auto body = memoStamp(grid.info) + (grid.datum == GridDatum::egm2008 ? "EGM2008" : "unknown");
+        try {
+            publishFile(memo, {std::span(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())});
+        } catch (const std::runtime_error&) {
+            // Offline reads still work when a disposable memo cannot be written.
+        }
+    }
+
+    bool useMemos_;
     std::deque<Entry> entries_;
 };
 
-fs::path cachedRaw(const fs::path& cache, Source source, ReliefTile tile, RawGridChecks& checks, std::stop_token stop) {
-    const auto tiff = rawPath(cache, source, tile, ".tif");
-    if (checks.valid(tiff, false, stop)) return tiff;
-    if (source == Source::etopo) {
-        const auto netcdf = rawPath(cache, source, tile, ".nc");
-        if (checks.valid(netcdf, true, stop)) return netcdf;
-    }
-    return {};
+fs::path rawGridMemo(const fs::path& cache, Source source, ReliefTile tile, bool netcdf) {
+    return cache / meshCacheDirectory / ("raw-grid-v1-" + std::string(sourceName(source)) + '-' +
+        std::to_string(tile.zoom) + '-' + std::to_string(tile.x) + '-' + std::to_string(tile.y) +
+        (netcdf ? ".nc.memo" : ".tif.memo"));
+}
+
+struct RawRaster {
+    fs::path path;
+    RawGrid grid;
+    [[nodiscard]] explicit operator bool() const noexcept { return !path.empty(); }
+};
+
+RawRaster cachedRaw(const fs::path& cache, Source source, ReliefTile tile, RawGridChecks& checks, std::stop_token stop) {
+    const auto probe = [&](bool netcdf) -> RawRaster {
+        auto path = rawPath(cache, source, tile, netcdf ? ".nc" : ".tif");
+        const auto checked = checks.inspect(path, source, netcdf, rawGridMemo(cache, source, tile, netcdf), stop);
+        return checked ? RawRaster{std::move(path), *checked} : RawRaster{};
+    };
+    auto tiff = probe(false);
+    if (tiff || source == Source::usgs) return tiff;
+    return probe(true);
 }
 
 std::string reliefTileLabel(ReliefTile tile) {
@@ -666,15 +775,6 @@ fs::path datumSidecar(const fs::path& raster) {
     return path;
 }
 
-std::string fileIdentity(const fs::path& path) {
-    struct stat info {};
-    if (::stat(path.c_str(), &info) != 0) return {};
-    // The change time identifies a replaced file even if its size and modification time match.
-    return std::to_string(info.st_size) + ":" + std::to_string(info.st_mtim.tv_sec) + "." +
-           std::to_string(info.st_mtim.tv_nsec) + ":" + std::to_string(info.st_ctim.tv_sec) + "." +
-           std::to_string(info.st_ctim.tv_nsec);
-}
-
 std::string fileText(const fs::path& path) {
     std::ifstream input(path, std::ios::binary);
     if (!input) return {};
@@ -691,24 +791,6 @@ std::optional<VerticalDatum> cachedUsgsDatum(const fs::path& raster) {
     std::error_code error;
     if (!fs::is_regular_file(sidecar, error)) return {};
     return usgsCatalogueDatum(fileText(sidecar));
-}
-
-// ERDDAP's ETOPO 2022 files describe their heights as EGM2008 heights.
-VerticalDatum etopoDatum(const fs::path& raster) {
-    registerGdalDrivers();
-    constexpr std::array<const char*, 3> drivers{"netCDF", "GTiff", nullptr};
-    const std::unique_ptr<GDALDataset, decltype(&GDALClose)> dataset(
-        static_cast<GDALDataset*>(GDALOpenEx(raster.c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY, drivers.data(),
-                                             nullptr, nullptr)), &GDALClose);
-    bool etopo = false, egm2008 = false;
-    if (dataset) {
-        for (auto item = dataset->GetMetadata(); item && *item; ++item) {
-            const std::string_view entry(*item);
-            etopo |= entry.find("ETOPO 2022") != std::string_view::npos;
-            egm2008 |= entry.find("EGM2008 height") != std::string_view::npos;
-        }
-    }
-    return etopo && egm2008 ? VerticalDatum::egm2008() : VerticalDatum::unknown("ETOPO without EGM2008 metadata");
 }
 
 class StagingDirectory {
@@ -751,9 +833,9 @@ std::optional<VerticalDatum> fetchUsgsDatums(const fs::path& raster, ReliefTile 
     return datum;
 }
 
-fs::path fetchRaw(const fs::path& cache, Source source, ReliefTile tile, const ReliefDownload& download,
-                  RawGridChecks& checks, std::stop_token stop) {
-    if (const auto existing = cachedRaw(cache, source, tile, checks, stop); !existing.empty()) return existing;
+RawRaster fetchRaw(const fs::path& cache, Source source, ReliefTile tile, const ReliefDownload& download,
+                   RawGridChecks& checks, std::stop_token stop) {
+    if (auto existing = cachedRaw(cache, source, tile, checks, stop)) return existing;
     const bool etopo = source == Source::etopo;
     const auto output = rawPath(cache, source, tile, etopo ? ".nc" : ".tif");
     auto bounds = requestBounds(tile);
@@ -770,12 +852,18 @@ fs::path fetchRaw(const fs::path& cache, Source source, ReliefTile tile, const R
         download(query, pending, stop);
     }
     if (stop.stop_requested()) return {};
-    if (!checks.valid(pending, etopo, stop)) {
+    const auto verified = checks.inspect(pending, source, etopo, {}, stop);
+    if (!verified) {
         if (stop.stop_requested()) return {};
         throw std::runtime_error("Relief server returned an incomplete or unreadable elevation raster");
     }
     fs::rename(pending, output);
-    return output;
+    if (const auto published = checks.renamed(output, *verified, rawGridMemo(cache, source, tile, etopo))) {
+        return {output, *published};
+    }
+    if (auto replaced = cachedRaw(cache, source, tile, checks, stop)) return replaced;
+    if (stop.stop_requested()) return {};
+    throw std::runtime_error("The relief raster changed while entering the cache");
 }
 
 } // namespace
@@ -894,21 +982,21 @@ void downloadReliefRasters(Point center, double radiusNm, const fs::path& cache,
             bool failure = false;
             try {
                 auto raster = cachedRaw(cache, source, tile, checks, stop);
-                const auto hasMetadata = source != Source::usgs || (!raster.empty() && cachedUsgsDatum(raster));
-                if (!raster.empty()) status = " cached";
-                if (raster.empty() && offline) throw std::runtime_error("no readable cached raster");
-                if (raster.empty() || (!offline && !hasMetadata)) {
+                const auto hasMetadata = source != Source::usgs || (raster && cachedUsgsDatum(raster.path));
+                if (raster) status = " cached";
+                if (!raster && offline) throw std::runtime_error("no readable cached raster");
+                if (!raster || (!offline && !hasMetadata)) {
                     std::optional<ResourceReservation> buffer;
                     if (resources) {
                         buffer = resources->reserve(ResourceKind::download, 256 * 1024, stop, Priority::visibleRelief);
                         if (!buffer) throw std::runtime_error("relief download memory budget is unavailable");
                     }
-                    if (raster.empty()) {
+                    if (!raster) {
                         raster = fetchRaw(cache, source, tile, transport, checks, stop);
-                        if (raster.empty()) return;
+                        if (!raster) return;
                         status = " downloaded";
                     }
-                    if (!hasMetadata && !fetchUsgsDatums(raster, tile, metadataTransport, stop)) {
+                    if (!hasMetadata && !fetchUsgsDatums(raster.path, tile, metadataTransport, stop)) {
                         throw std::runtime_error("3DEP catalogue supplied no usable datum metadata");
                     }
                 } else if (!hasMetadata) {
@@ -1533,7 +1621,8 @@ private:
     }
 
     static bool needsMesh(const Tile& tile, const MeshInput& input) {
-        return tile.prepared != input && (!tile.rejected || *tile.rejected != input);
+        return (!input.rasters.empty() || !input.enc.empty()) &&
+               tile.prepared != input && (!tile.rejected || *tile.rejected != input);
     }
 
     bool awaitingEnc(const Tile& tile) const {
@@ -1586,8 +1675,7 @@ private:
             const auto& tile = *tiles_.at(id);
             const auto& input = inputs(tile);
             return std::ranges::all_of(tile.parts, [](const auto& part) { return part.phase == Phase::done; }) &&
-                   tile.vdatum.phase == Phase::done &&
-                   ((input.rasters.empty() && input.enc.empty()) || !needsMesh(tile, input));
+                   tile.vdatum.phase == Phase::done && !needsMesh(tile, input);
         });
     }
 
@@ -1858,7 +1946,7 @@ private:
     void load(std::size_t index, std::stop_token shutdown) {
         using Clock = std::chrono::steady_clock;
         const Source source = sources[index];
-        RawGridChecks checks;
+        RawGridChecks checks(true);
         std::unique_lock lock(mutex_);
         std::shared_ptr<Tile> tile;
         bool warned = false;
@@ -1883,7 +1971,7 @@ private:
             const bool fetching = available && !checking && Clock::now() >= retryAfter;
             if (fetching) part.asked = Clock::now();
             lock.unlock();
-            fs::path path;
+            RawRaster raster;
             VerticalDatum datum;
             std::string identity;
             bool exact = false;
@@ -1891,21 +1979,21 @@ private:
             bool failed = false;
             try {
                 if (checking) {
-                    path = cachedRaw(cache_, source, id, checks, token);
-                    if (path.empty() && requested != id) path = cachedRaw(cache_, source, requested, checks, token);
-                    exact = !path.empty();
+                    raster = cachedRaw(cache_, source, id, checks, token);
+                    if (!raster && requested != id) raster = cachedRaw(cache_, source, requested, checks, token);
+                    exact = static_cast<bool>(raster);
                     if (!exact && onScreen) {
                         auto parent = requested;
-                        while (parent.zoom > 1 && path.empty() && !token.stop_requested()) {
+                        while (parent.zoom > 1 && !raster && !token.stop_requested()) {
                             parent = {parent.zoom - 1, parent.x / 2, parent.y / 2};
-                            path = cachedRaw(cache_, source, parent, checks, token);
+                            raster = cachedRaw(cache_, source, parent, checks, token);
                         }
                     }
                 } else if (fetching) {
                     std::optional<ResourceReservation> buffer;
                     if (resources_) buffer = resources_->tryReserve(ResourceKind::download, 256 * 1024,
                                                                     Priority::visibleRelief);
-                    if (!resources_ || buffer) path = fetchRaw(cache_, source, requested, download_, checks, token);
+                    if (!resources_ || buffer) raster = fetchRaw(cache_, source, requested, download_, checks, token);
                     else {
                         failed = true;
                         retryAfter = Clock::now() + rasterRetry_;
@@ -1914,14 +2002,15 @@ private:
                     // A download failed moments ago: go ahead without the raster for now.
                     failed = available;
                 }
-                if (!path.empty() && !token.stop_requested()) {
-                    // Read the datum off the interaction and render threads, once per file.
-                    identity = fileIdentity(path);
-                    if (source == Source::etopo) datum = etopoDatum(path);
-                    else {
+                if (raster && !token.stop_requested()) {
+                    identity = fileIdentity(raster.grid.info);
+                    if (source == Source::etopo) {
+                        datum = raster.grid.datum == GridDatum::egm2008 ? VerticalDatum::egm2008() :
+                            VerticalDatum::unknown("ETOPO without EGM2008 metadata");
+                    } else {
                         datum = VerticalDatum::unknown("3DEP vertical datum not verified");
-                        const auto recorded = fetching ? fetchUsgsDatums(path, requested, downloadReliefMetadata, token) :
-                                                        cachedUsgsDatum(path);
+                        const auto recorded = fetching ? fetchUsgsDatums(raster.path, requested, downloadReliefMetadata, token) :
+                                                        cachedUsgsDatum(raster.path);
                         if (recorded) datum = *recorded;
                         else if (fetching) {
                             failed = true;
@@ -1946,8 +2035,8 @@ private:
                 part.phase = checking ? Phase::unchecked : Phase::missing;
                 continue;
             }
-            if (!path.empty() && (part.path != path || part.datum != datum || part.identity != identity)) {
-                part.path = std::move(path);
+            if (raster && (part.path != raster.path || part.datum != datum || part.identity != identity)) {
+                part.path = std::move(raster.path);
                 part.datum = std::move(datum);
                 part.identity = std::move(identity);
                 tile->input.reset();

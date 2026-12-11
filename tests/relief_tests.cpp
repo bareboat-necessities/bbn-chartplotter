@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <iostream>
 #include <memory>
 #include <numbers>
@@ -215,6 +216,49 @@ void testRawReliefDownload(const std::filesystem::path& cache) {
                 throw std::runtime_error("Raw relief download created a prepared artifact");
             }
         }
+    }
+}
+
+void testRawGridMemo(const std::filesystem::path& cache) {
+    const chart::ReliefTile tile{fixtureZoom, 309, 378};
+    writeReliefTile(cache, tile, true);
+    auto raw = reliefPath(cache, tile);
+    raw.replace_extension(".nc");
+    const auto memo = cache / "relief-mesh-v7" / "raw-grid-v1-etopo-10-309-378.nc.memo";
+    const auto memoText = [&] {
+        std::ifstream input(memo);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    chart::WorkerPool pool(1);
+    const auto prepare = [&] { return chart::prepareCachedRelief(pool, cache, {}, {}, {}); };
+    const auto cold = prepare();
+    const auto verified = memoText();
+    if (cold.ready != 1 || cold.total != 1 || !verified.ends_with("\nEGM2008")) {
+        throw std::runtime_error("Relief preparation did not memoize the verified ETOPO grid and datum");
+    }
+
+    std::ofstream(memo, std::ios::trunc) << "partial memo";
+    chart::relief_profile::reset();
+    const auto warm = prepare();
+    const auto profile = chart::relief_profile::snapshot();
+    using chart::relief_profile::Counter;
+    if (warm.ready != 1 || memoText() != verified ||
+        profile.counters[static_cast<std::size_t>(Counter::meshCacheHits)] != 1) {
+        throw std::runtime_error("An unreadable raster memo did not fall back to validation and reuse the mesh");
+    }
+
+    auto replacement = raw;
+    replacement += ".new";
+    std::filesystem::copy_file(raw, replacement);
+    {
+        std::fstream corrupted(replacement, std::ios::in | std::ios::out | std::ios::binary);
+        corrupted.write("bad!", 4);
+    }
+    std::filesystem::last_write_time(replacement, std::filesystem::last_write_time(raw));
+    std::filesystem::rename(replacement, raw);
+    const auto stale = prepare();
+    if (stale.ready != 0 || stale.total != 1) {
+        throw std::runtime_error("A memo allowed a replaced corrupt raster with the same size and mtime");
     }
 }
 
@@ -1194,6 +1238,7 @@ int main(int argc, char** argv) {
             testStitchedSeams(cache, true);
         } else {
             testRawReliefDownload(cache / "raw-download");
+            testRawGridMemo(cache / "raw-grid-memo");
             testMesh(cache);
             testChartedLandPriority(cache);
             testChartPrecedence();
