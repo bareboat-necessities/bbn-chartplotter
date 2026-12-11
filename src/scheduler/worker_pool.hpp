@@ -41,6 +41,7 @@ public:
     // A posted job owns its error reporting. A submitted callable reports its
     // result or exception through the future.
     void post(Priority priority, Scheduler::Job job) { scheduler_.post(priority, std::move(job)); }
+    bool tryPost(Priority priority, Scheduler::Job job) { return scheduler_.tryPost(priority, std::move(job)); }
     void requeue(Priority from, Priority to) { scheduler_.requeue(from, to); }
     void reserve(Priority priority, unsigned workers) { scheduler_.reserve(priority, workers); }
 

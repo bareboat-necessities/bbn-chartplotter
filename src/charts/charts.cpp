@@ -1551,7 +1551,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             // index this cell alongside portrayal. With a full pool, get()
             // below runs the deferred write on this worker instead.
             const auto parallelWrite = std::async(std::launch::deferred, [&] { return index.write(*dataset, stop); }).share();
-            compiler.workers().post(currentJobPriority(), [write = parallelWrite] { write.wait(); });
+            compiler.workers().tryPost(currentJobPriority(), [write = parallelWrite] { write.wait(); });
             std::exception_ptr portrayalFailure;
             try {
                 result = compiler.compileToCache(base, *dataset, staging.path(), provisional, indexedRecords, stop);

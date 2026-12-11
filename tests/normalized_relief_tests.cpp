@@ -255,7 +255,10 @@ void testSmallSpatialQuery(const fs::path& database) {
         dataset.features.push_back(feature("COALNE", std::to_string(i), "POINT (-71 42)"));
     }
     const DatasetVersionRef version{"spatial.000", {}, std::string(64, 'f')};
+    const auto inventoryPath = database.parent_path() / "small-spatial-inventory.sqlite";
+    InventoryStore inventory(inventoryPath);
     FeatureStore store(database);
+    store.bindInventory(inventoryPath);
     store.stage(version, dataset);
     const auto hits = [&](FeatureQueryExtent extent) {
         std::vector<std::string> ids;
