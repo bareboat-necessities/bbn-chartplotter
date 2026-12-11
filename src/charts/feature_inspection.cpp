@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
 #include <utility>
 
 namespace chart {
@@ -123,12 +124,16 @@ struct FeatureInspector::State {
 
     template<class Callback>
     void invokeCallback(std::uint64_t request, Callback&& callback) {
-        const std::lock_guard callbackLock(callbackMutex);
         {
-            const std::lock_guard stateLock(mutex);
+            const std::lock_guard lock(mutex);
             if (closed || request != current) return;
+            ++callbacksInFlight;
         }
         try { callback(); } catch (...) {}
+        {
+            const std::lock_guard lock(mutex);
+            if (--callbacksInFlight == 0) callbacksDrained.notify_all();
+        }
     }
 
     void signal(std::uint64_t request) {
@@ -430,9 +435,9 @@ struct FeatureInspector::State {
     Wake wake;
     Report report;
     Describe describe;
-    // Callback admission and teardown acquire this independently of the state lock.
-    std::mutex callbackMutex;
     std::mutex mutex;
+    std::condition_variable callbacksDrained;
+    std::size_t callbacksInFlight{};
     std::optional<InspectionWork> pending;
     std::optional<std::stop_source> active;
     std::shared_ptr<const InspectionResult> ready;
@@ -461,7 +466,8 @@ FeatureInspector::~FeatureInspector() {
         state_->ready.reset();
     }
     if (active) active->request_stop();
-    const std::lock_guard drainCallbacks(state_->callbackMutex);
+    std::unique_lock lock(state_->mutex);
+    state_->callbacksDrained.wait(lock, [&] { return state_->callbacksInFlight == 0; });
 }
 
 std::uint64_t FeatureInspector::select(InspectionSelection selection) {
