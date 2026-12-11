@@ -2241,7 +2241,12 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
                 const auto shorelines = mesh.shorelines.size() * sizeof(ReliefVertex);
                 try {
                     std::unique_ptr<Texture> normals;
-                    if (!mesh.offshoreGrid.elevations.empty()) {
+                    const auto& grid = mesh.offshoreGrid;
+                    // Public callers can also supply meshes assembled without a cache reader.
+                    const bool mapped = grid.width >= 4 && grid.elevations.size() == VkDeviceSize{grid.width} * grid.width &&
+                        mesh.bounds.east > mesh.bounds.west && mesh.bounds.north > mesh.bounds.south &&
+                        std::ranges::all_of(grid.elevations, [](float z) { return std::isfinite(z); });
+                    if (mapped) {
                         if (!offshorePipeline_) createDrawPipeline(format_, DrawPass::offshore, offshorePipeline_);
                         const auto side = mesh.offshoreGrid.width - 2;
                         normals = createWritableTexture({side, side}, nullptr, Priority::visibleRelief);

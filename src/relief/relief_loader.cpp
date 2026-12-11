@@ -1131,7 +1131,7 @@ std::optional<std::string> ReliefMeshInputs::cacheKey(ReliefTile tile, int gridI
     key << RELIEF_MESH_VERSION << '|' << tile.zoom << ',' << tile.x << ',' << tile.y << '|' << gridIntervals
         << "|frame=" << frame.id << "|model=" << (model ? model->identity() : "none");
     // Only these inputs can produce a simplified mesh, including in a native fallback frame.
-    if (offshoreRasterOnly(*this)) key << "|offshore-lod-2";
+    if (offshoreRasterOnly(*this)) key << "|offshore-lod-3";
     for (const auto& raster : rasters) {
         if (raster.identity.empty()) return std::nullopt;
         key << '|' << raster.path.string() << ':' << raster.identity << ':' << raster.datum.id << ':'

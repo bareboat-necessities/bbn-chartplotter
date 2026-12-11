@@ -689,7 +689,7 @@ std::vector<Normal> normals(const ElevationGrid& grid, std::stop_token stop) {
 struct OffshoreBlock {
     int x, y, size;
 
-    bool fits(const ElevationGrid& grid) const {
+    bool fits(const ElevationGrid& grid, bool cropped) const {
         const auto height = [&](int dx, int dy) { return grid.elevation[grid.index(x + dx + 1, y + dy + 1)]; };
         const double nw = height(0, 0), ne = height(size, 0), sw = height(0, size), se = height(size, size);
         const double dxNorth = (ne - nw) / size, dyWest = (sw - nw) / size;
@@ -705,8 +705,10 @@ struct OffshoreBlock {
                 const double value = height(col, row);
                 minimum = std::min(minimum, value);
                 maximum = std::max(maximum, value);
-                if (col + row <= size) include(0, value - (nwBase + col * dxNorth));
-                if (col + row >= size) include(1, value - (seBase + (col - size) * dxSouth));
+                // Cropping the block to leave the dense perimeter collar can
+                // change its diagonal. Certify the entire block against one plane.
+                if (cropped || col + row <= size) include(0, value - (nwBase + col * dxNorth));
+                if (!cropped && col + row >= size) include(1, value - (seBase + (col - size) * dxSouth));
             }
             // The relief vertex shader compresses height before interpolation.
             // For screen height H, C=H*heightLimitFraction/2 and depth d, its
@@ -728,12 +730,17 @@ struct OffshoreBlock {
         return true;
     }
 
+};
+
+struct OffshorePatch {
+    int west, north, east, south;
+
     template<class Visit>
     void perimeter(Visit visit) const {
-        for (int d = 0; d < size; ++d) visit(x, y + d);
-        for (int d = 0; d < size; ++d) visit(x + d, y + size);
-        for (int d = 0; d < size; ++d) visit(x + size, y + size - d);
-        for (int d = 0; d < size; ++d) visit(x + size - d, y);
+        for (int y = north; y < south; ++y) visit(west, y);
+        for (int x = west; x < east; ++x) visit(x, south);
+        for (int y = south; y > north; --y) visit(east, y);
+        for (int x = east; x > west; --x) visit(x, north);
     }
 };
 
@@ -747,14 +754,31 @@ bool triangulateOffshore(ReliefMesh& mesh, const ElevationGrid& grid,
     if (n < 4 || n % 2 != 0) return false;
     auto index = [stride](int x, int y) { return y * stride + x; };
     std::vector<std::uint8_t> corner(stride * stride);
-    for (int i = 0; i <= n; ++i) {
-        corner[index(i, 0)] = corner[index(i, n)] = corner[index(0, i)] = corner[index(n, i)] = 1;
+    std::vector<OffshorePatch> leaves;
+    const auto addPatch = [&](int west, int north, int east, int south) {
+        leaves.push_back({west, north, east, south});
+        corner[index(west, north)] = corner[index(east, north)] = 1;
+        corner[index(west, south)] = corner[index(east, south)] = 1;
+    };
+    // A neighbor can impose new elevations along a shared edge during stitching.
+    // Keep exactly the original triangles for the first row of cells, so the
+    // change cannot propagate along a long fan into the interior.
+    for (int i = 0; i < n; ++i) {
+        addPatch(i, 0, i + 1, 1);
+        addPatch(i, n - 1, i + 1, n);
+        if (i > 0 && i < n - 1) {
+            addPatch(0, i, 1, i + 1);
+            addPatch(n - 1, i, n, i + 1);
+        }
     }
-    std::vector<OffshoreBlock> leaves;
     const auto partition = [&](auto&& self, OffshoreBlock block) -> void {
         if (stop.stop_requested()) return;
         const auto [x, y, size] = block;
-        if (size > 1 && !block.fits(grid)) {
+        const int west = std::max(1, x), east = std::min(n - 1, x + size);
+        const int north = std::max(1, y), south = std::min(n - 1, y + size);
+        if (west >= east || north >= south) return;
+        const bool cropped = east - west != size || south - north != size;
+        if (size > 1 && !block.fits(grid, cropped)) {
             const int half = size / 2;
             self(self, {x, y, half});
             self(self, {x + half, y, half});
@@ -762,9 +786,13 @@ bool triangulateOffshore(ReliefMesh& mesh, const ElevationGrid& grid,
             self(self, {x + half, y + half, half});
             return;
         }
-        leaves.push_back(block);
-        corner[index(x, y)] = corner[index(x + size, y)] = 1;
-        corner[index(x, y + size)] = corner[index(x + size, y + size)] = 1;
+        if (east - west == 1 || south - north == 1) {
+            for (int row = north; row < south; ++row) {
+                for (int col = west; col < east; ++col) addPatch(col, row, col + 1, row + 1);
+            }
+        } else {
+            addPatch(west, north, east, south);
+        }
     };
     // Some zoom levels use a 48- or 96-interval grid. Cover those with
     // equally sized dyadic roots, preserving their true extent and spacing.
@@ -778,14 +806,14 @@ bool triangulateOffshore(ReliefMesh& mesh, const ElevationGrid& grid,
     if (stop.stop_requested() || 2 * leaves.size() > triangleLimit) return false;
     std::size_t triangles = 0;
     for (const auto& block : leaves) {
-        if (block.size == 1) {
+        if (block.east - block.west == 1) {
             triangles += 2;
             continue;
         }
         unsigned edgeKnots = 0;
         block.perimeter([&](int x, int y) { edgeKnots += corner[index(x, y)] == 1; });
         triangles += edgeKnots == 4 ? 2 : edgeKnots;
-        if (edgeKnots > 4) corner[index(block.x + block.size / 2, block.y + block.size / 2)] = 2;
+        if (edgeKnots > 4) corner[index((block.west + block.east) / 2, (block.north + block.south) / 2)] = 2;
     }
     if (triangles > triangleLimit || stop.stop_requested()) return false;
 
@@ -803,22 +831,22 @@ bool triangulateOffshore(ReliefMesh& mesh, const ElevationGrid& grid,
     const auto vertex = [&](int x, int y) { return remap[index(x, y)]; };
     for (const auto& block : leaves) {
         if (stop.stop_requested()) return false;
-        const auto [x, y, size] = block;
-        const int middle = index(x + size / 2, y + size / 2);
-        if (size == 1 || corner[middle] != 2) {
-            const auto nw = vertex(x, y), sw = vertex(x, y + size);
-            const auto ne = vertex(x + size, y), se = vertex(x + size, y + size);
+        const auto [west, north, east, south] = block;
+        const int middle = index((west + east) / 2, (north + south) / 2);
+        if (east - west == 1 || corner[middle] != 2) {
+            const auto nw = vertex(west, north), sw = vertex(west, south);
+            const auto ne = vertex(east, north), se = vertex(east, south);
             mesh.indices.insert(mesh.indices.end(), {nw, sw, ne, ne, sw, se});
         } else {
             const auto center = remap[middle];
-            auto previous = vertex(x, y);
+            auto previous = vertex(west, north);
             block.perimeter([&](int i, int j) {
-                if (corner[index(i, j)] != 1 || (i == x && j == y)) return;
+                if (corner[index(i, j)] != 1 || (i == west && j == north)) return;
                 const auto next = vertex(i, j);
                 mesh.indices.insert(mesh.indices.end(), {center, previous, next});
                 previous = next;
             });
-            mesh.indices.insert(mesh.indices.end(), {center, previous, vertex(x, y)});
+            mesh.indices.insert(mesh.indices.end(), {center, previous, vertex(west, north)});
         }
     }
     return true;
