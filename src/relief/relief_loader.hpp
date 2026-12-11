@@ -155,7 +155,7 @@ using ReliefDownloadProgress = std::function<void(std::size_t completed, std::si
 void downloadReliefRasters(Point geographicCenter, double radiusNm, const std::filesystem::path& cache,
                            bool offline, const ResourceManager* resources,
                            const ReliefDownloadProgress& progress = {}, std::stop_token stop = {},
-                           const ReliefDownload& download = {});
+                           const ReliefDownload& download = {}, const ReliefDownload& metadata = {});
 
 struct ReliefPreparationResult {
     std::size_t ready{};

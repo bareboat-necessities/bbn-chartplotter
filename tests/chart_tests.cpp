@@ -394,6 +394,17 @@ void testNoaaPrefetch(const fs::path& root) {
         "Offline selection included cells without cached ZIPs");
 }
 
+void testTinyDownloadRadius(const fs::path& root) {
+    fs::create_directories(root / "noaa");
+    std::ofstream(root / "noaa" / "catalog-v1.txt") << "NOAA-ENC-COVERAGE-1 3\n"
+        "US5TESTA -70.1 45.9 -69.9 46.1\n"
+        "US5TESTB -69.99999995 45.9 -69.9 46.1\n"
+        "US5TESTC -69.9999995 45.9 -69.9 46.1\n";
+    const auto selected = chart::chartCellsWithinRadius({-70, 46}, 0.00001, {}, root, true, false, true);
+    expect(selected == std::vector<std::string>{"US5TESTA", "US5TESTB"},
+           "A tiny download radius must include the containing chart and distinguish nearby chart edges");
+}
+
 void testOfflineCoverage(const fs::path& root) {
     const auto downloads = root / "noaa";
     fs::create_directories(downloads);
@@ -1455,6 +1466,7 @@ int main(int argc, char** argv) {
         testNoaaArea(fs::path(temp));
         testLocalViewportInventory(fs::path(temp) / "local");
         testNoaaPrefetch(fs::path(temp) / "prefetch");
+        testTinyDownloadRadius(fs::path(temp) / "tiny-download-radius");
         testOfflineCoverage(fs::path(temp) / "offline");
         testCachePruning(fs::path(temp) / "pruning");
         testHardlinkedQuota(fs::path(temp) / "hardlinks");

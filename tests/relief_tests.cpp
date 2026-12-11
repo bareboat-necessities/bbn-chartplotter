@@ -89,34 +89,77 @@ void writeCachedRelief(const std::filesystem::path& cache) {
 void testRawReliefDownload(const std::filesystem::path& cache) {
     const auto pacific = cache / "antimeridian";
     const auto boston = cache / "boston";
+    const auto invalid = cache / "invalid";
+    const chart::ReliefTile fixture{fixtureZoom, 309, 378};
+    const auto netcdf = cache / "fixture.nc";
+    const auto tiff = cache / "fixture.tif";
+    writeReliefTile(cache, fixture, true, 0, netcdf);
+    writeElevationFixture(tiff, chart::reliefTileBounds(fixture), [](double, double) { return 100; });
     std::atomic_size_t netcdfRequests{};
     std::atomic_size_t tiffRequests{};
+    std::size_t metadataRequests{};
+    bool invalidPayload{};
+    std::string metadataBody;
     const auto transport = [&](std::string_view url, const std::filesystem::path& staged, std::stop_token) {
-        std::array<char, 4> signature;
-        if (url.find("ETOPO_2022") != std::string_view::npos) {
-            signature = {'C', 'D', 'F', 1};
-            ++netcdfRequests;
-        } else if (url.find("3DEPElevation") != std::string_view::npos) {
-            signature = {'I', 'I', 42, 0};
-            ++tiffRequests;
-            // Supply the existing metadata record so this unit test never
-            // contacts the USGS catalogue.
-            auto sidecar = staged.parent_path().parent_path() / staged.filename();
-            sidecar += ".vdatum";
-            std::ofstream(sidecar) << R"({"VerticalDatum":"NAVD 88"})";
-        } else {
+        const auto ocean = url.find("ETOPO_2022") != std::string_view::npos;
+        if (!ocean && url.find("3DEPElevation") == std::string_view::npos) {
             throw std::runtime_error("Unexpected raw relief provider");
         }
-        std::ofstream(staged, std::ios::binary).write(signature.data(), signature.size());
+        ++(ocean ? netcdfRequests : tiffRequests);
+        if (invalidPayload) {
+            const auto signature = ocean ? std::array<char, 4>{'C', 'D', 'F', 1} :
+                                          std::array<char, 4>{'I', 'I', 42, 0};
+            std::ofstream(staged, std::ios::binary).write(signature.data(), signature.size());
+        } else std::filesystem::copy_file(ocean ? netcdf : tiff, staged);
+    };
+    const auto metadata = [&](std::string_view url, const std::filesystem::path& staged, std::stop_token) {
+        if (url.find("3DEPElevation/ImageServer/query?") == std::string_view::npos) {
+            throw std::runtime_error("Unexpected relief metadata provider");
+        }
+        ++metadataRequests;
+        std::ofstream(staged) << metadataBody;
     };
     std::size_t completed{};
     std::size_t total{};
-    const auto progress = [&](auto done, auto count, std::string_view) {
+    std::vector<std::string> reports;
+    const auto progress = [&](auto done, auto count, std::string_view detail) {
         if (done != ++completed) throw std::runtime_error("Raw relief download progress is out of order");
         total = count;
+        reports.emplace_back(detail);
+    };
+    const auto run = [&](chart::Point center, double radius, const std::filesystem::path& directory, bool offline,
+                         std::string_view expectedFailure = {}) {
+        completed = 0;
+        reports.clear();
+        try {
+            chart::downloadReliefRasters(center, radius, directory, offline, nullptr, progress, {}, transport, metadata);
+        } catch (const std::runtime_error&) {
+            if (!expectedFailure.empty() && std::ranges::any_of(reports, [&](std::string_view report) {
+                return report.find(expectedFailure) != std::string_view::npos;
+            })) return;
+            throw;
+        }
+        if (!expectedFailure.empty()) throw std::runtime_error("Raw relief accepted invalid or incomplete input");
+    };
+    const auto firstRaster = [](const std::filesystem::path& root, std::string_view extension) {
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(root)) {
+            if (entry.path().extension() == extension) return entry.path();
+        }
+        throw std::runtime_error("Raw relief did not publish a raster");
     };
 
-    chart::downloadReliefRasters({179.99, 0}, 10, pacific, false, nullptr, progress, {}, transport);
+    constexpr chart::Point antimeridian{179.99, 0}, massachusetts{-71.06, 42.35};
+    invalidPayload = true;
+    run(massachusetts, 0.01, invalid, false, "incomplete or unreadable elevation raster");
+    if (std::ranges::any_of(std::filesystem::recursive_directory_iterator(invalid), [](const auto& entry) {
+            return entry.is_regular_file();
+        }) || metadataRequests != 0) {
+        throw std::runtime_error("Raw relief published a signature without a readable raster");
+    }
+    invalidPayload = false;
+    tiffRequests = 0;
+    netcdfRequests = 0;
+    run(antimeridian, 10, pacific, false);
     const auto etopo = pacific / "relief-v1" / "etopo";
     auto tileset = std::filesystem::directory_iterator(etopo);
     if (tileset == std::filesystem::directory_iterator{}) {
@@ -130,18 +173,41 @@ void testRawReliefDownload(const std::filesystem::path& cache) {
         throw std::runtime_error("Raw relief around the antimeridian must cover both sides with ETOPO");
     }
     const std::size_t firstDownload = netcdfRequests;
-    completed = 0;
-    chart::downloadReliefRasters({179.99, 0}, 10, pacific, true, nullptr, progress, {}, transport);
+    run(antimeridian, 10, pacific, true);
     if (completed != total || netcdfRequests != firstDownload) {
         throw std::runtime_error("Offline relief verification must reuse all raw rasters");
     }
 
-    completed = 0;
-    chart::downloadReliefRasters({-71.06, 42.35}, 64, boston, false, nullptr, progress, {}, transport);
+    const auto brokenNetcdf = firstRaster(etopo, ".nc");
+    std::filesystem::resize_file(brokenNetcdf, std::filesystem::file_size(brokenNetcdf) - 17);
+    run(antimeridian, 10, pacific, true, "no readable cached raster");
+    run(antimeridian, 10, pacific, false);
+    if (netcdfRequests != firstDownload + 1 || std::filesystem::file_size(brokenNetcdf) != std::filesystem::file_size(netcdf)) {
+        throw std::runtime_error("Raw relief did not repair the truncated NetCDF independently");
+    }
+
+    metadataBody = R"({"features":[]})";
+    run(massachusetts, 64, boston, false, "downloaded but datum metadata failed");
     const auto usgs = boston / "relief-v1" / "3dep";
     if (completed != total || tiffRequests == 0 || !std::filesystem::is_directory(usgs / "8") ||
         !std::filesystem::is_directory(usgs / "9")) {
         throw std::runtime_error("Raw US relief must include 3DEP at the overview and eligible detail levels");
+    }
+    const auto firstTiffDownload = tiffRequests.load();
+    const auto firstMetadataRequests = metadataRequests;
+    run(massachusetts, 64, boston, true, "cached but datum metadata failed");
+    if (metadataRequests != firstMetadataRequests) throw std::runtime_error("Offline relief requested datum metadata");
+    metadataBody = R"({"features":[{"attributes":{"VerticalDatum":"NGVD 29"}}]})";
+    run(massachusetts, 64, boston, false);
+    if (tiffRequests != firstTiffDownload || metadataRequests != 2 * firstMetadataRequests) {
+        throw std::runtime_error("Raw relief did not retry only missing 3DEP datum metadata");
+    }
+    const auto brokenTiff = firstRaster(usgs, ".tif");
+    std::filesystem::resize_file(brokenTiff, std::filesystem::file_size(brokenTiff) - 17);
+    run(massachusetts, 64, boston, true, "no readable cached raster");
+    run(massachusetts, 64, boston, false);
+    if (tiffRequests != firstTiffDownload + 1 || metadataRequests != 2 * firstMetadataRequests) {
+        throw std::runtime_error("Raw relief did not repair the truncated TIFF while retaining datum metadata");
     }
     for (const auto& dir : {pacific, boston}) {
         for (const auto& entry : std::filesystem::directory_iterator(dir)) {

@@ -683,12 +683,14 @@ NoaaViewSelection nearestCells(Point center, std::span<const std::span<const Rec
                                unsigned band = 0, NoaaMotion motion = {}, const std::optional<View>& view = {}) {
     const double heading = std::hypot(motion.east, motion.north);
     const std::set<std::string_view> visibleIds(visible.begin(), visible.end());
-    const double sine = std::sin(center.y * radians);
-    const double cosine = std::cos(center.y * radians);
+    const double centerLatitude = center.y * radians;
+    const double sine = std::sin(centerLatitude);
+    const double cosine = std::cos(centerLatitude);
     const double angularRadius = prefetchNm * metresPerNauticalMile / meanEarthRadius;
-    const double limit = std::cos(angularRadius);
+    const double halfRadiusSine = std::sin(angularRadius * 0.5);
+    const double limit = halfRadiusSine * halfRadiusSine;
     struct Candidate {
-        double negativeCosineDistance;
+        double haversineDistance;
         double rank;
         bool local;
     };
@@ -715,15 +717,21 @@ NoaaViewSelection nearestCells(Point center, std::span<const std::span<const Rec
         const double longitudeFactor = cosine * std::cos(longitudeGap * radians);
         const double south = bounds.south * radians;
         const double north = bounds.north * radians;
-        const auto proximity = [&](double latitude) {
-            return sine * std::sin(latitude) + longitudeFactor * std::cos(latitude);
+        const double closest = std::clamp(longitudeGap == 0 ? centerLatitude : std::atan2(sine, longitudeFactor),
+                                          south, north);
+        // Compare half-angle distances so a tiny radius does not round to the
+        // same cosine as a point either inside or outside the chart.
+        const double halfLongitudeSine = std::sin(longitudeGap * radians * 0.5);
+        const double longitudeHaversine = halfLongitudeSine * halfLongitudeSine;
+        const auto haversine = [&](double latitude) {
+            const double halfLatitudeSine = std::sin((latitude - centerLatitude) * 0.5);
+            return halfLatitudeSine * halfLatitudeSine + cosine * std::cos(latitude) * longitudeHaversine;
         };
-        const double closest = std::clamp(std::atan2(sine, longitudeFactor), south, north);
-        const double cosineDistance = std::min(1.0, std::max({proximity(closest), proximity(south), proximity(north)}));
-        if (onScreen || cosineDistance >= limit) {
+        const double distance = std::min({1.0, haversine(closest), haversine(south), haversine(north)});
+        if (onScreen || distance <= limit) {
             // Rank by distance, scaled down for cells ahead of the motion and
             // in the band being zoomed toward, and up for cells behind.
-            double rank = std::acos(cosineDistance);
+            double rank = 2 * std::asin(std::sqrt(distance));
             if (heading > 0) {
                 const double east = std::remainder(bounds.center().x - center.x, 360.0) * cosine;
                 const double north = bounds.center().y - center.y;
@@ -733,9 +741,9 @@ NoaaViewSelection nearestCells(Point center, std::span<const std::span<const Rec
             }
             const auto cellBand = record.band();
             if ((motion.zoom > 0 && cellBand > band) || (motion.zoom < 0 && cellBand < band)) rank *= 0.6;
-            const Candidate candidate{-cosineDistance, rank, record.localBand != 0};
+            const Candidate candidate{distance, rank, record.localBand != 0};
             const auto [entry, inserted] = distances.try_emplace(record.cell, candidate);
-            if (!inserted && -cosineDistance < entry->second.negativeCosineDistance) {
+            if (!inserted && distance < entry->second.haversineDistance) {
                 entry->second = candidate;
             }
         }
@@ -749,15 +757,15 @@ NoaaViewSelection nearestCells(Point center, std::span<const std::span<const Rec
         const auto onScreen = onScreenDistances.find(cell);
         ordered.emplace_back(!visibleIds.contains(cell),
                              onScreen != onScreenDistances.end() ? onScreen->second : candidate.rank,
-                             candidate.negativeCosineDistance, cell);
+                             candidate.haversineDistance, cell);
     }
     std::ranges::sort(ordered);
     NoaaViewSelection selection;
-    for (const auto& [offScreen, rank, negativeCosineDistance, cell] : ordered) {
+    for (const auto& [offScreen, rank, haversineDistance, cell] : ordered) {
         checkStop(stop);
         if (visibleIds.contains(cell)) {
             selection.visible.emplace_back(cell);
-        } else if (prefetchNm != 0 && -negativeCosineDistance >= limit &&
+        } else if (prefetchNm != 0 && haversineDistance <= limit &&
                    (distances.at(cell).local || !offline || fs::is_regular_file(downloadDir / (std::string(cell) + ".zip")))) {
             selection.nearby.emplace_back(cell);
         }

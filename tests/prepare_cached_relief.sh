@@ -65,6 +65,24 @@ for mesh in "${meshes[@]}"; do
 done
 sha256sum --check --status "$work/raw.sha256"
 
+empty_cache="$work/empty-cache"
+headless_offline "$plotter" --prepare-cached-relief --cache-dir "$empty_cache" > "$work/empty.log" 2>&1
+grep -Fq 'Cached relief meshes ready: 0/0' "$work/empty.log"
+
+denied="$empty_cache/relief-v1/etopo"
+mkdir -p "$denied"
+chmod 000 "$denied"
+if [[ ! -r "$denied" ]]; then
+    status=0
+    headless_offline "$plotter" --prepare-cached-relief --cache-dir "$empty_cache" \
+        > "$work/denied.log" 2>&1 || status=$?
+    chmod 700 "$denied"
+    test "$status" -ne 0
+    grep -Fq 'Cannot scan cached relief rasters' "$work/denied.log"
+else
+    chmod 700 "$denied"
+fi
+
 printf '%s\n' 'Corrupt cached relief raster' > "$cache/relief-v1/etopo/10/309/379.tif"
 if prepare_relief > "$work/failure.log" 2>&1; then
     printf '%s\n' 'Relief preparation accepted a corrupt cached raster.' >&2

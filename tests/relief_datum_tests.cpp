@@ -36,6 +36,7 @@
 #include <memory>
 #include <mutex>
 #include <numbers>
+#include <numeric>
 #include <optional>
 #include <semaphore>
 #include <set>
@@ -1250,17 +1251,85 @@ void testLoader(const std::filesystem::path& cache) {
 
 void testCachedNativeRelief(const std::filesystem::path& cache) {
     using Counter = chart::relief_profile::Counter;
-    for (const auto tile : {chart::ReliefTile{fixtureZoom, 309, 378}, chart::ReliefTile{fixtureZoom, 310, 378}}) {
-        writeReliefTile(cache, tile, false, -400, {}, false);
+    const std::array tiles{chart::ReliefTile{fixtureZoom, 309, 378}, chart::ReliefTile{fixtureZoom, 310, 378}};
+    const auto west = chart::reliefTileBounds(tiles.front());
+    const auto east = chart::reliefTileBounds(tiles.back());
+    const auto encPath = cache / "US5COAST.000";
+    std::filesystem::create_directories(cache);
+    {
+        auto* driver = GetGDALDriverManager()->GetDriverByName("S57");
+        require(driver, "S-57 fixture driver is unavailable");
+        const char* options[]{"S57_CSCL=14000", "S57_SDAT=12", nullptr};
+        const std::unique_ptr<GDALDataset, decltype(&GDALClose)> cell(
+            driver->Create(encPath.c_str(), 0, 0, 0, GDT_Unknown, options), GDALClose);
+        require(cell != nullptr, "Cannot create the coastline fixture");
+        const auto write = [&](const char* name, const OGRGeometry* geometry,
+                               std::initializer_list<std::pair<const char*, int>> fields) {
+            auto* layer = cell->GetLayerByName(name);
+            require(layer, "Cannot find the coastline fixture layer");
+            const std::unique_ptr<OGRFeature, decltype(&OGRFeature::DestroyFeature)> feature(
+                OGRFeature::CreateFeature(layer->GetLayerDefn()), &OGRFeature::DestroyFeature);
+            for (const auto& [field, value] : fields) feature->SetField(field, value);
+            if (geometry) {
+                require(feature->SetGeometry(geometry) == OGRERR_NONE, "Cannot set the coastline fixture geometry");
+            } else {
+                for (const auto& [field, value] : std::initializer_list<std::pair<const char*, int>>{
+                         {"NAME_RCNM", 130}, {"NAME_RCID", 1}, {"ORNT", 1}, {"USAG", 1}, {"MASK", 2}}) {
+                    feature->SetField(field, 1, &value);
+                }
+            }
+            require(layer->CreateFeature(feature.get()) == OGRERR_NONE, "Cannot write S-57 coastline fixture record");
+        };
+        const auto latitude = latitudeOf(west.center().y);
+        const OGRPoint start(longitudeOf(west.center().x), latitude);
+        const OGRPoint end(longitudeOf(east.center().x), latitude);
+        write("ConnectedNode", &start, {{"RCNM", 120}, {"RCID", 1}, {"RVER", 1}, {"RUIN", 1}});
+        write("ConnectedNode", &end, {{"RCNM", 120}, {"RCID", 2}, {"RVER", 1}, {"RUIN", 1}});
+        OGRLineString edge;
+        edge.addPoint(longitudeOf(std::midpoint(west.center().x, west.east)), latitude);
+        edge.addPoint(longitudeOf(std::midpoint(east.west, east.center().x)), latitude);
+        write("Edge", &edge, {{"RCNM", 130}, {"RCID", 1}, {"RVER", 1}, {"RUIN", 1},
+            {"NAME_RCNM_0", 120}, {"NAME_RCID_0", 1}, {"ORNT_0", 255}, {"USAG_0", 255},
+            {"TOPI_0", 1}, {"MASK_0", 255}, {"NAME_RCNM_1", 120}, {"NAME_RCID_1", 2},
+            {"ORNT_1", 255}, {"USAG_1", 255}, {"TOPI_1", 2}, {"MASK_1", 255}});
+        write("COALNE", nullptr, {{"RCID", 1}, {"PRIM", 2}, {"GRUP", 2}, {"OBJL", 30}, {"RVER", 1},
+            {"FIDN", 1}, {"FIDS", 1}, {"AGEN", 540}});
+    }
+    const std::array cells{chart::EncReliefCell{"US5COAST", {west.west, west.south, east.east, east.north},
+        {.path = encPath, .archiveIndex = std::nullopt}, 14000, 5}};
+    const auto writeDem = [&](chart::ReliefTile tile, float lift) {
         const auto dem = cache / "relief-v1" / "3dep" / std::to_string(tile.zoom) / std::to_string(tile.x) /
                          (std::to_string(tile.y) + ".tif");
-        writeReliefTile(cache, tile, false, 400, dem, false);
+        writeReliefTile(cache, tile, false, lift, dem, false);
         std::ofstream(dem.string() + ".vdatum") << R"({"features":[{"attributes":{"VerticalDatum":"NAVD 88"}}]})";
+    };
+    for (const auto tile : tiles) {
+        writeReliefTile(cache, tile, false, -400, {}, false);
+        writeDem(tile, -400);
     }
 
     chart::WorkerPool pool(2);
+    const chart::View view{{west.east, west.center().y}, chart::worldWidth / (1 << fixtureZoom) / 512, 0, 80};
+    const auto reopen = [&] {
+        chart::ReliefLoader loader(pool, cache, true, true, 0);
+        loader.requestViewport(view, {40, 20}, chart::Activity::idle, true, cells);
+        loader.wait();
+        auto update = loader.take();
+        require(update && update->ready && update->meshes.size() == tiles.size(), "Cached relief did not reopen both tiles");
+        return std::move(*update);
+    };
+    const auto coastline = chart::prepareCachedRelief(pool, cache, cells, {}, {});
+    require(coastline.ready == tiles.size(), "Shorelines were discarded when native terrain was unavailable");
+    const auto coastalBuilds = counter(Counter::meshesBuilt);
+    const auto coastalView = reopen();
+    require(counter(Counter::meshesBuilt) == coastalBuilds && std::ranges::all_of(coastalView.meshes, [](const auto& tile) {
+        const auto& mesh = *tile.second;
+        return mesh.frame == "S57:12" && mesh.indices.empty() && !mesh.shorelines.empty();
+    }), "The viewer did not reuse shoreline-only meshes after native terrain was ruled out");
+
+    for (const auto tile : tiles) writeDem(tile, 400);
     std::size_t prepared = 0;
-    const auto outcome = chart::prepareCachedRelief(pool, cache, {}, {}, {},
+    const auto outcome = chart::prepareCachedRelief(pool, cache, cells, {}, {},
         [&](std::size_t completed, std::size_t total, std::string_view item) {
             require(completed == ++prepared && total == 2 && item.ends_with(" prepared"),
                     "Bulk relief did not prepare a native NAVD88 mesh for every tile");
@@ -1268,13 +1337,10 @@ void testCachedNativeRelief(const std::filesystem::path& cache) {
     require(prepared == 2 && outcome.ready == 2 && outcome.total == 2, "Bulk relief did not report both native meshes");
 
     const auto built = counter(Counter::meshesBuilt), hits = counter(Counter::meshCacheHits);
-    std::counting_semaphore<1024> available{0};
-    chart::ReliefLoader loader(pool, cache, true, true, 0, [&] { available.release(); });
-    const auto run = collect(loader, available);
-    require(run.last.meshes.size() == 2 && counter(Counter::meshesBuilt) == built &&
-                counter(Counter::meshCacheHits) == hits + 2,
+    const auto update = reopen();
+    require(counter(Counter::meshesBuilt) == built && counter(Counter::meshCacheHits) == hits + 2,
             "The viewer did not reuse the native meshes prepared in bulk");
-    for (const auto& [id, mesh] : run.last.meshes) {
+    for (const auto& [id, mesh] : update.meshes) {
         (void)id;
         require(mesh->frame == "NAVD88" && mesh->model == "none" && !mesh->indices.empty() &&
                     provenance(*mesh, "USGS 3DEP").status == chart::DatumStatus::identity &&

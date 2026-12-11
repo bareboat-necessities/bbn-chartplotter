@@ -1892,7 +1892,7 @@ std::vector<EncReliefCell> cachedEncReliefCells(const ChartSources& sources, std
     const auto add = [&](const std::string& id, const ChartInventoryCell& cell, EncSource input,
                          std::shared_ptr<const DatasetGeneration> generation = {}) {
         const auto bounds = ChartInventory{.cells = {cell}, .errors = {}, .deferred = {}}.projectedBounds();
-        const auto band = generation && cell.provider != ChartProvider::noaa && cell.provider != ChartProvider::local
+        const auto band = cell.provider != ChartProvider::noaa && cell.provider != ChartProvider::local
             ? chartBandForScale(cell.compilationScale) : cell.usageBand;
         if (bounds.valid()) cells.try_emplace(id, EncReliefCell{cell.cell, bounds, std::move(input),
             cell.compilationScale, band, std::move(generation)});
@@ -1916,7 +1916,7 @@ std::vector<EncReliefCell> cachedEncReliefCells(const ChartSources& sources, std
         const InventoryStore inventory(inventoryPath);
         for (const auto& revision : inventory.candidates("installed", {-180, -90, 180, 90})) {
             checkStop(stop);
-            const auto& cell = revision.cell;
+            auto cell = revision.cell;
             const auto provider = cell.provider;
             const bool enabled = provider == ChartProvider::noaa ? sources.enableNoaa :
                 provider == ChartProvider::local || std::ranges::find(sources.providers, provider) != sources.providers.end();
@@ -1929,6 +1929,7 @@ std::vector<EncReliefCell> cachedEncReliefCells(const ChartSources& sources, std
                 if (featureStore) {
                     const auto metadata = featureStore->metadata(version);
                     indexed = metadata && metadata->recordCount && metadata->metadata.cell == cell.cell;
+                    if (indexed && !cell.compilationScale) cell.compilationScale = metadata->metadata.compilationScale;
                 }
 #endif
                 const auto generation = std::make_shared<DatasetGeneration>(cache, version,
@@ -1952,10 +1953,11 @@ std::vector<EncReliefCell> cachedEncReliefCells(const ChartSources& sources, std
         checkStop(stop);
         if (cells.contains(id) || archive.extension() != ".zip") continue;
         const auto provider = cached.providerCatalogue->find(id);
-        // Matching publisher metadata avoids opening the archive just to
-        // obtain the candidate footprint. Relief still reads its exact geometry.
+        // A current catalogue with both coverage and scale provides a candidate
+        // footprint. Without a scale, probe the ENC so overlapping charts rank correctly.
         try {
-            if (provider != cached.providerCatalogue->end() && !provider->second.coverage.empty() &&
+            if (provider != cached.providerCatalogue->end() && provider->second.compilationScale &&
+                !provider->second.coverage.empty() &&
                 advertisedPackageVersion(archive, provider->second)) {
                 const auto cell = provider->second.inventoryCell(cache);
                 const auto fingerprint = encSourcesFingerprint({archive}, stop, {}, cache);
@@ -1984,8 +1986,16 @@ std::vector<EncReliefCell> cachedEncReliefCells(const ChartSources& sources, std
             checkStop(stop);
             cell.cell = fs::path(cell.member).stem().string();
             const auto id = rawIds.find({cell.source, cell.cell});
-            if (id != rawIds.end()) add(id->second, cell,
-                {cell.source, cell.archiveIndex, cell.fingerprint, updateNumber(cell.update)});
+            if (id == rawIds.end()) continue;
+            auto expectedUpdate = updateNumber(cell.update);
+            if (const auto provider = cached.providerCatalogue->find(id->second);
+                provider != cached.providerCatalogue->end()) {
+                cell.provider = provider->second.provider;
+                if (advertisedPackageVersion(cell.source, provider->second)) {
+                    if (const auto advertised = updateNumber(provider->second.update)) expectedUpdate = advertised;
+                }
+            }
+            add(id->second, cell, {cell.source, cell.archiveIndex, cell.fingerprint, expectedUpdate});
         }
     }
     std::vector<EncReliefCell> result;
@@ -2050,6 +2060,9 @@ void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude,
     const bool includeNoaa = sources.enableNoaa &&
         (!sources.offline || !sources.automaticRegionalProviders ||
          fs::is_regular_file(sources.cacheDirectory / "noaa" / "catalog-v1.txt"));
+    if (sources.offline && !includeNoaa && regional.empty()) {
+        throw std::runtime_error("Offline chart coverage checks require a cached chart catalogue");
+    }
     const auto select = [&](bool noaa, bool refresh) {
         return chartCellsWithinRadius(longitudeLatitude, radiusNm, regional, sources.cacheDirectory,
                                      noaa, refresh, sources.offline, stop);
