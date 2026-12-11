@@ -770,19 +770,88 @@ RawRaster cachedRaw(const fs::path& cache, Source source, ReliefTile tile, RawGr
     return probe(true);
 }
 
+std::optional<int> cacheTileIndex(const fs::path& component) {
+    const auto& text = component.native();
+    int value{};
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (error != std::errc{} || end != text.data() + text.size() || value < 0 ||
+        std::to_string(value) != text) return {};
+    return value;
+}
+
+std::vector<RawRaster> cachedFinerRasters(const fs::path& cache, Source source, ReliefTile parent,
+                                         RawGridChecks& checks, std::stop_token stop) {
+    constexpr int maxZoom = 18;
+    constexpr std::size_t maxRasters = 16;
+    const auto cellsAtMaxZoom = [](int zoom) { return std::int64_t{1} << (2 * (maxZoom - zoom)); };
+    auto uncoveredCells = cellsAtMaxZoom(parent.zoom);
+    std::vector<RawRaster> rasters;
+    std::vector<ReliefTile> covered;
+    const auto add = [&](ReliefTile tile) {
+        if (auto raster = cachedRaw(cache, source, tile, checks, stop)) {
+            rasters.push_back(std::move(raster));
+            covered.push_back(tile);
+            uncoveredCells -= cellsAtMaxZoom(tile.zoom);
+        }
+    };
+
+    for (const int y : {0, 1}) {
+        for (const int x : {0, 1}) {
+            add({parent.zoom + 1, parent.x * 2 + x, parent.y * 2 + y});
+        }
+    }
+
+    // Fill unused branches from the sparse cache. A usable child keeps
+    // precedence within its own footprint without masking its siblings.
+    const auto sourceDirectory = cache / "relief-v1" / sourceName(source);
+    for (int zoom = parent.zoom + 2; zoom <= maxZoom && uncoveredCells != 0 && rasters.size() < maxRasters &&
+         !stop.stop_requested(); ++zoom) {
+        const int scale = 1 << (zoom - parent.zoom);
+        const int west = parent.x * scale;
+        const int north = parent.y * scale;
+        const auto isCovered = [&](int x, int y) {
+            return std::ranges::any_of(covered, [&](ReliefTile tile) {
+                const int shift = zoom - tile.zoom;
+                return (x >> shift) == tile.x && (y >> shift) == tile.y;
+            });
+        };
+        std::vector<ReliefTile> candidates;
+        std::error_code columnError;
+        for (fs::directory_iterator column(sourceDirectory / std::to_string(zoom), columnError), end;
+             !columnError && column != end && !stop.stop_requested(); column.increment(columnError)) {
+            const auto x = cacheTileIndex(column->path().filename());
+            if (!x || *x < west || *x >= west + scale) continue;
+            std::error_code rowError;
+            for (fs::directory_iterator row(column->path(), rowError), rowEnd;
+                 !rowError && row != rowEnd && !stop.stop_requested(); row.increment(rowError)) {
+                const auto extension = row->path().extension();
+                if (extension != ".tif" && (source != Source::etopo || extension != ".nc")) continue;
+                const auto y = cacheTileIndex(row->path().stem());
+                if (y && *y >= north && *y < north + scale && !isCovered(*x, *y)) {
+                    candidates.push_back({zoom, *x, *y});
+                }
+            }
+        }
+        const auto rank = [&](ReliefTile tile) {
+            const auto x = static_cast<std::int64_t>(tile.x - west) * 2 + 1 - scale;
+            const auto y = static_cast<std::int64_t>(tile.y - north) * 2 + 1 - scale;
+            return std::tuple{x * x + y * y, tile.y, tile.x};
+        };
+        std::ranges::sort(candidates, {}, rank);
+        candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
+        for (const auto tile : candidates) {
+            if (stop.stop_requested() || rasters.size() == maxRasters) break;
+            add(tile);
+        }
+    }
+    return rasters;
+}
+
 std::string reliefTileLabel(ReliefTile tile) {
     return std::to_string(tile.zoom) + '/' + std::to_string(tile.x) + '/' + std::to_string(tile.y);
 }
 
 std::set<ReliefTile> cachedReliefTiles(const fs::path& cache, std::stop_token stop) {
-    const auto index = [](const fs::path& component) -> std::optional<int> {
-        const auto& text = component.native();
-        int value{};
-        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
-        if (error != std::errc{} || end != text.data() + text.size() || value < 0 ||
-            std::to_string(value) != text) return {};
-        return value;
-    };
     std::set<ReliefTile> result;
     for (const auto source : sources) {
         const auto directory = cache / "relief-v1" / sourceName(source);
@@ -806,9 +875,9 @@ std::set<ReliefTile> cachedReliefTiles(const fs::path& cache, std::stop_token st
             if (!fs::is_regular_file(fileStatus)) continue;
             const auto relative = it->path().lexically_relative(directory);
             if (std::distance(relative.begin(), relative.end()) != 3) continue;
-            const auto zoom = index(*relative.begin());
-            const auto x = index(relative.parent_path().filename());
-            const auto y = index(relative.stem());
+            const auto zoom = cacheTileIndex(*relative.begin());
+            const auto x = cacheTileIndex(relative.parent_path().filename());
+            const auto y = cacheTileIndex(relative.stem());
             if (!zoom || *zoom < 1 || *zoom > 18 || !x || !y) continue;
             const auto side = 1 << *zoom;
             if (*x < side && *y < side) result.insert({*zoom, *x, *y});
@@ -1257,6 +1326,7 @@ public:
         auto visible = selection.visible;
         std::ranges::sort(visible);
         const bool changed = visible_ != visible;
+        const bool previewChanged = updateLevelPreview(visible, cells, generation, shownChanged, pressured);
         if (ids != ids_ || changed) {
             std::map<ReliefTile, std::shared_ptr<Tile>> next;
             std::vector<std::shared_ptr<Tile>> ordered;
@@ -1403,8 +1473,8 @@ public:
         }
         retryBlockedResources(resources);
         prioritizeVisibleTransfers();
-        // Their order only ranks preparation, so only a change of sources publishes.
-        if (changed || partsChanged) publish();
+        // Changes to source or tile priority alone do not change the displayed terrain.
+        if (changed || partsChanged || previewChanged) publish();
         scheduleStitch();
         schedulePreparation();
         changed_.notify_all();
@@ -1442,7 +1512,24 @@ public:
 
     std::optional<ReliefUpdate> take() {
         const std::lock_guard lock(mutex_);
-        return std::exchange(update_, std::nullopt);
+        auto next = std::exchange(update_, std::nullopt);
+        const bool usesLevelPreview = std::exchange(updateUsesLevelPreview_, false);
+        if (next && shown_ && !viewportOnly_ && !usesLevelPreview) {
+            // A published replacement is still pending until the renderer takes it.
+            levelPreview_ = false;
+            if (next->meshes.empty()) {
+                presented_.reset();
+            } else if (!presented_ || presented_->meshes != next->meshes) {
+                std::set<EncReliefKey> sources;
+                for (const auto& part : enc_) {
+                    if (part->data) sources.insert(encReliefKey(part->cell, {}));
+                }
+                presented_ = PresentedLevel{next->meshes, next->datum, std::move(sources), lastRequest_->generation};
+            } else {
+                presented_->datum = next->datum;
+            }
+        }
+        return next;
     }
 
     void wait() {
@@ -1457,6 +1544,7 @@ public:
         const std::lock_guard lock(mutex_);
         if (cancelled_) return;
         cancelled_ = true;
+        clearLevelPreview();
         stitchStop_.request_stop();
         pendingStitch_.reset();
         for (const auto& tile : ordered_) {
@@ -1484,6 +1572,13 @@ private:
         std::optional<std::uint64_t> generation;
 
         bool operator==(const ViewRequest&) const = default;
+    };
+
+    struct PresentedLevel {
+        decltype(ReliefUpdate::meshes) meshes;
+        ReliefDatumSummary datum;
+        std::set<EncReliefKey> sources;
+        std::optional<std::uint64_t> sourceGeneration;
     };
 
     struct Part {
@@ -1557,6 +1652,7 @@ private:
         MeshInput prepared;
         std::optional<MeshInput> rejected;
         std::shared_ptr<const ReliefMesh> mesh;
+        bool fullSurface{};
         ReliefDatumSummary datum; // Of the prepared inputs, with or without a mesh.
         CachedResult cachedResult;
         bool fallbackMesh{};
@@ -1633,9 +1729,10 @@ private:
         return retry;
     }
 
-    static void holdMesh(Tile& tile, std::shared_ptr<const ReliefMesh> mesh) {
+    static void holdMesh(Tile& tile, std::shared_ptr<const ReliefMesh> mesh, bool fullSurface = false) {
         relief_profile::adjust(relief_profile::Gauge::meshBytes, meshBytes(mesh) - meshBytes(tile.mesh));
         tile.mesh = std::move(mesh);
+        tile.fullSurface = fullSurface;
     }
 
     static void evictRetainedMesh(Tile& tile) {
@@ -1712,6 +1809,54 @@ private:
         const auto tile = tileWithHalo(id);
         const double shift = std::round((tile.center().x - cell.center().x) / worldWidth) * worldWidth;
         return tile.intersects({cell.west + shift, cell.south, cell.east + shift, cell.north});
+    }
+
+    // Selection uses one level of a wrapped quadtree. Two selected tiles
+    // overlap only when one is an ancestor of the other.
+    static bool overlaps(ReliefTile a, ReliefTile b) {
+        if (a.zoom > b.zoom) std::swap(a, b);
+        const auto shift = b.zoom - a.zoom;
+        return a.x == (b.x >> shift) && a.y == (b.y >> shift);
+    }
+
+    void clearLevelPreview() {
+        levelPreview_ = false;
+        presented_.reset();
+    }
+
+    bool updateLevelPreview(std::span<const ReliefTile> visible, std::span<const EncReliefCell> cells,
+                            std::optional<std::uint64_t> generation, bool shownChanged, bool pressured) {
+        if (viewportOnly_ || cacheOnly_) return false;
+        const bool holding = levelPreview_;
+        if (!shown_ || shownChanged || pressured || visible.empty()) {
+            clearLevelPreview();
+            return holding;
+        }
+        if (!presented_ || presented_->meshes.empty()) return false;
+        const auto shownZoom = presented_->meshes.front().first.zoom;
+        if (!holding && shownZoom == visible.front().zoom &&
+            (visible_.empty() || shownZoom == visible_.front().zoom)) return false;
+        std::erase_if(presented_->meshes, [&](const auto& entry) {
+            return std::ranges::none_of(visible, [&](ReliefTile tile) { return overlaps(tile, entry.first); });
+        });
+        if (presented_->meshes.empty()) {
+            clearLevelPreview();
+            return holding;
+        }
+        if (!presented_->sources.empty() && (!generation || presented_->sourceGeneration != generation)) {
+            auto missing = presented_->sources;
+            for (const auto& cell : cells) {
+                missing.erase(encReliefKey(cell, {}));
+                if (missing.empty()) break;
+            }
+            if (!missing.empty()) {
+                clearLevelPreview();
+                return holding;
+            }
+            presented_->sourceGeneration = generation;
+        }
+        levelPreview_ = true;
+        return !holding;
     }
 
     static bool detailBefore(const EncPart* left, const EncPart* right) {
@@ -2030,6 +2175,28 @@ private:
     void emitUpdate(ReliefUpdate next) {
         const bool notify = !update_;
         reportViewportRelief(next);
+        updateUsesLevelPreview_ = false;
+        if (next.resourceLimited) clearLevelPreview();
+        if (levelPreview_ && !next.ready) {
+            const bool replacementCoversPreview = std::ranges::all_of(next.visible, [&](ReliefTile tile) {
+                const auto replacement = std::ranges::find(next.meshes, tile, [](const auto& entry) {
+                    return entry.first;
+                });
+                // Shorelines and partial raster coverage can arrive before a full surface.
+                return std::ranges::all_of(presented_->meshes, [&](const auto& entry) {
+                    return !overlaps(tile, entry.first) || (replacement != next.meshes.end() &&
+                        (entry.second->indices.empty() || replacement->second == entry.second ||
+                         tiles_.at(tile)->fullSurface));
+                });
+            });
+            if (!replacementCoversPreview) {
+                // Present a single level during the handoff. Mixing an old
+                // parent with its new children produces overlapping surfaces.
+                next.meshes = presented_->meshes;
+                next.datum = presented_->datum;
+                updateUsesLevelPreview_ = true;
+            }
+        }
         update_ = std::move(next);
         if (notify && wake_) wake_();
     }
@@ -2188,15 +2355,8 @@ private:
                 if (raster) {
                     add(std::move(raster));
                 } else if (checking && offline_ && !cacheOnly_ && onScreen && requested.zoom < 18) {
-                    // Radius downloads made for a finer view can still supply a
-                    // coarser offline tile. Sample the available children in
-                    // their original footprints and vertical datums.
-                    for (const int y : {0, 1}) {
-                        for (const int x : {0, 1}) {
-                            if (token.stop_requested()) break;
-                            const ReliefTile child{requested.zoom + 1, requested.x * 2 + x, requested.y * 2 + y};
-                            add(cachedRaw(cache_, source, child, checks, token));
-                        }
+                    for (auto& finer : cachedFinerRasters(cache_, source, requested, checks, token)) {
+                        add(std::move(finer));
                     }
                 }
             } catch (const std::exception& error) {
@@ -2587,6 +2747,36 @@ private:
         return !mesh.indices.empty() || !mesh.shorelines.empty();
     }
 
+    static bool coversTile(const ReliefMesh& mesh, ReliefTile id) {
+        const auto bounds = reliefTileBounds(id);
+        if (mesh.indices.empty() || mesh.bounds != bounds || mesh.origin != bounds.center()) return false;
+        // Only the full, continuous native raster path emits an offshore grid.
+        if (mesh.offshoreGrid.width != 0) return true;
+
+        // Verify the two regular triangles in every cell. Refined meshes are
+        // allowed to be partial, so wait for those inputs to settle.
+        const auto intervals = static_cast<std::uint32_t>(meshIntervals(id));
+        const auto side = intervals + 1;
+        if (mesh.vertices.size() != side * side || mesh.indices.size() != intervals * intervals * 6) return false;
+        const auto width = bounds.east - bounds.west;
+        const auto height = bounds.north - bounds.south;
+        const auto step = width / intervals;
+        const std::span indices(mesh.indices);
+        for (std::uint32_t y = 0; y < side; ++y) {
+            for (std::uint32_t x = 0; x < side; ++x) {
+                const auto nw = y * side + x;
+                const auto& vertex = mesh.vertices[nw];
+                if (vertex.x != static_cast<float>(x * step - width * 0.5) ||
+                    vertex.y != static_cast<float>(height * 0.5 - y * step)) return false;
+                if (x == intervals || y == intervals) continue;
+                const auto ne = nw + 1, sw = nw + side, se = sw + 1;
+                const std::array faces{nw, sw, ne, ne, sw, se};
+                if (!std::ranges::equal(indices.subspan((y * intervals + x) * 6, 6), faces)) return false;
+            }
+        }
+        return true;
+    }
+
     PreparedMesh prepareOrLoadMesh(ReliefTile tile, const MeshInput& input, ResourceReservation& work,
                                    std::stop_token stop) const {
         const auto verifyRasters = [&] {
@@ -2758,6 +2948,7 @@ private:
             std::string cachedStatus;
             bool limited = false;
             bool fallback = false;
+            bool fullSurface = false;
             std::size_t residencyWorkingSet = 0;
             try {
                 if (!input.rasters.empty() || !input.enc.empty()) {
@@ -2786,6 +2977,7 @@ private:
                         summary = summarize(result);
                     }
                     if (!cacheOnly_ && usable) {
+                        fullSurface = !viewportOnly_ && coversTile(result, tile.id);
                         ResourceReservation charge;
                         if (resources_) {
                             const auto bytes = meshBytes(result);
@@ -2852,7 +3044,7 @@ private:
                     } else {
                         tile.preparationFailed = failed;
                         tile.datum = std::move(summary);
-                        holdMesh(tile, std::move(mesh));
+                        holdMesh(tile, std::move(mesh), fullSurface);
                         tile.fallbackMesh = fallback;
                         tile.prepared = std::move(input);
                         tile.rejected.reset();
@@ -2912,6 +3104,9 @@ private:
     std::set<ReliefTile> preparingTiles_;
     std::set<EncReliefKey> preparingCells_;
     std::optional<ReliefUpdate> update_;
+    std::optional<PresentedLevel> presented_;
+    bool levelPreview_{};
+    bool updateUsesLevelPreview_{};
     std::optional<ReliefUpdate> pendingStitch_;
     std::vector<std::pair<ReliefTile, std::shared_ptr<const ReliefMesh>>> stitchedBases_;
     ReliefStitchResult stitched_;

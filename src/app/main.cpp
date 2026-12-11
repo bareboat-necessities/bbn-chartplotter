@@ -1812,7 +1812,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         const bool rasterUploadBlocked = visible && renderer.visibilityReport().resourceLimitedRasterPages != 0;
         if (!dirty || !visible) {
             if (crosshair.waiting() || !finished || rasterPending || reliefLimited || rasterUploadBlocked ||
-                (batchMode && relief && !reliefReady)) {
+                (visible && gpuLimitedRelief) || (batchMode && relief && !reliefReady)) {
                 if (SDL_WaitEventTimeout(&event, crosshair.waiting() ? 40 : 250)) {
                     handle(event);
                 }
@@ -2073,6 +2073,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 crosshair.invalidate(renderer, inspector, false);
             }
             reliefWasActive = reliefActive;
+        }
+        if (!dirty && reliefActive && gpuLimitedRelief && renderer.reliefUploadMayRetry()) {
+            dirty = true;
+            crosshair.invalidate(renderer, inspector, false);
         }
         if (!dirty && rasterUploadBlocked) dirty = renderer.chartRasterUploadMayRetry();
         dirty |= crosshair.waiting();
