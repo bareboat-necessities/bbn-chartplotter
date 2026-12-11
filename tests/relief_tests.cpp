@@ -683,10 +683,16 @@ void testCoastalClaimHole() {
     const auto sea = encodePolygon(box(-180, -180, 180, 180));
     const std::array masks{chart::ReliefSurfaceMask{land, {}}, chart::ReliefSurfaceMask{{}, inHole},
                            chart::ReliefSurfaceMask{{}, underLand}, chart::ReliefSurfaceMask{{}, sea}};
+    using Material = chart::ReliefMaterial;
+    const chart::ReliefCoast partial(tile, std::span(masks).first<3>(), {});
+    if (partial.materialAt({0, 0}) != Material::water ||
+        partial.materialAt({15, 0}) != Material::land ||
+        partial.materialAt({6, 11}) != Material::inferred) {
+        throw std::runtime_error("ENC coastal claim pruning changed the priority inside an incomplete coverage hole");
+    }
     const chart::ReliefCoast coast(tile, masks, {});
-    if (coast.materialAt({0, 0}) != chart::ReliefMaterial::water ||
-        coast.materialAt({15, 0}) != chart::ReliefMaterial::land ||
-        coast.materialAt({160, 40}) != chart::ReliefMaterial::water ||
+    if (coast.materialAt({6, 11}) != Material::water ||
+        coast.materialAt({160, 40}) != Material::water ||
         std::abs(coast.shorelineDistance({0, 0}, 20) - 8) > 1e-9) {
         throw std::runtime_error("ENC coastal claim pruning changed a shoreline or hid its coverage hole");
     }
