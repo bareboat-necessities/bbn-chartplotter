@@ -23,6 +23,7 @@
 #include <iostream>
 #include <map>
 #include <numbers>
+#include <numeric>
 #include <ranges>
 #include <span>
 #include <syncstream>
@@ -1367,22 +1368,24 @@ public:
             const auto tileBounds = shorelineTileBounds(tile);
             const auto fitsTile = contains(tileBounds, bounds);
             if (fitsTile && lastTile != tile) {
+                lastMask.reset();
                 lastMask = buildShorelineMask(tileBounds, workingBytes, stop);
                 lastTile = tile;
             }
-            auto customMask = fitsTile ? std::optional<ShorelineMask>{} : buildShorelineMask(bounds, workingBytes, stop);
-            auto& mask = fitsTile ? *lastMask : *customMask;
-            if (!mask.dryBand || mask.dryBand->IsEmpty()) {
+            if (fitsTile && lastMask && (!lastMask->dryBand || lastMask->dryBand->IsEmpty())) {
                 count(label, false);
                 continue;
             }
             const auto bytes = rows.bytes(9);
             const auto geometry = readGeometry(bytes);
-            ChartFeature record;
-            if (!applyShorelineMask(record, *geometry, mask, building, workingBytes)) {
+            OGRMultiLineString streets;
+            const auto retained = fitsTile && lastMask ? applyShorelineMask(streets, *geometry, *lastMask, building) :
+                clipShoreline(streets, *geometry, bounds, building, workingBytes, stop);
+            if (!retained) {
                 count(label, false);
                 continue;
             }
+            ChartFeature record;
             const auto osmId = rows.integer(1);
             record.sourceId = osmId < 0 ? "openseamap:relation:" + std::to_string(-osmId) : "openseamap:way:" + std::to_string(osmId);
             record.sourceType = "osm:" + std::string(label);
@@ -1396,6 +1399,8 @@ public:
             if (building) {
                 record.bounds = bounds;
                 record.geometry.assign(bytes.begin(), bytes.end());
+            } else {
+                geometryOf(record, streets, workingBytes);
             }
             use(record);
             count(label, true);
@@ -1459,7 +1464,8 @@ private:
         return clipped;
     }
 
-    ShorelineMask buildShorelineMask(const FeatureBounds& bounds, std::size_t workingBytes, std::stop_token stop) {
+    std::optional<ShorelineMask> buildShorelineMask(const FeatureBounds& bounds, std::size_t workingBytes,
+                                                   std::stop_token stop) {
         const auto lookup = shorelineLookup(bounds);
         const auto window = rectangle(lookup);
         ShorelineMask mask{ShorelineCoordinates(bounds), {}};
@@ -1487,7 +1493,8 @@ private:
                 collectParts(*waterPart, wkbPolygon, water);
             }
             if (lines.WkbSize() + water.WkbSize() > workingBytes / 16) {
-                throw ResourcePressure("An OpenSeaMap shoreline window exceeds the ingestion memory budget");
+                fetchShore_->reset();
+                return std::nullopt;
             }
         }
         fetchShore_->reset();
@@ -1504,8 +1511,9 @@ private:
         return mask;
     }
 
-    static bool applyShorelineMask(ChartFeature& record, const OGRGeometry& geometry, ShorelineMask& mask,
-                                   bool building, std::size_t workingBytes) {
+    static bool applyShorelineMask(OGRMultiLineString& streets, const OGRGeometry& geometry, ShorelineMask& mask,
+                                   bool building) {
+        if (!mask.dryBand || mask.dryBand->IsEmpty()) return false;
         std::unique_ptr<OGRGeometry> metric(geometry.clone());
         if (metric->transform(&mask.coordinates) != OGRERR_NONE) {
             throw std::runtime_error("Cannot project OpenSeaMap shoreline context");
@@ -1514,15 +1522,67 @@ private:
                                                metric->Intersects(mask.dryBand.get());
         if (!intersects) return false;
         if (building) return geometry.IsValid();
-        const std::unique_ptr<OGRGeometry> clipped(metric->Intersection(mask.dryBand.get()));
+        std::unique_ptr<OGRGeometry> clipped(metric->Intersection(mask.dryBand.get()));
         if (!clipped) throw std::runtime_error("Cannot clip OpenSeaMap street to shoreline");
-        OGRMultiLineString street;
-        collectParts(*clipped, wkbLineString, street);
-        if (street.IsEmpty()) return false;
         const std::unique_ptr<OGRCoordinateTransformation> wgs84(mask.coordinates.GetInverse());
-        if (street.transform(wgs84.get()) != OGRERR_NONE) throw std::runtime_error("Cannot restore OpenSeaMap street coordinates");
-        geometryOf(record, street, workingBytes);
-        return true;
+        if (clipped->transform(wgs84.get()) != OGRERR_NONE) throw std::runtime_error("Cannot restore OpenSeaMap street coordinates");
+        const auto before = streets.getNumGeometries();
+        collectParts(*clipped, wkbLineString, streets);
+        return streets.getNumGeometries() > before;
+    }
+
+    bool clipShoreline(OGRMultiLineString& streets, const OGRGeometry& geometry, const FeatureBounds& bounds,
+                       bool building, std::size_t workingBytes, std::stop_token stop) {
+        if (auto mask = buildShorelineMask(bounds, workingBytes, stop)) {
+            return applyShorelineMask(streets, geometry, *mask, building);
+        }
+
+        // Long ways can cross a large window without following its shoreline.
+        // Clip the way before querying each half. The mask's lookup still adds
+        // the full shoreline distance beyond each clipped segment.
+        const auto scale = degreeMetres(std::midpoint(bounds.minY, bounds.maxY));
+        const auto width = (bounds.maxX - bounds.minX) * scale.x;
+        const auto height = (bounds.maxY - bounds.minY) * scale.y;
+        if (std::max(width, height) <= shorelineMetres) {
+            throw ResourcePressure("An OpenSeaMap shoreline window exceeds the ingestion memory budget");
+        }
+        auto first = bounds;
+        auto second = bounds;
+        OGRLineString seam;
+        // A horizontal or vertical street still needs a nondegenerate crop polygon.
+        constexpr double padding = 1e-8;
+        if (width >= height) {
+            first.maxX = second.minX = std::midpoint(bounds.minX, bounds.maxX);
+            first.minY = second.minY = bounds.minY - padding;
+            first.maxY = second.maxY = bounds.maxY + padding;
+            seam.addPoint(first.maxX, first.minY);
+            seam.addPoint(first.maxX, first.maxY);
+        } else {
+            first.maxY = second.minY = std::midpoint(bounds.minY, bounds.maxY);
+            first.minX = second.minX = bounds.minX - padding;
+            first.maxX = second.maxX = bounds.maxX + padding;
+            seam.addPoint(first.minX, first.maxY);
+            seam.addPoint(first.maxX, first.maxY);
+        }
+        bool retained = false;
+        for (const auto& half : {first, second}) {
+            checkStop(stop);
+            const auto window = rectangle(half);
+            std::unique_ptr<OGRGeometry> piece(geometry.Intersection(&window));
+            if (piece && !building && retained) piece.reset(piece->Difference(&seam));
+            if (!piece) throw std::runtime_error("Cannot split OpenSeaMap shoreline context");
+            if (piece->IsEmpty() || piece->getDimension() != geometry.getDimension()) continue;
+            OGREnvelope extent{};
+            piece->getEnvelope(&extent);
+            const auto kept = clipShoreline(streets, *piece, {extent.MinX, extent.MinY, extent.MaxX, extent.MaxY},
+                                            building, workingBytes, stop);
+            if (building && kept) return true;
+            retained |= kept;
+            if (streets.WkbSize() > workingBytes / 8) {
+                throw ResourcePressure("An OpenSeaMap shoreline street exceeds the ingestion memory budget");
+            }
+        }
+        return retained;
     }
 
     bool nearWater(const ChartFeature& record, const OGRGeometry& geometry, double distance, std::stop_token stop) {
