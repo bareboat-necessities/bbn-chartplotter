@@ -72,11 +72,13 @@ struct InspectionResult {
     ResourceReservation presentationReservation;
 };
 
-// The host owns the WorkerPool and calls select, page, take and cancel on its
+// The host owns the WorkerPool and operates and destroys the inspector on its
 // event thread. One scheduled job per inspector owns its SQLite session.
-// Wake is a nonblocking worker notification and must not reenter the service.
-// Describe prepares bounded presentation text on the worker before publication.
-// Report runs on the worker after publication and should return promptly.
+// Wake notifies the host of a result and may run on the host when submission
+// fails. Describe and Report run on the worker before and after publication,
+// respectively. Callbacks run without the state lock. They must return promptly
+// and must not destroy the inspector or wait for its destruction. Destruction
+// cancels pending work and waits for callbacks already in progress.
 class FeatureInspector {
 public:
     using Wake = std::function<void()>;

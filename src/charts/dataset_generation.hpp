@@ -39,6 +39,8 @@ inline constexpr std::string_view generationDirectory = "dataset-generations";
 // The lease file is outside the bundle and is never unlinked by normal
 // pruning, so a waiting opener and a collector always lock the same inode.
 [[nodiscard]] std::filesystem::path datasetGenerationLock(const std::filesystem::path& bundle);
+// Open a regular lease file. The caller owns the descriptor or receives -1 and errno.
+[[nodiscard]] int openDatasetGenerationLease(const std::filesystem::path& bundle, bool create = false);
 // Flush the artifact and its directories through the cache root before any
 // SQLite transaction can make a reference to it visible.
 void syncGenerationArtifact(const std::filesystem::path& artifact, const std::filesystem::path& cacheRoot);

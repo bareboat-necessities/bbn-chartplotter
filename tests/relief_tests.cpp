@@ -638,10 +638,13 @@ void testChartPrecedence() {
     // Two fine charts apart, a coarse chart under both, and a last chart.
     const auto westLand = box(-150, -50, -100, 50);
     const auto eastWater = box(50, -50, 150, 80);
+    const auto hiddenLand = box(55, -45, 145, 75);
+    const auto hiddenWater = box(-145, -45, -105, 45);
     const auto coarseLand = box(-170, -60, -140, 60);
     const auto coarseWater = box(-190, -190, 190, 190);
     const auto lastLand = box(80, 40, 240, 240);
     const std::array masks{chart::ReliefSurfaceMask{westLand, {}}, chart::ReliefSurfaceMask{{}, eastWater},
+                           chart::ReliefSurfaceMask{hiddenLand, hiddenWater},
                            chart::ReliefSurfaceMask{coarseLand, coarseWater},
                            chart::ReliefSurfaceMask{lastLand, {}}};
     const chart::ReliefCoast coast(tile, masks, {});
@@ -658,6 +661,40 @@ void testChartPrecedence() {
     if (std::abs(coast.shorelineDistance({-90, 0}, 50) - 10) > 1e-9 ||
         std::abs(coast.shorelineDistance({-180, 0}, 50) - 10) > 1e-9 || coast.shorelineDistance({0, 0}, 50) != 50) {
         throw std::runtime_error("The shoreline between charts is not where their land meets water");
+    }
+}
+
+void testCoastalClaimHole() {
+    constexpr chart::Bounds tile{-200, -200, 200, 200};
+    const auto box = [](double west, double south, double east, double north) {
+        return polygon(std::array{chart::Point{west, south}, chart::Point{east, south},
+                                  chart::Point{east, north}, chart::Point{west, north}});
+    };
+    auto mainland = box(-120, -120, 120, 120);
+    auto hole = box(-8, -12, 8, 12);
+    if (mainland.addRing(hole.getExteriorRing()) != OGRERR_NONE || !mainland.IsValid()) {
+        throw std::runtime_error("Cannot construct a coastal claim with a coverage hole");
+    }
+    const auto land = encodePolygon(mainland);
+    // The finer claim's bounds contain both squares, but only one square
+    // overlaps its polygon. The narrow uncovered patch must stay water.
+    const auto inHole = encodePolygon(box(-5, -10, 5, 10));
+    const auto underLand = encodePolygon(box(10, -10, 20, 10));
+    const auto sea = encodePolygon(box(-180, -180, 180, 180));
+    const std::array masks{chart::ReliefSurfaceMask{land, {}}, chart::ReliefSurfaceMask{{}, inHole},
+                           chart::ReliefSurfaceMask{{}, underLand}, chart::ReliefSurfaceMask{{}, sea}};
+    using Material = chart::ReliefMaterial;
+    const chart::ReliefCoast partial(tile, std::span(masks).first<3>(), {});
+    if (partial.materialAt({0, 0}) != Material::water ||
+        partial.materialAt({15, 0}) != Material::land ||
+        partial.materialAt({6, 11}) != Material::inferred) {
+        throw std::runtime_error("ENC coastal claim pruning changed the priority inside an incomplete coverage hole");
+    }
+    const chart::ReliefCoast coast(tile, masks, {});
+    if (coast.materialAt({6, 11}) != Material::water ||
+        coast.materialAt({160, 40}) != Material::water ||
+        std::abs(coast.shorelineDistance({0, 0}, 20) - 8) > 1e-9) {
+        throw std::runtime_error("ENC coastal claim pruning changed a shoreline or hid its coverage hole");
     }
 }
 
@@ -1273,6 +1310,7 @@ void testHiddenReliefYields(const std::filesystem::path& cache) {
 
 void testOfflineCoarseReliefFromChildren(const std::filesystem::path& cache) {
     const chart::View view{chart::mercator(-74.0060, 40.7128), 500, 0, 70};
+    const chart::View wideView{view.center, view.metersPerPixel * 2, view.rotation, view.tilt};
     constexpr chart::Point viewport{1280, 800};
     const auto selected = chart::selectReliefTiles(view, viewport, 0);
     const chart::Bounds center{view.center.x, view.center.y, view.center.x, view.center.y};
@@ -1284,37 +1322,167 @@ void testOfflineCoarseReliefFromChildren(const std::filesystem::path& cache) {
     }
     const chart::ReliefTile west{7, parent->x * 2, parent->y * 2};
     const chart::ReliefTile east{7, west.x + 1, west.y};
+    const chart::ReliefTile grandparent{5, parent->x / 2, parent->y / 2};
     writeReliefTile(cache, west, false, 400);
     writeReliefTile(cache, east, false, 1000);
 
-    const auto load = [&] {
+    const auto load = [&](chart::View camera, chart::ReliefTile expected) {
         chart::WorkerPool pool(2);
         chart::ReliefLoader loader(pool, cache, true, false, 0, {});
-        loader.requestViewport(view, viewport, chart::Activity::idle, true);
+        loader.requestViewport(camera, viewport, chart::Activity::idle, true);
         loader.wait();
         const auto update = loader.take();
         if (!update || !update->ready) throw std::runtime_error("The offline overview did not finish loading");
-        const auto mesh = std::ranges::find_if(update->meshes, [&](const auto& entry) { return entry.first == *parent; });
-        if (mesh == update->meshes.end()) throw std::runtime_error("The zoom-7 cache did not supply the tilted overview");
+        const auto mesh = std::ranges::find(update->meshes, expected, [](const auto& entry) { return entry.first; });
+        if (mesh == update->meshes.end()) throw std::runtime_error("The cached rasters did not supply the tilted overview");
         return mesh->second;
     };
     const auto westCenter = chart::reliefTileBounds(west).center();
     const auto eastCenter = chart::reliefTileBounds(east).center();
-    const auto first = load();
+    const auto first = load(view, *parent);
     const auto westHeight = surfaceAt(*first, westCenter);
     const auto eastHeight = surfaceAt(*first, eastCenter);
     if (!westHeight || !eastHeight || !(*westHeight < 650 && *eastHeight > 750)) {
         throw std::runtime_error("Both cached child footprints must contribute their own elevations");
+    }
+    const auto wide = load(wideView, grandparent);
+    const auto wideWest = surfaceAt(*wide, westCenter);
+    const auto wideEast = surfaceAt(*wide, eastCenter);
+    if (!wideWest || !wideEast || !(*wideWest < 650 && *wideEast > 750)) {
+        throw std::runtime_error("The wider offline view lost relief beyond the direct child level");
     }
 
     const auto original = reliefPath(cache, east);
     const auto replacement = original.parent_path() / "replacement.tif";
     writeReliefTile(cache, east, false, 1800, replacement);
     std::filesystem::rename(replacement, original);
-    const auto revised = load();
+    const auto revised = load(view, *parent);
     const auto revisedEast = surfaceAt(*revised, eastCenter);
     if (surfaceAt(*revised, westCenter) != westHeight || !revisedEast || *revisedEast < 1500) {
         throw std::runtime_error("Changing one child must rebuild the overview mesh with that child's new data");
+    }
+    const auto wideRevised = load(wideView, grandparent);
+    const auto wideRevisedEast = surfaceAt(*wideRevised, eastCenter);
+    if (surfaceAt(*wideRevised, westCenter) != wideWest || !wideRevisedEast || *wideRevisedEast < 1500) {
+        throw std::runtime_error("Changing a finer crop must rebuild the wider offline overview mesh");
+    }
+
+    const chart::ReliefTile sibling{6, parent->x ^ 1, parent->y};
+    const chart::ReliefTile finer{8, west.x * 2, (west.y + 1) * 2};
+    writeReliefTile(cache, sibling, false, 2300);
+    writeReliefTile(cache, finer, false, 2800);
+    const auto mixed = load(wideView, grandparent);
+    const auto siblingHeight = surfaceAt(*mixed, chart::reliefTileBounds(sibling).center());
+    const auto finerHeight = surfaceAt(*mixed, chart::reliefTileBounds(finer).center());
+    const auto mixedEast = surfaceAt(*mixed, eastCenter);
+    if (!siblingHeight || *siblingHeight < 2000 || !mixedEast || *mixedEast < 1500 ||
+        !finerHeight || *finerHeight < 2500) {
+        throw std::runtime_error("The offline overview must combine zoom-6, zoom-7 and zoom-8 raster coverage");
+    }
+}
+
+void testOfflineOffshoreMosaic(const std::filesystem::path& cache, bool benchmark = false) {
+    constexpr chart::ReliefTile parent{6, 23, 26};
+    const auto bounds = chart::reliefTileBounds(parent);
+    const auto origin = bounds.center();
+    const auto datum = chart::VerticalDatum::egm2008();
+    const auto seabed = [origin](double x, double y) {
+        return -4020.0F + static_cast<float>((x - origin.x) / 200000 + (y - origin.y) / 300000);
+    };
+    std::vector<chart::ReliefRaster> sources;
+    for (int y = 0; y < 2; ++y) {
+        for (int x = 0; x < 2; ++x) {
+            const chart::ReliefTile child{parent.zoom + 1, parent.x * 2 + x, parent.y * 2 + y};
+            const auto path = reliefPath(cache, child);
+            std::filesystem::create_directories(path.parent_path());
+            writeElevationFixture(path, chart::reliefTileBounds(child), seabed);
+            const std::unique_ptr<GDALDataset, decltype(&GDALClose)> grid(
+                static_cast<GDALDataset*>(GDALOpen(path.c_str(), GA_Update)), &GDALClose);
+            if (!grid || grid->SetMetadataItem("summary", "ETOPO 2022 test mosaic") != CE_None ||
+                grid->SetMetadataItem("description", "Topography; EGM2008 height") != CE_None) {
+                throw std::runtime_error("Could not describe a regional coverage fixture");
+            }
+            sources.push_back(raster(path, chart::ReliefRasterKind::regional, false, datum));
+        }
+    }
+
+    if (benchmark) {
+        constexpr int intervals = 128;
+        constexpr std::size_t trials = 9;
+        std::array<std::array<double, trials>, 2> timings{};
+        for (std::size_t trial = 0; trial < trials; ++trial) {
+            for (std::size_t variant = 0; variant < 2; ++variant) {
+                const std::size_t adaptive = (trial + variant) % 2;
+                const auto start = std::chrono::steady_clock::now();
+                const auto mesh = chart::prepareReliefMesh(bounds, {datum}, sources, intervals,
+                                                           {}, {}, {}, {}, {}, adaptive != 0);
+                timings[adaptive][trial] = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - start).count();
+                if (trial != 0) continue;
+                const auto file = cache / (adaptive ? "adaptive.mesh" : "dense.mesh");
+                chart::writeReliefMesh(file, mesh);
+                const auto geometryBytes = mesh.vertices.size() * sizeof(chart::ReliefVertex) +
+                                           mesh.indices.size() * sizeof(std::uint32_t);
+                std::cout << (adaptive ? "adaptive" : "dense") << " mosaic | " << mesh.indices.size() / 3
+                          << " triangles | " << geometryBytes << " geometry bytes | "
+                          << std::filesystem::file_size(file) << " cache bytes\n";
+            }
+        }
+        for (auto& batch : timings) std::ranges::sort(batch);
+        std::cout << "mosaic preparation median | dense " << timings[0][trials / 2]
+                  << " ms | adaptive " << timings[1][trials / 2] << " ms\n";
+        return;
+    }
+
+    constexpr int intervals = 32;
+    const auto dense = chart::prepareReliefMesh(bounds, {datum}, sources, intervals, {}, {}, {}, {}, {}, false);
+    const auto readOverview = [&] {
+        chart::WorkerPool pool(1);
+        chart::ReliefLoader loader(pool, cache, true, false, 0, {});
+        loader.requestViewport({origin, 1000, 0, 70}, {320, 200}, chart::Activity::idle, true);
+        loader.wait();
+        const auto update = loader.take();
+        if (!update || !update->ready) throw std::runtime_error("The offshore overview did not finish loading");
+        const auto mesh = std::ranges::find_if(update->meshes, [parent](const auto& entry) { return entry.first == parent; });
+        if (mesh == update->meshes.end()) throw std::runtime_error("Offline child grids did not supply their parent tile");
+        return mesh->second;
+    };
+    auto adaptive = readOverview();
+    if (adaptive->offshoreGrid.width != intervals + 3 || adaptive->indices.size() >= dense.indices.size() / 2 ||
+        adaptive->frame != dense.frame || adaptive->provenance.size() != sources.size() ||
+        dense.indices.size() != intervals * intervals * 6) {
+        throw std::runtime_error("A smooth, compatible regional raster mosaic did not simplify on the offline loader");
+    }
+    const auto half = static_cast<float>((bounds.east - bounds.west) / 2);
+    for (const auto& sample : dense.vertices) {
+        const chart::Point local{sample.x, sample.y};
+        const auto physical = adaptive->offshoreGrid.elevationAt(local, bounds);
+        if (!std::isfinite(physical) || std::abs(physical - sample.elevation) > 0.002) {
+            throw std::runtime_error("Adaptive offshore mosaic changed an original physical elevation");
+        }
+        const auto drawn = surfaceAt(*adaptive, {origin.x + sample.x, origin.y + sample.y});
+        if (!drawn || std::abs(*drawn - sample.elevation) > 0.25) {
+            throw std::runtime_error("Adaptive offshore mosaic lost coverage or changed seabed relief");
+        }
+        if (std::abs(sample.x) != half && std::abs(sample.y) != half) continue;
+        const auto edge = vertexAt(*adaptive, {origin.x + sample.x, origin.y + sample.y});
+        if (!edge || std::abs(adaptive->vertices[*edge].elevation - sample.elevation) > 0.002F) {
+            throw std::runtime_error("Adaptive offshore mosaic omitted or moved a shared boundary knot");
+        }
+    }
+    chart::relief_profile::reset();
+    const auto reopened = readOverview();
+    const auto profile = chart::relief_profile::snapshot();
+    using chart::relief_profile::Counter;
+    if (reopened->offshoreGrid.elevations != adaptive->offshoreGrid.elevations ||
+        profile.counters[static_cast<std::size_t>(Counter::meshCacheHits)] == 0 ||
+        profile.counters[static_cast<std::size_t>(Counter::meshesBuilt)] != 0) {
+        throw std::runtime_error("The offline loader rebuilt a prepared regional mosaic");
+    }
+
+    sources.front().datum = chart::VerticalDatum::navd88();
+    if (chart::prepareReliefMesh(bounds, {datum}, sources, intervals).offshoreGrid.width != 0) {
+        throw std::runtime_error("The adaptive regional mosaic accepted a different source datum");
     }
 }
 
@@ -1418,6 +1586,47 @@ void benchmarkRelief(const std::filesystem::path& cache) {
                       << elapsed.count() << " ms\n" << chart::relief_profile::report(chart::relief_profile::snapshot())
                       << '\n';
         }
+    }
+}
+
+void benchmarkCoastalClaims() {
+    constexpr chart::Bounds tile{-2500, -2500, 2500, 2500};
+    const auto strip = [](double west, bool dry) {
+        constexpr int segments = 900;
+        const double east = west + 500;
+        std::vector<chart::Point> outline;
+        outline.reserve(segments + 3);
+        for (int i = 0; i <= segments; ++i) {
+            const double x = std::lerp(west, east, static_cast<double>(i) / segments);
+            outline.push_back({x, 100 * std::sin(x / 300) + 20 * std::sin(x / 5)});
+        }
+        const double edge = dry ? 1000 : -1000;
+        outline.insert(outline.end(), {{east, edge}, {west, edge}});
+        return encodePolygon(polygon(outline));
+    };
+    std::vector<std::vector<unsigned char>> land, water;
+    for (int layer = 0; layer < 5; ++layer) {
+        for (int part = 0; part < 11; ++part) {
+            const double west = -2700 + 500 * part + layer * 0.35;
+            land.push_back(strip(west, true));
+            water.push_back(strip(west, false));
+        }
+    }
+    std::vector<chart::ReliefSurfaceMask> masks;
+    masks.reserve(land.size());
+    for (std::size_t i = 0; i < land.size(); ++i) masks.push_back({land[i], water[i]});
+
+    for (int run = 0; run < 3; ++run) {
+        const auto start = std::chrono::steady_clock::now();
+        const chart::ReliefCoast coast(tile, masks, {});
+        const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start);
+        std::uint64_t materialHash = 0;
+        for (double x = -2450; x <= 2450; x += 3) {
+            for (double y = -1200; y < 1200; y += 31) {
+                materialHash = materialHash * 37 + static_cast<unsigned>(coast.materialAt({x, y}));
+            }
+        }
+        std::cout << "Coastal claim overlay " << elapsed.count() << " ms; material hash " << materialHash << '\n';
     }
 }
 
@@ -1751,11 +1960,16 @@ int main(int argc, char** argv) {
             checkCachedRelief(argv[2]);
             return 0;
         }
+        if (argc == 2 && std::string_view(argv[1]) == "--benchmark-coastal-claims") {
+            benchmarkCoastalClaims();
+            return 0;
+        }
         const bool checkEnc = argc == 3 && std::string_view(argv[1]) == "--check-enc";
         const bool benchmark = argc == 2 && std::string_view(argv[1]) == "--benchmark";
         if (argc != 1 && !checkEnc && !benchmark) {
             std::cerr << "Usage: relief-tests [--write-boston-dem CACHE_DIR | --check-enc SEED_CACHE | "
-                         "--write-cached-relief CACHE_DIR | --check-cached-relief CACHE_DIR | --benchmark]\n";
+                         "--write-cached-relief CACHE_DIR | --check-cached-relief CACHE_DIR | "
+                         "--benchmark | --benchmark-coastal-claims]\n";
             return 2;
         }
         auto temporary = (std::filesystem::temp_directory_path() / "chart-relief-test-XXXXXX").string();
@@ -1766,6 +1980,7 @@ int main(int argc, char** argv) {
         } else if (benchmark) {
             benchmarkRelief(cache);
             testStitchedSeams(cache, true);
+            testOfflineOffshoreMosaic(cache / "offshore-mosaic", true);
         } else {
             testRawReliefDownload(cache / "raw-download");
             testRawGridMemo(cache / "raw-grid-memo");
@@ -1775,6 +1990,7 @@ int main(int argc, char** argv) {
             testUnavailableRasterCoverage(cache);
             testChartedLandPriority(cache);
             testChartPrecedence();
+            testCoastalClaimHole();
             testEncCoverageUnion();
             testDenseCoastalClipping();
             testShorelineIndex();
@@ -1787,6 +2003,7 @@ int main(int argc, char** argv) {
             testTileSelection();
             testHiddenReliefYields(cache / "hidden");
             testOfflineCoarseReliefFromChildren(cache / "coarse-offline");
+            testOfflineOffshoreMosaic(cache / "offshore-mosaic");
             testOffscreenReliefReclaim(cache / "offscreen-reclaim");
             testParallelPreparation(cache);
             testStitchedSeams(cache);

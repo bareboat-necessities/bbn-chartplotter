@@ -19,6 +19,7 @@
 #include "noaa/noaa_raster.hpp"
 #include "portrayal/portrayal.hpp"
 #include "portrayal/portrayal_bundle.hpp"
+#include "util/cache_file.hpp"
 
 #include <algorithm>
 #include <array>
@@ -43,6 +44,7 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 
 namespace {
 
@@ -866,6 +868,20 @@ void benchmarkMeshPaging(std::string_view mode, const fs::path& path) {
               << " decode_ms=" << elapsed.count() << '\n';
 }
 
+void testNonregularCache(const fs::path& path) {
+    expect(::mkfifo(path.c_str(), 0600) == 0, "Could not create the nonregular cache fixture");
+    const auto rejects = [](auto&& read) {
+        try {
+            read();
+            return false;
+        } catch (const std::runtime_error&) {
+            return true;
+        }
+    };
+    expect(rejects([&] { static_cast<void>(chart::readCache(path)); }), "Chart mesh cache reader accepted a pipe");
+    expect(rejects([&] { static_cast<void>(chart::readWholeFile(path, 32)); }), "Cache file reader accepted a pipe");
+}
+
 void testCache(const fs::path& path) {
     const std::array<chart::Vertex, 6> vertices{{
         {0, 0, 0, 0, chart::color(70, 20, 200)},
@@ -1486,6 +1502,7 @@ int main(int argc, char** argv) {
         testPaletteTokens();
         testNoaaSession(fs::path(temp) / "session");
         fs::create_directory(fs::path(temp) / "cache");
+        testNonregularCache(fs::path(temp) / "nonregular.mesh");
         testCache(fs::path(temp) / "cache" / "cache.mesh");
         testMeshPaging(fs::path(temp) / "cache" / "paged.mesh");
         testStreamedMeshVerification(fs::path(temp) / "cache" / "verified.mesh");

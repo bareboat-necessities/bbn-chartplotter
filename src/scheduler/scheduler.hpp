@@ -5,10 +5,12 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -16,6 +18,9 @@
 #include <string>
 
 namespace chart {
+
+class ResourceManager;
+namespace resource_detail { struct State; }
 
 // Essential chart and safety overlay work always comes before optional terrain.
 enum class Priority : unsigned char { criticalOverlay, visibleChart, shownRelief, visibleRelief, nearbyChart };
@@ -32,6 +37,13 @@ struct SchedulerSnapshot {
     unsigned running{};
     unsigned concurrency{};
     unsigned upperConcurrency{};
+    unsigned waitingForCapacity{};
+
+    // Lifetime totals. A finished callable may have reported failure through
+    // its own result. Elapsed time includes time spent blocked inside jobs.
+    unsigned peakRunning{};
+    std::size_t finished{};
+    std::chrono::steady_clock::duration finishedJobTime{};
 };
 
 // The most urgent work a loader has outstanding, including its downloads.
@@ -55,7 +67,7 @@ class Scheduler {
 public:
     using Job = std::function<void()>;
 
-    explicit Scheduler(unsigned workers, std::function<bool()> pressured = {});
+    explicit Scheduler(unsigned workers, std::shared_ptr<ResourceManager> resources = {});
 
     // Throws when closed or at the queue limit.
     void post(Priority priority, Job job);
@@ -74,17 +86,22 @@ public:
     [[nodiscard]] SchedulerSnapshot snapshot() const;
 
 private:
-    [[nodiscard]] std::optional<std::size_t> runnable() const;
+    [[nodiscard]] std::optional<std::size_t> runnable(bool& pressureLimited) const;
     [[nodiscard]] unsigned concurrency() const;
 
     const unsigned workers_;
-    const std::function<bool()> pressured_;
-    mutable std::mutex mutex_;
-    std::condition_variable_any changed_;
+    const std::shared_ptr<resource_detail::State> resources_;
+    std::mutex localMutex_;
+    std::mutex& mutex_;
+    const std::shared_ptr<std::condition_variable_any> changed_{std::make_shared<std::condition_variable_any>()};
     std::array<std::deque<Job>, priorityCount> queues_;
     std::array<unsigned, priorityCount> running_{};
     std::array<unsigned, priorityCount> reserved_{};
+    unsigned waitingForCapacity_{};
     bool closed_{};
+    unsigned peakRunning_{};
+    std::size_t finished_{};
+    std::chrono::steady_clock::duration finishedJobTime_{};
 };
 
 } // namespace chart

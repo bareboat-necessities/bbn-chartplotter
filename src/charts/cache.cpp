@@ -785,10 +785,9 @@ Chart readCache(const fs::path& path, const ResourceManager* resources, std::sto
     if (options.statistics) *options.statistics = {};
     if (options.region && !options.region->valid()) throw std::invalid_argument("Invalid ENC mesh page region");
     checkCacheCancellation(stop);
-    const auto close = [](std::FILE* input) { std::fclose(input); };
-    const std::unique_ptr<std::FILE, decltype(close)> input(std::fopen(path.c_str(), "rb"), close);
+    const auto input = openCacheReadStream(path);
     std::array<char, pageMagic.size()> magic{};
-    if (!input || !readBytes(*input, magic.data(), magic.size()) || magic != pageMagic) {
+    if (!readBytes(*input, magic.data(), magic.size()) || magic != pageMagic) {
         throw std::runtime_error("Unsupported or truncated ENC render cache");
     }
     return readPaged(*input, resources, stop, options);

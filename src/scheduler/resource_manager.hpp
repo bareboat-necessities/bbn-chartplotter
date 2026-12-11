@@ -20,6 +20,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace chart {
 
@@ -63,6 +64,7 @@ struct ResourceSnapshot {
     std::size_t pending{}, rejected{}, cancelled{}, evictionRequests{}, evictions{};
     std::size_t queuedResults{}, peakQueuedResults{};
     std::uint64_t releaseSequence{};
+    std::size_t peakPending{};
 
     [[nodiscard]] bool pressured() const noexcept {
         const auto high = [](std::size_t used, std::size_t limit) {
@@ -179,8 +181,25 @@ struct State {
         }
     }
 
+    void release(ResourceKind kind, std::size_t bytes) {
+        if (bytes == 0) return;
+        const bool wasPressured = snapshot.pressured();
+        account(kind, bytes, false);
+        ++snapshot.releaseSequence;
+        if (wasPressured) wakeSchedulerIfUnpressured();
+    }
+
+    // Each scheduler checks capacity under mutex and has its own wakeups.
+    void wakeSchedulerIfUnpressured() {
+        if (snapshot.pressured()) return;
+        for (const auto& scheduler : schedulers) {
+            if (const auto wake = scheduler.lock()) wake->notify_all();
+        }
+    }
+
     std::mutex mutex;
     std::condition_variable_any changed;
+    std::vector<std::weak_ptr<std::condition_variable_any>> schedulers;
     ResourceSnapshot snapshot;
     Queues waiting{};
 };
@@ -229,9 +248,8 @@ public:
         if (!state_ || bytes >= bytes_) return;
         {
             const std::lock_guard lock(state_->mutex);
-            state_->account(kind_, bytes_ - bytes, false);
+            state_->release(kind_, bytes_ - bytes);
             bytes_ = bytes;
-            ++state_->snapshot.releaseSequence;
         }
         state_->changed.notify_all();
     }
@@ -252,8 +270,7 @@ public:
         if (!state) return;
         {
             const std::lock_guard lock(state->mutex);
-            state->account(kind_, bytes_, false);
-            if (bytes_ != 0) ++state->snapshot.releaseSequence;
+            state->release(kind_, bytes_);
         }
         state->changed.notify_all();
     }
@@ -304,12 +321,14 @@ public:
                                            [static_cast<std::size_t>(priority)];
             ++waiting;
             ++state_->snapshot.pending;
+            state_->snapshot.peakPending = std::max(state_->snapshot.peakPending, state_->snapshot.pending);
             ++state_->snapshot.evictionRequests;
             if (timeout == std::chrono::steady_clock::duration::max()) state_->changed.wait(lock, stop, ready);
             else state_->changed.wait_for(lock, stop, timeout, ready);
             --waiting;
             --state_->snapshot.pending;
             state_->changed.notify_all();
+            state_->wakeSchedulerIfUnpressured();
         }
         if (stop.stop_requested()) {
             ++state_->snapshot.cancelled;
@@ -355,6 +374,8 @@ public:
     }
 
 private:
+    friend class Scheduler;
+
     [[nodiscard]] ResourceReservation acquire(ResourceKind kind, std::size_t bytes) const {
         state_->account(kind, bytes, true);
         return ResourceReservation(state_, kind, bytes);

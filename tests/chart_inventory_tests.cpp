@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "charts/cache_pruning.hpp"
 #include "charts/chart_plan.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
@@ -247,6 +248,36 @@ void testArtifactPath(const std::filesystem::path& root) {
     expect(rejected, "A generation artifact must not escape its cache root");
 }
 
+void testInvalidGenerationFiles(const std::filesystem::path& root) {
+    using namespace std::chrono_literals;
+    const DatasetVersionRef version{"fixture.zip", {}, std::string(64, 'c')};
+    const auto bundle = root / generationDirectory / version.fingerprint;
+    std::filesystem::create_directories(bundle);
+    const InventoryStore inventory(root / "chart-inventory.sqlite");
+    expect(::mkfifo(datasetGenerationLock(bundle).c_str(), 0600) == 0, "Create an invalid lease fixture");
+
+    bool rejectedLease = false;
+    try {
+        const DatasetGeneration generation(root, version, {});
+    } catch (const std::system_error&) {
+        rejectedLease = true;
+    }
+    expect(rejectedLease, "Opening a generation must reject a pipe at its lease path");
+
+    const auto artifact = bundle / "prepared.mesh";
+    expect(::mkfifo(artifact.c_str(), 0600) == 0, "Create an invalid artifact fixture");
+    bool rejectedArtifact = false;
+    try {
+        syncGenerationArtifact(artifact, root);
+    } catch (const std::system_error&) {
+        rejectedArtifact = true;
+    }
+    expect(rejectedArtifact, "Generation publication must reject a pipe at an artifact path");
+
+    static_cast<void>(pruneCache(root, std::chrono::system_clock::now() + 48h));
+    expect(std::filesystem::is_directory(bundle), "Pruning must skip a bundle without a valid lease file");
+}
+
 bool has(const InventoryLifecycle& result, const LifecycleState& state, std::string_view configuration = {}) {
     return std::ranges::any_of(result.observations, [&](const auto& item) {
         return item.state == state && item.configuration == configuration;
@@ -398,6 +429,11 @@ void testLifecycle(const std::filesystem::path& root) {
     }
     expect(has(store.lifecycle(second.collection, second.identity).back(), ActivationState::collectible),
            "Only an unreferenced, unleased generation is collectible");
+    const auto lease = datasetGenerationLock(root / generationDirectory / second.fingerprint);
+    std::filesystem::remove(lease);
+    expect(::mkfifo(lease.c_str(), 0600) == 0, "Create an invalid lease for inventory inspection");
+    expect(has(store.lifecycle(second.collection, second.identity).back(), ActivationState::failed),
+           "An invalid lease file cannot confirm the generation is collectible");
     store.recordState(second, {IngestionState::queued});
     store.recordState(second, {IngestionState::running});
     store.recordState(second, {IngestionState::indexed});
@@ -420,6 +456,7 @@ int main() {
         testMixedViewport(std::filesystem::path(directory) / "mixed");
         testOfflineManifest(std::filesystem::path(directory) / "offline");
         testArtifactPath(directory);
+        testInvalidGenerationFiles(std::filesystem::path(directory) / "invalid-generation");
         testFreshness(directory);
         testUnknownPublisherCurrency(directory);
         testLifecycle(directory);

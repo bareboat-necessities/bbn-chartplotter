@@ -80,9 +80,12 @@ void testOverlap(unsigned workers, Priority priority, WorkerPool::CountPolicy po
         }));
     }
     const bool overlapped = ready.wait_for(10s) == std::future_status::ready;
+    const auto snapshot = pool.snapshot();
     release.set_value();
     for (auto& job : work) job.get();
     expect(overlapped, "Independent preparations should overlap up to the worker budget");
+    expect(snapshot.running == workers && snapshot.peakRunning == workers && snapshot.finished == 0,
+           "A gated batch should report the actual overlap before any job finishes");
 }
 
 void testPriority() {
@@ -133,6 +136,9 @@ void testOptionalWorkAtQueueLimit() {
     expect(closedRejected, "A closed queue must report shutdown even for optional work");
     scheduler.work();
     expect(executed == accepted, "Only accepted jobs should run");
+    const auto settled = scheduler.snapshot();
+    expect(settled.running == 0 && settled.peakRunning == 1 && settled.finished == accepted,
+           "A drained scheduler should retain peak overlap and completed job totals");
 }
 
 void testResourceReservations() {
@@ -192,12 +198,59 @@ void testSharedMemoryAndAdaptiveConcurrency() {
     expect(gpu.has_value(), "Joint capacity should admit a fitting texture");
     expect(!memory->reserve(ResourceKind::preparation, 1, {}, Priority::visibleChart, 1ms),
            "A timed reservation must finish when resources remain pinned");
+    const auto pressure = memory->snapshot();
+    expect(pressure.pending == 0 && pressure.peakPending == 1,
+           "A finished reservation wait should remain visible in the peak count");
     const WorkerPool pool(4, memory);
     expect(pool.snapshot().concurrency == std::max(1U, pool.size() / 2),
            "Pressure must reduce preparation concurrency");
     chart.reset();
     gpu.reset();
     expect(pool.snapshot().concurrency == pool.size(), "Concurrency should recover after release");
+}
+
+bool awaitState(const auto& ready) {
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (!ready()) {
+        if (std::chrono::steady_clock::now() >= deadline) return false;
+        std::this_thread::yield();
+    }
+    return true;
+}
+
+void testCapacityWake(bool cancelReservation) {
+    using chart::ResourceKind;
+    auto memory = std::make_shared<chart::ResourceManager>(chart::ResourceBudgets{100, 20, 100, 200});
+    auto texture = memory->tryReserve(ResourceKind::gpuTexture, cancelReservation ? 70 : 80);
+    expect(texture.has_value(), "The initial GPU charge should fit");
+    std::jthread waiter;
+    if (cancelReservation) {
+        waiter = std::jthread([&](std::stop_token stop) {
+            static_cast<void>(memory->reserve(ResourceKind::gpuTexture, 40, stop));
+        });
+        expect(awaitState([&] { return memory->snapshot().pending != 0; }),
+               "The blocked reservation should raise pressure below the byte limit");
+    }
+
+    WorkerPool pool(2, memory, WorkerPool::CountPolicy::headless);
+    std::promise<void> release;
+    const auto started = std::make_shared<std::promise<void>>();
+    const auto gate = release.get_future().share();
+    auto active = pool.submit(Priority::visibleChart, [gate, started] {
+        started->set_value();
+        gate.wait();
+    });
+    expect(started->get_future().wait_for(2s) == std::future_status::ready, "The first worker should run under pressure");
+    auto next = pool.submit(Priority::visibleChart, [] {});
+    const bool blocked = awaitState([&] { return pool.snapshot().waitingForCapacity == 1; });
+    if (cancelReservation) waiter.request_stop();
+    else texture->shrink(79);
+    const bool resumed = next.wait_for(2s) == std::future_status::ready;
+    release.set_value();
+    active.get();
+    next.get();
+    expect(blocked, "The second worker should initially wait for capacity");
+    expect(resumed, "Relieving pressure must wake a queued worker before the running job finishes");
 }
 
 void testViewportReprioritization() {
@@ -237,6 +290,8 @@ int main() {
         testOptionalWorkAtQueueLimit();
         testResourceReservations();
         testSharedMemoryAndAdaptiveConcurrency();
+        testCapacityWake(false);
+        testCapacityWake(true);
         testViewportReprioritization();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
