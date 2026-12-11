@@ -24,7 +24,8 @@ inline constexpr std::string_view rasterTileCacheDirectory = "raster-tiles";
 
 // Scan only the disposable tile store. The limit applies to all its shards.
 CachePruneResult pruneRasterTileCache(const std::filesystem::path& cacheDirectory,
-    std::uintmax_t limit, std::optional<std::chrono::system_clock::time_point> unusedBefore = {});
+    std::uintmax_t limit, std::optional<std::chrono::system_clock::time_point> unusedBefore = {},
+    std::stop_token stop = {});
 
 class RasterTileCache {
 public:

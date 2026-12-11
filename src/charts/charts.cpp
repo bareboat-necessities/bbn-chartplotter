@@ -52,6 +52,7 @@
 #include <locale>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -253,12 +254,30 @@ public:
         : sources_(sources), directory_(sources.cacheDirectory / "noaa"), cells_(cells), preparation_(preparation), skip_(skip),
           parentStop_(stop, [this] { cancellation_.request_stop(); }),
           policy_(sources.cellRefresh), refresh_(sources.refresh), offline_(sources.offline),
-          resources_(sources.resources), priority_(priority),
-          ahead_(ahead), limit_(std::min(ahead_, cells.size())) {
+          resources_(sources.resources), priority_(priority), order_(cells.size()) {
+        std::iota(order_.begin(), order_.end(), std::size_t{0});
         fs::create_directories(directory_);
         if (offline_) return;
         inventory_.emplace(sources.cacheDirectory / "chart-inventory.sqlite");
-        const auto count = std::min<std::size_t>(std::max(1u, sources.downloadJobs), cells.size());
+        if (!refresh_ && !sources.refreshCachedCells) {
+            const auto cold = std::stable_partition(order_.begin(), order_.end(), [&](std::size_t index) {
+                checkStop(stop);
+                const auto& id = cells_[index];
+                const auto* provider = remoteProviderCell(sources_, id);
+                std::error_code error;
+                if ((provider && provider->installedOnly()) || fs::is_regular_file(remoteArchive(sources_, id), error)) {
+                    return true;
+                }
+                const auto installed = inventory_->active("installed", id, /*includeCoverage=*/false);
+                return installed && !installed->generationManifest.empty();
+            });
+            localCount_ = static_cast<std::size_t>(cold - order_.begin());
+        }
+        next_ = localCount_;
+        limit_ = std::min(localCount_ + ahead, cells.size());
+        // Keep one worker available to replace a corrupt local archive.
+        const auto count = std::min<std::size_t>(std::max(1u, sources.downloadJobs),
+                                                std::max<std::size_t>(1, cells.size() - localCount_));
         workers_.reserve(count);
         for (std::size_t i = 0; i < count; ++i) {
             workers_.emplace_back([this](std::stop_token stop) { download(stop); });
@@ -266,18 +285,21 @@ public:
     }
     ~RemoteDownloads() { cancellation_.request_stop(); }
 
-    std::optional<DownloadResult> take(std::size_t index) {
-        if (offline_) return DownloadResult{};
+    std::size_t originalIndex(std::size_t index) const { return order_[index]; }
+    const std::string& cell(std::size_t index) const { return cells_[originalIndex(index)]; }
+
+    std::optional<DownloadResult> take(std::size_t index, bool replacement) {
+        if (offline_ || (index < localCount_ && !replacement)) return DownloadResult{};
         const std::lock_guard lock(mutex_);
         auto result = results_.extract(index);
         if (result.empty()) return std::nullopt;
         return std::move(result.mapped());
     }
 
-    void advance(std::size_t completed) {
-        if (offline_) return;
+    void advance(std::size_t index) {
+        if (offline_ || index < localCount_) return;
         const std::lock_guard lock(mutex_);
-        limit_ = std::min(ahead_ + completed, cells_.size());
+        limit_ = std::min(limit_ + 1, cells_.size());
         changed_.notify_all();
     }
 
@@ -324,7 +346,7 @@ private:
                 }
             }
             DownloadResult result;
-            const auto& cell = cells_[index];
+            const auto& cell = this->cell(index);
             const auto* provider = remoteProviderCell(sources_, cell);
             if ((skip_ && skip_->cancelled(cell)) || (provider && provider->installedOnly())) {
                 // No transfer is needed for a cancelled request or an imported raster.
@@ -467,8 +489,9 @@ private:
     const bool offline_;
     std::shared_ptr<ResourceManager> resources_;
     Priority priority_;
-    const std::size_t ahead_;
-    std::size_t limit_;
+    std::vector<std::size_t> order_;
+    std::size_t localCount_{};
+    std::size_t limit_{};
     std::size_t next_{};
     std::mutex mutex_;
     std::condition_variable_any changed_;
@@ -771,25 +794,30 @@ std::size_t driverPreparationBytes(const fs::path& base, const std::vector<unsig
     return wholeCellDecoderOverhead + static_cast<std::size_t>(bytes * 6);
 }
 
+struct VectorPortrayal {
+    std::shared_ptr<const SymbolAtlas> atlas;
+    std::optional<CatalogueCompiler> catalogue;
+};
+
 class ChartCompiler {
     struct VectorResources {
         fs::path featureDatabase;
-        std::shared_ptr<const SymbolAtlas> atlas;
-        std::optional<CatalogueCompiler> catalogue;
 #ifdef BBN_HAS_FEATURE_DATABASE
         std::optional<FeatureStore> featureStore;
 #endif
     };
 
 public:
-    ChartCompiler(const ChartSources& sources, std::stop_token stop)
+    ChartCompiler(const ChartSources& sources, std::stop_token stop,
+                  std::shared_ptr<const VectorPortrayal> portrayal)
         : portrayal_(sources.portrayal), cacheDirectory_(fs::weakly_canonical(fs::absolute(sources.cacheDirectory))),
           resources_(sources.resources), inventory_(cacheDirectory_ / "chart-inventory.sqlite"),
-          rasterCache_(cacheDirectory_, resources_.get()) {
+          rasterCache_(cacheDirectory_, resources_.get()), vectorPortrayal_(std::move(portrayal)) {
         checkStop(stop);
     }
 
     bool vectorReady() const { return static_cast<bool>(vector_); }
+    const std::shared_ptr<const VectorPortrayal>& vectorPortrayal() const { return vectorPortrayal_; }
 
     void prepareVector(const ChartSources& sources, std::stop_token stop) {
         checkStop(stop);
@@ -806,9 +834,17 @@ public:
             throw std::runtime_error("This build has no SQLite chart feature database support");
         }
 #endif
+        if (!vectorPortrayal_) prepareVectorPortrayal(sources, stop);
+        checkStop(stop);
+        vector_ = std::move(vector);
+    }
+
+private:
+    void prepareVectorPortrayal(const ChartSources& sources, std::stop_token stop) {
+        auto portrayal = std::make_shared<VectorPortrayal>();
         try {
-            vector->catalogue.emplace(sources.cacheDirectory, sources.catalogue, sources.offline,
-                                      sources.portrayal.palette, stop);
+            portrayal->catalogue.emplace(sources.cacheDirectory, sources.catalogue, sources.offline,
+                                         sources.portrayal.palette, stop);
         } catch (const std::exception& error) {
             if (stop.stop_requested() || !sources.allowBasicPortrayal || !sources.catalogue.empty()) {
                 throw;
@@ -816,29 +852,30 @@ public:
             std::cerr << "IHO portrayal unavailable: " << error.what()
                       << "\nUsing basic native portrayal\n";
         }
-        if (vector->catalogue) {
-            vector->atlas = vector->catalogue->atlas();
+        if (portrayal->catalogue) {
+            portrayal->atlas = portrayal->catalogue->atlas();
             if (resources_) {
                 auto charge = resources_->tryReserve(ResourceKind::atlas,
-                    vector->atlas->rgba.capacity() + vector->atlas->palette.capacity() * sizeof(std::uint32_t));
+                    portrayal->atlas->rgba.capacity() + portrayal->atlas->palette.capacity() * sizeof(std::uint32_t));
                 if (!charge) throw ChartMemoryLimit("symbol atlas");
                 struct ManagedAtlas {
                     ResourceReservation charge;
                     std::shared_ptr<const SymbolAtlas> atlas;
                 };
-                auto managed = std::make_shared<ManagedAtlas>(ManagedAtlas{std::move(*charge), vector->atlas});
-                vector->atlas = std::shared_ptr<const SymbolAtlas>(std::move(managed), vector->atlas.get());
+                auto managed = std::make_shared<ManagedAtlas>(ManagedAtlas{std::move(*charge), portrayal->atlas});
+                portrayal->atlas = std::shared_ptr<const SymbolAtlas>(std::move(managed), portrayal->atlas.get());
             }
         }
         checkStop(stop);
-        vector_ = std::move(vector);
+        vectorPortrayal_ = std::move(portrayal);
     }
 
+public:
     // The compiler is reused between batches. Keep the shared atlas and
     // feature index, and select the cache for this safety profile.
     void updateSafety(const ChartSources& sources, std::stop_token stop, bool needsVector) {
         if (needsVector && (meshes_.empty() || portrayal_ != sources.portrayal)) {
-            const auto& catalogue = vector_->catalogue;
+            const auto& catalogue = vectorPortrayal_->catalogue;
             auto portrayal = sources.portrayal;
             auto configuration = catalogue ? portrayalKey(portrayal, catalogue->layoutDigest(), stop) : "basic";
             if (!catalogue && portrayal != NativePortrayalOptions{}) {
@@ -913,14 +950,14 @@ public:
     // Attaches the symbol atlas to a compiled or cached chart. Its vertex colors
     // stay palette tokens, so the chart suits every palette.
     void display(Chart& chart) const {
-        chart.atlas = vector_->atlas;
+        chart.atlas = vectorPortrayal_->atlas;
     }
 
     Chart compileToCache(const fs::path& path, const ChartRecordSource& dataset, const fs::path& workspace,
                          const fs::path& mesh, std::stop_token stop) const {
         checkStop(stop);
         std::osyncstream(std::cerr) << "Preprocessing " << path.filename().string() << '\n';
-        const auto& catalogue = vector_->catalogue;
+        const auto& catalogue = vectorPortrayal_->catalogue;
         if (!catalogue && dataset.metadata.standard == EncStandard::s101) {
             throw std::runtime_error("S-101 charts require the IHO portrayal catalogue");
         }
@@ -944,6 +981,7 @@ private:
     std::shared_ptr<ResourceManager> resources_;
     mutable InventoryStore inventory_;
     mutable RasterTileCache rasterCache_;
+    std::shared_ptr<const VectorPortrayal> vectorPortrayal_;
     std::unique_ptr<VectorResources> vector_;
     fs::path meshes_;
     std::uint64_t portrayalRevision_{};
@@ -1547,8 +1585,11 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
     if (!useCachedArchive && cell.installedOnly() && (!installed || installed->generationManifest.empty())) {
         throw std::runtime_error("No installed raster chart for " + cell.id());
     }
+    std::error_code archiveError;
+    const bool localGenerationOnly = !sources.refresh && !sources.refreshCachedCells &&
+        !fs::is_regular_file(saved, archiveError);
     if (!useCachedArchive && installed && !installed->generationManifest.empty() &&
-        (cell.installedOnly() || sources.offline || !refreshFailure.empty())) {
+        (cell.installedOnly() || sources.offline || !refreshFailure.empty() || localGenerationOnly)) {
         return loadPublished(compiler, *installed, stop, sources.meshRequest, warmOnly);
     }
     std::optional<CacheLock> packageLock;
@@ -1888,6 +1929,7 @@ struct ChartLoader::Impl {
 
     WorkerPool& pool;
     std::optional<ChartCompiler> compiler;
+    std::shared_ptr<const VectorPortrayal> sharedPortrayal;
 
     const ChartCompiler& prepareCompiler(const ChartSources& sources, std::stop_token stop,
                                          Priority priority, bool needsVector) {
@@ -1898,7 +1940,7 @@ struct ChartLoader::Impl {
         }
         if (!compiler || (needsVector && !compiler->vectorReady())) {
             pool.submit(priority, [&] {
-                if (!compiler) compiler.emplace(sources, stop);
+                if (!compiler) compiler.emplace(sources, stop, std::move(sharedPortrayal));
                 if (needsVector) compiler->prepareVector(sources, stop);
                 compiler->updateSafety(sources, stop, needsVector);
             }).get();
@@ -1911,6 +1953,12 @@ struct ChartLoader::Impl {
 
 ChartLoader::ChartLoader(WorkerPool& pool) : impl_(std::make_unique<Impl>(pool)) {}
 ChartLoader::~ChartLoader() = default;
+
+void ChartLoader::reusePortrayal(const ChartLoader& prepared) {
+    if (!impl_->compiler && prepared.impl_->compiler) {
+        impl_->sharedPortrayal = prepared.impl_->compiler->vectorPortrayal();
+    }
+}
 
 bool ChartLoader::isCurrentGeneration(const Chart& chart) const {
     if (!impl_->compiler || !chart.generation) return false;
@@ -1967,24 +2015,25 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
     PreparationBatch batch(pool, ahead);
     RemoteDownloads downloads(sources, cells, ahead, batch, priority, stop, cancellation);
     const auto& compiler = ensureCompiler(priority, needsVector);
-    std::size_t delivered = 0;
     batch.run(cells.size(), stop, [&](std::size_t index) {
-        auto source = downloads.take(index);
+        auto source = downloads.take(index, retried[index]);
         if (!source) return false;
-        if (cancellation && cancellation->cancelled(cells[index])) {
+        const auto sourceIndex = downloads.originalIndex(index);
+        const auto& cell = cells[sourceIndex];
+        if (cancellation && cancellation->cancelled(cell)) {
             batch.complete(index, {});
             return true;
         }
         if (source->error) {
-            const auto installed = compiler.inventory().active("installed", cells[index], /*includeCoverage=*/false);
+            const auto installed = compiler.inventory().active("installed", cell, /*includeCoverage=*/false);
             if (!installed || installed->generationManifest.empty()) {
                 batch.complete(index, {.error = std::move(source->error), .downloadFailed = true});
                 return true;
             }
         }
-        batch.post(index, priority, [&, index, download = std::move(*source)]() mutable {
+        batch.post(index, priority, [&, sourceIndex, download = std::move(*source)]() mutable {
             checkStop(stop);
-            const auto& cell = cells[index];
+            const auto& cell = cells[sourceIndex];
             const auto saved = remoteArchive(sources, cell);
             if (warmOnly && !fs::is_regular_file(saved) && !compiler.inventory().active("installed", cell, /*includeCoverage=*/false)) {
                 return PreparationResult{};
@@ -2051,7 +2100,8 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
         });
         return true;
     }, [&](std::size_t index, PreparationResult result) {
-        if (cancellation && cancellation->cancelled(cells[index])) {
+        const auto& cell = downloads.cell(index);
+        if (cancellation && cancellation->cancelled(cell)) {
             // The view moved away; its chart is no longer wanted.
             result = {};
         } else if (result.error && !memoryLimited(result.error) && !result.downloadFailed && !warmOnly && !sources.offline &&
@@ -2061,17 +2111,17 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
             return false;
         }
         if (sources.refreshStatus && (!result.refreshFailure.empty() || result.error)) {
-            const auto saved = remoteArchive(sources, cells[index]);
+            const auto saved = remoteArchive(sources, cell);
             const auto status = readRefreshStatus(saved);
-            if (!status.failure.empty()) sources.refreshStatus(cells[index], status);
+            if (!status.failure.empty()) sources.refreshStatus(cell, status);
             else if (!result.refreshFailure.empty()) {
                 auto failure = status;
                 failure.failure = result.refreshFailure;
-                sources.refreshStatus(cells[index], std::move(failure));
+                sources.refreshStatus(cell, std::move(failure));
             }
         }
-        deliver(index, std::move(result));
-        downloads.advance(++delivered);
+        deliver(downloads.originalIndex(index), std::move(result));
+        downloads.advance(index);
         return true;
     });
 }

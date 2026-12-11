@@ -653,6 +653,29 @@ void testRasterPanCoverage() {
            "Switch to the replacement after it covers the requested raster view");
 }
 
+void testVectorPagePan() {
+    using namespace chart;
+    auto resident = makeChart("US5PAGE1", {-1, -1, 1, 1});
+    resident.meshPage = ChartMeshPage{metres({-0.5, -0.5, 0.5, 0.5}), true};
+    ChartActivation activation;
+    activation.addResident(resident);
+
+    auto panned = wanted(1, 5, {-0.25, -0.25, 0.75, 0.25}, {resident.id()});
+    panned.meshViewport = metres({-0.25, -0.25, 0.75, 0.25});
+    activation.setDesired(panned);
+    activation.update();
+    expect(planNames(activation.plan()) == Strings{resident.id()} &&
+           activation.plan().pending == Strings{resident.id()},
+           "Panning beyond a decoded vector page must keep its visible portion while repaging");
+
+    auto shifted = wanted(2, 5, {0.75, -0.25, 0.9, 0.25}, {resident.id()});
+    shifted.meshViewport = metres({0.75, -0.25, 0.9, 0.25});
+    activation.setDesired(shifted);
+    activation.update();
+    expect(activation.plan().charts.empty() && activation.plan().pending == Strings{resident.id()},
+           "A non-overlapping vector page must only remain pending");
+}
+
 // --- F: many required cells ---------------------------------------------------
 
 std::map<std::string, Area> grid(int columns, int rows, double size) {
@@ -1027,6 +1050,7 @@ int main() {
         testMixedScaleCoverage(root / "d");
         testCoveragePolygons();
         testRasterPanCoverage();
+        testVectorPagePan();
         testManyCells(root / "f");
         testLateAndFailedResults(root / "g");
         testReliefIndependence(root / "h");

@@ -1499,6 +1499,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     bool activeChartsChanged = false;
     chart::LoadProgress progress;
     chart::ChartMemoryStatus chartMemory;
+    bool diskCacheOverBudget = false;
     std::size_t gpuLimitedTiles{};
     std::map<std::string, std::string, std::less<>> coverageLimits;
     std::string error;
@@ -1803,6 +1804,12 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 planStale = true;
             }
             if (update->memory) chartMemory = *update->memory;
+            if (update->diskCacheOverBudget) {
+                if (*update->diskCacheOverBudget && !diskCacheOverBudget) {
+                    std::clog << "Chart cache exceeds its quota with protected source or generation artifacts\n";
+                }
+                diskCacheOverBudget = *update->diskCacheOverBudget;
+            }
             if (planStale) {
                 // The renderer ignores an unchanged list, and a list it lost to
                 // removeChart is restored here even if the plan looks the same.
@@ -2083,7 +2090,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             if (unavailable) label << " | Safety contour unavailable for " << unavailable << " ENC(s)";
         }
         if (!finished) {
-            label << " | " << (progress.label.empty() ? "Preparing charts" : progress.label);
+            label << " | " << (progress.total == 0 && !progress.label.empty() ? progress.label : "Loading charts");
             if (progress.total != 0) {
                 label << " (" << progress.completed << '/' << progress.total << " complete)";
             }
@@ -2106,6 +2113,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             constexpr std::size_t mebibyte = 1024 * 1024;
             label << " | Chart memory " << chartMemory.bytes / mebibyte << '/' << chartMemory.budget / mebibyte << " MiB";
         }
+        if (diskCacheOverBudget) label << " | Chart cache over quota";
         if (title != label.str()) {
             title = label.str();
             SDL_SetWindowTitle(window.get(), title.c_str());
