@@ -30,8 +30,8 @@ TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1:suppressions=$PWD/tests/ts
 
 The hosted runner uses `setarch` for the instrumented process address layout.
 Leak checking needs an environment in which LeakSanitizer can inspect thread
-stacks. The suppression files identify the Fontconfig font-pattern allocation
-and internal GDAL CPL lock report observed on the Ubuntu runner.
+stacks. The suppression files identify Fontconfig pattern and configuration allocations
+and an internal GDAL CPL lock report observed on the Ubuntu runner.
 
 The Vulkan job uses Mesa lavapipe and the Khronos synchronization validation
 layer. On a Debian system with `vulkan-validationlayers`, `mesa-vulkan-drivers`,
