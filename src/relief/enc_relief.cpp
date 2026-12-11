@@ -1052,6 +1052,19 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     const auto key = version.fingerprint + '-' + std::to_string(selector.value());
     const auto cache = cacheDirectory / "relief-enc-v12";
     const auto target = cache / key;
+    const auto emptyRecord = "empty ENC relief partition v1\n" + key + '\n' + std::string(cell) + '\n';
+    const auto cachedEmpty = [&] {
+        const auto marker = target / "empty";
+        std::error_code error;
+        if (!fs::is_regular_file(fs::symlink_status(marker, error))) return false;
+        try {
+            if (!std::ranges::equal(readWholeFile(marker, emptyRecord.size()), emptyRecord)) return false;
+        } catch (const std::runtime_error&) {
+            return false;
+        }
+        markCacheEntryUsed(target);
+        return true;
+    };
     const auto open = [&]() -> std::optional<EncReliefData> {
         auto cached = probeCache(target, cell);
         if (cached) {
@@ -1066,6 +1079,10 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
         relief_profile::count(relief_profile::Counter::encCacheHits);
         return cached;
     }
+    if (cachedEmpty()) {
+        relief_profile::count(relief_profile::Counter::encCacheHits);
+        return std::nullopt;
+    }
     const relief_profile::Scope timer(relief_profile::Stage::encPrepare);
     fs::create_directories(cache);
     const EncStaging temporary(cache);
@@ -1073,24 +1090,34 @@ std::optional<EncReliefData> prepareEncRelief(const fs::path& cacheDirectory, st
     fs::create_directory(bundle);
     const auto data = readNormalizedReliefPartition(*generation, cell, partition, bundle / "depth.tif", stop, resources);
     if (!data || stop.stop_requested()) return std::nullopt;
+    const auto& observations = data->observations;
+    const bool empty = observations.controls.empty() && observations.shorelines.empty() &&
+        observations.coverageWkb.empty() && observations.landWkb.empty() && observations.waterWkb.empty();
     ResourceReservation staging;
-    if (resources) {
-        const auto bytes = observationBytes(data->observations);
-        auto charge = resources->tryReserve(ResourceKind::preparation, (2U << 20) + bytes * 3);
-        if (!charge) throw ResourcePressure("Normalized relief observation serialization");
-        staging = std::move(*charge);
+    if (empty) {
+        const auto bytes = std::span(reinterpret_cast<const std::uint8_t*>(emptyRecord.data()), emptyRecord.size());
+        publishFile(bundle / "empty", {bytes});
+    } else {
+        if (resources) {
+            const auto bytes = observationBytes(observations);
+            auto charge = resources->tryReserve(ResourceKind::preparation, (2U << 20) + bytes * 3);
+            if (!charge) throw ResourcePressure("Normalized relief observation serialization");
+            staging = std::move(*charge);
+        }
+        if (!saveObservations(bundle, observations, data->hasDepth, stop) || stop.stop_requested()) return std::nullopt;
+        saveDatums(bundle, data->datums);
     }
-    if (!saveObservations(bundle, data->observations, data->hasDepth, stop) || stop.stop_requested()) return std::nullopt;
-    saveDatums(bundle, data->datums);
+    if (stop.stop_requested()) return std::nullopt;
     std::error_code error;
     fs::rename(bundle, target, error);
     if (error) {
         if (auto cached = open()) return cached;
-        if (stop.stop_requested()) return std::nullopt;
+        if (cachedEmpty() || stop.stop_requested()) return std::nullopt;
         fs::rename(target, temporary.path() / "damaged", error);
         if (!error) fs::rename(bundle, target, error);
         if (error) throw std::runtime_error("Cannot publish normalized ENC relief cache: " + error.message());
     }
+    if (empty) return std::nullopt;
     relief_profile::count(relief_profile::Counter::encPrepared);
     return open();
 #else

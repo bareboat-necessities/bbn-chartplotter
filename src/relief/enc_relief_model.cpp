@@ -694,9 +694,6 @@ std::optional<NormalizedReliefPartition> readNormalizedReliefPartition(const Dat
         builder.finish(raster);
     }
     if (stop.stop_requested()) return std::nullopt;
-    const auto& data = result.observations;
-    if (data.controls.empty() && data.shorelines.empty() && data.coverageWkb.empty() &&
-        data.landWkb.empty() && data.waterWkb.empty()) return std::nullopt;
     return result;
 }
 
