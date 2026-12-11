@@ -7,6 +7,7 @@
 #include "charts/charts.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/world_coastline.hpp"
+#include "core/navigation.hpp"
 #include "relief/relief_mesh.hpp"
 #include "render/renderer.hpp"
 #include "scheduler/resource_manager.hpp"
@@ -201,6 +202,32 @@ void testScreenOverlayAntialiasing(chart::Renderer& renderer) {
            "A camera move rerasterized or uploaded the fixed UI masks");
     renderer.applyOverlayBatch({{}, {801, 802}});
     expect(snapshot(renderer, view).rgba == before.rgba, "Removing UI masks did not restore the chart");
+}
+
+void testReliefTiltContinuity(chart::Renderer& renderer) {
+    const chart::Point viewport{width, height};
+    const chart::Point probe{width * 0.5, height * 0.5};
+    chart::Navigation navigation;
+    navigation.restore({{0, 0}, 2, 0, 61}, viewport);
+    renderer.setRelief({surface({-2000, -2000, 2000, 2000}, 0)});
+    snapshot(renderer, navigation.view());
+    expect(renderer.pick(probe).terrain.has_value(), "The tilt fixture did not present relief");
+    const auto uploads = renderer.geometryActivity().reliefUploads;
+
+    for (double tilt : {59.0, 60.0, 61.0, 59.0}) {
+        navigation.orient(7, tilt - navigation.view().tilt, probe);
+        snapshot(renderer, navigation.view());
+        expect(renderer.pick(probe).terrain.has_value(), "A small tilt reversal dropped presented relief");
+        expect(renderer.geometryActivity().reliefUploads == uploads,
+               "A small tilt reversal uploaded unchanged relief geometry");
+    }
+    navigation.orient(0, -1, probe);
+    snapshot(renderer, navigation.view());
+    expect(!renderer.pick(probe).terrain.has_value(), "Relief stayed visible at the exit tilt");
+    navigation.orient(0, 2, probe);
+    snapshot(renderer, navigation.view());
+    expect(!renderer.pick(probe).terrain.has_value(), "Relief reappeared before the entry tilt");
+    renderer.setRelief({});
 }
 
 void testDecluttering(chart::Renderer& renderer, const chart::Chart& chart) {
@@ -1633,6 +1660,7 @@ int main(int argc, char** argv) {
         const auto resources = std::make_shared<chart::ResourceManager>();
         chart::Renderer renderer(window.get(), {.samples = 1, .resources = resources});
         testReliefReplacementAllocationFailure(renderer, *resources);
+        testReliefTiltContinuity(renderer);
         testDecluttering(renderer, fixture);
         testExaggeration(renderer);
         testChartedMaterials(renderer);
