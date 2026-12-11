@@ -59,6 +59,15 @@ struct ReliefBoundaryPin {
     bool nominalCoast; // Only the drawn surface was pinned.
 };
 
+// The source grid underlying a simplified offshore surface. Width includes
+// the one-knot halo used by the dense mesh's lighting. Rows run north to south.
+struct OffshoreElevationGrid {
+    std::uint32_t width{};
+    std::vector<float> elevations{};
+    bool stitched{};
+    [[nodiscard]] double elevationAt(Point local, Bounds bounds) const;
+};
+
 struct ReliefMesh {
     Bounds bounds;
     Point origin;
@@ -79,6 +88,9 @@ struct ReliefMesh {
     std::vector<ReliefProvenance> provenance{};
     std::vector<ReliefBoundaryPin> boundaryPins{}; // Sorted by index, immutable after preparation.
     std::vector<std::string> sharedEdgeModels{}; // Additional datum models used on a stitched boundary.
+    OffshoreElevationGrid offshoreGrid{};
+    [[nodiscard]] double physicalOnTriangle(std::array<std::uint32_t, 3> indices,
+                                            std::array<double, 3> weights) const;
 };
 
 enum class ReliefRasterKind { regional, encDepth, landDem };

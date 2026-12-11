@@ -239,6 +239,7 @@ std::shared_ptr<const ReliefMesh> applyPlan(const std::shared_ptr<const ReliefMe
     ResourceReservation charge;
     if (resources) {
         auto bytes = sizeof(ReliefMesh) + (mesh->vertices.size() + extra) * (sizeof(ReliefVertex) + sizeof(float)) +
+            mesh->offshoreGrid.elevations.size() * sizeof(float) +
             (mesh->indices.size() + extra * 6) * sizeof(std::uint32_t) + mesh->shorelines.size() * sizeof(ReliefVertex) +
             mesh->boundaryPins.size() * sizeof(ReliefBoundaryPin) + mesh->provenance.size() * sizeof(ReliefProvenance);
         for (const auto& model : models) bytes += sizeof(std::string) + model.size();
@@ -255,6 +256,7 @@ std::shared_ptr<const ReliefMesh> applyPlan(const std::shared_ptr<const ReliefMe
     };
     auto result = std::make_shared<ManagedMesh>(std::move(charge), *mesh);
     auto& output = result->mesh;
+    output.offshoreGrid.stitched = output.offshoreGrid.width != 0;
     std::ranges::sort(models);
     output.sharedEdgeModels.assign(models.begin(), models.end());
     output.vertices.reserve(mesh->vertices.size() + extra);
@@ -361,13 +363,16 @@ std::shared_ptr<const ReliefMesh> applyPlan(const std::shared_ptr<const ReliefMe
             (u.elevation + v.elevation + w.elevation) / 3, (u.nx + v.nx + w.nx) / 3,
             (u.ny + v.ny + w.ny) / 3, (u.nz + v.nz + w.nz) / 3, u.material,
             (classification(u) + classification(v) + classification(w)) / 3},
-            (output.physical[a] + output.physical[b] + output.physical[c]) / 3);
+            output.offshoreGrid.width
+                ? static_cast<float>(output.physicalOnTriangle({a, b, c}, {1.0 / 3, 1.0 / 3, 1.0 / 3}))
+                : (output.physical[a] + output.physical[b] + output.physical[c]) / 3);
         for (std::size_t i = 0; i < ring.size(); ++i) {
             output.indices.insert(output.indices.end(), {ring[i], ring[(i + 1) % ring.size()], centroid});
         }
     }
     unchanged(cursor, mesh->indices.size());
     result->bytes = static_cast<std::int64_t>(output.vertices.capacity() * sizeof(ReliefVertex) +
+        output.offshoreGrid.elevations.capacity() * sizeof(float) +
         output.physical.capacity() * sizeof(float) + output.indices.capacity() * sizeof(std::uint32_t) +
         output.shorelines.capacity() * sizeof(ReliefVertex) + output.boundaryPins.capacity() * sizeof(ReliefBoundaryPin));
     relief_profile::adjust(relief_profile::Gauge::meshBytes, result->bytes);

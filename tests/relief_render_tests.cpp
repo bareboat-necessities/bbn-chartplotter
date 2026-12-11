@@ -246,6 +246,75 @@ void testExaggeration(chart::Renderer& renderer) {
            "Shallow seabed projection should reflect the twelvefold depth scale");
 }
 
+// A deep tile retains visible lighting after the vertex shader has compressed
+// its elevation displacement. Replacing its dense geometry with two triangles
+// isolates the dense-normal sampling from the geometry reduction policy.
+void testOffshoreLighting(chart::Renderer& renderer) {
+    constexpr std::uint32_t n = 32, width = n + 3;
+    constexpr double step = 100, half = n * step / 2;
+    auto dense = std::make_shared<chart::ReliefMesh>();
+    dense->bounds = {-half, -half, half, half};
+    dense->minimumElevation = -5200;
+    dense->maximumElevation = -4800;
+    const auto heightAt = [](int x, int y) {
+        return static_cast<float>(-5000 + 95 * std::sin(0.43 * x) + 75 * std::cos(0.53 * y));
+    };
+    for (int y = 0; y <= static_cast<int>(n); ++y) {
+        for (int x = 0; x <= static_cast<int>(n); ++x) {
+            const double nx = (heightAt(x - 1, y) - heightAt(x + 1, y)) / (2 * step);
+            const double ny = (heightAt(x, y + 1) - heightAt(x, y - 1)) / (2 * step);
+            const auto length = std::hypot(nx, ny, 1.0);
+            dense->vertices.push_back({static_cast<float>(x * step - half), static_cast<float>(half - y * step),
+                heightAt(x, y), static_cast<float>(nx / length), static_cast<float>(ny / length),
+                static_cast<float>(1.0 / length), chart::ReliefMaterial::inferred, heightAt(x, y)});
+        }
+    }
+    for (std::uint32_t y = 0; y < n; ++y) {
+        for (std::uint32_t x = 0; x < n; ++x) {
+            const auto a = y * (n + 1) + x, b = a + 1, c = a + n + 1, d = c + 1;
+            dense->indices.insert(dense->indices.end(), {a, c, b, b, c, d});
+        }
+    }
+    auto simplified = std::make_shared<chart::ReliefMesh>();
+    simplified->bounds = dense->bounds;
+    simplified->minimumElevation = dense->minimumElevation;
+    simplified->maximumElevation = dense->maximumElevation;
+    for (const auto i : {0U, n, n * (n + 1), n * (n + 1) + n}) {
+        simplified->vertices.push_back(dense->vertices[i]);
+    }
+    simplified->indices = {0, 2, 1, 1, 2, 3};
+    simplified->offshoreGrid.width = width;
+    for (int y = -1; y <= static_cast<int>(n) + 1; ++y) {
+        for (int x = -1; x <= static_cast<int>(n) + 1; ++x) {
+            simplified->offshoreGrid.elevations.push_back(heightAt(x, y));
+        }
+    }
+    for (const double rotation : {0.0, 37.0}) {
+        const chart::View view{{0, 0}, 8, rotation, 70};
+        renderer.setRelief({dense});
+        const auto reference = snapshot(renderer, view);
+        renderer.setRelief({simplified});
+        const auto result = snapshot(renderer, view);
+        const auto background = pixel(reference, 0, 0);
+        unsigned compared = 0, low = 255, high = 0;
+        for (unsigned y = 0; y < reference.height; ++y) {
+            for (unsigned x = 0; x < reference.width; ++x) {
+                if (pixel(reference, x, y) == background || pixel(result, x, y) == background) continue;
+                const auto start = 4 * (y * reference.width + x);
+                low = std::min<unsigned>(low, reference.rgba[start]);
+                high = std::max<unsigned>(high, reference.rgba[start]);
+                for (int c = 0; c < 3; ++c) {
+                    expect(std::abs(int(result.rgba[start + c]) - int(reference.rgba[start + c])) <= 2,
+                           "Offshore normal texture changed dense relief lighting");
+                }
+                ++compared;
+            }
+        }
+        expect(compared > 4000 && high > low + 20, "Offshore lighting fixture must cover a shaded surface");
+    }
+    renderer.setRelief({});
+}
+
 void testChartedMaterials(chart::Renderer& renderer) {
     renderer.setRelief({surface({-220, -80, -100, 80}, 0, chart::ReliefMaterial::land),
                         surface({-50, -80, 50, 80}, 0),
@@ -1079,6 +1148,7 @@ int main(int argc, char** argv) {
         testDecluttering(renderer, fixture);
         testExaggeration(renderer);
         testChartedMaterials(renderer);
+        testOffshoreLighting(renderer);
         testInferredCoastlineAfterNormalization(renderer);
         testSteepShoreline(renderer);
         testPaletteSwitch(renderer);

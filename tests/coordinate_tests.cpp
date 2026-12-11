@@ -105,6 +105,20 @@ void testTerrainRay() {
     expect(hit->physicalElevationMetres && close(*hit->physicalElevationMetres, 8) &&
            hit->verticalDatum == "fixture-datum" && hit->geo.longitude < -179,
            "Terrain picking returned an exaggerated elevation or lost its datum");
+    // A visual triangle spans the original 2x2 bathymetry grid. Its center
+    // retains a measured height which the visual vertices cannot represent.
+    front.offshoreGrid.width = 5;
+    front.offshoreGrid.elevations.assign(25, -4000);
+    front.offshoreGrid.elevations[12] = -4030;
+    front.physical.assign(3, -4000);
+    const auto gridded = coordinates.terrainAtScreen(pixel, meshes, PixelSpace::framebuffer);
+    expect(gridded && gridded->physicalElevationMetres && close(*gridded->physicalElevationMetres, -4030),
+           "Simplified offshore triangles lost the original bathymetry under the cursor");
+    front.offshoreGrid.stitched = true;
+    front.physical[0] += 8;
+    const auto stitched = coordinates.terrainAtScreen(pixel, meshes, PixelSpace::framebuffer);
+    expect(stitched && stitched->physicalElevationMetres && close(*stitched->physicalElevationMetres, -4028),
+           "A shared-edge adjustment erased the original interior bathymetry");
     front.physical.clear();
     const auto unknown = coordinates.terrainAtScreen(pixel, meshes, PixelSpace::framebuffer);
     expect(unknown && !unknown->physicalElevationMetres, "Missing terrain elevations were inferred for navigation");

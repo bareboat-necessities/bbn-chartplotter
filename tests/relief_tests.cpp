@@ -424,6 +424,12 @@ void testOpenOceanMesh(const std::filesystem::path& cache) {
     });
     const auto dense = chart::prepareReliefMesh(tile, frame, sources, intervals, {}, {}, {}, {}, {}, false);
     const auto sparse = chart::prepareReliefMesh(tile, frame, sources, intervals);
+    chart::writeReliefMesh(cache / "offshore.mesh", sparse);
+    const auto reopened = chart::readReliefMesh(cache / "offshore.mesh");
+    if (dense.offshoreGrid.width || !reopened || reopened->offshoreGrid.width != intervals + 3 ||
+        reopened->offshoreGrid.elevations != sparse.offshoreGrid.elevations) {
+        throw std::runtime_error("Cached offshore mesh did not preserve its original elevation grid and halo");
+    }
     if (sparse.indices.size() >= dense.indices.size() / 2 || sparse.vertices.size() >= dense.vertices.size() / 2 ||
         sparse.frame != dense.frame || sparse.minimumElevation != dense.minimumElevation ||
         sparse.maximumElevation != dense.maximumElevation || sparse.provenance.empty() ||
@@ -435,6 +441,19 @@ void testOpenOceanMesh(const std::filesystem::path& cache) {
     constexpr double tolerance = 0.2505;
     for (const auto& vertex : dense.vertices) {
         const chart::Point point{vertex.x, vertex.y};
+        if (reopened->offshoreGrid.elevationAt(point, tile) != vertex.elevation) {
+            throw std::runtime_error("Cached offshore picking lost an original elevation");
+        }
+        if (point.x < half && point.y > -half && std::fmod(point.x, step * 5) == 0 &&
+            std::fmod(point.y, step * 5) == 0) {
+            for (const auto fractional : {chart::Point{0.2, 0.3}, chart::Point{0.75, 0.55}}) {
+                const chart::Point interior{point.x + step * fractional.x, point.y - step * fractional.y};
+                const auto reference = surfaceAt(dense, interior);
+                if (!reference || std::abs(reopened->offshoreGrid.elevationAt(interior, tile) - *reference) > 0.0005) {
+                    throw std::runtime_error("Cached offshore picking crossed the original triangle diagonal");
+                }
+            }
+        }
         const auto sparseHeight = surfaceAt(sparse, point);
         if (!sparseHeight || std::abs(*sparseHeight - vertex.elevation) > tolerance) {
             throw std::runtime_error("Offshore triangulation lost coverage or a measured seabed height");

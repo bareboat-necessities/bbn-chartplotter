@@ -62,6 +62,8 @@ enum class Counter : std::uint8_t {
     vdatumRequests,    // Queries sent to NOAA VDatum.
     vdatumDiskHits,    // Shared, compatible nodes read from the disk cache.
     vdatumRequestsAvoided, // Another worker published an in-flight node.
+    trianglesBuilt,   // Faces emitted by relief mesh builds, excluding cache hits.
+    offshoreTrianglesSaved, // Dense grid faces avoided by simplification.
     count
 };
 

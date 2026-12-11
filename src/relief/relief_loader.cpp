@@ -1131,7 +1131,7 @@ std::optional<std::string> ReliefMeshInputs::cacheKey(ReliefTile tile, int gridI
     key << RELIEF_MESH_VERSION << '|' << tile.zoom << ',' << tile.x << ',' << tile.y << '|' << gridIntervals
         << "|frame=" << frame.id << "|model=" << (model ? model->identity() : "none");
     // Only these inputs can produce a simplified mesh, including in a native fallback frame.
-    if (offshoreRasterOnly(*this)) key << "|offshore-lod-1";
+    if (offshoreRasterOnly(*this)) key << "|offshore-lod-2";
     for (const auto& raster : rasters) {
         if (raster.identity.empty()) return std::nullopt;
         key << '|' << raster.path.string() << ':' << raster.identity << ':' << raster.datum.id << ':'
@@ -1493,6 +1493,7 @@ private:
     static std::size_t meshBytes(const ReliefMesh& mesh) {
         return mesh.vertices.capacity() * sizeof(ReliefVertex) + mesh.indices.capacity() * sizeof(std::uint32_t) +
             mesh.shorelines.capacity() * sizeof(ReliefVertex) + mesh.physical.capacity() * sizeof(float) +
+            mesh.offshoreGrid.elevations.capacity() * sizeof(float) +
             mesh.provenance.capacity() * sizeof(ReliefProvenance) + mesh.boundaryPins.capacity() * sizeof(ReliefBoundaryPin);
     }
 
@@ -2528,6 +2529,13 @@ private:
             const auto reserved = work.bytes();
             relief_profile::count(relief_profile::Counter::meshesBuilt);
             auto result = buildMesh(tile, candidate, work, stop, offshoreRasterOnly(input));
+            const auto faces = result.indices.size() / 3;
+            relief_profile::count(relief_profile::Counter::trianglesBuilt, faces);
+            if (!result.offshoreGrid.elevations.empty()) {
+                const auto intervals = static_cast<std::size_t>(meshIntervals(tile));
+                relief_profile::count(relief_profile::Counter::offshoreTrianglesSaved,
+                                      2 * intervals * intervals - faces);
+            }
             work.shrink(reserved);
             return result;
         };

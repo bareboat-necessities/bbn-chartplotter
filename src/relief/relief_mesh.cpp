@@ -689,23 +689,40 @@ std::vector<Normal> normals(const ElevationGrid& grid, std::stop_token stop) {
 struct OffshoreBlock {
     int x, y, size;
 
-    bool fits(const ElevationGrid& grid, double tolerance) const {
+    bool fits(const ElevationGrid& grid) const {
         const auto height = [&](int dx, int dy) { return grid.elevation[grid.index(x + dx + 1, y + dy + 1)]; };
         const double nw = height(0, 0), ne = height(size, 0), sw = height(0, size), se = height(size, size);
         const double dxNorth = (ne - nw) / size, dyWest = (sw - nw) / size;
         const double dxSouth = (se - sw) / size, dyEast = (se - ne) / size;
-        double low[2]{}, high[2]{};
-        const auto within = [&](int side, double residual) {
+        double low[2]{}, high[2]{}, minimum = nw, maximum = nw;
+        const auto include = [&](int side, double residual) {
             low[side] = std::min(low[side], residual);
             high[side] = std::max(high[side], residual);
-            return high[side] - low[side] <= tolerance;
         };
         for (int row = 0; row <= size; ++row) {
             const double nwBase = nw + row * dyWest, seBase = se + (row - size) * dyEast;
             for (int col = 0; col <= size; ++col) {
                 const double value = height(col, row);
-                if (col + row <= size && !within(0, value - (nwBase + col * dxNorth))) return false;
-                if (col + row >= size && !within(1, value - (seBase + (col - size) * dxSouth))) return false;
+                minimum = std::min(minimum, value);
+                maximum = std::max(maximum, value);
+                if (col + row <= size) include(0, value - (nwBase + col * dxNorth));
+                if (col + row >= size) include(1, value - (seBase + (col - size) * dxSouth));
+            }
+            // The relief vertex shader compresses height before interpolation.
+            // For screen height H, C=H*heightLimitFraction/2 and depth d, its
+            // projected slope is at most C/d pixels per metre at any zoom:
+            // u*exp(1-u) <= 1 beyond the compression knee. Its curvature is
+            // at most (4/e)*C/d^2. Linear interpolation of this concave
+            // function adds at most curvature*range^2/8 over a triangle.
+            // Both meshes have interpolation errors of the same sign. At
+            // the one-metre height-limit floor all these deep vertices saturate.
+            constexpr double screenHeight = 4320.0;
+            constexpr double screenFactor = screenHeight * ReliefProjection::heightLimitFraction / 2;
+            const double depth = -maximum, range = maximum - minimum;
+            const double interpolationError = std::max(high[0] - low[0], high[1] - low[1]);
+            const double curvatureAllowance = (1.5 / 8) * range * range / depth;
+            if (interpolationError > 30 || interpolationError + curvatureAllowance > depth / screenFactor) {
+                return false;
             }
         }
         return true;
@@ -724,7 +741,7 @@ struct OffshoreBlock {
 // leaves then use identical breakpoints along their common edge regardless of
 // their sizes. The entire tile perimeter keeps the dense mesh's original knots.
 template<class AddVertex>
-bool triangulateOffshore(ReliefMesh& mesh, const ElevationGrid& grid, double tolerance,
+bool triangulateOffshore(ReliefMesh& mesh, const ElevationGrid& grid,
                         AddVertex&& addVertex, std::stop_token stop) {
     const int n = grid.width - 3, stride = n + 1;
     if (n < 4 || n % 2 != 0) return false;
@@ -737,7 +754,7 @@ bool triangulateOffshore(ReliefMesh& mesh, const ElevationGrid& grid, double tol
     const auto partition = [&](auto&& self, OffshoreBlock block) -> void {
         if (stop.stop_requested()) return;
         const auto [x, y, size] = block;
-        if (size > 1 && !block.fits(grid, tolerance)) {
+        if (size > 1 && !block.fits(grid)) {
             const int half = size / 2;
             self(self, {x, y, half});
             self(self, {x + half, y, half});
@@ -1512,6 +1529,48 @@ private:
 
 } // namespace
 
+double OffshoreElevationGrid::elevationAt(Point local, Bounds bounds) const {
+    if (width < 4 || width > maxGridIntervals + 3 || elevations.size() != width * width ||
+        !bounds.valid() || bounds.west >= bounds.east || bounds.south >= bounds.north ||
+        !std::isfinite(local.x) || !std::isfinite(local.y)) return missing;
+    const int intervals = static_cast<int>(width) - 3;
+    const auto locate = [intervals](double value, double extent) {
+        const double step = extent / intervals;
+        // The rendered dense mesh stores local X and Y coordinates as floats.
+        const auto knot = [&](int i) { return static_cast<float>(i * step - extent * 0.5); };
+        const double position = std::clamp((value + extent * 0.5) / step, 0.0, static_cast<double>(intervals - 1));
+        int first = static_cast<int>(position);
+        if (first > 0 && value < knot(first)) --first;
+        else if (first + 1 < intervals && value > knot(first + 1)) ++first;
+        const double left = knot(first), right = knot(first + 1);
+        return std::pair{first, std::clamp((value - left) / (right - left), 0.0, 1.0)};
+    };
+    const auto [col, x] = locate(local.x, bounds.east - bounds.west);
+    const auto [row, y] = locate(-local.y, bounds.north - bounds.south);
+    const auto nw = static_cast<std::size_t>(row + 1) * width + col + 1;
+    const double ne = elevations[nw + 1], sw = elevations[nw + width];
+    if (x + y <= 1.0) return (1.0 - x - y) * elevations[nw] + x * ne + y * sw;
+    return (x + y - 1.0) * elevations[nw + width + 1] + (1.0 - x) * sw + (1.0 - y) * ne;
+}
+
+double ReliefMesh::physicalOnTriangle(std::array<std::uint32_t, 3> face, std::array<double, 3> weights) const {
+    if (!offshoreGrid.width) {
+        return weights[0] * physical[face[0]] + weights[1] * physical[face[1]] + weights[2] * physical[face[2]];
+    }
+    Point local{};
+    double adjustment = 0;
+    for (std::size_t i = 0; i < face.size(); ++i) {
+        const auto& vertex = vertices[face[i]];
+        local.x += weights[i] * vertex.x;
+        local.y += weights[i] * vertex.y;
+        if (offshoreGrid.stitched) {
+            // Honor an elected shared-edge height while retaining the original interior relief.
+            adjustment += weights[i] * (physical[face[i]] - offshoreGrid.elevationAt({vertex.x, vertex.y}, bounds));
+        }
+    }
+    return offshoreGrid.elevationAt(local, bounds) + adjustment;
+}
+
 ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<const ReliefRaster> rasters,
                              int gridIntervals, std::stop_token stop, std::span<const ReliefControl> controls,
                              std::span<const ReliefContourSegment> shorelines,
@@ -1532,7 +1591,7 @@ ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<co
                      std::vector<bool>{};
     timer.emplace(Stage::meshSample);
     std::vector<ReliefProvenance> provenance;
-    const auto grid = sample(tile, frame, rasters, gridIntervals, stop, coast, cut, provenance);
+    auto grid = sample(tile, frame, rasters, gridIntervals, stop, coast, cut, provenance);
     if (stop.stop_requested()) return {};
     timer.emplace(Stage::meshFinish);
     const auto normal = normals(grid, stop);
@@ -1576,12 +1635,7 @@ ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<co
         datumMasks.empty() && rasters.size() == 1 && rasters[0].kind == ReliefRasterKind::regional &&
         !rasters[0].landOnly && rasters[0].footprint.empty() && frame.datum.known() && rasters[0].datum == frame.datum &&
         std::ranges::all_of(grid.elevation, [](float z) { return std::isfinite(z) && z < -200.0F; })) {
-        const double latitude = mercatorLatitude(std::max(std::abs(tile.south), std::abs(tile.north))) * degree;
-        // One quarter pixel at the nominal 384-pixel tile size, after seabed
-        // exaggeration and local Mercator stretch, with an absolute 25 cm cap.
-        const double tolerance = std::min(0.25, width * std::cos(latitude) /
-                                                (4 * 384 * ReliefProjection::depthExaggeration));
-        if (triangulateOffshore(mesh, grid, tolerance, addVertex, stop)) {
+        if (triangulateOffshore(mesh, grid, addVertex, stop)) {
             // Keep conservative culling bounds even for extrema between kept knots.
             for (int y = 1; y <= gridIntervals + 1; ++y) {
                 const auto begin = grid.elevation.begin() + grid.index(1, y);
@@ -1589,6 +1643,7 @@ ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<co
                 mesh.minimumElevation = std::min(mesh.minimumElevation, *lo);
                 mesh.maximumElevation = std::max(mesh.maximumElevation, *hi);
             }
+            mesh.offshoreGrid = {static_cast<std::uint32_t>(grid.width), std::move(grid.physical)};
             mesh.provenance = std::move(provenance);
             return mesh;
         }
@@ -1746,6 +1801,22 @@ std::optional<ReliefMesh> parseReliefMesh(std::span<const std::uint8_t> payload)
     for (auto& model : mesh.sharedEdgeModels) {
         if (!input.text(model) || model.empty()) return std::nullopt;
     }
+    if (!input.done()) {
+        auto& grid = mesh.offshoreGrid;
+        std::uint8_t stitched{};
+        if (!input.read(&grid.width, sizeof(grid.width)) || grid.width < 4 || grid.width > maxGridIntervals + 3 ||
+            !input.values(grid.elevations, grid.width * grid.width) || !input.read(&stitched, sizeof(stitched)) ||
+            stitched > 1) {
+            return std::nullopt;
+        }
+        std::uint32_t bits{};
+        for (auto& z : grid.elevations) {
+            bits += std::bit_cast<std::uint32_t>(z);
+            z = std::bit_cast<float>(bits);
+            if (!std::isfinite(z)) return std::nullopt;
+        }
+        grid.stitched = stitched != 0;
+    }
     if (!input.done() || mesh.frame.empty() || mesh.indices.size() % 3 != 0 ||
         std::ranges::any_of(mesh.indices, [&](std::uint32_t index) { return index >= mesh.vertices.size(); })) {
         return std::nullopt;
@@ -1838,6 +1909,28 @@ void writeReliefMesh(const fs::path& path, const ReliefMesh& mesh) {
     const auto models = static_cast<std::uint32_t>(mesh.sharedEdgeModels.size());
     append(&models, sizeof(models));
     for (const auto& model : mesh.sharedEdgeModels) text(model);
+    const auto& grid = mesh.offshoreGrid;
+    if (grid.width || !grid.elevations.empty()) {
+        if (grid.width < 4 || grid.width > maxGridIntervals + 3 || grid.elevations.size() != grid.width * grid.width) {
+            throw std::invalid_argument("Invalid offshore elevation grid dimensions");
+        }
+        append(&grid.width, sizeof(grid.width));
+        // Smooth bathymetry repeats small differences in adjacent float bit
+        // patterns. Unsigned differencing is reversible through zero and wrap.
+        const auto first = payload.size();
+        payload.resize(first + grid.elevations.size() * sizeof(float));
+        auto* next = payload.data() + first;
+        std::uint32_t previous{};
+        for (const float z : grid.elevations) {
+            const auto bits = std::bit_cast<std::uint32_t>(z);
+            const auto delta = bits - previous;
+            std::memcpy(next, &delta, sizeof(delta));
+            next += sizeof(delta);
+            previous = bits;
+        }
+        const std::uint8_t stitched = grid.stitched;
+        append(&stitched, sizeof(stitched));
+    }
     const std::uint64_t size = payload.size();
     const auto frame = zstdCompress(payload);
     Xxh64 checksum;

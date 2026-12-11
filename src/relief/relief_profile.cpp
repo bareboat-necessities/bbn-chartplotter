@@ -30,7 +30,8 @@ constexpr std::array<const char*, counters> counterNames{
     "enc_prepared", "enc_cache_hits", "meshes_built", "mesh_cache_hits", "meshes_published",
     "meshes_discarded", "raster_samples", "controls_considered", "controls_inserted", "shoreline_segments",
     "partitioned_cells", "datum_normalized", "datum_identity", "datum_unavailable", "source_scans",
-    "viewport_updates", "vdatum_requests", "vdatum_disk_hits", "vdatum_requests_avoided"};
+    "viewport_updates", "vdatum_requests", "vdatum_disk_hits", "vdatum_requests_avoided",
+    "triangles_built", "offshore_triangles_saved"};
 
 constexpr std::array<const char*, gauges> gaugeNames{"mesh_mib", "observation_mib"};
 
