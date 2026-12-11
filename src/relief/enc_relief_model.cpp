@@ -625,7 +625,10 @@ private:
             line.addPoint(segment.start.x, segment.start.y);
             line.addPoint(segment.end.x, segment.end.y);
             if (!accepts(line)) continue;
-            if (coverage->Contains(&line)) {
+            const bool contained = prepared
+                ? OGRPreparedGeometryContains(prepared.get(), OGRGeometry::ToHandle(&line)) != 0
+                : coverage->Contains(&line);
+            if (contained) {
                 data.shorelines.push_back(segment);
                 continue;
             }
