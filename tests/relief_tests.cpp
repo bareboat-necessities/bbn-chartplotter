@@ -1271,6 +1271,53 @@ void testHiddenReliefYields(const std::filesystem::path& cache) {
     throw std::runtime_error("Hidden relief did not resume after visible charts finished");
 }
 
+void testOffscreenReliefReclaim(const std::filesystem::path& cache) {
+    constexpr chart::ReliefTile west{fixtureZoom, 309, 378}, east{fixtureZoom, 310, 378};
+    for (const auto id : {west, east}) writeReliefTile(cache, id);
+    constexpr auto MiB = 1U << 20;
+    auto resources = std::make_shared<chart::ResourceManager>(chart::ResourceBudgets{
+        .cpuBytes = 32 * MiB, .temporaryBytes = 16 * MiB});
+    chart::WorkerPool pool(1);
+    std::counting_semaphore<1024> available{0};
+    chart::ReliefLoader loader(pool, cache, true, false, 200, [&] { available.release(); }, {}, {}, resources);
+    constexpr chart::Point viewport{40, 20};
+    const auto receive = [&](const auto& wanted) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        for (;;) {
+            if (auto update = loader.take(); update && update->ready && wanted(*update)) return std::move(*update);
+            if (!available.try_acquire_until(deadline)) throw std::runtime_error("Relief viewport did not settle");
+        }
+    };
+    const auto rendered = [](const chart::ReliefUpdate& update, chart::ReliefTile id) {
+        return update.resourceLimited == 0 && update.meshes.size() == 1 && update.meshes.front().first == id;
+    };
+
+    chart::View view{chart::reliefTileBounds(west).center(), tileSize / 512, 0, 80};
+    loader.requestViewport(view, viewport, chart::Activity::idle, true);
+    auto initial = receive([&](const auto& update) { return rendered(update, west); });
+    auto previousFrame = std::move(initial.meshes.front().second);
+    const auto relief = static_cast<std::size_t>(chart::ResourceKind::relief);
+    const auto meshBytes = resources->snapshot().bytes[relief];
+    // Leave less than one mesh under the optional 12 MiB ceiling, but enough
+    // room after the previous frame releases its equally sized tile.
+    if (meshBytes == 0 || meshBytes > 6 * MiB) throw std::runtime_error("Unexpected relief fixture size");
+    const auto blocker = resources->tryReserve(chart::ResourceKind::decodedChart, 12 * MiB - meshBytes * 3 / 2);
+    const auto before = resources->snapshot();
+    if (!blocker || before.pressured()) throw std::runtime_error("Relief fixture must stay below the high-water mark");
+
+    view.center = chart::reliefTileBounds(east).center();
+    loader.requestViewport(view, viewport, chart::Activity::idle, true);
+    receive([](const auto& update) { return update.resourceLimited != 0 && update.meshes.empty(); });
+    const auto blocked = resources->snapshot();
+    if (blocked.evictions != before.evictions + 1 || blocked.bytes[relief] != meshBytes || blocked.pressured()) {
+        throw std::runtime_error("The loader did not reclaim the offscreen tile while preserving the previous frame");
+    }
+
+    previousFrame.reset();
+    loader.requestViewport(view, viewport, chart::Activity::idle, true);
+    receive([&](const auto& update) { return rendered(update, east); });
+}
+
 chart::ReliefUpdate prepareTilePair(const std::filesystem::path& cache, unsigned workers, bool reenter,
                                   chart::ReliefTile left = {fixtureZoom, 309, 378}) {
     chart::WorkerPool pool(workers);
@@ -1692,6 +1739,7 @@ int main(int argc, char** argv) {
             testObliqueShoreline(cache);
             testTileSelection();
             testHiddenReliefYields(cache / "hidden");
+            testOffscreenReliefReclaim(cache / "offscreen-reclaim");
             testParallelPreparation(cache);
             testStitchedSeams(cache);
             testUnavailableWater(cache);

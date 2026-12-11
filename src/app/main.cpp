@@ -1580,6 +1580,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     chart::ChartMemoryStatus chartMemory;
     bool diskCacheOverBudget = false;
     std::size_t gpuLimitedTiles{};
+    std::size_t gpuLimitedRelief{};
     std::map<std::string, std::string, std::less<>> coverageLimits;
     std::string error;
     const int targetFrames = std::max(1, options.frames);
@@ -2114,8 +2115,9 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 if (const auto datum = reliefDatum.text(); !datum.empty()) label << " | " << datum;
             }
             else if (reliefReady) label << " | Relief unavailable";
-            if (reliefLimited) label << " | " << reliefLimited << " relief tile(s) limited by memory";
+            if (reliefLimited) label << " | " << reliefLimited << " relief tile(s) limited by CPU memory";
             else if (!reliefReady) label << " | Loading relief";
+            if (gpuLimitedRelief) label << " | " << gpuLimitedRelief << " relief tile(s) limited by GPU memory";
         }
         const auto& plan = activation.plan();
         if (std::ranges::any_of(plan.charts, [](const auto& entry) { return bool(entry.chart->rasterPage); })) {
@@ -2214,8 +2216,9 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             const bool cursorChanged = crosshair.presented(renderer, inspector);
             const auto report = renderer.visibilityReport();
             const auto limitedCharts = report.resourceLimitedTiles + report.resourceLimitedRasterPages;
-            const bool limitsChanged = gpuLimitedTiles != limitedCharts;
+            const bool limitsChanged = gpuLimitedTiles != limitedCharts || gpuLimitedRelief != report.resourceLimitedRelief;
             gpuLimitedTiles = limitedCharts;
+            gpuLimitedRelief = report.resourceLimitedRelief;
             if (batchFrame && (!plan.resourceLimited.empty() || limitedCharts)) {
                 throw std::runtime_error("Degraded chart coverage under the configured memory budgets");
             }

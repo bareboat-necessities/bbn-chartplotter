@@ -829,6 +829,7 @@ private:
     void releaseUnusedPages();
     void recordUploads(Frame& frame);
     void releaseCompletedTextures();
+    bool waitForSubmittedFrame(std::uint64_t lastUse);
     bool waitForRetiredTextures();
     void uploadTexture(VkCommandBuffer commands, Texture& texture) const;
     void uploadRaster(VkCommandBuffer commands);
@@ -2210,10 +2211,23 @@ void Renderer::Impl::uploadOverlayImages(const Frame& frame) {
 }
 
 std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
-    std::erase_if(retiredRelief_, [this](const auto& geometry) { return geometry->lastUse <= completedSerial_; });
+    const auto releaseRetired = [this] {
+        std::erase_if(retiredRelief_, [this](const auto& geometry) { return geometry->lastUse <= completedSerial_; });
+    };
+    releaseRetired();
     visibleRelief_.clear();
     if (!showsRelief(view, width, height) || !reliefPipeline_) return 0;
 
+    struct ReliefCandidate {
+        ReliefGeometry* geometry;
+        double distance;
+    };
+    struct ProjectedRelief {
+        VisibleRelief draw;
+        double depth;
+    };
+    std::vector<ReliefCandidate> pending, offscreen;
+    std::vector<ProjectedRelief> projected;
     std::size_t resourceLimited{};
     const auto& projection = reliefProjection_.emplace(view, height);
     const double sine = projection.sine, cosine = projection.cosine;
@@ -2232,65 +2246,113 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
         const auto halfAlong = [half](Point axis) { return std::abs(axis.x) * half.x + std::abs(axis.y) * half.y; };
         const double halfForward = halfAlong(forward);
         const double nearest = std::round((view.center.x - center.x) / worldWidth);
+        double distance = std::numeric_limits<double>::infinity();
+        const auto firstDraw = projected.size();
         for (int copy = -1; copy <= 1; ++copy) {
             const auto shift = (nearest + copy) * worldWidth;
             const Point delta{center.x + shift - view.center.x, center.y - view.center.y};
             const auto forwardCenter = dot(delta, forward);
-            if (std::abs(dot(delta, basis.horizontal)) > halfWidth + halfAlong(basis.horizontal) ||
+            const auto rightCenter = dot(delta, basis.horizontal);
+            if (std::abs(rightCenter) > halfWidth + halfAlong(basis.horizontal) ||
                 (forwardCenter - halfForward) * cosine + minimumHeight * sine > halfHeight ||
                 (forwardCenter + halfForward) * cosine + maximumHeight * sine < -halfHeight) continue;
 
-            if (!item->buffer.buffer) {
-                const auto uploadStart = Clock::now();
-                const auto offset = shorelineBufferOffset(mesh);
-                const auto shorelines = mesh.shorelines.size() * sizeof(ReliefVertex);
-                try {
-                    std::unique_ptr<Texture> normals;
-                    const auto& grid = mesh.offshoreGrid;
-                    // Public callers can also supply meshes assembled without a cache reader.
-                    const bool mapped = grid.width >= 4 && grid.elevations.size() == VkDeviceSize{grid.width} * grid.width &&
-                        mesh.bounds.east > mesh.bounds.west && mesh.bounds.north > mesh.bounds.south &&
-                        std::ranges::all_of(grid.elevations, [](float z) { return std::isfinite(z); });
-                    if (mapped) {
-                        const auto side = mesh.offshoreGrid.width - 2;
-                        normals = createWritableTexture({side, side}, nullptr, Priority::visibleRelief);
-                        writeOffshoreNormals(mesh, normals->staging.mapped);
-                    }
-                    createBuffer(item->buffer, offset + shorelines, BufferPurpose::relief);
-                    item->normalTexture = std::move(normals);
-                } catch (const GpuBudgetExceeded&) {
+            const auto projectedCenter = forwardCenter * cosine + (minimumHeight + maximumHeight) * 0.5 * sine;
+            distance = std::min(distance, rightCenter * rightCenter + projectedCenter * projectedCenter);
+            const double near = (forwardCenter - halfForward) * sine - maximumHeight * cosine;
+            const double far = (forwardCenter + halfForward) * sine - minimumHeight * cosine;
+            projected.push_back({{item.get(), shift}, std::max(std::abs(near), std::abs(far))});
+        }
+        if (projected.size() != firstDraw) {
+            if (!item->buffer.buffer) pending.push_back({item.get(), distance});
+        } else if (item->buffer.buffer) {
+            const Point delta{center.x + nearest * worldWidth - view.center.x, center.y - view.center.y};
+            const auto x = dot(delta, basis.horizontal);
+            const auto y = dot(delta, forward) * cosine + (minimumHeight + maximumHeight) * 0.5 * sine;
+            offscreen.push_back({item.get(), x * x + y * y});
+        }
+    }
+
+    const auto reclaim = [&] {
+        // Reclaim the farthest completed offscreen buffer first. A submitted
+        // frame can be waited on only when earlier fences have not released enough memory.
+        const auto victim = std::ranges::max_element(offscreen, {}, [&](const ReliefCandidate& item) {
+            return item.geometry->lastUse <= completedSerial_ ? item.distance : -1.0;
+        });
+        if (victim != offscreen.end() && victim->geometry->lastUse <= completedSerial_) {
+            victim->geometry->normalTexture.reset();
+            victim->geometry->buffer.reset();
+            offscreen.erase(victim);
+            return true;
+        }
+        const auto retired = std::ranges::min_element(retiredRelief_, {}, &ReliefGeometry::lastUse);
+        const auto distant = std::ranges::max_element(offscreen, {}, &ReliefCandidate::distance);
+        const auto lastUse = retired != retiredRelief_.end() ? (*retired)->lastUse :
+            distant != offscreen.end() ? distant->geometry->lastUse : 0;
+        if (!waitForSubmittedFrame(lastUse)) return false;
+        releaseRetired();
+        return true;
+    };
+
+    std::ranges::stable_sort(pending, {}, &ReliefCandidate::distance);
+    for (const auto& candidate : pending) {
+        auto& item = *candidate.geometry;
+        const auto& mesh = *item.mesh;
+        const auto uploadStart = Clock::now();
+        const auto offset = shorelineBufferOffset(mesh);
+        const auto shorelines = mesh.shorelines.size() * sizeof(ReliefVertex);
+        const auto& grid = mesh.offshoreGrid;
+        // Public callers can also supply meshes assembled without a cache reader.
+        const bool mapped = grid.width >= 4 && grid.elevations.size() == VkDeviceSize{grid.width} * grid.width &&
+            mesh.bounds.east > mesh.bounds.west && mesh.bounds.north > mesh.bounds.south &&
+            std::ranges::all_of(grid.elevations, [](float z) { return std::isfinite(z); });
+        while (!item.buffer.buffer) {
+            try {
+                std::unique_ptr<Texture> normals;
+                if (mapped) {
+                    const auto side = grid.width - 2;
+                    normals = createWritableTexture({side, side}, nullptr, Priority::visibleRelief);
+                    writeOffshoreNormals(mesh, normals->staging.mapped);
+                }
+                createBuffer(item.buffer, offset + shorelines, BufferPurpose::relief);
+                item.normalTexture = std::move(normals);
+            } catch (const GpuBudgetExceeded&) {
+                if (!reclaim()) {
                     ++resourceLimited;
                     break;
                 }
-                ++geometryActivity_.reliefUploads;
-                if (offset) {
-                    const auto vertices = mesh.vertices.size() * sizeof(ReliefVertex);
-                    std::memcpy(item->buffer.mapped, mesh.vertices.data(), vertices);
-                    std::memcpy(item->buffer.mapped + vertices, mesh.indices.data(), offset - vertices);
-                }
-                if (shorelines) {
-                    std::memcpy(item->buffer.mapped + offset, mesh.shorelines.data(), shorelines);
-                }
-                if (options_.profile) {
-                    ++profile_.reliefUploads;
-                    profile_.reliefUploadBytes += offset + shorelines;
-                    if (item->normalTexture) {
-                        profile_.reliefUploadBytes += VkDeviceSize{item->normalTexture->extent.width} *
-                                                      item->normalTexture->extent.height * 4;
-                    }
-                    profile_.reliefUpload += millis(Clock::now() - uploadStart);
-                }
             }
-            // A render pass change can replace pipelines while geometry remains resident.
-            if (item->normalTexture && !offshorePipeline_) {
-                createDrawPipeline(format_, DrawPass::offshore, offshorePipeline_);
-            }
-            const double near = (forwardCenter - halfForward) * sine - maximumHeight * cosine;
-            const double far = (forwardCenter + halfForward) * sine - minimumHeight * cosine;
-            depthHalfSpan_ = std::max({depthHalfSpan_, std::abs(near), std::abs(far)});
-            item->lastUse = serial_;
-            visibleRelief_.push_back({item.get(), shift});
         }
+        if (!item.buffer.buffer) continue;
+        ++geometryActivity_.reliefUploads;
+        if (offset) {
+            const auto vertices = mesh.vertices.size() * sizeof(ReliefVertex);
+            std::memcpy(item.buffer.mapped, mesh.vertices.data(), vertices);
+            std::memcpy(item.buffer.mapped + vertices, mesh.indices.data(), offset - vertices);
+        }
+        if (shorelines) {
+            std::memcpy(item.buffer.mapped + offset, mesh.shorelines.data(), shorelines);
+        }
+        if (options_.profile) {
+            ++profile_.reliefUploads;
+            profile_.reliefUploadBytes += offset + shorelines;
+            if (item.normalTexture) {
+                profile_.reliefUploadBytes += VkDeviceSize{item.normalTexture->extent.width} *
+                                              item.normalTexture->extent.height * 4;
+            }
+            profile_.reliefUpload += millis(Clock::now() - uploadStart);
+        }
+    }
+    for (const auto& entry : projected) {
+        auto& item = *entry.draw.geometry;
+        if (!item.buffer.buffer) continue;
+        // A render pass change can replace pipelines while geometry remains resident.
+        if (item.normalTexture && !offshorePipeline_) {
+            createDrawPipeline(format_, DrawPass::offshore, offshorePipeline_);
+        }
+        depthHalfSpan_ = std::max(depthHalfSpan_, entry.depth);
+        item.lastUse = serial_;
+        visibleRelief_.push_back(entry.draw);
     }
     return resourceLimited;
 }
@@ -2895,9 +2957,7 @@ void Renderer::Impl::releaseCompletedTextures() {
     }
 }
 
-bool Renderer::Impl::waitForRetiredTextures() {
-    std::uint64_t lastUse{};
-    for (const auto& texture : retiredTextures_) lastUse = std::max(lastUse, texture->lastUse);
+bool Renderer::Impl::waitForSubmittedFrame(std::uint64_t lastUse) {
     if (lastUse <= completedSerial_ || lastUse >= serial_) return false;
     const Frame* pending{};
     for (const auto& frame : frames_) {
@@ -2906,10 +2966,16 @@ bool Renderer::Impl::waitForRetiredTextures() {
     }
     if (!pending) return false;
     check(vkWaitForFences(device_, 1, &pending->ready, VK_TRUE, waitForever),
-          "Vulkan retired texture frame wait");
+          "Vulkan resource retirement frame wait");
     completedSerial_ = std::max(completedSerial_, pending->serial);
     releaseCompletedTextures();
     return true;
+}
+
+bool Renderer::Impl::waitForRetiredTextures() {
+    std::uint64_t lastUse{};
+    for (const auto& texture : retiredTextures_) lastUse = std::max(lastUse, texture->lastUse);
+    return waitForSubmittedFrame(lastUse);
 }
 
 void Renderer::Impl::uploadTexture(VkCommandBuffer commands, Texture& texture) const {

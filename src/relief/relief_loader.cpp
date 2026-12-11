@@ -1289,9 +1289,7 @@ public:
             if (tile->visible) {
                 tile->distance = screenDistance(view, reliefTileBounds(tile->id));
             } else if (pressured && tile->mesh) {
-                holdMesh(*tile, {});
-                tile->prepared = {};
-                tile->datum = {};
+                evictRetainedMesh(*tile);
                 ++evicted;
             }
             if (!mayTransfer(*tile)) stopDownloads(*tile);
@@ -1638,6 +1636,26 @@ private:
         tile.mesh = std::move(mesh);
     }
 
+    static void evictRetainedMesh(Tile& tile) {
+        holdMesh(tile, {});
+        tile.prepared = {};
+        tile.input.reset();
+        tile.datum = {};
+    }
+
+    bool reclaimOffscreenMesh() {
+        // Nearby tiles follow the visible set in order of distance. Drop one
+        // from the far end. A publication or stitch keeps its own reference
+        // until it is safe to release the reservation.
+        const auto victim = std::find_if(ordered_.rbegin(), ordered_.rend(), [](const auto& tile) {
+            return !tile->visible && tile->mesh;
+        });
+        if (victim == ordered_.rend()) return false;
+        evictRetainedMesh(**victim);
+        resources_->recordEvictions(1);
+        return true;
+    }
+
     static void stopDownloads(Tile& tile) {
         for (auto& part : tile.parts) part.stop.request_stop();
         tile.vdatum.stop.request_stop();
@@ -1764,9 +1782,19 @@ private:
     // A raster already used by a preview remains valid when a new source
     // arrives or a finer crop of the same source replaces it. A replacement
     // at the same path may change both the data and its interpretation.
-    static bool compatiblePreview(const MeshInput& previous, const MeshInput& current) {
-        if (previous.enc != current.enc || previous.frame != current.frame ||
-            (previous.model && !previous.sameFrame(current))) return false;
+    bool compatiblePreview(const MeshInput& previous, const MeshInput& current) const {
+        if (previous.frame != current.frame || (previous.model && !previous.sameFrame(current))) return false;
+        if (previous.enc != current.enc) {
+            if (viewportOnly_ || !previous.sameFrame(current)) return false;
+            // A preview can stay visible while additional ENC layers refine it.
+            // Every immutable layer already used must still be current and in order.
+            auto candidate = current.enc.begin();
+            for (const auto& layer : previous.enc) {
+                candidate = std::find(candidate, current.enc.end(), layer);
+                if (candidate == current.enc.end()) return false;
+                ++candidate;
+            }
+        }
         return std::ranges::all_of(previous.rasters, [&](const ReliefRaster& raster) {
             return std::ranges::any_of(current.rasters, [&](const ReliefRaster& candidate) {
                 return raster == candidate || (raster.path != candidate.path && raster.kind == candidate.kind &&
@@ -1776,7 +1804,7 @@ private:
         });
     }
 
-    static bool compatiblePreview(const Tile& tile, const MeshInput& current) {
+    bool compatiblePreview(const Tile& tile, const MeshInput& current) const {
         return tile.fallbackMesh ? tile.prepared == current : compatiblePreview(tile.prepared, current);
     }
 
@@ -2784,6 +2812,11 @@ private:
                     if (limited) {
                         rememberResourceBlock(tile.resourceBlock, residencyWorkingSet);
                         tile.rejected = std::move(input);
+                        // A relief reservation can be refused below the general
+                        // high-water mark. Retry only if reclaim releases memory.
+                        if (residencyWorkingSet && reclaimOffscreenMesh()) {
+                            retryBlockedResources(resources_->snapshot());
+                        }
                     } else {
                         tile.preparationFailed = failed;
                         tile.datum = std::move(summary);

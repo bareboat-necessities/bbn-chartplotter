@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <stdexcept>
 #include <sys/resource.h>
@@ -195,7 +196,7 @@ struct InstalledFixture {
         writer.bindInventory(cache / "chart-inventory.sqlite");
         writer.stage(reference, dataset);
         InventoryRevision revision;
-        revision.identity = revision.cell.cell = "TEST";
+        revision.identity = revision.cell.cell = dataset.metadata.cell;
         revision.cell.source = reference.source;
         revision.cell.member = reference.member;
         revision.cell.fingerprint = reference.fingerprint;
@@ -443,6 +444,61 @@ void testOfflineLandRelief(const fs::path& path) {
     require(soundingPreserved, "land relief changed the charted sounding or its datum");
 }
 
+void testPanWithAdditionalEnc(const fs::path& path) {
+    const InstalledFixture installed(path, EncStandard::s57);
+    auto addedVersion = installed.version;
+    addedVersion.source = (path / "additional.000").string();
+    addedVersion.fingerprint.assign(64, 'b');
+    auto added = fixture(EncStandard::s57);
+    added.metadata.cell = "ADDED";
+    installed.install(addedVersion, added);
+    const auto area = partition();
+    const std::array cells{EncReliefCell{"TEST", area, {}, 20000, 5, installed.pin(installed.version)},
+                           EncReliefCell{"ADDED", area, {}, 10000, 5, installed.pin(addedVersion)}};
+    View view{mercator(-.001, .001), 1, 0, 70};
+    constexpr Point size{100, 20};
+    WorkerPool pool(1);
+    ReliefLoader loader(pool, path, true, false, 0);
+    loader.requestViewport(view, size, Activity::idle, true, std::span(cells).first(1));
+    loader.wait();
+    const auto original = loader.take();
+    require(original && original->ready && original->meshes.size() == 1, "could not prepare the initial pan mesh");
+    const auto oldMesh = original->meshes.front();
+
+    // Run the new ENC partition job, then hold the only worker before it
+    // can build a replacement mesh from both sources.
+    std::promise<void> startEnc, resumeMesh;
+    auto beforeEnc = pool.submit(Priority::shownRelief, [gate = startEnc.get_future().share()] { gate.wait(); });
+    loader.requestViewport(view, size, Activity::idle, true, cells);
+    const auto entered = std::make_shared<std::promise<void>>();
+    const auto started = entered->get_future();
+    auto afterEnc = pool.submit(Priority::shownRelief, [gate = resumeMesh.get_future().share(), entered] {
+        entered->set_value();
+        gate.wait();
+    });
+    constexpr auto encPrepared = static_cast<std::size_t>(relief_profile::Counter::encPrepared);
+    const auto before = relief_profile::snapshot().counters[encPrepared];
+    startEnc.set_value();
+    require(started.wait_for(std::chrono::seconds(5)) == std::future_status::ready &&
+                relief_profile::snapshot().counters[encPrepared] == before + 1,
+            "could not pause relief after preparing the additional ENC source");
+
+    view.center.x += 100;
+    const auto panned = loader.requestViewport(view, size, Activity::idle, true, cells);
+    const auto refining = loader.take();
+    require(panned && refining && !refining->ready && std::ranges::find(refining->meshes, oldMesh) != refining->meshes.end(),
+            "panning withdrew terrain while an additional ENC refined the same datum");
+
+    loader.requestViewport(view, size, Activity::idle, true, std::span(cells).last(1));
+    const auto retired = loader.take();
+    require(retired && std::ranges::find(retired->meshes, oldMesh) == retired->meshes.end(),
+            "relief kept an obsolete mesh after its ENC source was removed");
+    resumeMesh.set_value();
+    beforeEnc.get();
+    afterEnc.get();
+    loader.wait();
+}
+
 void testEmptyPartitionCache(const fs::path& path) {
     const InstalledFixture installed(path, EncStandard::s57);
     const auto generation = installed.pin(installed.version);
@@ -631,6 +687,7 @@ int main(int argc, char** argv) {
         testCacheAndVersions(root.path / "s101", EncStandard::s101, benchmark);
         testLoader(root.path / "loader");
         testOfflineLandRelief(root.path / "offline-land");
+        testPanWithAdditionalEnc(root.path / "pan-additional-enc");
         testEmptyPartitionCache(root.path / "empty");
         testExactDatumRegions(root.path / "mixed-s57", EncStandard::s57, benchmark);
         testExactDatumRegions(root.path / "mixed-s101", EncStandard::s101, benchmark);

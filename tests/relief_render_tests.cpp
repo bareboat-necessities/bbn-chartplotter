@@ -1147,6 +1147,39 @@ void testVectorAdmissionAfterRasterPan(chart::Renderer& renderer, const chart::R
     renderer.removeChart(*raster);
 }
 
+void testReliefAdmissionAfterPan(chart::Renderer& renderer, const chart::ResourceManager& resources) {
+    using namespace chart;
+    const View center{{0, 0}, 1, 0, 70};
+    const View near{{-1000, 0}, 1, 0, 70};
+    const View far{{2200, 0}, 1, 0, 70};
+    const auto tile = [](View view) {
+        return surface({view.center.x - 60, -60, view.center.x + 60, 60}, 0, ReliefMaterial::land);
+    };
+    constexpr Point probe{width / 2, height / 2};
+    renderer.setRelief({tile(near), tile(far), tile(center)});
+    snapshot(renderer, far);
+    snapshot(renderer, near);
+    expect(renderer.pick(probe).terrain.has_value(), "Fixture relief did not paint");
+    const auto uploads = renderer.geometryActivity().reliefUploads;
+    const auto account = resources.snapshot();
+    auto pressure = resources.tryReserve(ResourceKind::gpuOther, account.budget.gpuBytes - account.gpuBytes,
+                                         Priority::criticalOverlay);
+    expect(pressure.has_value(), "Fixture did not fill the GPU memory budget");
+
+    snapshot(renderer, center);
+    expect(renderer.pick(probe).terrain.has_value() && renderer.visibilityReport().resourceLimitedRelief == 0 &&
+           renderer.geometryActivity().reliefUploads == uploads + 1,
+           "Offscreen GPU terrain blocked a visible relief tile");
+    pressure.reset();
+    snapshot(renderer, near);
+    expect(renderer.geometryActivity().reliefUploads == uploads + 1,
+           "Terrain admission should prefer evicting the farther offscreen tile");
+    snapshot(renderer, far);
+    expect(renderer.geometryActivity().reliefUploads == uploads + 2,
+           "Evicted GPU terrain should be uploaded on return");
+    renderer.setRelief({});
+}
+
 void testCriticalRasterAdmission(chart::Renderer& renderer, const chart::ResourceManager& resources) {
     using namespace chart;
     const View view{{0, 0}, 2, 0, 0};
@@ -1315,6 +1348,7 @@ int main(int argc, char** argv) {
         testOverlayReplacementUnderPressure(renderer, *resources);
         testPresentedOverlayAvailability(renderer, *resources);
         testVectorAdmissionAfterRasterPan(renderer, *resources);
+        testReliefAdmissionAfterPan(renderer, *resources);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
