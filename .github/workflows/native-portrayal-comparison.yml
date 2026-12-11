@@ -240,47 +240,6 @@ jobs:
               "$REVIEW_URL" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Verify live Australian state downloads and offline preparation
-        if: github.event_name == 'pull_request' && github.head_ref == 'codex/openseamap-australia'
-        timeout-minutes: 23
-        run: |
-          cache="$RUNNER_TEMP/openseamap-live-australia"
-          catalogue="$RUNNER_TEMP/openseamap-cache/portrayal/Signed101_PC_2.1.0.zip"
-          export TMPDIR="$RUNNER_TEMP/openseamap-live-tmp"
-          mkdir -p "$TMPDIR"
-          test -r "$catalogue"
-          verify_region() {
-            local radius=$1 name=$2 area=$3
-            build/chartplotter --cache-dir "$cache" --download-radius="$radius" --no-relief --download-jobs 1
-            build/chartplotter --cache-dir "$cache" --catalogue "$catalogue" --offline \
-              --chart-provider openseamap --prepare-jobs 1 --prepare-cached
-            build/chartplotter --cache-dir "$cache" --catalogue "$catalogue" --offline \
-              --chart-provider openseamap --area="$area" --prepare-only
-            python3 - "$cache/features.sqlite" "$name" <<'PY'
-          import sqlite3
-          import sys
-          from pathlib import Path
-
-          database, region = sys.argv[1:]
-          with sqlite3.connect(database) as db:
-              db.execute("ATTACH DATABASE ? AS inventory", (str(Path(database).with_name("chart-inventory.sqlite")),))
-              rows = db.execute("""
-                  SELECT d.cell, m.record_count, count(f.id)
-                  FROM dataset d
-                  JOIN dataset_model m ON m.dataset_id = d.id
-                  JOIN inventory.revision r ON r.source = d.source AND r.member = d.member AND r.fingerprint = d.fingerprint
-                  JOIN inventory.head h ON h.collection = 'installed' AND h.active = r.id
-                  JOIN feature f ON f.dataset_id = d.id AND f.type = 'OpenSeaMapWaterArea'
-                  WHERE d.cell = ? AND d.standard = 'OpenSeaMap/OSM'
-                  GROUP BY d.id
-              """, (f"geofabrik-{region}",)).fetchall()
-              print(rows)
-              assert len(rows) == 1 and rows[0][1] > 0 and rows[0][2] > 0, (region, rows)
-          PY
-          }
-          verify_region '138.485,-34.789,2' south-australia '138.46,-34.82,138.52,-34.76'
-          verify_region '144.905,-37.864,2' victoria '144.889,-37.869,144.941,-37.841'
-
   publish:
     name: Refresh README images
     if: >-

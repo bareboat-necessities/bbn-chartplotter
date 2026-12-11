@@ -1700,6 +1700,13 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                 if (!scratch) throw ResourcePressure("Cannot reserve temporary disk for OpenSeaMap ingestion");
                 dataset = readOpenSeaMapRecords(base, identity.substr(identity.find(':') + 1), workspace->path(),
                                                decoderBytes, scratchBytes, stop);
+                // GDAL and shoreline staging are gone. Charge the retained files
+                // so mesh staging can use the released disk reservation.
+                std::uintmax_t retainedBytes{};
+                for (const auto& file : fs::directory_iterator(workspace->path())) {
+                    if (file.is_regular_file()) retainedBytes += file.file_size();
+                }
+                scratch->shrink(retainedBytes);
                 work.shrink(workspaceBytes);
             } else if (!dataset) {
                 bool wholeCellFits = s101;

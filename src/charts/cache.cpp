@@ -34,6 +34,8 @@ namespace fs = std::filesystem;
 // Advance the little-endian format signature whenever this layout changes.
 constexpr std::array<char, 8> pageMagic{'E', 'N', 'C', 'P', 'A', 'G', '1', '0'};
 constexpr std::size_t maxCacheBytes = 512ULL * 1024 * 1024;
+// The regional mesh directory can describe more data than one tile or the compressed file holds.
+constexpr std::size_t maxPagedPayloadBytes = 2ULL * 1024 * 1024 * 1024;
 constexpr std::size_t maxNameBytes = 1024;
 constexpr std::size_t maxTiles = 250'000;
 constexpr auto sessionMagic = "NOAA-INTERACTIVE-VIEW-2";
@@ -703,8 +705,10 @@ Chart readPaged(std::FILE& input, const ResourceManager* resources, std::stop_to
     if (!options.region && !options.metadataOnly) reserveDirectory(header.tileCount);
 
     std::size_t offset = meshFramesOffset;
-    std::size_t remainingPayload = maxCacheBytes - sizeof(ChartHeader) - header.nameBytes;
+    std::size_t remainingPayload = maxPagedPayloadBytes - sizeof(ChartHeader) - header.nameBytes;
     std::size_t remainingFrames = maxCacheBytes;
+    const bool unmanaged = !resources && options.residentLimit == std::numeric_limits<std::size_t>::max();
+    std::size_t remainingUnmanagedPayload = maxCacheBytes - sizeof(ChartHeader) - header.nameBytes;
     std::size_t largestPayload = 0;
     std::size_t largestTileWorkspace = 0;
     std::size_t triangles = 0;
@@ -717,13 +721,18 @@ Chart readPaged(std::FILE& input, const ResourceManager* resources, std::stop_to
         if (!readBytes(input, &entry, sizeof(entry))) fail();
         checksum.add(&entry, sizeof(entry));
         const auto payload = tilePayloadBytes(entry.tile);
-        if (entry.frame.payloadBytes != payload || payload + sizeof(TileHeader) > remainingPayload ||
+        const auto recordBytes = payload + sizeof(TileHeader);
+        if (entry.frame.payloadBytes != payload || payload > maxCacheBytes || recordBytes > remainingPayload ||
             entry.frame.frameBytes == 0 || entry.frame.frameBytes > remainingFrames) fail();
-        remainingPayload -= payload + sizeof(TileHeader);
+        remainingPayload -= recordBytes;
         remainingFrames -= entry.frame.frameBytes;
         hasCoverageTiles |= entry.tile.order == coverageTileOrder;
         triangles += entry.tile.vertexCount / 3;
         if (!options.metadataOnly && (!options.region || intersectsPage(*options.region, entry.tile.bounds))) {
+            if (unmanaged) {
+                if (recordBytes > remainingUnmanagedPayload) throw ResourcePressure("ENC mesh exceeds the unmanaged read limit");
+                remainingUnmanagedPayload -= recordBytes;
+            }
             if (selected.size() == selected.capacity()) {
                 reserveDirectory(std::min<std::size_t>(header.tileCount, std::max<std::size_t>(1, selected.capacity() * 2)));
             }
@@ -837,8 +846,8 @@ struct ChartCacheWriter::Impl {
         const auto tile = encodeTile(payload, geometry, stop);
         const auto data = payload.bytes();
         const auto recordBytes = data.size() + sizeof(tile);
-        if (recordBytes > maxCacheBytes - payloadBytes) {
-            throw std::runtime_error("ENC render cache exceeds 512 MiB per cell");
+        if (recordBytes > maxPagedPayloadBytes - payloadBytes) {
+            throw std::runtime_error("ENC render cache exceeds 2 GiB of decoded payload per cell");
         }
         if (!encoder) throw std::runtime_error("Cannot allocate ENC cache encoder");
         compressed.resize(ZSTD_compressBound(data.size()));
@@ -879,8 +888,8 @@ struct ChartCacheWriter::Impl {
             header.safetyFlags = safetySettingsStored | (safety->effectiveContour ? safetyContourFound : 0);
         }
         if (!validHeader(header)) throw std::runtime_error("Cannot cache invalid or empty ENC geometry");
-        if (payloadBytes > maxCacheBytes - sizeof(header) - header.nameBytes) {
-            throw std::runtime_error("ENC render cache exceeds 512 MiB per cell");
+        if (payloadBytes > maxPagedPayloadBytes - sizeof(header) - header.nameBytes) {
+            throw std::runtime_error("ENC render cache exceeds 2 GiB of decoded payload per cell");
         }
         if (!disk.tryGrow(directorySize(header))) {
             throw ResourcePressure("ENC mesh publication disk space");
