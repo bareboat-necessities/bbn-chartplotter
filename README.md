@@ -130,6 +130,15 @@ The default cell is `US5NYCBG` in New York Lower Bay. Run the plotter from an X1
 
 All sources are in this repository, so the build needs no network access. See [Source layout](#source-layout).
 
+To run the optional cache-reader robustness checks, build the separate target and provide a case count and seed.
+
+```sh
+cmake --build build --target cache-reader-robustness
+build/cache-reader-robustness 4096 5248590
+```
+
+The checks mutate small, generated ENC mesh and compressed cache fixtures in a temporary directory. They exercise full, paged, and verified metadata reads offline and check that rejected reads release their managed memory. The manual **Cache reader robustness** workflow runs the same checks with AddressSanitizer and UndefinedBehaviorSanitizer. Apply the `cache-reader-robustness` label to a pull request to run the workflow there.
+
 To install the plotter and `chart-pdf` locally, run `cmake --install build --prefix "$HOME/.local"`. The plotter's shaders are compiled into the executable.
 
 | Control | Action |

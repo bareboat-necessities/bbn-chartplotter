@@ -192,6 +192,9 @@ set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "mesa-vulkan-drivers")
 include(CPack)
 
 if(BUILD_TESTING)
+    add_executable(cache-reader-robustness EXCLUDE_FROM_ALL tests/cache_reader_robustness.cpp)
+    target_link_libraries(cache-reader-robustness PRIVATE chart-data)
+
     add_executable(spatial-partition-tests tests/spatial_partition_tests.cpp)
     target_link_libraries(spatial-partition-tests PRIVATE chart-spatial-partition PkgConfig::CHART_DATA)
     add_test(NAME spatial-partition-tests COMMAND spatial-partition-tests)
