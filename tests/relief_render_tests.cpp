@@ -14,6 +14,7 @@
 #include <SDL.h>
 #include <SDL_vulkan.h>
 #include <unistd.h>
+#include <vulkan/vulkan.h>
 
 #include <algorithm>
 #include <array>
@@ -30,6 +31,26 @@
 #include <set>
 #include <stdexcept>
 #include <utility>
+
+namespace {
+
+// Redirect application allocations in this executable only. The Vulkan driver
+// remains active for validation and for every allocation outside the fault.
+VkResult injectedAllocationResult = VK_SUCCESS;
+unsigned injectedAllocationCalls = 0;
+
+} // namespace
+
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL __real_vkAllocateMemory(
+    VkDevice, const VkMemoryAllocateInfo*, const VkAllocationCallbacks*, VkDeviceMemory*);
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkAllocateMemory(
+    VkDevice device, const VkMemoryAllocateInfo* info, const VkAllocationCallbacks* allocator, VkDeviceMemory* memory) {
+    if (injectedAllocationResult != VK_SUCCESS) {
+        ++injectedAllocationCalls;
+        return injectedAllocationResult;
+    }
+    return __real_vkAllocateMemory(device, info, allocator, memory);
+}
 
 namespace {
 
@@ -1015,6 +1036,44 @@ void testChartRasterTiles(chart::Renderer& renderer) {
     renderer.removeChart(*replacement);
 }
 
+void testDriverRasterAllocationFailure(chart::Renderer& renderer) {
+    using namespace chart;
+    constexpr auto rasterColor = color(181, 71, 34);
+    const Bounds bounds{-160, -110, 160, 110};
+    const View view{{0, 0}, 1};
+    const auto raster = std::make_shared<ChartRasterPage>();
+    raster->raster = {bounds, 1, 1, {181, 71, 34, 255}};
+    const auto chart = std::make_shared<Chart>();
+    chart->inventoryId = "test:driver-allocation-failure";
+    chart->bounds = bounds;
+    chart->rasterPage = raster;
+    renderer.setActiveCharts({});
+    snapshot(renderer, view);
+    renderer.addChart(chart);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{chart.get()});
+
+    const auto uploads = renderer.geometryActivity().chartRasterUploads;
+    for (const auto result : {VK_ERROR_OUT_OF_DEVICE_MEMORY, VK_ERROR_OUT_OF_HOST_MEMORY}) {
+        const auto injected = injectedAllocationCalls;
+        struct ResetFault {
+            ~ResetFault() { injectedAllocationResult = VK_SUCCESS; }
+        } reset;
+        injectedAllocationResult = result;
+        const auto denied = snapshot(renderer, view);
+        expect(injectedAllocationCalls > injected, "The raster upload must reach the Vulkan allocation fault");
+        expect(renderer.visibilityReport().resourceLimitedRasterPages == 1 &&
+               renderer.geometryActivity().chartRasterUploads == uploads &&
+               pixel(denied, width / 2, height / 2) != rasterColor,
+               "A driver allocation failure must defer only the raster page");
+    }
+    const auto admitted = snapshot(renderer, view);
+    expect(renderer.visibilityReport().resourceLimitedRasterPages == 0 &&
+           renderer.geometryActivity().chartRasterUploads == uploads + 1 &&
+           pixel(admitted, width / 2, height / 2) == rasterColor,
+           "The next frame must present the raster when the driver accepts the allocation");
+    renderer.removeChart(*chart);
+}
+
 void testRasterPanHandoff(chart::Renderer& renderer) {
     using namespace chart;
     const double edge = worldWidth * 0.5;
@@ -1460,6 +1519,7 @@ int main(int argc, char** argv) {
         testPresentedPicking(renderer, window.get());
         testChartRasterPages(renderer);
         testChartRasterTiles(renderer);
+        testDriverRasterAllocationFailure(renderer);
         testRasterPanHandoff(renderer);
         testDynamicOverlays(renderer, fixture, *resources);
         testMultipartHighlightAtDateline(renderer);
