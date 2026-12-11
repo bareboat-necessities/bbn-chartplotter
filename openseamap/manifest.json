@@ -1,0 +1,2621 @@
+{
+  "revision": "1e7e8e896a4b999a47bc4fb5ef654a5d7f869c18",
+  "plotter_sha256": "6fd4a03f510e7869ea449d4fbcc786fb2414c71254450b404737fcbdfbd4872f",
+  "portrayal_catalogue_sha256": "dba87e1a54bebf2d23bdeca7db0601416cf5978faefef57c87bb5b16b9604112",
+  "ci_run_url": "https://github.com/bareboat-necessities/bbn-chartplotter/actions/runs/48883243655",
+  "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
+  "reference_renderer": {
+    "engine": "JOSM RenderingHelper headless map painter",
+    "josm_revision": 19700,
+    "josm_url": "https://josm.openstreetmap.de/download/josm-snapshot-19700.jar",
+    "josm_jar_sha256": "b35f7a1933266b931abd9bece07d3c2ec49a267af471aea5e70b0ad09c2dee46",
+    "java_version": [
+      "openjdk version \"21.0.13.1\" 2026-11-17",
+      "OpenJDK Runtime Environment (build 21.0.13.1+2-1-deb13u1-Debian)",
+      "OpenJDK 64-Bit Server VM (build 21.0.13.1+2-1-deb13u1-Debian, mixed mode, sharing)"
+    ],
+    "style": "JOSM standard OSM map paint with street labels and OpenSeaMap INT-1 seamarks",
+    "seamark_style_revision": "db044b03a59beff4cf9b9b5ce54acce15bf126d6",
+    "seamark_style_url": "https://codeload.github.com/OpenSeaMap/josm/tar.gz/db044b03a59beff4cf9b9b5ce54acce15bf126d6",
+    "seamark_style_archive_sha256": "3c55ef22720a2a86dfeac4b89904418e3decce47f8ad3323e5a16423c267dece",
+    "seamark_style_sha256": "9daca42efd9b4a5f1d7b485897ca533b4a560fed21fdd1332a9743c6e29e72fc",
+    "localized_seamark_style_sha256": "d3aec3e7646b3f656ae4b2482573fc55e7b5d05c8486e7eac07b3744e86a8be9",
+    "base_style_sha256": "415d6535a0fb725d89929a0d001094e66ee0dd272dc3ba40c64b68f171f3bdde",
+    "base_style_changes": "Use standard JOSM street labels starting at z16 instead of z18",
+    "local_style_changes": "Use pinned local asset paths and upstream icon aliases for missing combinations",
+    "seamark_icon_aliases": {
+      "tower/horizontal/red.svg": "tower/red.svg",
+      "tower/horizontal/green.svg": "tower/green.svg",
+      "Q9/board/vertical/generic.svg": "Q9/board/generic.svg",
+      "Q126/generic/no_wash;speed_limit.svg": "Q126/generic.svg"
+    },
+    "font_set": {
+      "DejaVuSans-Bold.ttf": "a4c5bc453ca281d90ea079e596da7ae0dfeb5777497c29ec254e76d97ff6f890",
+      "DejaVuSans.ttf": "57f73e11f51999432bf7ab22ce55b6f945d5eca1bf824404cfa9ec2e3718c84e",
+      "DejaVuSansMono-Bold.ttf": "0d3c03d1b667192f91223660a3163325cf83132662fe4d9f7d6e596bf7a995c2",
+      "DejaVuSansMono-BoldOblique.ttf": "2084995adab143b149258f5944b7f863804796b753014526bd7f7915b1b20770",
+      "DejaVuSansMono-Oblique.ttf": "710323dd803666c37988df68e736c233d96efdf5c770c8ee28f4c4f4b84fb32d",
+      "DejaVuSansMono.ttf": "54bf827eb99404e8f430c330ad30f063334f637eba0109b6a18d4f566a8e9dd8",
+      "DejaVuSerif-Bold.ttf": "aac3f559445d23f0f567a243f91f3f6ad6cb4b5cafa1521a3479fffe0637f0bd",
+      "DejaVuSerif.ttf": "8cb29f7db250ebb2551a6ce2c1e0bfd5a0eb520e9e233370db0493e82e1f36f7"
+    },
+    "font_package_version": "fonts-dejavu-core\t2.37-8"
+  },
+  "unknown_depth_survey_pattern": {
+    "pattern": "PRTSUR01",
+    "symbol": "PRTSUR01P",
+    "catalogue": {
+      "format": "IHO source archive",
+      "source_commit": "05063500e898544c90078ab78a61efc72b7e62f3",
+      "url": "https://codeload.github.com/iho-ohi/S-101_Portrayal-Catalogue/zip/05063500e898544c90078ab78a61efc72b7e62f3",
+      "sha256": "dba87e1a54bebf2d23bdeca7db0601416cf5978faefef57c87bb5b16b9604112"
+    },
+    "catalogue_assets": {
+      "area_fill": {
+        "member": "S-101_Portrayal-Catalogue-05063500e898544c90078ab78a61efc72b7e62f3/PortrayalCatalog/AreaFills/PRTSUR01.xml",
+        "sha256": "6831d2bd25a04e2b6052fd795ce4ab6909390fb40f36171f1f8c2c75674c1762"
+      },
+      "glyph": {
+        "member": "S-101_Portrayal-Catalogue-05063500e898544c90078ab78a61efc72b7e62f3/PortrayalCatalog/Symbols/PRTSUR01P.svg",
+        "sha256": "db68135a3a34c097dc00e0bbb863e4f786a5b47d3c069cf1378888db30b479dd"
+      }
+    }
+  },
+  "ingestion_filter_version": "nautical-4",
+  "comparisons": [
+    {
+      "id": "helsinki",
+      "title": "Suomenlinna harbour, Helsinki",
+      "archive": "helsinki.osm.gz",
+      "source_url": "https://api.openstreetmap.org/api/0.6/map?bbox=24.956,60.140,25.013,60.165",
+      "latest_source_element_timestamp_utc": "2026-12-07T17:09:11Z",
+      "retrieved_utc": "2026-12-11T20:06:43+00:00",
+      "sha256": "c4890ee3d53b9c0f7ddfa1835e26e8765f45f8d08eadb8fa22e8124cf0e2c1fd",
+      "size_bytes": 8210482,
+      "source_bbox_epsg_4326": [
+        24.956,
+        60.14,
+        25.013,
+        60.165
+      ],
+      "camera": {
+        "longitude": 24.9805,
+        "latitude": 60.14805,
+        "projected_metres_per_pixel": 2.18
+      },
+      "accepted_names": [
+        "Varvilahti",
+        "Länsi-Mustan salmi",
+        "Suomenlinna",
+        "Suomenlinnan Pursiseuran (SuPs) satama",
+        "Suomenlinna church",
+        "Suomenlinna, päälaituri"
+      ],
+      "excluded_names": [
+        "Suomenlinnan huoltotunneli",
+        "Dementjevin sauna",
+        "Noakin arkki"
+      ],
+      "required_objects": {
+        "openseamap:node:675952629": "LateralBuoy",
+        "openseamap:node:675952649": "CardinalBuoy",
+        "openseamap:node:1550185922": "SpecialPurposeGeneralBeacon",
+        "openseamap:node:675952658:light:1": "LightSectored",
+        "openseamap:node:675952658:light:6": "LightSectored",
+        "openseamap:node:3485274252": "HarbourFacility",
+        "openseamap:way:171746210": "Fairway",
+        "openseamap:way:171753802": "NavigationLine",
+        "openseamap:way:804379556": "RecommendedTrack",
+        "openseamap:node:1550185999": "Landmark",
+        "openseamap:way:123403659": "FerryRoute",
+        "openseamap:way:804556381": "CableSubmarine",
+        "openseamap:way:804556370": "PipelineSubmarineOnLand",
+        "openseamap:node:1373187565": "HarbourFacility",
+        "openseamap:way:563881956": "HarbourFacility",
+        "openseamap:way:330010480": "OpenSeaMapCoastalRock",
+        "openseamap:way:123152612": "OpenSeaMapCoastalCliff"
+      },
+      "source_dependency_check": {
+        "nodes": 31800,
+        "ways": 3352,
+        "relations": 91,
+        "resolved_way_node_references": 48445,
+        "assembly": "Unmodified Map API response. Relevant nautical aids are nodes and all way-node references resolve. The out-of-view Laajasalo island relation has peripheral members beyond the Map API response."
+      },
+      "complementary_surfaces": {
+        "source_url": "https://osmdata.openstreetmap.de/download/water-polygons-split-4326.zip",
+        "documentation_url": "https://osmdata.openstreetmap.de/data/water-polygons.html",
+        "source_timestamp_utc": "2026-12-10T01:00:00Z",
+        "retrieved_utc": "2026-12-11T19:38:09+00:00",
+        "source_sha256": "e8bce9636c2f813a95ed8bec53bd09aedcd883bbcf137413276fe7f92dcf3800",
+        "source_crs": "EPSG:4326",
+        "gdal_version": "GDAL 3.10.3",
+        "water": {
+          "path": "helsinki-water.geojson",
+          "crop_command": "ogr2ogr -f GeoJSON -nlt PROMOTE_TO_MULTI -lco RFC7946=YES -spat 24.956 60.140 25.013 60.165 -clipsrc 24.956 60.140 25.013 60.165 helsinki-water.geojson /vsizip/water-polygons-split-4326.zip/water-polygons-split-4326/water_polygons.shp",
+          "sha256": "4c800b364266950f03bfb3a8f675b9d81262db70311248d5b5edf7df516d4fd6"
+        },
+        "land": {
+          "path": "helsinki-land.geojson",
+          "source_url": "https://osmdata.openstreetmap.de/download/land-polygons-split-4326.zip",
+          "documentation_url": "https://osmdata.openstreetmap.de/data/land-polygons.html",
+          "source_timestamp_utc": "2026-12-10T01:00:00Z",
+          "retrieved_utc": "2026-12-11T20:09:05Z",
+          "source_sha256": "0a871afa8344762dd042bf67170e818fcf7e4be882e71048d1c9c2332d96f885",
+          "crop_command": "ogr2ogr -f GeoJSON -nlt PROMOTE_TO_MULTI -lco RFC7946=YES -spat 24.956 60.140 25.013 60.165 -clipsrc 24.956 60.140 25.013 60.165 helsinki-land.geojson /vsizip/land-polygons-split-4326.zip/land-polygons-split-4326/land_polygons.shp",
+          "sha256": "de6dd5f618481ca7e207cd19833fd505d653ac7ec5d71c56e3ae3a7bbd8eb964"
+        }
+      },
+      "shoreline_context": {
+        "nearby": {
+          "openseamap:way:122999110": "OpenSeaMapShorelineRoad",
+          "openseamap:way:24917007": "OpenSeaMapShorelineBuilding"
+        },
+        "outside": [
+          "openseamap:way:1311278282",
+          "openseamap:way:24903385"
+        ],
+        "source_distance_to_shore_metres": {
+          "openseamap:way:122999110": 3.91,
+          "openseamap:way:24917007": 1.89,
+          "openseamap:way:1311278282": 146.17,
+          "openseamap:way:24903385": 123.89
+        },
+        "distance_method": "Nearest complete source geometry to the FOSSGIS coastline or closed inland water boundary in ETRS89/TM35FIN."
+      },
+      "water_body_names": {
+        "Varvilahti": "OpenSeaMapGeographicName",
+        "Länsi-Mustan salmi": "OpenSeaMapGeographicName"
+      },
+      "required_source_tags": {
+        "openseamap:way:804556370": {
+          "seamark:pipeline_submarine:product": "water"
+        },
+        "openseamap:node:1373187565": {
+          "amenity": "ferry_terminal"
+        },
+        "openseamap:way:563881956": {
+          "industrial": "port"
+        },
+        "openseamap:way:330010480": {
+          "natural": "bare_rock"
+        },
+        "openseamap:way:123152612": {
+          "natural": "cliff"
+        }
+      },
+      "archived_input": "sources/helsinki.osm",
+      "crs": "EPSG:3857",
+      "image_size": [
+        1200,
+        800
+      ],
+      "cached_ingestion_sources": {
+        "sources/helsinki.osm": "/__w/_temp/openseamap-cache/cases/helsinki/comparison-input/helsinki.osm",
+        "sources/helsinki-land.geojson": "/__w/_temp/openseamap-cache/cases/helsinki/comparison-input/helsinki-land.geojson",
+        "sources/helsinki-water.geojson": "/__w/_temp/openseamap-cache/cases/helsinki/comparison-input/helsinki-water.geojson"
+      },
+      "camera_rotation_and_tilt_degrees": [
+        0,
+        0
+      ],
+      "requested_view_epsg_4326": [
+        24.968750036083716,
+        60.14415065642258,
+        24.992249963916283,
+        60.15194888123367
+      ],
+      "requested_bbox_epsg_3857": [
+        2779508.5397613705,
+        8431901.609620115,
+        2782124.5397613705,
+        8433645.609620115
+      ],
+      "native_bbox_epsg_3857": [
+        2779508.5397613705,
+        8431901.609620117,
+        2782124.5397613705,
+        8433645.609620117
+      ],
+      "reference_bbox_epsg_3857": [
+        2779508.53976137,
+        8431901.60962011,
+        2782124.53976137,
+        8433645.60962011
+      ],
+      "effective_projected_metres_per_pixel": 2.18,
+      "native_water": {
+        "depth_status": "unknown",
+        "day_rgb": [
+          189,
+          223,
+          242
+        ],
+        "matching_map_pixels": 500481,
+        "survey_pattern": {
+          "day_rgb": [
+            108,
+            163,
+            197
+          ],
+          "ink_pixels_adjacent_to_water": 7516,
+          "occupied_96px_blocks": 85
+        }
+      },
+      "measurements": {
+        "cache_local_extract_seconds": 0.114,
+        "cold_preparation_seconds": 1.618,
+        "retained_attributes": 1978,
+        "discarded_attributes": 15928,
+        "decoder_peak_scratch_bytes": 1606311,
+        "ingestion_filter_counts_by_class": {
+          "anchorage": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "bare_rock": {
+            "retained": 120,
+            "discarded": 0
+          },
+          "beacon_special_purpose": {
+            "retained": 6,
+            "discarded": 0
+          },
+          "boatyard": {
+            "retained": 2,
+            "discarded": 0
+          },
+          "bridge": {
+            "retained": 8,
+            "discarded": 6
+          },
+          "building": {
+            "retained": 0,
+            "discarded": 41
+          },
+          "buoy_cardinal": {
+            "retained": 61,
+            "discarded": 0
+          },
+          "buoy_lateral": {
+            "retained": 25,
+            "discarded": 0
+          },
+          "buoy_special_purpose": {
+            "retained": 3,
+            "discarded": 0
+          },
+          "cable_submarine": {
+            "retained": 23,
+            "discarded": 0
+          },
+          "chimney": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "church": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "cliff": {
+            "retained": 34,
+            "discarded": 0
+          },
+          "coastline": {
+            "retained": 16,
+            "discarded": 0
+          },
+          "dock": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "fairway": {
+            "retained": 88,
+            "discarded": 0
+          },
+          "ferry-route": {
+            "retained": 37,
+            "discarded": 0
+          },
+          "ferry-terminal": {
+            "retained": 25,
+            "discarded": 6
+          },
+          "flagpole": {
+            "retained": 9,
+            "discarded": 0
+          },
+          "general-place": {
+            "retained": 0,
+            "discarded": 13
+          },
+          "general-poi": {
+            "retained": 0,
+            "discarded": 266
+          },
+          "geographic-name": {
+            "retained": 7,
+            "discarded": 0
+          },
+          "harbour": {
+            "retained": 4,
+            "discarded": 0
+          },
+          "island": {
+            "retained": 38,
+            "discarded": 0
+          },
+          "kayak-access": {
+            "retained": 10,
+            "discarded": 0
+          },
+          "landmark": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "light": {
+            "retained": 8,
+            "discarded": 0
+          },
+          "marina": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "marine-military": {
+            "retained": 3,
+            "discarded": 2
+          },
+          "mast": {
+            "retained": 4,
+            "discarded": 0
+          },
+          "monument": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "mooring": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "named-water": {
+            "retained": 2,
+            "discarded": 0
+          },
+          "navigation_line": {
+            "retained": 9,
+            "discarded": 0
+          },
+          "other": {
+            "retained": 0,
+            "discarded": 2349
+          },
+          "pier": {
+            "retained": 49,
+            "discarded": 0
+          },
+          "pipeline_submarine": {
+            "retained": 13,
+            "discarded": 0
+          },
+          "quay": {
+            "retained": 3,
+            "discarded": 0
+          },
+          "recommended_track": {
+            "retained": 26,
+            "discarded": 0
+          },
+          "road-or-rail": {
+            "retained": 0,
+            "discarded": 1376
+          },
+          "rock": {
+            "retained": 43,
+            "discarded": 0
+          },
+          "shore-sediment": {
+            "retained": 20,
+            "discarded": 0
+          },
+          "shoreline-building": {
+            "retained": 211,
+            "discarded": 159
+          },
+          "shoreline-road": {
+            "retained": 144,
+            "discarded": 183
+          },
+          "slipway": {
+            "retained": 4,
+            "discarded": 0
+          },
+          "suburb": {
+            "retained": 2,
+            "discarded": 0
+          },
+          "unknown-seamark": {
+            "retained": 13,
+            "discarded": 0
+          },
+          "water": {
+            "retained": 6,
+            "discarded": 0
+          }
+        },
+        "prepared_mesh_bytes": 910460,
+        "warm_preparation_seconds": 0.114
+      },
+      "database_audit": {
+        "features_by_type": {
+          "AnchorageArea": 1,
+          "Bridge": 8,
+          "CableSubmarine": 23,
+          "CardinalBuoy": 61,
+          "Coastline": 16,
+          "DockArea": 1,
+          "Fairway": 88,
+          "FerryRoute": 37,
+          "HarbourFacility": 29,
+          "LandArea": 88,
+          "Landmark": 17,
+          "LateralBuoy": 25,
+          "LightAllAround": 42,
+          "LightSectored": 31,
+          "NavigationLine": 9,
+          "OpenSeaMapCoastalCliff": 34,
+          "OpenSeaMapCoastalRock": 120,
+          "OpenSeaMapGeographicName": 9,
+          "OpenSeaMapKayakAccess": 10,
+          "OpenSeaMapLightStation": 2,
+          "OpenSeaMapMooring": 1,
+          "OpenSeaMapSeamark": 13,
+          "OpenSeaMapShoreSediment": 20,
+          "OpenSeaMapShorelineBuilding": 211,
+          "OpenSeaMapShorelineRoad": 144,
+          "OpenSeaMapWaterArea": 8,
+          "PipelineSubmarineOnLand": 13,
+          "RecommendedTrack": 26,
+          "RestrictedArea": 3,
+          "SeaAreaNamedWaterArea": 2,
+          "ShorelineConstruction": 52,
+          "SmallCraftFacility": 7,
+          "SpecialPurposeGeneralBeacon": 6,
+          "SpecialPurposeGeneralBuoy": 3,
+          "Topmark": 8,
+          "UnderwaterAwashRock": 43
+        },
+        "in_view_indexed_geometries": 363,
+        "feature_store_generations": [
+          [
+            "local-comparison-helsinki",
+            "2778ab09d849914de68ac02cbbf767b229038a94b8076b82d37442b2c296b56d",
+            "OpenSeaMap/OSM"
+          ]
+        ],
+        "ingestion_filter_version": "nautical-4",
+        "accepted_names": {
+          "Varvilahti": [
+            [
+              "openseamap:node:675952642",
+              "OpenSeaMapLightStation"
+            ],
+            [
+              "openseamap:node:9834054878",
+              "OpenSeaMapGeographicName"
+            ]
+          ],
+          "Länsi-Mustan salmi": [
+            [
+              "openseamap:node:12543079731",
+              "OpenSeaMapGeographicName"
+            ]
+          ],
+          "Suomenlinna": [
+            [
+              "openseamap:node:1323450834",
+              "OpenSeaMapGeographicName"
+            ]
+          ],
+          "Suomenlinnan Pursiseuran (SuPs) satama": [
+            [
+              "openseamap:node:3485274252",
+              "HarbourFacility"
+            ]
+          ],
+          "Suomenlinna church": [
+            [
+              "openseamap:node:1550185999",
+              "Landmark"
+            ]
+          ],
+          "Suomenlinna, päälaituri": [
+            [
+              "openseamap:node:1373187565",
+              "HarbourFacility"
+            ],
+            [
+              "openseamap:way:563881956",
+              "HarbourFacility"
+            ]
+          ]
+        },
+        "water_body_names": {
+          "Varvilahti": [
+            "openseamap:node:9834054878"
+          ],
+          "Länsi-Mustan salmi": [
+            "openseamap:node:12543079731"
+          ]
+        },
+        "excluded_names": [
+          "Suomenlinnan huoltotunneli",
+          "Dementjevin sauna",
+          "Noakin arkki"
+        ],
+        "required_objects": {
+          "openseamap:node:675952629": {
+            "type": "LateralBuoy",
+            "geometry_bytes": 21
+          },
+          "openseamap:node:675952649": {
+            "type": "CardinalBuoy",
+            "geometry_bytes": 21
+          },
+          "openseamap:node:1550185922": {
+            "type": "SpecialPurposeGeneralBeacon",
+            "geometry_bytes": 21
+          },
+          "openseamap:node:675952658:light:1": {
+            "type": "LightSectored",
+            "geometry_bytes": 21
+          },
+          "openseamap:node:675952658:light:6": {
+            "type": "LightSectored",
+            "geometry_bytes": 21
+          },
+          "openseamap:node:3485274252": {
+            "type": "HarbourFacility",
+            "geometry_bytes": 21
+          },
+          "openseamap:way:171746210": {
+            "type": "Fairway",
+            "geometry_bytes": 541
+          },
+          "openseamap:way:171753802": {
+            "type": "NavigationLine",
+            "geometry_bytes": 57
+          },
+          "openseamap:way:804379556": {
+            "type": "RecommendedTrack",
+            "geometry_bytes": 41
+          },
+          "openseamap:node:1550185999": {
+            "type": "Landmark",
+            "geometry_bytes": 21
+          },
+          "openseamap:way:123403659": {
+            "type": "FerryRoute",
+            "geometry_bytes": 137
+          },
+          "openseamap:way:804556381": {
+            "type": "CableSubmarine",
+            "geometry_bytes": 153
+          },
+          "openseamap:way:804556370": {
+            "type": "PipelineSubmarineOnLand",
+            "geometry_bytes": 57
+          },
+          "openseamap:node:1373187565": {
+            "type": "HarbourFacility",
+            "geometry_bytes": 21
+          },
+          "openseamap:way:563881956": {
+            "type": "HarbourFacility",
+            "geometry_bytes": 246
+          },
+          "openseamap:way:330010480": {
+            "type": "OpenSeaMapCoastalRock",
+            "geometry_bytes": 7030
+          },
+          "openseamap:way:123152612": {
+            "type": "OpenSeaMapCoastalCliff",
+            "geometry_bytes": 121
+          }
+        },
+        "retained_source_tags": {
+          "openseamap:way:804556370": {
+            "seamark:pipeline_submarine:product": "water"
+          },
+          "openseamap:node:1373187565": {
+            "amenity": "ferry_terminal"
+          },
+          "openseamap:way:563881956": {
+            "industrial": "port"
+          },
+          "openseamap:way:330010480": {
+            "natural": "bare_rock"
+          },
+          "openseamap:way:123152612": {
+            "natural": "cliff"
+          }
+        },
+        "shoreline_context": {
+          "retained_geometry_only": {
+            "openseamap:way:122999110": {
+              "type": "OpenSeaMapShorelineRoad",
+              "wkb_type": 5,
+              "geometry_bytes": 82
+            },
+            "openseamap:way:24917007": {
+              "type": "OpenSeaMapShorelineBuilding",
+              "wkb_type": 6,
+              "geometry_bytes": 134
+            }
+          },
+          "discarded_distant_objects": [
+            "openseamap:way:1311278282",
+            "openseamap:way:24903385"
+          ]
+        }
+      },
+      "images": {
+        "native": {
+          "path": "helsinki-native.png",
+          "sha256": "f7b239ba5673377aebf91133a03709a36bd862782ba754350fd3dba707939610"
+        },
+        "reference": {
+          "path": "helsinki-reference.png",
+          "sha256": "b42bea54c4708bf52ce051b29dd7a020f208ee45242a3cd56f0973879215393b"
+        },
+        "comparison": {
+          "path": "helsinki-comparison.png",
+          "sha256": "260db04b45a8f4b0f5b6b494c80238eafb3d0cabe4fddaed7e8fb86a89e2ae2c"
+        }
+      },
+      "commands": {
+        "import": [
+          "/__w/bbn-chartplotter/bbn-chartplotter/build/chartplotter",
+          "--cache-dir",
+          "/__w/_temp/openseamap-cache/cases/helsinki",
+          "--offline",
+          "--import-openseamap",
+          "/__w/_temp/openseamap-cache/cases/helsinki/comparison-input/helsinki.osm",
+          "--openseamap-id",
+          "comparison-helsinki",
+          "--openseamap-land",
+          "/__w/_temp/openseamap-cache/cases/helsinki/comparison-input/helsinki-land.geojson",
+          "--openseamap-water",
+          "/__w/_temp/openseamap-cache/cases/helsinki/comparison-input/helsinki-water.geojson"
+        ],
+        "prepare": [
+          "/__w/bbn-chartplotter/bbn-chartplotter/build/chartplotter",
+          "--cache-dir",
+          "/__w/_temp/openseamap-cache/cases/helsinki",
+          "--catalogue",
+          "/__w/_temp/openseamap-cache/portrayal/Signed101_PC_2.1.0.zip",
+          "--offline",
+          "--prepare-jobs",
+          "8",
+          "--prepare-cached"
+        ],
+        "capture": [
+          "/__w/bbn-chartplotter/bbn-chartplotter/build/chartplotter",
+          "--cache-dir",
+          "/__w/_temp/openseamap-cache/cases/helsinki",
+          "--catalogue",
+          "/__w/_temp/openseamap-cache/portrayal/Signed101_PC_2.1.0.zip",
+          "--portrayal",
+          "native",
+          "--size",
+          "1200x800",
+          "--snapshot",
+          "/__w/_temp/openseamap-comparisons/openseamap/helsinki-native.png",
+          "--offline",
+          "--chart-provider",
+          "openseamap",
+          "--palette",
+          "day",
+          "--symbols",
+          "traditional",
+          "--no-relief",
+          "--prefetch-nm",
+          "0",
+          "--area",
+          "24.968750036083716,60.144150656422582,24.992249963916283,60.151948881233672",
+          "--view",
+          "24.968750036083716,60.144150656422582,24.992249963916283,60.151948881233672"
+        ],
+        "reference": [
+          "java",
+          "-Djava.awt.headless=true",
+          "-Dsun.java2d.fontpath=/usr/share/fonts/truetype/dejavu",
+          "-Duser.language=en",
+          "--class-path",
+          "/__w/_temp/openseamap-cache/reference-renderer/josm-19700.jar",
+          "/__w/bbn-chartplotter/bbn-chartplotter/tools/RenderOsmReference.java",
+          "/__w/_temp/openseamap-comparisons/sources/helsinki.osm",
+          "/__w/_temp/openseamap-comparisons/logs/helsinki-josm-source.png",
+          "/__w/_temp/openseamap-cache/reference-renderer/josm-db044b03a59beff4cf9b9b5ce54acce15bf126d6/INT1_Seamark_local.mapcss",
+          "2779508.5397613705,8431901.6096201148,2782124.5397613705,8433645.6096201148",
+          "1200",
+          "800",
+          "/__w/_temp/openseamap-cache/reference-renderer/josm-db044b03a59beff4cf9b9b5ce54acce15bf126d6/josm-standard-mapcss-local.mapcss"
+        ]
+      }
+    },
+    {
+      "id": "amsterdam",
+      "title": "Amsterdam North Sea entrance (IJmuiden)",
+      "archive": "amsterdam.osm.gz",
+      "source_url": "https://api.openstreetmap.org/api/0.6/map?bbox=4.485,52.447,4.564,52.482",
+      "latest_source_element_timestamp_utc": "2026-12-10T15:44:37Z",
+      "retrieved_utc": "2026-12-11T20:44:39+00:00",
+      "sha256": "d3eb571a66f1abd236b9f6ca82eb1162030f9acde0efd2e087157894307a28d5",
+      "size_bytes": 2813945,
+      "source_bbox_epsg_4326": [
+        4.485,
+        52.447,
+        4.564,
+        52.482
+      ],
+      "camera": {
+        "longitude": 4.5447,
+        "latitude": 52.464,
+        "projected_metres_per_pixel": 3.4
+      },
+      "accepted_names": [
+        "Oude Buitenhaven",
+        "Nieuwe Buitenhaven",
+        "Marina Seaport IJmuiden",
+        "Groene HL Nieuwe Zuiderhoofd kop",
+        "Kennemerstrand"
+      ],
+      "excluded_names": [
+        "Kennemerboulevard",
+        "Kwelderpad"
+      ],
+      "required_objects": {
+        "openseamap:way:6638360": "ShorelineConstruction",
+        "openseamap:way:159407517": "ShorelineConstruction",
+        "openseamap:node:1333828160": "LateralBuoy",
+        "openseamap:node:992796340": "OpenSeaMapSeamark",
+        "openseamap:node:1452276336": "OpenSeaMapSeamark",
+        "openseamap:way:132368273": "NavigationLine",
+        "openseamap:node:988968420": "SmallCraftFacility",
+        "openseamap:node:992796340:light:0": "LightAllAround",
+        "openseamap:node:1452276336:light:1": "LightAllAround",
+        "openseamap:relation:1521138": "HarbourFacility",
+        "openseamap:node:4286726299": "OpenSeaMapSeamark",
+        "openseamap:way:115498437": "OpenSeaMapIntertidalArea",
+        "openseamap:way:115498505": "OpenSeaMapShoreSediment"
+      },
+      "required_source_tags": {
+        "openseamap:node:1333828160": {
+          "seamark:source:id": "1493899"
+        },
+        "openseamap:node:4286726299": {
+          "seamark:type": "mooring"
+        },
+        "openseamap:way:115498437": {
+          "natural": "wetland",
+          "wetland": "tidalflat"
+        },
+        "openseamap:way:115498505": {
+          "natural": "beach"
+        }
+      },
+      "water_body_names": {
+        "Oude Buitenhaven": "OpenSeaMapWaterArea",
+        "Nieuwe Buitenhaven": "OpenSeaMapWaterArea"
+      },
+      "source_dependency_check": {
+        "nodes": 8957,
+        "ways": 1047,
+        "relations": 43,
+        "resolved_way_node_references": 11514,
+        "assembly": "Unmodified OSM Map API response. Every referenced way node is present."
+      },
+      "complementary_surfaces": {
+        "source_url": "https://osmdata.openstreetmap.de/download/water-polygons-split-4326.zip",
+        "documentation_url": "https://osmdata.openstreetmap.de/data/water-polygons.html",
+        "source_timestamp_utc": "2026-12-10T01:00:00Z",
+        "retrieved_utc": "2026-12-11T19:38:09+00:00",
+        "source_sha256": "e8bce9636c2f813a95ed8bec53bd09aedcd883bbcf137413276fe7f92dcf3800",
+        "source_crs": "EPSG:4326",
+        "gdal_version": "GDAL 3.10.3",
+        "water": {
+          "path": "amsterdam-water.geojson",
+          "crop_command": "ogr2ogr -f GeoJSON -nlt PROMOTE_TO_MULTI -lco RFC7946=YES -spat 4.488 52.443 4.590 52.483 -clipsrc 4.488 52.443 4.590 52.483 amsterdam-water.geojson /vsizip/water-polygons-split-4326.zip/water-polygons-split-4326/water_polygons.shp",
+          "sha256": "5f7b253f4c86c90755cb748ce06087cf248d0d67c013a97636d31b697ea94ea8"
+        },
+        "land": {
+          "path": "amsterdam-land.geojson",
+          "source_url": "https://osmdata.openstreetmap.de/download/land-polygons-split-4326.zip",
+          "documentation_url": "https://osmdata.openstreetmap.de/data/land-polygons.html",
+          "source_timestamp_utc": "2026-12-10T01:00:00Z",
+          "retrieved_utc": "2026-12-11T20:09:05Z",
+          "source_sha256": "0a871afa8344762dd042bf67170e818fcf7e4be882e71048d1c9c2332d96f885",
+          "crop_command": "ogr2ogr -f GeoJSON -nlt PROMOTE_TO_MULTI -lco RFC7946=YES -spat 4.488 52.443 4.590 52.483 -clipsrc 4.488 52.443 4.590 52.483 amsterdam-land.geojson /vsizip/land-polygons-split-4326.zip/land-polygons-split-4326/land_polygons.shp",
+          "sha256": "24f28b7760db284248620522e0a309fdc36258809e3d8dcb0ab6eae3a57a8784"
+        }
+      },
+      "shoreline_context": {
+        "nearby": {
+          "openseamap:way:123008096": "OpenSeaMapShorelineRoad",
+          "openseamap:way:272667189": "OpenSeaMapShorelineBuilding"
+        },
+        "source_examples": {
+          "openseamap:way:123008096": "Kennemerboulevard tertiary road near Nieuwe Buitenhaven",
+          "openseamap:way:272667189": "Building footprint by the marina, with BAG metadata in the source"
+        }
+      },
+      "archived_input": "sources/amsterdam.osm",
+      "crs": "EPSG:3857",
+      "image_size": [
+        1200,
+        800
+      ],
+      "cached_ingestion_sources": {
+        "sources/amsterdam.osm": "/__w/_temp/openseamap-cache/cases/amsterdam/comparison-input/amsterdam.osm",
+        "sources/amsterdam-land.geojson": "/__w/_temp/openseamap-cache/cases/amsterdam/comparison-input/amsterdam-land.geojson",
+        "sources/amsterdam-water.geojson": "/__w/_temp/openseamap-cache/cases/amsterdam/comparison-input/amsterdam-water.geojson"
+      },
+      "camera_rotation_and_tilt_degrees": [
+        0,
+        0
+      ],
+      "requested_view_epsg_4326": [
+        4.526374368203961,
+        52.45655599035279,
+        4.563025631796037,
+        52.471442751091615
+      ],
+      "requested_bbox_epsg_3857": [
+        503873.68980819033,
+        6883101.375854453,
+        507953.68980819033,
+        6885821.375854453
+      ],
+      "native_bbox_epsg_3857": [
+        503873.68980818964,
+        6883101.375854453,
+        507953.68980819103,
+        6885821.375854453
+      ],
+      "reference_bbox_epsg_3857": [
+        503873.68980819,
+        6883101.37585445,
+        507953.68980819,
+        6885821.37585445
+      ],
+      "effective_projected_metres_per_pixel": 3.4000000000011643,
+      "native_water": {
+        "depth_status": "unknown",
+        "day_rgb": [
+          189,
+          223,
+          242
+        ],
+        "matching_map_pixels": 764362,
+        "survey_pattern": {
+          "day_rgb": [
+            108,
+            163,
+            197
+          ],
+          "ink_pixels_adjacent_to_water": 12378,
+          "occupied_96px_blocks": 106
+        }
+      },
+      "measurements": {
+        "cache_local_extract_seconds": 0.114,
+        "cold_preparation_seconds": 0.515,
+        "retained_attributes": 1089,
+        "discarded_attributes": 7701,
+        "decoder_peak_scratch_bytes": 526661,
+        "ingestion_filter_counts_by_class": {
+          "aerialway": {
+            "retained": 0,
+            "discarded": 1
+          },
+          "beacon_lateral": {
+            "retained": 5,
+            "discarded": 0
+          },
+          "beacon_special_purpose": {
+            "retained": 4,
+            "discarded": 0
+          },
+          "breakwater": {
+            "retained": 5,
+            "discarded": 0
+          },
+          "bridge": {
+            "retained": 5,
+            "discarded": 0
+          },
+          "building": {
+            "retained": 0,
+            "discarded": 3
+          },
+          "buoy_lateral": {
+            "retained": 4,
+            "discarded": 0
+          },
+          "buoy_special_purpose": {
+            "retained": 3,
+            "discarded": 0
+          },
+          "cable_submarine": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "coastline": {
+            "retained": 7,
+            "discarded": 0
+          },
+          "fairway": {
+            "retained": 3,
+            "discarded": 0
+          },
+          "ferry-route": {
+            "retained": 2,
+            "discarded": 0
+          },
+          "ferry-terminal": {
+            "retained": 0,
+            "discarded": 2
+          },
+          "gate": {
+            "retained": 4,
+            "discarded": 0
+          },
+          "general-poi": {
+            "retained": 0,
+            "discarded": 34
+          },
+          "groyne": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "harbour": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "intertidal": {
+            "retained": 2,
+            "discarded": 0
+          },
+          "marine-rescue": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "mooring": {
+            "retained": 525,
+            "discarded": 0
+          },
+          "navigation_line": {
+            "retained": 2,
+            "discarded": 0
+          },
+          "other": {
+            "retained": 0,
+            "discarded": 687
+          },
+          "pier": {
+            "retained": 252,
+            "discarded": 0
+          },
+          "road-or-rail": {
+            "retained": 0,
+            "discarded": 84
+          },
+          "separation_boundary": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "shore-sediment": {
+            "retained": 7,
+            "discarded": 0
+          },
+          "shoreline-building": {
+            "retained": 37,
+            "discarded": 63
+          },
+          "shoreline-road": {
+            "retained": 13,
+            "discarded": 12
+          },
+          "shoreline_construction": {
+            "retained": 3,
+            "discarded": 0
+          },
+          "small_craft_facility": {
+            "retained": 4,
+            "discarded": 0
+          },
+          "submarine-pipeline": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "tower": {
+            "retained": 3,
+            "discarded": 0
+          },
+          "unknown-seamark": {
+            "retained": 3,
+            "discarded": 0
+          },
+          "water": {
+            "retained": 3,
+            "discarded": 0
+          },
+          "waterway": {
+            "retained": 2,
+            "discarded": 0
+          }
+        },
+        "prepared_mesh_bytes": 339003,
+        "warm_preparation_seconds": 0.114
+      },
+      "database_audit": {
+        "features_by_type": {
+          "Bridge": 5,
+          "CableSubmarine": 1,
+          "Canal": 2,
+          "Coastline": 7,
+          "Fairway": 3,
+          "FerryRoute": 2,
+          "Gate": 4,
+          "HarbourFacility": 1,
+          "LandArea": 1,
+          "Landmark": 3,
+          "LateralBeacon": 1,
+          "LateralBuoy": 3,
+          "LightAllAround": 16,
+          "LightSectored": 2,
+          "NavigationLine": 2,
+          "OpenSeaMapIntertidalArea": 2,
+          "OpenSeaMapMooring": 49,
+          "OpenSeaMapSeamark": 484,
+          "OpenSeaMapShoreSediment": 7,
+          "OpenSeaMapShorelineBuilding": 37,
+          "OpenSeaMapShorelineRoad": 13,
+          "OpenSeaMapWaterArea": 4,
+          "PipelineSubmarineOnLand": 1,
+          "RescueStation": 1,
+          "ShorelineConstruction": 261,
+          "SmallCraftFacility": 4,
+          "SpecialPurposeGeneralBeacon": 4,
+          "SpecialPurposeGeneralBuoy": 3,
+          "Topmark": 6,
+          "TrafficSeparationSchemeBoundary": 1
+        },
+        "in_view_indexed_geometries": 793,
+        "feature_store_generations": [
+          [
+            "local-comparison-amsterdam",
+            "f53bdfd9d9ec56b803e7504edbe6d01a29d6ed9e5b635de84e88fc8c9bbca2dd",
+            "OpenSeaMap/OSM"
+          ]
+        ],
+        "ingestion_filter_version": "nautical-4",
+        "accepted_names": {
+          "Oude Buitenhaven": [
+            [
+              "openseamap:way:1105341590",
+              "OpenSeaMapWaterArea"
+            ]
+          ],
+          "Nieuwe Buitenhaven": [
+            [
+              "openseamap:way:1105341593",
+              "OpenSeaMapWaterArea"
+            ]
+          ],
+          "Marina Seaport IJmuiden": [
+            [
+              "openseamap:relation:1521138",
+              "HarbourFacility"
+            ],
+            [
+              "openseamap:way:798103458",
+              "Fairway"
+            ]
+          ],
+          "Groene HL Nieuwe Zuiderhoofd kop": [
+            [
+              "openseamap:node:1452276336",
+              "OpenSeaMapSeamark"
+            ]
+          ],
+          "Kennemerstrand": [
+            [
+              "openseamap:way:115498505",
+              "OpenSeaMapShoreSediment"
+            ]
+          ]
+        },
+        "water_body_names": {
+          "Oude Buitenhaven": [
+            "openseamap:way:1105341590"
+          ],
+          "Nieuwe Buitenhaven": [
+            "openseamap:way:1105341593"
+          ]
+        },
+        "excluded_names": [
+          "Kennemerboulevard",
+          "Kwelderpad"
+        ],
+        "required_objects": {
+          "openseamap:way:6638360": {
+            "type": "ShorelineConstruction",
+            "geometry_bytes": 377
+          },
+          "openseamap:way:159407517": {
+            "type": "ShorelineConstruction",
+            "geometry_bytes": 89
+          },
+          "openseamap:node:1333828160": {
+            "type": "LateralBuoy",
+            "geometry_bytes": 21
+          },
+          "openseamap:node:992796340": {
+            "type": "OpenSeaMapSeamark",
+            "geometry_bytes": 21
+          },
+          "openseamap:node:1452276336": {
+            "type": "OpenSeaMapSeamark",
+            "geometry_bytes": 21
+          },
+          "openseamap:way:132368273": {
+            "type": "NavigationLine",
+            "geometry_bytes": 73
+          },
+          "openseamap:node:988968420": {
+            "type": "SmallCraftFacility",
+            "geometry_bytes": 21
+          },
+          "openseamap:node:992796340:light:0": {
+            "type": "LightAllAround",
+            "geometry_bytes": 21
+          },
+          "openseamap:node:1452276336:light:1": {
+            "type": "LightAllAround",
+            "geometry_bytes": 21
+          },
+          "openseamap:relation:1521138": {
+            "type": "HarbourFacility",
+            "geometry_bytes": 938
+          },
+          "openseamap:node:4286726299": {
+            "type": "OpenSeaMapSeamark",
+            "geometry_bytes": 21
+          },
+          "openseamap:way:115498437": {
+            "type": "OpenSeaMapIntertidalArea",
+            "geometry_bytes": 10790
+          },
+          "openseamap:way:115498505": {
+            "type": "OpenSeaMapShoreSediment",
+            "geometry_bytes": 3206
+          }
+        },
+        "retained_source_tags": {
+          "openseamap:node:1333828160": {
+            "seamark:source:id": "1493899"
+          },
+          "openseamap:node:4286726299": {
+            "seamark:type": "mooring"
+          },
+          "openseamap:way:115498437": {
+            "natural": "wetland",
+            "wetland": "tidalflat"
+          },
+          "openseamap:way:115498505": {
+            "natural": "beach"
+          }
+        },
+        "shoreline_context": {
+          "retained_geometry_only": {
+            "openseamap:way:123008096": {
+              "type": "OpenSeaMapShorelineRoad",
+              "wkb_type": 5,
+              "geometry_bytes": 146
+            },
+            "openseamap:way:272667189": {
+              "type": "OpenSeaMapShorelineBuilding",
+              "wkb_type": 6,
+              "geometry_bytes": 310
+            }
+          },
+          "discarded_distant_objects": []
+        }
+      },
+      "images": {
+        "native": {
+          "path": "amsterdam-native.png",
+          "sha256": "cc3ea7954372c3aca825e360c44bc96fc2c620804c8c1bf4881ddda1a667850e"
+        },
+        "reference": {
+          "path": "amsterdam-reference.png",
+          "sha256": "0146311f9fab40d44927cbfe7b3f838ca8926a990b45d5a789cccff503704f01"
+        },
+        "comparison": {
+          "path": "amsterdam-comparison.png",
+          "sha256": "04b4709b5584f3092e5a458e628515c7f3ce00252e39bf817232f56d0b18cb81"
+        }
+      },
+      "commands": {
+        "import": [
+          "/__w/bbn-chartplotter/bbn-chartplotter/build/chartplotter",
+          "--cache-dir",
+          "/__w/_temp/openseamap-cache/cases/amsterdam",
+          "--offline",
+          "--import-openseamap",
+          "/__w/_temp/openseamap-cache/cases/amsterdam/comparison-input/amsterdam.osm",
+          "--openseamap-id",
+          "comparison-amsterdam",
+          "--openseamap-land",
+          "/__w/_temp/openseamap-cache/cases/amsterdam/comparison-input/amsterdam-land.geojson",
+          "--openseamap-water",
+          "/__w/_temp/openseamap-cache/cases/amsterdam/comparison-input/amsterdam-water.geojson"
+        ],
+        "prepare": [
+          "/__w/bbn-chartplotter/bbn-chartplotter/build/chartplotter",
+          "--cache-dir",
+          "/__w/_temp/openseamap-cache/cases/amsterdam",
+          "--catalogue",
+          "/__w/_temp/openseamap-cache/portrayal/Signed101_PC_2.1.0.zip",
+          "--offline",
+          "--prepare-jobs",
+          "8",
+          "--prepare-cached"
+        ],
+        "capture": [
+          "/__w/bbn-chartplotter/bbn-chartplotter/build/chartplotter",
+          "--cache-dir",
+          "/__w/_temp/openseamap-cache/cases/amsterdam",
+          "--catalogue",
+          "/__w/_temp/openseamap-cache/portrayal/Signed101_PC_2.1.0.zip",
+          "--portrayal",
+          "native",
+          "--size",
+          "1200x800",
+          "--snapshot",
+          "/__w/_temp/openseamap-comparisons/openseamap/amsterdam-native.png",
+          "--offline",
+          "--chart-provider",
+          "openseamap",
+          "--palette",
+          "day",
+          "--symbols",
+          "traditional",
+          "--no-relief",
+          "--prefetch-nm",
+          "0",
+          "--area",
+          "4.5263743682039612,52.45655599035279,4.5630256317960374,52.471442751091615",
+          "--view",
+          "4.5263743682039612,52.45655599035279,4.5630256317960374,52.471442751091615"
+        ],
+        "reference": [
+          "java",
+          "-Djava.awt.headless=true",
+          "-Dsun.java2d.fontpath=/usr/share/fonts/truetype/dejavu",
+          "-Duser.language=en",
+          "--class-path",
+          "/__w/_temp/openseamap-cache/reference-renderer/josm-19700.jar",
+          "/__w/bbn-chartplotter/bbn-chartplotter/tools/RenderOsmReference.java",
+          "/__w/_temp/openseamap-comparisons/sources/amsterdam.osm",
+          "/__w/_temp/openseamap-comparisons/logs/amsterdam-josm-source.png",
+          "/__w/_temp/openseamap-cache/reference-renderer/josm-db044b03a59beff4cf9b9b5ce54acce15bf126d6/INT1_Seamark_local.mapcss",
+          "503873.68980819033,6883101.3758544531,507953.68980819033,6885821.3758544531",
+          "1200",
+          "800",
+          "/__w/_temp/openseamap-cache/reference-renderer/josm-db044b03a59beff4cf9b9b5ce54acce15bf126d6/josm-standard-mapcss-local.mapcss"
+        ]
+      }
+    },
+    {
+      "id": "warnemuende",
+      "title": "Warnemünde harbour",
+      "archive": "warnemuende.osm.gz",
+      "source_url": "https://api.openstreetmap.org/api/0.6/map?bbox=12.073,54.178,12.106,54.192",
+      "latest_source_element_timestamp_utc": "2026-12-10T14:56:30Z",
+      "retrieved_utc": "2026-12-11T19:35:57+00:00",
+      "sha256": "fb01807000b6729091eaed3bda4ad4452f6825355c28ceb887f1c0202a068e56",
+      "size_bytes": 4464229,
+      "source_bbox_epsg_4326": [
+        12.073,
+        54.178,
+        12.106,
+        54.192
+      ],
+      "camera": {
+        "longitude": 12.089,
+        "latitude": 54.1849,
+        "projected_metres_per_pixel": 1.75
+      },
+      "accepted_names": [
+        "Alter Strom",
+        "Warnemünde"
+      ],
+      "excluded_names": [
+        "Seestraße"
+      ],
+      "required_objects": {
+        "openseamap:relation:2334927": "River",
+        "openseamap:node:288181185": "LateralBuoy",
+        "openseamap:node:9220487639": "LateralBeacon",
+        "openseamap:node:295188001:light:1": "LightSectored",
+        "openseamap:way:34329207": "Landmark",
+        "openseamap:way:13976956": "FerryRoute",
+        "openseamap:node:8741919607": "RescueStation",
+        "openseamap:way:205192343": "Landmark"
+      },
+      "complementary_surfaces": {
+        "source_url": "https://osmdata.openstreetmap.de/download/water-polygons-split-4326.zip",
+        "documentation_url": "https://osmdata.openstreetmap.de/data/water-polygons.html",
+        "source_timestamp_utc": "2026-12-10T01:00:00Z",
+        "retrieved_utc": "2026-12-11T19:38:09+00:00",
+        "source_sha256": "e8bce9636c2f813a95ed8bec53bd09aedcd883bbcf137413276fe7f92dcf3800",
+        "source_crs": "EPSG:4326",
+        "gdal_version": "GDAL 3.10.3",
+        "water": {
+          "path": "warnemuende-water.geojson",
+          "crop_command": "ogr2ogr -f GeoJSON -nlt PROMOTE_TO_MULTI -lco RFC7946=YES -spat 12.073 54.178 12.106 54.192 -clipsrc 12.073 54.178 12.106 54.192 warnemuende-water.geojson /vsizip/water-polygons-split-4326.zip/water-polygons-split-4326/water_polygons.shp",
+          "sha256": "5509c103619367040a79fb6727a84b7d99aa21b6f039566f1e9189657d8055af"
+        },
+        "land": {
+          "path": "warnemuende-land.geojson",
+          "source_url": "https://osmdata.openstreetmap.de/download/land-polygons-split-4326.zip",
+          "documentation_url": "https://osmdata.openstreetmap.de/data/land-polygons.html",
+          "source_timestamp_utc": "2026-12-10T01:00:00Z",
+          "retrieved_utc": "2026-12-11T19:44:53Z",
+          "source_sha256": "0a871afa8344762dd042bf67170e818fcf7e4be882e71048d1c9c2332d96f885",
+          "crop_command": "ogr2ogr -f GeoJSON -nlt PROMOTE_TO_MULTI -lco RFC7946=YES -spat 12.073 54.178 12.106 54.192 -clipsrc 12.073 54.178 12.106 54.192 warnemuende-land.geojson /vsizip/land-polygons-split-4326.zip/land-polygons-split-4326/land_polygons.shp",
+          "sha256": "1cf852140bacb5644de2cc90512d82e5e2feab4c123aeb300b0e1caafc1af392"
+        }
+      },
+      "additional_vector_source": {
+        "url": "https://api.openstreetmap.org/api/0.6/relation/2334927/full",
+        "reason": "Complete the inner harbour water polygon, whose cross-boundary members are absent from the Map API bounding-box response.",
+        "relation_id": 2334927,
+        "relation_version": 26,
+        "primary_response_sha256": "9ee5aa17dea7c3b1b9fbcf361f45fe9e8166a6988d3c9c477154ce43c5fef617",
+        "response_sha256": "bfecc21a70fa46f3f9422b626659826a1c681fc9f6584ce5b05657781d00a844",
+        "retrieved_utc": "2026-12-11T19:48:48+00:00",
+        "assembly": "Union original elements by (type, id), verifying equal versions for common elements. Keep original Map API bounds; serialize nodes, ways, relations ordered by type and id."
+      },
+      "water_body_names": {
+        "Alter Strom": "River"
+      },
+      "required_source_tags": {
+        "openseamap:node:288181185": {
+          "seamark:lnam": "00B44010D19200A2"
+        },
+        "openseamap:node:8741919607": {
+          "emergency": "lifeguard"
+        },
+        "openseamap:way:205192343": {
+          "man_made": "lighthouse"
+        }
+      },
+      "archived_input": "sources/warnemuende.osm",
+      "crs": "EPSG:3857",
+      "image_size": [
+        1200,
+        800
+      ],
+      "cached_ingestion_sources": {
+        "sources/warnemuende.osm": "/__w/_temp/openseamap-cache/cases/warnemuende/comparison-input/warnemuende.osm",
+        "sources/warnemuende-land.geojson": "/__w/_temp/openseamap-cache/cases/warnemuende/comparison-input/warnemuende-land.geojson",
+        "sources/warnemuende-water.geojson": "/__w/_temp/openseamap-cache/cases/warnemuende/comparison-input/warnemuende-water.geojson"
+      },
+      "camera_rotation_and_tilt_degrees": [
+        0,
+        0
+      ],
+      "requested_view_epsg_4326": [
+        12.079567689516745,
+        54.18122015733052,
+        12.098432310483254,
+        54.18857951518814
+      ],
+      "requested_bbox_epsg_3857": [
+        1344691.3241998842,
+        7204552.202967345,
+        1346791.3241998842,
+        7205952.202967345
+      ],
+      "native_bbox_epsg_3857": [
+        1344691.3241998842,
+        7204552.202967348,
+        1346791.3241998842,
+        7205952.202967348
+      ],
+      "reference_bbox_epsg_3857": [
+        1344691.32419988,
+        7204552.20296734,
+        1346791.32419988,
+        7205952.20296734
+      ],
+      "effective_projected_metres_per_pixel": 1.75,
+      "native_water": {
+        "depth_status": "unknown",
+        "day_rgb": [
+          189,
+          223,
+          242
+        ],
+        "matching_map_pixels": 712410,
+        "survey_pattern": {
+          "day_rgb": [
+            108,
+            163,
+            197
+          ],
+          "ink_pixels_adjacent_to_water": 10695,
+          "occupied_96px_blocks": 103
+        }
+      },
+      "measurements": {
+        "cache_local_extract_seconds": 0.114,
+        "cold_preparation_seconds": 0.565,
+        "retained_attributes": 682,
+        "discarded_attributes": 14082,
+        "decoder_peak_scratch_bytes": 514920,
+        "ingestion_filter_counts_by_class": {
+          "beacon_lateral": {
+            "retained": 4,
+            "discarded": 0
+          },
+          "boat-rental": {
+            "retained": 2,
+            "discarded": 0
+          },
+          "breakwater": {
+            "retained": 6,
+            "discarded": 0
+          },
+          "bridge": {
+            "retained": 4,
+            "discarded": 2
+          },
+          "building": {
+            "retained": 0,
+            "discarded": 5
+          },
+          "buoy_cardinal": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "buoy_isolated_danger": {
+            "retained": 2,
+            "discarded": 0
+          },
+          "buoy_lateral": {
+            "retained": 6,
+            "discarded": 0
+          },
+          "buoy_safe_water": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "chimney": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "coastline": {
+            "retained": 6,
+            "discarded": 0
+          },
+          "fairway": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "ferry-route": {
+            "retained": 10,
+            "discarded": 0
+          },
+          "ferry-terminal": {
+            "retained": 10,
+            "discarded": 7
+          },
+          "ferry_route": {
+            "retained": 3,
+            "discarded": 0
+          },
+          "flagpole": {
+            "retained": 40,
+            "discarded": 0
+          },
+          "general-place": {
+            "retained": 0,
+            "discarded": 2
+          },
+          "general-poi": {
+            "retained": 0,
+            "discarded": 463
+          },
+          "groyne": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "harbour": {
+            "retained": 3,
+            "discarded": 0
+          },
+          "landmark": {
+            "retained": 2,
+            "discarded": 0
+          },
+          "light": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "lighthouse": {
+            "retained": 2,
+            "discarded": 0
+          },
+          "marine-rescue": {
+            "retained": 3,
+            "discarded": 0
+          },
+          "mast": {
+            "retained": 2,
+            "discarded": 0
+          },
+          "mooring": {
+            "retained": 34,
+            "discarded": 0
+          },
+          "other": {
+            "retained": 0,
+            "discarded": 1068
+          },
+          "pier": {
+            "retained": 102,
+            "discarded": 0
+          },
+          "quay": {
+            "retained": 2,
+            "discarded": 0
+          },
+          "river": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "road-or-rail": {
+            "retained": 0,
+            "discarded": 556
+          },
+          "rock": {
+            "retained": 8,
+            "discarded": 0
+          },
+          "shore-sediment": {
+            "retained": 2,
+            "discarded": 0
+          },
+          "shoreline-building": {
+            "retained": 107,
+            "discarded": 318
+          },
+          "shoreline-road": {
+            "retained": 43,
+            "discarded": 134
+          },
+          "slipway": {
+            "retained": 5,
+            "discarded": 0
+          },
+          "small_craft_facility": {
+            "retained": 10,
+            "discarded": 0
+          },
+          "tower": {
+            "retained": 2,
+            "discarded": 0
+          },
+          "unknown-seamark": {
+            "retained": 7,
+            "discarded": 0
+          },
+          "untyped-seamark": {
+            "retained": 12,
+            "discarded": 0
+          },
+          "waterway": {
+            "retained": 3,
+            "discarded": 0
+          },
+          "weir": {
+            "retained": 1,
+            "discarded": 0
+          }
+        },
+        "prepared_mesh_bytes": 312687,
+        "warm_preparation_seconds": 0.114
+      },
+      "database_audit": {
+        "features_by_type": {
+          "Bridge": 4,
+          "CardinalBuoy": 1,
+          "Coastline": 6,
+          "Dam": 1,
+          "Dolphin": 2,
+          "Fairway": 1,
+          "FerryRoute": 13,
+          "HarbourFacility": 13,
+          "IsolatedDangerBuoy": 2,
+          "LandArea": 1,
+          "Landmark": 49,
+          "LateralBeacon": 4,
+          "LateralBuoy": 6,
+          "LightAllAround": 21,
+          "LightSectored": 2,
+          "OpenSeaMapSeamark": 19,
+          "OpenSeaMapShoreSediment": 2,
+          "OpenSeaMapShorelineBuilding": 107,
+          "OpenSeaMapShorelineRoad": 43,
+          "OpenSeaMapWaterArea": 1,
+          "Pile": 32,
+          "RescueStation": 3,
+          "River": 4,
+          "SafeWaterBuoy": 1,
+          "ShorelineConstruction": 111,
+          "SmallCraftFacility": 17,
+          "Topmark": 10,
+          "UnderwaterAwashRock": 8
+        },
+        "in_view_indexed_geometries": 229,
+        "feature_store_generations": [
+          [
+            "local-comparison-warnemuende",
+            "865487524c7d5b1c3e97d9405417957f95a4e101bab85003af83fd514fa4a07b",
+            "OpenSeaMap/OSM"
+          ]
+        ],
+        "ingestion_filter_version": "nautical-4",
+        "accepted_names": {
+          "Alter Strom": [
+            [
+              "openseamap:way:886430335",
+              "River"
+            ]
+          ],
+          "Warnemünde": [
+            [
+              "openseamap:way:34329207",
+              "Landmark"
+            ]
+          ]
+        },
+        "water_body_names": {
+          "Alter Strom": [
+            "openseamap:way:886430335"
+          ]
+        },
+        "excluded_names": [
+          "Seestraße"
+        ],
+        "required_objects": {
+          "openseamap:relation:2334927": {
+            "type": "River",
+            "geometry_bytes": 23974
+          },
+          "openseamap:node:288181185": {
+            "type": "LateralBuoy",
+            "geometry_bytes": 21
+          },
+          "openseamap:node:9220487639": {
+            "type": "LateralBeacon",
+            "geometry_bytes": 21
+          },
+          "openseamap:node:295188001:light:1": {
+            "type": "LightSectored",
+            "geometry_bytes": 21
+          },
+          "openseamap:way:34329207": {
+            "type": "Landmark",
+            "geometry_bytes": 342
+          },
+          "openseamap:way:13976956": {
+            "type": "FerryRoute",
+            "geometry_bytes": 1241
+          },
+          "openseamap:node:8741919607": {
+            "type": "RescueStation",
+            "geometry_bytes": 21
+          },
+          "openseamap:way:205192343": {
+            "type": "Landmark",
+            "geometry_bytes": 326
+          }
+        },
+        "retained_source_tags": {
+          "openseamap:node:288181185": {
+            "seamark:lnam": "00B44010D19200A2"
+          },
+          "openseamap:node:8741919607": {
+            "emergency": "lifeguard"
+          },
+          "openseamap:way:205192343": {
+            "man_made": "lighthouse"
+          }
+        },
+        "shoreline_context": {
+          "retained_geometry_only": {},
+          "discarded_distant_objects": []
+        }
+      },
+      "images": {
+        "native": {
+          "path": "warnemuende-native.png",
+          "sha256": "86e394f2b5f6f54178352f8b8b912113844cc64ebb9aa320c865a9858a539dd6"
+        },
+        "reference": {
+          "path": "warnemuende-reference.png",
+          "sha256": "aa4bfb847164cf880d61f74b722d47a9a5516630bf83a8f26d879f69e40cd9bb"
+        },
+        "comparison": {
+          "path": "warnemuende-comparison.png",
+          "sha256": "613c43d6168ad9bd473ec2084d14424ad44820fd7dc678a1a818b9c04b24fe43"
+        }
+      },
+      "commands": {
+        "import": [
+          "/__w/bbn-chartplotter/bbn-chartplotter/build/chartplotter",
+          "--cache-dir",
+          "/__w/_temp/openseamap-cache/cases/warnemuende",
+          "--offline",
+          "--import-openseamap",
+          "/__w/_temp/openseamap-cache/cases/warnemuende/comparison-input/warnemuende.osm",
+          "--openseamap-id",
+          "comparison-warnemuende",
+          "--openseamap-land",
+          "/__w/_temp/openseamap-cache/cases/warnemuende/comparison-input/warnemuende-land.geojson",
+          "--openseamap-water",
+          "/__w/_temp/openseamap-cache/cases/warnemuende/comparison-input/warnemuende-water.geojson"
+        ],
+        "prepare": [
+          "/__w/bbn-chartplotter/bbn-chartplotter/build/chartplotter",
+          "--cache-dir",
+          "/__w/_temp/openseamap-cache/cases/warnemuende",
+          "--catalogue",
+          "/__w/_temp/openseamap-cache/portrayal/Signed101_PC_2.1.0.zip",
+          "--offline",
+          "--prepare-jobs",
+          "8",
+          "--prepare-cached"
+        ],
+        "capture": [
+          "/__w/bbn-chartplotter/bbn-chartplotter/build/chartplotter",
+          "--cache-dir",
+          "/__w/_temp/openseamap-cache/cases/warnemuende",
+          "--catalogue",
+          "/__w/_temp/openseamap-cache/portrayal/Signed101_PC_2.1.0.zip",
+          "--portrayal",
+          "native",
+          "--size",
+          "1200x800",
+          "--snapshot",
+          "/__w/_temp/openseamap-comparisons/openseamap/warnemuende-native.png",
+          "--offline",
+          "--chart-provider",
+          "openseamap",
+          "--palette",
+          "day",
+          "--symbols",
+          "traditional",
+          "--no-relief",
+          "--prefetch-nm",
+          "0",
+          "--area",
+          "12.079567689516745,54.181220157330522,12.098432310483254,54.188579515188138",
+          "--view",
+          "12.079567689516745,54.181220157330522,12.098432310483254,54.188579515188138"
+        ],
+        "reference": [
+          "java",
+          "-Djava.awt.headless=true",
+          "-Dsun.java2d.fontpath=/usr/share/fonts/truetype/dejavu",
+          "-Duser.language=en",
+          "--class-path",
+          "/__w/_temp/openseamap-cache/reference-renderer/josm-19700.jar",
+          "/__w/bbn-chartplotter/bbn-chartplotter/tools/RenderOsmReference.java",
+          "/__w/_temp/openseamap-comparisons/sources/warnemuende.osm",
+          "/__w/_temp/openseamap-comparisons/logs/warnemuende-josm-source.png",
+          "/__w/_temp/openseamap-cache/reference-renderer/josm-db044b03a59beff4cf9b9b5ce54acce15bf126d6/INT1_Seamark_local.mapcss",
+          "1344691.3241998842,7204552.2029673448,1346791.3241998842,7205952.2029673448",
+          "1200",
+          "800",
+          "/__w/_temp/openseamap-cache/reference-renderer/josm-db044b03a59beff4cf9b9b5ce54acce15bf126d6/josm-standard-mapcss-local.mapcss"
+        ]
+      }
+    },
+    {
+      "id": "malchow",
+      "title": "Malchow drawbridge and the Müritz–Elde waterway",
+      "archive": "malchow.osm.gz",
+      "source_url": "https://api.openstreetmap.org/api/0.6/map?bbox=12.42,53.469,12.442,53.483",
+      "latest_source_element_timestamp_utc": "2026-12-07T08:23:50Z",
+      "retrieved_utc": "2026-12-11T19:35:58+00:00",
+      "sha256": "54d2dec3574298b33a8d31cbbdbcb754547485505135af0d6fef3cfa1a063d0f",
+      "size_bytes": 6486576,
+      "source_bbox_epsg_4326": [
+        12.42,
+        53.469,
+        12.442,
+        53.483
+      ],
+      "camera": {
+        "longitude": 12.428,
+        "latitude": 53.4756,
+        "projected_metres_per_pixel": 1.25
+      },
+      "accepted_names": [
+        "Malchow",
+        "Malchower See",
+        "Drehbrücke Malchow",
+        "Stadthafen Malchow",
+        "Tret-In Bootsverleih"
+      ],
+      "excluded_names": [
+        "Lange Straße"
+      ],
+      "required_objects": {
+        "openseamap:way:230999297": "SpanOpening",
+        "openseamap:node:1731810778": "SpanOpening",
+        "openseamap:way:1345308188": "HarbourFacility",
+        "openseamap:node:3586458913": "SmallCraftFacility"
+      },
+      "water_body_names": {
+        "Malchower See": "Lake"
+      },
+      "required_source_tags": {
+        "openseamap:node:3586458913": {
+          "amenity": "boat_rental"
+        }
+      },
+      "archived_input": "sources/malchow.osm",
+      "crs": "EPSG:3857",
+      "image_size": [
+        1200,
+        800
+      ],
+      "cached_ingestion_sources": {
+        "sources/malchow.osm": "/__w/_temp/openseamap-cache/cases/malchow/comparison-input/malchow.osm"
+      },
+      "camera_rotation_and_tilt_degrees": [
+        0,
+        0
+      ],
+      "requested_view_epsg_4326": [
+        12.421262635369104,
+        53.472926686431016,
+        12.434737364630896,
+        53.478273145164295
+      ],
+      "requested_bbox_epsg_3857": [
+        1382728.631578804,
+        7070960.194934572,
+        1384228.631578804,
+        7071960.194934572
+      ],
+      "native_bbox_epsg_3857": [
+        1382728.631578802,
+        7070960.194934573,
+        1384228.631578806,
+        7071960.194934577
+      ],
+      "reference_bbox_epsg_3857": [
+        1382728.6315788,
+        7070960.19493457,
+        1384228.6315788,
+        7071960.19493457
+      ],
+      "effective_projected_metres_per_pixel": 1.2500000000034925,
+      "native_water": {
+        "depth_status": "unknown",
+        "day_rgb": [
+          189,
+          223,
+          242
+        ],
+        "matching_map_pixels": 351789,
+        "survey_pattern": {
+          "day_rgb": [
+            108,
+            163,
+            197
+          ],
+          "ink_pixels_adjacent_to_water": 5512,
+          "occupied_96px_blocks": 60
+        }
+      },
+      "measurements": {
+        "cache_local_extract_seconds": 0.164,
+        "cold_preparation_seconds": 0.666,
+        "retained_attributes": 354,
+        "discarded_attributes": 17357,
+        "decoder_peak_scratch_bytes": 1080736,
+        "ingestion_filter_counts_by_class": {
+          "boat-rental": {
+            "retained": 4,
+            "discarded": 0
+          },
+          "boatyard": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "bridge": {
+            "retained": 2,
+            "discarded": 2
+          },
+          "building": {
+            "retained": 0,
+            "discarded": 155
+          },
+          "buoy_lateral": {
+            "retained": 2,
+            "discarded": 0
+          },
+          "chimney": {
+            "retained": 2,
+            "discarded": 0
+          },
+          "church": {
+            "retained": 3,
+            "discarded": 0
+          },
+          "distance_mark": {
+            "retained": 4,
+            "discarded": 0
+          },
+          "embankment": {
+            "retained": 0,
+            "discarded": 1
+          },
+          "fairway": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "ferry-route": {
+            "retained": 2,
+            "discarded": 0
+          },
+          "ferry-terminal": {
+            "retained": 1,
+            "discarded": 2
+          },
+          "flagpole": {
+            "retained": 3,
+            "discarded": 0
+          },
+          "general-place": {
+            "retained": 0,
+            "discarded": 2
+          },
+          "general-poi": {
+            "retained": 0,
+            "discarded": 363
+          },
+          "harbour": {
+            "retained": 4,
+            "discarded": 0
+          },
+          "lake": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "mast": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "other": {
+            "retained": 0,
+            "discarded": 1814
+          },
+          "pier": {
+            "retained": 239,
+            "discarded": 0
+          },
+          "road-or-rail": {
+            "retained": 0,
+            "discarded": 611
+          },
+          "shoreline-building": {
+            "retained": 543,
+            "discarded": 1626
+          },
+          "shoreline-road": {
+            "retained": 64,
+            "discarded": 480
+          },
+          "slipway": {
+            "retained": 4,
+            "discarded": 0
+          },
+          "small_craft_facility": {
+            "retained": 12,
+            "discarded": 0
+          },
+          "town": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "waterway": {
+            "retained": 2,
+            "discarded": 0
+          }
+        },
+        "prepared_mesh_bytes": 108485,
+        "warm_preparation_seconds": 0.114
+      },
+      "database_audit": {
+        "features_by_type": {
+          "DistanceMark": 4,
+          "Fairway": 1,
+          "FerryRoute": 2,
+          "HarbourFacility": 5,
+          "Lake": 1,
+          "Landmark": 9,
+          "LateralBuoy": 2,
+          "OpenSeaMapGeographicName": 1,
+          "OpenSeaMapShorelineBuilding": 543,
+          "OpenSeaMapShorelineRoad": 64,
+          "River": 2,
+          "ShorelineConstruction": 239,
+          "SmallCraftFacility": 21,
+          "SpanOpening": 2
+        },
+        "in_view_indexed_geometries": 562,
+        "feature_store_generations": [
+          [
+            "local-comparison-malchow",
+            "a3e627d29bd8d37c25ab18bbc7b977059f852643503b455cf243cf84ae78f229",
+            "OpenSeaMap/OSM"
+          ]
+        ],
+        "ingestion_filter_version": "nautical-4",
+        "accepted_names": {
+          "Malchow": [
+            [
+              "openseamap:node:240079054",
+              "OpenSeaMapGeographicName"
+            ],
+            [
+              "openseamap:node:272474029",
+              "HarbourFacility"
+            ]
+          ],
+          "Malchower See": [
+            [
+              "openseamap:way:4858270",
+              "Lake"
+            ]
+          ],
+          "Drehbrücke Malchow": [
+            [
+              "openseamap:node:1731810778",
+              "SpanOpening"
+            ]
+          ],
+          "Stadthafen Malchow": [
+            [
+              "openseamap:way:1345308188",
+              "HarbourFacility"
+            ]
+          ],
+          "Tret-In Bootsverleih": [
+            [
+              "openseamap:node:3586458913",
+              "SmallCraftFacility"
+            ]
+          ]
+        },
+        "water_body_names": {
+          "Malchower See": [
+            "openseamap:way:4858270"
+          ]
+        },
+        "excluded_names": [
+          "Lange Straße"
+        ],
+        "required_objects": {
+          "openseamap:way:230999297": {
+            "type": "SpanOpening",
+            "geometry_bytes": 41
+          },
+          "openseamap:node:1731810778": {
+            "type": "SpanOpening",
+            "geometry_bytes": 21
+          },
+          "openseamap:way:1345308188": {
+            "type": "HarbourFacility",
+            "geometry_bytes": 534
+          },
+          "openseamap:node:3586458913": {
+            "type": "SmallCraftFacility",
+            "geometry_bytes": 21
+          }
+        },
+        "retained_source_tags": {
+          "openseamap:node:3586458913": {
+            "amenity": "boat_rental"
+          }
+        },
+        "shoreline_context": {
+          "retained_geometry_only": {},
+          "discarded_distant_objects": []
+        }
+      },
+      "images": {
+        "native": {
+          "path": "malchow-native.png",
+          "sha256": "2d4e2d9b2749ae5a4e99a9c5f081d3bd6af7758718c4a111348be2f87d0ec110"
+        },
+        "reference": {
+          "path": "malchow-reference.png",
+          "sha256": "e74342ea6dc28cea4467f7b9318318d3f511826c6c30e5bf01c75428036e1084"
+        },
+        "comparison": {
+          "path": "malchow-comparison.png",
+          "sha256": "f4165e3463ef5458b8764a7e2d59df1df2ee5396697da66891256a17471048cc"
+        }
+      },
+      "commands": {
+        "import": [
+          "/__w/bbn-chartplotter/bbn-chartplotter/build/chartplotter",
+          "--cache-dir",
+          "/__w/_temp/openseamap-cache/cases/malchow",
+          "--offline",
+          "--import-openseamap",
+          "/__w/_temp/openseamap-cache/cases/malchow/comparison-input/malchow.osm",
+          "--openseamap-id",
+          "comparison-malchow"
+        ],
+        "prepare": [
+          "/__w/bbn-chartplotter/bbn-chartplotter/build/chartplotter",
+          "--cache-dir",
+          "/__w/_temp/openseamap-cache/cases/malchow",
+          "--catalogue",
+          "/__w/_temp/openseamap-cache/portrayal/Signed101_PC_2.1.0.zip",
+          "--offline",
+          "--prepare-jobs",
+          "8",
+          "--prepare-cached"
+        ],
+        "capture": [
+          "/__w/bbn-chartplotter/bbn-chartplotter/build/chartplotter",
+          "--cache-dir",
+          "/__w/_temp/openseamap-cache/cases/malchow",
+          "--catalogue",
+          "/__w/_temp/openseamap-cache/portrayal/Signed101_PC_2.1.0.zip",
+          "--portrayal",
+          "native",
+          "--size",
+          "1200x800",
+          "--snapshot",
+          "/__w/_temp/openseamap-comparisons/openseamap/malchow-native.png",
+          "--offline",
+          "--chart-provider",
+          "openseamap",
+          "--palette",
+          "day",
+          "--symbols",
+          "traditional",
+          "--no-relief",
+          "--prefetch-nm",
+          "0",
+          "--area",
+          "12.421262635369104,53.472926686431016,12.434737364630896,53.478273145164295",
+          "--view",
+          "12.421262635369104,53.472926686431016,12.434737364630896,53.478273145164295"
+        ],
+        "reference": [
+          "java",
+          "-Djava.awt.headless=true",
+          "-Dsun.java2d.fontpath=/usr/share/fonts/truetype/dejavu",
+          "-Duser.language=en",
+          "--class-path",
+          "/__w/_temp/openseamap-cache/reference-renderer/josm-19700.jar",
+          "/__w/bbn-chartplotter/bbn-chartplotter/tools/RenderOsmReference.java",
+          "/__w/_temp/openseamap-comparisons/sources/malchow.osm",
+          "/__w/_temp/openseamap-comparisons/logs/malchow-josm-source.png",
+          "/__w/_temp/openseamap-cache/reference-renderer/josm-db044b03a59beff4cf9b9b5ce54acce15bf126d6/INT1_Seamark_local.mapcss",
+          "1382728.631578804,7070960.1949345721,1384228.631578804,7071960.1949345721",
+          "1200",
+          "800",
+          "/__w/_temp/openseamap-cache/reference-renderer/josm-db044b03a59beff4cf9b9b5ce54acce15bf126d6/josm-standard-mapcss-local.mapcss"
+        ]
+      }
+    },
+    {
+      "id": "mirow",
+      "title": "Mirower See and Schlossinsel",
+      "archive": "mirow.osm.gz",
+      "source_url": "https://api.openstreetmap.org/api/0.6/map?bbox=12.804,53.271,12.821,53.28",
+      "latest_source_element_timestamp_utc": "2026-12-07T08:23:50Z",
+      "retrieved_utc": "2026-12-11T19:35:57+00:00",
+      "sha256": "ce3b198c4b2ddd9f40cec2aaa046cf00905679f7402e30a922d6092c975ab433",
+      "size_bytes": 2037009,
+      "source_bbox_epsg_4326": [
+        12.804,
+        53.271,
+        12.821,
+        53.28
+      ],
+      "camera": {
+        "longitude": 12.8145,
+        "latitude": 53.2768,
+        "projected_metres_per_pixel": 1.1
+      },
+      "accepted_names": [
+        "Mirow",
+        "Mirower See",
+        "Schlossinsel",
+        "Johanniterkirche"
+      ],
+      "excluded_names": [
+        "Mühlenstraße"
+      ],
+      "required_objects": {
+        "openseamap:relation:14365597": "Lake",
+        "openseamap:way:28152707": "LandArea",
+        "openseamap:way:49930658": "Landmark",
+        "openseamap:node:1870291994": "HarbourFacility"
+      },
+      "water_body_names": {
+        "Mirower See": "Lake"
+      },
+      "required_source_tags": {
+        "openseamap:way:49930658": {
+          "building": "church"
+        },
+        "openseamap:node:1870291994": {
+          "amenity": "ferry_terminal"
+        }
+      },
+      "archived_input": "sources/mirow.osm",
+      "crs": "EPSG:3857",
+      "image_size": [
+        1200,
+        800
+      ],
+      "cached_ingestion_sources": {
+        "sources/mirow.osm": "/__w/_temp/openseamap-cache/cases/mirow/comparison-input/mirow.osm"
+      },
+      "camera_rotation_and_tilt_degrees": [
+        0,
+        0
+      ],
+      "requested_view_epsg_4326": [
+        12.808571119124814,
+        53.27443648609847,
+        12.820428880875191,
+        53.279163383216236
+      ],
+      "requested_bbox_epsg_3857": [
+        1425843.6147704043,
+        7033923.458729419,
+        1427163.6147704043,
+        7034803.458729419
+      ],
+      "native_bbox_epsg_3857": [
+        1425843.6147704045,
+        7033923.458729421,
+        1427163.6147704045,
+        7034803.458729421
+      ],
+      "reference_bbox_epsg_3857": [
+        1425843.6147704,
+        7033923.45872942,
+        1427163.6147704,
+        7034803.45872942
+      ],
+      "effective_projected_metres_per_pixel": 1.1,
+      "native_water": {
+        "depth_status": "unknown",
+        "day_rgb": [
+          189,
+          223,
+          242
+        ],
+        "matching_map_pixels": 153812,
+        "survey_pattern": {
+          "day_rgb": [
+            108,
+            163,
+            197
+          ],
+          "ink_pixels_adjacent_to_water": 2381,
+          "occupied_96px_blocks": 28
+        }
+      },
+      "measurements": {
+        "cache_local_extract_seconds": 0.064,
+        "cold_preparation_seconds": 0.515,
+        "retained_attributes": 150,
+        "discarded_attributes": 5823,
+        "decoder_peak_scratch_bytes": 271414,
+        "ingestion_filter_counts_by_class": {
+          "bridge": {
+            "retained": 12,
+            "discarded": 0
+          },
+          "building": {
+            "retained": 0,
+            "discarded": 3
+          },
+          "canal": {
+            "retained": 7,
+            "discarded": 0
+          },
+          "chimney": {
+            "retained": 2,
+            "discarded": 0
+          },
+          "church": {
+            "retained": 3,
+            "discarded": 0
+          },
+          "distance_mark": {
+            "retained": 3,
+            "discarded": 0
+          },
+          "ferry-route": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "ferry-terminal": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "general-poi": {
+            "retained": 0,
+            "discarded": 193
+          },
+          "harbour": {
+            "retained": 2,
+            "discarded": 0
+          },
+          "island": {
+            "retained": 4,
+            "discarded": 0
+          },
+          "lake": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "obstruction": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "other": {
+            "retained": 0,
+            "discarded": 447
+          },
+          "pier": {
+            "retained": 34,
+            "discarded": 0
+          },
+          "river": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "road-or-rail": {
+            "retained": 0,
+            "discarded": 208
+          },
+          "shoreline-building": {
+            "retained": 83,
+            "discarded": 421
+          },
+          "shoreline-road": {
+            "retained": 57,
+            "discarded": 115
+          },
+          "small_craft_facility": {
+            "retained": 5,
+            "discarded": 0
+          },
+          "town": {
+            "retained": 1,
+            "discarded": 0
+          },
+          "waterway": {
+            "retained": 12,
+            "discarded": 0
+          }
+        },
+        "prepared_mesh_bytes": 58632,
+        "warm_preparation_seconds": 0.114
+      },
+      "database_audit": {
+        "features_by_type": {
+          "Bridge": 12,
+          "Canal": 19,
+          "DistanceMark": 3,
+          "FerryRoute": 1,
+          "HarbourFacility": 3,
+          "Lake": 1,
+          "LandArea": 4,
+          "Landmark": 5,
+          "Obstruction": 1,
+          "OpenSeaMapGeographicName": 1,
+          "OpenSeaMapShorelineBuilding": 83,
+          "OpenSeaMapShorelineRoad": 57,
+          "RestrictedArea": 2,
+          "River": 1,
+          "ShorelineConstruction": 34,
+          "SmallCraftFacility": 5
+        },
+        "in_view_indexed_geometries": 98,
+        "feature_store_generations": [
+          [
+            "local-comparison-mirow",
+            "36424672a9785ccdf9033c7cbfdd37813a8e90babd98437291277024911ae139",
+            "OpenSeaMap/OSM"
+          ]
+        ],
+        "ingestion_filter_version": "nautical-4",
+        "accepted_names": {
+          "Mirow": [
+            [
+              "openseamap:node:1870291994",
+              "HarbourFacility"
+            ],
+            [
+              "openseamap:node:240096350",
+              "OpenSeaMapGeographicName"
+            ]
+          ],
+          "Mirower See": [
+            [
+              "openseamap:relation:14365597",
+              "Lake"
+            ]
+          ],
+          "Schlossinsel": [
+            [
+              "openseamap:way:28152707",
+              "LandArea"
+            ]
+          ],
+          "Johanniterkirche": [
+            [
+              "openseamap:way:49930658",
+              "Landmark"
+            ]
+          ]
+        },
+        "water_body_names": {
+          "Mirower See": [
+            "openseamap:relation:14365597"
+          ]
+        },
+        "excluded_names": [
+          "Mühlenstraße"
+        ],
+        "required_objects": {
+          "openseamap:relation:14365597": {
+            "type": "Lake",
+            "geometry_bytes": 7194
+          },
+          "openseamap:way:28152707": {
+            "type": "LandArea",
+            "geometry_bytes": 1357
+          },
+          "openseamap:way:49930658": {
+            "type": "Landmark",
+            "geometry_bytes": 1062
+          },
+          "openseamap:node:1870291994": {
+            "type": "HarbourFacility",
+            "geometry_bytes": 21
+          }
+        },
+        "retained_source_tags": {
+          "openseamap:way:49930658": {
+            "building": "church"
+          },
+          "openseamap:node:1870291994": {
+            "amenity": "ferry_terminal"
+          }
+        },
+        "shoreline_context": {
+          "retained_geometry_only": {},
+          "discarded_distant_objects": []
+        }
+      },
+      "images": {
+        "native": {
+          "path": "mirow-native.png",
+          "sha256": "cd218429bafaca7366ff3f9e9fb159acef7ec0ede1e46873dd6cf8d3713e1e88"
+        },
+        "reference": {
+          "path": "mirow-reference.png",
+          "sha256": "2178849d51ab9d79da0216359770a14db2d72c0f6b3413c671185b9e64387f10"
+        },
+        "comparison": {
+          "path": "mirow-comparison.png",
+          "sha256": "bb9823b1a6a4c577aa1bc03f99407e59c93d5d0c0bfa1ce94e1d55222edb0e77"
+        }
+      },
+      "commands": {
+        "import": [
+          "/__w/bbn-chartplotter/bbn-chartplotter/build/chartplotter",
+          "--cache-dir",
+          "/__w/_temp/openseamap-cache/cases/mirow",
+          "--offline",
+          "--import-openseamap",
+          "/__w/_temp/openseamap-cache/cases/mirow/comparison-input/mirow.osm",
+          "--openseamap-id",
+          "comparison-mirow"
+        ],
+        "prepare": [
+          "/__w/bbn-chartplotter/bbn-chartplotter/build/chartplotter",
+          "--cache-dir",
+          "/__w/_temp/openseamap-cache/cases/mirow",
+          "--catalogue",
+          "/__w/_temp/openseamap-cache/portrayal/Signed101_PC_2.1.0.zip",
+          "--offline",
+          "--prepare-jobs",
+          "8",
+          "--prepare-cached"
+        ],
+        "capture": [
+          "/__w/bbn-chartplotter/bbn-chartplotter/build/chartplotter",
+          "--cache-dir",
+          "/__w/_temp/openseamap-cache/cases/mirow",
+          "--catalogue",
+          "/__w/_temp/openseamap-cache/portrayal/Signed101_PC_2.1.0.zip",
+          "--portrayal",
+          "native",
+          "--size",
+          "1200x800",
+          "--snapshot",
+          "/__w/_temp/openseamap-comparisons/openseamap/mirow-native.png",
+          "--offline",
+          "--chart-provider",
+          "openseamap",
+          "--palette",
+          "day",
+          "--symbols",
+          "traditional",
+          "--no-relief",
+          "--prefetch-nm",
+          "0",
+          "--area",
+          "12.808571119124814,53.274436486098473,12.820428880875191,53.279163383216236",
+          "--view",
+          "12.808571119124814,53.274436486098473,12.820428880875191,53.279163383216236"
+        ],
+        "reference": [
+          "java",
+          "-Djava.awt.headless=true",
+          "-Dsun.java2d.fontpath=/usr/share/fonts/truetype/dejavu",
+          "-Duser.language=en",
+          "--class-path",
+          "/__w/_temp/openseamap-cache/reference-renderer/josm-19700.jar",
+          "/__w/bbn-chartplotter/bbn-chartplotter/tools/RenderOsmReference.java",
+          "/__w/_temp/openseamap-comparisons/sources/mirow.osm",
+          "/__w/_temp/openseamap-comparisons/logs/mirow-josm-source.png",
+          "/__w/_temp/openseamap-cache/reference-renderer/josm-db044b03a59beff4cf9b9b5ce54acce15bf126d6/INT1_Seamark_local.mapcss",
+          "1425843.6147704043,7033923.4587294189,1427163.6147704043,7034803.4587294189",
+          "1200",
+          "800",
+          "/__w/_temp/openseamap-cache/reference-renderer/josm-db044b03a59beff4cf9b9b5ce54acce15bf126d6/josm-standard-mapcss-local.mapcss"
+        ]
+      }
+    }
+  ],
+  "attribution": "© OpenStreetMap contributors",
+  "copyright_url": "https://www.openstreetmap.org/copyright",
+  "license": "ODbL 1.0"
+}

@@ -1,6 +1,6 @@
 {
-  "revision": "67f76ef8a4e3f8fec98279a6fea9cd45d02e58f3",
-  "plotter_sha256": "cc708d5d5c2bea300e142c1e627e77900ce35d2d0cb2f6336000e15602163abc",
+  "revision": "1e7e8e896a4b999a47bc4fb5ef654a5d7f869c18",
+  "plotter_sha256": "6fd4a03f510e7869ea449d4fbcc786fb2414c71254450b404737fcbdfbd4872f",
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
   "native_profile": [
     "--palette",
@@ -46,7 +46,7 @@
           "package_sha256": "7a302d4382602b6a1ccfaf8acd6857f0e9438641dede0373c2fa4cb5621560ac"
         }
       ],
-      "retrieved_utc": "2026-12-11T20:05:13.437376+00:00",
+      "retrieved_utc": "2026-12-11T21:55:04.416369+00:00",
       "native": {
         "path": "usace/allegheny-harmar-native.png",
         "sha256": "5cb66b76d170bcddcc3186ba995d6bdeb40d9a2d964c110011f424f592c7e057"
@@ -102,7 +102,7 @@
           "package_sha256": "ecf2246699ddaecb9b0d4e7d0a44df6f437c62e47c0c910d3ce6a190ca537cb7"
         }
       ],
-      "retrieved_utc": "2026-12-11T20:05:19.253891+00:00",
+      "retrieved_utc": "2026-12-11T21:55:12.602677+00:00",
       "native": {
         "path": "usace/monongahela-braddock-native.png",
         "sha256": "a2c7db349d6139aa48b9e6905cca6d4e48e6dbf88fc17343949b9b3793985ff1"
@@ -178,7 +178,7 @@
           "package_sha256": "e440112ec47ecc5306c41b4b1e801dc1277758b6718814d622d0bc47b7bc09e7"
         }
       ],
-      "retrieved_utc": "2026-12-11T20:05:36.973637+00:00",
+      "retrieved_utc": "2026-12-11T21:55:27.693530+00:00",
       "native": {
         "path": "elwis/lahn-lahnstein-native.png",
         "sha256": "a366067074f6bb9faf91d31f1faba7f90394dbb760809da125d1c8333b7d8b83"
@@ -245,7 +245,7 @@
           "package_sha256": "d18bdf9976d348dbe6641f89b592ba40f06d1bbcc6152cda5973a90f692f16f7"
         }
       ],
-      "retrieved_utc": "2026-12-11T20:05:41.661364+00:00",
+      "retrieved_utc": "2026-12-11T21:55:31.948598+00:00",
       "native": {
         "path": "elwis/peene-anklam-native.png",
         "sha256": "7544cb0d33d478411662724dd288b0c43ce0f5cd01c868af1dd1b57f18d927d8"
