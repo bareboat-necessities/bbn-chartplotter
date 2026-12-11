@@ -3,6 +3,7 @@
 */
 
 #include "relief/enc_relief_model.hpp"
+#include "relief/enc_polygon_union.hpp"
 
 #include "charts/spatial_metadata.hpp"
 #include "charts/spatial_partition.hpp"
@@ -134,9 +135,12 @@ void appendPolygon(OGRMultiPolygon& output, const OGRGeometry& geometry, std::st
     }, stop);
 }
 
-Geometry merge(const OGRMultiPolygon& shapes) {
+Geometry merge(const OGRMultiPolygon& shapes, std::stop_token stop, const ResourceManager* resources) {
     if (shapes.IsEmpty()) return {};
-    Geometry joined(shapes.getNumGeometries() == 1 ? shapes.getGeometryRef(0)->clone() : shapes.UnionCascaded());
+    if (shapes.getNumGeometries() == 1) return Geometry(shapes.getGeometryRef(0)->clone());
+    if (auto joined = tryUnionEncReliefCoverage(shapes, stop, resources)) return joined;
+    if (stop.stop_requested()) return {};
+    Geometry joined(shapes.UnionCascaded());
     if (!joined) throw std::runtime_error("Cannot join normalized relief polygons");
     return joined;
 }
@@ -288,12 +292,12 @@ public:
     }
 
     void finish(const std::filesystem::path& raster) {
-        auto cover = merge(coverage_);
-        const auto excluded = merge(excluded_);
+        auto cover = merge(coverage_, stop_, resources_.get());
+        const auto excluded = merge(excluded_, stop_, resources_.get());
         if (cover && excluded) cover.reset(cover->Difference(excluded.get()));
-        const auto land = intersection(merge(land_), cover.get());
-        const auto water = intersection(merge(water_), cover.get());
-        const auto unsurveyed = merge(unsurveyed_);
+        const auto land = intersection(merge(land_, stop_, resources_.get()), cover.get());
+        const auto water = intersection(merge(water_, stop_, resources_.get()), cover.get());
+        const auto unsurveyed = merge(unsurveyed_, stop_, resources_.get());
         auto& observations = result_.observations;
         observations.coverageWkb = encode(cover);
         observations.landWkb = encode(land);
