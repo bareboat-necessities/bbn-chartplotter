@@ -21,7 +21,9 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <latch>
 #include <stdexcept>
+#include <thread>
 
 namespace {
 
@@ -564,7 +566,23 @@ void testViewportTransferCancellation() {
     batch.setPackageTransferring(original, true);
     expect(batch.packageTransferring(adjacent) && !batch.packageTransferring(unrelated),
            "A newly visible member sees its provider's in-progress package transfer");
-    batch.keepOnly({adjacent});
+    std::latch callbackEntered(1), readState(1);
+    bool callbackSawCancellation = false;
+    bool callbackSawTransfer = false;
+    const std::stop_callback inspect(batch.token(original), [&] {
+        callbackEntered.count_down();
+        readState.wait();
+        callbackSawCancellation = batch.cancelled(original) && batch.packageTransferring(adjacent);
+    });
+    const std::stop_callback inspectTransfer(other, [&] {
+        callbackSawTransfer = batch.transferToken(unrelated).stop_requested() && batch.packageTransferring(adjacent);
+    });
+    std::jthread pan([&] { batch.keepOnly({adjacent}); });
+    callbackEntered.wait();
+    readState.count_down();
+    pan.join();
+    expect(callbackSawCancellation, "Stop callbacks can read the cancelled cell and the retained transfer");
+    expect(callbackSawTransfer, "Transfer stop callbacks can also inspect package state");
     expect(batch.cancelled(original), "A pan stops preparation for the previous chart");
     expect(!shared.stop_requested(), "A newly visible cell can use an in-flight package");
     expect(other.stop_requested() && noaaTransfer.stop_requested(),

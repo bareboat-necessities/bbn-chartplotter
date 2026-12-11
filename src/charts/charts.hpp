@@ -126,7 +126,9 @@ private:
     [[nodiscard]] std::optional<Package> package(const std::string& cell) const;
 
     const std::shared_ptr<const ProviderCatalogue> catalogue_;
-    mutable std::mutex mutex_;
+    // Lookups and stop sources are stable after construction. The transfer
+    // mutex only protects the mutable active flags.
+    mutable std::mutex transferMutex_;
     std::unordered_map<std::string, Cell> cells_;
     std::map<Package, Transfer> packages_;
 };
