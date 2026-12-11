@@ -296,7 +296,8 @@ void writeActivity(const fs::path& file, const std::vector<std::int64_t>& days) 
 
 } // namespace
 
-ChartCacheQuota trimPreparedCharts(const fs::path& cacheDirectory, std::uintmax_t limit) {
+ChartCacheQuota trimPreparedCharts(const fs::path& cacheDirectory, std::uintmax_t limit, std::stop_token stop) {
+    if (stop.stop_requested()) return {};
     struct Candidate {
         fs::path path;
         fs::path lock;
@@ -307,7 +308,7 @@ ChartCacheQuota trimPreparedCharts(const fs::path& cacheDirectory, std::uintmax_
     std::vector<Candidate> entries;
     std::error_code error;
     for (fs::recursive_directory_iterator it(cacheDirectory / "meshes", error), end;
-         !error && it != end; it.increment(error)) {
+         !error && it != end && !stop.stop_requested(); it.increment(error)) {
         const auto type = it->symlink_status(error);
         if (fs::is_directory(type) && leftoverName(it->path().filename().string())) {
             it.disable_recursion_pending();
@@ -329,15 +330,16 @@ ChartCacheQuota trimPreparedCharts(const fs::path& cacheDirectory, std::uintmax_
         result.retainedBytes += bytes;
         entries.push_back({path, std::move(lock), *time, bytes});
     }
+    if (stop.stop_requested()) return {};
     std::ranges::sort(entries, {}, [](const Candidate& entry) { return std::tie(entry.time, entry.path); });
     for (const auto& entry : entries) {
-        if (result.retainedBytes <= limit) break;
+        if (result.retainedBytes <= limit || stop.stop_requested()) break;
         const int descriptor = ::open(entry.lock.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0666);
         if (descriptor < 0) continue;
         struct stat held{}, current{};
         if (::flock(descriptor, LOCK_EX | LOCK_NB) == 0 && ::fstat(descriptor, &held) == 0 &&
             ::lstat(entry.lock.c_str(), &current) == 0 && held.st_ino == current.st_ino &&
-            held.st_dev == current.st_dev && modified(entry.path) == entry.time &&
+            held.st_dev == current.st_dev && modified(entry.path) == entry.time && !stop.stop_requested() &&
             fs::remove(entry.path, error)) {
             result.retainedBytes -= entry.bytes;
             ++result.removed.entries;
@@ -357,12 +359,12 @@ struct ChartCacheBytes {
     std::uintmax_t rasterTiles{};
 };
 
-ChartCacheBytes chartCacheBytes(const fs::path& cacheDirectory) {
+ChartCacheBytes chartCacheBytes(const fs::path& cacheDirectory, std::stop_token stop) {
     ChartCacheBytes usage;
     std::set<std::pair<dev_t, ino_t>> linked;
     std::error_code error;
     for (fs::recursive_directory_iterator it(cacheDirectory, fs::directory_options::skip_permission_denied, error), end;
-         !error && it != end; it.increment(error)) {
+         !error && it != end && !stop.stop_requested(); it.increment(error)) {
         struct stat info{};
         if (::lstat(it->path().c_str(), &info) != 0 || !S_ISREG(info.st_mode)) continue;
         if (info.st_nlink > 1 && !linked.emplace(info.st_dev, info.st_ino).second) continue;
@@ -380,22 +382,24 @@ ChartCacheBytes chartCacheBytes(const fs::path& cacheDirectory) {
 
 } // namespace
 
-ChartCacheQuota trimChartCacheToBudget(const fs::path& cacheDirectory, std::uintmax_t limit) {
-    auto usage = chartCacheBytes(cacheDirectory);
+ChartCacheQuota trimChartCacheToBudget(const fs::path& cacheDirectory, std::uintmax_t limit, std::stop_token stop) {
+    if (stop.stop_requested()) return {};
+    auto usage = chartCacheBytes(cacheDirectory, stop);
     const auto before = usage.total;
     ChartCacheQuota result;
-    if (usage.total > limit && usage.rasterTiles != 0) {
+    if (!stop.stop_requested() && usage.total > limit && usage.rasterTiles != 0) {
         const auto excess = std::min(usage.rasterTiles, usage.total - limit);
-        const auto raster = pruneRasterTileCache(cacheDirectory, usage.rasterTiles - excess);
+        const auto raster = pruneRasterTileCache(cacheDirectory, usage.rasterTiles - excess, {}, stop);
         result.removed.entries += raster.entries;
-        if (raster.entries) usage = chartCacheBytes(cacheDirectory);
+        if (raster.entries && !stop.stop_requested()) usage = chartCacheBytes(cacheDirectory, stop);
     }
-    if (usage.total > limit && usage.meshes != 0) {
+    if (!stop.stop_requested() && usage.total > limit && usage.meshes != 0) {
         const auto protectedBytes = usage.total - usage.meshes;
-        const auto meshes = trimPreparedCharts(cacheDirectory, limit - std::min(limit, protectedBytes));
+        const auto meshes = trimPreparedCharts(cacheDirectory, limit - std::min(limit, protectedBytes), stop);
         result.removed.entries += meshes.removed.entries;
-        if (meshes.removed.entries) usage = chartCacheBytes(cacheDirectory);
+        if (meshes.removed.entries && !stop.stop_requested()) usage = chartCacheBytes(cacheDirectory, stop);
     }
+    if (stop.stop_requested()) return result;
     result.removed.bytes = before - std::min(before, usage.total);
     result.retainedBytes = usage.total;
     result.overBudget = usage.total > limit;

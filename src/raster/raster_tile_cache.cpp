@@ -141,11 +141,12 @@ bool cacheDirectoryExists(const fs::path& directory) {
     return fs::is_directory(fs::symlink_status(directory, error));
 }
 
-std::vector<DiskEntry> shardFiles(const fs::path& shard) {
+std::vector<DiskEntry> shardFiles(const fs::path& shard, std::stop_token stop = {}) {
     std::vector<DiskEntry> entries;
     if (!cacheDirectoryExists(shard)) return entries;
     std::error_code error;
-    for (fs::directory_iterator item(shard, error), end; !error && item != end; item.increment(error)) {
+    for (fs::directory_iterator item(shard, error), end;
+         !error && item != end && !stop.stop_requested(); item.increment(error)) {
         const auto& path = item->path();
         const bool staged = path.filename().string().starts_with(stagedFilePrefix);
         if (!staged && (path.extension() != tileExtension || !datasetGenerationFingerprint(path.stem().string()))) {
@@ -201,24 +202,24 @@ bool makeSpace(const fs::path& path, std::size_t bytes) {
 } // namespace
 
 CachePruneResult pruneRasterTileCache(const fs::path& cacheDirectory, std::uintmax_t limit,
-    std::optional<std::chrono::system_clock::time_point> unusedBefore) {
+    std::optional<std::chrono::system_clock::time_point> unusedBefore, std::stop_token stop) {
     const auto directory = cacheDirectory / rasterTileCacheDirectory;
     CachePruneResult result;
-    if (!cacheDirectoryExists(directory)) return result;
+    if (stop.stop_requested() || !cacheDirectoryExists(directory)) return result;
     std::vector<DiskEntry> entries;
     std::uintmax_t total{};
-    for (unsigned shard = 0; shard < shardCount; ++shard) {
-        for (auto& entry : shardFiles(directory / shardName(shard))) {
+    for (unsigned shard = 0; shard < shardCount && !stop.stop_requested(); ++shard) {
+        for (auto& entry : shardFiles(directory / shardName(shard), stop)) {
             total += entry.bytes;
             entries.push_back(std::move(entry));
         }
     }
-    if (total <= limit && !unusedBefore) return result;
+    if (stop.stop_requested() || (total <= limit && !unusedBefore)) return result;
     oldestFirst(entries);
     std::set<fs::path> busyShards;
     for (const auto& entry : entries) {
         const bool expired = unusedBefore && fs::file_time_type::clock::to_sys(entry.time) < *unusedBefore;
-        if (total <= limit && !expired) break;
+        if (stop.stop_requested() || (total <= limit && !expired)) break;
         const auto shard = entry.path.parent_path();
         if (busyShards.contains(shard)) continue;
         const ShardLock lock(shard);
@@ -229,7 +230,7 @@ CachePruneResult pruneRasterTileCache(const fs::path& cacheDirectory, std::uintm
         std::error_code error;
         // A concurrent hit can refresh the timestamp, or a writer may
         // already have republished the same key after enumeration.
-        if (fs::last_write_time(entry.path, error) != entry.time || error) continue;
+        if (fs::last_write_time(entry.path, error) != entry.time || error || stop.stop_requested()) continue;
         if (fs::remove(entry.path, error)) {
             total -= entry.bytes;
             result.bytes += entry.bytes;

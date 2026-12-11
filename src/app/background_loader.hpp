@@ -40,6 +40,7 @@ struct LoadUpdate {
     std::vector<std::pair<std::string, std::uint64_t>> resourceLimitedCells;
     std::map<std::string, std::string, std::less<>> resourceLimits;
     std::optional<ChartMemoryStatus> memory;
+    std::optional<bool> diskCacheOverBudget;
     std::optional<SafetyPreparationStatus> safety;
     std::optional<LoadProgress> progress;
     std::optional<Bounds> inventoryBounds;
@@ -109,6 +110,7 @@ private:
     SafetyConfiguration safety_;
     bool viewportPending_{};
     bool selectingViewport_{true};
+    bool warmingCachedMesh_{};
     Activity activity_{Activity::visible};
     std::stop_source viewportStop_;
     std::uint64_t generation_{};

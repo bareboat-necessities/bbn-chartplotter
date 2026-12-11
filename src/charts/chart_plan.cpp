@@ -448,7 +448,7 @@ bool ChartActivation::update() {
         for (const auto& cell : desired.charts) {
             if (!wanted.insert(cell).second) continue;
             bool found = false;
-            const Chart* partialRaster = nullptr;
+            const Chart* partialPage = nullptr;
             for (const auto* chart : residents_) {
                 if (chart->id() != cell || (!chart->rasterPage && chart->portrayalRevision != portrayalRevision_)) {
                     continue;
@@ -456,9 +456,9 @@ bool ChartActivation::update() {
                 const auto& required = chart->rasterPage && desired.rasterViewport
                     ? desired.rasterViewport : desired.meshViewport;
                 if (required && !chartMeshCovers(chart->bounds, chart->meshPage, *required)) {
-                    if (chart->rasterPage && chart->rasterPage->hasPixels() && chart->meshPage &&
+                    if ((chart->rasterPage ? chart->rasterPage->hasPixels() : !chart->tiles.empty()) && chart->meshPage &&
                         overlapsArea(chart->meshPage->region, *required)) {
-                        partialRaster = chart;
+                        partialPage = chart;
                     }
                     continue;
                 }
@@ -466,10 +466,10 @@ bool ChartActivation::update() {
                 found = true;
             }
             if (found) continue;
-            if (partialRaster) {
-                // Keep the selected sheet in its paint tier while its next
+            if (partialPage) {
+                // Keep the available part in its paint tier while the next
                 // page fills the part of the view just exposed.
-                next.charts.push_back({partialRaster, roleFor(*partialRaster, desired)});
+                next.charts.push_back({partialPage, roleFor(*partialPage, desired)});
             }
             if (const auto limited = resourceLimits_.find(cell);
                 limited != resourceLimits_.end() && limited->second >= desired.generation) {

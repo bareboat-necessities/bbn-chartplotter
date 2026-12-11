@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <stop_token>
 
 namespace chart {
 
@@ -25,10 +26,13 @@ struct ChartCacheQuota {
 
 // Trim disposable prepared chart meshes, oldest use first. Active file
 // locks, source ENC, and downloaded elevation/datum inputs are preserved.
-ChartCacheQuota trimPreparedCharts(const std::filesystem::path& cacheDirectory, std::uintmax_t limit);
+ChartCacheQuota trimPreparedCharts(const std::filesystem::path& cacheDirectory, std::uintmax_t limit,
+                                  std::stop_token stop = {});
 
 // Measure unique regular files in the cache and reclaim disposable meshes up to the total quota.
-ChartCacheQuota trimChartCacheToBudget(const std::filesystem::path& cacheDirectory, std::uintmax_t limit);
+// A cancelled scan reports the number of completed evictions but no final usage measurement.
+ChartCacheQuota trimChartCacheToBudget(const std::filesystem::path& cacheDirectory, std::uintmax_t limit,
+                                      std::stop_token stop = {});
 
 // Removes prepared entries unused during the last 30 days of cache use,
 // superseded NOAA meshes, staging leftovers and orphaned locks. Keeps downloads.

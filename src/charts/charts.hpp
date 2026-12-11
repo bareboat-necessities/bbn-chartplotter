@@ -140,6 +140,10 @@ public:
     explicit ChartLoader(WorkerPool& pool);
     ~ChartLoader();
 
+    // Share the immutable portrayal assets before starting an independent
+    // loading lane. Each lane retains its own feature-store connection.
+    void reusePortrayal(const ChartLoader& prepared);
+
     // Cells cancelled through cancellation are skipped quietly.
     void stream(const ChartSources& sources, const std::function<void(Chart)>& onChart,
                 const std::function<void(LoadProgress)>& onProgress, std::stop_token stop,

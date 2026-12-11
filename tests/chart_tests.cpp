@@ -1111,6 +1111,11 @@ void testPreparedCacheQuota(const fs::path& root) {
     fs::last_write_time(held, now - std::chrono::hours(3));
     fs::last_write_time(oldest, now - std::chrono::hours(2));
     fs::last_write_time(newest, now - std::chrono::hours(1));
+    std::stop_source stop;
+    stop.request_stop();
+    const auto interrupted = chart::trimChartCacheToBudget(root, 0, stop.get_token());
+    expect(!interrupted.overBudget && interrupted.removed.entries == 0 && fs::exists(oldest) && fs::exists(newest),
+           "Cancelled cache maintenance should leave entries for the next pass");
     const auto lock = held.string() + ".lock";
     const auto handle = ::open(lock.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
     expect(handle >= 0, "Cannot open prepared chart lock fixture");

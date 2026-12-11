@@ -20,11 +20,13 @@
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "terrain/enc_features.hpp"
+#include "util/cache_lock.hpp"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdlib>
 #include <future>
 #include <fstream>
@@ -33,6 +35,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <numeric>
 #include <ranges>
 #include <set>
@@ -555,6 +558,49 @@ void testMixedProviderOverview(const std::filesystem::path& base, chart::WorkerP
             "Suppressing inland charts on an overview must preserve cached NOAA selection");
 }
 
+void testCachedRemoteBypassesDownload(const std::filesystem::path& base, chart::WorkerPool& workers) {
+    const ScratchDirectory scratch("cached-remote-first");
+    const auto noaa = scratch.path / "noaa";
+    std::filesystem::create_directories(noaa);
+    cacheNoaaFixture(base, noaa, "US5CACH1");
+
+    chart::ChartSources sources;
+    sources.cacheDirectory = scratch.path;
+    sources.noaaCells = {"US5CACH1"};
+    sources.offline = true;
+    sources.downloadJobs = 1;
+    chart::ChartLoader loader(workers);
+    bool installed = false;
+    loader.stream(sources, [&](chart::Chart entry) { installed = entry.generation && !entry.tiles.empty(); }, {}, {});
+    require(installed, "Cannot prepare the initial cached ENC fixture");
+
+    sources.offline = false;
+    sources.refreshCachedCells = false;
+    sources.noaaCells = {"US5COLD1", "US5CACH1"};
+    // Keep the sole downloader busy without an external HTTP dependency.
+    const chart::CacheLock blockedDownload(noaa / "US5COLD1.zip.lock", {});
+    const auto attempt = [&] {
+        std::stop_source stop;
+        std::condition_variable_any changed;
+        std::mutex mutex;
+        std::jthread deadline([&](std::stop_token finished) {
+            std::unique_lock lock(mutex);
+            changed.wait_for(lock, finished, std::chrono::seconds(3), [] { return false; });
+            if (!finished.stop_requested()) stop.request_stop();
+        });
+        std::string first;
+        loader.stream(sources, [&](chart::Chart entry) {
+            first = entry.id();
+            stop.request_stop();
+        }, {}, stop.get_token());
+        deadline.request_stop();
+        require(first == "US5CACH1", "An installed ENC waited behind a blocked cold download");
+    };
+    attempt();
+    std::filesystem::remove(noaa / "US5CACH1.zip");
+    attempt();
+}
+
 void testIdlePreparesCachedEnc(const std::filesystem::path& base, chart::Bounds bounds, chart::WorkerPool& workers) {
     using namespace chart;
     namespace fs = std::filesystem;
@@ -644,6 +690,20 @@ void testIdlePreparesCachedEnc(const std::filesystem::path& base, chart::Bounds 
         }, "Reopening the distant view did not load the previously prepared ENC");
     }
     require(fs::equivalent(distantMesh, witness), "Reopening the distant view rebuilt its prepared mesh");
+
+    WorkerPool concurrent(2, sources.resources);
+    if (concurrent.size() < 2) return;
+    cacheNoaaFixture(remoteBase, noaa, "US5AWAIT");
+    std::optional<CacheLock> held(std::in_place, noaa / "US5AWAIT.zip.lock", std::stop_token{});
+    BackgroundLoader loader(concurrent, sources, true, false, 16);
+    loader.requestViewport(noaaViewport({bounds.center(), 5}, {800, 600}));
+    await(loader, "US5NEAR1", [&] {
+        return loader.activity() == Activity::background && concurrent.snapshot().running > 0;
+    }, "The independent cached ENC sweep did not start");
+    loader.requestViewport(noaaViewport({mercator(100.01, -24.997), 5}, {800, 600}));
+    await(loader, "US5DIST1", [] { return true; }, "A blocked background cache job stalled a prepared distant view");
+    require(fs::equivalent(distantMesh, witness), "The cached mesh changed after the in-session jump");
+    held.reset();
 }
 
 void testGeometryScale(bool safetyBenchmark = false) {
@@ -814,6 +874,7 @@ void testGeometryScale(bool safetyBenchmark = false) {
     sources.offline = true;
     chart::WorkerPool workers(1);
     testMixedProviderOverview(cell.path, workers);
+    testCachedRemoteBypassesDownload(cell.path, workers);
     testIdlePreparesCachedEnc(cell.path, chart_data.bounds, workers);
     std::size_t charts{};
     chart::streamCharts(sources, [&](chart::Chart) { ++charts; }, {}, {}, &workers);
