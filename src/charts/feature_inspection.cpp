@@ -121,10 +121,18 @@ struct FeatureInspector::State {
         : resources(std::move(resourceManager)), wake(std::move(onWake)), report(std::move(onReport)),
           describe(std::move(prepareText)) {}
 
-    void signal() const {
-        if (wake) {
-            try { wake(); } catch (const std::exception&) {}
+    template<class Callback>
+    void invokeCallback(std::uint64_t request, Callback&& callback) {
+        const std::lock_guard callbackLock(callbackMutex);
+        {
+            const std::lock_guard stateLock(mutex);
+            if (closed || request != current) return;
         }
+        try { callback(); } catch (...) {}
+    }
+
+    void signal(std::uint64_t request) {
+        if (wake) invokeCallback(request, wake);
     }
 
     void run() {
@@ -142,7 +150,11 @@ struct FeatureInspector::State {
             }
             const std::stop_callback propagate(work->selection.stop, [&stop] { stop.request_stop(); });
             auto completed = inspect(*work, stop.get_token());
-            if (!work->selection.preview && !stop.stop_requested() && describe) preparePresentation(completed);
+            if (!work->selection.preview && describe) {
+                invokeCallback(work->request, [&] {
+                    if (!stop.stop_requested()) preparePresentation(completed);
+                });
+            }
             auto result = std::make_shared<const InspectionResult>(std::move(completed));
             bool published{};
             {
@@ -150,12 +162,15 @@ struct FeatureInspector::State {
                 active.reset();
                 if (result->request == current && !closed && !pending) {
                     ready = result;
-                    published = !work->selection.preview;
-                    signal();
+                    published = true;
                 }
             }
-            if (published && report && !stop.stop_requested()) {
-                try { report(*result); } catch (const std::exception&) {}
+            if (!published) continue;
+            signal(work->request);
+            if (!work->selection.preview && report) {
+                invokeCallback(work->request, [&] {
+                    if (!stop.stop_requested()) report(*result);
+                });
             }
         }
     }
@@ -415,6 +430,8 @@ struct FeatureInspector::State {
     Wake wake;
     Report report;
     Describe describe;
+    // Callback admission and teardown acquire this independently of the state lock.
+    std::mutex callbackMutex;
     std::mutex mutex;
     std::optional<InspectionWork> pending;
     std::optional<std::stop_source> active;
@@ -435,25 +452,32 @@ FeatureInspector::FeatureInspector(WorkerPool& workers, std::shared_ptr<Resource
                                                         std::move(describe))) {}
 
 FeatureInspector::~FeatureInspector() {
-    const std::lock_guard lock(state_->mutex);
-    state_->closed = true;
-    if (state_->active) state_->active->request_stop();
-    state_->pending.reset();
-    state_->ready.reset();
+    std::optional<std::stop_source> active;
+    {
+        const std::lock_guard lock(state_->mutex);
+        state_->closed = true;
+        active = state_->active;
+        state_->pending.reset();
+        state_->ready.reset();
+    }
+    if (active) active->request_stop();
+    const std::lock_guard drainCallbacks(state_->callbackMutex);
 }
 
 std::uint64_t FeatureInspector::select(InspectionSelection selection) {
     if (!selection.generation) throw std::invalid_argument("Inspection requires a displayed dataset generation");
     std::uint64_t request{};
+    std::optional<std::stop_source> active;
     {
         const std::lock_guard lock(state_->mutex);
-        if (state_->active) state_->active->request_stop();
+        active = state_->active;
         state_->ready.reset();
         request = ++state_->current;
         state_->generation = selection.generation;
         state_->ordinal = selection.ordinal;
         state_->pending = InspectionWork{request, std::move(selection), {}};
     }
+    if (active) active->request_stop();
     schedule();
     return request;
 }
@@ -477,17 +501,21 @@ std::shared_ptr<const InspectionResult> FeatureInspector::take() {
 }
 
 void FeatureInspector::cancel() {
-    const std::lock_guard lock(state_->mutex);
-    ++state_->current;
-    state_->generation.reset();
-    if (state_->active) state_->active->request_stop();
-    state_->pending.reset();
-    state_->ready.reset();
+    std::optional<std::stop_source> active;
+    {
+        const std::lock_guard lock(state_->mutex);
+        ++state_->current;
+        state_->generation.reset();
+        active = state_->active;
+        state_->pending.reset();
+        state_->ready.reset();
+    }
+    if (active) active->request_stop();
 }
 
 void FeatureInspector::schedule() {
     const auto state = state_;
-    const std::lock_guard lock(state->mutex);
+    std::unique_lock lock(state->mutex);
     if (state->scheduled || !state->pending) return;
     try {
         workers_.post(Priority::visibleChart, [state] { state->run(); });
@@ -499,9 +527,11 @@ void FeatureInspector::schedule() {
         result->page = std::move(state->pending->page);
         result->status = InspectionStatus::deferred;
         result->error = error.what();
+        const auto request = result->request;
         state->ready = std::move(result);
         state->pending.reset();
-        state->signal();
+        lock.unlock();
+        state->signal(request);
     }
 }
 

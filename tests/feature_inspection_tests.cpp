@@ -280,6 +280,32 @@ void testSupersededResult(Fixture& fixture) {
     workers.submit(Priority::visibleChart, [] {}).get();
 }
 
+void testSupersededNotification(Fixture& fixture) {
+    WorkerPool workers{1};
+    std::binary_semaphore firstWake{0}, resume{0}, nextWake{0};
+    std::vector<std::uint64_t> reports;
+    bool first = true;
+    FeatureInspector inspector(workers, {}, [&] {
+        if (std::exchange(first, false)) {
+            firstWake.release();
+            resume.acquire();
+        } else {
+            nextWake.release();
+        }
+    }, [&](const InspectionResult& result) { reports.push_back(result.request); });
+    const auto original = inspector.select({fixture.generation(fixture.oldVersion), 0, {}, {}, {}});
+    firstWake.acquire();
+    const auto published = inspector.take();
+    inspector.cancel();
+    const auto latest = inspector.select({fixture.generation(fixture.newVersion), 21, {}, {}, {}});
+    resume.release();
+    nextWake.acquire();
+    const auto selected = inspector.take();
+    workers.submit(Priority::visibleChart, [] {}).get();
+    require(published && published->request == original && selected && selected->request == latest &&
+        reports == std::vector{latest}, "A superseded inspection reported after notifying the host");
+}
+
 void testSoundingDisplayEvidence(Fixture& fixture) {
     Harness harness;
     const auto generation = fixture.generation(fixture.newVersion);
@@ -404,6 +430,7 @@ int main(int argc, char** argv) {
         testProgressive(fixture);
         testCoalescing(fixture);
         testSupersededResult(fixture);
+        testSupersededNotification(fixture);
         testSoundingDisplayEvidence(fixture);
         testSupportingText(fixture);
         testResourcePressure(fixture);
