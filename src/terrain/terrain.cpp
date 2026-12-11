@@ -384,28 +384,33 @@ public:
         }
     }
 
-    void burn(std::span<OGRGeometryH> shapes, std::span<double> values) {
-        if (shapes.empty()) {
-            return;
-        }
-        // Each copy lives for a single dense polygon. The sparse shapes between
-        // them are burned together, in chart order, to preserve overwrite behavior.
+    void burn(std::vector<OGRGeometryH> shapes, std::span<double> values) {
+        // Every GDAL call traverses the raster. Batch simplified islands with
+        // their neighbours in draw order while bounding the live cloned geometry.
+        constexpr std::size_t cloneBudget = 2U << 20;
+        std::vector<Geometry> filtered;
+        std::size_t clonedBytes = 0;
         std::size_t start = 0;
         for (std::size_t i = 0; i < shapes.size(); ++i) {
             auto* geometry = OGRGeometry::FromHandle(shapes[i]);
             const auto bytes = geometry->WkbSize();
-            if (bytes < 8192 || bytes > (2U << 20) || geometry->Is3D() || geometry->IsMeasured()) continue;
+            if (bytes < 8192 || bytes > cloneBudget || geometry->Is3D() || geometry->IsMeasured()) continue;
             checkStop(stop_);
+            if (clonedBytes + bytes > cloneBudget) {
+                burnBatch(std::span(shapes).subspan(start, i - start), values.subspan(start, i - start));
+                filtered.clear();
+                clonedBytes = 0;
+                start = i;
+            }
             Geometry copy(geometry->clone());
             RasterRingFilter filter(grid_);
             copy->accept(&filter);
             if (copy->WkbSize() >= bytes) continue;
-            burnBatch(shapes.subspan(start, i - start), values.subspan(start));
-            OGRGeometryH dense = OGRGeometry::ToHandle(copy.get());
-            burnBatch({&dense, 1}, values.subspan(i));
-            start = i + 1;
+            shapes[i] = OGRGeometry::ToHandle(copy.get());
+            filtered.push_back(std::move(copy));
+            clonedBytes += bytes;
         }
-        burnBatch(shapes.subspan(start), values.subspan(start));
+        burnBatch(std::span(shapes).subspan(start), values.subspan(start));
     }
 
     void burn(const std::vector<Geometry>& geometries, double value) {
@@ -415,7 +420,7 @@ public:
             shapes.push_back(OGRGeometry::ToHandle(geometry.get()));
         }
         std::vector values(shapes.size(), value);
-        burn(shapes, values);
+        burn(std::move(shapes), values);
     }
 
     std::vector<std::int32_t> read() {
@@ -534,7 +539,7 @@ Masks rasterize(const Bathymetry& data, const Grid& grid, std::stop_token stop) 
         shapes.push_back(OGRGeometry::ToHandle(area.geometry.get()));
         values.push_back(static_cast<double>(values.size() + 1));
     }
-    rasterizer.burn(shapes, values);
+    rasterizer.burn(std::move(shapes), values);
     Masks masks{std::move(cover), rasterizer.read(), {}};
     masks.indexWater(grid, stop);
     return masks;
