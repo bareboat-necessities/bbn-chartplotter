@@ -105,8 +105,14 @@ private:
         template <typename... Args>
         T* construct(Args&&... args) {
             if (currentIndex >= blockSize) {
-                currentBlock = alloc_traits::allocate(alloc, blockSize);
-                allocations.emplace_back(currentBlock);
+                auto* block = alloc_traits::allocate(alloc, blockSize);
+                try {
+                    allocations.emplace_back(block);
+                } catch (...) {
+                    alloc_traits::deallocate(alloc, block, blockSize);
+                    throw;
+                }
+                currentBlock = block;
                 currentIndex = 0;
             }
             T* object = &currentBlock[currentIndex++];
