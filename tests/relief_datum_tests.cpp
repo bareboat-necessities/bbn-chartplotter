@@ -6,6 +6,7 @@
 // synthetic rasters, separation grids and a stand-in for NOAA VDatum.
 
 #include "relief/enc_relief.hpp"
+#include "charts/charts.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
 #include "relief/relief_loader.hpp"
@@ -1485,6 +1486,85 @@ void testLevelChangeKeepsRelief(const std::filesystem::path& cache) {
     }
 }
 
+enum class PressureHandoff { recover, disable, supersede };
+
+void testLevelPressureKeepsRelief(const std::filesystem::path& cache, PressureHandoff handoff) {
+    constexpr chart::ReliefTile original{10, 500, 350};
+    constexpr chart::ReliefTile target{9, 250, 175};
+    const auto bounds = chart::reliefTileBounds(original);
+    const auto center = bounds.center();
+    const auto width = bounds.east - bounds.west;
+    const chart::View initial{center, width / 512, 0, 70};
+    const chart::View wider{center, 2 * initial.metersPerPixel, 0, 70};
+    constexpr chart::Point viewport{40, 20};
+    require(chart::selectReliefTiles(initial, viewport, 0).visible == std::vector{original} &&
+                chart::selectReliefTiles(wider, viewport, 0).visible == std::vector{target},
+            "The pressure fixture did not select one tile at each level");
+    writeReliefTile(cache, original, false, 400);
+    writeReliefTile(cache, target, false, 400);
+    const auto enc = cache / "COAST.000";
+    writeCoastlineCell(enc, {center.x - 500, center.y}, {center.x + 500, center.y});
+    std::array cells{chart::EncReliefCell{"COAST", bounds,
+        {.path = enc, .archiveIndex = std::nullopt, .fingerprint = chart::encSourcesFingerprint({enc}, {})}, 14000, 5}};
+
+    constexpr auto MiB = 1U << 20;
+    auto resources = std::make_shared<chart::ResourceManager>(chart::ResourceBudgets{
+        .cpuBytes = 32 * MiB, .temporaryBytes = 16 * MiB});
+    chart::WorkerPool pool(1);
+    chart::ReliefLoader loader(pool, cache, true, false, 0, {}, {}, {}, resources);
+    loader.requestViewport(initial, viewport, chart::Activity::idle, true, cells);
+    loader.wait();
+    const auto shown = loader.take();
+    require(shown && shown->ready && shown->meshes.size() == 1 && !shown->meshes.front().second->indices.empty() &&
+                !shown->meshes.front().second->shorelines.empty(),
+            "Could not prepare the initial terrain before resource pressure");
+
+    auto busy = resources->tryReserve(chart::ResourceKind::decodedChart, 13 * MiB, chart::Priority::visibleChart);
+    require(busy && resources->snapshot().pressured(), "The fixture must be under CPU pressure");
+    std::promise<void> release;
+    auto entered = std::make_shared<std::promise<void>>();
+    const auto started = entered->get_future();
+    auto worker = pool.submit(chart::Priority::shownRelief, [gate = release.get_future().share(), entered] {
+        entered->set_value();
+        gate.wait();
+    });
+    const bool startedWorker = started.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    const bool changed = loader.requestViewport(wider, viewport, chart::Activity::idle, true, cells);
+    const auto pending = loader.take();
+    release.set_value();
+    worker.get();
+    require(startedWorker && changed && pending && !pending->ready && pending->meshes == shown->meshes,
+            "An overlapping terrain level disappeared under resource pressure");
+
+    loader.wait();
+    const auto limited = loader.take();
+    require(limited && limited->ready && limited->resourceLimited != 0 && limited->meshes == shown->meshes,
+            "A denied allocation withdrew the last compatible terrain level");
+
+    if (handoff == PressureHandoff::supersede) {
+        const auto successor = cache / "updated" / enc.filename();
+        writeCoastlineCell(successor, {center.x - 250, center.y}, {center.x + 500, center.y});
+        cells.front().source = {.path = successor, .archiveIndex = std::nullopt,
+                                .fingerprint = chart::encSourcesFingerprint({successor}, {})};
+        loader.requestViewport(wider, viewport, chart::Activity::idle, true, cells);
+        const auto superseded = loader.take();
+        require(superseded && superseded->meshes.empty(), "Resource pressure retained a superseded ENC preview");
+    } else if (handoff == PressureHandoff::disable) {
+        loader.requestViewport(wider, viewport, chart::Activity::idle, false, cells);
+        const auto disabled = loader.take();
+        require(disabled && disabled->meshes.empty(), "Resource pressure retained a disabled relief preview");
+    } else {
+        busy.reset();
+        require(!loader.requestViewport(wider, viewport, chart::Activity::idle, true, cells),
+                "Stationary resource recovery changed the terrain selection");
+        loader.wait();
+        const auto recovered = loader.take();
+        require(recovered && recovered->ready && recovered->resourceLimited == 0 && recovered->meshes.size() == 1 &&
+                    recovered->meshes.front().first == target,
+                "The complete replacement did not take over after resources were released");
+    }
+}
+
 enum class LocalReliefPreview { coastline, partialRaster, completeRaster };
 
 void testReliefPreviewCoverage(const std::filesystem::path& cache, LocalReliefPreview local) {
@@ -2321,7 +2401,7 @@ int main(int argc, char** argv) {
         cache = temporary;
         const bool benchmark = argc == 2 && std::string_view(argv[1]) == "--progressive-benchmark";
         if (argc != 1 && !benchmark) throw std::invalid_argument("Usage: relief-datum-tests [--progressive-benchmark]");
-        const std::array<std::pair<const char*, std::function<void()>>, 33> tests{{
+        const std::array<std::pair<const char*, std::function<void()>>, 36> tests{{
             {"identity and sign", testIdentityAndSign},
             {"separation grids", testGridModel},
             {"offline local datum grids", [&] { testLocalDatumGrids(cache / "grids"); }},
@@ -2352,6 +2432,15 @@ int main(int argc, char** argv) {
             }},
             {"complete local surfaces replace visible terrain early", [&] {
                 testReliefPreviewCoverage(cache / "complete-preview", LocalReliefPreview::completeRaster);
+            }},
+            {"resource pressure retains terrain until stationary recovery", [&] {
+                testLevelPressureKeepsRelief(cache / "pressure-preview", PressureHandoff::recover);
+            }},
+            {"disabling relief retires a pressure fallback", [&] {
+                testLevelPressureKeepsRelief(cache / "pressure-disable", PressureHandoff::disable);
+            }},
+            {"superseding an ENC source retires a pressure fallback", [&] {
+                testLevelPressureKeepsRelief(cache / "pressure-supersede", PressureHandoff::supersede);
             }},
             {"visible stitch variants retire together", [&] { testChangedNeighborRestitchesGroup(cache / "restitch"); }},
             {"loader with VDatum on demand", [&] { testVdatumLoader(cache / "vdatum-loader"); }},
