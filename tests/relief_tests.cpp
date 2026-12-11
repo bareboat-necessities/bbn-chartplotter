@@ -505,6 +505,28 @@ void testOpenOceanMesh(const std::filesystem::path& cache) {
         }
     }
     if (perimeter != 4 * intervals) throw std::runtime_error("Offshore mesh perimeter is incomplete");
+    // Stitching a boundary knot must affect exactly the same first row of
+    // source triangles as before simplification, including its diagonals.
+    const auto perimeterFaces = [half](const chart::ReliefMesh& mesh) {
+        using Triangle = std::array<std::pair<float, float>, 3>;
+        std::vector<Triangle> result;
+        for (std::size_t face = 0; face < mesh.indices.size(); face += 3) {
+            Triangle points;
+            for (std::size_t i = 0; i < 3; ++i) {
+                const auto& vertex = mesh.vertices[mesh.indices[face + i]];
+                points[i] = {vertex.x, vertex.y};
+            }
+            const auto onEdge = [half](const auto& p) { return std::abs(p.first) == half || std::abs(p.second) == half; };
+            if (std::ranges::none_of(points, onEdge)) continue;
+            std::rotate(points.begin(), std::ranges::min_element(points), points.end());
+            result.push_back(points);
+        }
+        std::ranges::sort(result);
+        return result;
+    };
+    if (perimeterFaces(dense) != perimeterFaces(sparse)) {
+        throw std::runtime_error("Offshore stitching collar changed its dense faces");
+    }
     const std::array observation{chart::ReliefObservationSource{datum, "survey"}};
     const std::array controls{chart::ReliefControl{{120, -150}, -3511.5F, chart::ReliefControlKind::depth}};
     const auto charted = chart::prepareReliefMesh(tile, {datum, nullptr, observation}, sources, intervals, {}, controls);
