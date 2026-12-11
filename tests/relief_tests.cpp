@@ -1271,6 +1271,53 @@ void testHiddenReliefYields(const std::filesystem::path& cache) {
     throw std::runtime_error("Hidden relief did not resume after visible charts finished");
 }
 
+void testOfflineCoarseReliefFromChildren(const std::filesystem::path& cache) {
+    const chart::View view{chart::mercator(-74.0060, 40.7128), 500, 0, 70};
+    constexpr chart::Point viewport{1280, 800};
+    const auto selected = chart::selectReliefTiles(view, viewport, 0);
+    const chart::Bounds center{view.center.x, view.center.y, view.center.x, view.center.y};
+    const auto parent = std::ranges::find_if(selected.visible, [&](auto tile) {
+        return chart::reliefTileBounds(tile).contains(center);
+    });
+    if (parent == selected.visible.end() || parent->zoom != 6) {
+        throw std::runtime_error("The tilted New York overview fixture must request a zoom-6 tile");
+    }
+    const chart::ReliefTile west{7, parent->x * 2, parent->y * 2};
+    const chart::ReliefTile east{7, west.x + 1, west.y};
+    writeReliefTile(cache, west, false, 400);
+    writeReliefTile(cache, east, false, 1000);
+
+    const auto load = [&] {
+        chart::WorkerPool pool(2);
+        chart::ReliefLoader loader(pool, cache, true, false, 0, {});
+        loader.requestViewport(view, viewport, chart::Activity::idle, true);
+        loader.wait();
+        const auto update = loader.take();
+        if (!update || !update->ready) throw std::runtime_error("The offline overview did not finish loading");
+        const auto mesh = std::ranges::find_if(update->meshes, [&](const auto& entry) { return entry.first == *parent; });
+        if (mesh == update->meshes.end()) throw std::runtime_error("The zoom-7 cache did not supply the tilted overview");
+        return mesh->second;
+    };
+    const auto westCenter = chart::reliefTileBounds(west).center();
+    const auto eastCenter = chart::reliefTileBounds(east).center();
+    const auto first = load();
+    const auto westHeight = surfaceAt(*first, westCenter);
+    const auto eastHeight = surfaceAt(*first, eastCenter);
+    if (!westHeight || !eastHeight || !(*westHeight < 650 && *eastHeight > 750)) {
+        throw std::runtime_error("Both cached child footprints must contribute their own elevations");
+    }
+
+    const auto original = reliefPath(cache, east);
+    const auto replacement = original.parent_path() / "replacement.tif";
+    writeReliefTile(cache, east, false, 1800, replacement);
+    std::filesystem::rename(replacement, original);
+    const auto revised = load();
+    const auto revisedEast = surfaceAt(*revised, eastCenter);
+    if (surfaceAt(*revised, westCenter) != westHeight || !revisedEast || *revisedEast < 1500) {
+        throw std::runtime_error("Changing one child must rebuild the overview mesh with that child's new data");
+    }
+}
+
 void testOffscreenReliefReclaim(const std::filesystem::path& cache) {
     constexpr chart::ReliefTile west{fixtureZoom, 309, 378}, east{fixtureZoom, 310, 378};
     for (const auto id : {west, east}) writeReliefTile(cache, id);
@@ -1739,6 +1786,7 @@ int main(int argc, char** argv) {
             testObliqueShoreline(cache);
             testTileSelection();
             testHiddenReliefYields(cache / "hidden");
+            testOfflineCoarseReliefFromChildren(cache / "coarse-offline");
             testOffscreenReliefReclaim(cache / "offscreen-reclaim");
             testParallelPreparation(cache);
             testStitchedSeams(cache);

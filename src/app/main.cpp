@@ -1897,9 +1897,13 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             if (planStale) {
                 // The renderer ignores an unchanged list, and a list it lost to
                 // removeChart is restored here even if the plan looks the same.
+                const auto previousRasterViewport = activation.plan().presentedRasterViewport;
                 activeChartsChanged |= activation.update();
                 loader.protectDisplayedCharts(activation.plan().charts);
                 renderer.setActiveCharts(activation.plan().drawOrder(), activation.plan().presentedRasterViewport);
+                if (update->finishedViewportGeneration && previousRasterViewport != activation.plan().presentedRasterViewport) {
+                    crosshair.invalidate(renderer, inspector, false);
+                }
                 planStale = false;
             }
             if ((!initialReady || firstChart) && !saved && !requestedView && !update->charts.empty()) {
