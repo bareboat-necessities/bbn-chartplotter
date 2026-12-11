@@ -8,6 +8,12 @@ layout(location = 2) flat in uint usesAtlas;
 layout(location = 0) out vec4 outputColor;
 
 layout(set = 0, binding = 0) uniform sampler2D symbolAtlas;
+layout(set = 0, binding = 1) uniform Palette {
+    uvec4 tokens[64];
+    vec4 waterPatternUv;
+    vec4 waterPatternSizeAndRepeat;
+    vec4 waterPatternInkAndShift;
+} palette;
 layout(constant_id = 0) const bool srgbTarget = false;
 layout(constant_id = 1) const bool solidAreaFill = false;
 
@@ -58,8 +64,21 @@ void main() {
     vec2 dx = dFdx(texturePosition);
     vec2 dy = dFdy(texturePosition);
     outputColor = color;
-    if (usesAtlas != 0u) {
+    if (usesAtlas == 1u) {
         vec4 sampleColor = sampleAtlas(texturePosition, dx, dy);
         outputColor *= vec4(srgbTarget ? toLinear(sampleColor.rgb) : sampleColor.rgb, sampleColor.a);
+    } else if (usesAtlas == 2u) {
+        vec2 size = palette.waterPatternSizeAndRepeat.xy;
+        vec2 spacing = palette.waterPatternSizeAndRepeat.zw;
+        if (any(lessThanEqual(spacing, vec2(0.0)))) return;
+        float row = floor(texturePosition.y / spacing.y);
+        vec2 local = mod(texturePosition - vec2(row * palette.waterPatternInkAndShift.w, 0.0), spacing);
+        if (any(greaterThanEqual(local, size))) return;
+        vec2 uvSpan = palette.waterPatternUv.zw - palette.waterPatternUv.xy;
+        vec2 uvScale = uvSpan / size;
+        float coverage = sampleAtlas(palette.waterPatternUv.xy + local * uvScale,
+                                     dx * uvScale, dy * uvScale).a;
+        vec3 ink = palette.waterPatternInkAndShift.rgb;
+        outputColor.rgb = mix(color.rgb, srgbTarget ? toLinear(ink) : ink, coverage);
     }
 }

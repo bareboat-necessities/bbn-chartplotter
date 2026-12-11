@@ -42,7 +42,7 @@ namespace chart {
 namespace {
 
 constexpr int applicationId = 0x42424E46; // BBNF
-constexpr int schemaVersion = 4;
+constexpr int schemaVersion = 5;
 static_assert(static_cast<int>(RecordKind::feature) == 0 && static_cast<int>(RecordKind::information) == 1 &&
               static_cast<int>(RecordKind::spatial) == 2);
 constexpr double radians = std::numbers::pi / 180;
@@ -248,6 +248,13 @@ int initialize(sqlite3* db, FeatureStore::Mode mode) {
             )sql");
             const Statement check(db, "PRAGMA foreign_key_check");
             if (check.row()) throw std::runtime_error("Invalid chart feature references during schema migration");
+        }
+        if (readSchemaVersion(db) == 4) {
+            execute(db, R"sql(
+                CREATE INDEX feature_osm_identity ON feature (source_id, dataset_id)
+                    WHERE source_id GLOB 'openseamap:*';
+                PRAGMA user_version = 5;
+            )sql");
         }
         transaction.commit();
     }
@@ -474,6 +481,26 @@ std::string matching(const FeatureSearch& query, std::string_view additionalJoin
     }
     if (!query.type.empty()) result += " AND (f.type = ?5 OR f.source_type = ?5)";
     if (!query.text.empty()) result += " AND feature_text MATCH ?6";
+    if (active) {
+        // Resolve copies of one OSM object across overlapping active extracts.
+        // Inspection by dataset and source ID still exposes each copy's provenance.
+        result += R"sql( AND (d.standard <> 'OpenSeaMap/OSM' OR NOT (
+            f.source_id GLOB 'openseamap:node:*' OR f.source_id GLOB 'openseamap:way:*' OR
+            f.source_id GLOB 'openseamap:relation:*') OR NOT EXISTS (
+            SELECT 1 FROM feature duplicate JOIN visible_dataset other ON other.id = duplicate.dataset_id
+            WHERE duplicate.source_id GLOB 'openseamap:*' AND duplicate.source_id = f.source_id
+                AND other.standard = 'OpenSeaMap/OSM' AND other.id <> d.id)sql";
+        constexpr std::string_view sourceVersion = "coalesce(CAST(json_extract(f.source_attributes, '$.osmVersion') AS INTEGER), 0)";
+        constexpr std::string_view otherVersion = "coalesce(CAST(json_extract(duplicate.source_attributes, '$.osmVersion') AS INTEGER), 0)";
+        result += " AND (" + std::string(otherVersion) + " > " + std::string(sourceVersion) +
+                  " OR (" + std::string(otherVersion) + " = " + std::string(sourceVersion) + " AND other.id > d.id";
+        if (query.extent) {
+            result += " AND duplicate.north >= ?1 AND duplicate.south <= ?2";
+            result += query.extent->west <= query.extent->east ? " AND duplicate.east >= ?3 AND duplicate.west <= ?4"
+                                                               : " AND (duplicate.east >= ?3 OR duplicate.west <= ?4)";
+        }
+        result += "))))";
+    }
     return result;
 }
 
@@ -560,9 +587,11 @@ public:
     }
     std::size_t sourceAttributeBytes() const { return static_cast<std::size_t>(row_.integer(16)); }
     DatasetMetadata metadata(bool includeSourceAttributes = true) const {
-        const auto standard = row_.text(2);
-        if (standard != "S-57" && standard != "S-101") invalidModel();
-        DatasetMetadata metadata{standard == "S-101" ? EncStandard::s101 : EncStandard::s57,
+        const auto name = row_.text(2);
+        constexpr std::array standards{EncStandard::s57, EncStandard::s101, EncStandard::openSeaMap};
+        const auto standard = std::ranges::find(standards, name, chartStandardName);
+        if (standard == standards.end()) invalidModel();
+        DatasetMetadata metadata{*standard,
             row_.text(3), row_.text(4), row_.text(5), row_.text(6), row_.text(7), row_.text(8), row_.text(9),
             row_.text(10), row_.text(11), asUnsigned(12), asUnsigned(13), {}};
         if (includeSourceAttributes && !row_.null(15)) {
@@ -1070,7 +1099,7 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
     insertDataset.bind(2, member);
     insertDataset.bind(3, fingerprint);
     insertDataset.bind(4, meta.cell);
-    insertDataset.bind(5, meta.standard == EncStandard::s101 ? "S-101" : "S-57");
+    insertDataset.bind(5, chartStandardName(meta.standard));
     insertDataset.bind(6, meta.edition);
     insertDataset.bind(7, meta.update);
     insertDataset.bind(8, meta.producer);

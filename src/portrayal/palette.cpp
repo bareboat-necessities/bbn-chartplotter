@@ -31,6 +31,36 @@ std::string_view palette_name(ChartPalette palette) {
     throw std::invalid_argument("Unknown chart palette");
 }
 
+std::uint32_t unknownDepthWaterColor(ChartPalette palette) {
+    switch (palette) {
+        case ChartPalette::day: return rgba(189, 223, 242);
+        case ChartPalette::dusk: return rgba(56, 95, 117);
+        case ChartPalette::night: return rgba(24, 48, 63);
+    }
+    throw std::invalid_argument("Unknown chart palette");
+}
+
+std::uint32_t unknownDepthWaterPatternColor(ChartPalette palette) {
+    switch (palette) {
+        case ChartPalette::day: return rgba(108, 163, 197);
+        case ChartPalette::dusk: return rgba(36, 66, 89);
+        case ChartPalette::night: return rgba(12, 30, 45);
+    }
+    throw std::invalid_argument("Unknown chart palette");
+}
+
+ShorelineContextColors shorelineContextColors(std::uint32_t land, std::uint32_t landDetail) {
+    const auto blend = [&](unsigned detailPercent) {
+        const auto channel = [&](unsigned shift) {
+            const auto background = (land >> shift) & 0xffU;
+            const auto detail = (landDetail >> shift) & 0xffU;
+            return ((100 - detailPercent) * background + detailPercent * detail + 50) / 100;
+        };
+        return rgba(channel(0), channel(8), channel(16));
+    };
+    return {blend(55), blend(30)};
+}
+
 PaletteColors::NamedColors PaletteColors::parse(std::string_view stylesheet) {
     NamedColors result;
     while (!stylesheet.empty()) {

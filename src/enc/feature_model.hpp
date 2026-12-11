@@ -20,7 +20,15 @@
 
 namespace chart {
 
-enum class EncStandard { s57, s101 };
+enum class EncStandard { s57, s101, openSeaMap };
+constexpr std::string_view chartStandardName(EncStandard standard) {
+    switch (standard) {
+        case EncStandard::s57: return "S-57";
+        case EncStandard::s101: return "S-101";
+        case EncStandard::openSeaMap: return "OpenSeaMap/OSM";
+    }
+    return {};
+}
 enum class RecordKind { feature, information, spatial };
 enum class ChartRecordLinks { required, optional };
 
@@ -164,6 +172,8 @@ ChartDataset readChartDataset(const std::filesystem::path& path, std::stop_token
 // temporary file and keeps only the current record in memory.
 ChartRecordSource spoolChartDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,
                                    std::stop_token stop = {});
+ChartRecordSource spoolNormalizedChartDataset(DatasetMetadata metadata, const std::filesystem::path& workspace,
+                                             const ChartRecordReplay& decode, std::stop_token stop = {});
 ChartRecordSource spoolS57ChartDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,
                                       std::size_t workingBytes, std::stop_token stop = {});
 

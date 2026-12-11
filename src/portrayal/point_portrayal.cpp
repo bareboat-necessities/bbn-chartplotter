@@ -119,6 +119,7 @@ constexpr Attribute attributes[]{
     {"CATPRA", "categoryOfProductionArea", ValueKind::integer}, {"CATRAS", "categoryOfRadarStation", ValueKind::integer},
     {"CATROS", "categoryOfRadioStation", ValueKind::list}, {"CATRSC", "categoryOfRescueStation", ValueKind::list},
     {"CATSIL", "categoryOfSiloTank", ValueKind::integer}, {"CATSLC", "categoryOfShorelineConstruction", ValueKind::integer},
+    {"CATTSS", "categoryOfTrafficSeparationScheme", ValueKind::integer},
     {"CATSLO", "categoryOfSlope", ValueKind::integer}, {"CATSPM", "categoryOfSpecialPurposeMark", ValueKind::list},
     {"CATVEG", "categoryOfVegetation", ValueKind::list}, {"CATWRK", "categoryOfWreck", ValueKind::integer},
     {"CAT_TS", "categoryOfTidalStream", ValueKind::integer},
@@ -1121,7 +1122,7 @@ void push_feature(lua_State* state, const EncPoint& point, const char* rule, std
     }
     if (point.acronym == "LIGHTS") {
         const auto range = number<double>(get(point, "VALNMR"));
-        lua_pushboolean(state, range && *range >= 10.0);
+        lua_pushboolean(state, number<int>(get(point, "OSMMAJ")).value_or(range && *range >= 10.0) != 0);
         lua_setfield(state, feature, "majorLight");
         lua_createtable(state, 0, 3);
         const auto rhythm = lua_absindex(state, -1);
@@ -1682,6 +1683,7 @@ bool is_feature_name(LabelOrder order) {
 }
 
 LabelOrder feature_name_order(std::string_view feature_class) {
+    if (feature_class == "OSMBRIDGE") return LabelOrder::other;
     return feature_class == "ACHBRT" || feature_class == "BERTHS" ?
         LabelOrder::berth_name : LabelOrder::feature_name;
 }

@@ -552,8 +552,13 @@ bool hasType(const FeatureSearchResult& feature, std::initializer_list<std::stri
     return std::ranges::any_of(types, [&](auto type) { return type == feature.type || type == feature.sourceType; });
 }
 
+bool overheadCrossing(const FeatureSearchResult& feature) {
+    return hasType(feature, {"BRIDGE", "Bridge", "BridgeArea", "SpanFixed", "SpanOpening", "CBLOHD", "CableOverhead",
+                            "PIPOHD", "PipelineOverhead", "CONVYR", "Conveyor"});
+}
+
 bool routeRelevant(const FeatureSearchResult& f) {
-    return hasType(f, {
+    return overheadCrossing(f) || hasType(f, {
         "LNDARE", "LandArea", "DEPARE", "DepthArea", "DRGARE", "DredgedArea", "DEPCNT", "DepthContour",
         "SOUNDG", "Sounding", "UWTROC", "UnderwaterAwashRock", "WRECKS", "Wreck", "OBSTRN", "Obstruction",
         "UNSARE", "UnsurveyedArea", "CTNARE", "CautionArea", "RESARE", "RestrictedArea", "RestrictedAreaNavigational",
@@ -562,8 +567,10 @@ bool routeRelevant(const FeatureSearchResult& f) {
         "TSSCRS", "TrafficSeparationSchemeCrossing", "TSSLPT", "TrafficSeparationSchemeLanePart",
         "TSSRON", "TrafficSeparationSchemeRoundabout", "TSELNE", "TrafficSeparationLine",
         "FAIRWY", "Fairway", "NAVLNE", "NavigationLine", "ISTZNE", "InshoreTrafficZone",
-        "BRIDGE", "Bridge", "BridgeArea", "CBLOHD", "CableOverhead", "PYLONS", "PylonBridgeSupport",
-        "PIPOHD", "PipelineOverhead", "CONVYR", "Conveyor", "RUNWAY", "Runway", "DRYDOC", "DryDock",
+        "PYLONS", "PylonBridgeSupport", "RUNWAY", "Runway", "DRYDOC", "DryDock",
+        "DAMCON", "Dam", "WATFAL", "Waterfall", "GATCON", "Gate",
+        "LockBasin", "CBLSUB", "CableSubmarine", "PIPSOL", "PipelineSubmarineOnLand",
+        "OpenSeaMapReefOrShoal", "OpenSeaMapCoastalRock", "OpenSeaMapIntertidalArea",
         "ACHARE", "AnchorageArea", "ACHBRT", "AnchorBerth", "SBDARE", "SeabedArea",
         "M_QUAL", "QualityOfBathymetricData", "M_ACCY", "QualityOfSurvey", "QualityOfNonBathymetricData",
         "M_SDAT", "SoundingDatum", "M_VDAT", "VerticalDatum", "M_COVR", "DataCoverage"
@@ -571,7 +578,10 @@ bool routeRelevant(const FeatureSearchResult& f) {
 }
 
 bool bathymetricDanger(const FeatureSearchResult& f) {
-    return hasType(f, {"UWTROC", "UnderwaterAwashRock", "WRECKS", "Wreck", "OBSTRN", "Obstruction"});
+    // A historic OSM wreck can be dry or on land; a maritime wreck tag carries
+    // different semantics. Both remain available as route observations.
+    return f.sourceType != "osm:wreck" &&
+        hasType(f, {"UWTROC", "UnderwaterAwashRock", "WRECKS", "Wreck", "OBSTRN", "Obstruction"});
 }
 
 bool restrictionIncludesProhibition(const FeatureAttribute* restrictions, bool inland) {
@@ -624,9 +634,7 @@ void classify(const NavigationQuery& query, NavigationMatch& match) {
         match.roles.push_back(prohibitedArea);
     }
     if (hasType(feature, {"ACHARE", "AnchorageArea", "ACHBRT", "AnchorBerth"})) match.roles.push_back(anchorage);
-    if (hasType(feature, {"BRIDGE", "Bridge", "BridgeArea", "CBLOHD", "CableOverhead", "PIPOHD", "PipelineOverhead"})) {
-        match.roles.push_back(overhead);
-    }
+    if (overheadCrossing(feature)) match.roles.push_back(overhead);
     if (hasType(feature, {"TSEZNE", "TSSBND", "TSSCRS", "TSSLPT", "TSSRON", "TSELNE",
         "TrafficSeparationZone", "TrafficSeparationLine", "TrafficSeparationSchemeBoundary",
         "TrafficSeparationSchemeCrossing", "TrafficSeparationSchemeLanePart", "TrafficSeparationSchemeRoundabout"})) {
@@ -713,6 +721,8 @@ void observations(const Geos& geos, const std::vector<QueryPart>& parts, const O
         case ChartedHazardDepth::unknown: break;
         }
         append(kind, depth, {}, source ? source->code : "VALSOU");
+    } else if (feature.type == "OpenSeaMapReefOrShoal") {
+        append(ChartedValueKind::unknownDepth, {}, {}, {});
     }
     for (const auto& codes : {
         std::pair{"VERCLR", "verticalClearanceFixed.verticalClearanceValue"},
@@ -723,8 +733,7 @@ void observations(const Geos& geos, const std::vector<QueryPart>& parts, const O
             append(ChartedValueKind::verticalClearance, chartNumber(source), {}, source->code);
         }
     }
-    if (values.empty() && hasType(feature, {"BRIDGE", "Bridge", "SpanFixed", "SpanOpening",
-        "CBLOHD", "CableOverhead", "PIPOHD", "PipelineOverhead"})) {
+    if (values.empty() && overheadCrossing(feature)) {
         append(ChartedValueKind::verticalClearance, {}, {}, {});
     }
 }

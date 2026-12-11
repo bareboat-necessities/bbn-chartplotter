@@ -4,7 +4,6 @@
 
 #include "enc/catalogue.hpp"
 #include "enc/feature_model.hpp"
-#include "downloader/downloads.hpp"
 #include "enc/catalogue_mark_spool.hpp"
 #include "enc/coverage_spool.hpp"
 #include "enc/enc_signals.hpp"
@@ -59,7 +58,7 @@ PortrayalAtlas openAtlas(const std::filesystem::path& directory, const std::file
     };
     const std::unique_ptr<const std::string, decltype(cleanup)> staging(&temporary, cleanup);
     const auto candidate = std::filesystem::path(*staging) / "bundle.zip";
-    downloadPortrayalBundle(portrayal_catalogue_url, candidate, stop);
+    download_official_portrayal_bundle(candidate, stop);
     checkStop(stop);
     auto atlas = load_portrayal_atlas(directory, candidate, true, palette);
     const auto destination = directory / "Signed101_PC_2.1.0.zip";
@@ -70,9 +69,25 @@ PortrayalAtlas openAtlas(const std::filesystem::path& directory, const std::file
 
 // Takes the atlas pixels. Portrayal reads only the symbol positions and colors.
 std::shared_ptr<const SymbolAtlas> symbolAtlas(PortrayalAtlas& atlas) {
+    auto colors = paletteTokenColors(atlas.colors);
+    const auto context = shorelineContextColors(atlas.colors.color("LANDA"), atlas.colors.color("LANDF"));
+    colors[shorelineRoadPaletteIndex] = context.road;
+    colors[shorelineBuildingPaletteIndex] = context.building;
+    colors[unknownDepthWaterPaletteIndex] = unknownDepthWaterColor(atlas.palette);
+    AtlasWaterPattern waterPattern;
+    if (const auto fill = read_chart1_fill(atlas, "PRTSUR01")) {
+        const auto& glyph = atlas.symbols.at(fill->glyph);
+        waterPattern = {
+            {glyph.u0, glyph.v0, glyph.u1, glyph.v1}, {glyph.width, glyph.height},
+            {static_cast<float>(fill->repeat_x * portrayal_pixels_per_mm),
+             static_cast<float>(fill->repeat_y * portrayal_pixels_per_mm)},
+            // Screen glyph rows run south. The catalogue lattice uses northing.
+            static_cast<float>(-fill->stagger_x * portrayal_pixels_per_mm),
+            unknownDepthWaterPatternColor(atlas.palette)};
+    }
     return std::make_shared<const SymbolAtlas>(SymbolAtlas{
         std::move(atlas.image.rgba), atlas.image.width, atlas.image.height, atlas.colors.color("NODTA"),
-        paletteTokenColors(atlas.colors), atlas.layout_digest});
+        std::move(colors), atlas.layout_digest, waterPattern});
 }
 
 class Tiles {
@@ -462,6 +477,7 @@ struct CatalogueCompiler::Impl {
         for (const auto* name : {"LANDA", "LANDF", "DEPIT", "DEPVS", "DEPMS", "DEPMD", "DEPDW"}) {
             if (const auto fill = engine.colors.color(name)) reliefFills.insert(fill);
         }
+        reliefFills.insert(paletteToken(unknownDepthWaterPaletteIndex));
     }
 
     void geometry(Tiles& tiles, std::span<const ChartVertex> vertices) const {
@@ -591,9 +607,11 @@ Chart CatalogueCompiler::compile(const std::filesystem::path& base, const Portra
         static_cast<double>(scene.compilation_scale), 1.0, 1'000'000'000.0));
     result.atlas = atlas();
     result.rejected = scene.rejected;
-    result.safetyPortrayal = layout.safety;
+    const auto community = ingested && ingested->metadata.standard == EncStandard::openSeaMap;
+    if (!community) result.safetyPortrayal = layout.safety;
     Tiles tiles(result, *layout.origin, stop);
-    Coverage().paint(std::move(layout), tiles, impl_->engine.colors.color("NODTA"), stop);
+    const auto tint = community ? rgba(0, 0, 0, 0) : impl_->engine.colors.color("NODTA");
+    Coverage().paint(std::move(layout), tiles, tint, stop);
     impl_->geometry(tiles, scene.triangles);
     scene.triangles = std::vector<ChartVertex>{};
     for (std::size_t i = 0; i + 1 < scene.lines.size(); i += 2) {
@@ -607,7 +625,8 @@ Chart CatalogueCompiler::compile(const std::filesystem::path& base, const Portra
     if (result.tiles.empty()) {
         throw std::runtime_error("The ENC cell has no drawable catalogue features");
     }
-    std::osyncstream(std::clog) << result.name << ": S-101 mapped " << stats.mapped_points << " points and "
+    std::osyncstream(std::clog) << result.name << (community ? ": OpenSeaMap portrayed " : ": S-101 mapped ")
+              << stats.mapped_points << " points and "
               << stats.sounding_labels << " soundings (" << stats.unsupported_points << " unsupported points, "
               << stats.rule_errors << " rule errors, " << stats.missing_symbols << " missing symbols)\n";
     return result;
@@ -695,14 +714,16 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
     const auto scene = read_enc_streamed(base, &layout, &patterns, settings, records, stagingDirectory, consumer, stop, areaGeometry);
     if (!tiles) throw std::runtime_error("The catalogue compiler did not establish an ENC projection");
     result.rejected = scene.rejected;
-    result.safetyPortrayal = layout.safety;
-    const auto tint = impl_->engine.colors.color("NODTA");
+    const auto community = records.metadata.standard == EncStandard::openSeaMap;
+    if (!community) result.safetyPortrayal = layout.safety;
+    const auto tint = community ? rgba(0, 0, 0, 0) : impl_->engine.colors.color("NODTA");
     coverage.replay(tiles->coverageBlockSize(), [&](auto context, const auto* shape) {
         Coverage::triangulate(context, shape, *tiles, tint);
     });
     marks.replaySymbols([&](const auto& symbol, auto relief) { tiles->symbol(symbol, relief); }, stop);
     tiles->publish(scene.bounds);
-    std::osyncstream(std::clog) << result.name << ": S-101 mapped " << stats.mapped_points << " points and "
+    std::osyncstream(std::clog) << result.name << (community ? ": OpenSeaMap portrayed " : ": S-101 mapped ")
+              << stats.mapped_points << " points and "
               << stats.sounding_labels << " soundings (" << stats.unsupported_points << " unsupported points, "
               << stats.rule_errors << " rule errors, " << stats.missing_symbols << " missing symbols)\n";
     return result;

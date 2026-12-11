@@ -1,0 +1,169 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="BBN test">
+  <node id="301" lat="50.000" lon="8.000"/>
+  <node id="302" lat="50.000" lon="8.020"/>
+  <node id="303" lat="50.020" lon="8.020"/>
+  <node id="304" lat="50.020" lon="8.000"/>
+  <node id="305" lat="50.002" lon="8.002"/>
+  <node id="306" lat="50.002" lon="8.006"/>
+  <node id="307" lat="50.006" lon="8.006"/>
+  <node id="308" lat="50.006" lon="8.002"/>
+  <node id="309" lat="50.010" lon="8.001"/>
+  <node id="310" lat="50.012" lon="8.019"/>
+  <node id="311" lat="50.014" lon="8.002"/>
+  <node id="312" lat="50.014" lon="8.018"/>
+  <node id="313" lat="50.001" lon="8.008"/>
+  <node id="314" lat="50.019" lon="8.010"/>
+  <node id="315" lat="50.001" lon="8.014"/>
+  <node id="316" lat="50.019" lon="8.016"/>
+  <node id="320" lat="50.004" lon="8.0001" version="2">
+    <tag k="waterway" v="fuel"/>
+    <tag k="name" v="Fixture Marine Fuel"/>
+    <tag k="addr:street" v="Excluded Fuel Address"/>
+  </node>
+  <node id="321" lat="50.006" lon="8.0001">
+    <tag k="seamark:type" v="small_craft_facility"/>
+    <tag k="seamark:small_craft_facility:category" v="boatyard"/>
+    <tag k="seamark:name" v="Fixture Ship Repair"/>
+  </node>
+  <node id="322" lat="50.008" lon="8.0001">
+    <tag k="seamark:type" v="small_craft_facility"/>
+    <tag k="seamark:small_craft_facility:category" v="chandler"/>
+    <tag k="seamark:name" v="Fixture Marine Supplies"/>
+    <tag k="shop" v="convenience"/>
+    <tag k="name" v="Excluded Chandler Shop Name"/>
+    <tag k="addr:housenumber" v="25"/>
+    <tag k="contact:phone" v="+00 000 0000"/>
+  </node>
+  <node id="323" lat="50.010" lon="8.0001">
+    <tag k="seamark:type" v="small_craft_facility"/>
+    <tag k="seamark:small_craft_facility:category" v="pump-out"/>
+    <tag k="seamark:name" v="Fixture Sanitation Dock"/>
+  </node>
+  <node id="324" lat="50.012" lon="8.0001">
+    <tag k="sport" v="scuba_diving"/>
+    <tag k="scuba_diving:divespot" v="yes"/>
+    <tag k="name" v="Fixture Diving Site"/>
+  </node>
+  <node id="325" lat="50.014" lon="7.99995">
+    <tag k="waterway" v="access_point"/>
+    <tag k="canoe" v="yes"/>
+    <tag k="name" v="Fixture Kayak Access"/>
+  </node>
+  <node id="326" lat="50.016" lon="8.005" version="3" timestamp="2026-06-30T11:22:33Z">
+    <tag k="seamark:type" v="buoy_special_purpose"/>
+    <tag k="seamark:name" v="Fixture Regatta Buoy"/>
+    <tag k="seamark:buoy_special_purpose:shape" v="pillar"/>
+    <tag k="seamark:buoy_special_purpose:colour" v="yellow"/>
+    <tag k="seamark:status" v="temporary"/>
+    <tag k="seamark:date_start" v="2026-07-01"/>
+    <tag k="seamark:date_end" v="2026-07-04"/>
+  </node>
+  <node id="327" lat="50.004" lon="7.9999">
+    <tag k="amenity" v="fuel"/>
+    <tag k="name" v="Excluded Ordinary Fuel Station"/>
+  </node>
+  <node id="328" lat="50.008" lon="7.9999">
+    <tag k="shop" v="convenience"/>
+    <tag k="name" v="Excluded Ordinary Dock Shop"/>
+  </node>
+  <node id="329" lat="50.013" lon="8.007">
+    <tag k="seamark:type" v="experimental_detector"/>
+    <tag k="seamark:name" v="Fixture Experimental Detector"/>
+    <tag k="seamark:experimental:novel_data" v="custom-node-value"/>
+    <tag k="seamark:experimental:empty" v=""/>
+    <tag k="addr:street" v="Excluded Detector Address"/>
+  </node>
+  <node id="330" lat="50.016" lon="8.011">
+    <tag k="seamark:type" v="buoy_lateral"/>
+    <tag k="seamark:name" v="Fixture Explicit IALA B"/>
+    <tag k="seamark:buoy_lateral:system" v="iala-b"/>
+    <tag k="seamark:buoy_lateral:category" v="port"/>
+    <tag k="seamark:buoy_lateral:colour" v="green"/>
+    <tag k="seamark:buoy_lateral:shape" v="can"/>
+  </node>
+  <node id="331" lat="50.016" lon="8.017">
+    <tag k="seamark:type" v="beacon_lateral"/>
+    <tag k="seamark:name" v="Fixture Explicit CEVNI"/>
+    <tag k="seamark:beacon_lateral:system" v="cevni"/>
+    <tag k="seamark:beacon_lateral:category" v="right_bank"/>
+    <tag k="seamark:beacon_lateral:colour" v="red"/>
+    <tag k="seamark:beacon_lateral:shape" v="stake"/>
+  </node>
+  <node id="332" lat="50.012" lon="8.014" version="4" timestamp="2026-07-01T12:34:56Z">
+    <tag k="seamark:type" v="beacon_cardinal"/>
+    <tag k="seamark:name" v="Fixture Numbered Light Parent"/>
+    <tag k="seamark:beacon_cardinal:category" v="north"/>
+    <tag k="seamark:beacon_cardinal:shape" v="tower"/>
+    <tag k="seamark:status" v="temporary"/>
+    <tag k="seamark:date_start" v="2026-07-02"/>
+    <tag k="seamark:topmark:shape" v="2 cones, points up"/>
+    <tag k="seamark:topmark:colour" v="black"/>
+    <tag k="seamark:light:01:colour" v="red"/>
+    <tag k="seamark:light:01:character" v="Fl"/>
+    <tag k="seamark:light:01:period" v="3"/>
+    <tag k="seamark:light:02:colour" v="yellow"/>
+    <tag k="seamark:light:2:colour" v="green"/>
+  </node>
+  <node id="333" lat="50.011" lon="8.012">
+    <tag k="seamark:type" v="topmark"/>
+    <tag k="seamark:name" v="Fixture Standalone Topmark"/>
+    <tag k="seamark:topmark:shape" v="cone, point up"/>
+    <tag k="seamark:topmark:colour" v="black"/>
+  </node>
+  <way id="401">
+    <nd ref="301"/><nd ref="302"/><nd ref="303"/><nd ref="304"/><nd ref="301"/>
+    <tag k="natural" v="water"/>
+    <tag k="water" v="lake"/>
+    <tag k="name" v="Fixture Nautical Lake"/>
+  </way>
+  <way id="402">
+    <nd ref="305"/><nd ref="306"/><nd ref="307"/><nd ref="308"/><nd ref="305"/>
+    <tag k="area" v="yes"/>
+    <tag k="seamark:type" v="restricted_area"/>
+    <tag k="seamark:name" v="Fixture Protected Water"/>
+    <tag k="seamark:restricted_area:category" v="nature_reserve"/>
+    <tag k="seamark:restricted_area:restriction" v="no_anchoring"/>
+  </way>
+  <way id="403">
+    <nd ref="309"/><nd ref="310"/>
+    <tag k="seamark:type" v="ferry_route"/>
+    <tag k="seamark:name" v="Fixture Ferry Route"/>
+    <tag k="seamark:ferry_route:category" v="free-moving"/>
+  </way>
+  <way id="404">
+    <nd ref="311"/><nd ref="312"/>
+    <tag k="seamark:type" v="separation_lane"/>
+    <tag k="seamark:name" v="Fixture Traffic Lane"/>
+    <tag k="seamark:separation_lane:orientation" v="90"/>
+  </way>
+  <way id="405">
+    <nd ref="313"/><nd ref="314"/>
+    <tag k="seamark:type" v="cable_submarine"/>
+    <tag k="seamark:name" v="Fixture Submarine Cable"/>
+    <tag k="seamark:cable_submarine:category" v="power"/>
+  </way>
+  <way id="406">
+    <nd ref="315"/><nd ref="316"/>
+    <tag k="seamark:type" v="pipeline_submarine"/>
+    <tag k="seamark:name" v="Fixture Submarine Pipeline"/>
+    <tag k="seamark:pipeline_submarine:category" v="supply"/>
+    <tag k="seamark:pipeline_submarine:product" v="water"/>
+  </way>
+  <way id="407">
+    <nd ref="313"/><nd ref="315"/>
+    <tag k="seamark:name" v="Fixture Untyped Seamark Way"/>
+    <tag k="seamark:experimental:domain_signal" v="custom-way-value"/>
+  </way>
+  <way id="408"><nd ref="305"/><nd ref="306"/><nd ref="307"/><nd ref="308"/><nd ref="305"/></way>
+  <way id="409">
+    <nd ref="313"/><nd ref="316"/>
+    <tag k="seamark:experimental:only_mark" v="custom-only-value"/>
+  </way>
+  <relation id="501">
+    <member type="way" ref="408" role="outer"/>
+    <tag k="type" v="multipolygon"/>
+    <tag k="seamark:name" v="Fixture Untyped Seamark Area"/>
+    <tag k="seamark:experimental:colour:12:future" v="custom-relation-value"/>
+  </relation>
+</osm>

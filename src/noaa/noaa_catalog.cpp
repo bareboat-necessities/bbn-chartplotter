@@ -588,7 +588,7 @@ double minimumGapArea(const NoaaViewport& viewport, Bounds bounds) {
 CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, const Catalog* catalogue,
                                std::span<const ChartInventoryCell> local, const fs::path& downloadDir,
                                bool offline, std::span<const std::string> unavailable, std::stop_token stop,
-                               bool rasterOnly = false) {
+                               bool rasterOnly = false, ChartSelectionPurpose purpose = ChartSelectionPurpose::display) {
     const Point center = bounds.center();
     const double longitudeScale = std::cos(center.y * radians);
     const auto advertised = catalogue ? catalogue->inventory.candidates(catalogCollection, bounds)
@@ -610,6 +610,7 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
         checkStop(stop);
         CoverageCandidate candidate;
         candidate.id = std::move(id);
+        candidate.community = isOpenSeaMapChart(candidate.id);
         candidate.band = band;
         candidate.distance = std::numeric_limits<double>::infinity();
         for (const auto box : coverage) {
@@ -660,7 +661,8 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
             fs::is_regular_file(cell.source), prepared ? prepared->cell.coverage : cell.coverage,
             prepared ? prepared->polygons : noPolygons);
     }
-    return selectCoverage({bounds, viewport.maxUsageBand, minimumGapArea(viewport, bounds)}, ordered, stop);
+    return selectCoverage({.view = bounds, .displayBand = viewport.maxUsageBand,
+                           .minimumGapArea = minimumGapArea(viewport, bounds), .purpose = purpose}, ordered, stop);
 }
 
 std::vector<Record> coverageRecords(std::span<const ChartInventoryCell> cells, std::stop_token stop) {
@@ -847,14 +849,14 @@ NoaaViewSelection chartCellsForViewportAndNearby(const NoaaViewport& viewport,
                                                  std::span<const ChartInventoryCell> local, const fs::path& cacheDir,
                                                  bool includeNoaa, bool refresh, bool offline, std::stop_token stop,
                                                  unsigned prefetchNm, NoaaMotion motion,
-                                                 std::span<const std::string> unavailable) {
+                                                 std::span<const std::string> unavailable, ChartSelectionPurpose purpose) {
     const auto bounds = areaBounds(viewport.area);
     const auto downloads = cacheDir / "noaa";
     const auto catalog = includeNoaa ? openCatalog(downloads, refresh, offline, stop) : nullptr;
     const auto localRecords = coverageRecords(local, stop);
     const std::array sources{catalog ? std::span<const Record>{catalog->records} : std::span<const Record>{},
                              std::span<const Record>{localRecords}};
-    auto visible = visibleCells(viewport, bounds, catalog.get(), local, downloads, offline, unavailable, stop);
+    auto visible = visibleCells(viewport, bounds, catalog.get(), local, downloads, offline, unavailable, stop, false, purpose);
     if (std::ranges::any_of(local, [](const auto& cell) { return isRasterProvider(cell.provider); })) {
         auto raster = visibleCells(viewport, bounds, nullptr, local, downloads, offline, unavailable, stop, true);
         if (visible.charts.empty()) visible.targetBand = raster.targetBand;
