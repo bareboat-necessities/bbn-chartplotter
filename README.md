@@ -603,7 +603,19 @@ Reference imagery from the [WSV Inland ENC WMS](https://via.bund.de/wsv/ienc/wms
 
 ## Compare OpenSeaMap portrayal
 
-The comparison workflow renders the same pinned OpenStreetMap vector inputs in BBN and an independent OSM/OpenSeaMap reference. Both panels use the same north-up EPSG:3857 bounds at 1200 × 800 pixels. The archive includes the original panels, the side-by-side views, and a manifest with input hashes and camera parameters. [OpenSeaMap comparison gallery](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/openseamap/README.md) · [Source and camera manifest](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/openseamap/manifest.json) · [Comparison workflow](.github/workflows/native-portrayal-comparison.yml) · [Validation and measurements](docs/openseamap-validation.md)
+Each pair shows BBN's native Vulkan render on the left and an independent JOSM/OpenSeaMap render on the right. Both use the same pinned OpenStreetMap inputs and north-up EPSG:3857 bounds at 1200 × 800 pixels. The gallery includes the original panels and records the input hashes and camera parameters. [Full comparison gallery](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/openseamap/README.md) · [Source and camera manifest](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/openseamap/manifest.json) · [Comparison workflow](.github/workflows/native-portrayal-comparison.yml) · [Validation and measurements](docs/openseamap-validation.md)
+
+### Suomenlinna harbour, Helsinki
+
+[![Helsinki harbour and approach marks in BBN and OpenSeaMap](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/openseamap/helsinki-comparison.png)](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/openseamap/helsinki-comparison.png)
+
+### Amsterdam's North Sea entrance at IJmuiden
+
+[![IJmuiden breakwaters, entrance lights and Seaport Marina in BBN and OpenSeaMap](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/openseamap/amsterdam-comparison.png)](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/openseamap/amsterdam-comparison.png)
+
+### Malchow drawbridge and the Müritz–Elde waterway
+
+[![Malchow drawbridge, inland waterway and retained geographic names in BBN and OpenSeaMap](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/openseamap/malchow-comparison.png)](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/openseamap/malchow-comparison.png)
 
 ## Compare Brazil and Peru raster charts
 
