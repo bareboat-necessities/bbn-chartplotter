@@ -1238,6 +1238,23 @@ public:
             return;
         }
         const auto primitive = static_cast<int>(number(feature, "PRIM").value_or(0));
+        const bool community = standard == EncStandard::openSeaMap;
+        if (community && primitive > 1 && (acronym == "LIGHTS" || acronym == "TOPMAR" ||
+                                           acronym.starts_with("BCN") || acronym.starts_with("BOY"))) {
+            // OSM can attach a point aid to a structure footprint. Use an anchor
+            // on that geometry for portrayal and leave the stored object intact.
+            const auto ctx = geos_.context;
+            const GeosGeometry shape(geometry->exportToGEOS(ctx), GeosDeleter{ctx});
+            const GeosGeometry anchor(shape ? GEOSPointOnSurface_r(ctx, shape.get()) : nullptr, GeosDeleter{ctx});
+            double longitude{}, latitude{};
+            if (!anchor || !GEOSGeomGetX_r(ctx, anchor.get(), &longitude) ||
+                !GEOSGeomGetY_r(ctx, anchor.get(), &latitude)) return;
+            const auto position = projection_(longitude, latitude);
+            if (!finite(position)) return;
+            geometry_bounds_.include(position);
+            emitPoint(feature_point(position, acronym, feature, true));
+            return;
+        }
         if (acronym == "OSMROAD" || acronym == "OSMBUILD") {
             const bool road = acronym == "OSMROAD";
             if (primitive != (road ? 2 : 3)) return;
@@ -1294,7 +1311,6 @@ public:
         // safety contour remains available as the view scale changes.
         style.max_scale = safety_line || number(feature, "GRUP") == 1 ? 0 : feature_scale_limit(feature);
         const bool inlandWaterwayLine = acronym == "WTWAXS" || acronym == "WTWPRF";
-        const bool community = standard == EncStandard::openSeaMap;
         auto communityFallback = community ? community_geometry_fallback(acronym, primitive, feature) : std::nullopt;
         if (community && object.type == "WindTurbine" && primitive > 1) {
             communityFallback.emplace(PositionedSymbol{.glyph = "WIMCON01"});
@@ -1850,7 +1866,8 @@ private:
         symbol(position, acronym, feature, std::move(shape));
     }
 
-    EncPoint feature_point(XY position, std::string_view acronym, const OGRFeature& feature) const {
+    EncPoint feature_point(XY position, std::string_view acronym, const OGRFeature& feature,
+                           bool pointPrimitive = false) const {
         EncPoint point{static_cast<float>(position.x), static_cast<float>(position.y),
                        std::string(acronym), {}};
         point.safety_contour = safety_contour_;
@@ -1862,6 +1879,10 @@ private:
         }
         for (int i = 0; i < feature.GetFieldCount(); ++i) {
             std::string_view name = feature.GetFieldDefnRef(i)->GetNameRef();
+            if (pointPrimitive && name == "PRIM") {
+                point.attributes.emplace_back(name, "1");
+                continue;
+            }
             const bool explicitly_empty = feature.IsFieldNull(i) ||
                 (feature.IsFieldSetAndNotNull(i) && empty_number(feature, i));
             if (!feature.IsFieldSetAndNotNull(i) || explicitly_empty) {
@@ -1921,7 +1942,8 @@ private:
 
     void symbol(XY position, std::string_view acronym, const OGRFeature& feature, GeosGeometry shape) {
         geometry_bounds_.include(position);
-        if (acronym == "OSMNAME") {
+        if (acronym == "OSMNAME" || (current_standard_ == EncStandard::openSeaMap &&
+            (acronym == "CANALS" || acronym == "RIVERS" || acronym == "LAKARE" || acronym == "OSMWATER"))) {
             const auto name = encoded_feature_name(text_field(feature, "OBJNAM"), text_field(feature, "NOBJNM"));
             if (!name.empty()) {
                 const auto instruction = catalogue_text_instruction({.label = name, .offset_y = 0});
