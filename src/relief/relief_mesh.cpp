@@ -1623,6 +1623,13 @@ double ReliefMesh::physicalOnTriangle(std::array<std::uint32_t, 3> face, std::ar
     return offshoreGrid.elevationAt(local, bounds) + adjustment;
 }
 
+bool offshoreRasterInputs(std::span<const ReliefRaster> rasters, const VerticalDatum& datum) {
+    return !rasters.empty() && datum.known() && std::ranges::all_of(rasters, [&](const ReliefRaster& source) {
+        return source.kind == ReliefRasterKind::regional && !source.landOnly &&
+               source.footprint.empty() && source.datum == datum;
+    });
+}
+
 ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<const ReliefRaster> rasters,
                              int gridIntervals, std::stop_token stop, std::span<const ReliefControl> controls,
                              std::span<const ReliefContourSegment> shorelines,
@@ -1679,13 +1686,12 @@ ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<co
         return result;
     };
 
-    // A single native regional raster supplies all three fields identically
-    // (drawn, classified and physical). Require continuous deep water even in
-    // the halo. Never simplify chart constraints, a fill across nodata, or a
-    // change of datum, material or source.
+    // Native regional rasters in the same frame supply all three fields
+    // identically (drawn, classified and physical). The error check sees the
+    // fused grid, including any change across overlapping rasters. Require
+    // continuous deep water across the entire tile and its halo.
     if (allowOffshoreDecimation && controls.empty() && shorelines.empty() && surfaceMasks.empty() &&
-        datumMasks.empty() && rasters.size() == 1 && rasters[0].kind == ReliefRasterKind::regional &&
-        !rasters[0].landOnly && rasters[0].footprint.empty() && frame.datum.known() && rasters[0].datum == frame.datum &&
+        datumMasks.empty() && offshoreRasterInputs(rasters, frame.datum) &&
         std::ranges::all_of(grid.elevation, [](float z) { return std::isfinite(z) && z < -200.0F; })) {
         if (triangulateOffshore(mesh, grid, addVertex, stop)) {
             // Keep conservative culling bounds even for extrema between kept knots.
