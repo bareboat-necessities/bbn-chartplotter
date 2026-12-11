@@ -221,10 +221,24 @@ struct Buffer {
 
 enum class BufferPurpose { geometry, overlay, relief, upload, readback, uniform };
 
-class GpuBudgetExceeded : public std::runtime_error {
+class GpuBudgetExceeded : public std::exception {
 public:
-    GpuBudgetExceeded() : std::runtime_error("Vulkan managed memory budget exhausted") {}
+    explicit GpuBudgetExceeded(const char* operation = "Vulkan managed memory budget exhausted") noexcept
+        : operation_(operation) {}
+    const char* what() const noexcept override { return operation_; }
+
+private:
+    const char* operation_;
 };
+
+bool gpuMemoryExhausted(VkResult result) {
+    return result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_OUT_OF_HOST_MEMORY;
+}
+
+void checkGpuAllocation(VkResult result, const char* operation) {
+    if (gpuMemoryExhausted(result)) throw GpuBudgetExceeded(operation);
+    check(result, operation);
+}
 
 ResourceReservation reserveGpu(const RendererOptions& options, ResourceKind kind, VkDeviceSize bytes,
                                Priority priority = currentJobPriority()) {
@@ -1648,7 +1662,7 @@ void Renderer::Impl::rebuildAttachments() {
 bool Renderer::Impl::createAttachment(AttachmentImage& attachment, VkFormat format, VkImageUsageFlags usage,
                                       VkImageAspectFlags aspect) {
     const auto available = [](VkResult result, const char* operation) {
-        if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_OUT_OF_HOST_MEMORY) {
+        if (gpuMemoryExhausted(result)) {
             return false;
         }
         check(result, operation);
@@ -1802,7 +1816,7 @@ void Renderer::Impl::createBuffer(Buffer& target, VkDeviceSize capacity, BufferP
         info.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
         break;
     }
-    check(vkCreateBuffer(device_, &info, nullptr, &buffer.buffer), "Vulkan chart buffer creation");
+    checkGpuAllocation(vkCreateBuffer(device_, &info, nullptr, &buffer.buffer), "Vulkan chart buffer creation");
     VkMemoryRequirements requirements{};
     vkGetBufferMemoryRequirements(device_, buffer.buffer, &requirements);
     constexpr auto host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
@@ -1843,12 +1857,12 @@ void Renderer::Impl::createBuffer(Buffer& target, VkDeviceSize capacity, BufferP
     case BufferPurpose::uniform: break;
     }
     buffer.reservation = reserveGpu(options_, kind, requirements.size, priority);
-    check(vkAllocateMemory(device_, &allocate, nullptr, &buffer.memory), "Vulkan chart buffer memory allocation");
-    check(vkBindBufferMemory(device_, buffer.buffer, buffer.memory, 0), "Vulkan chart buffer memory binding");
+    checkGpuAllocation(vkAllocateMemory(device_, &allocate, nullptr, &buffer.memory), "Vulkan chart buffer memory allocation");
+    checkGpuAllocation(vkBindBufferMemory(device_, buffer.buffer, buffer.memory, 0), "Vulkan chart buffer memory binding");
     const auto flags = memoryProperties_.memoryTypes[*type].propertyFlags;
     if ((flags & host) == host) {
         void* mapped{};
-        check(vkMapMemory(device_, buffer.memory, 0, capacity, 0, &mapped), "Vulkan chart memory mapping");
+        checkGpuAllocation(vkMapMemory(device_, buffer.memory, 0, capacity, 0, &mapped), "Vulkan chart memory mapping");
         buffer.mapped = static_cast<std::byte*>(mapped);
     }
     buffer.capacity = capacity;
@@ -1883,7 +1897,7 @@ std::unique_ptr<Texture> Renderer::Impl::createWritableTexture(VkExtent2D extent
     image.arrayLayers = 1;
     image.samples = VK_SAMPLE_COUNT_1_BIT;
     image.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    check(vkCreateImage(device_, &image, nullptr, &texture->image), "Vulkan chart texture creation");
+    checkGpuAllocation(vkCreateImage(device_, &image, nullptr, &texture->image), "Vulkan chart texture creation");
 
     VkMemoryRequirements requirements{};
     vkGetImageMemoryRequirements(device_, texture->image, &requirements);
@@ -1895,15 +1909,15 @@ std::unique_ptr<Texture> Renderer::Impl::createWritableTexture(VkExtent2D extent
     allocate.allocationSize = requirements.size;
     allocate.memoryTypeIndex = *type;
     texture->reservation = reserveGpu(options_, ResourceKind::gpuTexture, requirements.size, priority);
-    check(vkAllocateMemory(device_, &allocate, nullptr, &texture->memory), "Vulkan chart texture memory allocation");
-    check(vkBindImageMemory(device_, texture->image, texture->memory, 0), "Vulkan chart texture memory binding");
+    checkGpuAllocation(vkAllocateMemory(device_, &allocate, nullptr, &texture->memory), "Vulkan chart texture memory allocation");
+    checkGpuAllocation(vkBindImageMemory(device_, texture->image, texture->memory, 0), "Vulkan chart texture memory binding");
 
     auto view = vkInfo<VkImageViewCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO);
     view.image = texture->image;
     view.viewType = VK_IMAGE_VIEW_TYPE_2D;
     view.format = textureFormat;
     view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    check(vkCreateImageView(device_, &view, nullptr, &texture->view), "Vulkan chart texture view creation");
+    checkGpuAllocation(vkCreateImageView(device_, &view, nullptr, &texture->view), "Vulkan chart texture view creation");
 
     const std::array poolSizes{VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1},
                                VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1}};
@@ -1911,13 +1925,13 @@ std::unique_ptr<Texture> Renderer::Impl::createWritableTexture(VkExtent2D extent
     pool.maxSets = 1;
     pool.poolSizeCount = symbols ? 2U : 1U;
     pool.pPoolSizes = poolSizes.data();
-    check(vkCreateDescriptorPool(device_, &pool, nullptr, &texture->descriptors),
-          "Vulkan chart texture descriptor pool creation");
+    checkGpuAllocation(vkCreateDescriptorPool(device_, &pool, nullptr, &texture->descriptors),
+                       "Vulkan chart texture descriptor pool creation");
     auto set = vkInfo<VkDescriptorSetAllocateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
     set.descriptorPool = texture->descriptors;
     set.descriptorSetCount = 1;
     set.pSetLayouts = symbols ? &symbolDescriptors_ : &textureDescriptors_;
-    check(vkAllocateDescriptorSets(device_, &set, &texture->descriptor), "Vulkan chart texture descriptor allocation");
+    checkGpuAllocation(vkAllocateDescriptorSets(device_, &set, &texture->descriptor), "Vulkan chart texture descriptor allocation");
     const VkDescriptorImageInfo descriptor{textureSampler_, texture->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     std::array<VkWriteDescriptorSet, 2> writes{};
     writes[0] = vkInfo<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
@@ -1960,8 +1974,8 @@ void Renderer::Impl::setRaster(const Raster& raster) {
     try {
         texture = createTexture({raster.width, raster.height}, raster.rgba);
         texture->pickAlpha = makePickAlpha(texture->extent, raster.rgba, options_, ResourceKind::overlayRaster);
-    } catch (const GpuBudgetExceeded&) {
-        std::clog << "Chart raster exceeds available managed Vulkan memory\n";
+    } catch (const GpuBudgetExceeded& error) {
+        std::clog << "Chart raster upload deferred. " << error.what() << '\n';
         return;
     }
     texture->bounds = raster.bounds;
