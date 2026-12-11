@@ -75,6 +75,7 @@ struct CoverageRequest {
     double minimumGapArea{};
     std::size_t maxCharts{maxViewportCharts};
     std::optional<CoveragePolygon> viewportPolygon{};
+    ChartSelectionPurpose purpose{ChartSelectionPurpose::display};
 };
 
 struct CoverageSelection {

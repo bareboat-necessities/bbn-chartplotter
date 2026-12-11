@@ -50,7 +50,8 @@ NoaaViewSelection chartCellsForViewportAndNearby(const NoaaViewport& viewport,
                                                  bool includeNoaa, bool refresh, bool offline,
                                                  std::stop_token stop = {}, unsigned prefetchNm = 200,
                                                  NoaaMotion motion = {},
-                                                 std::span<const std::string> unavailable = {});
+                                                 std::span<const std::string> unavailable = {},
+                                                 ChartSelectionPurpose purpose = ChartSelectionPurpose::display);
 
 // Select every advertised scale band whose coverage meets the radius. Offline
 // selection still includes missing archives so the caller can report them.

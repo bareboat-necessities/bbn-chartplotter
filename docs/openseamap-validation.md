@@ -2,30 +2,33 @@
 
 ## Coastal and inland preparation
 
-Measured `nautical-3` on Debian Trixie amd64 with the portrayal catalogue
+Measured `nautical-4` on Debian Trixie amd64 with the portrayal catalogue
 already cached and eight preparation workers available. The binary SHA-256
-was `525525589ee8cf327699000d1b613af5b2cee6cdf55243f6f5555529eeefaef6`.
+was `1c5884b7af8642ea2cef4373c2c7ae7b6143be6d5a844ba204ec8380c584002e`.
 The coastal cases use the pinned OSM XML files and their separate land and
 water polygons. The Malchow case uses a 324,856-byte PBF converted from the
-pinned comparison XML. Linux child-process peak RSS covers the entire
-preparation process. The decoder samples temporary ingestion storage
-separately from the size of the finished meshes.
+pinned comparison XML, with SHA-256
+`9a73ed9ca150061899f5e60153b09b6bb9227887879659ecb0011f6fcdaf8094`.
+Linux child-process peak RSS covers the entire preparation process. The
+decoder samples temporary ingestion storage separately from the size of the
+finished meshes. [Pinned inputs](../tools/fixtures/openseamap/sources.json)
 
 | Case | OSM input | Cold / warm local import (s) | Cold / warm prepare (s) | Cold / warm peak preparation RSS | Approximate peak ingestion scratch | Prepared meshes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Helsinki, Suomenlinna harbour | 8,210,482 B | 0.130 / 0.079 | 2.820 / 0.173 | 137,060 / 78,164 KiB | 984,731 B | 637,515 B |
-| Amsterdam North Sea entrance, IJmuiden | 2,813,945 B | 0.494 / 0.102 | 0.363 / 0.138 | 111,500 / 77,876 KiB | 420,216 B | 224,835 B |
-| Malchow inland waterway | 324,856 B | 0.108 / 0.095 | 0.476 / 0.126 | 114,332 / 78,192 KiB | 1,059,684 B | 95,458 B |
+| Helsinki, Suomenlinna harbour | 8,210,482 B | 0.137 / 0.110 | 2.819 / 0.161 | 126,712 / 68,308 KiB | 1,600,459 B | 910,459 B |
+| Amsterdam North Sea entrance, IJmuiden | 2,813,945 B | 0.111 / 0.126 | 0.688 / 0.154 | 101,164 / 68,080 KiB | 527,258 B | 339,002 B |
+| Malchow inland waterway | 324,856 B | 0.110 / 0.095 | 0.921 / 0.326 | 103,604 / 67,996 KiB | 1,079,719 B | 108,484 B |
 
 | Case | Retained / discarded source candidates | Retained / discarded tag fields | Indexed records |
 | --- | ---: | ---: | ---: |
-| Helsinki | 866 / 4,619 | 1,652 / 16,254 | 993 |
-| IJmuiden | 841 / 949 | 1,018 / 7,772 | 867 |
-| Malchow | 883 / 5,069 | 333 / 17,378 | 883 |
+| Helsinki | 1,084 / 4,401 | 1,978 / 15,928 | 1,211 |
+| IJmuiden | 904 / 886 | 1,089 / 7,701 | 930 |
+| Malchow | 896 / 5,056 | 354 / 17,357 | 896 |
 
 These counts cover each full extract. The indexed totals include derived
 components and separately supplied marine geometry. Each warm run reused
-the indexed generation and prepared meshes.
+the indexed generation and prepared meshes. The feature database and
+meshes kept their hashes and modification times.
 
 The OpenSeaMap adapter passes filtered WGS84 objects through the existing
 SQLite staging, immutable generation activation, and paged Vulkan mesh
@@ -62,6 +65,15 @@ The raw Geofabrik PBFs reported a replication timestamp of
 | [bremen-261210.osm.pbf](https://download.geofabrik.de/europe/germany/bremen/bremen-261210.osm.pbf) | `83c8404b2e335ffcd33aaf65be2683c0ca2f09a2d4cff6e3ce193cee2be0bdbe` |
 | FOSSGIS `water-polygons-split-4326.zip` | `e8bce9636c2f813a95ed8bec53bd09aedcd883bbcf137413276fe7f92dcf3800` |
 | FOSSGIS `land-polygons-split-4326.zip` | `0a871afa8344762dd042bf67170e818fcf7e4be882e71048d1c9c2332d96f885` |
+
+The `nautical-4` binary `1c5884b7af8642ea` also prepared the same full
+Bremen PBF in a fresh cache. Cold preparation took 32.502 seconds with
+236,840 KiB peak RSS, 113,219,148 bytes of sampled scratch, and
+5,297,691 bytes of meshes. It retained 23,630 source candidates and 14,153
+tag fields, discarded 428,812 candidates and 2,072,968 tag fields, and
+indexed 23,769 records with geometry. Warm preparation took 0.288 seconds
+with 78,160 KiB peak RSS and reused the index and meshes. A project build was
+also running during this measurement.
 
 The radius tests selected one regional PBF each for Monaco and Bremen. At
 31.57° west, 38° north with a 10 NM radius, the Azores source covered 8.690%
@@ -101,6 +113,38 @@ Text search returned a single result when the same object appeared in two
 active extracts. A deleted object can remain in an independently retained
 overlapping extract until that source is refreshed. The raw snapshots do not
 provide a cross-extract deletion log.
+
+## Ordinary OSM aliases
+
+The `nautical-4` offline regression verified geometry and source tags for
+30 ordinary OSM features, 13 exclusions, and 18 tagged seamarks in the
+active spatial, text, and serialized feature indexes. The fixtures cover
+coastal formations, intertidal areas, harbours, offshore wind, a moving
+bridge, overhead crossings, underwater cables and pipelines, ferry and
+vessel services, and access restrictions. The supplemental water case
+kept the section of the marine power line over mapped water and discarded
+dry or shoreline-only crossings. The power line was absent when prepared
+without the water input. The tests kept ordinary vehicle `maxheight` as a
+source field and normalized the separate maritime clearance. The historical
+wreck returned unknown depth alongside the original attributed `depth=8.2`.
+Route-query tests check unknown reef depth and overhead clearance where only
+ordinary `maxheight` is supplied. Checks repeated after warm preparation,
+refresh, and a failed replacement.
+A separate 19-record check of the pinned IHO portrayal catalogue covered
+ordinary OSM water, intertidal areas, neutral hazard symbols, straits, and
+lock points, lines, basins and gates.
+[Fixture](../tests/openseamap_ordinary_tags.osm) · [Database assertions](../tests/check_openseamap_ordinary_tags.py) · [Route-query assertions](../tests/navigation_query_tests.cpp)
+
+```sh
+bash tests/openseamap_generations.sh /path/to/chartplotter /path/to/prepared/portrayal
+```
+
+The real-data comparison audits inspect ordinary tags and geometry in the
+same camera as the original reference. They include Suomenlinna’s ferry
+landing, port, bare coastal rock, and cliff, IJmuiden’s intertidal flats and
+Kennemerstrand beach, Warnemünde’s lifeguard facility and lighthouse,
+Malchow’s boat-rental facility, and Mirow’s church and ferry landing.
+[Comparison fixture manifest](../tools/fixtures/openseamap/sources.json)
 
 ## Inland ENC seeds and limits
 
@@ -180,7 +224,8 @@ The local full application build configured with
 cases, the 16-object deterministic fixture, warm offline reuse, overlap,
 malformed replacement rejection, and Vulkan captures with the official
 fallback catalogue. LeakSanitizer was disabled locally because it could not
-attach in the environment.
+attach in the environment. The local Vulkan comparisons ran on amd64 using
+llvmpipe. Raspberry Pi and arm64 execution were outside this local run.
 
 The comparison fixtures cover Suomenlinna harbour in Helsinki, the Port of
 Amsterdam’s North Sea entrance at IJmuiden, Warnemünde harbour, the Malchow
@@ -190,11 +235,13 @@ BBN and the independent JOSM/OpenSeaMap reference use the same fixture bytes
 and camera. The Malchow source road is `Lange Straße` and the retained bridge
 is `Drehbrücke Malchow`.
 
-The five local matched captures passed extent, image, and Vulkan validation
-checks. The in-view indexes held 327 geometries in Helsinki, 739 at IJmuiden,
-225 in Warnemünde, 555 in Malchow, and 92 in Mirow. The IJmuiden audit kept the
-two harbour water bodies, `Oude Buitenhaven` and `Nieuwe Buitenhaven`, and
-verified original navigation aid tags and geometry. `Kennemerboulevard` and
+The five local `nautical-4` captures on binary `1c5884b7af8642ea` passed
+extent, image, and Vulkan validation checks. All 15 PNG hashes matched the
+manifest. The largest difference between the paired projected bounds was
+7.45 × 10⁻⁹ m. The in-view indexes held 363 geometries in Helsinki, 793 at
+IJmuiden, 229 in Warnemünde, 562 in Malchow, and 98 in Mirow. The IJmuiden
+audit kept the two harbour water bodies, `Oude Buitenhaven` and
+`Nieuwe Buitenhaven`, and verified original aid tags and geometry. `Kennemerboulevard` and
 `Kwelderpad` stayed absent from indexed names and serialized attributes. A
 shoreline section of Kennemerboulevard retained its road geometry as a
 geometry-only record.

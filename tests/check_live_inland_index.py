@@ -109,7 +109,7 @@ def main():
     parser.add_argument("point", help="WGS84 LON,LAT near the object")
     parser.add_argument("attribute", help="Expected source attribute on the object")
     args = parser.parse_args()
-    args.output.mkdir()
+    args.output.mkdir(exist_ok=True)
     longitude, latitude = args.point.split(",")
     require(args.database.is_file(), f"No feature data at {args.database}")
     search = run_query(args, args.output, "search", args.search, args.type)

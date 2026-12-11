@@ -13,6 +13,7 @@ import re
 import shutil
 import sqlite3
 import tarfile
+from tempfile import TemporaryDirectory
 import time
 import zipfile
 
@@ -217,37 +218,39 @@ def reference_background(extent, surfaces):
     return result
 
 
-def audit_database(database, case, lonlat, expected_policy=None):
+def audit_database(database, case, cell, lonlat, expected_policy):
     # Use a fresh read-only connection after the separate offline viewer process exits.
     with sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True) as db:
         db.execute("ATTACH DATABASE ? AS inventory", (f"{database.with_name('chart-inventory.sqlite').as_uri()}?mode=ro",))
-        counts = dict(db.execute("SELECT type, count(*) FROM feature GROUP BY type ORDER BY type"))
-        spatial = db.execute("""
-            SELECT count(*) FROM feature f JOIN feature_extent e ON e.id = f.id
-            WHERE f.source_id GLOB 'openseamap:*' AND length(f.geometry) > 0
-              AND e.east >= ? AND e.north >= ? AND e.west <= ? AND e.south <= ?
-        """, lonlat).fetchone()[0]
         generations = db.execute("""
-            SELECT d.cell, d.fingerprint, d.standard, json_extract(d.source_attributes, '$.filterPolicy') FROM dataset d
+            SELECT d.id, d.cell, d.fingerprint, d.standard, json_extract(d.source_attributes, '$.filterPolicy')
+            FROM dataset d
             JOIN inventory.revision r ON r.source = d.source AND r.member = d.member AND r.fingerprint = d.fingerprint
             JOIN inventory.head h ON h.collection = 'installed' AND h.active = r.id
-            WHERE d.standard = 'OpenSeaMap/OSM' ORDER BY d.cell
-        """).fetchall()
-        if not spatial or not generations:
+            WHERE d.standard = 'OpenSeaMap/OSM' AND d.cell = ?
+        """, (cell,)).fetchall()
+        if len(generations) != 1:
+            raise RuntimeError(f"Expected one active generation for {cell} in {database}")
+        dataset, _, _, _, policy = generations[0]
+        counts = dict(db.execute("""
+            SELECT type, count(*) FROM feature WHERE dataset_id = ? GROUP BY type ORDER BY type
+        """, (dataset,)))
+        spatial = db.execute("""
+            SELECT count(*) FROM feature f JOIN feature_extent e ON e.id = f.id
+            WHERE f.dataset_id = ? AND f.source_id GLOB 'openseamap:*' AND length(f.geometry) > 0
+              AND e.east >= ? AND e.north >= ? AND e.west <= ? AND e.south <= ?
+        """, (dataset, *lonlat)).fetchone()[0]
+        if not spatial:
             raise RuntimeError(f"No indexed OpenSeaMap geometry for {case['id']} in {database}")
-        policies = {row[3] for row in generations}
-        if len(policies) != 1 or None in policies:
-            raise RuntimeError(f"Inconsistent OpenSeaMap filter policy metadata for {case['id']}")
-        policy = policies.pop()
-        if expected_policy and policy != expected_policy:
+        if policy != expected_policy:
             raise RuntimeError(f"Expected filter policy {expected_policy} for {case['id']}, found {policy}")
         objects = {}
         for source_id, feature_type in case["required_objects"].items():
             rows = db.execute("""
                 SELECT f.type, length(f.geometry) FROM feature f JOIN feature_extent e ON e.id = f.id
-                WHERE f.source_id = ? AND f.type = ? AND length(f.geometry) > 0
+                WHERE f.dataset_id = ? AND f.source_id = ? AND f.type = ? AND length(f.geometry) > 0
                   AND e.east >= ? AND e.north >= ? AND e.west <= ? AND e.south <= ?
-            """, (source_id, feature_type, *lonlat)).fetchall()
+            """, (dataset, source_id, feature_type, *lonlat)).fetchall()
             if len(rows) != 1:
                 raise RuntimeError(f"Expected one {feature_type} record with source ID {source_id} in the view")
             objects[source_id] = {"type": feature_type, "geometry_bytes": rows[0][1]}
@@ -255,8 +258,8 @@ def audit_database(database, case, lonlat, expected_policy=None):
         for source_id, expected in source_tags.items():
             row = db.execute("""
                 SELECT f.source_attributes, r.payload FROM feature f JOIN dataset_record r ON r.feature_id = f.id
-                WHERE f.source_id = ?
-            """, (source_id,)).fetchone()
+                WHERE f.dataset_id = ? AND f.source_id = ?
+            """, (dataset, source_id)).fetchone()
             if row is None:
                 raise RuntimeError(f"Missing source record for {source_id}")
             attributes, payload = row
@@ -269,10 +272,10 @@ def audit_database(database, case, lonlat, expected_policy=None):
             rows = db.execute("""
                 SELECT f.source_id, f.type FROM feature f JOIN feature_extent e ON e.id = f.id
                 JOIN feature_text t ON t.rowid = f.id
-                WHERE f.name = ? AND feature_text MATCH ? AND length(f.geometry) > 0
+                WHERE f.dataset_id = ? AND f.name = ? AND feature_text MATCH ? AND length(f.geometry) > 0
                   AND e.east >= ? AND e.north >= ? AND e.west <= ? AND e.south <= ?
                 ORDER BY f.source_id
-            """, (name, f'"{name}"', *lonlat)).fetchall()
+            """, (dataset, name, f'"{name}"', *lonlat)).fetchall()
             if not rows:
                 raise RuntimeError(f"Expected indexed geographical name or nautical structure {name!r}")
             accepted[name] = rows
@@ -283,32 +286,36 @@ def audit_database(database, case, lonlat, expected_policy=None):
                 raise RuntimeError(f"Expected water-body name {name!r} on an indexed {feature_type} feature")
             water_names[name] = records
         for excluded in case["excluded_names"]:
-            if db.execute("SELECT count(*) FROM feature_text WHERE feature_text MATCH ?", (f'"{excluded}"',)
-                          ).fetchone()[0]:
+            if db.execute("""
+                SELECT count(*) FROM feature f JOIN feature_text t ON t.rowid = f.id
+                WHERE f.dataset_id = ? AND feature_text MATCH ?
+            """, (dataset, f'"{excluded}"')).fetchone()[0]:
                 raise RuntimeError(f"Excluded source name {excluded!r} reached the full-text index")
         for term in [*case["excluded_names"], "addr:street", "addr:housenumber", "highway", "building:levels"]:
             # Seamark category values can mention 'highway'; reject the key only in JSON attributes.
             key_or_name = f'"{term}"' if term == "highway" else term
-            if db.execute("""SELECT count(*) FROM feature WHERE instr(name, ?) OR instr(attributes, ?)
-                           OR instr(source_attributes, ?)""", (key_or_name,) * 3).fetchone()[0]:
+            if db.execute("""
+                SELECT count(*) FROM feature WHERE dataset_id = ? AND
+                    (instr(name, ?) OR instr(attributes, ?) OR instr(source_attributes, ?))
+            """, (dataset, key_or_name, key_or_name, key_or_name)).fetchone()[0]:
                 raise RuntimeError(f"Excluded text {term!r} reached normalized feature storage")
             serialized = term.encode()
             if term == "highway":
                 # Feature-model strings use an eight-byte little-endian length prefix.
                 serialized = len(serialized).to_bytes(8, "little") + serialized
-            if db.execute("SELECT count(*) FROM dataset_record WHERE instr(payload, ?)",
-                          (sqlite3.Binary(serialized),)).fetchone()[0]:
+            if db.execute("SELECT count(*) FROM dataset_record WHERE dataset_id = ? AND instr(payload, ?)",
+                          (dataset, sqlite3.Binary(serialized))).fetchone()[0]:
                 raise RuntimeError(f"Excluded text {term!r} reached a serialized source record")
-        context = audit_shoreline_context(db, case, lonlat)
+        context = audit_shoreline_context(db, dataset, case, lonlat)
     return {"features_by_type": counts, "in_view_indexed_geometries": spatial,
-            "feature_store_generations": [row[:3] for row in generations], "ingestion_filter_version": policy,
+            "feature_store_generations": [row[1:4] for row in generations], "ingestion_filter_version": policy,
             "accepted_names": accepted, "water_body_names": water_names,
             "excluded_names": case["excluded_names"], "required_objects": objects,
             "retained_source_tags": source_tags,
             "shoreline_context": context}
 
 
-def audit_shoreline_context(db, case, lonlat):
+def audit_shoreline_context(db, dataset, case, lonlat):
     expected = case.get("shoreline_context", {})
     retained = {}
     allowed_geometry = {"OpenSeaMapShorelineRoad": (2, 5), "OpenSeaMapShorelineBuilding": (3, 6)}
@@ -316,9 +323,9 @@ def audit_shoreline_context(db, case, lonlat):
         rows = db.execute("""
             SELECT f.geometry, f.name, f.attributes, f.source_attributes, t.name, t.attributes
             FROM feature f JOIN feature_extent e ON e.id = f.id JOIN feature_text t ON t.rowid = f.id
-            WHERE f.source_id = ? AND f.type = ? AND length(f.geometry) > 5
+            WHERE f.dataset_id = ? AND f.source_id = ? AND f.type = ? AND length(f.geometry) > 5
               AND e.east >= ? AND e.north >= ? AND e.west <= ? AND e.south <= ?
-        """, (source_id, feature_type, *lonlat)).fetchall()
+        """, (dataset, source_id, feature_type, *lonlat)).fetchall()
         if len(rows) != 1:
             raise RuntimeError(f"Expected one {feature_type} geometry for {source_id} within the matched view")
         geometry, name, attributes, source_attributes, indexed_name, indexed_attributes = rows[0]
@@ -333,7 +340,8 @@ def audit_shoreline_context(db, case, lonlat):
         retained[source_id] = {"type": feature_type, "wkb_type": geometry_type, "geometry_bytes": len(geometry)}
     outside = expected.get("outside", [])
     for source_id in outside:
-        if any(db.execute(f"SELECT 1 FROM {table} WHERE source_id = ? LIMIT 1", (source_id,)).fetchone()
+        if any(db.execute(f"SELECT 1 FROM {table} WHERE dataset_id = ? AND source_id = ? LIMIT 1",
+                          (dataset, source_id)).fetchone()
                for table in ("feature", "dataset_record")):
             raise RuntimeError(f"Distant shore context object {source_id} reached the feature database")
     return {"retained_geometry_only": retained, "discarded_distant_objects": outside}
@@ -359,13 +367,29 @@ def compare_case(case, viewer, output, cache, catalogue, java, styles, expected_
     native_path = target / f"{name}-native.png"
     reference_path = target / f"{name}-reference.png"
     comparison_path = target / f"{name}-comparison.png"
-    area_cache = cache / name
+    area_cache = cache / "cases" / name
+    input_cache = area_cache / "comparison-input"
+    input_cache.mkdir(parents=True, exist_ok=True)
+    sources = [(xml, case["sha256"])]
+    sources.extend((path, case["complementary_surfaces"][kind]["sha256"]) for kind, path in surfaces.items())
+    # The import uses the canonical source path in its provenance fingerprint.
+    # Keep it stable when writing results into a new artifact directory.
+    with TemporaryDirectory(dir=input_cache) as staging:
+        for archived, expected in sources:
+            saved = input_cache / archived.name
+            if saved.is_file() and sha256(saved) == expected:
+                continue
+            pending = Path(staging) / archived.name
+            shutil.copyfile(archived, pending)
+            pending.replace(saved)
+    dataset_name = f"comparison-{name}"
     database = area_cache / "features.sqlite"
     base = [viewer, "--cache-dir", area_cache]
     viewer_command = [*base, "--catalogue", catalogue]
-    acquisition = [*base, "--offline", "--import-openseamap", xml]
+    acquisition = [*base, "--offline", "--import-openseamap", input_cache / xml.name,
+                   "--openseamap-id", dataset_name]
     for kind, surface in surfaces.items():
-        acquisition.extend([f"--openseamap-{kind}", surface])
+        acquisition.extend([f"--openseamap-{kind}", input_cache / surface.name])
     prepare = [*viewer_command, "--offline", "--prepare-jobs", "8", "--prepare-cached"]
     timings = {}
     for stage, command in (("cache_local_extract", acquisition), ("cold_preparation", prepare)):
@@ -403,7 +427,7 @@ def compare_case(case, viewer, output, cache, catalogue, java, styles, expected_
     effective = snapshot_bounds(native_log, requested)
     if "Decoding OpenSeaMap" in native_log or prepared_meshes(area_cache) != meshes:
         raise RuntimeError(f"Offline viewing rebuilt the cached OpenSeaMap generation for {name}")
-    audit = audit_database(database, case, lonlat, expected_policy)
+    audit = audit_database(database, case, f"local-{dataset_name}", lonlat, expected_policy)
     (log_dir / f"{name}-feature-audit.json").write_text(json.dumps(audit, indent=2, ensure_ascii=False) + "\n",
                                                       encoding="utf-8")
 
@@ -428,6 +452,8 @@ def compare_case(case, viewer, output, cache, catalogue, java, styles, expected_
             ))
     return {
         **case, "archived_input": str(xml.relative_to(output)), "crs": "EPSG:3857", "image_size": SIZE,
+        "cached_ingestion_sources": {str(archived.relative_to(output)): str(input_cache / archived.name)
+                                     for archived, _ in sources},
         "camera_rotation_and_tilt_degrees": [0, 0], "requested_view_epsg_4326": lonlat,
         "requested_bbox_epsg_3857": requested, "native_bbox_epsg_3857": effective,
         "reference_bbox_epsg_3857": reference_extent,
@@ -505,7 +531,7 @@ def main():
         run([viewer, "--cache-dir", cache, "--prepare-catalogue"], log_dir / "prepare-catalogue.log")
         archives = list((cache / "portrayal").glob("Signed101_PC_*.zip"))
         if len(archives) != 1:
-            raise RuntimeError("Expected a single signed portrayal ZIP after --prepare-catalogue")
+            raise RuntimeError("Expected a single verified IHO portrayal ZIP after --prepare-catalogue")
         catalogue = archives[0]
     fixture_metadata = json.loads((FIXTURES / "sources.json").read_text(encoding="utf-8"))
     shutil.copyfile(FIXTURES / "sources.json", output / "sources" / "sources.json")

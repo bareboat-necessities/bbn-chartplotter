@@ -382,6 +382,21 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
             communityCharts.push_back(candidate);
         }
     }
+    const auto recordUnavailable = [&](const CoverageCandidate& candidate) {
+        if (!candidate.usable && fillsGap(candidate)) {
+            result.unavailable.push_back(candidate.id);
+            claim(candidate);
+        }
+    };
+    // Community coverage is valid for display but cannot replace an official
+    // cell needed to apply a safety portrayal in that part of the viewport.
+    const bool safety = request.purpose == ChartSelectionPurpose::safety;
+    if (safety) {
+        for (const auto* candidate : ordered) {
+            checkStop(stop);
+            if (!candidate->community) recordUnavailable(*candidate);
+        }
+    }
     for (const auto* candidate : communityCharts) {
         checkStop(stop);
         claim(*candidate);
@@ -389,10 +404,7 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
     // What is left uncovered and could have been covered.
     for (const auto* candidate : ordered) {
         checkStop(stop);
-        if (!candidate->usable && fillsGap(*candidate)) {
-            result.unavailable.push_back(candidate->id);
-            claim(*candidate);
-        }
+        if (!safety || candidate->community) recordUnavailable(*candidate);
     }
     if (result.charts.size() > request.maxCharts) {
         // Keep official coverage first, then the lowest detail bands.

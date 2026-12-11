@@ -43,6 +43,8 @@ struct ChartViewSelection {
     bool truncated{};
 };
 
+enum class ChartSelectionPurpose { display, safety };
+
 // Recent movement of the view, used to rank nearby cells for prefetch.
 struct ChartMotion {
     double east{}; // Direction of travel over the ground, in any unit. Zero when still.

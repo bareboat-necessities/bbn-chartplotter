@@ -9,6 +9,7 @@
 // catalog selection -> desired charts -> activation plan -> the tiles the
 // renderer draws (forEachVisibleTile), with residency and arrival order varied.
 
+#include "charts/chart_inventory.hpp"
 #include "charts/chart_plan.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/safety_preparation.hpp"
@@ -1028,6 +1029,94 @@ void testSafetyActivation(const fs::path& root) {
            "A safety profile activated with unavailable coverage");
 }
 
+void testCommunitySafetyActivation(const fs::path& root) {
+    const chart::SafetyConfiguration effective{1, {}};
+    chart::SafetyConfiguration requested{2, {}};
+    requested.portrayal.safety_depth = 7;
+    requested.portrayal.safety_contour = 8;
+    const auto generation = std::make_shared<chart::DatasetGeneration>(root,
+        chart::DatasetVersionRef{"source", {}, std::string(64, 'b')}, root / "features.sqlite");
+
+    auto official = makeChart("DE5WEST", {7, 50, 8, 51});
+    official.inventoryId = "elwis:DE5WEST";
+    official.generation = generation;
+    official.portrayalRevision = requested.revision;
+    official.safetyPortrayal = chart::CellSafetyPortrayal{7, 8, 10};
+    auto community = makeChart("OS5EAST", {8, 50, 9, 51});
+    community.inventoryId = "openseamap:east";
+    community.generation = generation;
+    community.portrayalRevision = requested.revision;
+    community.meshPage = chart::ChartMeshPage{community.bounds};
+
+    fs::create_directories(root);
+    std::ofstream(root / "west.zip");
+    std::ofstream(root / "east.osm");
+    const auto candidate = [&](chart::ChartProvider provider, const char* file, const char* name, chart::Bounds extent) {
+        chart::ChartInventoryCell cell{};
+        cell.provider = provider;
+        cell.source = root / file;
+        cell.cell = name;
+        cell.usageBand = 5;
+        cell.coverage = {extent};
+        return cell;
+    };
+    const std::array cells{
+        candidate(chart::ChartProvider::elwis, "west.zip", "DE5WEST", {7, 50, 8, 51}),
+        candidate(chart::ChartProvider::openseamap, "east.osm", "east", {8, 50, 9, 51}),
+        candidate(chart::ChartProvider::elwis, "missing.zip", "DE5EAST", {8, 50, 9, 51}),
+    };
+    const auto viewBounds = metres({7, 50, 9, 51});
+    const chart::NoaaViewport view{{7, 50, 9, 51}, 5, {}, {}, chart::ChartPageRequest{viewBounds, viewBounds}};
+    const auto select = [&](std::span<const chart::ChartInventoryCell> inventory, chart::ChartSelectionPurpose purpose) {
+        return chart::chartCellsForViewportAndNearby(view, inventory, root, false, false, true, {}, 0, {}, {}, purpose);
+    };
+    const auto display = select(cells, chart::ChartSelectionPurpose::display);
+    const auto unavailable = select(cells, chart::ChartSelectionPurpose::safety);
+    expect(sorted(display.visible) == sorted({official.id(), community.id()}) && display.unavailable.empty(),
+           "A community chart failed to fill a missing official cell for ordinary display");
+    expect(unavailable.visible == display.visible && unavailable.unavailable == Strings{"elwis:DE5EAST"},
+           "A community chart concealed the missing official coverage from safety preparation");
+    chart::SafetyPreparation blocked(requested, effective, 1U << 20);
+    blocked.require(chart::desiredCharts(1, view, unavailable));
+    blocked.accept(official);
+    blocked.accept(community);
+    blocked.finish([](const auto&) { return true; });
+    expect(blocked.release().empty() && blocked.status().effective.revision == effective.revision &&
+           blocked.status().unavailable.contains("elwis:DE5EAST"),
+           "The mixed safety profile activated with an unavailable official cell");
+
+    const auto selection = select(std::span(cells).first(2), chart::ChartSelectionPurpose::safety);
+    const auto desired = chart::desiredCharts(2, view, selection);
+    chart::SafetyPreparation complete(requested, effective, 1U << 20);
+    complete.require(desired);
+    complete.accept(official);
+    complete.accept(community);
+    complete.finish([](const auto&) { return true; });
+    expect(complete.status().state == chart::SafetyPreparationState::active && complete.release().size() == 2,
+           "A valid community gap filler without safety contours prevented safety activation");
+
+    auto officialWithoutSafety = official;
+    officialWithoutSafety.safetyPortrayal.reset();
+    auto partialCommunity = community;
+    partialCommunity.meshPage = chart::ChartMeshPage{metres({8, 50, 8.5, 51})};
+    chart::SafetyPreparation invalid(requested, effective, 1U << 20);
+    invalid.require(desired);
+    invalid.accept(std::move(officialWithoutSafety));
+    invalid.accept(std::move(partialCommunity));
+    invalid.finish([](const auto&) { return true; });
+    expect(invalid.release().empty() && invalid.status().unavailable.contains(official.id()) &&
+           invalid.status().unavailable.contains(community.id()),
+           "A missing official portrayal or incomplete community mesh bypassed safety validation");
+
+    chart::SafetyPreparation stale(requested, effective, 1U << 20);
+    stale.require(desired);
+    stale.accept(official);
+    stale.accept(community);
+    stale.finish([&](const auto& chart) { return chart.id() != community.id(); });
+    expect(stale.release().empty() && stale.status().unavailable.contains(community.id()),
+           "A superseded community generation entered the new safety profile");
+}
+
 } // namespace
 
 int main() {
@@ -1056,6 +1145,7 @@ int main() {
         testReliefIndependence(root / "h");
         testExplicitInputs(root / "i");
         testSafetyActivation(root / "safety");
+        testCommunitySafetyActivation(root / "community-safety");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         result = 1;

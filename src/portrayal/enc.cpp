@@ -189,7 +189,7 @@ Color depth_color(const OGRFeature& feature, double safety_contour) {
 }
 
 enum class Pass : std::size_t {
-    water, land, shorelineContext, structures, boundaries, hazards, count
+    water, land, shorelineContext, communityWater, communityShore, structures, boundaries, hazards, count
 };
 
 struct PositionedSymbol {
@@ -214,7 +214,12 @@ std::optional<PositionedSymbol> community_geometry_fallback(std::string_view acr
     };
     constexpr Rule rules[]{
         {"OSMDIVE", 0}, {"OSMKAYAK", 0}, {"CRANES", point | surface}, {"DRYDOC", surface},
+        {"OSMREEF", 0}, {"OSMROCK", 0}, {"OSMCLIFF", curve | surface}, {"OSMSED", curve | surface},
+        {"OSMWRECK", 0},
         {"FLODOC", curve | surface}, {"FERYRT", curve | surface, "FRYARE51"}, {"CBLSUB", curve},
+        {"CBLOHD", curve}, {"CONVYR", curve | surface}, {"DAMCON", curve | surface}, {"WATFAL", point | curve},
+        {"OFSPLF", point | surface}, {"RSCSTA", point | surface, "RSCSTA02"}, {"SILTNK", point | surface},
+        {"LOKBSN", surface},
         {"CBLARE", surface, "CBLARE51"}, {"PIPSOL", curve}, {"PIPARE", point | surface, "INFARE51"},
         {"RESARE", surface, "INFARE51"}, {"TSSLPT", surface, "CTNARE51"}, {"TSSBND", curve},
         {"TSSCRS", surface, "TSSCRS51"}, {"TSSRON", surface, "TSSRON51"},
@@ -295,13 +300,14 @@ bool geographic_name_class(std::string_view acronym) {
     static constexpr std::string_view classes[]{
         "LNDARE", "LNDRGN", "BUAARE", "SEAARE", "RIVERS", "LAKARE", "CANALS",
         "DOCARE", "HRBARE", "HRBBSN", "FAIRWY", "WTWAXS", "ACHARE", "ACHBRT", "RESARE", "BRIDGE", "LNDMRK", "BUISGL",
-        "OSMWATER", "OSMNAME",
+        "OSMWATER", "OSMNAME", "OSMREEF", "OSMROCK", "OSMCLIFF", "OSMTIDE", "OSMSED", "OSMWRECK",
     };
     return std::ranges::find(classes, acronym) != std::end(classes);
 }
 
 bool named_community_facility(std::string_view acronym) {
-    constexpr std::array classes{"SMCFAC", "HRBFAC", "DRYDOC", "FLODOC", "CRANES", "OSMDIVE", "OSMKAYAK"};
+    constexpr std::array classes{"SMCFAC", "HRBFAC", "DRYDOC", "FLODOC", "CRANES", "RSCSTA", "OFSPLF", "SILTNK",
+                                 "DAMCON", "GATCON", "WATFAL", "OSMDIVE", "OSMKAYAK", "OSMMOOR"};
     return std::ranges::find(classes, acronym) != classes.end();
 }
 
@@ -499,6 +505,13 @@ Style style_for(std::string_view acronym, const OGRFeature& feature, const Chart
 
     static const std::unordered_map<std::string_view, Style> styles{
         {"UNSARE", {no_data, 0, Pass::water}},
+        {"OSMTIDE", {intertidal, contour, Pass::communityShore}},
+        {"OSMSED", {land_fill, land_feature, Pass::communityShore}},
+        {"OSMREEF", {0, contour, Pass::boundaries}},
+        {"OSMROCK", {0, coastline, Pass::boundaries}},
+        {"OSMCLIFF", {0, land_feature, Pass::boundaries}},
+        {"OSMWRECK", {0, contour, Pass::boundaries}},
+        {"OSMMOOR", {0, contour, Pass::boundaries}},
         {"LNDARE", {land_fill, 0, Pass::land}},
         {"COALNE", {0, coastline, Pass::land}},
         {"SLCONS", {land_fill, coastline, Pass::structures}},
@@ -1282,16 +1295,20 @@ public:
         style.max_scale = safety_line || number(feature, "GRUP") == 1 ? 0 : feature_scale_limit(feature);
         const bool inlandWaterwayLine = acronym == "WTWAXS" || acronym == "WTWPRF";
         const bool community = standard == EncStandard::openSeaMap;
-        const auto communityFallback = community ? community_geometry_fallback(acronym, primitive, feature) :
-                                                   std::nullopt;
+        auto communityFallback = community ? community_geometry_fallback(acronym, primitive, feature) : std::nullopt;
+        if (community && object.type == "WindTurbine" && primitive > 1) {
+            communityFallback.emplace(PositionedSymbol{.glyph = "WIMCON01"});
+        }
         const bool communityFacilityLine = community && (acronym == "SMCFAC" || acronym == "HRBFAC") && primitive == 2;
         const bool communityWaterwayLine = community && primitive == 2 &&
-            (object.sourceType == "osm:waterway" || object.sourceType == "osm:lock");
+            (acronym == "RIVERS" || acronym == "CANALS" || acronym == "LOKBSN");
+        const bool communityNamedWaterCurve = community && primitive == 2 && acronym == "SEAARE";
         const bool navigationLine = acronym == "NAVLNE" || acronym == "RECTRC";
         const bool communityChannelOutline = community && (acronym == "FAIRWY" || (navigationLine && primitive == 3));
         const bool manualCommunityStyle = community &&
-            (acronym == "OSMWATER" || acronym == "OSMNAME" || acronym == "OSMMARK" ||
-             communityFacilityLine || communityWaterwayLine || communityChannelOutline || communityFallback);
+            (acronym.starts_with("OSM") ||
+             communityFacilityLine || communityWaterwayLine || communityNamedWaterCurve ||
+             communityChannelOutline || communityFallback);
         if (patterns_ && (inlandWaterwayLine || acronym == "HRBBSN")) {
             // Inland ENC 2.4 line and area lookups leave depth fills to their own objects.
             style.catalogue_strokes.push_back(simple_stroke(inlandWaterwayLine ? "dot,0.32,CHGRD" : "dash,0.32,CHGRF"));
@@ -1333,18 +1350,20 @@ public:
                     return false;
                 };
                 style.fill = patterns_ ? paletteToken(unknownDepthWaterPaletteIndex) : unknownDepthWaterColor(ChartPalette::day);
-                style.pass = Pass::structures;
+                style.pass = Pass::communityWater;
                 style.pattern_fill = {};
                 style.catalogue_fills.clear();
-                style.edge = acronym == "RIVERS" || acronym == "CANALS" || (acronym == "OSMWATER" && tidalChannel())
-                    ? waterline : 0;
+                style.edge = acronym == "RIVERS" || acronym == "CANALS" || acronym == "LOKBSN" ||
+                    (acronym == "OSMWATER" && tidalChannel()) ? waterline : 0;
                 style.complex_line = {};
                 style.catalogue_strokes.clear();
             }
             // Keep mapped banks and centreline-only waterways as thin chart lines.
             if (communityWaterwayLine || communityChannelOutline) style.edge = waterline;
+            if (acronym == "OSMTIDE" && patterns_) style.fill = patterns_->palette.color("DEPIT");
             constexpr std::array marineLines{"FERYRT", "CBLSUB", "CBLARE", "PIPSOL", "PIPARE", "RESARE",
-                "TSSBND", "TSSLPT", "TSSCRS", "TSSRON", "TSEZNE", "TWRTPT", "RCTLPT", "DRYDOC", "FLODOC"};
+                "TSSBND", "TSSLPT", "TSSCRS", "TSSRON", "TSEZNE", "TWRTPT", "RCTLPT", "DRYDOC", "FLODOC",
+                "CBLOHD", "CONVYR", "DAMCON", "WATFAL", "OFSPLF"};
             const bool marineLine = std::ranges::find(marineLines, acronym) != marineLines.end();
             const bool shoreStructure = acronym == "SLCONS";
             if (acronym == "BRIDGE" || navigationLine || marineLine || shoreStructure) {
@@ -1910,11 +1929,12 @@ private:
             }
             return;
         }
+        if (acronym == "OSMMOOR" ||
+            (acronym == "OSMMARK" && current_feature_ && current_feature_->sourceType == "seamark:mooring")) {
+            community_mooring(position, feature);
+            return;
+        }
         if (acronym == "OSMMARK") {
-            if (current_feature_ && current_feature_->sourceType == "seamark:mooring") {
-                community_mooring(position, feature);
-                return;
-            }
             add_chart_instruction(position, feature, "SY(NEWOBJ01)");
             return;
         }

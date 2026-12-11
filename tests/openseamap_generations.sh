@@ -6,6 +6,8 @@ catalogue=$(realpath "${2:?pass a prepared portrayal directory}")
 query=$(dirname "$plotter")/chart-query
 test_dir=$(dirname -- "${BASH_SOURCE[0]}")
 families_fixture="$test_dir/openseamap_nautical_families.osm"
+ordinary_fixture="$test_dir/openseamap_ordinary_tags.osm"
+marine_fixture="$test_dir/openseamap_marine_crossing.osm"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 export http_proxy=http://127.0.0.1:1 https_proxy=http://127.0.0.1:1
@@ -53,13 +55,21 @@ cat > "$work/region.osm" <<'XML'
 </osm>
 XML
 
-import() { "$plotter" "${args[@]}" --import-openseamap "$1" --openseamap-id "$2"; }
+import() {
+    local source=$1 id=$2
+    shift 2
+    "$plotter" "${args[@]}" --import-openseamap "$source" --openseamap-id "$id" "$@"
+}
 prepare() { "$plotter" "${args[@]}" --prepare-cached --prepare-jobs 2 "$@"; }
 search() { "$query" "$db" search "$1"; }
 check_families() { python3 "$test_dir/check_openseamap_families.py" "$db" "$families_fixture"; }
+check_ordinary() { python3 "$test_dir/check_openseamap_ordinary_tags.py" "$db"; }
 
 import "$work/region.osm" primary
 import "$families_fixture" families
+import "$ordinary_fixture" ordinary
+import "$marine_fixture" marine-crossing --openseamap-water "$test_dir/openseamap_marine_crossing_water.geojson"
+import "$marine_fixture" marine-control
 prepare
 search 'Harbour Settlement' | grep -q 'openseamap:node:110'
 search 'Fixture Lake' | grep -q 'openseamap:way:121'
@@ -74,12 +84,22 @@ search 'Fixture Traffic Lane' | grep -q 'TrafficSeparationSchemeLanePart.*opense
 search 'Fixture Regatta Buoy' | grep -q 'SpecialPurposeGeneralBuoy.*openseamap:node:326'
 search 'Fixture Untyped Seamark Area' | grep -q 'OpenSeaMapSeamark.*openseamap:relation:501'
 check_families
+check_ordinary
+status=0
+"$query" "$db" nearest 9.011 51.003 0.05 --type Wreck --limit 5 > "$work/wreck.log" || status=$?
+[[ $status -eq 0 || $status -eq 3 ]]
+grep -F 'Fixture Historical Wreck' "$work/wreck.log"
+grep -Fx $'source-attribute\tdepth\t"8.2"' "$work/wreck.log"
+grep -Fx $'depth-information\tunknown' "$work/wreck.log"
 for text in 'Excluded Street' 'Excluded Road' 'Excluded Shop' 'Hidden Shore Street' 'Hidden Shore Building'; do
     [[ -z $(search "$text") ]]
 done
 before=$(sha256sum "$db")
 prepare --safety-depth 9 --safety-contour 10 --depth-shades 4 |& tee "$work/warm.log"
 grep -Fq 'reused indexed generation and mesh' "$work/warm.log"
+[[ $(sha256sum "$db") == "$before" ]]
+"$plotter" "${args[@]}" --chart-provider openseamap --area=8.998,51.002,9.022,51.016 --prepare-only |& tee "$work/managed.log"
+grep -Eq 'Ready with [1-9][0-9]* OpenSeaMap dataset\(s\)' "$work/managed.log"
 [[ $(sha256sum "$db") == "$before" ]]
 
 sed -e 's/version="1"/version="2"/' -e 's/Original Beacon/Refreshed Beacon/' -e '/id="112"/d' \
@@ -107,6 +127,7 @@ if prepare; then
 fi
 [[ $(search 'Refreshed Beacon' | wc -l) -eq 1 ]]
 check_families
+check_ordinary
 python3 - "$db" <<'PY'
 import json
 import sqlite3

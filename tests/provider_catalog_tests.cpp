@@ -8,6 +8,7 @@
 #include "downloader/openseamap_catalog.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
+#include "charts/openseamap_ingestion.hpp"
 #include "charts/charts.hpp"
 #include "enc/feature_model_gdal.hpp"
 #include "relief/relief_loader.hpp"
@@ -318,6 +319,35 @@ void testOpenSeaMap(const fs::path& cache) {
         [&](LoadProgress update) { updates.push_back(std::move(update)); });
     expect(!fs::exists(sources.cacheDirectory) && updates.size() == 2,
            "An unsupported offline radius needs no catalogue or local provider files");
+
+    const auto& azoresCell = catalogue->at("openseamap:geofabrik-azores");
+    const auto alias = providerPackagePath(cache, azoresCell);
+    const auto packages = alias.parent_path();
+    const auto immutable = packages / ".downloads";
+    const auto source = immutable / azoresCell.packageId / "version" / alias.filename();
+    fs::create_directories(source.parent_path());
+    write(source, "mock regional PBF");
+    writeOpenSeaMapPackageMetadata(source, azoresCell);
+    fs::create_symlink(source.lexically_relative(packages), alias);
+
+    const auto marineAlias = openseamapMarineWaterPath(cache);
+    write(marineAlias, "mock legacy marine archive");
+    write(marineAlias.string() + ".source-url", openSeaMapMarineWaterUrl);
+    auto inputs = openSeaMapInputs(alias);
+    expect(inputs.front() == source && std::ranges::find(inputs, marineAlias) != inputs.end(),
+           "A versioned PBF can reuse the legacy shared marine source");
+
+    const auto marine = immutable / openSeaMapMarineWaterPackage / "version" / marineAlias.filename();
+    fs::create_directories(marine.parent_path());
+    write(marine, "mock immutable marine archive");
+    write(marine.string() + ".source-url", openSeaMapMarineWaterUrl);
+    fs::remove(marineAlias);
+    fs::create_symlink(marine.lexically_relative(packages), marineAlias);
+    inputs = openSeaMapInputs(alias);
+    expect(std::ranges::find(inputs, fs::path(source.string() + ".coverage.wkb")) != inputs.end() &&
+               std::ranges::find(inputs, marine) != inputs.end() &&
+               std::ranges::find(inputs, marineAlias) == inputs.end(),
+           "Preparation resolves regional and marine aliases to their matching sidecars");
 }
 
 void testDownloadRadiusCachedPackages(const fs::path& cache) {

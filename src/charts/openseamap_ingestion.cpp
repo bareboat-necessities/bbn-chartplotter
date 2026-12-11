@@ -7,6 +7,7 @@
 #include "charts/openseamap_land_surface.hpp"
 #include "downloader/openseamap_catalog.hpp"
 #include "enc/openseamap.hpp"
+#include "scheduler/resource_manager.hpp"
 
 #include <ogr_api.h>
 #include <ogr_geometry.h>
@@ -89,15 +90,31 @@ std::string sourceMetadata(const fs::path& path) {
     return {std::istreambuf_iterator<char>(input), {}};
 }
 
-fs::path automaticMarineSurface(const fs::path& raw, const OGRGeometry* scope = nullptr) {
+void checkSurfaceWorkspace(const fs::path& workspace, std::uintmax_t limit, std::uintmax_t incoming) {
+    if (incoming > limit || (incoming && fs::space(workspace).available < incoming)) {
+        throw ResourcePressure("OpenSeaMap surfaces exceed the available temporary storage");
+    }
+    auto remaining = limit - incoming;
+    for (const auto& file : fs::directory_iterator(workspace)) {
+        if (!file.is_regular_file()) continue;
+        const auto size = file.file_size();
+        if (size > remaining) throw ResourcePressure("OpenSeaMap surfaces exceed the temporary disk budget");
+        remaining -= size;
+    }
+}
+
+fs::path automaticMarineSurface(const fs::path& raw, const OGRGeometry* scope = nullptr,
+                               const fs::path& packages = {}) {
     if (!raw.filename().string().starts_with("geofabrik-") ||
         !fs::is_regular_file(sidecar(raw, ".coverage.wkb")) ||
         fs::is_regular_file(sidecar(raw, ".water.geojson")) ||
         !sourceMetadata(sidecar(raw, ".source-url")).starts_with("https://download.geofabrik.de/")) {
         return {};
     }
-    const auto ocean = raw.parent_path() / marineWaterName;
-    if (!fs::is_regular_file(ocean) || sourceMetadata(sidecar(ocean, ".source-url")) != openSeaMapMarineWaterUrl) {
+    const auto alias = (packages.empty() ? raw.parent_path() : packages) / marineWaterName;
+    std::error_code error;
+    const auto ocean = fs::canonical(alias, error);
+    if (error || !fs::is_regular_file(ocean) || sourceMetadata(sidecar(ocean, ".source-url")) != openSeaMapMarineWaterUrl) {
         return {};
     }
     return openseamapFootprintMayContainMarineWater(scope ? *scope : *sourceFootprint(raw)) ? ocean : fs::path{};
@@ -112,7 +129,7 @@ std::vector<fs::path> openSeaMapInputs(const fs::path& raw) {
         auto path = sidecar(source, suffix);
         if (fs::is_regular_file(path)) files.push_back(std::move(path));
     }
-    if (auto ocean = automaticMarineSurface(source); !ocean.empty()) {
+    if (auto ocean = automaticMarineSurface(source, nullptr, raw.parent_path()); !ocean.empty()) {
         files.push_back(sidecar(ocean, ".source-url"));
         if (auto version = sidecar(ocean, ".source-version"); fs::is_regular_file(version)) {
             files.push_back(std::move(version));
@@ -158,17 +175,31 @@ ChartRecordSource readOpenSeaMapRecords(const fs::path& raw, std::string_view ce
         }
     }
     std::osyncstream(std::clog) << "Decoding OpenSeaMap " << cell << '\n';
-    return spoolNormalizedChartDataset(std::move(metadata), workspace, [&](const ChartRecordConsumer& append) {
+    auto dataset = spoolNormalizedChartDataset(std::move(metadata), workspace, [&](const ChartRecordConsumer& append) {
         const auto accept = [&](const ChartFeature& feature) { filterRecord(*scope, prepared.get(), feature, append); };
-        decodeOpenSeaMap(raw, workspace, workingBytes, stop, accept, temporaryDiskBytes);
+        const auto appendSurface = [&](const ChartFeature& feature) {
+            // Allow for the encoded source metadata and buffered bytes the spool has yet to write.
+            constexpr std::uintmax_t spoolOverhead = 96 * 1024;
+            checkSurfaceWorkspace(workspace, temporaryDiskBytes, feature.geometry.size() + spoolOverhead);
+            append(feature);
+        };
         const auto water = sidecar(raw, ".water.geojson");
         const auto land = sidecar(raw, ".land.geojson");
-        if (fs::is_regular_file(water)) decodeOpenSeaMapSurface(water, *scope, true, workingBytes, stop, append);
-        else if (!ocean.empty()) {
-            decodeOpenSeaMapMarineSurface(ocean, *scope, cell, workspace, workingBytes, temporaryDiskBytes, stop, append);
-        }
-        if (fs::is_regular_file(land)) decodeOpenSeaMapSurface(land, *scope, false, workingBytes, stop, append);
+        const ChartRecordReplay supplementalWater = [&](const ChartRecordConsumer& stageWater) {
+            const auto surface = [&](const ChartFeature& feature) {
+                if (feature.sourceType == "osm:marine-water") stageWater(feature);
+                appendSurface(feature);
+            };
+            if (fs::is_regular_file(water)) decodeOpenSeaMapSurface(water, *scope, true, workingBytes, stop, surface);
+            else if (!ocean.empty()) {
+                decodeOpenSeaMapMarineSurface(ocean, *scope, cell, workspace, workingBytes, temporaryDiskBytes, stop, surface);
+            }
+        };
+        decodeOpenSeaMap(raw, workspace, workingBytes, stop, accept, temporaryDiskBytes, supplementalWater);
+        if (fs::is_regular_file(land)) decodeOpenSeaMapSurface(land, *scope, false, workingBytes, stop, appendSurface);
     }, stop);
+    checkSurfaceWorkspace(workspace, temporaryDiskBytes, 0);
+    return dataset;
 }
 
 } // namespace chart

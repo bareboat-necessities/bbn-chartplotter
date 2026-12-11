@@ -24,6 +24,8 @@ EXPECTED = {
         "marksNavigationalSystemOf": 2, "colour": [4], "buoyShape": 2,
     }),
     "node:331": ("OpenSeaMapSeamark", "Fixture Explicit CEVNI", {1}, {"colour": [3], "beaconShape": 1}),
+    "node:332": ("CardinalBeacon", "Fixture Numbered Light Parent", {1}, {"categoryOfCardinalMark": 1}),
+    "node:333": ("Topmark", "Fixture Standalone Topmark", {1}, {"topmarkDaymarkShape": 1, "colour": [2]}),
     "way:402": ("RestrictedArea", "Fixture Protected Water", {3, 6}, {
         "categoryOfRestrictedArea": [4], "restriction": [1],
     }),
@@ -36,6 +38,14 @@ EXPECTED = {
     "way:407": ("OpenSeaMapSeamark", "Fixture Untyped Seamark Way", {2, 5}, {}),
     "way:409": ("OpenSeaMapSeamark", "", {2, 5}, {}),
     "relation:501": ("OpenSeaMapSeamark", "Fixture Untyped Seamark Area", {3, 6}, {}),
+}
+COMPONENTS = {
+    "light:1": ("LightAllAround", {"colour": [3], "rhythmOfLight.signalPeriod": 3,
+                                  "status": [7], "fixedDateRange.dateStart": "20260702"},
+                {"seamark:light:01:colour": "red", "seamark:light:01:period": "3"}),
+    "light:2": ("LightAllAround", {"colour": [4]}, {"seamark:light:2:colour": "green"}),
+    "topmark": ("Topmark", {"topmarkDaymarkShape": 13, "colour": [2]},
+                {"seamark:topmark:shape": "2 cones, points up"}),
 }
 FORBIDDEN_TEXT = (
     "Excluded Fuel Address", "Excluded Chandler Shop Name", "Excluded Ordinary Fuel Station",
@@ -51,6 +61,30 @@ def original_tags(fixture):
     }
 
 
+def checked_components(db, dataset):
+    for component, (kind, expected, tags) in COMPONENTS.items():
+        identity = f"openseamap:node:332:{component}"
+        rows = db.execute("""
+            SELECT f.type, f.attributes, f.source_attributes
+            FROM feature f JOIN feature_extent x ON x.id = f.id
+            WHERE f.dataset_id = ? AND f.source_id = ? AND length(f.geometry) > 0
+        """, (dataset, identity)).fetchall()
+        assert len(rows) == 1, (identity, rows)
+        actual_kind, attributes, source = rows[0]
+        assert actual_kind == kind, (identity, actual_kind)
+        assert expected.items() <= json.loads(attributes).items(), (identity, attributes)
+        source = json.loads(source)
+        assert tags.items() <= source.items(), (identity, source)
+        assert source.get("osmVersion") == 4, (identity, source)
+        timestamp = source.get("osmTimestamp", "").replace("/", "-").replace(" ", "T")
+        assert timestamp.startswith("2026-07-01T12:34:56"), (identity, source)
+    assert not db.execute("""
+        SELECT 1 FROM dataset_record WHERE dataset_id = ? AND source_id IN (
+            'openseamap:node:332:light:01', 'openseamap:node:332:light:02', 'openseamap:node:333:topmark'
+        )
+    """, (dataset,)).fetchone()
+
+
 def check(database, fixture):
     tags = original_tags(fixture)
     with sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True) as db:
@@ -60,6 +94,7 @@ def check(database, fixture):
         """).fetchall()
         assert len(datasets) == 1, datasets
         dataset, metadata = datasets[0]
+        checked_components(db, dataset)
         metadata = json.loads(metadata)
         assert metadata["provider"] == "openseamap", metadata
         assert metadata["authoritativeDepthCoverage"] is False, metadata
@@ -106,7 +141,7 @@ def check(database, fixture):
                 SELECT 1 FROM feature_text t JOIN feature f ON f.id = t.rowid
                 WHERE f.dataset_id = ? AND instr(t.name || t.attributes, ?) > 0
             """, (dataset, token)).fetchone(), token
-    print(f"Checked {len(EXPECTED)} nautical objects and their geometry, names and source attributes")
+    print(f"Checked {len(EXPECTED)} nautical objects and {len(COMPONENTS)} light/topmark components")
 
 
 if __name__ == "__main__":

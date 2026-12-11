@@ -12,7 +12,7 @@ class OGRGeometry;
 
 namespace chart {
 
-inline constexpr std::string_view openSeaMapFilterVersion = "nautical-3";
+inline constexpr std::string_view openSeaMapFilterVersion = "nautical-4";
 
 // Extracts may have an upstream replication timestamp in their PBF header.
 [[nodiscard]] std::optional<std::string> openSeaMapSnapshotTimestamp(const std::filesystem::path& input);
@@ -21,7 +21,8 @@ inline constexpr std::string_view openSeaMapFilterVersion = "nautical-3";
 // The caller owns the cache generation and reserves the working memory and disk.
 void decodeOpenSeaMap(const std::filesystem::path& input, const std::filesystem::path& workspace,
                       std::size_t workingBytes, std::stop_token stop, const ChartRecordConsumer& consume,
-                      std::uintmax_t temporaryDiskBytes = std::numeric_limits<std::uintmax_t>::max());
+                      std::uintmax_t temporaryDiskBytes = std::numeric_limits<std::uintmax_t>::max(),
+                      const ChartRecordReplay& supplementalWater = {});
 
 // Read preassembled land or marine-water polygons and emit only the supplied WGS84 footprint.
 void decodeOpenSeaMapSurface(const std::filesystem::path& input, const OGRGeometry& footprint,

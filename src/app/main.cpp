@@ -2388,7 +2388,7 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
         bounds.push_back(entry.bounds);
         if (steep) reliefSources.add(entry);
     }, {}, {}, &preparation);
-    if (!sources.optionalAreaCoverage && stats.cells == 0 && stats.rasterCharts == 0) {
+    if (!sources.optionalAreaCoverage && stats.cells == 0 && stats.communityCharts == 0 && stats.rasterCharts == 0) {
         throw std::runtime_error("No charts were loaded");
     }
     stats.print();

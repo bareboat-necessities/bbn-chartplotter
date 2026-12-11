@@ -23,17 +23,31 @@ namespace {
 namespace fs = std::filesystem;
 
 struct DownloadSink {
-    std::FILE* file;
+    const fs::path& destination;
     std::uint64_t limit;
+    bool append;
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> file{nullptr, std::fclose};
     std::uint64_t bytes{};
+    int openError{};
+    bool exceeded{};
 };
 
 std::size_t writeDownload(char* buffer, std::size_t size, std::size_t count, void* user) {
     auto& sink = *static_cast<DownloadSink*>(user);
-    if (!sink.file || size == 0 || count > (sink.limit - sink.bytes) / size) {
+    if (size == 0) return 0;
+    if (count > (sink.limit - sink.bytes) / size) {
+        sink.exceeded = true;
         return 0;
     }
-    const auto written = std::fwrite(buffer, 1, size * count, sink.file);
+    // A 304 response must not allocate a destination, even on a full disk.
+    if (!sink.file) {
+        sink.file.reset(std::fopen(sink.destination.c_str(), sink.append ? "ab" : "wb"));
+        if (!sink.file) {
+            sink.openError = errno;
+            return 0;
+        }
+    }
+    const auto written = std::fwrite(buffer, 1, size * count, sink.file.get());
     sink.bytes += written;
     return written;
 }
@@ -82,17 +96,11 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     if (!transfer) {
         throw std::runtime_error("Cannot allocate HTTPS download");
     }
-    if (options.resumeFrom >= limit) {
+    if (options.resumeFrom != 0 && options.resumeFrom >= limit) {
         throw std::runtime_error("Partial HTTPS download exceeds the size limit");
     }
-    const auto closeFile = [](std::FILE* handle) { std::fclose(handle); };
-    std::unique_ptr<std::FILE, decltype(closeFile)> file(
-        options.headersOnly ? nullptr : std::fopen(destination.c_str(), options.resumeFrom > 0 ? "ab" : "wb"), closeFile);
-    if (!file && !options.headersOnly) {
-        throw std::system_error(errno, std::generic_category(), "Open HTTPS download file");
-    }
     std::array<char, CURL_ERROR_SIZE> error{};
-    DownloadSink sink{file.get(), limit - options.resumeFrom};
+    DownloadSink sink{destination, limit - options.resumeFrom, options.resumeFrom != 0};
     outcome = {};
     curl_easy_setopt(transfer.get(), CURLOPT_URL, url.c_str());
     curl_easy_setopt(transfer.get(), CURLOPT_ERRORBUFFER, error.data());
@@ -155,7 +163,7 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
         curl_off_t contentLength{};
         if (curl_easy_getinfo(transfer.get(), CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &contentLength) == CURLE_OK &&
             contentLength > 0) outcome.contentLength = static_cast<std::uint64_t>(contentLength);
-        if (file) std::fflush(file.get());
+        if (sink.file) std::fflush(sink.file.get());
     };
     while (!stop.stop_requested()) {
         polled = curl_multi_perform(client.get(), &pending);
@@ -171,6 +179,12 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     int messages{};
     const auto* result = curl_multi_info_read(client.get(), &messages);
     const auto status = result && result->msg == CURLMSG_DONE ? result->data.result : CURLE_RECV_ERROR;
+    if (sink.openError) throw std::system_error(sink.openError, std::generic_category(), "Open HTTPS download file");
+    if (sink.exceeded || status == CURLE_FILESIZE_EXCEEDED) {
+        const auto amount = outcome.contentLength ? std::to_string(outcome.contentLength) + " bytes" : "more space";
+        throw std::runtime_error("HTTPS download requires " + amount + ", with a " +
+                                 std::to_string(sink.limit) + " byte transfer limit: " + url);
+    }
     if (status != CURLE_OK) {
         const char* detail = error[0] ? error.data() : curl_easy_strerror(status);
         throw std::runtime_error("Cannot download " + url + ": " + detail);
@@ -178,7 +192,8 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     if (options.resumeFrom > 0 && outcome.status != 206 && outcome.status != 304) {
         throw std::runtime_error("HTTPS server did not continue the partial download: " + url);
     }
-    if (file && (std::fclose(file.release()) != 0 || (sink.bytes == 0 && outcome.status != 304))) {
+    if (!options.headersOnly && outcome.status != 304 &&
+        (!sink.file || std::fclose(sink.file.release()) != 0 || sink.bytes == 0)) {
         throw std::runtime_error("HTTPS download is empty or could not be saved: " + url);
     }
 }

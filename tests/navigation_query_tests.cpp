@@ -114,6 +114,41 @@ const NavigationMatch& match(const NavigationQueryResult& result, std::string_vi
     return *item;
 }
 
+void testCommunityNavigation(FeatureStore& writer, const FeatureStore& store) {
+    ChartDataset cell;
+    cell.metadata.standard = EncStandard::openSeaMap;
+    cell.metadata.cell = "COMMUNITY";
+    cell.features.push_back(feature("reef", "OpenSeaMapReefOrShoal", "osm:reef",
+                                    rectangle(7.002, 49.999, 7.006, 50.001)));
+    cell.features.push_back(feature("historic-wreck", "Wreck", "osm:wreck", OGRPoint(7.007, 50.0)));
+    OGRLineString routeCrossing;
+    routeCrossing.addPoint(7.008, 49.999);
+    routeCrossing.addPoint(7.008, 50.001);
+    auto cable = feature("cable-route", "CableOverhead", "osm:overhead-power", routeCrossing);
+    cable.sourceAttributes.push_back({"maxheight", std::string("12")});
+    cell.features.push_back(std::move(cable));
+    writer.replace("community", "community.osm", "community-1", cell);
+
+    NavigationQuery query;
+    query.kind = NavigationQueryKind::corridor;
+    query.points = {{7.001, 50.0}, {7.010, 50.0}};
+    query.radiusMetres = 15.0;
+    const auto result = queryNavigation(store, query);
+    const auto& reef = match(result, "reef");
+    require(result.depth == NavigationDepthStatus::unknown && reef.chartedValues.size() == 1 &&
+            reef.chartedValues.front().kind == ChartedValueKind::unknownDepth && !reef.chartedValues.front().value,
+            "The community reef must report unknown depth in the route corridor");
+    const auto& wreck = match(result, "historic-wreck");
+    require(wreck.chartedValues.empty() &&
+            std::ranges::find(wreck.roles, NavigationFeatureRole::underwaterDanger) == wreck.roles.end(),
+            "A historic wreck must not imply an underwater hazard or depth");
+    const auto& overhead = match(result, "cable-route");
+    require(std::ranges::find(overhead.roles, NavigationFeatureRole::overhead) != overhead.roles.end() &&
+            overhead.chartedValues.size() == 1 && overhead.chartedValues.front().kind == ChartedValueKind::verticalClearance &&
+            !overhead.chartedValues.front().value,
+            "Source maxheight alone must not become a boat clearance");
+}
+
 void testInlandReferences(FeatureStore& writer, const FeatureStore& store) {
     ChartDataset cell;
     cell.metadata.cell = "U37ZZ001";
@@ -488,6 +523,7 @@ void run(const std::filesystem::path& path) {
     testLinkedQuality(*writer, *store);
     testMetricSourceEdges(*writer, *store);
     testInlandReferences(*writer, *store);
+    testCommunityNavigation(*writer, *store);
     testCursorScope(*store);
 
     NavigationQuery query;

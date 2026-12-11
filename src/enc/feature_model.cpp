@@ -807,11 +807,13 @@ ChartRecordSource spoolChartDataset(const std::filesystem::path& path, const std
 
 ChartRecordSource spoolNormalizedChartDataset(DatasetMetadata metadata, const std::filesystem::path& workspace,
                                              const ChartRecordReplay& decode, std::stop_token stop) {
+    if (stop.stop_requested()) throw std::runtime_error("Normalized chart ingestion canceled");
     auto spool = std::make_shared<NormalizedSpool>(workspace);
     metadata = spool->write([&](const ChartRecordConsumer& append) {
         decode(append);
         return std::move(metadata);
     });
+    if (stop.stop_requested()) throw std::runtime_error("Normalized chart ingestion canceled");
     return spoolSource(std::move(metadata), std::move(spool), stop);
 }
 
@@ -857,6 +859,13 @@ std::string_view portrayalAcronym(const ChartFeature& feature, EncStandard stand
         if (feature.type == "OpenSeaMapShorelineBuilding") return "OSMBUILD";
         if (feature.type == "OpenSeaMapDivingSite") return "OSMDIVE";
         if (feature.type == "OpenSeaMapKayakAccess") return "OSMKAYAK";
+        if (feature.type == "OpenSeaMapReefOrShoal") return "OSMREEF";
+        if (feature.type == "OpenSeaMapCoastalRock") return "OSMROCK";
+        if (feature.type == "OpenSeaMapCoastalCliff") return "OSMCLIFF";
+        if (feature.type == "OpenSeaMapIntertidalArea") return "OSMTIDE";
+        if (feature.type == "OpenSeaMapShoreSediment") return "OSMSED";
+        if (feature.type == "OpenSeaMapMooring") return "OSMMOOR";
+        if (feature.type == "Wreck" && feature.sourceType == "osm:wreck") return "OSMWRECK";
         if (feature.type == "OpenSeaMapLightStation") return {};
         if (feature.type == "Topmark") return "TOPMAR";
         const auto acronym = s101FeatureAcronym(feature.type);

@@ -358,11 +358,11 @@ void validateOpenSeaMapMarineWater(const fs::path& file, std::stop_token stop) {
     GDALClose(handle);
 }
 
-void writeOpenSeaMapPackageMetadata(const fs::path& source, const fs::path& staged, const ProviderCell& cell) {
+void writeOpenSeaMapPackageMetadata(const fs::path& source, const ProviderCell& cell) {
     if (!cell.sourceCoverage.empty()) writeSidecar(source, ".coverage.wkb", cell.sourceCoverage);
     if (!cell.packageUrl.empty()) writeSidecar(source, ".source-url", {
         reinterpret_cast<const std::uint8_t*>(cell.packageUrl.data()), cell.packageUrl.size()});
-    const auto lastModified = readHttpValidator(httpValidatorFile(staged)).lastModified;
+    const auto lastModified = readHttpValidator(httpValidatorFile(source)).lastModified;
     writeSidecar(source, ".source-version", {
         reinterpret_cast<const std::uint8_t*>(lastModified.data()), lastModified.size()});
 }

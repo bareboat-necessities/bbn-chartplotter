@@ -484,7 +484,9 @@ std::string matching(const FeatureSearch& query, std::string_view additionalJoin
     if (active) {
         // Resolve copies of one OSM object across overlapping active extracts.
         // Inspection by dataset and source ID still exposes each copy's provenance.
-        result += R"sql( AND (d.standard <> 'OpenSeaMap/OSM' OR NOT EXISTS (
+        result += R"sql( AND (d.standard <> 'OpenSeaMap/OSM' OR NOT (
+            f.source_id GLOB 'openseamap:node:*' OR f.source_id GLOB 'openseamap:way:*' OR
+            f.source_id GLOB 'openseamap:relation:*') OR NOT EXISTS (
             SELECT 1 FROM feature duplicate JOIN visible_dataset other ON other.id = duplicate.dataset_id
             WHERE duplicate.source_id GLOB 'openseamap:*' AND duplicate.source_id = f.source_id
                 AND other.standard = 'OpenSeaMap/OSM' AND other.id <> d.id)sql";

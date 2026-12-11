@@ -38,7 +38,6 @@ struct OpenSeaMapRadiusSelection {
 [[nodiscard]] std::filesystem::path openseamapMarineWaterPath(const std::filesystem::path& cache);
 void validateOpenSeaMapPbf(const std::filesystem::path& file, std::stop_token stop);
 void validateOpenSeaMapMarineWater(const std::filesystem::path& file, std::stop_token stop);
-void writeOpenSeaMapPackageMetadata(const std::filesystem::path& source, const std::filesystem::path& staged,
-                                    const ProviderCell& cell);
+void writeOpenSeaMapPackageMetadata(const std::filesystem::path& source, const ProviderCell& cell);
 
 } // namespace chart

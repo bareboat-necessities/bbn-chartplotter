@@ -28,7 +28,8 @@
         "Länsi-Mustan salmi",
         "Suomenlinna",
         "Suomenlinnan Pursiseuran (SuPs) satama",
-        "Suomenlinna church"
+        "Suomenlinna church",
+        "Suomenlinna, päälaituri"
       ],
       "excluded_names": [
         "Suomenlinnan huoltotunneli",
@@ -48,7 +49,11 @@
         "openseamap:node:1550185999": "Landmark",
         "openseamap:way:123403659": "FerryRoute",
         "openseamap:way:804556381": "CableSubmarine",
-        "openseamap:way:804556370": "PipelineSubmarineOnLand"
+        "openseamap:way:804556370": "PipelineSubmarineOnLand",
+        "openseamap:node:1373187565": "HarbourFacility",
+        "openseamap:way:563881956": "HarbourFacility",
+        "openseamap:way:330010480": "OpenSeaMapCoastalRock",
+        "openseamap:way:123152612": "OpenSeaMapCoastalCliff"
       },
       "source_dependency_check": {
         "nodes": 31800,
@@ -105,6 +110,18 @@
       "required_source_tags": {
         "openseamap:way:804556370": {
           "seamark:pipeline_submarine:product": "water"
+        },
+        "openseamap:node:1373187565": {
+          "amenity": "ferry_terminal"
+        },
+        "openseamap:way:563881956": {
+          "industrial": "port"
+        },
+        "openseamap:way:330010480": {
+          "natural": "bare_rock"
+        },
+        "openseamap:way:123152612": {
+          "natural": "cliff"
         }
       }
     },
@@ -132,7 +149,8 @@
         "Oude Buitenhaven",
         "Nieuwe Buitenhaven",
         "Marina Seaport IJmuiden",
-        "Groene HL Nieuwe Zuiderhoofd kop"
+        "Groene HL Nieuwe Zuiderhoofd kop",
+        "Kennemerstrand"
       ],
       "excluded_names": [
         "Kennemerboulevard",
@@ -149,7 +167,9 @@
         "openseamap:node:992796340:light:0": "LightAllAround",
         "openseamap:node:1452276336:light:1": "LightAllAround",
         "openseamap:relation:1521138": "HarbourFacility",
-        "openseamap:node:4286726299": "OpenSeaMapSeamark"
+        "openseamap:node:4286726299": "OpenSeaMapSeamark",
+        "openseamap:way:115498437": "OpenSeaMapIntertidalArea",
+        "openseamap:way:115498505": "OpenSeaMapShoreSediment"
       },
       "required_source_tags": {
         "openseamap:node:1333828160": {
@@ -157,6 +177,13 @@
         },
         "openseamap:node:4286726299": {
           "seamark:type": "mooring"
+        },
+        "openseamap:way:115498437": {
+          "natural": "wetland",
+          "wetland": "tidalflat"
+        },
+        "openseamap:way:115498505": {
+          "natural": "beach"
         }
       },
       "water_body_names": {
@@ -238,7 +265,9 @@
         "openseamap:node:9220487639": "LateralBeacon",
         "openseamap:node:295188001:light:1": "LightSectored",
         "openseamap:way:34329207": "Landmark",
-        "openseamap:way:13976956": "FerryRoute"
+        "openseamap:way:13976956": "FerryRoute",
+        "openseamap:node:8741919607": "RescueStation",
+        "openseamap:way:205192343": "Landmark"
       },
       "complementary_surfaces": {
         "source_url": "https://osmdata.openstreetmap.de/download/water-polygons-split-4326.zip",
@@ -280,6 +309,12 @@
       "required_source_tags": {
         "openseamap:node:288181185": {
           "seamark:lnam": "00B44010D19200A2"
+        },
+        "openseamap:node:8741919607": {
+          "emergency": "lifeguard"
+        },
+        "openseamap:way:205192343": {
+          "man_made": "lighthouse"
         }
       }
     },
@@ -307,7 +342,8 @@
         "Malchow",
         "Malchower See",
         "Drehbrücke Malchow",
-        "Stadthafen Malchow"
+        "Stadthafen Malchow",
+        "Tret-In Bootsverleih"
       ],
       "excluded_names": [
         "Lange Straße"
@@ -315,10 +351,16 @@
       "required_objects": {
         "openseamap:way:230999297": "SpanOpening",
         "openseamap:node:1731810778": "SpanOpening",
-        "openseamap:way:1345308188": "HarbourFacility"
+        "openseamap:way:1345308188": "HarbourFacility",
+        "openseamap:node:3586458913": "SmallCraftFacility"
       },
       "water_body_names": {
         "Malchower See": "Lake"
+      },
+      "required_source_tags": {
+        "openseamap:node:3586458913": {
+          "amenity": "boat_rental"
+        }
       }
     },
     {
@@ -344,17 +386,28 @@
       "accepted_names": [
         "Mirow",
         "Mirower See",
-        "Schlossinsel"
+        "Schlossinsel",
+        "Johanniterkirche"
       ],
       "excluded_names": [
         "Mühlenstraße"
       ],
       "required_objects": {
         "openseamap:relation:14365597": "Lake",
-        "openseamap:way:28152707": "LandArea"
+        "openseamap:way:28152707": "LandArea",
+        "openseamap:way:49930658": "Landmark",
+        "openseamap:node:1870291994": "HarbourFacility"
       },
       "water_body_names": {
         "Mirower See": "Lake"
+      },
+      "required_source_tags": {
+        "openseamap:way:49930658": {
+          "building": "church"
+        },
+        "openseamap:node:1870291994": {
+          "amenity": "ferry_terminal"
+        }
       }
     }
   ]

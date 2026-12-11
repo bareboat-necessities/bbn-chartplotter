@@ -198,7 +198,9 @@ fs::path remoteArchive(const ChartSources& sources, const std::string& id) {
 }
 
 std::string cachedPackageVersion(const fs::path& path) {
-    std::ifstream version(path.string() + ".version");
+    std::error_code error;
+    const auto source = fs::canonical(path, error);
+    std::ifstream version((error ? path : source).string() + ".version");
     std::array<char, 4096> installed{};
     return version.getline(installed.data(), installed.size()) ? std::string(installed.data()) : std::string{};
 }
@@ -212,6 +214,48 @@ void writePackageVersion(const fs::path& path, const ProviderCell& cell) {
     const auto handle = std::span(reinterpret_cast<const std::uint8_t*>(cell.packageVersion.data()),
                                   cell.packageVersion.size());
     publishFile(path.string() + ".version", {handle});
+}
+
+void publishOpenSeaMapAlias(const fs::path& source, const fs::path& alias, std::stop_token stop) {
+    const TemporaryDirectory staging(alias.parent_path());
+    const auto link = staging.path() / alias.filename();
+    fs::create_symlink(source.lexically_relative(alias.parent_path()), link);
+    checkStop(stop);
+    fs::rename(link, alias);
+}
+
+void commitOpenSeaMapDownload(const fs::path& staged, const fs::path& saved, const ProviderCell& provider,
+                             const fs::path& cache, std::stop_token stop) {
+    const auto immutable = saved.parent_path() / ".downloads" / provider.packageId;
+    fs::create_directories(immutable);
+    std::error_code error;
+    const auto previous = fs::canonical(saved, error);
+    const TemporaryDirectory staging(immutable);
+    const auto source = staging.path() / saved.filename();
+    fs::rename(staged, source);
+    if (fs::is_regular_file(httpValidatorFile(staged))) {
+        fs::rename(httpValidatorFile(staged), httpValidatorFile(source));
+    }
+    writeOpenSeaMapPackageMetadata(source, provider);
+    writePackageVersion(source, provider);
+    std::vector<fs::path> files;
+    for (const auto& file : fs::directory_iterator(staging.path())) files.push_back(file.path());
+    syncGenerationArtifacts(files, cache);
+
+    const auto suffix = staging.path().filename().string().substr(std::string_view(".staging-").size());
+    const auto version = immutable / ("download-" + suffix);
+    const auto published = version / saved.filename();
+    fs::rename(staging.path(), version);
+    try {
+        syncGenerationArtifact(published, cache);
+        publishOpenSeaMapAlias(published, saved, stop);
+    } catch (...) {
+        fs::remove_all(version, error);
+        throw;
+    }
+    // Flush the directory with the new alias before removing its predecessor.
+    syncGenerationArtifact(published, cache);
+    if (previous.parent_path().parent_path() == fs::canonical(immutable)) fs::remove_all(previous.parent_path(), error);
 }
 
 struct OriginTransfers {
@@ -246,7 +290,8 @@ private:
 };
 
 std::uint64_t openSeaMapTransferLimit(const fs::path& incoming, const std::string& url,
-                                     std::uint64_t maximum, std::uint64_t budget, std::stop_token stop) {
+                                     std::uint64_t maximum, std::uint64_t budget, std::stop_token stop,
+                                     bool conditional) {
     auto partial = incoming;
     partial += ".part";
     std::error_code error;
@@ -265,6 +310,9 @@ std::uint64_t openSeaMapTransferLimit(const fs::path& incoming, const std::strin
     const auto available = fs::space(incoming.parent_path()).available;
     const auto retained = std::min(resume, maximum);
     const auto limit = std::min(budget - occupied, retained + std::min(available, maximum - retained));
+    // A conditional GET may succeed without a response body. Leave that
+    // decision to the server and apply the disk limit to any bytes it sends.
+    if (conditional) return limit;
     std::uint64_t size{};
     try {
         size = httpsFileSize(url, stop);
@@ -463,14 +511,17 @@ private:
                     const auto incoming = saved.parent_path() /
                         (provider->packageId + ".incoming" + saved.extension().string());
                     const bool openSeaMap = descriptor.profile == ProductProfile::communityOsm;
+                    auto current = existed && !replace && !newPackage ? saved : fs::path{};
+                    if (openSeaMap && !current.empty()) current = fs::canonical(current);
                     std::optional<CacheLock> sourceBudgetLock;
                     std::optional<ResourceReservation> sourceDisk;
                     auto limit = descriptor.transferLimit;
                     if (openSeaMap) {
                         sourceBudgetLock.emplace(saved.parent_path() / ".source-transfers.lock", cellToken);
                         const auto budget = resources_ ? resources_->snapshot().budget.diskBytes : limit;
-                        limit = openSeaMapTransferLimit(incoming, provider->packageUrl, limit, budget, cellToken);
-                        if (resources_) {
+                        const bool conditional = !current.empty() && !readHttpValidator(httpValidatorFile(current)).empty();
+                        limit = openSeaMapTransferLimit(incoming, provider->packageUrl, limit, budget, cellToken, conditional);
+                        if (resources_ && limit != 0) {
                             sourceDisk = resources_->reserve(ResourceKind::disk, limit, cellToken, priority_);
                             if (!sourceDisk) throw ResourcePressure("OpenSeaMap source download disk budget is exhausted");
                         }
@@ -496,11 +547,14 @@ private:
                                 }) != 1) {
                                 throw std::runtime_error("Chart package must contain exactly one base for " + cell);
                             }
-                        }, cellToken, replace || newPackage ? fs::path{} : saved, openSeaMap ? 1800 : 300);
-                    changedPackage = downloaded != saved;
-                    if (openSeaMap && changedPackage) writeOpenSeaMapPackageMetadata(saved, downloaded, *provider);
-                    commitChartDownload(downloaded, saved);
-                    writePackageVersion(saved, *provider);
+                        }, cellToken, current, openSeaMap ? 1800 : 300);
+                    changedPackage = downloaded != current;
+                    if (openSeaMap) {
+                        if (changedPackage) commitOpenSeaMapDownload(downloaded, saved, *provider, sources_.cacheDirectory, cellToken);
+                    } else {
+                        commitChartDownload(downloaded, saved);
+                        writePackageVersion(saved, *provider);
+                    }
                     noteRefresh(saved);
                 } else if (!provider && refreshDue) {
                     const OriginTransfer origin("https://www.charts.noaa.gov", chartProvider(ChartProvider::noaa).perOrigin, cellToken);
@@ -1612,6 +1666,9 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             return std::nullopt;
         }
         ResourceReservation work;
+        // The normalized spool is replayed during indexing and portrayal. Hold
+        // its disk reservation until the dataset and its workspace are gone.
+        std::optional<ResourceReservation> scratch;
         std::optional<TemporaryDirectory> workspace;
         std::optional<ChartRecordSource> dataset;
         bool indexedRecords = false;
@@ -1635,8 +1692,8 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                 const auto available = std::min<std::uintmax_t>(fs::space(workspace->path()).available, limit);
                 const auto scratchBytes = std::min(available, 6 * std::min(rawBytes, available / 6) + (24U << 20));
                 if (scratchBytes < (8U << 20)) throw ResourcePressure("Insufficient temporary disk for OpenSeaMap ingestion");
-                auto scratch = compiler.resources() ? compiler.resources()->tryReserve(ResourceKind::disk, scratchBytes)
-                                                    : std::optional<ResourceReservation>{ResourceReservation{}};
+                scratch = compiler.resources() ? compiler.resources()->tryReserve(ResourceKind::disk, scratchBytes)
+                                               : std::optional<ResourceReservation>{ResourceReservation{}};
                 if (!scratch) throw ResourcePressure("Cannot reserve temporary disk for OpenSeaMap ingestion");
                 dataset = readOpenSeaMapRecords(base, identity.substr(identity.find(':') + 1), workspace->path(),
                                                decoderBytes, scratchBytes, stop);
@@ -1945,6 +2002,11 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
     try {
         packageLock.emplace(saved.string() + ".lock", stop, LOCK_SH);
         const bool community = cell.provider == ChartProvider::openseamap;
+        std::optional<CacheLock> marineLock;
+        if (community && cell.packageId.starts_with("geofabrik-")) {
+            const auto marine = openseamapMarineWaterPath(compiler.cacheDirectory());
+            marineLock.emplace(marine.string() + ".lock", stop, LOCK_SH);
+        }
         const auto key = community ? fingerprint(openSeaMapInputs(saved), stop, openSeaMapFilterVersion,
                                                   compiler.cacheDirectory()) :
                                      fingerprint({saved}, stop, {}, compiler.cacheDirectory());
@@ -2525,11 +2587,8 @@ std::string importOpenSeaMap(const ChartSources& sources, const fs::path& input,
         fs::rename(staging.path(), destination);
         syncGenerationArtifact(source, cache);
     }
-    const TemporaryDirectory linkStage(packages);
-    const auto link = linkStage.path() / filename;
-    fs::create_symlink(source.lexically_relative(packages), link);
-    checkStop(stop);
-    fs::rename(link, saved);
+    publishOpenSeaMapAlias(source, saved, stop);
+    syncGenerationArtifact(source, cache);
     if (!priorFormat.empty()) fs::remove(alternate, error);
     for (const auto& old : {previous, priorFormat}) {
         if (old != source && old.parent_path().parent_path() == immutable) fs::remove_all(old.parent_path(), error);

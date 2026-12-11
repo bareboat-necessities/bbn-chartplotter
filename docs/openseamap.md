@@ -94,10 +94,15 @@ multipolygons and connect retained way nodes across missing references in
 malformed extracts. GDAL can also absorb a separately tagged closed way into
 a multipolygon's outer ring when `area=yes` or another polygon tag causes the
 driver to classify the way as an area. For recognized seamark areas returned
-as lines, BBN builds polygons from already closed source rings. A filename can
-be reused for refreshed data. Use `--openseamap-id ID` when successive files
-have different names and represent the same coverage. Separate imports can
-use different IDs.
+as lines, BBN builds polygons from already closed source rings. Debian
+Trixie's GDAL 3.10.3 uses dynamically sized HSTORE tag output. Preparation
+stops if GDAL reports that it truncated source tags, or if a multipolygon
+record reaches the legacy 255-tag area-way limit and completeness is
+ambiguous. The previous usable generation stays available.
+
+A filename can be reused for refreshed data. Use `--openseamap-id ID` when
+successive files have different names and represent the same coverage.
+Separate imports can use different IDs.
 
 ```sh
 chartplotter --cache-dir "$chart_cache" --offline \
@@ -140,7 +145,7 @@ An identified navigation crossing retains its chart attributes and dedicated
 structure name. A lighthouse retains its nautical attributes when its OSM
 feature also carries building tags. Both stay in the nautical classes.
 
-The filter is versioned as `nautical-3`. Geographic-name admission uses the
+The filter is versioned as `nautical-4`. Geographic-name admission uses the
 object's class and nearby accepted water and coastline geometry. Named seas,
 bays, straits, headlands, and islands can be admitted on their geographic
 class. Cities, towns, villages, and hamlets are shown at progressively
@@ -155,15 +160,14 @@ retained waters and coastlines.
 | Suburb | 2.2 km | 130,000 |
 | Hamlet | 900 m | 50,000 |
 | Summit at least 300 m high | 8 km | 220,000 |
+| Other named summit | 3 km | 220,000 |
 
 Accepted features can keep an ordinary `name` and `name:en`, a maritime
 `seamark:name`, or an identified crossing's `bridge:name`. On a road or rail
-bridge, the dedicated structure name or seamark name supplies the label. The
-retained ordinary tags are selected values of `natural`, `place`, `waterway`,
-`water`, `man_made`, and the nautical cases of `landuse`, `leisure`, `lock`,
-`ship`, `boat`, `tidal`, `bridge`, and `bridge:movable`. Numeric `ele` on peaks
-and numeric `depth` and `maxdraught` are attributed observations. In European
-coverage, source objects GDAL exposes with usable geometry and any `seamark:*`
+bridge, the dedicated structure name or seamark name supplies the label.
+Numeric `ele` on peaks and numeric `depth` and `maxdraught` are attributed
+observations. In European coverage, source objects GDAL exposes with usable
+geometry and any `seamark:*`
 tag retain the original seamark fields for inspection, including unrecognized
 values, numbered light fields, and objects without `seamark:type`. Supported
 values also populate normalized nautical attributes. Record size remains
@@ -171,28 +175,68 @@ subject to the ingestion memory budget. The original cached file retains the
 upstream input. Unused geometry dependencies and unrelated ordinary tags
 remain outside the normalized store and search indexes.
 
+### Ordinary OSM tags
+
+Ordinary tags qualify through their nautical context and applicable geometry.
+The importer uses mapped coastlines, inland water geometry, and marine water
+polygons supplied with the extract to assess that context. Dedicated
+seamark fields and supported nautical attributes remain available for
+inspection. General street names, addresses, and unrelated retail or building
+metadata stay outside the chart index.
+
+| Family | Source tags and chart context |
+| --- | --- |
+| Coast and water geography | `natural=coastline`, `bay`, `strait` and `place=sea`, `ocean`, `island`, `islet`. Mapped shore geometry and geographic names follow their source classes. |
+| Inland and tidal waters | `waterway=river`, `canal`, `stream`, `fairway` and `natural=water` with `water=river`, `canal`, `lake`, `lagoon`, or `reservoir`. Source line and polygon geometry defines the water and banks. |
+| Coastal formations and hazards | `natural=reef`, `shoal`, `rock`, `bare_rock`, `cliff`, `mud`, `sand`, `shingle`, `beach`, or `wetland` with `wetland=tidalflat` or `saltmarsh`. A qualifying `historic=wreck` retains a community wreck observation with unknown submergence. |
+| Harbours and shoreline structures | `leisure=marina`, `harbour=yes`, `landuse=harbour`, `industrial=port`, and `man_made=pier`, `breakwater`, `groyne`, `quay`, or `embankment`. Mapped harbour areas, structures, and names keep their own identities. |
+| Mooring, boat access, and navigation works | `mooring=yes`, `private`, `public`, or `commercial`, `leisure=slipway`, `waterway=lock_gate`, `dam`, `weir`, or `waterfall`, and `lock=yes`. The adapter preserves the actual position and geometry of works or hazards. |
+| Marine facilities and rescue | `waterway=fuel`, vessel-accessible `amenity=fuel`, and marine `amenity=boat_rental`, `boat_storage`, `shop=chandlery`, or `emergency=lifeguard`, `marine_rescue`. These classes require a relationship to mapped waters. |
+| Bridge and overhead crossings | `bridge=yes`, `movable`, `swing`, `bascule`, or `lift`, `man_made=bridge`, `power=line` or `minor_line`, and tagged `aerialway` crossings. Nautical context and water-crossing geometry determine eligibility. |
+| Underwater infrastructure | `man_made=pipeline` and `power=cable` with `location=underwater` or `submarine=yes` retain the explicitly tagged underwater route geometry. |
+| Offshore structures and conspicuous landmarks | `man_made=lighthouse`, `offshore_platform`, and `power=generator` with `generator:source=wind` and `location=offshore`. The `man_made` values `water_tower`, `tower`, `chimney`, `mast`, and `flagpole` qualify within 1 km of mapped water. `building=church` and `historic=monument` qualify within 650 m. Named `natural=peak` points use the proximity limits above. |
+| Ferries and restricted waters | `route=ferry`, `amenity=ferry_terminal`, `boundary=protected_area` with `marine=yes`, `landuse=military` affecting water, and `access=no` or `boat=no` on mapped water polygons. The original tags supply the scope of the restriction. |
+
+The importer clips overhead lines, aerialways, marine reserves, and ordinary
+military areas to mapped water polygons from OSM or supplementary marine data.
+Vessel services, ferry landings, moorings, and embankments qualify within
+300 m of mapped water or coast. The same distance applies to ordinary shore
+hazards and sediments, and to rock or historic wreck observations that lack
+an explicit underwater or offshore tag. Reef, shoal, and explicitly tagged
+offshore structures qualify on their source classes. A standalone `lock=yes`
+feature qualifies within 50 m of mapped water.
+
+On an ordinary highway, railway, or overhead obstruction, BBN retains
+`maxheight` as source information. On the lower waterway it can describe
+vessel headroom. Clearance for the crossing itself comes from a vessel
+clearance tag such as `maxheight:marine` or a seamark bridge clearance.
+[OSM `maxheight`](https://wiki.openstreetmap.org/wiki/Key:maxheight) · [Inland navigation tags](https://wiki.openstreetmap.org/wiki/Inland_navigation#Limitations) · [Nautical bridge clearances](https://wiki.openstreetmap.org/wiki/Seamarks/Bridges#Clearances)
+
+### Portrayal mapping
+
 | OSM geometry or seamark family | Native treatment and limits |
 | --- | --- |
 | Coastlines, islands, land and water polygons, rivers, lakes and canals | Coastline and land palette, blue water polygons, and source names for water bodies. Thin lines follow mapped river and canal banks and their island boundaries. Polygon rings preserve islands and holes where source topology supplies them. |
 | Tidal channels, fairways, leading lines and recommended tracks | Thin outlines follow mapped channel and fairway polygons. Navigation lines and recommended tracks retain their source geometry, supported categories, and bearings. Navigation depth stays unknown. |
 | Ferry routes, two-way routes, and traffic separation | `ferry_route`, `route=ferry`, `two-way_route`, and the `separation_*` seamark types retain mapped geometry. Shared S-101 rules provide route and area styles. Traffic arrows follow source bearings and rotate with the chart. Missing bearings leave directional information unspecified. |
 | Lateral, cardinal, isolated-danger, safe-water and special-purpose marks | Recognized buoy or beacon classes use the shared point-symbol catalogue. Supported shape, colour, pattern and topmark mappings use source values. Explicit non-IALA systems, including CEVNI, retain their attributes and use the community fallback. |
-| Moorings with no supported category | The source object stays inspectable. At 1:10,000 and closer a small neutral mark shows its mapped position without assuming a buoy or a particular structure. |
 | Lighthouses and major, minor and attached lights | Lighthouses retain landmark geometry and names. Shared light portrayal uses supported characteristics, colours, flash groups, periods, ranges, bearings, and sectors. Numbered light components retain the link to their source object. |
-| Wrecks, rocks, obstructions, and restricted waters | Supported objects and areas use the native hazard and restriction portrayal. The original category, restrictions, and stated depth fields remain attributable to the community source. |
+| Wrecks, rocks, obstructions, and restricted waters | Mapped seamarks use the shared chart symbols. Ordinary reef, shoal, rock, and historic wreck tags use outlines or neutral information marks and keep their original source meaning. Intertidal areas use the chart's intertidal colour and sediments use land colours. Sourced restrictions and depth-related fields remain attributable to the community source. |
 | Submarine cables and pipelines | `cable_submarine`, `cable_area`, `pipeline_submarine`, and `pipeline_area` use the shared cable and pipeline portrayal where mapped. Inspection retains supplied categories, burial depth, and restrictions. |
 | Harbours, marinas, anchorages, piers, and breakwaters | Nautical facilities, point marks, structures and names from chart-relevant tags. |
+| Mooring positions | The viewer uses the source subtype where supplied. Ordinary or uncategorized moorings keep their original identity and appear as subdued dots at 1:10,000 and closer. |
 | Boat and ship facilities | `small_craft_facility`, `crane`, and mapped harbour and dock types use shared facility symbols for supported categories. Explicit marine fuel, shipyard, repair, supply, sanitation, and slipway tags can also qualify near charted waters. |
 | Diving, paddling, and temporary marks | Explicit outdoor dive spots and kayak or canoe access points use an information marker and an eligible name. Temporary race and regatta marks retain source identification, status, and any timing fields. |
-| Bridges, locks and inland notices | Source crossing geometry and available navigation clearances, opening properties and marking attributes. Unmapped inland symbols use the provider fallback. |
+| Bridges, locks and inland notices | Source crossing geometry and available navigation clearances, opening properties and marking attributes. Mapped lock basins use the water palette, known gate geometry uses the shared Gate rule, and point or line locks use a generic information symbol with any mapped line. Unmapped inland symbols use the provider fallback. |
 | Seas, bays, headlands, islands, terrain and settlements | The ingestion policy retains chart-relevant names and applies proximity and prominence criteria to settlements and terrain. The normal scale hierarchy and decluttering apply to admitted labels. |
 | Shoreline streets and building footprints | `OpenSeaMapShorelineRoad` and `OpenSeaMapShorelineBuilding` supply unlabelled context. One-pixel street strokes and muted building areas sit below the navigation aids and use the active chart palette. |
 | Unmapped seamarks | The viewer uses an information marker and preserves mapped geometry. Original `seamark:*` attributes remain available for inspection. |
 
-Ordinary tags can qualify certain marine facilities within 300 m of mapped
-water. Examples include `waterway=fuel` or a fuel site with explicit boat
-access, `waterway=boatyard`, a boat shop explicitly tagged for repair or parts,
-a shipyard, a slipway, and a boat-accessible sanitation point. For recreation,
+Ordinary tags can qualify certain marine facilities near mapped water.
+Fuel needs `waterway=fuel`, explicit boat access, or a diesel supply on a
+mapped pier, quay, dock, marina, or mooring. Other eligible facilities
+include `waterway=boatyard`, a boat shop explicitly tagged for repair or
+parts, a shipyard, a slipway, and a boat-accessible sanitation point. For recreation,
 the adapter accepts explicit dive sites and mapped canoe launch or takeout
 points. General business and address tags on these objects are discarded.
 [OpenSeaMap seamark types](https://wiki.openstreetmap.org/wiki/Seamarks/Seamark_Objects) · [Seamark restrictions](https://wiki.openstreetmap.org/wiki/Seamarks/Restrictions)
@@ -213,7 +257,9 @@ Official chart coverage retains priority over community portrayal. Nearby
 and text queries distinguish community and official source records. The
 viewer hides community point marks covered by the prepared official chart
 and draws identical coincident community annotations once in overlapping
-extracts. [Seamark schema](https://wiki.openstreetmap.org/wiki/Seamarks) · [OpenSeaMap lights](https://wiki.openstreetmap.org/wiki/Seamarks/Lights) · [Bridge attributes](https://wiki.openstreetmap.org/wiki/Seamarks/Bridges)
+extracts. Community tiles can fill display gaps. Safety-profile preparation
+still reports known official cells that are unavailable in those gaps.
+[Seamark schema](https://wiki.openstreetmap.org/wiki/Seamarks) · [OpenSeaMap lights](https://wiki.openstreetmap.org/wiki/Seamarks/Lights) · [Bridge attributes](https://wiki.openstreetmap.org/wiki/Seamarks/Bridges)
 
 ## Verify indexing and compare views
 

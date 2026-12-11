@@ -24,7 +24,6 @@
 #include <map>
 #include <numbers>
 #include <ranges>
-#include <set>
 #include <span>
 #include <syncstream>
 #include <type_traits>
@@ -46,7 +45,16 @@ constexpr std::string_view shorelineRoad = "OpenSeaMapShorelineRoad";
 constexpr std::string_view shorelineBuilding = "OpenSeaMapShorelineBuilding";
 constexpr std::string_view divingSite = "OpenSeaMapDivingSite";
 constexpr std::string_view kayakAccess = "OpenSeaMapKayakAccess";
+constexpr std::string_view reefOrShoal = "OpenSeaMapReefOrShoal";
+constexpr std::string_view coastalRock = "OpenSeaMapCoastalRock";
+constexpr std::string_view coastalCliff = "OpenSeaMapCoastalCliff";
+constexpr std::string_view intertidalArea = "OpenSeaMapIntertidalArea";
+constexpr std::string_view shoreSediment = "OpenSeaMapShoreSediment";
+constexpr std::string_view ordinaryMooring = "OpenSeaMapMooring";
 constexpr double shorelineMetres = 50.;
+constexpr double coastalVicinity = 300.;
+constexpr double crossingWater = -1.;
+constexpr double withinWetSurface = -2.;
 constexpr std::size_t mib = 1024 * 1024;
 constexpr std::size_t minimumWorkspace = 32 * mib;
 
@@ -123,6 +131,34 @@ bool explicitlySet(std::string_view tag) {
     return !tag.empty() && tag != "no" && tag != "false" && tag != "0";
 }
 
+bool among(std::string_view value, std::initializer_list<std::string_view> choices) {
+    return std::ranges::find(choices, value) != choices.end();
+}
+
+bool underwater(const Tags& tags) {
+    return value(tags, "location") == "underwater" || value(tags, "submarine") == "yes";
+}
+
+bool ordinaryWaterway(std::string_view value) {
+    return among(value, {"river", "canal", "stream", "tidal_channel", "fairway"});
+}
+
+bool ordinaryWaterArea(const Tags& tags) {
+    const auto natural = value(tags, "natural");
+    const auto waterway = value(tags, "waterway");
+    if (among(value(tags, "water"), {"wastewater", "sewage", "basin", "fishpond", "reflecting_pool", "swimming_pool"})) return false;
+    return natural == "water" || value(tags, "landuse") == "reservoir" || among(waterway, {"riverbank", "dock"}) ||
+           (value(tags, "area") == "yes" && ordinaryWaterway(waterway));
+}
+
+bool ordinaryRestrictedWater(const Tags& tags) {
+    return value(tags, "access") == "no" || value(tags, "boat") == "no" || value(tags, "landuse") == "military";
+}
+
+bool aerialCrossing(std::string_view value) {
+    return explicitlySet(value) && !among(value, {"pylon", "station", "construction", "proposed", "abandoned", "disused"});
+}
+
 // The class is used to decide if the shape is worth staging. No source tag
 // from an ordinary street or building survives this stage.
 std::optional<GeoClass> shorelineContext(const Tags& tags, int dimension) {
@@ -147,14 +183,17 @@ bool isShorelineContext(std::string_view type) {
 
 std::optional<GeoClass> waterService(const Tags& tags, int dimension) {
     constexpr double localScale = 35000;
-    constexpr double shoreDistance = 300;
+    constexpr double shoreDistance = coastalVicinity;
     const auto waterway = value(tags, "waterway");
     const auto amenity = value(tags, "amenity");
     const auto leisure = value(tags, "leisure");
     const auto boat = value(tags, "boat");
     const auto canoe = value(tags, "canoe");
-    const auto boatAccess = boat == "yes" || boat == "designated";
-    if (waterway == "fuel" || (amenity == "fuel" && boatAccess)) {
+    const auto boatAccess = among(boat, {"yes", "designated", "permissive", "customers"});
+    const auto watersideFuel = value(tags, "fuel:diesel") == "yes" &&
+        (among(value(tags, "man_made"), {"pier", "quay"}) || waterway == "dock" || leisure == "marina" ||
+         among(value(tags, "mooring"), {"yes", "public", "private", "commercial"}));
+    if (boat != "no" && (waterway == "fuel" || (amenity == "fuel" && (boatAccess || watersideFuel)))) {
         return GeoClass{"SmallCraftFacility", "marine-fuel", localScale, shoreDistance};
     }
     if (waterway == "boatyard" || (value(tags, "shop") == "boat" && value(tags, "boat:repair") == "yes")) {
@@ -163,8 +202,14 @@ std::optional<GeoClass> waterService(const Tags& tags, int dimension) {
     if (value(tags, "industrial") == "shipyard" || value(tags, "man_made") == "shipyard") {
         return GeoClass{"HarbourFacility", "shipyard", localScale, shoreDistance};
     }
-    if (value(tags, "shop") == "boat" && value(tags, "boat:parts") == "yes") {
+    if (value(tags, "shop") == "chandlery" || (value(tags, "shop") == "boat" && value(tags, "boat:parts") == "yes")) {
         return GeoClass{"SmallCraftFacility", "marine-supply", localScale, shoreDistance};
+    }
+    if (amenity == "boat_rental") return GeoClass{"SmallCraftFacility", "boat-rental", localScale, shoreDistance};
+    if (amenity == "boat_storage") return GeoClass{"SmallCraftFacility", "boat-storage", localScale, shoreDistance};
+    if (amenity == "ferry_terminal") return GeoClass{"HarbourFacility", "ferry-terminal", 80000, shoreDistance};
+    if (among(value(tags, "emergency"), {"lifeguard", "marine_rescue"})) {
+        return GeoClass{"RescueStation", "marine-rescue", localScale, shoreDistance};
     }
     if (waterway == "sanitary_dump_station" || (amenity == "sanitary_dump_station" && boatAccess)) {
         return GeoClass{"SmallCraftFacility", "marine-sanitation", localScale, shoreDistance};
@@ -181,6 +226,50 @@ std::optional<GeoClass> waterService(const Tags& tags, int dimension) {
     return {};
 }
 
+std::optional<GeoClass> ordinaryMarineObject(const Tags& tags, int dimension) {
+    const auto natural = value(tags, "natural");
+    const auto manMade = value(tags, "man_made");
+    const auto power = value(tags, "power");
+    const auto offshore = value(tags, "location") == "offshore";
+    const auto submerged = underwater(tags);
+    if (value(tags, "historic") == "wreck") return GeoClass{"Wreck", "wreck", 150000, submerged || offshore ? 0. : coastalVicinity};
+    if (among(natural, {"reef", "shoal"})) return GeoClass{reefOrShoal, natural, 150000};
+    if (among(natural, {"rock", "bare_rock"})) return GeoClass{coastalRock, natural, 70000, submerged || offshore ? 0. : coastalVicinity};
+    if (natural == "cliff") return GeoClass{coastalCliff, "cliff", 70000, coastalVicinity};
+    if (dimension == 2 && natural == "wetland" && among(value(tags, "wetland"), {"tidalflat", "saltmarsh"})) {
+        return GeoClass{intertidalArea, "intertidal", 150000};
+    }
+    if (among(natural, {"mud", "sand", "shingle", "beach"})) return GeoClass{shoreSediment, "shore-sediment", 70000, coastalVicinity};
+    if (dimension == 1 && submerged) {
+        if (manMade == "pipeline") return GeoClass{"PipelineSubmarineOnLand", "submarine-pipeline", 300000};
+        if (power == "cable") return GeoClass{"CableSubmarine", "submarine-cable", 300000};
+    }
+    if (dimension == 1 && !submerged && !among(value(tags, "location"), {"underground", "underwater"}) &&
+        !explicitlySet(value(tags, "tunnel"))) {
+        if (among(power, {"line", "minor_line"})) return GeoClass{"CableOverhead", "overhead-cable", 65000, withinWetSurface};
+        if (aerialCrossing(value(tags, "aerialway"))) return GeoClass{"Conveyor", "aerialway", 65000, withinWetSurface};
+    }
+    if (manMade == "offshore_platform") return GeoClass{"OffshorePlatform", "offshore-platform", 350000};
+    if (offshore && power == "generator" && value(tags, "generator:source") == "wind") {
+        return GeoClass{"WindTurbine", "offshore-wind", 250000};
+    }
+    if (among(value(tags, "mooring"), {"yes", "private", "public", "commercial"})) {
+        return GeoClass{ordinaryMooring, "mooring", 35000, coastalVicinity};
+    }
+    if (dimension == 2 && value(tags, "boundary") == "protected_area" && value(tags, "marine") == "yes") {
+        return GeoClass{"RestrictedArea", "marine-reserve", 250000, withinWetSurface};
+    }
+    if (dimension == 2 && value(tags, "landuse") == "military") {
+        return GeoClass{"RestrictedArea", "marine-military", 175000, withinWetSurface};
+    }
+    return {};
+}
+
+bool openingBridge(const Tags& tags) {
+    return value(tags, "bridge") != "no" && (among(value(tags, "bridge"), {"movable", "swing", "bascule", "lift"}) ||
+           among(value(tags, "bridge:movable"), {"bascule", "drawbridge", "lift", "swing", "retractable", "submersible", "yes"}));
+}
+
 std::optional<GeoClass> geography(const Tags& tags, int dimension) {
     const auto natural = value(tags, "natural");
     const auto landuse = value(tags, "landuse");
@@ -190,18 +279,19 @@ std::optional<GeoClass> geography(const Tags& tags, int dimension) {
     const auto place = value(tags, "place");
     const auto named = !value(tags, "name").empty() || !value(tags, "name:en").empty();
     if (dimension == 1 && value(tags, "route") == "ferry") return GeoClass{"FerryRoute", "ferry-route"};
-    if (dimension == 1 && waterway == "fairway") return GeoClass{"Fairway", "fairway"};
+    if (dimension == 1 && waterway == "fairway") return GeoClass{"Fairway", "fairway", 0, 0, true};
+    if (dimension == 2 && waterway == "fairway" && value(tags, "area") == "yes") return GeoClass{"Fairway", "fairway"};
     if (natural == "coastline" && dimension == 1) return GeoClass{"Coastline", "coastline", 0, 0, true};
     if ((place == "island" || place == "islet") && dimension == 2) return GeoClass{"LandArea", "island", 250000};
     if (waterway == "lock_gate") return GeoClass{"Gate", "lock"};
-    if (explicitlySet(value(tags, "lock")) && waterway == "canal") {
-        return GeoClass{dimension == 2 ? "LockBasin" : "Canal", "lock", 25000, 0, true};
+    if (value(tags, "lock") == "yes" && (ordinaryWaterway(waterway) || water == "lock")) {
+        return GeoClass{"LockBasin", "lock-basin", 25000, 0, dimension > 0};
     }
+    if (value(tags, "lock") == "yes") return GeoClass{"LockBasin", "lock-basin", 25000, 50};
+    if (waterway == "dam" || waterway == "weir") return GeoClass{"Dam", waterway, 70000};
+    if (waterway == "waterfall") return GeoClass{"Waterfall", "waterfall", 70000};
     if (waterway == "dock" && dimension == 2) return GeoClass{"DockArea", "dock", 35000, 0, true};
-    if (dimension == 2 && (natural == "water" || natural == "bay" || natural == "strait" ||
-                           landuse == "reservoir" || waterway == "riverbank" ||
-                           (value(tags, "area") == "yes" &&
-                            (waterway == "river" || waterway == "canal" || waterway == "tidal_channel")))) {
+    if (dimension == 2 && ordinaryWaterArea(tags)) {
         if (water == "river" || waterway == "riverbank") return GeoClass{"River", "river", 175000, 0, true};
         if (waterway == "river") return GeoClass{"River", "river", 175000, 0, true};
         if (water == "canal" || waterway == "canal") return GeoClass{"Canal", "canal", 100000, 0, true};
@@ -211,27 +301,40 @@ std::optional<GeoClass> geography(const Tags& tags, int dimension) {
         if (water == "lake" || water == "reservoir" || landuse == "reservoir") {
             return GeoClass{"Lake", "lake", 250000, 0, true};
         }
-        if (water == "wastewater" || water == "sewage" || water == "basin" || water == "fishpond" ||
-            water == "reflecting_pool" || water == "swimming_pool") return {};
         return GeoClass{waterType, "water", 300000, 0, water != "pond"};
     }
-    if (dimension == 1 && (waterway == "river" || waterway == "canal" || waterway == "tidal_channel")) {
+    if (dimension == 1 && ordinaryWaterway(waterway)) {
+        if (waterway == "stream") {
+            const auto navigable = among(value(tags, "boat"), {"yes", "designated"});
+            return GeoClass{"River", "stream", 45000, 0, navigable};
+        }
         return GeoClass{waterway == "river" ? "River" : "Canal", "waterway", 175000, 0, true};
     }
     if (manMade == "lighthouse" || value(tags, "building") == "lighthouse") return GeoClass{"Landmark", "lighthouse", 300000};
-    if (manMade == "pier" || manMade == "breakwater" || manMade == "groyne" || manMade == "quay" || manMade == "seawall") {
+    if (auto service = waterService(tags, dimension)) return service;
+    if (manMade == "embankment") return GeoClass{"ShorelineConstruction", "embankment", 45000, coastalVicinity};
+    if (among(manMade, {"pier", "breakwater", "groyne", "quay", "seawall"})) {
         return GeoClass{"ShorelineConstruction", manMade, 45000};
     }
-    if (manMade == "harbour" || explicitlySet(value(tags, "harbour"))) return GeoClass{"HarbourFacility", "harbour", 180000};
-    if (value(tags, "leisure") == "marina") return GeoClass{"SmallCraftFacility", "marina", 80000};
-    if (manMade == "bridge" || value(tags, "bridge") == "movable" ||
-        (dimension == 1 && explicitlySet(value(tags, "bridge")))) {
-        return GeoClass{value(tags, "bridge") == "movable" ? "SpanOpening" : "Bridge", "bridge", 40000, -1};
+    if (manMade == "harbour" || value(tags, "harbour") == "yes" || landuse == "harbour" || value(tags, "industrial") == "port") {
+        return GeoClass{"HarbourFacility", "harbour", 180000};
     }
-    if (auto service = waterService(tags, dimension)) return service;
+    if (value(tags, "leisure") == "marina") return GeoClass{"SmallCraftFacility", "marina", 80000};
+    if (value(tags, "bridge") != "no" && (manMade == "bridge" || openingBridge(tags) ||
+        (dimension == 1 && among(value(tags, "bridge"), {"yes", "viaduct", "suspension", "aqueduct"})))) {
+        return GeoClass{openingBridge(tags) ? "SpanOpening" : "Bridge", "bridge", 40000, crossingWater};
+    }
+    if (auto marine = ordinaryMarineObject(tags, dimension)) return marine;
+    if (manMade == "water_tower") return GeoClass{"SiloTank", "water-tower", 100000, 1000};
+    if (among(manMade, {"tower", "chimney", "mast", "flagpole"})) return GeoClass{"Landmark", manMade, 100000, 1000};
+    if (value(tags, "building") == "church") return GeoClass{"Landmark", "church", 80000, 650};
+    if (value(tags, "historic") == "monument") return GeoClass{"Landmark", "monument", 80000, 650};
     if (!named) return {};
     if (place == "sea" || place == "ocean" || natural == "bay" || natural == "strait" || natural == "cape" ||
         place == "island" || place == "islet") {
+        if (dimension > 0 && (place == "sea" || place == "ocean" || natural == "bay" || natural == "strait")) {
+            return GeoClass{"SeaAreaNamedWaterArea", "named-water", 3500000};
+        }
         return GeoClass{nameType, "geographic-name", place == "sea" || place == "ocean" ? 3500000. : 300000.};
     }
     if (dimension != 0) return {};
@@ -239,8 +342,9 @@ std::optional<GeoClass> geography(const Tags& tags, int dimension) {
     if (place == "town") return GeoClass{nameType, "town", 350000, 6000};
     if (place == "village" || place == "suburb") return GeoClass{nameType, place, 130000, 2200};
     if (place == "hamlet") return GeoClass{nameType, "hamlet", 50000, 900};
-    if (natural == "peak" && measure(value(tags, "ele")).value_or(0) >= 300) {
-        return GeoClass{nameType, "peak", 220000, 8000};
+    if (natural == "peak") {
+        const auto tall = measure(value(tags, "ele")).value_or(0) >= 300;
+        return GeoClass{nameType, "peak", 220000, tall ? 8000. : 3000.};
     }
     return {};
 }
@@ -274,6 +378,7 @@ constexpr std::pair<std::string_view, std::string_view> seamarkTypes[]{
     {"separation_boundary", "TrafficSeparationSchemeBoundary"}, {"separation_crossing", "TrafficSeparationSchemeCrossing"},
     {"separation_roundabout", "TrafficSeparationSchemeRoundabout"},
     {"cable_submarine", "CableSubmarine"}, {"cable_area", "CableArea"},
+    {"cable_overhead", "CableOverhead"}, {"pipeline_overhead", "PipelineOverhead"}, {"conveyor", "Conveyor"},
     {"pipeline_submarine", "PipelineSubmarineOnLand"}, {"pipeline_area", "SubmarinePipelineArea"},
     {"crane", "Crane"}, {"dry_dock", "DryDock"}, {"floating_dock", "FloatingDock"}, {"pontoon", "Pontoon"},
     {"rescue_station", "RescueStation"}, {"offshore_platform", "OffshorePlatform"}, {"dolphin", "Dolphin"},
@@ -294,7 +399,14 @@ std::vector<FeatureAttribute> filtered(const Tags& tags, const GeoClass& kind, s
     const auto nauticalService = kind.type == "SmallCraftFacility" || kind.type == "HarbourFacility" ||
                                  kind.type == kayakAccess || kind.type == divingSite;
     const auto nauticalBusiness = kind.label == "marine-fuel" || kind.label == "boatyard" ||
-        kind.label == "marine-supply" || kind.label == "shipyard" || kind.label == "marine-sanitation";
+        kind.label == "marine-supply" || kind.label == "shipyard" || kind.label == "marine-sanitation" ||
+        kind.label == "boat-rental" || kind.label == "boat-storage" || kind.label == "marine-rescue" || kind.label == "ferry-terminal";
+    const auto restriction = (ordinaryWaterArea(tags) && ordinaryRestrictedWater(tags)) ||
+        kind.label == "marine-reserve" || kind.label == "marine-military";
+    const auto overhead = among(kind.type, {"Bridge", "SpanOpening", "CableOverhead", "Conveyor", "PipelineOverhead"});
+    const auto underwaterInfrastructure = among(kind.type, {"CableSubmarine", "PipelineSubmarineOnLand"});
+    const auto waterwayHeight = ordinaryWaterway(value(tags, "waterway")) &&
+        value(tags, "highway").empty() && value(tags, "railway").empty() && !overhead;
     const auto namedSeamark = !value(tags, "seamark:name").empty();
     const auto hasGenericBusiness = !value(tags, "shop").empty() || !value(tags, "office").empty() ||
         (!value(tags, "amenity").empty() && value(tags, "amenity") != "ferry_terminal");
@@ -307,19 +419,23 @@ std::vector<FeatureAttribute> filtered(const Tags& tags, const GeoClass& kind, s
         }
         bool allowed{};
         if (key == "name" || key == "name:en") {
-            allowed = !mixedBridge && !namedSeamark && (!hasGenericBusiness || nauticalBusiness) &&
+            const auto namedChurch = kind.label == "church" && value(tags, "amenity") == "place_of_worship";
+            allowed = !mixedBridge && !namedSeamark && (!hasGenericBusiness || nauticalBusiness || namedChurch) &&
                       value(tags, "highway").empty() && value(tags, "railway").empty();
         }
         if (key == "natural") {
-            constexpr std::string_view natural[]{"coastline", "water", "bay", "strait", "cape", "peak"};
+            constexpr std::string_view natural[]{"coastline", "water", "bay", "strait", "cape", "peak", "reef", "shoal", "rock",
+                "bare_rock", "cliff", "wetland", "mud", "sand", "shingle", "beach"};
             allowed = std::ranges::find(natural, text) != std::end(natural);
         }
         if (key == "place") {
             constexpr std::string_view places[]{"island", "islet", "sea", "ocean", "city", "town", "village", "suburb", "hamlet"};
-            allowed = std::ranges::find(places, text) != std::end(places) && (kind.type == nameType || kind.label == "island");
+            allowed = std::ranges::find(places, text) != std::end(places) &&
+                (kind.type == nameType || kind.label == "island" || kind.label == "named-water");
         }
         if (key == "waterway") {
-            constexpr std::string_view ways[]{"canal", "river", "riverbank", "tidal_channel", "dock", "lock_gate", "fairway"};
+            constexpr std::string_view ways[]{"canal", "river", "stream", "riverbank", "tidal_channel", "dock", "lock_gate", "fairway",
+                "dam", "weir", "waterfall"};
             allowed = std::ranges::find(ways, text) != std::end(ways);
             if (nauticalService && (text == "fuel" || text == "boatyard" || text == "sanitary_dump_station" || text == "access_point")) {
                 allowed = true;
@@ -327,18 +443,44 @@ std::vector<FeatureAttribute> filtered(const Tags& tags, const GeoClass& kind, s
         }
         if (key == "water") {
             constexpr std::string_view waters[]{"lake", "river", "canal", "reservoir", "pond", "lagoon", "oxbow",
-                "stream_pool", "moat", "tidal_channel", "channel"};
+                "stream_pool", "moat", "tidal_channel", "channel", "lock"};
             allowed = std::ranges::find(waters, text) != std::end(waters);
         }
         if (key == "man_made") {
-            constexpr std::string_view structures[]{"pier", "breakwater", "groyne", "quay", "seawall", "lighthouse", "harbour", "bridge"};
+            constexpr std::string_view structures[]{"pier", "breakwater", "groyne", "quay", "seawall", "embankment", "lighthouse", "harbour",
+                "bridge", "water_tower", "tower", "chimney", "mast", "flagpole", "offshore_platform"};
             allowed = std::ranges::find(structures, text) != std::end(structures);
             if (kind.label == "shipyard" && text == "shipyard") allowed = true;
+            if (kind.label == "submarine-pipeline" && text == "pipeline") allowed = true;
         }
-        if (key == "landuse") allowed = text == "reservoir";
+        if (key == "landuse") allowed = text == "reservoir" || (kind.label == "harbour" && text == "harbour") ||
+            (restriction && text == "military");
         if (key == "leisure") allowed = text == "marina" || (kind.label == "slipway" && text == "slipway");
         if (key == "route") allowed = kind.type == "FerryRoute" && text == "ferry";
-        if (key == "industrial") allowed = kind.label == "shipyard" && text == "shipyard";
+        if (key == "industrial") allowed = (kind.label == "shipyard" && text == "shipyard") || (kind.label == "harbour" && text == "port");
+        if (key == "wetland") allowed = kind.type == intertidalArea && among(text, {"tidalflat", "saltmarsh"});
+        if (key == "historic") allowed = (kind.label == "wreck" && text == "wreck") || (kind.label == "monument" && text == "monument");
+        if (key == "building") allowed = kind.label == "church" && text == "church";
+        if (key == "mooring") allowed = kind.type == ordinaryMooring && among(text, {"yes", "private", "public", "commercial"});
+        if (key == "amenity") allowed = (kind.label == "marine-fuel" && text == "fuel") ||
+            (kind.label == "boat-rental" && text == "boat_rental") || (kind.label == "boat-storage" && text == "boat_storage") ||
+            (kind.label == "ferry-terminal" && text == "ferry_terminal");
+        if (key == "fuel:diesel") allowed = kind.label == "marine-fuel" && among(text, {"yes", "no"});
+        if (key == "shop") allowed = kind.label == "marine-supply" && text == "chandlery";
+        if (key == "emergency") allowed = kind.label == "marine-rescue" && among(text, {"lifeguard", "marine_rescue"});
+        if (key == "maxheight") allowed = overhead || waterwayHeight;
+        if (key == "maxheight:marine") allowed = overhead || waterwayHeight;
+        if (key == "aerialway") allowed = kind.label == "aerialway" && aerialCrossing(text);
+        if (key == "power") allowed = (kind.label == "overhead-cable" && among(text, {"line", "minor_line"})) ||
+            (kind.label == "submarine-cable" && text == "cable") || (kind.label == "offshore-wind" && text == "generator");
+        if (key == "generator:source") allowed = kind.label == "offshore-wind" && text == "wind";
+        if (key == "location") allowed = (underwaterInfrastructure && text == "underwater") ||
+            (among(kind.label, {"offshore-wind", "offshore-platform", "wreck", "rock", "bare_rock"}) &&
+             among(text, {"offshore", "underwater"}));
+        if (key == "submarine") allowed = (underwaterInfrastructure || among(kind.type, {"Wreck", coastalRock})) && text == "yes";
+        if (key == "boundary") allowed = kind.label == "marine-reserve" && text == "protected_area";
+        if (key == "marine") allowed = kind.label == "marine-reserve" && text == "yes";
+        if (key == "access") allowed = restriction && text == "no";
         if (key == "boat:repair") allowed = kind.label == "boatyard" && text == "yes";
         if (key == "boat:parts") allowed = kind.label == "marine-supply" && text == "yes";
         if (key == "canoe" && kind.type == kayakAccess) allowed = true;
@@ -349,13 +491,13 @@ std::vector<FeatureAttribute> filtered(const Tags& tags, const GeoClass& kind, s
             allowed = std::ranges::find(harbours, text) != std::end(harbours);
         }
         if (key == "lock" || key == "boat" || key == "ship" || key == "tidal") {
-            allowed = text == "yes" || text == "no" || text == "designated" || text == "permissive";
+            allowed = among(text, {"yes", "no", "designated", "permissive", "customers"});
         }
         if (key == "ele") allowed = kind.label == "peak" && measure(text).has_value();
         if (key == "depth" || key == "maxdraught") allowed = measure(text).has_value();
         if (kind.label == "bridge") {
             if (key == "bridge:name") allowed = true;
-            if (key == "bridge") allowed = text == "yes" || text == "movable" || text == "viaduct" || text == "suspension";
+            if (key == "bridge") allowed = among(text, {"yes", "movable", "swing", "bascule", "lift", "viaduct", "suspension", "aqueduct"});
             if (key == "bridge:movable") {
                 constexpr std::string_view openings[]{"bascule", "drawbridge", "lift", "swing", "retractable", "submersible", "yes"};
                 allowed = std::ranges::find(openings, text) != std::end(openings);
@@ -512,7 +654,28 @@ void normalizeService(ChartFeature& record, const GeoClass& kind, std::string_vi
         };
         if (category.empty() && tag(record, "leisure") == "marina") category = "marina";
         if (mark.empty() && kind.label == "shipyard") category = "shipyard";
+        if (mark.empty() && kind.label == "ferry-terminal") category = "ferry";
         codedAttribute(record, "categoryOfHarbourFacility", category, codes, true);
+    }
+}
+
+void normalizeOrdinary(ChartFeature& record, const GeoClass& kind) {
+    constexpr std::pair<std::string_view, std::int64_t> landmarkCategories[]{
+        {"lighthouse", 17}, {"tower", 17}, {"chimney", 3}, {"mast", 7}, {"flagpole", 5}, {"monument", 9},
+    };
+    if (kind.type == "Landmark") {
+        codedAttribute(record, "categoryOfLandmark", kind.label, landmarkCategories, true);
+        if (kind.label == "church") record.attributes.push_back({"function", std::vector<std::int64_t>{20}});
+    }
+    if (kind.label == "water-tower") record.attributes.push_back({"categoryOfSiloTank", std::int64_t{4}});
+    if (kind.label == "weir" || kind.label == "dam") {
+        record.attributes.push_back({"categoryOfDam", std::int64_t{kind.label == "weir" ? 1 : 2}});
+    }
+    if (kind.label == "aerialway") record.attributes.push_back({"categoryOfConveyor", std::int64_t{1}});
+    if (kind.label == "marine-military") record.attributes.push_back({"categoryOfRestrictedArea", std::vector<std::int64_t>{9}});
+    if (among(kind.label, {"marine-reserve", "marine-military"}) &&
+        (tag(record, "boat") == "no" || tag(record, "access") == "no")) {
+        record.attributes.push_back({"restriction", std::vector<std::int64_t>{7}});
     }
 }
 
@@ -646,8 +809,20 @@ void normalize(ChartFeature& record, const GeoClass& kind, std::string_view mark
         decimalAttribute(record, "verticalClearanceClosed.verticalClearanceValue", tag(record, "seamark:bridge:clearance_height_closed"));
         decimalAttribute(record, "verticalClearanceSafe.verticalClearanceValue", tag(record, "seamark:bridge:clearance_height_safe"));
     }
+    constexpr auto verticalClearance = "verticalClearanceFixed.verticalClearanceValue"sv;
+    const auto heightBearing = among(kind.type, {"Bridge", "SpanOpening", "CableOverhead", "Conveyor", "PipelineOverhead",
+                                                "River", "Canal", "Fairway", "LockBasin"});
+    if (heightBearing && !featureAttribute(record.attributes, verticalClearance)) {
+        auto clearance = tag(record, prefix + "clearance_height");
+        if (clearance.empty()) clearance = tag(record, "maxheight:marine");
+        if (clearance.empty() && among(kind.type, {"River", "Canal", "Fairway", "LockBasin"}) &&
+            ordinaryWaterway(tag(record, "waterway"))) {
+            clearance = tag(record, "maxheight");
+        }
+        decimalAttribute(record, verticalClearance, clearance);
+    }
     if (kind.label == "peak") decimalAttribute(record, "elevation", tag(record, "ele"));
-    if (kind.label == "lighthouse") record.attributes.push_back({"categoryOfLandmark", std::vector<std::int64_t>{17}});
+    if (mark.empty()) normalizeOrdinary(record, kind);
     if (kind.label == "lock" && kind.type == "Gate") record.attributes.push_back({"categoryOfGate", std::int64_t{4}});
     if (kind.type == "ShorelineConstruction") {
         constexpr std::pair<std::string_view, std::int64_t> constructions[]{
@@ -665,6 +840,7 @@ void normalize(ChartFeature& record, const GeoClass& kind, std::string_view mark
     if (mark.empty()) return;
     codedAttribute(record, "colour", tag(record, prefix + "colour"), colours, true);
     codedAttribute(record, "colourPattern", tag(record, prefix + "colour_pattern"), patterns, true);
+    if (record.type == "Topmark") codedAttribute(record, "topmarkDaymarkShape", tag(record, prefix + "shape"), topmarkShapes);
     if (mark.starts_with("buoy_")) codedAttribute(record, "buoyShape", tag(record, prefix + "shape"), buoyShapes);
     if (mark.starts_with("beacon_")) codedAttribute(record, "beaconShape", tag(record, prefix + "shape"), beaconShapes);
     if (mark.ends_with("_lateral")) codedAttribute(record, "categoryOfLateralMark", tag(record, prefix + "category"), lateral);
@@ -792,48 +968,83 @@ void lightAttributes(ChartFeature& light, const ChartFeature& parent, std::strin
     }
 }
 
-std::set<unsigned> lightIndices(const ChartFeature& record) {
-    std::set<unsigned> indices;
+std::map<unsigned, std::string_view> lightIndices(const ChartFeature& record) {
+    std::map<unsigned, std::string_view> indices;
     constexpr std::string_view lightPrefix = "seamark:light:";
     for (const auto& attribute : record.sourceAttributes) {
         auto code = std::string_view(attribute.code);
         if (!code.starts_with(lightPrefix)) continue;
         code.remove_prefix(lightPrefix.size());
         const auto split = code.find(':');
-        if (split == std::string_view::npos) indices.insert(0);
-        else if (const auto index = number<unsigned>(code.substr(0, split))) indices.insert(*index);
+        const auto spelling = split == std::string_view::npos ? std::string_view{} : code.substr(0, split);
+        if (split != std::string_view::npos && spelling.empty()) continue;
+        if (const auto index = spelling.empty() ? std::optional{0U} : number<unsigned>(spelling)) {
+            // The canonical spelling wins over its leading-zero aliases. All
+            // spellings remain inspectable on the parent source object.
+            const auto [slot, inserted] = indices.try_emplace(*index, spelling);
+            if (!inserted && spelling.size() < slot->second.size()) slot->second = spelling;
+        }
     }
     return indices;
 }
 
+void inheritOsmRevision(ChartFeature& child, const ChartFeature& parent) {
+    for (const auto& source : parent.sourceAttributes) {
+        if (source.code == "osmVersion" || source.code == "osmTimestamp") child.sourceAttributes.push_back(source);
+    }
+}
+
 void publishObject(ChartFeature& parent, const OGRGeometry& geometry, const GeoClass& kind,
                    std::string_view mark, std::size_t workingBytes, const ChartRecordConsumer& consume) {
-    auto lights = lightIndices(parent);
-    if (explicitLight(mark) && lights.empty()) lights.insert(0);
-    if (explicitLight(mark) && lights.contains(0)) {
-        lightAttributes(parent, parent, {}, mark);
-        lights.erase(0);
-    } else if (explicitLight(mark)) {
-        // Keep one stable, inspectable station for its numbered component links.
-        parent.type = "OpenSeaMapLightStation";
+    const auto closedWater = tag(parent, "access") == "no" || tag(parent, "boat") == "no";
+    const auto militaryWater = tag(parent, "landuse") == "military";
+    if (geometry.getDimension() == 2 && parent.type != "RestrictedArea" && (closedWater || militaryWater) &&
+        (kind.waterContext || parent.type == waterType)) {
+        ChartFeature restriction;
+        restriction.sourceId = parent.sourceId + ":restriction";
+        restriction.sourceType = "osm:water-restriction";
+        restriction.type = "RestrictedArea";
+        restriction.conversion = "OpenSeaMap attributed water-area restriction";
+        restriction.scaleMinimum = parent.scaleMinimum;
+        if (closedWater) restriction.attributes.push_back({"restriction", std::vector<std::int64_t>{7}});
+        if (militaryWater) restriction.attributes.push_back({"categoryOfRestrictedArea", std::vector<std::int64_t>{9}});
+        for (const auto& source : parent.sourceAttributes) {
+            if (among(source.code, {"access", "boat", "landuse"})) restriction.sourceAttributes.push_back(source);
+        }
+        inheritOsmRevision(restriction, parent);
+        restriction.links.push_back({RecordKind::feature, parent.sourceType, parent.sourceId, "OpenSeaMapComponent", "water"});
+        parent.links.push_back({RecordKind::feature, restriction.sourceType, restriction.sourceId, "OpenSeaMapComponent", "restriction"});
+        geometryOf(restriction, geometry, workingBytes);
+        consume(restriction);
     }
-    const auto topmark = !tag(parent, "seamark:topmark:shape").empty();
+    auto lights = lightIndices(parent);
+    if (explicitLight(mark)) {
+        if (lights.empty()) lights.try_emplace(0);
+        if (const auto standalone = lights.find(0); standalone != lights.end()) {
+            lightAttributes(parent, parent, standalone->second, mark);
+            lights.erase(standalone);
+        } else {
+            // Keep one stable, inspectable station for its numbered component links.
+            parent.type = "OpenSeaMapLightStation";
+        }
+    }
+    const auto topmark = parent.type != "Topmark" && !tag(parent, "seamark:topmark:shape").empty();
     const auto point = lights.empty() && !topmark ? nullptr : objectPoint(geometry);
     if (point) {
-        for (const auto index : lights) {
+        for (const auto& [index, rawNumber] : lights) {
             const auto suffix = std::to_string(index);
             ChartFeature light;
             light.sourceId = parent.sourceId + ":light:" + suffix;
             light.sourceType = "seamark:light";
             light.conversion = parent.conversion;
-            const auto rawNumber = index == 0 ? std::string{} : suffix;
             lightAttributes(light, parent, rawNumber, mark);
-            const auto prefix = rawNumber.empty() ? std::string("seamark:light:") : "seamark:light:" + rawNumber + ":";
+            const auto prefix = rawNumber.empty() ? std::string("seamark:light:") : "seamark:light:" + std::string(rawNumber) + ":";
             for (const auto& attribute : parent.sourceAttributes) {
                 if (!attribute.code.starts_with(prefix)) continue;
                 if (rawNumber.empty() && std::string_view(attribute.code).substr(prefix.size()).find(':') != std::string_view::npos) continue;
                 light.sourceAttributes.push_back(attribute);
             }
+            inheritOsmRevision(light, parent);
             normalizeNautical(light, "light", prefix);
             for (const auto& attribute : parent.attributes) {
                 if ((attribute.code == "status" || attribute.code.starts_with("fixedDateRange.") ||
@@ -858,6 +1069,7 @@ void publishObject(ChartFeature& parent, const OGRGeometry& geometry, const GeoC
             for (const auto& attribute : parent.sourceAttributes) {
                 if (attribute.code.starts_with("seamark:topmark:")) component.sourceAttributes.push_back(attribute);
             }
+            inheritOsmRevision(component, parent);
             component.links.push_back({RecordKind::feature, parent.sourceType, parent.sourceId, "OpenSeaMapComponent", "parent"});
             parent.links.push_back({RecordKind::feature, component.sourceType, component.sourceId, "OpenSeaMapComponent", "topmark"});
             geometryOf(component, *point, workingBytes);
@@ -1044,7 +1256,8 @@ public:
         if (!database) throw std::runtime_error("Cannot open OpenSeaMap staging database");
         sqliteCheck(database, result);
         sql("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-2048; PRAGMA temp_store=FILE;"
-            "CREATE TABLE water(id INTEGER PRIMARY KEY, geom BLOB NOT NULL, shore INTEGER NOT NULL);"
+            "CREATE TABLE water(id INTEGER PRIMARY KEY, geom BLOB NOT NULL, shore INTEGER NOT NULL,"
+            " wet INTEGER NOT NULL, supplemental INTEGER NOT NULL);"
             "CREATE VIRTUAL TABLE water_extent USING rtree(id,min_x,max_x,min_y,max_y);"
             "CREATE TABLE pending(id TEXT PRIMARY KEY, source_type TEXT NOT NULL, type TEXT NOT NULL,"
             " class TEXT NOT NULL, distance REAL NOT NULL, model BLOB NOT NULL, geom BLOB NOT NULL);"
@@ -1052,22 +1265,27 @@ public:
             " version INTEGER NOT NULL, stamp TEXT NOT NULL, west REAL NOT NULL, south REAL NOT NULL,"
             " east REAL NOT NULL, north REAL NOT NULL, geom BLOB NOT NULL);"
             "CREATE INDEX shoreline_tile ON shoreline(tile); BEGIN;");
-        storeWater_ = std::make_unique<Statement>(database, "INSERT INTO water(geom,shore) VALUES(?1,?2)");
+        storeWater_ = std::make_unique<Statement>(database, "INSERT INTO water(geom,shore,wet,supplemental) VALUES(?1,?2,?3,?4)");
         storeExtent_ = std::make_unique<Statement>(database,
             "INSERT INTO water_extent VALUES(last_insert_rowid(),?1,?2,?3,?4)");
         storePending_ = std::make_unique<Statement>(database, "INSERT OR IGNORE INTO pending VALUES(?1,?2,?3,?4,?5,?6,?7)");
         storeShoreline_ = std::make_unique<Statement>(database, "INSERT INTO shoreline VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)");
         fetchWater_ = std::make_unique<Statement>(database,
             "SELECT geom FROM water_extent e JOIN water USING(id)"
-            " WHERE e.max_x>=?1 AND e.min_x<=?2 AND e.max_y>=?3 AND e.min_y<=?4");
+            " WHERE e.max_x>=?1 AND e.min_x<=?2 AND e.max_y>=?3 AND e.min_y<=?4 AND supplemental=0");
         fetchShore_ = std::make_unique<Statement>(database,
             "SELECT geom FROM water_extent e JOIN water USING(id)"
             " WHERE e.max_x>=?1 AND e.min_x<=?2 AND e.max_y>=?3 AND e.min_y<=?4 AND shore=1");
+        fetchWet_ = std::make_unique<Statement>(database,
+            "SELECT geom FROM water_extent e JOIN water USING(id)"
+            " WHERE e.max_x>=?1 AND e.min_x<=?2 AND e.max_y>=?3 AND e.min_y<=?4 AND wet=1 AND supplemental=?5");
     }
 
-    void water(const ChartFeature& record, bool shoreline) {
+    void water(const ChartFeature& record, bool shoreline, bool wet = false, bool supplemental = false) {
         storeWater_->bytes(1, record.geometry);
         storeWater_->integer(2, shoreline);
+        storeWater_->integer(3, wet);
+        storeWater_->integer(4, supplemental);
         storeWater_->execute();
         const auto& extent = *record.bounds;
         storeExtent_->real(1, extent.minX);
@@ -1105,7 +1323,8 @@ public:
 
     void ready() { sql("COMMIT"); }
 
-    void visit(const std::function<void(ChartFeature&, const OGRGeometry&, const GeoClass&, bool)>& use, std::stop_token stop) {
+    void visit(const std::function<void(ChartFeature&, const OGRGeometry&, const GeoClass&, bool)>& use,
+               std::size_t workingBytes, std::stop_token stop) {
         Statement rows(database_.get(), "SELECT * FROM pending ORDER BY rowid");
         while (rows.row()) {
             checkStop(stop);
@@ -1123,6 +1342,12 @@ public:
             record.geometry.assign(geometry.begin(), geometry.end());
             const auto part = readGeometry(record.geometry);
             const GeoClass kind{record.type, label, record.scaleMinimum, distance};
+            if (distance == withinWetSurface) {
+                const auto clipped = clipToWater(*record.bounds, *part, workingBytes, stop);
+                if (clipped) geometryOf(record, *clipped, workingBytes);
+                use(record, clipped ? *clipped : *part, kind, clipped != nullptr);
+                continue;
+            }
             const auto close = nearWater(record, *part, distance, stop);
             use(record, *part, kind, close);
         }
@@ -1179,6 +1404,60 @@ public:
 
 private:
     void sql(const char* statement) { sqliteCheck(database_.get(), sqlite3_exec(database_.get(), statement, nullptr, nullptr, nullptr)); }
+
+    static void selectWater(Statement& query, const FeatureBounds& bounds) {
+        query.real(1, bounds.minX);
+        query.real(2, bounds.maxX);
+        query.real(3, bounds.minY);
+        query.real(4, bounds.maxY);
+    }
+
+    std::unique_ptr<OGRGeometry> clipToWater(const FeatureBounds& bounds, const OGRGeometry& subject,
+                                            std::size_t workingBytes, std::stop_token stop) {
+        const auto dimension = subject.getDimension();
+        std::unique_ptr<OGRGeometry> clipped;
+        for (const bool supplemental : {false, true}) {
+            selectWater(*fetchWet_, bounds);
+            fetchWet_->integer(5, supplemental);
+            while (fetchWet_->row()) {
+                checkStop(stop);
+                const auto water = readGeometry(fetchWet_->bytes(0));
+                std::unique_ptr<OGRGeometry> sameDimension;
+                if (water->Contains(&subject)) {
+                    fetchWet_->reset();
+                    return std::unique_ptr<OGRGeometry>(subject.clone());
+                }
+                std::unique_ptr<OGRGeometry> piece(subject.Intersection(water.get()));
+                if (!piece) throw std::runtime_error("Cannot clip OpenSeaMap object to mapped water");
+                if (piece->IsEmpty() || piece->getDimension() != dimension) continue;
+                if (dimension == 1) {
+                    const std::unique_ptr<OGRGeometry> boundary(water->Boundary());
+                    if (!boundary) throw std::runtime_error("Cannot read OpenSeaMap water boundary");
+                    piece.reset(piece->Difference(boundary.get()));
+                    if (!piece) throw std::runtime_error("Cannot exclude an OpenSeaMap water-boundary-only crossing");
+                    auto lines = std::make_unique<OGRMultiLineString>();
+                    collectParts(*piece, wkbLineString, *lines);
+                    sameDimension = std::move(lines);
+                } else {
+                    auto polygons = std::make_unique<OGRMultiPolygon>();
+                    collectParts(*piece, wkbPolygon, *polygons);
+                    sameDimension = std::move(polygons);
+                }
+                if (sameDimension->IsEmpty()) continue;
+                if (clipped) {
+                    clipped.reset(clipped->Union(sameDimension.get()));
+                    if (!clipped) throw std::runtime_error("Cannot combine OpenSeaMap waterborne geometry");
+                } else {
+                    clipped = std::move(sameDimension);
+                }
+                if (clipped->WkbSize() > workingBytes / 16) {
+                    throw ResourcePressure("An OpenSeaMap water crossing exceeds the ingestion memory budget");
+                }
+            }
+            fetchWet_->reset();
+        }
+        return clipped;
+    }
 
     ShorelineMask buildShorelineMask(const FeatureBounds& bounds, std::size_t workingBytes, std::stop_token stop) {
         const auto lookup = shorelineLookup(bounds);
@@ -1247,29 +1526,47 @@ private:
     }
 
     bool nearWater(const ChartFeature& record, const OGRGeometry& geometry, double distance, std::stop_token stop) {
-        // Conservative central-angle distance in degrees. The longitude component
-        // deliberately uses the equatorial scale when pruning settlements.
-        const auto degrees = std::max(0., distance) / 111320.0;
         const auto& bounds = *record.bounds;
-        fetchWater_->real(1, bounds.minX - degrees);
-        fetchWater_->real(2, bounds.maxX + degrees);
-        fetchWater_->real(3, bounds.minY - degrees);
-        fetchWater_->real(4, bounds.maxY + degrees);
-        bool close{};
-        while (fetchWater_->row()) {
-            checkStop(stop);
-            const auto water = readGeometry(fetchWater_->bytes(0));
-            if (distance < 0) close = geometry.Intersects(water.get());
-            else if (const auto separation = geometry.Distance(water.get()); separation >= 0) close = separation <= degrees;
-            if (close) break;
-        }
-        fetchWater_->reset();
-        return close;
+        const auto yMargin = std::max(0., distance) / 110000.;
+        const auto maxLatitude = std::max(std::abs(bounds.minY), std::abs(bounds.maxY)) + yMargin;
+        const auto xMargin = std::max(0., distance) / degreeMetres(maxLatitude).x;
+        const FeatureBounds search{bounds.minX - xMargin, bounds.minY - yMargin, bounds.maxX + xMargin, bounds.maxY + yMargin};
+        ShorelineCoordinates local(bounds);
+        std::unique_ptr<OGRGeometry> subject;
+        const auto matches = [&](Statement& query) {
+            bool close{};
+            while (query.row()) {
+                checkStop(stop);
+                const auto water = readGeometry(query.bytes(0));
+                close = geometry.Intersects(water.get());
+                if (close) break;
+                if (distance == crossingWater) continue;
+                if (!subject) {
+                    subject.reset(geometry.clone());
+                    if (subject->transform(&local) != OGRERR_NONE) throw std::runtime_error("Cannot project OpenSeaMap proximity subject");
+                }
+                if (water->transform(&local) != OGRERR_NONE) throw std::runtime_error("Cannot project OpenSeaMap proximity water geometry");
+                if (const auto separation = subject->Distance(water.get()); separation >= 0 && separation <= distance) {
+                    close = true;
+                    break;
+                }
+            }
+            query.reset();
+            return close;
+        };
+        selectWater(*fetchWater_, search);
+        if (matches(*fetchWater_)) return true;
+        // Local nautical facilities and structure crossings can use marine context.
+        // Distant settlement scans still use the original OSM coastline/water index.
+        if (distance > 1000.) return false;
+        selectWater(*fetchWet_, search);
+        fetchWet_->integer(5, true);
+        return matches(*fetchWet_);
     }
 
     StagedFile file_;
     std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database_{nullptr, sqlite3_close};
-    std::unique_ptr<Statement> storeWater_, storeExtent_, storePending_, storeShoreline_, fetchWater_, fetchShore_;
+    std::unique_ptr<Statement> storeWater_, storeExtent_, storePending_, storeShoreline_, fetchWater_, fetchShore_, fetchWet_;
 };
 
 class GdalThreadOption {
@@ -1285,6 +1582,39 @@ public:
 private:
     const char* name_;
     std::optional<std::string> previous_;
+};
+
+class OsmTagLimitCheck {
+public:
+#if GDAL_VERSION_NUM < GDAL_COMPUTE_VERSION(3, 10, 0)
+    OsmTagLimitCheck() {
+        CPLPushErrorHandlerEx([](CPLErr severity, CPLErrorNum code, const char* message) {
+            if (severity == CE_Debug) {
+                if (std::string_view(message).find("all_tags/other_tags field truncated") != std::string_view::npos) {
+                    static_cast<OsmTagLimitCheck*>(CPLGetErrorHandlerUserData())->truncated_ = true;
+                }
+            } else {
+                CPLDefaultErrorHandler(severity, code, message);
+            }
+        }, this);
+        CPLSetCurrentErrorHandlerCatchDebug(TRUE);
+    }
+    ~OsmTagLimitCheck() { CPLPopErrorHandler(); }
+    OsmTagLimitCheck(const OsmTagLimitCheck&) = delete;
+    OsmTagLimitCheck& operator=(const OsmTagLimitCheck&) = delete;
+
+    void check() const {
+        if (truncated_) throw std::runtime_error("GDAL truncated OpenSeaMap source tags; use a newer GDAL OSM reader");
+    }
+
+private:
+    // Older OSM readers emit this diagnostic only through debug output. The
+    // handler is scoped to this reader and does not print the debug traffic.
+    GdalThreadOption debug_{"CPL_DEBUG", "OSM"};
+    bool truncated_{};
+#else
+    void check() const {}
+#endif
 };
 
 struct ScratchBudget {
@@ -1370,7 +1700,7 @@ std::optional<GeoClass> classify(const Tags& tags, int dimension, std::string_vi
     if (mark == "bridge") {
         const auto category = value(tags, "seamark:bridge:category");
         constexpr std::string_view openings[]{"opening", "swing", "lifting", "lift", "bascule", "drawbridge", "retractable"};
-        if (value(tags, "bridge") == "movable" || std::ranges::find(openings, category) != std::end(openings)) type = "SpanOpening";
+        if (openingBridge(tags) || std::ranges::find(openings, category) != std::end(openings)) type = "SpanOpening";
     }
     auto system = value(tags, "seamark:" + std::string(mark) + ":system");
     if (system.empty()) system = value(tags, "seamark:system");
@@ -1389,9 +1719,10 @@ void writeOsmConfig(const fs::path& path) {
 #if GDAL_VERSION_NUM >= GDAL_COMPUTE_VERSION(3, 10, 0)
     stream << "[general]\n";
 #endif
-    stream << "closed_ways_are_polygons=building,natural=water,natural=bay,natural=strait,"
-              "landuse=reservoir,waterway=riverbank,waterway=dock,"
-              "leisure=marina,harbour,man_made=breakwater,man_made=pier,man_made=bridge\n"
+    stream << "closed_ways_are_polygons=building,natural=water,natural=bay,natural=strait,natural=reef,natural=shoal,natural=bare_rock,"
+              "natural=wetland,natural=mud,natural=sand,natural=shingle,natural=beach,historic=wreck,"
+              "landuse=reservoir,landuse=harbour,landuse=military,industrial=port,boundary=protected_area,waterway=riverbank,waterway=dock,"
+              "leisure=marina,harbour,man_made=breakwater,man_made=pier,man_made=bridge,man_made=offshore_platform\n"
               "report_all_tags=yes\n";
     for (const char* layer : {"points", "lines", "multipolygons", "multilinestrings", "other_relations"}) {
         stream << '[' << layer << "]\nosm_id=yes\nosm_version=yes\nosm_timestamp=yes\nall_tags=yes\n";
@@ -1438,6 +1769,11 @@ void sourceRecord(OGRFeature& row, std::string_view layer, std::size_t workingBy
     const auto tags = readTags(data);
     const auto* geometry = row.GetGeometryRef();
     if (tags.empty()) return; // Untagged GDAL dependency records do not become chart objects.
+    if (layer == "multipolygons" && tags.size() == 255) {
+        // GDAL's area-way index packs its tag count into one byte. At its
+        // limit it need not report append overflow; do not stage an ambiguous row.
+        throw std::runtime_error("OpenSeaMap area reaches the GDAL OSM tag-count limit");
+    }
     const auto mark = value(tags, "seamark:type");
     const auto marked = std::ranges::any_of(tags, [](const auto& tag) { return tag.first.starts_with("seamark:"); });
     const auto closedArea = geometry ? explicitlyClosedArea(tags, *geometry) : nullptr;
@@ -1506,8 +1842,10 @@ void sourceRecord(OGRFeature& row, std::string_view layer, std::size_t workingBy
         geometryOf(shore, *boundary, workingBytes);
         context.water(shore, true);
     } else if (kind->waterContext) {
-        context.water(record, record.type == "Coastline" ||
-            (geometry->getDimension() == 2 && natural != "bay" && natural != "strait"));
+        const auto geometryType = wkbFlatten(geometry->getGeometryType());
+        const auto wet = ordinaryWaterArea(tags) && kind->type != "Fairway" &&
+                         (geometryType == wkbPolygon || geometryType == wkbMultiPolygon);
+        context.water(record, record.type == "Coastline" || wet, wet);
     }
     if (kind->waterDistanceM != 0) {
         context.pending(record, *kind);
@@ -1646,7 +1984,8 @@ std::optional<std::string> openSeaMapSnapshotTimestamp(const fs::path& input) {
 }
 
 void decodeOpenSeaMap(const fs::path& input, const fs::path& workspace, std::size_t workingBytes,
-                      std::stop_token stop, const ChartRecordConsumer& consume, std::uintmax_t temporaryDiskBytes) {
+                      std::stop_token stop, const ChartRecordConsumer& consume, std::uintmax_t temporaryDiskBytes,
+                      const ChartRecordReplay& supplementalWater) {
     registerGdalDrivers();
     checkStop(stop);
     if (workingBytes < minimumWorkspace) throw ResourcePressure("OpenSeaMap ingestion needs at least 32 MiB of working memory");
@@ -1663,6 +2002,7 @@ void decodeOpenSeaMap(const fs::path& input, const fs::path& workspace, std::siz
     const GdalThreadOption sqliteCache("OSM_SQLITE_CACHE", "4");
     const GdalThreadOption keyCache("OSM_MAX_INDEXED_KEYS", "1024");
     const GdalThreadOption valueCache("OSM_MAX_INDEXED_VALUES_PER_KEY", "64");
+    const OsmTagLimitCheck tagLimit;
     const auto configOption = "CONFIG_FILE=" + config.path().string();
     const auto maxCache = "MAX_TMPFILE_SIZE=" + std::to_string(std::clamp(workingBytes / 16 / mib, std::size_t{1}, std::size_t{8}));
     const char* drivers[]{"OSM", nullptr};
@@ -1674,11 +2014,12 @@ void decodeOpenSeaMap(const fs::path& input, const fs::path& workspace, std::siz
     if (!source) throw std::runtime_error("Cannot open OpenSeaMap source " + input.string());
     WaterContext context(workspace);
     DecoderCounts counts;
-    CPLErrorReset();
     for (;;) {
         checkStop(stop);
         OGRLayer* layer{};
+        CPLErrorReset();
         const OgrFeature row(source->GetNextFeature(&layer, nullptr, ScratchBudget::progress, &budget), OGRFeature::DestroyFeature);
+        tagLimit.check();
         if (budget.failure) std::rethrow_exception(budget.failure);
         if (CPLGetLastErrorType() >= CE_Failure) throw std::runtime_error("OpenSeaMap source decode failed: " + std::string(CPLGetLastErrorMsg()));
         if (!row) break;
@@ -1688,6 +2029,14 @@ void decodeOpenSeaMap(const fs::path& input, const fs::path& workspace, std::siz
     }
     budget.check(true);
     source.reset();
+    if (supplementalWater) {
+        supplementalWater([&](const ChartFeature& water) {
+            budget.check();
+            if (water.bounds && !water.geometry.empty()) context.water(water, false, true, true);
+            budget.check();
+        });
+    }
+    budget.check(true);
     context.ready();
     context.visit([&](ChartFeature& record, const OGRGeometry& geometry, const GeoClass& kind, bool close) {
         const auto label = std::string(kind.label);
@@ -1703,7 +2052,7 @@ void decodeOpenSeaMap(const fs::path& input, const fs::path& workspace, std::siz
         ++counts.byClass[label].retained;
         publishObject(record, geometry, kind, {}, workingBytes, consume);
         budget.check();
-    }, stop);
+    }, workingBytes, stop);
     context.visitShoreline([&](std::string_view label, bool retained) {
         auto& count = counts.byClass[std::string(label)];
         if (retained) ++count.retained;
@@ -1741,9 +2090,19 @@ void decodeOpenSeaMapSurface(const fs::path& input, const OGRGeometry& footprint
             query->assignSpatialReference(&wgs84);
             if (query->transformTo(&crs) != OGRERR_NONE) throw std::runtime_error("Cannot project OpenSeaMap polygon selection");
         }
+        CPLErrorReset();
         layer->SetSpatialFilter(query.get());
-        while (const OgrFeature row{layer->GetNextFeature(), OGRFeature::DestroyFeature}) {
+        if (CPLGetLastErrorType() >= CE_Failure) {
+            throw std::runtime_error("Cannot filter OpenSeaMap surface source " + input.string() + ": " + CPLGetLastErrorMsg());
+        }
+        for (;;) {
             checkStop(stop);
+            CPLErrorReset();
+            const OgrFeature row{layer->GetNextFeature(), OGRFeature::DestroyFeature};
+            if (CPLGetLastErrorType() >= CE_Failure) {
+                throw std::runtime_error("Cannot read OpenSeaMap surface source " + input.string() + ": " + CPLGetLastErrorMsg());
+            }
+            if (!row) break;
             const auto geometry = row->GetGeometryRef();
             if (!geometry || geometry->IsEmpty() || geometry->getDimension() != 2) continue;
             if (geometry->WkbSize() > workingBytes / 8) throw ResourcePressure("An OpenSeaMap source polygon exceeds the ingestion memory budget");

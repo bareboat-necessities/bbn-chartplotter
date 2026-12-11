@@ -29,9 +29,10 @@ void SafetyPreparation::accept(Chart chart) {
     if (found == charts_.end() || found->second || chart.portrayalRevision != status_.requested.revision) return;
     const auto& profile = status_.requested.portrayal;
     const auto& safety = chart.safetyPortrayal;
-    if (!chart.generation || !safety ||
-        (profile.safety_depth && *profile.safety_depth != safety->depth) ||
-        (profile.safety_contour && *profile.safety_contour != safety->requestedContour) ||
+    const bool missingOfficialPortrayal = !isOpenSeaMapChart(chart.id()) &&
+        (!safety || (profile.safety_depth && *profile.safety_depth != safety->depth) ||
+                    (profile.safety_contour && *profile.safety_contour != safety->requestedContour));
+    if (!chart.generation || missingOfficialPortrayal ||
         (viewport_ && !chartMeshCovers(chart.bounds, chart.meshPage, *viewport_))) {
         fail(chart.id(), "Incomplete safety portrayal artifact");
         return;

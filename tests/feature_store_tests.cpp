@@ -415,6 +415,47 @@ void testSharedS57FeatureName(const std::filesystem::path& path) {
             "spatial lookup did not visit both coverage polygons");
 }
 
+void testCommunitySurfaceIdentity(const std::filesystem::path& path) {
+    using namespace chart;
+    FeatureStore store(path);
+    const OGRPoint first(4.1, 52.1);
+    const OGRPoint second(4.2, 52.2);
+    const auto makeDataset = [&](std::string cellName, const OGRPoint& center, std::int64_t version) {
+        ChartDataset dataset;
+        dataset.metadata.standard = EncStandard::openSeaMap;
+        dataset.metadata.cell = std::move(cellName);
+        auto surface = feature("openseamap:marine-water:0:0:0", "Supplemental Water", &center);
+        surface.sourceType = "osm:marine-water";
+        surface.type = "OpenSeaMapWaterArea";
+        dataset.features.push_back(std::move(surface));
+        auto node = feature("openseamap:node:12", "Shared Seamark", &first);
+        node.sourceType = "seamark:notice";
+        node.sourceAttributes.push_back({"osmVersion", version});
+        dataset.features.push_back(std::move(node));
+        return dataset;
+    };
+    store.replace("first", "a.osm", "a", makeDataset("first", first, 2));
+    store.replace("second", "b.osm", "b", makeDataset("second", second, 1));
+    require(store.search({"Supplemental Water", {}, FeatureQueryExtent{4, 52, 5, 53}}).size() == 2,
+            "A file-local supplemental surface identity hid another dataset's geometry");
+    const auto seamarks = store.search({"Shared Seamark", {}, {}});
+    require(seamarks.size() == 1 && seamarks.front().source == "first", "Overlapping OSM source versions were not ranked");
+}
+
+void testCancelledNormalizedSpool(const std::filesystem::path& workspace) {
+    using namespace chart;
+    std::filesystem::create_directory(workspace);
+    std::stop_source stop;
+    bool cancelled = false;
+    try {
+        (void)spoolNormalizedChartDataset({}, workspace, [&](const ChartRecordConsumer&) { stop.request_stop(); },
+                                          stop.get_token());
+    } catch (const std::runtime_error& error) {
+        cancelled = std::string_view(error.what()) == "Normalized chart ingestion canceled";
+    }
+    require(cancelled && std::filesystem::is_empty(workspace), "Cancelled normalized spool was published or left on disk");
+}
+
 void run(const std::filesystem::path& path) {
     using namespace chart;
     const OGRPoint close(-179.99, 0);
@@ -1047,6 +1088,8 @@ int main() {
         testRoundTrip(root / "roundtrip.sqlite");
         testSemanticReads(root / "semantic.sqlite");
         testExactSpatialGeometry(root / "exact.sqlite");
+        testCommunitySurfaceIdentity(root / "community-surfaces.sqlite");
+        testCancelledNormalizedSpool(root / "cancelled-spool");
         testSharedS57FeatureName(root / "shared-s57-name.sqlite");
         testLegacyDatabase(root / "legacy.sqlite");
         testManagedPublication(root / "generation-test");

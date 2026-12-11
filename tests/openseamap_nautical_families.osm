@@ -90,6 +90,27 @@
     <tag k="seamark:beacon_lateral:colour" v="red"/>
     <tag k="seamark:beacon_lateral:shape" v="stake"/>
   </node>
+  <node id="332" lat="50.012" lon="8.014" version="4" timestamp="2026-07-01T12:34:56Z">
+    <tag k="seamark:type" v="beacon_cardinal"/>
+    <tag k="seamark:name" v="Fixture Numbered Light Parent"/>
+    <tag k="seamark:beacon_cardinal:category" v="north"/>
+    <tag k="seamark:beacon_cardinal:shape" v="tower"/>
+    <tag k="seamark:status" v="temporary"/>
+    <tag k="seamark:date_start" v="2026-07-02"/>
+    <tag k="seamark:topmark:shape" v="2 cones, points up"/>
+    <tag k="seamark:topmark:colour" v="black"/>
+    <tag k="seamark:light:01:colour" v="red"/>
+    <tag k="seamark:light:01:character" v="Fl"/>
+    <tag k="seamark:light:01:period" v="3"/>
+    <tag k="seamark:light:02:colour" v="yellow"/>
+    <tag k="seamark:light:2:colour" v="green"/>
+  </node>
+  <node id="333" lat="50.011" lon="8.012">
+    <tag k="seamark:type" v="topmark"/>
+    <tag k="seamark:name" v="Fixture Standalone Topmark"/>
+    <tag k="seamark:topmark:shape" v="cone, point up"/>
+    <tag k="seamark:topmark:colour" v="black"/>
+  </node>
   <way id="401">
     <nd ref="301"/><nd ref="302"/><nd ref="303"/><nd ref="304"/><nd ref="301"/>
     <tag k="natural" v="water"/>
