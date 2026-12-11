@@ -99,7 +99,7 @@ using ChartRecordReplay = std::function<void(const ChartRecordConsumer&)>;
 using IndexedChartRecordConsumer = std::function<void(const ChartFeature&, std::size_t)>;
 using ChartRecordKindReplay = std::function<void(RecordKind, const IndexedChartRecordConsumer&)>;
 using ChartSourceTypeReplay = std::function<void(std::span<const std::string_view>, ChartRecordLinks,
-                                                 const IndexedChartRecordConsumer&)>;
+                                                 const IndexedChartRecordConsumer&, std::stop_token)>;
 
 struct ChartRecordSource {
     DatasetMetadata metadata;
@@ -127,15 +127,16 @@ struct ChartRecordSource {
         if (types.empty()) return;
         if (stop.stop_requested()) throw std::runtime_error("ENC record replay canceled");
         if (sourceTypeReplay) {
-            sourceTypeReplay(types, links, consume);
-            return;
+            sourceTypeReplay(types, links, consume, stop);
+        } else {
+            std::size_t ordinal{};
+            replay([&](const ChartFeature& record) {
+                if (stop.stop_requested()) throw std::runtime_error("ENC record replay canceled");
+                ++ordinal;
+                if (std::ranges::find(types, record.sourceType) != types.end()) consume(record, ordinal);
+            });
         }
-        std::size_t ordinal{};
-        replay([&](const ChartFeature& record) {
-            if (stop.stop_requested()) throw std::runtime_error("ENC record replay canceled");
-            ++ordinal;
-            if (std::ranges::find(types, record.sourceType) != types.end()) consume(record, ordinal);
-        });
+        if (stop.stop_requested()) throw std::runtime_error("ENC record replay canceled");
     }
 };
 

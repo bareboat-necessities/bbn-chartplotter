@@ -662,16 +662,23 @@ void testStreamedGeneration(const std::filesystem::path& root) {
         fallback.features.push_back(record);
     });
     requireSameDataset(matching, fallback);
-    std::stop_source fallbackStop;
-    bool canceledFallback = false;
-    try {
-        direct.replaySourceTypes(sourceTypes, ChartRecordLinks::required, [&](const ChartFeature&, std::size_t) {
-            fallbackStop.request_stop();
-        }, fallbackStop.get_token());
-    } catch (const std::runtime_error&) {
-        canceledFallback = true;
-    }
-    require(canceledFallback, "filtered in-memory replay ignored cancellation");
+    const auto cancelsOnFirst = [&](const ChartRecordSource& records) {
+        std::stop_source stop;
+        std::size_t delivered{};
+        try {
+            records.replaySourceTypes(sourceTypes, ChartRecordLinks::required,
+                [&](const ChartFeature&, std::size_t) {
+                    ++delivered;
+                    stop.request_stop();
+                }, stop.get_token());
+        } catch (const std::runtime_error&) {
+            return delivered == 1;
+        }
+        return false;
+    };
+    require(cancelsOnFirst(*replay), "stored source class replay ignored the invocation stop token");
+    const ChartDataset singleRecord{expected.metadata, {expected.features.front()}};
+    require(cancelsOnFirst(chartRecords(singleRecord)), "source class replay ignored a stop in the last callback");
 
     std::stop_source readStop;
     const auto interrupted = writer.records(first, readStop.get_token());

@@ -621,8 +621,12 @@ template <class Consume>
 void replayRecords(sqlite3* db, const DatasetSnapshot& snapshot, std::size_t count,
                    const Consume& consume, std::stop_token stop = {}, std::optional<RecordKind> kind = {},
                    std::span<const std::string_view> sourceTypes = {},
-                   ChartRecordLinks associations = ChartRecordLinks::required) {
-    checkStop(stop);
+                   ChartRecordLinks associations = ChartRecordLinks::required, std::stop_token replayStop = {}) {
+    const auto checkReplayStop = [&] {
+        checkStop(stop);
+        checkStop(replayStop);
+    };
+    checkReplayStop();
     std::string filter = kind ? " AND r.record_kind = ?2" : "";
     const int firstType = kind ? 3 : 2;
     if (!sourceTypes.empty()) {
@@ -654,7 +658,7 @@ void replayRecords(sqlite3* db, const DatasetSnapshot& snapshot, std::size_t cou
         if (!cardinality.row() || cardinality.integer(0) != total || cardinality.integer(2) != 0 ||
             cardinality.integer(3) != total - 1) invalidModel();
         expected = static_cast<std::size_t>(cardinality.integer(1));
-        checkStop(stop);
+        checkReplayStop();
     }
     const Statement records(db, std::string(recordSelect) + filter + " ORDER BY r.ordinal");
     bind(records);
@@ -670,14 +674,14 @@ void replayRecords(sqlite3* db, const DatasetSnapshot& snapshot, std::size_t cou
     sqlite3_int64 previousOrdinal = -1;
     std::size_t visited = 0;
     while (records.row()) {
-        checkStop(stop);
+        checkReplayStop();
         const auto recordOrdinal = records.integer(0);
         if (visited >= expected || recordOrdinal <= previousOrdinal ||
             static_cast<std::uint64_t>(recordOrdinal) >= count ||
             (filter.empty() && recordOrdinal != static_cast<sqlite3_int64>(visited))) invalidModel();
         auto record = readRecord(records);
         while (hasLink && links->integer(0) == recordOrdinal) {
-            checkStop(stop);
+            checkReplayStop();
             if (links->integer(1) != static_cast<sqlite3_int64>(record.links.size())) invalidModel();
             record.links.push_back(readLink(*links));
             hasLink = links->row();
@@ -687,7 +691,7 @@ void replayRecords(sqlite3* db, const DatasetSnapshot& snapshot, std::size_t cou
         previousOrdinal = recordOrdinal;
         ++visited;
     }
-    checkStop(stop);
+    checkReplayStop();
     if (visited != expected || hasLink) invalidModel();
 }
 
@@ -1306,8 +1310,9 @@ std::optional<ChartRecordSource> FeatureStore::records(const DatasetVersionRef& 
     const auto replay = [version, stop, path = std::filesystem::path(filename), options](
                             const auto& consume, std::optional<RecordKind> kind = {},
                             std::span<const std::string_view> sourceTypes = {},
-                            ChartRecordLinks associations = ChartRecordLinks::required) {
+                            ChartRecordLinks associations = ChartRecordLinks::required, std::stop_token replayStop = {}) {
         checkStop(stop);
+        checkStop(replayStop);
         // Run long record scans on their own bounded read connection. Consumers
         // may stage another generation in the source store during replay.
         const Impl reader(path, Mode::readOnly, options, true);
@@ -1315,7 +1320,7 @@ std::optional<ChartRecordSource> FeatureStore::records(const DatasetVersionRef& 
         const DatasetSnapshot snapshot(db, reader.supportsModel(), version.source, version.member, version.fingerprint);
         const auto count = snapshot.recordCount();
         if (!count) throw std::runtime_error("Chart feature records were retired before replay");
-        replayRecords(db, snapshot, *count, consume, stop, kind, sourceTypes, associations);
+        replayRecords(db, snapshot, *count, consume, stop, kind, sourceTypes, associations, replayStop);
     };
     return ChartRecordSource{snapshot.metadata(),
         [replay](const ChartRecordConsumer& consume) {
@@ -1323,8 +1328,8 @@ std::optional<ChartRecordSource> FeatureStore::records(const DatasetVersionRef& 
         },
         [replay](RecordKind kind, const IndexedChartRecordConsumer& consume) { replay(consume, kind); },
         [replay](std::span<const std::string_view> types, ChartRecordLinks associations,
-                 const IndexedChartRecordConsumer& consume) {
-            replay(consume, std::nullopt, types, associations);
+                 const IndexedChartRecordConsumer& consume, std::stop_token replayStop) {
+            replay(consume, std::nullopt, types, associations, replayStop);
         }};
 }
 
