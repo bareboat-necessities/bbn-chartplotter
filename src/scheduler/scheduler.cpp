@@ -3,6 +3,7 @@
 */
 
 #include "scheduler/scheduler.hpp"
+#include "scheduler/resource_manager.hpp"
 
 #include <algorithm>
 #include <exception>
@@ -25,17 +26,26 @@ bool restartChartBatch(std::span<const std::string> pending, std::span<const std
     return first == pending.end() || *first != *next;
 }
 
-Scheduler::Scheduler(unsigned workers, std::function<bool()> pressured)
-    : workers_(std::max(1U, workers)), pressured_(std::move(pressured)) {}
+Scheduler::Scheduler(unsigned workers, std::shared_ptr<ResourceManager> resources)
+    : workers_(std::max(1U, workers)), resources_(resources ? resources->state_ : nullptr),
+      mutex_(resources_ ? resources_->mutex : localMutex_) {
+    if (resources_) {
+        const std::lock_guard lock(mutex_);
+        auto& schedulers = resources_->schedulers;
+        std::erase_if(schedulers, [](const auto& wake) { return wake.expired(); });
+        schedulers.push_back(changed_);
+    }
+}
 
 unsigned Scheduler::concurrency() const {
-    return pressured_ && pressured_() ? std::max(1U, workers_ / 2) : workers_;
+    // A release cannot race the pressure check and the start of a wait.
+    return resources_ && resources_->snapshot.pressured() ? std::max(1U, workers_ / 2) : workers_;
 }
 
 SchedulerSnapshot Scheduler::snapshot() const {
     const std::lock_guard lock(mutex_);
     SchedulerSnapshot result{{}, std::accumulate(running_.begin(), running_.end(), 0U),
-                             concurrency(), workers_};
+                             concurrency(), workers_, waitingForCapacity_};
     for (std::size_t i = 0; i < queues_.size(); ++i) result.queued[i] = queues_[i].size();
     return result;
 }
@@ -55,7 +65,7 @@ bool Scheduler::tryPost(Priority priority, Job job) {
         if (queued >= 4 * static_cast<std::size_t>(workers_) + 16) return false;
         queues_[static_cast<std::size_t>(priority)].push_back(std::move(job));
     }
-    changed_.notify_one();
+    changed_->notify_one();
     return true;
 }
 
@@ -68,7 +78,7 @@ void Scheduler::requeue(Priority from, Priority to) {
         std::ranges::move(source, std::back_inserter(target));
         source.clear();
     }
-    changed_.notify_all();
+    changed_->notify_all();
 }
 
 void Scheduler::reserve(Priority priority, unsigned workers) {
@@ -76,17 +86,21 @@ void Scheduler::reserve(Priority priority, unsigned workers) {
         const std::lock_guard lock(mutex_);
         reserved_[static_cast<std::size_t>(priority)] = workers;
     }
-    changed_.notify_all();
+    changed_->notify_all();
 }
 
 // The most urgent queued job may start unless it would occupy a worker kept
 // for more urgent work. Every reservation it passes also binds the less urgent
 // jobs, so when it cannot start, none can.
-std::optional<std::size_t> Scheduler::runnable() const {
-    const auto capacity = closed_ ? workers_ : concurrency();
-    if (std::accumulate(running_.begin(), running_.end(), 0U) >= capacity) return std::nullopt;
+std::optional<std::size_t> Scheduler::runnable(bool& pressureLimited) const {
     const auto queued = std::ranges::find_if(queues_, [](const auto& queue) { return !queue.empty(); });
     if (queued == queues_.end()) return std::nullopt;
+    const auto capacity = closed_ ? workers_ : concurrency();
+    const auto running = std::accumulate(running_.begin(), running_.end(), 0U);
+    if (running >= capacity) {
+        pressureLimited = running < workers_;
+        return std::nullopt;
+    }
     const auto priority = static_cast<std::size_t>(queued - queues_.begin());
     unsigned lessUrgent = 0;
     for (auto level = priorityCount - 1; level > 0; --level) {
@@ -101,7 +115,18 @@ void Scheduler::work(std::stop_token stop) {
     std::unique_lock lock(mutex_);
     for (;;) {
         std::optional<std::size_t> next;
-        changed_.wait(lock, stop, [&] { return (next = runnable()).has_value() || closed_; });
+        bool gated = false;
+        changed_->wait(lock, stop, [&] {
+            bool pressureLimited = false;
+            next = runnable(pressureLimited);
+            if (pressureLimited != gated) {
+                if (pressureLimited) ++waitingForCapacity_;
+                else --waitingForCapacity_;
+                gated = pressureLimited;
+            }
+            return next.has_value() || closed_;
+        });
+        if (gated) --waitingForCapacity_;
         if (!next) return;
         auto job = std::move(queues_[*next].front());
         queues_[*next].pop_front();
@@ -119,7 +144,7 @@ void Scheduler::work(std::stop_token stop) {
         job = {};
         lock.lock();
         --running_[*next];
-        if (std::ranges::any_of(queues_, [](const auto& queue) { return !queue.empty(); })) changed_.notify_all();
+        if (std::ranges::any_of(queues_, [](const auto& queue) { return !queue.empty(); })) changed_->notify_all();
     }
 }
 
@@ -128,7 +153,7 @@ void Scheduler::close() {
         const std::lock_guard lock(mutex_);
         closed_ = true;
     }
-    changed_.notify_all();
+    changed_->notify_all();
 }
 
 } // namespace chart

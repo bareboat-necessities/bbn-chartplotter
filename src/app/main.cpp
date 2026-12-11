@@ -144,8 +144,9 @@ void reportResources(const chart::ResourceManager& resources, const chart::Worke
     std::clog << "Reservations " << managed.pending << " pending, " << managed.rejected << " rejected, "
               << managed.cancelled << " cancelled | eviction " << managed.evictions << " completed, "
               << managed.evictionRequests << " requests\n";
-    std::clog << "Preparation " << queued.running << " running, "
-              << queued.concurrency << '/' << queued.upperConcurrency << " worker limit | queued";
+    std::clog << "Preparation " << queued.running << " running, " << queued.waitingForCapacity
+              << " waiting for capacity, " << queued.concurrency << '/' << queued.upperConcurrency
+              << " worker limit | queued";
     for (const auto count : queued.queued) std::clog << ' ' << count;
     std::clog << " (highest priority first) | window results " << managed.queuedResults << '/'
               << managed.peakQueuedResults << " current/peak\n";

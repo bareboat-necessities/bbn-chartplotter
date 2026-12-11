@@ -3,7 +3,6 @@
 */
 
 #include "scheduler/worker_pool.hpp"
-#include "scheduler/resource_manager.hpp"
 #include "util/gdal_registration.hpp"
 
 #include <sched.h>
@@ -41,8 +40,7 @@ unsigned defaultWorkerCount() noexcept {
 }
 
 WorkerPool::WorkerPool(unsigned workers, std::shared_ptr<ResourceManager> resources, CountPolicy policy)
-    : size_(workerCount(workers, policy)),
-      scheduler_(size_, [resources = std::move(resources)] { return resources && resources->snapshot().pressured(); }) {
+    : size_(workerCount(workers, policy)), scheduler_(size_, std::move(resources)) {
     registerGdalDrivers();
     // The viewer leaves a worker free for visible charts during prefetch.
     if (policy == CountPolicy::automaticLimit) scheduler_.reserve(Priority::visibleChart, 1);
