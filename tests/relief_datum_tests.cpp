@@ -1248,6 +1248,42 @@ void testLoader(const std::filesystem::path& cache) {
     }
 }
 
+void testCachedNativeRelief(const std::filesystem::path& cache) {
+    using Counter = chart::relief_profile::Counter;
+    for (const auto tile : {chart::ReliefTile{fixtureZoom, 309, 378}, chart::ReliefTile{fixtureZoom, 310, 378}}) {
+        writeReliefTile(cache, tile, false, -400, {}, false);
+        const auto dem = cache / "relief-v1" / "3dep" / std::to_string(tile.zoom) / std::to_string(tile.x) /
+                         (std::to_string(tile.y) + ".tif");
+        writeReliefTile(cache, tile, false, 400, dem, false);
+        std::ofstream(dem.string() + ".vdatum") << R"({"features":[{"attributes":{"VerticalDatum":"NAVD 88"}}]})";
+    }
+
+    chart::WorkerPool pool(2);
+    std::size_t prepared = 0;
+    const auto outcome = chart::prepareCachedRelief(pool, cache, {}, {}, {},
+        [&](std::size_t completed, std::size_t total, std::string_view item) {
+            require(completed == ++prepared && total == 2 && item.ends_with(" prepared"),
+                    "Bulk relief did not prepare a native NAVD88 mesh for every tile");
+        });
+    require(prepared == 2 && outcome.ready == 2 && outcome.total == 2, "Bulk relief did not report both native meshes");
+
+    const auto built = counter(Counter::meshesBuilt), hits = counter(Counter::meshCacheHits);
+    std::counting_semaphore<1024> available{0};
+    chart::ReliefLoader loader(pool, cache, true, true, 0, [&] { available.release(); });
+    const auto run = collect(loader, available);
+    require(run.last.meshes.size() == 2 && counter(Counter::meshesBuilt) == built &&
+                counter(Counter::meshCacheHits) == hits + 2,
+            "The viewer did not reuse the native meshes prepared in bulk");
+    for (const auto& [id, mesh] : run.last.meshes) {
+        (void)id;
+        require(mesh->frame == "NAVD88" && mesh->model == "none" && !mesh->indices.empty() &&
+                    provenance(*mesh, "USGS 3DEP").status == chart::DatumStatus::identity &&
+                    provenance(*mesh, "ETOPO 2022").status == chart::DatumStatus::unavailable &&
+                    std::ranges::all_of(mesh->indices, [&](auto index) { return mesh->physical.at(index) > 150; }),
+                "Native relief mixed in the heights of a raster with an undocumented datum");
+    }
+}
+
 // Without charts a tile's frame is EGM2008: VDatum is asked for EGM2008
 // alone, once per node, and its answers serve later sessions offline.
 void testVdatumLoader(const std::filesystem::path& cache) {
@@ -1922,7 +1958,7 @@ int main(int argc, char** argv) {
         cache = temporary;
         const bool benchmark = argc == 2 && std::string_view(argv[1]) == "--progressive-benchmark";
         if (argc != 1 && !benchmark) throw std::invalid_argument("Usage: relief-datum-tests [--progressive-benchmark]");
-        const std::array<std::pair<const char*, std::function<void()>>, 26> tests{{
+        const std::array<std::pair<const char*, std::function<void()>>, 27> tests{{
             {"identity and sign", testIdentityAndSign},
             {"separation grids", testGridModel},
             {"offline local datum grids", [&] { testLocalDatumGrids(cache / "grids"); }},
@@ -1942,6 +1978,7 @@ int main(int argc, char** argv) {
             {"cache identity", testCacheIdentity},
             {"3DEP catalogue responses", testUsgsCatalogue},
             {"loader warm reuse and unverified ETOPO", [&] { testLoader(cache / "loader"); }},
+            {"cached native relief leaves incompatible heights out", [&] { testCachedNativeRelief(cache / "native-relief"); }},
             {"loader with VDatum on demand", [&] { testVdatumLoader(cache / "vdatum-loader"); }},
             {"preview and refinement while datum is queued separately", [&] { testProgressiveLoader(cache / "progressive"); }},
             {"stationary relief recovers as reservations are released", [&] { testReliefResourceRecovery(cache / "pressure"); }},

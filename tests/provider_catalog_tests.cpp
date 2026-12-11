@@ -8,11 +8,13 @@
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
 #include "charts/charts.hpp"
+#include "relief/relief_loader.hpp"
 
 #include <cpl_conv.h>
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -407,6 +409,17 @@ void testInstalledEncCatalogues(const fs::path& cache) {
     };
     verify(ChartProvider::usace, usace, "U37ZZ001", usaceCoverage);
     verify(ChartProvider::elwis, elwis, "WW155", elwisCoverage);
+    ChartSources reliefSources;
+    reliefSources.cacheDirectory = cache;
+    reliefSources.enableNoaa = false;
+    reliefSources.providers = {ChartProvider::usace};
+    reliefSources.offline = true;
+    const auto relief = cachedEncReliefCells(reliefSources);
+    expect(relief.size() == 1 && relief.front().name == "U37ZZ001" && relief.front().generation &&
+               relief.front().source.path == fs::canonical(cache) / generationDirectory / std::string(64, 'a') /
+                   "source/U37ZZ001.zip" && relief.front().source.expectedUpdate == 1 &&
+               !fs::exists(cache / "features.sqlite"),
+           "Relief-only discovery must lease the installed ENC source without a download alias or feature database");
 
     const auto retained = install(ChartProvider::usace, "U37ZZ004", "U37ZZ004", 'd', usaceCoverage);
     const auto catalogue = providerCataloguePath(cache, ChartProvider::usace);
@@ -419,6 +432,49 @@ void testInstalledEncCatalogues(const fs::path& cache) {
                combined->contains(usace) && combined->at(usace).edition == "10" && !combined->at(usace).installedOnly() &&
                combined->contains("usace:U37ZZ002"),
            "A publisher catalogue must keep its advertised entries and append usable installed ENCs it omits");
+    const auto duplicate = providerPackagePath(cache, combined->at(usace));
+    fs::create_directories(duplicate.parent_path());
+    write(duplicate, "downloaded archive");
+    const auto merged = cachedEncReliefCells(reliefSources);
+    expect(merged.size() == 2 && std::ranges::count_if(merged, [](const auto& source) {
+               return source.name == "U37ZZ001";
+           }) == 1 &&
+               std::ranges::none_of(merged, [&](const auto& source) { return source.source.path == duplicate; }),
+           "Relief-only discovery must prefer the installed generation to a duplicate raw archive");
+}
+
+void testRawEncReliefSources(const fs::path& cache) {
+    const auto catalogue = providerCataloguePath(cache, ChartProvider::usace);
+    fs::create_directories(catalogue.parent_path());
+    constexpr auto coverage = "<west>-81</west><south>39</south><east>-80</east><north>40</north>";
+    write(catalogue, std::string(header) + cell("U37ZZ001", "7.7 MB", coverage, "02/29/2024") + std::string(footer));
+    const auto advertised = readUsaceCatalogue(catalogue, {});
+    expect(advertised.size() == 1, "Read a relief-only publisher catalogue fixture");
+    const auto archive = providerPackagePath(cache, advertised.front());
+    fs::create_directories(archive.parent_path());
+    write(archive, "previously downloaded archive");
+    write(archive.string() + ".version", advertised.front().packageVersion);
+
+    ChartSources sources;
+    sources.cacheDirectory = cache;
+    sources.enableNoaa = false;
+    sources.providers = {ChartProvider::usace};
+    sources.offline = true;
+    const auto found = cachedEncReliefCells(sources);
+    expect(found.size() == 1 && found.front().name == "U37ZZ001" && !found.front().generation &&
+               found.front().source.path == fs::canonical(archive) && !found.front().source.fingerprint.empty() &&
+               found.front().source.expectedUpdate == 12,
+           "Relief-only discovery must use matching cached publisher metadata for a raw ENC");
+    const auto southwest = mercator(-81, 39);
+    const auto northeast = mercator(-80, 40);
+    const auto& bounds = found.front().bounds;
+    const auto close = [](double a, double b) { return std::abs(a - b) < 1e-6; };
+    expect(close(bounds.west, southwest.x) && close(bounds.south, southwest.y) &&
+               close(bounds.east, northeast.x) && close(bounds.north, northeast.y),
+           "Relief-only discovery must project the raw ENC publisher footprint");
+    expect(!fs::exists(cache / "chart-inventory.sqlite") && !fs::exists(cache / "features.sqlite") &&
+               !fs::exists(cache / generationDirectory),
+           "Discovering raw relief inputs must create no 2D chart state");
 }
 
 void testViewportTransferCancellation() {
@@ -475,6 +531,7 @@ int main() {
         testDownloadRadiusCachedPackages(fs::path(temp) / "download-radius");
         testCachedEncDiscovery(fs::path(temp) / "cached-encs");
         testInstalledEncCatalogues(fs::path(temp) / "installed-encs");
+        testRawEncReliefSources(fs::path(temp) / "raw-relief-encs");
         testViewportTransferCancellation();
         fs::remove_all(temp);
     } catch (const std::exception& error) {

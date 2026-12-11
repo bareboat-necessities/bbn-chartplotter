@@ -198,7 +198,7 @@ To download source files for a trip without opening the viewer or preparing mesh
 chartplotter --download-radius=-79.945,40.469,25
 ```
 
-The command downloads chart packages whose catalogued coverage meets the radius. It checks NOAA and the regional providers that cover the area, including USACE where applicable, and caches relief rasters from ETOPO and USGS 3DEP where available. Relief resolution follows the scale needed to fit the area. Existing downloads are reused. Use `--refresh` to check for chart updates, `--cache-dir DIR` to choose the cache, `--no-relief` for charts alone, or `--chart-provider` to restrict chart providers. With `--offline`, the command checks the selected files using cached catalogues. You can run `--prepare-cached` later to build ENC meshes from the downloaded packages.
+The command downloads chart packages whose catalogued coverage meets the radius. It checks NOAA and the regional providers that cover the area, including USACE where applicable, and caches relief rasters from ETOPO and USGS 3DEP where available. Relief resolution follows the scale needed to fit the area. Existing downloads are reused. Use `--refresh` to check for chart updates, `--cache-dir DIR` to choose the cache, `--no-relief` for charts alone, or `--chart-provider` to restrict chart providers. With `--offline`, the command checks the selected files using cached catalogues. After downloading, run `--prepare-cached` for ENC meshes or `--prepare-cached-relief` for 3D relief meshes.
 
 While navigating NOAA charts, the viewer loads ENC cells for the current view and zoom first. It picks every chart of the usage band that suits the display scale, or coarser, and adds finer charts only where they are the only coverage. Online and offline views follow the same rule, and a view has no fixed cell limit. A finer chart replaces coarser ones exactly within its ENC coverage, and areas outside chart coverage show the world coastline. The window title reports charts that are still loading, unavailable or beyond the per-view limit. It then downloads and prepares cells whose coverage comes within 200 nautical miles of the view center, nearest first. Cells ahead of the direction of travel, and in the scale band you are zooming toward, rank closer. Moving to a new view reprioritizes the queues. Once the view has been still for a moment, downloads and preparation for cells that have left it stop, and visible cells appear as soon as each is ready. Downloaded ZIPs and prepared meshes remain on disk for later visits.
 
@@ -333,6 +333,14 @@ Recurring relief tiles use bounded sampled NOAA models for MLLW, MLW and locally
 Use scoped identifiers such as `regional:AUTHORITY:NAME` and `local:AUTHORITY:NAME` for independently documented datums. To integrate a regional model, implement the provider interface or supply the authoritative zero surfaces in a local manifest. Preserve the model's datum definitions, coverage and usage terms when converting grid formats. The PROJ grid catalogue provides WGS 84 ellipsoid-to-EGM96 and EGM2008 grids. Tidal reference surfaces require separate authoritative data for the region. UKHO's VORF, for example, publishes regional tidal separations with specific usage terms. [PROJ Datumgrid catalogue](https://cdn.proj.org/) · [UKHO VORF model notes](https://data.admiralty.co.uk/portal/sharing/rest/content/items/d7b4de45ac4b4a7ca9aaecab37a59194/data)
 
 `--prepare-relief` prepares the initial relief view and its cache without opening a window. Give it a chart selection and `--view`, or use `--area` to select NOAA charts by bounding box. `--relief-radius LON,LAT,NM` prepares the bounding view of a geographic radius. Reopen with the same view, window size and tilt under `--offline`. Leave local datum files in place if the relief was prepared with them.
+
+Use `--prepare-cached-relief` to build or verify just the 3D relief meshes for all cached elevation tiles in one offline run.
+
+```sh
+chartplotter --prepare-cached-relief --offline
+```
+
+The command processes the tile levels already present in the cache and uses cached ENC data for shorelines and depths where available. It reports progress per tile, accepts `--prepare-jobs COUNT` to limit parallel preparation, and returns an error if any tile could not be prepared. `--prepare-relief --offline` with no chart or view selection runs the same bulk preparation.
 
 `build/relief-tests --benchmark` measures cold mesh construction and warm cache reopening on two deterministic, synthetic tile pairs at zoom 6 and zoom 10. It writes no repository artifacts and makes no network requests. The normal CTest suite omits this benchmark.
 

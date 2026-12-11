@@ -28,6 +28,7 @@ namespace chart {
 
 class WorkerPool;
 class ResourceManager;
+struct EncReliefCell;
 
 struct ChartMeshRequest {
     std::optional<ChartPageRequest> viewport;
@@ -141,6 +142,10 @@ std::filesystem::path remoteChartArchive(const ChartSources& sources, const std:
 // sources, report missing selected archives without making network requests.
 void downloadChartsForRadius(const ChartSources& sources, Point longitudeLatitude, ChartArea bounds, double radiusNm,
                              const std::function<void(LoadProgress)>& onProgress = {}, std::stop_token stop = {});
+
+// Find the existing ENC coverage and source identities for a relief-only build.
+[[nodiscard]] std::vector<EncReliefCell> cachedEncReliefCells(const ChartSources& sources,
+                                                            std::stop_token stop = {});
 
 class ChartLoader {
 public:

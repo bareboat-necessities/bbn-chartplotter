@@ -73,6 +73,19 @@ void writeBostonRelief(const std::filesystem::path& cache) {
     }
 }
 
+void writeCachedRelief(const std::filesystem::path& cache) {
+    const chart::ReliefTile west{fixtureZoom, 309, 378};
+    const chart::ReliefTile east{fixtureZoom, 310, 378};
+    writeReliefTile(cache, west);
+    writeReliefTile(cache, west, true);
+    writeReliefTile(cache, east, true);
+    writeReliefTile(cache, {8, 41, 99});
+
+    const auto dem = cache / "relief-v1" / "3dep" / "10" / "309" / "378.tif";
+    writeReliefTile(cache, west, false, 100, dem, false);
+    std::ofstream(dem.string() + ".vdatum") << R"({"VerticalDatum":"NAVD 88"})";
+}
+
 void testRawReliefDownload(const std::filesystem::path& cache) {
     const auto pacific = cache / "antimeridian";
     const auto boston = cache / "boston";
@@ -740,6 +753,17 @@ chart::ReliefUpdate prepareTilePair(const std::filesystem::path& cache, unsigned
     throw std::runtime_error("Relief preparation did not finish after returning to the viewport");
 }
 
+void checkCachedRelief(const std::filesystem::path& cache) {
+    chart::relief_profile::reset();
+    const auto prepared = prepareTilePair(cache, 2, false);
+    const auto profile = chart::relief_profile::snapshot();
+    using chart::relief_profile::Counter;
+    if (prepared.meshes.size() != 2 || profile.counters[static_cast<std::size_t>(Counter::meshCacheHits)] != 2 ||
+        profile.counters[static_cast<std::size_t>(Counter::meshesBuilt)] != 0) {
+        throw std::runtime_error("The visible relief loader did not reuse both batch-prepared meshes");
+    }
+}
+
 void benchmarkRelief(const std::filesystem::path& cache) {
     for (const auto tile : {chart::ReliefTile{6, 19, 23}, chart::ReliefTile{10, 309, 378}}) {
         writeReliefTile(cache, tile);
@@ -1079,10 +1103,19 @@ int main(int argc, char** argv) {
             writeBostonRelief(argv[2]);
             return 0;
         }
+        if (argc == 3 && std::string_view(argv[1]) == "--write-cached-relief") {
+            writeCachedRelief(argv[2]);
+            return 0;
+        }
+        if (argc == 3 && std::string_view(argv[1]) == "--check-cached-relief") {
+            checkCachedRelief(argv[2]);
+            return 0;
+        }
         const bool checkEnc = argc == 3 && std::string_view(argv[1]) == "--check-enc";
         const bool benchmark = argc == 2 && std::string_view(argv[1]) == "--benchmark";
         if (argc != 1 && !checkEnc && !benchmark) {
-            std::cerr << "Usage: relief-tests [--write-boston-dem CACHE_DIR | --check-enc SEED_CACHE | --benchmark]\n";
+            std::cerr << "Usage: relief-tests [--write-boston-dem CACHE_DIR | --check-enc SEED_CACHE | "
+                         "--write-cached-relief CACHE_DIR | --check-cached-relief CACHE_DIR | --benchmark]\n";
             return 2;
         }
         auto temporary = (std::filesystem::temp_directory_path() / "chart-relief-test-XXXXXX").string();

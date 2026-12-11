@@ -92,6 +92,7 @@ struct Options {
     chart::ReliefDatumSource reliefDatums;
     bool prepareOnly{};
     bool prepareCached{};
+    bool prepareCachedRelief{};
     bool prepareRelief{};
     bool reliefEnabled{true};
     bool prepareCatalogue{};
@@ -176,6 +177,7 @@ constexpr std::string_view usage =
     "       chartplotter --download-brazil-raster-snapshot [--cache-dir DIR]\n"
     "       chartplotter --import-brazil-raster DIR [--cache-dir DIR]\n"
     "       chartplotter --prepare-cached [--cache-dir DIR] [--offline] [--prepare-jobs COUNT]\n"
+    "       chartplotter --prepare-cached-relief [--cache-dir DIR] [--offline] [--prepare-jobs COUNT]\n"
     "       chartplotter --download-radius LON,LAT,NM [--cache-dir DIR] [--no-relief]\n"
     "\n"
     "An interactive launch without chart inputs reopens the last chart view, if saved.\n"
@@ -204,9 +206,11 @@ constexpr std::string_view usage =
     "--offline uses downloaded charts and local inputs without network access.\n"
     "--prepare-only builds the cache without opening a window.\n"
     "--prepare-cached builds or verifies every cached ENC mesh without a window or new chart downloads.\n"
+    "--prepare-cached-relief builds or verifies 3D meshes for every cached elevation tile offline.\n"
     "--download-radius caches chart packages and relief rasters within a geographic radius (up to 500 NM).\n"
     "  It selects providers by coverage and exits without opening a window or preparing charts or relief.\n"
     "--prepare-relief also prepares relief for the supplied --view, --area or local charts.\n"
+    "  With --offline and no chart or view selection, it prepares the cached relief tiles only.\n"
     "--relief-radius LON,LAT,NM prepares the bounding area of a geographic radius.\n"
     "--datum-grids FILE prefers local vertical datum grids from a manifest.\n"
     "--snapshot writes a PNG of the rendered Vulkan frame after chart preparation and exits.\n"
@@ -543,6 +547,8 @@ Options parse(int argc, char** argv) {
             options.prepareOnly = true;
         } else if (argument == "--prepare-cached") {
             options.prepareCached = true;
+        } else if (argument == "--prepare-cached-relief") {
+            options.prepareCachedRelief = true;
         } else if (argument == "--download-radius") {
             if (options.downloadRadius) throw std::invalid_argument("--download-radius takes one location and radius");
             options.downloadRadius = radiusSelection(next(), argument);
@@ -603,6 +609,11 @@ Options parse(int argc, char** argv) {
         if (!hasSources(options.sources)) options.sources.area = options.reliefRadiusArea;
         options.view = options.reliefRadiusArea;
     }
+    if (options.prepareRelief && options.sources.offline && !hasSources(options.sources) && !options.view) {
+        options.prepareCachedRelief = true;
+        options.prepareRelief = false;
+        options.prepareOnly = false;
+    }
     if (!options.sources.enableNoaa && !options.sources.noaaCells.empty()) {
         throw std::invalid_argument("--cell requires the NOAA provider");
     }
@@ -610,7 +621,7 @@ Options parse(int argc, char** argv) {
         options.sources.automaticRegionalProviders = true;
         std::ranges::copy_if(chart::activeChartProviders, std::back_inserter(options.sources.providers),
             [](auto provider) { return provider != chart::ChartProvider::noaa; });
-    } else if (!explicitProviders && options.prepareCached) {
+    } else if (!explicitProviders && (options.prepareCached || options.prepareCachedRelief)) {
         std::ranges::copy_if(chart::activeChartProviders, std::back_inserter(options.sources.providers),
             [](auto provider) { return provider != chart::ChartProvider::noaa && !chart::isRasterProvider(provider); });
     } else if (!explicitProviders && options.sources.localInputs.empty() && options.portrayal != Portrayal::noaa) {
@@ -632,10 +643,17 @@ Options parse(int argc, char** argv) {
         throw std::invalid_argument("Choose one of --refresh and --offline");
     }
     if (options.downloadRadius && (hasSources(options.sources) || options.view || options.prepareOnly ||
-        options.prepareCached || options.prepareCatalogue || options.pruneCache || options.listChartProviders ||
+        options.prepareCached || options.prepareCachedRelief || options.prepareCatalogue || options.pruneCache || options.listChartProviders ||
         options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty() || options.overlayDemo ||
         options.portrayal == Portrayal::noaa || options.frames || !options.snapshot.empty())) {
         throw std::invalid_argument("--download-radius is a separate headless command without chart inputs, view selections, or preparation");
+    }
+    if (options.prepareCachedRelief && (hasSources(options.sources) || options.view || options.prepareOnly ||
+        options.prepareCached || options.sources.refresh || options.prepareCatalogue || options.pruneCache ||
+        options.listChartProviders || options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty() ||
+        options.overlayDemo || options.portrayal == Portrayal::noaa || !options.reliefEnabled || options.tilt ||
+        options.rotation || options.explicitSize || options.frames || !options.snapshot.empty())) {
+        throw std::invalid_argument("--prepare-cached-relief is a headless offline command for cached relief without chart or view selections");
     }
     if (options.prepareCached && (hasSources(options.sources) || options.view || options.prepareRelief ||
         options.portrayal == Portrayal::noaa || options.sources.refresh || options.prepareCatalogue ||
@@ -2458,6 +2476,27 @@ void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
     }
 }
 
+void prepareCachedRelief(const Options& options, chart::WorkerPool& preparation) {
+    const auto started = std::chrono::steady_clock::now();
+    chart::relief_profile::reset();
+    std::clog << "Scanning cached elevation rasters and ENC sources" << std::endl;
+    auto sources = options.sources;
+    sources.offline = true;
+    const auto cells = chart::cachedEncReliefCells(sources);
+    const auto outcome = chart::prepareCachedRelief(preparation, sources.cacheDirectory, cells,
+        options.reliefDatums, sources.resources,
+        [&](std::size_t completed, std::size_t count, std::string_view label) {
+            std::osyncstream line(std::clog);
+            line << '[' << completed << '/' << count << "] relief " << label << std::endl;
+        });
+    const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - started;
+    std::cout << "Cached relief meshes ready: " << outcome.ready << '/' << outcome.total << " (" << elapsed.count() << " s)\n";
+    if (options.rendering.profile) {
+        std::clog << chart::relief_profile::report(chart::relief_profile::snapshot()) << '\n';
+    }
+    if (outcome.ready != outcome.total) throw std::runtime_error("Some cached relief tiles could not be prepared");
+}
+
 void reportPruned(const chart::CachePruneResult& pruned) {
     std::ostringstream message;
     message << "Pruned " << pruned.entries << " unused cache entr" << (pruned.entries == 1 ? "y" : "ies") << " ("
@@ -2559,13 +2598,15 @@ int main(int argc, char** argv) {
             options.reliefDatums.local = chart::loadLocalDatumGrids(options.datumGridManifest,
                                                                   options.sources.resources);
         }
-        if (!options.prepareCached) pruneDaily(options.sources.cacheDirectory);
+        if (!options.prepareCached && !options.prepareCachedRelief) pruneDaily(options.sources.cacheDirectory);
         const auto maximumWorkers = chart::defaultWorkerCount();
         chart::WorkerPool preparation(std::min(maximumWorkers, options.preparationJobs.value_or(maximumWorkers)),
                                       options.sources.resources);
         if (options.rendering.profile) std::clog << "Preparation workers: " << preparation.size() << '\n';
         if (options.prepareCached) {
             prepareCachedEnc(options, preparation);
+        } else if (options.prepareCachedRelief) {
+            prepareCachedRelief(options, preparation);
         } else if (options.prepareOnly) {
             prepare(options, preparation);
             const auto disk = chart::trimChartCacheToBudget(options.sources.cacheDirectory,
