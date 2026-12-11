@@ -8,13 +8,17 @@
 #include "charts/chart_plan.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
+#include "charts/openseamap_ingestion.hpp"
 #include "core/raster.hpp"
 #include "downloader/downloads.hpp"
 #include "downloader/enc_archive.hpp"
+#include "downloader/http_fetch.hpp"
+#include "downloader/openseamap_catalog.hpp"
 #include "enc/catalogue.hpp"
 #include "enc/s57_slices.hpp"
 #include "enc/enc.hpp"
 #include "enc/feature_model.hpp"
+#include "enc/openseamap.hpp"
 #include "enc/portrayal_sqlite.hpp"
 #include "noaa/noaa_cell.hpp"
 #include "raster/raster_generation.hpp"
@@ -240,6 +244,42 @@ private:
     std::string origin_;
 };
 
+std::uint64_t openSeaMapTransferLimit(const fs::path& incoming, const std::string& url,
+                                     std::uint64_t maximum, std::uint64_t budget, std::stop_token stop) {
+    auto partial = incoming;
+    partial += ".part";
+    std::error_code error;
+    const auto resume = fs::is_regular_file(partial, error) ? fs::file_size(partial) : 0;
+    std::uint64_t occupied{};
+    for (const auto& entry : fs::directory_iterator(incoming.parent_path())) {
+        checkStop(stop);
+        const auto file = entry.path();
+        const auto suffix = file.extension();
+        if (entry.is_regular_file() && file != partial &&
+            (suffix == ".pbf" || suffix == ".osm" || suffix == ".zip" || suffix == ".part")) {
+            const auto bytes = entry.file_size();
+            occupied += std::min(bytes, budget - occupied);
+        }
+    }
+    const auto available = fs::space(incoming.parent_path()).available;
+    const auto retained = std::min(resume, maximum);
+    const auto limit = std::min(budget - occupied, retained + std::min(available, maximum - retained));
+    std::uint64_t size{};
+    try {
+        size = httpsFileSize(url, stop);
+    } catch (const std::exception&) {
+        checkStop(stop);
+        // A publisher can omit or reject HEAD. The transfer still enforces the byte limit.
+    }
+    if (limit <= resume || size > limit) {
+        throw ResourcePressure("OpenSeaMap package requires " + (size == 0 ? std::string("more space") :
+            std::to_string(size) + " bytes") + ", with a " + std::to_string(limit) + " byte cache/transfer limit");
+    }
+    if (size) std::osyncstream(std::clog) << "OpenSeaMap source " << incoming.filename().string()
+        << " requires " << size << " bytes\n";
+    return size ? size : limit;
+}
+
 struct DownloadResult {
     std::shared_ptr<const StagedNoaaCell> staged;
     std::exception_ptr error;
@@ -420,10 +460,31 @@ private:
                     const auto& descriptor = chartProvider(provider->provider);
                     const OriginTransfer origin(provider->packageUrl, descriptor.perOrigin, cellToken);
                     const auto incoming = saved.parent_path() /
-                        (provider->packageId + ".incoming" + std::string(descriptor.archiveExtension));
+                        (provider->packageId + ".incoming" + saved.extension().string());
+                    const bool openSeaMap = descriptor.profile == ProductProfile::communityOsm;
+                    std::optional<CacheLock> sourceBudgetLock;
+                    std::optional<ResourceReservation> sourceDisk;
+                    auto limit = descriptor.transferLimit;
+                    if (openSeaMap) {
+                        sourceBudgetLock.emplace(saved.parent_path() / ".source-transfers.lock", cellToken);
+                        const auto budget = resources_ ? resources_->snapshot().budget.diskBytes : limit;
+                        limit = openSeaMapTransferLimit(incoming, provider->packageUrl, limit, budget, cellToken);
+                        if (resources_) {
+                            sourceDisk = resources_->reserve(ResourceKind::disk, limit, cellToken, priority_);
+                            if (!sourceDisk) throw ResourcePressure("OpenSeaMap source download disk budget is exhausted");
+                        }
+                    }
                     const PackageTransfer transferring(skip_, cell);
-                    const auto downloaded = downloadChartPackage(provider->packageUrl, incoming, descriptor.transferLimit,
+                    const auto downloaded = downloadChartPackage(provider->packageUrl, incoming, limit,
                         [&](const fs::path& path) {
+                            if (openSeaMap) {
+                                if (provider->packageId == openSeaMapMarineWaterPackage) {
+                                    validateOpenSeaMapMarineWater(path, cellToken);
+                                } else {
+                                    validateOpenSeaMapPbf(path, cellToken);
+                                }
+                                return;
+                            }
                             if (descriptor.profile == ProductProfile::rasterBsb) {
                                 validateRasterPackage(path, cellToken, resources_.get());
                                 return;
@@ -434,8 +495,9 @@ private:
                                 }) != 1) {
                                 throw std::runtime_error("Chart package must contain exactly one base for " + cell);
                             }
-                        }, cellToken, replace || newPackage ? fs::path{} : saved);
+                        }, cellToken, replace || newPackage ? fs::path{} : saved, openSeaMap ? 1800 : 300);
                     changedPackage = downloaded != saved;
+                    if (openSeaMap && changedPackage) writeOpenSeaMapPackageMetadata(saved, downloaded, *provider);
                     commitChartDownload(downloaded, saved);
                     writePackageVersion(saved, *provider);
                     noteRefresh(saved);
@@ -926,6 +988,16 @@ public:
         return equivalent == portrayal_ ? meshes_ : meshDirectory(equivalent, stop);
     }
 
+    fs::path openSeaMapMeshes(std::stop_token stop) const {
+        auto options = portrayal_;
+        options.safety_depth.reset();
+        options.safety_contour.reset();
+        options.shallow_contour.reset();
+        options.deep_contour.reset();
+        options.two_shades.reset();
+        return meshDirectory(options, stop);
+    }
+
     std::vector<fs::path> previousDefaultMeshDirectories(const fs::path& base, std::stop_token stop) const {
         const auto defaults = settingsFor({}, base);
         const auto canonical = implicitSafetyDefaults(defaults);
@@ -1018,13 +1090,16 @@ public:
     Chart compileToCache(const fs::path& path, const ChartRecordSource& dataset, const fs::path& workspace,
                          const fs::path& mesh, bool indexedRecords, std::stop_token stop) const {
         checkStop(stop);
-        const bool safetyProfile = indexedRecords && (portrayal_.safety_depth || portrayal_.safety_contour ||
-                                                       portrayal_.two_shades);
-        std::osyncstream(std::cerr) << (safetyProfile ? "Preparing safety portrayal for " : "Preprocessing ")
+        const bool community = dataset.metadata.standard == EncStandard::openSeaMap;
+        const bool safetyProfile = !community && indexedRecords && (portrayal_.safety_depth ||
+                                   portrayal_.safety_contour || portrayal_.two_shades);
+        std::osyncstream(std::cerr) << (community ? "Preparing OpenSeaMap mesh for " : safetyProfile ?
+                                      "Preparing safety portrayal for " : "Preprocessing ")
                                     << path.filename().string() << '\n';
         const auto& catalogue = vectorPortrayal_->catalogue;
-        if (!catalogue && dataset.metadata.standard == EncStandard::s101) {
-            throw std::runtime_error("S-101 charts require the IHO portrayal catalogue");
+        if (!catalogue && dataset.metadata.standard != EncStandard::s57) {
+            throw std::runtime_error(std::string(chartStandardName(dataset.metadata.standard)) +
+                                     " charts require the IHO portrayal catalogue");
         }
         ChartCacheWriter writer(mesh, stop, resources_.get());
         const auto emit = [&](const Tile& tile) { writer.append(tile); };
@@ -1124,7 +1199,7 @@ InventoryRevision preparedRevision(ChartProvider provider, std::string identity,
     revision.identity = std::move(identity);
     revision.status = InventoryStatus::prepared;
     revision.producer = metadata.producer;
-    revision.standard = metadata.standard == EncStandard::s57 ? "S-57" : "S-101";
+    revision.standard = chartStandardName(metadata.standard);
     revision.horizontalCrs = metadata.horizontalCrs;
     revision.soundingDatum = metadata.depthDatum;
     revision.elevationDatum = metadata.elevationDatum;
@@ -1148,6 +1223,33 @@ InventoryRevision preparedRevision(ChartProvider provider, std::string identity,
     cell.compilationScale = metadata.compilationScale ? metadata.compilationScale : chart.compilationScale;
     cell.usageBand = metadata.usageBand ? metadata.usageBand : chart.usageBand;
     cell.archiveIndex = archiveIndex;
+    if (metadata.standard == EncStandard::openSeaMap) {
+        // Geographic envelopes are selection hints. They never become water
+        // geometry or authoritative navigational coverage.
+        revision.qualitySummary = "OpenStreetMap community data | no authoritative depth coverage";
+        if (const auto* timestamp = featureAttribute(metadata.sourceAttributes, "sourceTimestamp")) {
+            revision.updateDate = attributeText(*timestamp);
+        }
+        std::map<std::pair<int, int>, Bounds> occupied;
+        dataset.replayKind(RecordKind::feature, [&](const ChartFeature& record, std::size_t) {
+            if (!record.bounds) return;
+            const auto& box = *record.bounds;
+            for (auto x = static_cast<int>(std::floor(box.minX)); x <= std::floor(box.maxX); ++x) {
+                for (auto y = static_cast<int>(std::floor(box.minY)); y <= std::floor(box.maxY); ++y) {
+                    occupied[{x, y}].merge({std::max(box.minX, double(x)), std::max(box.minY, double(y)),
+                                            std::min(box.maxX, x + 1.0), std::min(box.maxY, y + 1.0)});
+                }
+            }
+        });
+        for (const auto& [tile, envelope] : occupied) {
+            auto bounds = envelope;
+            constexpr double minimumSpan = 0.000001;
+            if (bounds.west == bounds.east) { bounds.west -= minimumSpan; bounds.east += minimumSpan; }
+            if (bounds.south == bounds.north) { bounds.south -= minimumSpan; bounds.north += minimumSpan; }
+            coverage(bounds, {}, false);
+        }
+        return revision;
+    }
     // Collect the bounded source-quality summary during the coverage scan.
     // The original records stay in the normalized, disk-backed feature index.
     const ChartRecordSource coverageSource{metadata, [&](const ChartRecordConsumer& consume) {
@@ -1231,7 +1333,8 @@ void copyGenerationInput(const fs::path& source, const fs::path& target, std::st
 }
 
 fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGeneration& generation,
-                               const fs::path& input, std::span<const fs::path> files, std::stop_token stop) {
+                               const fs::path& input, std::span<const fs::path> files, std::stop_token stop,
+                               std::string_view context = {}) {
     const auto directory = generation.bundle() / "source";
     const auto path = directory / input.filename();
     if (fs::is_regular_file(path)) return path;
@@ -1243,9 +1346,11 @@ fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGener
     std::vector<fs::path> staged;
     for (const auto& file : files) {
         auto& output = staged.emplace_back(temporary.path() / file.filename());
-        copyGenerationInput(file, output, stop);
+        std::error_code linkError;
+        if (!context.empty()) fs::create_hard_link(file, output, linkError);
+        if (context.empty() || linkError) copyGenerationInput(file, output, stop);
     }
-    if (fingerprint(staged, stop) != generation.version().fingerprint ||
+    if (fingerprint(staged, stop, context) != generation.version().fingerprint ||
         !fs::is_regular_file(temporary.path() / input.filename())) {
         throw std::runtime_error("Chart source changed while copying " + input.string());
     }
@@ -1253,6 +1358,11 @@ fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGener
     fs::rename(temporary.path(), directory);
     syncGenerationArtifact(path, compiler.cacheDirectory());
     return path;
+}
+
+std::vector<fs::path> generationInputs(const fs::path& source, ChartProvider provider,
+                                      std::optional<std::size_t> archiveIndex, const std::string& key) {
+    return provider == ChartProvider::openseamap ? openSeaMapInputs(source) : encSourceFiles({source, archiveIndex, key});
 }
 
 std::optional<unsigned> updateNumber(std::string_view text) {
@@ -1385,11 +1495,13 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
     // NOAA's stable cell ID is its inventory identity, while ZIP member paths
     // stay private to the source manifest.
     const InventoryGenerationKey lifecycle{"installed", identity, key};
+    const bool community = provider == ChartProvider::openseamap;
+    const auto inputContext = community ? openSeaMapFilterVersion : std::string_view{};
     const auto needsPublication = !installed || installed->cell.fingerprint != key ||
                                   installed->generationManifest.empty();
     const auto meshRoot = compiler.cacheDirectory() / "meshes";
     const auto baseName = member.empty() ? input.filename() : fs::path(member).filename();
-    const auto meshes = compiler.meshesFor(baseName, stop);
+    const auto meshes = community ? compiler.openSeaMapMeshes(stop) : compiler.meshesFor(baseName, stop);
     const auto configuration = meshes.lexically_relative(meshRoot);
     const auto configName = configuration.generic_string();
     const auto observe = [&](InventoryObservation state) { observeLifecycle(compiler.inventory(), lifecycle, state); };
@@ -1401,9 +1513,12 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         auto generation = std::make_shared<DatasetGeneration>(compiler.cacheDirectory(),
             DatasetVersionRef{origin.string(), featureMember, key}, compiler.featureDatabase(), stop);
         if (publishing) observe({ActivationState::staged});
-        auto files = encSourceFiles({input, archiveIndex, key});
+        auto files = generationInputs(input, provider, archiveIndex, key);
         if (files.empty()) throw std::runtime_error("Missing chart inputs for " + origin.string());
-        const auto source = stageGenerationInputs(compiler, *generation, input, files, stop);
+        if (community && compiler.featureDatabase().empty()) {
+            throw std::runtime_error("OpenSeaMap preparation requires the chart feature database");
+        }
+        const auto source = stageGenerationInputs(compiler, *generation, input, files, stop, inputContext);
         if (publishing) observe({SourceAvailability::local});
         const auto base = member.empty() ? source : fs::path("/vsizip/{" + source.string() + '}') / member;
         const auto prepared = generation->bundle() / "prepared" / configuration;
@@ -1448,7 +1563,10 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                 }
             }
         }
-        if (warmOnly && !needsIndex && !needsPublication && cached) return std::nullopt;
+        if (warmOnly && !needsIndex && !needsPublication && cached) {
+            if (community) std::osyncstream(std::clog) << identity << " | reused indexed generation and mesh\n";
+            return std::nullopt;
+        }
         ResourceReservation work;
         std::optional<TemporaryDirectory> workspace;
         std::optional<ChartRecordSource> dataset;
@@ -1457,15 +1575,29 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             // Mesh pick IDs refer to the record order of the exact managed generation.
             if (!needsIndex) dataset = index.read(stop);
             indexedRecords = dataset.has_value();
-            const auto updates = updateFiles(base);
-            const auto estimate = driverPreparationBytes(base, updates, stop);
+            const auto updates = community ? std::vector<unsigned>{} : updateFiles(base);
+            const auto rawBytes = community && !dataset ? fs::file_size(base) : 0;
+            const auto estimate = community ? (32U << 20) + 6 * std::min<std::uintmax_t>(rawBytes, 20U << 20) :
+                                               driverPreparationBytes(base, updates, stop);
             const auto workspaceBytes = std::min(preparationWorkspaceBytes, estimate);
-            const bool s101 = !dataset && isS101Cell(base);
+            const bool s101 = !community && !dataset && isS101Cell(base);
             const auto decoderBytes = dataset ? 0 : compiler.decoderBudget(estimate, s101);
             work = compiler.reservePreparation(base, std::max(workspaceBytes, decoderBytes), stop);
             if (ingesting) observe({IngestionState::running});
             workspace.emplace(generation->bundle());
-            if (!dataset) {
+            if (!dataset && community) {
+                const auto limit = compiler.resources() ? compiler.resources()->snapshot().budget.diskBytes :
+                                                          std::numeric_limits<std::size_t>::max();
+                const auto available = std::min<std::uintmax_t>(fs::space(workspace->path()).available, limit);
+                const auto scratchBytes = std::min(available, 6 * std::min(rawBytes, available / 6) + (24U << 20));
+                if (scratchBytes < (8U << 20)) throw ResourcePressure("Insufficient temporary disk for OpenSeaMap ingestion");
+                auto scratch = compiler.resources() ? compiler.resources()->tryReserve(ResourceKind::disk, scratchBytes)
+                                                    : std::optional<ResourceReservation>{ResourceReservation{}};
+                if (!scratch) throw ResourcePressure("Cannot reserve temporary disk for OpenSeaMap ingestion");
+                dataset = readOpenSeaMapRecords(base, identity.substr(identity.find(':') + 1), workspace->path(),
+                                               decoderBytes, scratchBytes, stop);
+                work.shrink(workspaceBytes);
+            } else if (!dataset) {
                 bool wholeCellFits = s101;
                 const auto wholeBudget = compiler.decoderBudget(smallS57DecoderLimit, false);
                 if (!s101 && estimate <= wholeBudget && wholeBudget > s57SpoolOverhead) {
@@ -1494,7 +1626,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                 }
                 work.shrink(workspaceBytes);
             }
-            if (advertised) {
+            if (advertised && !community) {
                 const auto& metadata = dataset->metadata;
                 if (metadata.cell != advertised->cell ||
                     (!advertised->edition.empty() && updateNumber(metadata.edition) != updateNumber(advertised->edition)) ||
@@ -1535,6 +1667,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             }
             if (!writeWorkspace) {
                 observe({IngestionState::indexed});
+                if (community && needsIndex) std::osyncstream(std::clog) << identity << " | feature index staged\n";
                 ingesting = false;
             }
         }
@@ -1633,8 +1766,9 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         }
         checkStop(stop);
         if (revision) {
-            if (fingerprint(encSourceFiles({input, archiveIndex, key}), stop, {}, compiler.cacheDirectory()) != key) {
-                throw std::runtime_error("ENC source changed during preprocessing: " + origin.string());
+            if (fingerprint(generationInputs(input, provider, archiveIndex, key), stop, inputContext,
+                            compiler.cacheDirectory()) != key) {
+                throw std::runtime_error("Chart source changed during preprocessing: " + origin.string());
             }
             const auto manifest = prepared / (selector + ".manifest");
             writeGenerationManifest(manifest, *generation, source, mesh, member, compiler.cacheDirectory());
@@ -1766,10 +1900,20 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
     std::optional<CacheLock> packageLock;
     try {
         packageLock.emplace(saved.string() + ".lock", stop, LOCK_SH);
-        const auto key = fingerprint({saved}, stop, {}, compiler.cacheDirectory());
+        const bool community = cell.provider == ChartProvider::openseamap;
+        const auto key = community ? fingerprint(openSeaMapInputs(saved), stop, openSeaMapFilterVersion,
+                                                  compiler.cacheDirectory()) :
+                                     fingerprint({saved}, stop, {}, compiler.cacheDirectory());
         auto available = cell;
         available.packageVersion = cachedPackageVersion(saved);
         const bool currentPackage = !available.packageVersion.empty() && available.packageVersion == cell.packageVersion;
+        if (community) {
+            auto result = prepareGeneration(compiler, cell.provider, cell.id(), saved, saved, {}, {}, key,
+                                            installed, stop, sources.meshRequest, warmOnly, false, &available);
+            if (currentPackage) observeLifecycle(compiler.inventory(), {"installed", cell.id(), key},
+                                                {SourceFreshness::current});
+            return result;
+        }
         if (isRasterProvider(cell.provider)) {
             auto result = loadRasterGeneration(available, saved, key, compiler.cacheDirectory(), compiler.inventory(),
                                                installed, sources.meshRequest, warmOnly, compiler.portrayalRevision(),
@@ -1962,9 +2106,12 @@ std::vector<ChartProvider> requestedProviderCatalogues(const ChartSources& sourc
     return providers;
 }
 
-bool noaaCatalogueForView(const ChartSources& sources, bool regional) {
+bool noaaCatalogueForView(const ChartSources& sources, std::span<const ChartProvider> regionalProviders) {
     if (!sources.enableNoaa) return false;
-    if (!sources.offline && (!sources.automaticRegionalProviders || !regional)) return true;
+    const bool remoteRegional = std::ranges::any_of(regionalProviders, [](ChartProvider provider) {
+        return provider != ChartProvider::openseamap;
+    });
+    if (!sources.offline && (!sources.automaticRegionalProviders || !remoteRegional)) return true;
     std::error_code ignored;
     return fs::is_regular_file(sources.cacheDirectory / "noaa" / "catalog-v1.txt", ignored);
 }
@@ -2039,7 +2186,8 @@ std::vector<EncReliefCell> cachedEncReliefCells(const ChartSources& sources, std
             const auto provider = cell.provider;
             const bool enabled = provider == ChartProvider::noaa ? sources.enableNoaa :
                 provider == ChartProvider::local || std::ranges::find(sources.providers, provider) != sources.providers.end();
-            if (!enabled || isRasterProvider(provider) || revision.status == InventoryStatus::withdrawn ||
+            if (!enabled || isRasterProvider(provider) || provider == ChartProvider::openseamap ||
+                revision.status == InventoryStatus::withdrawn ||
                 revision.generationManifest.empty()) continue;
             try {
                 const DatasetVersionRef version{cell.source.string(), cell.member, cell.fingerprint};
@@ -2137,6 +2285,10 @@ void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude,
     for (const auto provider : sources.providers) {
         const auto& descriptor = chartProvider(provider);
         if (!descriptor.readCatalogue) continue;
+        if (provider == ChartProvider::openseamap && !openseamapRadiusOverlapsCoverage(longitudeLatitude, radiusNm)) {
+            if (onProgress) onProgress({0, 0, "OpenSeaMap: radius lies outside the supported European footprint"});
+            continue;
+        }
         if (!sources.automaticRegionalProviders || !descriptor.overlapsCoverageHint ||
             descriptor.overlapsCoverageHint(area)) {
             providers.push_back(provider);
@@ -2167,19 +2319,48 @@ void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude,
         }
         sources.providerCatalogue = std::move(catalogues);
     }
+    OpenSeaMapRadiusSelection openSeaMap;
+    if (std::ranges::find(providers, ChartProvider::openseamap) != providers.end()) {
+        openSeaMap = selectOpenSeaMapRadius(longitudeLatitude, radiusNm, *sources.providerCatalogue,
+                                           sources.cacheDirectory, stop);
+        std::ostringstream description;
+        description << std::fixed << std::setprecision(3)
+                    << "OpenSeaMap: " << openSeaMap.supportedFraction * 100.0 << "% of radius in the European footprint, "
+                    << openSeaMap.sourceFraction * 100.0 << "% in selected raw extract footprints, "
+                    << (1.0 - openSeaMap.sourceFraction) * 100.0 << "% without an OpenSeaMap extract";
+        progress(0, 0, std::move(description).str());
+        if (!openSeaMap.ids.empty()) {
+            progress(0, 0, "OpenSeaMap downloads whole regional PBFs. Installed chart geometry is determined during preparation.");
+        }
+        if (openSeaMap.marineWater) {
+            auto catalogue = std::make_shared<ProviderCatalogue>(*sources.providerCatalogue);
+            ProviderCell water;
+            water.provider = ChartProvider::openseamap;
+            water.cell = water.packageId = openSeaMapMarineWaterPackage;
+            water.packageUrl = water.packageVersion = openSeaMapMarineWaterUrl;
+            water.packageExtension = ".zip";
+            const auto id = water.id();
+            catalogue->emplace(id, std::move(water));
+            sources.providerCatalogue = std::move(catalogue);
+            openSeaMap.ids.push_back(id);
+            progress(0, 0, "OpenSeaMap coastal sources use a shared FOSSGIS ocean polygon archive (~870 MiB when uncached).");
+        }
+    }
     std::vector<ChartInventoryCell> regional;
     for (const auto& [id, cell] : *sources.providerCatalogue) {
         if (stop.stop_requested()) return;
-        if (!cell.installedOnly() && std::ranges::find(providers, cell.provider) != providers.end()) {
-            regional.push_back(cell.inventoryCell(sources.cacheDirectory));
-        }
+        if (cell.installedOnly() || std::ranges::find(providers, cell.provider) == providers.end()) continue;
+        if (cell.provider == ChartProvider::openseamap &&
+            std::ranges::find(openSeaMap.ids, id) == openSeaMap.ids.end()) continue;
+        regional.push_back(cell.inventoryCell(sources.cacheDirectory));
     }
     // A publisher catalogue can overlap regional coverage. The viewport's
     // regional display preference is not a download selection rule.
     const bool includeNoaa = sources.enableNoaa &&
         (!sources.offline || !sources.automaticRegionalProviders ||
          fs::is_regular_file(sources.cacheDirectory / "noaa" / "catalog-v1.txt"));
-    if (sources.offline && !includeNoaa && regional.empty()) {
+    const bool onlyOpenSeaMap = sources.providers.size() == 1 && sources.providers.front() == ChartProvider::openseamap;
+    if (sources.offline && !includeNoaa && regional.empty() && openSeaMap.ids.empty() && !onlyOpenSeaMap) {
         throw std::runtime_error("Offline chart coverage checks require a cached chart catalogue");
     }
     const auto select = [&](bool noaa, bool refresh) {
@@ -2199,6 +2380,7 @@ void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude,
         progress(0, 0, "NOAA catalogue: " + std::string(failure.what()));
         cells = select(false, false);
     }
+    cells.insert(cells.end(), openSeaMap.ids.begin(), openSeaMap.ids.end());
     std::set<fs::path> packages;
     std::erase_if(cells, [&](const auto& id) { return !packages.insert(remoteArchive(sources, id)).second; });
 
@@ -2231,6 +2413,84 @@ void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude,
     if (failures && !stop.stop_requested()) {
         throw std::runtime_error("Some chart catalogues or packages could not be cached");
     }
+}
+
+std::string importOpenSeaMap(const ChartSources& sources, const fs::path& input, std::string_view name,
+                            const fs::path& water, const fs::path& land, std::stop_token stop) {
+    const auto raw = fs::canonical(input);
+    const auto xml = raw.extension() == ".osm";
+    if ((!xml && raw.extension() != ".pbf") || !fs::is_regular_file(raw) || !fs::file_size(raw)) {
+        throw std::invalid_argument("OpenSeaMap import expects a nonempty .osm.pbf or .osm file");
+    }
+    const auto permittedName = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-";
+    if (!name.empty() && (name.size() > 100 || name.find_first_not_of(permittedName) != name.npos)) {
+        throw std::invalid_argument("OpenSeaMap import ID must contain only letters, digits, underscores or hyphens");
+    }
+    const auto id = "local-" + (name.empty() ? fingerprint({}, stop, raw.string()).substr(0, 24) : std::string(name));
+    const auto cache = fs::weakly_canonical(fs::absolute(sources.cacheDirectory));
+    const auto packages = cache / "providers" / "openseamap" / "packages";
+    const auto immutable = packages / ".imports" / id;
+    fs::create_directories(immutable);
+    const auto filename = id + (xml ? ".osm" : ".pbf");
+    const auto saved = packages / filename;
+    const auto alternate = packages / (id + (xml ? ".pbf" : ".osm"));
+    const CacheLock cellLock(packages / ("openseamap:" + id + ".cell.lock"), stop);
+    const CacheLock packageLock(saved.string() + ".lock", stop);
+    const auto regularSurface = [](const fs::path& path) {
+        return path.empty() || (path.extension() == ".geojson" && fs::is_regular_file(path));
+    };
+    if (!regularSurface(water) || !regularSurface(land)) {
+        throw std::invalid_argument("OpenSeaMap coastal surfaces must be local WGS 84 .geojson files");
+    }
+    std::vector<fs::path> files{raw};
+    auto provenance = "OSM extract " + raw.string();
+    if (!water.empty()) {
+        files.push_back(fs::canonical(water));
+        provenance += "\nMarine water geometry " + files.back().string();
+    }
+    if (!land.empty()) {
+        files.push_back(fs::canonical(land));
+        provenance += "\nLand geometry " + files.back().string();
+    }
+    const auto revision = fingerprint(files, stop, provenance, cache);
+    const auto destination = immutable / revision;
+    const auto source = destination / filename;
+    std::error_code error;
+    const auto previous = fs::canonical(saved, error);
+    if (previous == source) return "openseamap:" + id;
+    const auto priorFormat = fs::canonical(alternate, error);
+    if (!fs::is_regular_file(source)) {
+        std::uintmax_t bytes = 0;
+        for (const auto& file : files) bytes += fs::file_size(file);
+        if (bytes > fs::space(immutable).available) throw ResourcePressure("Insufficient disk for OpenSeaMap import");
+        auto disk = sources.resources ? sources.resources->tryReserve(ResourceKind::disk, bytes) :
+                                        std::optional<ResourceReservation>{ResourceReservation{}};
+        if (!disk) throw ResourcePressure("OpenSeaMap import exceeds the disk cache budget");
+        const TemporaryDirectory staging(immutable);
+        const auto stagedSource = staging.path() / filename;
+        copyGenerationInput(raw, stagedSource, stop);
+        if (!xml) validateOpenSeaMapPbf(stagedSource, stop);
+        if (!water.empty()) copyGenerationInput(water, stagedSource.string() + ".water.geojson", stop);
+        if (!land.empty()) copyGenerationInput(land, stagedSource.string() + ".land.geojson", stop);
+        const auto meta = stagedSource.string() + ".source-url";
+        publishFile(meta, {std::span(reinterpret_cast<const std::uint8_t*>(provenance.data()), provenance.size())}, true);
+        if (fingerprint(files, stop, provenance, cache) != revision) {
+            throw std::runtime_error("OpenSeaMap import changed while copying");
+        }
+        for (const auto& file : fs::directory_iterator(staging.path())) syncGenerationArtifact(file.path(), cache);
+        fs::rename(staging.path(), destination);
+        syncGenerationArtifact(source, cache);
+    }
+    const TemporaryDirectory linkStage(packages);
+    const auto link = linkStage.path() / filename;
+    fs::create_symlink(source.lexically_relative(packages), link);
+    checkStop(stop);
+    fs::rename(link, saved);
+    if (!priorFormat.empty()) fs::remove(alternate, error);
+    for (const auto& old : {previous, priorFormat}) {
+        if (old != source && old.parent_path().parent_path() == immutable) fs::remove_all(old.parent_path(), error);
+    }
+    return "openseamap:" + id;
 }
 
 fs::path defaultCacheDirectory() {
@@ -2727,7 +2987,7 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
             auto viewport = sources.areaView.value_or(ChartViewport{*sources.area, 6});
             viewport.area = *sources.area;
             const bool overview = viewport.maxUsageBand <= 1 || viewport.area.north - viewport.area.south > 20;
-            const bool includeNoaa = noaaCatalogueForView(sources, !requestedProviders.empty());
+            const bool includeNoaa = noaaCatalogueForView(sources, requestedProviders);
             if (overview && !includeNoaa) return;
 
             std::vector<ChartInventoryCell> advertised;

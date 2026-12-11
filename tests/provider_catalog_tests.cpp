@@ -5,6 +5,7 @@
 #include "downloader/usace_catalog.hpp"
 #include "downloader/brazil_raster_catalog.hpp"
 #include "downloader/peru_raster_catalog.hpp"
+#include "downloader/openseamap_catalog.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
 #include "charts/charts.hpp"
@@ -229,8 +230,8 @@ void testRegionalDiscovery() {
            "A settled Santos view must discover Brazil without loading foreign catalogues");
     expect(discover({-77.21, -12.08, -77.12, -12.00}) == std::vector{ChartProvider::peru},
            "A settled Callao view must discover Peru without loading foreign catalogues");
-    expect(discover({13.65, 53.83, 13.73, 53.88}) == std::vector{ChartProvider::elwis},
-           "A settled Anklam view must discover ELWIS without loading foreign catalogues");
+    expect(discover({13.65, 53.83, 13.73, 53.88}) == std::vector{ChartProvider::elwis, ChartProvider::openseamap},
+           "A settled Anklam view must discover ELWIS and cached OpenSeaMap");
     expect(discover({-180, -80, 180, 80}, 1).empty() &&
                discover({-175, -8, 150, 8}).empty(),
            "World and very wide views must not start regional downloads");
@@ -241,6 +242,75 @@ void testRegionalDiscovery() {
            "An explicit NOAA-only selection must skip regional discovery");
     expect(providerCoverageIntersects({179.5, -1, -179.5, 1}, {-180, -.5, -179.75, .5}),
            "Discovery hints must recognize overlapping coverage across the longitude seam");
+}
+
+void testOpenSeaMap(const fs::path& cache) {
+    constexpr auto parent = R"({"type":"Feature","properties":{"id":"germany","name":"Regional",
+        "urls":{"pbf":"https://download.geofabrik.de/europe/germany/germany-latest.osm.pbf"}},
+        "geometry":{"type":"Polygon","coordinates":[[[7,49],[9,49],[9,51],[7,51],[7,49]]]}})";
+    constexpr auto child = R"({"type":"Feature","properties":{"id":"rheinland-pfalz","name":"Local",
+        "urls":{"pbf":"https://download.geofabrik.de/europe/germany/rheinland-pfalz-latest.osm.pbf"}},
+        "geometry":{"type":"Polygon","coordinates":[[[7.9,49.9],[8.1,49.9],[8.1,50.1],[7.9,50.1],[7.9,49.9]]]}})";
+    constexpr auto azores = R"({"type":"Feature","properties":{"id":"azores","name":"Atlantic",
+        "urls":{"pbf":"https://download.geofabrik.de/europe/azores/azores-latest.osm.pbf"}},
+        "geometry":{"type":"Polygon","coordinates":[[[-32,37],[-31,37],[-31,39],[-32,39],[-32,37]]]}})";
+    constexpr auto outside = R"({"type":"Feature","properties":{"id":"usa","name":"Outside",
+        "urls":{"pbf":"https://download.geofabrik.de/north-america/us-latest.osm.pbf"}},
+        "geometry":{"type":"Polygon","coordinates":[[[-75,39],[-70,39],[-70,42],[-75,42],[-75,39]]]}})";
+    const auto cataloguePath = providerCataloguePath(cache, ChartProvider::openseamap);
+    fs::create_directories(cataloguePath.parent_path() / "packages");
+    write(cataloguePath, std::string(R"({"type":"FeatureCollection","features":[)") + parent + ',' + child + ',' +
+        azores + ',' + outside + "]}");
+    const auto catalogue = openProviderDownloadCatalogue(ChartProvider::openseamap, cache, {}, true, {});
+    expect(catalogue->size() == 3, "Only eligible Geofabrik packages belong to the community provider");
+    const std::string parentId = "openseamap:geofabrik-germany";
+    const std::string childId = "openseamap:geofabrik-rheinland-pfalz";
+    const auto select = [&](Point point, double radiusNm) {
+        return selectOpenSeaMapRadius(point, radiusNm, *catalogue, cache, {});
+    };
+    const auto local = select({8.0, 50.0}, 1.0);
+    expect(local.ids == std::vector{childId} && local.sourceFraction > 0.9999 && !local.marineWater,
+           "A small inland radius uses its smallest complete PBF without marine data");
+    const auto wider = select({8.0, 50.0}, 12.0);
+    expect(wider.ids == std::vector{parentId} && wider.sourceFraction > 0.9999,
+           "If a parent fills a geographic gap, do not download its redundant child");
+    const auto childPath = providerPackagePath(cache, catalogue->at(childId));
+    expect(childPath.extension() == ".pbf", "Regional raw PBF packages use the normal provider cache");
+    write(childPath, "cached PBF fixture");
+    const auto parentPath = providerPackagePath(cache, catalogue->at(parentId));
+    write(parentPath, "cached parent PBF fixture");
+    expect(select({8.11, 50.0}, 1.0).ids.back() == parentId, "A cached parent can serve a neighboring request");
+
+    const auto boundary = select({-31.57, 38.0}, 10.0);
+    expect(boundary.ids == std::vector{std::string("openseamap:geofabrik-azores")} && boundary.marineWater &&
+               boundary.supportedFraction > 0.05 && boundary.sourceFraction < 0.9,
+           "A boundary-crossing radius selects the intersecting extract and reports the uncovered share");
+    expect(!openseamapRadiusOverlapsCoverage({-74.0, 40.0}, 50.0), "North American requests are outside the footprint");
+    expect(!openseamapRadiusOverlapsCoverage({0.0, 30.0}, 10.0), "North African requests are outside the footprint");
+    expect(openseamapRadiusOverlapsCoverage({20.0, 84.0}, 500.0),
+           "A radius containing the North Pole can still intersect the Svalbard footprint");
+    expect(select({-74.0, 40.0}, 50.0).ids.empty(), "Non-European radii yield no OpenSeaMap sources");
+    write(childPath.parent_path() / "local-test.osm", "<osm/>");
+    const std::array providers{ChartProvider::openseamap};
+    const auto cached = discoverCachedEncSources(cache, false, providers, {}, {});
+    expect(cached.archives.contains(childId) && cached.archives.contains("openseamap:local-test") && cached.errors.empty(),
+           "Cached regional PBF and local XML use the same discovery route");
+
+    ChartSources sources;
+    sources.cacheDirectory = cache / "outside";
+    sources.enableNoaa = false;
+    sources.offline = true;
+    sources.providers = {ChartProvider::openseamap};
+    auto automatic = sources;
+    automatic.enableNoaa = true;
+    automatic.offline = false;
+    automatic.automaticRegionalProviders = true;
+    expect(noaaCatalogueForView(automatic, providers), "An installed-only community provider must not suppress NOAA");
+    std::vector<LoadProgress> updates;
+    downloadChartsForRadius(sources, {-74.0, 40.0}, {-75.0, 39.0, -73.0, 41.0}, 50.0,
+        [&](LoadProgress update) { updates.push_back(std::move(update)); });
+    expect(!fs::exists(sources.cacheDirectory) && updates.size() == 2,
+           "An unsupported offline radius needs no catalogue or local provider files");
 }
 
 void testDownloadRadiusCachedPackages(const fs::path& cache) {
@@ -608,6 +678,7 @@ int main() {
         testBrazil(fs::path(temp) / "brazil.html");
         testPeru(fs::path(temp) / "peru.html");
         testRegionalDiscovery();
+        testOpenSeaMap(fs::path(temp) / "openseamap");
         testDownloadRadiusCachedPackages(fs::path(temp) / "download-radius");
         testDownloadRadiusCatalogue(fs::path(temp) / "download-radius-catalogue");
         testCachedEncDiscovery(fs::path(temp) / "cached-encs");

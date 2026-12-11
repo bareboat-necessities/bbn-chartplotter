@@ -29,12 +29,14 @@ struct HttpFetchOptions {
     std::string ifRange;
     // Ask for the body only if it changed since this version.
     HttpValidator unless;
+    bool headersOnly{};
 };
 
 struct HttpFetchResult {
     long status{};
     HttpValidator validator;
     std::uint64_t bytes{};
+    std::uint64_t contentLength{};
 };
 
 // Fetch an HTTPS URL into destination, or append to it from options.resumeFrom.
@@ -44,6 +46,8 @@ void fetchHttps(const std::string& url, const std::filesystem::path& destination
                 std::stop_token stop, const HttpFetchOptions& options, HttpFetchResult& outcome);
 void fetchHttps(const std::string& url, const std::filesystem::path& destination, std::uint64_t limit,
                 std::stop_token stop, long timeoutSeconds = 300, const char* accept = nullptr);
+
+[[nodiscard]] std::uint64_t httpsFileSize(const std::string& url, std::stop_token stop);
 
 // The validators of a downloaded file are kept beside it, in <file>.validator.
 std::filesystem::path httpValidatorFile(const std::filesystem::path& file);

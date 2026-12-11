@@ -1121,7 +1121,7 @@ void push_feature(lua_State* state, const EncPoint& point, const char* rule, std
     }
     if (point.acronym == "LIGHTS") {
         const auto range = number<double>(get(point, "VALNMR"));
-        lua_pushboolean(state, range && *range >= 10.0);
+        lua_pushboolean(state, number<int>(get(point, "OSMMAJ")).value_or(range && *range >= 10.0) != 0);
         lua_setfield(state, feature, "majorLight");
         lua_createtable(state, 0, 3);
         const auto rhythm = lua_absindex(state, -1);

@@ -577,7 +577,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         }
     }
     bool awaitingInventory = inventory.cells.empty() && !inventory.deferred.empty() &&
-        !(requestedNoaa && noaaCatalogueForView(sources, false)) && initialError.empty();
+        !(requestedNoaa && noaaCatalogueForView(sources)) && initialError.empty();
     if (!awaitingInventory) {
         if (!followViewport_ && !warmCachedMeshes_) trimCache(stop);
         finish(std::move(initialError));
@@ -741,7 +741,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         const auto regional = chartProvidersForView(sources.providers, viewport);
         if (checkRefresh) refreshProviders(regional, token);
         if (token.stop_requested()) return NoaaViewSelection{};
-        const bool includeNoaa = requestedNoaa && noaaCatalogueForView(sources, !regional.empty());
+        const bool includeNoaa = requestedNoaa && noaaCatalogueForView(sources, regional);
         const auto combined = withRemoteInventory(sources, inventory.cells, viewport);
         const auto selectCells = [&](bool refresh) {
             return chartCellsForViewportAndNearby(viewport, combined, sources.cacheDirectory, includeNoaa,

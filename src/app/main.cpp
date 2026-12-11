@@ -79,6 +79,8 @@ struct Options {
     std::filesystem::path snapshot;
     std::filesystem::path datumGridManifest;
     std::filesystem::path brazilRasterDirectory;
+    std::filesystem::path openSeaMapInput, openSeaMapWater, openSeaMapLand;
+    std::string openSeaMapId;
     int width{1280};
     int height{800};
     int frames{};
@@ -183,6 +185,8 @@ constexpr std::string_view usage =
     "                    [INPUT.000 | INPUT.zip | DIRECTORY]...\n"
     "       chartplotter --download-brazil-raster-snapshot [--cache-dir DIR]\n"
     "       chartplotter --import-brazil-raster DIR [--cache-dir DIR]\n"
+    "       chartplotter --import-openseamap FILE [--openseamap-id ID] [--openseamap-water FILE]\n"
+    "                                        [--openseamap-land FILE] [--cache-dir DIR]\n"
     "       chartplotter --prepare-cached [--cache-dir DIR] [--offline] [--prepare-jobs COUNT]\n"
     "                                   [--safety-depth M] [--safety-contour M] [--depth-shades 2|4]\n"
     "                                   [--shallow-contour M] [--deep-contour M]\n"
@@ -192,8 +196,8 @@ constexpr std::string_view usage =
     "An interactive launch without chart inputs reopens the last chart view, if saved.\n"
     "The initial default cell is US5NYCBG (New York Lower Bay).\n"
     "--area selects overlapping enabled charts from longitude/latitude bounds in degrees.\n"
-    "--chart-provider noaa|usace|elwis|brasil|peru selects a chart provider. Repeat to enable several.\n"
-    "By default NOAA, ELWIS, Brazil and Peru charts follow the native viewport.\n"
+    "--chart-provider noaa|usace|elwis|brasil|peru|openseamap selects a provider. Repeat to enable several.\n"
+    "By default the native viewport can show NOAA, ELWIS, Brazil, Peru and installed OpenSeaMap charts.\n"
     "Explicit --chart-provider options replace that default set.\n"
     "--chart-cell selects an explicit cell from an enabled provider, for example peru:2235.\n"
     "--list-chart-providers prints product and access status without network access.\n"
@@ -212,9 +216,12 @@ constexpr std::string_view usage =
     "--prune-cache removes cached data unused in the last 30 days of use, then exits.\n"
     "--download-brazil-raster-snapshot installs the dated OpenCPN Brazil BSB/KAP archive and exits.\n"
     "--import-brazil-raster DIR installs local Brazil BSB/KAP charts (including OpenCPN folders) and exits.\n"
+    "--import-openseamap FILE caches an OSM .osm.pbf or .osm extract for normal --prepare-cached.\n"
+    "  Use --openseamap-id ID to replace the source for an existing local dataset.\n"
+    "  Optional --openseamap-water and --openseamap-land accept WGS 84 GeoJSON polygons.\n"
     "--offline uses downloaded charts and local inputs without network access.\n"
     "--prepare-only builds the cache without opening a window.\n"
-    "--prepare-cached builds or verifies every cached ENC mesh without a window or new chart downloads.\n"
+    "--prepare-cached builds or verifies cached vector chart meshes without a window or new chart downloads.\n"
     "  Pass the same native portrayal options you plan to use in the viewer.\n"
     "--prepare-cached-relief builds or verifies 3D meshes for every cached elevation tile offline.\n"
     "--download-radius caches chart packages and relief rasters within a geographic radius (up to 500 NM).\n"
@@ -557,6 +564,15 @@ Options parse(int argc, char** argv) {
             options.prepareOnly = true;
         } else if (argument == "--prepare-cached") {
             options.prepareCached = true;
+        } else if (argument == "--import-openseamap") {
+            if (!options.openSeaMapInput.empty()) throw std::invalid_argument("--import-openseamap takes one extract");
+            options.openSeaMapInput = next();
+        } else if (argument == "--openseamap-id") {
+            options.openSeaMapId = next();
+        } else if (argument == "--openseamap-water") {
+            options.openSeaMapWater = next();
+        } else if (argument == "--openseamap-land") {
+            options.openSeaMapLand = next();
         } else if (argument == "--prepare-cached-relief") {
             options.prepareCachedRelief = true;
         } else if (argument == "--download-radius") {
@@ -651,6 +667,17 @@ Options parse(int argc, char** argv) {
     }
     if (options.sources.refresh && options.sources.offline) {
         throw std::invalid_argument("Choose one of --refresh and --offline");
+    }
+    if (options.openSeaMapInput.empty() && (!options.openSeaMapId.empty() || !options.openSeaMapWater.empty() ||
+                                           !options.openSeaMapLand.empty())) {
+        throw std::invalid_argument("OpenSeaMap input options require --import-openseamap");
+    }
+    if (!options.openSeaMapInput.empty() && (hasSources(options.sources) || options.downloadRadius || options.view ||
+        options.prepareOnly || options.prepareCached || options.prepareCachedRelief || options.prepareRelief ||
+        options.prepareCatalogue || options.pruneCache || options.listChartProviders ||
+        options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty() || options.overlayDemo ||
+        options.sources.refresh || options.portrayal == Portrayal::noaa || options.frames || !options.snapshot.empty())) {
+        throw std::invalid_argument("--import-openseamap is a separate headless cache command");
     }
     if (options.downloadRadius && (hasSources(options.sources) || options.view || options.prepareOnly ||
         options.prepareCached || options.prepareCachedRelief || options.prepareCatalogue || options.pruneCache || options.listChartProviders ||
@@ -1136,12 +1163,17 @@ private:
 struct ChartStats {
     std::size_t cells{};
     std::size_t rasterCharts{};
+    std::size_t communityCharts{};
     std::size_t batches{};
     std::size_t triangles{};
 
     void add(const chart::Chart& entry) {
         if (entry.rasterPage) {
             ++rasterCharts;
+            return;
+        }
+        if (chart::isOpenSeaMapChart(entry.inventoryId)) {
+            ++communityCharts;
             return;
         }
         ++cells;
@@ -1157,11 +1189,12 @@ struct ChartStats {
     }
 
     void print() const {
-        if (cells || !rasterCharts) {
+        if (cells || (!rasterCharts && !communityCharts)) {
             std::cout << "Ready with " << cells << " ENC cell(s), " << batches
                       << " render batches and " << triangles << " triangles" << std::endl;
         }
         if (rasterCharts) std::cout << "Ready with " << rasterCharts << " raster chart(s)" << std::endl;
+        if (communityCharts) std::cout << "Ready with " << communityCharts << " OpenSeaMap dataset(s)" << std::endl;
     }
 };
 
@@ -2217,6 +2250,11 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             label << " | Chart memory " << chartMemory.bytes / mebibyte << '/' << chartMemory.budget / mebibyte << " MiB";
         }
         if (diskCacheOverBudget) label << " | Disposable chart cache over quota";
+        if (std::ranges::any_of(plan.charts, [](const auto& entry) {
+                return chart::isOpenSeaMapChart(entry.chart->inventoryId);
+            })) {
+            label << " | © OpenStreetMap contributors (ODbL) | OpenSeaMap community data";
+        }
         if (title != label.str()) {
             title = label.str();
             SDL_SetWindowTitle(window.get(), title.c_str());
@@ -2441,7 +2479,7 @@ void downloadRadius(const Options& options) {
 void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
     const auto started = std::chrono::steady_clock::now();
     auto sources = options.sources;
-    std::clog << "Scanning cached ENC sources" << std::endl;
+    std::clog << "Scanning cached vector chart sources" << std::endl;
     auto cached = chart::discoverCachedEncSources(sources.cacheDirectory, sources.enableNoaa, sources.providers,
                                                  {}, {}, sources.resources.get());
     sources.providerCatalogue = std::move(cached.providerCatalogue);
@@ -2462,8 +2500,10 @@ void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
     std::vector<std::string> cells;
     cells.reserve(archiveSizes.size());
     for (auto& [id, bytes] : archiveSizes) cells.push_back(std::move(id));
+    const auto community = std::ranges::count_if(cells, chart::isOpenSeaMapChart);
+    const auto sourceKind = community ? "vector chart" : "ENC cell";
     if (!cells.empty()) {
-        std::clog << "Checking " << cells.size() << " cached ENC cell(s) with up to "
+        std::clog << "Checking " << cells.size() << " cached " << sourceKind << "(s) with up to "
                   << preparation.size() << " workers\n";
     }
 
@@ -2505,9 +2545,10 @@ void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
             [&](const auto& id, auto error) { report(id, error, false); }, {}, chart::Priority::visibleChart);
     }
     const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - started;
-    std::cout << "Cached ENC meshes ready: " << ready << '/' << cells.size() << " (" << elapsed.count() << " s)\n";
+    std::cout << "Cached " << (community ? "vector chart" : "ENC") << " meshes ready: " << ready << '/'
+              << cells.size() << " (" << elapsed.count() << " s)\n";
     if (ready != cells.size() || !cached.errors.empty()) {
-        throw std::runtime_error("Some cached ENC sources could not be prepared");
+        throw std::runtime_error("Some cached vector chart sources could not be prepared");
     }
 }
 
@@ -2606,6 +2647,12 @@ int main(int argc, char** argv) {
         options.sources.resources = std::make_shared<chart::ResourceManager>(chart::ResourceBudgets{
             cpu, temporary, gpu, options.diskCacheMiB * mebibyte, sharedPhysicalBudget()
         });
+        if (!options.openSeaMapInput.empty()) {
+            const auto id = chart::importOpenSeaMap(options.sources, options.openSeaMapInput, options.openSeaMapId,
+                                                     options.openSeaMapWater, options.openSeaMapLand);
+            std::cout << id << " | raw source cached. Run --offline --prepare-cached to index and prepare it.\n";
+            return 0;
+        }
         if (options.downloadRadius) {
             downloadRadius(options);
             return 0;

@@ -17,6 +17,10 @@ enum class ChartPalette { day, dusk, night };
 
 std::string_view palette_name(ChartPalette palette);
 
+// Catalogue colors occupy the low indexes. The last index is world land.
+inline constexpr unsigned unknownDepthWaterPaletteIndex = 254;
+[[nodiscard]] std::uint32_t unknownDepthWaterColor(ChartPalette palette);
+
 class PaletteColors {
 public:
     PaletteColors() = default;

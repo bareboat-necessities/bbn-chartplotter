@@ -9,6 +9,7 @@
 #include "downloader/downloads.hpp"
 #include "downloader/enc_archive.hpp"
 #include "downloader/elwis_catalog.hpp"
+#include "downloader/openseamap_catalog.hpp"
 #include "downloader/peru_raster_catalog.hpp"
 #include "downloader/usace_catalog.hpp"
 #include "noaa/noaa_cell.hpp"
@@ -45,6 +46,10 @@ constexpr ProviderDescriptor peru{ChartProvider::peru, "peru", "bsb-kap", "Peru 
     peruRasterProducer, peruRasterTermsUrl, peruRasterCatalogueUrl, ProductProfile::rasterBsb,
     DeliveryProtection::none, peruRasterCatalogueBytes, 128ULL << 20, 2,
     readPeruRasterCatalogue, "catalog-v1.html", ".rar", peruRasterCoverageIntersects};
+constexpr ProviderDescriptor openseamap{ChartProvider::openseamap, "openseamap", "osm-vector", "OpenSeaMap community charts",
+    openSeaMapProducer, openSeaMapTermsUrl, openSeaMapCatalogueUrl, ProductProfile::communityOsm,
+    DeliveryProtection::none, openSeaMapCatalogueBytes, 2ULL << 30, 1, readOpenSeaMapCatalogue,
+    "index-v1.json", ".pbf", openseamapCoverageIntersects};
 
 bool safeIdentifier(std::string_view value) {
     return !value.empty() && value.size() < 128 && value.find_first_not_of(
@@ -118,6 +123,7 @@ const ProviderDescriptor& chartProvider(ChartProvider provider) {
     case ChartProvider::elwis: return elwis;
     case ChartProvider::brasil: return brasil;
     case ChartProvider::peru: return peru;
+    case ChartProvider::openseamap: return openseamap;
     default: throw std::invalid_argument("Unsupported chart provider");
     }
 }
@@ -178,7 +184,12 @@ ChartInventoryCell ProviderCell::inventoryCell(const fs::path& cache) const {
 fs::path providerPackagePath(const fs::path& cache, const ProviderCell& cell) {
     if (!safeIdentifier(cell.packageId)) throw std::invalid_argument("Invalid chart package ID");
     const auto& provider = chartProvider(cell.provider);
-    return cache / "providers" / provider.id / "packages" / (cell.packageId + std::string(provider.archiveExtension));
+    const auto extension = cell.packageExtension.empty() ? provider.archiveExtension : std::string_view(cell.packageExtension);
+    if (extension != provider.archiveExtension && !(cell.provider == ChartProvider::openseamap &&
+            (extension == ".osm" || (cell.packageId == openSeaMapMarineWaterPackage && extension == ".zip")))) {
+        throw std::invalid_argument("Invalid chart package extension");
+    }
+    return cache / "providers" / provider.id / "packages" / (cell.packageId + std::string(extension));
 }
 
 fs::path providerCataloguePath(const fs::path& cache, ChartProvider provider) {
@@ -197,7 +208,10 @@ static std::shared_ptr<const ProviderCatalogue> openRemoteProviderCatalogue(Char
     const CacheLock lock(path.string() + ".lock", stop);
     std::optional<ResourceReservation> memory;
     if (resources) {
-        memory = resources->reserve(ResourceKind::download, descriptor.catalogLimit * 2, stop,
+        // The Geofabrik GeoJSON builds nested coordinate arrays before OGR
+        // constructs and clips the package geometries.
+        const auto workspace = descriptor.catalogLimit * (provider == ChartProvider::openseamap ? 8 : 2);
+        memory = resources->reserve(ResourceKind::download, workspace, stop,
                                     Priority::visibleChart, std::chrono::milliseconds(350));
         if (!memory) throw ResourcePressure("Chart catalogue memory limit");
     }
@@ -244,6 +258,7 @@ static std::shared_ptr<ProviderCatalogue> openInstalledProviderCatalogue(ChartPr
         cell.provider = provider;
         cell.cell = std::move(revision.cell.cell);
         cell.packageId = brazil ? cell.cell : revision.cell.source.stem().string();
+        if (provider == ChartProvider::openseamap) cell.packageExtension = revision.cell.source.extension().string();
         if (!safeIdentifier(cell.cell) || !safeIdentifier(cell.packageId)) continue;
         cell.edition = std::move(revision.cell.edition);
         cell.update = std::move(revision.cell.update);
@@ -271,6 +286,9 @@ std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(ChartProvider pro
         RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources) {
     const bool brazil = provider == ChartProvider::brasil;
     const bool inland = chartProvider(provider).profile == ProductProfile::inlandEnc24;
+    // A viewport reuses installed OpenSeaMap data. Regional acquisitions remain
+    // the headless radius operation, independent of panning or zooming.
+    if (provider == ChartProvider::openseamap) return openInstalledProviderCatalogue(provider, cache, stop);
     if (!brazil && !inland) {
         return openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources, true);
     }
@@ -315,6 +333,23 @@ CachedEncSources discoverCachedEncSources(const fs::path& cache, bool includeNoa
         if (provider == ChartProvider::noaa || provider == ChartProvider::local || isRasterProvider(provider)) continue;
         const auto& descriptor = chartProvider(provider);
         auto packages = cachedPackages(cache / "providers" / descriptor.id / "packages", descriptor.archiveExtension, stop);
+        if (provider == ChartProvider::openseamap) {
+            for (auto& entry : cachedPackages(cache / "providers" / descriptor.id / "packages", ".osm", stop)) {
+                packages.try_emplace(entry.first, std::move(entry.second));
+            }
+            for (const auto& [package, path] : packages) {
+                checkCacheDiscoveryStop(stop);
+                ProviderCell cell;
+                cell.cell = cell.packageId = package;
+                cell.provider = provider;
+                cell.producer = descriptor.producer;
+                cell.packageExtension = path.extension().string();
+                const auto id = cell.id();
+                result.archives.emplace(id, path);
+                catalogue->try_emplace(id, std::move(cell));
+            }
+            continue;
+        }
         if (packages.empty()) continue;
         auto metadata = current;
         if (!metadata || std::ranges::none_of(*metadata, [&](const auto& entry) { return entry.second.provider == provider; })) {

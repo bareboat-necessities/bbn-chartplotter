@@ -164,9 +164,10 @@ def visible_noaa_cells(identification):
 
 
 def compose(area, native, reference, bbox, reference_url, output, reference_title="NOAA ENC Viewer",
-            *, native_title="BBN Chartplotter native Vulkan"):
+            *, native_title="BBN Chartplotter native Vulkan", footer=None):
     edge, gap, header = 18, 18, 88
-    sheet = Image.new("RGB", (SIZE[0] * 2 + edge * 2 + gap, SIZE[1] + header + edge), "#f3f6f7")
+    footer_height = 30 if footer else 0
+    sheet = Image.new("RGB", (SIZE[0] * 2 + edge * 2 + gap, SIZE[1] + header + edge + footer_height), "#f3f6f7")
     draw = ImageDraw.Draw(sheet)
     title_font = ImageFont.truetype("DejaVuSans-Bold.ttf", 28)
     label_font = ImageFont.truetype("DejaVuSans.ttf", 20)
@@ -175,6 +176,8 @@ def compose(area, native, reference, bbox, reference_url, output, reference_titl
         x = edge + index * (SIZE[0] + gap)
         draw.text((x, 53), title, font=label_font, fill="#182f3d")
         sheet.paste(panel, (x, header))
+    if footer:
+        draw.text((edge, header + SIZE[1] + 11), footer, font=label_font, fill="#182f3d")
     metadata = PngImagePlugin.PngInfo()
     metadata.add_text("CRS", "EPSG:3857")
     metadata.add_text("BBOX", coordinate_list(bbox))

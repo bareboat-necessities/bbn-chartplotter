@@ -125,6 +125,10 @@ constexpr FieldAlias additionalAliases[]{
     {"VERCSA", "verticalClearanceSafe.verticalClearanceValue"},
     {"VALACM", "valueOfAnnualChangeInMagneticVariation"},
     {"SIGPER", "rhythmOfLight.signalPeriod"}, {"LITCHR", "rhythmOfLight.lightCharacteristic"},
+    {"SIGGRP", "rhythmOfLight.signalGroup"}, {"SIGSEQ", "rhythmOfLight.sequence"},
+    {"OSMMAJ", "openSeaMapMajorLight"}, {"CATBRG", "categoryOfBridge"},
+    {"wtwdis", "waterwayDistance"},
+    {"CATMOR", "categoryOfMooringWarpingFacility"},
     {"SECTR1", "sectorLimit.sectorLimitOne"}, {"SECTR2", "sectorLimit.sectorLimitTwo"},
     {"VERDAT", "verticalDatum"}, {"POSACC", "horizontalPositionUncertainty"},
     {"VERACC", "verticalUncertainty"}, {"QUAPOS", "qualityOfHorizontalMeasurement"},
@@ -707,8 +711,12 @@ std::vector<FeatureAttribute> nativeLegacyFields(const ChartFeature& feature, in
     std::vector<FeatureAttribute> fields{{"PRIM", static_cast<std::int64_t>(primitive)}, {"LNAM", feature.sourceId}};
     if (feature.scaleMinimum > 0) fields.push_back({"SCAMIN", feature.scaleMinimum});
     const auto acronym = portrayalAcronym(feature, EncStandard::s101);
-    if (acronym == "M_COVR") fields.push_back({"CATCOV", std::int64_t{1}});
-    if (feature.type == "MooringBuoy") fields.push_back({"CATMOR", std::int64_t{7}});
+    if (acronym == "M_COVR" && !featureAttribute(feature.attributes, "categoryOfCoverage")) {
+        fields.push_back({"CATCOV", std::int64_t{1}});
+    }
+    if (feature.type == "MooringBuoy" && !featureAttribute(feature.attributes, "categoryOfMooringWarpingFacility")) {
+        fields.push_back({"CATMOR", std::int64_t{7}});
+    }
     for (const auto& field : feature.attributes) {
         if (field.code == "scaleMinimum") continue;
         const auto* mapped = s101Attribute(field.code);
@@ -795,6 +803,16 @@ ChartRecordSource spoolChartDataset(const std::filesystem::path& path, const std
     return spoolSource(std::move(metadata), std::move(spool), stop);
 }
 
+ChartRecordSource spoolNormalizedChartDataset(DatasetMetadata metadata, const std::filesystem::path& workspace,
+                                             const ChartRecordReplay& decode, std::stop_token stop) {
+    auto spool = std::make_shared<NormalizedSpool>(workspace);
+    metadata = spool->write([&](const ChartRecordConsumer& append) {
+        decode(append);
+        return std::move(metadata);
+    });
+    return spoolSource(std::move(metadata), std::move(spool), stop);
+}
+
 ChartRecordSource spoolS57ChartDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,
                                       std::size_t workingBytes, std::stop_token stop) {
     registerGdalDrivers();
@@ -830,6 +848,14 @@ DatasetMetadata readChartMetadata(GDALDataset& dataset, const std::filesystem::p
 
 std::string_view portrayalAcronym(const ChartFeature& feature, EncStandard standard, bool inland24) {
     if (standard == EncStandard::s101) return s101FeatureAcronym(feature.type);
+    if (standard == EncStandard::openSeaMap) {
+        if (feature.type == "OpenSeaMapWaterArea") return "OSMWATER";
+        if (feature.type == "OpenSeaMapGeographicName") return "OSMNAME";
+        if (feature.type == "OpenSeaMapLightStation") return {};
+        if (feature.type == "Topmark") return "TOPMAR";
+        const auto acronym = s101FeatureAcronym(feature.type);
+        return acronym == feature.type ? "OSMMARK" : acronym;
+    }
     // The stored type proves that ingestion identified the Inland profile.
     // Placeholder records from existing indexes retain the original OBJL.
     if (const auto* object = inlandObject(feature);
@@ -849,9 +875,9 @@ PortrayalRecord makePortrayalRecord(const ChartFeature& feature, EncStandard sta
     }
     std::unique_ptr<OGRGeometry> geometry(raw);
     const auto primitive = geometry ? geometry->getDimension() + 1 : 0;
-    auto synthetic = standard == EncStandard::s101 ? nativeLegacyFields(feature, primitive)
-                                                   : std::vector<FeatureAttribute>{};
-    const auto& fields = standard == EncStandard::s101 ? synthetic : feature.sourceAttributes;
+    const auto normalized = standard == EncStandard::s101 || standard == EncStandard::openSeaMap;
+    auto synthetic = normalized ? nativeLegacyFields(feature, primitive) : std::vector<FeatureAttribute>{};
+    const auto& fields = normalized ? synthetic : feature.sourceAttributes;
     PortrayalRecord row(nullptr, OGRFeature::DestroyFeature);
     auto* layer = input && standard == EncStandard::s57 ? input->GetLayerByName(feature.sourceType.c_str()) : nullptr;
     if (layer) {

@@ -1,6 +1,6 @@
 # BBN Chartplotter
 
-BBN Chartplotter is a C++20 Vulkan chartplotter for vector ENCs and BSB/KAP raster charts. It downloads and prepares selected charts for offline use and lets you pan, zoom, rotate, and tilt the chart. It targets Debian 13 Trixie on PCs and 64-bit Raspberry Pi 4 and 5 desktops.
+BBN Chartplotter is a C++20 Vulkan chartplotter for vector ENCs, BSB/KAP raster charts, and European OpenSeaMap community data. It downloads and prepares selected charts for offline use and lets you pan, zoom, rotate, and tilt the chart. It targets Debian 13 Trixie on PCs and 64-bit Raspberry Pi 4 and 5 desktops.
 
 ## Running
 
@@ -50,6 +50,19 @@ Inland portrayal and inspection cover a subset of the Inland ENC 2.4 profile.
 Navigation queries mark Inland coverage incomplete while feature recognition,
 presentation rules, and reference-level transformations remain incomplete.
 See [provider access and limitations](docs/chart-provider-access.md).
+
+## OpenSeaMap in European waters
+
+The OpenSeaMap provider uses OpenStreetMap vectors for coastal and inland geography and community seamarks. It shades mapped water grey and preserves unknown depth. In overlapping official chart coverage, the official chart takes precedence.
+
+```sh
+chartplotter --download-radius=7.4262,43.7343,0.15 --chart-provider openseamap --no-relief
+chartplotter --prepare-catalogue
+chartplotter --offline --prepare-jobs 8 --prepare-cached --chart-provider openseamap
+chartplotter --offline --chart-provider openseamap --area=7.418,43.728,7.439,43.746
+```
+
+Radius downloads also consider OpenSeaMap automatically in supported parts of Europe when no provider is selected. Regional packages are larger than a small download radius. To supply your own input, use `chartplotter --import-openseamap /path/to/region.osm.pbf` or pass an OSM XML `.osm` file, then run the same cached preparation and viewing commands. See the [OpenSeaMap provider guide](docs/openseamap.md) for coverage, storage, filtering, and query examples.
 
 ## Brazil and Peru raster charts
 
@@ -216,7 +229,7 @@ Details text and the center target use antialiasing at the display's actual pixe
 
 `--area` takes west, south, east and north in decimal degrees. The viewer looks up overlapping cell coverage in the NOAA product catalog and starts fitted to that box. Charts appear as they finish preparing, and you can pan or zoom during loading. The catalog and finished cells remain cached if you close the window during preparation. Add `--prepare-only` to cache an area without a desktop, or `--refresh` to fetch a fresh catalog and chart updates. `--refresh` asks the server whether each cached file has changed and downloads only those that have, so unchanged cells keep their prepared meshes. An interrupted cell download or refresh resumes where it stopped on the next run.
 
-`--prepare-cached` verifies existing native ENC meshes and builds any missing or invalid ones in parallel. It covers downloaded NOAA and regional ENC packages as well as previously installed local cells. It needs no view, remote chart index, or display. It can download the IHO portrayal catalogue if needed. Add `--offline` when the catalogue is already cached. Headless preparation uses all available logical CPUs by default. Use `--prepare-jobs COUNT` to set the worker count explicitly, even if it exceeds the number of logical CPUs. The command prints a running count with each completed cell and its result. It exits with an error if any cached source could not be prepared.
+`--prepare-cached` verifies existing native vector meshes and builds any missing or invalid ones in parallel. It covers downloaded NOAA and regional ENC packages, OpenSeaMap extracts, and previously installed local cells. It needs no view, remote chart index, or display. It can download the IHO portrayal catalogue if needed. Add `--offline` when the catalogue is already cached. Headless preparation uses all available logical CPUs by default. Use `--prepare-jobs COUNT` to set the worker count explicitly, even if it exceeds the number of logical CPUs. The command prints a running count with each completed cell and its result. It exits with an error if any cached source could not be prepared.
 
 Add `--profile` to either bulk preparation command to see the requested worker count, peak simultaneous jobs, and reservation waits that cleared before the report. Summed job elapsed time includes waits inside jobs. Compare it with process CPU time to distinguish worker occupancy from CPU utilization.
 
@@ -237,7 +250,7 @@ To download source files for a trip without opening the viewer or preparing mesh
 chartplotter --download-radius=-79.945,40.469,25
 ```
 
-The command downloads chart packages whose catalogued coverage meets the radius. It checks NOAA and the regional providers that cover the area, including USACE where applicable, and caches relief rasters from ETOPO and USGS 3DEP where available. Relief resolution follows the scale needed to fit the area. Existing downloads are reused. Use `--refresh` to check for chart updates, `--cache-dir DIR` to choose the cache, `--no-relief` for charts alone, or `--chart-provider` to restrict chart providers. With `--offline`, the command checks the selected files using cached catalogues. After downloading, run `--prepare-cached` for ENC meshes or `--prepare-cached-relief` for 3D relief meshes.
+The command downloads chart packages whose catalogued coverage meets the radius. It checks NOAA and the regional providers that cover the area, including USACE and OpenSeaMap where applicable, and caches relief rasters from ETOPO and USGS 3DEP where available. Relief resolution follows the scale needed to fit the area. Existing downloads are reused. Use `--refresh` to check for chart updates, `--cache-dir DIR` to choose the cache, `--no-relief` for charts alone, or `--chart-provider` to restrict chart providers. With `--offline`, the command checks the selected files using cached catalogues. After downloading, run `--prepare-cached` for vector meshes or `--prepare-cached-relief` for 3D relief meshes.
 
 While navigating NOAA charts, the viewer loads ENC cells for the current view and zoom first. It picks every chart of the usage band that suits the display scale, or coarser, and adds finer charts only where they are the only coverage. Online and offline views follow the same rule, and a view has no fixed cell limit. A finer chart replaces coarser ones exactly within its ENC coverage, and areas outside chart coverage show the world coastline. The window title reports charts that are still loading, unavailable or beyond the per-view limit. It then downloads and prepares cells whose coverage comes within 200 nautical miles of the view center, nearest first. Cells ahead of the direction of travel, and in the scale band you are zooming toward, rank closer. Moving to a new view reprioritizes the queues. Once the view has been still for a moment, downloads and preparation for cells that have left it stop, and visible cells appear as soon as each is ready. Downloaded ZIPs and prepared meshes remain on disk for later visits.
 
@@ -585,6 +598,10 @@ Reference imagery from the [USACE IENCCloud GIS service](https://doi.org/10.2194
 ![Peene River at Anklam, native Vulkan and WSV Inland ENC WMS](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/inland/elwis/peene-anklam-comparison.png)
 
 Reference imagery from the [WSV Inland ENC WMS](https://via.bund.de/wsv/ienc/wms?service=WMS&request=GetCapabilities), licensed under [Data Licence Germany Zero 2.0](https://www.govdata.de/dl-de/zero-2-0).
+
+## Compare OpenSeaMap portrayal
+
+The comparison workflow renders the same pinned OpenStreetMap vector inputs in BBN and an independent OSM/OpenSeaMap reference. Both panels use the same north-up EPSG:3857 bounds at 1200 × 800 pixels. The archive includes the original panels, the side-by-side views, and a manifest with input hashes and camera parameters. [OpenSeaMap comparison gallery](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/openseamap/README.md) · [Source and camera manifest](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/openseamap/manifest.json) · [Comparison workflow](.github/workflows/native-portrayal-comparison.yml) · [Validation and measurements](docs/openseamap-validation.md)
 
 ## Compare Brazil and Peru raster charts
 

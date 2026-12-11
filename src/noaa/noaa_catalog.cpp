@@ -610,6 +610,7 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
         checkStop(stop);
         CoverageCandidate candidate;
         candidate.id = std::move(id);
+        candidate.community = isOpenSeaMapChart(candidate.id);
         candidate.band = band;
         candidate.distance = std::numeric_limits<double>::infinity();
         for (const auto box : coverage) {

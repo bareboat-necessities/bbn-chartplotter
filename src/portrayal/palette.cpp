@@ -31,6 +31,15 @@ std::string_view palette_name(ChartPalette palette) {
     throw std::invalid_argument("Unknown chart palette");
 }
 
+std::uint32_t unknownDepthWaterColor(ChartPalette palette) {
+    switch (palette) {
+        case ChartPalette::day: return rgba(174, 174, 174);
+        case ChartPalette::dusk: return rgba(81, 81, 81);
+        case ChartPalette::night: return rgba(31, 31, 31);
+    }
+    throw std::invalid_argument("Unknown chart palette");
+}
+
 PaletteColors::NamedColors PaletteColors::parse(std::string_view stylesheet) {
     NamedColors result;
     while (!stylesheet.empty()) {

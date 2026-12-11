@@ -1,0 +1,140 @@
+{
+  "attribution": "© OpenStreetMap contributors",
+  "copyright_url": "https://www.openstreetmap.org/copyright",
+  "license": "ODbL 1.0",
+  "cases": [
+    {
+      "id": "warnemuende",
+      "title": "Warnemünde harbour",
+      "archive": "warnemuende.osm.gz",
+      "source_url": "https://api.openstreetmap.org/api/0.6/map?bbox=12.073,54.178,12.106,54.192",
+      "latest_source_element_timestamp_utc": "2026-12-10T14:56:30Z",
+      "retrieved_utc": "2026-12-11T19:35:57+00:00",
+      "sha256": "fb01807000b6729091eaed3bda4ad4452f6825355c28ceb887f1c0202a068e56",
+      "size_bytes": 4464229,
+      "source_bbox_epsg_4326": [
+        12.073,
+        54.178,
+        12.106,
+        54.192
+      ],
+      "camera": {
+        "longitude": 12.089,
+        "latitude": 54.1849,
+        "projected_metres_per_pixel": 1.75
+      },
+      "accepted_names": [
+        "Alter Strom"
+      ],
+      "excluded_names": [
+        "Seestraße"
+      ],
+      "required_objects": {
+        "openseamap:relation:2334927": "River",
+        "openseamap:node:288181185": "LateralBuoy",
+        "openseamap:node:9220487639": "LateralBeacon",
+        "openseamap:node:295188001:light:1": "LightSectored"
+      },
+      "complementary_surfaces": {
+        "source_url": "https://osmdata.openstreetmap.de/download/water-polygons-split-4326.zip",
+        "documentation_url": "https://osmdata.openstreetmap.de/data/water-polygons.html",
+        "source_timestamp_utc": "2026-12-10T01:00:00Z",
+        "retrieved_utc": "2026-12-11T19:38:09+00:00",
+        "source_sha256": "e8bce9636c2f813a95ed8bec53bd09aedcd883bbcf137413276fe7f92dcf3800",
+        "source_crs": "EPSG:4326",
+        "gdal_version": "GDAL 3.10.3",
+        "water": {
+          "path": "warnemuende-water.geojson",
+          "crop_command": "ogr2ogr -f GeoJSON -nlt PROMOTE_TO_MULTI -lco RFC7946=YES -spat 12.073 54.178 12.106 54.192 -clipsrc 12.073 54.178 12.106 54.192 warnemuende-water.geojson /vsizip/water-polygons-split-4326.zip/water-polygons-split-4326/water_polygons.shp",
+          "sha256": "5509c103619367040a79fb6727a84b7d99aa21b6f039566f1e9189657d8055af"
+        },
+        "land": {
+          "path": "warnemuende-land.geojson",
+          "source_url": "https://osmdata.openstreetmap.de/download/land-polygons-split-4326.zip",
+          "documentation_url": "https://osmdata.openstreetmap.de/data/land-polygons.html",
+          "source_timestamp_utc": "2026-12-10T01:00:00Z",
+          "retrieved_utc": "2026-12-11T19:44:53Z",
+          "source_sha256": "0a871afa8344762dd042bf67170e818fcf7e4be882e71048d1c9c2332d96f885",
+          "crop_command": "ogr2ogr -f GeoJSON -nlt PROMOTE_TO_MULTI -lco RFC7946=YES -spat 12.073 54.178 12.106 54.192 -clipsrc 12.073 54.178 12.106 54.192 warnemuende-land.geojson /vsizip/land-polygons-split-4326.zip/land-polygons-split-4326/land_polygons.shp",
+          "sha256": "1cf852140bacb5644de2cc90512d82e5e2feab4c123aeb300b0e1caafc1af392"
+        }
+      },
+      "additional_vector_source": {
+        "url": "https://api.openstreetmap.org/api/0.6/relation/2334927/full",
+        "reason": "Complete the inner harbour water polygon, whose cross-boundary members are absent from the Map API bounding-box response.",
+        "relation_id": 2334927,
+        "relation_version": 26,
+        "primary_response_sha256": "9ee5aa17dea7c3b1b9fbcf361f45fe9e8166a6988d3c9c477154ce43c5fef617",
+        "response_sha256": "bfecc21a70fa46f3f9422b626659826a1c681fc9f6584ce5b05657781d00a844",
+        "retrieved_utc": "2026-12-11T19:48:48+00:00",
+        "assembly": "Union original elements by (type, id), verifying equal versions for common elements. Keep original Map API bounds; serialize nodes, ways, relations ordered by type and id."
+      }
+    },
+    {
+      "id": "malchow",
+      "title": "Malchow drawbridge and the Müritz–Elde waterway",
+      "archive": "malchow.osm.gz",
+      "source_url": "https://api.openstreetmap.org/api/0.6/map?bbox=12.42,53.469,12.442,53.483",
+      "latest_source_element_timestamp_utc": "2026-12-07T08:23:50Z",
+      "retrieved_utc": "2026-12-11T19:35:58+00:00",
+      "sha256": "54d2dec3574298b33a8d31cbbdbcb754547485505135af0d6fef3cfa1a063d0f",
+      "size_bytes": 6486576,
+      "source_bbox_epsg_4326": [
+        12.42,
+        53.469,
+        12.442,
+        53.483
+      ],
+      "camera": {
+        "longitude": 12.428,
+        "latitude": 53.4756,
+        "projected_metres_per_pixel": 1.25
+      },
+      "accepted_names": [
+        "Malchow",
+        "Malchower See",
+        "Drehbrücke Malchow"
+      ],
+      "excluded_names": [
+        "Lange Straße"
+      ],
+      "required_objects": {
+        "openseamap:way:230999297": "SpanOpening",
+        "openseamap:node:1731810778": "SpanOpening"
+      }
+    },
+    {
+      "id": "mirow",
+      "title": "Mirower See and Schlossinsel",
+      "archive": "mirow.osm.gz",
+      "source_url": "https://api.openstreetmap.org/api/0.6/map?bbox=12.804,53.271,12.821,53.28",
+      "latest_source_element_timestamp_utc": "2026-12-07T08:23:50Z",
+      "retrieved_utc": "2026-12-11T19:35:57+00:00",
+      "sha256": "ce3b198c4b2ddd9f40cec2aaa046cf00905679f7402e30a922d6092c975ab433",
+      "size_bytes": 2037009,
+      "source_bbox_epsg_4326": [
+        12.804,
+        53.271,
+        12.821,
+        53.28
+      ],
+      "camera": {
+        "longitude": 12.8145,
+        "latitude": 53.2768,
+        "projected_metres_per_pixel": 1.1
+      },
+      "accepted_names": [
+        "Mirow",
+        "Mirower See",
+        "Schlossinsel"
+      ],
+      "excluded_names": [
+        "Mühlenstraße"
+      ],
+      "required_objects": {
+        "openseamap:relation:14365597": "Lake",
+        "openseamap:way:28152707": "LandArea"
+      }
+    }
+  ]
+}

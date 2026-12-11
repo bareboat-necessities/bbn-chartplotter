@@ -28,6 +28,10 @@ The application ships a small discovery index for the 479 distinct base cells in
 
 To refresh the checked-in metadata, save the Atom feed and its corresponding official waterway ZIPs. Name each ZIP after the basename in its Atom entry ID. Run `python3 tools/update_elwis_coverage.py feed.xml /path/to/packages > elwis_coverage.inc` and review the resulting metadata before replacing `src/downloader/elwis_coverage.inc`. The tool reads existing local files and emits no chart binaries.
 
+## Europe OpenSeaMap community data
+
+OpenSeaMap vectors carry OpenStreetMap contributor data under ODbL. The separate provider uses the shared vector preparation and feature database and identifies its sources as community data. Coverage, upstream download granularity, use of separate marine water polygons, and retention rules are documented in the [OpenSeaMap provider guide](openseamap.md).
+
 ## EuRIS Inland ENC
 
 The EuRIS IENC API exposes an unpaginated `GET /AWFIENC/api/IENC/GetIENCOverviewList` and per-record endpoints for detail, map files, and ZIP downloads. The trial returned 1,395 overview records, approximately 1.04 MB of JSON or 1.46 MB of XML. A detail response included an Inland ENC 2.4 product identifier, compilation scale, bounding box, edition, and update. A representative `DownloadIENCMap?mapID=…` response contained one `.000` base cell. [EuRIS IENC API definition](https://www.eurisportal.eu/swagger/docs/IENC_v1)

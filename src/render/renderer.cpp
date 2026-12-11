@@ -12,6 +12,7 @@
 #include "relief/relief_mesh.hpp"
 #include "render/screen_layout.hpp"
 #include "scheduler/resource_manager.hpp"
+#include "util/xxhash64.hpp"
 
 #include "chart_frag_spv.hpp"
 #include "chart_vert_spv.hpp"
@@ -456,6 +457,40 @@ struct ReliefAnnotation {
     Point anchor;
     Bounds pixels;
     std::vector<VisibleTile> ranges;
+};
+
+// Extracts can repeat a mark or movable label with a different local
+// feature ordinal. At frame time compare their artwork at the same chart
+// position, independently of the source tile's offset.
+void hashAnnotation(Xxh64& signature, const VisibleTile& draw) {
+    for (const auto& vertex : std::span(draw.tile->vertices).subspan(draw.firstVertex, draw.vertexCount)) {
+        const std::array paint{vertex.offsetX, vertex.offsetY, vertex.u, vertex.v, vertex.offsetScale};
+        signature.add(paint.data(), sizeof(paint));
+        signature.add(&vertex.rgba, sizeof(vertex.rgba));
+    }
+}
+
+class OpenSeaMapAnnotationCopies {
+public:
+    [[nodiscard]] bool contains(Point anchor, const Xxh64& signature, std::size_t chart) const {
+        const auto found = painted_.find(key(anchor, signature));
+        return found != painted_.end() && found->second != chart;
+    }
+
+    void add(Point anchor, const Xxh64& signature, std::size_t chart) {
+        painted_.try_emplace(key(anchor, signature), chart);
+    }
+
+private:
+    using Key = std::tuple<long long, long long, std::uint64_t>;
+
+    static Key key(Point anchor, const Xxh64& signature) {
+        // Local mesh coordinates are floats and can be rounded differently
+        // by overlapping extracts. Use a 1 m projected cell for this match.
+        return {std::llround(anchor.x), std::llround(anchor.y), signature.value()};
+    }
+
+    std::map<Key, std::size_t> painted_;
 };
 
 struct Upload {
@@ -2527,7 +2562,7 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
 bool Renderer::Impl::coveredByHigherChart(std::size_t chartIndex, Point anchor, Bounds viewport) const {
     for (auto i = active_.size(); i > chartIndex + 1; --i) {
         const auto& chart = *active_[i - 1]->chart;
-        if (chart.rasterPage) continue;
+        if (chart.rasterPage || isOpenSeaMapChart(chart.id())) continue;
         if (!chartMeshCovers(chart.bounds, chart.meshPage, viewport)) continue;
         const auto shift = std::round((anchor.x - chart.bounds.center().x) / worldWidth) * worldWidth;
         const Point local{anchor.x - shift, anchor.y};
@@ -2574,9 +2609,12 @@ void Renderer::Impl::selectFlatTiles(const ViewFootprint& footprint, ViewBasis b
     std::vector<ScreenAnnotation> candidates;
     std::vector<std::pair<std::size_t, VisibleTile>> annotations;
     std::map<std::tuple<std::size_t, double, std::uint32_t>, std::size_t> groups;
+    std::map<std::size_t, Xxh64> communitySignatures;
     // Area and line paint stays in chart order. Point marks and labels are
     // composed above it after arbitration across the entire active plan.
     forEachVisibleTile(active_, footprint, [&](std::size_t chartIndex, const Tile& tile, double shift) {
+        const bool community = isOpenSeaMapChart(active_[chartIndex]->chart->id());
+        if (community && tile.layer == ChartLayer::coverage) return;
         if (!display_.shows(tile.layer, tile.soundingUnit)) {
             ++visibilityReport_.layerTiles;
             return;
@@ -2592,6 +2630,9 @@ void Renderer::Impl::selectFlatTiles(const ViewFootprint& footprint, ViewBasis b
             const auto [entry, inserted] = groups.try_emplace({chartIndex, shift, range.group}, candidates.size());
             if (inserted) candidates.push_back({chartIndex, anchor, {}, range.rank, range.kind, range.movable});
             const VisibleTile draw{&tile, shift, range.firstVertex, range.vertexCount, {}, {}, chartIndex};
+            if (community) {
+                hashAnnotation(communitySignatures[entry->second], draw);
+            }
             candidates[entry->second].pixels.merge(annotationBounds(draw, view, basis, false));
             annotations.emplace_back(entry->second, draw);
         }
@@ -2610,6 +2651,7 @@ void Renderer::Impl::selectFlatTiles(const ViewFootprint& footprint, ViewBasis b
                           dot(center, center), index};
     });
     ScreenLayout layout(screen, chartLayoutObstacles_);
+    OpenSeaMapAnnotationCopies communityCopies;
     std::vector<std::optional<Point>> positions(candidates.size());
     for (auto i : order) {
         const auto& candidate = candidates[i];
@@ -2620,6 +2662,9 @@ void Renderer::Impl::selectFlatTiles(const ViewFootprint& footprint, ViewBasis b
                               VisibilityCause::coverage);
             continue;
         }
+        const auto signature = communitySignatures.find(i);
+        if (signature != communitySignatures.end() &&
+            communityCopies.contains(candidate.anchor, signature->second, candidate.chartIndex)) continue;
         const Point delta{candidate.anchor.x - view.center.x, candidate.anchor.y - view.center.y};
         const Point anchor{dot(delta, basis.horizontal) / view.metersPerPixel,
                            dot(delta, basis.vertical) / view.metersPerPixel};
@@ -2628,6 +2673,8 @@ void Renderer::Impl::selectFlatTiles(const ViewFootprint& footprint, ViewBasis b
             ++visibilityReport_.collidingAnnotations;
             inspectAnnotation(*active_[candidate.chartIndex]->chart, candidate.kind, candidate.pixels,
                               VisibilityCause::collision);
+        } else if (signature != communitySignatures.end()) {
+            communityCopies.add(candidate.anchor, signature->second, candidate.chartIndex);
         }
     }
     for (auto& [index, draw] : annotations) {
@@ -2678,6 +2725,7 @@ void Renderer::Impl::selectTiles(View view, int width, int height) {
     std::map<std::tuple<ReliefKind, std::size_t, double, double>, std::size_t> byAnchor;
     // Only the active plan's charts, in its paint order.
     forEachVisibleTile(active_, footprint, [&](std::size_t chartIndex, const Tile& tile, double shift) {
+        if (tile.layer == ChartLayer::coverage && isOpenSeaMapChart(active_[chartIndex]->chart->id())) return;
         if (!display_.shows(tile.layer, tile.soundingUnit)) {
             ++visibilityReport_.layerTiles;
             return;
@@ -2716,6 +2764,7 @@ void Renderer::Impl::selectTiles(View view, int width, int height) {
                           std::string_view(annotation.chart->name), annotation.anchor.x, annotation.anchor.y};
     });
     ScreenLayout layout(screen, chartLayoutObstacles_);
+    OpenSeaMapAnnotationCopies communityCopies;
     for (const auto& annotation : annotations) {
         const auto kind = annotation.kind == ReliefKind::geographicLabel ? LayoutKind::name : LayoutKind::symbol;
         if (coveredByHigherChart(annotation.chartIndex, annotation.anchor, footprint.bounds())) {
@@ -2723,11 +2772,18 @@ void Renderer::Impl::selectTiles(View view, int width, int height) {
             inspectAnnotation(*annotation.chart, kind, annotation.pixels, VisibilityCause::coverage);
             continue;
         }
+        std::optional<Xxh64> signature;
+        if (isOpenSeaMapChart(annotation.chart->id())) {
+            signature.emplace();
+            for (const auto& draw : annotation.ranges) hashAnnotation(*signature, draw);
+            if (communityCopies.contains(annotation.anchor, *signature, annotation.chartIndex)) continue;
+        }
         if (!layout.place(annotation.pixels, annotation.pixels.center(), kind)) {
             ++visibilityReport_.collidingAnnotations;
             inspectAnnotation(*annotation.chart, kind, annotation.pixels, VisibilityCause::collision);
             continue;
         }
+        if (signature) communityCopies.add(annotation.anchor, *signature, annotation.chartIndex);
         visible_.insert(visible_.end(), annotation.ranges.begin(), annotation.ranges.end());
     }
     inspectScale(view, width, height);
