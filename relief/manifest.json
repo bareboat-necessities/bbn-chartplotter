@@ -1,8 +1,8 @@
 {
-  "revision": "d2c93b5708fa7c2c638c8229c387de8767208dc5",
-  "plotter_sha256": "03f8142b3b4743947d9589f2e6b3ad2395c8196568acaee8101bb4264bbc168f",
+  "revision": "0af8f894ef2448399a1f1854369a05ee317ab5d7",
+  "plotter_sha256": "2f90e9a1583b34c18c5072d50c24143e16519fb019ba5dfabe61cd0c4c10c456",
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
-  "retrieved_utc": "2026-12-11T15:10:07.208540+00:00",
+  "retrieved_utc": "2026-12-11T16:20:37.415997+00:00",
   "relief_views": [
     {
       "id": "new-york-harbor",
@@ -44,7 +44,7 @@
       "enc_cells": 6,
       "unavailable_elevation_sources": [],
       "image": "relief/boston-harbor.png",
-      "sha256": "72dc86fb329fe25690259030448afd6584d7f27108c6a1946a2eb0f851218780"
+      "sha256": "2580bd11ed6a7c70c0b3a1e543b5bd38cd0de0a20e480e943a6c6dc9bd5bd57d"
     },
     {
       "id": "bar-harbor",
