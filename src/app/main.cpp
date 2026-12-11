@@ -1882,6 +1882,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 activation.markResourceLimited(cell, generation);
                 planStale = true;
             }
+            if (update->finishedViewportGeneration) {
+                activation.finishViewport(*update->finishedViewportGeneration);
+                planStale = true;
+            }
             if (update->memory) chartMemory = *update->memory;
             if (update->diskCacheOverBudget) {
                 if (*update->diskCacheOverBudget && !diskCacheOverBudget) {

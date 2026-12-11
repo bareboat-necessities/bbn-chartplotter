@@ -165,6 +165,7 @@ public:
     // Loading the cell failed while `generation` was current.
     void markFailed(const std::string& cell, std::uint64_t generation);
     void markResourceLimited(const std::string& cell, std::uint64_t generation);
+    void finishViewport(std::uint64_t generation);
     void activatePortrayal(std::uint64_t revision) { portrayalRevision_ = revision; }
     // Recomputes the plan. Returns true when the drawn charts or their order changed.
     bool update();
@@ -177,6 +178,7 @@ private:
     std::optional<DesiredCharts> desired_;
     std::unordered_map<std::string, std::uint64_t> failures_;
     std::unordered_map<std::string, std::uint64_t> resourceLimits_;
+    std::optional<std::uint64_t> finishedViewportGeneration_;
     // Charts active when the current generation began.
     std::vector<const Chart*> previous_;
     // Paint tiers of the last complete raster layer, indexed by sheet identity.

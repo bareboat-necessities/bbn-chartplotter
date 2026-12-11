@@ -291,6 +291,7 @@ void BackgroundLoader::stageDesired(const NoaaViewport& viewport, const NoaaView
         update.progress.emplace();
         update.error.clear();
         update.finished = false;
+        update.finishedViewportGeneration.reset();
         update.resourceLimitedCells.clear();
         update.resourceLimits.clear();
     })) {
@@ -506,7 +507,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         }
         nextTrim = Clock::now() + (token.stop_requested() ? quotaRetryDelay : quotaInterval);
     };
-    const auto finish = [&](std::string error) {
+    const auto finish = [&](std::string error, const ViewRequest* completedViewport = nullptr) {
         trimPending = true;
         publish([&](LoadUpdate& update) {
             syncResidency();
@@ -514,6 +515,9 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             update.progress.reset();
             update.error = std::move(error);
             update.finished = true;
+            if (completedViewport && !viewportPending_ && viewport_ == *completedViewport) {
+                update.finishedViewportGeneration = generation_;
+            }
         });
     };
 
@@ -1173,7 +1177,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             }
             activity_ = nearby.empty() && maintenance.empty() ? Activity::idle : Activity::background;
             lock.unlock();
-            finish(std::move(error));
+            finish(std::move(error), &view);
             if (!nearby.empty() || !maintenance.empty()) {
                 try {
                     if (std::ranges::any_of(maintenance, unknownRegionalCell)) {

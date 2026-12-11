@@ -1049,10 +1049,22 @@ void testRasterPanHandoff(chart::Renderer& renderer) {
 
     activation.markResourceLimited(oldDetail->id(), 3);
     update();
+    expect(std::ranges::find(activation.plan().resourceLimited, oldDetail->id()) !=
+               activation.plan().resourceLimited.end(),
+           "Retryable raster pressure must still be reported to the UI");
+    intermediate();
+    activation.finishViewport(2);
+    update();
+    intermediate();
+    remove(oldDetail);
+    update();
+    expect(at(snapshot(renderer, panned), exposed) == background && !renderer.pick(exposed).rasterChart,
+           "Retiring a pinned sheet to retry its admission must keep the new raster strip closed");
+    activation.finishViewport(3);
+    update();
     expect(at(snapshot(renderer, panned), exposed) == color(120, 30, 180) &&
            renderer.pick(exposed).rasterChart == coast,
            "A memory-limited sheet must release the pan handoff and leave the usable sheets visible");
-    remove(oldDetail);
     add(newDetail);
     update();
     expect(!activation.plan().settled() && at(snapshot(renderer, panned), exposed) == color(230, 100, 30) &&

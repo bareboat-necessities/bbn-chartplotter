@@ -441,6 +441,10 @@ void ChartActivation::markResourceLimited(const std::string& cell, std::uint64_t
     stamp = std::max(stamp, generation);
 }
 
+void ChartActivation::finishViewport(std::uint64_t generation) {
+    if (desired_ && desired_->generation == generation) finishedViewportGeneration_ = generation;
+}
+
 bool ChartActivation::update() {
     ActivePlan next;
     if (!desired_) {
@@ -486,14 +490,17 @@ bool ChartActivation::update() {
                 next.charts.push_back({chart, roleFor(*chart, desired)});
                 found = true;
             }
+            const auto limited = resourceLimits_.find(cell);
+            const bool resourceLimited = limited != resourceLimits_.end() && limited->second >= desired.generation;
+            // The loader can retire a pinned raster page to make room for its retry.
+            raster |= resourceLimited && rasterIdentity(cell);
             expectsRaster |= raster;
             if (found && !staleRasterPage) continue;
-            const auto limited = resourceLimits_.find(cell);
             const auto failed = failures_.find(cell);
-            const bool resourceLimited = limited != resourceLimits_.end() && limited->second >= desired.generation;
             const bool loadFailed = failed != failures_.end() && failed->second >= desired.generation;
             rasterDegraded |= raster && (resourceLimited || loadFailed);
-            rasterPending |= raster && !resourceLimited && !loadFailed;
+            // Keep the previous raster layer while the loader can retry memory-limited sheets.
+            rasterPending |= raster && !loadFailed && (!resourceLimited || finishedViewportGeneration_ != desired.generation);
             if (found) continue;
             if (partialPage) {
                 // Keep the available part in its paint tier while the next
