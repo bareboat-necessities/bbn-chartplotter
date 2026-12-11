@@ -41,6 +41,7 @@ struct VisibilityReport {
     std::size_t resourceLimitedOverlays{};
     std::size_t rejectedOverlayUpdates{};
     std::size_t resourceLimitedRasterPages{};
+    std::size_t retainedRasterDraws{};
 };
 
 struct RendererOptions {
@@ -144,6 +145,8 @@ public:
     void inspectVisibility(Point pixel);
     [[nodiscard]] VisibilityReport visibilityReport() const;
     [[nodiscard]] std::span<const VisibilityFinding> visibilityFindings() const;
+    // Poll completed upload fences and check for room to retry a denied chart raster upload.
+    [[nodiscard]] bool chartRasterUploadMayRetry();
     // Capture the next successfully presented frame on the render thread.
     void requestSnapshot();
     [[nodiscard]] std::optional<Raster> takeSnapshot();

@@ -1078,6 +1078,110 @@ void testRasterPanHandoff(chart::Renderer& renderer) {
     renderer.setActiveCharts({});
 }
 
+void testChartRasterReplacementUnderPressure(chart::Renderer& renderer, const chart::ResourceManager& resources) {
+    using namespace chart;
+    auto temporary = (std::filesystem::temp_directory_path() / "chart-raster-replacement-XXXXXX").string();
+    if (!mkdtemp(temporary.data())) throw std::runtime_error("Cannot create raster replacement test directory");
+    struct Cleanup {
+        std::filesystem::path directory;
+        ~Cleanup() {
+            std::error_code ignored;
+            std::filesystem::remove_all(directory, ignored);
+        }
+    } cleanup{temporary};
+    const auto generation = [&](char revision) {
+        return std::make_shared<DatasetGeneration>(temporary,
+            DatasetVersionRef{"synthetic", "sheet", std::string(64, revision)}, "fixture.sqlite");
+    };
+    constexpr Bounds coverage{-300, -180, 300, 180};
+    constexpr Bounds west{coverage.west, coverage.south, 0, coverage.north};
+    constexpr Bounds east{0, coverage.south, coverage.east, coverage.north};
+    constexpr auto coarseColor = color(234, 100, 33);
+    constexpr auto eastColor = color(38, 105, 201);
+    const auto tile = [](Bounds bounds, unsigned size, std::array<std::uint8_t, 4> pixel) {
+        Raster raster{bounds, size, size, {}};
+        raster.rgba.reserve(size * size * pixel.size());
+        for (unsigned i = 0; i < size * size; ++i) raster.rgba.insert(raster.rgba.end(), pixel.begin(), pixel.end());
+        return std::make_shared<ChartRasterTile>(ChartRasterTile{std::move(raster), bounds, {}});
+    };
+    const auto sheet = [&](std::shared_ptr<const DatasetGeneration> source,
+                           std::vector<std::shared_ptr<const ChartRasterTile>> tiles) {
+        auto result = std::make_shared<Chart>();
+        result->inventoryId = "peru:synthetic";
+        result->bounds = coverage;
+        result->generation = std::move(source);
+        auto page = std::make_shared<ChartRasterPage>();
+        page->tiles = std::move(tiles);
+        result->rasterPage = std::move(page);
+        return result;
+    };
+    const auto activate = [&](const std::shared_ptr<const Chart>& chart) {
+        renderer.addChart(chart);
+        const std::array active{chart.get()};
+        renderer.setActiveCharts(active);
+    };
+    const View before{{0, 0}, 2};
+    const View zoomed{{20, 0}, 1};
+    constexpr Point leftProbe{width / 2 - 100, height / 2};
+    constexpr Point rightProbe{width / 2 + 100, height / 2};
+    for (int i = 0; i < 3; ++i) snapshot(renderer, zoomed);
+    const auto background = pixel(snapshot(renderer, zoomed), leftProbe.x, leftProbe.y);
+    const auto originalUsage = resources.snapshot().gpuBytes;
+    auto coarse = sheet(generation('a'), {tile(coverage, 4, {234, 100, 33, 255})});
+    const std::weak_ptr<const Chart> coarseOwner = coarse;
+    activate(coarse);
+    expect(pixel(snapshot(renderer, before), rightProbe.x, rightProbe.y) == coarseColor,
+           "The initial coarse raster did not cover the view");
+    const auto smallUploadBytes = resources.snapshot().gpuBytes - originalUsage;
+    for (int i = 0; i < 2; ++i) snapshot(renderer, before);
+    const auto warmUsage = resources.snapshot();
+    auto pressure = resources.tryReserve(ResourceKind::gpuOther,
+        warmUsage.budget.gpuBytes - warmUsage.gpuBytes - smallUploadBytes, Priority::criticalOverlay);
+    expect(pressure.has_value(), "Could not leave room for just the small raster upload");
+
+    // A different lease for the same immutable generation is compatible.
+    const auto finer = sheet(generation('a'), {tile(west, 4, {0, 0, 0, 0}), tile(east, 256, {38, 105, 201, 255})});
+    renderer.removeChart(*coarse);
+    coarse.reset();
+    activate(finer);
+    const auto uploads = renderer.geometryActivity().chartRasterUploads;
+    const auto assertPartial = [&] {
+        const auto image = snapshot(renderer, zoomed);
+        const auto diagnostics = renderer.visibilityReport();
+        expect(diagnostics.resourceLimitedRasterPages == 1 && diagnostics.retainedRasterDraws == 1 &&
+               pixel(image, rightProbe.x, rightProbe.y) == coarseColor &&
+               renderer.pick(rightProbe).rasterChart == coarseOwner.lock(),
+               "A denied raster refinement lost compatible presented coverage or picking");
+        expect(pixel(image, leftProbe.x, leftProbe.y) == background && !renderer.pick(leftProbe).rasterChart,
+               "The retained raster extended over a ready replacement's neatline");
+        expect(renderer.geometryActivity().chartRasterUploads == uploads + 1,
+               "The ready raster uploaded more than once while retaining its neighbor");
+    };
+    assertPartial();
+    assertPartial();
+    pressure.reset();
+    expect(renderer.chartRasterUploadMayRetry(), "Releasing GPU memory did not wake the stationary raster retry");
+    expect(pixel(snapshot(renderer, zoomed), rightProbe.x, rightProbe.y) == eastColor &&
+           renderer.pick(rightProbe).rasterChart == finer && coarseOwner.expired() &&
+           renderer.visibilityReport().retainedRasterDraws == 0,
+           "The ready refinement did not replace and release retained raster coverage");
+
+    const auto revised = sheet(generation('b'), {tile(coverage, 512, {20, 230, 10, 255})});
+    const auto refinedUsage = resources.snapshot();
+    pressure = resources.tryReserve(ResourceKind::gpuOther,
+        refinedUsage.budget.gpuBytes - refinedUsage.gpuBytes, Priority::criticalOverlay);
+    expect(pressure.has_value(), "Could not deny the new dataset's raster upload");
+    renderer.removeChart(*finer);
+    activate(revised);
+    snapshot(renderer, zoomed);
+    expect(renderer.visibilityReport().resourceLimitedRasterPages == 1 &&
+           renderer.visibilityReport().retainedRasterDraws == 0 && !renderer.pick(rightProbe).rasterChart,
+           "The renderer silently reused a raster from a superseded dataset generation");
+    pressure.reset();
+    renderer.removeChart(*revised);
+    renderer.setActiveCharts({});
+}
+
 void testVectorAdmissionAfterRasterPan(chart::Renderer& renderer, const chart::ResourceManager& resources) {
     using namespace chart;
     const View rasterView{{0, 0}, 1};
@@ -1341,6 +1445,7 @@ int main(int argc, char** argv) {
         testChartRasterPages(renderer);
         testChartRasterTiles(renderer);
         testRasterPanHandoff(renderer);
+        testChartRasterReplacementUnderPressure(renderer, *resources);
         testDynamicOverlays(renderer, fixture, *resources);
         testMultipartHighlightAtDateline(renderer);
         testCriticalRasterAdmission(renderer, *resources);

@@ -5,6 +5,7 @@
 #include "render/renderer.hpp"
 #include "render/overlay_scene.hpp"
 #include "charts/chart_plan.hpp"
+#include "charts/dataset_generation.hpp"
 #include "charts/world_coastline.hpp"
 #include "core/coordinates.hpp"
 #include "core/navigation.hpp"
@@ -369,6 +370,8 @@ struct ChartRasterDraw {
     const Chart* chart;
     std::shared_ptr<const ChartRasterTile> tile;
     Texture* texture{};
+    std::shared_ptr<const Chart> retainedChart{};
+    std::optional<Bounds> retainedBounds{};
 
     [[nodiscard]] RasterTextureKey key() const {
         if (tile) return tile.get();
@@ -376,11 +379,15 @@ struct ChartRasterDraw {
     }
 
     [[nodiscard]] const Raster& raster() const { return tile ? tile->raster : chart->rasterPage->raster; }
-    [[nodiscard]] Bounds bounds() const { return tile ? tile->bounds : raster().bounds; }
+    [[nodiscard]] Bounds bounds() const { return retainedBounds.value_or(tile ? tile->bounds : raster().bounds); }
 };
 
 struct ChartRasterSelection {
-    std::vector<ChartRasterDraw> visible;
+    struct Sheet {
+        std::vector<ChartRasterDraw> requested;
+        std::vector<ChartRasterDraw> retained;
+    };
+    std::vector<Sheet> sheets;
     // Oldest at the back, so pressure can reclaim one at a time.
     std::vector<RasterTextureKey> inactive;
 };
@@ -388,7 +395,16 @@ struct ChartRasterSelection {
 struct PresentedChartRaster {
     std::shared_ptr<const Chart> chart;
     const ChartRasterTile* tile{}; // Owned by the presented chart's raster page.
+    Bounds bounds;
 };
+
+std::optional<Bounds> rasterOverlap(Bounds first, Bounds second) {
+    const auto shift = nearestWorldCopy(second.center(), first.center().x).x - second.center().x;
+    const Bounds intersection{std::max(first.west, second.west + shift), std::max(first.south, second.south),
+                              std::min(first.east, second.east + shift), std::min(first.north, second.north)};
+    if (intersection.west < intersection.east && intersection.south < intersection.north) return intersection;
+    return {};
+}
 
 struct PresentedView {
     View camera;
@@ -768,6 +784,7 @@ public:
     }
     [[nodiscard]] VisibilityReport visibilityReport() const { return visibilityReport_; }
     [[nodiscard]] std::span<const VisibilityFinding> visibilityFindings() const { return visibilityFindings_; }
+    [[nodiscard]] bool chartRasterUploadMayRetry();
     void requestSnapshot() {
         snapshot_.reset();
         snapshotRequested_ = true;
@@ -839,6 +856,7 @@ private:
     bool reclaimRasterTextureBudget(std::vector<RasterTextureKey>& inactive);
     void prepareChartRasters(ChartRasterSelection& selection);
     void uploadChartRasters(VkCommandBuffer commands);
+    [[nodiscard]] std::size_t chartRasterUploadHeadroom() const;
     std::size_t prepareRelief(View view, int width, int height);
     std::size_t recordRelief(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
                              std::span<const VisibleTile> fills) const;
@@ -913,6 +931,7 @@ private:
     std::unique_ptr<Texture> activeRaster_;
     RasterTextureCache chartRasterTextures_;
     std::vector<ChartRasterDraw> chartRasterDraws_;
+    std::optional<std::size_t> blockedChartRasterHeadroom_;
     std::optional<ChartRasterViewport> chartRasterViewport_;
     std::vector<std::unique_ptr<Texture>> retiredTextures_;
     std::vector<SwapImage> images_;
@@ -1090,8 +1109,14 @@ void Renderer::Impl::removeChart(const Chart& chart) {
         pageTiles.pop_back();
         resident_.erase(entry);
     }
-    if (auto raster = chartRasterTextures_.extract(&chart)) {
-        retiredTextures_.push_back(std::move(raster.mapped()));
+    // A presented page can cover a compatible new page while its upload waits.
+    // Its shared owner lives in presentedView_ until the next successful frame.
+    if (!chart.generation || !std::ranges::any_of(presentedView_.chartRasters, [&](const auto& raster) {
+        return raster.chart.get() == &chart;
+    })) {
+        if (auto raster = chartRasterTextures_.extract(&chart)) {
+            retiredTextures_.push_back(std::move(raster.mapped()));
+        }
     }
     std::erase_if(chartRasterDraws_, [&chart](const auto& draw) { return draw.chart == &chart; });
     chartOwners_.erase(&chart);
@@ -2803,7 +2828,7 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
         std::ranges::none_of(frame.tiles, [&](const VisibleTile& fill) { return fillAt(fill, projected); })) {
         for (const auto& draw : frame.chartRasters | std::views::reverse) {
             const auto& raster = draw.tile ? draw.tile->raster : draw.chart->rasterPage->raster;
-            const auto bounds = draw.tile ? draw.tile->bounds : raster.bounds;
+            const auto bounds = draw.bounds;
             const auto point = nearestWorldCopy(projected, bounds.center().x);
             if (point.x < bounds.west || point.x > bounds.east || point.y < bounds.south || point.y > bounds.north) continue;
             const auto uv = rasterCoordinates(raster.bounds, point);
@@ -3034,21 +3059,23 @@ ChartRasterSelection Renderer::Impl::selectChartRasters(View view, int width, in
     if (showRasters) {
         const ViewFootprint footprint(view, {static_cast<double>(width), static_cast<double>(height)});
         const auto clip = chartRasterClip(view);
-        const auto add = [&](ChartRasterDraw draw) {
-            const auto bounds = draw.bounds();
-            if (!bounds.valid() || bounds.west == bounds.east || bounds.south == bounds.north ||
-                !draw.raster().bounds.contains(bounds)) return;
-            if (std::ranges::any_of(footprint.shifts(bounds), [&](double shift) {
+        const auto inView = [&](Bounds bounds) {
+            return std::ranges::any_of(footprint.shifts(bounds), [&](double shift) {
                 return footprint.intersects(bounds, shift) && (!clip || clip->intersects(
                     {bounds.west + shift, bounds.south, bounds.east + shift, bounds.north}));
-            })) {
-                visible.insert(draw.key());
-                selection.visible.push_back(std::move(draw));
-            }
+            });
         };
         for (const auto* entry : active_) {
             if (!entry->chart->rasterPage) continue;
             const auto& page = *entry->chart->rasterPage;
+            ChartRasterSelection::Sheet sheet;
+            const auto add = [&](ChartRasterDraw draw) {
+                const auto bounds = draw.bounds();
+                if (!bounds.valid() || bounds.west == bounds.east || bounds.south == bounds.north ||
+                    !draw.raster().bounds.contains(bounds) || !inView(bounds)) return;
+                visible.insert(draw.key());
+                sheet.requested.push_back(std::move(draw));
+            };
             if (page.tiles.empty()) {
                 if (!page.raster.rgba.empty()) add({entry->chart, {}});
             } else {
@@ -3056,6 +3083,38 @@ ChartRasterSelection Renderer::Impl::selectChartRasters(View view, int width, in
                     if (tile && !tile->raster.rgba.empty()) add({entry->chart, tile});
                 }
             }
+            if (sheet.requested.empty()) continue;
+
+            // Protect only previously displayed coverage that may be needed if
+            // a replacement from the same immutable source cannot be uploaded.
+            const auto& generation = entry->chart->generation;
+            std::vector<Bounds> uploadNeeded;
+            if (generation) {
+                for (const auto& draw : sheet.requested) {
+                    if (!chartRasterTextures_.contains(draw.key())) uploadNeeded.push_back(draw.bounds());
+                }
+            }
+            if (!uploadNeeded.empty()) {
+                for (const auto& prior : presentedView_.chartRasters) {
+                    if (prior.chart->id() != entry->chart->id() || !prior.chart->generation ||
+                        prior.chart->generation->version() != generation->version() || !inView(prior.bounds)) continue;
+                    ChartRasterDraw draw{prior.chart.get(), prior.tile ?
+                        std::shared_ptr<const ChartRasterTile>{prior.chart, prior.tile} : nullptr,
+                        nullptr, prior.chart, prior.bounds};
+                    const auto key = draw.key();
+                    const auto texture = chartRasterTextures_.find(key);
+                    if (texture == chartRasterTextures_.end() ||
+                        std::ranges::any_of(sheet.requested, [&](const auto& requested) { return requested.key() == key; }) ||
+                        !std::ranges::any_of(uploadNeeded, [&](const auto& bounds) {
+                            const auto overlap = rasterOverlap(prior.bounds, bounds);
+                            return overlap && inView(*overlap);
+                        })) continue;
+                    draw.texture = texture->second.get();
+                    visible.insert(key);
+                    sheet.retained.push_back(std::move(draw));
+                }
+            }
+            selection.sheets.push_back(std::move(sheet));
         }
     }
 
@@ -3108,6 +3167,8 @@ bool Renderer::Impl::reclaimRasterTextureBudget(std::vector<RasterTextureKey>& i
 
 void Renderer::Impl::prepareChartRasters(ChartRasterSelection& selection) {
     visibilityReport_.resourceLimitedRasterPages = 0;
+    visibilityReport_.retainedRasterDraws = 0;
+    blockedChartRasterHeadroom_.reset();
 
     // Admit the raster pages higher in the plan first. Paint in the original order.
     const auto prepare = [&](const ChartRasterDraw& draw) -> Texture* {
@@ -3128,12 +3189,50 @@ void Renderer::Impl::prepareChartRasters(ChartRasterSelection& selection) {
             }
         }
     };
-    for (auto& draw : selection.visible | std::views::reverse) {
-        draw.texture = prepare(draw);
-        if (draw.texture) chartRasterDraws_.push_back(std::move(draw));
+    for (auto& sheet : selection.sheets | std::views::reverse) {
+        std::vector<Bounds> missing;
+        for (auto& draw : sheet.requested | std::views::reverse) {
+            draw.texture = prepare(draw);
+            if (draw.texture) chartRasterDraws_.push_back(std::move(draw));
+            else missing.push_back(draw.bounds());
+        }
+        for (const auto& draw : sheet.retained | std::views::reverse) {
+            for (const auto& gap : missing) {
+                if (const auto overlap = rasterOverlap(draw.bounds(), gap)) {
+                    auto& retained = chartRasterDraws_.emplace_back(draw);
+                    retained.retainedBounds = overlap;
+                    ++visibilityReport_.retainedRasterDraws;
+                }
+            }
+        }
+    }
+    if (options_.resources && visibilityReport_.resourceLimitedRasterPages) {
+        blockedChartRasterHeadroom_ = chartRasterUploadHeadroom();
     }
     std::ranges::reverse(chartRasterDraws_);
     if (!chartRasterDraws_.empty() && !rasterPipeline_) createDrawPipeline(format_, DrawPass::raster, rasterPipeline_);
+}
+
+std::size_t Renderer::Impl::chartRasterUploadHeadroom() const {
+    const auto usage = options_.resources->snapshot();
+    const auto available = [](std::size_t limit, std::size_t used) { return limit - std::min(limit, used); };
+    const auto gpuFree = available(usage.budget.gpuBytes, usage.gpuBytes);
+    if (usage.budget.sharedBytes == 0) return gpuFree;
+    return std::min(gpuFree, available(available(usage.budget.sharedBytes, usage.cpuBytes), usage.gpuBytes));
+}
+
+bool Renderer::Impl::chartRasterUploadMayRetry() {
+    if (!blockedChartRasterHeadroom_) return false;
+    const auto previous = completedSerial_;
+    for (const auto& frame : frames_) {
+        if (frame.serial <= completedSerial_) continue;
+        const auto status = vkGetFenceStatus(device_, frame.ready);
+        if (status == VK_NOT_READY) continue;
+        check(status, "Vulkan raster retirement frame status");
+        completedSerial_ = frame.serial;
+    }
+    if (completedSerial_ != previous) releaseCompletedTextures();
+    return chartRasterUploadHeadroom() > *blockedChartRasterHeadroom_;
 }
 
 void Renderer::Impl::uploadChartRasters(VkCommandBuffer commands) {
@@ -3599,8 +3698,10 @@ bool Renderer::Impl::draw(View view) {
     presentedView_.chartRasters.clear();
     presentedView_.chartRasterClip = chartRasterClip(view);
     for (const auto& draw : chartRasterDraws_) {
-        if (const auto owner = chartOwners_.find(draw.chart); owner != chartOwners_.end()) {
-            presentedView_.chartRasters.push_back({owner->second, draw.tile.get()});
+        if (draw.retainedChart) {
+            presentedView_.chartRasters.push_back({draw.retainedChart, draw.tile.get(), draw.bounds()});
+        } else if (const auto owner = chartOwners_.find(draw.chart); owner != chartOwners_.end()) {
+            presentedView_.chartRasters.push_back({owner->second, draw.tile.get(), draw.bounds()});
         }
     }
     if (presentedGeometryDirty_) {
@@ -3688,6 +3789,8 @@ VisibilityReport Renderer::visibilityReport() const { return impl_->visibilityRe
 void Renderer::inspectVisibility(Point pixel) { impl_->inspectVisibility(pixel); }
 
 std::span<const VisibilityFinding> Renderer::visibilityFindings() const { return impl_->visibilityFindings(); }
+
+bool Renderer::chartRasterUploadMayRetry() { return impl_->chartRasterUploadMayRetry(); }
 
 void Renderer::requestSnapshot() { impl_->requestSnapshot(); }
 
