@@ -83,6 +83,9 @@ struct ReliefMesh {
 
 enum class ReliefRasterKind { regional, encDepth, landDem };
 
+// Certified by a full scan of an unmasked, unscaled, finite Float32 grid.
+enum class ReliefRasterCoverage { unchecked, dense, positive, nonPositive };
+
 struct ReliefRaster {
     std::filesystem::path path;
     bool landOnly{};
@@ -98,6 +101,7 @@ struct ReliefRaster {
     // Optional WKB with the exact support of a normalized ENC depth surface.
     std::filesystem::path footprint{};
 
+    ReliefRasterCoverage coverage{};
     bool operator==(const ReliefRaster&) const = default;
 };
 

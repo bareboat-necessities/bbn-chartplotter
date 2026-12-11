@@ -330,6 +330,49 @@ Grid createGrid(const Bathymetry& data, double step) {
     return {bounds.MinX, -bounds.MaxY, step, static_cast<int>(columns), static_cast<int>(rows)};
 }
 
+// GDAL's default polygon burn intersects edges with pixel-center scanlines.
+// Between two consecutive scanlines only the first and last vertex of a run
+// can belong to a crossing edge. Keep the original vertices on both ends.
+class RasterRingFilter final : public OGRDefaultGeometryVisitor {
+public:
+    explicit RasterRingFilter(const Grid& grid) : grid_(grid) {}
+
+    void visit(OGRLinearRing* ring) override {
+        const int size = ring->getNumPoints();
+        if (size < 64) return;
+        OGRLinearRing reduced;
+        const auto clockwise = ring->isClockwise();
+        double previousBand = noBand;
+        double lastBand = noBand;
+        for (int i = 0; i < size; ++i) {
+            const double x = ring->getX(i);
+            const double y = ring->getY(i);
+            const double row = (-y - grid_.z0) / grid_.step;
+            // Retain points near a scanline, including exactly horizontal edges.
+            // The margin also covers affine-transform and chunk-origin rounding.
+            const double margin = 16 * std::numeric_limits<double>::epsilon() *
+                (1.0 + (std::abs(y) + std::abs(grid_.z0)) / grid_.step);
+            const double band = std::abs(row - std::round(row)) > margin ? std::floor(row) : noBand;
+            if (band == lastBand && lastBand == previousBand) {
+                reduced.setPoint(reduced.getNumPoints() - 1, x, y);
+            } else {
+                reduced.addPoint(x, y);
+                previousBand = lastBand;
+            }
+            lastBand = band;
+        }
+        const int kept = reduced.getNumPoints();
+        if (kept == size) return;
+
+        // GDAL uses the ring direction for its horizontal boundary convention.
+        if (kept >= 4 && reduced.isClockwise() == clockwise) *ring = reduced;
+    }
+
+private:
+    static constexpr double noBand = std::numeric_limits<double>::quiet_NaN();
+    const Grid& grid_;
+};
+
 class Rasterizer {
 public:
     Rasterizer(const Grid& grid, std::stop_token stop)
@@ -345,14 +388,24 @@ public:
         if (shapes.empty()) {
             return;
         }
-        const int band = 1;
-        const auto result = GDALRasterizeGeometries(raster_.get(), 1, &band, static_cast<int>(shapes.size()),
-                                                     shapes.data(), nullptr, nullptr, values.data(),
-                                                     nullptr, &continueUnlessStopped, &stop_);
-        checkStop(stop_);
-        if (result != CE_None) {
-            throw std::runtime_error("Cannot rasterize ENC terrain mask: " + std::string(CPLGetLastErrorMsg()));
+        // Each copy lives for a single dense polygon. The sparse shapes between
+        // them are burned together, in chart order, to preserve overwrite behavior.
+        std::size_t start = 0;
+        for (std::size_t i = 0; i < shapes.size(); ++i) {
+            auto* geometry = OGRGeometry::FromHandle(shapes[i]);
+            const auto bytes = geometry->WkbSize();
+            if (bytes < 8192 || bytes > (2U << 20) || geometry->Is3D() || geometry->IsMeasured()) continue;
+            checkStop(stop_);
+            Geometry copy(geometry->clone());
+            RasterRingFilter filter(grid_);
+            copy->accept(&filter);
+            if (copy->WkbSize() >= bytes) continue;
+            burnBatch(shapes.subspan(start, i - start), values.subspan(start));
+            OGRGeometryH dense = OGRGeometry::ToHandle(copy.get());
+            burnBatch({&dense, 1}, values.subspan(i));
+            start = i + 1;
         }
+        burnBatch(shapes.subspan(start), values.subspan(start));
     }
 
     void burn(const std::vector<Geometry>& geometries, double value) {
@@ -376,6 +429,18 @@ public:
     }
 
 private:
+    void burnBatch(std::span<OGRGeometryH> shapes, std::span<double> values) {
+        if (shapes.empty()) return;
+        const int band = 1;
+        const auto result = GDALRasterizeGeometries(raster_.get(), 1, &band, static_cast<int>(shapes.size()),
+                                                     shapes.data(), nullptr, nullptr, values.data(),
+                                                     nullptr, &continueUnlessStopped, &stop_);
+        checkStop(stop_);
+        if (result != CE_None) {
+            throw std::runtime_error("Cannot rasterize ENC terrain mask: " + std::string(CPLGetLastErrorMsg()));
+        }
+    }
+
     static int CPL_STDCALL continueUnlessStopped(double, const char*, void* stop) {
         return !static_cast<const std::stop_token*>(stop)->stop_requested();
     }
@@ -405,6 +470,35 @@ private:
 struct Masks {
     std::vector<std::int32_t> cover;
     std::vector<std::int32_t> water;
+
+    // Chebyshev distance to the closest non-water node, including the grid exterior.
+    // Saturation only makes the visibility shortcut more conservative.
+    std::vector<std::uint8_t> waterClearance;
+
+    void indexWater(const Grid& grid, std::stop_token stop) {
+        waterClearance.resize(grid.size());
+        for (int direction : {1, -1}) {
+            for (int j = 0; j < grid.height; ++j) {
+                checkStop(stop);
+                const int row = direction == 1 ? j : grid.height - 1 - j;
+                for (int i = 0; i < grid.width; ++i) {
+                    const int x = direction == 1 ? i : grid.width - 1 - i;
+                    const auto index = grid.index(x, row);
+                    if (!isWater(index)) continue;
+                    auto& value = waterClearance[index];
+                    if (x == 0 || x + 1 == grid.width || row == 0 || row + 1 == grid.height) {
+                        value = 1;
+                    } else {
+                        const auto previous = grid.index(x, row - direction);
+                        const int nearest = std::min({waterClearance[previous - 1], waterClearance[previous],
+                            waterClearance[previous + 1], waterClearance[grid.index(x - direction, row)]});
+                        const auto distance = static_cast<std::uint8_t>(std::min(nearest + 1, 255));
+                        value = direction == 1 ? distance : std::min(value, distance);
+                    }
+                }
+            }
+        }
+    }
 
     bool isWater(std::size_t index) const {
         return cover[index] == 1 && water[index] > 0;
@@ -441,7 +535,9 @@ Masks rasterize(const Bathymetry& data, const Grid& grid, std::stop_token stop) 
         values.push_back(static_cast<double>(values.size() + 1));
     }
     rasterizer.burn(shapes, values);
-    return {std::move(cover), rasterizer.read()};
+    Masks masks{std::move(cover), rasterizer.read(), {}};
+    masks.indexWater(grid, stop);
+    return masks;
 }
 
 void appendSample(std::vector<Sample>& samples, Sample sample) {
@@ -722,9 +818,13 @@ public:
     }
 
     std::optional<double> depthAt(const Grid& grid, const Masks& masks, const DepthArea& area,
-                                  double x, double z) const {
+                                  int column, int row) const {
         const double radius = std::clamp(22.0 * grid.step, 200.0, 600.0);
-        if (const auto estimate = interpolate(grid, masks, area.depth, x, z, Material::water, radius)) {
+        // Within this square, every cell along the segment to a sounding is water.
+        // Leave one full cell between the shortcut and the first possibly dry node.
+        const double clearance = (masks.waterClearance[grid.index(column, row)] - 1) * grid.step;
+        if (const auto estimate = interpolate(grid, masks, area.depth, grid.x(column), grid.z(row),
+                                              Material::water, radius, clearance * clearance)) {
             return area.depth.clamp(estimate->value);
         }
         if (area.depth.shallow && area.depth.deep) {
@@ -768,61 +868,71 @@ private:
     };
 
     static bool candidateOrder(const Candidate& lhs, const Candidate& rhs) {
-        return std::tuple(lhs.distanceSquared, !lhs.sample->spot, lhs.sample) <
-               std::tuple(rhs.distanceSquared, !rhs.sample->spot, rhs.sample);
+        if (lhs.distanceSquared != rhs.distanceSquared) return lhs.distanceSquared < rhs.distanceSquared;
+        if (lhs.sample->spot != rhs.sample->spot) return lhs.sample->spot;
+        return lhs.sample < rhs.sample;
     }
 
     struct Candidates {
-        explicit Candidates(double radius) : radiusSquared(radius) {}
+        Candidates(double radius, std::size_t size) : radiusSquared(radius), capacity(size) {}
 
-        std::array<Candidate, 16> values{};
+        std::array<Candidate, 16> values;
         std::size_t count = 0;
         double radiusSquared;
+        std::size_t capacity;
 
-        std::array<Candidate, 16>::iterator end() {
-            return values.begin() + static_cast<std::ptrdiff_t>(count);
-        }
+        auto end() { return values.begin() + static_cast<std::ptrdiff_t>(count); }
 
         double limit() const {
-            return count == values.size() ? values.front().distanceSquared : radiusSquared;
+            return count == capacity ? values[capacity - 1].distanceSquared : radiusSquared;
         }
 
         void consider(const Sample& sample, double distanceSquared) {
             const Candidate candidate{&sample, distanceSquared};
-            if (count == values.size()) {
-                if (!candidateOrder(candidate, values.front())) {
-                    return;
-                }
-                std::pop_heap(values.begin(), end(), candidateOrder);
-                values.back() = candidate;
-            } else {
-                values[count++] = candidate;
+            if (count == capacity && !candidateOrder(candidate, values[capacity - 1])) return;
+            auto position = count == capacity ? count - 1 : count++;
+            while (position && candidateOrder(candidate, values[position - 1])) {
+                values[position] = values[position - 1];
+                --position;
             }
-            std::push_heap(values.begin(), end(), candidateOrder);
+            values[position] = candidate;
         }
     };
 
     std::optional<Estimate> interpolate(const Grid& grid, const Masks& masks, const DepthRange& range,
-                                        double x, double z, Material material, double radius) const {
-        Candidates nearest(radius * radius);
+                                        double x, double z, Material material, double radius,
+                                        double clearSquared = 0.0) const {
+        const auto nearby = [&](auto first, auto last) -> std::optional<Estimate> {
+            Candidates nearest(radius * radius, 8);
+            search(first, last, 0, x, z, nearest);
+            std::size_t used = 0;
+            const auto value = average(grid, masks, x, z, material, radius, clearSquared, nearest, used);
+            if (used == 8 || nearest.count < 8 || (value && value->nearestSquared == 0)) return value;
+            // A shore or a no-data gap blocked a neighbor. Check the full original
+            // pool for replacements, keeping the same distance and tie order.
+            Candidates extended(radius * radius, 16);
+            search(first, last, 0, x, z, extended);
+            used = 0;
+            return average(grid, masks, x, z, material, radius, clearSquared, extended, used);
+        };
         if (range.shallow || range.deep) {
             const auto& accepted = acceptedBy(range);
-            search(accepted.begin(), accepted.end(), 0, x, z, nearest);
-        } else {
-            search(points_.begin(), points_.end(), 0, x, z, nearest);
+            return nearby(accepted.begin(), accepted.end());
         }
-        std::sort_heap(nearest.values.begin(), nearest.end(), candidateOrder);
+        return nearby(points_.begin(), points_.end());
+    }
 
+    static std::optional<Estimate> average(const Grid& grid, const Masks& masks, double x, double z, Material material,
+                                           double radius, double clearSquared, Candidates& nearest, std::size_t& used) {
         double weightedValue = 0.0;
         double totalWeight = 0.0;
         double nearestVisible = radius * radius;
         const double smoothing = 0.25 * grid.step;
-        std::size_t used = 0;
         for (auto candidate = nearest.values.begin(); candidate != nearest.end() && used < 8; ++candidate) {
             if (candidate->distanceSquared < 1.0e-6) {
                 return Estimate{candidate->sample->value, 0.0};
             }
-            if (!visible(grid, masks, x, z, *candidate, material)) {
+            if (candidate->distanceSquared > clearSquared && !visible(grid, masks, x, z, *candidate, material)) {
                 continue;
             }
             nearestVisible = std::min(nearestVisible, candidate->distanceSquared);
@@ -878,29 +988,31 @@ private:
     }
 
     template <class Iterator>
-    static void search(Iterator first, Iterator last, int axis, double x, double z, Candidates& nearest) {
-        if (first == last) {
+    static void search(Iterator first, Iterator last, int axis, double x, double z, Candidates& nearest,
+                       double crossDistanceSquared = 0.0) {
+        // Scan small contiguous leaves. Visiting the near subtree first tightens
+        // the search radius before considering the split node and farther points.
+        if (last - first <= 12) {
+            for (; first != last; ++first) {
+                const Sample& sample = sampleOf(*first);
+                const double dx = x - sample.x, dz = z - sample.z;
+                const double distanceSquared = dx * dx + dz * dz;
+                if (distanceSquared <= nearest.limit()) nearest.consider(sample, distanceSquared);
+            }
             return;
         }
         const auto middle = first + (last - first) / 2;
         const Sample& sample = sampleOf(*middle);
-        const double dx = x - sample.x;
-        const double dz = z - sample.z;
+        const double dx = x - sample.x, dz = z - sample.z;
         const double split = axis == 0 ? dx : dz;
-        const double distanceSquared = dx * dx + dz * dz;
-        if (distanceSquared <= nearest.limit()) {
-            nearest.consider(sample, distanceSquared);
-        }
-        if (split < 0.0) {
-            search(first, middle, 1 - axis, x, z, nearest);
-            if (split * split <= nearest.limit()) {
-                search(middle + 1, last, 1 - axis, x, z, nearest);
-            }
-        } else {
-            search(middle + 1, last, 1 - axis, x, z, nearest);
-            if (split * split <= nearest.limit()) {
-                search(first, middle, 1 - axis, x, z, nearest);
-            }
+        const auto nearFirst = split < 0 ? first : middle + 1;
+        const auto nearLast = split < 0 ? middle : last;
+        search(nearFirst, nearLast, 1 - axis, x, z, nearest);
+        const double plane = split * split;
+        if (plane + crossDistanceSquared <= nearest.limit()) {
+            const double distanceSquared = dx * dx + dz * dz;
+            if (distanceSquared <= nearest.limit()) nearest.consider(sample, distanceSquared);
+            search(split < 0 ? middle + 1 : first, split < 0 ? last : middle, 1 - axis, x, z, nearest, plane);
         }
     }
 
@@ -1000,7 +1112,7 @@ std::vector<Node> sampleGrid(const Bathymetry& data, const Grid& grid, const Mas
             } else if (masks.isWater(i)) {
                 const auto areaIndex = static_cast<std::size_t>(masks.water[i] - 1);
                 const auto depth = samples.depthAt(grid, masks, data.depthAreas[areaIndex],
-                                                   grid.x(column), grid.z(row));
+                                                   column, row);
                 if (depth) {
                     nodes[i] = {Material::water, static_cast<float>(-*depth)};
                 }
@@ -1652,7 +1764,7 @@ bool writeChartedWaterRaster(const std::filesystem::path& path, double gridMetre
             const auto i = grid.index(x, y);
             if (!masks.isWater(i)) continue;
             const auto& area = bathymetry.depthAreas[static_cast<std::size_t>(masks.water[i] - 1)];
-            if (const auto depth = samples.depthAt(grid, masks, area, grid.x(x), grid.z(y))) {
+            if (const auto depth = samples.depthAt(grid, masks, area, x, y)) {
                 heights[i] = -static_cast<float>(*depth);
                 found = true;
             }

@@ -6,7 +6,10 @@
 
 #include "enc/feature_model.hpp"
 
+#include <algorithm>
+#include <array>
 #include <bit>
+#include <cstring>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -26,7 +29,9 @@ class ModelWriter {
 public:
     void byte(std::uint8_t value) { output_.push_back(value); }
     void word(std::uint64_t value) {
-        for (unsigned shift = 0; shift < 64; shift += 8) byte(static_cast<std::uint8_t>(value >> shift));
+        auto bytes = std::bit_cast<std::array<std::uint8_t, 8>>(value);
+        if constexpr (std::endian::native == std::endian::big) std::ranges::reverse(bytes);
+        output_.insert(output_.end(), bytes.begin(), bytes.end());
     }
     void number(double value) { word(std::bit_cast<std::uint64_t>(value)); }
     void integer(std::int64_t value) { word(std::bit_cast<std::uint64_t>(value)); }
@@ -98,10 +103,10 @@ public:
 
     std::uint8_t byte() { return take(1).front(); }
     std::uint64_t word() {
-        std::uint64_t value{};
-        const auto bytes = take(8);
-        for (unsigned i = 0; i < bytes.size(); ++i) value |= static_cast<std::uint64_t>(bytes[i]) << (8 * i);
-        return value;
+        std::array<std::uint8_t, 8> bytes;
+        std::memcpy(bytes.data(), take(bytes.size()).data(), bytes.size());
+        if constexpr (std::endian::native == std::endian::big) std::ranges::reverse(bytes);
+        return std::bit_cast<std::uint64_t>(bytes);
     }
     bool flag() {
         const auto value = byte();
@@ -123,6 +128,9 @@ public:
         const auto count = word();
         if (count > input_.size()) invalidModel();
         std::vector<decltype(read())> values;
+        // Avoid repeated growth for common short lists without a large initial
+        // allocation based on a length that has not yet been decoded.
+        values.reserve(static_cast<std::size_t>(std::min<std::uint64_t>(count, 64)));
         for (std::uint64_t i = 0; i < count; ++i) values.push_back(read());
         return values;
     }

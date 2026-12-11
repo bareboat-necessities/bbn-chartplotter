@@ -14,6 +14,12 @@
 
 namespace chart::relief_detail {
 
+inline std::string fileIdentity(const struct stat& info) {
+    return std::to_string(info.st_size) + ":" + std::to_string(info.st_mtim.tv_sec) + "." +
+           std::to_string(info.st_mtim.tv_nsec) + ":" + std::to_string(info.st_ctim.tv_sec) + "." +
+           std::to_string(info.st_ctim.tv_nsec);
+}
+
 // These local NetCDF and GeoTIFF inputs may have GDAL metadata, masks,
 // overviews, or georeferencing alongside the main file. Stat the recognized
 // companions even on a cache hit so adding or removing one changes identity.

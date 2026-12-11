@@ -147,7 +147,17 @@ void mergeRaster(const ElevationRaster& source, GDALDataset& target, const std::
     }
     const bool hasExplicitMask = (band->GetMaskFlags() & (GMF_ALL_VALID | GMF_ALPHA | GMF_NODATA)) == 0;
     const auto maskedRaster = hasExplicitMask ? sourceWithMask(*band, transform) : nullptr;
-    auto* warpSource = maskedRaster ? static_cast<GDALDataset*>(maskedRaster.get()) : raster.get();
+    std::unique_ptr<VRTDataset> coverage;
+    if (source.coverageValue && !hasAlpha && !hasExplicitMask && !band->GetOverviewCount()) {
+        coverage = std::make_unique<VRTDataset>(band->GetXSize(), band->GetYSize());
+        if (coverage->SetSpatialRef(reference) != CE_None || coverage->SetGeoTransform(transform.data()) != CE_None ||
+            coverage->AddBand(GDT_Float32, nullptr) != CE_None) {
+            throw std::runtime_error("Cannot create elevation coverage grid");
+        }
+    }
+    GDALDataset* warpSource = raster.get();
+    if (coverage) warpSource = coverage.get();
+    else if (maskedRaster) warpSource = maskedRaster.get();
 
     // Transform positions only. The source height unit and datum are handled separately.
     Transform reproject(GDALCreateGenImgProjTransformer(warpSource, sourceWkt.c_str(),
@@ -164,7 +174,7 @@ void mergeRaster(const ElevationRaster& source, GDALDataset& target, const std::
     GDALWarpInitDefaultBandMapping(options.get(), 1);
     int hasNoData = 0;
     const double noData = band->GetNoDataValue(&hasNoData);
-    GDALWarpInitSrcNoDataReal(options.get(), hasNoData ? noData : missing);
+    GDALWarpInitSrcNoDataReal(options.get(), hasNoData && !coverage ? noData : missing);
     GDALWarpInitDstNoDataReal(options.get(), missing);
     options->papszWarpOptions = CSLSetNameValue(options->papszWarpOptions, "INIT_DEST", "NO_DATA");
     options->pfnTransformer = GDALGenImgProjTransform;
@@ -191,7 +201,8 @@ void mergeRaster(const ElevationRaster& source, GDALDataset& target, const std::
     for (std::size_t i = 0; i < elevations.size(); ++i) {
         if (i % 256 == 0 && stop.stop_requested()) return;
         if (!std::isfinite(elevations[i]) && std::isfinite(scratch[i])) {
-            const double heightMeters = (scratch[i] * scale + offset) * units + source.offsetMeters;
+            const double heightMeters = coverage ? *source.coverageValue :
+                (scratch[i] * scale + offset) * units + source.offsetMeters;
             if (std::isfinite(heightMeters) && std::abs(heightMeters) <= std::numeric_limits<float>::max()) {
                 elevations[i] = static_cast<float>(heightMeters);
             }

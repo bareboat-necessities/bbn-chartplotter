@@ -5,6 +5,7 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <span>
 #include <stop_token>
 #include <vector>
@@ -16,6 +17,9 @@ namespace harbor {
 struct ElevationRaster {
     std::filesystem::path path;
     double offsetMeters{};
+    // A verified, unmasked band with dense finite coverage. Warp its coverage
+    // using the actual source georeference, without decoding its heights.
+    std::optional<float> coverageValue{};
 };
 
 // The local raster and any sidecar files GDAL consulted, in stable path order.

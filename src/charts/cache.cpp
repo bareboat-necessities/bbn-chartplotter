@@ -8,7 +8,6 @@
 #include "scheduler/resource_manager.hpp"
 #include "util/cache_file.hpp"
 #include "util/xxhash64.hpp"
-#include "util/zstd_codec.hpp"
 
 #include <zstd.h>
 #include <sys/stat.h>
@@ -26,7 +25,6 @@
 #include <span>
 #include <stdexcept>
 #include <type_traits>
-#include <unordered_map>
 
 namespace chart {
 namespace {
@@ -352,8 +350,13 @@ private:
 };
 
 TileHeader encodeTile(Payload& payload, const Tile& geometry, std::stop_token stop) {
-    std::unordered_map<std::array<std::uint32_t, 3>, std::uint32_t, BitsHash<3>> plainIndex;
-    std::unordered_map<std::array<std::uint32_t, 8>, std::uint32_t, BitsHash<8>> fullIndex;
+    // Each slot points back into the immutable tile. This avoids copying each
+    // distinct vertex into a separately allocated hash node. The payload still
+    // numbers plain and textured vertices in first-occurrence order.
+    constexpr auto empty = std::numeric_limits<std::uint32_t>::max();
+    const auto vertexCount = geometry.vertices.size();
+    const auto capacity = std::bit_ceil(vertexCount + vertexCount / 2 + 1);
+    std::vector<std::uint32_t> slots(capacity, empty);
     std::vector<float> xs, ys;
     std::vector<std::uint32_t> colors;
     std::vector<Vertex> full;
@@ -365,21 +368,28 @@ TileHeader encodeTile(Payload& payload, const Tile& geometry, std::stop_token st
         if (indices.size() % 4096 == 0 && stop.stop_requested()) {
             throw std::runtime_error("Chart preparation cancelled");
         }
-        if (plainSolid(vertex)) {
-            const std::array key{std::bit_cast<std::uint32_t>(vertex.x), std::bit_cast<std::uint32_t>(vertex.y),
-                                 vertex.rgba};
-            const auto [found, inserted] = plainIndex.try_emplace(key, static_cast<std::uint32_t>(xs.size()));
-            if (inserted) {
-                xs.push_back(vertex.x);
-                ys.push_back(vertex.y);
-                colors.push_back(vertex.rgba);
-            }
-            indices.push_back(found->second);
+        const bool plain = plainSolid(vertex);
+        const auto hash = plain
+            ? BitsHash<3>{}({std::bit_cast<std::uint32_t>(vertex.x), std::bit_cast<std::uint32_t>(vertex.y), vertex.rgba})
+            : BitsHash<8>{}(std::bit_cast<std::array<std::uint32_t, 8>>(vertex));
+        auto slot = hash & (capacity - 1);
+        while (slots[slot] != empty &&
+               std::memcmp(&geometry.vertices[slots[slot]], &vertex, sizeof(Vertex)) != 0) {
+            slot = (slot + 1) & (capacity - 1);
+        }
+        if (slots[slot] != empty) {
+            indices.push_back(indices[slots[slot]]);
+            continue;
+        }
+        slots[slot] = static_cast<std::uint32_t>(indices.size());
+        if (plain) {
+            indices.push_back(static_cast<std::uint32_t>(xs.size()));
+            xs.push_back(vertex.x);
+            ys.push_back(vertex.y);
+            colors.push_back(vertex.rgba);
         } else {
-            const auto key = std::bit_cast<std::array<std::uint32_t, 8>>(vertex);
-            const auto [found, inserted] = fullIndex.try_emplace(key, static_cast<std::uint32_t>(full.size()));
-            if (inserted) full.push_back(vertex);
-            indices.push_back(found->second | fullBit);
+            indices.push_back(static_cast<std::uint32_t>(full.size()) | fullBit);
+            full.push_back(vertex);
         }
     }
     const auto plainCount = static_cast<std::uint32_t>(xs.size());
@@ -831,7 +841,14 @@ struct ChartCacheWriter::Impl {
         if (recordBytes > maxCacheBytes - payloadBytes) {
             throw std::runtime_error("ENC render cache exceeds 512 MiB per cell");
         }
-        const auto frame = zstdCompress(data);
+        if (!encoder) throw std::runtime_error("Cannot allocate ENC cache encoder");
+        compressed.resize(ZSTD_compressBound(data.size()));
+        const auto bytes = ZSTD_compressCCtx(encoder.get(), compressed.data(), compressed.size(),
+                                             data.data(), data.size(), 3);
+        if (ZSTD_isError(bytes)) {
+            throw std::runtime_error(std::string("Cannot compress ENC tile: ") + ZSTD_getErrorName(bytes));
+        }
+        const auto frame = std::span(compressed).first(bytes);
         if (frame.size() > maxCacheBytes - frameBytes) {
             throw std::runtime_error("Compressed ENC cache exceeds 512 MiB per cell");
         }
@@ -891,6 +908,8 @@ struct ChartCacheWriter::Impl {
 
     std::stop_token stop;
     ResourceReservation disk;
+    std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)> encoder{ZSTD_createCCtx(), ZSTD_freeCCtx};
+    std::vector<std::uint8_t> compressed;
     StagedFile directoryFile, mesh;
     std::ofstream directory, output;
     std::size_t payloadBytes{};

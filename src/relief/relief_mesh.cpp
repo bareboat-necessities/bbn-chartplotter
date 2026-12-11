@@ -85,6 +85,13 @@ public:
         return record;
     }
 
+    bool unavailable(const VerticalDatum& datum) {
+        if (datum == frame_.datum) return false;
+        if (!frame_.model) return true;
+        const auto& values = separations(datum).meters;
+        return std::ranges::none_of(values, [](float value) { return std::isfinite(value); });
+    }
+
     // Accounts for a normalized sample that a mesh vertex actually used.
     void use(ReliefProvenance& record, const VerticalDatum& datum, std::size_t sample) {
         ++record.used;
@@ -494,7 +501,20 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
         }
         const auto& path = converted ? converted->path() : source.path;
         if (stop.stop_requested()) return {};
-        const std::array input{harbor::ElevationRaster{path, 0.0}};
+        // If no datum transformation reaches any sampled position then only the
+        // valid footprint and (for withheld seabed) sign affect the result.
+        std::optional<float> coverageValue;
+        const bool knownSign = source.coverage == ReliefRasterCoverage::positive ||
+                               source.coverage == ReliefRasterCoverage::nonPositive;
+        if (!encoded && source.coverage != ReliefRasterCoverage::unchecked && (landOnly || knownSign) &&
+            normalizer.unavailable(source.datum)) {
+            struct stat info {};
+            if (::lstat(path.c_str(), &info) == 0 &&
+                source.identity == relief_detail::fileIdentity(info) + relief_detail::rasterSidecarIdentity(path, false)) {
+                coverageValue = source.coverage == ReliefRasterCoverage::positive ? 1.0F : 0.0F;
+            }
+        }
+        const std::array input{harbor::ElevationRaster{path, 0.0, coverageValue}};
         auto elevations = harbor::sampleElevationRasters(input, webMercator, tile.west - halo * step,
             -(tile.north + halo * step), step, width, width, stop);
         if (stop.stop_requested()) return {};
@@ -797,7 +817,7 @@ public:
                     const auto& vertex = mesh_.vertices[face[i]];
                     points[i] = {vertex.x, vertex.y};
                 }
-                if (const auto split = coast.split(points, cell % side_, cell / side_, side_)) {
+                if (const auto split = coast.split(points, cell % side_, cell / side_, side_, grid_.available(gridFace))) {
                     for (const auto& piece : *split) {
                         if (piece.material == ReliefMaterial::inferred && !grid_.available(gridFace)) continue;
                         Face indices;

@@ -185,6 +185,7 @@ struct ChartCoverage {
     OGRPreparedGeometryUniquePtr index;
     Bounds bounds;
     double worldOffset{};
+    bool coversTile{};
 
     bool intersects(OGRGeometry& other) const {
         return index ? OGRPreparedGeometryIntersects(index.get(), OGRGeometry::ToHandle(&other)) != 0
@@ -214,7 +215,19 @@ std::optional<ChartCoverage> chartCoverage(std::span<const unsigned char> wkb, B
     const Bounds bounds{envelope.MinX + offset, envelope.MinY, envelope.MaxX + offset, envelope.MaxY};
     if (!tile.intersects(bounds)) return std::nullopt;
     OGRPreparedGeometryUniquePtr index(OGRCreatePreparedGeometry(OGRGeometry::ToHandle(geometry.get())));
-    return ChartCoverage{std::move(geometry), std::move(index), bounds, offset};
+    bool coversTile = false;
+    if (index && bounds.contains(tile)) {
+        OGRLinearRing ring;
+        ring.addPoint(tile.west - offset, tile.south);
+        ring.addPoint(tile.east - offset, tile.south);
+        ring.addPoint(tile.east - offset, tile.north);
+        ring.addPoint(tile.west - offset, tile.north);
+        ring.closeRings();
+        OGRPolygon rectangle;
+        rectangle.addRing(&ring);
+        coversTile = OGRPreparedGeometryContains(index.get(), OGRGeometry::ToHandle(&rectangle)) != 0;
+    }
+    return ChartCoverage{std::move(geometry), std::move(index), bounds, offset, coversTile};
 }
 
 void appendUncovered(ReliefContourSegment segment, std::span<const ChartCoverage> masks,
@@ -227,6 +240,9 @@ void appendUncovered(ReliefContourSegment segment, std::span<const ChartCoverage
         OGRLineString line;
         line.addPoint(segment.start.x - mask.worldOffset, segment.start.y);
         line.addPoint(segment.end.x - mask.worldOffset, segment.end.y);
+        // A finer chart often contains the complete coarser shoreline.
+        // Its prepared index can prove the difference empty without computing an overlay.
+        if (mask.index && OGRPreparedGeometryContains(mask.index.get(), OGRGeometry::ToHandle(&line))) return;
         if (!mask.intersects(line)) continue;
         OGRGeometryUniquePtr difference(line.Difference(mask.geometry.get()));
         if (!difference) continue;
@@ -472,7 +488,12 @@ fs::path rawPath(const fs::path& cache, Source source, ReliefTile tile, std::str
 
 enum class GridDatum { unknown, egm2008 };
 
-std::optional<GridDatum> readableRawGrid(const fs::path& path, Source source, bool netcdf,
+struct GridMetadata {
+    GridDatum datum{};
+    ReliefRasterCoverage coverage{};
+};
+
+std::optional<GridMetadata> readableRawGrid(const fs::path& path, Source source, bool netcdf,
                                          std::uint64_t bytes, std::stop_token stop) {
     std::ifstream input(path, std::ios::binary);
     std::array<char, 4> signature{};
@@ -511,6 +532,15 @@ std::optional<GridDatum> readableRawGrid(const fs::path& path, Source source, bo
     std::array<double, 4096> samples{};
     const int rowsPerRead = static_cast<int>(samples.size()) / width;
     bool hasElevation = false;
+    auto* firstBand = raster->GetRasterBand(1);
+    // A pure elevation band with no missing samples can be warped as a
+    // constant coverage band when none of its heights can enter the mesh.
+    bool dense = !netcdf && bandCount == 1 && reference && !reference->IsCompound() &&
+        raster->GetGCPCount() == 0 && !raster->GetMetadata("RPC") && !raster->GetMetadata("GEOLOCATION") &&
+        firstBand->GetRasterDataType() == GDT_Float32 && firstBand->GetOverviewCount() == 0 &&
+        (firstBand->GetMaskFlags() == GMF_ALL_VALID || firstBand->GetMaskFlags() == GMF_NODATA) &&
+        firstBand->GetScale() == 1 && firstBand->GetOffset() == 0;
+    bool positive = true, nonPositive = true;
     for (int i = 1; i <= bandCount; ++i) {
         auto* band = raster->GetRasterBand(i);
         const auto type = band->GetRasterDataType();
@@ -522,6 +552,17 @@ std::optional<GridDatum> readableRawGrid(const fs::path& path, Source source, bo
             const int rows = std::min(rowsPerRead, height - y);
             if (band->RasterIO(GF_Read, 0, y, width, rows, samples.data(), width, rows,
                                GDT_Float64, 0, 0, nullptr) != CE_None) return {};
+            if (dense) {
+                for (double value : std::span(samples).first(width * rows)) {
+                    if (!(std::abs(value) <= 12'000) || (hasNoData && value == noData)) {
+                        dense = false;
+                        break;
+                    }
+                    positive &= value >= std::numeric_limits<float>::min();
+                    nonPositive &= value <= 0;
+                }
+                hasElevation |= dense;
+            }
             if (i == 1 && !hasElevation) {
                 hasElevation = std::ranges::any_of(std::span(samples).first(width * rows), [&](double sample) {
                     return std::isfinite(sample) && (!hasNoData || sample != noData);
@@ -540,21 +581,16 @@ std::optional<GridDatum> readableRawGrid(const fs::path& path, Source source, bo
             egm2008 |= entry.find("EGM2008 height") != std::string_view::npos;
         }
     }
-    return etopo && egm2008 ? GridDatum::egm2008 : GridDatum::unknown;
-}
-
-// Preserve the established relief mesh key while using a stronger identity
-// for the memo that lets the loader skip checking an unchanged raster.
-std::string fileIdentity(const struct stat& info) {
-    return std::to_string(info.st_size) + ":" + std::to_string(info.st_mtim.tv_sec) + "." +
-           std::to_string(info.st_mtim.tv_nsec) + ":" + std::to_string(info.st_ctim.tv_sec) + "." +
-           std::to_string(info.st_ctim.tv_nsec);
+    auto coverage = ReliefRasterCoverage::unchecked;
+    if (dense) coverage = positive ? ReliefRasterCoverage::positive :
+        nonPositive ? ReliefRasterCoverage::nonPositive : ReliefRasterCoverage::dense;
+    return GridMetadata{etopo && egm2008 ? GridDatum::egm2008 : GridDatum::unknown, coverage};
 }
 
 struct RawGrid {
     struct stat info{};
     std::string sidecars;
-    GridDatum datum{};
+    GridMetadata metadata{};
 };
 
 // Each provider's transfer thread remembers recent results, including broken
@@ -574,15 +610,15 @@ public:
         const auto sidecars = relief_detail::rasterSidecarIdentity(path, netcdf);
         const auto found = std::ranges::find(entries_, path, &Entry::path);
         if (found != entries_.end() && sameFile(found->info, info) && found->sidecars == sidecars) {
-            return inspectResult(info, sidecars, found->datum);
+            return inspectResult(info, sidecars, found->metadata);
         }
-        const auto stored = useMemos_ && !memo.empty() ? memoDatum(memo, info, sidecars) : std::nullopt;
-        const auto datum = stored ? stored : readableRawGrid(path, source, netcdf, info.st_size, stop);
+        const auto stored = useMemos_ && !memo.empty() ? memoMetadata(memo, info, sidecars) : std::nullopt;
+        const auto metadata = stored ? stored : readableRawGrid(path, source, netcdf, info.st_size, stop);
         struct stat after {};
         if (stop.stop_requested() || ::lstat(path.c_str(), &after) != 0 || !sameFile(info, after) ||
             sidecars != relief_detail::rasterSidecarIdentity(path, netcdf)) return {};
-        remember(path, info, sidecars, datum);
-        const auto result = inspectResult(info, sidecars, datum);
+        remember(path, info, sidecars, metadata);
+        const auto result = inspectResult(info, sidecars, metadata);
         if (result) {
             if (stored) markCacheEntryUsed(memo);
             else storeMemo(memo, *result);
@@ -596,8 +632,8 @@ public:
         // before carrying the verification result to its new cache path.
         if (::lstat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode) || !sameData(info, grid.info)) return {};
         if (grid.sidecars != relief_detail::rasterSidecarIdentity(path, netcdf)) return {};
-        const RawGrid published{info, grid.sidecars, grid.datum};
-        remember(path, info, grid.sidecars, grid.datum);
+        const RawGrid published{info, grid.sidecars, grid.metadata};
+        remember(path, info, grid.sidecars, grid.metadata);
         storeMemo(memo, published);
         return published;
     }
@@ -607,21 +643,21 @@ private:
         fs::path path;
         struct stat info;
         std::string sidecars;
-        std::optional<GridDatum> datum;
+        std::optional<GridMetadata> metadata;
     };
 
     void remember(const fs::path& path, const struct stat& info, const std::string& sidecars,
-                  std::optional<GridDatum> datum) {
+                  std::optional<GridMetadata> metadata) {
         const auto found = std::ranges::find(entries_, path, &Entry::path);
         if (found != entries_.end()) entries_.erase(found);
         if (entries_.size() == 64) entries_.pop_front();
-        entries_.push_back({path, info, sidecars, datum});
+        entries_.push_back({path, info, sidecars, metadata});
     }
 
     static std::optional<RawGrid> inspectResult(const struct stat& info, const std::string& sidecars,
-                                                std::optional<GridDatum> datum) {
-        if (!datum) return {};
-        return RawGrid{info, sidecars, *datum};
+                                                std::optional<GridMetadata> metadata) {
+        if (!metadata) return {};
+        return RawGrid{info, sidecars, *metadata};
     }
 
     static bool sameData(const struct stat& a, const struct stat& b) {
@@ -634,19 +670,30 @@ private:
     }
 
     static std::string memoStamp(const struct stat& info, const std::string& sidecars) {
-        return std::to_string(info.st_dev) + ':' + std::to_string(info.st_ino) + ':' + fileIdentity(info) + sidecars + '\n';
+        return std::to_string(info.st_dev) + ':' + std::to_string(info.st_ino) + ':' + relief_detail::fileIdentity(info) + sidecars + '\n';
     }
 
-    static std::optional<GridDatum> memoDatum(const fs::path& memo, const struct stat& info,
+    static std::optional<GridMetadata> memoMetadata(const fs::path& memo, const struct stat& info,
                                               const std::string& sidecars) {
         try {
             const auto bytes = readWholeFile(memo, 256);
             const std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
             const auto stamp = memoStamp(info, sidecars);
             if (text.starts_with(stamp)) {
-                const auto datum = text.substr(stamp.size());
-                if (datum == "EGM2008") return GridDatum::egm2008;
-                if (datum == "unknown") return GridDatum::unknown;
+                auto body = text.substr(stamp.size());
+                GridMetadata result;
+                if (body.starts_with("EGM2008")) {
+                    result.datum = GridDatum::egm2008;
+                    body.remove_prefix(7);
+                } else if (body.starts_with("unknown")) {
+                    body.remove_prefix(7);
+                } else return {};
+                if (body.empty()) return result;
+                if (body == "+dense") result.coverage = ReliefRasterCoverage::dense;
+                else if (body == "+positive") result.coverage = ReliefRasterCoverage::positive;
+                else if (body == "+nonpositive") result.coverage = ReliefRasterCoverage::nonPositive;
+                else return {};
+                return result;
             }
         } catch (const std::runtime_error&) {
             // A memo is an optional shortcut. The raster itself is authoritative.
@@ -656,7 +703,14 @@ private:
 
     void storeMemo(const fs::path& memo, const RawGrid& grid) const {
         if (!useMemos_ || memo.empty()) return;
-        const auto body = memoStamp(grid.info, grid.sidecars) + (grid.datum == GridDatum::egm2008 ? "EGM2008" : "unknown");
+        auto body = memoStamp(grid.info, grid.sidecars) +
+            (grid.metadata.datum == GridDatum::egm2008 ? "EGM2008" : "unknown");
+        switch (grid.metadata.coverage) {
+        case ReliefRasterCoverage::unchecked: break;
+        case ReliefRasterCoverage::dense: body += "+dense"; break;
+        case ReliefRasterCoverage::positive: body += "+positive"; break;
+        case ReliefRasterCoverage::nonPositive: body += "+nonpositive"; break;
+        }
         try {
             publishFile(memo, {std::span(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())});
         } catch (const std::runtime_error&) {
@@ -1407,6 +1461,7 @@ private:
         fs::path path;
         VerticalDatum datum;
         std::string identity;
+        ReliefRasterCoverage coverage{};
         std::stop_source stop;
     };
 
@@ -1633,11 +1688,11 @@ private:
         result.frame = reliefFrame(result.enc);
         if (const auto& usgs = tile.parts[1]; !usgs.path.empty()) {
             result.rasters.push_back({usgs.path, true, ReliefRasterKind::landDem, usgs.datum, "USGS 3DEP",
-                                      usgs.identity});
+                                      usgs.identity, {}, usgs.coverage});
         }
         if (const auto& etopo = tile.parts[0]; !etopo.path.empty()) {
             result.rasters.push_back({etopo.path, false, ReliefRasterKind::regional, etopo.datum, "ETOPO 2022",
-                                      etopo.identity});
+                                      etopo.identity, {}, etopo.coverage});
         }
         result.model = fixedModel_ ? fixedModel_ : tile.vdatum.model;
         if (!tile.vdatum.physical.id.empty()) result.frame = tile.vdatum.physical;
@@ -2027,9 +2082,9 @@ private:
                     failed = available;
                 }
                 if (raster && !token.stop_requested()) {
-                    identity = fileIdentity(raster.grid.info) + raster.grid.sidecars;
+                    identity = relief_detail::fileIdentity(raster.grid.info) + raster.grid.sidecars;
                     if (source == Source::etopo) {
-                        datum = raster.grid.datum == GridDatum::egm2008 ? VerticalDatum::egm2008() :
+                        datum = raster.grid.metadata.datum == GridDatum::egm2008 ? VerticalDatum::egm2008() :
                             VerticalDatum::unknown("ETOPO without EGM2008 metadata");
                     } else {
                         datum = VerticalDatum::unknown("3DEP vertical datum not verified");
@@ -2063,6 +2118,7 @@ private:
                 part.path = std::move(raster.path);
                 part.datum = std::move(datum);
                 part.identity = std::move(identity);
+                part.coverage = raster.grid.metadata.coverage;
                 tile->input.reset();
             }
             const bool missing = available && !offline_ && checking && (!exact || unverified);
@@ -2375,21 +2431,27 @@ private:
             // same position. No-data holes in the finer chart retain the
             // interpretation of the next applicable chart.
             datumMasks.push_back({unavailable, data.coverageWkb});
+            // This chart cannot contribute a control or a shoreline inside the
+            // tile or its interpolation halo if one finer chart covers it all.
+            if (std::ranges::any_of(finer, &ChartCoverage::coversTile)) continue;
             relief_profile::count(relief_profile::Counter::controlsConsidered, data.controls.size());
             relief_profile::count(relief_profile::Counter::shorelineSegments, data.shorelines.size());
             for (auto point : data.controls) {
                 if (stop.stop_requested()) return {};
-                point.datum = point.datum < datums.size() ? static_cast<std::uint16_t>(firstDatum + point.datum)
-                                                          : std::numeric_limits<std::uint16_t>::max();
+                if (!(point.position.y >= limit.south && point.position.y <= limit.north)) continue;
                 point.position = rebase(point.position);
                 const auto p = point.position;
-                if (p.x >= limit.west && p.x <= limit.east && p.y >= limit.south && p.y <= limit.north &&
+                if (p.x >= limit.west && p.x <= limit.east &&
                     std::ranges::none_of(finer, [&](const auto& mask) { return mask.covers(p); })) {
+                    point.datum = point.datum < datums.size() ? static_cast<std::uint16_t>(firstDatum + point.datum)
+                                                              : std::numeric_limits<std::uint16_t>::max();
                     controls.push_back(point);
                 }
             }
             for (auto segment : data.shorelines) {
                 if (stop.stop_requested()) return {};
+                if (std::max(segment.start.y, segment.end.y) < limit.south ||
+                    std::min(segment.start.y, segment.end.y) > limit.north) continue;
                 const double dx = std::remainder(segment.end.x - segment.start.x, worldWidth);
                 segment.start = rebase(segment.start);
                 segment.end.x = segment.start.x + dx;

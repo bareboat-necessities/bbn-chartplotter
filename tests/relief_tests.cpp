@@ -10,6 +10,7 @@
 #include "relief/relief_coast.hpp"
 #include "relief/relief_loader.hpp"
 #include "relief/relief_profile.hpp"
+#include "relief/raster_sidecars.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "scheduler/resource_manager.hpp"
 
@@ -300,6 +301,63 @@ void testRawGridMemo(const std::filesystem::path& cache) {
     }
     std::filesystem::remove(pam);
     if (prepareAuxiliary().ready != 0) throw std::runtime_error("Removing the GDAL sidecar kept its datum");
+}
+
+void testUnavailableRasterCoverage(const std::filesystem::path& cache) {
+    const chart::Bounds tile{-200, -200, 200, 200};
+    // Only half of the target tile intersects the source, so the omitted
+    // count also checks the boundary of the GDAL warp and its normal halo.
+    const chart::Bounds sourceBounds{-395, -195, 5, 205}; // Half a target pixel off axis.
+    const auto path = cache / "unavailable-coverage.tif";
+    const auto water = encodePolygon(polygon(std::array{chart::Point{-250, -250}, chart::Point{250, -250},
+                                                        chart::Point{250, 250}, chart::Point{-250, 250}}));
+    const std::array masks{chart::ReliefSurfaceMask{{}, water}};
+    for (const auto positive : {false, true}) {
+        writeElevationFixture(path, sourceBounds, [positive](double, double) { return positive ? 8.0F : -8.0F; });
+        auto source = raster(path, chart::ReliefRasterKind::regional, false, chart::VerticalDatum::egm2008());
+        struct stat info{};
+        if (::stat(path.c_str(), &info) != 0) throw std::runtime_error("Missing elevation fixture");
+        source.identity = chart::relief_detail::fileIdentity(info) +
+                          chart::relief_detail::rasterSidecarIdentity(path, false);
+        const auto prepare = [&](const chart::ReliefFrame& frame) {
+            return chart::prepareReliefMesh(tile, frame, std::span(&source, 1), 40, {}, {}, {}, masks);
+        };
+        const auto original = prepare(chartFrame());
+        source.coverage = positive ? chart::ReliefRasterCoverage::positive : chart::ReliefRasterCoverage::nonPositive;
+        const auto candidate = prepare(chartFrame());
+        if (original.indices != candidate.indices || original.provenance != candidate.provenance ||
+            candidate.provenance.front().omitted == 0 || surfaceAt(candidate, {-100, 0}).has_value() != positive ||
+            !surfaceAt(candidate, {100, 0}).has_value()) {
+            throw std::runtime_error("Unavailable DEM coverage changed the extent, sign, or omitted sample count");
+        }
+
+        // Only part of the incoming source can be transformed to the chart.
+        // Even one usable node requires full height sampling.
+        const auto model = constantModel(source.datum, chartDatum(), 1.5,
+                                         {-0.0015, -0.001, -0.0003, 0.001});
+        const auto partial = prepare(chartFrame(&model));
+        source.coverage = chart::ReliefRasterCoverage::unchecked;
+        const auto reference = prepare(chartFrame(&model));
+        const auto equalHeight = [](float a, float b) { return a == b || (std::isnan(a) && std::isnan(b)); };
+        if (!std::ranges::equal(partial.physical, reference.physical, equalHeight) ||
+            partial.indices != reference.indices ||
+            partial.provenance.front().used == 0 || partial.provenance.front().omitted == 0) {
+            throw std::runtime_error("A partially transformable DEM lost its measured heights");
+        }
+
+        // A changed file may now have holes despite the old dense certificate.
+        // Keep the old identity and check that it no longer enables substitution.
+        writeElevationFixture(path, sourceBounds, [positive](double x, double) {
+            return x < -120 ? noElevation : positive ? 8.0F : -8.0F;
+        });
+        const auto replaced = prepare(chartFrame());
+        source.coverage = positive ? chart::ReliefRasterCoverage::positive : chart::ReliefRasterCoverage::nonPositive;
+        const auto stale = prepare(chartFrame());
+        if (replaced.provenance != stale.provenance || replaced.indices != stale.indices ||
+            stale.provenance.front().omitted >= original.provenance.front().omitted) {
+            throw std::runtime_error("A stale dense certificate filled a changed DEM's missing data");
+        }
+    }
 }
 
 void testMesh(const std::filesystem::path& cache) {
@@ -1412,6 +1470,7 @@ int main(int argc, char** argv) {
             testRawReliefDownload(cache / "raw-download");
             testRawGridMemo(cache / "raw-grid-memo");
             testMesh(cache);
+            testUnavailableRasterCoverage(cache);
             testChartedLandPriority(cache);
             testChartPrecedence();
             testEncCoverageUnion();
