@@ -144,8 +144,9 @@ void mark_adjacent_features(GDALDataset& dataset, double safety_contour, EdgeRol
     }
 }
 
-constexpr std::array topologyFeatures{"DEPARE", "DRGARE", "DEPCNT", "LNDARE", "UNSARE", "RIVERS", "LAKARE",
-                                       "CANALS", "DOCARE", "LOKBSN", "GATCON", "CAUSWY", "SLCONS", "DAMCON"};
+constexpr std::array<std::string_view, 18> topologySources{
+    "DEPARE", "DRGARE", "DEPCNT", "LNDARE", "UNSARE", "RIVERS", "LAKARE", "CANALS", "DOCARE",
+    "LOKBSN", "GATCON", "CAUSWY", "SLCONS", "DAMCON", "ConnectedNode", "IsolatedNode", "Edge", "M_NSYS"};
 
 std::uint8_t adjacencyRole(std::string_view name, const OGRFeature& feature, double safety_contour) {
     if (name == "DEPARE" || name == "DRGARE") {
@@ -399,11 +400,10 @@ EncTopology::EncTopology(const ChartRecordSource& records, const std::filesystem
                                        " role|excluded.role|CASE WHEN (role&3)!=0 AND (excluded.role&3)!=0 THEN 64 ELSE 0 END");
     auto insertBuoyage = database.prepare("INSERT INTO buoyage VALUES(?, ?, ?, ?, ?, ?)");
     database.execute("BEGIN");
-    records.replay([&](const ChartFeature& record) {
+    // Topology reads NAME_RCID and NAME_RCNM from the original attributes.
+    records.replaySourceTypes(topologySources, ChartRecordLinks::optional, [&](const ChartFeature& record, std::size_t) {
         if (stop.stop_requested()) throw std::runtime_error("ENC topology indexing canceled");
         const std::string_view name = record.sourceType;
-        if (name != "ConnectedNode" && name != "IsolatedNode" && name != "Edge" && name != "M_NSYS" &&
-            std::ranges::find(topologyFeatures, name) == topologyFeatures.end()) return;
         const auto feature = makePortrayalRecord(record, EncStandard::s57);
         const auto id = integer_field(*feature, "RCID");
         if (name == "ConnectedNode") {
@@ -455,7 +455,7 @@ EncTopology::EncTopology(const ChartRecordSource& records, const std::filesystem
                 database.write(insertRole.get());
             });
         }
-    });
+    }, stop);
     database.execute("COMMIT");
 }
 
