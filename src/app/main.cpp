@@ -29,14 +29,17 @@
 #include <SDL_vulkan.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <list>
 #include <memory>
@@ -46,6 +49,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <syncstream>
 #include <utility>
 
 namespace {
@@ -79,6 +83,7 @@ struct Options {
     unsigned diskCacheMiB{2048};
     chart::ReliefDatumSource reliefDatums;
     bool prepareOnly{};
+    bool prepareCached{};
     bool prepareRelief{};
     bool reliefEnabled{true};
     bool prepareCatalogue{};
@@ -162,6 +167,7 @@ constexpr std::string_view usage =
     "                    [INPUT.000 | INPUT.zip | DIRECTORY]...\n"
     "       chartplotter --download-brazil-raster-snapshot [--cache-dir DIR]\n"
     "       chartplotter --import-brazil-raster DIR [--cache-dir DIR]\n"
+    "       chartplotter --prepare-cached [--cache-dir DIR] [--offline] [--prepare-jobs COUNT]\n"
     "\n"
     "An interactive launch without chart inputs reopens the last chart view, if saved.\n"
     "The initial default cell is US5NYCBG (New York Lower Bay).\n"
@@ -188,6 +194,7 @@ constexpr std::string_view usage =
     "--import-brazil-raster DIR installs local Brazil BSB/KAP charts (including OpenCPN folders) and exits.\n"
     "--offline uses downloaded charts and local inputs without network access.\n"
     "--prepare-only builds the cache without opening a window.\n"
+    "--prepare-cached builds or verifies every cached ENC mesh without a window or new chart downloads.\n"
     "--prepare-relief also prepares relief for the supplied --view, --area or local charts.\n"
     "--relief-radius LON,LAT,NM prepares the bounding area of a geographic radius.\n"
     "--datum-grids FILE prefers local vertical datum grids from a manifest.\n"
@@ -524,6 +531,8 @@ Options parse(int argc, char** argv) {
             options.sources.offline = true;
         } else if (argument == "--prepare-only") {
             options.prepareOnly = true;
+        } else if (argument == "--prepare-cached") {
+            options.prepareCached = true;
         } else if (argument == "--prepare-relief") {
             options.prepareOnly = true;
             options.prepareRelief = true;
@@ -584,7 +593,10 @@ Options parse(int argc, char** argv) {
     if (!options.sources.enableNoaa && !options.sources.noaaCells.empty()) {
         throw std::invalid_argument("--cell requires the NOAA provider");
     }
-    if (!explicitProviders && options.sources.localInputs.empty() && options.portrayal != Portrayal::noaa) {
+    if (!explicitProviders && options.prepareCached) {
+        std::ranges::copy_if(chart::activeChartProviders, std::back_inserter(options.sources.providers),
+            [](auto provider) { return provider != chart::ChartProvider::noaa && !chart::isRasterProvider(provider); });
+    } else if (!explicitProviders && options.sources.localInputs.empty() && options.portrayal != Portrayal::noaa) {
         options.sources.automaticRegionalProviders = true;
         options.sources.providers.assign(chart::automaticChartProviders.begin(), chart::automaticChartProviders.end());
     }
@@ -601,6 +613,12 @@ Options parse(int argc, char** argv) {
     }
     if (options.sources.refresh && options.sources.offline) {
         throw std::invalid_argument("Choose one of --refresh and --offline");
+    }
+    if (options.prepareCached && (hasSources(options.sources) || options.view || options.prepareRelief ||
+        options.portrayal == Portrayal::noaa || options.sources.refresh || options.prepareCatalogue ||
+        options.pruneCache || options.listChartProviders || options.overlayDemo || options.frames ||
+        !options.snapshot.empty() || options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty())) {
+        throw std::invalid_argument("--prepare-cached is a headless native ENC command for the cache without chart or view selections");
     }
     if (options.downloadBrazilRasterSnapshot && (options.sources.offline || !options.brazilRasterDirectory.empty())) {
         throw std::invalid_argument("--download-brazil-raster-snapshot requires online access and its own command");
@@ -2282,6 +2300,69 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
     }
 }
 
+void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
+    const auto started = std::chrono::steady_clock::now();
+    auto sources = options.sources;
+    std::clog << "Scanning cached ENC sources" << std::endl;
+    auto cached = chart::discoverCachedEncSources(sources.cacheDirectory, sources.enableNoaa, sources.providers,
+                                                 {}, {}, sources.resources.get());
+    sources.providerCatalogue = std::move(cached.providerCatalogue);
+    sources.allowBasicPortrayal = false;
+    sources.meshRequest.verifyFrames = true;
+    for (const auto& error : cached.errors) std::cerr << error << '\n';
+
+    std::vector<std::string> cells;
+    cells.reserve(cached.archives.size());
+    for (const auto& entry : cached.archives) cells.push_back(entry.first);
+    if (!cells.empty()) {
+        std::clog << "Checking " << cells.size() << " cached ENC cell(s) with up to "
+                  << preparation.size() << " workers\n";
+    }
+
+    chart::ChartLoader loader(preparation);
+    std::size_t completed = 0;
+    std::size_t ready = 0;
+    std::vector<std::string> deferred;
+    const auto progress = [&](const std::string& cell, std::string_view status, std::string_view detail = {}) {
+        std::osyncstream line(std::clog);
+        line << '[' << ++completed << '/' << cells.size() << "] " << cell << ' ' << status;
+        if (!detail.empty()) line << " (" << detail << ')';
+        line << std::endl;
+    };
+    const auto report = [&](const std::string& cell, std::exception_ptr error, bool retry) {
+        if (!error) {
+            ++ready;
+            progress(cell, "ready");
+            return;
+        }
+        try {
+            std::rethrow_exception(error);
+        } catch (const chart::ResourcePressure& failure) {
+            if (retry) {
+                deferred.push_back(cell);
+                std::osyncstream(std::clog) << cell << " queued for a retry after parallel preparation ("
+                                            << failure.what() << ')' << std::endl;
+            } else {
+                progress(cell, "failed", failure.what());
+            }
+        } catch (const std::exception& failure) {
+            progress(cell, "failed", failure.what());
+        }
+    };
+    loader.warmCached(sources, {}, cells, [&](const auto& cell, auto error) { report(cell, error, true); },
+                      {}, chart::Priority::visibleChart);
+    // Retry memory-limited cells individually after the parallel jobs have finished.
+    for (const auto& cell : deferred) {
+        loader.warmCached(sources, {}, std::span(&cell, 1),
+            [&](const auto& id, auto error) { report(id, error, false); }, {}, chart::Priority::visibleChart);
+    }
+    const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - started;
+    std::cout << "Cached ENC meshes ready: " << ready << '/' << cells.size() << " (" << elapsed.count() << " s)\n";
+    if (ready != cells.size() || !cached.errors.empty()) {
+        throw std::runtime_error("Some cached ENC sources could not be prepared");
+    }
+}
+
 void reportPruned(const chart::CachePruneResult& pruned) {
     std::ostringstream message;
     message << "Pruned " << pruned.entries << " unused cache entr" << (pruned.entries == 1 ? "y" : "ies") << " ("
@@ -2379,12 +2460,14 @@ int main(int argc, char** argv) {
             options.reliefDatums.local = chart::loadLocalDatumGrids(options.datumGridManifest,
                                                                   options.sources.resources);
         }
-        pruneDaily(options.sources.cacheDirectory);
+        if (!options.prepareCached) pruneDaily(options.sources.cacheDirectory);
         const auto maximumWorkers = chart::defaultWorkerCount();
         chart::WorkerPool preparation(std::min(maximumWorkers, options.preparationJobs.value_or(maximumWorkers)),
                                       options.sources.resources);
         if (options.rendering.profile) std::clog << "Preparation workers: " << preparation.size() << '\n';
-        if (options.prepareOnly) {
+        if (options.prepareCached) {
+            prepareCachedEnc(options, preparation);
+        } else if (options.prepareOnly) {
             prepare(options, preparation);
             const auto disk = chart::trimChartCacheToBudget(options.sources.cacheDirectory,
                                                             options.sources.resources->snapshot().budget.diskBytes);

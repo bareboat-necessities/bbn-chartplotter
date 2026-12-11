@@ -9,6 +9,7 @@
 #include "enc/native_portrayal_options.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "noaa/freshness.hpp"
+#include "scheduler/scheduler.hpp"
 
 #include <exception>
 #include <filesystem>
@@ -157,7 +158,7 @@ public:
     void warmCached(const ChartSources& sources, std::span<const ChartInventoryCell* const> local,
                     std::span<const std::string> remote,
                     const std::function<void(const std::string&, std::exception_ptr)>& onFinished,
-                    std::stop_token stop);
+                    std::stop_token stop, Priority priority = Priority::nearbyChart);
     // Validate a prepared chart against the installation head on the loading thread.
     [[nodiscard]] bool isCurrentGeneration(const Chart& chart) const;
 

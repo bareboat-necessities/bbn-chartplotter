@@ -185,6 +185,7 @@ jobs:
           test -r "$VK_DRIVER_FILES"
           export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
           export VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+          timeout 90s xvfb-run -a bash tests/prepare_cached.sh "$plotter" "$cache"
           # Exercise area selection with the Boston cell already cached above.
           printf '%s\n' 'NOAA-ENC-COVERAGE-1 1' 'US5BOSCD -71.10 42.30 -70.90 42.45' \
             > "$cache/noaa/catalog-v1.txt"

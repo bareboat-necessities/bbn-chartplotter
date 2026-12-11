@@ -1285,6 +1285,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         if (warmOnly) {
             readRequest = {};
             readRequest.metadataOnly = true;
+            readRequest.verifyFrames = request.verifyFrames;
         }
         if (needsIndex) {
             observe({IngestionState::queued});
@@ -2128,12 +2129,13 @@ void ChartLoader::warmRemote(const ChartSources& sources, const std::vector<std:
 void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartInventoryCell* const> local,
                              std::span<const std::string> remote,
                              const std::function<void(const std::string&, std::exception_ptr)>& onFinished,
-                             std::stop_token stop) {
+                             std::stop_token stop, Priority priority) {
     if ((local.empty() && remote.empty()) || stop.stop_requested()) return;
-    const auto& compiler = impl_->prepareCompiler(sources, stop, Priority::nearbyChart, true);
+    const auto& compiler = impl_->prepareCompiler(sources, stop, priority, true);
     auto cached = sources;
     cached.offline = true;
     cached.meshRequest = {};
+    cached.meshRequest.verifyFrames = sources.meshRequest.verifyFrames;
     const auto warmRemoteCell = [&](const std::string& id) {
         std::string failure;
         if (const auto* provider = remoteProviderCell(cached, id); provider &&
@@ -2143,19 +2145,19 @@ void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartI
             if (!failure.empty()) throw std::runtime_error(failure);
         } else if (const auto installed = compiler.inventory().active("installed", id, false);
                    installed && !installed->generationManifest.empty() && !isRasterProvider(installed->cell.provider)) {
-            loadPublished(compiler, *installed, stop, {}, true);
+            loadPublished(compiler, *installed, stop, cached.meshRequest, true);
         } else {
             loadNoaa(cached, compiler, normalizeNoaaCell(id), stop, failure, nullptr, true);
         }
     };
     PreparationBatch batch(impl_->pool);
     batch.run(local.size() + remote.size(), stop, [&](std::size_t index) {
-        batch.post(index, Priority::nearbyChart, [&, index] {
+        batch.post(index, priority, [&, index] {
             checkStop(stop);
             if (index < local.size()) {
                 const auto& cell = *local[index];
                 loadLocalGeneration(compiler, cell.source, cell.member, cell.archiveIndex, cell.fingerprint,
-                                    stop, {}, true);
+                                    stop, cached.meshRequest, true);
             } else {
                 warmRemoteCell(remote[index - local.size()]);
             }

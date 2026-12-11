@@ -174,6 +174,9 @@ Details text and the center target use antialiasing at the display's actual pixe
 # Download and preprocess on a machine without a display.
 ./build/chartplotter --cell US5BOSCD --prepare-only
 
+# Prepare every ENC already in the cache, including cells outside the current view.
+./build/chartplotter --prepare-cached --offline
+
 # Open the prepared chart with no network connection.
 ./build/chartplotter --cell US5BOSCD --offline
 
@@ -182,6 +185,10 @@ Details text and the center target use antialiasing at the display's actual pixe
 ```
 
 `--area` takes west, south, east and north in decimal degrees. The viewer looks up overlapping cell coverage in the NOAA product catalog and starts fitted to that box. Charts appear as they finish preparing, and you can pan or zoom during loading. The catalog and finished cells remain cached if you close the window during preparation. Add `--prepare-only` to cache an area without a desktop, or `--refresh` to fetch a fresh catalog and chart updates. `--refresh` asks the server whether each cached file has changed and downloads only those that have, so unchanged cells keep their prepared meshes. An interrupted cell download or refresh resumes where it stopped on the next run.
+
+`--prepare-cached` verifies existing native ENC meshes and builds any missing or invalid ones in parallel. It covers downloaded NOAA and regional ENC packages as well as previously installed local cells. It needs no view, remote chart index, or display. It can download the IHO portrayal catalogue if needed. Add `--offline` when the catalogue is already cached. The default uses all available logical CPUs except one, with a minimum of one worker. Use `--prepare-jobs COUNT` to cap concurrency. The command prints a running count with each completed cell and its result. It exits with an error if any cached source could not be prepared.
+
+Open the viewer with the same cache directory, feature database, and native portrayal settings to reuse these meshes. New chart downloads, updates, and changes to the mesh format or baked portrayal settings can require additional preprocessing.
 
 While navigating NOAA charts, the viewer loads ENC cells for the current view and zoom first. It picks every chart of the usage band that suits the display scale, or coarser, and adds finer charts only where they are the only coverage. Online and offline views follow the same rule, and a view has no fixed cell limit. A finer chart replaces coarser ones exactly within its ENC coverage, and areas outside chart coverage show the world coastline. The window title reports charts that are still loading, unavailable or beyond the per-view limit. It then downloads and prepares cells whose coverage comes within 200 nautical miles of the view center, nearest first. Cells ahead of the direction of travel, and in the scale band you are zooming toward, rank closer. Moving to a new view reprioritizes the queues. Once the view has been still for a moment, downloads and preparation for cells that have left it stop, and visible cells appear as soon as each is ready. Downloaded ZIPs and prepared meshes remain on disk for later visits.
 
