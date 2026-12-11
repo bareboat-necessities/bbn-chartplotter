@@ -469,6 +469,9 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
             }
         }
     }
+    const bool hasNonWaterSamples = !coast.empty() && std::ranges::any_of(material, [](ReliefMaterial kind) {
+        return kind != ReliefMaterial::water;
+    });
     std::vector<float> regional(count, missing);
     std::vector<float> land(count, missing);
     std::vector<float> surveyedLand(count, missing);
@@ -497,7 +500,7 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
         const bool landDem = source.kind == ReliefRasterKind::landDem;
         const bool landOnly = !encoded && (landDem || source.landOnly);
         const bool knownDatum = source.datum.known();
-        const bool canPreview = !encoded && !coast.empty() && (knownDatum || landDem) &&
+        const bool canPreview = !encoded && hasNonWaterSamples && (knownDatum || landDem) &&
             source.coverage != ReliefRasterCoverage::nonPositive;
         auto& remaining = encoded ? missingCharted : landDem ? missingSurveyedLand : landOnly ? missingLand : missingSurface;
         if (!encoded && missingCharted == 0 && (landOnly || !modulate)) continue;
