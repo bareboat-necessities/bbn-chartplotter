@@ -1810,8 +1810,9 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         SDL_Event event{};
         // The worker wakes this loop when a chart or progress update is ready.
         const bool visible = (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED) == 0;
+        const bool rasterUploadBlocked = visible && renderer.visibilityReport().resourceLimitedRasterPages != 0;
         if (!dirty || !visible) {
-            if (crosshair.waiting() || !finished || rasterPending || reliefLimited ||
+            if (crosshair.waiting() || !finished || rasterPending || reliefLimited || rasterUploadBlocked ||
                 (visible && gpuLimitedRelief) || (batchMode && relief && !reliefReady)) {
                 if (SDL_WaitEventTimeout(&event, crosshair.waiting() ? 40 : 250)) {
                     handle(event);
@@ -2078,6 +2079,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             dirty = true;
             crosshair.invalidate(renderer, inspector, false);
         }
+        if (!dirty && rasterUploadBlocked) dirty = renderer.chartRasterUploadMayRetry();
         dirty |= crosshair.waiting();
         if (!dirty) {
             continue;
@@ -2241,7 +2243,9 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                           << " | date " << report.dateFeatures << " features"
                           << " | category " << report.categoryFeatures << " features"
                           << " | resource pressure " << plan.resourceLimited.size() << " cells, "
-                          << report.resourceLimitedTiles << " GPU tiles, " << report.resourceLimitedRelief
+                          << report.resourceLimitedTiles << " GPU tiles, " << report.resourceLimitedRasterPages
+                          << " GPU raster pages, " << report.retainedRasterDraws << " retained raster draws, "
+                          << report.resourceLimitedRelief
                           << " GPU relief meshes, " << report.resourceLimitedOverlays << " GPU overlays\n";
                 for (const auto& cell : plan.resourceLimited) {
                     const auto reason = coverageLimits.find(cell);
