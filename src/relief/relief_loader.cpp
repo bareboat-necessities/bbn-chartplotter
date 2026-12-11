@@ -781,14 +781,40 @@ std::optional<int> cacheTileIndex(const fs::path& component) {
 
 std::vector<RawRaster> cachedFinerRasters(const fs::path& cache, Source source, ReliefTile parent,
                                          RawGridChecks& checks, std::stop_token stop) {
-    // A very wide view can be several levels coarser than a radius download.
-    // Inspect the sparse cache rather than probing every possible descendant.
+    constexpr int maxZoom = 18;
     constexpr std::size_t maxRasters = 16;
+    const auto cellsAtMaxZoom = [](int zoom) { return std::int64_t{1} << (2 * (maxZoom - zoom)); };
+    auto uncoveredCells = cellsAtMaxZoom(parent.zoom);
+    std::vector<RawRaster> rasters;
+    std::vector<ReliefTile> covered;
+    const auto add = [&](ReliefTile tile) {
+        if (auto raster = cachedRaw(cache, source, tile, checks, stop)) {
+            rasters.push_back(std::move(raster));
+            covered.push_back(tile);
+            uncoveredCells -= cellsAtMaxZoom(tile.zoom);
+        }
+    };
+
+    for (const int y : {0, 1}) {
+        for (const int x : {0, 1}) {
+            add({parent.zoom + 1, parent.x * 2 + x, parent.y * 2 + y});
+        }
+    }
+
+    // Fill unused branches from the sparse cache. A usable child keeps
+    // precedence within its own footprint without masking its siblings.
     const auto sourceDirectory = cache / "relief-v1" / sourceName(source);
-    for (int zoom = parent.zoom + 2; zoom <= 18 && !stop.stop_requested(); ++zoom) {
+    for (int zoom = parent.zoom + 2; zoom <= maxZoom && uncoveredCells != 0 && rasters.size() < maxRasters &&
+         !stop.stop_requested(); ++zoom) {
         const int scale = 1 << (zoom - parent.zoom);
         const int west = parent.x * scale;
         const int north = parent.y * scale;
+        const auto isCovered = [&](int x, int y) {
+            return std::ranges::any_of(covered, [&](ReliefTile tile) {
+                const int shift = zoom - tile.zoom;
+                return (x >> shift) == tile.x && (y >> shift) == tile.y;
+            });
+        };
         std::vector<ReliefTile> candidates;
         std::error_code columnError;
         for (fs::directory_iterator column(sourceDirectory / std::to_string(zoom), columnError), end;
@@ -801,7 +827,9 @@ std::vector<RawRaster> cachedFinerRasters(const fs::path& cache, Source source, 
                 const auto extension = row->path().extension();
                 if (extension != ".tif" && (source != Source::etopo || extension != ".nc")) continue;
                 const auto y = cacheTileIndex(row->path().stem());
-                if (y && *y >= north && *y < north + scale) candidates.push_back({zoom, *x, *y});
+                if (y && *y >= north && *y < north + scale && !isCovered(*x, *y)) {
+                    candidates.push_back({zoom, *x, *y});
+                }
             }
         }
         const auto rank = [&](ReliefTile tile) {
@@ -811,14 +839,12 @@ std::vector<RawRaster> cachedFinerRasters(const fs::path& cache, Source source, 
         };
         std::ranges::sort(candidates, {}, rank);
         candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
-        std::vector<RawRaster> rasters;
         for (const auto tile : candidates) {
             if (stop.stop_requested() || rasters.size() == maxRasters) break;
-            if (auto raster = cachedRaw(cache, source, tile, checks, stop)) rasters.push_back(std::move(raster));
+            add(tile);
         }
-        if (!rasters.empty()) return rasters;
     }
-    return {};
+    return rasters;
 }
 
 std::string reliefTileLabel(ReliefTile tile) {
@@ -1487,7 +1513,10 @@ public:
     std::optional<ReliefUpdate> take() {
         const std::lock_guard lock(mutex_);
         auto next = std::exchange(update_, std::nullopt);
-        if (next && shown_ && !viewportOnly_ && !levelPreview_) {
+        const bool usesLevelPreview = std::exchange(updateUsesLevelPreview_, false);
+        if (next && shown_ && !viewportOnly_ && !usesLevelPreview) {
+            // A published replacement is still pending until the renderer takes it.
+            levelPreview_ = false;
             if (next->meshes.empty()) {
                 presented_.reset();
             } else if (!presented_ || presented_->meshes != next->meshes) {
@@ -1786,12 +1815,6 @@ private:
         if (a.zoom > b.zoom) std::swap(a, b);
         const auto shift = b.zoom - a.zoom;
         return a.x == (b.x >> shift) && a.y == (b.y >> shift);
-    }
-
-    bool overlapsPresented(ReliefTile tile) const {
-        return std::ranges::any_of(presented_->meshes, [&](const auto& entry) {
-            return overlaps(tile, entry.first);
-        });
     }
 
     void clearLevelPreview() {
@@ -2150,19 +2173,25 @@ private:
     void emitUpdate(ReliefUpdate next) {
         const bool notify = !update_;
         reportViewportRelief(next);
-        if (levelPreview_) {
+        updateUsesLevelPreview_ = false;
+        if (next.resourceLimited) clearLevelPreview();
+        if (levelPreview_ && !next.ready) {
             const bool replacementCoversPreview = std::ranges::all_of(next.visible, [&](ReliefTile tile) {
-                return !overlapsPresented(tile) ||
-                    std::ranges::any_of(next.meshes, [&](const auto& entry) { return entry.first == tile; });
+                const auto replacement = std::ranges::find(next.meshes, tile, [](const auto& entry) {
+                    return entry.first;
+                });
+                // A shoreline can arrive before the rasters needed for the terrain surface.
+                return std::ranges::all_of(presented_->meshes, [&](const auto& entry) {
+                    return !overlaps(tile, entry.first) || (replacement != next.meshes.end() &&
+                        (entry.second->indices.empty() || !replacement->second->indices.empty()));
+                });
             });
-            if (next.ready || next.resourceLimited || replacementCoversPreview) {
-                // Keep tracking what the renderer has until it takes this update.
-                levelPreview_ = false;
-            } else {
+            if (!replacementCoversPreview) {
                 // Present a single level during the handoff. Mixing an old
                 // parent with its new children produces overlapping surfaces.
                 next.meshes = presented_->meshes;
                 next.datum = presented_->datum;
+                updateUsesLevelPreview_ = true;
             }
         }
         update_ = std::move(next);
@@ -2323,20 +2352,8 @@ private:
                 if (raster) {
                     add(std::move(raster));
                 } else if (checking && offline_ && !cacheOnly_ && onScreen && requested.zoom < 18) {
-                    // Radius downloads made for a finer view can still supply a
-                    // coarser offline tile. Sample the available children in
-                    // their original footprints and vertical datums.
-                    for (const int y : {0, 1}) {
-                        for (const int x : {0, 1}) {
-                            if (token.stop_requested()) break;
-                            const ReliefTile child{requested.zoom + 1, requested.x * 2 + x, requested.y * 2 + y};
-                            add(cachedRaw(cache_, source, child, checks, token));
-                        }
-                    }
-                    if (rasters.empty()) {
-                        for (auto& finer : cachedFinerRasters(cache_, source, requested, checks, token)) {
-                            add(std::move(finer));
-                        }
+                    for (auto& finer : cachedFinerRasters(cache_, source, requested, checks, token)) {
+                        add(std::move(finer));
                     }
                 }
             } catch (const std::exception& error) {
@@ -3054,6 +3071,7 @@ private:
     std::optional<ReliefUpdate> update_;
     std::optional<PresentedLevel> presented_;
     bool levelPreview_{};
+    bool updateUsesLevelPreview_{};
     std::optional<ReliefUpdate> pendingStitch_;
     std::vector<std::pair<ReliefTile, std::shared_ptr<const ReliefMesh>>> stitchedBases_;
     ReliefStitchResult stitched_;

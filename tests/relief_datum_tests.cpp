@@ -1485,6 +1485,72 @@ void testLevelChangeKeepsRelief(const std::filesystem::path& cache) {
     }
 }
 
+void testCoastlineDoesNotReplaceTerrain(const std::filesystem::path& cache) {
+    using Counter = chart::relief_profile::Counter;
+    constexpr chart::ReliefTile original{10, 500, 350};
+    constexpr chart::ReliefTile target{9, 250, 175};
+    const auto bounds = chart::reliefTileBounds(original);
+    const auto center = bounds.center();
+    const auto scale = (bounds.east - bounds.west) / 512;
+    const chart::View initial{center, scale, 0, 70};
+    const chart::View wider{center, scale * 2, 0, 70};
+    constexpr chart::Point viewport{40, 20};
+    require(chart::selectReliefTiles(initial, viewport, 0).visible == std::vector{original} &&
+                chart::selectReliefTiles(wider, viewport, 0).visible == std::vector{target},
+            "The coastline fixture did not select a single tile at each level");
+    writeReliefTile(cache, original, false, 400);
+    const auto enc = cache / "COAST.000";
+    writeCoastlineCell(enc, {center.x - 500, center.y}, {center.x + 500, center.y});
+    const std::array cells{chart::EncReliefCell{"COAST", bounds, {.path = enc}, 14000, 5}};
+
+    std::mutex transportMutex;
+    std::condition_variable_any transport;
+    bool allowDownload = false;
+    const chart::ReliefDownload download = [&](std::string_view, const std::filesystem::path& destination,
+                                               std::stop_token stop) {
+        std::unique_lock lock(transportMutex);
+        if (!transport.wait(lock, stop, [&] { return allowDownload; })) return;
+        lock.unlock();
+        writeReliefTile(cache, target, true, 400, destination);
+    };
+    chart::WorkerPool pool(1);
+    std::counting_semaphore<1024> available{0};
+    chart::ReliefLoader loader(pool, cache, false, false, 0, [&] { available.release(); }, {}, {download});
+    loader.requestViewport(initial, viewport, chart::Activity::idle, true);
+    loader.wait();
+    const auto shown = loader.take();
+    require(shown && shown->ready && shown->meshes.size() == 1 && !shown->meshes.front().second->indices.empty(),
+            "Could not prepare the initial terrain surface");
+
+    const auto published = counter(Counter::meshesPublished);
+    loader.requestViewport(wider, viewport, chart::Activity::idle, true, cells);
+    const auto checkPending = [&] {
+        if (auto update = loader.take()) {
+            require(!update->ready && update->meshes == shown->meshes,
+                    "A shoreline-only preview replaced visible terrain while the raster was pending");
+        }
+    };
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (counter(Counter::meshesPublished) == published) {
+        checkPending();
+        if (counter(Counter::meshesPublished) == published) {
+            require(available.try_acquire_until(deadline), "The local coastline was not prepared before the raster");
+        }
+    }
+    checkPending();
+
+    {
+        const std::lock_guard lock(transportMutex);
+        allowDownload = true;
+    }
+    transport.notify_all();
+    loader.wait();
+    const auto settled = loader.take();
+    require(settled && settled->ready && settled->meshes.size() == 1 && settled->meshes.front().first == target &&
+                !settled->meshes.front().second->indices.empty(),
+            "The new terrain surface did not take over after the raster arrived");
+}
+
 void testChangedNeighborRestitchesGroup(const std::filesystem::path& cache) {
     const std::array tiles{chart::ReliefTile{fixtureZoom, 309, 378},
                            chart::ReliefTile{fixtureZoom, 310, 378},
@@ -2219,7 +2285,7 @@ int main(int argc, char** argv) {
         cache = temporary;
         const bool benchmark = argc == 2 && std::string_view(argv[1]) == "--progressive-benchmark";
         if (argc != 1 && !benchmark) throw std::invalid_argument("Usage: relief-datum-tests [--progressive-benchmark]");
-        const std::array<std::pair<const char*, std::function<void()>>, 30> tests{{
+        const std::array<std::pair<const char*, std::function<void()>>, 31> tests{{
             {"identity and sign", testIdentityAndSign},
             {"separation grids", testGridModel},
             {"offline local datum grids", [&] { testLocalDatumGrids(cache / "grids"); }},
@@ -2242,6 +2308,7 @@ int main(int argc, char** argv) {
             {"cached native relief leaves incompatible heights out", [&] { testCachedNativeRelief(cache / "native-relief"); }},
             {"pan retains visible relief while stitching", [&] { testPanKeepsStitchedRelief(cache / "pan"); }},
             {"camera changes retain visible relief until replacement", [&] { testLevelChangeKeepsRelief(cache / "level-change"); }},
+            {"coastline previews retain visible terrain", [&] { testCoastlineDoesNotReplaceTerrain(cache / "coastline-preview"); }},
             {"visible stitch variants retire together", [&] { testChangedNeighborRestitchesGroup(cache / "restitch"); }},
             {"loader with VDatum on demand", [&] { testVdatumLoader(cache / "vdatum-loader"); }},
             {"preview and refinement while datum is queued separately", [&] { testProgressiveLoader(cache / "progressive"); }},

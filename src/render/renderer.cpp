@@ -827,6 +827,7 @@ private:
     void uploadOverlayImages(const Frame& frame);
     ResidentTile uploadTile(const Tile& tile, Frame& frame);
     Page* recyclePage(VkDeviceSize size, bool atLimit = false);
+    void releaseEmptyPages();
     void releaseUnusedPages();
     void recordUploads(Frame& frame);
     void releaseCompletedTextures();
@@ -2385,6 +2386,7 @@ bool Renderer::Impl::reliefUploadMayRetry() {
     if (completedSerial_ != previous) {
         releaseCompletedTextures();
         releaseRetiredRelief();
+        releaseEmptyPages();
     }
     return reliefUploadHeadroom() > *blockedReliefHeadroom_;
 }
@@ -2916,7 +2918,7 @@ Page* Renderer::Impl::recyclePage(VkDeviceSize size, bool atLimit) {
     return pages_.back().get();
 }
 
-void Renderer::Impl::releaseUnusedPages() {
+void Renderer::Impl::releaseEmptyPages() {
     // Graphics fence signal operations also cover earlier submissions to that queue.
     std::erase_if(pages_, [this](const auto& page) {
         if (page->tiles.empty() && page->lastUse <= completedSerial_) {
@@ -2925,6 +2927,10 @@ void Renderer::Impl::releaseUnusedPages() {
         }
         return false;
     });
+}
+
+void Renderer::Impl::releaseUnusedPages() {
+    releaseEmptyPages();
     // The current viewport can exceed the budget, in which case visible pages are kept.
     while (cachedBytes_ > options_.cacheMiB * mebibyte) {
         const auto oldest = std::ranges::min_element(pages_, {}, [](const auto& page) { return page->lastUse; });

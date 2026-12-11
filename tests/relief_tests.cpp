@@ -1297,7 +1297,7 @@ void testOfflineCoarseReliefFromChildren(const std::filesystem::path& cache) {
         const auto update = loader.take();
         if (!update || !update->ready) throw std::runtime_error("The offline overview did not finish loading");
         const auto mesh = std::ranges::find(update->meshes, expected, [](const auto& entry) { return entry.first; });
-        if (mesh == update->meshes.end()) throw std::runtime_error("The zoom-7 cache did not supply the tilted overview");
+        if (mesh == update->meshes.end()) throw std::runtime_error("The cached rasters did not supply the tilted overview");
         return mesh->second;
     };
     const auto westCenter = chart::reliefTileBounds(west).center();
@@ -1328,6 +1328,19 @@ void testOfflineCoarseReliefFromChildren(const std::filesystem::path& cache) {
     const auto wideRevisedEast = surfaceAt(*wideRevised, eastCenter);
     if (surfaceAt(*wideRevised, westCenter) != wideWest || !wideRevisedEast || *wideRevisedEast < 1500) {
         throw std::runtime_error("Changing a finer crop must rebuild the wider offline overview mesh");
+    }
+
+    const chart::ReliefTile sibling{6, parent->x ^ 1, parent->y};
+    const chart::ReliefTile finer{8, west.x * 2, (west.y + 1) * 2};
+    writeReliefTile(cache, sibling, false, 2300);
+    writeReliefTile(cache, finer, false, 2800);
+    const auto mixed = load(wideView, grandparent);
+    const auto siblingHeight = surfaceAt(*mixed, chart::reliefTileBounds(sibling).center());
+    const auto finerHeight = surfaceAt(*mixed, chart::reliefTileBounds(finer).center());
+    const auto mixedEast = surfaceAt(*mixed, eastCenter);
+    if (!siblingHeight || *siblingHeight < 2000 || !mixedEast || *mixedEast < 1500 ||
+        !finerHeight || *finerHeight < 2500) {
+        throw std::runtime_error("The offline overview must combine zoom-6, zoom-7 and zoom-8 raster coverage");
     }
 }
 
