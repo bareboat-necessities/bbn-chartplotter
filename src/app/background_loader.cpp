@@ -32,6 +32,7 @@ using Clock = std::chrono::steady_clock;
 constexpr auto selectionSettle = std::chrono::milliseconds(80);
 // Downloads start only after a longer pause; cells already on disk load at once.
 constexpr auto networkSettle = std::chrono::milliseconds(220);
+constexpr auto packageReadyPoll = std::chrono::milliseconds(80);
 // Idle discovery retries wait briefly between attempts under sustained pressure.
 constexpr auto inventoryRetryDelay = std::chrono::milliseconds(250);
 // After cells fail, the same view is selected again without them at most this
@@ -139,6 +140,14 @@ bool isRasterCell(const ChartSources& sources, const std::string& id) {
     return provider != sources.providerCatalogue->end() && isRasterProvider(provider->second.provider);
 }
 
+bool rasterPackagePending(const ChartSources& sources, const std::string& id) {
+    if (sources.offline || !isRasterCell(sources, id)) return false;
+    const auto& cell = sources.providerCatalogue->at(id);
+    std::error_code ignored;
+    return !cell.installedOnly() && !std::filesystem::is_regular_file(
+        providerPackagePath(sources.cacheDirectory, cell), ignored);
+}
+
 std::vector<ChartInventoryCell> withRemoteInventory(const ChartSources& sources,
         std::span<const ChartInventoryCell> local, const ChartViewport& viewport) {
     std::vector<ChartInventoryCell> result(local.begin(), local.end());
@@ -202,8 +211,18 @@ void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, 
                 obsoletePage = !chartMeshCovers(bounds, ChartMeshPage{loading->preferred}, bounds) ||
                     (raster && !sameRasterScale(loading->metresPerPixel, required->metresPerPixel));
             }
-            if (nextNeeded == visible.end() || obsoletePage ||
-                restartChartBatch(pending, visible, ready, [&](const auto& cell) { return cells.cancelled(cell); })) {
+            const bool restart = restartChartBatch(pending, visible, ready,
+                [&](const auto& cell) { return cells.cancelled(cell); });
+            if (obsoletePage && !restart) {
+                // An in-flight package serves every zoom level. Keep the transfer for the
+                // first needed sheet, then cancel its obsolete page as soon as the ZIP is ready.
+                while (rasterPackagePending(sources, *nextNeeded)) {
+                    if (changed_.wait_for(lock, done, packageReadyPoll, [&] { return *viewport_ != next; })) break;
+                    if (done.stop_requested()) return;
+                }
+                if (*viewport_ != next) continue;
+            }
+            if (nextNeeded == visible.end() || obsoletePage || restart) {
                 viewportStop_.request_stop();
                 return;
             }
@@ -602,6 +621,10 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         const auto found = sources.providerCatalogue->find(id);
         return found != sources.providerCatalogue->end() && found->second.installedOnly();
     };
+    const auto unknownRegionalCell = [&](const std::string& id) {
+        return id.find(':') != std::string::npos &&
+            (!sources.providerCatalogue || !sources.providerCatalogue->contains(id));
+    };
     // The view's charts that still need loading.
     const auto missing = [&](const NoaaViewSelection& selection, const NoaaViewport& view) {
         std::vector<std::string> cells;
@@ -924,9 +947,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
                     }
                 }
                 for (const auto& cell : pinned_) {
-                    if (!resident.contains(cell) && !retryAfter.contains(cell) &&
-                        (cell.find(':') == std::string::npos ||
-                         (sources.providerCatalogue && sources.providerCatalogue->contains(cell)))) {
+                    if (!resident.contains(cell) && !retryAfter.contains(cell)) {
                         maintenance.push_back(cell);
                     }
                 }
@@ -955,6 +976,13 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             finish(std::move(error));
             if (!nearby.empty() || !maintenance.empty()) {
                 try {
+                    if (std::ranges::any_of(maintenance, unknownRegionalCell)) {
+                        auto pending = sources;
+                        pending.remoteCells.clear();
+                        std::ranges::copy_if(maintenance, std::back_inserter(pending.remoteCells), unknownRegionalCell);
+                        refreshProviders(requestedProviderCatalogues(pending), token);
+                        std::erase_if(maintenance, unknownRegionalCell);
+                    }
                     loader.prefetchRemote(sources, maintenance, [&](Chart chart) {
                         admit(std::move(chart), token);
                     }, token);
