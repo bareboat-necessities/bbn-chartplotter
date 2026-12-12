@@ -443,9 +443,12 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
     }) && std::ranges::any_of(rasters, [](const ReliefRaster& source) {
         return source.kind == ReliefRasterKind::regional && !source.landOnly;
     });
-    // Modulate the normal-computation halo as well as the visible knots.
-    // An extra input ring makes this neighborhood identical across tiles.
-    const int halo = modulate ? 2 : 1;
+    const bool featherSurvey = std::ranges::any_of(rasters, [](const ReliefRaster& source) {
+        return source.nativePreview == ReliefNativePreview::surveyedWater;
+    });
+    // Both stencils run on the normal-computation halo as well as the
+    // visible knots. Sample another ring so every neighbor exists.
+    const int halo = (modulate || featherSurvey) ? 2 : 1;
     const int width = intervals + 1 + halo * 2;
     const auto count = static_cast<std::size_t>(width) * width;
     std::vector<ReliefMaterial> material(count, ReliefMaterial::inferred);

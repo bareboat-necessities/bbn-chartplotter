@@ -287,6 +287,27 @@ void testNominalReliefIsVisual(const std::filesystem::path& cache) {
     }
 }
 
+void testSurveyedWaterPreviewHalo(const std::filesystem::path& cache) {
+    const auto path = cache / "surveyed-water.tif";
+    const auto bounds = chart::reliefTileBounds({fixtureZoom, 309, 378});
+    constexpr float depth = -3200.0F;
+    constexpr int intervals = 40;
+    writeElevationFixture(path, bounds, [](double, double) { return depth; });
+    auto survey = raster(path, chart::ReliefRasterKind::regional, false,
+                         chart::VerticalDatum::unknown("survey fixture"));
+    survey.nativePreview = chart::ReliefNativePreview::surveyedWater;
+
+    // Without ENC or a second regional raster, the survey feather still
+    // needs all nine neighbors at each normal-sampling knot.
+    const std::array rasters{survey};
+    const auto mesh = chart::prepareReliefMesh(bounds, chartFrame(), rasters, intervals);
+    if (!mesh.offshoreGrid.visualOnly || mesh.offshoreGrid.width != intervals + 3u ||
+        std::ranges::any_of(mesh.offshoreGrid.elevations, [](float value) { return value != depth; }) ||
+        std::ranges::any_of(mesh.physical, [](float value) { return std::isfinite(value); })) {
+        throw std::runtime_error("A fully covered survey must retain visual heights throughout the normal halo");
+    }
+}
+
 void testRawGridMemo(const std::filesystem::path& cache) {
     const chart::ReliefTile tile{fixtureZoom, 309, 378};
     writeReliefTile(cache, tile, true);
@@ -2049,6 +2070,7 @@ int main(int argc, char** argv) {
             testRawReliefDownload(cache / "raw-download");
             testWorldwideReliefProviderSelection(cache / "raw-worldwide");
             testNominalReliefIsVisual(cache);
+            testSurveyedWaterPreviewHalo(cache);
             testRawGridMemo(cache / "raw-grid-memo");
             testNearNoDataCoverage(cache / "near-nodata");
             testMesh(cache);

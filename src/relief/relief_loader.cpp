@@ -1413,6 +1413,7 @@ std::optional<std::string> ReliefMeshInputs::cacheKey(ReliefTile tile, int gridI
         if (raster.nativePreview != ReliefNativePreview::none) {
             key << ":native-preview-v2:" << static_cast<int>(raster.nativePreview);
         }
+        if (raster.nativePreview == ReliefNativePreview::surveyedWater) key << ":survey-halo-2";
     }
     for (const auto& layer : enc) {
         if (!layer.data || layer.data->cacheKey.empty()) return std::nullopt;
@@ -3091,7 +3092,11 @@ private:
         };
         std::vector<Alternative> alternatives;
         const auto addAlternative = [&](const ReliefRaster& raster, bool terrainOnly) {
+            // An approximate native surface may shade the draft. Choosing
+            // its datum as an alternate physical frame would bypass the
+            // requirement for a verified conversion from the primary frame.
             if (raster.kind == ReliefRasterKind::encDepth || !raster.datum.known() ||
+                raster.nativePreview != ReliefNativePreview::none ||
                 (!terrainOnly && raster.datum == input.frame) || std::ranges::any_of(alternatives, [&](const auto& a) {
                     return a.frame == raster.datum && a.terrainOnly == terrainOnly;
                 })) return;

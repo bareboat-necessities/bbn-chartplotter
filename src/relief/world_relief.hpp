@@ -13,6 +13,8 @@
 
 namespace chart {
 
+inline constexpr std::string_view worldReliefCacheDirectory = "world-relief-v1";
+
 enum class WorldReliefResolution { coarse, medium, full };
 
 WorldReliefResolution parseWorldReliefResolution(std::string_view value);

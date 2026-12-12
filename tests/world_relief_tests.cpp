@@ -269,6 +269,22 @@ void checkResolutionChanges(const fs::path& directory, const fs::path& input) {
     require(std::ranges::none_of(draft, usesRefinedHeights), "A wide view decoded unnecessarily fine relief");
     require(std::ranges::all_of(detail, usesRefinedHeights), "Zooming in did not use available higher-resolution terrain");
     require(draft == awaitViewport(loader, wide), "Returning to a wide view rebuilt its resident draft terrain");
+
+    const auto masked = directory / "refined-masked.tif";
+    const auto coverageCache = directory / "levels-with-holes";
+    writeFixture(masked, Fixture::noDataPatch);
+    importWorldRelief(coverageCache, coarse, input);
+    importWorldRelief(coverageCache, WorldReliefResolution::medium, masked);
+    WorldReliefLoader coverageLoader(coverageCache);
+    const View overlap{mercator(13.8, 4), 1'500, 0, 72};
+    const auto fullCoverage = awaitViewport(loader, overlap);
+    const auto fallbackCoverage = awaitViewport(coverageLoader, overlap);
+    require(fallbackCoverage.size() == fullCoverage.size(), "Higher-resolution NoData removed a coarse tile");
+    for (const auto& mesh : fallbackCoverage) {
+        require(std::ranges::all_of(mesh->vertices, [](const auto& vertex) {
+            return std::isfinite(vertex.classificationElevation);
+        }), "A partly covered fine tile punched a hole through the coarse surface");
+    }
 }
 
 void checkBadImports(const fs::path& directory, const fs::path& good) {
