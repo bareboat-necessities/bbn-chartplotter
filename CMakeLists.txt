@@ -116,7 +116,8 @@ add_library(chart-data STATIC
     src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp src/noaa/freshness.cpp
     src/enc/catalogue.cpp src/enc/catalogue_mark_spool.cpp src/enc/enc.cpp src/enc/enc_signals.cpp
     src/enc/enc_text.cpp src/enc/s57_slices.cpp src/enc/tile_spool.cpp
-    src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/chart_inventory.cpp src/charts/chart_plan.cpp src/charts/charts.cpp
+    src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/cached_coverage.cpp
+    src/charts/chart_inventory.cpp src/charts/chart_plan.cpp src/charts/charts.cpp
     src/charts/dataset_generation.cpp src/charts/geographic_coverage.cpp src/charts/inventory_store.cpp
     src/charts/safety_preparation.cpp src/charts/supporting_text.cpp
     src/charts/world_coastline.cpp
@@ -156,7 +157,7 @@ target_include_directories(chart-renderer PRIVATE "${SHADER_DIR}")
 target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::Vulkan PkgConfig::SDL
     PRIVATE PkgConfig::CHART_DATA)
 
-add_executable(chartplotter src/app/main.cpp src/app/background_loader.cpp src/app/noaa_view_loader.cpp
+add_executable(chartplotter src/app/main.cpp src/app/background_loader.cpp src/app/cached_coverage_overlay.cpp src/app/noaa_view_loader.cpp
     src/app/palette_loader.cpp src/app/selection_inspector.cpp src/app/touch_crosshair.cpp)
 target_link_libraries(chartplotter PRIVATE chart-renderer)
 if(TARGET chart-feature-store)

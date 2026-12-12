@@ -53,12 +53,18 @@ See [provider access and limitations](docs/chart-provider-access.md).
 
 ## Brazil and Peru raster charts
 
-Zoom into charted Brazilian or Peruvian waters to load DHN/CHM or DIHIDRONAV
-charts automatically. The plotter uses built-in coverage hints to open the
-relevant publisher catalog at chart scale, then downloads and caches visible
-ZIP or RAR packages. Overview zooms leave regional packages unrequested.
-`--offline` reopens installed charts and uses cached packages without a
-network connection. `--chart-cell` can request a chart by its publisher number.
+Zoom into charted waters to load DHN/CHM or DIHIDRONAV charts automatically.
+The plotter matches the viewport against chart footprints, so Brazilian sheets
+can also load along other Latin American coasts. At chart scale it tries the
+publisher's ZIP or RAR packages. If a visible Brazil sheet is missing and the
+publisher package is unavailable, the plotter can download the OpenCPN Brazil
+snapshot and install the needed sheet. It reuses the downloaded snapshot for
+subsequent sheets. Overview zooms leave regional packages unrequested.
+`--offline` opens installed charts and can use cached packages or the cached
+Brazil snapshot. `--chart-cell` requests a chart by its publisher number.
+
+At either end of the zoom range, faint outlines show the coverage of cached
+NOAA ENC, USACE Inland ENC, ELWIS Inland ENC, Brazil and Peru charts.
 
 ```sh
 chartplotter --chart-provider brasil --chart-cell brasil:1501 --view=-43.21,-22.94,-43.10,-22.87

@@ -169,7 +169,7 @@ bool rasterPackagePending(const ChartSources& sources, const std::string& id) {
     if (sources.offline || !isRasterCell(sources, id)) return false;
     const auto& cell = sources.providerCatalogue->at(id);
     std::error_code ignored;
-    return !cell.installedOnly() && !std::filesystem::is_regular_file(
+    return !cell.installedOnly() && !cell.snapshotOnly && !std::filesystem::is_regular_file(
         providerPackagePath(sources.cacheDirectory, cell), ignored);
 }
 
@@ -787,6 +787,11 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         const auto found = sources.providerCatalogue->find(id);
         return found != sources.providerCatalogue->end() && found->second.installedOnly();
     };
+    const auto snapshotOnly = [&](const auto& id) {
+        if (!sources.providerCatalogue) return false;
+        const auto found = sources.providerCatalogue->find(id);
+        return found != sources.providerCatalogue->end() && found->second.snapshotOnly;
+    };
     const auto unknownRegionalCell = [&](const std::string& id) {
         return id.find(':') != std::string::npos &&
             (!sources.providerCatalogue || !sources.providerCatalogue->contains(id));
@@ -804,7 +809,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         return cells;
     };
     const auto dueForRefresh = [&](const std::string& cell) {
-        if (sources.offline || localById.contains(cell) || installedOnly(cell)) return false;
+        if (sources.offline || localById.contains(cell) || installedOnly(cell) || snapshotOnly(cell)) return false;
         const auto status = readRefreshStatus(remoteChartArchive(sources, cell));
         const auto now = refreshNow();
         if (status.due(sources.cellRefresh, now)) return true;
@@ -1201,7 +1206,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
                     // Offscreen predictions are warmed on disk in bounded
                     // batches so they cannot evict pages the skipper revisits.
                     std::erase_if(nearby, [&](const auto& cell) {
-                        return localById.contains(cell) || resident.contains(cell) || warmed.contains(cell);
+                        return localById.contains(cell) || resident.contains(cell) || warmed.contains(cell) || snapshotOnly(cell);
                     });
                     if (canPrefetch()) {
                         nearbyToWarm.assign(std::make_move_iterator(nearby.begin()), std::make_move_iterator(nearby.end()));

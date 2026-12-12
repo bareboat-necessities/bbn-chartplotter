@@ -6,6 +6,7 @@
 
 #include "charts/chart_viewport.hpp"
 #include "charts/chart_inventory.hpp"
+#include "charts/inventory_store.hpp"
 
 #include <filesystem>
 #include <optional>
@@ -60,5 +61,10 @@ std::vector<std::string> chartCellsWithinRadius(Point longitudeLatitude, double 
 
 std::vector<ChartInventoryCell> noaaChartInventory(const std::filesystem::path& cacheDir, bool refresh, bool offline,
                                                   std::stop_token stop = {});
+
+// Read published coverage for locally downloaded archives without opening a
+// network connection or updating the installed inventory.
+std::vector<InventoryRevision> cachedNoaaChartFootprints(const std::filesystem::path& cacheDir,
+                                                         std::stop_token stop = {});
 
 } // namespace chart

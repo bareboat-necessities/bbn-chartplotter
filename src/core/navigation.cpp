@@ -135,7 +135,7 @@ void Navigation::fit(Bounds bounds, Point viewport, double viewportFraction, dou
     view_.metersPerPixel = std::max({
         projectedSize(basis.horizontal) / usableWidth,
         projectedSize(basis.vertical) / usableHeight,
-        viewportFraction == 1.0 ? 0.025 : 0.25
+        viewportFraction == 1.0 ? minimumViewMetresPerPixel : 0.25
     });
     constrain();
 }
@@ -179,14 +179,13 @@ void Navigation::transform(double factor, Point from, Point to, double rotationD
 }
 
 void Navigation::constrain() {
-    constexpr double minMetersPerPixel = 0.025;
     view_.rotation = std::isfinite(view_.rotation) ? std::remainder(view_.rotation, 360.0) : 0.0;
     const double tiltLimit = reliefEnabled_ ? maximumViewTilt : reliefTiltThreshold;
     view_.tilt = std::isfinite(view_.tilt) ? std::clamp(view_.tilt, 0.0, tiltLimit) : 0.0;
     view_.retainRelief = reliefEnabled_ && usesRelief(view_);
     const auto footprint = worldExtents(viewBasis(view_), viewport_);
     const double maxMetersPerPixel = worldWidth / std::max(footprint.x, footprint.y);
-    view_.metersPerPixel = std::clamp(view_.metersPerPixel, minMetersPerPixel, maxMetersPerPixel);
+    view_.metersPerPixel = std::clamp(view_.metersPerPixel, minimumViewMetresPerPixel, maxMetersPerPixel);
     view_.center.x = std::remainder(view_.center.x, worldWidth);
     view_.center.y = std::clamp(view_.center.y, -worldWidth * 0.5, worldWidth * 0.5);
 }

@@ -923,7 +923,7 @@ BrazilRasterImportSummary importBrazilRasterCharts(std::span<const BrazilRasterS
 
 BrazilRasterImportSummary importBrazilRasterSnapshot(const fs::path& cache, std::ostream& report,
     const ResourceManager* resources, std::stop_token stop) {
-    const auto archive = downloadBrazilRasterSnapshot(cache, stop);
+    const auto archive = downloadBrazilRasterSnapshot(cache, stop, resources);
     constexpr std::string_view stagingPrefix = ".snapshot-staging-";
     const auto directory = archive.parent_path();
     const CacheLock importLock(directory / ".snapshot-import.lock", stop);
@@ -938,6 +938,29 @@ BrazilRasterImportSummary importBrazilRasterSnapshot(const fs::path& cache, std:
     const auto charts = temporary.path / "charts";
     extractBrazilRasterSnapshot(archive, charts, stop);
     return importBrazilRasterSheets(discoverBrazilRasterSheets(charts, stop), cache, report, resources, stop, true);
+}
+
+void installBrazilRasterSnapshotSheet(const fs::path& cache, std::string_view chartNumber,
+    const ResourceManager* resources, std::stop_token stop, bool offline) {
+    const auto bytes = brazilRasterSnapshotSheetBytes(chartNumber);
+    if (!bytes) throw std::runtime_error("Brazil raster snapshot has no sheet " + std::string(chartNumber));
+    const auto directory = brazilRasterSnapshotPath(cache).parent_path();
+    fs::create_directories(directory);
+    const CacheLock lock(directory / (std::string(chartNumber) + ".snapshot-sheet.lock"), stop);
+    InventoryStore inventory(cache / "chart-inventory.sqlite");
+    const auto installed = [&] {
+        const auto revision = inventory.active("installed", "brasil:" + std::string(chartNumber), false);
+        return revision && !revision->generationManifest.empty() &&
+            !revision->generationManifest.is_absolute() && fs::is_regular_file(cache / revision->generationManifest);
+    };
+    if (installed()) return;
+
+    const auto disk = reserve(resources, ResourceKind::disk, static_cast<std::size_t>(bytes));
+    const StagingDirectory temporary(directory, ".staging-brasil-");
+    const auto sheet = extractBrazilRasterSnapshotSheet(cache, temporary.path / "chart", chartNumber, resources,
+        stop, offline);
+    static_cast<void>(importRasterSheet(sheet, cache, inventory, resources, stop, true));
+    if (!installed()) throw std::runtime_error("Brazil raster snapshot sheet was not installed: " + sheet.chartNumber);
 }
 
 } // namespace chart
