@@ -4,12 +4,12 @@
   "attribution": "© OpenStreetMap contributors",
   "license": "https://opendatacommons.org/licenses/odbl/1-0/",
   "opencpn_reference_version": "5.10.2",
-  "bbn_executable_sha256": "b3ba2fa2414e26468b6f1ba1ed5bba57a7a179db2f23486bece2c0083c6c7c0e",
+  "bbn_executable_sha256": "a6122ac7107f9d7a29ab15dd52f80284902a90b1b53f0370c383b9560d626e5c",
   "cases": [
     {
       "area": "Worldwide overview",
       "image": "worldwide-comparison.jpg",
-      "image_sha256": "72601e5db2e273385fefbadb6b1fa666f760a69d05a2603e4aeef5d0420812e8",
+      "image_sha256": "629810a29b33e55b9b830991fbe61e1404b67f9a188e23baeaee38ef9e5b197b",
       "resolution": "crude",
       "display_scale_denominator": 111000000,
       "extent_epsg_3857": [
@@ -31,7 +31,7 @@
     {
       "area": "New York Harbor",
       "image": "new-york-comparison.jpg",
-      "image_sha256": "1bd4f0f3cfeba11b6fbc77792df12a2563ccd84f8a3f04f979861a821644ae38",
+      "image_sha256": "a1354d67f464437e329ee70866cff0b70e3067b8eb0c98651f2070f22ae059f2",
       "resolution": "high",
       "display_scale_denominator": 115000,
       "extent_epsg_3857": [
@@ -53,7 +53,7 @@
     {
       "area": "Helsinki coast",
       "image": "helsinki-comparison.jpg",
-      "image_sha256": "d090850932c456abb4fa65c2799db7c381e4e44ac41efc464f6b116897929dfe",
+      "image_sha256": "91dcc31f41f453f36bd7b2009504cb25e3a512bcf1c86e531ec2afe6cf265f3e",
       "resolution": "medium",
       "display_scale_denominator": 580000,
       "extent_epsg_3857": [
@@ -73,9 +73,97 @@
       "sampled_land_water_agreement": 1.0
     },
     {
+      "area": "Stockholm archipelago",
+      "image": "stockholm-comparison.jpg",
+      "image_sha256": "dfbd121e48abd68a091a696a22b43493173fce38df6cdf692d53a21f81f8ee1c",
+      "resolution": "high",
+      "display_scale_denominator": 185000,
+      "extent_epsg_3857": [
+        2027400.020022015,
+        8227732.6671473915,
+        2149529.913523196,
+        8309152.596148179
+      ],
+      "shapefile_component_sha256": {
+        "basemap_high.prj": "a02a27b1d1982c8516d83398e85a3c8b1aef1713c13ef4d84d7bde17430c07c4",
+        "basemap_high.shx": "72ab2a379b557d81eede5da97c7d06aaba97b5dc07190e7e52118993aa2f9f6e",
+        "basemap_high.cpg": "bbc5e661e106c6dcd8dc6dd186454c2fcba3c710fb4d8e71a60c93eaf077f073",
+        "basemap_high.shp": "984d4e73c68487c81e7877cb4fbad4fd388e9a058636c3ac1928cef0c494f9f9",
+        "basemap_high.dbf": "d116a1238230e9ba9417f83f6a1bfd5694d914dd16f008a8568b854d1386ae92"
+      },
+      "reference_archive_sha256": "6c7e0296feabb90cf95cad7a4735938902fea15fd7135b44ce938a7e502f6359",
+      "sampled_land_water_agreement": 0.9999869732299876
+    },
+    {
+      "area": "Amsterdam and IJmuiden",
+      "image": "amsterdam-ijmuiden-comparison.jpg",
+      "image_sha256": "599c32400dde9e12644cb96149751182cedce63bd5ae43e4281ce356a57be2c7",
+      "resolution": "medium",
+      "display_scale_denominator": 660000,
+      "extent_epsg_3857": [
+        340126.01307955454,
+        6761874.222921451,
+        704050.8105613517,
+        7004490.754575982
+      ],
+      "shapefile_component_sha256": {
+        "basemap_medium.shp": "7093c60eb292aa4fed68c020a842e2aa3bfec55415c2ba5e68c63900da47f953",
+        "basemap_medium.prj": "a02a27b1d1982c8516d83398e85a3c8b1aef1713c13ef4d84d7bde17430c07c4",
+        "basemap_medium.shx": "bc8c52350a8374f203cf9f9bac6618321e2ec2220d1344ee8e08a082f61b6ee2",
+        "basemap_medium.dbf": "7a32c4da97ba4c96ef462584614dc1276d1166421ad130daa766925c39f9a3e6",
+        "basemap_medium.cpg": "bbc5e661e106c6dcd8dc6dd186454c2fcba3c710fb4d8e71a60c93eaf077f073"
+      },
+      "reference_archive_sha256": "d7afcffd688082c62c5b782c2869e570c08fbd091f45ba496941dfa5c4197120",
+      "sampled_land_water_agreement": 1.0
+    },
+    {
+      "area": "North Sea coast",
+      "image": "north-sea-comparison.jpg",
+      "image_sha256": "c75f5d2028b391417a033fee81963f4a2fa23e577c34784600b9858cab28a935",
+      "resolution": "low",
+      "display_scale_denominator": 7200000,
+      "extent_epsg_3857": [
+        -1562876.1442577401,
+        5673887.828299039,
+        2475695.968762583,
+        8366269.2369792545
+      ],
+      "shapefile_component_sha256": {
+        "basemap_low.shx": "89c082787b9dddfbe7a36ddce40745f48ba9fc3efd0563ca943e35eb8d4dcece",
+        "basemap_low.shp": "7f85050782d814579119e6680db94515bc4aa9bfac4c21fb4e4c07be826cd8aa",
+        "basemap_low.dbf": "0e3c931aef2202f5bbf9993bf1a042c661a02c7e6525c3a07b3bf1d59c16c0e4",
+        "basemap_low.prj": "a02a27b1d1982c8516d83398e85a3c8b1aef1713c13ef4d84d7bde17430c07c4",
+        "basemap_low.cpg": "bbc5e661e106c6dcd8dc6dd186454c2fcba3c710fb4d8e71a60c93eaf077f073"
+      },
+      "reference_archive_sha256": "b38562ff8034f4d1faf78eb672d4b3e18a59a2e93fe15121c0eddaa3a2b2e530",
+      "sampled_land_water_agreement": 0.9999872392011739
+    },
+    {
+      "area": "Venice Lido coast",
+      "image": "venice-comparison.jpg",
+      "image_sha256": "325e718d30f55c87ab2d33b2fa329e3f0a1d28c81b9a66c16821c408b598818f",
+      "resolution": "full",
+      "display_scale_denominator": 7500,
+      "extent_epsg_3857": [
+        1377008.1286664598,
+        5686530.7049446255,
+        1380598.2972645133,
+        5688924.15067666
+      ],
+      "shapefile_component_sha256": {
+        "basemap_full.prj": "a02a27b1d1982c8516d83398e85a3c8b1aef1713c13ef4d84d7bde17430c07c4",
+        "basemap_full.dbf": "182545b9c5358cdd871aee87a860c792e531cd655ccb4ba67856d4128a125526",
+        "basemap_full.cpg": "bbc5e661e106c6dcd8dc6dd186454c2fcba3c710fb4d8e71a60c93eaf077f073",
+        "basemap_full.shx": "a901b0ad7a55e4563e5c6d91323451df5e79dabfdcde7db8368acf6a20325ca3",
+        "basemap_full.shp": "07dd2e93eaa53286854a6159a72925d0a547e267eb488604784ca6c3135dc6d1"
+      },
+      "reference_archive_sha256": "64520a03f83169f3a71ff1e3f3457bb7aff565a0538597f0323f2acc13911a31",
+      "sampled_land_water_agreement": 1.0
+    },
+    {
       "area": "Melbourne and Port Phillip Bay",
       "image": "melbourne-comparison.jpg",
-      "image_sha256": "c35eea9581034c955a42e1265bcc2a559d702ecfa0b1182b6985c9780a765aa8",
+      "image_sha256": "27d63cf2e5d604c95e9dd36f04294ff0f6b1c69f9a929e46d6f8eb3d690aecfa",
       "resolution": "high",
       "display_scale_denominator": 187000,
       "extent_epsg_3857": [
