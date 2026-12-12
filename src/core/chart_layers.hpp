@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include "core/scale_visibility.hpp"
+
 #include <array>
 #include <cstdint>
 
@@ -34,6 +36,7 @@ constexpr double displaySoundingDepth(double metres, SoundingUnit unit) {
 struct ChartDisplay {
     unsigned layers{allChartLayers};
     SoundingUnit soundingUnit{SoundingUnit::metres};
+    VisibilitySettings visibility{};
 
     [[nodiscard]] bool shows(ChartLayer layer, SoundingUnit unit = SoundingUnit::any) const {
         return (layers & layerBit(layer)) != 0 && (unit == SoundingUnit::any || unit == soundingUnit);

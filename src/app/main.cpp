@@ -275,6 +275,9 @@ constexpr std::string_view usage =
     "  --data-quality on|off --shallow-water-dangers on|off\n"
     "  --date-range YYYY-MM-DD,YYYY-MM-DD\n"
     "  --label-scale PERCENT    Limit text visibility to closer zooms (0–100, default 100)\n"
+    "  --declutter standard|overview|full (default standard). D cycles these modes.\n"
+    "  --symbol-density PERCENT   Optional symbol density (25–200, default 100)\n"
+    "  --sounding-density PERCENT Optional sounding density (25–200, default 100)\n"
     "  --soundings on|off       Show depth soundings (default on)\n"
     "  --sounding-units meters|feet|fathoms for vector chart depths. U cycles the units.\n"
     "  --layer all|areas|contours|symbols|soundings|coverage|coastline\n"
@@ -393,6 +396,22 @@ std::string_view soundingUnitLabel(chart::SoundingUnit unit) {
     case chart::SoundingUnit::feet: return "ft";
     case chart::SoundingUnit::fathoms: return "fathoms";
     case chart::SoundingUnit::any: return {};
+    }
+    return {};
+}
+
+chart::DeclutterMode declutterMode(std::string_view name) {
+    if (name == "standard") return chart::DeclutterMode::standard;
+    if (name == "overview") return chart::DeclutterMode::overview;
+    if (name == "full") return chart::DeclutterMode::full;
+    throw std::invalid_argument("--declutter requires standard, overview or full");
+}
+
+std::string_view declutterLabel(chart::DeclutterMode mode) {
+    switch (mode) {
+    case chart::DeclutterMode::standard: return "Standard";
+    case chart::DeclutterMode::overview: return "Overview (generalized)";
+    case chart::DeclutterMode::full: return "Full (inspection)";
     }
     return {};
 }
@@ -537,6 +556,12 @@ Options parse(int argc, char** argv) {
             options.sources.portrayal.date_range = dateRange(nativeValue());
         } else if (argument == "--label-scale") {
             options.sources.portrayal.labelScale = integer(nativeValue(), argument, 0, 100);
+        } else if (argument == "--declutter") {
+            options.display.visibility.mode = declutterMode(next());
+        } else if (argument == "--symbol-density") {
+            options.display.visibility.symbolDensity = integer(next(), argument, 25, 200) / 100.0F;
+        } else if (argument == "--sounding-density") {
+            options.display.visibility.soundingDensity = integer(next(), argument, 25, 200) / 100.0F;
         } else if (argument == "--soundings") {
             options.showSoundings = selection(nativeValue(), argument);
         } else if (argument == "--sounding-units") {
@@ -1811,6 +1836,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             constexpr std::array next{chart::SoundingUnit::feet, chart::SoundingUnit::fathoms,
                                       chart::SoundingUnit::metres};
             display.soundingUnit = next[static_cast<std::size_t>(display.soundingUnit)];
+        } else if (key == SDLK_d && options.portrayal == Portrayal::native) {
+            constexpr std::array next{chart::DeclutterMode::overview, chart::DeclutterMode::full,
+                                      chart::DeclutterMode::standard};
+            display.visibility.mode = next[static_cast<std::size_t>(display.visibility.mode)];
         } else if (key == SDLK_0) {
             display.layers = chart::allChartLayers;
             if (!options.showSoundings) display.layers &= ~chart::layerBit(chart::ChartLayer::soundings);
@@ -2250,11 +2279,13 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         }
         crosshair.setViewport(logical);
         crosshair.draw(renderer, inspector);
-        const double groundMeters = view.metersPerPixel / std::cosh(view.center.y * (2.0 * std::numbers::pi) /
-                                                                    chart::worldWidth);
+        const double groundMeters = chart::groundMetresPerPixel(view);
         std::ostringstream label;
         label << "BBN Chartplotter | " << std::setprecision(3) << groundMeters << " m/px";
         if (worldOverview) label << " | World overview";
+        if (display.visibility.mode != chart::DeclutterMode::standard) {
+            label << " | " << declutterLabel(display.visibility.mode);
+        }
         if (display.inspecting()) {
             label << " | Layers ";
             auto separator = "";
@@ -2416,9 +2447,15 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 throw std::runtime_error("Degraded chart coverage under the configured memory budgets");
             }
             if (std::exchange(inspectingVisibility, false)) {
-                std::clog << "Native visibility at " << view.metersPerPixel << " projected m/px"
+                std::clog << "Native visibility at " << groundMeters << " ground m/px"
                           << " | target band " << plan.targetBand << " | scale " << report.scaleTiles << " tiles"
                           << " | layers " << report.layerTiles << " tiles"
+                          << " | annotation ranges " << report.annotationCandidates
+                          << " | strict scale " << report.scaleAnnotations
+                          << " | optional scale " << report.semanticAnnotations
+                          << " | sounding density " << report.soundingDensityRejected
+                          << " | rendered " << report.renderedAnnotations
+                          << " | mandatory " << report.mandatoryAnnotations
                           << " | coverage " << report.coveredAnnotations << " annotations"
                           << " | collision " << report.collidingAnnotations << " annotations"
                           << " | date " << report.dateFeatures << " features"
@@ -2458,10 +2495,31 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                     std::clog << "  " << finding.cell << ' ';
                     switch (finding.cause) {
                     case chart::VisibilityCause::scale:
-                        std::clog << "tile scale cutoff " << finding.scaleLimit << " projected m/px";
+                        std::clog << "tile scale cutoff " << finding.scaleLimit << " ground m/px";
                         break;
+                    case chart::VisibilityCause::sourceScamin:
+                        std::clog << "producer SCAMIN 1:" << finding.scaleLimit;
+                        break;
+                    case chart::VisibilityCause::scaleMinimum:
+                        std::clog << "S-101 scaleMinimum 1:" << finding.scaleLimit;
+                        break;
+                    case chart::VisibilityCause::portrayalScale:
+                        std::clog << "portrayal scale limit 1:" << finding.scaleLimit;
+                        break;
+                    case chart::VisibilityCause::compilationScale:
+                        std::clog << "compilation-scale generalization at " << finding.scaleLimit << " ground m/px";
+                        break;
+                    case chart::VisibilityCause::semanticScale:
+                        std::clog << "semantic scale limit " << finding.scaleLimit << " ground m/px";
+                        break;
+                    case chart::VisibilityCause::displayMode: std::clog << "overview mode"; break;
+                    case chart::VisibilityCause::worldView: std::clog << "world view generalization"; break;
+                    case chart::VisibilityCause::reliefView: std::clog << "relief view restrictions"; break;
+                    case chart::VisibilityCause::layer: std::clog << "chart layer disabled"; break;
                     case chart::VisibilityCause::coverage: std::clog << "annotation under higher chart coverage"; break;
                     case chart::VisibilityCause::collision: std::clog << "annotation collision"; break;
+                    case chart::VisibilityCause::soundingDensity: std::clog << "sounding grid selection"; break;
+                    case chart::VisibilityCause::hiddenParent: std::clog << "associated primary symbol hidden"; break;
                     }
                     std::clog << '\n';
                 }

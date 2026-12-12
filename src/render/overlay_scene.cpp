@@ -827,8 +827,7 @@ void OverlayScene::project(const ChartCoordinates& coordinates, View view, Point
         const auto placed = translated(entry.mesh->bounds, offset);
         const bool reserve = policy.safetyCritical || policy.collision == OverlayCollision::reserve;
         const bool avoid = !reserve && policy.collision == OverlayCollision::avoid;
-        const auto kind = reserve ? LayoutKind::aid : LayoutKind::text;
-        if (!placed.intersects(screen) || ((reserve || avoid) && !layout.place(placed, placed.center(), kind))) continue;
+        if (!placed.intersects(screen) || ((reserve || avoid) && !layout.place(placed, false, reserve))) continue;
         if (reserve || avoid) reserved_.push_back(placed);
         drawnMeshes_.push_back(entry.mesh);
         if (entry.imageCharge) drawnImages_.push_back(entry.imageCharge);

@@ -199,6 +199,8 @@ struct PositionedSymbol {
     double offset_y{};
     float max_scale{};
     SoundingUnit depth_unit{SoundingUnit::any};
+    bool display_base{};
+    bool unbounded_base{};
 };
 
 struct PositionedText {
@@ -626,8 +628,13 @@ Style expand_catalogue_commands(const Chart1Patterns& patterns, std::span<const 
                     }
                 }
             } else if (verb == "ScaleMinimum") {
-                placement.max_scale = static_cast<float>(std::max(0.0, numeric_token(argument).value_or(0)));
+                const auto denominator = std::max(0.0, numeric_token(argument).value_or(0));
+                placement.unbounded_base = placement.display_base && denominator == 2'147'483'647;
+                placement.max_scale = static_cast<float>(denominator);
                 text.max_scale = placement.max_scale;
+            } else if (verb == "ViewingGroup") {
+                const auto group = numeric_token(take_token(argument, ',')).value_or(0);
+                placement.display_base = group >= 10'000 && group < 20'000;
             } else if (verb == "Rotation") {
                 take_token(argument, ',');
                 placement.rotation = numeric_token(take_token(argument, ',')).value_or(0);
@@ -1691,7 +1698,13 @@ private:
                 geometry_bounds_.include(position);
                 Sounding sounding{.x = static_cast<float>(position.x), .y = static_cast<float>(position.y),
                     .depth = static_cast<float>(depth),
-                    .max_scale = feature_scale_limit(feature), .source_record = source_record_};
+                    .max_scale = feature_scale_limit(feature), .source_record = source_record_,
+                    .native_s101 = current_standard_ == EncStandard::s101,
+                    .shoalerThanDepthArea = number(feature, "EXPSOU") == 2};
+                if (const auto scale = number(feature, "SCAMIN");
+                    scale && *scale >= 1 && *scale < 2'147'483'647 && std::trunc(*scale) == *scale) {
+                    sounding.sourceScale = static_cast<std::uint32_t>(*scale);
+                }
                 if (patterns_) {
                     sounding.vertical_quality = list_flags(feature, "QUASOU");
                     sounding.vertical_technique = list_flags(feature, "TECSOU");
@@ -1718,6 +1731,42 @@ private:
         point.source_record = source_record_;
         if (current_feature_ && !current_feature_->type.starts_with("InlandEncObject:")) {
             point.s101_type = current_feature_->type;
+        }
+        if (point.native_s101 && current_feature_) {
+            const auto& attributes = current_feature_->sourceAttributes;
+            const auto field = [&](std::string_view code) {
+                const auto* value = featureAttribute(attributes, code);
+                return value ? attributeText(*value) : std::string{};
+            };
+            const auto agency = field("producingAgency");
+            const auto id = field("featureIdentificationNumber");
+            const auto subdivision = field("featureIdentificationSubdivision");
+            if (!agency.empty() && !id.empty() && !subdivision.empty()) {
+                point.attributes.emplace_back("PORTRAYAL_FEATURE_ID", agency + ':' + id + ':' + subdivision);
+            }
+            if (acronym == "LIGHTS" && !number(feature, "VALNMR")) {
+                // Sector ranges can be nested in the S-101 complex attribute.
+                double nominalRange = 0;
+                for (const auto& attribute : current_feature_->attributes) {
+                    if (!attribute.code.starts_with("sectorCharacteristics") ||
+                        attribute.code.find(".valueOfNominalRange") == std::string::npos) continue;
+                    const auto value = attributeText(attribute.value);
+                    const auto range = numeric_token(value);
+                    if (range && std::isfinite(*range) && *range > 0 && *range <= 100) {
+                        nominalRange = std::max(nominalRange, *range);
+                    }
+                }
+                if (nominalRange > 0) point.attributes.emplace_back("PORTRAYAL_NOMINAL_RANGE", std::to_string(nominalRange));
+            }
+            const auto& links = current_feature_->links;
+            const auto isStructure = [](const FeatureLink& link) {
+                return link.kind == RecordKind::feature && link.association == "StructureEquipment" &&
+                       link.role == "structure" && !link.targetId.empty();
+            };
+            const auto structure = std::ranges::find_if(links, isStructure);
+            if (structure != links.end() && std::ranges::count_if(links, isStructure) == 1) {
+                point.attributes.emplace_back("PORTRAYAL_ASSOCIATED_SUPPORT", structure->targetId);
+            }
         }
         for (int i = 0; i < feature.GetFieldCount(); ++i) {
             std::string_view name = feature.GetFieldDefnRef(i)->GetNameRef();
@@ -1796,9 +1845,11 @@ private:
     void add_chart_instruction(XY position, const OGRFeature& feature, std::string instruction,
                                bool catalogue_text = false, float max_scale = 0,
                                std::string_view place_name = {}, std::string_view place_class = {},
-                               SoundingUnit depth_unit = SoundingUnit::any) {
+                               SoundingUnit depth_unit = SoundingUnit::any, bool display_base = false,
+                               bool unbounded_base = false) {
         EncPoint point{static_cast<float>(position.x), static_cast<float>(position.y), "NEWOBJ", {}};
         point.source_record = source_record_;
+        point.native_s101 = current_standard_ == EncStandard::s101;
         point.attributes.emplace_back("SYMINS", std::move(instruction));
         if (catalogue_text) {
             point.attributes.emplace_back("S101_TEXT", "1");
@@ -1808,7 +1859,13 @@ private:
         }
         if (!place_name.empty()) point.attributes.emplace_back("ENC_PLACE_NAME", place_name);
         if (!place_class.empty()) point.attributes.emplace_back("ENC_PLACE_CLASS", place_class);
-        const auto scamin = stricter_scale_limit(feature_scale_limit(feature), max_scale);
+        point.attributes.emplace_back("PORTRAYAL_SOURCE_SCALE", std::to_string(number(feature, "SCAMIN").value_or(0)));
+        if (max_scale > 0 && !unbounded_base) {
+            point.attributes.emplace_back("PORTRAYAL_RULE_SCALE", std::to_string(max_scale));
+        }
+        if (display_base) point.attributes.emplace_back("PORTRAYAL_DISPLAY_BASE", "1");
+        if (unbounded_base) point.attributes.emplace_back("PORTRAYAL_UNBOUNDED_BASE", "1");
+        const auto scamin = unbounded_base ? 0.F : stricter_scale_limit(feature_scale_limit(feature), max_scale);
         if (scamin > 0) {
             point.attributes.emplace_back("SCAMIN", std::to_string(scamin));
         }
@@ -1823,7 +1880,7 @@ private:
             const auto angle = std::fmod(std::fmod(mark.rotation, 360.0) + 360.0, 360.0);
             add_chart_instruction({center.x + offset_x, center.y + offset_y}, feature,
                 "SY(" + std::string(mark.glyph) + ',' + std::to_string(angle) + ')', false, mark.max_scale,
-                {}, {}, mark.depth_unit);
+                {}, acronym, mark.depth_unit, mark.display_base, mark.unbounded_base);
         }
         std::string text_block;
         float text_scale{};
@@ -2659,7 +2716,7 @@ public:
             "LITFLT", "LITVES", "LNDMRK", "MORFAC", "OFSPLF", "PILPNT", "PONTON", "PYLONS",
             "OBSTRN", "SILTNK", "SLCONS", "WRECKS",
         };
-        return acronym == "C_AGGR" || acronym == "LIGHTS" || acronym.starts_with("BOY") ||
+        return acronym == "C_AGGR" || equipment(acronym) || acronym.starts_with("BOY") ||
             acronym.starts_with("BCN") || std::ranges::find(structures, acronym) != structures.end();
     }
 
@@ -2689,17 +2746,18 @@ public:
 
     void apply(std::span<EncPoint> points, std::string_view cell) const {
         for (auto& point : points) {
-            if (point.acronym != "LIGHTS") continue;
+            if (!equipment(point.acronym)) continue;
             const auto field = [&](std::string_view name) -> std::string_view {
                 const auto it = std::ranges::find(point.attributes, name,
                                                    &std::pair<std::string, std::string>::first);
                 return it == point.attributes.end() ? std::string_view{} : it->second;
             };
-            const auto node = field("PORTRAYAL_LIGHT_NODE");
-            if (node.empty()) continue;
             const auto id = field("LNAM");
             const auto structure = owner(false, id);
             if (!structure || structure->empty()) continue;
+            if (*structure != id) point.attributes.emplace_back("PORTRAYAL_ASSOCIATED_SUPPORT", *structure);
+            const auto node = field("PORTRAYAL_LIGHT_NODE");
+            if (node.empty()) continue;
             const auto range = owner(true, id);
             if (range && range->empty()) continue;
             auto key = std::string(cell) + '/' + *structure + '/' + std::string(node);
@@ -2709,6 +2767,11 @@ public:
     }
 
 private:
+    static bool equipment(std::string_view acronym) {
+        return acronym == "LIGHTS" || acronym == "FOGSIG" || acronym == "RADRFL" || acronym == "RETRFL" ||
+               acronym == "DAYMAR";
+    }
+
     using Associations = std::unordered_map<std::string, std::string>;
 
     void assign(bool range, std::string_view member, std::string_view owner) {
@@ -2784,7 +2847,8 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
     const auto scale = records.metadata.compilationScale;
     const auto inland = isInlandEnc(records.metadata);
     const auto inland24 = inlandEncProfileVersion(records.metadata) == "2.4";
-    const auto displayBand = inland ? (scale ? chartBandForScale(scale) : 0U) : records.metadata.usageBand;
+    const auto displayBand = inland || (!s57 && records.metadata.usageBand == 0)
+        ? (scale ? chartBandForScale(scale) : 0U) : records.metadata.usageBand;
     const auto metres_per_mm = scale >= 1000 ? scale / 1000.0 : default_metres_per_mm;
     // A coarse Inland ENC compilation scale such as 1:1,000,000 would turn
     // narrow strokes into hundreds of map metres. Use the existing fallback
@@ -2905,6 +2969,7 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
     if (!output) light_relationships.apply(scene.points, cell_id);
     scene.rejected = rejected;
     scene.inland = inland;
+    scene.usage_band = static_cast<std::uint8_t>(std::min(displayBand, 6U));
     scene.origin = origin;
     scene.compilation_scale = static_cast<float>(metres_per_mm * 1000.0);
     return scene;

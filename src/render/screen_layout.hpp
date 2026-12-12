@@ -29,29 +29,38 @@ inline Point annotationPixel(const Vertex& vertex, Point origin, const View& vie
 // All bounds and offsets are in logical pixels relative to the view center.
 class ScreenLayout {
 public:
+    ScreenLayout() = default;
     explicit ScreenLayout(Bounds screen, std::span<const Bounds> overlays = {});
+    void reset(Bounds screen, std::span<const Bounds> overlays = {});
 
-    [[nodiscard]] std::optional<Point> place(Bounds pixels, Point anchor, LayoutKind kind, bool movable = false);
+    // Callers offer groups from highest to lowest collision priority. Only
+    // required portrayals bypass collisions. A nonzero association lets parts
+    // of the same group overlap without exempting other co-located features.
+    [[nodiscard]] std::optional<Point> place(Bounds pixels, bool movable = false, bool mandatory = false,
+                                             std::uint64_t association = 0);
 
 private:
+    static constexpr std::size_t noEntry = std::numeric_limits<std::size_t>::max();
     struct Occupied {
         Bounds box;
-        Point anchor;
-        LayoutKind kind;
+        std::uint64_t association;
+    };
+    struct BucketEntry {
+        std::size_t occupied;
+        std::size_t next;
     };
 
     template<class Visit>
     bool visit(Bounds box, Visit&& function) {
-        constexpr double bucketSize = 32;
         const auto col = [&](double x) {
-            return static_cast<std::size_t>((std::clamp(x, screen_.west, screen_.east) - screen_.west) / bucketSize);
+            return static_cast<std::size_t>((std::clamp(x, screen_.west, screen_.east) - screen_.west) / bucketSize_);
         };
         const auto row = [&](double y) {
-            return static_cast<std::size_t>((std::clamp(y, screen_.south, screen_.north) - screen_.south) / bucketSize);
+            return static_cast<std::size_t>((std::clamp(y, screen_.south, screen_.north) - screen_.south) / bucketSize_);
         };
         for (auto y = row(box.south), end = row(box.north); y <= end; ++y) {
             for (auto x = col(box.west), last = col(box.east); x <= last; ++x) {
-                if (function(buckets_[y * columns_ + x])) return true;
+                if (function(bucketHeads_[y * columns_ + x])) return true;
             }
         }
         return false;
@@ -60,9 +69,45 @@ private:
     void insert(Occupied footprint);
 
     Bounds screen_;
-    std::size_t columns_;
-    std::vector<std::vector<std::size_t>> buckets_;
+    double bucketSize_{32};
+    std::size_t columns_{};
+    std::vector<std::size_t> bucketHeads_;
+    std::vector<BucketEntry> bucketEntries_;
     std::vector<Occupied> occupied_;
+};
+
+// Choose the least depth and an additional producer-identified shoal, when
+// present, in nested geographic cells. Finer cells reveal more observations
+// independent of the view's center and bearing. Supply only eligible points.
+class SoundingGrid {
+public:
+    void reset(double projectedMetresPerPixel, double spacingPixels);
+    void consider(Point projected, double metricDepth, std::uint64_t stableId, std::size_t candidate,
+                  bool isolated = false);
+    [[nodiscard]] bool selected(Point projected, std::size_t candidate) const;
+
+private:
+    static constexpr std::size_t noEntry = std::numeric_limits<std::size_t>::max();
+    struct Observation {
+        Point projected;
+        double depth;
+        std::uint64_t stableId;
+        std::size_t candidate;
+    };
+    struct Entry {
+        std::uint64_t cell;
+        Observation shoal;
+        std::size_t isolated{noEntry};
+    };
+
+    [[nodiscard]] std::optional<std::uint64_t> cell(Point projected) const;
+    [[nodiscard]] std::size_t bucket(std::uint64_t key) const;
+    void grow();
+
+    double cellSize_{};
+    std::vector<Entry> entries_;
+    std::vector<Observation> isolated_;
+    std::vector<std::size_t> buckets_;
 };
 
 } // namespace chart

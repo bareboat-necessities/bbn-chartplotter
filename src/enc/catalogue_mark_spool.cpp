@@ -154,7 +154,7 @@ struct CatalogueMarkSpool::Impl {
                                 "CREATE TABLE supports (support INTEGER PRIMARY KEY, mark INTEGER);"
                                 "CREATE INDEX attached ON supports(mark);"
                                 "CREATE TABLE soundings (ordinal INTEGER PRIMARY KEY, payload BLOB);"
-                                "CREATE TABLE triangles (source INTEGER, ordinal INTEGER, payload BLOB,"
+                                "CREATE TABLE triangles (source INTEGER, ordinal INTEGER, payload BLOB, visibility BLOB,"
                                 " PRIMARY KEY(source,ordinal)) WITHOUT ROWID;"
                                 "CREATE TABLE symbols (priority INTEGER, source INTEGER, ordinal INTEGER,"
                                 " relief INTEGER, payload BLOB, chart1Label INTEGER,"
@@ -170,7 +170,7 @@ struct CatalogueMarkSpool::Impl {
           ids(database.get(), "INSERT OR IGNORE INTO ids VALUES(?,?)"),
           refs(database.get(), "INSERT INTO refs VALUES(?,?,?)"),
           soundings(database.get(), "INSERT INTO soundings VALUES(?,?)"),
-          triangles(database.get(), "INSERT INTO triangles VALUES(?,?,?)"),
+          triangles(database.get(), "INSERT INTO triangles VALUES(?,?,?,?)"),
           symbols(database.get(), "INSERT INTO symbols VALUES(?,?,?,?,?,?)"),
           chart1Labels(database.get(), "INSERT INTO chart1Labels(movable,kind,rank,paper,source,payload) VALUES(?,?,?,?,?,?)") {}
 
@@ -181,11 +181,15 @@ struct CatalogueMarkSpool::Impl {
             "FROM refs r JOIN points a ON a.ordinal=r.ordinal JOIN ids i ON i.name=r.name "
             "JOIN points b ON b.ordinal=i.ordinal WHERE (a.topmark AND b.support) OR (a.support AND b.topmark) "
             "ORDER BY r.ordinal,r.reforder;");
-        execute(database.get(), "WITH first_mark AS "
-            "(SELECT x,y,MIN(ordinal) AS mark FROM points WHERE topmark GROUP BY x,y) "
-            "INSERT INTO supports SELECT MIN(p.ordinal),m.mark FROM first_mark m JOIN points p ON p.x=m.x AND p.y=m.y "
-            "WHERE p.support AND NOT EXISTS(SELECT 1 FROM supports s WHERE s.support=p.ordinal) "
-            "AND NOT EXISTS(SELECT 1 FROM supports s WHERE s.mark=m.mark) GROUP BY m.mark;");
+        // Co-location alone can resolve an unlinked topmark only when both
+        // sides are unambiguous. Explicit references are already in supports.
+        execute(database.get(), "WITH unambiguous AS ("
+            " SELECT MIN(CASE WHEN topmark THEN ordinal END) AS mark,"
+            " MIN(CASE WHEN support THEN ordinal END) AS support FROM points p WHERE motif=0 AND"
+            " ((topmark AND NOT EXISTS(SELECT 1 FROM supports s WHERE s.mark=p.ordinal)) OR"
+            "  (support AND NOT EXISTS(SELECT 1 FROM supports s WHERE s.support=p.ordinal)))"
+            " GROUP BY x,y HAVING SUM(topmark)=1 AND SUM(support)=1)"
+            " INSERT INTO supports SELECT support,mark FROM unambiguous;");
         // A sector group attached to divergent positions was rendered independently
         // by the in-memory portrayal. Preserve that behavior in each anchor batch.
         execute(database.get(), "CREATE TABLE split_sectors(sector TEXT, scamin TEXT,"
@@ -284,12 +288,12 @@ void CatalogueMarkSpool::forEachBatch(float scale, const std::function<void(EncS
         if (!batch.points.empty()) portray(batch);
         batch.points.clear();
     }
-    Statement points(database, "SELECT p.ordinal,p.x,p.y,p.payload,p.source_record,"
-        " (SELECT CAST(m.shape AS INTEGER) FROM supports s JOIN points m ON m.ordinal=s.mark WHERE s.support=p.ordinal),"
-        " (SELECT m.source_record FROM supports s JOIN points m ON m.ordinal=s.mark WHERE s.support=p.ordinal),"
+    Statement points(database, "SELECT p.ordinal,p.x,p.y,p.payload,p.source_record,CAST(m.shape AS INTEGER),"
+        " m.source_record,m.scamin,"
         " EXISTS(SELECT 1 FROM supports s WHERE s.mark=p.ordinal),"
         " EXISTS(SELECT 1 FROM split_sectors s WHERE s.sector=p.sector AND s.scamin=p.scamin) "
-        "FROM points p WHERE p.motif=0 ORDER BY p.x,p.y,p.ordinal");
+        "FROM points p LEFT JOIN supports support ON support.support=p.ordinal "
+        "LEFT JOIN points m ON m.ordinal=support.mark WHERE p.motif=0 ORDER BY p.x,p.y,p.ordinal");
     std::pair<std::int64_t, std::int64_t> anchor{};
     std::vector<EncPoint> anchorPoints;
     std::size_t bytes{};
@@ -321,8 +325,18 @@ void CatalogueMarkSpool::forEachBatch(float scale, const std::function<void(EncS
         point.source_record = static_cast<std::uint32_t>(points.integer(4));
         if (!points.isNull(5)) point.resolvedTopmark = static_cast<int>(points.integer(5));
         point.resolvedTopmarkRecord = static_cast<std::uint32_t>(points.integer(6));
-        point.attachedTopmark = points.integer(7) != 0;
-        if (points.integer(8)) {
+        if (point.resolvedTopmark) {
+            const auto scale = points.text(7);
+            double denominator{};
+            const auto end = scale.data() + scale.size();
+            const auto parsed = std::from_chars(scale.data(), end, denominator);
+            if (parsed.ec == std::errc{} && parsed.ptr == end && denominator > 0 &&
+                denominator <= std::numeric_limits<std::uint32_t>::max() && std::floor(denominator) == denominator) {
+                point.resolvedTopmarkScale = static_cast<std::uint32_t>(denominator);
+            }
+        }
+        point.attachedTopmark = points.integer(8) != 0;
+        if (points.integer(9)) {
             std::erase_if(point.attributes, [](const auto& attr) { return attr.first == "PORTRAYAL_SECTOR_GROUP"; });
         }
         anchorPoints.push_back(std::move(point));
@@ -372,8 +386,10 @@ void CatalogueMarkSpool::placeChartOneLabels(float scale, std::stop_token stop) 
     execute(database, "COMMIT");
 }
 
-void CatalogueMarkSpool::appendTriangle(std::uint64_t source, std::span<const ChartVertex, 3> vertices) {
-    impl_->triangles.run(source, impl_->primitiveSequence++, objectBytes(vertices));
+void CatalogueMarkSpool::appendTriangle(std::uint64_t source, std::span<const ChartVertex, 3> vertices,
+                                        const VisibilityMetadata& visibility) {
+    impl_->triangles.run(source, impl_->primitiveSequence++, objectBytes(vertices),
+                         objectBytes(std::span(&visibility, 1)));
 }
 
 void CatalogueMarkSpool::appendSymbol(const SymbolInstance& symbol, std::optional<ReliefKind> relief,
@@ -383,14 +399,16 @@ void CatalogueMarkSpool::appendSymbol(const SymbolInstance& symbol, std::optiona
 }
 
 
-void CatalogueMarkSpool::replayTriangles(const std::function<void(std::span<const ChartVertex, 3>)>& consume,
-                                       std::stop_token stop) {
-    Statement triangles(impl_->database.get(), "SELECT payload FROM triangles ORDER BY source,ordinal");
+void CatalogueMarkSpool::replayTriangles(
+        const std::function<void(std::span<const ChartVertex, 3>, const VisibilityMetadata&)>& consume,
+        std::stop_token stop) {
+    Statement triangles(impl_->database.get(), "SELECT payload,visibility FROM triangles ORDER BY source,ordinal");
     while (triangles.next()) {
         checkStop(stop);
         auto encoded = triangles.blob(0);
         const auto triangle = take<std::array<ChartVertex, 3>>(encoded);
-        consume(triangle);
+        auto metadata = triangles.blob(1);
+        consume(triangle, take<VisibilityMetadata>(metadata));
     }
 }
 

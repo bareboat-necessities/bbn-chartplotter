@@ -27,6 +27,7 @@ struct ChartViewport {
     std::optional<std::pair<double, double>> center{}; // Longitude and latitude in degrees.
     std::optional<View> view{}; // Orders visible cells from the middle of the screen outward.
     std::optional<ChartPageRequest> meshViewport{};
+    std::optional<Point> logicalSize{}; // Displayed footprint including the relief margin.
 
     bool operator==(const ChartViewport&) const = default;
 };
@@ -53,6 +54,17 @@ struct ChartMotion {
 inline unsigned chartBandForScale(double scale) {
     constexpr std::array bandScales{2'000'000.0, 700'000.0, 200'000.0, 65'000.0, 15'000.0};
     return 1U + static_cast<unsigned>(std::ranges::count_if(bandScales, [&](double limit) { return scale <= limit; }));
+}
+
+// Usage-band promotion is optional viewport behavior. Compilation-scale band
+// inference and feature-level source restrictions use their exact thresholds.
+inline unsigned chartBandForViewScale(double scale, unsigned previousBand) {
+    const auto band = chartBandForScale(scale);
+    if (previousBand == 0 || previousBand > 6 || band == previousBand) return band;
+    constexpr double hysteresis = 0.06;
+    return band < previousBand
+        ? std::min(previousBand, chartBandForScale(scale / (1 + hysteresis)))
+        : std::max(previousBand, chartBandForScale(scale / (1 - hysteresis)));
 }
 
 } // namespace chart

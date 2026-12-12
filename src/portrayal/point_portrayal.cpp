@@ -1478,6 +1478,185 @@ std::shared_ptr<const PreparedCatalogue> prepared_for(const PortrayalAtlas& atla
 
 constexpr float rad_per_degree = std::numbers::pi_v<float> / 180.0F;
 
+constexpr std::uint32_t catalogueScaleInfinity = 2'147'483'647;
+
+std::uint32_t visibilityDenominator(std::string_view value) {
+    const auto scale = number<double>(value);
+    return scale && *scale >= 1 && *scale < catalogueScaleInfinity && std::trunc(*scale) == *scale
+        ? static_cast<std::uint32_t>(*scale) : 0U;
+}
+
+bool hasCategory(const EncPoint& point, std::string_view attribute, std::initializer_list<int> codes) {
+    auto values = unwrapped_list(get(point, attribute));
+    while (!values.empty()) {
+        const auto delimiter = values.find(',');
+        if (const auto value = number<int>(values.substr(0, delimiter));
+            value && std::ranges::find(codes, *value) != codes.end()) return true;
+        if (delimiter == std::string_view::npos) break;
+        values.remove_prefix(delimiter + 1);
+    }
+    return false;
+}
+
+std::uint64_t stableIdentity(std::string_view name, std::string_view type, float x, float y, std::uint32_t record) {
+    std::uint64_t hash = 14'695'981'039'346'656'037ULL;
+    const auto byte = [&](std::uint8_t value) { hash = (hash ^ value) * 1'099'511'628'211ULL; };
+    for (const auto value : type) byte(static_cast<std::uint8_t>(value));
+    byte(0);
+    if (!name.empty()) {
+        for (const auto value : name) byte(static_cast<std::uint8_t>(value));
+    } else {
+        for (const auto word : {std::bit_cast<std::uint32_t>(x + 0.0F), std::bit_cast<std::uint32_t>(y + 0.0F), record}) {
+            for (unsigned shift = 0; shift < 32; shift += 8) byte(static_cast<std::uint8_t>(word >> shift));
+        }
+    }
+    return hash == 0 ? 1 : hash;
+}
+
+std::uint64_t pointIdentity(const EncPoint& point) {
+    auto id = get(point, "PORTRAYAL_FEATURE_ID");
+    if (id.empty() && point.acronym != "NEWOBJ") id = get(point, "LNAM");
+    return stableIdentity(id,
+                          point.acronym, point.x, point.y, point.source_record);
+}
+
+struct SemanticLimit {
+    VisibilityClass type;
+    float metresPerPixel;
+    float compilationFactor{8};
+};
+
+double nominalRange(const EncPoint& point) {
+    return number<double>(get(point, "VALNMR")).value_or(
+        number<double>(get(point, "PORTRAYAL_NOMINAL_RANGE")).value_or(0));
+}
+
+SemanticLimit classify(const EncPoint& point, unsigned usageBand, bool inland) {
+    using enum VisibilityClass;
+    const auto placeClass = get(point, "ENC_PLACE_CLASS");
+    const auto acronym = placeClass.empty() ? std::string_view{point.acronym} : placeClass;
+    const bool offshore = !inland && usageBand >= 1 && usageBand <= 3;
+    if (acronym == "LIGHTS") {
+        const auto range = nominalRange(point);
+        const auto characteristic = number<int>(get(point, "LITCHR")).value_or(0);
+        if (hasCategory(point, "CATLIT", {5, 6, 7, 8, 9, 11}) || hasCategory(point, "STATUS", {4, 8, 11})) {
+            return {localMark, 3};
+        }
+        if (hasCategory(point, "CATLIT", {1, 4, 12, 13, 14, 15, 16})) return {channelAid, inland ? 10.F : 20.F};
+        if (offshore && range >= 20 && range <= 100 && characteristic != 12) return {landfall, 500, 32};
+        if (!inland && range >= 10 && range <= 100) return {offshoreAid, 150, 20};
+        if (!inland && (offshore || range >= 4)) return {channelAid, 10};
+        return {localMark, 3};
+    }
+    if (acronym == "LITVES" || acronym == "LITFLT" || acronym == "RTPBCN") {
+        return {offshoreAid, offshore ? 150.F : 25.F, 16};
+    }
+    if (acronym == "BOYISD" || acronym == "BOYSAW" || acronym == "BCNISD" || acronym == "BCNSAW") {
+        return {offshoreAid, offshore ? (acronym.starts_with("BOY") ? 100.F : 50.F) : (inland ? 12.F : 25.F), 12};
+    }
+    if (acronym == "BOYCAR" || acronym == "BCNCAR") {
+        const bool cardinal = hasCategory(point, "CATCAM", {1, 2, 3, 4});
+        return {offshoreAid, inland ? 12.F : (offshore || cardinal ? 50.F : 25.F), 12};
+    }
+    if (acronym == "BOYLAT" || acronym == "BCNLAT") {
+        const bool preferred = hasCategory(point, "CATLAM", {3, 4});
+        const float limit = preferred || (usageBand > 0 && usageBand < 5) ? 20.F : 5.F;
+        return {channelAid, inland ? std::max(8.F, limit) : limit};
+    }
+    if (acronym == "BOYSPP" || acronym == "BCNSPP") {
+        const auto* type = feature_code(point);
+        if ((type && std::string_view{type} == "EmergencyWreckMarkingBuoy") ||
+            hasCategory(point, "CATSPM", {1, 15, 19, 27, 32, 45})) return {offshoreAid, offshore ? 50.F : 20.F};
+        if (hasCategory(point, "CATSPM", {16, 41})) return {channelAid, 20};
+        return {localMark, inland ? 5.F : 10.F};
+    }
+    if (acronym == "WRECKS" || acronym == "UWTROC" || acronym == "OBSTRN") {
+        const auto depth = number<double>(get(point, "VALSOU"));
+        const auto surrounding = number<double>(get(point, "SURROUNDING_DEPTH"));
+        const bool doubtful = hasCategory(point, "QUASOU", {3, 4, 7, 8, 9}) || hasCategory(point, "STATUS", {18});
+        const bool exposed = hasCategory(point, "WATLEV", {1, 2, 4, 5}) || hasCategory(point, "EXPSOU", {2});
+        const bool significant = exposed || hasCategory(point, "CATWRK", {2, 4, 5}) ||
+            hasCategory(point, "CATOBS", {9}) || (depth && *depth <= std::max(10.0, point.safety_contour)) ||
+            (depth && surrounding && *surrounding - *depth >= 5);
+        const bool knownNonDangerous = !significant && depth && !doubtful && hasCategory(point, "CATWRK", {1});
+        if (knownNonDangerous) return {localMark, 20};
+        return {hazard, offshore && significant ? 500.F : 100.F, 20};
+    }
+    if (acronym == "SEAARE" || acronym == "LNDRGN" || acronym == "LNDARE" || acronym == "LAKARE" ||
+        acronym == "BUAARE") {
+        if (usageBand > 0 && usageBand <= 2 && !inland) return {majorGeographic, 6'000, 48};
+        return {geographic, acronym == "SEAARE" ? 600.F : 120.F, 24};
+    }
+    if (acronym == "HRBARE" || acronym == "HRBFAC" || acronym == "RIVERS" || acronym == "CANALS") {
+        return {geographic, offshore ? 200.F : 35.F, 16};
+    }
+    if (acronym.starts_with("TSS") || acronym.starts_with("DWR") ||
+        acronym == "RCTLPT" || acronym == "RECTRC" || acronym == "RCRTCL" || acronym == "NAVLNE" ||
+        acronym == "TWRTPT" || acronym == "PRCARE" || acronym == "FAIRWY" || acronym == "PILBOP" ||
+        acronym == "ACHARE") {
+        return {routing, offshore ? 500.F : (inland ? 25.F : 60.F), 20};
+    }
+    if (acronym == "OFSPLF") return {offshoreAid, offshore ? 500.F : 80.F, 20};
+    if (acronym == "LNDMRK" && hasCategory(point, "CATLMK", {17})) return {offshoreAid, offshore ? 150.F : 40.F, 20};
+    if (acronym == "NOTMRK" || acronym == "DISMAR") return {notice, acronym == "NOTMRK" ? 3.F : 5.F};
+    if (acronym == "MORFAC" || acronym == "BERTHS" || acronym == "ACHBRT") return {infrastructure, 1};
+    if (acronym == "BRIDGE") return {infrastructure, inland ? 20.F : 10.F};
+    if (acronym == "TOPMAR" || acronym == "DAYMAR" || acronym == "FOGSIG" || acronym == "RADRFL" ||
+        acronym == "RETRFL" || acronym.starts_with("BCN") || acronym.starts_with("BOY")) {
+        return {localMark, 5};
+    }
+    return {annotation, inland ? 5.F : 15.F};
+}
+
+float compilationLimit(float compilationScale, SemanticLimit limit, bool inland) {
+    if (!(std::isfinite(compilationScale) && compilationScale >= 1000)) return 0;
+    const auto fromChart = static_cast<float>(compilationScale * metresPerDisplayPixel) * limit.compilationFactor;
+    // A detailed fallback cell can contribute significant regional features.
+    // Bound the contextual limit for a coarse cell containing local details.
+    const auto minimum = limit.metresPerPixel * (inland ? 1.F : 0.5F);
+    return std::clamp(fromChart, minimum, 3 * limit.metresPerPixel);
+}
+
+VisibilityMetadata pointVisibility(const EncPoint& point, float compilationScale, unsigned usageBand, bool inland) {
+    const auto limits = classify(point, usageBand, inland);
+    const auto originalScale = get(point, "PORTRAYAL_SOURCE_SCALE");
+    const auto source = visibilityDenominator(originalScale.empty() ? get(point, "SCAMIN") : originalScale);
+    const auto rule = visibilityDenominator(get(point, "PORTRAYAL_RULE_SCALE"));
+    return {.feature = pointIdentity(point),
+            .parent = number<std::uint64_t>(get(point, "PORTRAYAL_PARENT_FEATURE")).value_or(0),
+            .sourceScale = source, .ruleScale = rule,
+            .fallbackMpp = limits.metresPerPixel, .compilationMpp = compilationLimit(compilationScale, limits, inland),
+            .category = limits.type, .source = source == 0 ? ScaleSource::none :
+                (point.native_s101 ? ScaleSource::s101 : ScaleSource::s57),
+            .mandatory = get(point, "PORTRAYAL_DISPLAY_BASE") == "1",
+            .ruleOverridesSource = get(point, "PORTRAYAL_UNBOUNDED_BASE") == "1"};
+}
+
+bool displayBase(std::string_view group) {
+    // The loaded S-101 portrayal catalogue reserves 10000–19999 for Display Base.
+    const auto code = number<int>(group.substr(0, group.find(',')));
+    return code && *code >= 10'000 && *code < 20'000;
+}
+
+float drawingScale(const VisibilityMetadata& visibility) {
+    const auto source = visibility.ruleOverridesSource ? 0.F : static_cast<float>(visibility.sourceScale);
+    return stricter_scale_limit(source, static_cast<float>(visibility.ruleScale));
+}
+
+VisibilityMetadata annotationVisibility(VisibilityMetadata feature, bool lightDescription, bool name) {
+    using enum VisibilityClass;
+    const bool geographicName = name && (feature.category == majorGeographic || feature.category == geographic ||
+                                        feature.category == routing || feature.category == infrastructure);
+    feature.parent = feature.feature;
+    feature.mandatory = false;
+    if (geographicName) return feature;
+    const float limit = lightDescription ? 5.F : (name ? 15.F : 10.F);
+    feature.category = lightDescription ? lightText : annotation;
+    feature.fallbackMpp = feature.fallbackMpp > 0 ? std::min(limit, feature.fallbackMpp) : limit;
+    feature.compilationMpp = feature.compilationMpp > 0 ? std::min(2 * limit, feature.compilationMpp) : 2 * limit;
+    return feature;
+}
+
 struct Placement {
     int priority{12};
     float x{};
@@ -1491,7 +1670,17 @@ struct Placement {
     int text_horizontal{1};
     int text_vertical{2};
     bool magenta_text{};
+    std::uint32_t rule_scale{};
+    bool display_base{};
+    bool ignores_source_scale{};
 };
+
+VisibilityMetadata instructionVisibility(VisibilityMetadata feature, const Placement& placement) {
+    if (placement.rule_scale > 0) feature.ruleScale = placement.rule_scale;
+    feature.mandatory |= placement.display_base;
+    feature.ruleOverridesSource |= placement.ignores_source_scale;
+    return feature;
+}
 
 void instructions(std::string_view list, Placement& placement, float feature_scale, auto emit, auto geometry) {
     while (!list.empty()) {
@@ -1511,8 +1700,14 @@ void instructions(std::string_view list, Placement& placement, float feature_sca
                 placement.rotation_degrees = number<float>(argument.substr(comma + 1)).value_or(0);
             } else if (verb == "DrawingPriority") {
                 placement.priority = std::clamp(number<int>(argument).value_or(12), 0, 31);
+            } else if (verb == "ViewingGroup") {
+                placement.display_base = displayBase(argument);
             } else if (verb == "ScaleMinimum") {
-                placement.max_scale = stricter_scale_limit(feature_scale, number<float>(argument).value_or(0));
+                placement.rule_scale = visibilityDenominator(argument);
+                placement.ignores_source_scale = placement.display_base &&
+                    number<double>(argument).value_or(0) == catalogueScaleInfinity;
+                placement.max_scale = placement.ignores_source_scale ? 0.F :
+                    stricter_scale_limit(feature_scale, static_cast<float>(placement.rule_scale));
             } else if (verb == "ScaleFactor") {
                 placement.scale = std::clamp(number<float>(argument).value_or(1), 0.25F, 4.0F);
             } else if (verb == "TextAlignHorizontal") {
@@ -1547,12 +1742,15 @@ struct PlanePoint {
 
 class PointGeometry {
 public:
-    PointGeometry(const EncPoint& point, const PortrayalAtlas& atlas, EncScene& scene, bool chart1)
+    PointGeometry(const EncPoint& point, const PortrayalAtlas& atlas, EncScene& scene, bool enabled,
+                  bool runtime)
         : origin_{point.x, point.y}, atlas_(atlas), triangles_(scene.triangles),
-          scale_(chart1 ? number<double>(get(point, "PORTRAYAL_METRES_PER_MM")).value_or(14.0) : 0.0),
+          metadata_(scene.pointTriangleVisibility), runtime_(runtime),
+          scale_(enabled ? number<double>(get(point, "PORTRAYAL_METRES_PER_MM")).value_or(14.0) : 0.0),
           source_record_(point.source_record) {}
 
-    bool instruction(std::string_view operation, std::string_view argument, float max_scale) {
+    bool instruction(std::string_view operation, std::string_view argument, float max_scale,
+                     VisibilityMetadata visibility) {
         if (!(scale_ > 0)) {
             return false;
         }
@@ -1576,6 +1774,9 @@ public:
             color_ = atlas_.colors.color(fields[2]);
         } else if (operation == "LineInstruction" && argument == "_simple_" && width_ > 0 && color_ != 0) {
             max_scale_ = max_scale;
+            visibility_ = visibility;
+            visibility_.parent = visibility.feature;
+            visibility_.dependentGeometry = true;
             if (geometry_ == Geometry::arc && radius_ > 0 && sweep_ != 0) {
                 return arc();
             }
@@ -1618,6 +1819,7 @@ private:
                                   .color = color_, .layer = ChartLayer::symbols, .max_scale = max_scale_,
                                   .source_record = source_record_});
         }
+        if (runtime_) metadata_.insert(metadata_.end(), 2, visibility_);
     }
 
     bool arc() {
@@ -1657,8 +1859,11 @@ private:
     PlanePoint origin_;
     const PortrayalAtlas& atlas_;
     std::vector<ChartVertex>& triangles_;
+    std::vector<VisibilityMetadata>& metadata_;
+    bool runtime_;
     double scale_;
     std::uint32_t source_record_;
+    VisibilityMetadata visibility_{};
     float max_scale_{};
     PlanePoint center_{};
     Geometry geometry_{};
@@ -1696,11 +1901,9 @@ LayoutKind layout_kind(LabelOrder order) {
     }
 }
 
-bool safety_mark(std::string_view acronym) {
-    return acronym.starts_with("BOY") || acronym.starts_with("BCN") || acronym == "TOPMAR" ||
-        acronym == "LIGHTS" || acronym == "DAYMAR" || acronym == "WRECKS" || acronym == "OBSTRN" ||
-        acronym == "UWTROC" || acronym == "FOGSIG" || acronym == "RTPBCN" || acronym == "DMPGRD" ||
-        acronym == "PILPNT" || acronym == "EMRRES";
+LayoutKind markKind(VisibilityClass category) {
+    using enum VisibilityClass;
+    return category == landfall || category == offshoreAid || category == channelAid ? LayoutKind::aid : LayoutKind::symbol;
 }
 
 struct LightLabelObstacles {
@@ -1732,6 +1935,7 @@ struct SymbolOutput {
     std::uint32_t next_group{};
     std::uint32_t source_record{};
     std::uint64_t sourceOrder{};
+    VisibilityMetadata visibility{};
 
     bool emit(std::string_view name, float world_x, float world_y, const Placement& placement,
               bool count_missing = true) {
@@ -1758,6 +1962,7 @@ struct SymbolOutput {
         instance.source_record = source_record;
         instance.sourceOrder = sourceOrder;
         instance.portrayalPriority = static_cast<std::uint8_t>(placement.priority);
+        instance.visibility = visibility;
         return true;
     }
 
@@ -1767,22 +1972,32 @@ struct SymbolOutput {
         instance.layout_kind = kind;
     }
 
-    void prepare_view_labels(float compilation_scale, bool inland) {
+    void prepare_view_labels() {
+        std::unordered_set<std::uint64_t> bodies;
+        for (auto& layer : layers) {
+            for (auto& symbol : layer) {
+                if (symbol.visibility.feature == 0 || symbol.layer == ChartLayer::soundings ||
+                    &layer == &layers[text_layer]) continue;
+                bodies.insert(symbol.visibility.feature);
+                if (symbol.layout_group == 0) {
+                    symbol.layout_group = ++next_group;
+                    symbol.layout_kind = markKind(symbol.visibility.category);
+                }
+            }
+        }
         for (const auto& label : labels) {
             const auto group = ++next_group;
             const auto kind = layout_kind(label.order);
-            const auto limit = std::max(compilation_scale, 1000.0F) * (is_feature_name(label.order) ? 4 : 2);
             for (auto i = label.first; i < label.last; ++i) {
                 auto& symbol = layers[label.layer][i];
                 symbol.layout_group = group;
                 symbol.layout_kind = kind;
                 symbol.layout_rank = label.rank;
                 symbol.layout_movable = label.movable;
-                // Inland compilation scales describe the surveyed detail.
-                // Explicit visibility on inland labels controls display.
-                if (!inland || symbol.max_scale <= 0) {
-                    symbol.max_scale = stricter_scale_limit(symbol.max_scale, limit);
-                }
+                // A named feature may have no marker. Such a label can stand
+                // on its own, while labels of drawn marks follow the body.
+                auto& visibility = symbol.visibility;
+                if (visibility.parent == visibility.feature && !bodies.contains(visibility.feature)) visibility.parent = 0;
             }
         }
     }
@@ -2227,13 +2442,9 @@ class TopmarkAssociations {
 public:
     explicit TopmarkAssociations(const std::vector<EncPoint>& points) {
         std::unordered_map<std::string_view, const EncPoint*> ids;
-        std::unordered_map<std::uint64_t, const EncPoint*> positions;
         for (const auto& point : points) {
             if (const auto id = get(point, "LNAM"); !id.empty()) {
                 ids.try_emplace(id, &point);
-            }
-            if (point.acronym == "TOPMAR") {
-                positions.try_emplace(position_key(point), &point);
             }
         }
         for (const auto& point : points) {
@@ -2250,13 +2461,18 @@ public:
                 }
             });
         }
+        const auto addUnique = [](auto& positions, const EncPoint& point) {
+            auto [position, inserted] = positions.try_emplace(position_key(point), &point);
+            if (!inserted) position->second = nullptr;
+        };
+        std::unordered_map<std::uint64_t, const EncPoint*> marks, availableSupports;
         for (const auto& point : points) {
-            if (buoy_or_beacon(point) && !supports_.contains(&point)) {
-                const auto mark = positions.find(position_key(point));
-                if (mark != positions.end() && !attached_.contains(mark->second)) {
-                    link(point, *mark->second);
-                }
-            }
+            if (point.acronym == "TOPMAR" && !attached_.contains(&point)) addUnique(marks, point);
+            if (buoy_or_beacon(point) && !supports_.contains(&point)) addUnique(availableSupports, point);
+        }
+        for (const auto& [anchor, mark] : marks) {
+            const auto support = availableSupports.find(anchor);
+            if (mark && support != availableSupports.end() && support->second) link(*support->second, *mark);
         }
     }
 
@@ -2443,6 +2659,11 @@ std::unordered_map<std::string, std::string> compile_catalogue_rules(
         bytecode.emplace(name, compile_rule(state.get(), source, name));
     }
     return bytecode;
+}
+
+VisibilityMetadata classifyPointVisibility(const EncPoint& point, float compilationScale, unsigned usageBand,
+                                           bool inland) {
+    return pointVisibility(point, compilationScale, usageBand, inland);
 }
 
 const char* s57FeatureType(const EncPoint& feature, int primitive) {
@@ -2668,6 +2889,7 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
     const auto lease = RulesPool::acquire(prepared_for(atlas), settings);
     auto& rules = *lease;
     SymbolOutput output{atlas, {}, {}, {}};
+    const bool visibility_layout = runtimeLayers && !chart1;
     std::optional<TopmarkAssociations> topmarks;
     if (topmarkResolution == TopmarkResolution::resolveInScene) topmarks.emplace(scene.points);
     const auto light_sectors = sector_groups(scene.points);
@@ -2681,20 +2903,64 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
         command.offset_y_mm = 3.51F;
         command.horizontal_justification = 3;
         command.vertical_justification = 2;
+        const auto primary = output.visibility;
+        if (visibility_layout) output.visibility = annotationVisibility(primary, false, true);
         const bool drawn = label(output, point, command, max_scale);
+        output.visibility = primary;
         output.label_footprint(text_layer, first, feature_name_order(point.acronym), -24.0F, true);
         return drawn;
     };
     std::unordered_map<std::uint64_t, LightLocation> light_locations;
+    std::unordered_map<std::string_view, const EncPoint*> structures;
     for (const auto& point : scene.points) {
         if (point.acronym == "LIGHTS") {
             light_locations[position_key(point)].add(point);
+        }
+        if (visibility_layout && !point.motif && (buoy_or_beacon(point) || point.acronym == "LNDMRK" ||
+            point.acronym == "BUISGL" || point.acronym == "LITVES" || point.acronym == "LIGHTS")) {
+            const auto source = get(point, "LNAM");
+            if (!source.empty()) structures.try_emplace(source, &point);
+        }
+    }
+    const auto support = [&](const EncPoint& point) -> const EncPoint* {
+        const auto found = structures.find(get(point, "PORTRAYAL_ASSOCIATED_SUPPORT"));
+        return found != structures.end() && position_key(point) == position_key(*found->second) ? found->second : nullptr;
+    };
+    std::unordered_map<const EncPoint*, SemanticLimit> lightPromotions;
+    if (!structures.empty() && !scene.inland) {
+        for (const auto& point : scene.points) {
+            if (point.acronym != "LIGHTS") continue;
+            const auto* structure = support(point);
+            if (!structure || (structure->acronym != "LNDMRK" && structure->acronym != "BUISGL" &&
+                structure->acronym != "LITVES")) continue;
+            auto limit = classify(point, scene.usage_band, scene.inland);
+            if (limit.type != VisibilityClass::landfall && limit.type != VisibilityClass::offshoreAid) continue;
+            if (hasCategory(point, "CATLIT", {10})) continue; // Subsidiary light.
+            if (nominalRange(point) >= 20 &&
+                number<int>(get(point, "LITCHR")).value_or(0) != 12) limit = {VisibilityClass::landfall, 500, 32};
+            const auto [other, inserted] = lightPromotions.try_emplace(structure, limit);
+            if (!inserted && other->second.metresPerPixel < limit.metresPerPixel) other->second = limit;
         }
     }
 
     for (const auto& sounding : scene.soundings) {
         output.source_record = sounding.source_record;
         output.sourceOrder = sounding.sourceOrder;
+        const auto legacyScale = std::isfinite(sounding.max_scale) && sounding.max_scale >= 1 &&
+            sounding.max_scale < static_cast<float>(catalogueScaleInfinity)
+            ? static_cast<std::uint32_t>(sounding.max_scale) : 0U;
+        const auto scale = sounding.sourceScale > 0 ? sounding.sourceScale : legacyScale;
+        const SemanticLimit soundingLimit{VisibilityClass::sounding, scene.inland ? 20.F : 100.F, 8};
+        if (visibility_layout) {
+            output.visibility = {
+                .feature = stableIdentity({}, "SOUNDG", sounding.x, sounding.y, sounding.source_record),
+                .sourceScale = scale, .fallbackMpp = soundingLimit.metresPerPixel,
+                .compilationMpp = compilationLimit(scene.compilation_scale, soundingLimit, scene.inland),
+                .category = VisibilityClass::sounding,
+                .source = scale == 0 ? ScaleSource::none : (sounding.native_s101 ? ScaleSource::s101 : ScaleSource::s57),
+                .isolatedSounding = sounding.shoalerThanDepthArea,
+            };
+        }
         for (const auto unit : soundingUnits) {
             if (unit != SoundingUnit::metres && !runtimeLayers) break;
             auto& layer = output.layers[sounding_layer];
@@ -2729,12 +2995,32 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
         trackTriangles();
         output.source_record = point.source_record;
         output.sourceOrder = point.sourceOrder;
+        output.visibility = {};
         rules.set_safety_contour(point.safety_contour >= 0 ? point.safety_contour : settings.safety_contour);
         if (point.motif) {
             output.emit_motif(point);
             continue;
         }
-        const auto max_scale = std::max(0.0F, number<float>(get(point, "SCAMIN")).value_or(0));
+        if (visibility_layout) {
+            output.visibility = pointVisibility(point, scene.compilation_scale, scene.usage_band, scene.inland);
+            if (const auto* structure = support(point)) output.visibility.parent = pointIdentity(*structure);
+            const auto promotion = lightPromotions.find(&point);
+            const auto equipment = support(point);
+            const auto linkedPromotion = equipment ? lightPromotions.find(equipment) : lightPromotions.end();
+            const bool wideLight = point.acronym == "LIGHTS" && !hasCategory(point, "CATLIT", {10}) &&
+                nominalRange(point) >= 20 &&
+                number<int>(get(point, "LITCHR")).value_or(0) != 12 &&
+                output.visibility.category == VisibilityClass::offshoreAid;
+            const auto rank = promotion != lightPromotions.end() ? promotion :
+                (wideLight ? linkedPromotion : lightPromotions.end());
+            if (rank != lightPromotions.end() && rank->second.metresPerPixel > output.visibility.fallbackMpp) {
+                output.visibility.category = rank->second.type;
+                output.visibility.fallbackMpp = rank->second.metresPerPixel;
+                output.visibility.compilationMpp = compilationLimit(scene.compilation_scale, rank->second, scene.inland);
+            }
+        }
+        const auto max_scale = visibility_layout ? drawingScale(output.visibility) :
+            std::max(0.0F, number<float>(get(point, "SCAMIN")).value_or(0));
         const auto named_point = names.find(&point);
         if (point.acronym == "NEWOBJ") {
             if (named_point != names.end() && !named_point->second.visible) continue;
@@ -2776,13 +3062,18 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
             ++output.stats.unsupported_points;
             continue;
         }
-        if (topmarks ? topmarks->attached(point) : point.attachedTopmark) {
+        if ((topmarks ? topmarks->attached(point) : point.attachedTopmark) ||
+            (visibility_layout && point.acronym == "TOPMAR")) {
             continue;
         }
         const auto* attachedTopmark = topmarks ? topmarks->mark(point) : nullptr;
         auto topmark = point.resolvedTopmark;
         if (attachedTopmark) topmark.emplace(number<int>(get(*attachedTopmark, "TOPSHP")).value_or(0));
         const auto topmarkRecord = attachedTopmark ? attachedTopmark->source_record : point.resolvedTopmarkRecord;
+        const auto topmarkScale = attachedTopmark ? visibilityDenominator(get(*attachedTopmark, "SCAMIN")) :
+                                                    point.resolvedTopmarkScale;
+        const auto topmarkIdentity = attachedTopmark ? pointIdentity(*attachedTopmark) :
+            stableIdentity({}, "TOPMAR", point.x, point.y, topmarkRecord);
         const bool light = point.acronym == "LIGHTS";
         std::span<const EncPoint* const> additional_sectors;
         if (light) {
@@ -2803,10 +3094,11 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
         }
         auto* location = light ? &light_locations.at(position_key(point)) : nullptr;
         const auto* colocated_light = location ? location->neighbor(point) : nullptr;
-        PointGeometry geometry(point, atlas, scene, light);
+        PointGeometry geometry(point, atlas, scene, light, visibility_layout);
         std::optional<ChartBounds> directional_flare;
         Placement placement{.max_scale = max_scale, .world_units_per_pixel = point.world_units_per_pixel};
         bool symbol_drawn = false;
+        bool primary_drawn = false;
         bool label_drawn = false;
         bool name_drawn = false;
         std::string signal_caption;
@@ -2815,30 +3107,50 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
             if (point.acronym == "RTPBCN") signal_caption = paper_racon_caption(point);
         }
         const auto mark_group = ++output.next_group;
-        const auto mark_kind = safety_mark(point.acronym) ? LayoutKind::aid : LayoutKind::symbol;
+        const auto topmark_group = visibility_layout && topmark ? ++output.next_group : mark_group;
+        const auto primary = output.visibility;
+        const auto mark_kind = markKind(primary.category);
         const bool depthVariants = runtimeLayers;
         auto unit = depthVariants ? SoundingUnit::metres : SoundingUnit::any;
         const auto alternateUnit = [&] { return unit != SoundingUnit::any && unit != SoundingUnit::metres; };
         const auto emit = [&](std::string_view list) {
-            instructions(list, placement, max_scale, [&](auto symbol, const auto& options) {
+            instructions(list, placement, max_scale, [&](auto symbol, auto options) {
                 const bool depth = isDepthPortrayalSymbol(symbol);
                 if (alternateUnit() && !depth) return;
-                if (topmark && symbol.starts_with("TOPMAR")) {
+                const bool attached = topmark && symbol.starts_with("TOPMAR");
+                if (attached) {
                     output.source_record = topmarkRecord;
                 }
+                if (visibility_layout) {
+                    output.visibility = instructionVisibility(primary, options);
+                    if (attached) {
+                        output.visibility.feature = topmarkIdentity;
+                        output.visibility.parent = primary.feature;
+                        output.visibility.sourceScale = topmarkScale;
+                        output.visibility.source = topmarkScale == 0 ? ScaleSource::none :
+                            (point.native_s101 ? ScaleSource::s101 : ScaleSource::s57);
+                    }
+                    options.max_scale = drawingScale(output.visibility);
+                }
                 const bool drawn = output.emit(symbol, point.x, point.y, options);
+                output.visibility = primary;
                 output.source_record = point.source_record;
                 if (drawn && depth) output.layers[options.priority].back().soundingUnit = unit;
-                if (drawn && point.world_units_per_pixel <= 0) {
-                    output.mark(static_cast<std::size_t>(options.priority), mark_group, mark_kind);
+                if (drawn && (visibility_layout || point.world_units_per_pixel <= 0)) {
+                    output.mark(static_cast<std::size_t>(options.priority), attached ? topmark_group : mark_group, mark_kind);
                 }
+                primary_drawn |= drawn && symbol != "INFORM01";
                 symbol_drawn |= drawn;
                 if (chart1 && drawn && geometry.geographic_ray_end() &&
                     (symbol.starts_with("LIGHTS") || symbol == "LITDEF11")) {
                     directional_flare = rotated_symbol_bounds(output.layers[options.priority].back());
                 }
             }, [&](auto operation, auto argument) {
-                if (!alternateUnit()) symbol_drawn |= geometry.instruction(operation, argument, placement.max_scale);
+                if (!alternateUnit()) {
+                    const auto visibility = instructionVisibility(primary, placement);
+                    symbol_drawn |= geometry.instruction(operation, argument,
+                        visibility_layout ? drawingScale(visibility) : placement.max_scale, visibility);
+                }
             });
         };
         const auto text = [&](std::string_view content, int priority, bool light_description, bool depth) {
@@ -2878,7 +3190,14 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
             const bool inland_chainage = scene.inland && point.acronym == "DISMAR";
             const auto order = feature_name ? feature_name_order(point.acronym) :
                                light || inland_chainage ? LabelOrder::navigation : LabelOrder::other;
-            const bool drawn = label(output, point, command, feature_name ? max_scale : placement.max_scale);
+            if (visibility_layout) {
+                output.visibility = annotationVisibility(instructionVisibility(primary, placement), light_description,
+                                                          feature_name);
+            }
+            const auto labelScale = visibility_layout ? drawingScale(output.visibility) :
+                (feature_name ? max_scale : placement.max_scale);
+            const bool drawn = label(output, point, command, labelScale);
+            output.visibility = primary;
             if (depth) {
                 for (auto i = first; i < output.layers[text_layer].size(); ++i) {
                     output.layers[text_layer][i].soundingUnit = unit;
@@ -2913,11 +3232,12 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
                 }
                 unit = SoundingUnit::metres;
             }
-            if (!symbol_drawn && light) {
-                // Sector and major-light arcs are geometric instructions; retain the
-                // catalogue's local light flare on this point-only rendering pass.
+            if (light && (!symbol_drawn || (visibility_layout && !primary_drawn))) {
+                // Geometric sectors and rings follow a bounded primary flare
+                // through collision layout. The flare retains the true anchor.
                 EncPoint flare = point;
                 std::erase_if(flare.attributes, [](const auto& item) { return item.first == "VALNMR"; });
+                placement = {.max_scale = max_scale, .world_units_per_pixel = point.world_units_per_pixel};
                 rules.point(flare, "LightAllAround", std::nullopt, 1, location->descriptions,
                             emit, [&](std::string_view label, int priority, bool description, bool depth) {
                                 if (!label_drawn) {
@@ -3002,7 +3322,7 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
             std::fill(start + label.first, start + label.last, id);
         }
     } else if (runtimeLayers && !chart1) {
-        output.prepare_view_labels(scene.compilation_scale, scene.inland);
+        output.prepare_view_labels();
     } else {
         layout_labels(output, scene.compilation_scale, chart1);
     }

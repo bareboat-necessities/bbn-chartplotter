@@ -79,6 +79,12 @@ bool overlapsViewport(const ChartArea& first, const ChartArea& second) {
     return overlapsWrapped(bounds(first), bounds(second), 360);
 }
 
+void stabilizeViewportBand(ChartViewport& viewport, const ChartViewport& previous) {
+    if (viewport.view && overlapsViewport(viewport.area, previous.area)) {
+        viewport.maxUsageBand = chartBandForViewScale(displayedScale(*viewport.view), previous.maxUsageBand);
+    }
+}
+
 } // namespace
 
 std::size_t decodedChartBudget(unsigned cacheMiB) {
@@ -118,6 +124,7 @@ BackgroundLoader::BackgroundLoader(WorkerPool& preparation, ChartSources sources
 void BackgroundLoader::requestViewport(NoaaViewport viewport) {
     if (!followViewport_) return;
     const std::lock_guard lock(mutex_);
+    if (viewport_) stabilizeViewportBand(viewport, viewport_->viewport);
     if (viewport_ && viewport_->viewport == viewport) return;
     // A distant jump cannot use the previous visible batch. For a nearby
     // pan or zoom, the watcher checks which cells and mesh pages still serve it.
@@ -135,6 +142,7 @@ void BackgroundLoader::requestSafety(SafetyConfiguration configuration, NoaaView
     const std::lock_guard lock(mutex_);
     if (configuration.revision <= safety_.revision) return;
     safety_ = std::move(configuration);
+    if (viewport_) stabilizeViewportBand(viewport, viewport_->viewport);
     if (!viewport_ || viewport_->viewport != viewport) viewport_ = {std::move(viewport), Clock::now()};
     viewportStop_.request_stop();
     viewportPending_ = true;

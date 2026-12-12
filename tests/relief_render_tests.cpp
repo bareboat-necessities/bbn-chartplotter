@@ -951,6 +951,149 @@ void testMultipartHighlightAtDateline(chart::Renderer& renderer) {
     renderer.applyOverlayBatch({{}, {510}});
 }
 
+void testScaleDependentPortrayal(chart::Renderer& renderer,
+                                 const std::shared_ptr<const chart::DatasetGeneration>& generation) {
+    using namespace chart;
+    constexpr auto channel = color(211, 46, 35);
+    constexpr auto local = color(63, 179, 19);
+    constexpr auto flare = color(247, 112, 26);
+    constexpr auto sector = color(136, 57, 222);
+    constexpr auto caption = color(192, 116, 235);
+    constexpr auto activeSector = color(230, 22, 148);
+    constexpr auto firstSafety = color(23, 41, 199);
+    constexpr auto secondSafety = color(60, 147, 189);
+    constexpr auto scamin = color(125, 101, 22);
+    constexpr auto scaleMinimum = color(27, 92, 196);
+    constexpr auto optional = color(233, 193, 46);
+    constexpr auto shoal = color(11, 224, 189);
+    constexpr auto deep = color(14, 163, 241);
+    constexpr Point channelAnchor{-710, 0};
+    constexpr Point localAnchor{-660, 0};
+    constexpr Point captionAnchor{-560, 180};
+    constexpr Point sourceAnchor{400, 210};
+    constexpr Point minimumAnchor{750, 410};
+    constexpr Point optionalAnchor{760, 90};
+    constexpr Point shoalAnchor{450, -200};
+    constexpr Point deepAnchor{450, -290};
+    constexpr View close{{}, 4};
+    constexpr View wide{{}, 8};
+    const auto fixture = std::make_shared<Chart>();
+    fixture->name = "SCALE-FIXTURE";
+    fixture->bounds = {-1250, -720, 1250, 720};
+    fixture->generation = generation;
+    Tile symbols;
+    symbols.order = 12;
+    symbols.layer = ChartLayer::symbols;
+    Tile attachments;
+    attachments.order = 13;
+    attachments.layer = ChartLayer::symbols;
+    Tile soundings;
+    soundings.order = 18;
+    soundings.layer = ChartLayer::soundings;
+    const auto add = [](Tile& tile, Point anchor, std::uint32_t ink, std::uint32_t record, LayoutKind kind,
+                        VisibilityMetadata visibility, std::optional<ReliefKind> relief = {}, float depth = 0) {
+        const auto first = static_cast<std::uint32_t>(tile.vertices.size());
+        addMarker(tile, anchor, ink, relief);
+        tile.markFeature(record, first, depth);
+        const auto group = kind == LayoutKind::sounding ? static_cast<std::uint32_t>(visibility.feature) : record;
+        tile.markLayout({group, first, 6, depth, kind, false, visibility});
+    };
+    add(symbols, channelAnchor, channel, 11, LayoutKind::aid,
+        {.feature = 11, .fallbackMpp = 40, .category = VisibilityClass::channelAid}, ReliefKind::buoy);
+    add(symbols, localAnchor, local, 12, LayoutKind::aid,
+        {.feature = 12, .fallbackMpp = 20, .category = VisibilityClass::localMark}, ReliefKind::buoy);
+    add(attachments, {-660, 92}, flare, 13, LayoutKind::symbol,
+        {.feature = 13, .parent = 12, .fallbackMpp = 20, .category = VisibilityClass::localMark});
+    add(attachments, {-550, -280}, sector, 14, LayoutKind::geometry,
+        {.feature = 12, .parent = 12, .category = VisibilityClass::localMark, .dependentGeometry = true});
+    add(attachments, captionAnchor, caption, 15, LayoutKind::navigationText,
+        {.feature = 12, .parent = 12, .fallbackMpp = 10, .category = VisibilityClass::lightText});
+    add(attachments, {-980, -200}, activeSector, 16, LayoutKind::geometry,
+        {.feature = 11, .parent = 11, .category = VisibilityClass::channelAid, .dependentGeometry = true});
+    add(symbols, {0, 420}, firstSafety, 17, LayoutKind::symbol,
+        {.feature = 17, .category = VisibilityClass::hazard, .mandatory = true});
+    add(symbols, {50, 420}, secondSafety, 18, LayoutKind::symbol,
+        {.feature = 18, .category = VisibilityClass::hazard, .mandatory = true});
+    add(symbols, sourceAnchor, scamin, 19, LayoutKind::aid,
+        {.feature = 19, .sourceScale = 20'000, .category = VisibilityClass::offshoreAid, .source = ScaleSource::s57},
+        ReliefKind::buoy);
+    add(symbols, minimumAnchor, scaleMinimum, 20, LayoutKind::aid,
+        {.feature = 20, .sourceScale = 20'000, .category = VisibilityClass::offshoreAid, .source = ScaleSource::s101},
+        ReliefKind::buoy);
+    add(symbols, optionalAnchor, optional, 21, LayoutKind::aid,
+        {.feature = 21, .fallbackMpp = 6, .category = VisibilityClass::localMark}, ReliefKind::buoy);
+    add(soundings, shoalAnchor, shoal, 22, LayoutKind::sounding,
+        {.feature = 22, .category = VisibilityClass::sounding}, {}, 2.85F);
+    add(soundings, deepAnchor, deep, 22, LayoutKind::sounding,
+        {.feature = 23, .category = VisibilityClass::sounding}, {}, 18.4F);
+    fixture->tiles.push_back(std::move(symbols));
+    fixture->tiles.push_back(std::move(attachments));
+    fixture->tiles.push_back(std::move(soundings));
+    renderer.addChart(fixture);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{fixture.get()});
+    renderer.setChartDisplay({});
+    const auto flat = snapshot(renderer, close);
+    expect(hasColor(flat, channel) && hasColor(flat, activeSector) && !hasColor(flat, local) &&
+               !hasColor(flat, flare) && !hasColor(flat, sector) && !hasColor(flat, caption),
+           "A lower priority local aid must lose as a group and a visible aid must retain its own sector");
+    expect(hasColor(flat, firstSafety) && hasColor(flat, secondSafety),
+           "Overlapping mandatory hazard portrayals must both be drawn");
+    expect(hasColor(flat, scamin) && hasColor(flat, scaleMinimum) && hasColor(flat, optional),
+           "Scale-eligible features must appear at close range");
+    expect(hasColor(flat, shoal) && !hasColor(flat, deep) && renderer.visibilityReport().soundingDensityRejected == 1,
+           "Sounding density should preserve the original least depth before screen collisions");
+
+    const auto picked = [&](View view, Point anchor) {
+        return renderer.pick(logicalPixelAtProjected(view, viewBasis(view), {width, height}, anchor), 0).chartFeatures;
+    };
+    const auto primary = picked(close, channelAnchor);
+    const auto shallowHit = picked(close, shoalAnchor);
+    expect(primary.size() == 1 && primary.front().ordinal == 10 && picked(close, localAnchor).empty() &&
+               picked(close, captionAnchor).empty() && picked(close, deepAnchor).empty() &&
+               shallowHit.size() == 1 && shallowHit.front().sounding &&
+               shallowHit.front().sounding->encodedDepth == 2.85F,
+           "Graphical picking must report only admitted features and the exact sounding value");
+
+    auto panned = close;
+    panned.center.x += 35;
+    panned.rotation = 24;
+    expect(!hasColor(snapshot(renderer, panned), local), "Panning and rotation must retain collision ordering");
+    panned.tilt = 72;
+    const auto relief = snapshot(renderer, panned);
+    expect(hasColor(relief, channel) && !hasColor(relief, local) && !hasColor(relief, shoal) &&
+               hasColor(relief, firstSafety) && hasColor(relief, secondSafety),
+           "Relief must share group priorities while retaining its sounding restriction and safety marks");
+
+    auto transition = close;
+    transition.metersPerPixel = 6.5;
+    expect(hasColor(snapshot(renderer, transition), optional), "Optional visibility should survive a small zoom out");
+    const auto standard = snapshot(renderer, wide);
+    expect(!hasColor(standard, optional) && !hasColor(standard, scamin) && !hasColor(standard, scaleMinimum),
+           "Wide views must apply both explicit scale limits and an optional semantic limit");
+    expect(!hasColor(snapshot(renderer, transition), optional), "Approaching a limit from outside should avoid flicker");
+
+    snapshot(renderer, wide);
+    const auto uploads = renderer.geometryActivity().chartUploads;
+    renderer.setChartDisplay({.visibility = {.mode = DeclutterMode::full}});
+    const auto full = snapshot(renderer, wide);
+    expect(hasColor(full, optional) && !hasColor(full, scamin) && !hasColor(full, scaleMinimum) &&
+               renderer.geometryActivity().chartUploads == uploads && picked(wide, sourceAnchor).empty(),
+           "Full mode should reveal optional details from resident meshes and still honor producer restrictions");
+
+    renderer.inspectVisibility({sourceAnchor.x / wide.metersPerPixel, sourceAnchor.y / wide.metersPerPixel});
+    snapshot(renderer, wide);
+    expect(std::ranges::find(renderer.visibilityFindings(), VisibilityCause::sourceScamin, &VisibilityFinding::cause) !=
+               renderer.visibilityFindings().end(), "Visibility diagnostics should identify a rejected producer SCAMIN");
+
+    renderer.setChartDisplay({.visibility = {.mode = DeclutterMode::overview}});
+    const auto overview = snapshot(renderer, wide);
+    expect(!hasColor(overview, optional) && hasColor(overview, firstSafety) && hasColor(overview, secondSafety) &&
+               renderer.geometryActivity().chartUploads == uploads,
+           "Overview changes optional presentation without hiding mandatory features or uploading resident geometry");
+    renderer.setChartDisplay({});
+    renderer.removeChart(*fixture);
+}
+
 void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
     using namespace chart;
     auto temporary = (std::filesystem::temp_directory_path() / "chart-pick-XXXXXX").string();
@@ -1092,6 +1235,7 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
     renderer.removeChart(*nextPage);
     expect(first.chartFeatures.front().generation->version().source == "synthetic",
            "A pick should pin its generation after chart removal");
+    testScaleDependentPortrayal(renderer, generation);
 }
 
 void testChartRasterPages(chart::Renderer& renderer) {

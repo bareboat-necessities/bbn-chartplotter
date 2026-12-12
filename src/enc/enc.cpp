@@ -10,9 +10,11 @@
 #include "enc/enc_text.hpp"
 #include "enc/feature_model_gdal.hpp"
 #include "enc/tile_spool.hpp"
+#include "portrayal/portrayal.hpp"
 #include "util/gdal_registration.hpp"
 
 #include <cairo.h>
+#include <cpl_string.h>
 #include <gdal_priv.h>
 #include <geos_c.h>
 #include <ogrsf_frmts.h>
@@ -284,6 +286,16 @@ std::uint32_t usageBand(const std::string& name, double intu) {
 
 constexpr std::array<double, 7> defaultScales{20'000, 3'000'000, 700'000, 180'000, 45'000, 15'000, 5'000};
 
+constexpr std::array<std::string_view, 16> aidSupports{"BOYLAT", "BOYCAR", "BOYISD", "BOYSAW", "BOYSPP", "BOYINB",
+    "BCNLAT", "BCNCAR", "BCNISD", "BCNSAW", "BCNSPP", "LITFLT", "LITVES", "LNDMRK", "OFSPLF", "MORFAC"};
+
+std::uint64_t longNameIdentity(std::string_view name) {
+    if (name.size() != 16) return 0;
+    std::uint64_t result{};
+    const auto [end, error] = std::from_chars(name.data(), name.data() + name.size(), result, 16);
+    return error == std::errc{} && end == name.data() + name.size() ? result : 0;
+}
+
 struct LabelCandidate {
     Point point;
     EncLabel label;
@@ -291,6 +303,10 @@ struct LabelCandidate {
     std::optional<Point> offset;
     bool geographic{};
     std::uint32_t sourceRecord{};
+    std::uint64_t feature{};
+    std::uint64_t parent{};
+    std::uint32_t sourceScale{};
+    bool majorGeographic{};
 };
 
 struct DepthObstacle {
@@ -307,6 +323,8 @@ struct Sounding {
     bool swept;
     float visibleCutoff{};
     std::uint32_t sourceRecord{};
+    std::uint32_t sourceScale{};
+    bool exceptionalShoal{};
 };
 
 // File-backed scratch tables keep ordered label and sounding passes exact.
@@ -319,13 +337,18 @@ public:
     explicit BasicPortrayalSpool(const std::filesystem::path& directory, std::stop_token stop)
         : db_(directory / "basic-portrayal.sqlite", stop, schema()),
           label_(db_.get(), R"sql(
-              INSERT INTO labels(x,y,text,priority,beside,kind,cutoff,geographic,sourceRecord) VALUES(?,?,?,?,?,?,?,?,?)
+              INSERT INTO labels(x,y,text,priority,beside,kind,cutoff,geographic,sourceRecord,feature,parent,sourceScale,majorGeographic)
+              VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
               ON CONFLICT(x,y,text) WHERE kind<>0 DO UPDATE SET cutoff=max(cutoff,excluded.cutoff)
           )sql"),
-          sounding_(db_.get(), "INSERT INTO soundings(x,y,depth,limitMpp,uncertain,swept,sourceRecord) VALUES(?,?,?,?,?,?,?)"),
+          sounding_(db_.get(), "INSERT INTO soundings(x,y,depth,limitMpp,uncertain,swept,sourceRecord,sourceScale,exceptionalShoal)"
+                               " VALUES(?,?,?,?,?,?,?,?,?)"),
           obstacle_(db_.get(), "INSERT INTO obstacles(x,y,w,s,e,n,cutoff) VALUES(?,?,?,?,?,?,?)"),
           obstacleIndex_(db_.get(), "INSERT INTO obstacleIndex VALUES(?1,?2,?2,?3,?3)"),
           buoy_(db_.get(), "INSERT OR IGNORE INTO buoys VALUES(?,?)"),
+          support_(db_.get(), "INSERT INTO supports VALUES(?,?) ON CONFLICT(child) DO UPDATE SET "
+                              "parent=CASE WHEN parent=excluded.parent THEN parent ELSE 0 END"),
+          parent_(db_.get(), "SELECT parent FROM supports WHERE child=?"),
           labelOffset_(db_.get(), "INSERT INTO placedLabels VALUES(?,?,?)"),
           placedLabel_(db_.get(), "SELECT x,y FROM placedLabels WHERE id=?"),
           soundingCutoff_(db_.get(), "INSERT INTO admittedSoundings VALUES(?,?)"),
@@ -349,12 +372,14 @@ public:
 
     void addLabel(const LabelCandidate& label) {
         label_.run(label.point.x, label.point.y, label.label.text, label.label.priority,
-                   label.label.besideMark, static_cast<int>(label.label.kind), label.cutoff, label.geographic, label.sourceRecord);
+                   label.label.besideMark, static_cast<int>(label.label.kind), label.cutoff, label.geographic,
+                   label.sourceRecord, label.feature, label.parent, label.sourceScale, label.majorGeographic);
     }
 
     void addSounding(const Sounding& sounding) {
         sounding_.run(sounding.point.x, sounding.point.y, sounding.depth, sounding.scaleLimit,
-                      sounding.uncertain, sounding.swept, sounding.sourceRecord);
+                      sounding.uncertain, sounding.swept, sounding.sourceRecord, sounding.sourceScale,
+                      sounding.exceptionalShoal);
     }
 
     void addObstacle(const DepthObstacle& obstacle) {
@@ -372,6 +397,21 @@ public:
         return sqlite3_changes(db_.get()) != 0;
     }
 
+    void linkAid(std::uint64_t child, std::uint64_t parent) {
+        if (!child || !parent || child == parent) return;
+        support_.run(child, parent);
+        hasSupports_ = true;
+    }
+
+    std::uint64_t aidSupport(std::uint64_t child) {
+        if (!hasSupports_) return 0;
+        parent_.bind(child);
+        if (!parent_.next()) return 0;
+        const auto parent = static_cast<std::uint64_t>(parent_.integer(0));
+        parent_.next();
+        return parent;
+    }
+
     [[nodiscard]] bool hasLabels() const {
         Statement query(db_.get(), "SELECT 1 FROM labels LIMIT 1");
         return query.next();
@@ -379,13 +419,16 @@ public:
 
     template<class Visit>
     void labels(Visit visit) {
-        Statement query(db_.get(), "SELECT id,x,y,text,priority,beside,kind,cutoff,geographic,sourceRecord "
+        Statement query(db_.get(), "SELECT id,x,y,text,priority,beside,kind,cutoff,geographic,sourceRecord,"
+                                   "feature,parent,sourceScale,majorGeographic "
                                    "FROM labels ORDER BY priority,id");
         while (query.next()) {
             LabelCandidate candidate{{query.real(1), query.real(2)},
                 {query.text(3), static_cast<int>(query.integer(4)), 0, query.integer(5) != 0,
                  static_cast<EncLabelKind>(query.integer(6))}, query.real(7), {}, query.integer(8) != 0,
-                static_cast<std::uint32_t>(query.integer(9))};
+                static_cast<std::uint32_t>(query.integer(9)), static_cast<std::uint64_t>(query.integer(10)),
+                static_cast<std::uint64_t>(query.integer(11)), static_cast<std::uint32_t>(query.integer(12)),
+                query.integer(13) != 0};
             const auto id = query.integer(0);
             placedLabel_.bind(id);
             if (placedLabel_.next()) {
@@ -406,7 +449,7 @@ public:
 
     template<class Visit>
     void soundings(Visit visit) {
-        Statement query(db_.get(), "SELECT id,x,y,depth,limitMpp,uncertain,swept,sourceRecord "
+        Statement query(db_.get(), "SELECT id,x,y,depth,limitMpp,uncertain,swept,sourceRecord,sourceScale,exceptionalShoal "
                                    "FROM soundings ORDER BY depth IS NULL, depth, x, y, id");
         while (query.next()) {
             const auto id = query.integer(0);
@@ -419,7 +462,8 @@ public:
             visit(id, Sounding{{query.real(1), query.real(2)},
                 query.isNull(3) ? std::nullopt : std::optional{query.real(3)},
                 query.real(4), query.integer(5) != 0, query.integer(6) != 0, cutoff,
-                static_cast<std::uint32_t>(query.integer(7))});
+                static_cast<std::uint32_t>(query.integer(7)), static_cast<std::uint32_t>(query.integer(8)),
+                query.integer(9) != 0});
         }
     }
 
@@ -481,19 +525,22 @@ private:
             BEGIN;
             CREATE TABLE labels(
                 id INTEGER PRIMARY KEY, x REAL, y REAL, text TEXT, priority INTEGER, beside INTEGER, kind INTEGER,
-                cutoff REAL, geographic INTEGER, sourceRecord INTEGER
+                cutoff REAL, geographic INTEGER, sourceRecord INTEGER, feature INTEGER, parent INTEGER,
+                sourceScale INTEGER, majorGeographic INTEGER
             );
             CREATE UNIQUE INDEX signalLabels ON labels(x,y,text) WHERE kind<>0;
             CREATE INDEX labelOrder ON labels(priority,id);
             CREATE TABLE placedLabels(id INTEGER PRIMARY KEY, x REAL, y REAL);
             CREATE TABLE soundings(
-                id INTEGER PRIMARY KEY, x REAL, y REAL, depth REAL, limitMpp REAL, uncertain INTEGER, swept INTEGER, sourceRecord INTEGER
+                id INTEGER PRIMARY KEY, x REAL, y REAL, depth REAL, limitMpp REAL, uncertain INTEGER, swept INTEGER,
+                sourceRecord INTEGER, sourceScale INTEGER, exceptionalShoal INTEGER
             );
             CREATE INDEX soundingOrder ON soundings(depth IS NULL, depth, x, y, id);
             CREATE TABLE admittedSoundings(id INTEGER PRIMARY KEY, cutoff REAL);
             CREATE TABLE obstacles(id INTEGER PRIMARY KEY, x REAL, y REAL, w REAL, s REAL, e REAL, n REAL, cutoff REAL);
             CREATE VIRTUAL TABLE obstacleIndex USING rtree(id,w,e,s,n);
             CREATE TABLE buoys(x REAL, y REAL, PRIMARY KEY(x,y)) WITHOUT ROWID;
+            CREATE TABLE supports(child INTEGER PRIMARY KEY, parent INTEGER) WITHOUT ROWID;
             CREATE TABLE occupiedPoints(columnX INTEGER, columnY INTEGER, x REAL, y REAL,
                                         PRIMARY KEY(columnX,columnY)) WITHOUT ROWID;
             CREATE TABLE occupiedBoxes(id INTEGER PRIMARY KEY, w REAL, s REAL, e REAL, n REAL);
@@ -503,7 +550,8 @@ private:
 
     portrayal_sqlite::Database db_;
     Point maxObstacle_{};
-    Statement label_, sounding_, obstacle_, obstacleIndex_, buoy_, labelOffset_, placedLabel_, soundingCutoff_;
+    bool hasSupports_{};
+    Statement label_, sounding_, obstacle_, obstacleIndex_, buoy_, support_, parent_, labelOffset_, placedLabel_, soundingCutoff_;
     Statement admittedSounding_;
     Statement putPoint_, getPoint_;
     Statement putBox_, boxIndex_, testBox_, nearbyObstacles_;
@@ -512,9 +560,9 @@ private:
 class MeshBuilder {
 public:
     MeshBuilder(Chart chart, Point reference, std::stop_token stop, const std::filesystem::path& workspace,
-                double safetyDepth, double safetyContour, const TileSink& sink = {})
+                double safetyDepth, double safetyContour, bool inland, const TileSink& sink = {})
         : chart_(std::move(chart)), stop_(stop), safetyDepth_(safetyDepth), safetyContour_(safetyContour),
-          longitude_(reference.x),
+          inland_(inland), longitude_(reference.x),
           projectedPixel_(metresPerDisplayPixel / std::cos(std::clamp(reference.y, -maximumLatitude, maximumLatitude) *
                                           (std::numbers::pi / 180.0))),
           nativePixel_(projectedPixel_ *
@@ -525,6 +573,8 @@ public:
             coverageSpool_.emplace(workspace, stop);
         }
     }
+
+    void linkAid(std::uint64_t child, std::uint64_t parent) { store_.linkAid(child, parent); }
 
     void read(std::string_view name, const OGRFeature& feature, std::uint32_t sourceRecord) {
         selectFeature(sourceRecord);
@@ -537,11 +587,14 @@ public:
             return;
         }
         const Style style = name == "SOUNDG" ? Style{} : styleFor(name, feature, safetyContour_);
+        featureIdentity_ = featureLongName(feature);
+        if (!featureIdentity_) featureIdentity_ = sourceRecord ? sourceRecord : ++anonymousFeature_;
+        if (style.mark != Mark::none) markVisibility_ = pointVisibility(name, feature);
         if (name == "SOUNDG" || style.fill || style.edge || style.mark != Mark::none) {
             readGeometry(*geometry, name, feature, style);
         }
         if (name != "SOUNDG") {
-            readLabel(name, *geometry, feature);
+            readLabel(name, *geometry, feature, style.mark != Mark::none);
         }
     }
 
@@ -593,7 +646,64 @@ public:
         return std::move(chart_);
     }
 
+    static std::uint64_t featureLongName(const OGRFeature& feature) {
+        const auto index = enc_codes::fieldIndex(feature, "LNAM");
+        return index < 0 ? 0 : longNameIdentity(feature.GetFieldAsString(index));
+    }
+
 private:
+    static std::uint32_t sourceScale(const OGRFeature& feature) {
+        const auto denominator = number(feature, "SCAMIN").value_or(0);
+        return denominator > 0 && denominator <= std::numeric_limits<std::uint32_t>::max()
+            ? static_cast<std::uint32_t>(denominator) : 0;
+    }
+
+    VisibilityMetadata pointVisibility(std::string_view name, const OGRFeature& feature) {
+        EncPoint point{0, 0, std::string(name), {}, {}, 0, safetyContour_};
+        constexpr std::array fields{"SCAMIN", "VALNMR", "CATLIT", "CATLAM", "CATCAM", "CATSPM", "CATWRK",
+                                    "CATOBS", "VALSOU", "WATLEV", "QUASOU", "EXPSOU", "STATUS", "LITCHR", "CATLMK"};
+        for (const auto* field : fields) {
+            const int index = enc_codes::fieldIndex(feature, field);
+            if (index < 0) continue;
+            const auto type = feature.GetFieldDefnRef(index)->GetType();
+            if (type == OFTIntegerList || type == OFTStringList) {
+                std::string values;
+                enc_codes::fieldCodes(feature, field, [&](int value) {
+                    if (!values.empty()) values += ',';
+                    values += std::to_string(value);
+                });
+                if (!values.empty()) point.attributes.emplace_back(field, std::move(values));
+            } else {
+                point.attributes.emplace_back(field, feature.GetFieldAsString(index));
+            }
+        }
+        if (hasCode(feature, "GRUP", 1)) {
+            point.attributes.emplace_back("PORTRAYAL_DISPLAY_BASE", "1");
+            point.attributes.emplace_back("PORTRAYAL_UNBOUNDED_BASE", "1");
+        }
+        auto visibility = classifyPointVisibility(point, static_cast<float>(chart_.compilationScale), chart_.usageBand, inland_);
+        visibility.feature = featureIdentity_;
+        if (name == "LIGHTS" || name == "TOPMAR" || name == "DAYMAR" || name == "FOGSIG" || name == "RTPBCN") {
+            visibility.parent = store_.aidSupport(featureIdentity_);
+            // A topmark with no uniquely charted support cannot be interpreted as an independent aid.
+            if (name == "TOPMAR" && !visibility.parent) visibility.parent = std::numeric_limits<std::uint64_t>::max();
+        }
+        return visibility;
+    }
+
+    std::uint32_t nextLayoutGroup() {
+        if (layoutGroup_ == std::numeric_limits<std::uint32_t>::max()) {
+            throw std::runtime_error("The S-57 cell has too many annotations for portrayal");
+        }
+        return ++layoutGroup_;
+    }
+
+    static void markAnnotation(Tile& tile, std::uint32_t group, std::uint32_t first, LayoutKind kind,
+                               VisibilityMetadata visibility, float rank = 0, bool movable = false) {
+        const auto count = static_cast<std::uint32_t>(tile.vertices.size()) - first;
+        if (count != 0) tile.markLayout({group, first, count, rank, kind, movable, visibility});
+    }
+
     std::optional<Point> labelAnchor(const OGRGeometry& geometry) {
         switch (wkbFlatten(geometry.getGeometryType())) {
         case wkbPoint: {
@@ -650,18 +760,20 @@ private:
         }
     }
 
-    void readLabel(std::string_view name, const OGRGeometry& geometry, const OGRFeature& feature) {
+    void readLabel(std::string_view name, const OGRGeometry& geometry, const OGRFeature& feature, bool hasBody) {
         auto label = encLabel(name, feature);
         if (!label) {
             return;
         }
         auto point = labelAnchor(geometry);
         if (point) {
-            const double scamin = number(feature, "SCAMIN").value_or(0);
+            const auto scamin = sourceScale(feature);
             const double naturalLimit = nativePixel_ * label->scaleFactor;
             const auto cutoff = scamin > 0 ? std::min(naturalLimit, scamin * projectedPixel_) : naturalLimit;
+            const auto parent = hasBody && wkbFlatten(geometry.getGeometryType()) == wkbPoint ? featureIdentity_ : 0;
+            const bool major = name == "SEAARE" || (chart_.usageBand <= 3 && (name == "LNDARE" || name == "LNDRGN"));
             store_.addLabel({*point, std::move(*label), cutoff, std::nullopt, reliefGeographicClass(name),
-                             sourceRecord_});
+                             sourceRecord_, featureIdentity_, parent, scamin, major});
         }
     }
 
@@ -740,6 +852,16 @@ private:
                          {right, top}, {right, top - 1}, text);
                 }
                 if (candidate.geographic) tile.markRelief(ReliefKind::geographicLabel, first);
+                const auto kind = candidate.geographic ? LayoutKind::name :
+                    candidate.label.kind == EncLabelKind::feature ? LayoutKind::text : LayoutKind::navigationText;
+                const auto category = candidate.majorGeographic ? VisibilityClass::majorGeographic :
+                    candidate.geographic ? VisibilityClass::geographic :
+                    kind == LayoutKind::navigationText ? VisibilityClass::lightText : VisibilityClass::annotation;
+                const VisibilityMetadata visibility{.feature = candidate.feature, .parent = candidate.parent,
+                    .sourceScale = candidate.sourceScale, .fallbackMpp = kind == LayoutKind::navigationText ? 5.0F : 0.0F,
+                    .category = category, .source = candidate.sourceScale ? ScaleSource::s57 : ScaleSource::none};
+                markAnnotation(tile, nextLayoutGroup(), first, kind, visibility,
+                               static_cast<float>(candidate.label.priority), true);
             });
         }
     }
@@ -816,7 +938,9 @@ private:
         if (created) {
             tile.origin = {(x + 0.5) * tileSize_, (y + 0.5) * tileSize_};
             tile.order = static_cast<std::uint32_t>(pass);
-            tile.maxMetersPerPixel = cutoff;
+            // Layout preparation measures projected spacing at the cell
+            // reference. Persist its cutoff in ground metres for the camera.
+            tile.maxMetersPerPixel = static_cast<float>(cutoff * (metresPerDisplayPixel / projectedPixel_));
             tile.layer = layer;
             tile.soundingUnit = unit;
         }
@@ -1273,11 +1397,16 @@ private:
         return width;
     }
 
-    double drawDepthLabel(Pass pass, float cutoff, Point point, double depth, double baseline) {
+    double drawDepthLabel(Pass pass, float cutoff, Point point, double depth, double baseline,
+                          VisibilityMetadata visibility) {
         double width = 0;
+        const auto group = nextLayoutGroup();
         for (const auto unit : soundingUnits) {
             auto& tile = tileFor(pass, cutoff, point, ChartLayer::symbols, unit);
+            const auto first = static_cast<std::uint32_t>(tile.vertices.size());
             width = std::max(width, depthText(tile, point, depth, baseline, ink));
+            markAnnotation(tile, group, first, visibility.parent ? LayoutKind::navigationText : LayoutKind::text,
+                           visibility);
         }
         return width;
     }
@@ -1368,7 +1497,8 @@ private:
             depth.reset();
         }
         const bool swept = hasCode(feature, "TECSOU", 4) || hasCode(feature, "TECSOU", 6);
-        store_.addSounding({projected, depth, scaleLimit(feature), uncertain, swept, 0, sourceRecord_});
+        store_.addSounding({projected, depth, scaleLimit(feature), uncertain, swept, 0, sourceRecord_,
+                            sourceScale(feature), hasCode(feature, "EXPSOU", 2)});
     }
 
     void drawSoundings() {
@@ -1431,10 +1561,18 @@ private:
             checkStop(stop_);
             selectFeature(sounding.sourceRecord, sounding.depth ? static_cast<float>(*sounding.depth)
                                                                  : std::numeric_limits<float>::quiet_NaN());
+            const auto group = nextLayoutGroup();
+            const VisibilityMetadata visibility{.feature = static_cast<std::uint64_t>(group) << 32U,
+                .sourceScale = sounding.sourceScale, .category = VisibilityClass::sounding,
+                .source = sounding.sourceScale ? ScaleSource::s57 : ScaleSource::none};
+            const auto rank = static_cast<float>(sounding.depth.value_or(std::numeric_limits<float>::max()) -
+                (sounding.exceptionalShoal && sounding.depth ? 24'000 : 0));
             for (const auto unit : soundingUnits) {
                 auto& tile = tileFor(Pass::soundings, sounding.visibleCutoff, sounding.point,
                                      ChartLayer::soundings, unit);
+                const auto first = static_cast<std::uint32_t>(tile.vertices.size());
                 drawSounding(tile, sounding);
+                markAnnotation(tile, group, first, LayoutKind::sounding, visibility, rank);
             }
         });
     }
@@ -1733,7 +1871,7 @@ private:
         }
     }
 
-    static void drawLight(Tile& tile, Point point, const OGRFeature& feature) {
+    std::uint32_t drawLight(Tile& tile, Point point, const OGRFeature& feature, std::uint32_t firstBodyVertex) {
         const auto first = number(feature, "SECTR1");
         const auto second = number(feature, "SECTR2");
         const auto orientation = number(feature, "ORIENT");
@@ -1745,13 +1883,13 @@ private:
             pixelPolygon(tile, point, beam, tint);
             pixelOutline(tile, point, beam, 1.15, ink);
             pixelStroke(tile, point, {-5, 5}, {5, 5}, 1.1, ink);
-            return;
+            return firstBodyVertex;
         }
         if (hasCode(feature, "CATLIT", 9)) {
             const std::array<Point, 4> detector{{{0, 5}, {4, 0}, {0, -5}, {-4, 0}}};
             pixelOutline(tile, point, detector, 1.4, purple);
             pixelDisc(tile, point, {}, 1.5, ink);
-            return;
+            return firstBodyVertex;
         }
         const bool special = hasCode(feature, "CATLIT", 5) || hasCode(feature, "CATLIT", 6);
         const bool directional = hasCode(feature, "CATLIT", 1) || hasCode(feature, "CATLIT", 16);
@@ -1760,6 +1898,13 @@ private:
         constexpr double majorRadius = 76;
         constexpr double normalRadius = 54;
         const bool major = nominalRange >= 10 && !special && firstCode(feature, "LITCHR") != 12;
+        const auto markSector = [&] {
+            auto sector = markVisibility_;
+            sector.parent = sector.feature;
+            sector.dependentGeometry = true;
+            markAnnotation(tile, nextLayoutGroup(), firstBodyVertex, LayoutKind::geometry, sector);
+            firstBodyVertex = static_cast<std::uint32_t>(tile.vertices.size());
+        };
         if (sweep > 0.01 || major) {
             // The ENC bearing is toward the light from seaward; draw the
             // coverage on the reciprocal true bearing from the light.
@@ -1776,11 +1921,13 @@ private:
                 lightLeg(tile, point, start, radius);
                 lightLeg(tile, point, start + sweep, radius);
             }
+            markSector();
         } else {
             const bool oriented = directional && orientation && *orientation >= 0 && *orientation <= 360;
             const double bearing = oriented ? *orientation + 180.0 : lightCode == 4 ? 135.0 : 45.0;
             if (oriented) {
                 lightLeg(tile, point, bearing, 42);
+                markSector();
             }
             const std::array flare{polar(bearing, 1.4), polar(bearing - 18, 14),
                                    polar(bearing, 16), polar(bearing + 18, 14)};
@@ -1788,6 +1935,7 @@ private:
             pixelOutline(tile, point, flare, 1.0, ink);
         }
         pixelDisc(tile, point, {}, 2.05, ink);
+        return firstBodyVertex;
     }
 
     static void drawAnchor(Tile& tile, Point point) {
@@ -1858,12 +2006,14 @@ private:
         }
         const bool hazardous = mark == Mark::rock || mark == Mark::wreck || mark == Mark::obstruction;
         const Pass pass = hazardous ? Pass::hazardSymbols : mark == Mark::light ? Pass::lights : Pass::aids;
-        auto& tile = tileFor(pass, limit(feature, hazardous || mark == Mark::light ? 4 : 3), point, ChartLayer::symbols);
-        const auto first = static_cast<std::uint32_t>(tile.vertices.size());
+        const auto cutoff = markVisibility_.ruleOverridesSource ? 0.0F :
+            static_cast<float>(markVisibility_.sourceScale * projectedPixel_);
+        auto& tile = tileFor(pass, cutoff, point, ChartLayer::symbols);
+        auto first = static_cast<std::uint32_t>(tile.vertices.size());
         switch (mark) {
         case Mark::buoy: drawBuoy(tile, point, feature); break;
         case Mark::beacon: drawBeacon(tile, point, feature); break;
-        case Mark::light: drawLight(tile, point, feature); break;
+        case Mark::light: first = drawLight(tile, point, feature, first); break;
         case Mark::lightFloat:
             paintAidBody(tile, point, {{-6, 1}, {6, 1}, {7, 5}, {-7, 5}}, feature);
             pixelStroke(tile, point, {0, 6}, {0, 12}, 1.4, ink);
@@ -1918,13 +2068,17 @@ private:
         if (buoy && store_.firstBuoy(point)) {
             tile.markRelief(ReliefKind::buoy, first);
         }
+        markAnnotation(tile, nextLayoutGroup(), first, LayoutKind::symbol, markVisibility_);
         if (hazardous) {
             if (const auto depth = hazardDepth(feature)) {
-                const auto cutoff = limit(feature, 1.5);
-                const auto width = drawDepthLabel(Pass::hazardSymbols, cutoff, point, *depth, -15);
+                const auto textCutoff = limit(feature, 1.5);
+                const VisibilityMetadata text{.feature = markVisibility_.feature, .parent = markVisibility_.feature,
+                    .sourceScale = markVisibility_.sourceScale, .category = VisibilityClass::annotation,
+                    .source = markVisibility_.source};
+                const auto width = drawDepthLabel(Pass::hazardSymbols, textCutoff, point, *depth, -15, text);
                 if (width > 0) {
                     const double extent = width * 0.5 + 1.5;
-                    store_.addObstacle({point, {-extent, -19, extent, -3}, cutoff});
+                    store_.addObstacle({point, {-extent, -19, extent, -3}, textCutoff});
                 }
             }
         }
@@ -1946,7 +2100,10 @@ private:
         const auto b = project(line.getX(middle + 4), line.getY(middle + 4));
         const auto point = project(line.getX(middle), line.getY(middle));
         if (point && a && b && std::hypot(a->x - b->x, a->y - b->y) > 17 * nativePixel_) {
-            drawDepthLabel(Pass::labels, limit(feature, 1.8), *point, *contour, 3);
+            const auto scamin = sourceScale(feature);
+            const VisibilityMetadata visibility{.feature = featureIdentity_, .sourceScale = scamin,
+                .category = VisibilityClass::annotation, .source = scamin ? ScaleSource::s57 : ScaleSource::none};
+            drawDepthLabel(Pass::labels, limit(feature, 1.8), *point, *contour, 3, visibility);
         }
     }
 
@@ -2022,6 +2179,7 @@ private:
     GeosContext geos_;
     const double safetyDepth_;
     const double safetyContour_;
+    const bool inland_;
     const double longitude_;
     const double projectedPixel_;
     const double nativePixel_;
@@ -2035,6 +2193,10 @@ private:
     std::optional<CoverageSpool> coverageSpool_;
     Tile* sourceTile_{};
     std::uint32_t sourceRecord_{};
+    std::uint32_t layoutGroup_{};
+    std::uint64_t anonymousFeature_{std::uint64_t{1} << 32U};
+    std::uint64_t featureIdentity_{};
+    VisibilityMetadata markVisibility_{};
     std::uint32_t firstSourceVertex_{};
     float sourceDepth_{};
     std::size_t failedPolygons_{};
@@ -2059,6 +2221,7 @@ Chart compileEnc(const std::filesystem::path& baseCell, std::stop_token stop, co
     Chart chart;
     chart.name = baseCell.stem().string();
     chart.usageBand = usageBand(chart.name, 0);
+    bool inland = false;
     if (auto* metadata = dataset->GetLayerByName("DSID")) {
         const Feature feature(metadata->GetNextFeature(), OGRFeature::DestroyFeature);
         if (feature) {
@@ -2066,7 +2229,8 @@ Chart compileEnc(const std::filesystem::path& baseCell, std::stop_token stop, co
             if (scale >= 1 && scale <= std::numeric_limits<std::uint32_t>::max()) {
                 chart.compilationScale = static_cast<std::uint32_t>(scale);
             }
-            chart.usageBand = number(*feature, "DSID_PRSP").value_or(0) == 10
+            inland = number(*feature, "DSID_PRSP").value_or(0) == 10;
+            chart.usageBand = inland
                 ? (chart.compilationScale ? chartBandForScale(chart.compilationScale) : 0U)
                 : usageBand(chart.name, number(*feature, "DSID_INTU").value_or(0));
         }
@@ -2088,7 +2252,27 @@ Chart compileEnc(const std::filesystem::path& baseCell, std::stop_token stop, co
         std::isfinite(safetyContour) ? std::optional{safetyContour} : std::nullopt};
     if (!std::isfinite(safetyContour)) safetyContour = settings.safety_contour;
     MeshBuilder builder(std::move(chart), referenceCoordinates(*dataset, stop), stop,
-                        std::filesystem::temp_directory_path(), settings.safety_depth, safetyContour);
+                        std::filesystem::temp_directory_path(), settings.safety_depth, safetyContour, inland);
+    for (const auto name : aidSupports) {
+        auto* layer = dataset->GetLayerByName(name.data());
+        if (!layer) continue;
+        layer->ResetReading();
+        for (Feature feature(layer->GetNextFeature(), OGRFeature::DestroyFeature); feature;
+             feature.reset(layer->GetNextFeature())) {
+            checkStop(stop);
+            const auto parent = MeshBuilder::featureLongName(*feature);
+            const auto referencesIndex = enc_codes::fieldIndex(*feature, "LNAM_REFS");
+            const auto rolesIndex = enc_codes::fieldIndex(*feature, "FFPT_RIND");
+            if (!parent || referencesIndex < 0 || rolesIndex < 0) continue;
+            const auto* references = feature->GetFieldAsStringList(referencesIndex);
+            int count{};
+            const auto* roles = feature->GetFieldAsIntegerList(rolesIndex, &count);
+            if (!roles || CSLCount(references) != count) continue;
+            for (int i = 0; i < count; ++i) {
+                if (roles[i] == 2) builder.linkAid(longNameIdentity(references[i]), parent);
+            }
+        }
+    }
     std::map<std::pair<std::string_view, std::string_view>, std::uint32_t> sourceRecords;
     if (ingested) {
         if (ingested->features.size() > std::numeric_limits<std::uint32_t>::max()) {
@@ -2164,14 +2348,23 @@ Chart compileEnc(const std::filesystem::path& baseCell, const ChartRecordSource&
     Chart chart;
     chart.name = baseCell.stem().string();
     chart.compilationScale = records.metadata.compilationScale;
-    chart.usageBand = isInlandEnc(records.metadata)
+    const bool inland = isInlandEnc(records.metadata);
+    chart.usageBand = inland
         ? (chart.compilationScale ? chartBandForScale(chart.compilationScale) : 0U)
         : usageBand(chart.name, records.metadata.usageBand);
     chart.safetyPortrayal = CellSafetyPortrayal{settings.safety_depth, settings.safety_contour,
         std::isfinite(safetyContour) ? std::optional{safetyContour} : std::nullopt};
     if (!std::isfinite(safetyContour)) safetyContour = settings.safety_contour;
     MeshBuilder builder(std::move(chart), coverage ? *coverage : *fallback, stop, workspace,
-                        settings.safety_depth, safetyContour, sink);
+                        settings.safety_depth, safetyContour, inland, sink);
+    records.replaySourceTypes(aidSupports, ChartRecordLinks::required, [&](const ChartFeature& feature, std::size_t) {
+        const auto parent = longNameIdentity(feature.sourceId);
+        for (const auto& link : feature.links) {
+            if (link.kind == RecordKind::feature && link.role == "2") {
+                builder.linkAid(longNameIdentity(link.targetId), parent);
+            }
+        }
+    }, stop);
     records.replayKind(RecordKind::feature, [&](const ChartFeature& feature, std::size_t ordinal) {
         checkStop(stop);
         if (ordinal > std::numeric_limits<std::uint32_t>::max()) {

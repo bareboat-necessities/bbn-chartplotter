@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       live_inland:
-        description: Download and exercise real ELWIS and USACE charts under sanitizers
+        description: Download and exercise real NOAA, ELWIS and USACE charts under sanitizers
         type: boolean
         default: false
   pull_request:
@@ -124,7 +124,7 @@ jobs:
             exit 1
           fi
 
-      - name: Exercise real inland ENC providers with ASan and UBSan
+      - name: Exercise real NOAA, ELWIS and USACE charts with ASan and UBSan
         if: >-
           !cancelled() && steps.instrumented-build.outcome == 'success' &&
           matrix.sanitizer == 'address-undefined' &&

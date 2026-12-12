@@ -36,7 +36,16 @@ struct ViewBasis {
 [[nodiscard]] ViewBasis viewBasis(View view);
 // The longest visible chart edge spans at least half the projected world.
 [[nodiscard]] bool usesWorldOverview(View view, Point viewport);
-// Ground scale at the chart center, using the portrayal display-pixel convention.
+// Web Mercator distances at this northing, multiplied by this factor, give
+// approximate ground distances on the Mercator reference sphere.
+[[nodiscard]] double projectedToGroundScale(double northing);
+// Scale for vector portrayal, independent of framebuffer DPI, tilt and rotation.
+[[nodiscard]] double groundMetresPerPixel(View view);
+[[nodiscard]] constexpr double portrayalScaleDenominator(double groundMetres) {
+    return groundMetres / metresPerDisplayPixel;
+}
+// Ground scale at the chart center, using the 0.28 mm portrayal pixel. Raster
+// and basemap sampling may explicitly supply a projected drawable-pixel size.
 [[nodiscard]] double displayedScale(View view, double metresPerDrawablePixel = 0);
 // Flat chart plane transforms. Pixels are logical and measured from the
 // top-left. Projected coordinates stay in the caller's world copy.

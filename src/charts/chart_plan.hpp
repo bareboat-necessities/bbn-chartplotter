@@ -29,6 +29,7 @@
 #include <span>
 #include <stop_token>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -252,9 +253,13 @@ public:
     // The world copies of bounds that can reach the view: the nearest and one either side.
     [[nodiscard]] std::array<double, 3> shifts(Bounds bounds) const;
     [[nodiscard]] bool intersects(Bounds bounds, double shift) const;
-    // Feature-level scale limits (SCAMIN), independent of chart activation.
+    // Static portrayal scale limits, independent of chart activation. A probe
+    // with a shifted footprint can retain the scale of the original camera.
     [[nodiscard]] bool showsAtScale(const Tile& tile) const {
-        return tile.maxMetersPerPixel == 0 || view_.metersPerPixel <= tile.maxMetersPerPixel;
+        return showsAtScale(tile, groundMetresPerPixel_);
+    }
+    [[nodiscard]] static bool showsAtScale(const Tile& tile, double groundMetresPerPixel) {
+        return tile.maxMetersPerPixel == 0 || groundMetresPerPixel <= tile.maxMetersPerPixel;
     }
     [[nodiscard]] const View& view() const { return view_; }
     [[nodiscard]] const Bounds& bounds() const { return footprint_; }
@@ -264,15 +269,16 @@ private:
     Bounds footprint_;
     Point half_;
     ViewBasis basis_;
+    double groundMetresPerPixel_;
     bool oriented_;
 };
 
 // Visits every tile of the active charts that can appear in the view, in
 // paint order: charts bottom first, then each chart's world copies and tiles.
 // The renderer draws exactly these.
-template <class Visit>
+template <class Visit, class Reject = std::nullptr_t>
 void forEachVisibleTile(std::span<const ChartTiles* const> charts, const ViewFootprint& footprint, Visit&& visit,
-                        std::size_t* culledAtScale = nullptr) {
+                        std::size_t* culledAtScale = nullptr, Reject&& onScaleRejected = nullptr) {
     for (std::size_t index = 0; index < charts.size(); ++index) {
         const auto& entry = *charts[index];
         const auto& bounds = entry.chart->bounds;
@@ -283,8 +289,11 @@ void forEachVisibleTile(std::span<const ChartTiles* const> charts, const ViewFoo
                 if (!footprint.intersects(tile->bounds, shift)) continue;
                 if (footprint.showsAtScale(*tile)) {
                     visit(index, *tile, shift);
-                } else if (culledAtScale) {
-                    ++*culledAtScale;
+                } else {
+                    if (culledAtScale) ++*culledAtScale;
+                    if constexpr (!std::is_same_v<std::remove_cvref_t<Reject>, std::nullptr_t>) {
+                        onScaleRejected(index, *tile, shift);
+                    }
                 }
             }
         }

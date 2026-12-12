@@ -507,6 +507,50 @@ void testMixedScaleCoverage(const fs::path& root) {
     };
     expect(at(0) == Strings{"US3BASEB", "US5TINYA"}, "D: a visible gap did not pull in its finer chart");
     expect(at(60) == Strings{"US3BASEB"}, "D: tilt did not shrink the gap on screen");
+
+    const Catalog rotated(root / "rotated", {{"US3CORNR", {0.46, 0.46, 0.48, 0.48}},
+                                            {"US3EDGEN", {-0.01, 0.48, 0.01, 0.50}}});
+    const auto diamond = chart::noaaViewport(viewAt(0, 0, 100, 45), {800, 800});
+    expect(chart::noaaCellsForViewport(diamond, rotated.root, false, false) == Strings{"US3EDGEN"},
+           "D: a rotated view selected a cell outside the oriented viewport");
+
+    // Fully covered views still retain every preferred cell for chart precedence.
+    // Charts outside the display band and unavailable charts cannot fill that view.
+    const auto complete = chart::geographicPolygon(std::array{chart::Point{0, 0}, chart::Point{10, 0},
+                                                               chart::Point{10, 10}, chart::Point{0, 10}});
+    const std::vector<chart::CoverageCandidate> covered{
+        {"US3FIRST", 3, {{0, 0, 10, 10}}, 0, true, {complete}},
+        {"US3PEERS", 3, {{0, 0, 10, 10}}, 1, true, {complete}},
+        {"US5FINEA", 5, {{0, 0, 10, 10}}, 0, true, {complete}},
+        {"US3ABSNT", 3, {{0, 0, 10, 10}}, 0, false, {complete}}};
+    const auto selection = chart::selectCoverage(request, covered);
+    expect(selection.charts == Strings{"US3FIRST", "US3PEERS"} && selection.unavailable.empty(),
+           "D: complete exact coverage changed preferred chart selection or added unnecessary fallback");
+}
+
+void testScaleTransitions() {
+    using chart::chartBandForScale;
+    using chart::chartBandForViewScale;
+    expect(chartBandForScale(205'000) == 3 && chartBandForScale(195'000) == 4,
+           "Band selection changed its compilation-scale threshold");
+    expect(chartBandForViewScale(205'000, 4) == 4 && chartBandForViewScale(215'000, 4) == 3,
+           "Band preference oscillated or stuck when zooming out");
+    expect(chartBandForViewScale(195'000, 3) == 3 && chartBandForViewScale(185'000, 3) == 4,
+           "Band preference oscillated or stuck when zooming in");
+    expect(chartBandForViewScale(25'000, 1) == 5 && chartBandForViewScale(1'000'000, 6) == 2,
+           "A large scale change failed to span several bands");
+
+    chart::Tile restricted;
+    restricted.maxMetersPerPixel = 35;
+    for (const double latitude : {25.8, 40.7, 60.2, 70.9}) {
+        const auto center = chart::mercator(0, latitude);
+        const auto multiplier = 1.0 / chart::projectedToGroundScale(center.y);
+        const chart::ViewFootprint close({center, 34 * multiplier, 45, 65}, screen);
+        const chart::ViewFootprint wide({center, 36 * multiplier}, screen);
+        expect(close.showsAtScale(restricted) && !wide.showsAtScale(restricted),
+               "Feature scale limits differed for equivalent ground views");
+        expect(close.showsAtScale(restricted, 35), "The source cutoff excluded its boundary");
+    }
 }
 
 // --- E: exact coverage, holes, SCAMIN and footprints -------------------------
@@ -1048,6 +1092,7 @@ int main() {
         testResidencyIndependence(root / "b");
         testArrivalOrder(root / "c");
         testMixedScaleCoverage(root / "d");
+        testScaleTransitions();
         testCoveragePolygons();
         testRasterPanCoverage();
         testVectorPagePan();
