@@ -28,6 +28,23 @@ int main() {
         std::cerr << "Movable labels should be placed clear of previously accepted marks\n";
         return 1;
     }
+    const Bounds tallLabel{-12, -15, 12, 15};
+    const std::array tallObstacles{Bounds{-12, -39, 12, 39}};
+    layout.reset(screen, tallObstacles);
+    const auto tallPlaced = layout.place(tallLabel, true);
+    if (!tallPlaced || tallPlaced->x != 0 || tallLabel.south + tallPlaced->y <= tallObstacles.front().north ||
+        tallLabel.north + tallPlaced->y > screen.north) {
+        std::cerr << "Height-based fallback should clear a tall obstacle when compact offsets fail\n";
+        return 1;
+    }
+    const std::array topLabel{Bounds{-12, 49, 12, 79}};
+    layout.reset(screen, topLabel);
+    const auto topPlaced = layout.place(topLabel.front(), true);
+    if (!topPlaced || topLabel.front().north + topPlaced->y >= topLabel.front().south ||
+        topLabel.front().south + topPlaced->y < screen.south) {
+        std::cerr << "Height-based fallback should try the opposite offset at a screen edge\n";
+        return 1;
+    }
     layout.reset(screen);
     if (!layout.place(overlays.front()) || !layout.place({95, -5, 105, 5}) ||
         layout.place({101, -5, 105, 5}, false, true)) {
@@ -77,6 +94,14 @@ int main() {
     grid.consider(secondIsolated, 12, 4, 2, true);
     if (!grid.selected(other, 0) || !grid.selected(shallow, 1) || grid.selected(secondIsolated, 2)) {
         std::cerr << "The shallowest identified isolated shoal should be retained alongside the least depth\n";
+        return 1;
+    }
+    grid.reset(cellSize / spacing, spacing);
+    grid.consider(secondIsolated, 12, 4, 2, true);
+    grid.consider(other, 10, 2, 0, true);
+    grid.consider(shallow, 3.2, 3, 1, true);
+    if (!grid.selected(other, 0) || !grid.selected(shallow, 1) || grid.selected(secondIsolated, 2)) {
+        std::cerr << "A least depth marked as isolated should retain the next distinct isolated shoal\n";
         return 1;
     }
     const Point east{worldWidth / 2 - 0.01, 2};

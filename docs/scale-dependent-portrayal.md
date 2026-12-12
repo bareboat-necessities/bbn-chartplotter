@@ -109,8 +109,12 @@ navigational and geographic significance, with stable identities resolving
 ties. Body symbols retain their charted positions, and eligible captions can
 try nearby positions. Linked symbols and geometry use the primary feature's
 visibility, with supplementary information able to appear at closer scales. A
-sector can extend into the viewport when its eligible light is just offscreen.
-Drawing priority still controls how accepted symbols are painted. [S-100 Part 9a drawing instructions](https://iho.int/uploads/user/pubs/standards/s-100/S-100_5.2.0_Final_Clean.pdf) · [S-98 Appendix E](https://iho.int/uploads/user/pubs/standards/S-98/S-98%20Ed%203.0.0_FINAL.pdf)
+sector can extend into the viewport when its controlling light is outside the
+symbol search area. Prepared controller metadata supplies its anchor and scale
+rules. A linked supporting mark still needs a resolved eligible association.
+Accepted rays and sectors paint in chart order, so higher chart coverage masks
+their crossings. Drawing priority controls the paint order of accepted
+symbols. [S-100 Part 9a drawing instructions](https://iho.int/uploads/user/pubs/standards/s-100/S-100_5.2.0_Final_Clean.pdf) · [S-98 Appendix E](https://iho.int/uploads/user/pubs/standards/S-98/S-98%20Ed%203.0.0_FINAL.pdf)
 
 Soundings are spatially distributed using a geographically anchored selection
 grid. Each cell contributes its least depth and can also contribute one

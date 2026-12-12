@@ -93,7 +93,7 @@ public:
 
     void triangle(const std::array<Vertex, 3>& vertices, std::uint32_t order, ChartLayer layer,
                   float maxScale, bool reliefArea = false, std::uint32_t sourceRecord = 0,
-                  const VisibilityMetadata& visibility = {}) {
+                  const VisibilityMetadata& visibility = {}, const VisibilityController& controller = {}) {
         checkStop(stop_);
         const Point anchor = world(vertices[0].x, vertices[0].y);
         auto& batch = tile(anchor, order, cutoff(maxScale, visibility), layer, SoundingUnit::any, vertices.size());
@@ -108,14 +108,16 @@ public:
         if (reliefArea) batch.markRelief(ReliefKind::area, first);
         batch.markFeature(sourceRecord, first);
         if (visibility.feature && visibility.dependentGeometry) {
+            const VisibilityController projected{world(controller.anchor.x, controller.anchor.y), controller.visibility};
             batch.markLayout({0, first, static_cast<std::uint32_t>(vertices.size()), 0,
-                              LayoutKind::geometry, false, visibility});
+                              LayoutKind::geometry, false, visibility},
+                             controller.visibility.feature ? &projected : nullptr);
         }
     }
 
     void geometry(const std::array<Vertex, 3>& vertices, ChartLayer layer, float maxScale,
                   bool reliefArea = false, std::uint32_t sourceRecord = 0,
-                  const VisibilityMetadata& visibility = {}) {
+                  const VisibilityMetadata& visibility = {}, const VisibilityController& controller = {}) {
         const auto color = vertices.front().rgba;
         const bool uniform = std::ranges::all_of(vertices, [=](const Vertex& vertex) {
             return vertex.rgba == color;
@@ -127,7 +129,7 @@ public:
             ++paintOrder_;
         }
         geometryColor_ = uniform ? std::optional{color} : std::nullopt;
-        triangle(vertices, paintOrder_, layer, maxScale, reliefArea, sourceRecord, visibility);
+        triangle(vertices, paintOrder_, layer, maxScale, reliefArea, sourceRecord, visibility, controller);
     }
 
     void line(const ChartVertex& a, const ChartVertex& b) {
@@ -484,12 +486,14 @@ struct CatalogueCompiler::Impl {
     }
 
     void geometry(Tiles& tiles, std::span<const ChartVertex> vertices,
-                  std::span<const VisibilityMetadata> pointVisibility = {}) const {
-        if (pointVisibility.size() > vertices.size() / 3) {
+                  std::span<const VisibilityMetadata> pointVisibility = {},
+                  std::span<const VisibilityController> pointControllers = {}) const {
+        if (pointVisibility.size() > vertices.size() / 3 || pointControllers.size() != pointVisibility.size()) {
             throw std::runtime_error("Invalid ENC point geometry visibility metadata");
         }
         const auto pointStart = vertices.size() / 3 - pointVisibility.size();
         constexpr VisibilityMetadata unclassified;
+        constexpr VisibilityController noController;
         for (std::size_t i = 0; i + 2 < vertices.size(); i += 3) {
             const auto vertex = [&](std::size_t j) {
                 const auto& point = vertices[i + j];
@@ -503,7 +507,9 @@ struct CatalogueCompiler::Impl {
                 return reliefFills.contains(point.rgba);
             });
             const auto& visibility = i / 3 < pointStart ? unclassified : pointVisibility[i / 3 - pointStart];
-            tiles.geometry(triangle, layer, vertices[i].max_scale, reliefArea, vertices[i].source_record, visibility);
+            const auto& controller = i / 3 < pointStart ? noController : pointControllers[i / 3 - pointStart];
+            tiles.geometry(triangle, layer, vertices[i].max_scale, reliefArea, vertices[i].source_record,
+                           visibility, controller);
         }
     }
 
@@ -620,7 +626,7 @@ Chart CatalogueCompiler::compile(const std::filesystem::path& base, const Portra
     result.safetyPortrayal = layout.safety;
     Tiles tiles(result, *layout.origin, stop);
     Coverage().paint(std::move(layout), tiles, impl_->engine.colors.color("NODTA"), stop);
-    impl_->geometry(tiles, scene.triangles, scene.pointTriangleVisibility);
+    impl_->geometry(tiles, scene.triangles, scene.pointTriangleVisibility, scene.pointTriangleControllers);
     scene.triangles = std::vector<ChartVertex>{};
     for (std::size_t i = 0; i + 1 < scene.lines.size(); i += 2) {
         tiles.line(scene.lines[i], scene.lines[i + 1]);
@@ -689,18 +695,22 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
                 stats.missing_symbols += mapping.missing_symbols;
                 stats.sounding_labels += mapping.sounding_labels;
                 if (triangleSources.size() != batch.triangles.size() / 3 ||
-                    batch.pointTriangleVisibility.size() > triangleSources.size()) {
+                    batch.pointTriangleVisibility.size() > triangleSources.size() ||
+                    batch.pointTriangleControllers.size() != batch.pointTriangleVisibility.size()) {
                     throw std::runtime_error("Invalid staged ENC point geometry metadata");
                 }
                 const auto pointStart = triangleSources.size() - batch.pointTriangleVisibility.size();
                 constexpr VisibilityMetadata unclassified;
+                constexpr VisibilityController noController;
                 for (std::size_t i = 0; i < triangleSources.size(); ++i) {
                     const auto vertices = std::span<const ChartVertex, 3>(batch.triangles.data() + i * 3, 3);
                     const auto& visibility = i < pointStart ? unclassified : batch.pointTriangleVisibility[i - pointStart];
-                    marks.appendTriangle(triangleSources[i], vertices, visibility);
+                    const auto& controller = i < pointStart ? noController : batch.pointTriangleControllers[i - pointStart];
+                    marks.appendTriangle(triangleSources[i], vertices, visibility, controller);
                 }
                 batch.triangles.clear();
                 batch.pointTriangleVisibility.clear();
+                batch.pointTriangleControllers.clear();
                 std::uint32_t maximumGroup = 0;
                 for (auto& symbol : symbols) {
                     if (!symbol.layout_group) continue;
@@ -718,8 +728,8 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
                                });
             }, stop);
             if (settings.chart_one) marks.placeChartOneLabels(compilationScale, stop);
-            marks.replayTriangles([&](auto triangle, const auto& visibility) {
-                impl_->geometry(*tiles, triangle, std::span(&visibility, 1));
+            marks.replayTriangles([&](auto triangle, const auto& visibility, const auto& controller) {
+                impl_->geometry(*tiles, triangle, std::span(&visibility, 1), std::span(&controller, 1));
             }, stop);
         },
         .lines = [&](auto vertices) {

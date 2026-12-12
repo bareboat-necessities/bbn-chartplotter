@@ -37,11 +37,13 @@
 #include <cstring>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <numbers>
 #include <numeric>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -63,6 +65,7 @@ constexpr VkDeviceSize basemapBufferBytes = 512 * 1024;
 constexpr VkDeviceSize inactiveRasterTileBytes = 16 * mebibyte;
 constexpr double reliefBuoyGroundLimit = 4.0;
 constexpr std::size_t maxOptionalAnnotations = 65'536;
+constexpr std::size_t noAnnotation = std::numeric_limits<std::size_t>::max();
 constexpr VkFormat textureFormat = VK_FORMAT_R8G8B8A8_UNORM;
 
 std::array<std::uint32_t, 4> basemapColors(ChartPalette palette) {
@@ -485,6 +488,16 @@ struct ScreenAnnotation {
     std::optional<Point> position;
     std::size_t association{};
     bool obsolete{};
+    std::size_t firstDraw{noAnnotation};
+    const VisibilityController* controller{};
+};
+
+struct AnnotationDraw {
+    VisibleTile draw;
+    std::size_t annotation{noAnnotation};
+    std::size_t sequence{};
+    std::size_t paintBefore{noAnnotation};
+    std::size_t next{noAnnotation};
 };
 
 struct ScreenFeatureKey {
@@ -498,11 +511,14 @@ bool isPointSymbol(LayoutKind kind) {
     return kind == LayoutKind::aid || kind == LayoutKind::symbol;
 }
 
-std::uint64_t visibilityKey(const Chart& chart, const LayoutRange& range) {
+std::uint64_t visibilityKey(const Chart& chart, std::uint64_t feature, LayoutKind kind) {
     const auto cell = std::hash<std::string_view>{}(chart.id());
-    const auto feature = range.visibility.feature ? range.visibility.feature : range.group;
     return (feature ^ (cell + 0x9e3779b97f4a7c15ULL + (feature << 6U) + (feature >> 2U))) * 31U +
-        static_cast<unsigned>(range.kind);
+        static_cast<unsigned>(kind);
+}
+
+std::uint64_t visibilityKey(const Chart& chart, const LayoutRange& range) {
+    return visibilityKey(chart, range.visibility.feature ? range.visibility.feature : range.group, range.kind);
 }
 
 struct Upload {
@@ -1050,7 +1066,9 @@ private:
     ScreenLayout screenLayout_;
     SoundingGrid soundingGrid_;
     std::vector<ScreenAnnotation> screenAnnotations_;
-    std::vector<std::pair<std::size_t, VisibleTile>> annotationDraws_;
+    std::vector<AnnotationDraw> annotationDraws_;
+    std::vector<std::size_t> freeAnnotationDraws_;
+    std::vector<VisibleTile> annotationPaint_;
     std::vector<std::size_t> annotationOrder_;
     std::unordered_set<std::uint64_t> recentlyVisible_, visibleHistory_;
     std::vector<Bounds> layoutObstacles_;
@@ -2695,46 +2713,110 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
     auto& candidates = screenAnnotations_;
     auto& draws = annotationDraws_;
     auto& ordered = annotationOrder_;
+    auto& freeDraws = freeAnnotationDraws_;
+    auto& paint = annotationPaint_;
     candidates.clear();
     draws.clear();
     ordered.clear();
+    freeDraws.clear();
+    paint.clear();
     visibleHistory_.clear();
     std::unordered_map<std::uint64_t, std::size_t> groups;
     std::map<ScreenFeatureKey, std::size_t> bodies;
     std::size_t lastChart = active_.size();
     double lastShift{};
+    std::uint64_t syntheticGroup = std::uint64_t{1} << 32U;
+    std::size_t sequence{}, optionalCount{};
+    bool pressured = false;
+    bool reordered = false;
+    bool chartGeometry = false;
     const bool probe = visibilityProbe_.has_value();
 
-    const auto rejection = [&](const LayoutRange& range, std::uint64_t stable) {
-        return visibilityDecision(range.visibility, groundMpp, settings, recentlyVisible_.contains(stable));
+    const auto priorityRank = [&](const ScreenAnnotation& entry) {
+        return std::tuple{-entry.priority, entry.rank, active_.size() - entry.chartIndex,
+                          entry.stable, entry.anchor.x, entry.anchor.y, entry.order};
+    };
+    const auto compare = [&](std::size_t a, std::size_t b) {
+        return std::tuple{priorityRank(candidates[a]), a} < std::tuple{priorityRank(candidates[b]), b};
+    };
+    std::set<std::size_t, decltype(compare)> optionalPriority(compare);
+    const auto assessment = [&](const LayoutRange& range, std::uint64_t stable) {
+        return evaluateVisibility(range.visibility, groundMpp, settings, recentlyVisible_.contains(stable));
     };
     const auto explain = [&](const Chart& chart, const LayoutRange& range, const VisibleTile& draw,
-                             VisibilityRejection reason, float tileLimit = 0) {
+                             VisibilityAssessment decision, float tileLimit = 0) {
         if (!probe || visibilityFindings_.size() >= 16) return;
         auto cause = VisibilityCause::scale;
-        double limit = tileLimit;
-        switch (reason) {
+        switch (decision.reason()) {
         case VisibilityRejection::none: break;
         case VisibilityRejection::sourceScale:
             cause = range.visibility.source == ScaleSource::s101 ? VisibilityCause::scaleMinimum
                                                                  : VisibilityCause::sourceScamin;
-            limit = range.visibility.sourceScale;
             break;
-        case VisibilityRejection::ruleScale:
-            cause = VisibilityCause::portrayalScale;
-            limit = range.visibility.ruleScale;
-            break;
-        case VisibilityRejection::compilationScale:
-            cause = VisibilityCause::compilationScale;
-            limit = range.visibility.compilationMpp;
-            break;
-        case VisibilityRejection::semanticScale:
-            cause = VisibilityCause::semanticScale;
-            limit = range.visibility.fallbackMpp;
-            break;
+        case VisibilityRejection::ruleScale: cause = VisibilityCause::portrayalScale; break;
+        case VisibilityRejection::compilationScale: cause = VisibilityCause::compilationScale; break;
+        case VisibilityRejection::semanticScale: cause = VisibilityCause::semanticScale; break;
         case VisibilityRejection::displayMode: cause = VisibilityCause::displayMode; break;
         }
-        inspectAnnotation(chart, range.kind, annotationBounds(draw, view, basis, relief), cause, limit);
+        inspectAnnotation(chart, range.kind, annotationBounds(draw, view, basis, relief), cause,
+                          decision.rejected ? decision.limit : tileLimit);
+    };
+    const auto addDraw = [&](std::size_t index, const VisibleTile& draw) {
+        auto& candidate = candidates[index];
+        const bool geometry = !relief && candidate.kind == LayoutKind::geometry;
+        chartGeometry |= geometry;
+        const AnnotationDraw item{draw, index, sequence++, geometry ? visible_.size() : noAnnotation,
+                                  candidate.firstDraw};
+        if (freeDraws.empty()) {
+            candidate.firstDraw = draws.size();
+            draws.push_back(item);
+        } else {
+            candidate.firstDraw = freeDraws.back();
+            freeDraws.pop_back();
+            draws[candidate.firstDraw] = item;
+        }
+    };
+    const auto limitCandidate = [&](const ScreenAnnotation& entry) {
+        ++visibilityReport_.limitedAnnotations;
+        if (probe) inspectAnnotation(*active_[entry.chartIndex]->chart, entry.kind, entry.pixels,
+                                     VisibilityCause::annotationBudget);
+    };
+    const auto admit = [&](ScreenAnnotation entry) -> std::optional<std::size_t> {
+        if (entry.visibility.mandatory || optionalCount < maxOptionalAnnotations) {
+            const auto index = candidates.size();
+            candidates.push_back(entry);
+            if (!entry.visibility.mandatory) {
+                ++optionalCount;
+                if (pressured) optionalPriority.insert(index);
+            }
+            return index;
+        }
+        // Allocate an ordered admission index only when the optional budget fills.
+        // Required marks never enter it.
+        if (!pressured) {
+            pressured = true;
+            for (std::size_t index = 0; index < candidates.size(); ++index) {
+                if (!candidates[index].visibility.mandatory) optionalPriority.insert(index);
+            }
+        }
+        const auto lowest = std::prev(optionalPriority.end());
+        const auto index = *lowest;
+        const auto& displaced = candidates[index];
+        if (!(priorityRank(entry) < priorityRank(displaced))) {
+            limitCandidate(entry);
+            return {};
+        }
+        limitCandidate(displaced);
+        optionalPriority.erase(lowest);
+        if (displaced.chartIndex == lastChart && displaced.shift == lastShift) groups.erase(displaced.order);
+        for (auto item = displaced.firstDraw; item != noAnnotation; item = draws[item].next) {
+            draws[item].annotation = noAnnotation;
+            freeDraws.push_back(item);
+        }
+        candidates[index] = entry;
+        optionalPriority.insert(index);
+        reordered = true;
+        return index;
     };
     const auto collect = [&](const LayoutRange& range, const VisibleTile& draw, bool legacy = false) {
         const auto chartIndex = *draw.chartIndex;
@@ -2750,13 +2832,14 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
             return;
         }
         const auto stable = visibilityKey(chart, range);
-        if (const auto reason = rejection(range, stable); reason != VisibilityRejection::none) {
-            if (reason == VisibilityRejection::sourceScale || reason == VisibilityRejection::ruleScale) {
+        if (const auto decision = assessment(range, stable); decision.rejected) {
+            if (decision.reason() == VisibilityRejection::sourceScale ||
+                decision.reason() == VisibilityRejection::ruleScale) {
                 ++visibilityReport_.scaleAnnotations;
             } else {
                 ++visibilityReport_.semanticAnnotations;
             }
-            explain(chart, range, draw, reason);
+            explain(chart, range, draw, decision);
             return;
         }
         if (lastChart != chartIndex || lastShift != draw.shift) {
@@ -2764,17 +2847,21 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
             lastChart = chartIndex;
             lastShift = draw.shift;
         }
-        const auto group = legacy || range.kind == LayoutKind::geometry
-            ? (std::uint64_t{1} << 32U) + candidates.size() : range.group;
+        const auto group = legacy || range.kind == LayoutKind::geometry ? syntheticGroup++ : range.group;
         if (const auto found = groups.find(group); found != groups.end()) {
-            auto& candidate = candidates[found->second];
+            const auto index = found->second;
+            auto& candidate = candidates[index];
             candidate.pixels.merge(annotationBounds(draw, view, basis, relief));
-            candidate.visibility.mandatory |= feature.mandatory;
-            candidate.priority = std::max(candidate.priority, visibilityPriority(feature, groundMpp));
-            draws.emplace_back(found->second, draw);
+            if (!candidate.visibility.mandatory) {
+                if (pressured) optionalPriority.erase(index);
+                candidate.visibility.mandatory = feature.mandatory;
+                if (feature.mandatory) --optionalCount;
+                candidate.priority = std::max(candidate.priority, visibilityPriority(feature, groundMpp));
+                if (pressured && !feature.mandatory) optionalPriority.insert(index);
+            }
+            addDraw(index, draw);
             return;
         }
-        if (candidates.size() >= maxOptionalAnnotations && !feature.mandatory) return;
         const auto& corner = tile.vertices[draw.firstVertex];
         const Point anchor{tile.origin.x + draw.shift + corner.x, tile.origin.y + corner.y};
         // Associated geometry inherits coverage at its controlling symbol. The first
@@ -2785,16 +2872,16 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
                                          VisibilityCause::coverage);
             return;
         }
-        const auto index = candidates.size();
         const auto bounds = annotationBounds(draw, view, basis, relief);
+        if (!bounds.intersects(screen) && !isPointSymbol(range.kind)) return;
         const auto rank = std::isfinite(range.rank) ? range.rank : std::numeric_limits<float>::max();
-        groups.emplace(group, index);
-        candidates.push_back({chartIndex, draw.shift, group, stable, anchor, bounds, rank, range.kind, range.movable,
-                              feature, visibilityPriority(feature, groundMpp), {}, index + 1, false});
-        if (feature.feature && isPointSymbol(range.kind) && !feature.dependentGeometry) {
-            bodies.try_emplace(ScreenFeatureKey{chartIndex, draw.shift, feature.feature}, index);
+        if (const auto index = admit({chartIndex, draw.shift, group, stable, anchor, bounds, rank, range.kind,
+                                     range.movable, feature, visibilityPriority(feature, groundMpp), {}, 0,
+                                     false, noAnnotation, tile.geometryController(range)})) {
+            candidates[*index].association = *index + 1;
+            groups.emplace(group, *index);
+            addDraw(*index, draw);
         }
-        draws.emplace_back(index, draw);
     };
 
     // Areas and lines stay in chart paint order. Only annotated ranges are
@@ -2888,7 +2975,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         for (const auto& range : tile.layoutRanges) {
             if (visibilityFindings_.size() >= 16) break;
             const VisibleTile draw{&tile, shift, range.firstVertex, range.vertexCount, {}, {}, chartIndex};
-            explain(chart, range, draw, rejection(range, visibilityKey(chart, range)), tile.maxMetersPerPixel);
+            explain(chart, range, draw, assessment(range, visibilityKey(chart, range)), tile.maxMetersPerPixel);
         }
         if (tile.layoutRanges.empty() && visibilityFindings_.size() < 16) {
             Bounds pixels;
@@ -2903,6 +2990,13 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
     });
 
     reliefAreaCount_ = visible_.size();
+    optionalPriority.clear();
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        const auto& entry = candidates[i];
+        if (entry.visibility.feature && isPointSymbol(entry.kind) && !entry.visibility.dependentGeometry) {
+            bodies.try_emplace(ScreenFeatureKey{entry.chartIndex, entry.shift, entry.visibility.feature}, i);
+        }
+    }
     const auto parentOf = [&](const ScreenAnnotation& candidate, std::uint64_t feature) -> std::optional<std::size_t> {
         if (!feature) return {};
         const auto it = bodies.find({candidate.chartIndex, candidate.shift, feature});
@@ -2924,6 +3018,24 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
             owner = *parent;
         }
         return {};
+    };
+    const auto offscreenController = [&](const ScreenAnnotation& entry) {
+        const auto* controller = entry.controller;
+        if (!controller || controller->visibility.feature != entry.visibility.parent) return false;
+        const Point anchor{controller->anchor.x + entry.shift, controller->anchor.y};
+        if (!std::isfinite(anchor.x) || !std::isfinite(anchor.y)) return false;
+        if (footprint.intersects({anchor.x, anchor.y, anchor.x, anchor.y}, 0)) return false;
+        if (coveredByHigherChart(entry.chartIndex, anchor, footprint.bounds())) return false;
+        const auto& primary = controller->visibility;
+        if (primary.parent && primary.parent != primary.feature) {
+            const auto support = parentOf(entry, primary.parent);
+            const auto owner = support ? ownerOf(*support) : std::nullopt;
+            if (!owner || !candidates[*owner].position) return false;
+        }
+        const auto& chart = *active_[entry.chartIndex]->chart;
+        const bool retained = recentlyVisible_.contains(visibilityKey(chart, primary.feature, LayoutKind::aid)) ||
+            recentlyVisible_.contains(visibilityKey(chart, primary.feature, LayoutKind::symbol));
+        return !evaluateVisibility(primary, groundMpp, settings, retained).rejected;
     };
 
     for (std::size_t i = 0; i < candidates.size(); ++i) {
@@ -2961,9 +3073,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         const auto& candidate = candidates[index];
         const bool dependent = candidate.association != index + 1 || candidate.visibility.dependentGeometry ||
             (!isPointSymbol(candidate.kind) && candidate.visibility.parent != 0);
-        return std::tuple{dependent, -candidate.priority, candidate.rank,
-                          active_.size() - candidate.chartIndex, candidate.stable,
-                          candidate.anchor.x, candidate.anchor.y, candidate.order};
+        return std::tuple{dependent, priorityRank(candidate)};
     });
 
     screenLayout_.reset(screen, chartLayoutObstacles_);
@@ -2981,7 +3091,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
             const auto owner = parent ? ownerOf(*parent) : std::nullopt;
             if (owner && candidates[*owner].position) {
                 entry.association = *owner + 1;
-            } else if (!entry.visibility.mandatory) {
+            } else if (!entry.visibility.mandatory && (parent || !offscreenController(entry))) {
                 inspect(VisibilityCause::hiddenParent);
                 continue;
             }
@@ -3008,11 +3118,39 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
             inspect(VisibilityCause::collision);
         }
     }
-    for (auto& [index, draw] : draws) {
-        const auto& entry = candidates[index];
-        if (!entry.position || !entry.pixels.intersects(screen)) continue;
-        draw.layoutOffset = *entry.position;
-        visible_.push_back(draw);
+    if (reordered) std::ranges::sort(draws, {}, &AnnotationDraw::sequence);
+    const auto accepted = [&](const AnnotationDraw& item) {
+        if (item.annotation == noAnnotation) return false;
+        const auto& entry = candidates[item.annotation];
+        return entry.position && entry.pixels.intersects(screen);
+    };
+    if (chartGeometry) {
+        // Merge accepted world geometry back into the chart traversal. Higher
+        // coverage fills still mask lower rays and sectors they cross.
+        const std::span background(visible_);
+        std::size_t first = 0;
+        const auto appendBackground = [&](std::size_t end) {
+            const auto batch = background.subspan(first, end - first);
+            paint.insert(paint.end(), batch.begin(), batch.end());
+            first = end;
+        };
+        for (const auto& item : draws) {
+            if (item.paintBefore == noAnnotation || !accepted(item)) continue;
+            appendBackground(item.paintBefore);
+            paint.push_back(item.draw);
+        }
+        if (!paint.empty()) {
+            appendBackground(background.size());
+            visible_.swap(paint);
+        }
+    }
+    for (auto& item : draws) {
+        if (!accepted(item)) continue;
+        const auto& entry = candidates[item.annotation];
+        if (item.paintBefore == noAnnotation) {
+            item.draw.layoutOffset = *entry.position;
+            visible_.push_back(item.draw);
+        }
         ++visibilityReport_.renderedAnnotations;
         visibilityReport_.mandatoryAnnotations += entry.visibility.mandatory;
         if (visibleHistory_.size() < maxOptionalAnnotations && entry.visibility.feature) {
@@ -4149,6 +4287,7 @@ void Renderer::Impl::printProfile(double idleTime) {
               << " annotation_colliding=" << visibilityReport_.collidingAnnotations
               << " annotation_rendered=" << visibilityReport_.renderedAnnotations
               << " annotation_mandatory=" << visibilityReport_.mandatoryAnnotations
+              << " annotation_budget_rejected=" << visibilityReport_.limitedAnnotations
               << " geometry_peak_mib=" << static_cast<double>(p.geometry) / mebibyte
               << " basemap_geometry_peak_mib=" << static_cast<double>(p.basemapGeometry) / mebibyte
               << " staging_peak_mib=" << static_cast<double>(p.staging) / mebibyte

@@ -616,7 +616,8 @@ std::size_t residentBytes(const Chart& chart) {
     // The atlas is owned by the portrayal compiler and shared across its charts.
     for (const auto& tile : chart.tiles) {
         bytes += tile.vertices.capacity() * sizeof(Vertex) + tile.reliefRanges.capacity() * sizeof(ReliefRange) +
-            tile.layoutRanges.capacity() * sizeof(LayoutRange) + tile.featureRanges.capacity() * sizeof(FeatureRange);
+            tile.layoutRanges.capacity() * sizeof(LayoutRange) + tile.featureRanges.capacity() * sizeof(FeatureRange) +
+            tile.visibilityControllers.capacity() * sizeof(VisibilityController);
     }
     return bytes;
 }

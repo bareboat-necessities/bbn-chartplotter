@@ -1836,7 +1836,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             constexpr std::array next{chart::SoundingUnit::feet, chart::SoundingUnit::fathoms,
                                       chart::SoundingUnit::metres};
             display.soundingUnit = next[static_cast<std::size_t>(display.soundingUnit)];
-        } else if (key == SDLK_d && options.portrayal == Portrayal::native) {
+        } else if (key == SDLK_d && options.portrayal != Portrayal::noaa) {
             constexpr std::array next{chart::DeclutterMode::overview, chart::DeclutterMode::full,
                                       chart::DeclutterMode::standard};
             display.visibility.mode = next[static_cast<std::size_t>(display.visibility.mode)];
@@ -2456,6 +2456,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                           << " | sounding density " << report.soundingDensityRejected
                           << " | rendered " << report.renderedAnnotations
                           << " | mandatory " << report.mandatoryAnnotations
+                          << " | annotation budget " << report.limitedAnnotations
                           << " | coverage " << report.coveredAnnotations << " annotations"
                           << " | collision " << report.collidingAnnotations << " annotations"
                           << " | date " << report.dateFeatures << " features"
@@ -2512,7 +2513,9 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                     case chart::VisibilityCause::semanticScale:
                         std::clog << "semantic scale limit " << finding.scaleLimit << " ground m/px";
                         break;
-                    case chart::VisibilityCause::displayMode: std::clog << "overview mode"; break;
+                    case chart::VisibilityCause::displayMode:
+                        std::clog << "overview mode limit " << finding.scaleLimit << " ground m/px";
+                        break;
                     case chart::VisibilityCause::worldView: std::clog << "world view generalization"; break;
                     case chart::VisibilityCause::reliefView: std::clog << "relief view restrictions"; break;
                     case chart::VisibilityCause::layer: std::clog << "chart layer disabled"; break;
@@ -2520,6 +2523,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                     case chart::VisibilityCause::collision: std::clog << "annotation collision"; break;
                     case chart::VisibilityCause::soundingDensity: std::clog << "sounding grid selection"; break;
                     case chart::VisibilityCause::hiddenParent: std::clog << "associated primary symbol hidden"; break;
+                    case chart::VisibilityCause::annotationBudget: std::clog << "optional annotation budget"; break;
                     }
                     std::clog << '\n';
                 }

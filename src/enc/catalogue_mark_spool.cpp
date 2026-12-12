@@ -157,6 +157,7 @@ struct CatalogueMarkSpool::Impl {
                                 "CREATE INDEX attached ON supports(mark);"
                                 "CREATE TABLE soundings (ordinal INTEGER PRIMARY KEY, payload BLOB);"
                                 "CREATE TABLE triangles (source INTEGER, ordinal INTEGER, payload BLOB, visibility BLOB,"
+                                " controller BLOB,"
                                 " PRIMARY KEY(source,ordinal)) WITHOUT ROWID;"
                                 "CREATE TABLE symbols (priority INTEGER, source INTEGER, ordinal INTEGER,"
                                 " relief INTEGER, payload BLOB, chart1Label INTEGER,"
@@ -172,7 +173,7 @@ struct CatalogueMarkSpool::Impl {
           ids(database.get(), "INSERT OR IGNORE INTO ids VALUES(?,?)"),
           refs(database.get(), "INSERT INTO refs VALUES(?,?,?)"),
           soundings(database.get(), "INSERT INTO soundings VALUES(?,?)"),
-          triangles(database.get(), "INSERT INTO triangles VALUES(?,?,?,?)"),
+          triangles(database.get(), "INSERT INTO triangles VALUES(?,?,?,?,?)"),
           symbols(database.get(), "INSERT INTO symbols VALUES(?,?,?,?,?,?)"),
           chart1Labels(database.get(), "INSERT INTO chart1Labels(movable,kind,rank,paper,source,payload) VALUES(?,?,?,?,?,?)") {}
 
@@ -389,9 +390,11 @@ void CatalogueMarkSpool::placeChartOneLabels(float scale, std::stop_token stop) 
 }
 
 void CatalogueMarkSpool::appendTriangle(std::uint64_t source, std::span<const ChartVertex, 3> vertices,
-                                       const VisibilityMetadata& visibility) {
+                                       const VisibilityMetadata& visibility, const VisibilityController& controller) {
+    const auto controllerBytes = controller.visibility.feature ? objectBytes(std::span(&controller, 1))
+                                                               : std::span<const std::uint8_t>{};
     impl_->triangles.run(source, impl_->primitiveSequence++, objectBytes(vertices),
-                         objectBytes(std::span(&visibility, 1)));
+                         objectBytes(std::span(&visibility, 1)), controllerBytes);
 }
 
 void CatalogueMarkSpool::appendSymbol(const SymbolInstance& symbol, std::optional<ReliefKind> relief,
@@ -402,15 +405,17 @@ void CatalogueMarkSpool::appendSymbol(const SymbolInstance& symbol, std::optiona
 
 
 void CatalogueMarkSpool::replayTriangles(
-        const std::function<void(std::span<const ChartVertex, 3>, const VisibilityMetadata&)>& consume,
-        std::stop_token stop) {
-    Statement triangles(impl_->database.get(), "SELECT payload,visibility FROM triangles ORDER BY source,ordinal");
+        const std::function<void(std::span<const ChartVertex, 3>, const VisibilityMetadata&,
+                                 const VisibilityController&)>& consume, std::stop_token stop) {
+    Statement triangles(impl_->database.get(), "SELECT payload,visibility,controller FROM triangles ORDER BY source,ordinal");
     while (triangles.next()) {
         checkStop(stop);
         auto encoded = triangles.blob(0);
         const auto triangle = take<std::array<ChartVertex, 3>>(encoded);
         auto metadata = triangles.blob(1);
-        consume(triangle, take<VisibilityMetadata>(metadata));
+        auto controller = triangles.blob(2);
+        consume(triangle, take<VisibilityMetadata>(metadata),
+                controller.empty() ? VisibilityController{} : take<VisibilityController>(controller));
     }
 }
 

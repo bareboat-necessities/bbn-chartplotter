@@ -49,8 +49,15 @@ std::optional<Point> ScreenLayout::place(Bounds pixels, bool movable, bool manda
     if (!pixels.valid() || !pixels.intersects(screen_)) return std::nullopt;
     constexpr double gap = 1.5;
     const Bounds padded{pixels.west - gap, pixels.south - gap, pixels.east + gap, pixels.north + gap};
-    const double row = std::min(12.0, padded.north - padded.south);
-    for (const double dy : std::array{0., row, -row, 2 * row, -2 * row}) {
+    constexpr double compactRow = 12.0;
+    const double height = padded.north - padded.south;
+    const double row = std::min(compactRow, height);
+    // Allow a tall label to clear a whole occupied row after trying closer
+    // positions. Leave one pixel between padded boxes, whose edges are inclusive.
+    const double fullRow = height + 1.0;
+    const std::array offsets{0., row, -row, 2 * row, -2 * row, fullRow, -fullRow, 2 * fullRow, -2 * fullRow};
+    const bool tall = fullRow > 2 * compactRow && height <= screen_.north - screen_.south;
+    for (const double dy : std::span{offsets}.first(tall ? offsets.size() : 5)) {
         if (dy != 0 && !movable) break;
         const Bounds box{padded.west, padded.south + dy, padded.east, padded.north + dy};
         if (!box.intersects(screen_) || (dy != 0 && (box.south < screen_.south || box.north > screen_.north))) {
@@ -141,10 +148,17 @@ void SoundingGrid::consider(Point projected, double metricDepth, std::uint64_t s
     // A producer-evidenced isolated shoal can be significant even when there
     // is a shallower observation nearby. Offer both to collision arbitration.
     if (winner.isolated == noEntry) {
-        isolated_.push_back(incoming);
+        isolated_.push_back({incoming, std::nullopt});
         winner.isolated = isolated_.size() - 1;
-    } else if (priority(incoming) < priority(isolated_[winner.isolated])) {
-        isolated_[winner.isolated] = incoming;
+        return;
+    }
+    auto& shoals = isolated_[winner.isolated];
+    if (incoming.candidate == shoals.first.candidate) return;
+    if (priority(incoming) < priority(shoals.first)) {
+        shoals.second = shoals.first;
+        shoals.first = incoming;
+    } else if (!shoals.second || priority(incoming) < priority(*shoals.second)) {
+        shoals.second = incoming;
     }
 }
 
@@ -154,8 +168,11 @@ bool SoundingGrid::selected(Point projected, std::size_t candidate) const {
     const auto entry = buckets_[bucket(*key)];
     if (entry == noEntry) return false;
     const auto& winner = entries_[entry];
-    return winner.shoal.candidate == candidate ||
-        (winner.isolated != noEntry && isolated_[winner.isolated].candidate == candidate);
+    if (winner.shoal.candidate == candidate) return true;
+    if (winner.isolated == noEntry) return false;
+    const auto& shoals = isolated_[winner.isolated];
+    if (shoals.first.candidate != winner.shoal.candidate) return shoals.first.candidate == candidate;
+    return shoals.second && shoals.second->candidate == candidate;
 }
 
 } // namespace chart

@@ -286,14 +286,22 @@ std::uint32_t usageBand(const std::string& name, double intu) {
 
 constexpr std::array<double, 7> defaultScales{20'000, 3'000'000, 700'000, 180'000, 45'000, 15'000, 5'000};
 
-constexpr std::array<std::string_view, 16> aidSupports{"BOYLAT", "BOYCAR", "BOYISD", "BOYSAW", "BOYSPP", "BOYINB",
-    "BCNLAT", "BCNCAR", "BCNISD", "BCNSAW", "BCNSPP", "LITFLT", "LITVES", "LNDMRK", "OFSPLF", "MORFAC"};
+constexpr std::array<std::string_view, 17> aidAssociationSources{
+    "BOYLAT", "BOYCAR", "BOYISD", "BOYSAW", "BOYSPP", "BOYINB", "BCNLAT", "BCNCAR", "BCNISD", "BCNSAW",
+    "BCNSPP", "LITFLT", "LITVES", "LNDMRK", "OFSPLF", "MORFAC", "TOPMAR"};
 
 std::uint64_t longNameIdentity(std::string_view name) {
     if (name.size() != 16) return 0;
     std::uint64_t result{};
     const auto [end, error] = std::from_chars(name.data(), name.data() + name.size(), result, 16);
     return error == std::errc{} && end == name.data() + name.size() ? result : 0;
+}
+
+std::optional<Point> associationAnchor(const OGRGeometry* geometry) {
+    if (!geometry || wkbFlatten(geometry->getGeometryType()) != wkbPoint || geometry->IsEmpty()) return {};
+    const auto& point = *geometry->toPoint();
+    if (!std::isfinite(point.getX()) || !std::isfinite(point.getY()) || std::abs(point.getY()) > 90) return {};
+    return Point{point.getX(), point.getY()};
 }
 
 struct LabelCandidate {
@@ -312,7 +320,7 @@ struct LabelCandidate {
 struct DepthObstacle {
     Point point;
     Bounds offsets;
-    float cutoff{};
+    double cutoff{};
 };
 
 struct Sounding {
@@ -321,7 +329,7 @@ struct Sounding {
     double scaleLimit;
     bool uncertain;
     bool swept;
-    float visibleCutoff{};
+    double visibleCutoff{};
     std::uint32_t sourceRecord{};
     std::uint32_t sourceScale{};
     bool exceptionalShoal{};
@@ -349,6 +357,12 @@ public:
           support_(db_.get(), "INSERT INTO supports VALUES(?,?) ON CONFLICT(child) DO UPDATE SET "
                               "parent=CASE WHEN parent=excluded.parent THEN parent ELSE 0 END"),
           parent_(db_.get(), "SELECT parent FROM supports WHERE child=?"),
+          aidAnchor_(db_.get(), "INSERT INTO aidAnchors VALUES(?,?,?,?) ON CONFLICT(x,y,topmark) "
+                                "DO UPDATE SET feature=0"),
+          colocatedBuoy_(db_.get(), R"sql(
+              SELECT b.feature FROM aidAnchors AS m JOIN aidAnchors AS b USING(x,y)
+              WHERE m.x=? AND m.y=? AND m.feature=? AND m.topmark=1 AND b.topmark=0
+          )sql"),
           labelOffset_(db_.get(), "INSERT INTO placedLabels VALUES(?,?,?)"),
           placedLabel_(db_.get(), "SELECT x,y FROM placedLabels WHERE id=?"),
           soundingCutoff_(db_.get(), "INSERT INTO admittedSoundings VALUES(?,?)"),
@@ -403,12 +417,24 @@ public:
         hasSupports_ = true;
     }
 
-    std::uint64_t aidSupport(std::uint64_t child) {
-        if (!hasSupports_) return 0;
+    std::optional<std::uint64_t> aidSupport(std::uint64_t child) {
+        if (!hasSupports_) return {};
         parent_.bind(child);
-        if (!parent_.next()) return 0;
+        if (!parent_.next()) return {};
         const auto parent = static_cast<std::uint64_t>(parent_.integer(0));
         parent_.next();
+        return parent;
+    }
+
+    void recordAidAnchor(Point point, bool topmark, std::uint64_t feature) {
+        aidAnchor_.run(point.x, point.y, topmark, feature);
+    }
+
+    std::uint64_t colocatedBuoy(Point point, std::uint64_t topmark) {
+        colocatedBuoy_.bind(point.x, point.y, topmark);
+        if (!colocatedBuoy_.next()) return 0;
+        const auto parent = static_cast<std::uint64_t>(colocatedBuoy_.integer(0));
+        colocatedBuoy_.next();
         return parent;
     }
 
@@ -453,10 +479,10 @@ public:
                                    "FROM soundings ORDER BY depth IS NULL, depth, x, y, id");
         while (query.next()) {
             const auto id = query.integer(0);
-            float cutoff = 0;
+            double cutoff = 0;
             admittedSounding_.bind(id);
             if (admittedSounding_.next()) {
-                cutoff = static_cast<float>(admittedSounding_.real(0));
+                cutoff = admittedSounding_.real(0);
                 admittedSounding_.next();
             }
             visit(id, Sounding{{query.real(1), query.real(2)},
@@ -467,7 +493,7 @@ public:
         }
     }
 
-    void soundingCutoff(sqlite3_int64 id, float cutoff) { soundingCutoff_.run(id, cutoff); }
+    void soundingCutoff(sqlite3_int64 id, double cutoff) { soundingCutoff_.run(id, cutoff); }
 
     template<class Visit>
     void obstacles(Visit visit) const {
@@ -517,7 +543,7 @@ public:
 private:
     static DepthObstacle readObstacle(const Statement& row) {
         return {{row.real(0), row.real(1)}, {row.real(2), row.real(3), row.real(4), row.real(5)},
-                static_cast<float>(row.real(6))};
+                row.real(6)};
     }
 
     static constexpr const char* schema() {
@@ -541,6 +567,8 @@ private:
             CREATE VIRTUAL TABLE obstacleIndex USING rtree(id,w,e,s,n);
             CREATE TABLE buoys(x REAL, y REAL, PRIMARY KEY(x,y)) WITHOUT ROWID;
             CREATE TABLE supports(child INTEGER PRIMARY KEY, parent INTEGER) WITHOUT ROWID;
+            CREATE TABLE aidAnchors(x REAL, y REAL, topmark INTEGER, feature INTEGER,
+                                    PRIMARY KEY(x,y,topmark)) WITHOUT ROWID;
             CREATE TABLE occupiedPoints(columnX INTEGER, columnY INTEGER, x REAL, y REAL,
                                         PRIMARY KEY(columnX,columnY)) WITHOUT ROWID;
             CREATE TABLE occupiedBoxes(id INTEGER PRIMARY KEY, w REAL, s REAL, e REAL, n REAL);
@@ -551,7 +579,8 @@ private:
     portrayal_sqlite::Database db_;
     Point maxObstacle_{};
     bool hasSupports_{};
-    Statement label_, sounding_, obstacle_, obstacleIndex_, buoy_, support_, parent_, labelOffset_, placedLabel_, soundingCutoff_;
+    Statement label_, sounding_, obstacle_, obstacleIndex_, buoy_, support_, parent_, aidAnchor_, colocatedBuoy_;
+    Statement labelOffset_, placedLabel_, soundingCutoff_;
     Statement admittedSounding_;
     Statement putPoint_, getPoint_;
     Statement putBox_, boxIndex_, testBox_, nearbyObstacles_;
@@ -575,6 +604,10 @@ public:
     }
 
     void linkAid(std::uint64_t child, std::uint64_t parent) { store_.linkAid(child, parent); }
+
+    void recordAidAnchor(std::string_view name, const OGRGeometry* geometry, std::uint64_t id) {
+        if (const auto point = associationAnchor(geometry)) store_.recordAidAnchor(*point, name == "TOPMAR", id);
+    }
 
     void read(std::string_view name, const OGRFeature& feature, std::uint32_t sourceRecord) {
         selectFeature(sourceRecord);
@@ -684,8 +717,14 @@ private:
         auto visibility = classifyPointVisibility(point, static_cast<float>(chart_.compilationScale), chart_.usageBand, inland_);
         visibility.feature = featureIdentity_;
         if (name == "LIGHTS" || name == "TOPMAR" || name == "DAYMAR" || name == "FOGSIG" || name == "RTPBCN") {
-            visibility.parent = store_.aidSupport(featureIdentity_);
-            // A topmark with no uniquely charted support cannot be interpreted as an independent aid.
+            const auto parent = store_.aidSupport(featureIdentity_);
+            visibility.parent = parent.value_or(0);
+            if (name == "TOPMAR" && !parent) {
+                if (const auto point = associationAnchor(feature.GetGeometryRef())) {
+                    visibility.parent = store_.colocatedBuoy(*point, featureIdentity_);
+                }
+            }
+            // Without a unique encoded or exactly coincident buoy, the topmark has no independent portrayal.
             if (name == "TOPMAR" && !visibility.parent) visibility.parent = std::numeric_limits<std::uint64_t>::max();
         }
         return visibility;
@@ -841,7 +880,7 @@ private:
                 store_.labelOffset(id, *candidate.offset);
                 selectFeature(candidate.sourceRecord);
                 const auto pass = candidate.label.kind == EncLabelKind::feature ? Pass::labels : Pass::signalLabels;
-                auto& tile = tileFor(pass, static_cast<float>(scale), candidate.point, ChartLayer::symbols);
+                auto& tile = tileFor(pass, scale, candidate.point, ChartLayer::symbols);
                 const auto first = static_cast<std::uint32_t>(tile.vertices.size());
                 for (const auto& [x, y, length, alpha] : rasterizeEncLabel(candidate.label.text)) {
                     const double top = y + candidate.offset->y;
@@ -868,7 +907,7 @@ private:
 
     struct TileKey {
         Pass pass;
-        float limit;
+        double limit;
         int x;
         int y;
         ChartLayer layer;
@@ -888,27 +927,27 @@ private:
         return Shape(geometry, GeosDeleter{geos_.handle});
     }
 
-    static float zoomLimit(double metersPerPixel) {
-        return static_cast<float>(std::exp2(std::floor(std::log2(metersPerPixel))));
+    static double zoomLimit(double metersPerPixel) {
+        return std::exp2(std::floor(std::log2(metersPerPixel)));
     }
 
     double scaleLimit(const OGRFeature& feature) const {
-        const double denominator = number(feature, "SCAMIN").value_or(0);
+        const auto denominator = sourceScale(feature);
         return denominator > 0 ? denominator * projectedPixel_ : std::numeric_limits<double>::infinity();
     }
 
-    float limit(const OGRFeature& feature, double nativeFactor) const {
-        return static_cast<float>(std::min<double>(zoomLimit(nativePixel_ * nativeFactor), scaleLimit(feature)));
+    double limit(const OGRFeature& feature, double nativeFactor) const {
+        return std::min(zoomLimit(nativePixel_ * nativeFactor), scaleLimit(feature));
     }
 
-    float geometryLimit(std::string_view name, const OGRFeature& feature, const Style& style) const {
+    double geometryLimit(std::string_view name, const OGRFeature& feature, const Style& style) const {
         const auto contour = name == "DEPCNT" ? number(feature, "VALDCO") : std::nullopt;
         if (number(feature, "GRUP") == 1 || contour == safetyContour_ || contour == shallowContour) {
             return 0;
         }
         if (style.details) return limit(feature, 2);
         const auto cutoff = scaleLimit(feature);
-        return std::isfinite(cutoff) ? static_cast<float>(cutoff) : 0;
+        return std::isfinite(cutoff) ? cutoff : 0;
     }
 
     void spillTile(std::map<TileKey, Tile>::iterator entry) {
@@ -918,7 +957,7 @@ private:
         tiles_.erase(entry);
     }
 
-    Tile& tileFor(Pass pass, float cutoff, Point center, ChartLayer layer,
+    Tile& tileFor(Pass pass, double cutoff, Point center, ChartLayer layer,
                   SoundingUnit unit = SoundingUnit::any) {
         const int x = static_cast<int>(std::floor(center.x / tileSize_));
         const int y = static_cast<int>(std::floor(center.y / tileSize_));
@@ -938,9 +977,10 @@ private:
         if (created) {
             tile.origin = {(x + 0.5) * tileSize_, (y + 0.5) * tileSize_};
             tile.order = static_cast<std::uint32_t>(pass);
-            // Layout preparation measures projected spacing at the cell
-            // reference. Persist its cutoff in ground metres for the camera.
-            tile.maxMetersPerPixel = static_cast<float>(cutoff * (metresPerDisplayPixel / projectedPixel_));
+            // Keep this coarse tile rejection conservative at a source scale boundary.
+            const auto ground = cutoff * (metresPerDisplayPixel / projectedPixel_);
+            const auto stored = static_cast<float>(ground);
+            tile.maxMetersPerPixel = stored < ground ? std::nextafter(stored, std::numeric_limits<float>::infinity()) : stored;
             tile.layer = layer;
             tile.soundingUnit = unit;
         }
@@ -979,7 +1019,7 @@ private:
         append(tile, end, c, color);
     }
 
-    void stroke(Point start, Point end, Pass pass, float cutoff, float width, Color color) {
+    void stroke(Point start, Point end, Pass pass, double cutoff, float width, Color color) {
         const double dx = end.x - start.x;
         const double dy = end.y - start.y;
         const double length = std::hypot(dx, dy);
@@ -1016,7 +1056,7 @@ private:
         return {};
     }
 
-    void patternedLine(const OGRLineString& ring, const Style& style, float cutoff,
+    void patternedLine(const OGRLineString& ring, const Style& style, double cutoff,
                        std::span<const double> pattern) {
         struct Segment {
             Point start;
@@ -1071,7 +1111,7 @@ private:
         }
     }
 
-    void line(const OGRLineString& ring, const Style& style, float cutoff) {
+    void line(const OGRLineString& ring, const Style& style, double cutoff) {
         if (const auto pattern = dashPattern(style.pattern); !pattern.empty()) {
             patternedLine(ring, style, cutoff, pattern);
             return;
@@ -1147,7 +1187,7 @@ private:
         combined = std::move(area);
     }
 
-    void fill(const GEOSGeometry* area, Pass pass, Color color, float cutoff, bool repair = true) {
+    void fill(const GEOSGeometry* area, Pass pass, Color color, double cutoff, bool repair = true) {
         if (!area) {
             ++failedPolygons_;
             return;
@@ -1171,7 +1211,7 @@ private:
         }
     }
 
-    void addTriangles(const GEOSGeometry* geometry, Pass pass, Color color, float cutoff) {
+    void addTriangles(const GEOSGeometry* geometry, Pass pass, Color color, double cutoff) {
         const auto ctx = geos_.handle;
         const auto type = GEOSGeomTypeId_r(ctx, geometry);
         if (type == GEOS_POLYGON) {
@@ -1397,7 +1437,7 @@ private:
         return width;
     }
 
-    double drawDepthLabel(Pass pass, float cutoff, Point point, double depth, double baseline,
+    double drawDepthLabel(Pass pass, double cutoff, Point point, double depth, double baseline,
                           VisibilityMetadata visibility) {
         double width = 0;
         const auto group = nextLayoutGroup();
@@ -1549,7 +1589,7 @@ private:
                         return depthTextCollision(sounding.point, rect, item.point, item.offsets, farthest, closest);
                     })) return;
                 }
-                store_.soundingCutoff(id, static_cast<float>(std::min(sounding.scaleLimit, mpp)));
+                store_.soundingCutoff(id, std::min(sounding.scaleLimit, mpp));
                 store_.putPoint(x, y, sounding.point);
                 --remaining;
             });
@@ -1902,8 +1942,13 @@ private:
             auto sector = markVisibility_;
             sector.parent = sector.feature;
             sector.dependentGeometry = true;
-            markAnnotation(tile, nextLayoutGroup(), firstBodyVertex, LayoutKind::geometry, sector);
-            firstBodyVertex = static_cast<std::uint32_t>(tile.vertices.size());
+            const auto end = static_cast<std::uint32_t>(tile.vertices.size());
+            if (firstBodyVertex != end) {
+                const VisibilityController controller{point, markVisibility_};
+                tile.markLayout({0, firstBodyVertex, end - firstBodyVertex, 0, LayoutKind::geometry, false, sector},
+                                &controller);
+            }
+            firstBodyVertex = end;
         };
         if (sweep > 0.01 || major) {
             // The ENC bearing is toward the light from seaward; draw the
@@ -2006,8 +2051,7 @@ private:
         }
         const bool hazardous = mark == Mark::rock || mark == Mark::wreck || mark == Mark::obstruction;
         const Pass pass = hazardous ? Pass::hazardSymbols : mark == Mark::light ? Pass::lights : Pass::aids;
-        const auto cutoff = markVisibility_.ruleOverridesSource ? 0.0F :
-            static_cast<float>(markVisibility_.sourceScale * projectedPixel_);
+        const auto cutoff = markVisibility_.ruleOverridesSource ? 0.0 : markVisibility_.sourceScale * projectedPixel_;
         auto& tile = tileFor(pass, cutoff, point, ChartLayer::symbols);
         auto first = static_cast<std::uint32_t>(tile.vertices.size());
         switch (mark) {
@@ -2107,7 +2151,7 @@ private:
         }
     }
 
-    void drawArea(const OGRPolygon& polygon, const OGRFeature& feature, const Style& style, float cutoff) {
+    void drawArea(const OGRPolygon& polygon, const OGRFeature& feature, const Style& style, double cutoff) {
         auto area = style.fill || style.mark != Mark::none ? projectPolygon(polygon) : shape(nullptr);
         if (style.fill) {
             fill(area.get(), style.pass, style.fill, cutoff);
@@ -2253,23 +2297,27 @@ Chart compileEnc(const std::filesystem::path& baseCell, std::stop_token stop, co
     if (!std::isfinite(safetyContour)) safetyContour = settings.safety_contour;
     MeshBuilder builder(std::move(chart), referenceCoordinates(*dataset, stop), stop,
                         std::filesystem::temp_directory_path(), settings.safety_depth, safetyContour, inland);
-    for (const auto name : aidSupports) {
+    for (const auto name : aidAssociationSources) {
         auto* layer = dataset->GetLayerByName(name.data());
         if (!layer) continue;
         layer->ResetReading();
         for (Feature feature(layer->GetNextFeature(), OGRFeature::DestroyFeature); feature;
              feature.reset(layer->GetNextFeature())) {
             checkStop(stop);
-            const auto parent = MeshBuilder::featureLongName(*feature);
+            const auto owner = MeshBuilder::featureLongName(*feature);
+            if (name.starts_with("BOY") || name == "TOPMAR") {
+                builder.recordAidAnchor(name, feature->GetGeometryRef(), owner);
+            }
             const auto referencesIndex = enc_codes::fieldIndex(*feature, "LNAM_REFS");
             const auto rolesIndex = enc_codes::fieldIndex(*feature, "FFPT_RIND");
-            if (!parent || referencesIndex < 0 || rolesIndex < 0) continue;
+            if (!owner || referencesIndex < 0 || rolesIndex < 0) continue;
             const auto* references = feature->GetFieldAsStringList(referencesIndex);
             int count{};
             const auto* roles = feature->GetFieldAsIntegerList(rolesIndex, &count);
             if (!roles || CSLCount(references) != count) continue;
             for (int i = 0; i < count; ++i) {
-                if (roles[i] == 2) builder.linkAid(longNameIdentity(references[i]), parent);
+                if (name == "TOPMAR" && roles[i] == 1) builder.linkAid(owner, longNameIdentity(references[i]));
+                if (name != "TOPMAR" && roles[i] == 2) builder.linkAid(longNameIdentity(references[i]), owner);
             }
         }
     }
@@ -2357,12 +2405,18 @@ Chart compileEnc(const std::filesystem::path& baseCell, const ChartRecordSource&
     if (!std::isfinite(safetyContour)) safetyContour = settings.safety_contour;
     MeshBuilder builder(std::move(chart), coverage ? *coverage : *fallback, stop, workspace,
                         settings.safety_depth, safetyContour, inland, sink);
-    records.replaySourceTypes(aidSupports, ChartRecordLinks::required, [&](const ChartFeature& feature, std::size_t) {
-        const auto parent = longNameIdentity(feature.sourceId);
+    records.replaySourceTypes(aidAssociationSources, ChartRecordLinks::required, [&](const ChartFeature& feature, std::size_t) {
+        const auto owner = longNameIdentity(feature.sourceId);
+        const bool topmark = feature.sourceType == "TOPMAR";
+        if ((topmark || feature.sourceType.starts_with("BOY")) && feature.bounds &&
+            feature.bounds->minX == feature.bounds->maxX && feature.bounds->minY == feature.bounds->maxY) {
+            const auto point = makePortrayalRecord(feature, EncStandard::s57);
+            builder.recordAidAnchor(feature.sourceType, point->GetGeometryRef(), owner);
+        }
         for (const auto& link : feature.links) {
-            if (link.kind == RecordKind::feature && link.role == "2") {
-                builder.linkAid(longNameIdentity(link.targetId), parent);
-            }
+            if (link.kind != RecordKind::feature) continue;
+            if (topmark && link.role == "1") builder.linkAid(owner, longNameIdentity(link.targetId));
+            if (!topmark && link.role == "2") builder.linkAid(longNameIdentity(link.targetId), owner);
         }
     }, stop);
     records.replayKind(RecordKind::feature, [&](const ChartFeature& feature, std::size_t ordinal) {

@@ -24,7 +24,7 @@ class DatasetGeneration;
 
 enum class VisibilityCause {
     scale, sourceScamin, scaleMinimum, portrayalScale, compilationScale, semanticScale,
-    displayMode, worldView, reliefView, layer, coverage, collision, soundingDensity, hiddenParent
+    displayMode, worldView, reliefView, layer, coverage, collision, soundingDensity, hiddenParent, annotationBudget
 };
 
 struct VisibilityFinding {
@@ -42,6 +42,7 @@ struct VisibilityReport {
     std::size_t semanticAnnotations{};
     std::size_t renderedAnnotations{};
     std::size_t mandatoryAnnotations{};
+    std::size_t limitedAnnotations{};
     std::size_t soundingDensityRejected{};
     double annotationLayoutMilliseconds{};
     std::size_t coveredAnnotations{};

@@ -112,6 +112,8 @@ enum class ReliefKind : std::uint8_t { area, geographicLabel, buoy };
 enum class LayoutKind : std::uint8_t { none, aid, symbol, navigationText, sounding, name, berthName, text, geometry };
 
 struct LayoutRange {
+    // For world-size dependent geometry only, this is a 1-based index into
+    // the tile's optional controlling symbols. Other ranges use a layout ID.
     std::uint32_t group{};
     std::uint32_t firstVertex{};
     std::uint32_t vertexCount{};
@@ -119,6 +121,13 @@ struct LayoutRange {
     LayoutKind kind{};
     bool movable{};
     VisibilityMetadata visibility{};
+};
+
+struct VisibilityController {
+    Point anchor;
+    VisibilityMetadata visibility;
+
+    bool operator==(const VisibilityController&) const = default;
 };
 
 struct ReliefRange {
@@ -159,6 +168,7 @@ struct Tile {
     // Cached upper bound for fully annotated, optional tiles. Zero requires
     // per-range evaluation. Full mode always uses the individual ranges.
     float maxStandardMpp{};
+    std::vector<VisibilityController> visibilityControllers{};
 
     void markFeature(std::uint32_t record, std::uint32_t first, float soundingDepth = 0) {
         const auto count = static_cast<std::uint32_t>(vertices.size()) - first;
@@ -177,7 +187,20 @@ struct Tile {
         featureRanges.push_back({record, first, count, soundingDepth});
     }
 
-    void markLayout(LayoutRange range) {
+    std::uint32_t retainGeometryController(const VisibilityController& controller) {
+        if (visibilityControllers.empty() || visibilityControllers.back() != controller) {
+            visibilityControllers.push_back(controller);
+        }
+        return static_cast<std::uint32_t>(visibilityControllers.size());
+    }
+
+    [[nodiscard]] const VisibilityController* geometryController(const LayoutRange& range) const {
+        return range.kind == LayoutKind::geometry && range.group > 0 && range.group <= visibilityControllers.size()
+            ? &visibilityControllers[range.group - 1] : nullptr;
+    }
+
+    void markLayout(LayoutRange range, const VisibilityController* controller = nullptr) {
+        if (controller) range.group = retainGeometryController(*controller);
         if (!layoutRanges.empty()) {
             auto& previous = layoutRanges.back();
             if (previous.group == range.group && previous.kind == range.kind && previous.movable == range.movable &&

@@ -99,6 +99,10 @@ private:
         Observation shoal;
         std::size_t isolated{noEntry};
     };
+    struct IsolatedCandidates {
+        Observation first;
+        std::optional<Observation> second;
+    };
 
     [[nodiscard]] std::optional<std::uint64_t> cell(Point projected) const;
     [[nodiscard]] std::size_t bucket(std::uint64_t key) const;
@@ -106,7 +110,7 @@ private:
 
     double cellSize_{};
     std::vector<Entry> entries_;
-    std::vector<Observation> isolated_;
+    std::vector<IsolatedCandidates> isolated_;
     std::vector<std::size_t> buckets_;
 };
 

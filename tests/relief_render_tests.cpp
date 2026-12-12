@@ -960,6 +960,7 @@ void testScaleDependentPortrayal(chart::Renderer& renderer,
     constexpr auto sector = color(136, 57, 222);
     constexpr auto caption = color(192, 116, 235);
     constexpr auto activeSector = color(230, 22, 148);
+    constexpr auto activeCaption = color(251, 165, 218);
     constexpr auto firstSafety = color(23, 41, 199);
     constexpr auto secondSafety = color(60, 147, 189);
     constexpr auto scamin = color(125, 101, 22);
@@ -970,6 +971,7 @@ void testScaleDependentPortrayal(chart::Renderer& renderer,
     constexpr Point channelAnchor{-710, 0};
     constexpr Point localAnchor{-660, 0};
     constexpr Point captionAnchor{-560, 180};
+    constexpr Point activeCaptionAnchor{-1050, 200};
     constexpr Point sourceAnchor{400, 210};
     constexpr Point minimumAnchor{750, 410};
     constexpr Point optionalAnchor{760, 90};
@@ -991,25 +993,34 @@ void testScaleDependentPortrayal(chart::Renderer& renderer,
     soundings.order = 18;
     soundings.layer = ChartLayer::soundings;
     const auto add = [](Tile& tile, Point anchor, std::uint32_t ink, std::uint32_t record, LayoutKind kind,
-                        VisibilityMetadata visibility, std::optional<ReliefKind> relief = {}, float depth = 0) {
+                        VisibilityMetadata visibility, std::optional<ReliefKind> relief = {}, float depth = 0,
+                        const VisibilityController* controller = nullptr) {
         const auto first = static_cast<std::uint32_t>(tile.vertices.size());
         addMarker(tile, anchor, ink, relief);
         tile.markFeature(record, first, depth);
         const auto group = kind == LayoutKind::sounding ? static_cast<std::uint32_t>(visibility.feature) : record;
-        tile.markLayout({group, first, 6, depth, kind, false, visibility});
+        tile.markLayout({group, first, 6, depth, kind, false, visibility}, controller);
     };
+    const VisibilityController channelController{channelAnchor,
+        {.feature = 11, .fallbackMpp = 40, .category = VisibilityClass::channelAid}};
+    const VisibilityController localController{localAnchor,
+        {.feature = 12, .fallbackMpp = 20, .category = VisibilityClass::localMark}};
     add(symbols, channelAnchor, channel, 11, LayoutKind::aid,
-        {.feature = 11, .fallbackMpp = 40, .category = VisibilityClass::channelAid}, ReliefKind::buoy);
+        channelController.visibility, ReliefKind::buoy);
     add(symbols, localAnchor, local, 12, LayoutKind::aid,
-        {.feature = 12, .fallbackMpp = 20, .category = VisibilityClass::localMark}, ReliefKind::buoy);
+        localController.visibility, ReliefKind::buoy);
     add(attachments, {-660, 92}, flare, 13, LayoutKind::symbol,
         {.feature = 13, .parent = 12, .fallbackMpp = 20, .category = VisibilityClass::localMark});
     add(attachments, {-550, -280}, sector, 14, LayoutKind::geometry,
-        {.feature = 12, .parent = 12, .category = VisibilityClass::localMark, .dependentGeometry = true});
+        {.feature = 12, .parent = 12, .category = VisibilityClass::localMark, .dependentGeometry = true},
+        {}, 0, &localController);
     add(attachments, captionAnchor, caption, 15, LayoutKind::navigationText,
         {.feature = 12, .parent = 12, .fallbackMpp = 10, .category = VisibilityClass::lightText});
     add(attachments, {-980, -200}, activeSector, 16, LayoutKind::geometry,
-        {.feature = 11, .parent = 11, .category = VisibilityClass::channelAid, .dependentGeometry = true});
+        {.feature = 11, .parent = 11, .category = VisibilityClass::channelAid, .dependentGeometry = true},
+        {}, 0, &channelController);
+    add(attachments, activeCaptionAnchor, activeCaption, 24, LayoutKind::navigationText,
+        {.feature = 11, .parent = 11, .fallbackMpp = 10, .category = VisibilityClass::lightText});
     add(symbols, {0, 420}, firstSafety, 17, LayoutKind::symbol,
         {.feature = 17, .category = VisibilityClass::hazard, .mandatory = true});
     add(symbols, {50, 420}, secondSafety, 18, LayoutKind::symbol,
@@ -1036,6 +1047,7 @@ void testScaleDependentPortrayal(chart::Renderer& renderer,
     expect(hasColor(flat, channel) && hasColor(flat, activeSector) && !hasColor(flat, local) &&
                !hasColor(flat, flare) && !hasColor(flat, sector) && !hasColor(flat, caption),
            "A lower priority local aid must lose as a group and a visible aid must retain its own sector");
+    expect(hasColor(flat, activeCaption), "A visible aid should retain its noncolliding caption");
     expect(hasColor(flat, firstSafety) && hasColor(flat, secondSafety),
            "Overlapping mandatory hazard portrayals must both be drawn");
     expect(hasColor(flat, scamin) && hasColor(flat, scaleMinimum) && hasColor(flat, optional),
@@ -1047,12 +1059,15 @@ void testScaleDependentPortrayal(chart::Renderer& renderer,
         return renderer.pick(logicalPixelAtProjected(view, viewBasis(view), {width, height}, anchor), 0).chartFeatures;
     };
     const auto primary = picked(close, channelAnchor);
+    const auto captionHit = picked(close, activeCaptionAnchor);
     const auto shallowHit = picked(close, shoalAnchor);
     expect(primary.size() == 1 && primary.front().ordinal == 10 && picked(close, localAnchor).empty() &&
                picked(close, captionAnchor).empty() && picked(close, deepAnchor).empty() &&
                shallowHit.size() == 1 && shallowHit.front().sounding &&
                shallowHit.front().sounding->encodedDepth == 2.85F,
            "Graphical picking must report only admitted features and the exact sounding value");
+    expect(captionHit.size() == 1 && captionHit.front().ordinal == 23,
+           "The winning aid's caption must retain its original feature identity when picked");
 
     auto panned = close;
     panned.center.x += 35;
@@ -1092,6 +1107,115 @@ void testScaleDependentPortrayal(chart::Renderer& renderer,
            "Overview changes optional presentation without hiding mandatory features or uploading resident geometry");
     renderer.setChartDisplay({});
     renderer.removeChart(*fixture);
+}
+
+void testOffscreenSectorCoverage(chart::Renderer& renderer,
+                                 const std::shared_ptr<const chart::DatasetGeneration>& generation) {
+    using namespace chart;
+    constexpr auto rayInk = color(212, 73, 117);
+    constexpr auto lightInk = color(255, 217, 27);
+    constexpr Point lightAnchor{-2100, 0};
+    constexpr View close{{}, 4};
+    const VisibilityController controller{lightAnchor,
+        {.feature = 31, .sourceScale = 20'000, .category = VisibilityClass::landfall, .source = ScaleSource::s57}};
+    const auto source = std::make_shared<Chart>();
+    source->name = "OFFSCREEN-LIGHT";
+    source->bounds = {-2300, -120, 400, 120};
+    source->generation = generation;
+    auto& light = source->tiles.emplace_back();
+    light.order = 12;
+    light.layer = ChartLayer::symbols;
+    addMarker(light, lightAnchor, lightInk);
+    light.markLayout({31, 0, 6, 0, LayoutKind::aid, false, controller.visibility});
+    auto& ray = source->tiles.emplace_back();
+    ray.order = 11;
+    ray.layer = ChartLayer::symbols;
+    ray.origin = {-650, 90};
+    ray.bounds = {lightAnchor.x, -8, 200, 8};
+    for (const auto point : triangles(ray.bounds)) {
+        ray.vertices.push_back({static_cast<float>(point.x - ray.origin.x),
+                                static_cast<float>(point.y - ray.origin.y), 0, 0, rayInk});
+    }
+    ray.markFeature(32, 0);
+    ray.markLayout({0, 0, 6, 0, LayoutKind::geometry, false,
+                   {.feature = 32, .parent = 31, .category = VisibilityClass::landfall, .dependentGeometry = true}},
+                  &controller);
+    renderer.addChart(source);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{source.get()});
+    const auto eligible = snapshot(renderer, close);
+    const Point probe{width / 2, height / 2};
+    const auto visible = renderer.pick(probe).chartFeatures;
+    expect(hasColor(eligible, rayInk) && !hasColor(eligible, lightInk) && visible.size() == 1 &&
+               visible.front().ordinal == 31,
+           "A sector crossing the viewport must draw and pick when its light lies outside the symbol margin");
+
+    const View wide{{1500, 0}, 8};
+    expect(!hasColor(snapshot(renderer, wide), rayInk),
+           "A visible sector must respect its offscreen light's source scale limit");
+
+    const auto overlayCoverage = [&](std::string name, Bounds bounds) {
+        const auto upper = std::make_shared<Chart>();
+        upper->name = std::move(name);
+        upper->bounds = bounds;
+        auto& coverage = upper->tiles.emplace_back();
+        coverage.bounds = bounds;
+        coverage.layer = ChartLayer::coverage;
+        for (const auto point : triangles(bounds)) {
+            coverage.vertices.push_back({static_cast<float>(point.x), static_cast<float>(point.y), 0, 0, areaColor});
+        }
+        renderer.addChart(upper);
+        renderer.setActiveCharts(std::array<const Chart*, 2>{source.get(), upper.get()});
+        return upper;
+    };
+    const auto near = overlayCoverage("PARTIAL-SECTOR-COVERAGE", {-180, -90, 120, 90});
+    const auto clipped = snapshot(renderer, close);
+    expect(hasColor(clipped, rayInk) && pixel(clipped, width / 2, height / 2) == areaColor &&
+               renderer.pick(probe).chartFeatures.empty(),
+           "An accepted sector must paint below later chart coverage while remaining visible outside it");
+    renderer.removeChart(*near);
+
+    const auto upper = overlayCoverage("OFFSCREEN-COVERAGE", {lightAnchor.x - 100, -90, lightAnchor.x + 100, 90});
+    expect(!hasColor(snapshot(renderer, close), rayInk) && renderer.pick(probe).chartFeatures.empty(),
+           "Higher chart coverage at the offscreen controlling light must hide the lower ray and its pick");
+    renderer.removeChart(*upper);
+    renderer.removeChart(*source);
+}
+
+void testAnnotationPriorityAtCapacity(chart::Renderer& renderer) {
+    using namespace chart;
+    constexpr std::uint32_t capacity = 65'536;
+    constexpr auto local = color(81, 125, 33);
+    constexpr auto landfall = color(174, 57, 211);
+    constexpr auto hazard = color(222, 60, 40);
+    Chart fixture;
+    fixture.name = "ANNOTATION-CAPACITY";
+    fixture.bounds = {-300, -300, 300, 300};
+    auto& symbols = fixture.tiles.emplace_back();
+    symbols.order = 12;
+    symbols.layer = ChartLayer::symbols;
+    symbols.vertices.reserve((capacity + 2) * 3);
+    symbols.layoutRanges.reserve(capacity + 2);
+    const auto add = [&](std::uint32_t id, Point anchor, std::uint32_t ink, VisibilityClass category,
+                        bool mandatory = false) {
+        constexpr std::array offsets{Point{-8, -8}, Point{8, -8}, Point{0, 8}};
+        const auto first = static_cast<std::uint32_t>(symbols.vertices.size());
+        symbols.bounds.include(anchor);
+        for (const auto offset : offsets) {
+            symbols.vertices.push_back({static_cast<float>(anchor.x), static_cast<float>(anchor.y),
+                                       static_cast<float>(offset.x), static_cast<float>(offset.y), ink});
+        }
+        symbols.markLayout({id, first, 3, 0, LayoutKind::symbol, false,
+                           {.feature = id, .category = category, .mandatory = mandatory}});
+    };
+    for (std::uint32_t i = 1; i <= capacity; ++i) add(i, {}, local, VisibilityClass::localMark);
+    add(capacity + 1, {}, landfall, VisibilityClass::landfall);
+    add(capacity + 2, {150, 0}, hazard, VisibilityClass::hazard, true);
+    renderer.addChart(fixture);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{&fixture});
+    const auto image = snapshot(renderer, {{}, 1});
+    expect(hasColor(image, landfall) && !hasColor(image, local) && hasColor(image, hazard),
+           "At capacity, a later high-priority aid must win over local marks and safety must remain visible");
+    renderer.removeChart(fixture);
 }
 
 void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
@@ -1236,6 +1360,7 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
     expect(first.chartFeatures.front().generation->version().source == "synthetic",
            "A pick should pin its generation after chart removal");
     testScaleDependentPortrayal(renderer, generation);
+    testOffscreenSectorCoverage(renderer, generation);
 }
 
 void testChartRasterPages(chart::Renderer& renderer) {
@@ -1964,6 +2089,7 @@ int main(int argc, char** argv) {
         testPaletteSwitch(renderer);
         testWorldOverview(renderer);
         testPresentedPicking(renderer, window.get());
+        testAnnotationPriorityAtCapacity(renderer);
         testChartRasterPages(renderer);
         testChartRasterTiles(renderer);
         testDriverRasterAllocationFailure(renderer);

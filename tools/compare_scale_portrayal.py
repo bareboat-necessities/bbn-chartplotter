@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -76,14 +77,19 @@ def measured(command, log, *, offline=True, timeout=360):
         # Wait for this child specifically so CPU, peak RSS and block I/O are
         # unaffected by other captures. waitid leaves wait4 accounting intact.
         with subprocess.Popen(args, stdout=stream, stderr=subprocess.STDOUT,
-                              env=OFFLINE_ENV if offline else None) as child:
+                              env=OFFLINE_ENV if offline else None, start_new_session=True) as child:
             try:
                 while os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
                     if time.monotonic() - started >= timeout:
                         raise TimeoutError(f"Capture exceeded {timeout}s: {log}")
                     time.sleep(0.01)
             except BaseException:
-                child.kill()
+                # The interaction wrapper spawns its own plotter and X11 tools.
+                # Terminate the whole session's process group before reaping its leader.
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
                 raise
             finally:
                 _, status, usage = os.wait4(child.pid, 0)
@@ -154,7 +160,10 @@ def prepare_source(args, region, raw, log_dir, catalogue):
     if region.identifier == "amsterdam":
         archive = args.rws_archive or raw / "rijkswaterstaat-2026-11-13.zip"
         if not args.rws_archive:
-            download(RIJKSWATERSTAAT_ENC, archive, log_dir / "source-rijkswaterstaat.log")
+            # This national exchange set is much larger than the NOAA cell ZIPs.
+            measured(["curl", "--fail", "--location", "--silent", "--show-error", "--connect-timeout", "15",
+                      "--max-time", "150", "--retry", "2", "--retry-max-time", "300", "--output", archive,
+                      RIJKSWATERSTAAT_ENC], log_dir / "source-rijkswaterstaat.log", offline=False, timeout=465)
         charts = raw / "charts"
         with zipfile.ZipFile(archive) as exchange:
             with exchange.open("ENC_ROOT/CATALOG.031") as data:
@@ -181,6 +190,14 @@ def meshes(cache):
 
 def ready_count(log):
     return max((int(count) for count in COVERAGE.findall(log)), default=0)
+
+
+def viewport_argument(coordinates):
+    west, south, east, north = coordinates
+    # An east longitude below the west longitude represents a viewport that
+    # crosses the date line. Keep the requested projected size and center.
+    bounds = (math.remainder(west, 360), south, math.remainder(east, 360), north)
+    return "--view=" + coordinate_list(bounds)
 
 
 def capture(viewer, cache_flags, area, projected, view_flags, path, logs, frames, nautical, orientation=None):
@@ -268,7 +285,7 @@ canvasShowAIS=0
     return read_png(target), pixels_per_metre
 
 
-def run_region(args, region, root, catalogue):
+def run_region(args, region, root, catalogue, run):
     logs = args.output / "logs" / region.identifier
     images = args.output / "images" / region.identifier
     logs.mkdir(parents=True)
@@ -283,10 +300,9 @@ def run_region(args, region, root, catalogue):
             raise RuntimeError(f"No validated chart archive or cell inputs found in {source}")
     else:
         archives = []
-    run = {"id": region.identifier, "center_lonlat": [region.longitude, region.latitude],
-           "kind": "ENC" if source is not None else "basemap geographic control (no ENC)",
-           "sources": {str(path.relative_to(source)): sha256(path) for path in archives},
-           "preparation": {}, "views": []}
+    run["kind"] = "ENC" if source is not None else "basemap geographic control (no ENC)"
+    for archive in archives:
+        run["sources"][str(archive.relative_to(source))] = sha256(archive)
     caches = {}
     prepared = {}
     for label, binary in (("before", args.baseline), ("after", args.candidate)):
@@ -303,6 +319,7 @@ def run_region(args, region, root, catalogue):
             continue
         command = [binary, *caches[label], "--prepare-only", "--no-relief", "--profile"]
         outputs = {}
+        run["preparation"][label] = outputs
         old_meshes = {}
         for phase in ("cold", "warm"):
             log, result = measured(command, logs / f"{label}-prepare-{phase}.log", timeout=900)
@@ -315,7 +332,6 @@ def run_region(args, region, root, catalogue):
             outputs[phase] = {**result, "cells": count, "mesh_count": len(new_meshes),
                               "mesh_bytes": sum(size for size, _ in new_meshes.values())}
             old_meshes = new_meshes
-        run["preparation"][label] = outputs
         prepared[label] = old_meshes
     if source is not None and run["preparation"]["before"]["warm"]["cells"] != run["preparation"]["after"]["warm"]["cells"]:
         raise RuntimeError(f"Prepared ENC cell count differs for {region.title}")
@@ -329,13 +345,14 @@ def run_region(args, region, root, catalogue):
         area = Area(identifier, f"{region.title} | {ground:g} ground m/px", region.longitude, region.latitude,
                     projected_scale)
         projected, coordinates = area.viewport()
-        view_flags = ["--view=" + coordinate_list(coordinates)]
+        view_flags = [viewport_argument(coordinates)]
         for oriented, orientation in rotations if ground == 10 and args.orientations and source is not None else rotations[:1]:
             stem = f"{identifier}-rotated-tilted" if oriented else identifier
             frames = args.frames if (region.identifier, ground) in BENCHMARK_VIEWS and not oriented else 1
             images_by_label = {}
             record = {"id": stem, "ground_metres_per_pixel": ground, "projected_metres_per_pixel": projected_scale,
                       "rotated_tilted_degrees": orientation, "expected_extent_epsg_3857": projected, "frames": frames}
+            run["views"].append(record)
             for label, binary in (("before", args.baseline), ("after", args.candidate)):
                 png = images / f"{stem}-{label}.png"
                 image, metrics = capture(binary, caches[label], area, projected, view_flags, png,
@@ -364,14 +381,13 @@ def run_region(args, region, root, catalogue):
                 except (RuntimeError, OSError, subprocess.SubprocessError) as error:
                     record["opencpn"] = {"unavailable": str(error)}
                     print(f"OpenCPN {stem}: {error}", flush=True)
-            run["views"].append(record)
 
     if source is not None and args.check_settings and region.identifier in {"boston", "new-york"}:
         run["runtime_settings"] = {}
         area = Area(region.identifier, region.title, region.longitude, region.latitude,
                     10 / math.cos(math.radians(region.latitude)))
         extent, coordinates = area.viewport()
-        flags = ["--view=" + coordinate_list(coordinates)]
+        flags = [viewport_argument(coordinates)]
         for mode, symbol_density, sounding_density in (("standard", 100, 100), ("overview", 50, 50), ("full", 150, 125)):
             settings = ["--declutter", mode, "--symbol-density", symbol_density, "--sounding-density", sounding_density]
             log = logs / f"settings-{mode}.log"
@@ -390,7 +406,7 @@ def run_region(args, region, root, catalogue):
         run["interaction"] = {}
         for label, binary in (("before", args.baseline), ("after", args.candidate)):
             command = ["bash", replay, binary, *caches[label], "--profile", "--no-relief", "--size", f"{SIZE[0]}x{SIZE[1]}",
-                       "--view=" + coordinate_list(coordinates)]
+                       viewport_argument(coordinates)]
             log = logs / f"{label}-interaction.log"
             text, metrics = measured(command, log, timeout=180)
             if "renderer" not in metrics or metrics["renderer"].get("frames", 0) < 8:
@@ -402,7 +418,6 @@ def run_region(args, region, root, catalogue):
     for label, old_meshes in prepared.items():
         if meshes(root / region.identifier / label) != old_meshes:
             raise RuntimeError(f"Rendering changed the {label} prepared meshes for {region.title}")
-    return run
 
 
 def summary(manifest, path):
@@ -418,8 +433,8 @@ def summary(manifest, path):
             def percentiles(profile):
                 return " / ".join(f"{profile[key]:.3f}" if key in profile else "—"
                                   for key in ("cpu_p50_ms", "cpu_p95_ms", "cpu_p99_ms"))
-            before = view["before"].get("renderer", {})
-            after = view["after"].get("renderer", {})
+            before = view.get("before", {}).get("renderer", {})
+            after = view.get("after", {}).get("renderer", {})
             lines.append(f"| {view['id']} | {view['frames']} | {percentiles(before)} | {percentiles(after)} | "
                          f"{after.get('annotation_rendered', '—')} |")
     if manifest["failures"]:
@@ -490,9 +505,12 @@ def main():
         for region in REGIONS:
             if args.region and region.identifier not in args.region:
                 continue
+            run = {"id": region.identifier, "center_lonlat": [region.longitude, region.latitude],
+                   "sources": {}, "preparation": {}, "views": []}
+            manifest["regions"].append(run)
             try:
                 print(f"Capturing {region.title}", flush=True)
-                manifest["regions"].append(run_region(args, region, args.work_dir, catalogue))
+                run_region(args, region, args.work_dir, catalogue, run)
             except (RuntimeError, OSError, zipfile.BadZipFile, KeyError, ValueError) as error:
                 manifest["failures"][region.identifier] = str(error)
                 print(error, flush=True)

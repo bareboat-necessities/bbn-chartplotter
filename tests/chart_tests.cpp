@@ -98,6 +98,16 @@ void testScaleVisibilityPolicy() {
            "Compilation generalization was not optional");
     expect(chart::visibilityDecision(marina, 2, mode(DeclutterMode::overview)) == VisibilityRejection::displayMode,
            "Overview limits did not reduce optional mark detail");
+    expect(close(chart::evaluateVisibility(marina, 3.2, VisibilitySettings{}, true).limit, 3.36),
+           "The admitted optional feature did not report its active hysteresis ceiling");
+    const VisibilitySettings denseOverview{.mode = DeclutterMode::overview, .symbolDensity = 1.5F};
+    const auto overviewLimit = chart::evaluateVisibility(marina, 2.8, denseOverview, true);
+    expect(overviewLimit.reason() == VisibilityRejection::displayMode && close(overviewLimit.limit, 2.772),
+           "Overview diagnostics omitted symbol density, hysteresis, or the overview factor");
+    const auto compilationLimit = chart::evaluateVisibility(detailed, 2.6, {.symbolDensity = 0.5F}, true);
+    expect(compilationLimit.reason() == VisibilityRejection::compilationScale &&
+           close(compilationLimit.limit, detailed.compilationMpp * 0.5 * chart::optionalVisibilityHysteresis),
+           "Compilation diagnostics reported a preparation limit instead of the effective ceiling");
 
     light.attributes.emplace_back("SCAMIN", "19999999");
     const auto s57 = chart::classifyPointVisibility(light, 100'000, 3, false);
@@ -109,6 +119,9 @@ void testScaleVisibilityPolicy() {
            chart::visibilityDecision(s101, std::nextafter(boundary, std::numeric_limits<double>::infinity()),
                                      mode(DeclutterMode::full), true) == VisibilityRejection::sourceScale,
            "A valid source scale was rounded or bypassed at the visibility threshold");
+    const auto exactSource = chart::evaluateVisibility(s101, boundary, mode(DeclutterMode::full));
+    expect(!exactSource.rejected && exactSource.limitKind == VisibilityRejection::sourceScale &&
+           exactSource.limit == 19'999'999, "Source visibility diagnostics lost the original scale denominator");
     s101.ruleScale = 10'000;
     expect(chart::visibilityDecision(s101, 3, mode(DeclutterMode::full), true) == VisibilityRejection::ruleScale,
            "Diagnostic mode or hysteresis overrode a rule scale");
@@ -721,7 +734,7 @@ void testMeshPaging(const fs::path& path) {
             return resources.snapshot().cpuBytes == 0;
         }
     };
-    constexpr std::size_t directoryEntryBytes = 104, orderOffset = 52;
+    constexpr std::size_t directoryEntryBytes = 112, orderOffset = 52;
     const auto directoryBytes = static_cast<std::streamoff>(
         source.name.size() + source.tiles.size() * directoryEntryBytes + sizeof(std::uint64_t));
     const auto lastFrameByte = -directoryBytes - 1;
@@ -901,7 +914,12 @@ void testTileSpoolCoalescing(const fs::path& directory) {
     dense.append(part, 0, 0);
     part.vertices.resize(frameLimit + 6, {.u = 0});
     part.reliefRanges.front().vertexCount = static_cast<std::uint32_t>(part.vertices.size());
-    part.layoutRanges.front().vertexCount = part.reliefRanges.front().vertexCount;
+    part.layoutRanges.clear();
+    const chart::VisibilityController rayController{{-75'000, 12'000},
+        {.feature = 42, .sourceScale = 50'000, .fallbackMpp = 50, .category = chart::VisibilityClass::offshoreAid,
+         .source = chart::ScaleSource::s57}};
+    part.markLayout({0, 0, part.reliefRanges.front().vertexCount, 0, chart::LayoutKind::geometry, false,
+                     {.feature = 11, .parent = 42, .dependentGeometry = true}}, &rayController);
     part.featureRanges.front().vertexCount = part.reliefRanges.front().vertexCount;
     dense.append(part, 0, 0);
     std::size_t frames = 0;
@@ -914,6 +932,9 @@ void testTileSpoolCoalescing(const fs::path& directory) {
                    tile.layoutRanges.back().firstVertex == offset && tile.layoutRanges.back().vertexCount == count - offset &&
                    tile.featureRanges.back().firstVertex == offset && tile.featureRanges.back().vertexCount == count - offset,
                "A large fragment must split on a triangle boundary and preserve all intersecting range pieces");
+        const auto* controller = tile.geometryController(tile.layoutRanges.back());
+        expect(controller && *controller == rayController && tile.visibilityControllers.size() == 1,
+               "Every staged ray fragment must keep its own controlling light");
     }, {});
     expect(frames == 2, "A dense tile must occupy just the number of bounded frames its vertices require");
 }
@@ -1029,19 +1050,30 @@ void testCache(const fs::path& path) {
     const chart::VisibilityMetadata sectorVisibility{.feature = 201, .parent = 202, .sourceScale = 110000,
         .ruleScale = 120000, .fallbackMpp = 125, .compilationMpp = 130, .category = chart::VisibilityClass::offshoreAid,
         .source = chart::ScaleSource::s101, .mandatory = true, .dependentGeometry = true, .ruleOverridesSource = true};
+    const chart::VisibilityController rayController{{-325'000.25, 800'000.5},
+        {.feature = 202, .sourceScale = 19'999'999, .ruleScale = 95'000, .fallbackMpp = 125, .compilationMpp = 130,
+         .category = chart::VisibilityClass::offshoreAid, .source = chart::ScaleSource::s101}};
     const chart::Tile alternateSoundings{.origin = {100.0, 200.0}, .bounds = bounds, .order = 8,
         .vertices = {vertices.begin() + 3, vertices.end()}, .layer = chart::ChartLayer::soundings,
         .soundingUnit = chart::SoundingUnit::fathoms,
         .layoutRanges = {{1, 0, 3, 4.5F, chart::LayoutKind::sounding, false, soundingVisibility}},
         .featureRanges = {{26, 0, 3, 4.5F}}};
-    const chart::Chart source{
+    chart::Chart source{
         "US5CACHE", bounds, 25000, 5,
         {{{100.0, 200.0}, bounds, 7, 12.0F, {vertices.begin(), vertices.end()},
             {{chart::ReliefKind::area, 0, 3}, {chart::ReliefKind::buoy, 3, 3}}, chart::ChartLayer::areas,
-            chart::SoundingUnit::any, {{0, 0, 3, 0, chart::LayoutKind::geometry, false, sectorVisibility}}},
+            chart::SoundingUnit::any, {}},
             alternateSoundings},
         std::make_shared<const chart::SymbolAtlas>(chart::SymbolAtlas{{0, 0, 0, 255}, 1, 1}), {}, {2, 3}
     };
+    auto& sector = source.tiles.front();
+    sector.markLayout({0, 0, 3, 0, chart::LayoutKind::geometry, false, sectorVisibility}, &rayController);
+    sector.markLayout({2, 3, 3, 0, chart::LayoutKind::symbol, false,
+                       {.feature = 202, .fallbackMpp = 125, .category = chart::VisibilityClass::offshoreAid}});
+    auto allOptional = sector;
+    allOptional.layoutRanges.front().visibility.mandatory = false;
+    expect(chart::standardTileScaleUpperBound(allOptional) > 0,
+           "Mandatory envelope test must otherwise admit a finite scale bound");
     chart::writeCache(path, source);
     const auto restored = chart::readCache(path);
     expect(restored.name == source.name && restored.compilationScale == source.compilationScale &&
@@ -1120,9 +1152,12 @@ void testCache(const fs::path& path) {
            restored.tiles.front().maxStandardMpp == 0,
            "Optional tile bound rejected a supported density/hysteresis range or skipped mandatory geometry");
     const auto& sectors = restored.tiles.front().layoutRanges;
-    expect(sectors.size() == 1 && sectors.front().kind == chart::LayoutKind::geometry &&
+    expect(sectors.size() == 2 && sectors.front().kind == chart::LayoutKind::geometry &&
            sectors.front().visibility == sectorVisibility && sectors.front().vertexCount == 3,
            "Cached point geometry lost its safety classification or parent linkage");
+    const auto* controller = restored.tiles.front().geometryController(sectors.front());
+    expect(controller && *controller == rayController,
+           "Cache changed the offscreen light position or its scale eligibility");
     const auto& pickRanges = restored.tiles.back().featureRanges;
     expect(pickRanges.size() == 1 && pickRanges.front().record == 26 &&
            pickRanges.front().vertexCount == 3 && pickRanges.front().soundingDepth == 4.5F,
@@ -1173,6 +1208,15 @@ void testCache(const fs::path& path) {
     invalid = source;
     invalid.tiles.front().layoutRanges.front().visibility.dependentGeometry = false;
     expect(rejectsWrite(), "Accepted point geometry without its dependency flag");
+    invalid = source;
+    invalid.tiles.front().layoutRanges.front().group = 2;
+    expect(rejectsWrite(), "Accepted an out-of-range geometry controller index");
+    invalid = source;
+    invalid.tiles.front().visibilityControllers.front().anchor.y = std::numeric_limits<double>::quiet_NaN();
+    expect(rejectsWrite(), "Accepted a geometry controller at a non-finite location");
+    invalid = source;
+    invalid.tiles.front().visibilityControllers.front().visibility.feature = 303;
+    expect(rejectsWrite(), "Accepted a geometry controller belonging to a different feature");
     expect(chart::readCache(path).tiles.front().vertices.back().u == vertices.back().u,
         "Failed cache writes replaced the previous mesh");
 
@@ -1598,6 +1642,10 @@ void testCatalogueVisibilityMetadata() {
            std::ranges::all_of(scene.pointTriangleVisibility, [&](const auto& geometry) {
                return geometry.dependentGeometry && geometry.parent == flare.visibility.feature;
            }), "Related light geometry had no shared local flare anchor");
+    expect(scene.pointTriangleControllers.size() == scene.pointTriangleVisibility.size() &&
+           std::ranges::all_of(scene.pointTriangleControllers, [&](const auto& controller) {
+               return controller.anchor == chart::Point{flare.x, flare.y} && controller.visibility == flare.visibility;
+           }), "Light sectors lost the flare's source rules, anchor, or support identity during preparation");
     expect(wreck.visibility.mandatory && wreck.visibility.ruleOverridesSource && wreck.visibility.sourceScale == 4000 &&
            wreck.max_scale == 0, "Catalogue Display Base exception lost its encoded source scale or stayed bounded");
 }

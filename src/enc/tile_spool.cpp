@@ -14,6 +14,7 @@
 #include <array>
 #include <cerrno>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <span>
@@ -126,7 +127,8 @@ public:
 
     off_t append(const Tile& tile) {
         std::array buffers{payloadBytes(std::span(tile.vertices)), payloadBytes(std::span(tile.reliefRanges)),
-                           payloadBytes(std::span(tile.layoutRanges)), payloadBytes(std::span(tile.featureRanges))};
+                           payloadBytes(std::span(tile.layoutRanges)), payloadBytes(std::span(tile.featureRanges)),
+                           payloadBytes(std::span(tile.visibilityControllers))};
         std::size_t bytes{};
         const auto available = static_cast<std::uint64_t>(std::numeric_limits<off_t>::max() - size_);
         for (const auto& buffer : buffers) {
@@ -149,7 +151,8 @@ public:
         std::array buffers{resizePayload(tile.vertices, sqlite3_column_int64(row, 7), remaining),
                            resizePayload(tile.reliefRanges, sqlite3_column_int64(row, 8), remaining),
                            resizePayload(tile.layoutRanges, sqlite3_column_int64(row, 9), remaining),
-                           resizePayload(tile.featureRanges, sqlite3_column_int64(row, 10), remaining)};
+                           resizePayload(tile.featureRanges, sqlite3_column_int64(row, 10), remaining),
+                           resizePayload(tile.visibilityControllers, sqlite3_column_int64(row, 11), remaining)};
         if (tile.vertices.empty() || tile.vertices.size() % 3 != 0) {
             throw std::runtime_error("Invalid staged ENC triangle count");
         }
@@ -168,9 +171,9 @@ private:
     std::size_t largestChunk_{};
 };
 
-template <typename Range>
+template <typename Range, typename Remap = std::identity>
 void appendRanges(std::vector<Range>& output, const std::vector<Range>& ranges, std::size_t offset,
-                  std::size_t count, std::size_t frameOffset) {
+                  std::size_t count, std::size_t frameOffset, const Remap& remap = {}) {
     const auto endVertex = offset + count;
     const auto rangeEnd = [](const Range& range) { return std::size_t{range.firstVertex} + range.vertexCount; };
     auto range = std::ranges::upper_bound(ranges, offset, {}, rangeEnd);
@@ -179,6 +182,7 @@ void appendRanges(std::vector<Range>& output, const std::vector<Range>& ranges, 
         auto part = *range;
         part.firstVertex = static_cast<std::uint32_t>(frameOffset + first - offset);
         part.vertexCount = static_cast<std::uint32_t>(std::min(endVertex, rangeEnd(*range)) - first);
+        static_cast<void>(remap(part));
         output.push_back(part);
     }
 }
@@ -189,7 +193,11 @@ void appendGeometry(Tile& frame, const Tile& chunk, std::size_t offset, std::siz
     frame.vertices.insert(frame.vertices.end(), vertices.begin(), vertices.end());
     frame.bounds.merge(chunk.bounds);
     appendRanges(frame.reliefRanges, chunk.reliefRanges, offset, count, frameOffset);
-    appendRanges(frame.layoutRanges, chunk.layoutRanges, offset, count, frameOffset);
+    appendRanges(frame.layoutRanges, chunk.layoutRanges, offset, count, frameOffset, [&](LayoutRange& range) {
+        if (range.kind == LayoutKind::geometry && range.group) {
+            range.group = frame.retainGeometryController(chunk.visibilityControllers.at(range.group - 1));
+        }
+    });
     appendRanges(frame.featureRanges, chunk.featureRanges, offset, count, frameOffset);
 }
 
@@ -209,9 +217,11 @@ struct TileSpool::Impl {
                                 "CREATE TABLE tiles (paint INTEGER, cutoff REAL, layer INTEGER, unit INTEGER,"
                                 " x INTEGER, y INTEGER, sequence INTEGER, origin BLOB, bounds BLOB,"
                                " offset INTEGER, vertices INTEGER, relief INTEGER, layout INTEGER, features INTEGER,"
+                               " controllers INTEGER,"
                                 " PRIMARY KEY (" + keys + ")) WITHOUT ROWID;"
                                 "BEGIN;");
-        insert = prepare(database.get(), "INSERT INTO tiles VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)");
+        insert = prepare(database.get(),
+                         "INSERT INTO tiles VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)");
     }
 
     StagedFile staging;
@@ -248,6 +258,7 @@ void TileSpool::append(const Tile& tile, std::int64_t x, std::int64_t y) {
     integer(12, tile.reliefRanges.size());
     integer(13, tile.layoutRanges.size());
     integer(14, tile.featureRanges.size());
+    integer(15, tile.visibilityControllers.size());
     const auto status = sqlite3_step(statement);
     sqlite3_reset(statement);
     sqlite3_clear_bindings(statement);
@@ -258,7 +269,7 @@ void TileSpool::replay(const TileSink& sink, std::stop_token stop) {
     auto* const database = impl_->database.get();
     execute(database, "COMMIT");
     const auto selected = prepare(database, "SELECT paint,cutoff,layer,unit,origin,bounds,offset,vertices,relief,layout,"
-                                            "features,x,y FROM tiles ORDER BY " + impl_->keys);
+                                            "features,controllers,x,y FROM tiles ORDER BY " + impl_->keys);
     using Key = std::tuple<std::uint32_t, float, ChartLayer, SoundingUnit, Point, std::int64_t, std::int64_t>;
     std::optional<Key> active;
     Tile frame;
@@ -272,6 +283,7 @@ void TileSpool::replay(const TileSink& sink, std::stop_token stop) {
         frame.reliefRanges.clear();
         frame.layoutRanges.clear();
         frame.featureRanges.clear();
+        frame.visibilityControllers.clear();
     };
     for (;;) {
         if (stop.stop_requested()) throw std::runtime_error("ENC tile staging canceled");
@@ -287,7 +299,7 @@ void TileSpool::replay(const TileSink& sink, std::stop_token stop) {
         copyBytes(row, 5, std::span(&tile.bounds, 1));
         impl_->payload.read(row, tile);
         const Key key{tile.order, tile.maxMetersPerPixel, tile.layer, tile.soundingUnit, tile.origin,
-                      sqlite3_column_int64(row, 11), sqlite3_column_int64(row, 12)};
+                      sqlite3_column_int64(row, 12), sqlite3_column_int64(row, 13)};
         if (active != key) {
             flush();
             frame.order = tile.order;

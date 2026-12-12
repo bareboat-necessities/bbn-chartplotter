@@ -3099,6 +3099,7 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
         Placement placement{.max_scale = max_scale, .world_units_per_pixel = point.world_units_per_pixel};
         bool symbol_drawn = false;
         bool primary_drawn = false;
+        std::optional<VisibilityController> lightController;
         bool label_drawn = false;
         bool name_drawn = false;
         std::string signal_caption;
@@ -3133,6 +3134,9 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
                     options.max_scale = drawingScale(output.visibility);
                 }
                 const bool drawn = output.emit(symbol, point.x, point.y, options);
+                if (drawn && visibility_layout && light && !alternateUnit() && symbol != "INFORM01" && !lightController) {
+                    lightController = VisibilityController{{point.x, point.y}, output.visibility};
+                }
                 output.visibility = primary;
                 output.source_record = point.source_record;
                 if (drawn && depth) output.layers[options.priority].back().soundingUnit = unit;
@@ -3256,6 +3260,10 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
             }
         }
         if (!name_drawn) name_drawn = emit_name(point, max_scale, named_point);
+        if (scene.pointTriangleControllers.size() < scene.pointTriangleVisibility.size()) {
+            scene.pointTriangleControllers.resize(scene.pointTriangleVisibility.size(),
+                                                   lightController.value_or(VisibilityController{}));
+        }
         if (symbol_drawn || label_drawn || name_drawn || !signal_caption.empty()) {
             output.stats.mapped_points += 1 + additional_sectors.size();
         }

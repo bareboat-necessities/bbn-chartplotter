@@ -53,6 +53,18 @@ enum class VisibilityRejection : std::uint8_t {
     none, sourceScale, ruleScale, compilationScale, semanticScale, displayMode
 };
 
+struct VisibilityAssessment {
+    // Source and rule limits use scale denominators. Optional limits use
+    // ground metres per logical pixel, with the active density and hysteresis.
+    double limit{};
+    VisibilityRejection limitKind{};
+    bool rejected{};
+
+    [[nodiscard]] VisibilityRejection reason() const {
+        return rejected ? limitKind : VisibilityRejection::none;
+    }
+};
+
 inline constexpr float maximumVisibilityDensity = 2.0F;
 inline constexpr double optionalVisibilityHysteresis = 1.12;
 
@@ -70,32 +82,47 @@ inline float optionalVisibilityUpperBound(const VisibilityMetadata& feature) {
     return value < bound ? std::nextafter(value, std::numeric_limits<float>::infinity()) : value;
 }
 
-inline VisibilityRejection visibilityDecision(const VisibilityMetadata& feature, double groundMpp,
-                                              const VisibilitySettings& settings, bool previouslyVisible = false) {
-    if (!(std::isfinite(groundMpp) && groundMpp > 0)) return VisibilityRejection::none;
-    const auto scaleRejects = [groundMpp](std::uint32_t denominator) {
-        return denominator > 0 && groundMpp > denominator * metresPerDisplayPixel;
+inline VisibilityAssessment evaluateVisibility(const VisibilityMetadata& feature, double groundMpp,
+                                               const VisibilitySettings& settings, bool previouslyVisible = false) {
+    VisibilityAssessment assessment;
+    if (!(std::isfinite(groundMpp) && groundMpp > 0)) return assessment;
+    double strictestGroundMpp = std::numeric_limits<double>::infinity();
+    const auto rejects = [&](VisibilityRejection kind, double limit, double limitMpp) {
+        if (!(limitMpp > 0)) return false;
+        const bool rejected = groundMpp > limitMpp;
+        if (rejected || limitMpp < strictestGroundMpp) {
+            assessment = {limit, kind, rejected};
+            strictestGroundMpp = limitMpp;
+        }
+        return rejected;
     };
-    if (!feature.ruleOverridesSource && scaleRejects(feature.sourceScale)) return VisibilityRejection::sourceScale;
-    if (scaleRejects(feature.ruleScale)) return VisibilityRejection::ruleScale;
-    if (feature.mandatory || settings.mode == DeclutterMode::full) return VisibilityRejection::none;
+    if ((!feature.ruleOverridesSource && rejects(VisibilityRejection::sourceScale, feature.sourceScale,
+             feature.sourceScale * metresPerDisplayPixel)) ||
+        rejects(VisibilityRejection::ruleScale, feature.ruleScale, feature.ruleScale * metresPerDisplayPixel) ||
+        feature.mandatory || settings.mode == DeclutterMode::full) return assessment;
 
     const auto configuredDensity = feature.category == VisibilityClass::sounding
         ? settings.soundingDensity : settings.symbolDensity;
     const auto density = std::isfinite(configuredDensity)
         ? std::clamp(configuredDensity, 0.25F, maximumVisibilityDensity) : 1.0F;
-    const bool hasFallback = feature.sourceScale == 0 && feature.fallbackMpp > 0;
     const auto margin = density * (previouslyVisible ? optionalVisibilityHysteresis : 1.0);
-    if (feature.compilationMpp > 0 && groundMpp > feature.compilationMpp * margin) {
-        return VisibilityRejection::compilationScale;
+    const auto rejectsOptional = [&](VisibilityRejection kind, double effectiveMpp) {
+        return rejects(kind, effectiveMpp, effectiveMpp);
+    };
+    if (rejectsOptional(VisibilityRejection::compilationScale, feature.compilationMpp * margin)) return assessment;
+    if (feature.sourceScale == 0 && rejectsOptional(VisibilityRejection::semanticScale, feature.fallbackMpp * margin)) {
+        return assessment;
     }
-    if (hasFallback && groundMpp > feature.fallbackMpp * margin) return VisibilityRejection::semanticScale;
     if (settings.mode == DeclutterMode::overview && feature.fallbackMpp > 0 &&
-        feature.category != VisibilityClass::majorGeographic && feature.category != VisibilityClass::routing &&
-        groundMpp > feature.fallbackMpp * 0.55 * margin) {
-        return VisibilityRejection::displayMode;
+        feature.category != VisibilityClass::majorGeographic && feature.category != VisibilityClass::routing) {
+        rejectsOptional(VisibilityRejection::displayMode, feature.fallbackMpp * 0.55 * margin);
     }
-    return VisibilityRejection::none;
+    return assessment;
+}
+
+inline VisibilityRejection visibilityDecision(const VisibilityMetadata& feature, double groundMpp,
+                                             const VisibilitySettings& settings, bool previouslyVisible = false) {
+    return evaluateVisibility(feature, groundMpp, settings, previouslyVisible).reason();
 }
 
 // Larger ranks win collision arbitration. Paint priorities stay with the

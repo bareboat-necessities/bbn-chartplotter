@@ -128,6 +128,8 @@ struct EncScene {
     std::uint8_t usage_band{};
     // Metadata for the suffix of triangles emitted by point portrayal only.
     std::vector<VisibilityMetadata> pointTriangleVisibility;
+    // One optional locally anchored primary-light controller per triangle above.
+    std::vector<VisibilityController> pointTriangleControllers;
 };
 
 struct SymbolInstance {
