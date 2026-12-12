@@ -13,6 +13,8 @@ inline constexpr auto brazilRasterProducer = "Diretoria de Hidrografia e Navega√
 inline constexpr std::uint64_t brazilRasterCatalogueBytes = 2ULL << 20;
 
 [[nodiscard]] bool brazilRasterCoverageIntersects(Bounds view);
+[[nodiscard]] bool brazilRasterSnapshotHasSheet(std::string_view cell);
+void addBrazilRasterSnapshotCoverage(ProviderCatalogue& catalogue);
 [[nodiscard]] std::vector<ProviderCell> readBrazilRasterCatalogue(const std::filesystem::path& path,
                                                                   std::stop_token stop = {});
 

@@ -25,9 +25,10 @@ struct ProviderCell {
     std::vector<Bounds> coverage;
     std::uint32_t compilationScale{}, usage{};
     ChartProvider provider{ChartProvider::usace};
+    bool snapshotOnly{};
 
     [[nodiscard]] std::string id() const;
-    [[nodiscard]] bool installedOnly() const { return packageUrl.empty(); }
+    [[nodiscard]] bool installedOnly() const { return packageUrl.empty() && !snapshotOnly; }
     [[nodiscard]] ChartInventoryCell inventoryCell(const std::filesystem::path& cache) const;
 };
 

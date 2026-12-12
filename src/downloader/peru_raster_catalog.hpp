@@ -16,5 +16,7 @@ inline constexpr std::uint64_t peruRasterCatalogueBytes = 512ULL << 10;
 [[nodiscard]] bool peruRasterCoverageIntersects(Bounds view);
 [[nodiscard]] std::vector<ProviderCell> readPeruRasterCatalogue(const std::filesystem::path& path,
                                                                std::stop_token stop = {});
+[[nodiscard]] std::vector<ProviderCell> cachedPeruRasterPackages(const std::filesystem::path& cache,
+                                                                std::stop_token stop = {});
 
 } // namespace chart

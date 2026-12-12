@@ -187,6 +187,11 @@ void testBsbWindow() {
     require(enlarged && (pixel(enlarged->raster, 0, 0, {220, 20, 30, 255}) ||
         pixel(enlarged->raster, 0, 0, {40, 230, 50, 255})),
         "Enlarging a chart must keep the original palette colors");
+    const auto native = panel->readWindow(projected(179.999, -0.0001, 180.001, 0.0001), 128, 16);
+    const auto wrapped = panel->readWindow(projected(-180.001, -0.0001, -179.999, 0.0001), 128, 16);
+    require(native && wrapped && native->raster.rgba == wrapped->raster.rgba &&
+        pixel(native->raster, 16, 4, {220, 20, 30, 255}) && pixel(native->raster, 112, 4, {40, 230, 50, 255}),
+        "Native-size Mercator sampling must preserve ink across the date line in both world copies");
 
     const auto measured = resources.snapshot();
     require(measured.peakCpuBytes < 3 * 1024 * 1024 && measured.temporaryBytes == 0,
@@ -426,6 +431,10 @@ void testRasterGeneration() {
         active->cell.fingerprint != digest && datasetGenerationFingerprint(active->cell.fingerprint),
         "Raster generation did not publish exact panel coverage or immutable identity");
     require(fs::remove(package), "Could not remove downloaded package alias");
+    const auto offlineCatalogue = openProviderCatalogue(ChartProvider::peru, cache, {}, true, {});
+    require(offlineCatalogue->size() == 1 && offlineCatalogue->at(cell.id()).installedOnly() &&
+        offlineCatalogue->at(cell.id()).coverage == active->cell.coverage,
+        "Installed Peru coverage disappeared when its catalogue and archive alias were unavailable");
 
     ChartMeshRequest tightBudget = request;
     tightBudget.viewport->preferred = projected(178.5, -1.1, 181.5, 1.1);
@@ -477,6 +486,17 @@ void testRasterGeneration() {
     auto zoomedOut = loadPublishedRaster(*active, cache, request, false, 3, &resources, {}, &tileCache);
     require(zoomedOut && sameTiles(page, *zoomedOut->rasterPage),
         "Returning to the first zoom level rebuilt its tiles");
+
+    const auto floor = page.minimumProjectedMetresPerPixel;
+    const auto focus = mercator(179.65, 0.4);
+    const Bounds overzoom{focus.x - 10, focus.y - 10, focus.x + 10, focus.y + 10};
+    const auto overzoomed = loadPublishedRaster(*active, cache, {ChartPageRequest{overzoom, overzoom, 1}},
+                                                false, 3, &resources, {}, &tileCache);
+    const auto closer = loadPublishedRaster(*active, cache, {ChartPageRequest{overzoom, overzoom, 0.1}},
+                                            false, 3, &resources, {}, &tileCache);
+    require(floor > 1 && overzoomed && closer && !overzoomed->rasterPage->tiles.empty() &&
+        overzoomed->rasterPage->metresPerPixel > 1 && sameTiles(*overzoomed->rasterPage, *closer->rasterPage) &&
+        sameRasterScale(1, 0.1, floor), "Overzooming rebuilt raster tiles finer than the source chart can resolve");
 
     // Both pans have the same viewport and zoom. At the ideal level, the
     // second pan exposes a third column and exceeds the four-tile budget.
@@ -631,7 +651,8 @@ void testBrazilSnapshotInput() {
         {"PORTOS/150101.kap", source / "150101.kap"}, {"PORTOS/150102.KAP", source / "150102.KAP"},
         {"manual.pdf", source / "1501.BsB"}});
     const auto extracted = scratch.path / "extracted";
-    extractBrazilRasterSnapshot(package, extracted);
+    const ResourceManager limited({.cpuBytes = 64ULL << 20, .temporaryBytes = 24ULL << 20});
+    extractBrazilRasterSnapshot(package, extracted, {}, &limited);
     const auto sheets = discoverBrazilRasterSheets(extracted);
     require(sheets.size() == 1 && sheets.front().chartNumber == "1501" && sheets.front().files.size() == 3 &&
             !fs::exists(extracted / "manual.pdf"), "Snapshot extraction did not preserve just the raster inputs");
@@ -640,6 +661,16 @@ void testBrazilSnapshotInput() {
     writePackage(zip, {{"150101.kap", source / "150101.kap"}});
     requireError<std::runtime_error>([&] { extractBrazilRasterSnapshot(zip, scratch.path / "bad"); },
                                      "Brazil snapshot input accepted an unsupported container");
+
+    const auto truncated = scratch.path / "truncated.tar.xz";
+    fs::copy_file(package, truncated);
+    fs::resize_file(truncated, fs::file_size(truncated) - 1);
+    requireError<std::runtime_error>([&] { extractBrazilRasterSnapshot(truncated, scratch.path / "incomplete"); },
+                                     "Brazil snapshot input accepted an incomplete XZ footer");
+
+    const ResourceManager noDisk({.diskBytes = 1});
+    requireError<ResourcePressure>([&] { extractBrazilRasterSnapshot(package, scratch.path / "low-disk", {}, &noDisk); },
+                                   "Brazil snapshot extraction exceeded the staging disk budget");
 }
 
 } // namespace

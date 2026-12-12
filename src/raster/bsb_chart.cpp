@@ -10,6 +10,7 @@
 #include <cpl_string.h>
 #include <gdal_alg.h>
 #include <gdal_priv.h>
+#include <ogr_spatialref.h>
 
 #include <algorithm>
 #include <array>
@@ -315,6 +316,77 @@ Sampling windowSampling(void* transformer, Bounds bounds, Bounds footprint, doub
     return {taps(1, deltaX, pixelWidth), taps(2, deltaY, pixelHeight)};
 }
 
+struct MercatorSampling {
+    double branchCut;
+    double minimumMetresPerPixel;
+};
+
+std::optional<MercatorSampling> mercatorSampling(GDALDataset& dataset, const OGRSpatialReference& reference) {
+    const auto* projection = reference.GetAttrValue("PROJECTION");
+    if (!projection) return {};
+    const std::string_view method(projection);
+    if (method != SRS_PT_MERCATOR_1SP && method != SRS_PT_MERCATOR_2SP) return {};
+    OGRSpatialReference wgs84;
+    wgs84.SetWellKnownGeogCS("WGS84");
+    if (!reference.IsSameGeogCS(&wgs84)) return {};
+    std::array<double, 6> calibration;
+    if (dataset.GetGeoTransform(calibration.data()) != CE_None) return {};
+    const auto meridian = reference.GetNormProjParm(SRS_PP_CENTRAL_MERIDIAN, 0);
+    // The norm bounds the largest singular value of the source affine grid.
+    // Web Mercator stretches WGS84 ellipsoidal northings at least as much as
+    // eastings, and the scale of Mercator variant B is at most 1.
+    const auto largestScale = std::hypot(std::hypot(calibration[1], calibration[2]),
+                                         std::hypot(calibration[4], calibration[5]));
+    const auto area = std::abs(calibration[1] * calibration[5] - calibration[2] * calibration[4]);
+    const auto projectionScale = method == SRS_PT_MERCATOR_1SP ? reference.GetNormProjParm(SRS_PP_SCALE_FACTOR, 1) : 1;
+    const auto minimum = 0.5 * area / largestScale * reference.GetLinearUnits() / projectionScale;
+    if (!std::isfinite(meridian) || !std::isfinite(minimum) || minimum <= 0) return {};
+    return MercatorSampling{std::remainder(meridian + 180.0, 360.0) * metersPerDegree, minimum};
+}
+
+// Both projections have affine easting and constant northing along each
+// scanline. The inverse GeoTransform remains affine even for rotated charts.
+// Keep GDAL's exact choice for points next to a source texel or raster edge.
+bool transformMercatorScanline(void* transformer, double branchCut, std::span<double> x, std::span<double> y,
+                               std::span<int> valid) {
+    if (x.size() < 16 || (x.front() <= branchCut && branchCut <= x.back())) return false;
+    const auto middle = x.size() / 2;
+    const auto last = x.size() - 1;
+    std::array sx{x.front(), x[middle], x.back()};
+    std::array sy{y.front(), y[middle], y.back()};
+    std::array<int, 3> success{};
+    if (!GDALGenImgProjTransform(transformer, true, sx.size(), sx.data(), sy.data(), nullptr, success.data()) ||
+        !std::ranges::all_of(success, [](int value) { return value != 0; })) return false;
+    const auto span = x.back() - x.front();
+    if (!(span > 0)) return false;
+    const auto slopeX = (sx.back() - sx.front()) / span;
+    const auto slopeY = (sy.back() - sy.front()) / span;
+    const auto firstX = x.front();
+    const auto offset = x[middle] - firstX;
+    constexpr double precision = 1e-7;
+    if (!(std::abs(sx.front() + offset * slopeX - sx[1]) < precision &&
+          std::abs(sy.front() + offset * slopeY - sy[1]) < precision)) return false;
+    const auto nearPixelEdge = [](double coordinate) {
+        constexpr double guard = 1e-6;
+        return std::abs(coordinate - std::round(coordinate)) <= guard;
+    };
+    if (nearPixelEdge(sy.front()) && nearPixelEdge(sy.back()) &&
+        std::round(sy.front()) == std::round(sy.back())) return false;
+    for (std::size_t i = 0; i <= last; ++i) {
+        const auto distance = x[i] - firstX;
+        const auto column = sx.front() + distance * slopeX;
+        const auto row = sy.front() + distance * slopeY;
+        if (nearPixelEdge(column) || nearPixelEdge(row)) {
+            if (!GDALGenImgProjTransform(transformer, true, 1, &x[i], &y[i], nullptr, &valid[i])) valid[i] = 0;
+            continue;
+        }
+        x[i] = column;
+        y[i] = row;
+        valid[i] = 1;
+    }
+    return true;
+}
+
 } // namespace
 
 struct BsbChart::Impl {
@@ -329,6 +401,7 @@ struct BsbChart::Impl {
     bool buffered{};
     BsbMetadata metadata;
     std::vector<Point> cutline;
+    std::optional<double> mercatorBranchCut;
     Dataset dataset{nullptr, &GDALClose};
     Transformer transformer{nullptr, &GDALDestroyGenImgProjTransformer};
     std::array<std::array<std::uint8_t, 4>, 256> palette{};
@@ -400,6 +473,10 @@ std::unique_ptr<BsbChart> BsbChart::openPanel(const std::filesystem::path& path,
     options.SetNameValue("DST_SRS", "EPSG:3857");
     impl->transformer.reset(GDALCreateGenImgProjTransformer2(&source, nullptr, options.List()));
     if (!impl->transformer) throw std::runtime_error("Cannot transform BSB panel calibration to Web Mercator");
+    if (const auto sampling = mercatorSampling(source, *reference)) {
+        impl->mercatorBranchCut = sampling->branchCut;
+        header.metadata.minimumProjectedMetresPerPixel = sampling->minimumMetresPerPixel;
+    }
     if (stop.stop_requested()) return {};
     for (int index = 0; index < std::min(colors->GetColorEntryCount(), 256); ++index) {
         const auto& color = *colors->GetColorEntry(index);
@@ -492,11 +569,17 @@ std::optional<BsbWindow> BsbChart::readWindow(Bounds bounds, std::uint32_t width
                     const auto count = last - first;
                     std::copy_n(projectedX.data() + first, count, x.data());
                     std::fill_n(y.data(), count, northing);
-                    if (approximate) std::fill_n(z.data(), count, 0.0);
-                    const auto ok = approximate
-                        ? GDALApproxTransform(approximate.get(), true, count, x.data(), y.data(), z.data(), success.data())
-                        : GDALGenImgProjTransform(transformer, true, count, x.data(), y.data(), nullptr, success.data());
-                    if (ok) {
+                    bool transformed;
+                    if (approximate) {
+                        std::fill_n(z.data(), count, 0.0);
+                        transformed = GDALApproxTransform(approximate.get(), true, count, x.data(), y.data(), z.data(),
+                                                          success.data());
+                    } else {
+                        transformed = (impl_->mercatorBranchCut && transformMercatorScanline(transformer, *impl_->mercatorBranchCut,
+                            std::span{x}.first(count), std::span{y}.first(count), std::span{success}.first(count))) ||
+                            GDALGenImgProjTransform(transformer, true, count, x.data(), y.data(), nullptr, success.data());
+                    }
+                    if (transformed) {
                         for (std::size_t i = 0; i < count; ++i) {
                             if (success[i] && x[i] >= 0 && x[i] < m.columns && y[i] >= 0 && y[i] < m.rows) {
                                 const auto column = static_cast<unsigned>((first + i) / sampling.horizontal);
@@ -635,6 +718,23 @@ std::optional<BsbWindow> BsbReaderCache::readWindow(const std::filesystem::path&
     }
     if (stop.stop_requested()) return {};
     return window;
+}
+
+double BsbReaderCache::minimumProjectedMetresPerPixel(const std::filesystem::path& panel, std::stop_token stop) {
+    if (stop.stop_requested()) return 0;
+    auto [reader, epoch] = impl_->checkout(panel);
+    if (!reader) {
+        reader = BsbChart::openPanel(panel, impl_->resources ? &*impl_->resources : nullptr,
+                                    stop, BsbChart::VsiBuffer::bounded);
+    }
+    if (!reader) return 0;
+    const auto result = reader->metadata().minimumProjectedMetresPerPixel;
+    try {
+        impl_->retain(panel, std::move(reader), epoch);
+    } catch (const std::bad_alloc&) {
+        // Measuring source resolution does not require keeping the reader idle.
+    }
+    return result;
 }
 
 void BsbReaderCache::clear() { impl_->releaseIdle(); }
