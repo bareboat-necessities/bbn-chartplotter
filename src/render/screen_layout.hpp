@@ -5,18 +5,20 @@
 #pragma once
 
 #include "core/navigation.hpp"
+#include "core/scale_visibility.hpp"
 
 #include <span>
 
 namespace chart {
 
 inline Point annotationPixel(const Vertex& vertex, Point origin, const View& view, ViewBasis basis,
-                             bool uprightOffsets = false) {
+                             bool uprightOffsets = false, float glyphScale = 1) {
     const Point world{origin.x + vertex.x - view.center.x, origin.y + vertex.y - view.center.y};
     const double worldScale = std::abs(vertex.offsetScale) / view.metersPerPixel;
     const double scale = vertex.offsetScale == 0 ? 1 :
         vertex.offsetScale < 0 ? std::min(1.0, worldScale) : worldScale;
-    const Point offset{vertex.offsetX * scale, vertex.offsetY * scale};
+    const double glyphOffsetScale = scale * glyphScale;
+    const Point offset{vertex.offsetX * glyphOffsetScale, vertex.offsetY * glyphOffsetScale};
     const auto dot = [](Point a, Point b) { return a.x * b.x + a.y * b.y; };
     // Match chart.vert in logical pixels, with positive Y up.
     const bool rotateOffset = !uprightOffsets && (vertex.u < 0 || vertex.offsetScale > 0);
@@ -33,17 +35,22 @@ public:
     explicit ScreenLayout(Bounds screen, std::span<const Bounds> overlays = {});
     void reset(Bounds screen, std::span<const Bounds> overlays = {});
 
+    // Exact footprint checks for anchored marks. No placement gap is added.
+    void reserve(Bounds pixels, std::uint64_t association);
+    [[nodiscard]] double overlapFraction(Bounds pixels, std::uint64_t association);
+
     // Callers offer groups from highest to lowest collision priority. Only
-    // required portrayals bypass collisions. A nonzero association lets parts
-    // of the same group overlap without exempting other co-located features.
+    // required portrayals bypass collisions. A nonzero association lets a
+    // dependent mark overlap its own body while still avoiding sibling marks.
     [[nodiscard]] std::optional<Point> place(Bounds pixels, bool movable = false, bool mandatory = false,
-                                             std::uint64_t association = 0);
+                                             std::uint64_t association = 0, bool body = false);
 
 private:
     static constexpr std::size_t noEntry = std::numeric_limits<std::size_t>::max();
     struct Occupied {
         Bounds box;
         std::uint64_t association;
+        bool body{};
     };
     struct BucketEntry {
         std::size_t occupied;
@@ -66,6 +73,17 @@ private:
         return false;
     }
 
+    template<class Visit>
+    bool visitOverlaps(Bounds box, Visit&& function) {
+        return visit(box, [&](std::size_t entry) {
+            for (; entry != noEntry; entry = bucketEntries_[entry].next) {
+                const auto& other = occupied_[bucketEntries_[entry].occupied];
+                if (box.intersects(other.box) && function(other)) return true;
+            }
+            return false;
+        });
+    }
+
     void insert(Occupied footprint);
 
     Bounds screen_;
@@ -75,6 +93,8 @@ private:
     std::vector<BucketEntry> bucketEntries_;
     std::vector<Occupied> occupied_;
 };
+
+[[nodiscard]] double soundingSpacingPixels(double groundMpp, const VisibilitySettings& settings);
 
 // Choose the least depth and an additional producer-identified shoal, when
 // present, in nested geographic cells. Finer cells reveal more observations

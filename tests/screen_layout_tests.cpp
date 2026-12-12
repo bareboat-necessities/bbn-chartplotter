@@ -14,16 +14,17 @@ int main() {
     const std::array overlays{Bounds{14, 14, 25, 25}};
     ScreenLayout layout(screen, overlays);
     const Bounds label{-5, -5, 5, 5};
-    if (!layout.place(label, false, false, 1) ||
+    if (!layout.place(label, false, false, 1, true) ||
         !layout.place(label, false, false, 1) ||
+        layout.place(label, false, false, 1) ||
         layout.place(label, false, false, 2) ||
         layout.place(overlays.front()) ||
         !layout.place(overlays.front(), false, true, 3) ||
         !layout.place(label, false, true, 4)) {
-        std::cerr << "Optional marks should share space only with their own group. Required marks must remain visible.\n";
+        std::cerr << "Optional marks should share space with their own body and avoid siblings. Required marks must remain visible.\n";
         return 1;
     }
-    const auto placed = layout.place(label, true);
+    const auto placed = layout.place(label, true, false, 1);
     if (!placed || placed->x != 0 || placed->y <= 0 || placed->y > 24) {
         std::cerr << "Movable labels should be placed clear of previously accepted marks\n";
         return 1;
@@ -51,12 +52,50 @@ int main() {
         std::cerr << "Layout reset should release old reservations and retain partially visible marks\n";
         return 1;
     }
+    layout.reset(screen);
+    const Bounds anchored{-3, -3, 1, 1};
+    layout.reserve(anchored, 0);
+    if (layout.overlapFraction(anchored, 0) != 0 || layout.overlapFraction(anchored, 1) != 0.5 ||
+        layout.overlapFraction({0, -3, 4, 1}, 1) != 0.25 ||
+        layout.overlapFraction({1.25, -3, 3, 1}, 1) != 0 || layout.overlapFraction({0, -3, 0, 1}, 1) != 0) {
+        std::cerr << "Anchored preflight should ignore its own index and measure and cap exact overlap\n";
+        return 1;
+    }
+
     const View view{{4000, 5000}, 2, 90, 60};
     const auto basis = viewBasis(view);
     const Vertex glyph{10, 20, 8, 6, 0, 0, 0, -1};
     const auto projected = annotationPixel(glyph, {3990, 4980}, view, basis);
     if (std::abs(projected.x - 4) > 1e-6 || std::abs(projected.y - 3) > 1e-6) {
         std::cerr << "Screen-sized glyphs should stay upright after applying the view basis\n";
+        return 1;
+    }
+    const Point origin{3986, 4988};
+    const auto anchor = annotationPixel(Vertex{10, 20}, origin, view, basis);
+    const auto scaled = annotationPixel(glyph, origin, view, basis, false, 0.5F);
+    if (std::abs(scaled.x - anchor.x - 2) > 1e-6 || std::abs(scaled.y - anchor.y - 1.5) > 1e-6) {
+        std::cerr << "Shrinking a glyph should scale its offsets without moving its anchor\n";
+        return 1;
+    }
+
+    const VisibilitySettings standard{};
+    const VisibilitySettings overview{.mode = DeclutterMode::overview};
+    const VisibilitySettings full{.mode = DeclutterMode::full};
+    constexpr double reportedScale = 13.8;
+    const double previousMidSpacing = 17.0 + 8 * std::log2(1 + reportedScale / 2);
+    const double standardMidSpacing = soundingSpacingPixels(reportedScale, standard);
+    if (std::abs(soundingSpacingPixels(2, standard) - 25) > 1e-6 ||
+        std::abs(soundingSpacingPixels(2, overview) - 25 * 1.55) > 1e-6 ||
+        std::abs(soundingSpacingPixels(reportedScale, full) - previousMidSpacing * 0.70) > 1e-6) {
+        std::cerr << "Sounding spacing should preserve close details and Full mode\n";
+        return 1;
+    }
+    if (standardMidSpacing < previousMidSpacing + 17 || standardMidSpacing > previousMidSpacing + 18 ||
+        soundingSpacingPixels(8, standard) <= 25 || soundingSpacingPixels(8, standard) >= standardMidSpacing ||
+        std::abs(soundingSpacingPixels(reportedScale, overview) - standardMidSpacing * 1.55) > 1e-6 ||
+        soundingSpacingPixels(1000, standard) != 65 ||
+        soundingSpacingPixels(reportedScale, {.soundingDensity = 2.0F}) != standardMidSpacing / 2) {
+        std::cerr << "Standard and Overview should thin mid-scale soundings progressively and honor density\n";
         return 1;
     }
 
