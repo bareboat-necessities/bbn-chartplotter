@@ -67,6 +67,11 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           baseline=$(git rev-parse --verify --end-of-options "${BASELINE_REVISION}^{commit}")
           git worktree add --detach "$RUNNER_TEMP/scale-baseline" "$baseline"
+          instrumentation="$GITHUB_WORKSPACE/tools/scale_baseline_profile.patch"
+          if git -C "$RUNNER_TEMP/scale-baseline" apply --check "$instrumentation"; then
+            git -C "$RUNNER_TEMP/scale-baseline" apply "$instrumentation"
+            printf '%s\n' 'BASELINE_PROFILE_PATCHED=1' >> "$GITHUB_ENV"
+          fi
           cmake -S "$RUNNER_TEMP/scale-baseline" -B build-before -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
           cmake --build build-before --parallel 4 --target chartplotter
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
@@ -85,6 +90,9 @@ jobs:
           export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
           test -r "$VK_DRIVER_FILES"
           options=(--orientations --motion --check-settings)
+          if [[ "${BASELINE_PROFILE_PATCHED:-0}" == 1 ]]; then
+            options+=(--baseline-extra-profile)
+          fi
           if [[ "${{ matrix.arch }}" == arm64 ]]; then
             options+=(--region gulf --region new-york --region boston --region helsinki --region german-rhine --region mississippi)
           else

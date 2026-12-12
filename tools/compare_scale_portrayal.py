@@ -54,12 +54,14 @@ REGIONS = (
            ("US2ATLPD", "US3MA1CB", "US4MA1HC", "US5BOSCD", "US5BOSCE", "US5BOSCF")),
     Region("offshore-atlantic", "Open Atlantic off New Jersey", -73.6, 39.05, (500, 100, 10),
            ("US2ATLPC", "US3NJ1AB")),
+    Region("offshore-pacific", "Open Pacific isolated rocks", -174.83986, -0.9875914, (1000, 100, 10),
+           ("US1GLBAA",)),
     Region("german-rhine", "Rhine at Koblenz", 7.604, 50.358, (100, 10, 2, 0.5),
            inland=("elwis", "7.56,50.32,7.66,50.38")),
     Region("mississippi", "Mississippi River at Memphis", -90.078, 35.151, (100, 10, 2, 0.5),
            inland=("usace", "-90.13,35.10,-90.03,35.20")),
     Region("helsinki", "Helsinki and the Gulf of Finland", 24.985, 60.145, (250, 100, 10, 2)),
-    Region("amsterdam", "Amsterdam and the North Sea Canal", 4.819, 52.419, (250, 100, 10, 2)),
+    Region("amsterdam", "Amsterdam approaches on the North Sea Canal", 4.674, 52.427, (250, 100, 10, 2)),
     Region("northern-norway", "Northern Norway off Tromsø", 18.965, 69.667, (250, 100, 10, 2)),
 )
 BENCHMARK_VIEWS = {("gulf", 4610), ("new-york", 4610), ("new-york", 10), ("boston", 2)}
@@ -99,13 +101,19 @@ def measured(command, log, *, offline=True, timeout=360):
     }
     profile = re.search(r"^Profile: ([^\n]+)$", result, re.M)
     if profile:
-        metrics["renderer"] = {key: float(value) for key, value in
+        metrics["renderer"] = {key: int(value) if value.isdecimal() else float(value) for key, value in
                                re.findall(r"(\w+)=([\d.+eE-]+)", profile[1])}
     managed = re.search(r"^Managed estimates, current/peak KiB CPU \d+/(\d+), preparation \d+/\d+, Vulkan \d+/(\d+)",
                         result, re.M)
     if managed:
         metrics["peak_managed_cpu_kib"] = int(managed[1])
         metrics["peak_managed_vulkan_kib"] = int(managed[2])
+    device = re.search(r"^Vulkan device (.+)$", result, re.M)
+    if device:
+        metrics["vulkan_device"] = device[1]
+    basemap = re.search(r"^Basemap runtime \| resolution ([\w-]+)", result, re.M)
+    if basemap:
+        metrics["basemap_resolution"] = basemap[1]
     return result, metrics
 
 
@@ -151,13 +159,14 @@ def prepare_source(args, region, raw, log_dir, catalogue):
         with zipfile.ZipFile(archive) as exchange:
             with exchange.open("ENC_ROOT/CATALOG.031") as data:
                 coverage = exchange_coverage(data)
-            cells = {cell for cell, ((west, south, east, north), _) in coverage.items()
-                     if west <= 4.96 and east >= 4.58 and south <= 52.49 and north >= 52.35}
-            if not cells or len(cells) > 12:
-                raise RuntimeError(f"Unexpected Amsterdam ENC subset in {archive}")
+            # This west-canal cell prepares on both revisions. Two neighboring
+            # cells hit the existing area pattern repetition limit on the base.
+            cell = "1R7NK000"
+            if cell not in coverage:
+                raise RuntimeError(f"Missing ENC cell {cell} in {archive}")
             for member in exchange.namelist():
                 parts = Path(member).parts
-                if len(parts) >= 2 and parts[0] == "ENC_ROOT" and parts[1] in cells:
+                if len(parts) >= 2 and parts[0] == "ENC_ROOT" and parts[1] == cell:
                     if not (charts / member).resolve().is_relative_to(charts):
                         raise RuntimeError(f"Unsafe member in {archive.name}")
                     exchange.extract(member, charts)
@@ -188,7 +197,7 @@ def capture(viewer, cache_flags, area, projected, view_flags, path, logs, frames
     return read_png(path), profile
 
 
-def capture_opencpn(args, archives, area, target, launch_log):
+def capture_opencpn(args, archives, area, target, launch_log, basemap_resolution=None):
     with tempfile.TemporaryDirectory(prefix="bbn-opencpn-enc-") as temporary:
         config = Path(temporary)
         charts = config / "charts"
@@ -200,8 +209,8 @@ def capture_opencpn(args, archives, area, target, launch_log):
                 archive.extractall(charts / path.stem)
         shapes = config / "shapefiles"
         shapes.mkdir()
-        if args.basemap_cache:
-            sources, _ = shape_input(args.basemap_cache, "medium")
+        if args.basemap_cache and basemap_resolution in {"crude", "low", "medium", "high", "full"}:
+            sources, _ = shape_input(args.basemap_cache, basemap_resolution)
             for source in sources:
                 (shapes / source.name).symlink_to(source)
         pixels_per_metre = 1 / (area.projected_metres_per_pixel * OPENCPN_MERCATOR_FACTOR)
@@ -235,7 +244,7 @@ canvasShowAIS=0
 """, encoding="utf-8")
         app_log = config / "opencpn.log"
         with launch_log.open("w", encoding="utf-8") as log, subprocess.Popen(
-            [*shlex.split(args.opencpn), "-c", str(config)], stdout=log, stderr=subprocess.STDOUT,
+            [*shlex.split(args.opencpn), "-D", "-c", str(config)], stdout=log, stderr=subprocess.STDOUT,
             env={**OFFLINE_ENV, "LIBGL_ALWAYS_SOFTWARE": "1"}, cwd=config,
         ) as application:
             try:
@@ -342,8 +351,9 @@ def run_region(args, region, root, catalogue):
                     and (region.identifier, ground) in OPENCPN_VIEWS):
                 reference = images / f"{stem}-opencpn.png"
                 try:
-                    opencpn, pixels_per_metre = capture_opencpn(args, archives, area, reference,
-                                                              logs / f"{stem}-opencpn.log")
+                    opencpn, pixels_per_metre = capture_opencpn(
+                        args, archives, area, reference, logs / f"{stem}-opencpn.log",
+                        record["after"].get("basemap_resolution"))
                     comparison = images / f"{stem}-opencpn-comparison.png"
                     compose(area, images_by_label["after"], opencpn, projected, "", comparison,
                             f"OpenCPN {args.opencpn_version}", native_title="Candidate")
@@ -358,7 +368,8 @@ def run_region(args, region, root, catalogue):
 
     if source is not None and args.check_settings and region.identifier in {"boston", "new-york"}:
         run["runtime_settings"] = {}
-        area = Area(region.identifier, region.title, region.longitude, region.latitude, 10)
+        area = Area(region.identifier, region.title, region.longitude, region.latitude,
+                    10 / math.cos(math.radians(region.latitude)))
         extent, coordinates = area.viewport()
         flags = ["--view=" + coordinate_list(coordinates)]
         for mode, symbol_density, sounding_density in (("standard", 100, 100), ("overview", 50, 50), ("full", 150, 125)):
@@ -440,6 +451,8 @@ def main():
     parser.add_argument("--opencpn", help="optional OpenCPN command for matched NOAA references")
     parser.add_argument("--opencpn-version", default="5.10.2")
     parser.add_argument("--baseline-revision")
+    parser.add_argument("--baseline-extra-profile", action="store_true",
+                        help="record that the baseline build used the legacy measurement-only patch")
     parser.add_argument("--candidate-revision")
     args = parser.parse_args()
     fixture_dirs = {}
@@ -463,7 +476,8 @@ def main():
     if args.basemap_cache and not (args.basemap_cache / "basemap").is_dir():
         parser.error("--basemap-cache has no basemap directory")
     manifest = {"platform": os.uname().machine, "viewport_pixels": SIZE, "palette": "day", "regions": [], "failures": {},
-                "baseline": {"revision": args.baseline_revision, "binary_sha256": sha256(args.baseline)},
+                "baseline": {"revision": args.baseline_revision, "binary_sha256": sha256(args.baseline),
+                             "legacy_profile_patch": args.baseline_extra_profile},
                 "candidate": {"revision": args.candidate_revision, "binary_sha256": sha256(args.candidate)}}
     try:
         catalogue = args.catalogue or args.work_dir / "portrayal" / "Signed101_PC_2.1.0.zip"
@@ -471,13 +485,15 @@ def main():
             measured([args.candidate, "--cache-dir", args.work_dir, "--prepare-catalogue"],
                      args.output / "catalogue.log", offline=False)
         manifest["catalogue_sha256"] = sha256(catalogue)
+        if args.basemap_cache and (args.basemap_cache / "basemap" / "manifest.json").is_file():
+            manifest["basemap_manifest_sha256"] = sha256(args.basemap_cache / "basemap" / "manifest.json")
         for region in REGIONS:
             if args.region and region.identifier not in args.region:
                 continue
             try:
                 print(f"Capturing {region.title}", flush=True)
                 manifest["regions"].append(run_region(args, region, args.work_dir, catalogue))
-            except (RuntimeError, OSError) as error:
+            except (RuntimeError, OSError, zipfile.BadZipFile, KeyError, ValueError) as error:
                 manifest["failures"][region.identifier] = str(error)
                 print(error, flush=True)
     finally:

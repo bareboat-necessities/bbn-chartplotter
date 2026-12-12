@@ -1564,9 +1564,9 @@ private:
             const auto group = nextLayoutGroup();
             const VisibilityMetadata visibility{.feature = static_cast<std::uint64_t>(group) << 32U,
                 .sourceScale = sounding.sourceScale, .category = VisibilityClass::sounding,
-                .source = sounding.sourceScale ? ScaleSource::s57 : ScaleSource::none};
-            const auto rank = static_cast<float>(sounding.depth.value_or(std::numeric_limits<float>::max()) -
-                (sounding.exceptionalShoal && sounding.depth ? 24'000 : 0));
+                .source = sounding.sourceScale ? ScaleSource::s57 : ScaleSource::none,
+                .isolatedSounding = sounding.exceptionalShoal};
+            const auto rank = static_cast<float>(sounding.depth.value_or(std::numeric_limits<float>::max()));
             for (const auto unit : soundingUnits) {
                 auto& tile = tileFor(Pass::soundings, sounding.visibleCutoff, sounding.point,
                                      ChartLayer::soundings, unit);

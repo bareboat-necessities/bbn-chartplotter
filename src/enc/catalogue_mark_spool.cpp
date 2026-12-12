@@ -10,8 +10,10 @@
 #include <algorithm>
 #include <bit>
 #include <charconv>
+#include <cmath>
 #include <cstring>
 #include <iterator>
+#include <limits>
 #include <string_view>
 #include <type_traits>
 
@@ -387,7 +389,7 @@ void CatalogueMarkSpool::placeChartOneLabels(float scale, std::stop_token stop) 
 }
 
 void CatalogueMarkSpool::appendTriangle(std::uint64_t source, std::span<const ChartVertex, 3> vertices,
-                                        const VisibilityMetadata& visibility) {
+                                       const VisibilityMetadata& visibility) {
     impl_->triangles.run(source, impl_->primitiveSequence++, objectBytes(vertices),
                          objectBytes(std::span(&visibility, 1)));
 }

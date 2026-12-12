@@ -2742,7 +2742,8 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         const auto& tile = *draw.tile;
         auto feature = range.visibility;
         ++visibilityReport_.annotationCandidates;
-        if (world && !feature.mandatory && feature.category != VisibilityClass::majorGeographic) {
+        if (world && groundMpp > 2'000 && !feature.mandatory &&
+            feature.category != VisibilityClass::majorGeographic) {
             ++visibilityReport_.semanticAnnotations;
             if (probe) inspectAnnotation(chart, range.kind, annotationBounds(draw, view, basis, relief),
                                          VisibilityCause::worldView);

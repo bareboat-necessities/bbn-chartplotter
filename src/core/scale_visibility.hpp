@@ -8,7 +8,6 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include <string_view>
 
 namespace chart {
 
@@ -69,18 +68,6 @@ inline float optionalVisibilityUpperBound(const VisibilityMetadata& feature) {
     if (!(bound > 0 && bound <= std::numeric_limits<float>::max())) return 0;
     const auto value = static_cast<float>(bound);
     return value < bound ? std::nextafter(value, std::numeric_limits<float>::infinity()) : value;
-}
-
-inline constexpr std::string_view visibilityReason(VisibilityRejection rejection) {
-    switch (rejection) {
-    case VisibilityRejection::none: return "visible";
-    case VisibilityRejection::sourceScale: return "source SCAMIN or scaleMinimum";
-    case VisibilityRejection::ruleScale: return "portrayal scale restriction";
-    case VisibilityRejection::compilationScale: return "compilation-scale generalization";
-    case VisibilityRejection::semanticScale: return "semantic visibility limit";
-    case VisibilityRejection::displayMode: return "overview mode";
-    }
-    return "unknown";
 }
 
 inline VisibilityRejection visibilityDecision(const VisibilityMetadata& feature, double groundMpp,

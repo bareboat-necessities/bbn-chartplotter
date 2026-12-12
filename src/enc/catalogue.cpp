@@ -489,6 +489,7 @@ struct CatalogueCompiler::Impl {
             throw std::runtime_error("Invalid ENC point geometry visibility metadata");
         }
         const auto pointStart = vertices.size() / 3 - pointVisibility.size();
+        constexpr VisibilityMetadata unclassified;
         for (std::size_t i = 0; i + 2 < vertices.size(); i += 3) {
             const auto vertex = [&](std::size_t j) {
                 const auto& point = vertices[i + j];
@@ -501,7 +502,7 @@ struct CatalogueCompiler::Impl {
             const bool reliefArea = layer == ChartLayer::areas && std::ranges::all_of(triangle, [&](const auto& point) {
                 return reliefFills.contains(point.rgba);
             });
-            const auto visibility = i / 3 < pointStart ? VisibilityMetadata{} : pointVisibility[i / 3 - pointStart];
+            const auto& visibility = i / 3 < pointStart ? unclassified : pointVisibility[i / 3 - pointStart];
             tiles.geometry(triangle, layer, vertices[i].max_scale, reliefArea, vertices[i].source_record, visibility);
         }
     }
@@ -692,9 +693,10 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
                     throw std::runtime_error("Invalid staged ENC point geometry metadata");
                 }
                 const auto pointStart = triangleSources.size() - batch.pointTriangleVisibility.size();
+                constexpr VisibilityMetadata unclassified;
                 for (std::size_t i = 0; i < triangleSources.size(); ++i) {
                     const auto vertices = std::span<const ChartVertex, 3>(batch.triangles.data() + i * 3, 3);
-                    const auto visibility = i < pointStart ? VisibilityMetadata{} : batch.pointTriangleVisibility[i - pointStart];
+                    const auto& visibility = i < pointStart ? unclassified : batch.pointTriangleVisibility[i - pointStart];
                     marks.appendTriangle(triangleSources[i], vertices, visibility);
                 }
                 batch.triangles.clear();

@@ -197,6 +197,7 @@ void testBasicDepthAnnotations(const fs::path& directory) {
         coordinate(contour, 42.01);
     }
     auto& sounding = feature("SOUNDG", {-71, 42.02, -71, 42.02}, 1001);
+    sounding.sourceAttributes.push_back({"EXPSOU", std::int64_t{2}});
     coordinate(sounding, -71);
     coordinate(sounding, 42.02);
     coordinate(sounding, 5.0);
@@ -226,6 +227,11 @@ void testBasicDepthAnnotations(const fs::path& directory) {
                 }
                 if (range.record == 3) {
                     expect(range.soundingDepth == 5.0F, "Changing the sounding display units changed the picked depth");
+                    const auto layout = std::ranges::find(tile.layoutRanges, range.firstVertex,
+                                                          &chart::LayoutRange::firstVertex);
+                    expect(layout != tile.layoutRanges.end() && layout->visibility.isolatedSounding &&
+                           layout->rank == range.soundingDepth,
+                           "An isolated shoal must retain its measured depth as the sounding rank");
                     const auto rgb = tile.vertices[range.firstVertex].rgba & 0x00FFFFFFU;
                     expect(rgb == soundingColour.value_or(rgb), "Changing display units changed the safety colour");
                     soundingColour = rgb;

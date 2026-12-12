@@ -1,0 +1,64 @@
+--- a/src/render/renderer.cpp
++++ b/src/render/renderer.cpp
+@@ -538,6 +538,9 @@
+     std::size_t frames{}, draws{}, gpuFrames{}, reliefUploads{};
+     double cpu{}, wait{}, tiles{}, record{}, present{}, gpu{}, slowest{}, reliefUpload{};
+     VkDeviceSize geometry{}, basemapGeometry{}, staging{}, multisample{}, reliefUploadBytes{};
++    VkDeviceSize vectorUploadBytes{};
++    double annotationLayout{};
++    std::size_t legacyAnnotationCandidates{}, legacyAnnotationRendered{};
+     std::vector<double> frameTimes{};
+     std::vector<double> gpuTimes{};
+ };
+@@ -2682,6 +2685,7 @@
+
+ void Renderer::Impl::selectFlatTiles(const ViewFootprint& footprint, ViewBasis basis, Bounds screen) {
+     const auto view = footprint.view();
++    const auto layoutStarted = options_.profile ? Clock::now() : Clock::time_point{};
+     std::vector<ScreenAnnotation> candidates;
+     std::vector<std::pair<std::size_t, VisibleTile>> annotations;
+     std::map<std::tuple<std::size_t, double, std::uint32_t>, std::size_t> groups;
+@@ -2746,6 +2750,11 @@
+         draw.layoutOffset = *positions[index];
+         visible_.push_back(draw);
+     }
++    if (options_.profile) {
++        profile_.annotationLayout += millis(Clock::now() - layoutStarted);
++        profile_.legacyAnnotationCandidates = candidates.size();
++        profile_.legacyAnnotationRendered = std::ranges::count_if(positions, &std::optional<Point>::has_value);
++    }
+ }
+
+ void Renderer::Impl::selectTiles(View view, int width, int height) {
+@@ -3192,7 +3201,10 @@
+     page->lastUse = serial_;
+     page->tiles.push_back(&tile);
+     resident_.emplace(&tile, geometry);
+-    if (!basemap) ++geometryActivity_.chartUploads;
++    if (!basemap) {
++        ++geometryActivity_.chartUploads;
++        if (options_.profile) profile_.vectorUploadBytes += size;
++    }
+     return geometry;
+ }
+
+@@ -3919,6 +3931,7 @@
+               << " tile_ms=" << p.tiles / frames << " record_ms=" << p.record / frames
+               << " present_ms=" << p.present / frames << " cpu_p50_ms=" << percentile(p.frameTimes, 0.5)
+               << " cpu_p95_ms=" << percentile(p.frameTimes, 0.95)
++              << " cpu_p99_ms=" << percentile(p.frameTimes, 0.99)
+               << " stalls_over_50ms=" << std::ranges::count_if(p.frameTimes, [](double t) { return t > 50; });
+     if (p.gpuFrames) {
+         std::clog << " gpu_render_ms=" << p.gpu / p.gpuFrames << " gpu_p95_ms=" << percentile(p.gpuTimes, 0.95)
+@@ -3928,6 +3941,11 @@
+               << static_cast<double>(p.reliefUploadBytes) / mebibyte << " relief_upload_ms=" << p.reliefUpload;
+     std::clog << " raster_uploads=" << geometryActivity_.chartRasterUploads
+               << " raster_upload_bytes=" << geometryActivity_.chartRasterUploadBytes
++              << " vector_upload_bytes=" << p.vectorUploadBytes
++              << " annotation_layout_ms=" << p.annotationLayout
++              << " legacy_annotation_candidates=" << p.legacyAnnotationCandidates
++              << " legacy_annotation_colliding=" << visibilityReport_.collidingAnnotations
++              << " legacy_annotation_rendered=" << p.legacyAnnotationRendered
+               << " geometry_peak_mib=" << static_cast<double>(p.geometry) / mebibyte
+               << " basemap_geometry_peak_mib=" << static_cast<double>(p.basemapGeometry) / mebibyte
+               << " staging_peak_mib=" << static_cast<double>(p.staging) / mebibyte

@@ -613,6 +613,16 @@ Use `--view WEST,SOUTH,EAST,NORTH` with explicit cells or imports to frame a con
 
 Use `xvfb-run -a` on a machine without a desktop. The [NOAA US1 overview renders workflow](.github/workflows/noaa-us1-render.yml) reads NOAA’s individual ENC catalog on each run and renders every listed `US1*` ZIP. Its artifact contains a PNG per cell, a contact sheet, and the source catalog metadata. NOAA’s canceled cells are listed as historical and grouped under `withdrawn/`.
 
+## Compare scale-dependent portrayal
+
+These views use identical NOAA cells, camera settings, and OSM basemap data. At 4,610 ground m/px, Standard suppresses local aids and labels while retaining catalogue isolated-danger marks. At 10 ground m/px, more aids and original depth observations appear. [Comparison captures and measurements](https://github.com/bareboat-necessities/bbn-chartplotter/tree/chart-comparisons/scale-portrayal) · [Validation and benchmarks](docs/scale-portrayal-validation.md)
+
+![New York and the US East Coast at 4,610 ground metres per pixel before and after decluttering](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/scale-portrayal/new-york-4610-mpp-comparison.png)
+
+![New York Harbor at 10 ground metres per pixel before and after decluttering](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/scale-portrayal/new-york-10-mpp-comparison.png)
+
+[Gulf of Mexico comparison](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/scale-portrayal/gulf-4610-mpp-comparison.png) · [Matched New York Harbor OpenCPN reference](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/scale-portrayal/new-york-10-mpp-opencpn-comparison.png)
+
 ## Compare native and NOAA portrayal
 
 The [native portrayal comparison workflow](https://github.com/bareboat-necessities/bbn-chartplotter/actions/workflows/native-portrayal-comparison.yml) rerenders the three views after each push to `main` and refreshes the images here after the render checks pass. Each comparison frames the same area at the same resolution, with the native Vulkan render on the left and NOAA's S-52 ENC Viewer image on the right. The [source manifest](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/manifest.json) records the view extents, data sources, and code revision. Workflow artifacts also include both original images and IHO Chart 1 snapshots.
