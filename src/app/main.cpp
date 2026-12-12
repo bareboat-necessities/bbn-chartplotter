@@ -2738,6 +2738,18 @@ void reportBasemapSourceProgress(const chart::BasemapSourceProgress& progress) {
              << std::chrono::duration<double>(progress.elapsed).count() << " s";
     }
     line << std::endl;
+    if (const auto& profile = progress.archiveProfile) {
+        const auto seconds = [](std::chrono::steady_clock::duration duration) {
+            return std::chrono::duration<double>(duration).count();
+        };
+        line << "Basemap extraction profile | " << chart::basemapResolutionName(progress.resolution)
+             << std::defaultfloat << std::setprecision(6)
+             << " | archive " << progress.bytes << " B | extracted " << profile->outputBytes
+             << " B | read " << seconds(profile->readTime) << " s | XZ decode " << seconds(profile->decodeTime)
+             << " s | SHA-256 " << seconds(profile->hashTime) << " s | write " << seconds(profile->writeTime)
+             << " s | sync " << seconds(profile->syncTime) << " s | read-ahead "
+             << (profile->readAhead ? "on" : "off") << std::endl;
+    }
 }
 
 void prepareBasemapSources(const Options& options, chart::WorkerPool& preparation,
@@ -2945,7 +2957,7 @@ int main(int argc, char** argv) {
         constexpr std::size_t mebibyte = 1024 * 1024;
         const auto decoded = chart::decodedChartBudget(options.chartCacheMiB);
         // OpenCPN's XZ archives need a 64 MiB dictionary plus decoder memory.
-        const auto minimumTemporary = (options.basemapInstall && !options.sources.offline ? 80 : 32) * mebibyte;
+        const auto minimumTemporary = (options.basemapInstall ? 80 : 32) * mebibyte;
         const auto temporary = options.preparationMiB ? options.preparationMiB * mebibyte :
             std::clamp(decoded / 2, minimumTemporary, 192 * mebibyte);
         const auto cpu = options.managedCpuMiB ? options.managedCpuMiB * mebibyte :
@@ -3021,7 +3033,8 @@ int main(int argc, char** argv) {
             if (options.basemapInstall) {
                 sources = chart::installBasemapSources(cache, *options.basemapInstall, options.sources.offline,
                     options.sources.refresh, {}, options.sources.resources.get(), reportBasemapSourceProgress,
-                    options.sources.downloadJobs);
+                    {.downloadJobs = options.sources.downloadJobs, .profile = options.rendering.profile,
+                     .readAhead = preparation.size() > 1});
                 std::erase_if(sources, [&](const auto& source) { return source.resolution > *options.basemapInstall; });
             } else if (!options.basemapImport.empty()) {
                 sources = chart::importBasemapSources(cache, options.basemapImport, {},

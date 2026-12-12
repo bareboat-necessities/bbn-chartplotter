@@ -47,11 +47,19 @@ struct BasemapSourceStorage {
 
 enum class BasemapSourcePhase { catalogue, downloading, extracting, validating, publishing, installed };
 
+struct BasemapArchiveProfile {
+    std::uint64_t outputBytes{};
+    std::chrono::steady_clock::duration readTime{}, decodeTime{}, hashTime{}, writeTime{}, syncTime{};
+    bool readAhead{};
+};
+
 struct BasemapSourceProgress {
     BasemapSourcePhase phase;
     BasemapResolution resolution;
     std::uint64_t bytes{}, totalBytes{};
     std::chrono::steady_clock::duration elapsed{};
+    // Present on the completed extraction event when profiling is requested.
+    std::optional<BasemapArchiveProfile> archiveProfile{};
 };
 
 using BasemapSourceProgressCallback = std::function<void(const BasemapSourceProgress&)>;
@@ -63,10 +71,15 @@ BasemapSourceStorage basemapSourceStorage(const std::filesystem::path& cacheDir)
 inline constexpr std::size_t maximumBasemapShapeRecordBytes = 8U << 20;
 std::size_t largestBasemapShapefileRecord(const std::filesystem::path& shapefile, std::stop_token stop);
 
+struct BasemapInstallOptions {
+    unsigned downloadJobs{2};
+    bool profile{}, readAhead{};
+};
+
 std::vector<BasemapSource> installBasemapSources(
     const std::filesystem::path& cacheDir, BasemapResolution through, bool offline, bool refresh,
     std::stop_token stop = {}, const ResourceManager* resources = nullptr,
-    const BasemapSourceProgressCallback& progress = {}, unsigned downloadJobs = 2);
+    const BasemapSourceProgressCallback& progress = {}, BasemapInstallOptions options = {});
 
 std::vector<BasemapSource> importBasemapSources(
     const std::filesystem::path& cacheDir, const std::filesystem::path& directory,

@@ -29,6 +29,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <exception>
 #include <fstream>
@@ -190,14 +191,30 @@ ResourceReservation reserve(const ResourceManager* resources, ResourceKind kind,
     throw ResourcePressure("Basemap source installation exceeds its resource budget");
 }
 
+int syncDescriptor(int descriptor) {
+    int result;
+    do { result = ::fsync(descriptor); } while (result != 0 && errno == EINTR);
+    return result == 0 ? 0 : errno;
+}
+
 void syncPath(const fs::path& path) {
     const int descriptor = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     if (descriptor < 0) throw std::system_error(errno, std::generic_category(), "Open " + path.string());
-    int result;
-    do { result = ::fsync(descriptor); } while (result != 0 && errno == EINTR);
-    const int error = errno;
+    const int error = syncDescriptor(descriptor);
     ::close(descriptor);
-    if (result != 0) throw std::system_error(error, std::generic_category(), "Sync " + path.string());
+    if (error != 0) throw std::system_error(error, std::generic_category(), "Sync " + path.string());
+}
+
+template<class Work>
+auto measureArchive(Clock::duration* elapsed, Work work) {
+    struct Timer {
+        Clock::duration& elapsed;
+        Clock::time_point started{Clock::now()};
+        ~Timer() { elapsed += Clock::now() - started; }
+    };
+    if (!elapsed) return work();
+    const Timer timer{*elapsed};
+    return work();
 }
 
 class SourceStage {
@@ -218,9 +235,16 @@ private:
     fs::path path_;
 };
 
+struct ArchiveBlock {
+    std::array<std::uint8_t, bufferSize> bytes;
+    std::size_t size{};
+    std::uint64_t compressedBytes{};
+    bool ended{};
+};
+
 struct ArchiveInput {
-    ArchiveInput(const fs::path& path, std::stop_token token)
-        : file(path, std::ios::binary), stop(token) {
+    ArchiveInput(const fs::path& path, std::stop_token token, BasemapArchiveProfile* timings)
+        : file(path, std::ios::binary), stop(token), profile(timings) {
         if (!file) throw std::runtime_error("Cannot read basemap archive " + path.string());
         auto flags = LZMA_CONCATENATED | LZMA_TELL_NO_CHECK | LZMA_TELL_UNSUPPORTED_CHECK;
         if (lzma_stream_decoder(&stream, xzMemoryLimit, flags) != LZMA_OK) {
@@ -230,50 +254,117 @@ struct ArchiveInput {
     }
     ~ArchiveInput() { lzma_end(&stream); }
 
+    void expand(ArchiveBlock& block, std::stop_token workerStop = {}) {
+        stream.next_out = block.bytes.data();
+        stream.avail_out = block.bytes.size();
+        do {
+            checkStop(stop);
+            checkStop(workerStop);
+            if (stream.avail_in == 0 && !file.eof()) {
+                measureArchive(profile ? &profile->readTime : nullptr, [&] {
+                    file.read(reinterpret_cast<char*>(compressed.data()), compressed.size());
+                });
+                if (file.bad() || (file.fail() && !file.eof())) {
+                    throw std::runtime_error("Cannot read basemap XZ bytes");
+                }
+                stream.next_in = compressed.data();
+                stream.avail_in = static_cast<std::size_t>(file.gcount());
+            }
+            const auto result = measureArchive(profile ? &profile->decodeTime : nullptr, [&] {
+                return lzma_code(&stream, file.eof() ? LZMA_FINISH : LZMA_RUN);
+            });
+            if (result != LZMA_OK && result != LZMA_STREAM_END) {
+                throw std::runtime_error("Invalid, truncated or unsupported basemap XZ stream (" +
+                                         std::to_string(result) + ')');
+            }
+            block.ended = result == LZMA_STREAM_END;
+        } while (!block.ended && stream.avail_out == block.bytes.size());
+
+        block.size = block.bytes.size() - stream.avail_out;
+        if (block.size > sourceLimit + (1ULL << 20) - decoded) {
+            throw std::runtime_error("Basemap archive exceeds the expanded size limit");
+        }
+        decoded += block.size;
+        block.compressedBytes = stream.total_in;
+    }
+
     std::ifstream file;
     std::stop_token stop;
+    BasemapArchiveProfile* profile;
     lzma_stream stream = LZMA_STREAM_INIT;
-    std::array<std::uint8_t, bufferSize> compressed, expanded;
+    std::array<std::uint8_t, bufferSize> compressed;
     std::uint64_t decoded{};
+};
+
+// Libarchive holds each returned buffer until its next read. Give it an
+// ordered, bounded window while the decoder runs alongside the member writer.
+class ArchiveReadAhead {
+public:
+    explicit ArchiveReadAhead(ArchiveInput& input)
+        : input_(input), worker_([this](std::stop_token stop) { decode(stop); }) {}
+
+    const ArchiveBlock& next() {
+        std::unique_lock lock(mutex_);
+        released_ = consumed_;
+        changed_.notify_all();
+        changed_.wait(lock, input_.stop, [&] { return failure_ || consumed_ < produced_; });
+        checkStop(input_.stop);
+        if (failure_) std::rethrow_exception(failure_);
+        return buffers_[consumed_++ % buffers_.size()];
+    }
+
+private:
+    void decode(std::stop_token stop) {
+        try {
+            std::unique_lock lock(mutex_);
+            for (;;) {
+                if (!changed_.wait(lock, stop, [&] { return produced_ - released_ < buffers_.size(); })) return;
+                auto& block = buffers_[produced_ % buffers_.size()];
+                lock.unlock();
+                input_.expand(block, stop);
+                lock.lock();
+                ++produced_;
+                changed_.notify_all();
+                if (block.ended) return;
+            }
+        } catch (...) {
+            const std::lock_guard lock(mutex_);
+            failure_ = std::current_exception();
+            changed_.notify_all();
+        }
+    }
+
+    ArchiveInput& input_;
+    std::array<ArchiveBlock, 8> buffers_;
+    std::mutex mutex_;
+    std::condition_variable_any changed_;
+    std::size_t produced_{}, consumed_{}, released_{};
+    std::exception_ptr failure_;
+    std::jthread worker_;
+};
+
+struct TarInput {
+    ArchiveInput& input;
+    ArchiveReadAhead* readAhead;
+    ArchiveBlock block;
+    std::uint64_t compressedBytes{};
     bool ended{};
 };
 
 la_ssize_t readTar(archive* reader, void* opaque, const void** output) {
-    auto& input = *static_cast<ArchiveInput*>(opaque);
-    if (input.ended) return 0;
-    auto& stream = input.stream;
-    stream.next_out = input.expanded.data();
-    stream.avail_out = input.expanded.size();
-    do {
-        if (input.stop.stop_requested()) {
-            archive_set_error(reader, ECANCELED, "Basemap archive decompression canceled");
-            return -1;
-        }
-        if (stream.avail_in == 0 && !input.file.eof()) {
-            input.file.read(reinterpret_cast<char*>(input.compressed.data()), input.compressed.size());
-            if (input.file.bad() || (input.file.fail() && !input.file.eof())) {
-                archive_set_error(reader, EIO, "Cannot read basemap XZ bytes");
-                return -1;
-            }
-            stream.next_in = input.compressed.data();
-            stream.avail_in = static_cast<std::size_t>(input.file.gcount());
-        }
-        const auto result = lzma_code(&stream, input.file.eof() ? LZMA_FINISH : LZMA_RUN);
-        if (result != LZMA_OK && result != LZMA_STREAM_END) {
-            archive_set_error(reader, EINVAL, "Invalid, truncated or unsupported basemap XZ stream (%d)", result);
-            return -1;
-        }
-        input.ended = result == LZMA_STREAM_END;
-    } while (!input.ended && stream.avail_out == input.expanded.size());
-
-    const auto size = input.expanded.size() - stream.avail_out;
-    if (size > sourceLimit + (1ULL << 20) - input.decoded) {
-        archive_set_error(reader, EFBIG, "Basemap archive exceeds the expanded size limit");
+    auto& tar = *static_cast<TarInput*>(opaque);
+    if (tar.ended) return 0;
+    try {
+        if (!tar.readAhead) tar.input.expand(tar.block);
+        const auto& block = tar.readAhead ? tar.readAhead->next() : tar.block;
+        tar.compressedBytes = block.compressedBytes;
+        tar.ended = block.ended;
+        *output = block.bytes.data();
+        return static_cast<la_ssize_t>(block.size);
+    } catch (const std::exception& error) {
+        archive_set_error(reader, EINVAL, "%s", error.what());
         return -1;
     }
-    input.decoded += size;
-    *output = input.expanded.data();
-    return static_cast<la_ssize_t>(size);
 }
 
 std::runtime_error archiveError(archive* reader) {
@@ -295,7 +386,8 @@ void checkSourceDisk(const fs::path& stage, std::uint64_t size) {
 }
 
 template<class Read>
-FileInfo writeMember(const fs::path& path, std::uint64_t size, std::stop_token stop, Read read) {
+FileInfo writeMember(const fs::path& path, std::uint64_t size, std::stop_token stop, Read read,
+                     BasemapArchiveProfile* profile = nullptr) {
     if (size == 0) throw std::runtime_error("Empty basemap shapefile component " + path.filename().string());
     const auto failed = [&](std::string_view action) {
         return std::system_error(errno, std::generic_category(), std::string(action) + path.string());
@@ -303,7 +395,9 @@ FileInfo writeMember(const fs::path& path, std::uint64_t size, std::stop_token s
     const auto close = [](std::FILE* handle) { std::fclose(handle); };
     std::unique_ptr<std::FILE, decltype(close)> file(std::fopen(path.c_str(), "wb"), close);
     if (!file) throw failed("Cannot open ");
-    Sha256 hash;
+    auto* writeTime = profile ? &profile->writeTime : nullptr;
+    auto* hashTime = profile ? &profile->hashTime : nullptr;
+    auto hash = measureArchive(hashTime, [] { return Sha256{}; });
     std::array<char, bufferSize> buffer;
     std::uint64_t remaining = size;
     while (remaining > 0) {
@@ -311,18 +405,31 @@ FileInfo writeMember(const fs::path& path, std::uint64_t size, std::stop_token s
         const auto requested = static_cast<std::size_t>(std::min<std::uint64_t>(buffer.size(), remaining));
         const auto readBytes = read(buffer.data(), requested);
         if (readBytes == 0 || readBytes > requested) throw std::runtime_error("Truncated basemap shapefile component");
-        if (std::fwrite(buffer.data(), 1, readBytes, file.get()) != readBytes) throw failed("Cannot save ");
-        hash.update({buffer.data(), readBytes});
+        measureArchive(writeTime, [&] {
+            if (std::fwrite(buffer.data(), 1, readBytes, file.get()) != readBytes) throw failed("Cannot save ");
+        });
+        measureArchive(hashTime, [&] { hash.update({buffer.data(), readBytes}); });
         remaining -= readBytes;
     }
-    if (std::fclose(file.release()) != 0) throw failed("Cannot close ");
-    syncPath(path);
-    return {path.extension().string(), hash.finish(), size, fs::last_write_time(path)};
+    measureArchive(writeTime, [&] {
+        if (std::fflush(file.get()) != 0) throw failed("Cannot flush ");
+    });
+    // Sync the descriptor that wrote the component so Linux can report any
+    // delayed writeback errors before the staged directory is published.
+    measureArchive(profile ? &profile->syncTime : nullptr, [&] {
+        const int error = syncDescriptor(::fileno(file.get()));
+        if (error != 0) throw std::system_error(error, std::generic_category(), "Sync " + path.string());
+    });
+    measureArchive(writeTime, [&] {
+        if (std::fclose(file.release()) != 0) throw failed("Cannot close ");
+    });
+    return {path.extension().string(), measureArchive(hashTime, [&] { return hash.finish(); }),
+            size, fs::last_write_time(path)};
 }
 
 SourceRecord extractArchive(const fs::path& package, const fs::path& stage, const BasemapCatalogueEntry& entry,
                             std::stop_token stop, const ResourceManager* resources,
-                            const BasemapSourceProgressCallback& progress) {
+                            const BasemapSourceProgressCallback& progress, bool profile, bool allowReadAhead) {
     const auto archiveBytes = fs::file_size(package);
     if (archiveBytes == 0 || archiveBytes > archiveLimit || !fs::is_regular_file(fs::symlink_status(package))) {
         throw std::runtime_error("Basemap package is not a regular archive within the compressed size limit");
@@ -331,19 +438,40 @@ SourceRecord extractArchive(const fs::path& package, const fs::path& stage, cons
     auto nextProgress = started + std::chrono::seconds(2);
     if (progress) progress({BasemapSourcePhase::extracting, entry.resolution, 0, archiveBytes});
     const auto memory = reserve(resources, ResourceKind::decompression, extractionMemory);
-    ArchiveInput input(package, stop);
+    std::optional<BasemapArchiveProfile> timings;
+    if (profile && progress) timings.emplace();
+    ArchiveInput input(package, stop, timings ? &*timings : nullptr);
+    std::optional<ResourceReservation> readAheadMemory;
+    std::unique_ptr<ArchiveReadAhead> readAhead;
+    if (allowReadAhead) {
+        if (resources) {
+            readAheadMemory = resources->tryReserve(ResourceKind::decompression,
+                sizeof(ArchiveReadAhead) + bufferSize);
+        }
+        if (!resources || readAheadMemory) {
+            try {
+                readAhead = std::make_unique<ArchiveReadAhead>(input);
+            } catch (const std::system_error& error) {
+                if (error.code() != std::errc::resource_unavailable_try_again) throw;
+                readAheadMemory.reset();
+            }
+        }
+    }
+    TarInput tar{input, readAhead.get(), {}};
+    if (timings) timings->readAhead = static_cast<bool>(readAhead);
     const auto report = [&](bool complete = false) {
         if (!progress) return;
         const auto now = Clock::now();
         if (complete || now >= nextProgress) {
-            progress({BasemapSourcePhase::extracting, entry.resolution, input.stream.total_in, archiveBytes, now - started});
+            progress({BasemapSourcePhase::extracting, entry.resolution, tar.compressedBytes, archiveBytes,
+                      now - started, complete ? timings : std::nullopt});
             nextProgress = now + std::chrono::seconds(2);
         }
     };
     const std::unique_ptr<archive, decltype(&archive_read_free)> reader(archive_read_new(), archive_read_free);
     if (!reader) throw std::runtime_error("Cannot allocate basemap tar reader");
     if (archive_read_support_format_tar(reader.get()) != ARCHIVE_OK ||
-        archive_read_open(reader.get(), &input, nullptr, readTar, nullptr) != ARCHIVE_OK) {
+        archive_read_open(reader.get(), &tar, nullptr, readTar, nullptr) != ARCHIVE_OK) {
         throw archiveError(reader.get());
     }
     SourceRecord record;
@@ -387,15 +515,16 @@ SourceRecord extractArchive(const fs::path& package, const fs::path& stage, cons
                 if (actual < 0) throw archiveError(reader.get());
                 report();
                 return static_cast<std::size_t>(actual);
-            }));
+            }, input.profile));
         record.source.sourceBytes += size;
     }
     // TAR may stop at the first end marker. Check the XZ integrity code, index
     // and footer even if the TAR reader has already seen every shapefile.
-    while (!input.ended) {
+    while (!tar.ended) {
         const void* ignored{};
-        if (readTar(reader.get(), &input, &ignored) < 0) throw archiveError(reader.get());
+        if (readTar(reader.get(), &tar, &ignored) < 0) throw archiveError(reader.get());
     }
+    if (timings) timings->outputBytes = record.source.sourceBytes;
     report(true);
     return record;
 }
@@ -736,7 +865,8 @@ void fetchSourcePackage(const fs::path& package, const BasemapCatalogueEntry& en
 
 std::pair<SourceRecord, fs::path> downloadSource(const fs::path& root, const BasemapCatalogueEntry& entry,
                                                 bool offline, std::stop_token stop, const ResourceManager* resources,
-                                                const BasemapSourceProgressCallback& progress) {
+                                                const BasemapSourceProgressCallback& progress, bool profile,
+                                                bool allowReadAhead) {
     const auto stage = root / "sources" / ".staging";
     SourceStage staging(stage);
     const auto package = sourcePackage(root, entry);
@@ -752,7 +882,7 @@ std::pair<SourceRecord, fs::path> downloadSource(const fs::path& root, const Bas
             fetchSourcePackage(package, entry, stop, resources, progress);
         }
         try {
-            record = extractArchive(package, stage, entry, stop, resources, progress);
+            record = extractArchive(package, stage, entry, stop, resources, progress, profile, allowReadAhead);
             if (progress) progress({BasemapSourcePhase::validating, entry.resolution});
             validateComponents(record->files);
             validateShapefile(stage / (record->stem + ".shp"), stop, resources);
@@ -920,7 +1050,7 @@ BasemapSourceStorage basemapSourceStorage(const fs::path& cacheDir) {
 
 std::vector<BasemapSource> installBasemapSources(const fs::path& cacheDir, BasemapResolution through,
     bool offline, bool refresh, std::stop_token stop, const ResourceManager* resources,
-    const BasemapSourceProgressCallback& progress, unsigned downloadJobs) {
+    const BasemapSourceProgressCallback& progress, BasemapInstallOptions options) {
     const auto root = cacheDir / "basemap";
     fs::create_directories(root);
     const CacheLock lock(root / "operation.lock", stop);
@@ -969,12 +1099,12 @@ std::vector<BasemapSource> installBasemapSources(const fs::path& cacheDir, Basem
             if (prefetch.worker.joinable()) prefetch.worker.join();
         }
     };
-    if (!offline && downloadJobs > 1 && pending.size() > 1) {
+    if (!offline && options.downloadJobs > 1 && pending.size() > 1) {
         // Leave room for the foreground extraction before admitting whole
         // archives. The catalogue does not provide reliable source sizes.
         const auto available = fs::space(root).available;
         const auto transferSpace = available - std::min<std::uintmax_t>(available, sourceLimit);
-        auto slots = std::min<std::uintmax_t>(downloadJobs, transferSpace / archiveLimit);
+        auto slots = std::min<std::uintmax_t>(options.downloadJobs, transferSpace / archiveLimit);
         if (resources) {
             const auto budget = resources->snapshot().budget;
             const auto temporary = std::min({std::uint64_t(budget.temporaryBytes), std::uint64_t(budget.cpuBytes),
@@ -1019,13 +1149,13 @@ std::vector<BasemapSource> installBasemapSources(const fs::path& cacheDir, Basem
     }
     const auto loadSource = [&](const BasemapCatalogueEntry& entry) {
         try {
-            return downloadSource(root, entry, offline, stop, resources, report);
+            return downloadSource(root, entry, offline, stop, resources, report, options.profile, options.readAhead);
         } catch (const RetryableDownloadError&) {
             // The foreground transfer can also be throttled by prefetching.
             if (!std::ranges::any_of(prefetches, [](const auto& job) { return job.worker.joinable(); })) throw;
             stopPrefetches();
             checkStop(stop);
-            return downloadSource(root, entry, offline, stop, resources, report);
+            return downloadSource(root, entry, offline, stop, resources, report, options.profile, options.readAhead);
         }
     };
     const auto withDiskRecovery = [&](const BasemapCatalogueEntry& entry, auto operation) {
