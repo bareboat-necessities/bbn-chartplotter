@@ -116,7 +116,7 @@ The release workflow builds and installs both packages in Debian Trixie, then ru
 ```sh
 sudo apt update
 sudo apt install build-essential ca-certificates cmake fonts-dejavu-core git glslang-tools ninja-build pkg-config \
-  libarchive-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev liblua5.4-dev libpng-dev libproj-dev librsvg2-dev \
+  libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev liblua5.4-dev libpng-dev libproj-dev librsvg2-dev \
   libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev libzstd-dev \
   mesa-vulkan-drivers vulkan-tools zlib1g-dev
 
@@ -181,6 +181,58 @@ The center target uses the same presented-frame picking and logical-pixel tolera
 
 Details text and the center target use antialiasing at the display's actual pixel density, including fractional scaling. Their appearance stays smooth with `--msaa 1` and in relief mode.
 
+## Install the OpenStreetMap vector basemap
+
+The viewer can draw the same five worldwide coastal polygon datasets that OpenCPN supports. Install them separately from nautical charts. The bundled Natural Earth coastline provides immediate fallback coverage while basemap pages load or when a suitable resolution is unavailable.
+
+```sh
+# Install and prepare Crude through High.
+chartplotter --install-basemap high --prepare-jobs 8
+
+# Add Full, or install all five levels on a fresh system.
+chartplotter --install-basemap all
+
+# Check for a newer source edition and prepare changed data.
+chartplotter --install-basemap all --refresh
+
+# Copy and prepare existing OpenCPN shapefile families without network access.
+chartplotter --import-basemap /path/to/basemap_shp --offline
+
+# Inspect or prepare the local cache on a machine without a display.
+chartplotter --basemap-status
+chartplotter --offline --prepare-basemap --prepare-jobs 8
+
+# View only the basemap or temporarily use Natural Earth.
+chartplotter --offline --basemap-only --view=-74.19,40.52,-73.83,40.84
+chartplotter --offline --no-basemap
+```
+
+All basemap commands honor `--cache-dir DIR`. Import expects `basemap_crude_10x10.shp`, `basemap_low.shp`, `basemap_medium.shp`, `basemap_high.shp`, and `basemap_full.shp` for the levels you have. Keep each shapefile's `.shx`, `.dbf`, and WGS 84 `.prj` alongside it. `--prepare-cached` also prepares installed basemap sources. Matching prepared generations reopen without reading their source geometry. Viewer startup and radius-based chart downloads leave global basemap downloads to `--install-basemap`.
+
+The scale cutoffs follow [OpenCPN's source](https://opencpn-manuals.github.io/main/api-docs/shapefile__basemap_8cpp_source.html#l00193). BBN applies approximately 15% hysteresis and selects the nearest installed coarser resolution when the requested level is missing. The table lists measured archive and extracted source sizes for the [2024.4 release](https://github.com/chartcatalogs/shapefiles/releases/tag/2024.4). The installer reads the current [upstream catalogue](https://raw.githubusercontent.com/chartcatalogs/catalogs/master/OSMSHP_Catalog.xml) rather than pinning an edition.
+
+| Resolution | Display scale denominator | Archive bytes | Extracted source bytes |
+| --- | ---: | ---: | ---: |
+| Crude | Above 15,000,000 | 1,832,160 | 6,173,810 |
+| Low | Above 1,000,000 through 15,000,000 | 4,533,544 | 19,055,695 |
+| Medium | Above 300,000 through 1,000,000 | 13,364,844 | 43,919,994 |
+| High | Above 10,000 through 300,000 | 137,179,220 | 356,166,261 |
+| Full | At most 10,000 | 633,899,372 | 1,892,749,267 |
+
+Allow space for the extracted sources, prepared databases and the archive and staging data in progress. An update also needs room for the currently installed edition. The source manifest and catalogue live under `CACHE/basemap/`. Its `sources/` directory holds validated shapefile families, `prepared/` holds indexed SQLite meshes, and `downloads/` holds interrupted transfers and their metadata. Disposable chart-cache pruning leaves this data installed. `--basemap-status` reports source, prepared and temporary storage. `--profile` reports preparation phase timings and viewport paging statistics. Basemap workers and Vulkan geometry use the chartplotter's managed resource budgets. The current archives require about 65 MiB for XZ decoding. Online installation defaults to at least 80 MiB of temporary memory. For a smaller explicit preparation budget, import already extracted shapefiles.
+
+The basemap draws underneath nautical charts. The source represents coastal land and some inland water, including the Great Lakes. Inland coverage varies by level and location. The Full 2024.4 source depicts central Venice’s lagoon as land, so the Venice comparison uses the Lido coastline. Treat all basemap water as unknown depth and use official chart data for navigation. Basemap data © OpenStreetMap contributors, available under the [Open Database License](https://opendatacommons.org/licenses/odbl/1-0/). See the [OpenStreetMap attribution and license notice](https://www.openstreetmap.org/copyright).
+
+### Compare the OSM basemap with OpenCPN
+
+Each comparison uses the same OpenCPN 2024.4 shapefile family and nearly identical projected bounds. BBN is on the left and OpenCPN 5.10.2 is on the right. See the [matched extents and source hashes](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/osm-basemap/matched-2024.4.json) and the [visual validation procedure](docs/basemap-visual-validation.md).
+
+![Worldwide Crude basemap in BBN and OpenCPN](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/osm-basemap/worldwide-comparison.jpg)
+
+![Helsinki Medium basemap in BBN and OpenCPN](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/osm-basemap/helsinki-comparison.jpg)
+
+[New York Harbor and Melbourne comparisons](https://github.com/bareboat-necessities/bbn-chartplotter/tree/chart-comparisons/osm-basemap). Map data © OpenStreetMap contributors.
+
 ## Choose charts and prepare the cache
 
 ```sh
@@ -241,7 +293,7 @@ chartplotter --download-radius=-79.945,40.469,25
 
 The command downloads chart packages whose catalogued coverage meets the radius. It checks NOAA and the regional providers that cover the area, including USACE where applicable, and caches relief rasters from ETOPO and USGS 3DEP where available. Relief resolution follows the scale needed to fit the area. Existing downloads are reused. Use `--refresh` to check for chart updates, `--cache-dir DIR` to choose the cache, `--no-relief` for charts alone, or `--chart-provider` to restrict chart providers. With `--offline`, the command checks the selected files using cached catalogues. After downloading, run `--prepare-cached` for ENC meshes or `--prepare-cached-relief` for 3D relief meshes.
 
-While navigating NOAA charts, the viewer loads ENC cells for the current view and zoom first. It picks every chart of the usage band that suits the display scale, or coarser, and adds finer charts only where they are the only coverage. Online and offline views follow the same rule, and a view has no fixed cell limit. A finer chart replaces coarser ones exactly within its ENC coverage, and areas outside chart coverage show the world coastline. The window title reports charts that are still loading, unavailable or beyond the per-view limit. It then downloads and prepares cells whose coverage comes within 200 nautical miles of the view center, nearest first. Cells ahead of the direction of travel, and in the scale band you are zooming toward, rank closer. Moving to a new view reprioritizes the queues. Once the view has been still for a moment, downloads and preparation for cells that have left it stop, and visible cells appear as soon as each is ready. Downloaded ZIPs and prepared meshes remain on disk for later visits.
+While navigating NOAA charts, the viewer loads ENC cells for the current view and zoom first. It picks every chart of the usage band that suits the display scale, or coarser, and adds finer charts only where they are the only coverage. Online and offline views follow the same rule, and a view has no fixed cell limit. A finer chart replaces coarser ones exactly within its ENC coverage, and areas outside chart coverage show the basemap. The window title reports charts that are still loading, unavailable or beyond the per-view limit. It then downloads and prepares cells whose coverage comes within 200 nautical miles of the view center, nearest first. Cells ahead of the direction of travel, and in the scale band you are zooming toward, rank closer. Moving to a new view reprioritizes the queues. Once the view has been still for a moment, downloads and preparation for cells that have left it stop, and visible cells appear as soon as each is ready. Downloaded ZIPs and prepared meshes remain on disk for later visits.
 
 The decoded chart cache budgets one eighth of physical memory by default, between 64 MiB and 1 GiB. It gives visible charts priority, followed by nearby charts predicted for the next pan or zoom. Evicted charts reload from disk when you return. The window title reports when the budget limits chart coverage.
 
@@ -269,9 +321,9 @@ Use `--rotation DEGREES` for the initial clockwise chart angle and `--tilt DEGRE
 
 Use `--no-relief` to limit tilt to 0–60° and disable relief downloads and preparation. The limit applies to keyboard, mouse, and touch controls, the initial `--tilt`, and restored views. For example, `--no-relief --tilt 75` starts at 60°. The option can be combined with `--prepare-only`; combining it with `--prepare-relief` or `--relief-radius` reports an argument error.
 
-The world coastline appears immediately, including offline, and stays visible wherever chart coverage is missing. It uses generalized land polygons and major islands. Active ENCs draw their own coastline over the base layer within their coverage. The data is [Natural Earth 1:110m land, v5.1.2](https://github.com/nvkelso/natural-earth-vector/blob/v5.1.2/geojson/ne_110m_land.geojson), which Natural Earth releases into the [public domain](https://www.naturalearthdata.com/about/terms-of-use/).
+The bundled fallback coastline uses generalized land polygons and major islands. Active ENCs draw their own coastline within their coverage. The data is [Natural Earth 1:110m land, v5.1.2](https://github.com/nvkelso/natural-earth-vector/blob/v5.1.2/geojson/ne_110m_land.geojson), which Natural Earth releases into the [public domain](https://www.naturalearthdata.com/about/terms-of-use/).
 
-When the longest edge of the viewport spans at least half the projected world, the normal view shows the world coastline. ENC portrayal resumes at regional zooms. Use the layer inspection keys to inspect ENC layers at any zoom.
+When the longest edge of the viewport spans at least half the projected world, the normal view shows the world basemap. ENC portrayal resumes at regional zooms. Use the layer inspection keys to inspect ENC layers at any zoom.
 
 ### Chart inventory and updates
 

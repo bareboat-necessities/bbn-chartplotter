@@ -62,13 +62,13 @@ void main() {
     vec4 display = (transform.flags & 2u) != 0u ? rgba : displayColor(rgba);
     vec3 ink = display.rgb;
     float depth = 0.0;
-    if (transform.reliefFill != 0u) {
+    if (transform.reliefFill == 1u) {
         // Keep chart area boundaries and hues in gaps without the saturated
         // flat-chart colors appearing as bright patches through the relief.
         float gray = dot(ink, vec3(0.25, 0.5, 0.25));
         ink = mix(vec3(gray), ink, 0.375);
-        depth = 1.0;
     }
+    if (transform.reliefFill != 0u) depth = 1.0;
     gl_Position = vec4(transform.tileCenter + projected * transform.worldToClip +
                        (offset + transform.layoutOffset) * transform.pixelToClip, depth, 1.0);
     color = vec4(srgbTarget ? toLinear(ink) : ink, display.a);

@@ -1,0 +1,596 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "charts/basemap_runtime.hpp"
+
+#include "charts/basemap_mesh.hpp"
+#include "charts/cache.hpp"
+#include "charts/chart_plan.hpp"
+#include "core/navigation.hpp"
+#include "scheduler/resource_manager.hpp"
+#include "scheduler/worker_pool.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <future>
+#include <map>
+#include <ranges>
+#include <set>
+#include <sstream>
+#include <stop_token>
+#include <tuple>
+#include <utility>
+
+#include <sys/stat.h>
+
+namespace chart {
+namespace {
+
+using Clock = std::chrono::steady_clock;
+using namespace std::chrono_literals;
+constexpr std::array levels{BasemapResolution::crude, BasemapResolution::low, BasemapResolution::medium,
+                            BasemapResolution::high, BasemapResolution::full};
+constexpr std::array<std::string_view, levels.size()> levelNames{"crude", "low", "medium", "high", "full"};
+constexpr std::array scaleBoundaries{15'000'000.0, 1'000'000.0, 300'000.0, 10'000.0};
+constexpr std::size_t maxVisiblePages = 768;
+constexpr std::size_t maxNearbyPages = 48;
+constexpr std::size_t minimumResidentPages = 160;
+constexpr auto inventoryInterval = 4s;
+constexpr std::size_t mebibyte = 1U << 20;
+
+std::size_t resolutionIndex(BasemapResolution value) { return static_cast<std::size_t>(value); }
+
+bool intersects(const ViewFootprint& footprint, Bounds bounds) {
+    return std::ranges::any_of(footprint.shifts(bounds), [&](double shift) {
+        return footprint.intersects(bounds, shift);
+    });
+}
+
+struct FileStamp {
+    ino_t inode{};
+    dev_t device{};
+    off_t bytes{};
+    decltype(timespec::tv_sec) seconds{};
+    decltype(timespec::tv_nsec) nanoseconds{};
+    bool operator==(const FileStamp&) const = default;
+};
+
+using InventoryStamp = std::array<FileStamp, levels.size()>;
+
+InventoryStamp stamp(const std::filesystem::path& cache) {
+    InventoryStamp result{};
+    for (const auto level : levels) {
+        struct stat info{};
+        if (::stat(preparedBasemapPath(cache, level).c_str(), &info) == 0) {
+            result[resolutionIndex(level)] = {info.st_ino, info.st_dev, info.st_size,
+                                              info.st_mtim.tv_sec, info.st_mtim.tv_nsec};
+        }
+    }
+    return result;
+}
+
+template <typename Result>
+struct Scheduled {
+    Scheduler::JobId id{};
+    std::future<Result> future;
+};
+
+template <typename Work>
+auto trySubmit(WorkerPool& workers, Priority priority, Work&& work) {
+    using Result = std::invoke_result_t<Work>;
+    Scheduled<Result> result;
+    auto task = std::make_shared<std::packaged_task<Result()>>(std::forward<Work>(work));
+    if (const auto id = workers.tryPostTracked(priority, [task] { (*task)(); })) {
+        result = {*id, task->get_future()};
+    }
+    return result;
+}
+
+template <typename Result>
+bool ready(const std::future<Result>& future) {
+    return future.valid() && future.wait_for(0s) == std::future_status::ready;
+}
+
+struct PageKey {
+    std::uint64_t generation{};
+    BasemapResolution resolution{};
+    int x{}, y{};
+    std::uint32_t subdivision{};
+
+    auto operator<=>(const PageKey&) const = default;
+};
+
+struct PageRequest {
+    PageKey key;
+    BasemapPage page;
+    bool visible{};
+    double distance{};
+};
+
+struct DecodedPage {
+    std::shared_ptr<const Chart> geometry;
+    ChartCacheReadStatistics reads;
+    double milliseconds{};
+    bool resourceLimited{};
+};
+
+DecodedPage decode(const BasemapMeshStore& store, const BasemapPage& page, const ResourceManager* resources,
+                   std::stop_token stop) {
+    DecodedPage result;
+    if (stop.stop_requested()) return result;
+    const auto start = Clock::now();
+    try {
+        auto geometry = store.read(page, resources, stop, &result.reads);
+        if (!stop.stop_requested() && !geometry.tiles.empty()) {
+            result.geometry = std::make_shared<Chart>(std::move(geometry));
+        }
+    } catch (const ResourcePressure&) {
+        result.resourceLimited = true;
+    } catch (const std::exception&) {
+        // A missing, invalid or replaced frame is handled with coarser coverage.
+    }
+    result.milliseconds = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    return result;
+}
+
+} // namespace
+
+BasemapResolution basemapResolutionForScale(double denominator, std::optional<BasemapResolution> previous) {
+    if (!std::isfinite(denominator) || denominator <= 0) return BasemapResolution::crude;
+    std::size_t level = previous ? resolutionIndex(*previous) : 0;
+    // OpenCPN's four promotion thresholds are denominators. A selected level
+    // is held until the current scale clears the appropriate side of its band.
+    const auto closer = previous ? 0.85 : 1.0;
+    while (level < scaleBoundaries.size() && denominator <= scaleBoundaries[level] * closer) ++level;
+    while (level > 0 && denominator > scaleBoundaries[level - 1] * 1.15) --level;
+    return levels[level];
+}
+
+class BasemapRuntime::Impl {
+public:
+    Impl(WorkerPool& workers, std::filesystem::path cache, std::shared_ptr<ResourceManager> resources, bool enabled)
+        : workers_(workers), cachePath_(std::move(cache)), resources_(std::move(resources)), enabled_(enabled),
+          cpuLimit_(cpuLimit(resources_.get())), readers_(readerCount(resources_.get(), workers.size())) {}
+
+    ~Impl() {
+        if (discovery_.future.valid()) workers_.cancelQueued(discovery_.id);
+        for (auto& [key, work] : pending_) {
+            work.stop.request_stop();
+            workers_.cancelQueued(work.job.id);
+        }
+    }
+
+    bool update(View view, Point logical, double metresPerDrawablePixel);
+    bool confirmPresentation(bool complete, std::span<const Chart* const> replaced);
+    bool degradeForGpu(std::span<const Chart* const> presented);
+    [[nodiscard]] bool settled() const { return !enabled_ || (inventoryScanned_ && renderSet_.targetComplete); }
+    [[nodiscard]] const BasemapRenderSet& renderSet() const { return renderSet_; }
+    [[nodiscard]] std::string profileReport() const;
+
+private:
+    struct Discovery {
+        InventoryStamp stamp;
+        std::shared_ptr<const BasemapMeshStore> store;
+    };
+    struct Pending {
+        std::stop_source stop;
+        Scheduled<DecodedPage> job;
+        Priority priority{};
+    };
+    struct Resident {
+        std::shared_ptr<const Chart> geometry;
+        std::size_t bytes{};
+        std::uint64_t used{};
+    };
+
+    static std::size_t cpuLimit(const ResourceManager* resources) {
+        const auto budget = resources ? resources->snapshot().budget : ResourceBudgets{};
+        const auto available = budget.cpuBytes - std::min(budget.cpuBytes, budget.temporaryBytes);
+        return std::min(available / 4, (budget.sharedBytes ? 32U : 64U) * mebibyte);
+    }
+    static unsigned readerCount(const ResourceManager* resources, unsigned workers) {
+        return std::min(workers, resources && resources->snapshot().budget.sharedBytes ? 2U : 4U);
+    }
+    bool discover();
+    void replan(View view, Point logical, double metresPerDrawablePixel);
+    void collect();
+    void schedule();
+    [[nodiscard]] Priority priorityFor(const PageRequest& request) const;
+    bool publish();
+    void releaseUnused(std::size_t byteLimit, bool pressure, std::size_t incomingPages = 0);
+    void limitResolution(BasemapResolution failed);
+
+    WorkerPool& workers_;
+    const std::filesystem::path cachePath_;
+    const std::shared_ptr<ResourceManager> resources_;
+    const bool enabled_;
+    const std::size_t cpuLimit_;
+    const unsigned readers_;
+    Scheduled<Discovery> discovery_;
+    std::optional<InventoryStamp> stamp_;
+    Clock::time_point nextDiscovery_{};
+    std::shared_ptr<const BasemapMeshStore> store_;
+    std::array<std::uint64_t, levels.size()> generations_{};
+    bool inventoryScanned_{};
+    std::optional<View> view_;
+    Point logical_;
+    double metresPerDrawablePixel_{};
+    std::optional<BasemapResolution> desiredLevel_;
+    std::optional<BasemapResolution> activeLevel_;
+    std::optional<BasemapResolution> blockedLevel_;
+    std::uint64_t plannedGeneration_{};
+    Point blockedCenter_;
+    bool planDirty_{};
+    bool renderDirty_{true};
+    std::vector<PageRequest> requests_;
+    std::set<PageKey> requested_;
+    std::map<PageKey, Pending> pending_;
+    std::map<PageKey, Resident> resident_;
+    std::vector<std::shared_ptr<const Chart>> retained_;
+    std::optional<std::set<const Chart*>> gpuFallbackPages_;
+    std::set<const Chart*> pins_;
+    BasemapRenderSet renderSet_;
+    std::size_t residentBytes_{};
+    std::size_t visibleCount_{};
+    std::uint64_t sequence_{};
+    std::uint64_t cacheHits_{}, reads_{}, cancelled_{}, evictions_{}, failures_{};
+    std::size_t resourceLimited_{}, compressedBytes_{}, framesRead_{};
+    std::array<double, 256> readTimes_{};
+    std::size_t readSamples_{};
+};
+
+bool BasemapRuntime::Impl::discover() {
+    bool changed = false;
+    if (ready(discovery_.future)) {
+        try {
+            auto result = discovery_.future.get();
+            if (result.store) {
+                for (const auto level : levels) {
+                    if (!store_ || result.store->identity(level) != store_->identity(level)) {
+                        ++generations_[resolutionIndex(level)];
+                    }
+                }
+                store_ = std::move(result.store);
+                blockedLevel_.reset();
+                changed = true;
+            }
+            stamp_ = result.stamp;
+        } catch (const std::exception&) {
+            // Keep a previously opened generation available after a failed probe.
+        }
+        renderDirty_ |= !inventoryScanned_;
+        inventoryScanned_ = true;
+        nextDiscovery_ = Clock::now() + inventoryInterval;
+    }
+    if (!discovery_.future.valid() && Clock::now() >= nextDiscovery_) {
+        discovery_ = trySubmit(workers_, inventoryScanned_ ? Priority::nearbyBasemap : Priority::visibleBasemap,
+            [cache = cachePath_, previous = stamp_, resources = resources_] {
+                Discovery result{stamp(cache), {}};
+                if (!previous || result.stamp != *previous) {
+                    result.store = std::make_shared<BasemapMeshStore>(cache, resources.get());
+                }
+                return result;
+            });
+    }
+    return changed;
+}
+
+void BasemapRuntime::Impl::limitResolution(BasemapResolution failed) {
+    if (!blockedLevel_ || failed < *blockedLevel_) {
+        blockedLevel_ = failed;
+        blockedCenter_ = view_->center;
+        planDirty_ = true;
+    }
+}
+
+void BasemapRuntime::Impl::replan(View view, Point logical, double metresPerDrawablePixel) {
+    planDirty_ = false;
+    renderDirty_ = true;
+    auto desired = basemapResolutionForScale(displayedScale(view, metresPerDrawablePixel), desiredLevel_);
+    // A move into a different geographic footprint can retry finer pages.
+    const double move = std::hypot(std::remainder(view.center.x - blockedCenter_.x, worldWidth),
+                                   view.center.y - blockedCenter_.y);
+    if (desired != desiredLevel_ || move > view.metersPerPixel * 0.35 * std::min(logical.x, logical.y)) {
+        blockedLevel_.reset();
+    }
+    desiredLevel_ = desired;
+    const ViewFootprint footprint(view, logical);
+    const auto margin = std::min(64.0, 0.16 * std::min(logical.x, logical.y));
+    const ViewFootprint nearby(view, logical, margin);
+
+    requests_.clear();
+    requested_.clear();
+    visibleCount_ = 0;
+    std::optional<BasemapResolution> active;
+    std::uint64_t generation{};
+    if (store_) {
+        for (const auto level : levels | std::views::reverse) {
+            if (level > desired || (blockedLevel_ && level >= *blockedLevel_) || !store_->available(level)) continue;
+            const auto visible = store_->pages(level, footprint.bounds(), maxVisiblePages + 1);
+            if (visible.size() > maxVisiblePages) continue;
+            active = level;
+            generation = generations_[resolutionIndex(level)];
+            for (const auto& page : visible) {
+                if (!intersects(footprint, page.bounds)) continue;
+                const PageKey key{generation, page.resolution, page.x, page.y, page.subdivision};
+                requested_.insert(key);
+                requests_.push_back({key, page, true, screenDistance(view, page.bounds)});
+            }
+            visibleCount_ = requests_.size();
+            const auto neighbors = store_->pages(level, nearby.bounds(), maxVisiblePages + maxNearbyPages + 1);
+            for (const auto& page : neighbors) {
+                const PageKey key{generation, page.resolution, page.x, page.y, page.subdivision};
+                if (requested_.contains(key) || !intersects(nearby, page.bounds)) continue;
+                requested_.insert(key);
+                requests_.push_back({key, page, false, screenDistance(view, page.bounds)});
+            }
+            std::ranges::sort(requests_, {}, [](const PageRequest& request) {
+                return std::tuple{!request.visible, request.distance, request.key};
+            });
+            if (requests_.size() > visibleCount_ + maxNearbyPages) {
+                for (const auto& request : std::span{requests_}.subspan(visibleCount_ + maxNearbyPages)) {
+                    requested_.erase(request.key);
+                }
+                requests_.resize(visibleCount_ + maxNearbyPages);
+            }
+            break;
+        }
+    }
+    const auto oldLevel = std::exchange(activeLevel_, active);
+    const auto oldGeneration = std::exchange(plannedGeneration_, generation);
+    if (oldLevel != active || oldGeneration != generation) {
+        retained_.clear();
+        for (const auto& page : renderSet_.pages) {
+            if (!gpuFallbackPages_ || gpuFallbackPages_->contains(page.geometry.get())) retained_.push_back(page.geometry);
+        }
+    }
+    gpuFallbackPages_.reset();
+    std::erase_if(retained_, [&](const auto& page) { return !intersects(nearby, page->bounds); });
+    pins_.clear();
+    for (const auto& page : retained_) pins_.insert(page.get());
+    ++sequence_;
+    for (const auto& request : requests_) {
+        if (const auto found = resident_.find(request.key); found != resident_.end()) {
+            ++cacheHits_;
+            found->second.used = sequence_;
+            if (request.visible) pins_.insert(found->second.geometry.get());
+        }
+    }
+    for (auto item = pending_.begin(); item != pending_.end();) {
+        auto& work = item->second;
+        if (!requested_.contains(item->first)) {
+            if (work.stop.request_stop()) ++cancelled_;
+            if (workers_.cancelQueued(work.job.id)) {
+                item = pending_.erase(item);
+                continue;
+            }
+        } else if (const auto request = std::ranges::find(requests_, item->first, &PageRequest::key);
+                   request != requests_.end() && work.priority != priorityFor(*request)) {
+            const auto next = priorityFor(*request);
+            if (workers_.prioritize(work.job.id, next)) work.priority = next;
+        }
+        ++item;
+    }
+    releaseUnused(cpuLimit_, resources_ && resources_->snapshot().pressured());
+}
+
+void BasemapRuntime::Impl::releaseUnused(std::size_t byteLimit, bool pressure, std::size_t incomingPages) {
+    const auto pageLimit = std::max(minimumResidentPages, 2 * visibleCount_ + maxNearbyPages);
+    const auto needsRoom = [&] { return residentBytes_ > byteLimit || resident_.size() + incomingPages > pageLimit; };
+    if (!pressure && !needsRoom()) return;
+    struct Eviction {
+        decltype(resident_)::iterator entry;
+        bool active{}, nearby{};
+        double distance{};
+    };
+    std::vector<Eviction> evictable;
+    for (auto item = resident_.begin(); item != resident_.end(); ++item) {
+        if (!pins_.contains(item->second.geometry.get())) {
+            evictable.push_back({item, item->first.generation == plannedGeneration_ && item->first.resolution == activeLevel_,
+                requested_.contains(item->first), screenDistance(*view_, item->second.geometry->bounds)});
+        }
+    }
+    std::ranges::sort(evictable, {}, [](const auto& item) {
+        return std::tuple{item.active, item.nearby, -item.distance, item.entry->second.used};
+    });
+    std::size_t retired{};
+    for (const auto& item : evictable) {
+        if (!pressure && !needsRoom()) break;
+        residentBytes_ -= item.entry->second.bytes;
+        resident_.erase(item.entry);
+        ++retired;
+    }
+    evictions_ += retired;
+    if (resources_ && retired) resources_->recordEvictions(retired);
+}
+
+void BasemapRuntime::Impl::collect() {
+    for (auto item = pending_.begin(); item != pending_.end();) {
+        if (!ready(item->second.job.future)) {
+            ++item;
+            continue;
+        }
+        const auto key = item->first;
+        const bool discarded = item->second.stop.stop_requested() || !requested_.contains(key);
+        auto result = item->second.job.future.get();
+        item = pending_.erase(item);
+        ++reads_;
+        compressedBytes_ += result.reads.compressedBytesRead;
+        framesRead_ += result.reads.tileFramesRead;
+        if (result.milliseconds > 0) readTimes_[readSamples_++ % readTimes_.size()] = result.milliseconds;
+        if (discarded) continue;
+        const auto request = std::ranges::find(requests_, key, &PageRequest::key);
+        if (request == requests_.end()) continue;
+        const auto bytes = result.geometry ? chart::residentBytes(*result.geometry) : 0;
+        if (result.geometry) {
+            releaseUnused(cpuLimit_ - std::min(bytes, cpuLimit_), false, 1);
+            if (bytes <= cpuLimit_ - std::min(cpuLimit_, residentBytes_)) {
+                if (request->visible) {
+                    pins_.insert(result.geometry.get());
+                    renderDirty_ = true;
+                }
+                residentBytes_ += bytes;
+                resident_.emplace(key, Resident{std::move(result.geometry), bytes, sequence_});
+                continue;
+            }
+            result.resourceLimited = true;
+        }
+        if (result.resourceLimited) ++resourceLimited_;
+        else ++failures_;
+        requested_.erase(key);
+        if (request->visible) limitResolution(key.resolution);
+    }
+}
+
+Priority BasemapRuntime::Impl::priorityFor(const PageRequest& request) const {
+    if (!request.visible) return Priority::nearbyBasemap;
+    return retained_.empty() ? Priority::visibleBasemap : Priority::basemapUpgrade;
+}
+
+void BasemapRuntime::Impl::schedule() {
+    if (!store_ || pending_.size() >= readers_) return;
+    const bool haveMissing = std::ranges::any_of(requests_ | std::views::take(visibleCount_),
+        [&](const PageRequest& request) { return !resident_.contains(request.key) && requested_.contains(request.key); });
+    for (const auto& request : requests_) {
+        if (!requested_.contains(request.key) || resident_.contains(request.key) || pending_.contains(request.key)) continue;
+        if (!request.visible && (haveMissing || pending_.size() >= std::max(1U, readers_ / 2))) break;
+        const auto priority = priorityFor(request);
+        std::stop_source stop;
+        auto job = trySubmit(workers_, priority,
+            [store = store_, page = request.page, resources = resources_, token = stop.get_token()] {
+                return decode(*store, page, resources.get(), token);
+            });
+        if (!job.future.valid()) break;
+        pending_.emplace(request.key, Pending{std::move(stop), std::move(job), priority});
+        if (pending_.size() >= readers_) break;
+    }
+}
+
+bool BasemapRuntime::Impl::publish() {
+    if (!std::exchange(renderDirty_, false)) return false;
+    BasemapRenderSet next;
+    next.targetComplete = inventoryScanned_;
+    std::vector<BasemapRenderPage> target;
+    target.reserve(visibleCount_);
+    std::set<const Chart*> active;
+    for (const auto& request : requests_ | std::views::take(visibleCount_)) {
+        if (const auto found = resident_.find(request.key); found != resident_.end()) {
+            target.push_back({found->second.geometry, true});
+            active.insert(found->second.geometry.get());
+        } else {
+            next.targetComplete = false;
+        }
+    }
+    if (activeLevel_) {
+        for (const auto& page : retained_) {
+            if (!active.contains(page.get())) next.pages.push_back({page, false});
+        }
+    }
+    next.pages.insert(next.pages.end(), std::make_move_iterator(target.begin()), std::make_move_iterator(target.end()));
+    if (next == renderSet_) return false;
+    renderSet_ = std::move(next);
+    if (!activeLevel_) retained_.clear();
+    return true;
+}
+
+bool BasemapRuntime::Impl::update(View view, Point logical, double metresPerDrawablePixel) {
+    if (!enabled_ || logical.x <= 0 || logical.y <= 0 || !(view.metersPerPixel > 0) ||
+        !std::isfinite(view.metersPerPixel) || !std::isfinite(view.center.x) || !std::isfinite(view.center.y)) return false;
+    const bool inventoryChanged = discover();
+    if (inventoryChanged || planDirty_ || view_ != view || logical_ != logical ||
+        metresPerDrawablePixel_ != metresPerDrawablePixel) {
+        view_ = view;
+        logical_ = logical;
+        metresPerDrawablePixel_ = metresPerDrawablePixel;
+        replan(view, logical, metresPerDrawablePixel);
+    }
+    collect();
+    if (planDirty_) replan(view, logical, metresPerDrawablePixel);
+    schedule();
+    return publish();
+}
+
+bool BasemapRuntime::Impl::confirmPresentation(bool complete, std::span<const Chart* const> replaced) {
+    if (retained_.empty()) return false;
+    const auto before = retained_.size();
+    if (complete && renderSet_.targetComplete) retained_.clear();
+    else if (!replaced.empty()) {
+        std::erase_if(retained_, [&](const auto& page) { return std::ranges::find(replaced, page.get()) != replaced.end(); });
+    }
+    if (retained_.size() == before) return false;
+    planDirty_ = true;
+    return true;
+}
+
+bool BasemapRuntime::Impl::degradeForGpu(std::span<const Chart* const> presented) {
+    if (!settled() || !activeLevel_ || !store_ ||
+        std::ranges::none_of(levels, [&](auto level) { return level < *activeLevel_ && store_->available(level); })) {
+        return false;
+    }
+    const auto budget = resources_ ? resources_->snapshot().budget : ResourceBudgets{};
+    auto room = std::min(budget.gpuBytes / 8, (budget.sharedBytes ? 16U : 32U) * mebibyte);
+    gpuFallbackPages_.emplace();
+    // Keep previously committed lower coverage first and leave space for the
+    // new representation. Natural Earth covers places outside retained pages.
+    for (const auto& page : renderSet_.pages) {
+        if (std::ranges::find(presented, page.geometry.get()) == presented.end()) continue;
+        const auto bytes = chart::residentBytes(*page.geometry);
+        if (bytes > room) continue;
+        room -= bytes;
+        gpuFallbackPages_->insert(page.geometry.get());
+    }
+    ++resourceLimited_;
+    limitResolution(*activeLevel_);
+    return true;
+}
+
+std::string BasemapRuntime::Impl::profileReport() const {
+    std::ostringstream out;
+    out << "Basemap runtime | resolution " << (activeLevel_ ? levelNames[resolutionIndex(*activeLevel_)] : "natural-earth");
+    if (activeLevel_ && store_) out << " | version " << store_->version(*activeLevel_);
+    const auto fallback = std::ranges::count(renderSet_.pages, false, &BasemapRenderPage::target);
+    const auto totalHits = cacheHits_ + reads_;
+    out << " | requested pages " << visibleCount_ << " | visible pages " << renderSet_.pages.size()
+        << " | resident pages " << resident_.size() << " | pending pages " << pending_.size()
+        << " | cancelled pages " << cancelled_ << " | decoded bytes " << residentBytes_
+        << " | compressed bytes read " << compressedBytes_ << " | compressed frames read " << framesRead_
+        << " | cache hit rate " << (totalHits ? 100.0 * cacheHits_ / totalHits : 0) << '%'
+        << " | evictions " << evictions_ << " | unreadable pages " << failures_
+        << " | resource-limited pages " << resourceLimited_ << " | fallback pages " << fallback;
+    if (activeLevel_ != desiredLevel_ && desiredLevel_) out << " | desired " << levelNames[resolutionIndex(*desiredLevel_)];
+    if (readSamples_) {
+        auto sorted = readTimes_;
+        const auto count = std::min(readSamples_, sorted.size());
+        std::ranges::sort(std::span{sorted}.first(count));
+        out << " | page read p95 ms " << sorted[(count - 1) * 95 / 100];
+    }
+    if (resources_) {
+        const auto resource = resources_->snapshot();
+        const auto category = static_cast<std::size_t>(ResourceKind::basemapTemporary);
+        out << " | temporary bytes " << resource.bytes[category] << " | peak temporary bytes "
+            << resource.peakBytes[category];
+    }
+    return out.str();
+}
+
+BasemapRuntime::BasemapRuntime(WorkerPool& workers, std::filesystem::path cacheDirectory,
+                               std::shared_ptr<ResourceManager> resources, bool enabled)
+    : impl_(std::make_unique<Impl>(workers, std::move(cacheDirectory), std::move(resources), enabled)) {}
+BasemapRuntime::~BasemapRuntime() = default;
+bool BasemapRuntime::update(View view, Point logical, double metresPerDrawablePixel) {
+    return impl_->update(view, logical, metresPerDrawablePixel);
+}
+const BasemapRenderSet& BasemapRuntime::renderSet() const { return impl_->renderSet(); }
+bool BasemapRuntime::usingOsm() const { return !renderSet().pages.empty(); }
+bool BasemapRuntime::settled() const { return impl_->settled(); }
+std::string BasemapRuntime::profileReport() const { return impl_->profileReport(); }
+bool BasemapRuntime::confirmPresentation(bool complete, std::span<const Chart* const> replaced) {
+    return impl_->confirmPresentation(complete, replaced);
+}
+bool BasemapRuntime::degradeForGpu(std::span<const Chart* const> presented) {
+    return impl_->degradeForGpu(presented);
+}
+
+} // namespace chart

@@ -1,0 +1,834 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "charts/basemap_sources.hpp"
+
+#include "downloader/catalogue_xml.hpp"
+#include "downloader/downloads.hpp"
+#include "downloader/enc_archive.hpp"
+#include "scheduler/resource_manager.hpp"
+#include "util/cache_file.hpp"
+#include "util/cache_lock.hpp"
+#include "util/gdal_registration.hpp"
+
+#include <archive.h>
+#include <archive_entry.h>
+#include <cpl_json.h>
+#include <gdal_priv.h>
+#include <lzma.h>
+#include <ogrsf_frmts.h>
+#include <openssl/evp.h>
+
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <chrono>
+#include <cmath>
+#include <exception>
+#include <fstream>
+#include <limits>
+#include <memory>
+#include <set>
+#include <span>
+#include <stdexcept>
+#include <system_error>
+#include <utility>
+
+namespace chart {
+namespace {
+
+namespace fs = std::filesystem;
+
+constexpr std::array<std::string_view, 5> levelNames{"crude", "low", "medium", "high", "full"};
+constexpr std::array<std::string_view, 5> catalogueIds{"basemap_c", "basemap_l", "basemap_i", "basemap_h", "basemap_f"};
+constexpr std::array<std::string_view, 5> components{".shp", ".shx", ".dbf", ".prj", ".cpg"};
+constexpr std::string_view catalogueUrl = "https://raw.githubusercontent.com/chartcatalogs/catalogs/master/OSMSHP_Catalog.xml";
+constexpr std::string_view releasePrefix = "https://github.com/chartcatalogs/shapefiles/releases/download/";
+constexpr const char* attribution = "© OpenStreetMap contributors";
+constexpr const char* license = "ODbL-1.0";
+constexpr std::uint64_t catalogueLimit = 256ULL << 10;
+constexpr std::uint64_t archiveLimit = 1ULL << 30;
+constexpr std::uint64_t sourceLimit = 3ULL << 30;
+constexpr std::uint64_t xzMemoryLimit = 70ULL << 20;
+constexpr std::size_t bufferSize = 128ULL << 10;
+
+struct FileInfo {
+    std::string extension, sha256;
+    std::uint64_t size{};
+    fs::file_time_type modified{};
+};
+
+struct SourceRecord {
+    BasemapSource source;
+    std::string stem, url, timestamp;
+    std::vector<FileInfo> files;
+};
+
+void checkStop(std::stop_token stop) {
+    if (stop.stop_requested()) throw std::runtime_error("Basemap operation canceled");
+}
+
+bool safeVersion(std::string_view version) {
+    return !version.empty() && version.size() <= 64 && version != "." && version != ".." &&
+        std::ranges::all_of(version, [](char c) {
+            return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                c == '-' || c == '_' || c == '.';
+        });
+}
+
+bool isSha256(std::string_view hash) {
+    return hash.size() == 64 && std::ranges::all_of(hash, [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    });
+}
+
+std::string officialStem(BasemapResolution resolution) {
+    return resolution == BasemapResolution::crude ? "basemap_crude_10x10" :
+        "basemap_" + std::string(basemapResolutionName(resolution));
+}
+
+bool recognizedStem(BasemapResolution resolution, std::string_view stem) {
+    return stem == officialStem(resolution) || (resolution == BasemapResolution::crude && stem == "basemap_crude");
+}
+
+std::string readXmlString(xmlTextReaderPtr reader) {
+    const auto deleter = [](xmlChar* value) { xmlFree(value); };
+    const std::unique_ptr<xmlChar, decltype(deleter)> value(xmlTextReaderReadString(reader), deleter);
+    auto result = catalogueXmlString(value.get());
+    const auto start = result.find_first_not_of(" \t\r\n");
+    if (start == std::string_view::npos) return {};
+    return std::string(result.substr(start, result.find_last_not_of(" \t\r\n") - start + 1));
+}
+
+std::string releaseVersion(BasemapResolution resolution, std::string_view url) {
+    if (!url.starts_with(releasePrefix)) throw std::runtime_error("Unexpected OSM basemap release URL");
+    url.remove_prefix(releasePrefix.size());
+    const auto slash = url.find('/');
+    const auto version = url.substr(0, slash);
+    const auto expected = "basemap_" + std::string(basemapResolutionName(resolution)) + ".tar.xz";
+    if (slash == std::string_view::npos || !safeVersion(version) || url.substr(slash + 1) != expected) {
+        throw std::runtime_error("Invalid basemap release version or archive name");
+    }
+    return std::string(version);
+}
+
+bool validTimestamp(std::string_view timestamp) {
+    if (timestamp.size() != 20 || timestamp[4] != '-' || timestamp[7] != '-' || timestamp[10] != 'T' ||
+        timestamp[13] != ':' || timestamp[16] != ':' || timestamp[19] != 'Z') return false;
+    const auto number = [&](std::size_t offset, std::size_t count) {
+        unsigned result{};
+        for (const auto c : timestamp.substr(offset, count)) {
+            if (c < '0' || c > '9') return std::numeric_limits<unsigned>::max();
+            result = result * 10 + static_cast<unsigned>(c - '0');
+        }
+        return result;
+    };
+    const auto year = number(0, 4);
+    const auto month = number(5, 2);
+    const auto day = number(8, 2);
+    return year <= 9999 && month <= 12 && day <= 31 &&
+        std::chrono::year_month_day(std::chrono::year(static_cast<int>(year)), std::chrono::month(month),
+                                    std::chrono::day(day)).ok() &&
+        number(11, 2) < 24 && number(14, 2) < 60 && number(17, 2) <= 60;
+}
+
+class Sha256 {
+public:
+    Sha256() {
+        if (!digest_ || EVP_DigestInit_ex(digest_.get(), EVP_sha256(), nullptr) != 1) {
+            throw std::runtime_error("Cannot initialize basemap source hash");
+        }
+    }
+    void update(std::string_view bytes) {
+        if (EVP_DigestUpdate(digest_.get(), bytes.data(), bytes.size()) != 1) {
+            throw std::runtime_error("Cannot hash basemap source");
+        }
+    }
+    std::string finish() {
+        std::array<unsigned char, 32> hash{};
+        unsigned length{};
+        if (EVP_DigestFinal_ex(digest_.get(), hash.data(), &length) != 1 || length != hash.size()) {
+            throw std::runtime_error("Cannot finish basemap source hash");
+        }
+        constexpr char hex[] = "0123456789abcdef";
+        std::string result;
+        result.reserve(hash.size() * 2);
+        for (const auto byte : hash) {
+            result += hex[byte >> 4];
+            result += hex[byte & 15];
+        }
+        return result;
+    }
+private:
+    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> digest_{EVP_MD_CTX_new(), EVP_MD_CTX_free};
+};
+
+std::string fingerprint(const std::vector<FileInfo>& files) {
+    Sha256 hash;
+    for (const auto& file : files) {
+        hash.update(file.extension + ":" + std::to_string(file.size) + ":" + file.sha256 + "\n");
+    }
+    return hash.finish();
+}
+
+ResourceReservation reserve(const ResourceManager* resources, ResourceKind kind, std::uint64_t bytes) {
+    if (!resources) return {};
+    if (bytes <= std::numeric_limits<std::size_t>::max()) {
+        if (auto held = resources->tryReserve(kind, static_cast<std::size_t>(bytes))) return std::move(*held);
+    }
+    throw ResourcePressure("Basemap source installation exceeds its resource budget");
+}
+
+void syncPath(const fs::path& path) {
+    const int descriptor = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (descriptor < 0) throw std::system_error(errno, std::generic_category(), "Open " + path.string());
+    int result;
+    do { result = ::fsync(descriptor); } while (result != 0 && errno == EINTR);
+    const int error = errno;
+    ::close(descriptor);
+    if (result != 0) throw std::system_error(error, std::generic_category(), "Sync " + path.string());
+}
+
+class SourceStage {
+public:
+    explicit SourceStage(fs::path path) : path_(std::move(path)) {
+        // All writers hold the basemap operation lock. A previous process may
+        // have stopped while filling staging, so start with an empty directory.
+        fs::remove_all(path_);
+        fs::create_directories(path_);
+    }
+    ~SourceStage() {
+        std::error_code ignored;
+        fs::remove_all(path_, ignored);
+    }
+    [[nodiscard]] const fs::path& path() const { return path_; }
+
+private:
+    fs::path path_;
+};
+
+struct ArchiveInput {
+    ArchiveInput(const fs::path& path, std::stop_token token)
+        : file(path, std::ios::binary), stop(token) {
+        if (!file) throw std::runtime_error("Cannot read basemap archive " + path.string());
+        auto flags = LZMA_CONCATENATED | LZMA_TELL_NO_CHECK | LZMA_TELL_UNSUPPORTED_CHECK;
+        if (lzma_stream_decoder(&stream, xzMemoryLimit, flags) != LZMA_OK) {
+            lzma_end(&stream);
+            throw std::runtime_error("Cannot initialize basemap XZ decoder");
+        }
+    }
+    ~ArchiveInput() { lzma_end(&stream); }
+
+    std::ifstream file;
+    std::stop_token stop;
+    lzma_stream stream = LZMA_STREAM_INIT;
+    std::array<std::uint8_t, bufferSize> compressed, expanded;
+    std::uint64_t decoded{};
+    bool ended{};
+};
+
+la_ssize_t readTar(archive* reader, void* opaque, const void** output) {
+    auto& input = *static_cast<ArchiveInput*>(opaque);
+    if (input.ended) return 0;
+    auto& stream = input.stream;
+    stream.next_out = input.expanded.data();
+    stream.avail_out = input.expanded.size();
+    do {
+        if (input.stop.stop_requested()) {
+            archive_set_error(reader, ECANCELED, "Basemap archive decompression canceled");
+            return -1;
+        }
+        if (stream.avail_in == 0 && !input.file.eof()) {
+            input.file.read(reinterpret_cast<char*>(input.compressed.data()), input.compressed.size());
+            if (input.file.bad() || (input.file.fail() && !input.file.eof())) {
+                archive_set_error(reader, EIO, "Cannot read basemap XZ bytes");
+                return -1;
+            }
+            stream.next_in = input.compressed.data();
+            stream.avail_in = static_cast<std::size_t>(input.file.gcount());
+        }
+        const auto result = lzma_code(&stream, input.file.eof() ? LZMA_FINISH : LZMA_RUN);
+        if (result != LZMA_OK && result != LZMA_STREAM_END) {
+            archive_set_error(reader, EINVAL, "Invalid, truncated or unsupported basemap XZ stream (%d)", result);
+            return -1;
+        }
+        input.ended = result == LZMA_STREAM_END;
+    } while (!input.ended && stream.avail_out == input.expanded.size());
+
+    const auto size = input.expanded.size() - stream.avail_out;
+    if (size > sourceLimit + (1ULL << 20) - input.decoded) {
+        archive_set_error(reader, EFBIG, "Basemap archive exceeds the expanded size limit");
+        return -1;
+    }
+    input.decoded += size;
+    *output = input.expanded.data();
+    return static_cast<la_ssize_t>(size);
+}
+
+std::runtime_error archiveError(archive* reader) {
+    const char* detail = archive_error_string(reader);
+    return std::runtime_error(detail ? std::string("Invalid basemap archive: ") + detail : "Invalid basemap archive");
+}
+
+void checkSourceDisk(const fs::path& stage, std::uint64_t size) {
+    // Persistent basemaps share the filesystem with the disposable chart
+    // cache, but this allocation is outside that cache's pruning quota.
+    if (size > fs::space(stage).available) throw ResourcePressure("Insufficient disk space for basemap source files");
+}
+
+template<class Read>
+FileInfo writeMember(const fs::path& path, std::uint64_t size, std::stop_token stop, Read read) {
+    if (size == 0) throw std::runtime_error("Empty basemap shapefile component " + path.filename().string());
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    if (!file) throw std::runtime_error("Cannot write " + path.string());
+    Sha256 hash;
+    std::array<char, bufferSize> buffer;
+    std::uint64_t remaining = size;
+    while (remaining > 0) {
+        checkStop(stop);
+        const auto requested = static_cast<std::size_t>(std::min<std::uint64_t>(buffer.size(), remaining));
+        const auto readBytes = read(buffer.data(), requested);
+        if (readBytes == 0 || readBytes > requested) throw std::runtime_error("Truncated basemap shapefile component");
+        file.write(buffer.data(), static_cast<std::streamsize>(readBytes));
+        if (!file) throw std::runtime_error("Cannot save " + path.string());
+        hash.update({buffer.data(), readBytes});
+        remaining -= readBytes;
+    }
+    file.close();
+    if (!file) throw std::runtime_error("Cannot close " + path.string());
+    syncPath(path);
+    return {path.extension().string(), hash.finish(), size, fs::last_write_time(path)};
+}
+
+SourceRecord extractArchive(const fs::path& package, const fs::path& stage, const BasemapCatalogueEntry& entry,
+                            std::stop_token stop, const ResourceManager* resources) {
+    const auto archiveBytes = fs::file_size(package);
+    if (archiveBytes == 0 || archiveBytes > archiveLimit || !fs::is_regular_file(fs::symlink_status(package))) {
+        throw std::runtime_error("Basemap package is not a regular archive within the compressed size limit");
+    }
+    const auto memory = reserve(resources, ResourceKind::decompression, xzMemoryLimit + 4 * bufferSize);
+    ArchiveInput input(package, stop);
+    const std::unique_ptr<archive, decltype(&archive_read_free)> reader(archive_read_new(), archive_read_free);
+    if (!reader) throw std::runtime_error("Cannot allocate basemap tar reader");
+    if (archive_read_support_format_tar(reader.get()) != ARCHIVE_OK ||
+        archive_read_open(reader.get(), &input, nullptr, readTar, nullptr) != ARCHIVE_OK) {
+        throw archiveError(reader.get());
+    }
+    SourceRecord record;
+    record.source.resolution = entry.resolution;
+    record.source.version = entry.version;
+    record.source.archiveBytes = archiveBytes;
+    record.url = entry.url;
+    record.timestamp = entry.timestamp;
+    record.stem = officialStem(entry.resolution);
+    std::set<std::string> extracted;
+    std::size_t count{};
+    for (;;) {
+        checkStop(stop);
+        archive_entry* member{};
+        const auto status = archive_read_next_header(reader.get(), &member);
+        if (status == ARCHIVE_EOF) break;
+        if (status != ARCHIVE_OK) throw archiveError(reader.get());
+        if (++count > 32 || archive_entry_symlink(member) || archive_entry_hardlink(member) ||
+            archive_entry_sparse_count(member) > 0 || archive_entry_is_encrypted(member) > 0) {
+            throw std::runtime_error("Unsafe basemap archive entry");
+        }
+        const auto* name = archive_entry_pathname(member);
+        if (!name) throw std::runtime_error("Missing basemap archive entry name");
+        const auto path = chartArchiveMemberPath(name);
+        const auto type = archive_entry_filetype(member);
+        if (type == AE_IFDIR && (path || std::string_view(name) == "./" || std::string_view(name) == ".")) continue;
+        if (!path || type != AE_IFREG || !archive_entry_size_is_set(member) || archive_entry_size(member) < 0) {
+            throw std::runtime_error("Invalid basemap archive member");
+        }
+        const auto extension = path->extension().string();
+        if (!recognizedStem(entry.resolution, path->stem().string()) ||
+            std::ranges::find(components, extension) == components.end() || !extracted.insert(extension).second) {
+            throw std::runtime_error("Unexpected or duplicate basemap archive member " + path->string());
+        }
+        const auto size = static_cast<std::uint64_t>(archive_entry_size(member));
+        if (size > sourceLimit - record.source.sourceBytes) throw std::runtime_error("Basemap source exceeds its size limit");
+        checkSourceDisk(stage, size);
+        record.files.push_back(writeMember(stage / (record.stem + extension), size, stop,
+            [&](char* bytes, std::size_t requested) {
+                const auto actual = archive_read_data(reader.get(), bytes, requested);
+                if (actual < 0) throw archiveError(reader.get());
+                return static_cast<std::size_t>(actual);
+            }));
+        record.source.sourceBytes += size;
+    }
+    // TAR may stop at the first end marker. Check the XZ integrity code, index
+    // and footer even if the TAR reader has already seen every shapefile.
+    while (!input.ended) {
+        const void* ignored{};
+        if (readTar(reader.get(), &input, &ignored) < 0) throw archiveError(reader.get());
+    }
+    return record;
+}
+
+void validateComponents(const std::vector<FileInfo>& files) {
+    for (const auto extension : std::span(components).first(4)) {
+        if (std::ranges::find(files, extension, &FileInfo::extension) == files.end()) {
+            throw std::runtime_error("Missing basemap shapefile component " + std::string(extension));
+        }
+    }
+}
+
+void validateShapefile(const fs::path& path) {
+    registerGdalDrivers();
+    const char* drivers[]{"ESRI Shapefile", nullptr};
+    const std::unique_ptr<GDALDataset, decltype(&GDALClose)> dataset(
+        static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_VECTOR | GDAL_OF_READONLY, drivers, nullptr, nullptr)),
+        GDALClose);
+    auto* layer = dataset && dataset->GetLayerCount() == 1 ? dataset->GetLayer(0) : nullptr;
+    auto* reference = layer ? layer->GetSpatialRef() : nullptr;
+    OGRSpatialReference wgs84;
+    wgs84.SetWellKnownGeogCS("WGS84");
+    if (!reference || !reference->IsGeographic() || reference->GetAxesCount() != 2 ||
+        !reference->IsSameGeogCS(&wgs84)) {
+        throw std::runtime_error("Basemap source is not a geographic WGS 84 shapefile: " + path.string());
+    }
+    const auto type = wkbFlatten(layer->GetGeomType());
+    OGREnvelope bounds;
+    if ((type != wkbPolygon && type != wkbMultiPolygon) || layer->GetFeatureCount(false) <= 0 ||
+        layer->GetExtent(&bounds, false) != OGRERR_NONE || !std::isfinite(bounds.MinX) ||
+        !std::isfinite(bounds.MaxX) || !std::isfinite(bounds.MinY) || !std::isfinite(bounds.MaxY) ||
+        bounds.MinX < -180.000001 || bounds.MaxX > 180.000001 ||
+        bounds.MinY < -90.000001 || bounds.MaxY > 90.000001) {
+        throw std::runtime_error("Basemap source is not a nonempty polygon shapefile within geographic bounds: " +
+                                 path.string());
+    }
+}
+
+fs::path sourceDirectory(const fs::path& root, const SourceRecord& record) {
+    return root / "sources" / record.source.version / basemapResolutionName(record.source.resolution) /
+        record.source.fingerprint;
+}
+
+bool sourceMatches(const SourceRecord& record, const fs::path& directory, bool checkModified = true) {
+    for (const auto& file : record.files) {
+        const auto path = directory / (record.stem + file.extension);
+        std::error_code error;
+        if (!fs::is_regular_file(fs::symlink_status(path, error)) || fs::file_size(path, error) != file.size || error) {
+            return false;
+        }
+        if (checkModified && (fs::last_write_time(path, error) != file.modified || error)) return false;
+    }
+    return true;
+}
+
+bool verifyExistingSource(SourceRecord& record, const fs::path& directory, std::stop_token stop) {
+    if (!sourceMatches(record, directory, false)) return false;
+    std::array<char, bufferSize> buffer;
+    for (auto& file : record.files) {
+        const auto path = directory / (record.stem + file.extension);
+        std::ifstream input(path, std::ios::binary);
+        if (!input) return false;
+        Sha256 hash;
+        while (input.read(buffer.data(), buffer.size()) || input.gcount() > 0) {
+            checkStop(stop);
+            hash.update({buffer.data(), static_cast<std::size_t>(input.gcount())});
+        }
+        if (input.bad() || !input.eof() || hash.finish() != file.sha256) return false;
+        file.modified = fs::last_write_time(path);
+    }
+    return true;
+}
+
+void publishSource(const fs::path& root, const fs::path& stage, SourceRecord& record, std::stop_token stop) {
+    std::ranges::sort(record.files, {}, &FileInfo::extension);
+    validateComponents(record.files);
+    validateShapefile(stage / (record.stem + ".shp"));
+    record.source.fingerprint = fingerprint(record.files);
+    if (record.source.version.empty()) record.source.version = "local-" + record.source.fingerprint.substr(0, 16);
+    record.source.attribution = attribution;
+    record.source.license = license;
+    const auto directory = sourceDirectory(root, record);
+    checkStop(stop);
+    // A previous process can leave a complete directory without a manifest.
+    // Keep it if its files have the same hashes. Only damaged sources are
+    // replaced in place, after their replacements pass all validation.
+    if (!verifyExistingSource(record, directory, stop)) {
+        for (auto& file : record.files) file.modified = fs::last_write_time(stage / (record.stem + file.extension));
+        fs::create_directories(directory.parent_path());
+        syncPath(stage);
+        fs::remove_all(directory);
+        fs::rename(stage, directory);
+        syncPath(directory.parent_path());
+        syncPath(directory.parent_path().parent_path());
+        syncPath(root / "sources");
+    }
+    record.source.shapefile = directory / (record.stem + ".shp");
+}
+
+std::vector<SourceRecord> readManifest(const fs::path& root) {
+    const auto manifest = root / "manifest.json";
+    std::error_code error;
+    if (!fs::is_regular_file(manifest, error)) return {};
+    CPLJSONDocument document;
+    try {
+        const auto data = readWholeFile(manifest, catalogueLimit);
+        if (!document.LoadMemory(data.data(), static_cast<int>(data.size()))) return {};
+    } catch (const std::exception&) {
+        return {};
+    }
+    const auto json = document.GetRoot();
+    if (json.GetInteger("schema") != 1) return {};
+    const auto entries = json.GetArray("sources");
+    if (entries.Size() > static_cast<int>(levelNames.size())) return {};
+    std::vector<SourceRecord> records;
+    for (const auto& value : entries) {
+        SourceRecord record;
+        const auto level = value.GetString("resolution");
+        const auto resolution = parseBasemapResolution(level);
+        const auto archiveBytes = value.GetLong("archiveBytes", -1);
+        record.source.version = value.GetString("version");
+        record.source.fingerprint = value.GetString("fingerprint");
+        record.stem = value.GetString("stem");
+        if (!resolution || level == "all" || !safeVersion(record.source.version) ||
+            !isSha256(record.source.fingerprint) || !recognizedStem(*resolution, record.stem) ||
+            archiveBytes < 0 || static_cast<std::uint64_t>(archiveBytes) > archiveLimit ||
+            std::ranges::any_of(records, [&](const auto& other) { return other.source.resolution == *resolution; })) {
+            continue;
+        }
+        record.source.resolution = *resolution;
+        record.source.archiveBytes = static_cast<std::uint64_t>(archiveBytes);
+        record.source.attribution = attribution;
+        record.source.license = license;
+        record.timestamp = value.GetString("timestamp");
+        record.url = value.GetString("url");
+        const auto files = value.GetArray("files");
+        if (files.Size() < 4 || files.Size() > static_cast<int>(components.size())) continue;
+        for (const auto& item : files) {
+            const auto extension = item.GetString("extension");
+            const auto hash = item.GetString("sha256");
+            const auto size = item.GetLong("size", -1);
+            if (std::ranges::find(components, extension) == components.end() || !isSha256(hash) || size <= 0 ||
+                static_cast<std::uint64_t>(size) > sourceLimit - record.source.sourceBytes ||
+                std::ranges::find(record.files, extension, &FileInfo::extension) != record.files.end()) break;
+            record.source.sourceBytes += static_cast<std::uint64_t>(size);
+            record.files.push_back({extension, hash, static_cast<std::uint64_t>(size),
+                fs::file_time_type(fs::file_time_type::duration(item.GetLong("modified")))});
+        }
+        if (record.files.size() != static_cast<std::size_t>(files.Size())) continue;
+        try { validateComponents(record.files); } catch (const std::exception&) { continue; }
+        std::ranges::sort(record.files, {}, &FileInfo::extension);
+        const auto directory = sourceDirectory(root, record);
+        if (fingerprint(record.files) != record.source.fingerprint || !sourceMatches(record, directory)) continue;
+        record.source.shapefile = directory / (record.stem + ".shp");
+        records.push_back(std::move(record));
+    }
+    return records;
+}
+
+void publishManifest(const fs::path& root, const std::vector<SourceRecord>& records) {
+    CPLJSONObject json;
+    json.Add("schema", 1);
+    CPLJSONArray sources;
+    for (const auto& record : records) {
+        CPLJSONObject item;
+        item.Add("resolution", std::string(basemapResolutionName(record.source.resolution)));
+        item.Add("version", record.source.version);
+        item.Add("fingerprint", record.source.fingerprint);
+        item.Add("stem", record.stem);
+        item.Add("url", record.url);
+        item.Add("timestamp", record.timestamp);
+        item.Add("license", record.source.license);
+        item.Add("attribution", record.source.attribution);
+        item.Add("archiveBytes", static_cast<GInt64>(record.source.archiveBytes));
+        item.Add("sourceBytes", static_cast<GInt64>(record.source.sourceBytes));
+        CPLJSONArray files;
+        for (const auto& file : record.files) {
+            CPLJSONObject component;
+            component.Add("extension", file.extension);
+            component.Add("sha256", file.sha256);
+            component.Add("size", static_cast<GInt64>(file.size));
+            component.Add("modified", static_cast<GInt64>(file.modified.time_since_epoch().count()));
+            files.Add(component);
+        }
+        item.Add("files", files);
+        sources.Add(item);
+    }
+    json.Add("sources", sources);
+    const auto formatted = json.Format(CPLJSONObject::PrettyFormat::Pretty);
+    publishFile(root / "manifest.json", {std::span(reinterpret_cast<const std::uint8_t*>(formatted.data()),
+                                                   formatted.size())}, true);
+    syncPath(root);
+}
+
+std::vector<BasemapSource> sourcesFromRecords(std::vector<SourceRecord> records) {
+    std::ranges::sort(records, {}, [](const auto& record) { return record.source.resolution; });
+    std::vector<BasemapSource> result;
+    result.reserve(records.size());
+    for (auto& record : records) result.push_back(std::move(record.source));
+    return result;
+}
+
+auto findLevel(std::vector<SourceRecord>& records, BasemapResolution resolution) {
+    return std::ranges::find_if(records, [&](const auto& record) { return record.source.resolution == resolution; });
+}
+
+std::vector<BasemapCatalogueEntry> getCatalogue(const fs::path& root, bool offline, bool refresh,
+                                               std::stop_token stop) {
+    const auto saved = root / "catalogue.xml";
+    std::vector<BasemapCatalogueEntry> current;
+    if (fs::is_regular_file(saved)) {
+        try { current = readBasemapCatalogue(saved, stop); } catch (const std::exception&) { checkStop(stop); }
+    }
+    if (offline) {
+        if (current.empty()) throw std::runtime_error("No cached OSM basemap catalogue is available offline");
+        return current;
+    }
+    if (!refresh && !current.empty()) return current;
+    StagedFile staged(saved);
+    const auto discard = [&] { discardChartDownload(staged.path()); };
+    try {
+        if (!downloadChartCatalogue(catalogueUrl, staged.path(), catalogueLimit, stop,
+                                    current.empty() ? fs::path{} : saved)) return current;
+        auto entries = readBasemapCatalogue(staged.path(), stop);
+        commitChartDownload(staged.path(), saved);
+        return entries;
+    } catch (...) {
+        discard();
+        throw;
+    }
+}
+
+std::pair<SourceRecord, fs::path> downloadSource(const fs::path& root, const BasemapCatalogueEntry& entry,
+                                                bool offline, std::stop_token stop, const ResourceManager* resources) {
+    const auto stage = root / "sources" / ".staging";
+    SourceStage staging(stage);
+    const auto downloads = root / "downloads" / basemapResolutionName(entry.resolution);
+    fs::create_directories(downloads);
+    Sha256 identity;
+    identity.update(entry.url);
+    identity.update(entry.timestamp);
+    const auto package = downloads / (identity.finish() + ".tar.xz");
+    std::optional<SourceRecord> record;
+    const auto validate = [&](const fs::path& candidate) {
+        fs::remove_all(stage);
+        fs::create_directory(stage);
+        record = extractArchive(candidate, stage, entry, stop, resources);
+        validateComponents(record->files);
+        validateShapefile(stage / (record->stem + ".shp"));
+    };
+    if (fs::is_regular_file(fs::symlink_status(package))) {
+        try {
+            validate(package);
+        } catch (const ResourcePressure&) {
+            throw;
+        } catch (const std::exception&) {
+            checkStop(stop);
+            discardChartDownload(package);
+            if (offline) throw;
+            record.reset();
+        }
+    }
+    if (!record) {
+        if (offline) throw std::runtime_error("The " + std::string(basemapResolutionName(entry.resolution)) +
+                                              " basemap archive is unavailable offline");
+        std::error_code error;
+        const auto partialBytes = fs::file_size(package.string() + ".part", error);
+        const auto free = std::min<std::uint64_t>(archiveLimit, fs::space(downloads).available);
+        const auto limit = free + (error ? 0 : std::min<std::uint64_t>(archiveLimit - free, partialBytes));
+        if (limit == 0) throw ResourcePressure("Insufficient disk space to download a basemap source");
+        const auto downloadMemory = reserve(resources, ResourceKind::download, 1 << 20);
+        std::exception_ptr installLater;
+        (void)downloadChartPackage(entry.url, package, limit, [&](const fs::path& candidate) {
+            try {
+                validate(candidate);
+            } catch (const ResourcePressure&) {
+                // The HTTP transfer completed. Retain its private archive for
+                // a later validation attempt when the local capacity returns.
+                installLater = std::current_exception();
+            }
+        }, stop, {}, 3600);
+        if (installLater) std::rethrow_exception(installLater);
+    }
+    publishSource(root, stage, *record, stop);
+    return {std::move(*record), package};
+}
+
+std::optional<SourceRecord> copySource(const fs::path& root, const fs::path& shapefile, BasemapResolution resolution,
+                                      const SourceRecord* current, std::stop_token stop,
+                                      const ResourceManager* resources) {
+    const auto stage = root / "sources" / ".staging";
+    SourceStage staging(stage);
+    const auto memory = reserve(resources, ResourceKind::preparation, 2 * bufferSize);
+    SourceRecord record;
+    record.source.resolution = resolution;
+    record.stem = officialStem(resolution);
+    for (const auto extension : components) {
+        auto path = shapefile;
+        path.replace_extension(extension);
+        if (!fs::is_regular_file(fs::symlink_status(path))) {
+            if (extension == ".cpg") continue;
+            throw std::runtime_error("Missing basemap shapefile component " + path.string());
+        }
+        const auto size = fs::file_size(path);
+        if (size > sourceLimit - record.source.sourceBytes) throw std::runtime_error("Basemap source exceeds its size limit");
+        checkSourceDisk(stage, size);
+        auto source = openCacheReadStream(path);
+        record.files.push_back(writeMember(stage / (record.stem + std::string(extension)), size, stop,
+            [&](char* bytes, std::size_t requested) { return std::fread(bytes, 1, requested, source.get()); }));
+        if (std::fgetc(source.get()) != EOF || std::ferror(source.get())) {
+            throw std::runtime_error("Basemap source changed while importing: " + path.string());
+        }
+        record.source.sourceBytes += size;
+    }
+    std::ranges::sort(record.files, {}, &FileInfo::extension);
+    if (current && current->source.fingerprint == fingerprint(record.files)) return {};
+    publishSource(root, stage, record, stop);
+    return record;
+}
+
+std::uint64_t storageBytes(const fs::path& path) {
+    std::uint64_t bytes{};
+    std::error_code error;
+    auto item = fs::recursive_directory_iterator(path, fs::directory_options::skip_permission_denied, error);
+    for (; !error && item != fs::recursive_directory_iterator(); item.increment(error)) {
+        if (!fs::is_regular_file(item->symlink_status(error)) || error) continue;
+        const auto size = item->file_size(error);
+        if (!error) bytes += size;
+    }
+    return bytes;
+}
+
+} // namespace
+
+std::string_view basemapResolutionName(BasemapResolution resolution) {
+    return levelNames.at(static_cast<std::size_t>(resolution));
+}
+
+std::optional<BasemapResolution> parseBasemapResolution(std::string_view name) {
+    if (name == "all") return BasemapResolution::full;
+    const auto found = std::ranges::find(levelNames, name);
+    if (found == levelNames.end()) return std::nullopt;
+    return static_cast<BasemapResolution>(found - levelNames.begin());
+}
+
+std::vector<BasemapCatalogueEntry> readBasemapCatalogue(const fs::path& path, std::stop_token stop) {
+    std::array<std::optional<BasemapCatalogueEntry>, levelNames.size()> results;
+    std::string id, url, timestamp;
+    bool inChart = false;
+    readCatalogueXml(path, "OSM basemap catalogue", catalogueLimit, 4, stop,
+        [&](xmlTextReaderPtr reader, int type, int depth) {
+            const auto name = catalogueXmlString(xmlTextReaderConstLocalName(reader));
+            if (depth == 0 && type == XML_READER_TYPE_ELEMENT && name != "RncProductCatalogChartCatalogs") {
+                throw std::runtime_error("Unexpected basemap catalogue root");
+            }
+            if (depth == 1 && name == "chart") {
+                if (type == XML_READER_TYPE_ELEMENT) {
+                    id.clear();
+                    url.clear();
+                    timestamp.clear();
+                    inChart = true;
+                } else if (type == XML_READER_TYPE_END_ELEMENT) {
+                    inChart = false;
+                    const auto known = std::ranges::find(catalogueIds, id);
+                    if (known == catalogueIds.end()) return;
+                    const auto index = static_cast<std::size_t>(known - catalogueIds.begin());
+                    const auto resolution = static_cast<BasemapResolution>(index);
+                    const auto version = releaseVersion(resolution, url);
+                    if (!validTimestamp(timestamp)) throw std::runtime_error("Invalid basemap catalogue timestamp");
+                    auto& existing = results[index];
+                    if (existing && existing->timestamp == timestamp && existing->url != url) {
+                        throw std::runtime_error("Conflicting entries in OSM basemap catalogue");
+                    }
+                    if (!existing || existing->timestamp < timestamp) {
+                        existing = BasemapCatalogueEntry{resolution, url, version, timestamp};
+                    }
+                }
+            }
+            if (inChart && type == XML_READER_TYPE_ELEMENT && depth == 2) {
+                if (name == "number") id = readXmlString(reader);
+                else if (name == "zipfile_location") url = readXmlString(reader);
+                else if (name == "zipfile_datetime_iso8601") timestamp = readXmlString(reader);
+            }
+        });
+    std::vector<BasemapCatalogueEntry> entries;
+    for (auto& result : results) if (result) entries.push_back(std::move(*result));
+    if (entries.empty()) throw std::runtime_error("OSM basemap catalogue lists no supported resolutions");
+    return entries;
+}
+
+std::vector<BasemapSource> installedBasemapSources(const fs::path& cacheDir) {
+    return sourcesFromRecords(readManifest(cacheDir / "basemap"));
+}
+
+BasemapSourceStorage basemapSourceStorage(const fs::path& cacheDir) {
+    const auto root = cacheDir / "basemap";
+    const auto staging = storageBytes(root / "sources" / ".staging");
+    const auto all = storageBytes(root / "sources");
+    return {all - std::min(all, staging), storageBytes(root / "downloads") + staging};
+}
+
+std::vector<BasemapSource> installBasemapSources(const fs::path& cacheDir, BasemapResolution through,
+    bool offline, bool refresh, std::stop_token stop, const ResourceManager* resources) {
+    const auto root = cacheDir / "basemap";
+    fs::create_directories(root);
+    const CacheLock lock(root / "operation.lock", stop);
+    auto records = readManifest(root);
+    const auto complete = [&] {
+        for (std::size_t index = 0; index <= static_cast<std::size_t>(through); ++index) {
+            if (findLevel(records, static_cast<BasemapResolution>(index)) == records.end()) return false;
+        }
+        return true;
+    };
+    if ((offline || !refresh) && complete()) {
+        return sourcesFromRecords(std::move(records));
+    }
+    const auto catalogue = getCatalogue(root, offline, refresh, stop);
+    for (std::size_t index = 0; index <= static_cast<std::size_t>(through); ++index) {
+        const auto resolution = static_cast<BasemapResolution>(index);
+        const auto entry = std::ranges::find(catalogue, resolution, &BasemapCatalogueEntry::resolution);
+        if (entry == catalogue.end()) throw std::runtime_error("Catalogue has no " + std::string(basemapResolutionName(resolution)) + " basemap");
+    }
+    for (std::size_t index = 0; index <= static_cast<std::size_t>(through); ++index) {
+        const auto resolution = static_cast<BasemapResolution>(index);
+        const auto current = findLevel(records, resolution);
+        const auto entry = std::ranges::find(catalogue, resolution, &BasemapCatalogueEntry::resolution);
+        if (current != records.end() && (!refresh || (current->url == entry->url && current->timestamp == entry->timestamp))) continue;
+        auto [record, package] = downloadSource(root, *entry, offline, stop, resources);
+        if (current == records.end()) records.push_back(std::move(record));
+        else *current = std::move(record);
+        checkStop(stop);
+        publishManifest(root, records);
+        discardChartDownload(package);
+    }
+    return sourcesFromRecords(std::move(records));
+}
+
+std::vector<BasemapSource> importBasemapSources(const fs::path& cacheDir, const fs::path& directory,
+    std::stop_token stop, const ResourceManager* resources) {
+    if (!fs::is_directory(directory)) throw std::runtime_error("Basemap import requires a directory");
+    const auto root = cacheDir / "basemap";
+    fs::create_directories(root);
+    const CacheLock lock(root / "operation.lock", stop);
+    auto records = readManifest(root);
+    bool imported = false;
+    for (std::size_t index = 0; index < levelNames.size(); ++index) {
+        const auto resolution = static_cast<BasemapResolution>(index);
+        auto path = directory / (officialStem(resolution) + ".shp");
+        if (resolution == BasemapResolution::crude && !fs::exists(path)) path = directory / "basemap_crude.shp";
+        if (!fs::is_regular_file(fs::symlink_status(path))) continue;
+        const auto current = findLevel(records, resolution);
+        auto record = copySource(root, path, resolution, current == records.end() ? nullptr : &*current,
+                                 stop, resources);
+        if (record) {
+            if (current == records.end()) records.push_back(std::move(*record));
+            else *current = std::move(*record);
+        }
+        imported = true;
+    }
+    if (!imported) throw std::runtime_error("No recognized OpenCPN basemap shapefiles in " + directory.string());
+    checkStop(stop);
+    publishManifest(root, records);
+    return sourcesFromRecords(std::move(records));
+}
+
+} // namespace chart

@@ -4,11 +4,13 @@
 
 #include "render/renderer.hpp"
 #include "render/overlay_scene.hpp"
+#include "charts/basemap_runtime.hpp"
 #include "charts/chart_plan.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/world_coastline.hpp"
 #include "core/coordinates.hpp"
 #include "core/navigation.hpp"
+#include "portrayal/palette.hpp"
 #include "relief/relief_mesh.hpp"
 #include "render/screen_layout.hpp"
 #include "scheduler/resource_manager.hpp"
@@ -56,10 +58,24 @@ constexpr auto waitForever = std::numeric_limits<std::uint64_t>::max();
 constexpr std::size_t framesInFlight = 2;
 constexpr VkDeviceSize mebibyte = 1024U * 1024;
 constexpr VkDeviceSize pageBytes = 2 * mebibyte;
+constexpr VkDeviceSize basemapBufferBytes = 512 * 1024;
 constexpr VkDeviceSize inactiveRasterTileBytes = 16 * mebibyte;
 constexpr double reliefBuoyGroundLimit = 4.0;
 constexpr double earthRadius = worldWidth / (2.0 * std::numbers::pi);
 constexpr VkFormat textureFormat = VK_FORMAT_R8G8B8A8_UNORM;
+
+std::array<std::uint32_t, 4> basemapColors(ChartPalette palette) {
+    // Muted colors separate unsurveyed basemap water from charted depth areas.
+    switch (palette) {
+    case ChartPalette::night:
+        return {color(14, 24, 37), color(53, 42, 27), color(15, 27, 40), color(94, 75, 55)};
+    case ChartPalette::dusk:
+        return {color(62, 84, 105), color(115, 99, 75), color(63, 89, 113), color(132, 113, 90)};
+    case ChartPalette::day:
+        return {color(147, 181, 204), color(224, 210, 173), color(151, 189, 213), color(137, 120, 91)};
+    }
+    return {};
+}
 
 void check(VkResult result, const char* operation) {
     if (result != VK_SUCCESS) {
@@ -362,6 +378,7 @@ struct Page {
     VkDeviceSize used{};
     std::uint64_t lastUse{};
     std::vector<const Tile*> tiles;
+    bool basemap{};
 };
 
 struct ResidentTile {
@@ -378,6 +395,12 @@ struct VisibleTile {
     ResidentTile geometry;
     Point layoutOffset{};
     std::optional<std::size_t> chartIndex{};
+};
+
+struct BasemapDrawGroup {
+    std::size_t end{};
+    const Chart* geometry{};
+    bool target{};
 };
 
 using RasterTextureKey = std::variant<const Chart*, const ChartRasterTile*>;
@@ -764,10 +787,13 @@ public:
     void addChart(std::shared_ptr<const Chart> chart);
     void removeChart(const Chart& chart);
     void setActiveCharts(std::span<const Chart* const> charts, std::optional<ChartRasterViewport> rasterViewport);
+    void setBasemap(const BasemapRenderSet& basemap);
+    void setBasemapPalette(ChartPalette palette);
     void setChartDisplay(ChartDisplay display) {
         if (display_ == display) return;
         display_ = display;
         selectedView_.reset();
+        basemapSelectedView_.reset();
         overlayView_.reset();
     }
     void setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes);
@@ -803,6 +829,10 @@ public:
     [[nodiscard]] std::span<const VisibilityFinding> visibilityFindings() const { return visibilityFindings_; }
     [[nodiscard]] bool reliefUploadMayRetry();
     [[nodiscard]] bool chartRasterUploadMayRetry();
+    [[nodiscard]] bool basemapUploadMayRetry();
+    [[nodiscard]] bool basemapViewReady() const { return basemapViewReady_; }
+    [[nodiscard]] std::span<const Chart* const> supersededBasemapPages() const { return supersededBasemapPages_; }
+    [[nodiscard]] std::span<const Chart* const> presentedBasemapPages() const { return presentedBasemapPages_; }
     void requestSnapshot() {
         snapshot_.reset();
         snapshotRequested_ = true;
@@ -855,12 +885,17 @@ private:
     void inspectAnnotation(const Chart& chart, LayoutKind kind, Bounds bounds, VisibilityCause cause);
     void inspectScale(View view, int width, int height);
     void prepareGeometry(Frame& frame, std::vector<RasterTextureKey>& inactiveRasters);
+    void selectBasemap(View view, int width, int height);
+    void prepareBasemap(Frame& frame, View view, int width, int height);
     void projectOverlays(View view, int width, int height, Point drawable);
     void retireUnusedOverlayTextures();
     void prepareOverlays(Frame& frame);
     void uploadOverlayImages(const Frame& frame);
-    ResidentTile uploadTile(const Tile& tile, Frame& frame);
-    Page* recyclePage(VkDeviceSize size, bool atLimit = false);
+    ResidentTile uploadTile(const Tile& tile, Frame& frame, bool basemap = false);
+    Page* recyclePage(VkDeviceSize size, bool atLimit, bool basemap);
+    void forgetTile(const Tile& tile);
+    void freePage(const Page& page);
+    [[nodiscard]] VkDeviceSize basemapBufferLimit() const;
     void releaseEmptyPages();
     void releaseUnusedPages();
     void recordUploads(Frame& frame);
@@ -880,12 +915,14 @@ private:
     [[nodiscard]] std::size_t chartRasterUploadHeadroom() const;
     std::size_t prepareRelief(View view, int width, int height);
     std::size_t recordRelief(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
-                             std::span<const VisibleTile> fills) const;
+                             std::span<const VisibleTile> coastline, std::span<const VisibleTile> fills) const;
     std::size_t recordRaster(VkCommandBuffer commands, const Texture& texture, Bounds bounds, View view, ViewBasis basis,
                              int width, int height, std::optional<Bounds> clip = {}) const;
     std::size_t recordNative(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
                              std::span<const VisibleTile> draws, bool uprightOffsets = false,
-                             bool reliefFill = false) const;
+                             bool reliefFill = false, const Texture* palette = nullptr) const;
+    std::size_t recordBackground(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
+                                  std::span<const VisibleTile> coastline, bool reliefFill) const;
     std::size_t recordOverlays(const Frame& frame, int width, int height) const;
     std::size_t recordChart(const Frame& frame, std::uint32_t image, View view,
                             int width, int height);
@@ -905,6 +942,19 @@ private:
     std::unordered_map<const Chart*, std::shared_ptr<const Chart>> chartOwners_;
     std::vector<const ChartTiles*> active_;
     const ChartTiles coastline_{chartTiles(worldCoastline())};
+    BasemapRenderSet basemap_;
+    ChartPalette requestedBasemapPalette_{ChartPalette::day};
+    std::optional<ChartPalette> basemapPalette_;
+    std::unique_ptr<Texture> basemapTexture_;
+    std::optional<View> basemapSelectedView_;
+    int basemapSelectedWidth_{}, basemapSelectedHeight_{};
+    std::vector<VisibleTile> basemapVisible_, basemapDraws_;
+    std::vector<BasemapDrawGroup> basemapGroups_;
+    std::vector<const Chart*> supersededBasemapPages_;
+    std::vector<const Chart*> presentedBasemapPages_;
+    std::optional<std::pair<std::size_t, std::uint64_t>> blockedBasemapUpload_;
+    bool basemapReadyToPresent_{};
+    bool basemapViewReady_{};
     VkInstance instance_{};
     VkSurfaceKHR surface_{};
     VkPhysicalDevice physical_{};
@@ -984,6 +1034,7 @@ private:
     VisibilityReport visibilityReport_;
     std::optional<Point> visibilityProbe_;
     std::vector<VisibilityFinding> visibilityFindings_;
+    std::size_t coastlineTileCount_{};
     std::size_t reliefAreaCount_{};
     std::optional<View> selectedView_;
     PresentedView presentedView_;
@@ -994,6 +1045,7 @@ private:
     std::unordered_map<const Tile*, ResidentTile> resident_;
     std::vector<Upload> uploads_;
     VkDeviceSize cachedBytes_{};
+    VkDeviceSize cachedBasemapBytes_{};
     VkDeviceSize uploadBytes_{};
     std::uint64_t serial_{};
     std::uint64_t completedSerial_{};
@@ -1014,6 +1066,7 @@ Renderer::Impl::~Impl() {
         vkDestroyPipelineLayout(device_, rasterLayout_, nullptr);
         vkDestroyPipelineLayout(device_, reliefLayout_, nullptr);
         symbolTexture_.reset();
+        basemapTexture_.reset();
         pendingRaster_.reset();
         activeRaster_.reset();
         chartRasterTextures_.clear();
@@ -1089,6 +1142,47 @@ void Renderer::Impl::setActiveCharts(std::span<const Chart* const> charts,
     selectedView_.reset();
 }
 
+void Renderer::Impl::setBasemap(const BasemapRenderSet& basemap) {
+    if (basemap_ == basemap) return;
+    std::unordered_set<const Chart*> keep;
+    keep.reserve(basemap.pages.size());
+    for (const auto& page : basemap.pages) keep.insert(page.geometry.get());
+    // Pending GPU submissions retain their buffers through lastUse. CPU
+    // pointers belong only to this set and cannot survive a page replacement.
+    basemapVisible_.clear();
+    basemapDraws_.clear();
+    basemapGroups_.clear();
+    supersededBasemapPages_.clear();
+    presentedBasemapPages_.clear();
+    uploads_.clear();
+    for (const auto& page : basemap_.pages) {
+        if (keep.contains(page.geometry.get())) continue;
+        for (const auto& tile : page.geometry->tiles) forgetTile(tile);
+    }
+    basemap_ = basemap;
+    basemapSelectedView_.reset();
+    if (!basemap_.pages.empty() && !basemapTexture_) setBasemapPalette(requestedBasemapPalette_);
+}
+
+void Renderer::Impl::setBasemapPalette(ChartPalette palette) {
+    requestedBasemapPalette_ = palette;
+    if (basemap_.pages.empty() || basemapPalette_ == palette) return;
+    SymbolAtlas colors;
+    colors.rgba = {255, 255, 255, 255};
+    colors.width = colors.height = 1;
+    colors.palette.resize(paletteTokenCount);
+    const auto basemap = basemapColors(palette);
+    std::copy(basemap.begin(), basemap.end(), colors.palette.begin() + basemapWaterPaletteIndex);
+    try {
+        auto texture = createTexture({1, 1}, colors.rgba, &colors, Priority::visibleBasemap);
+        if (basemapTexture_) retiredTextures_.push_back(std::move(basemapTexture_));
+        basemapTexture_ = std::move(texture);
+        basemapPalette_ = palette;
+    } catch (const GpuBudgetExceeded&) {
+        // The current palette remains usable under pressure.
+    }
+}
+
 void Renderer::Impl::setAtlas(const SymbolAtlas& atlas) {
     // Chart geometry holds palette tokens, so a palette change replaces only
     // this texture and its token colors. Resident vertex buffers stay as they are.
@@ -1118,19 +1212,7 @@ void Renderer::Impl::removeChart(const Chart& chart) {
     selectedView_.reset();
     uploads_.clear();
     uploadBytes_ = 0;
-    for (const auto& tile : chart.tiles) {
-        const auto entry = resident_.find(&tile);
-        if (entry == resident_.end()) {
-            continue;
-        }
-        const auto index = entry->second.pageIndex;
-        auto& pageTiles = entry->second.page->tiles;
-        const auto* last = pageTiles.back();
-        pageTiles[index] = last;
-        resident_.at(last).pageIndex = index;
-        pageTiles.pop_back();
-        resident_.erase(entry);
-    }
+    for (const auto& tile : chart.tiles) forgetTile(tile);
     // A presented page can cover a compatible new page while its upload waits.
     // Its shared owner lives in presentedView_ until the next successful frame.
     if (!chart.generation || !std::ranges::any_of(presentedView_.chartRasters, [&](const auto& raster) {
@@ -1142,6 +1224,18 @@ void Renderer::Impl::removeChart(const Chart& chart) {
     }
     std::erase_if(chartRasterDraws_, [&chart](const auto& draw) { return draw.chart == &chart; });
     chartOwners_.erase(&chart);
+}
+
+void Renderer::Impl::forgetTile(const Tile& tile) {
+    const auto entry = resident_.find(&tile);
+    if (entry == resident_.end()) return;
+    const auto index = entry->second.pageIndex;
+    auto& pageTiles = entry->second.page->tiles;
+    const auto* last = pageTiles.back();
+    pageTiles[index] = last;
+    resident_.at(last).pageIndex = index;
+    pageTiles.pop_back();
+    resident_.erase(entry);
 }
 
 void Renderer::Impl::createInstance() {
@@ -2452,8 +2546,13 @@ bool Renderer::Impl::reliefUploadMayRetry() {
 }
 
 std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, ViewBasis basis,
-                                        int width, int height, std::span<const VisibleTile> fills) const {
-    if (visibleRelief_.empty()) return recordNative(commands, view, basis, width, height, fills, false, true);
+                                        int width, int height, std::span<const VisibleTile> coastline,
+                                        std::span<const VisibleTile> fills) const {
+    const auto fillBackground = [&] {
+        const auto backgroundDraws = recordBackground(commands, view, basis, width, height, coastline, true);
+        return backgroundDraws + recordNative(commands, view, basis, width, height, fills, false, true);
+    };
+    if (visibleRelief_.empty()) return fillBackground();
     const auto& projection = *reliefProjection_;
     const auto right = static_cast<float>(basis.horizontal.x);
     const auto forward = static_cast<float>(basis.horizontal.y);
@@ -2506,7 +2605,7 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
 
     // A fill at the cleared depth can shade only samples left uncovered by
     // terrain. Draw it before the translucent charted shoreline.
-    const auto fillDraws = recordNative(commands, view, basis, width, height, fills, false, true);
+    const auto fillDraws = fillBackground();
 
     // Give all terrain tiles a chance to occlude the charted shoreline before drawing it.
     std::size_t shorelineDraws{};
@@ -2639,9 +2738,7 @@ void Renderer::Impl::selectFlatTiles(const ViewFootprint& footprint, ViewBasis b
 
 void Renderer::Impl::selectTiles(View view, int width, int height) {
     if (selectedView_ && selectedWidth_ == width && selectedHeight_ == height &&
-        selectedView_->center.x == view.center.x && selectedView_->center.y == view.center.y &&
-        selectedView_->metersPerPixel == view.metersPerPixel && selectedView_->rotation == view.rotation &&
-        selectedView_->tilt == view.tilt) return;
+        *selectedView_ == view) return;
     selectedView_ = view;
     presentedGeometryDirty_ = true;
     selectedWidth_ = width;
@@ -2657,6 +2754,7 @@ void Renderer::Impl::selectTiles(View view, int width, int height) {
             visible_.push_back({&tile, shift, 0, static_cast<std::uint32_t>(tile.vertices.size()), {}});
         });
     }
+    coastlineTileCount_ = visible_.size();
     if (showsWorldOverview(view, width, height)) {
         visibilityProbe_.reset();
         return;
@@ -2764,6 +2862,121 @@ void Renderer::Impl::prepareGeometry(Frame& frame, std::vector<RasterTextureKey>
         }
     }
     releaseUnusedPages();
+}
+
+void Renderer::Impl::selectBasemap(View view, int width, int height) {
+    if (basemapSelectedView_ == view && basemapSelectedWidth_ == width && basemapSelectedHeight_ == height) return;
+    basemapSelectedView_ = view;
+    basemapSelectedWidth_ = width;
+    basemapSelectedHeight_ = height;
+    basemapVisible_.clear();
+    basemapGroups_.clear();
+    const ViewFootprint footprint(view, {static_cast<double>(width), static_cast<double>(height)});
+    for (const auto& group : basemap_.pages) {
+        const auto before = basemapVisible_.size();
+        for (const auto shift : footprint.shifts(group.geometry->bounds)) {
+            if (!footprint.intersects(group.geometry->bounds, shift)) continue;
+            for (const auto& tile : group.geometry->tiles) {
+                if (!display_.shows(tile.layer) || !footprint.intersects(tile.bounds, shift)) continue;
+                basemapVisible_.push_back({&tile, shift, 0, static_cast<std::uint32_t>(tile.vertices.size()), {}});
+            }
+        }
+        if (basemapVisible_.size() != before) {
+            basemapGroups_.push_back({basemapVisible_.size(), group.geometry.get(), group.target});
+        }
+    }
+}
+
+void Renderer::Impl::prepareBasemap(Frame& frame, View view, int width, int height) {
+    selectBasemap(view, width, height);
+    basemapDraws_.clear();
+    supersededBasemapPages_.clear();
+    presentedBasemapPages_.clear();
+    basemapReadyToPresent_ = basemap_.targetComplete;
+    visibilityReport_.resourceLimitedBasemapPages = 0;
+    visibilityReport_.visibleBasemapPages = 0;
+    blockedBasemapUpload_.reset();
+    if (!basemapVisible_.empty() && !basemapTexture_) {
+        setBasemapPalette(requestedBasemapPalette_);
+        if (!basemapTexture_) {
+            basemapReadyToPresent_ = false;
+            visibilityReport_.resourceLimitedBasemapPages = basemapGroups_.size();
+            if (options_.resources) blockedBasemapUpload_ = {chartRasterUploadHeadroom(), completedSerial_};
+            return;
+        }
+    }
+    // Pin already resident pages before attempting any missing buffers.
+    for (auto& draw : basemapVisible_) {
+        draw.geometry = {};
+        if (const auto entry = resident_.find(draw.tile); entry != resident_.end()) {
+            draw.geometry = entry->second;
+            draw.geometry.page->lastUse = serial_;
+        }
+    }
+    std::size_t first = 0;
+    const bool transitioning = display_.shows(ChartLayer::basemapWater) &&
+        std::ranges::any_of(basemapGroups_, [](const auto& group) { return !group.target; });
+    std::vector<Bounds> coverage;
+    for (const auto& batch : basemapGroups_) {
+        auto draws = std::span{basemapVisible_}.subspan(first, batch.end - first);
+        first = batch.end;
+        bool complete = true;
+        for (auto& draw : draws) {
+            if (draw.geometry.page) continue;
+            try {
+                const auto existing = resident_.find(draw.tile);
+                draw.geometry = existing == resident_.end() ? uploadTile(*draw.tile, frame, true) : existing->second;
+            } catch (const GpuBudgetExceeded&) {
+                complete = false;
+                break;
+            }
+        }
+        if (complete) {
+            basemapDraws_.insert(basemapDraws_.end(), draws.begin(), draws.end());
+            presentedBasemapPages_.push_back(batch.geometry);
+            ++visibilityReport_.visibleBasemapPages;
+            if (transitioning && batch.target) {
+                for (const auto& draw : draws) {
+                    if (draw.tile->layer != ChartLayer::basemapWater) continue;
+                    auto bounds = draw.tile->bounds;
+                    bounds.west += draw.shift;
+                    bounds.east += draw.shift;
+                    coverage.push_back(bounds);
+                }
+            }
+        } else {
+            if (batch.target) basemapReadyToPresent_ = false;
+            ++visibilityReport_.resourceLimitedBasemapPages;
+        }
+    }
+    if (!basemapReadyToPresent_ && !coverage.empty()) {
+        const ViewFootprint footprint(view, {static_cast<double>(width), static_cast<double>(height)});
+        const auto intersectionArea = [](Bounds a, Bounds b) {
+            return std::max(0.0, std::min(a.east, b.east) - std::max(a.west, b.west)) *
+                std::max(0.0, std::min(a.north, b.north) - std::max(a.south, b.south));
+        };
+        for (const auto& batch : basemapGroups_) {
+            if (batch.target) continue;
+            const auto bounds = batch.geometry->bounds;
+            const auto viewport = footprint.bounds();
+            const bool replaced = std::ranges::all_of(footprint.shifts(bounds), [&](double shift) {
+                if (!footprint.intersects(bounds, shift)) return true;
+                const Bounds visible{std::max(viewport.west, bounds.west + shift), std::max(viewport.south, bounds.south),
+                    std::min(viewport.east, bounds.east + shift), std::min(viewport.north, bounds.north)};
+                auto area = intersectionArea(visible, visible);
+                // The target's disjoint opaque water partitions cover old land
+                // only where all their geometry could actually be submitted.
+                const double tolerance = area * 1e-12;
+                for (const auto target : coverage) area -= intersectionArea(visible, target);
+                return area <= tolerance;
+            });
+            if (replaced) supersededBasemapPages_.push_back(batch.geometry);
+        }
+    }
+    visibilityReport_.basemapGpuBytes = cachedBasemapBytes_;
+    if (visibilityReport_.resourceLimitedBasemapPages && options_.resources) {
+        blockedBasemapUpload_ = {chartRasterUploadHeadroom(), completedSerial_};
+    }
 }
 
 PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace space) const {
@@ -2911,26 +3124,36 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
     return result;
 }
 
-ResidentTile Renderer::Impl::uploadTile(const Tile& tile, Frame& frame) {
+ResidentTile Renderer::Impl::uploadTile(const Tile& tile, Frame& frame, bool basemap) {
     if (tile.vertices.size() > std::numeric_limits<std::uint32_t>::max()) {
         throw std::runtime_error("Cached chart tile exceeds Vulkan's draw count limit");
     }
     const VkDeviceSize size = tile.vertices.size() * sizeof(Vertex);
-    Page* page = pages_.empty() ? nullptr : pages_.back().get();
+    const auto available = std::ranges::find_if(pages_ | std::views::reverse,
+        [basemap](const auto& page) { return page->basemap == basemap; });
+    Page* page = available == pages_.rend() ? nullptr : available->get();
     if (!page || page->geometry.capacity - page->used < size ||
         (page->used + size) / sizeof(Vertex) > std::numeric_limits<std::uint32_t>::max()) {
-        page = recyclePage(size);
+        page = recyclePage(size, false, basemap);
     }
+    const auto priority = basemap ? Priority::basemapUpgrade : Priority::visibleChart;
     if (!page) {
+        const auto capacity = std::max(basemap ? basemapBufferBytes : pageBytes, size);
+        if (basemap) {
+            const auto limit = basemapBufferLimit();
+            if (capacity > limit - std::min(limit, cachedBasemapBytes_)) throw GpuBudgetExceeded{};
+        }
         auto next = std::make_unique<Page>();
+        next->basemap = basemap;
         try {
-            createBuffer(next->geometry, std::max(pageBytes, size), BufferPurpose::geometry);
+            createBuffer(next->geometry, capacity, BufferPurpose::geometry, priority);
         } catch (const GpuBudgetExceeded&) {
-            page = recyclePage(size, true);
+            page = recyclePage(size, true, basemap);
             if (!page) throw;
         }
         if (!page) {
             cachedBytes_ += next->geometry.capacity;
+            if (basemap) cachedBasemapBytes_ += next->geometry.capacity;
             page = pages_.emplace_back(std::move(next)).get();
         }
     }
@@ -2940,7 +3163,7 @@ ResidentTile Renderer::Impl::uploadTile(const Tile& tile, Frame& frame) {
         const auto required = uploadBytes_ + size;
         if (frame.staging.capacity < required) {
             const VkDeviceSize capacity = ((required - 1) / pageBytes + 1) * pageBytes;
-            createBuffer(frame.staging, capacity, BufferPurpose::upload);
+            createBuffer(frame.staging, capacity, BufferPurpose::upload, priority);
         }
         uploads_.push_back({page, tile.vertices, {uploadBytes_, page->used, size}});
         uploadBytes_ += size;
@@ -2951,21 +3174,29 @@ ResidentTile Renderer::Impl::uploadTile(const Tile& tile, Frame& frame) {
     page->lastUse = serial_;
     page->tiles.push_back(&tile);
     resident_.emplace(&tile, geometry);
-    ++geometryActivity_.chartUploads;
+    if (!basemap) ++geometryActivity_.chartUploads;
     return geometry;
 }
 
-Page* Renderer::Impl::recyclePage(VkDeviceSize size, bool atLimit) {
+VkDeviceSize Renderer::Impl::basemapBufferLimit() const {
+    const auto budget = options_.resources ? options_.resources->snapshot().budget : ResourceBudgets{};
+    return std::min<VkDeviceSize>(budget.gpuBytes / 4, (budget.sharedBytes ? 32 : 64) * mebibyte);
+}
+
+Page* Renderer::Impl::recyclePage(VkDeviceSize size, bool atLimit, bool basemap) {
     // At the cache budget, refill the least recently drawn page that the GPU
     // has finished with, instead of freeing one page and allocating another.
-    if (!atLimit && cachedBytes_ + std::max(pageBytes, size) <= options_.cacheMiB * mebibyte) {
+    const auto limit = basemap ? basemapBufferLimit() : options_.cacheMiB * mebibyte;
+    const auto used = basemap ? cachedBasemapBytes_ : cachedBytes_ - cachedBasemapBytes_;
+    if (!atLimit && std::max(basemap ? basemapBufferBytes : pageBytes, size) <= limit - std::min(limit, used)) {
         return nullptr;
     }
     const auto oldest = std::ranges::min_element(pages_, {}, [&](const auto& page) {
-        return page->lastUse <= completedSerial_ && page->geometry.capacity >= size
+        return page->basemap == basemap && page->lastUse <= completedSerial_ && page->geometry.capacity >= size
             ? page->lastUse : std::numeric_limits<std::uint64_t>::max();
     });
-    if (oldest == pages_.end() || (*oldest)->lastUse > completedSerial_ || (*oldest)->geometry.capacity < size) {
+    if (oldest == pages_.end() || (*oldest)->basemap != basemap || (*oldest)->lastUse > completedSerial_ ||
+        (*oldest)->geometry.capacity < size) {
         return nullptr;
     }
     for (const Tile* tile : (*oldest)->tiles) {
@@ -2978,11 +3209,16 @@ Page* Renderer::Impl::recyclePage(VkDeviceSize size, bool atLimit) {
     return pages_.back().get();
 }
 
+void Renderer::Impl::freePage(const Page& page) {
+    cachedBytes_ -= page.geometry.capacity;
+    if (page.basemap) cachedBasemapBytes_ -= page.geometry.capacity;
+}
+
 void Renderer::Impl::releaseEmptyPages() {
     // Graphics fence signal operations also cover earlier submissions to that queue.
     std::erase_if(pages_, [this](const auto& page) {
         if (page->tiles.empty() && page->lastUse <= completedSerial_) {
-            cachedBytes_ -= page->geometry.capacity;
+            freePage(*page);
             return true;
         }
         return false;
@@ -2992,15 +3228,17 @@ void Renderer::Impl::releaseEmptyPages() {
 void Renderer::Impl::releaseUnusedPages() {
     releaseEmptyPages();
     // The current viewport can exceed the budget, in which case visible pages are kept.
-    while (cachedBytes_ > options_.cacheMiB * mebibyte) {
-        const auto oldest = std::ranges::min_element(pages_, {}, [](const auto& page) { return page->lastUse; });
-        if (oldest == pages_.end() || (*oldest)->lastUse > completedSerial_) {
+    while (cachedBytes_ - cachedBasemapBytes_ > options_.cacheMiB * mebibyte) {
+        const auto oldest = std::ranges::min_element(pages_, {}, [](const auto& page) {
+            return page->basemap ? std::numeric_limits<std::uint64_t>::max() : page->lastUse;
+        });
+        if (oldest == pages_.end() || (*oldest)->basemap || (*oldest)->lastUse > completedSerial_) {
             break;
         }
         for (const Tile* tile : (*oldest)->tiles) {
             resident_.erase(tile);
         }
-        cachedBytes_ -= (*oldest)->geometry.capacity;
+        freePage(**oldest);
         pages_.erase(oldest);
     }
 }
@@ -3036,7 +3274,7 @@ void Renderer::Impl::recordUploads(Frame& frame) {
 
 void Renderer::Impl::releaseCompletedTextures() {
     std::erase_if(retiredTextures_, [this](const auto& texture) { return texture->lastUse <= completedSerial_; });
-    for (auto* texture : {symbolTexture_.get(), activeRaster_.get()}) {
+    for (auto* texture : {symbolTexture_.get(), basemapTexture_.get(), activeRaster_.get()}) {
         if (texture && texture->uploadSerial != 0 && texture->uploadSerial <= completedSerial_) {
             texture->staging.reset();
         }
@@ -3318,6 +3556,28 @@ bool Renderer::Impl::chartRasterUploadMayRetry() {
     return chartRasterUploadHeadroom() > *blockedChartRasterHeadroom_;
 }
 
+bool Renderer::Impl::basemapUploadMayRetry() {
+    if (!blockedBasemapUpload_) return false;
+    const auto previous = completedSerial_;
+    for (const auto& frame : frames_) {
+        if (frame.serial <= completedSerial_) continue;
+        const auto status = vkGetFenceStatus(device_, frame.ready);
+        if (status == VK_NOT_READY) continue;
+        check(status, "Vulkan basemap retirement frame status");
+        completedSerial_ = frame.serial;
+    }
+    if (completedSerial_ != previous) {
+        releaseCompletedTextures();
+        releaseEmptyPages();
+    }
+    const auto [headroom, serial] = *blockedBasemapUpload_;
+    return chartRasterUploadHeadroom() > headroom ||
+        std::ranges::any_of(pages_, [&](const auto& page) {
+            return page->basemap && page->lastUse > serial && page->lastUse <= completedSerial_ &&
+                page->lastUse + framesInFlight < serial_;
+        });
+}
+
 void Renderer::Impl::uploadChartRasters(VkCommandBuffer commands) {
     for (const auto& draw : chartRasterDraws_) {
         auto* texture = draw.texture;
@@ -3441,22 +3701,24 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
 
     const auto basis = viewBasis(view);
     const auto native = std::span<const VisibleTile>{visible_};
+    const auto coastline = native.first(coastlineTileCount_);
     std::size_t draws{};
     if (showsRelief(view, width, height)) {
-        draws += recordRelief(commands, view, basis, width, height, native.first(reliefAreaCount_));
+        draws += recordRelief(commands, view, basis, width, height, coastline,
+                              native.subspan(coastlineTileCount_, reliefAreaCount_ - coastlineTileCount_));
         draws += recordNative(commands, view, basis, width, height, native.subspan(reliefAreaCount_), true);
     } else {
         auto chartTiles = native;
+        if (!chartRasterDraws_.empty() || !basemapDraws_.empty()) {
+            draws += recordBackground(commands, view, basis, width, height, coastline, false);
+            chartTiles = native.subspan(coastlineTileCount_);
+        }
         if (!chartRasterDraws_.empty()) {
-            const auto firstChart = std::ranges::find_if(native, [](const VisibleTile& tile) { return tile.chartIndex.has_value(); });
-            const auto coastlineTiles = static_cast<std::size_t>(firstChart - native.begin());
-            draws += recordNative(commands, view, basis, width, height, native.first(coastlineTiles));
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, rasterPipeline_);
             const auto clip = chartRasterClip(view);
             for (const auto& draw : chartRasterDraws_) {
                 draws += recordRaster(commands, *draw.texture, draw.bounds(), view, basis, width, height, clip);
             }
-            chartTiles = native.subspan(coastlineTiles);
         }
         draws += recordNative(commands, view, basis, width, height, chartTiles);
         if (activeRaster_ && !display_.inspecting() && !showsWorldOverview(view, width, height)) {
@@ -3471,13 +3733,24 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
     return draws;
 }
 
+std::size_t Renderer::Impl::recordBackground(VkCommandBuffer commands, View view, ViewBasis basis,
+                                            int width, int height, std::span<const VisibleTile> coastline,
+                                            bool reliefFill) const {
+    // Each OSM page starts with opaque water. Its land then replaces the
+    // older representation only within the newly available page footprint.
+    const auto fallback = recordNative(commands, view, basis, width, height, coastline, false, reliefFill);
+    return fallback +
+        recordNative(commands, view, basis, width, height, basemapDraws_, false, reliefFill, basemapTexture_.get());
+}
+
 std::size_t Renderer::Impl::recordNative(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
-                                        std::span<const VisibleTile> draws, bool uprightOffsets, bool reliefFill) const {
+                                        std::span<const VisibleTile> draws, bool uprightOffsets, bool reliefFill,
+                                        const Texture* palette) const {
     if (draws.empty()) return 0;
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS,
                       reliefFill && reliefFillPipeline_ ? reliefFillPipeline_ : pipeline_);
     vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_,
-                            0, 1, &symbolTexture_->descriptor, 0, nullptr);
+                            0, 1, &(palette ? palette : symbolTexture_.get())->descriptor, 0, nullptr);
     const double scaleX = 2.0 / (width * view.metersPerPixel);
     const double scaleY = -2.0 / (height * view.metersPerPixel);
     const auto oriented = view.rotation != 0.0 || view.tilt != 0.0 ? 1U : 0U;
@@ -3514,7 +3787,8 @@ std::size_t Renderer::Impl::recordNative(VkCommandBuffer commands, View view, Vi
             {2.0F / static_cast<float>(width), -2.0F / static_cast<float>(height)},
             {static_cast<float>(basis.horizontal.x), static_cast<float>(basis.horizontal.y)},
             {static_cast<float>(basis.vertical.x), static_cast<float>(basis.vertical.y)},
-            static_cast<float>(1.0 / view.metersPerPixel), oriented, uprightOffsets ? 1U : 0U, reliefFill ? 1U : 0U,
+            static_cast<float>(1.0 / view.metersPerPixel), oriented, uprightOffsets ? 1U : 0U,
+            reliefFill ? (palette ? 2U : 1U) : 0U,
             {static_cast<float>(draw.layoutOffset.x), static_cast<float>(draw.layoutOffset.y)}};
         vkCmdPushConstants(commands, pipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), &transform);
         vkCmdDraw(commands, count, 1, firstVertex, 0);
@@ -3685,6 +3959,7 @@ bool Renderer::Impl::draw(View view) {
     prepareGeometry(frame, chartRasters.inactive);
     prepareOverlays(frame);
     prepareChartRasters(chartRasters);
+    prepareBasemap(frame, view, width, height);
     visibilityReport_.resourceLimitedOverlays = limitedOverlays_.size();
     visibilityReport_.rejectedOverlayUpdates = overlays_.rejectedUpdates();
     const auto geometryAt = Clock::now();
@@ -3697,6 +3972,10 @@ bool Renderer::Impl::draw(View view) {
         uploadTexture(frame.commands, *symbolTexture_);
     }
     symbolTexture_->lastUse = serial_;
+    if (basemapTexture_ && !basemapDraws_.empty()) {
+        if (basemapTexture_->uploadSerial == 0) uploadTexture(frame.commands, *basemapTexture_);
+        basemapTexture_->lastUse = serial_;
+    }
     uploadRaster(frame.commands);
     if (activeRaster_) {
         activeRaster_->lastUse = serial_;
@@ -3814,6 +4093,7 @@ bool Renderer::Impl::draw(View view) {
     overlays_.present();
     presentedView_.limitedOverlays = limitedOverlays_;
     hasPresentedView_ = true;
+    basemapViewReady_ = basemapReadyToPresent_;
     if (capture) {
         completeSnapshot(frame, view, width, height);
     }
@@ -3836,6 +4116,10 @@ void Renderer::setActiveCharts(std::span<const Chart* const> charts,
                                std::optional<ChartRasterViewport> rasterViewport) {
     impl_->setActiveCharts(charts, rasterViewport);
 }
+
+void Renderer::setBasemap(const BasemapRenderSet& basemap) { impl_->setBasemap(basemap); }
+
+void Renderer::setBasemapPalette(ChartPalette palette) { impl_->setBasemapPalette(palette); }
 
 void Renderer::setChartDisplay(ChartDisplay display) { impl_->setChartDisplay(display); }
 
@@ -3875,6 +4159,10 @@ std::span<const VisibilityFinding> Renderer::visibilityFindings() const { return
 
 bool Renderer::reliefUploadMayRetry() { return impl_->reliefUploadMayRetry(); }
 bool Renderer::chartRasterUploadMayRetry() { return impl_->chartRasterUploadMayRetry(); }
+bool Renderer::basemapUploadMayRetry() { return impl_->basemapUploadMayRetry(); }
+bool Renderer::basemapViewReady() const { return impl_->basemapViewReady(); }
+std::span<const Chart* const> Renderer::supersededBasemapPages() const { return impl_->supersededBasemapPages(); }
+std::span<const Chart* const> Renderer::presentedBasemapPages() const { return impl_->presentedBasemapPages(); }
 
 void Renderer::requestSnapshot() { impl_->requestSnapshot(); }
 

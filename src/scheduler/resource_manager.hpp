@@ -27,7 +27,7 @@ namespace chart {
 enum class ResourceKind {
     decodedChart, decodedFeatures, atlas, featureIndex, download, decompression, preparation,
     completedResult, relief, elevation, datum, gpuGeometry, gpuTexture, gpuStaging, gpuOther, disk,
-    overlayGeometry, overlayRaster, query, topology, count
+    overlayGeometry, overlayRaster, query, topology, decodedBasemap, basemapIndex, basemapTemporary, count
 };
 inline constexpr auto resourceKindCount = static_cast<std::size_t>(ResourceKind::count);
 
@@ -35,7 +35,8 @@ inline constexpr std::array<std::string_view, resourceKindCount> resourceKindNam
     "decoded charts", "decoded features", "symbol atlases", "feature index caches", "downloads", "decompression",
     "preparation", "completed results", "relief meshes", "elevation rasters", "datum models",
     "GPU geometry", "GPU textures", "GPU staging", "GPU attachments", "disk reservations",
-    "overlay geometry", "overlay rasters", "query working memory", "topology"
+    "overlay geometry", "overlay rasters", "query working memory", "topology", "decoded basemaps", "basemap indexes",
+    "basemap read buffers"
 };
 
 class ResourcePressure : public std::runtime_error {
@@ -89,6 +90,7 @@ constexpr Domain domain(ResourceKind kind) {
     case ResourceKind::elevation:
     case ResourceKind::query:
     case ResourceKind::topology:
+    case ResourceKind::basemapTemporary:
         return Domain::temporary;
     case ResourceKind::gpuGeometry:
     case ResourceKind::gpuTexture:
@@ -148,7 +150,7 @@ struct State {
 
     [[nodiscard]] bool leavesEssentialHeadroom(ResourceKind kind, std::size_t bytes, Priority priority,
                                                 bool totalOnly = false) const {
-        if (priority < Priority::shownRelief) return true;
+        if (priority < Priority::visibleBasemap) return true;
         const auto enough = [&](std::size_t capacity, std::size_t used) {
             const auto optional = capacity - capacity / 4;
             return bytes <= optional - (totalOnly ? 0 : std::min(used, optional));

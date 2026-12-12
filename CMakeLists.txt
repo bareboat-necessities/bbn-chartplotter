@@ -14,6 +14,7 @@ include(GNUInstallDirs)
 find_package(PkgConfig REQUIRED)
 find_package(Vulkan REQUIRED)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+find_package(LibLZMA REQUIRED)
 find_package(SQLite3 REQUIRED)
 find_package(Threads REQUIRED)
 find_program(GLSLANG_VALIDATOR glslangValidator REQUIRED)
@@ -119,13 +120,14 @@ add_library(chart-data STATIC
     src/charts/dataset_generation.cpp src/charts/geographic_coverage.cpp src/charts/inventory_store.cpp
     src/charts/safety_preparation.cpp src/charts/supporting_text.cpp
     src/charts/world_coastline.cpp
+    src/charts/basemap_sources.cpp src/charts/basemap_mesh.cpp src/charts/basemap_runtime.cpp
     src/raster/bsb_chart.cpp src/raster/raster_generation.cpp src/raster/raster_tile_cache.cpp
     src/raster/brazil_chart_inputs.cpp
     src/relief/enc_relief.cpp src/relief/enc_relief_constraints.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
     src/relief/relief_mesh.cpp src/relief/relief_stitch.cpp src/relief/relief_profile.cpp src/relief/vdatum.cpp
     src/relief/vertical_datum.cpp)
 target_include_directories(chart-data PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(chart-data PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto SQLite::SQLite3
+target_link_libraries(chart-data PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto LibLZMA::LibLZMA SQLite::SQLite3
     Threads::Threads)
 
 if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
@@ -209,6 +211,18 @@ set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "mesa-vulkan-drivers")
 include(CPack)
 
 if(BUILD_TESTING)
+    foreach(suite sources mesh runtime)
+        add_executable(basemap-${suite}-tests tests/basemap_${suite}_tests.cpp)
+        target_link_libraries(basemap-${suite}-tests PRIVATE chart-data chart-scheduler
+            PkgConfig::CHART_DATA OpenSSL::Crypto LibLZMA::LibLZMA SQLite::SQLite3)
+        add_test(NAME basemap-${suite}-tests COMMAND basemap-${suite}-tests)
+        set_tests_properties(basemap-${suite}-tests PROPERTIES TIMEOUT 60)
+    endforeach()
+    add_test(NAME basemap-cli
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/basemap_cli.sh"
+                $<TARGET_FILE:chartplotter> $<TARGET_FILE:basemap-mesh-tests>)
+    set_tests_properties(basemap-cli PROPERTIES TIMEOUT 60)
+
     add_executable(cache-reader-robustness EXCLUDE_FROM_ALL tests/cache_reader_robustness.cpp)
     target_link_libraries(cache-reader-robustness PRIVATE chart-data)
 

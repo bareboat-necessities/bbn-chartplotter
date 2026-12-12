@@ -8,6 +8,9 @@
 #include "app/palette_loader.hpp"
 #include "app/selection_inspector.hpp"
 #include "app/touch_crosshair.hpp"
+#include "charts/basemap_mesh.hpp"
+#include "charts/basemap_runtime.hpp"
+#include "charts/basemap_sources.hpp"
 #include "charts/cache.hpp"
 #include "charts/cache_pruning.hpp"
 #include "charts/charts.hpp"
@@ -79,6 +82,8 @@ struct Options {
     std::filesystem::path snapshot;
     std::filesystem::path datumGridManifest;
     std::filesystem::path brazilRasterDirectory;
+    std::filesystem::path basemapImport;
+    std::optional<chart::BasemapResolution> basemapInstall;
     int width{1280};
     int height{800};
     int frames{};
@@ -93,6 +98,10 @@ struct Options {
     bool prepareOnly{};
     bool prepareCached{};
     bool prepareCachedRelief{};
+    bool prepareBasemap{};
+    bool basemapStatus{};
+    bool basemapOnly{};
+    bool basemapEnabled{true};
     bool prepareRelief{};
     bool reliefEnabled{true};
     bool prepareCatalogue{};
@@ -172,6 +181,13 @@ constexpr std::array inspectionLayers{
     std::pair{chart::ChartLayer::coastline, std::string_view{"coastline"}},
 };
 
+constexpr std::array basemapLayers{
+    std::pair{chart::ChartLayer::basemapWater, std::string_view{"basemap-water"}},
+    std::pair{chart::ChartLayer::basemapLand, std::string_view{"basemap-land"}},
+    std::pair{chart::ChartLayer::basemapInlandWater, std::string_view{"basemap-inland-water"}},
+    std::pair{chart::ChartLayer::basemapCoastline, std::string_view{"basemap-coastline"}},
+};
+
 constexpr std::string_view usage =
     "BBN Chartplotter\n"
     "Usage: chartplotter [--area WEST,SOUTH,EAST,NORTH] [--cell CELL]...\n"
@@ -183,6 +199,10 @@ constexpr std::string_view usage =
     "                    [INPUT.000 | INPUT.zip | DIRECTORY]...\n"
     "       chartplotter --download-brazil-raster-snapshot [--cache-dir DIR]\n"
     "       chartplotter --import-brazil-raster DIR [--cache-dir DIR]\n"
+    "       chartplotter --install-basemap crude|low|medium|high|full|all [--refresh | --offline]\n"
+    "       chartplotter --import-basemap DIR [--cache-dir DIR]\n"
+    "       chartplotter --prepare-basemap [--offline] [--cache-dir DIR] [--prepare-jobs COUNT]\n"
+    "       chartplotter --basemap-status [--cache-dir DIR]\n"
     "       chartplotter --prepare-cached [--cache-dir DIR] [--offline] [--prepare-jobs COUNT]\n"
     "                                   [--safety-depth M] [--safety-contour M] [--depth-shades 2|4]\n"
     "                                   [--shallow-contour M] [--deep-contour M]\n"
@@ -214,7 +234,11 @@ constexpr std::string_view usage =
     "--import-brazil-raster DIR installs local Brazil BSB/KAP charts (including OpenCPN folders) and exits.\n"
     "--offline uses downloaded charts and local inputs without network access.\n"
     "--prepare-only builds the cache without opening a window.\n"
-    "--prepare-cached builds or verifies every cached ENC mesh without a window or new chart downloads.\n"
+    "--prepare-cached builds or verifies cached ENC and OSM basemap meshes without a window.\n"
+    "--install-basemap installs and prepares every OpenCPN OSM resolution up to the selected level.\n"
+    "--import-basemap copies and prepares local OpenCPN shapefile families.\n"
+    "--prepare-basemap prepares installed shapefiles offline. --basemap-status reports installed and prepared data.\n"
+    "--basemap-only shows the basemap without selecting nautical charts. --no-basemap uses Natural Earth.\n"
     "  Pass the same native portrayal options you plan to use in the viewer.\n"
     "--prepare-cached-relief builds or verifies 3D meshes for every cached elevation tile offline.\n"
     "--download-radius caches chart packages and relief rasters within a geographic radius (up to 500 NM).\n"
@@ -252,6 +276,7 @@ constexpr std::string_view usage =
     "  --soundings on|off       Show depth soundings (default on)\n"
     "  --sounding-units meters|feet|fathoms for vector chart depths. U cycles the units.\n"
     "  --layer all|areas|contours|symbols|soundings|coverage|coastline\n"
+    "          |basemap-water|basemap-land|basemap-inland-water|basemap-coastline\n"
     "  1–6 isolate those layers, Shift+1–6 toggle them, and 0 restores the normal view.\n"
     "\nPerformance options\n"
     "  --profile                 Report preparation workers and Vulkan timings and allocations\n"
@@ -375,11 +400,22 @@ unsigned inspectionMask(std::string_view name) {
     for (const auto& [layer, label] : inspectionLayers) {
         if (name == label) return chart::layerBit(layer);
     }
-    throw std::invalid_argument("--layer requires all, areas, contours, symbols, soundings, coverage or coastline");
+    for (const auto& [layer, label] : basemapLayers) {
+        if (name == label) return chart::layerBit(layer);
+    }
+    throw std::invalid_argument("Unrecognized --layer value: " + std::string(name));
 }
 
 bool hasSources(const chart::ChartSources& sources) {
     return sources.area || !sources.noaaCells.empty() || !sources.remoteCells.empty() || !sources.localInputs.empty();
+}
+
+constexpr std::array basemapResolutions{chart::BasemapResolution::crude, chart::BasemapResolution::low,
+    chart::BasemapResolution::medium, chart::BasemapResolution::high, chart::BasemapResolution::full};
+
+chart::BasemapResolution basemapInstallLevel(std::string_view value) {
+    if (const auto level = chart::parseBasemapResolution(value)) return *level;
+    throw std::invalid_argument("--install-basemap requires crude, low, medium, high, full or all");
 }
 
 Options parse(int argc, char** argv) {
@@ -557,6 +593,20 @@ Options parse(int argc, char** argv) {
             options.prepareOnly = true;
         } else if (argument == "--prepare-cached") {
             options.prepareCached = true;
+        } else if (argument == "--install-basemap") {
+            if (options.basemapInstall) throw std::invalid_argument("--install-basemap takes one resolution");
+            options.basemapInstall = basemapInstallLevel(next());
+        } else if (argument == "--import-basemap") {
+            if (!options.basemapImport.empty()) throw std::invalid_argument("--import-basemap takes one directory");
+            options.basemapImport = next();
+        } else if (argument == "--prepare-basemap") {
+            options.prepareBasemap = true;
+        } else if (argument == "--basemap-status") {
+            options.basemapStatus = true;
+        } else if (argument == "--basemap-only") {
+            options.basemapOnly = true;
+        } else if (argument == "--no-basemap") {
+            options.basemapEnabled = false;
         } else if (argument == "--prepare-cached-relief") {
             options.prepareCachedRelief = true;
         } else if (argument == "--download-radius") {
@@ -623,6 +673,25 @@ Options parse(int argc, char** argv) {
         options.prepareCachedRelief = true;
         options.prepareRelief = false;
         options.prepareOnly = false;
+    }
+    const auto basemapCommands = static_cast<int>(options.basemapInstall.has_value()) +
+        static_cast<int>(!options.basemapImport.empty()) + static_cast<int>(options.prepareBasemap) +
+        static_cast<int>(options.basemapStatus);
+    if (basemapCommands > 1 ||
+        (basemapCommands && (hasSources(options.sources) || options.view || options.downloadRadius ||
+         options.prepareCached || options.prepareCachedRelief || options.prepareOnly || options.prepareCatalogue ||
+         options.pruneCache || options.listChartProviders || options.overlayDemo || options.basemapOnly ||
+         options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty() ||
+         options.explicitSize || options.rotation || options.tilt || options.frames || !options.snapshot.empty() ||
+         options.portrayal == Portrayal::noaa || (options.sources.refresh && !options.basemapInstall)))) {
+        throw std::invalid_argument("Run one basemap maintenance command at a time, without chart or view selections");
+    }
+    if (options.basemapOnly && (hasSources(options.sources) || explicitProviders ||
+        options.portrayal == Portrayal::noaa || options.downloadRadius || options.prepareOnly ||
+        options.prepareCached || options.prepareCachedRelief || options.prepareCatalogue ||
+        options.pruneCache || options.listChartProviders || options.overlayDemo ||
+        options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty())) {
+        throw std::invalid_argument("--basemap-only is a viewer mode without nautical chart selections");
     }
     if (!options.sources.enableNoaa && !options.sources.noaaCells.empty()) {
         throw std::invalid_argument("--cell requires the NOAA provider");
@@ -805,14 +874,16 @@ Point windowSize(SDL_Window* window) {
     return {static_cast<double>(width), static_cast<double>(height)};
 }
 
-chart::ChartViewport chartViewport(SDL_Window* window, chart::View view, Point logical) {
-    auto result = chart::noaaViewport(view, logical);
+double metresPerDrawablePixel(SDL_Window* window, chart::View view, Point logical) {
     int width{}, height{};
     SDL_Vulkan_GetDrawableSize(window, &width, &height);
-    if (result.meshViewport && width > 0 && height > 0 && logical.x > 0 && logical.y > 0) {
-        auto& page = *result.meshViewport;
-        page.metresPerPixel = view.metersPerPixel * std::min(logical.x / width, logical.y / height);
-    }
+    if (width <= 0 || height <= 0 || logical.x <= 0 || logical.y <= 0) return view.metersPerPixel;
+    return view.metersPerPixel * std::min(logical.x / width, logical.y / height);
+}
+
+chart::ChartViewport chartViewport(SDL_Window* window, chart::View view, Point logical) {
+    auto result = chart::noaaViewport(view, logical);
+    if (result.meshViewport) result.meshViewport->metresPerPixel = metresPerDrawablePixel(window, view, logical);
     return result;
 }
 
@@ -1450,9 +1521,14 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     SDL_SetWindowMinimumSize(window.get(), 160, 160);
     const bool batchMode = options.frames != 0 || !options.snapshot.empty();
     const bool coastlineSnapshot = batchMode && options.display.layers == chart::layerBit(chart::ChartLayer::coastline);
-    const bool nativeSession = !batchMode && options.sources.localInputs.empty() && options.portrayal != Portrayal::noaa;
+    const bool nativeSession = !batchMode && !options.basemapOnly && options.sources.localInputs.empty() &&
+                               options.portrayal != Portrayal::noaa;
     const bool resume = nativeSession && !hasSources(options.sources) && !options.view;
     auto startupSources = options.sources;
+    if (options.basemapOnly) {
+        startupSources.enableNoaa = false;
+        startupSources.providers.clear();
+    }
     if (std::ranges::find(startupSources.providers, chart::ChartProvider::brasil) != startupSources.providers.end()) {
         try {
             const auto imported = chart::openInstalledBrazilRasterCatalogue(startupSources.cacheDirectory);
@@ -1476,6 +1552,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         if (options.sources.offline && !cachedCatalog && startupSources.noaaCells.empty()) saved.reset();
     }
     const auto& requestedView = options.view ? options.view : options.sources.area;
+    // A camera position alone may have no installed nautical coverage.
+    const bool optionalNauticalCoverage = options.basemapEnabled && options.view && !hasSources(options.sources) &&
+                                          options.portrayal != Portrayal::noaa;
+    startupSources.optionalAreaCoverage = optionalNauticalCoverage;
     // A batch view given up front stays put, so its elevation can download
     // while the charts load.
     const bool reliefWithCharts = batchMode && requestedView.has_value();
@@ -1495,6 +1575,9 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     chart::EncReliefSources reliefSources;
     std::vector<chart::Bounds> bounds;
     chart::Renderer renderer(window.get(), options.rendering);
+    const bool basemapEnabled = options.basemapEnabled && !coastlineSnapshot;
+    chart::BasemapRuntime basemap(preparation, options.sources.cacheDirectory, options.sources.resources, basemapEnabled);
+    renderer.setBasemapPalette(options.sources.portrayal.palette);
     const auto inspectEvent = SDL_RegisterEvents(1);
     if (inspectEvent == static_cast<Uint32>(-1)) throw std::runtime_error("Could not register ENC inspection events");
     chart::SelectionInspector inspector(options.pickTolerance, options.rendering.resources, &preparation,
@@ -1506,8 +1589,14 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     chart::TouchCrosshair crosshair(options.touchCrosshair);
     auto display = options.display;
     renderer.setChartDisplay(display);
+    const auto reportBasemap = [&] {
+        const auto report = renderer.visibilityReport();
+        std::clog << basemap.profileReport() << " | GPU bytes " << report.basemapGpuBytes
+                  << " | presented pages " << report.visibleBasemapPages
+                  << " | GPU-limited pages " << report.resourceLimitedBasemapPages << '\n';
+    };
     std::cout << "Vulkan device " << renderer.deviceName() << std::endl;
-    const bool followViewport = !batchMode && (!options.sources.localInputs.empty() ||
+    const bool followViewport = !batchMode && !options.basemapOnly && (!options.sources.localInputs.empty() ||
         !options.sources.offline || cachedCatalog || !options.sources.noaaCells.empty() ||
         !options.sources.remoteCells.empty());
     const auto startupView = requestedView || saved
@@ -1520,10 +1609,12 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         startupSources.noaaCells.clear();
         startupSources.remoteCells.clear();
         startupSources.localInputs.clear();
-    } else if (!hasSources(startupSources)) {
+    } else if (!hasSources(startupSources) && !options.basemapOnly &&
+               (!startupSources.offline || cachedCatalog)) {
         if (requestedView && !chart::chartProvidersForView(startupSources.providers, *startupView).empty()) {
             startupSources.area = requestedView;
-        } else if (startupSources.enableNoaa && (!requestedView || batchMode || options.portrayal == Portrayal::noaa)) {
+        } else if (startupSources.enableNoaa && (!requestedView || options.portrayal == Portrayal::noaa ||
+                                                 (batchMode && !optionalNauticalCoverage))) {
             startupSources.noaaCells.push_back(defaultCell(startupSources, resume));
         }
     }
@@ -1533,10 +1624,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             startupSources.meshRequest.viewport = startupView->meshViewport;
         }
     }
-    const bool expectInitialCharts = hasSources(startupSources);
+    const bool expectInitialCharts = hasSources(startupSources) && !optionalNauticalCoverage;
     chart::BackgroundLoader loader(preparation, std::move(startupSources), followViewport,
                                   !options.sources.noaaCells.empty() || !options.sources.remoteCells.empty(),
-                                  options.chartCacheMiB, !batchMode);
+                                  options.chartCacheMiB, !batchMode && !options.basemapOnly);
     std::optional<chart::ReliefLoader> relief;
     const auto startReliefLoader = [&] {
         const auto type = SDL_RegisterEvents(1);
@@ -1642,10 +1733,40 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     auto palette = options.sources.portrayal.palette;
     std::optional<chart::ChartPalette> pendingPalette;
     std::optional<chart::PaletteLoader> paletteLoader;
+    std::optional<Point> attributionPosition;
+    constexpr auto attributionId = std::numeric_limits<chart::OverlayId>::max();
+    const auto updateAttribution = [&](bool visible, Point logical) {
+        if (!visible) {
+            if (attributionPosition) {
+                renderer.applyOverlayBatch({{}, {attributionId}});
+                attributionPosition.reset();
+                dirty = true;
+            }
+            return;
+        }
+        const Point position{8, logical.y - (crosshair.enabled() ? 109 : 14)};
+        if (attributionPosition == position) return;
+        auto result = renderer.applyOverlayBatch({{{attributionId,
+            chart::OverlayAnnotation{position, logical.x >= 240 ? "© OpenStreetMap contributors · ODbL" :
+                                     "© OpenStreetMap · ODbL", true, logical.x - 16},
+            {chart::color(246, 249, 252), chart::color(8, 18, 24, 232), 1, 11},
+            {.pickable = false, .zOrder = 89}}}, {}});
+        if (result.rejected.empty()) {
+            attributionPosition = position;
+            dirty = true;
+        }
+    };
     const auto cyclePalette = [&] {
         const auto next = nextPalette(pendingPalette.value_or(palette));
         if (next == palette) {
             pendingPalette.reset();
+            return;
+        }
+        if (charts.empty()) {
+            pendingPalette.reset();
+            palette = next;
+            renderer.setBasemapPalette(palette);
+            dirty = true;
             return;
         }
         if (!paletteLoader) {
@@ -1818,11 +1939,15 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         const bool visible = (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED) == 0;
         const bool rasterUploadBlocked = visible && renderer.visibilityReport().resourceLimitedRasterPages != 0;
         if (!dirty || !visible) {
+            const bool basemapPending = !basemap.settled();
             if (crosshair.waiting() || !finished || rasterPending || reliefLimited || rasterUploadBlocked ||
-                (visible && gpuLimitedRelief) || (batchMode && relief && !reliefReady)) {
-                if (SDL_WaitEventTimeout(&event, crosshair.waiting() ? 40 : 250)) {
+                basemapPending || (visible && ((basemapEnabled && !renderer.basemapViewReady()) || gpuLimitedRelief)) ||
+                (batchMode && relief && !reliefReady)) {
+                if (SDL_WaitEventTimeout(&event, crosshair.waiting() || basemapPending ? 40 : 250)) {
                     handle(event);
                 }
+            } else if (basemapEnabled) {
+                if (SDL_WaitEventTimeout(&event, 4000)) handle(event);
             } else if (SDL_WaitEvent(&event)) {
                 handle(event);
             } else {
@@ -1944,7 +2069,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 }
                 initialReady = true;
                 if (!error.empty()) {
-                    if (batchMode) {
+                    if (batchMode && !optionalNauticalCoverage) {
                         throw std::runtime_error(error);
                     }
                     std::cerr << "chartplotter: " << error << '\n';
@@ -1967,6 +2092,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             if (update->error.empty()) {
                 renderer.setAtlas(*update->atlas);
                 palette = update->palette;
+                renderer.setBasemapPalette(palette);
                 std::cout << paletteLabel(palette) << " palette" << std::endl;
             } else {
                 std::cerr << paletteLabel(update->palette) << " palette unavailable: " << update->error << '\n';
@@ -1978,6 +2104,12 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         }
         const chart::View view = interaction.view();
         const auto logical = windowSize(window.get());
+        if (basemap.update(view, logical, metresPerDrawablePixel(window.get(), view, logical))) {
+            renderer.setBasemap(basemap.renderSet());
+            dirty = true;
+        }
+        constexpr auto basemapMask = chart::allChartLayers & ~chart::nauticalChartLayers;
+        updateAttribution(basemap.usingOsm() && (display.layers & basemapMask) != 0, logical);
         const bool worldOverview = !display.inspecting() && chart::usesWorldOverview(view, logical);
         const bool reliefActive = options.reliefEnabled && !worldOverview &&
                                   !display.inspecting() && chart::usesRelief(view);
@@ -2086,6 +2218,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             crosshair.invalidate(renderer, inspector, false);
         }
         if (!dirty && rasterUploadBlocked) dirty = renderer.chartRasterUploadMayRetry();
+        if (!dirty && basemapEnabled && !renderer.basemapViewReady()) dirty = renderer.basemapUploadMayRetry();
         dirty |= crosshair.waiting();
         if (!dirty) {
             continue;
@@ -2096,15 +2229,19 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                                                                     chart::worldWidth);
         std::ostringstream label;
         label << "BBN Chartplotter | " << std::setprecision(3) << groundMeters << " m/px";
-        if (worldOverview) label << " | World coastline";
+        if (worldOverview) label << " | World overview";
         if (display.inspecting()) {
             label << " | Layers ";
             auto separator = "";
-            for (const auto& [layer, name] : inspectionLayers) {
-                if (!(display.layers & chart::layerBit(layer))) continue;
-                label << separator << name;
-                separator = ", ";
-            }
+            const auto appendLayers = [&](const auto& layers) {
+                for (const auto& [layer, name] : layers) {
+                    if (!(display.layers & chart::layerBit(layer))) continue;
+                    label << separator << name;
+                    separator = ", ";
+                }
+            };
+            appendLayers(inspectionLayers);
+            appendLayers(basemapLayers);
             if (display.layers == 0) label << "hidden";
         }
         if (!worldOverview && !reliefActive && !official &&
@@ -2221,7 +2358,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             title = label.str();
             SDL_SetWindowTitle(window.get(), title.c_str());
         }
-        const bool batchFrame = finished && !rasterPending && batchMode && (!reliefActive || reliefReady);
+        const bool batchFrame = finished && !rasterPending && batchMode && basemap.settled() &&
+                                (!reliefActive || reliefReady);
         const bool capturing = batchFrame && presented + 1 == targetFrames && !options.snapshot.empty();
         if (capturing) {
             if (options.portrayal == Portrayal::noaa && !worldOverview && !reliefActive && !official &&
@@ -2231,13 +2369,25 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             renderer.requestSnapshot();
         }
         if (renderer.draw(view)) {
+            const bool basemapTransitioned = basemap.confirmPresentation(renderer.basemapViewReady(),
+                                                                          renderer.supersededBasemapPages());
             const bool cursorChanged = crosshair.presented(renderer, inspector);
             const auto report = renderer.visibilityReport();
             const auto limitedCharts = report.resourceLimitedTiles + report.resourceLimitedRasterPages;
             const bool limitsChanged = gpuLimitedTiles != limitedCharts || gpuLimitedRelief != report.resourceLimitedRelief;
             gpuLimitedTiles = limitedCharts;
             gpuLimitedRelief = report.resourceLimitedRelief;
-            if (batchFrame && (!plan.resourceLimited.empty() || limitedCharts)) {
+            const bool basemapBlocked = report.resourceLimitedBasemapPages && !renderer.basemapViewReady();
+            const bool basemapDegraded = basemapBlocked && !basemapTransitioned &&
+                                         basemap.degradeForGpu(renderer.presentedBasemapPages());
+            const bool confirmedBatchFrame = batchFrame && !basemapBlocked;
+            if (batchFrame && basemapBlocked) {
+                if (!basemapTransitioned && !basemapDegraded) {
+                    throw std::runtime_error("Degraded basemap coverage under the configured GPU memory budget");
+                }
+                if (capturing) (void)renderer.takeSnapshot();
+            }
+            if (confirmedBatchFrame && (!plan.resourceLimited.empty() || limitedCharts)) {
                 throw std::runtime_error("Degraded chart coverage under the configured memory budgets");
             }
             if (std::exchange(inspectingVisibility, false)) {
@@ -2278,6 +2428,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                     for (const auto& [cell, reason] : safetyStatus.unavailable) std::clog << "  " << cell << ' ' << reason << '\n';
                 }
                 if (options.sources.resources) reportResources(*options.sources.resources, preparation);
+                reportBasemap();
                 for (const auto& finding : renderer.visibilityFindings()) {
                     std::clog << "  " << finding.cell << ' ';
                     switch (finding.cause) {
@@ -2290,8 +2441,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                     std::clog << '\n';
                 }
             }
-            dirty = batchFrame || cursorChanged || limitsChanged;
-            if (batchFrame && ++presented == targetFrames) {
+            dirty = confirmedBatchFrame || basemapTransitioned || basemapDegraded || cursorChanged || limitsChanged;
+            if (confirmedBatchFrame && ++presented == targetFrames) {
                 if (capturing) {
                     auto snapshot = renderer.takeSnapshot();
                     if (!snapshot) {
@@ -2311,6 +2462,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 if (options.frames != 0) {
                     std::cout << "Presented " << presented << " frame(s)\n";
                 }
+                if (options.rendering.profile) reportBasemap();
                 return;
             }
         } else {
@@ -2323,6 +2475,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     if (relief) relief->cancel();
     if (noaa) noaa->cancel();
     rememberView(true);
+    if (options.rendering.profile) reportBasemap();
     if (!options.snapshot.empty()) {
         throw std::runtime_error("The window closed before the Vulkan snapshot was captured");
     }
@@ -2436,6 +2589,63 @@ void downloadRadius(const Options& options) {
     }
     if (failed) throw std::runtime_error("Some sources could not be cached");
     std::cout << (options.sources.offline ? "Cached sources checked\n" : "Cache downloads complete\n");
+}
+
+void printBasemapStatus(const std::filesystem::path& cache) {
+    const auto sources = chart::installedBasemapSources(cache);
+    const chart::BasemapMeshStore meshes(cache);
+    std::uintmax_t preparedBytes{};
+    for (const auto level : basemapResolutions) {
+        const auto source = std::ranges::find(sources, level, &chart::BasemapSource::resolution);
+        std::cout << chart::basemapResolutionName(level) << " | source ";
+        if (source == sources.end()) std::cout << "missing";
+        else {
+            std::cout << source->version << " (" << source->sourceBytes << " B";
+            if (source->archiveBytes) std::cout << ", archive " << source->archiveBytes << " B";
+            std::cout << ')';
+        }
+        std::cout << " | prepared ";
+        if (meshes.available(level)) {
+            const auto stats = meshes.statistics(level);
+            preparedBytes += stats.preparedBytes;
+            std::cout << meshes.version(level) << " (" << stats.preparedBytes << " B, " << stats.pages
+                      << " land pages, " << stats.frames << " frames)";
+            if (source != sources.end() && source->fingerprint != meshes.sourceFingerprint(level)) {
+                std::cout << " | update awaiting preparation";
+            }
+        } else {
+            std::cout << "missing";
+        }
+        std::cout << '\n';
+    }
+    const auto storage = chart::basemapSourceStorage(cache);
+    std::cout << "Basemap storage | sources " << storage.sourceBytes << " B | prepared " << preparedBytes
+              << " B | temporary " << storage.temporaryBytes + chart::preparedBasemapTemporaryBytes(cache) << " B\n";
+}
+
+void prepareBasemapSources(const Options& options, chart::WorkerPool& preparation,
+                           std::span<const chart::BasemapSource> sources) {
+    const auto elapsed = [](std::chrono::nanoseconds time) {
+        return std::chrono::duration<double>(time).count();
+    };
+    for (const auto& source : sources) {
+        const auto level = chart::basemapResolutionName(source.resolution);
+        const auto stats = chart::prepareBasemap(options.sources.cacheDirectory, source, preparation,
+                                                 *options.sources.resources);
+        std::cout << "Basemap preparation | resolution " << level << " | "
+                  << (stats.reused ? "reused" : "built") << " | version " << source.version
+                  << " | " << stats.pages << " land pages | " << stats.frames << " frames | "
+                  << stats.preparedBytes << " B prepared | " << elapsed(stats.elapsed) << " s\n";
+        if (options.rendering.profile && !stats.reused) {
+            std::clog << "Basemap preparation profile | " << level << " | archive " << source.archiveBytes
+                      << " B | source " << source.sourceBytes << " B | " << stats.vertices << " vertices | "
+                      << stats.vertices / 3 << " triangles | peak working " << stats.peakWorkingBytes
+                      << " B | source read " << elapsed(stats.sourceRead) << " s | clipping "
+                      << elapsed(stats.clipping) << " s | triangulation " << elapsed(stats.triangulation)
+                      << " s | compression " << elapsed(stats.compression) << " s | disk write "
+                      << elapsed(stats.diskWrite) << " s\n";
+        }
+    }
 }
 
 void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
@@ -2593,10 +2803,16 @@ int main(int argc, char** argv) {
             reportPruned(chart::pruneCache(options.sources.cacheDirectory));
             return 0;
         }
+        if (options.basemapStatus) {
+            printBasemapStatus(options.sources.cacheDirectory);
+            return 0;
+        }
         constexpr std::size_t mebibyte = 1024 * 1024;
         const auto decoded = chart::decodedChartBudget(options.chartCacheMiB);
+        // OpenCPN's XZ archives need a 64 MiB dictionary plus decoder memory.
+        const auto minimumTemporary = (options.basemapInstall && !options.sources.offline ? 80 : 32) * mebibyte;
         const auto temporary = options.preparationMiB ? options.preparationMiB * mebibyte :
-            std::clamp(decoded / 2, 32 * mebibyte, 192 * mebibyte);
+            std::clamp(decoded / 2, minimumTemporary, 192 * mebibyte);
         const auto cpu = options.managedCpuMiB ? options.managedCpuMiB * mebibyte :
             decoded + temporary + 64 * mebibyte;
         if (cpu <= temporary) {
@@ -2633,8 +2849,12 @@ int main(int argc, char** argv) {
             options.reliefDatums.local = chart::loadLocalDatumGrids(options.datumGridManifest,
                                                                   options.sources.resources);
         }
-        if (!options.prepareCached && !options.prepareCachedRelief) pruneDaily(options.sources.cacheDirectory);
-        const bool headlessPreparation = options.prepareCached || options.prepareCachedRelief || options.prepareOnly;
+        const bool basemapMaintenance = options.basemapInstall || !options.basemapImport.empty() || options.prepareBasemap;
+        const bool headlessPreparation = options.prepareCached || options.prepareCachedRelief ||
+                                         options.prepareOnly || basemapMaintenance;
+        if (!basemapMaintenance && !options.prepareCached && !options.prepareCachedRelief) {
+            pruneDaily(options.sources.cacheDirectory);
+        }
         const auto workerPolicy = headlessPreparation ? chart::WorkerPool::CountPolicy::headless
                                                       : chart::WorkerPool::CountPolicy::automaticLimit;
         const auto defaultWorkers = headlessPreparation ? 0U : chart::defaultWorkerCount();
@@ -2651,7 +2871,28 @@ int main(int argc, char** argv) {
             }
         }
         if (options.prepareCached) {
+            std::exception_ptr basemapFailure;
+            try {
+                const auto sources = chart::installedBasemapSources(options.sources.cacheDirectory);
+                prepareBasemapSources(options, preparation, sources);
+            } catch (...) {
+                basemapFailure = std::current_exception();
+            }
             prepareCachedEnc(options, preparation);
+            if (basemapFailure) std::rethrow_exception(basemapFailure);
+        } else if (basemapMaintenance) {
+            const auto& cache = options.sources.cacheDirectory;
+            std::vector<chart::BasemapSource> sources;
+            if (options.basemapInstall) {
+                sources = chart::installBasemapSources(cache, *options.basemapInstall, options.sources.offline,
+                    options.sources.refresh, {}, options.sources.resources.get());
+            } else if (!options.basemapImport.empty()) {
+                sources = chart::importBasemapSources(cache, options.basemapImport, {}, options.sources.resources.get());
+            } else {
+                sources = chart::installedBasemapSources(cache);
+            }
+            prepareBasemapSources(options, preparation, sources);
+            if (sources.empty()) std::cout << "No basemap sources installed\n";
         } else if (options.prepareCachedRelief) {
             prepareCachedRelief(options, preparation);
         } else if (options.prepareOnly) {

@@ -48,6 +48,12 @@ bool usesWorldOverview(View view, Point viewport) {
     return view.metersPerPixel * std::max(viewport.x, chartHeight) >= worldWidth * 0.5;
 }
 
+double displayedScale(View view, double metresPerDrawablePixel) {
+    constexpr double earthRadius = worldWidth / (2.0 * std::numbers::pi);
+    const auto metresPerPixel = metresPerDrawablePixel > 0 ? metresPerDrawablePixel : view.metersPerPixel;
+    return metresPerPixel / (std::cosh(view.center.y / earthRadius) * metresPerDisplayPixel);
+}
+
 Point projectedAtLogicalPixel(View view, ViewBasis basis, Point viewport, Point pixel) {
     const auto offset = screenOffset(basis, view.metersPerPixel, {pixel.x - viewport.x * 0.5, pixel.y - viewport.y * 0.5});
     return {view.center.x + offset.x, view.center.y + offset.y};

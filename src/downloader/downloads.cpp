@@ -32,7 +32,8 @@ fs::path downloadNoaaCell(std::string_view cell, const fs::path& dir, bool refre
 }
 
 fs::path downloadChartPackage(std::string_view url, const fs::path& destination, std::uint64_t limit,
-                              const PackageValidator& validate, std::stop_token stop, const fs::path& current) {
+                              const PackageValidator& validate, std::stop_token stop, const fs::path& current,
+                              long timeoutSeconds) {
     if (!destination.parent_path().empty()) fs::create_directories(destination.parent_path());
     auto part = destination;
     part += ".part";
@@ -43,6 +44,7 @@ fs::path downloadChartPackage(std::string_view url, const fs::path& destination,
         fs::remove(partVersion, ignored);
     };
     HttpFetchOptions options;
+    options.timeoutSeconds = timeoutSeconds;
     const bool conditional = !current.empty() && fs::is_regular_file(current);
     if (conditional) options.unless = readHttpValidator(httpValidatorFile(current));
     std::error_code error;

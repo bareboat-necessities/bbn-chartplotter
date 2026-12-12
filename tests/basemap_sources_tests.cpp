@@ -1,0 +1,260 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "charts/basemap_sources.hpp"
+
+#include <archive.h>
+#include <archive_entry.h>
+#include <gdal_priv.h>
+#include <ogrsf_frmts.h>
+#include <openssl/evp.h>
+
+#include <array>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+namespace {
+
+namespace fs = std::filesystem;
+using chart::BasemapResolution;
+
+constexpr std::string_view root = "RncProductCatalogChartCatalogs";
+constexpr std::string_view endpoint = "https://github.com/chartcatalogs/shapefiles/releases/download/";
+constexpr std::string_view timestamp = "2024-04-20T00:00:00Z";
+constexpr std::string_view version = "fixture.1";
+constexpr std::string_view crudeStem = "basemap_crude_10x10";
+
+void require(bool condition, std::string_view message) {
+    if (!condition) throw std::runtime_error(std::string(message));
+}
+
+struct Scratch {
+    fs::path directory;
+    Scratch() {
+        auto name = (fs::temp_directory_path() / "bbn-basemap-source-XXXXXX").string();
+        require(mkdtemp(name.data()) != nullptr, "Cannot create fixture directory");
+        directory = name;
+    }
+    ~Scratch() {
+        std::error_code ignored;
+        fs::remove_all(directory, ignored);
+    }
+};
+
+void write(const fs::path& path, std::string_view contents) {
+    fs::create_directories(path.parent_path());
+    std::ofstream output(path, std::ios::binary);
+    output << contents;
+    output.close();
+    require(static_cast<bool>(output), "Cannot write fixture file");
+}
+
+std::string catalogueEntry(std::string_view id, std::string_view url, std::string_view date) {
+    return "<chart><number>" + std::string(id) + "</number><zipfile_location>" + std::string(url) +
+        "</zipfile_location><zipfile_datetime_iso8601>" + std::string(date) +
+        "</zipfile_datetime_iso8601></chart>";
+}
+
+std::string catalogue(std::string_view charts) {
+    return "<" + std::string(root) + ">" + std::string(charts) + "</" + std::string(root) + ">";
+}
+
+std::string packageUrl(std::string_view tag, std::string_view level) {
+    return std::string(endpoint) + std::string(tag) + "/basemap_" + std::string(level) + ".tar.xz";
+}
+
+template<class Operation>
+bool rejects(const Operation& run) {
+    try {
+        run();
+    } catch (const std::runtime_error&) {
+        return true;
+    }
+    return false;
+}
+
+void parseCatalogue(const Scratch& scratch) {
+    const auto input = scratch.directory / "catalogue.xml";
+    const auto crude = catalogueEntry("basemap_c", packageUrl(version, "crude"), timestamp);
+    const auto older = catalogueEntry("basemap_c", packageUrl("fixture.0", "crude"), "2024-01-01T00:00:00Z");
+    const auto medium = catalogueEntry("basemap_i", packageUrl(version, "medium"), timestamp);
+    write(input, catalogue(medium + crude + older));
+    const auto entries = chart::readBasemapCatalogue(input);
+    require(entries.size() == 2 && entries[0].resolution == BasemapResolution::crude &&
+        entries[0].version == version && entries[1].resolution == BasemapResolution::medium,
+        "Catalogue must select the newest release and interpret the medium catalogue ID");
+    const auto badCatalogue = [&](std::string_view contents) {
+        write(input, contents);
+        return rejects([&] { (void)chart::readBasemapCatalogue(input); });
+    };
+    require(badCatalogue(catalogue(crude + catalogueEntry("basemap_c", packageUrl("different", "crude"), timestamp))),
+        "Reject conflicting releases for the same timestamp");
+    require(badCatalogue(catalogue(catalogueEntry("basemap_c", packageUrl("../old", "crude"), timestamp))),
+        "Reject release paths with unchecked components");
+    require(badCatalogue(catalogue(catalogueEntry("basemap_c", packageUrl(version, "crude"), "2024-02-30T00:00:00Z"))),
+        "Reject impossible dates");
+    require(badCatalogue("<" + std::string(root) + ">" + crude), "Reject truncated XML");
+    require(badCatalogue("<!DOCTYPE test [<!ENTITY local SYSTEM 'file:///etc/passwd'>]>" + catalogue(crude)),
+        "Reject catalogue entities");
+}
+
+fs::path shapefile(const fs::path& directory, std::string_view stem, double offset = 0.0) {
+    fs::create_directories(directory);
+    const auto path = directory / (std::string(stem) + ".shp");
+    auto* driver = GetGDALDriverManager()->GetDriverByName("ESRI Shapefile");
+    require(driver != nullptr, "GDAL shapefile driver must be installed");
+    const std::unique_ptr<GDALDataset, decltype(&GDALClose)> dataset(
+        driver->Create(path.c_str(), 0, 0, 0, GDT_Unknown, nullptr), GDALClose);
+    require(dataset != nullptr, "Cannot create fixture shapefile");
+    OGRSpatialReference reference;
+    require(reference.SetWellKnownGeogCS("WGS84") == OGRERR_NONE, "Cannot create fixture CRS");
+    auto* layer = dataset->CreateLayer(std::string(stem).c_str(), &reference, wkbPolygon, nullptr);
+    require(layer != nullptr, "Cannot create fixture polygon layer");
+    auto ring = std::make_unique<OGRLinearRing>();
+    ring->addPoint(offset, 0);
+    ring->addPoint(offset, 1);
+    ring->addPoint(offset + 1, 1);
+    ring->addPoint(offset + 1, 0);
+    ring->closeRings();
+    auto polygon = std::make_unique<OGRPolygon>();
+    polygon->addRingDirectly(ring.release());
+    const std::unique_ptr<OGRFeature, decltype(&OGRFeature::DestroyFeature)> feature(
+        OGRFeature::CreateFeature(layer->GetLayerDefn()), OGRFeature::DestroyFeature);
+    feature->SetGeometryDirectly(polygon.release());
+    require(layer->CreateFeature(feature.get()) == OGRERR_NONE, "Cannot write fixture geometry");
+    return path;
+}
+
+std::string sha256(std::string_view contents) {
+    std::array<unsigned char, 32> binary{};
+    unsigned size{};
+    require(EVP_Digest(contents.data(), contents.size(), binary.data(), &size, EVP_sha256(), nullptr) == 1 &&
+        size == binary.size(), "Cannot hash archive fixture");
+    const std::string_view digits = "0123456789abcdef";
+    std::string result;
+    for (const auto value : binary) {
+        result += digits[value >> 4];
+        result += digits[value & 15];
+    }
+    return result;
+}
+
+fs::path packagePath(const fs::path& cache, std::string_view level) {
+    return cache / "basemap" / "downloads" / level /
+        (sha256(packageUrl(version, level) + std::string(timestamp)) + ".tar.xz");
+}
+
+void createArchive(const fs::path& package, const fs::path& source, bool unsafe = false) {
+    fs::create_directories(package.parent_path());
+    const std::unique_ptr<archive, decltype(&archive_write_free)> writer(archive_write_new(), archive_write_free);
+    require(writer && archive_write_set_format_ustar(writer.get()) == ARCHIVE_OK &&
+        archive_write_add_filter_xz(writer.get()) == ARCHIVE_OK &&
+        archive_write_open_filename(writer.get(), package.c_str()) == ARCHIVE_OK, "Cannot create XZ/TAR fixture");
+    for (const auto& file : fs::directory_iterator(source)) {
+        if (!file.is_regular_file()) continue;
+        const std::unique_ptr<archive_entry, decltype(&archive_entry_free)> member(archive_entry_new(), archive_entry_free);
+        auto name = file.path().filename().string();
+        if (unsafe) name.insert(0, "../");
+        archive_entry_set_pathname(member.get(), name.c_str());
+        archive_entry_set_size(member.get(), static_cast<la_int64_t>(file.file_size()));
+        archive_entry_set_filetype(member.get(), AE_IFREG);
+        archive_entry_set_perm(member.get(), 0644);
+        require(archive_write_header(writer.get(), member.get()) == ARCHIVE_OK, "Cannot write archive fixture header");
+        std::ifstream input(file.path(), std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(input)), {});
+        require(archive_write_data(writer.get(), bytes.data(), bytes.size()) ==
+            static_cast<la_ssize_t>(bytes.size()), "Cannot write archive fixture data");
+    }
+    require(archive_write_close(writer.get()) == ARCHIVE_OK, "Cannot finish archive fixture");
+}
+
+void localImport(const Scratch& scratch) {
+    const auto cache = scratch.directory / "import-cache";
+    const auto input = scratch.directory / "import-source";
+    (void)shapefile(input, crudeStem);
+    const auto installed = chart::importBasemapSources(cache, input);
+    require(installed.size() == 1 && installed[0].resolution == BasemapResolution::crude &&
+        installed[0].sourceBytes > 0 && installed[0].archiveBytes == 0 && installed[0].fingerprint.size() == 64,
+        "Import must publish a hashed local source");
+    const auto again = chart::importBasemapSources(cache, input);
+    require(again[0].shapefile == installed[0].shapefile && again[0].fingerprint == installed[0].fingerprint,
+        "Repeated imports must reuse the immutable source");
+    const auto manifest = cache / "basemap" / "manifest.json";
+    require(fs::is_regular_file(manifest), "A successful local import must write the active manifest");
+
+    const auto invalid = scratch.directory / "bad-import";
+    (void)shapefile(invalid, crudeStem, 30.0);
+    const auto low = shapefile(invalid, "basemap_low");
+    auto missing = low;
+    missing.replace_extension(".prj");
+    fs::remove(missing);
+    require(rejects([&] { (void)chart::importBasemapSources(cache, invalid); }),
+        "A later invalid level must interrupt the import");
+    const auto stillInstalled = chart::installedBasemapSources(cache);
+    require(stillInstalled.size() == 1 && stillInstalled[0].shapefile == installed[0].shapefile,
+        "A bad replacement must preserve the active source");
+    fs::resize_file(installed[0].shapefile, 16);
+    require(chart::installedBasemapSources(cache).empty(), "A truncated source must be rejected on discovery");
+    const auto repaired = chart::importBasemapSources(cache, input);
+    require(repaired.size() == 1 && repaired[0].fingerprint == installed[0].fingerprint &&
+        fs::file_size(repaired[0].shapefile) > 16, "Reimporting original geometry must repair damaged source files");
+}
+
+void recoverDownload(const Scratch& scratch) {
+    const auto cache = scratch.directory / "recover-cache";
+    const auto source = scratch.directory / "archive-source";
+    const auto low = scratch.directory / "archive-low";
+    (void)shapefile(source, crudeStem);
+    (void)shapefile(low, "basemap_low");
+    const auto crude = catalogueEntry("basemap_c", packageUrl(version, "crude"), timestamp);
+    const auto lowEntry = catalogueEntry("basemap_l", packageUrl(version, "low"), timestamp);
+    write(cache / "basemap" / "catalogue.xml", catalogue(crude + lowEntry));
+    write(cache / "basemap" / "sources" / ".staging" / "interrupted.txt", "unpublished");
+    const auto package = packagePath(cache, "crude");
+    createArchive(package, source);
+    const auto archiveBytes = fs::file_size(package);
+    const auto incomplete = packagePath(cache, "low");
+    createArchive(incomplete, low, true);
+    require(rejects([&] { (void)chart::installBasemapSources(cache, BasemapResolution::low, true, false); }),
+        "Reject a cached TAR with a traversal path while offline");
+    require(!fs::exists(cache / "basemap" / "sources" / "interrupted.txt") && !fs::exists(incomplete),
+        "Discard interrupted extraction and a defective completed archive");
+    const auto installed = chart::installedBasemapSources(cache);
+    require(installed.size() == 1 && installed[0].version == version &&
+        installed[0].archiveBytes == archiveBytes && !fs::exists(package),
+        "Recover a completed archive offline and keep it installed if a later level fails");
+    createArchive(incomplete, low);
+    fs::resize_file(incomplete, fs::file_size(incomplete) - 10);
+    require(rejects([&] { (void)chart::installBasemapSources(cache, BasemapResolution::low, true, false); }),
+        "Reject a truncated XZ even if the TAR members have already been decoded");
+    require(chart::installedBasemapSources(cache).size() == 1,
+        "Discarding a corrupt generation must preserve existing resolutions");
+    createArchive(incomplete, low);
+    const auto completed = chart::installBasemapSources(cache, BasemapResolution::low, true, false);
+    require(completed.size() == 2 && completed[1].resolution == BasemapResolution::low && !fs::exists(incomplete),
+        "A corrected archive must successfully finish the interrupted multi-level installation");
+    require(chart::basemapSourceStorage(cache).temporaryBytes == 0, "Completed installation must release staging space");
+}
+
+} // namespace
+
+int main() {
+    try {
+        GDALAllRegister();
+        const Scratch scratch;
+        parseCatalogue(scratch);
+        localImport(scratch);
+        recoverDownload(scratch);
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
