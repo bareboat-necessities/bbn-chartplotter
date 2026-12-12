@@ -1,8 +1,8 @@
 {
-  "revision": "18a2efc0d36d3a4edc2feb570fb46bc9b90f9bca",
-  "plotter_sha256": "001645684de2673b727ed4268b07208f912e1c075547ccade2d233bd758d2e85",
+  "revision": "da5a8e808b2fbf5253046c99f9afdb5101131dcd",
+  "plotter_sha256": "3cba18d281aef01921273d3d0ae67dae47e3d1ebf9de13e5a98b7109600c55ff",
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
-  "retrieved_utc": "2026-12-12T21:17:25.041962+00:00",
+  "retrieved_utc": "2026-12-12T22:24:13.397812+00:00",
   "relief_views": [
     {
       "id": "new-york-harbor",
@@ -23,7 +23,7 @@
       "enc_cells": 7,
       "unavailable_elevation_sources": [],
       "image": "relief/new-york-harbor.png",
-      "sha256": "80b7a5b8e8150417b1bd9897ae7b7f1fdb9989e0b87dd1b88385bbcacdb4b17f"
+      "sha256": "ccca04e6199cb939d627fd6b944382cd2c7f960be120b41f95fe3991099a7991"
     },
     {
       "id": "boston-harbor",
@@ -44,7 +44,7 @@
       "enc_cells": 6,
       "unavailable_elevation_sources": [],
       "image": "relief/boston-harbor.png",
-      "sha256": "9250df2ab3d8cfba890ce2794f11b7572d894e072e0415c6ecf68850daac7565"
+      "sha256": "9b34ea5a442eed10b203daa0099aed41eb85dafb976e631873032d59008622f3"
     },
     {
       "id": "bar-harbor",
@@ -63,9 +63,11 @@
         800
       ],
       "enc_cells": 9,
-      "unavailable_elevation_sources": [],
+      "unavailable_elevation_sources": [
+        "datum"
+      ],
       "image": "relief/bar-harbor.png",
-      "sha256": "f49f71f59c4492f4f1d9c74c0feb960ea6595d5b5538f01a1a18b1a0ad62b983"
+      "sha256": "bd0878910e24b295b3416c582f57408f1e77503648e0658b795102b1b784dbe2"
     },
     {
       "id": "hudson-highlands",
@@ -84,9 +86,11 @@
         800
       ],
       "enc_cells": 8,
-      "unavailable_elevation_sources": [],
+      "unavailable_elevation_sources": [
+        "datum"
+      ],
       "image": "relief/hudson-highlands.png",
-      "sha256": "e2107e99e8045dd8aa2e27e8ae567a1fb8329af106eee6a1ebd4c0a023dc7f4a"
+      "sha256": "efb98b7fd9708167279e914c7ff474d883ffbcb3e2a0330f8dcf026df16ce7cf"
     }
   ]
 }

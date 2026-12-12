@@ -1,6 +1,6 @@
 {
-  "revision": "18a2efc0d36d3a4edc2feb570fb46bc9b90f9bca",
-  "plotter_sha256": "001645684de2673b727ed4268b07208f912e1c075547ccade2d233bd758d2e85",
+  "revision": "da5a8e808b2fbf5253046c99f9afdb5101131dcd",
+  "plotter_sha256": "3cba18d281aef01921273d3d0ae67dae47e3d1ebf9de13e5a98b7109600c55ff",
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
   "native_profile": [
     "--palette",
@@ -46,10 +46,10 @@
           "package_sha256": "7a302d4382602b6a1ccfaf8acd6857f0e9438641dede0373c2fa4cb5621560ac"
         }
       ],
-      "retrieved_utc": "2026-12-12T21:15:33.541675+00:00",
+      "retrieved_utc": "2026-12-12T22:20:16.968487+00:00",
       "native": {
         "path": "usace/allegheny-harmar-native.png",
-        "sha256": "1ede8cca8424bc112d3f6ed978ca17a2e639e2ed1d10697239bd4c7fe41206ae"
+        "sha256": "5e4a3ddf4e2c80335fb86413169628dc17362f8292221ee5f90af9b5615cb541"
       },
       "reference": {
         "url": "https://ienccloud.us/arcgis/rest/services/IENC/USACE_IENC_Master_Service/MapServer/export?bbox=-8890037.3880693112%2C4942374.6272899956%2C-8885837.3880693112%2C4945174.6272899956&bboxSR=3857&imageSR=3857&size=1200%2C800&format=png32&dpi=96&transparent=false&f=json",
@@ -66,7 +66,7 @@
         "sha256": "be81cf3efe490ba1595bfdaf6eeaa18103e1702325f3117fe93fe2fcdc53ecb3"
       },
       "comparison": "usace/allegheny-harmar-comparison.png",
-      "comparison_sha256": "b6caccb5d38ab0502cd560c95cb62d42970454f19f2a8e6ad9dcd11db4c49ebf"
+      "comparison_sha256": "62df950d85ea256f9814e25ef964f30c36ee40ec8449f90f907b6a03d85b80a5"
     },
     {
       "id": "monongahela-braddock",
@@ -102,10 +102,10 @@
           "package_sha256": "ecf2246699ddaecb9b0d4e7d0a44df6f437c62e47c0c910d3ce6a190ca537cb7"
         }
       ],
-      "retrieved_utc": "2026-12-12T21:15:40.299227+00:00",
+      "retrieved_utc": "2026-12-12T22:20:20.759666+00:00",
       "native": {
         "path": "usace/monongahela-braddock-native.png",
-        "sha256": "f476a5fcd05598aadf4549f92f0baf05ff677d7d1f16779880cdfc8eba1b0144"
+        "sha256": "2821c19ef46e0aecac0271be113a1d7cd1c65a00ab3dbad02568c1b1fc1b5a0c"
       },
       "reference": {
         "url": "https://ienccloud.us/arcgis/rest/services/IENC/USACE_IENC_Master_Service/MapServer/export?bbox=-8892331.1322047953%2C4921871.2395681227%2C-8888731.1322047953%2C4924271.2395681227&bboxSR=3857&imageSR=3857&size=1200%2C800&format=png32&dpi=96&transparent=false&f=json",
@@ -122,7 +122,7 @@
         "sha256": "6368d92d7f627b747a8beabdf529c7c467a0fb6916e4b40b9e202f2172737608"
       },
       "comparison": "usace/monongahela-braddock-comparison.png",
-      "comparison_sha256": "ce2f9e831e1200e98e153914218209e2b172b0b1f0e728f7ca2b1b054b87ae15"
+      "comparison_sha256": "93693b9d4f277fa3bd665dce88732a1946890f8043d36e4811086323a7ce714a"
     },
     {
       "id": "lahn-lahnstein",
@@ -178,7 +178,7 @@
           "package_sha256": "e440112ec47ecc5306c41b4b1e801dc1277758b6718814d622d0bc47b7bc09e7"
         }
       ],
-      "retrieved_utc": "2026-12-12T21:15:59.318240+00:00",
+      "retrieved_utc": "2026-12-12T22:20:47.726599+00:00",
       "native": {
         "path": "elwis/lahn-lahnstein-native.png",
         "sha256": "3bd7ba07280d259b024937c08c431780b73ddd51f678d38e8f9b8467d3c95bbe"
@@ -245,7 +245,7 @@
           "package_sha256": "d18bdf9976d348dbe6641f89b592ba40f06d1bbcc6152cda5973a90f692f16f7"
         }
       ],
-      "retrieved_utc": "2026-12-12T21:16:06.146569+00:00",
+      "retrieved_utc": "2026-12-12T22:20:52.729670+00:00",
       "native": {
         "path": "elwis/peene-anklam-native.png",
         "sha256": "d91a7986e0786c9bfbb473f758caff4106ebdf3fd5d05e9e85fe0039697ccab1"
