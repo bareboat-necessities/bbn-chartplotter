@@ -488,7 +488,8 @@ bool ChartActivation::update() {
                 if (chart->rasterPage && required && overlapsArea(chart->bounds, *required)) {
                     raster = true;
                     staleRasterPage = desired.rasterMetresPerPixel > 0 &&
-                        !sameRasterScale(chart->rasterPage->requestedMetresPerPixel, desired.rasterMetresPerPixel);
+                        !sameRasterScale(chart->rasterPage->requestedMetresPerPixel, desired.rasterMetresPerPixel,
+                                         chart->rasterPage->minimumProjectedMetresPerPixel);
                 }
                 if (required && !chartMeshCovers(chart->bounds, chart->meshPage, *required)) {
                     if ((chart->rasterPage ? chart->rasterPage->hasPixels() : !chart->tiles.empty()) && chart->meshPage &&

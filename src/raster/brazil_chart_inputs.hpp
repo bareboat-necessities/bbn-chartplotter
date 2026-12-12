@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <stop_token>
 #include <string>
@@ -11,6 +12,8 @@
 #include <vector>
 
 namespace chart {
+
+class ResourceManager;
 
 inline constexpr std::string_view brazilRasterSnapshotDate = "2025-11-13";
 inline constexpr std::string_view brazilRasterSnapshotUrl =
@@ -22,12 +25,21 @@ struct BrazilRasterSheetInputs {
 };
 
 // Retain a private copy of the historical snapshot after verifying its pinned digest.
+[[nodiscard]] std::filesystem::path brazilRasterSnapshotPath(const std::filesystem::path& cacheDirectory);
+[[nodiscard]] bool hasCachedBrazilRasterSnapshot(const std::filesystem::path& cacheDirectory);
 [[nodiscard]] std::filesystem::path downloadBrazilRasterSnapshot(const std::filesystem::path& cacheDirectory,
-                                                                 std::stop_token stop = {});
+    std::stop_token stop = {}, const ResourceManager* resources = nullptr);
+
+// Size and inputs of one sheet in the pinned archive. The selected inputs are
+// extracted into a new, caller-owned staging directory.
+[[nodiscard]] std::uint64_t brazilRasterSnapshotSheetBytes(std::string_view chartNumber);
+[[nodiscard]] BrazilRasterSheetInputs extractBrazilRasterSnapshotSheet(const std::filesystem::path& cacheDirectory,
+    const std::filesystem::path& staging, std::string_view chartNumber, const ResourceManager* resources,
+    std::stop_token stop, bool offline);
 
 // Extract only original BSB and KAP files to a new, caller-owned staging directory.
 void extractBrazilRasterSnapshot(const std::filesystem::path& archive, const std::filesystem::path& staging,
-                                std::stop_token stop = {});
+                                 std::stop_token stop = {}, const ResourceManager* resources = nullptr);
 
 // Keep separate directory copies of a chart distinct so imports can compare their editions.
 [[nodiscard]] std::vector<BrazilRasterSheetInputs> discoverBrazilRasterSheets(const std::filesystem::path& folder,

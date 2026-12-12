@@ -33,6 +33,9 @@ struct BsbMetadata {
     unsigned compilationScale{};
     std::uint32_t columns{}, rows{};
     CoveragePolygon coverage;
+    // A conservative lower bound for useful Web Mercator sampling, or zero
+    // when the panel calibration cannot establish one.
+    double minimumProjectedMetresPerPixel{};
 };
 
 struct BsbWindow {
@@ -76,6 +79,8 @@ public:
 
     [[nodiscard]] std::optional<BsbWindow> readWindow(const std::filesystem::path& immutableGenerationPanel,
         Bounds bounds, std::uint32_t width, std::uint32_t height, std::stop_token stop = {});
+    [[nodiscard]] double minimumProjectedMetresPerPixel(const std::filesystem::path& immutableGenerationPanel,
+                                                       std::stop_token stop = {});
 
     // Release idle readers and avoid retaining reads already in progress.
     void clear();

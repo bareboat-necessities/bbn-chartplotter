@@ -31,10 +31,13 @@ struct ChartRasterViewport {
     bool operator==(const ChartRasterViewport&) const = default;
 };
 
-[[nodiscard]] inline bool sameRasterScale(double previous, double requested) {
+[[nodiscard]] inline bool sameRasterScale(double previous, double requested, double samplingFloor = 0) {
     // A wheel notch changes the scale by about 19%. Smaller scale changes can reuse the page.
     constexpr double tolerance = 1.14;
-    return previous > 0 && requested >= previous / tolerance && requested <= previous * tolerance;
+    if (previous <= 0 || requested <= 0) return false;
+    previous = std::max(previous, samplingFloor);
+    requested = std::max(requested, samplingFloor);
+    return requested >= previous / tolerance && requested <= previous * tolerance;
 }
 
 struct ChartRasterTile {
@@ -50,6 +53,7 @@ struct ChartRasterPage {
     std::vector<std::shared_ptr<const ChartRasterTile>> tiles;
     double metresPerPixel{};
     double requestedMetresPerPixel{};
+    double minimumProjectedMetresPerPixel{};
     std::string title;
     std::string producer;
     std::string edition;

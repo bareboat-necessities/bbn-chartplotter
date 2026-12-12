@@ -9,6 +9,7 @@
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
 #include "core/raster.hpp"
+#include "downloader/brazil_raster_catalog.hpp"
 #include "downloader/downloads.hpp"
 #include "downloader/enc_archive.hpp"
 #include "enc/catalogue.hpp"
@@ -18,6 +19,7 @@
 #include "enc/portrayal_sqlite.hpp"
 #include "noaa/noaa_cell.hpp"
 #include "portrayal/area_geometry_cache.hpp"
+#include "raster/brazil_chart_import.hpp"
 #include "raster/raster_generation.hpp"
 #include "raster/raster_tile_cache.hpp"
 #include "relief/relief_loader.hpp"
@@ -348,6 +350,16 @@ private:
         const std::string& cell;
     };
 
+    bool canUseBrazilSnapshot(const ProviderCell* provider) const {
+        return preparation_ && priority_ == Priority::visibleChart && provider &&
+            provider->provider == ChartProvider::brasil && brazilRasterSnapshotHasSheet(provider->cell);
+    }
+
+    void useBrazilSnapshot(const ProviderCell& provider, const std::string& cell, std::stop_token stop) const {
+        const PackageTransfer transferring(skip_, cell);
+        installBrazilRasterSnapshotSheet(sources_.cacheDirectory, provider.cell, resources_.get(), stop, false);
+    }
+
     void download(std::stop_token stop) {
         const std::stop_callback cancel(stop, [this] { cancellation_.request_stop(); });
         const auto token = cancellation_.get_token();
@@ -389,6 +401,17 @@ private:
             const std::stop_callback transferStop(skip_ ? skip_->transferToken(cell) : std::stop_token{},
                                                  [&either] { either.request_stop(); });
             const auto cellToken = either.get_token();
+            if (provider && provider->snapshotOnly) {
+                try {
+                    if (!fs::is_regular_file(saved) && canUseBrazilSnapshot(provider)) {
+                        useBrazilSnapshot(*provider, cell, cellToken);
+                    }
+                } catch (...) {
+                    result.error = std::current_exception();
+                }
+                completed(index, std::move(result));
+                continue;
+            }
             try {
                 checkStop(cellToken);
                 fs::create_directories(saved.parent_path());
@@ -499,6 +522,21 @@ private:
                 }
             }
             sourceLock.reset();
+            // The snapshot installer takes the raster cell lock. Release the
+            // publisher package lock first, as preparation takes them in the opposite order.
+            if (result.error && !cellToken.stop_requested() && canUseBrazilSnapshot(provider) &&
+                !memoryLimited(result.error)) {
+                std::error_code ignored;
+                if (!fs::is_regular_file(saved, ignored)) {
+                    try {
+                        useBrazilSnapshot(*provider, cell, cellToken);
+                        result.error = {};
+                        result.refreshFailure = readRefreshStatus(saved).failure;
+                    } catch (...) {
+                        result.error = std::current_exception();
+                    }
+                }
+            }
             completed(index, std::move(result));
         }
     }
@@ -1794,13 +1832,16 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
                                       std::string& refreshFailure, bool useCachedArchive = false) {
     const auto saved = providerPackagePath(compiler.cacheDirectory(), cell);
     fs::create_directories(saved.parent_path());
+    if (cell.snapshotOnly && sources.offline && !warmOnly && !fs::is_regular_file(saved)) {
+        installBrazilRasterSnapshotSheet(compiler.cacheDirectory(), cell.cell, compiler.resources(), stop, true);
+    }
     const CacheLock cellLock(saved.parent_path() / (cell.id() + ".cell.lock"), stop);
     const auto installed = compiler.inventory().active("installed", cell.id(), /*includeCoverage=*/false);
     if (!useCachedArchive && cell.installedOnly() && (!installed || installed->generationManifest.empty())) {
         throw std::runtime_error("No installed chart for " + cell.id());
     }
     std::error_code archiveError;
-    const bool localGenerationOnly = !sources.refresh && !sources.refreshCachedCells &&
+    const bool localGenerationOnly = (cell.snapshotOnly || (!sources.refresh && !sources.refreshCachedCells)) &&
         !fs::is_regular_file(saved, archiveError);
     if (!useCachedArchive && installed && !installed->generationManifest.empty() &&
         (cell.installedOnly() || sources.offline || !refreshFailure.empty() || localGenerationOnly)) {

@@ -926,4 +926,20 @@ std::vector<ChartInventoryCell> noaaChartInventory(const fs::path& cacheDir, boo
     return result;
 }
 
+std::vector<InventoryRevision> cachedNoaaChartFootprints(const fs::path& cacheDir, std::stop_token stop) {
+    const auto downloads = cacheDir / "noaa";
+    const auto index = downloads / "catalog-v1.txt";
+    std::error_code error;
+    if (!fs::is_regular_file(index, error)) return {};
+    auto records = readIndex(index, stop);
+    std::map<std::string, bool, std::less<>> present;
+    std::erase_if(records, [&](const Record& record) {
+        checkStop(stop);
+        const auto [item, inserted] = present.try_emplace(record.cell);
+        if (inserted) item->second = fs::is_regular_file(downloads / (record.cell + ".zip"), error);
+        return !item->second;
+    });
+    return inventoryRecords(records, downloads, {});
+}
+
 } // namespace chart

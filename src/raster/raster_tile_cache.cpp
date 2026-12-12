@@ -492,6 +492,10 @@ std::optional<BsbWindow> RasterTileCache::readWindow(const fs::path& panel, Boun
     return impl_->readers.readWindow(panel, bounds, width, height, stop);
 }
 
+double RasterTileCache::minimumProjectedMetresPerPixel(const fs::path& panel, std::stop_token stop) {
+    return impl_->readers.minimumProjectedMetresPerPixel(panel, stop);
+}
+
 void RasterTileCache::clear() { impl_->clear(); }
 
 void RasterTileCache::flushWrites() {

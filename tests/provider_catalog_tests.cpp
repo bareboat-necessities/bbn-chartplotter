@@ -188,6 +188,20 @@ void testBrazil(const fs::path& path) {
                finish, "Brazil packages must stay on the official CHM origin", readBrazilRasterCatalogue);
     rejects(path, start + row("1501", "/chm/sites/www.marinha.mil.br.chm/files/raster/%2e%2e%2f1501.zip") + finish,
             "Reject encoded separators in CHM archive paths", readBrazilRasterCatalogue);
+
+    ProviderCatalogue combined;
+    combined.emplace(chart.id(), chart);
+    addBrazilRasterSnapshotCoverage(combined);
+    const auto& rioChart = combined.at("brasil:1501");
+    expect(!rioChart.snapshotOnly && rioChart.packageUrl == chart.packageUrl && rioChart.coverage == chart.coverage,
+           "A publisher package with coverage remains preferred to the snapshot");
+    const auto& rioDeLaPlata = combined.at("brasil:30");
+    const Bounds montevideo{-56.28, -34.97, -56.18, -34.85};
+    expect(rioDeLaPlata.snapshotOnly && !rioDeLaPlata.installedOnly() &&
+               brazilRasterSnapshotHasSheet("30") && !brazilRasterSnapshotHasSheet("999999") &&
+               std::ranges::any_of(rioDeLaPlata.coverage, [&](Bounds box) {
+                   return providerCoverageIntersects(box, montevideo);
+               }), "Select snapshot sheets by footprint across national borders");
 }
 
 void testPeru(const fs::path& path) {
@@ -219,6 +233,18 @@ void testPeru(const fs::path& path) {
             "Reject duplicate DIHIDRONAV identifiers", readPeruRasterCatalogue);
     rejects(path, std::string(start) + row("2231", "https://www.dhn.mil.pe.example") + std::string(finish),
             "Peru packages must stay on the official DIHIDRONAV origin", readPeruRasterCatalogue);
+
+    const auto cache = path.parent_path() / "peru-packages";
+    const auto package = providerPackagePath(cache, chart);
+    fs::create_directories(package.parent_path() / "1124.rar");
+    write(package, "cached package");
+    write(providerPackagePath(cache, charts.back()), "cached package with multiple panels");
+    write(package.parent_path() / "5371.rar", "package without verified coverage");
+    const auto cached = cachedPeruRasterPackages(cache);
+    expect(cached.size() == 2 && cached[0].id() == chart.id() && cached[0].packageUrl == chart.packageUrl &&
+               cached[0].coverage == chart.coverage && cached[1].id() == charts.back().id() &&
+               cached[1].coverage == charts.back().coverage,
+           "Discover only known, regular Peru packages and keep their panel footprints without a catalogue");
 }
 
 void testRegionalDiscovery() {
@@ -227,6 +253,9 @@ void testRegionalDiscovery() {
     };
     expect(discover({-46.37, -23.99, -46.28, -23.89}) == std::vector{ChartProvider::brasil},
            "A settled Santos view must discover Brazil without loading foreign catalogues");
+    expect(discover({-56.28, -34.97, -56.18, -34.85}) == std::vector{ChartProvider::brasil} &&
+               discover({-71.7, -33.1, -71.5, -32.9}) == std::vector{ChartProvider::brasil},
+           "A coastal viewport can discover Brazil in Uruguay or Chile");
     expect(discover({-77.21, -12.08, -77.12, -12.00}) == std::vector{ChartProvider::peru},
            "A settled Callao view must discover Peru without loading foreign catalogues");
     expect(discover({13.65, 53.83, 13.73, 53.88}) == std::vector{ChartProvider::elwis},

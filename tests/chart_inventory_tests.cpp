@@ -3,6 +3,7 @@
 */
 
 #include "charts/cache_pruning.hpp"
+#include "charts/cached_coverage.hpp"
 #include "charts/chart_plan.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
@@ -61,6 +62,37 @@ void testCoverage() {
     const std::array adjacent{CoverageCandidate{"dateline", 2, {antimeridian.envelope}, 0, true, {antimeridian}}};
     expect(selectCoverage({{-180, -1, -178, 1}, 2, 0.1}, adjacent).charts ==
                std::vector<std::string>{"dateline"}, "A wrapped viewport must select the coverage polygon");
+}
+
+void testCachedCoverage(const std::filesystem::path& cache) {
+    namespace fs = std::filesystem;
+    const auto noaa = cache / "noaa";
+    fs::create_directories(noaa);
+    std::ofstream(noaa / "catalog-v1.txt") << "NOAA-ENC-COVERAGE-1 1\nUS4GAPAA 2 2 4 4\n";
+    expect(cachedChartCoverage(cache, {}).empty(), "A catalogue entry alone must not create a cached outline");
+    const auto zip = noaa / "US4GAPAA.zip";
+    std::ofstream(zip).put('\n');
+    const auto advertised = cachedChartCoverage(cache, {});
+    expect(advertised.size() == 1 && advertised.front().front() == GeoPoint{2, 2},
+           "A cached archive uses the published coverage when no installed revision exists");
+
+    InventoryRevision prepared;
+    prepared.identity = prepared.cell.cell = "US4GAPAA";
+    prepared.cell.provider = ChartProvider::noaa;
+    prepared.cell.source = zip;
+    prepared.cell.fingerprint = "prepared";
+    prepared.status = InventoryStatus::prepared;
+    const std::array triangle{Point{2, 2}, Point{3, 2}, Point{2, 3}};
+    prepared.polygons = {geographicPolygon(triangle)};
+    expect(InventoryStore(cache / "chart-inventory.sqlite").activate("installed", prepared, {}),
+           "Publish prepared exact ENC coverage");
+    const auto exact = cachedChartCoverage(cache, {});
+    expect(exact.size() == 1 && exact.front().size() == 4, "Exact cached coverage replaces the advertised extent");
+    const auto edge = cachedChartCoverage(cache, Bounds{2.1, 1.9, 2.2, 2.1});
+    expect(edge.size() == 1 && edge.front().size() == 2 && edge.front().front().latitude == 2 &&
+               edge.front().back().latitude == 2, "A close view clips the visible edge without drawing the crop box");
+    fs::remove(zip);
+    expect(cachedChartCoverage(cache, {}).empty(), "An inventory entry without cached source files must not be drawn");
 }
 
 void testGeneration(const std::filesystem::path& root) {
@@ -452,6 +484,7 @@ int main() {
     int status = 0;
     try {
         testCoverage();
+        testCachedCoverage(std::filesystem::path(directory) / "coverage");
         testGeneration(directory);
         testMixedViewport(std::filesystem::path(directory) / "mixed");
         testOfflineManifest(std::filesystem::path(directory) / "offline");

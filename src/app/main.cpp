@@ -3,6 +3,8 @@
 */
 
 #include "app/background_loader.hpp"
+#include "app/cached_coverage_overlay.hpp"
+#include "downloader/peru_raster_catalog.hpp"
 #include "charts/chart_plan.hpp"
 #include "app/noaa_view_loader.hpp"
 #include "app/palette_loader.hpp"
@@ -830,19 +832,18 @@ bool cachedNoaaArchive(const std::filesystem::path& cacheDirectory, const std::s
     return std::filesystem::is_regular_file(cacheDirectory / "noaa" / (cell + ".zip"), error);
 }
 
-bool hasInstalledInlandCharts(const chart::ChartSources& sources) {
+bool hasInstalledRegionalCharts(const chart::ChartSources& sources) {
     const auto database = sources.cacheDirectory / "chart-inventory.sqlite";
     std::error_code error;
     if (!std::filesystem::is_regular_file(database, error)) return false;
     try {
         const auto installed = chart::InventoryStore(database).installedGenerations();
         return std::ranges::any_of(installed, [&](const auto& cell) {
-            return (cell.provider == chart::ChartProvider::elwis || cell.provider == chart::ChartProvider::usace) &&
-                std::ranges::find(sources.providers, cell.provider) != sources.providers.end() &&
+            return std::ranges::find(sources.providers, cell.provider) != sources.providers.end() &&
                 !cell.manifest.is_absolute() && std::filesystem::is_regular_file(sources.cacheDirectory / cell.manifest, error);
         });
     } catch (const std::exception& failure) {
-        std::clog << "Inland chart inventory: " << failure.what() << '\n';
+        std::clog << "Regional chart inventory: " << failure.what() << '\n';
         return false;
     }
 }
@@ -1562,7 +1563,9 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         startupSources.enableNoaa = false;
         startupSources.providers.clear();
     }
-    if (std::ranges::find(startupSources.providers, chart::ChartProvider::brasil) != startupSources.providers.end()) {
+    const bool brazilEnabled = std::ranges::find(startupSources.providers, chart::ChartProvider::brasil) !=
+        startupSources.providers.end();
+    if (brazilEnabled) {
         try {
             const auto imported = chart::openInstalledBrazilRasterCatalogue(startupSources.cacheDirectory);
             if (!imported->empty()) startupSources.providerCatalogue = imported;
@@ -1571,12 +1574,16 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         }
     }
     std::error_code catalogError;
-    const bool cachedCatalog = startupSources.providerCatalogue || (options.sources.enableNoaa && std::filesystem::is_regular_file(
+    const bool cachedCatalog = startupSources.providerCatalogue ||
+        (brazilEnabled && chart::hasCachedBrazilRasterSnapshot(startupSources.cacheDirectory)) ||
+        (options.sources.enableNoaa && std::filesystem::is_regular_file(
         options.sources.cacheDirectory / "noaa" / "catalog-v1.txt", catalogError)) ||
         std::ranges::any_of(options.sources.providers, [&](const auto provider) {
             return std::filesystem::is_regular_file(chart::providerCataloguePath(options.sources.cacheDirectory, provider),
                                                     catalogError);
-        }) || (nativeSession && startupSources.offline && hasInstalledInlandCharts(startupSources));
+        }) || (startupSources.offline && (hasInstalledRegionalCharts(startupSources) ||
+            (std::ranges::find(startupSources.providers, chart::ChartProvider::peru) != startupSources.providers.end() &&
+             !chart::cachedPeruRasterPackages(startupSources.cacheDirectory).empty())));
     auto saved = resume ? chart::readNoaaSession(options.sources.cacheDirectory) : std::nullopt;
     if (saved) {
         for (const auto& cell : saved->cells) {
@@ -1677,6 +1684,11 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     chart::BackgroundLoader loader(preparation, std::move(startupSources), followViewport,
                                   !options.sources.noaaCells.empty() || !options.sources.remoteCells.empty(),
                                   options.chartCacheMiB, !batchMode && !options.basemapOnly);
+    const auto coverageEvent = SDL_RegisterEvents(1);
+    if (coverageEvent == static_cast<Uint32>(-1)) {
+        throw std::runtime_error("Could not register cached chart coverage events");
+    }
+    chart::CachedCoverageOverlay cacheCoverage(options.sources.cacheDirectory, options.sources.resources, coverageEvent);
     std::optional<chart::ReliefLoader> relief;
     const auto startReliefLoader = [&] {
         const auto type = SDL_RegisterEvents(1);
@@ -2165,6 +2177,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         }
         constexpr auto basemapMask = chart::allChartLayers & ~chart::nauticalChartLayers;
         updateAttribution(basemap.usingOsm() && (display.layers & basemapMask) != 0, logical);
+        dirty |= cacheCoverage.update(renderer, view, logical, !options.basemapOnly && !display.inspecting());
         const bool worldOverview = !display.inspecting() && chart::usesWorldOverview(view, logical);
         const bool reliefActive = options.reliefEnabled && !worldOverview &&
                                   !display.inspecting() && chart::usesRelief(view);
@@ -2415,7 +2428,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             title = label.str();
             SDL_SetWindowTitle(window.get(), title.c_str());
         }
-        const bool batchFrame = finished && !rasterPending && batchMode && basemap.settled() &&
+        const bool batchFrame = finished && !rasterPending && batchMode && basemap.settled() && cacheCoverage.ready() &&
                                 (!reliefActive || reliefReady);
         const bool capturing = batchFrame && presented + 1 == targetFrames && !options.snapshot.empty();
         if (capturing) {

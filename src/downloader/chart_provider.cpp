@@ -13,6 +13,7 @@
 #include "downloader/usace_catalog.hpp"
 #include "noaa/noaa_cell.hpp"
 #include "raster/brazil_chart_import.hpp"
+#include "raster/brazil_chart_inputs.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "util/cache_file.hpp"
 #include "util/cache_lock.hpp"
@@ -166,6 +167,10 @@ ChartInventoryCell ProviderCell::inventoryCell(const fs::path& cache) const {
     ChartInventoryCell result;
     result.provider = provider;
     result.source = providerPackagePath(cache, *this);
+    if (snapshotOnly) {
+        std::error_code ignored;
+        if (!fs::is_regular_file(result.source, ignored)) result.source = brazilRasterSnapshotPath(cache);
+    }
     result.cell = cell;
     result.edition = edition;
     result.update = update;
@@ -270,17 +275,25 @@ std::shared_ptr<const ProviderCatalogue> openProviderDownloadCatalogue(ChartProv
 std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(ChartProvider provider, const fs::path& cache,
         RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources) {
     const bool brazil = provider == ChartProvider::brasil;
+    const bool peru = provider == ChartProvider::peru;
     const bool inland = chartProvider(provider).profile == ProductProfile::inlandEnc24;
-    if (!brazil && !inland) {
+    const bool includeSnapshot = brazil && (!offline || hasCachedBrazilRasterSnapshot(cache));
+    if (!brazil && !inland && !peru) {
         return openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources, true);
     }
-    auto installed = brazil || offline ? openInstalledProviderCatalogue(provider, cache, stop) : nullptr;
+    auto installed = brazil || peru || offline ? openInstalledProviderCatalogue(provider, cache, stop) : nullptr;
+    if (peru) {
+        for (auto& cell : cachedPeruRasterPackages(cache, stop)) {
+            auto id = cell.id();
+            installed->try_emplace(std::move(id), std::move(cell));
+        }
+    }
     try {
         const auto remote = openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources, true);
-        if (!installed || installed->empty()) return remote;
-        if (inland || (!offline && policy.manualSince != RefreshTime{})) {
-            // Publisher metadata takes precedence over an inland fallback. A
-            // manual refresh can also replace an imported sheet from CHM.
+        if ((!installed || installed->empty()) && !includeSnapshot) return remote;
+        if (!brazil || (!offline && policy.manualSince != RefreshTime{})) {
+            // Prefer publisher metadata over the installed fallback. Imported
+            // Brazil sheets keep priority unless there is a manual refresh.
             for (const auto& [id, cell] : *remote) installed->insert_or_assign(id, cell);
         } else {
             installed->insert(remote->begin(), remote->end());
@@ -288,7 +301,19 @@ std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(ChartProvider pro
     } catch (const std::exception&) {
         if (stop.stop_requested()) throw;
         if (!installed) installed = openInstalledProviderCatalogue(provider, cache, stop);
-        if (installed->empty()) throw;
+        if (installed->empty() && !includeSnapshot) throw;
+    }
+    if (includeSnapshot) {
+        if (offline) {
+            // A cached bundle supplies sheets whose individual publisher packages are missing.
+            std::erase_if(*installed, [&](const auto& row) {
+                const auto& cell = row.second;
+                std::error_code ignored;
+                return !cell.installedOnly() && brazilRasterSnapshotHasSheet(cell.cell) &&
+                    !fs::is_regular_file(providerPackagePath(cache, cell), ignored);
+            });
+        }
+        addBrazilRasterSnapshotCoverage(*installed);
     }
     return installed;
 }
