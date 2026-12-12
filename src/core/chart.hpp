@@ -249,6 +249,12 @@ inline float standardTileScaleUpperBound(const Tile& tile) {
 // The palette-dependent part of the portrayal: symbol pixels drawn in one
 // palette's colors, with that palette's token colors and background.
 struct SymbolAtlas {
+    enum class PointDetail : std::uint8_t { none, shoreline, hazard };
+    struct DetailSymbol {
+        float u, v;
+        PointDetail detail;
+    };
+
     std::vector<std::uint8_t> rgba;
     std::uint32_t width{};
     std::uint32_t height{};
@@ -257,6 +263,8 @@ struct SymbolAtlas {
     std::vector<std::uint32_t> palette{};
     // Digest of the symbol positions. Atlases with the same layout fit the same chart geometry.
     std::string layout{};
+    // Texture origins for point symbols whose spacing depends on view scale.
+    std::vector<DetailSymbol> detailSymbols{};
 };
 
 struct EncSource {

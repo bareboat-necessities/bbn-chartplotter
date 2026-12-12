@@ -106,7 +106,10 @@ portrayal optionally derives additional scale limits from compilation scale.
 The existing 32-pixel layout buckets check projected bounds. Standard and
 Overview compact overlapping required hazard symbols as the view zooms out.
 Each symbol keeps its shape, charted position, and pick target. Full mode
-uses the original symbol sizes. Optional features compete by
+uses the original symbol sizes. As Standard and Overview zoom out, small
+shoreline-construction and pile point symbols take up less screen space, and
+optional wreck and obstruction symbols leave wider gaps. Shoreline curves and fills use their
+existing portrayal. Optional features compete by
 navigational and geographic significance, with stable identities resolving
 ties. Body symbols retain their charted positions, and eligible captions can
 try nearby positions. Linked symbols and geometry use the primary feature's

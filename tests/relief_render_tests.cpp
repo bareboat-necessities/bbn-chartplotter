@@ -1115,6 +1115,7 @@ void testCrowdedHazards(chart::Renderer& renderer,
     constexpr auto firstInk = color(217, 55, 181);
     constexpr auto secondInk = color(182, 29, 136);
     constexpr auto separateInk = color(105, 53, 182);
+    constexpr auto secondBodyInk = color(204, 134, 151);
     constexpr auto shallowInk = color(219, 155, 83);
     constexpr auto shallowFractionInk = color(182, 138, 77);
     constexpr auto deepInk = color(21, 164, 113);
@@ -1122,6 +1123,7 @@ void testCrowdedHazards(chart::Renderer& renderer,
     constexpr Point first{-800, 0};
     constexpr Point second{-620, 0};
     constexpr Point separate{550, 0};
+    constexpr Point secondBody{-40, -410};
     constexpr View wide{{}, 13.8};
     constexpr View close{{-650, 0}, 2};
     const auto fixture = std::make_shared<Chart>();
@@ -1132,7 +1134,7 @@ void testCrowdedHazards(chart::Renderer& renderer,
     symbols.order = 10;
     symbols.layer = ChartLayer::symbols;
     const auto mark = [](Tile& tile, Point anchor, std::uint32_t id, std::uint32_t ink, float depth = 0,
-                         float dx = 0, float dy = 0) {
+                         float dx = 0, float dy = 0, std::uint64_t feature = 0) {
         const auto firstVertex = static_cast<std::uint32_t>(tile.vertices.size());
         addMarker(tile, anchor, ink);
         for (auto& vertex : std::span{tile.vertices}.subspan(firstVertex)) {
@@ -1140,12 +1142,15 @@ void testCrowdedHazards(chart::Renderer& renderer,
             vertex.offsetY += dy;
         }
         tile.markFeature(id, firstVertex);
+        const float limit = tile.soundingUnit == SoundingUnit::metres ? 20 : 0;
         tile.markLayout({id, firstVertex, 6, depth, LayoutKind::symbol, false,
-                         {.feature = id, .category = VisibilityClass::hazard, .mandatory = true}});
+                         {.feature = feature ? feature : id, .compilationMpp = limit,
+                          .category = VisibilityClass::hazard, .mandatory = true}});
     };
     mark(symbols, first, 1, firstInk);
     mark(symbols, second, 2, secondInk);
     mark(symbols, separate, 3, separateInk);
+    mark(symbols, secondBody, 4, secondBodyInk, 0, 0, 0, 1);
     auto& depths = fixture->tiles.emplace_back();
     depths.order = 12;
     depths.layer = ChartLayer::symbols;
@@ -1164,9 +1169,10 @@ void testCrowdedHazards(chart::Renderer& renderer,
         return renderer.pick(pixel, 0).chartFeatures;
     };
     const auto standard = snapshot(renderer, wide);
-    expect(renderer.visibilityReport().compactedHazards == 2 && renderer.visibilityReport().mandatoryAnnotations == 3,
-           "Only the two touching required hazard bodies should compact, with all three retained");
+    expect(renderer.visibilityReport().compactedHazards == 2 && renderer.visibilityReport().mandatoryAnnotations == 4,
+           "Touching required bodies should compact independently of a second position for the same feature");
     expect(hasColor(standard, firstInk) && hasColor(standard, secondInk) && hasColor(standard, separateInk) &&
+               hasColor(standard, secondBodyInk) &&
                hasColor(standard, shallowInk) && hasColor(standard, shallowFractionInk) &&
                !hasColor(standard, deepInk) && !hasColor(standard, otherPlacementInk),
            "Depth readouts should compete as complete groups at each anchor while their required bodies remain");
@@ -1182,11 +1188,88 @@ void testCrowdedHazards(chart::Renderer& renderer,
     expect(snapshot(renderer, wide).rgba == standard.rgba &&
                renderer.geometryActivity().chartUploads == uploads,
            "Returning to the wide view should restore the same layout from resident geometry");
+    renderer.setChartDisplay({.visibility = {.soundingDensity = 0.5F}});
+    const auto sparse = snapshot(renderer, wide);
+    expect(!hasColor(sparse, shallowInk) && !hasColor(sparse, shallowFractionInk) &&
+               hasColor(sparse, firstInk) && hasColor(sparse, secondInk),
+           "Hazard depths should obey sounding density independently of their required markers");
 
     renderer.setChartDisplay({.visibility = {.mode = DeclutterMode::full}});
     snapshot(renderer, wide);
     expect(renderer.visibilityReport().compactedHazards == 0 && !pick(wide, first, -10).empty(),
            "Full inspection should retain full-size hazard artwork");
+    renderer.setChartDisplay({});
+    renderer.removeChart(*fixture);
+}
+
+void testHarbourDetailMarks(chart::Renderer& renderer,
+                            const std::shared_ptr<const chart::DatasetGeneration>& generation) {
+    using namespace chart;
+    const auto fixture = std::make_shared<Chart>();
+    fixture->name = "HARBOUR-DETAIL";
+    fixture->bounds = {-1400, -1000, 4700, 1000};
+    fixture->generation = generation;
+    auto atlas = std::make_shared<SymbolAtlas>();
+    atlas->detailSymbols = {{0.1F, 0.1F, SymbolAtlas::PointDetail::shoreline},
+                            {0.2F, 0.2F, SymbolAtlas::PointDetail::shoreline},
+                            {0.3F, 0.3F, SymbolAtlas::PointDetail::hazard}};
+    fixture->atlas = std::move(atlas);
+    auto& marks = fixture->tiles.emplace_back();
+    marks.layer = ChartLayer::symbols;
+    constexpr auto squareInk = color(211, 146, 59);
+    constexpr auto circleInk = color(15, 159, 157);
+    constexpr auto firstWreckInk = color(71, 96, 188);
+    constexpr auto secondWreckInk = color(116, 72, 174);
+    constexpr auto ordinaryInk = color(130, 158, 68);
+    constexpr auto edgeInk = color(83, 150, 191);
+    constexpr auto shoreInk = color(105, 106, 89);
+    constexpr Point square{-400, 0};
+    constexpr Point circle{400, 0};
+    constexpr Point ordinary{0, 0};
+    const auto add = [&](Point anchor, std::uint32_t id, std::uint32_t ink, float uv, bool required) {
+        const auto first = static_cast<std::uint32_t>(marks.vertices.size());
+        addMarker(marks, anchor, ink);
+        for (auto& vertex : std::span{marks.vertices}.subspan(first)) vertex.u = vertex.v = uv;
+        marks.markFeature(id, first);
+        marks.markLayout({id, first, 6, static_cast<float>(id), LayoutKind::symbol, false,
+                          {.feature = id, .category = VisibilityClass::annotation, .mandatory = required}});
+    };
+    add(square, 1, squareInk, 0.1F, true);
+    add(circle, 2, circleInk, 0.2F, true);
+    add(ordinary, 3, ordinaryInk, 0.5F, true);
+    add({-1000, 450}, 4, firstWreckInk, 0.3F, false);
+    add({-590, 450}, 5, secondWreckInk, 0.3F, false);
+    add({4554, -250}, 6, edgeInk, 0.1F, true);
+    auto& shore = fixture->tiles.emplace_back();
+    shore.layer = ChartLayer::coastline;
+    shore.bounds = {-1100, -650, 1100, -610};
+    for (const auto p : triangles(shore.bounds)) {
+        shore.vertices.push_back({static_cast<float>(p.x), static_cast<float>(p.y), 0, 0, shoreInk});
+    }
+
+    renderer.addChart(fixture);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{fixture.get()});
+    constexpr View wide{{}, 13.8};
+    const auto picked = [&](Point anchor, double dx) {
+        auto pixel = logicalPixelAtProjected(wide, viewBasis(wide), {width, height}, anchor);
+        pixel.x += dx;
+        return !renderer.pick(pixel, 0).chartFeatures.empty();
+    };
+    renderer.setChartDisplay({});
+    const auto standard = snapshot(renderer, wide);
+    expect(renderer.visibilityReport().compactedShorelinePoints == 2 && hasColor(standard, squareInk) &&
+               hasColor(standard, circleInk) && hasColor(standard, shoreInk) && hasColor(standard, edgeInk) &&
+               picked(square, 0) && picked(circle, 0) && !picked(square, -11) && !picked(circle, 11) &&
+               hasColor(standard, ordinaryInk) && picked(ordinary, -11),
+           "Only the designated shoreline point shapes should shrink around their unchanged anchors");
+    expect(hasColor(standard, firstWreckInk) && !hasColor(standard, secondWreckInk),
+           "Optional wrecks should leave more space around nearby wreck marks");
+
+    renderer.setChartDisplay({.visibility = {.mode = DeclutterMode::full}});
+    const auto full = snapshot(renderer, wide);
+    expect(renderer.visibilityReport().compactedShorelinePoints == 0 && picked(square, -11) &&
+               hasColor(full, firstWreckInk) && hasColor(full, secondWreckInk) && hasColor(full, shoreInk),
+           "Full inspection should use standard-size shoreline marks and allow more wreck detail");
     renderer.setChartDisplay({});
     renderer.removeChart(*fixture);
 }
@@ -1471,6 +1554,7 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
            "A pick should pin its generation after chart removal");
     testScaleDependentPortrayal(renderer, generation);
     testCrowdedHazards(renderer, generation);
+    testHarbourDetailMarks(renderer, generation);
     testOffscreenSectorCoverage(renderer, generation, false);
     testOffscreenSectorCoverage(renderer, generation, true);
 }
