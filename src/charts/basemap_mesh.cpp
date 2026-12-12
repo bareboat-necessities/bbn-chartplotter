@@ -19,6 +19,7 @@
 #include <sqlite3.h>
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <array>
@@ -51,7 +52,6 @@ constexpr std::size_t maxPageVertices = 65'535; // 2 MiB expanded
 constexpr std::size_t maxBatchPageVertices = 1'048'575;
 constexpr std::uint32_t subdivisionLimit = 1U << 14;
 constexpr std::size_t sourceBatchBytes = 192U << 10;
-constexpr std::size_t maxSourceGeometry = 8U << 20;
 constexpr std::size_t sqliteReadCache = 512U << 10;
 constexpr std::size_t sqliteWriteCache = 4U << 20;
 
@@ -74,10 +74,28 @@ std::size_t levelIndex(BasemapResolution resolution) {
     return index;
 }
 
+std::string immutableSqliteUri(const fs::path& file) {
+    constexpr char hex[] = "0123456789ABCDEF";
+    auto uri = std::string("file:");
+    const auto absolute = fs::absolute(file);
+    for (const unsigned char ch : absolute.native()) {
+        if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
+            ch == '/' || ch == '-' || ch == '_' || ch == '.' || ch == '~') {
+            uri.push_back(static_cast<char>(ch));
+        } else {
+            uri.push_back('%');
+            uri.push_back(hex[ch >> 4]);
+            uri.push_back(hex[ch & 15]);
+        }
+    }
+    return uri + "?immutable=1";
+}
+
 class Database {
 public:
     Database(const fs::path& file, int flags) {
-        const auto result = sqlite3_open_v2(file.c_str(), &db_, flags, nullptr);
+        const auto filename = flags & SQLITE_OPEN_URI ? immutableSqliteUri(file) : file.native();
+        const auto result = sqlite3_open_v2(filename.c_str(), &db_, flags, nullptr);
         if (result == SQLITE_OK) return;
         const std::string message = db_ ? sqlite3_errmsg(db_) : sqlite3_errstr(result);
         sqlite3_close(db_);
@@ -356,6 +374,29 @@ private:
         return geometry(GEOSGeom_createPolygon_r(ctx, shell.release(), holes.data(), holes.size()));
     }
 
+    [[nodiscard]] bool hasDateLineEdge(const GEOSGeometry* polygon) const {
+        const auto ctx = context_.get();
+        const auto* ring = GEOSGetExteriorRing_r(ctx, polygon);
+        const auto* vertices = ring ? GEOSGeom_getCoordSeq_r(ctx, ring) : nullptr;
+        unsigned size{};
+        if (!vertices || !GEOSCoordSeq_getSize_r(ctx, vertices, &size) || size < 4) {
+            throw std::runtime_error("Invalid basemap polygon ring");
+        }
+        double previous{};
+        for (unsigned i = 0; i < size; ++i) {
+            double x{};
+            if (!GEOSCoordSeq_getX_r(ctx, vertices, i, &x)) {
+                throw std::runtime_error("Cannot read basemap ring longitude");
+            }
+            const auto gap = std::abs(x - previous);
+            // The two literal world edges can be part of a pre-cut polar
+            // polygon. Their 360° segment does not identify a crossing.
+            if (i && gap > 180 && gap < 360) return true;
+            previous = x;
+        }
+        return false;
+    }
+
     void ingest(const GEOSGeometry* shape, bool geographicWrap, unsigned depth = 0) {
         if (depth > 16) throw std::runtime_error("Too many nested basemap geometry collections");
         const auto ctx = context_.get();
@@ -374,10 +415,11 @@ private:
         if (bounds.west < -181 || bounds.east > 181 || bounds.south < -91 || bounds.north > 91) {
             throw std::runtime_error("Basemap source polygon is outside WGS 84 longitude/latitude bounds");
         }
-        // Official OpenCPN partitions are already cut at the date line. A
-        // manually imported ring straddling it instead needs an unwrap.
+        // Official OpenCPN partitions are already cut at the date line. Only
+        // private imports explicitly declaring wrap can use shortest edges.
         auto normalized = geometry(nullptr);
-        if (geographicWrap && bounds.west > -180 && bounds.west < -150 && bounds.east > 150 && bounds.east < 180) {
+        if (geographicWrap && bounds.west < 0 && bounds.east > 0 && bounds.west >= -180 && bounds.east <= 180 &&
+            hasDateLineEdge(shape)) {
             normalized = normalizePolygon(shape);
             if (!normalized) throw std::runtime_error("Cannot normalize basemap polygon across the date line");
             shape = normalized.get();
@@ -571,6 +613,7 @@ private:
 struct FileMetadata {
     std::string version, fingerprint, generation;
     BasemapPreparationStats statistics;
+    bool wrapAntimeridian{};
 };
 
 FileMetadata readMetadata(const Database& db, BasemapResolution level, std::uintmax_t fileBytes) {
@@ -593,6 +636,19 @@ FileMetadata readMetadata(const Database& db, BasemapResolution level, std::uint
     if (version.empty() || fingerprint.empty() || generation.empty()) {
         throw std::runtime_error("Missing basemap source identity");
     }
+    bool wrapAntimeridian{};
+    Query hasPolicy(db, "SELECT 1 FROM sqlite_schema WHERE name='geometry_options' AND type='table'");
+    if (hasPolicy.next()) {
+        Query policy(db, "SELECT wrap_antimeridian FROM geometry_options WHERE rowid=1");
+        if (!policy.next() || (policy.number(0) != 0 && policy.number(0) != 1)) {
+            throw std::runtime_error("Invalid basemap geometry policy");
+        }
+        wrapAntimeridian = policy.number(0) != 0;
+    } else if (version.starts_with("local-")) {
+        // The initial draft implicitly unwrapped local polygons. The official
+        // pre-cut OpenCPN datasets were unaffected and can still be reused.
+        throw std::runtime_error("Reprepare imported basemap with its explicit antimeridian policy");
+    }
     for (int field = 4; field <= 13; ++field) {
         if (data.number(field) < 0) throw std::runtime_error("Invalid basemap mesh statistics");
     }
@@ -603,7 +659,7 @@ FileMetadata readMetadata(const Database& db, BasemapResolution level, std::uint
         std::chrono::nanoseconds(data.number(10)), std::chrono::nanoseconds(data.number(11)),
         std::chrono::nanoseconds(data.number(12)), std::chrono::nanoseconds(data.number(13))
     };
-    return {std::move(version), std::move(fingerprint), std::move(generation), statistics};
+    return {std::move(version), std::move(fingerprint), std::move(generation), statistics, wrapAntimeridian};
 }
 
 sqlite3_int64 frameChecksum(sqlite3_int64 id, std::int64_t ordinal, std::size_t vertices,
@@ -644,6 +700,7 @@ public:
                  " CREATE TABLE metadata(resolution,version,fingerprint,generation,pages,frames,vertices,peak_work,"
                  " elapsed,source_time,clip_time,triangle_time,zstd_time,write_time,crs,attribution,license,"
                  " archive_bytes, source_bytes);"
+                 " CREATE TABLE geometry_options(wrap_antimeridian INTEGER NOT NULL);"
                  " CREATE TABLE pages(id INTEGER PRIMARY KEY,vertices INTEGER,frames INTEGER,max_compressed INTEGER);"
                  " CREATE TABLE subdivisions(id INTEGER PRIMARY KEY);"
                  " CREATE TABLE frames(id INTEGER, ordinal INTEGER, vertices INTEGER, checksum INTEGER, payload BLOB,"
@@ -667,6 +724,9 @@ public:
 
     void finish(const BasemapSource& source, BasemapPreparationStats& stats) {
         checkStop(stop_);
+        Query policy(db_, "INSERT INTO geometry_options VALUES(?1)");
+        policy.bind(1, static_cast<sqlite3_int64>(source.wrapAntimeridian));
+        policy.execute();
         Query count(db_, "SELECT count(*) FROM pages");
         if (!count.next()) throw std::runtime_error("Cannot read basemap mesh page count");
         stats.pages = static_cast<std::size_t>(count.number(0));
@@ -866,26 +926,6 @@ private:
     std::unique_ptr<Query> frame_, page_, existing_;
 };
 
-std::size_t largestShapefileRecord(const fs::path& shapefile, std::stop_token stop) {
-    auto shx = shapefile;
-    shx.replace_extension(".shx");
-    auto stream = openCacheReadStream(shx);
-    if (std::fseek(stream.get(), 100, SEEK_SET) != 0) throw std::runtime_error("Invalid basemap SHX index");
-    std::size_t largest{};
-    std::array<std::uint8_t, 8> entry;
-    std::size_t entries{};
-    for (std::size_t read; (read = std::fread(entry.data(), 1, entry.size(), stream.get())) != 0;) {
-        if (read != entry.size()) throw std::runtime_error("Truncated basemap SHX index");
-        if (++entries % 4096 == 0) checkStop(stop);
-        std::size_t words{};
-        for (std::size_t i = 4; i < entry.size(); ++i) words = (words << 8) | entry[i];
-        if (words > maxSourceGeometry / 2) throw ResourcePressure("Basemap source contains an oversized polygon record");
-        largest = std::max(largest, words * 2);
-    }
-    if (std::ferror(stream.get()) != 0 || entries == 0) throw std::runtime_error("Cannot read basemap SHX index");
-    return largest;
-}
-
 void validateLayer(OGRLayer& layer) {
     const auto type = wkbFlatten(layer.GetGeomType());
     if (type != wkbPolygon && type != wkbMultiPolygon) {
@@ -918,7 +958,7 @@ public:
 
     void append(const OGRGeometry& shape, bool geographicWrap) {
         const auto bytes = shape.WkbSize();
-        if (!bytes || bytes > maxSourceGeometry) throw ResourcePressure("Basemap source geometry size limit");
+        if (!bytes || bytes > maximumBasemapShapeRecordBytes) throw ResourcePressure("Basemap source geometry size limit");
         if (rawBytes_ && bytes > sourceBatchBytes - std::min(sourceBatchBytes, rawBytes_)) submit();
         // The caller reserves the source geometry and the producer batch
         // separately from the jobs. Hand off an allocation before queueing.
@@ -986,8 +1026,15 @@ private:
 void generate(const fs::path& staged, const BasemapSource& source, WorkerPool* sharedPool, unsigned jobs,
               const ResourceManager& resources, BasemapPreparationStats& stats, std::stop_token stop,
               Clock::time_point started) {
-    const auto largestRecord = largestShapefileRecord(source.shapefile, stop);
-    auto producer = resources.tryReserve(ResourceKind::preparation, sqliteWriteCache + (4U << 20) + largestRecord * 3);
+    const auto largestRecord = largestBasemapShapefileRecord(source.shapefile, stop);
+    auto index = source.shapefile;
+    index.replace_extension(".shx");
+    const auto indexBytes = fs::file_size(index);
+    const auto workingBytes = sqliteWriteCache + (4U << 20) + largestRecord * 3;
+    if (indexBytes > std::numeric_limits<std::size_t>::max() - workingBytes) {
+        throw ResourcePressure("Basemap shapefile index is too large");
+    }
+    auto producer = resources.tryReserve(ResourceKind::preparation, workingBytes + static_cast<std::size_t>(indexBytes));
     if (!producer) throw ResourcePressure("Basemap shapefile and SQLite working memory");
     registerGdalDrivers();
     using Dataset = std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
@@ -1027,7 +1074,7 @@ void generate(const fs::path& staged, const BasemapSource& source, WorkerPool* s
             if (type != wkbPolygon && type != wkbMultiPolygon) {
                 throw std::runtime_error("Unexpected geometry in basemap shapefile");
             }
-            pipeline.append(*shape, true);
+            pipeline.append(*shape, source.wrapAntimeridian);
         }
     }
     pipeline.finish();
@@ -1035,19 +1082,39 @@ void generate(const fs::path& staged, const BasemapSource& source, WorkerPool* s
     writer.finish(source, stats);
 }
 
+struct MeshFileStamp {
+    dev_t device;
+    ino_t inode;
+    off_t bytes;
+    decltype(timespec::tv_sec) seconds;
+    decltype(timespec::tv_nsec) nanoseconds;
+
+    bool operator==(const MeshFileStamp&) const = default;
+};
+
+std::optional<MeshFileStamp> meshFileStamp(const fs::path& path) {
+    struct stat info{};
+    if (::stat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0) return {};
+    return MeshFileStamp{info.st_dev, info.st_ino, info.st_size, info.st_mtim.tv_sec, info.st_mtim.tv_nsec};
+}
+
 class LevelReader {
 public:
-    LevelReader(const fs::path& path, BasemapResolution resolution, const ResourceManager* resources)
-        : directory(path.parent_path()) {
+    LevelReader(const fs::path& path, MeshFileStamp file, BasemapResolution resolution,
+                const ResourceManager* resources)
+        : directory(path.parent_path()), stamp(file) {
         if (resources) {
             auto reservation = resources->tryReserve(ResourceKind::basemapIndex, sqliteReadCache + (128U << 10));
             if (!reservation) throw ResourcePressure("Basemap spatial index budget");
             charge = std::move(*reservation);
         }
-        db = std::make_unique<Database>(path, SQLITE_OPEN_READONLY | SQLITE_OPEN_PRIVATECACHE | SQLITE_OPEN_NOMUTEX);
+        // Preparation only publishes complete files via atomic rename. SQLite
+        // can keep the opened inode without journal probes for each page read.
+        db = std::make_unique<Database>(path, SQLITE_OPEN_READONLY | SQLITE_OPEN_PRIVATECACHE | SQLITE_OPEN_NOMUTEX |
+                                       SQLITE_OPEN_URI);
         sqlite3_limit(db->get(), SQLITE_LIMIT_LENGTH, 1024 * 1024);
         db->exec("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA cache_size=-512;");
-        metadata = readMetadata(*db, resolution, fs::file_size(path));
+        metadata = readMetadata(*db, resolution, static_cast<std::uintmax_t>(stamp.bytes));
         Query count(*db, "SELECT count(*) FROM subdivisions");
         if (!count.next() || count.number(0) < 0 || count.number(0) > 1'000'000) {
             throw std::runtime_error("Invalid basemap subdivision index size");
@@ -1067,6 +1134,7 @@ public:
             }
             splits.insert(id);
         }
+        if (meshFileStamp(path) != stamp) throw std::runtime_error("Basemap mesh changed while it was opened");
     }
 
     [[nodiscard]] fs::path damageMarker() const {
@@ -1084,6 +1152,7 @@ public:
 
     std::timed_mutex mutex;
     fs::path directory;
+    MeshFileStamp stamp;
     ResourceReservation charge;
     std::unique_ptr<Database> db;
     FileMetadata metadata;
@@ -1112,6 +1181,10 @@ std::filesystem::path preparedBasemapPath(const std::filesystem::path& cacheDir,
     return cacheDir / "basemap" / "prepared" / names[levelIndex(resolution)] / "mesh.sqlite";
 }
 
+std::filesystem::path basemapPreparationLockPath(const std::filesystem::path& cacheDir, BasemapResolution resolution) {
+    return preparedBasemapPath(cacheDir, resolution).parent_path() / "prepare.lock";
+}
+
 std::uintmax_t preparedBasemapTemporaryBytes(const std::filesystem::path& cacheDir) {
     std::uintmax_t bytes{};
     for (const auto level : levels) {
@@ -1129,13 +1202,24 @@ std::uintmax_t preparedBasemapTemporaryBytes(const std::filesystem::path& cacheD
 
 namespace {
 
+void validateInstalledSource(const fs::path& cacheDir, const BasemapSource& source) {
+    const auto root = cacheDir / "basemap";
+    if (!fs::exists(root / "manifest.json")) return;
+    const auto installed = installedBasemapSources(cacheDir);
+    const auto current = std::ranges::find(installed, source.resolution, &BasemapSource::resolution);
+    if (current == installed.end() || current->fingerprint != source.fingerprint || current->version != source.version ||
+        current->wrapAntimeridian != source.wrapAntimeridian) {
+        throw std::runtime_error("Basemap source changed during preparation. Prepare the current version again");
+    }
+}
+
 BasemapPreparationStats prepareBasemapWithPool(const std::filesystem::path& cacheDir, const BasemapSource& source,
     WorkerPool* sharedPool, std::size_t jobs, const ResourceManager& resources, std::stop_token stop) {
     const auto started = Clock::now();
     const auto path = preparedBasemapPath(cacheDir, source.resolution);
     const auto directory = path.parent_path();
     fs::create_directories(directory);
-    const CacheLock lock(directory / "prepare.lock", stop);
+    const CacheLock lock(basemapPreparationLockPath(cacheDir, source.resolution), stop);
     if (source.version.empty() || source.fingerprint.empty() || source.attribution.empty() || source.license.empty()) {
         throw std::invalid_argument("Basemap source metadata is incomplete");
     }
@@ -1145,17 +1229,23 @@ BasemapPreparationStats prepareBasemapWithPool(const std::filesystem::path& cach
             fs::remove(item.path());
         }
     }
-    if (fs::is_regular_file(path)) {
-        try {
-            const LevelReader reader(path, source.resolution, nullptr);
-            if (reader.metadata.fingerprint == source.fingerprint && reader.metadata.version == source.version &&
-                !fs::exists(reader.damageMarker())) {
-                auto stats = reader.metadata.statistics;
-                stats.elapsed = Clock::now() - started;
-                return stats;
+    const auto sourceLockPath = cacheDir / "basemap" / "operation.lock";
+    {
+        const CacheLock sourceLock(sourceLockPath, stop);
+        validateInstalledSource(cacheDir, source);
+        if (const auto file = meshFileStamp(path)) {
+            try {
+                const LevelReader reader(path, *file, source.resolution, nullptr);
+                if (reader.metadata.fingerprint == source.fingerprint && reader.metadata.version == source.version &&
+                    reader.metadata.wrapAntimeridian == source.wrapAntimeridian &&
+                    !fs::exists(reader.damageMarker())) {
+                    auto stats = reader.metadata.statistics;
+                    stats.elapsed = Clock::now() - started;
+                    return stats;
+                }
+            } catch (const std::exception&) {
+                // Keep the previous name until a complete replacement is durable.
             }
-        } catch (const std::exception&) {
-            // Keep the previous name until a complete replacement is durable.
         }
     }
     StagedFile staged(path);
@@ -1167,16 +1257,8 @@ BasemapPreparationStats prepareBasemapWithPool(const std::filesystem::path& cach
     {
         // Install/import releases its source lock while expensive preparation
         // runs. Recheck the source identity before publishing the result.
-        const auto root = cacheDir / "basemap";
-        const CacheLock sourceLock(root / "operation.lock", stop);
-        if (fs::exists(root / "manifest.json")) {
-            const auto installed = installedBasemapSources(cacheDir);
-            const auto current = std::ranges::find(installed, source.resolution, &BasemapSource::resolution);
-            if (current == installed.end() || current->fingerprint != source.fingerprint ||
-                current->version != source.version) {
-                throw std::runtime_error("Basemap source changed during preparation. Prepare the current version again");
-            }
-        }
+        const CacheLock sourceLock(sourceLockPath, stop);
+        validateInstalledSource(cacheDir, source);
         checkStop(stop);
         staged.publish();
         synchronize(directory, O_DIRECTORY);
@@ -1198,20 +1280,32 @@ BasemapPreparationStats prepareBasemap(const std::filesystem::path& cacheDir, co
 }
 
 struct BasemapMeshStore::Impl {
-    std::array<std::unique_ptr<LevelReader>, levels.size()> sources;
+    std::array<std::shared_ptr<LevelReader>, levels.size()> sources;
+    bool resourceLimited{};
 };
 
-BasemapMeshStore::BasemapMeshStore(const std::filesystem::path& cacheDir, const ResourceManager* resources)
+BasemapMeshStore::BasemapMeshStore(const std::filesystem::path& cacheDir, const ResourceManager* resources,
+                                   const BasemapMeshStore* prior)
     : impl_(std::make_unique<Impl>()) {
     for (const auto level : levels) {
+        const auto index = levelIndex(level);
         const auto file = preparedBasemapPath(cacheDir, level);
+        const auto stamp = meshFileStamp(file);
+        if (!stamp) continue;
+        auto previous = prior ? prior->impl_->sources[index] : nullptr;
         try {
-            if (fs::is_regular_file(file)) {
-                auto source = std::make_unique<LevelReader>(file, level, resources);
-                if (!fs::exists(source->damageMarker())) impl_->sources[levelIndex(level)] = std::move(source);
+            if (previous && (previous->directory != file.parent_path() || fs::exists(previous->damageMarker()))) {
+                previous.reset();
             }
+            if (previous && previous->stamp == *stamp) {
+                impl_->sources[index] = std::move(previous);
+                continue;
+            }
+            auto source = std::make_shared<LevelReader>(file, *stamp, level, resources);
+            if (!fs::exists(source->damageMarker())) impl_->sources[index] = std::move(source);
         } catch (const ResourcePressure&) {
-            throw;
+            impl_->resourceLimited = true;
+            impl_->sources[index] = std::move(previous);
         } catch (const std::exception&) {
             // An absent, interrupted or unsupported generation leaves the
             // closest prepared coarser level (or Natural Earth) available.
@@ -1224,6 +1318,8 @@ BasemapMeshStore::~BasemapMeshStore() = default;
 bool BasemapMeshStore::available(BasemapResolution resolution) const {
     return static_cast<bool>(impl_->sources[levelIndex(resolution)]);
 }
+
+bool BasemapMeshStore::resourceLimited() const { return impl_->resourceLimited; }
 
 const std::string& BasemapMeshStore::version(BasemapResolution resolution) const {
     const auto& source = impl_->sources[levelIndex(resolution)];
@@ -1260,31 +1356,39 @@ std::vector<BasemapPage> BasemapMeshStore::pages(BasemapResolution resolution, B
     const auto divide = [&](double position) {
         return static_cast<int>(std::floor(position / (grid.degrees * metersPerDegree)));
     };
-    // Work in a continuous X range across 180°, then wrap individual page
-    // addresses. A full-world request can span the first tile twice.
-    const auto first = divide(west);
-    const auto last = std::min(first + grid.width - 1, divide(west + span));
-    const auto south = grid.y(Grid::latitude(projectedBounds.south));
-    const auto north = grid.y(Grid::latitude(projectedBounds.north));
+    // Expand the candidate range by one quantization step, then test each
+    // stored boundary exactly. A rounded seam can be on either side of its
+    // unrounded grid index. The first column can also intersect on two copies.
+    const auto first = divide(west - grid.quantum);
+    const auto last = divide(west + span + grid.quantum);
+    const auto south = grid.y(Grid::latitude(projectedBounds.south - grid.quantum));
+    const auto north = grid.y(Grid::latitude(projectedBounds.north + grid.quantum));
     const auto centerX = (first + last) / 2;
     const auto centerY = (south + north) / 2;
     std::vector<BasemapPage> result;
     result.reserve(std::min(limit, static_cast<std::size_t>((last - first + 1) * (north - south + 1))));
     const Bounds normalized{west - half, projectedBounds.south, west + span - half, projectedBounds.north};
-    const auto select = [&](auto&& recurse, const BasemapPage& page, double offset) -> void {
+    std::unordered_set<sqlite3_int64> repeatedLeaves;
+    const auto select = [&](auto&& recurse, const BasemapPage& page, double offset, bool repeated) -> void {
         if (!page.bounds.valid() || result.size() >= limit) return;
         const Bounds translated{page.bounds.west + offset, page.bounds.south,
                                 page.bounds.east + offset, page.bounds.north};
-        if (!translated.intersects(normalized) && span < worldWidth) return;
-        if (!source->splits.contains(grid.id(page))) {
-            result.push_back(page);
+        if (!translated.intersects(normalized)) return;
+        const auto id = grid.id(page);
+        if (!source->splits.contains(id)) {
+            if (!repeated || repeatedLeaves.insert(id).second) result.push_back(page);
             return;
         }
-        for (unsigned quadrant = 0; quadrant < 4; ++quadrant) recurse(recurse, grid.child(page, quadrant), offset);
+        for (unsigned quadrant = 0; quadrant < 4; ++quadrant) {
+            recurse(recurse, grid.child(page, quadrant), offset, repeated);
+        }
     };
     const auto append = [&](int x, int y) {
         if (x >= first && x <= last && y >= south && y <= north && result.size() < limit) {
-            select(select, grid.page(x % grid.width, y), x >= grid.width ? worldWidth : 0);
+            const auto column = (x % grid.width + grid.width) % grid.width;
+            const auto copy = (x - column) / grid.width;
+            const auto repeated = x - grid.width >= first || x + grid.width <= last;
+            select(select, grid.page(column, y), copy * worldWidth, repeated);
         }
     };
     append(centerX, centerY);
@@ -1332,6 +1436,10 @@ Chart BasemapMeshStore::read(const BasemapPage& page, const ResourceManager* res
         vertexCount = static_cast<std::size_t>(info.number(0));
         frameCount = static_cast<std::size_t>(info.number(1));
         maxCompressed = static_cast<std::size_t>(info.number(2));
+    } else {
+        Query anyFrame(*source->db, "SELECT 1 FROM frames WHERE id=?1 LIMIT 1");
+        anyFrame.bind(1, id);
+        if (anyFrame.next()) source->corrupt("Basemap mesh frame has no page metadata");
     }
     Chart result{};
     if (resources) {

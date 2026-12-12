@@ -241,12 +241,72 @@ void testBasemapComposition(chart::Renderer& renderer) {
     expect(at(relief, 100) == water && at(relief, 0) != water && renderer.basemapViewReady(),
            "Basemap must shade relief gaps without painting over admitted terrain");
     renderer.setRelief({});
+    renderer.setBasemap({});
     renderer.setBasemapPalette(ChartPalette::night);
+    renderer.setBasemap({{{coarse, false}, {fine, true}}, true});
     const auto night = snapshot(renderer, view);
     expect(at(night, 0) == color(14, 24, 37) && at(night, -250) == color(53, 42, 27),
-           "Basemap palette changes must work without a nautical atlas");
+           "A palette changed without coverage must appear when prepared geometry returns");
     renderer.setBasemap({});
     renderer.setBasemapPalette(ChartPalette::day);
+}
+
+void testBasemapGpuPressure() {
+    using namespace chart;
+    constexpr std::size_t mib = 1U << 20;
+    const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
+        SDL_CreateWindow("Basemap GPU pressure test", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+                         width, height, SDL_WINDOW_VULKAN), SDL_DestroyWindow);
+    if (!window) throw std::runtime_error(SDL_GetError());
+    ResourceBudgets budgets;
+    budgets.gpuBytes = 48 * mib;
+    const auto resources = std::make_shared<ResourceManager>(budgets);
+    Renderer renderer(window.get(), {.samples = 1, .resources = resources});
+    const auto mesh = [](View view, ChartLayer layer, std::uint32_t ink, std::size_t vertices) {
+        auto result = std::make_shared<Chart>();
+        const auto center = view.center;
+        result->bounds = {center.x - 70, center.y - 60, center.x + 70, center.y + 60};
+        auto& tile = result->tiles.emplace_back();
+        tile.bounds = result->bounds;
+        tile.layer = layer;
+        tile.origin = center;
+        tile.vertices.resize(vertices);
+        for (const auto point : triangles({-70, -60, 70, 60})) {
+            tile.vertices.push_back({static_cast<float>(point.x), static_cast<float>(point.y), 0, 0, ink});
+        }
+        return result;
+    };
+    const View first{{0, 0}, 1};
+    const View second{{3000, 0}, 1};
+    constexpr auto basemapInk = color(192, 177, 143);
+    constexpr auto chartInk = color(92, 113, 155);
+    const auto original = mesh(first, ChartLayer::basemapLand, basemapInk, 219'999);
+    const auto replacement = mesh(second, ChartLayer::basemapLand, basemapInk, 219'999);
+    renderer.setBasemap({{{original, true}}, true});
+    expect(pixel(snapshot(renderer, first), width / 2, height / 2) == basemapInk,
+           "GPU pressure fixture did not admit the first basemap");
+    renderer.setBasemap({{{original, false}, {replacement, true}}, true});
+    snapshot(renderer, second);
+    expect(!renderer.basemapViewReady() && renderer.visibilityReport().resourceLimitedBasemapPages == 1,
+           "The old GPU allocation must still occupy the budget before its fence is processed");
+    expect(renderer.basemapUploadMayRetry(), "A completed offscreen basemap allocation did not wake the idle retry");
+    expect(pixel(snapshot(renderer, second), width / 2, height / 2) == basemapInk && renderer.basemapViewReady(),
+           "The recycled GPU allocation did not admit the replacement basemap");
+
+    const auto official = mesh(second, ChartLayer::coverage, chartInk, 108'000);
+    const auto current = resources->snapshot();
+    auto pressure = resources->tryReserve(ResourceKind::gpuOther, current.budget.gpuBytes - current.gpuBytes - mib,
+                                          Priority::criticalOverlay);
+    expect(pressure.has_value(), "Could not leave less GPU capacity than the official chart needs");
+    renderer.addChart(official);
+    const std::array<const Chart*, 1> active{official.get()};
+    renderer.setActiveCharts(active);
+    const auto image = snapshot(renderer, second);
+    expect(pixel(image, width / 2, height / 2) == chartInk && renderer.visibilityReport().resourceLimitedTiles == 0,
+           "Resident basemap geometry blocked an official chart under GPU pressure");
+    expect(renderer.visibilityReport().basemapGpuBytes == 0,
+           "The optional basemap must defer residency while it would displace official geometry");
+    renderer.removeChart(*official);
 }
 
 void testScreenOverlayAntialiasing(chart::Renderer& renderer) {
@@ -1775,6 +1835,7 @@ int main(int argc, char** argv) {
         testReliefAdmissionAfterPan(renderer, *resources);
         testReliefRetryAfterChartRetirement(renderer, *resources);
         testBasemapComposition(renderer);
+        testBasemapGpuPressure();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

@@ -231,6 +231,21 @@ void checkResourcePressure(const fs::path& cache) {
             "Pressure did not report a safe prepared-geometry fallback");
 }
 
+void checkResourceRecovery(const fs::path& cache) {
+    const auto resources = std::make_shared<ResourceManager>(ResourceBudgets{8U << 20, 2U << 20, 32U << 20, 16U << 20});
+    WorkerPool workers(1, resources);
+    BasemapRuntime map(workers, cache, resources);
+    auto occupied = resources->tryReserve(ResourceKind::preparation, 2U << 20, Priority::visibleChart);
+    require(occupied.has_value(), "Could not reserve the temporary budget for basemap recovery fixture");
+    waitFor(map, local, "resolution natural-earth");
+    require(!map.usingOsm() && map.profileReport().find("resource-limited pages 0 |") == std::string::npos,
+            "The resource recovery fixture did not lose its prepared coverage");
+    occupied.reset();
+    waitFor(map, local, "resolution full");
+    map.confirmPresentation();
+    require(map.usingOsm(), "Free temporary resources did not restore a stationary basemap");
+}
+
 } // namespace
 
 int main() {
@@ -246,6 +261,7 @@ int main() {
         static_cast<void>(prepareBasemap(cache, source(shapefile, BasemapResolution::full, "first-full"), 2, resources));
         checkPaging(cache);
         checkResourcePressure(cache);
+        checkResourceRecovery(cache);
         checkGeneration(cache, shapefile);
         const auto fullOnly = fixture.path / "full-only";
         static_cast<void>(prepareBasemap(fullOnly, source(shapefile, BasemapResolution::full, "first-full"), 2, resources));

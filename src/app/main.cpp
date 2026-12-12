@@ -102,6 +102,7 @@ struct Options {
     bool prepareBasemap{};
     bool basemapStatus{};
     bool basemapOnly{};
+    bool wrapBasemapAntimeridian{};
     bool basemapEnabled{true};
     bool prepareRelief{};
     bool reliefEnabled{true};
@@ -236,6 +237,7 @@ constexpr std::string_view usage =
     "--prepare-cached builds or verifies cached ENC and OSM basemap meshes without a window.\n"
     "--install-basemap installs and prepares every OpenCPN OSM resolution up to the selected level.\n"
     "--import-basemap copies and prepares local OpenCPN shapefile families.\n"
+    "  --wrap-basemap-antimeridian imports custom rings whose edges take the short path across 180°.\n"
     "--prepare-basemap prepares installed shapefiles offline. --basemap-status reports installed and prepared data.\n"
     "--basemap-only shows the basemap without selecting nautical charts. --no-basemap uses Natural Earth.\n"
     "OSM basemap data © OpenStreetMap contributors, ODbL. https://www.openstreetmap.org/copyright\n"
@@ -599,6 +601,8 @@ Options parse(int argc, char** argv) {
         } else if (argument == "--import-basemap") {
             if (!options.basemapImport.empty()) throw std::invalid_argument("--import-basemap takes one directory");
             options.basemapImport = next();
+        } else if (argument == "--wrap-basemap-antimeridian") {
+            options.wrapBasemapAntimeridian = true;
         } else if (argument == "--prepare-basemap") {
             options.prepareBasemap = true;
         } else if (argument == "--basemap-status") {
@@ -673,6 +677,9 @@ Options parse(int argc, char** argv) {
         options.prepareCachedRelief = true;
         options.prepareRelief = false;
         options.prepareOnly = false;
+    }
+    if (options.wrapBasemapAntimeridian && options.basemapImport.empty()) {
+        throw std::invalid_argument("--wrap-basemap-antimeridian requires --import-basemap");
     }
     const auto basemapCommands = static_cast<int>(options.basemapInstall.has_value()) +
         static_cast<int>(!options.basemapImport.empty()) + static_cast<int>(options.prepareBasemap) +
@@ -1745,26 +1752,28 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     auto palette = options.sources.portrayal.palette;
     std::optional<chart::ChartPalette> pendingPalette;
     std::optional<chart::PaletteLoader> paletteLoader;
-    std::optional<Point> attributionPosition;
+    std::optional<std::pair<Point, double>> attributionLayout;
     constexpr auto attributionId = std::numeric_limits<chart::OverlayId>::max();
     const auto updateAttribution = [&](bool visible, Point logical) {
         if (!visible) {
-            if (attributionPosition) {
+            if (attributionLayout) {
                 renderer.applyOverlayBatch({{}, {attributionId}});
-                attributionPosition.reset();
+                attributionLayout.reset();
                 dirty = true;
             }
             return;
         }
         const Point position{8, logical.y - (crosshair.enabled() ? 109 : 14)};
-        if (attributionPosition == position) return;
+        const auto maxWidth = logical.x - 16;
+        const auto layout = std::pair{position, maxWidth};
+        if (attributionLayout == layout) return;
         auto result = renderer.applyOverlayBatch({{{attributionId,
             chart::OverlayAnnotation{position, logical.x >= 240 ? "© OpenStreetMap contributors · ODbL" :
-                                     "© OpenStreetMap · ODbL", true, logical.x - 16},
+                                     "© OpenStreetMap · ODbL", true, maxWidth},
             {chart::color(246, 249, 252), chart::color(8, 18, 24, 232), 1, 11},
             {.pickable = false, .zOrder = 89}}}, {}});
         if (result.rejected.empty()) {
-            attributionPosition = position;
+            attributionLayout = layout;
             dirty = true;
         }
     };
@@ -2900,7 +2909,8 @@ int main(int argc, char** argv) {
                     options.sources.refresh, {}, options.sources.resources.get());
                 std::erase_if(sources, [&](const auto& source) { return source.resolution > *options.basemapInstall; });
             } else if (!options.basemapImport.empty()) {
-                sources = chart::importBasemapSources(cache, options.basemapImport, {}, options.sources.resources.get());
+                sources = chart::importBasemapSources(cache, options.basemapImport, {},
+                    options.sources.resources.get(), options.wrapBasemapAntimeridian);
             } else {
                 sources = chart::installedBasemapSources(cache);
             }

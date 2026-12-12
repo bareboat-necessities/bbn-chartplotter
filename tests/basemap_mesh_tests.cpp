@@ -92,6 +92,7 @@ void createFixture(const fs::path& path, bool replacement = false, int epsg = 43
     }
     addPolygon(*layer, {{-8, -6}, {8, -6}, {8, 6}, {-8, 6}}, {{-4, -3}, {-4, 3}, {4, 3}, {4, -3}});
     addPolygon(*layer, {{-0.6, -0.5}, {0.6, -0.5}, {0.6, 0.5}, {-0.6, 0.5}});
+    addPolygon(*layer, {{-160, 10}, {160, 10}, {160, 11}, {-160, 11}});
     addPolygon(*layer, {{179.4, 35}, {-179.4, 35}, {-179.4, 36}, {179.4, 36}});
     addPolygon(*layer, {{179.9995, 32}, {-179.9995, 32}, {-179.9995, 33}, {179.9995, 33}});
     addPolygon(*layer, {{20, 84}, {21, 84}, {21, 88}, {20, 88}});
@@ -139,8 +140,10 @@ void rejects(Work&& work, const char* message) {
     require(failed, message);
 }
 
-BasemapSource fixtureSource(const fs::path& source, BasemapResolution resolution, std::string version) {
-    return {resolution, source, version, version, "© OpenStreetMap contributors", "ODbL-1.0", 0, fs::file_size(source)};
+BasemapSource fixtureSource(const fs::path& source, BasemapResolution resolution, std::string version,
+                            bool wrapAntimeridian = false) {
+    return {resolution, source, version, version, "© OpenStreetMap contributors", "ODbL-1.0", 0, fs::file_size(source),
+            wrapAntimeridian};
 }
 
 void checkGeometry(const BasemapMeshStore& store, const ResourceManager& resources) {
@@ -175,13 +178,12 @@ void checkGeometry(const BasemapMeshStore& store, const ResourceManager& resourc
     require(stats.compressedBytesRead > 0 && stats.tileFramesRead > 0, "Missing mesh I/O statistics");
 }
 
-void corruptFrames(const fs::path& path) {
+void modifyDatabase(const fs::path& path, const char* command) {
     sqlite3* db{};
     const auto result = sqlite3_open_v2(path.c_str(), &db, SQLITE_OPEN_READWRITE, nullptr);
-    const auto corrupted = result == SQLITE_OK ? sqlite3_exec(db,
-        "UPDATE frames SET payload=zeroblob(length(payload))", nullptr, nullptr, nullptr) : result;
+    const auto updated = result == SQLITE_OK ? sqlite3_exec(db, command, nullptr, nullptr, nullptr) : result;
     sqlite3_close(db);
-    require(corrupted == SQLITE_OK, "Could not corrupt the fixture database frames");
+    require(updated == SQLITE_OK, "Could not modify the fixture database");
 }
 
 void checkSubdivision(const fs::path& path, const ResourceManager& resources) {
@@ -207,6 +209,18 @@ void checkSubdivision(const fs::path& path, const ResourceManager& resources) {
             "Existing land geometry was lost while splitting a dense page");
     require(!hasLand(store.read(pageAt(store, full, 10.0023, 10.0015), &resources), 10.0023, 10.0015),
             "Water between clipped islets was filled with land");
+
+    const auto left = pageAt(store, full, 10.01, 10.01);
+    const auto right = pageAt(store, full, 10.24, 10.01);
+    const auto start = mercator(10.15, 10.01);
+    const auto end = mercator(10.04, 10.01);
+    const auto aroundWorld = store.pages(full, {start.x, start.y - 1, end.x + worldWidth, end.y + 1}, 2000);
+    require(left.x == right.x && left.subdivision != right.subdivision &&
+            std::ranges::count(aroundWorld, left) == 1 && std::ranges::count(aroundWorld, right) == 1,
+            "A broad wrapped viewport omitted or duplicated a split leaf across world copies");
+    const auto fullWorld = store.pages(full, {start.x, start.y - 1, start.x + worldWidth, start.y + 1}, 2000);
+    require(std::ranges::count(fullWorld, left) == 1 && std::ranges::count(fullWorld, right) == 1,
+            "A full-world viewport omitted or duplicated a split leaf");
 }
 
 void checkSourceSupersession(const fs::path& path, const ResourceManager& resources) {
@@ -216,15 +230,81 @@ void checkSourceSupersession(const fs::path& path, const ResourceManager& resour
     createFixture(original);
     createFixture(replacement, true);
     const auto old = importBasemapSources(cache, original.parent_path());
+    require(old.size() == 1, "Fixture import did not create the expected source");
+    (void)prepareBasemap(cache, old.front(), 2, resources);
     const auto current = importBasemapSources(cache, replacement.parent_path());
-    require(old.size() == 1 && current.size() == 1 && old.front().fingerprint != current.front().fingerprint,
+    require(current.size() == 1 && old.front().fingerprint != current.front().fingerprint,
             "Fixture import did not create distinct immutable sources");
+    rejects([&] { (void)prepareBasemap(cache, old.front(), 2, resources); },
+            "Old preparation was reported as reused after a newer source was installed");
     (void)prepareBasemap(cache, current.front(), 2, resources);
     rejects([&] { (void)prepareBasemap(cache, old.front(), 2, resources); },
             "Old preparation replaced a newer installed source");
     const BasemapMeshStore store(cache);
     require(store.sourceFingerprint(BasemapResolution::crude) == current.front().fingerprint,
             "The active mesh was rolled back to an old source");
+}
+
+void checkImportPolicyAndSeams(const fs::path& path, const ResourceManager& resources) {
+    const auto input = path / "planar" / "basemap_crude_10x10.shp";
+    const auto cache = path / "cache with ? and #% characters";
+    constexpr auto crude = BasemapResolution::crude;
+    createFixture(input);
+    const auto planar = importBasemapSources(cache, input.parent_path());
+    require(planar.size() == 1 && !planar.front().wrapAntimeridian, "Imported WGS 84 did not default to planar edges");
+    (void)prepareBasemap(cache, planar.front(), 2, resources);
+    {
+        const BasemapMeshStore store(cache);
+        const auto location = pageAt(store, crude, 1, 10.5);
+        require(hasLand(store.read(location), 1, 10.5), "A broad planar rectangle was inverted west of Greenwich");
+        require(!hasLand(store.read(pageAt(store, crude, 179, 10.5)), 179, 10.5),
+                "A broad planar rectangle was incorrectly wrapped at the antimeridian");
+
+        const auto expectRoundedCoverage = [&](Point point) {
+            const Bounds required{point.x, point.y, point.x, point.y};
+            const auto selected = store.pages(crude, required, 4);
+            require(std::ranges::any_of(selected, [&](const auto& page) { return page.bounds.contains(required); }),
+                    "A point between rounded and unrounded grid seams had no page");
+        };
+        expectRoundedCoverage({(mercator(30, 0).x + std::round(mercator(30, 0).x)) * 0.5, 1000});
+        expectRoundedCoverage({1000, (mercator(0, 30).y + std::round(mercator(0, 30).y)) * 0.5});
+    }
+    modifyDatabase(preparedBasemapPath(cache, crude), "DROP TABLE geometry_options");
+    require(!BasemapMeshStore(cache).available(crude), "A legacy imported mesh was mounted with its old policy");
+    require(!prepareBasemap(cache, planar.front(), 2, resources).reused,
+            "Warm preparation reused a legacy implicit-wrap import");
+
+    const auto wrapped = importBasemapSources(cache, input.parent_path(), {}, nullptr, true);
+    require(wrapped.size() == 1 && wrapped.front().wrapAntimeridian &&
+            (wrapped.front().fingerprint != planar.front().fingerprint || wrapped.front().version != planar.front().version),
+            "Antimeridian policy change did not change source identity");
+    require(!prepareBasemap(cache, wrapped.front(), 2, resources).reused, "Changing import policy kept old geometry");
+    const BasemapMeshStore store(cache);
+    require(hasLand(store.read(pageAt(store, crude, -179.8, 35.1)), -179.8, 35.1),
+            "An explicitly wrapped narrow crossing did not survive import");
+    require(!hasLand(store.read(pageAt(store, crude, 1, 35.1)), 1, 35.1),
+            "An explicitly wrapped narrow crossing painted across Greenwich");
+}
+
+void checkPartialIndexPressure(const fs::path& path, const ResourceManager& resources) {
+    const auto input = path / "pressure" / "basemap_full.shp";
+    const auto cache = path / "cache-pressured";
+    constexpr auto crude = BasemapResolution::crude;
+    constexpr auto full = BasemapResolution::full;
+    createFixture(input, true);
+    (void)prepareBasemap(cache, fixtureSource(input, crude, "crude-pressure"), 2, resources);
+    (void)prepareBasemap(cache, fixtureSource(input, full, "full-pressure"), 2, resources);
+    const ResourceManager limited({2U << 20, 512U << 10, 32U << 20, 1, 0});
+    auto transient = limited.tryReserve(ResourceKind::decodedBasemap, 512U << 10);
+    require(transient.has_value(), "Could not simulate transient resource pressure");
+    const BasemapMeshStore partial(cache, &limited);
+    require(partial.available(crude) && !partial.available(full) && partial.resourceLimited(),
+            "Finer index pressure discarded an admitted coarse level");
+    transient.reset();
+    const BasemapMeshStore recovered(cache, &limited, &partial);
+    require(recovered.available(crude) && recovered.available(full) && !recovered.resourceLimited() &&
+            partial.identity(crude) == recovered.identity(crude),
+            "Discovery could not reuse the held coarse index and admit the fine level after pressure cleared");
 }
 
 void runTests() {
@@ -238,7 +318,7 @@ void runTests() {
 
     const ResourceManager resources({128U << 20, 64U << 20, 64U << 20, 1, 0});
     const auto cache = temporary.path / "cache";
-    const auto source = fixtureSource(input, BasemapResolution::full, "first-fixture");
+    const auto source = fixtureSource(input, BasemapResolution::full, "first-fixture", true);
     const auto cold = prepareBasemap(cache, source, 2, resources);
     require(!cold.reused && cold.pages > 100 && cold.preparedBytes, "Cold preparation did not publish a mesh");
     const BasemapMeshStore first(cache);
@@ -283,14 +363,21 @@ void runTests() {
     rejects([&] { (void)second.read(secondPage, &limited); }, "Decoded basemap did not respect its CPU budget");
     require(limited.snapshot().cpuBytes == 0, "Failed basemap read retained working memory");
 
-    corruptFrames(preparedBasemapPath(cache, full));
+    modifyDatabase(preparedBasemapPath(cache, full), "UPDATE frames SET payload=zeroblob(length(payload))");
     const BasemapMeshStore corrupted(cache);
     rejects([&] { (void)corrupted.read(pageAt(corrupted, full, 55.1, 3.1)); }, "Corrupt mesh frame was decoded");
     require(!BasemapMeshStore(cache).available(full), "A generation with a corrupt frame was remounted");
     require(!prepareBasemap(cache, newer, 2, resources).reused, "Preparation reused a damaged generation");
     require(BasemapMeshStore(cache).available(full), "Rebuilt mesh remained damaged");
+    modifyDatabase(preparedBasemapPath(cache, full), "DELETE FROM pages");
+    const BasemapMeshStore orphanFrames(cache);
+    rejects([&] { (void)orphanFrames.read(pageAt(orphanFrames, full, 55.1, 3.1)); },
+            "A land page with orphan frames was rendered as open ocean");
+    require(!BasemapMeshStore(cache).available(full), "Orphan frame damage went unmarked");
     checkSubdivision(temporary.path, resources);
     checkSourceSupersession(temporary.path, resources);
+    checkImportPolicyAndSeams(temporary.path, resources);
+    checkPartialIndexPressure(temporary.path, resources);
 }
 
 } // namespace

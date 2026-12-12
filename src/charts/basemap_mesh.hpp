@@ -26,6 +26,8 @@ struct BasemapPreparationStats {
 
 [[nodiscard]] std::filesystem::path preparedBasemapPath(const std::filesystem::path& cacheDir,
                                                        BasemapResolution resolution);
+[[nodiscard]] std::filesystem::path basemapPreparationLockPath(const std::filesystem::path& cacheDir,
+                                                              BasemapResolution resolution);
 [[nodiscard]] std::uintmax_t preparedBasemapTemporaryBytes(const std::filesystem::path& cacheDir);
 [[nodiscard]] BasemapPreparationStats prepareBasemap(const std::filesystem::path& cacheDir,
     const BasemapSource& source, std::size_t jobs, const ResourceManager& resources, std::stop_token stop = {});
@@ -45,10 +47,12 @@ struct BasemapPage {
 // planning does not touch disk. Open this store and read its frames off the UI thread.
 class BasemapMeshStore {
 public:
-    explicit BasemapMeshStore(const std::filesystem::path& cacheDir, const ResourceManager* resources = nullptr);
+    explicit BasemapMeshStore(const std::filesystem::path& cacheDir, const ResourceManager* resources = nullptr,
+                              const BasemapMeshStore* prior = nullptr);
     ~BasemapMeshStore();
 
     [[nodiscard]] bool available(BasemapResolution resolution) const;
+    [[nodiscard]] bool resourceLimited() const;
     [[nodiscard]] const std::string& version(BasemapResolution resolution) const;
     [[nodiscard]] const std::string& identity(BasemapResolution resolution) const;
     [[nodiscard]] const std::string& sourceFingerprint(BasemapResolution resolution) const;

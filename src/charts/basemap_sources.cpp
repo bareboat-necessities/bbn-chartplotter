@@ -3,6 +3,7 @@
 */
 
 #include "charts/basemap_sources.hpp"
+#include "charts/basemap_mesh.hpp"
 
 #include "downloader/catalogue_xml.hpp"
 #include "downloader/downloads.hpp"
@@ -28,6 +29,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <exception>
 #include <fstream>
 #include <limits>
@@ -167,8 +169,9 @@ private:
     std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> digest_{EVP_MD_CTX_new(), EVP_MD_CTX_free};
 };
 
-std::string fingerprint(const std::vector<FileInfo>& files) {
+std::string fingerprint(const std::vector<FileInfo>& files, bool wrapAntimeridian) {
     Sha256 hash;
+    if (wrapAntimeridian) hash.update("wrap-unsplit-antimeridian\n");
     for (const auto& file : files) {
         hash.update(file.extension + ":" + std::to_string(file.size) + ":" + file.sha256 + "\n");
     }
@@ -283,8 +286,12 @@ void checkSourceDisk(const fs::path& stage, std::uint64_t size) {
 template<class Read>
 FileInfo writeMember(const fs::path& path, std::uint64_t size, std::stop_token stop, Read read) {
     if (size == 0) throw std::runtime_error("Empty basemap shapefile component " + path.filename().string());
-    std::ofstream file(path, std::ios::binary | std::ios::trunc);
-    if (!file) throw std::runtime_error("Cannot write " + path.string());
+    const auto failed = [&](std::string_view action) {
+        return std::system_error(errno, std::generic_category(), std::string(action) + path.string());
+    };
+    const auto close = [](std::FILE* handle) { std::fclose(handle); };
+    std::unique_ptr<std::FILE, decltype(close)> file(std::fopen(path.c_str(), "wb"), close);
+    if (!file) throw failed("Cannot open ");
     Sha256 hash;
     std::array<char, bufferSize> buffer;
     std::uint64_t remaining = size;
@@ -293,13 +300,11 @@ FileInfo writeMember(const fs::path& path, std::uint64_t size, std::stop_token s
         const auto requested = static_cast<std::size_t>(std::min<std::uint64_t>(buffer.size(), remaining));
         const auto readBytes = read(buffer.data(), requested);
         if (readBytes == 0 || readBytes > requested) throw std::runtime_error("Truncated basemap shapefile component");
-        file.write(buffer.data(), static_cast<std::streamsize>(readBytes));
-        if (!file) throw std::runtime_error("Cannot save " + path.string());
+        if (std::fwrite(buffer.data(), 1, readBytes, file.get()) != readBytes) throw failed("Cannot save ");
         hash.update({buffer.data(), readBytes});
         remaining -= readBytes;
     }
-    file.close();
-    if (!file) throw std::runtime_error("Cannot close " + path.string());
+    if (std::fclose(file.release()) != 0) throw failed("Cannot close ");
     syncPath(path);
     return {path.extension().string(), hash.finish(), size, fs::last_write_time(path)};
 }
@@ -378,7 +383,12 @@ void validateComponents(const std::vector<FileInfo>& files) {
     }
 }
 
-void validateShapefile(const fs::path& path) {
+void validateShapefile(const fs::path& path, std::stop_token stop, const ResourceManager* resources) {
+    const auto largest = largestBasemapShapefileRecord(path, stop);
+    auto index = path;
+    index.replace_extension(".shx");
+    const auto memory = reserve(resources, ResourceKind::preparation,
+        (4ULL << 20) + fs::file_size(index) + largest * 3);
     registerGdalDrivers();
     const char* drivers[]{"ESRI Shapefile", nullptr};
     const std::unique_ptr<GDALDataset, decltype(&GDALClose)> dataset(
@@ -402,11 +412,71 @@ void validateShapefile(const fs::path& path) {
         throw std::runtime_error("Basemap source is not a nonempty polygon shapefile within geographic bounds: " +
                                  path.string());
     }
+    for (;;) {
+        checkStop(stop);
+        const std::unique_ptr<OGRFeature, decltype(&OGRFeature::DestroyFeature)> feature(
+            layer->GetNextFeature(), OGRFeature::DestroyFeature);
+        if (!feature) break;
+        const auto* geometry = feature->GetGeometryRef();
+        if (geometry && !geometry->IsEmpty()) {
+            const auto geometryType = wkbFlatten(geometry->getGeometryType());
+            if (geometryType == wkbPolygon || geometryType == wkbMultiPolygon) return;
+        }
+    }
+    throw std::runtime_error("Basemap source contains no nonempty polygon geometry: " + path.string());
 }
 
 fs::path sourceDirectory(const fs::path& root, const SourceRecord& record) {
     return root / "sources" / record.source.version / basemapResolutionName(record.source.resolution) /
         record.source.fingerprint;
+}
+
+std::unique_ptr<CacheLock> tryPreparationLock(const fs::path& cacheDir, BasemapResolution resolution) {
+    const auto path = basemapPreparationLockPath(cacheDir, resolution);
+    fs::create_directories(path.parent_path());
+    try {
+        return std::make_unique<CacheLock>(path, std::stop_token{}, LOCK_EX | LOCK_NB);
+    } catch (const std::system_error& error) {
+        if (error.code() != std::errc::operation_would_block) throw;
+        return {};
+    }
+}
+
+// Called while holding operation.lock. Preparation finishes under the reverse
+// lock order, so a busy level keeps its old sources until the next maintenance.
+void reclaimSupersededSources(const fs::path& cacheDir, const SourceRecord& active, std::stop_token stop) {
+    if (stop.stop_requested()) return;
+    std::unique_ptr<CacheLock> levelLock;
+    try {
+        levelLock = tryPreparationLock(cacheDir, active.source.resolution);
+    } catch (const std::system_error&) {
+        return;
+    }
+    if (!levelLock) return;
+    const auto root = cacheDir / "basemap";
+    const auto directory = sourceDirectory(root, active);
+    const auto level = basemapResolutionName(active.source.resolution);
+    std::error_code versionError;
+    auto version = fs::directory_iterator(root / "sources", versionError);
+    for (; !versionError && version != fs::directory_iterator() && !stop.stop_requested();
+         version.increment(versionError)) {
+        const auto name = version->path().filename().string();
+        std::error_code error;
+        if (name.starts_with('.') || !safeVersion(name) || !fs::is_directory(version->symlink_status(error))) continue;
+        const auto tier = version->path() / level;
+        if (!fs::is_directory(fs::symlink_status(tier, error))) continue;
+        auto generation = fs::directory_iterator(tier, error);
+        for (; !error && generation != fs::directory_iterator() && !stop.stop_requested(); generation.increment(error)) {
+            std::error_code removeError;
+            if (generation->path() != directory && isSha256(generation->path().filename().string()) &&
+                fs::is_directory(generation->symlink_status(removeError))) {
+                fs::remove_all(generation->path(), removeError);
+            }
+        }
+        // These only remove empty cache-owned directories.
+        fs::remove(tier, error);
+        fs::remove(version->path(), error);
+    }
 }
 
 bool sourceMatches(const SourceRecord& record, const fs::path& directory, bool checkModified = true) {
@@ -441,9 +511,7 @@ bool verifyExistingSource(SourceRecord& record, const fs::path& directory, std::
 
 void publishSource(const fs::path& root, const fs::path& stage, SourceRecord& record, std::stop_token stop) {
     std::ranges::sort(record.files, {}, &FileInfo::extension);
-    validateComponents(record.files);
-    validateShapefile(stage / (record.stem + ".shp"));
-    record.source.fingerprint = fingerprint(record.files);
+    record.source.fingerprint = fingerprint(record.files, record.source.wrapAntimeridian);
     if (record.source.version.empty()) record.source.version = "local-" + record.source.fingerprint.substr(0, 16);
     record.source.attribution = attribution;
     record.source.license = license;
@@ -456,7 +524,12 @@ void publishSource(const fs::path& root, const fs::path& stage, SourceRecord& re
         for (auto& file : record.files) file.modified = fs::last_write_time(stage / (record.stem + file.extension));
         fs::create_directories(directory.parent_path());
         syncPath(stage);
-        fs::remove_all(directory);
+        std::unique_ptr<CacheLock> levelLock;
+        if (fs::exists(fs::symlink_status(directory))) {
+            levelLock = tryPreparationLock(root.parent_path(), record.source.resolution);
+            if (!levelLock) throw std::runtime_error("Cannot replace a damaged basemap source while it is being prepared");
+            fs::remove_all(directory);
+        }
         fs::rename(stage, directory);
         syncPath(directory.parent_path());
         syncPath(directory.parent_path().parent_path());
@@ -488,6 +561,7 @@ std::vector<SourceRecord> readManifest(const fs::path& root) {
         const auto archiveBytes = value.GetLong("archiveBytes", -1);
         record.source.version = value.GetString("version");
         record.source.fingerprint = value.GetString("fingerprint");
+        record.source.wrapAntimeridian = value.GetBool("wrapAntimeridian");
         record.stem = value.GetString("stem");
         if (!resolution || level == "all" || !safeVersion(record.source.version) ||
             !isSha256(record.source.fingerprint) || !recognizedStem(*resolution, record.stem) ||
@@ -518,7 +592,8 @@ std::vector<SourceRecord> readManifest(const fs::path& root) {
         try { validateComponents(record.files); } catch (const std::exception&) { continue; }
         std::ranges::sort(record.files, {}, &FileInfo::extension);
         const auto directory = sourceDirectory(root, record);
-        if (fingerprint(record.files) != record.source.fingerprint || !sourceMatches(record, directory)) continue;
+        if (fingerprint(record.files, record.source.wrapAntimeridian) != record.source.fingerprint ||
+            !sourceMatches(record, directory)) continue;
         record.source.shapefile = directory / (record.stem + ".shp");
         records.push_back(std::move(record));
     }
@@ -534,6 +609,7 @@ void publishManifest(const fs::path& root, const std::vector<SourceRecord>& reco
         item.Add("resolution", std::string(basemapResolutionName(record.source.resolution)));
         item.Add("version", record.source.version);
         item.Add("fingerprint", record.source.fingerprint);
+        item.Add("wrapAntimeridian", record.source.wrapAntimeridian);
         item.Add("stem", record.stem);
         item.Add("url", record.url);
         item.Add("timestamp", record.timestamp);
@@ -614,12 +690,14 @@ std::pair<SourceRecord, fs::path> downloadSource(const fs::path& root, const Bas
         fs::create_directory(stage);
         record = extractArchive(candidate, stage, entry, stop, resources);
         validateComponents(record->files);
-        validateShapefile(stage / (record->stem + ".shp"));
+        validateShapefile(stage / (record->stem + ".shp"), stop, resources);
     };
     if (fs::is_regular_file(fs::symlink_status(package))) {
         try {
             validate(package);
         } catch (const ResourcePressure&) {
+            throw;
+        } catch (const std::system_error&) {
             throw;
         } catch (const std::exception&) {
             checkStop(stop);
@@ -636,7 +714,6 @@ std::pair<SourceRecord, fs::path> downloadSource(const fs::path& root, const Bas
         const auto free = std::min<std::uint64_t>(archiveLimit, fs::space(downloads).available);
         const auto limit = free + (error ? 0 : std::min<std::uint64_t>(archiveLimit - free, partialBytes));
         if (limit == 0) throw ResourcePressure("Insufficient disk space to download a basemap source");
-        const auto downloadMemory = reserve(resources, ResourceKind::download, 1 << 20);
         std::exception_ptr installLater;
         (void)downloadChartPackage(entry.url, package, limit, [&](const fs::path& candidate) {
             try {
@@ -645,8 +722,10 @@ std::pair<SourceRecord, fs::path> downloadSource(const fs::path& root, const Bas
                 // The HTTP transfer completed. Retain its private archive for
                 // a later validation attempt when the local capacity returns.
                 installLater = std::current_exception();
+            } catch (const std::system_error&) {
+                installLater = std::current_exception();
             }
-        }, stop, {}, 3600);
+        }, stop, {}, 3600, resources);
         if (installLater) std::rethrow_exception(installLater);
     }
     publishSource(root, stage, *record, stop);
@@ -655,12 +734,13 @@ std::pair<SourceRecord, fs::path> downloadSource(const fs::path& root, const Bas
 
 std::optional<SourceRecord> copySource(const fs::path& root, const fs::path& shapefile, BasemapResolution resolution,
                                       const SourceRecord* current, std::stop_token stop,
-                                      const ResourceManager* resources) {
+                                      const ResourceManager* resources, bool wrapAntimeridian) {
     const auto stage = root / "sources" / ".staging";
     SourceStage staging(stage);
     const auto memory = reserve(resources, ResourceKind::preparation, 2 * bufferSize);
     SourceRecord record;
     record.source.resolution = resolution;
+    record.source.wrapAntimeridian = wrapAntimeridian;
     record.stem = officialStem(resolution);
     for (const auto extension : components) {
         auto path = shapefile;
@@ -681,7 +761,9 @@ std::optional<SourceRecord> copySource(const fs::path& root, const fs::path& sha
         record.source.sourceBytes += size;
     }
     std::ranges::sort(record.files, {}, &FileInfo::extension);
-    if (current && current->source.fingerprint == fingerprint(record.files)) return {};
+    if (current && current->source.fingerprint == fingerprint(record.files, wrapAntimeridian)) return {};
+    validateComponents(record.files);
+    validateShapefile(stage / (record.stem + ".shp"), stop, resources);
     publishSource(root, stage, record, stop);
     return record;
 }
@@ -711,8 +793,31 @@ std::optional<BasemapResolution> parseBasemapResolution(std::string_view name) {
     return static_cast<BasemapResolution>(found - levelNames.begin());
 }
 
+std::size_t largestBasemapShapefileRecord(const fs::path& shapefile, std::stop_token stop) {
+    auto shx = shapefile;
+    shx.replace_extension(".shx");
+    auto stream = openCacheReadStream(shx);
+    if (std::fseek(stream.get(), 100, SEEK_SET) != 0) throw std::runtime_error("Invalid basemap SHX index");
+    std::size_t largest{};
+    std::array<std::uint8_t, 8> entry;
+    std::size_t entries{};
+    for (std::size_t read; (read = std::fread(entry.data(), 1, entry.size(), stream.get())) != 0;) {
+        if (read != entry.size()) throw std::runtime_error("Truncated basemap SHX index");
+        if (++entries % 4096 == 0) checkStop(stop);
+        std::size_t words{};
+        for (std::size_t i = 4; i < entry.size(); ++i) words = (words << 8) | entry[i];
+        if (words > maximumBasemapShapeRecordBytes / 2) {
+            throw std::runtime_error("Basemap source contains an oversized polygon record");
+        }
+        largest = std::max(largest, words * 2);
+    }
+    if (std::ferror(stream.get()) != 0 || entries == 0) throw std::runtime_error("Cannot read basemap SHX index");
+    return largest;
+}
+
 std::vector<BasemapCatalogueEntry> readBasemapCatalogue(const fs::path& path, std::stop_token stop) {
     std::array<std::optional<BasemapCatalogueEntry>, levelNames.size()> results;
+    std::array<bool, levelNames.size()> conflicting{};
     std::string id, url, timestamp;
     bool inChart = false;
     readCatalogueXml(path, "OSM basemap catalogue", catalogueLimit, 4, stop,
@@ -736,11 +841,11 @@ std::vector<BasemapCatalogueEntry> readBasemapCatalogue(const fs::path& path, st
                     const auto version = releaseVersion(resolution, url);
                     if (!validTimestamp(timestamp)) throw std::runtime_error("Invalid basemap catalogue timestamp");
                     auto& existing = results[index];
-                    if (existing && existing->timestamp == timestamp && existing->url != url) {
-                        throw std::runtime_error("Conflicting entries in OSM basemap catalogue");
-                    }
                     if (!existing || existing->timestamp < timestamp) {
                         existing = BasemapCatalogueEntry{resolution, url, version, timestamp};
+                        conflicting[index] = false;
+                    } else if (existing->timestamp == timestamp && existing->url != url) {
+                        conflicting[index] = true;
                     }
                 }
             }
@@ -750,6 +855,9 @@ std::vector<BasemapCatalogueEntry> readBasemapCatalogue(const fs::path& path, st
                 else if (name == "zipfile_datetime_iso8601") timestamp = readXmlString(reader);
             }
         });
+    if (std::ranges::any_of(conflicting, [](bool value) { return value; })) {
+        throw std::runtime_error("Conflicting latest entries in OSM basemap catalogue");
+    }
     std::vector<BasemapCatalogueEntry> entries;
     for (auto& result : results) if (result) entries.push_back(std::move(*result));
     if (entries.empty()) throw std::runtime_error("OSM basemap catalogue lists no supported resolutions");
@@ -773,6 +881,7 @@ std::vector<BasemapSource> installBasemapSources(const fs::path& cacheDir, Basem
     fs::create_directories(root);
     const CacheLock lock(root / "operation.lock", stop);
     auto records = readManifest(root);
+    for (const auto& record : records) reclaimSupersededSources(cacheDir, record, stop);
     const auto complete = [&] {
         for (std::size_t index = 0; index <= static_cast<std::size_t>(through); ++index) {
             if (findLevel(records, static_cast<BasemapResolution>(index)) == records.end()) return false;
@@ -785,6 +894,7 @@ std::vector<BasemapSource> installBasemapSources(const fs::path& cacheDir, Basem
     const auto catalogue = getCatalogue(root, offline, refresh, stop);
     for (std::size_t index = 0; index <= static_cast<std::size_t>(through); ++index) {
         const auto resolution = static_cast<BasemapResolution>(index);
+        if (!refresh && findLevel(records, resolution) != records.end()) continue;
         const auto entry = std::ranges::find(catalogue, resolution, &BasemapCatalogueEntry::resolution);
         if (entry == catalogue.end()) throw std::runtime_error("Catalogue has no " + std::string(basemapResolutionName(resolution)) + " basemap");
     }
@@ -794,17 +904,19 @@ std::vector<BasemapSource> installBasemapSources(const fs::path& cacheDir, Basem
         const auto entry = std::ranges::find(catalogue, resolution, &BasemapCatalogueEntry::resolution);
         if (current != records.end() && (!refresh || (current->url == entry->url && current->timestamp == entry->timestamp))) continue;
         auto [record, package] = downloadSource(root, *entry, offline, stop, resources);
-        if (current == records.end()) records.push_back(std::move(record));
-        else *current = std::move(record);
+        auto stored = current;
+        if (stored == records.end()) stored = records.insert(records.end(), std::move(record));
+        else *stored = std::move(record);
         checkStop(stop);
         publishManifest(root, records);
         discardChartDownload(package);
+        reclaimSupersededSources(cacheDir, *stored, stop);
     }
     return sourcesFromRecords(std::move(records));
 }
 
 std::vector<BasemapSource> importBasemapSources(const fs::path& cacheDir, const fs::path& directory,
-    std::stop_token stop, const ResourceManager* resources) {
+    std::stop_token stop, const ResourceManager* resources, bool wrapAntimeridian) {
     if (!fs::is_directory(directory)) throw std::runtime_error("Basemap import requires a directory");
     const auto root = cacheDir / "basemap";
     fs::create_directories(root);
@@ -818,7 +930,7 @@ std::vector<BasemapSource> importBasemapSources(const fs::path& cacheDir, const 
         if (!fs::is_regular_file(fs::symlink_status(path))) continue;
         const auto current = findLevel(records, resolution);
         auto record = copySource(root, path, resolution, current == records.end() ? nullptr : &*current,
-                                 stop, resources);
+                                 stop, resources, wrapAntimeridian);
         if (record) {
             if (current == records.end()) records.push_back(std::move(*record));
             else *current = std::move(*record);
@@ -828,6 +940,7 @@ std::vector<BasemapSource> importBasemapSources(const fs::path& cacheDir, const 
     if (!imported) throw std::runtime_error("No recognized OpenCPN basemap shapefiles in " + directory.string());
     checkStop(stop);
     publishManifest(root, records);
+    for (const auto& record : records) reclaimSupersededSources(cacheDir, record, stop);
     return sourcesFromRecords(std::move(records));
 }
 

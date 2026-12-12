@@ -228,6 +228,13 @@ private:
         std::size_t bytes{};
         std::uint64_t used{};
     };
+    struct ResourceBackoff {
+        BasemapResolution level;
+        std::uint64_t releaseSequence{};
+        Clock::time_point retryAt{};
+        unsigned failures{};
+        bool trial{};
+    };
 
     static std::size_t cpuLimit(const ResourceManager* resources) {
         const auto budget = resources ? resources->snapshot().budget : ResourceBudgets{};
@@ -246,7 +253,8 @@ private:
     [[nodiscard]] Priority priorityFor(const PageRequest& request) const;
     bool publish();
     void releaseUnused(std::size_t byteLimit, bool pressure, std::size_t incomingPages = 0);
-    void limitResolution(BasemapResolution failed);
+    void limitResolution(BasemapResolution failed, bool resourceLimited);
+    [[nodiscard]] bool mayRetry() const;
 
     WorkerPool& workers_;
     const std::filesystem::path cachePath_;
@@ -266,7 +274,8 @@ private:
     double metresPerDrawablePixel_{};
     std::optional<BasemapResolution> desiredLevel_;
     std::optional<BasemapResolution> activeLevel_;
-    std::optional<BasemapResolution> blockedLevel_;
+    std::optional<BasemapResolution> unreadableLevel_;
+    std::optional<ResourceBackoff> backoff_;
     std::uint64_t plannedGeneration_{};
     Point blockedCenter_;
     bool planDirty_{};
@@ -302,13 +311,19 @@ bool BasemapRuntime::Impl::discover() {
                 for (const auto level : levels) {
                     if (!store_ || result.store->identity(level) != store_->identity(level)) {
                         ++generations_[resolutionIndex(level)];
+                        changed = true;
                     }
                 }
                 store_ = std::move(result.store);
-                blockedLevel_.reset();
-                changed = true;
+                if (changed) {
+                    unreadableLevel_.reset();
+                    backoff_.reset();
+                }
             }
-            stamp_ = result.stamp;
+            // Partial mounts still serve their coarser readers. Probe the same
+            // files again so memory pressure cannot permanently hide a level.
+            if (store_ && store_->resourceLimited()) stamp_.reset();
+            else stamp_ = result.stamp;
         } catch (const std::exception&) {
             // Keep a previously opened generation available after a failed probe.
         }
@@ -318,10 +333,10 @@ bool BasemapRuntime::Impl::discover() {
     }
     if (!discovery_.future.valid() && Clock::now() >= nextDiscovery_) {
         discovery_ = trySubmit(workers_, inventoryScanned_ ? Priority::nearbyBasemap : Priority::visibleBasemap, wake_,
-            [cache = cachePath_, previous = stamp_, resources = resources_] {
+            [cache = cachePath_, previous = stamp_, resources = resources_, active = store_] {
                 Discovery result{stamp(cache), {}};
                 if (!previous || result.stamp != *previous) {
-                    result.store = std::make_shared<BasemapMeshStore>(cache, resources.get());
+                    result.store = std::make_shared<BasemapMeshStore>(cache, resources.get(), active.get());
                 }
                 return result;
             });
@@ -329,12 +344,25 @@ bool BasemapRuntime::Impl::discover() {
     return changed;
 }
 
-void BasemapRuntime::Impl::limitResolution(BasemapResolution failed) {
-    if (!blockedLevel_ || failed < *blockedLevel_) {
-        blockedLevel_ = failed;
-        blockedCenter_ = view_->center;
-        planDirty_ = true;
+void BasemapRuntime::Impl::limitResolution(BasemapResolution failed, bool resourceLimited) {
+    if (resourceLimited) {
+        if (backoff_ && !backoff_->trial && failed >= backoff_->level) return;
+        const auto failures = backoff_ ? std::min(backoff_->failures + 1, 5U) : 0U;
+        backoff_ = ResourceBackoff{backoff_ ? std::min(backoff_->level, failed) : failed,
+            resources_ ? resources_->snapshot().releaseSequence : 0,
+            Clock::now() + (250ms * (1U << failures)), failures};
+    } else {
+        if (unreadableLevel_ && failed >= *unreadableLevel_) return;
+        unreadableLevel_ = failed;
+        if (backoff_ && failed <= backoff_->level) backoff_.reset();
     }
+    blockedCenter_ = view_->center;
+    planDirty_ = true;
+}
+
+bool BasemapRuntime::Impl::mayRetry() const {
+    return backoff_ && !backoff_->trial && Clock::now() >= backoff_->retryAt && resources_ &&
+        backoff_->releaseSequence != resources_->snapshot().releaseSequence;
 }
 
 void BasemapRuntime::Impl::replan(View view, Point logical, double metresPerDrawablePixel) {
@@ -345,7 +373,8 @@ void BasemapRuntime::Impl::replan(View view, Point logical, double metresPerDraw
     const double move = std::hypot(std::remainder(view.center.x - blockedCenter_.x, worldWidth),
                                    view.center.y - blockedCenter_.y);
     if (desired != desiredLevel_ || move > view.metersPerPixel * 0.35 * std::min(logical.x, logical.y)) {
-        blockedLevel_.reset();
+        unreadableLevel_.reset();
+        backoff_.reset();
     }
     desiredLevel_ = desired;
     const ViewFootprint footprint(view, logical);
@@ -359,7 +388,8 @@ void BasemapRuntime::Impl::replan(View view, Point logical, double metresPerDraw
     std::uint64_t generation{};
     if (store_) {
         for (const auto level : levels | std::views::reverse) {
-            if (level > desired || (blockedLevel_ && level >= *blockedLevel_) || !store_->available(level)) continue;
+            if (level > desired || (unreadableLevel_ && level >= *unreadableLevel_) ||
+                (backoff_ && !backoff_->trial && level >= backoff_->level) || !store_->available(level)) continue;
             const auto visible = store_->pages(level, footprint.bounds(), maxVisiblePages + 1);
             if (visible.size() > maxVisiblePages) continue;
             active = level;
@@ -517,7 +547,7 @@ void BasemapRuntime::Impl::collectPage(const PageRead& read, DecodedPage result)
     if (result.resourceLimited) ++resourceLimited_;
     else ++failures_;
     requested_.erase(read.key);
-    if (request->visible) limitResolution(read.key.resolution);
+    if (request->visible) limitResolution(read.key.resolution, result.resourceLimited);
 }
 
 Priority BasemapRuntime::Impl::priorityFor(const PageRequest& request) const {
@@ -580,7 +610,11 @@ bool BasemapRuntime::Impl::publish() {
             if (!active.contains(page.get())) next.pages.push_back({page, false});
         }
     }
-    next.pages.insert(next.pages.end(), std::make_move_iterator(target.begin()), std::make_move_iterator(target.end()));
+    // Keep a committed fallback during a pressure retry. A partial upgrade
+    // could otherwise alternate with the fallback every time admission fails.
+    if (!backoff_ || !backoff_->trial || next.targetComplete) {
+        next.pages.insert(next.pages.end(), std::make_move_iterator(target.begin()), std::make_move_iterator(target.end()));
+    }
     if (next == renderSet_) return false;
     renderSet_ = std::move(next);
     if (!activeLevel_) retained_.clear();
@@ -592,6 +626,10 @@ bool BasemapRuntime::Impl::update(View view, Point logical, double metresPerDraw
         !std::isfinite(view.metersPerPixel) || !std::isfinite(view.center.x) || !std::isfinite(view.center.y)) return false;
     if (wake_) wake_->consume();
     const bool inventoryChanged = discover();
+    if (mayRetry()) {
+        backoff_->trial = true;
+        planDirty_ = true;
+    }
     const bool cameraChanged = view_ != view || logical_ != logical || metresPerDrawablePixel_ != metresPerDrawablePixel;
     if (cameraChanged && (!view_ || viewportSince_)) viewportSince_ = Clock::now();
     if (inventoryChanged || planDirty_ || cameraChanged) {
@@ -608,6 +646,8 @@ bool BasemapRuntime::Impl::update(View view, Point logical, double metresPerDraw
 }
 
 bool BasemapRuntime::Impl::confirmPresentation(bool complete, std::span<const Chart* const> replaced) {
+    if (complete && renderSet_.targetComplete && backoff_ && backoff_->trial &&
+        activeLevel_ && *activeLevel_ >= backoff_->level) backoff_.reset();
     if (complete && renderSet_.targetComplete && viewportSince_ && !visibleKeys_.empty()) {
         presentTimes_[presentSamples_++ % presentTimes_.size()] =
             std::chrono::duration<double, std::milli>(Clock::now() - *viewportSince_).count();
@@ -642,7 +682,7 @@ bool BasemapRuntime::Impl::degradeForGpu(std::span<const Chart* const> presented
         gpuFallbackPages_->insert(page.geometry.get());
     }
     ++resourceLimited_;
-    limitResolution(*activeLevel_);
+    limitResolution(*activeLevel_, true);
     return true;
 }
 

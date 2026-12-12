@@ -403,6 +403,12 @@ struct BasemapDrawGroup {
     bool target{};
 };
 
+struct BlockedBasemapUpload {
+    std::size_t headroom{};
+    std::uint64_t completed{}, frame{};
+    VkDeviceSize reusableBytes{std::numeric_limits<VkDeviceSize>::max()};
+};
+
 using RasterTextureKey = std::variant<const Chart*, const ChartRasterTile*>;
 using RasterTextureCache = std::unordered_map<RasterTextureKey, std::unique_ptr<Texture>>;
 
@@ -893,6 +899,7 @@ private:
     void uploadOverlayImages(const Frame& frame);
     ResidentTile uploadTile(const Tile& tile, Frame& frame, bool basemap = false);
     Page* recyclePage(VkDeviceSize size, bool atLimit, bool basemap);
+    bool reclaimBasemapGeometry();
     void forgetTile(const Tile& tile);
     void freePage(const Page& page);
     [[nodiscard]] VkDeviceSize basemapBufferLimit() const;
@@ -952,7 +959,7 @@ private:
     std::vector<BasemapDrawGroup> basemapGroups_;
     std::vector<const Chart*> supersededBasemapPages_;
     std::vector<const Chart*> presentedBasemapPages_;
-    std::optional<std::pair<std::size_t, std::uint64_t>> blockedBasemapUpload_;
+    std::optional<BlockedBasemapUpload> blockedBasemapUpload_;
     bool basemapReadyToPresent_{};
     bool basemapViewReady_{};
     VkInstance instance_{};
@@ -1161,7 +1168,9 @@ void Renderer::Impl::setBasemap(const BasemapRenderSet& basemap) {
     }
     basemap_ = basemap;
     basemapSelectedView_.reset();
-    if (!basemap_.pages.empty() && !basemapTexture_) setBasemapPalette(requestedBasemapPalette_);
+    if (!basemap_.pages.empty() && basemapPalette_ != requestedBasemapPalette_) {
+        setBasemapPalette(requestedBasemapPalette_);
+    }
 }
 
 void Renderer::Impl::setBasemapPalette(ChartPalette palette) {
@@ -2260,12 +2269,14 @@ void Renderer::Impl::prepareOverlays(Frame& frame) {
     }
     const auto bytes = static_cast<VkDeviceSize>(overlays_.vertexCapacity()) * sizeof(Vertex);
     const auto allocate = [&](VkDeviceSize capacity, Priority priority = Priority::visibleChart) {
-        try {
-            createBuffer(frame.overlayVertices, capacity, BufferPurpose::overlay, priority);
-            frame.overlayMeshRevisions.clear();
-            return true;
-        } catch (const GpuBudgetExceeded&) {
-            return false;
+        for (;;) {
+            try {
+                createBuffer(frame.overlayVertices, capacity, BufferPurpose::overlay, priority);
+                frame.overlayMeshRevisions.clear();
+                return true;
+            } catch (const GpuBudgetExceeded&) {
+                if (priority != Priority::criticalOverlay || !reclaimBasemapGeometry()) return false;
+            }
         }
     };
     if (frame.overlayVertices.capacity < bytes) {
@@ -2325,7 +2336,7 @@ void Renderer::Impl::prepareOverlays(Frame& frame) {
         }
         if (!draw.image || overlayTextures_.contains(draw.image.get())) continue;
         const auto& image = *draw.image;
-        for (int attempt = 0; attempt < 3; ++attempt) {
+        for (unsigned attempt = 0;; ++attempt) {
             try {
                 const auto priority = draw.safetyCritical ? Priority::criticalOverlay : Priority::visibleChart;
                 auto texture = createTexture({image.width, image.height}, image.rgba, &unusedPalette, priority);
@@ -2342,6 +2353,7 @@ void Renderer::Impl::prepareOverlays(Frame& frame) {
                     continue;
                 }
                 if (attempt == 1 && waitForRetiredTextures()) continue;
+                if (draw.safetyCritical && reclaimBasemapGeometry()) continue;
                 limitedOverlays_.push_back(draw.id);
                 break;
             }
@@ -2856,6 +2868,7 @@ void Renderer::Impl::prepareGeometry(Frame& frame, std::vector<RasterTextureKey>
                 presentedGeometryDirty_ = true;
             } catch (const GpuBudgetExceeded&) {
                 if (reclaimRasterTextureBudget(inactiveRasters)) continue;
+                if (draw.chartIndex && reclaimBasemapGeometry()) continue;
                 ++visibilityReport_.resourceLimitedTiles;
                 break;
             }
@@ -2896,15 +2909,17 @@ void Renderer::Impl::prepareBasemap(Frame& frame, View view, int width, int heig
     visibilityReport_.resourceLimitedBasemapPages = 0;
     visibilityReport_.visibleBasemapPages = 0;
     blockedBasemapUpload_.reset();
-    if (!basemapVisible_.empty() && !basemapTexture_) {
+    if (!basemapVisible_.empty() && basemapPalette_ != requestedBasemapPalette_) {
         setBasemapPalette(requestedBasemapPalette_);
         if (!basemapTexture_) {
             basemapReadyToPresent_ = false;
+            visibilityReport_.basemapGpuBytes = cachedBasemapBytes_;
             visibilityReport_.resourceLimitedBasemapPages = basemapGroups_.size();
-            if (options_.resources) blockedBasemapUpload_ = {chartRasterUploadHeadroom(), completedSerial_};
+            if (options_.resources) blockedBasemapUpload_ = {chartRasterUploadHeadroom(), completedSerial_, serial_};
             return;
         }
     }
+    VkDeviceSize reusableBytes = std::numeric_limits<VkDeviceSize>::max();
     // Pin already resident pages before attempting any missing buffers.
     for (auto& draw : basemapVisible_) {
         draw.geometry = {};
@@ -2927,6 +2942,7 @@ void Renderer::Impl::prepareBasemap(Frame& frame, View view, int width, int heig
                 const auto existing = resident_.find(draw.tile);
                 draw.geometry = existing == resident_.end() ? uploadTile(*draw.tile, frame, true) : existing->second;
             } catch (const GpuBudgetExceeded&) {
+                reusableBytes = std::min<VkDeviceSize>(reusableBytes, draw.tile->vertices.size() * sizeof(Vertex));
                 complete = false;
                 break;
             }
@@ -2974,8 +2990,10 @@ void Renderer::Impl::prepareBasemap(Frame& frame, View view, int width, int heig
         }
     }
     visibilityReport_.basemapGpuBytes = cachedBasemapBytes_;
-    if (visibilityReport_.resourceLimitedBasemapPages && options_.resources) {
-        blockedBasemapUpload_ = {chartRasterUploadHeadroom(), completedSerial_};
+    const bool palettePending = !basemapVisible_.empty() && basemapPalette_ != requestedBasemapPalette_;
+    if (palettePending) basemapReadyToPresent_ = false;
+    if (options_.resources && (visibilityReport_.resourceLimitedBasemapPages || palettePending)) {
+        blockedBasemapUpload_ = {chartRasterUploadHeadroom(), completedSerial_, serial_, reusableBytes};
     }
 }
 
@@ -3207,6 +3225,26 @@ Page* Renderer::Impl::recyclePage(VkDeviceSize size, bool atLimit, bool basemap)
     // New tiles append to the last page.
     std::rotate(oldest, std::next(oldest), pages_.end());
     return pages_.back().get();
+}
+
+bool Renderer::Impl::reclaimBasemapGeometry() {
+    const auto oldest = std::ranges::min_element(pages_, {}, [this](const auto& page) {
+        return page->basemap && page->lastUse < serial_ ? page->lastUse : std::numeric_limits<std::uint64_t>::max();
+    });
+    if (oldest == pages_.end() || !(*oldest)->basemap || (*oldest)->lastUse >= serial_) return false;
+    const auto* page = oldest->get();
+    if (page->lastUse > completedSerial_ && !waitForSubmittedFrame(page->lastUse)) return false;
+
+    // Chart and overlay admission comes before prepareBasemap. Any page with
+    // work already recorded for the new submission is excluded above.
+    for (const Tile* tile : page->tiles) resident_.erase(tile);
+    for (auto& draw : basemapVisible_) {
+        if (draw.geometry.page == page) draw.geometry = {};
+    }
+    std::erase_if(basemapDraws_, [page](const auto& draw) { return draw.geometry.page == page; });
+    freePage(*page);
+    pages_.erase(oldest);
+    return true;
 }
 
 void Renderer::Impl::freePage(const Page& page) {
@@ -3505,6 +3543,7 @@ void Renderer::Impl::prepareChartRasters(ChartRasterSelection& selection) {
                 return chartRasterTextures_.emplace(key, std::move(texture)).first->second.get();
             } catch (const GpuBudgetExceeded&) {
                 if (reclaimRasterTextureBudget(selection.inactive)) continue;
+                if (reclaimBasemapGeometry()) continue;
                 ++visibilityReport_.resourceLimitedRasterPages;
                 return nullptr;
             }
@@ -3570,11 +3609,11 @@ bool Renderer::Impl::basemapUploadMayRetry() {
         releaseCompletedTextures();
         releaseEmptyPages();
     }
-    const auto [headroom, serial] = *blockedBasemapUpload_;
+    const auto [headroom, completed, frame, reusableBytes] = *blockedBasemapUpload_;
     return chartRasterUploadHeadroom() > headroom ||
         std::ranges::any_of(pages_, [&](const auto& page) {
-            return page->basemap && page->lastUse > serial && page->lastUse <= completedSerial_ &&
-                page->lastUse + framesInFlight < serial_;
+            return page->basemap && page->geometry.capacity >= reusableBytes && page->lastUse > completed &&
+                page->lastUse <= completedSerial_ && page->lastUse < frame;
         });
 }
 

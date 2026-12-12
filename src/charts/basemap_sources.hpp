@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -35,6 +36,7 @@ struct BasemapSource {
     std::filesystem::path shapefile;
     std::string version, fingerprint, attribution, license;
     std::uint64_t archiveBytes{}, sourceBytes{};
+    bool wrapAntimeridian{};
 };
 
 struct BasemapSourceStorage {
@@ -45,12 +47,15 @@ struct BasemapSourceStorage {
 std::vector<BasemapSource> installedBasemapSources(const std::filesystem::path& cacheDir);
 BasemapSourceStorage basemapSourceStorage(const std::filesystem::path& cacheDir);
 
+inline constexpr std::size_t maximumBasemapShapeRecordBytes = 8U << 20;
+std::size_t largestBasemapShapefileRecord(const std::filesystem::path& shapefile, std::stop_token stop);
+
 std::vector<BasemapSource> installBasemapSources(
     const std::filesystem::path& cacheDir, BasemapResolution through, bool offline, bool refresh,
     std::stop_token stop = {}, const ResourceManager* resources = nullptr);
 
 std::vector<BasemapSource> importBasemapSources(
     const std::filesystem::path& cacheDir, const std::filesystem::path& directory,
-    std::stop_token stop = {}, const ResourceManager* resources = nullptr);
+    std::stop_token stop = {}, const ResourceManager* resources = nullptr, bool wrapAntimeridian = false);
 
 } // namespace chart

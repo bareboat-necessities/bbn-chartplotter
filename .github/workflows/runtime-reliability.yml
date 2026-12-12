@@ -120,7 +120,7 @@ jobs:
           timeout 90s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' \
             bash tests/basemap_cli.sh build/chartplotter build/basemap-mesh-tests visual 2>&1 | tee -a "$work_dir/vulkan.log"
           test -s "$work_dir/overlays.png"
-          if grep -Eq 'Validation Error|VUID-[^ ]+|SYNC-HAZARD' "$work_dir/vulkan.log"; then
+          if grep -Eq 'Validation Error|VUID-[^ ]+|SYNC-HAZARD|ERROR: (AddressSanitizer|LeakSanitizer)|runtime error:' "$work_dir/vulkan.log"; then
             exit 1
           fi
 

@@ -3,6 +3,9 @@
 */
 
 #include "charts/basemap_sources.hpp"
+#include "charts/basemap_mesh.hpp"
+#include "scheduler/resource_manager.hpp"
+#include "util/cache_lock.hpp"
 
 #include <archive.h>
 #include <archive_entry.h>
@@ -97,6 +100,13 @@ void parseCatalogue(const Scratch& scratch) {
     };
     require(badCatalogue(catalogue(crude + catalogueEntry("basemap_c", packageUrl("different", "crude"), timestamp))),
         "Reject conflicting releases for the same timestamp");
+    const auto alternateOlder = catalogueEntry("basemap_c", packageUrl("older", "crude"), "2024-01-01T00:00:00Z");
+    for (const auto& charts : {older + alternateOlder + crude, crude + alternateOlder + older}) {
+        write(input, catalogue(charts));
+        const auto selected = chart::readBasemapCatalogue(input);
+        require(selected.size() == 1 && selected[0].version == version,
+            "Ignore superseded release conflicts consistently in either catalogue order");
+    }
     require(badCatalogue(catalogue(catalogueEntry("basemap_c", packageUrl("../old", "crude"), timestamp))),
         "Reject release paths with unchecked components");
     require(badCatalogue(catalogue(catalogueEntry("basemap_c", packageUrl(version, "crude"), "2024-02-30T00:00:00Z"))),
@@ -106,7 +116,10 @@ void parseCatalogue(const Scratch& scratch) {
         "Reject catalogue entities");
 }
 
-fs::path shapefile(const fs::path& directory, std::string_view stem, double offset = 0.0) {
+enum class ShapeRecords { polygons, nullOnly, nullThenPolygon };
+
+fs::path shapefile(const fs::path& directory, std::string_view stem, double offset = 0.0,
+                   ShapeRecords records = ShapeRecords::polygons) {
     fs::create_directories(directory);
     const auto path = directory / (std::string(stem) + ".shp");
     auto* driver = GetGDALDriverManager()->GetDriverByName("ESRI Shapefile");
@@ -118,6 +131,12 @@ fs::path shapefile(const fs::path& directory, std::string_view stem, double offs
     require(reference.SetWellKnownGeogCS("WGS84") == OGRERR_NONE, "Cannot create fixture CRS");
     auto* layer = dataset->CreateLayer(std::string(stem).c_str(), &reference, wkbPolygon, nullptr);
     require(layer != nullptr, "Cannot create fixture polygon layer");
+    if (records != ShapeRecords::polygons) {
+        const std::unique_ptr<OGRFeature, decltype(&OGRFeature::DestroyFeature)> empty(
+            OGRFeature::CreateFeature(layer->GetLayerDefn()), OGRFeature::DestroyFeature);
+        require(layer->CreateFeature(empty.get()) == OGRERR_NONE, "Cannot write fixture null shape record");
+        if (records == ShapeRecords::nullOnly) return path;
+    }
     auto ring = std::make_unique<OGRLinearRing>();
     ring->addPoint(offset, 0);
     ring->addPoint(offset, 1);
@@ -206,6 +225,31 @@ void localImport(const Scratch& scratch) {
     const auto repaired = chart::importBasemapSources(cache, input);
     require(repaired.size() == 1 && repaired[0].fingerprint == installed[0].fingerprint &&
         fs::file_size(repaired[0].shapefile) > 16, "Reimporting original geometry must repair damaged source files");
+
+    const auto replacement = scratch.directory / "null-replacement";
+    const auto replacementFile = shapefile(replacement, crudeStem, 45.0, ShapeRecords::nullOnly);
+    require(rejects([&] { (void)chart::importBasemapSources(cache, replacement); }),
+        "Reject polygon shapefiles that contain only null geometry");
+    require(chart::installedBasemapSources(cache)[0].fingerprint == repaired[0].fingerprint,
+        "Rejecting a null shapefile must preserve the active import");
+    for (const auto& part : fs::directory_iterator(replacementFile.parent_path())) fs::remove(part.path());
+    (void)shapefile(replacement, crudeStem, 45.0, ShapeRecords::nullThenPolygon);
+    std::string replacementFingerprint;
+    {
+        const chart::CacheLock reader(chart::basemapPreparationLockPath(cache, BasemapResolution::crude), {});
+        const auto replaced = chart::importBasemapSources(cache, replacement);
+        require(replaced.size() == 1 && replaced[0].fingerprint != repaired[0].fingerprint,
+            "An initial null record must not prevent importing real polygons");
+        replacementFingerprint = replaced[0].fingerprint;
+        require(fs::exists(repaired[0].shapefile), "Retain raw source geometry while preparation holds its level lock");
+    }
+    const auto wrapped = chart::importBasemapSources(cache, replacement, {}, nullptr, true);
+    require(wrapped.size() == 1 && wrapped[0].wrapAntimeridian && wrapped[0].fingerprint != replacementFingerprint &&
+        chart::installedBasemapSources(cache)[0].wrapAntimeridian,
+        "Antimeridian interpretation must persist and distinguish otherwise identical local editions");
+    require(!fs::exists(repaired[0].shapefile) &&
+        chart::basemapSourceStorage(cache).sourceBytes == wrapped[0].sourceBytes,
+        "Explicit maintenance reclaims superseded raw source geometry after the lease ends");
 }
 
 void recoverDownload(const Scratch& scratch) {
@@ -217,7 +261,8 @@ void recoverDownload(const Scratch& scratch) {
     const auto crude = catalogueEntry("basemap_c", packageUrl(version, "crude"), timestamp);
     const auto lowEntry = catalogueEntry("basemap_l", packageUrl(version, "low"), timestamp);
     write(cache / "basemap" / "catalogue.xml", catalogue(crude + lowEntry));
-    write(cache / "basemap" / "sources" / ".staging" / "interrupted.txt", "unpublished");
+    const auto interrupted = cache / "basemap" / "sources" / ".staging" / "interrupted.txt";
+    write(interrupted, "unpublished");
     const auto package = packagePath(cache, "crude");
     createArchive(package, source);
     const auto archiveBytes = fs::file_size(package);
@@ -225,7 +270,7 @@ void recoverDownload(const Scratch& scratch) {
     createArchive(incomplete, low, true);
     require(rejects([&] { (void)chart::installBasemapSources(cache, BasemapResolution::low, true, false); }),
         "Reject a cached TAR with a traversal path while offline");
-    require(!fs::exists(cache / "basemap" / "sources" / "interrupted.txt") && !fs::exists(incomplete),
+    require(!fs::exists(interrupted) && !fs::exists(incomplete),
         "Discard interrupted extraction and a defective completed archive");
     const auto installed = chart::installedBasemapSources(cache);
     require(installed.size() == 1 && installed[0].version == version &&
@@ -238,9 +283,17 @@ void recoverDownload(const Scratch& scratch) {
     require(chart::installedBasemapSources(cache).size() == 1,
         "Discarding a corrupt generation must preserve existing resolutions");
     createArchive(incomplete, low);
-    const auto completed = chart::installBasemapSources(cache, BasemapResolution::low, true, false);
+    write(cache / "basemap" / "catalogue.xml", catalogue(lowEntry));
+    auto budgets = chart::ResourceBudgets{};
+    budgets.temporaryBytes = 70U << 20;
+    const chart::ResourceManager limited(budgets);
+    require(rejects([&] { (void)chart::installBasemapSources(cache, BasemapResolution::low, true, false, {}, &limited); }) &&
+        fs::is_regular_file(incomplete), "Keep a completed archive when local extraction cannot reserve its memory");
+    budgets.temporaryBytes = 71U << 20;
+    const chart::ResourceManager adequate(budgets);
+    const auto completed = chart::installBasemapSources(cache, BasemapResolution::low, true, false, {}, &adequate);
     require(completed.size() == 2 && completed[1].resolution == BasemapResolution::low && !fs::exists(incomplete),
-        "A corrected archive must successfully finish the interrupted multi-level installation");
+        "Complete the recovery when the catalogue only lists the level still missing");
     require(chart::basemapSourceStorage(cache).temporaryBytes == 0, "Completed installation must release staging space");
 }
 

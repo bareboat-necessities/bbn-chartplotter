@@ -16,8 +16,12 @@ fi
 
 "$plotter" --basemap-status --cache-dir "$cache" | grep -F 'crude | source missing | prepared missing'
 "$plotter" --offline --prepare-basemap --cache-dir "$cache" | grep -F 'No basemap sources installed'
-if "$plotter" --install-basemap all --offline --cache-dir "$cache"; then
-    echo "Installing missing offline basemaps unexpectedly succeeded" >&2
+install_result=0
+"$plotter" --install-basemap all --offline --cache-dir "$cache" >"$work/missing.log" 2>&1 || install_result=$?
+missing_message='chartplotter: No cached OSM basemap catalogue is available offline'
+if ((install_result != 1)) || [[ $(<"$work/missing.log") != "$missing_message" ]]; then
+    cat "$work/missing.log" >&2
+    echo "Installing missing offline basemaps returned unexpected status $install_result" >&2
     exit 1
 fi
 
@@ -38,8 +42,13 @@ if [[ "$mode" == visual ]]; then
     test -s "$work/natural-earth.png"
     grep -E 'Basemap runtime \| resolution crude .*compressed frames read [1-9]' "$work/osm.log"
     grep -F 'Basemap runtime | resolution natural-earth' "$work/natural-earth.log"
-    if cmp -s "$work/osm.png" "$work/natural-earth.png"; then
+    comparison=0
+    cmp -s "$work/osm.png" "$work/natural-earth.png" || comparison=$?
+    if ((comparison == 0)); then
         echo "The synthetic OSM basemap was invisible" >&2
+        exit 1
+    elif ((comparison != 1)); then
+        echo "Could not compare the Vulkan snapshots (cmp status $comparison)" >&2
         exit 1
     fi
 fi
