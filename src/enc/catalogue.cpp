@@ -4,7 +4,6 @@
 
 #include "enc/catalogue.hpp"
 #include "enc/feature_model.hpp"
-#include "downloader/downloads.hpp"
 #include "enc/catalogue_mark_spool.hpp"
 #include "enc/coverage_spool.hpp"
 #include "enc/enc_signals.hpp"
@@ -59,7 +58,7 @@ PortrayalAtlas openAtlas(const std::filesystem::path& directory, const std::file
     };
     const std::unique_ptr<const std::string, decltype(cleanup)> staging(&temporary, cleanup);
     const auto candidate = std::filesystem::path(*staging) / "bundle.zip";
-    downloadPortrayalBundle(portrayal_catalogue_url, candidate, stop);
+    download_official_portrayal_bundle(candidate, stop);
     checkStop(stop);
     auto atlas = load_portrayal_atlas(directory, candidate, true, palette);
     const auto destination = directory / "Signed101_PC_2.1.0.zip";
