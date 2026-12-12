@@ -41,6 +41,7 @@ namespace fs = std::filesystem;
 
 constexpr std::string_view manifestVersion = "BBN-RASTER-1";
 constexpr std::string_view manifestName = "raster.manifest";
+constexpr std::string_view samplingFloorName = "raster-sampling-floor.v1";
 constexpr std::string_view importedVersionPrefix = "local-raster:";
 constexpr std::size_t maxManifestBytes = 512 * 1024;
 constexpr std::size_t maxPanels = 64;
@@ -62,6 +63,7 @@ struct Panel {
 struct Sheet {
     std::string title;
     std::vector<Panel> panels;
+    std::optional<double> samplingFloor{};
 };
 
 void checkStop(std::stop_token stop) {
@@ -169,6 +171,29 @@ bool validPanelBounds(Bounds bounds) {
         std::abs(bounds.south) <= worldWidth / 2 + 1 && std::abs(bounds.north) <= worldWidth / 2 + 1;
 }
 
+std::optional<double> readSamplingFloor(const DatasetGeneration& generation) {
+    const auto path = generation.bundle() / samplingFloorName;
+    std::error_code error;
+    if (fs::file_size(path, error) > 64 || error) return {};
+    std::ifstream input(path);
+    input.imbue(std::locale::classic());
+    double floor{};
+    if (!(input >> floor) || !std::isfinite(floor) || floor < 0 || floor > worldWidth) return {};
+    return floor;
+}
+
+void writeSamplingFloor(const DatasetGeneration& generation, double floor) {
+    try {
+        std::ostringstream output;
+        output.imbue(std::locale::classic());
+        output << std::setprecision(std::numeric_limits<double>::max_digits10) << floor << '\n';
+        const auto content = std::move(output).str();
+        publishFile(generation.bundle() / samplingFloorName, {bytes(std::span<const char>{content})});
+    } catch (const std::system_error&) {
+        // This derived value can be recovered from the installed KAP panel.
+    }
+}
+
 Sheet readManifest(const DatasetGeneration& generation, const ResourceManager* resources, std::stop_token stop) {
     checkStop(stop);
     const auto memory = reserve(resources, ResourceKind::preparation, 4 * maxManifestBytes);
@@ -206,6 +231,7 @@ Sheet readManifest(const DatasetGeneration& generation, const ResourceManager* r
     }
     input >> std::ws;
     if (!input.eof()) throw std::runtime_error("Unexpected data in raster generation manifest");
+    sheet.samplingFloor = readSamplingFloor(generation);
     return sheet;
 }
 
@@ -227,6 +253,7 @@ void writeManifest(const DatasetGeneration& generation, const Sheet& sheet, cons
     const auto path = generation.bundle() / manifestName;
     publishFile(path, {bytes(std::span<const char>{content})}, true);
     syncGenerationArtifact(path, cache);
+    if (sheet.samplingFloor) writeSamplingFloor(generation, *sheet.samplingFloor);
 }
 
 std::vector<fs::path> packageMembers(const ChartArchiveManifest& manifest, std::stop_token stop) {
@@ -271,6 +298,8 @@ Sheet inspectSheet(const ProviderCell& advertised, const fs::path& source, std::
         checkStop(stop);
         if (!panel) throw std::runtime_error("Cannot open KAP panel " + member.string());
         const auto& metadata = panel->metadata();
+        const auto resolution = metadata.minimumProjectedMetresPerPixel;
+        sheet.samplingFloor = std::min(sheet.samplingFloor.value_or(resolution), resolution);
         const auto bounds = projected(metadata.coverage.envelope);
         if (!validPanelBounds(bounds)) throw std::runtime_error("Invalid KAP panel bounds");
         auto sample = panel->readWindow(bounds, 24, 24, stop);
@@ -624,10 +653,27 @@ std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generat
 
     const auto overhead = residentBytes(chart);
     const auto pageBudget = request.residentLimit - std::min(request.residentLimit, overhead);
-    const auto layout = chooseLayout(visible, chart.bounds, request.viewport ? std::optional{required} : std::nullopt,
-                                     pageBudget, page->requestedMetresPerPixel);
     std::optional<RasterTileCache> localCache;
     if (!tileCache) tileCache = &localCache.emplace(fs::path{}, resources);
+    if (sheet.samplingFloor) {
+        page->minimumProjectedMetresPerPixel = *sheet.samplingFloor;
+    } else if (sheet.panels.size() == 1) {
+        // Older installations do not have this value. Borrow the reader so
+        // the first tile can reuse its open KAP and scanline index.
+        try {
+            page->minimumProjectedMetresPerPixel = tileCache->minimumProjectedMetresPerPixel(
+                generation->bundle() / "source" / sheet.panels.front().member, stop);
+            checkStop(stop);
+            writeSamplingFloor(*generation, page->minimumProjectedMetresPerPixel);
+        } catch (const std::exception&) {
+            checkStop(stop);
+        }
+    }
+    // On overzoom, keep at least two prepared samples per source pixel and
+    // let the GPU enlarge those stable tiles for successive zoom levels.
+    const auto target = std::max(page->requestedMetresPerPixel, page->minimumProjectedMetresPerPixel);
+    const auto layout = chooseLayout(visible, chart.bounds, request.viewport ? std::optional{required} : std::nullopt,
+                                     pageBudget, target);
     if (layout) {
         const auto& grid = layout->grid;
         page->metresPerPixel = grid.metresPerPixel();
@@ -651,8 +697,7 @@ std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generat
         bounds = aligned(sheetWindow, required.center().x);
     }
     chart.meshPage = ChartMeshPage{bounds, true};
-    if (auto image = prepareSmallPage(*tileCache, generation->bundle() / "source", bounds, pageBudget,
-                                      page->requestedMetresPerPixel, panels, stop)) {
+    if (auto image = prepareSmallPage(*tileCache, generation->bundle() / "source", bounds, pageBudget, target, panels, stop)) {
         page->raster = std::move(image->raster);
         page->metresPerPixel = std::max((bounds.east - bounds.west) / page->raster.width,
                                         (bounds.north - bounds.south) / page->raster.height);
@@ -936,7 +981,7 @@ BrazilRasterImportSummary importBrazilRasterSnapshot(const fs::path& cache, std:
     }
     const StagingDirectory temporary(directory, stagingPrefix);
     const auto charts = temporary.path / "charts";
-    extractBrazilRasterSnapshot(archive, charts, stop);
+    extractBrazilRasterSnapshot(archive, charts, stop, resources);
     return importBrazilRasterSheets(discoverBrazilRasterSheets(charts, stop), cache, report, resources, stop, true);
 }
 

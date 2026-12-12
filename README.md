@@ -62,6 +62,8 @@ snapshot and install the needed sheet. It reuses the downloaded snapshot for
 subsequent sheets. Overview zooms leave regional packages unrequested.
 `--offline` opens installed charts and can use cached packages or the cached
 Brazil snapshot. `--chart-cell` requests a chart by its publisher number.
+Peru's free BSB catalog covers parts of the northern coast and the Lima area.
+Cached Peru packages and installed sheets remain available without the publisher's catalog.
 
 At either end of the zoom range, faint outlines show the coverage of cached
 NOAA ENC, USACE Inland ENC, ELWIS Inland ENC, Brazil and Peru charts.

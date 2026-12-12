@@ -331,6 +331,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         std::string packageVersion;
         bool raster{};
         double rasterRequestScale{};
+        double rasterSamplingFloor{};
     };
     std::unordered_map<std::string, ResidentChart> residentCharts;
     if (followViewport_) sources.meshRequest.residentLimit = cacheBytes_;
@@ -339,7 +340,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         const auto& request = *view.meshViewport;
         const auto required = chart.raster ? request.rasterRequired.value_or(request.required) : request.required;
         return chartMeshCovers(chart.bounds, chart.page, required) &&
-            (!chart.raster || sameRasterScale(chart.rasterRequestScale, request.metresPerPixel));
+            (!chart.raster || sameRasterScale(chart.rasterRequestScale, request.metresPerPixel, chart.rasterSamplingFloor));
     };
     const auto current = [&](const std::string& cell, const NoaaViewport& view) {
         const auto found = residentCharts.find(cell);
@@ -431,13 +432,15 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             const auto& request = *viewport_->viewport.meshViewport;
             const auto required = chart.rasterPage ? request.rasterRequired.value_or(request.required) : request.required;
             if (!chartMeshCovers(chart.bounds, chart.meshPage, required) ||
-                (chart.rasterPage && !sameRasterScale(chart.rasterPage->requestedMetresPerPixel, request.metresPerPixel))) {
+                (chart.rasterPage && !sameRasterScale(chart.rasterPage->requestedMetresPerPixel, request.metresPerPixel,
+                                                      chart.rasterPage->minimumProjectedMetresPerPixel))) {
                 // A newer view needs a different page extent or raster level.
                 supersededPages.insert(id);
                 return;
             }
         }
         const auto rasterScale = chart.rasterPage ? chart.rasterPage->requestedMetresPerPixel : 0.0;
+        const auto samplingFloor = chart.rasterPage ? chart.rasterPage->minimumProjectedMetresPerPixel : 0.0;
         const auto& fingerprint = chart.generation ? chart.generation->version().fingerprint : chart.encSource.fingerprint;
         const auto prior = residentCharts.find(id);
         if (followViewport_ && prior != residentCharts.end() && prior->second.fingerprint == fingerprint &&
@@ -466,7 +469,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
                     update.retiredCells.push_back(id);
                 }
                 residentCharts[id] = {fingerprint, chart.bounds, chart.meshPage, chart.portrayalRevision,
-                                      chart.sourcePackageVersion, bool(chart.rasterPage), rasterScale};
+                                      chart.sourcePackageVersion, bool(chart.rasterPage), rasterScale, samplingFloor};
                 resourceLimited.erase(id);
                 update.resourceLimits.erase(id);
                 std::erase_if(update.resourceLimitedCells, [&](const auto& entry) { return entry.first == id; });

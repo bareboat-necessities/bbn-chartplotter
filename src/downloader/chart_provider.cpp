@@ -275,18 +275,25 @@ std::shared_ptr<const ProviderCatalogue> openProviderDownloadCatalogue(ChartProv
 std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(ChartProvider provider, const fs::path& cache,
         RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources) {
     const bool brazil = provider == ChartProvider::brasil;
+    const bool peru = provider == ChartProvider::peru;
     const bool inland = chartProvider(provider).profile == ProductProfile::inlandEnc24;
     const bool includeSnapshot = brazil && (!offline || hasCachedBrazilRasterSnapshot(cache));
-    if (!brazil && !inland) {
+    if (!brazil && !inland && !peru) {
         return openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources, true);
     }
-    auto installed = brazil || offline ? openInstalledProviderCatalogue(provider, cache, stop) : nullptr;
+    auto installed = brazil || peru || offline ? openInstalledProviderCatalogue(provider, cache, stop) : nullptr;
+    if (peru) {
+        for (auto& cell : cachedPeruRasterPackages(cache, stop)) {
+            auto id = cell.id();
+            installed->try_emplace(std::move(id), std::move(cell));
+        }
+    }
     try {
         const auto remote = openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources, true);
         if ((!installed || installed->empty()) && !includeSnapshot) return remote;
-        if (inland || (!offline && policy.manualSince != RefreshTime{})) {
-            // Publisher metadata takes precedence over an inland fallback. A
-            // manual refresh can also replace an imported sheet from CHM.
+        if (!brazil || (!offline && policy.manualSince != RefreshTime{})) {
+            // Prefer publisher metadata over the installed fallback. Imported
+            // Brazil sheets keep priority unless there is a manual refresh.
             for (const auto& [id, cell] : *remote) installed->insert_or_assign(id, cell);
         } else {
             installed->insert(remote->begin(), remote->end());

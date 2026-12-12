@@ -233,6 +233,18 @@ void testPeru(const fs::path& path) {
             "Reject duplicate DIHIDRONAV identifiers", readPeruRasterCatalogue);
     rejects(path, std::string(start) + row("2231", "https://www.dhn.mil.pe.example") + std::string(finish),
             "Peru packages must stay on the official DIHIDRONAV origin", readPeruRasterCatalogue);
+
+    const auto cache = path.parent_path() / "peru-packages";
+    const auto package = providerPackagePath(cache, chart);
+    fs::create_directories(package.parent_path() / "1124.rar");
+    write(package, "cached package");
+    write(providerPackagePath(cache, charts.back()), "cached package with multiple panels");
+    write(package.parent_path() / "5371.rar", "package without verified coverage");
+    const auto cached = cachedPeruRasterPackages(cache);
+    expect(cached.size() == 2 && cached[0].id() == chart.id() && cached[0].packageUrl == chart.packageUrl &&
+               cached[0].coverage == chart.coverage && cached[1].id() == charts.back().id() &&
+               cached[1].coverage == charts.back().coverage,
+           "Discover only known, regular Peru packages and keep their panel footprints without a catalogue");
 }
 
 void testRegionalDiscovery() {

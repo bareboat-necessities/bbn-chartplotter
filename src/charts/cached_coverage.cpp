@@ -228,7 +228,9 @@ CoveragePaths cachedChartCoverage(const fs::path& cache, std::optional<Bounds> f
         std::error_code error;
         if (fs::is_empty(packages, error) || error) continue;
         read(descriptor.id, [&] {
-            const auto catalogue = openProviderDownloadCatalogue(provider, cache, {}, /*offline=*/true, stop, resources);
+            const auto catalogue = provider == ChartProvider::peru
+                ? openProviderCatalogue(provider, cache, {}, /*offline=*/true, stop, resources)
+                : openProviderDownloadCatalogue(provider, cache, {}, /*offline=*/true, stop, resources);
             for (const auto& [id, cell] : *catalogue) {
                 checkStop(stop);
                 if (described.contains(id) || !regularFile(providerPackagePath(cache, cell))) continue;

@@ -39,7 +39,7 @@ struct BrazilRasterSheetInputs {
 
 // Extract only original BSB and KAP files to a new, caller-owned staging directory.
 void extractBrazilRasterSnapshot(const std::filesystem::path& archive, const std::filesystem::path& staging,
-                                std::stop_token stop = {});
+                                 std::stop_token stop = {}, const ResourceManager* resources = nullptr);
 
 // Keep separate directory copies of a chart distinct so imports can compare their editions.
 [[nodiscard]] std::vector<BrazilRasterSheetInputs> discoverBrazilRasterSheets(const std::filesystem::path& folder,

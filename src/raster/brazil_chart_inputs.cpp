@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstdint>
 #include <fstream>
 #include <map>
@@ -27,7 +28,9 @@
 #include <optional>
 #include <ranges>
 #include <set>
+#include <span>
 #include <stdexcept>
+#include <thread>
 
 namespace chart {
 namespace {
@@ -43,6 +46,7 @@ constexpr std::string_view snapshotDigest = "ca6b4a3dd49e8885cf8b600fdadd95127df
 struct SnapshotMember {
     std::string_view sheet, path;
     std::uint64_t offset, size;
+    std::string_view digest;
 };
 
 constexpr SnapshotMember snapshotMembers[]{
@@ -58,6 +62,25 @@ constexpr SnapshotBlock snapshotBlocks[]{
 };
 
 using ArchiveReader = std::unique_ptr<archive, decltype(&archive_read_free)>;
+using Digest = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>;
+
+class SnapshotDataError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+bool digestMatches(EVP_MD_CTX* digest, std::string_view expected) {
+    std::array<unsigned char, EVP_MAX_MD_SIZE> bytes{};
+    unsigned length{};
+    if (EVP_DigestFinal_ex(digest, bytes.data(), &length) != 1 || length * 2 != expected.size()) {
+        throw std::runtime_error("Cannot finish Brazil raster snapshot digest");
+    }
+    constexpr std::string_view hex = "0123456789abcdef";
+    for (unsigned i = 0; i < length; ++i) {
+        if (hex[bytes[i] >> 4] != expected[2 * i] || hex[bytes[i] & 15] != expected[2 * i + 1]) return false;
+    }
+    return true;
+}
 
 void checkStop(std::stop_token stop) {
     if (stop.stop_requested()) throw std::runtime_error("Brazil raster chart import canceled");
@@ -107,7 +130,6 @@ bool matchesSnapshot(const fs::path& path, std::stop_token stop) {
         const std::lock_guard lock(verifiedSnapshotMutex);
         if (verifiedSnapshot == identity) return true;
     }
-    using Digest = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>;
     const Digest digest(EVP_MD_CTX_new(), EVP_MD_CTX_free);
     if (!digest || EVP_DigestInit_ex(digest.get(), EVP_sha256(), nullptr) != 1) {
         throw std::runtime_error("Cannot initialize the Brazil raster archive digest");
@@ -121,18 +143,7 @@ bool matchesSnapshot(const fs::path& path, std::stop_token stop) {
         }
     }
     if (!input.eof() || input.bad()) throw std::runtime_error("Cannot read the Brazil raster archive: " + path.string());
-    std::array<unsigned char, EVP_MAX_MD_SIZE> bytes{};
-    unsigned length{};
-    if (EVP_DigestFinal_ex(digest.get(), bytes.data(), &length) != 1 || length * 2 != snapshotDigest.size()) {
-        throw std::runtime_error("Cannot finish the Brazil raster archive digest");
-    }
-    constexpr std::string_view hex = "0123456789abcdef";
-    for (unsigned i = 0; i < length; ++i) {
-        if (hex[bytes[i] >> 4] != snapshotDigest[2 * i] || hex[bytes[i] & 15] != snapshotDigest[2 * i + 1]) {
-            return false;
-        }
-    }
-    if (snapshotIdentity(path) != identity) return false;
+    if (!digestMatches(digest.get(), snapshotDigest) || snapshotIdentity(path) != identity) return false;
     rememberSnapshot(identity);
     return true;
 }
@@ -205,9 +216,9 @@ public:
 };
 
 template<class Write>
-void readSnapshotBlock(std::ifstream& input, const SnapshotBlock& entry, const ResourceManager* resources,
+void readSnapshotBlock(std::ifstream& input, const SnapshotBlock& entry, std::uint64_t prefixBytes, const ResourceManager* resources,
         std::stop_token stop, const Write& write) {
-    const auto invalid = [] { return std::runtime_error("Invalid XZ block in Brazil raster snapshot"); };
+    const auto invalid = [] { return SnapshotDataError("Invalid XZ block in Brazil raster snapshot"); };
     std::array<std::uint8_t, LZMA_BLOCK_HEADER_SIZE_MAX> header{};
     input.seekg(static_cast<std::streamoff>(entry.compressedOffset));
     if (!input.read(reinterpret_cast<char*>(header.data()), 1) || !header.front()) throw invalid();
@@ -240,29 +251,124 @@ void readSnapshotBlock(std::ifstream& input, const SnapshotBlock& entry, const R
             remaining -= count;
         }
         stream.next_out = expanded.data();
-        stream.avail_out = expanded.size();
+        const auto outputCapacity = prefixBytes < entry.size
+            ? std::min<std::uint64_t>(expanded.size(), prefixBytes - stream.total_out) : expanded.size();
+        stream.avail_out = outputCapacity;
         const auto offset = entry.offset + stream.total_out;
         const auto previousInput = stream.total_in;
         const auto status = lzma_code(&stream, LZMA_RUN);
-        const auto size = expanded.size() - stream.avail_out;
+        const auto size = outputCapacity - stream.avail_out;
         if ((status != LZMA_OK && status != LZMA_STREAM_END) || stream.total_out > entry.size) throw invalid();
         if (size) write(offset, reinterpret_cast<const char*>(expanded.data()), size);
         if (status == LZMA_STREAM_END) {
             if (remaining || stream.avail_in || stream.total_out != entry.size) throw invalid();
             return;
         }
+        // Truncated prefixes lack an XZ footer. Each selected member is checked
+        // against its pinned SHA-256 before the staged sheet can be installed.
+        if (stream.total_out == prefixBytes && prefixBytes < entry.size) return;
         if (!size && previousInput == stream.total_in) throw invalid();
     }
 }
 
+// Full CLI imports stream all XZ blocks into libarchive's TAR reader. liblzma
+// reduces the number of concurrent blocks within the memory cap, and has no
+// competing workers when the viewport asks for an individual sheet.
+class SnapshotTarInput {
+public:
+    SnapshotTarInput(const fs::path& path, const ResourceManager* resources, std::stop_token stop)
+        : file_(path, std::ios::binary), stop_(stop) {
+        if (!file_) throw std::runtime_error("Cannot read " + path.string());
+        constexpr std::size_t singleWorker = 16ULL << 20;
+        constexpr std::size_t defaultBudget = 128ULL << 20;
+        constexpr std::array<std::size_t, 4> budgets{192ULL << 20, defaultBudget, 96ULL << 20, singleWorker};
+        const auto threads = std::clamp(std::thread::hardware_concurrency(), 1u, 4u);
+        lzma_mt options{};
+        options.flags = LZMA_CONCATENATED | LZMA_TELL_NO_CHECK | LZMA_TELL_UNSUPPORTED_CHECK;
+        options.threads = 1;
+        options.timeout = 50;
+        for (const auto bytes : budgets) {
+            if ((threads == 1 && bytes > singleWorker) || (!resources && bytes > defaultBudget)) continue;
+            if (resources) {
+                auto reservation = resources->tryReserve(ResourceKind::decompression, bytes);
+                if (!reservation) continue;
+                memory_ = std::move(*reservation);
+            }
+            options.threads = bytes > singleWorker ? threads : 1u;
+            options.memlimit_threading = options.memlimit_stop = bytes - bufferIn_.size() - bufferOut_.size();
+            break;
+        }
+        checkStop(stop_);
+        if (!options.memlimit_stop) throw ResourcePressure("Brazil raster extraction exceeds the memory budget");
+        if (lzma_stream_decoder_mt(&stream_, &options) != LZMA_OK) {
+            lzma_end(&stream_);
+            throw std::runtime_error("Cannot initialize Brazil raster XZ decoder");
+        }
+    }
+    ~SnapshotTarInput() { lzma_end(&stream_); }
+    SnapshotTarInput(const SnapshotTarInput&) = delete;
+    SnapshotTarInput& operator=(const SnapshotTarInput&) = delete;
+
+    static la_ssize_t read(archive* reader, void* opaque, const void** output) {
+        return static_cast<SnapshotTarInput*>(opaque)->read(reader, output);
+    }
+
+    void finish(archive* reader) {
+        while (!ended_) {
+            const void* discarded{};
+            if (read(reader, &discarded) < 0) throw archiveError(reader, "Cannot finish Brazil raster XZ stream");
+        }
+    }
+
+private:
+    la_ssize_t read(archive* reader, const void** output) {
+        if (ended_) return 0;
+        stream_.next_out = bufferOut_.data();
+        stream_.avail_out = bufferOut_.size();
+        do {
+            if (stop_.stop_requested()) {
+                archive_set_error(reader, ECANCELED, "Brazil raster XZ decompression canceled");
+                return -1;
+            }
+            if (stream_.avail_in == 0 && !file_.eof()) {
+                file_.read(reinterpret_cast<char*>(bufferIn_.data()), bufferIn_.size());
+                if (file_.bad() || (file_.fail() && !file_.eof())) {
+                    archive_set_error(reader, EIO, "Cannot read Brazil raster XZ bytes");
+                    return -1;
+                }
+                stream_.next_in = bufferIn_.data();
+                stream_.avail_in = static_cast<std::size_t>(file_.gcount());
+            }
+            const auto result = lzma_code(&stream_, file_.eof() ? LZMA_FINISH : LZMA_RUN);
+            if (result != LZMA_OK && result != LZMA_STREAM_END) {
+                archive_set_error(reader, EINVAL, "Invalid, truncated or unsupported Brazil raster XZ stream (%d)", result);
+                return -1;
+            }
+            ended_ = result == LZMA_STREAM_END;
+        } while (!ended_ && stream_.avail_out == bufferOut_.size());
+
+        constexpr auto maxTarBytes = maxExpandedSnapshotBytes + maxChartArchiveEntries * 1024;
+        if (stream_.total_out > maxTarBytes) {
+            archive_set_error(reader, EFBIG, "Brazil raster TAR exceeds the expanded archive size limit");
+            return -1;
+        }
+        *output = bufferOut_.data();
+        return static_cast<la_ssize_t>(bufferOut_.size() - stream_.avail_out);
+    }
+
+    std::ifstream file_;
+    std::stop_token stop_;
+    ResourceReservation memory_;
+    lzma_stream stream_ = LZMA_STREAM_INIT;
+    std::array<std::uint8_t, 64 * 1024> bufferIn_, bufferOut_;
+    bool ended_{};
+};
+
 void readArchiveMember(archive* reader, std::uint64_t expectedBytes, const fs::path& destination,
                        std::stop_token stop) {
-    std::ofstream output;
-    if (!destination.empty()) {
-        fs::create_directories(destination.parent_path());
-        output.open(destination, std::ios::binary);
-        if (!output) throw std::runtime_error("Cannot stage " + destination.string());
-    }
+    fs::create_directories(destination.parent_path());
+    std::ofstream output(destination, std::ios::binary);
+    if (!output) throw std::runtime_error("Cannot stage " + destination.string());
     std::array<char, 64 * 1024> buffer{};
     for (;;) {
         checkStop(stop);
@@ -273,15 +379,13 @@ void readArchiveMember(archive* reader, std::uint64_t expectedBytes, const fs::p
             throw std::runtime_error("Brazil raster archive member exceeds its declared size");
         }
         expectedBytes -= static_cast<std::uint64_t>(size);
-        if (output.is_open() && !output.write(buffer.data(), size)) {
+        if (!output.write(buffer.data(), size)) {
             throw std::runtime_error("Cannot write " + destination.string());
         }
     }
     if (expectedBytes != 0) throw std::runtime_error("Truncated Brazil raster archive member");
-    if (output.is_open()) {
-        output.close();
-        if (!output) throw std::runtime_error("Cannot finish " + destination.string());
-    }
+    output.close();
+    if (!output) throw std::runtime_error("Cannot finish " + destination.string());
 }
 
 std::string_view trim(std::string_view value) {
@@ -420,20 +524,14 @@ std::uint64_t brazilRasterSnapshotSheetBytes(std::string_view chartNumber) {
     return total;
 }
 
-BrazilRasterSheetInputs extractBrazilRasterSnapshotSheet(const fs::path& cacheDirectory, const fs::path& staging,
-        std::string_view chartNumber, const ResourceManager* resources, std::stop_token stop, bool offline) {
-    const auto matches = snapshotSheetMembers(chartNumber);
-    if (matches.empty()) throw std::runtime_error("Brazil raster snapshot has no sheet " + std::string(chartNumber));
-    std::vector<const SnapshotMember*> selected;
-    for (const auto& member : matches) selected.push_back(&member);
-    std::ranges::sort(selected, {}, &SnapshotMember::offset);
-
-    const auto archive = ensureSnapshot(cacheDirectory, stop, resources, true, offline);
+static BrazilRasterSheetInputs readSnapshotSheet(const fs::path& archive, const fs::path& staging,
+        std::string_view chartNumber, std::span<const SnapshotMember* const> selected,
+        const ResourceManager* resources, std::stop_token stop) {
     std::ifstream input(archive, std::ios::binary);
-    if (!input) throw std::runtime_error("Cannot read " + archive.string());
-    if (!fs::create_directory(staging)) throw std::runtime_error("Brazil raster staging directory already exists");
+    if (!input) throw SnapshotDataError("Cannot read " + archive.string());
 
     BrazilRasterSheetInputs sheet{std::string(chartNumber), {}};
+    const Digest digest(EVP_MD_CTX_new(), EVP_MD_CTX_free);
     std::size_t next{};
     std::uint64_t written{};
     std::ofstream output;
@@ -443,7 +541,7 @@ BrazilRasterSheetInputs extractBrazilRasterSnapshotSheet(const fs::path& cacheDi
             const auto begin = std::max(offset, member.offset);
             const auto end = std::min(offset + size, member.offset + member.size);
             if (end <= begin) break;
-            if (begin != member.offset + written) throw std::runtime_error("Missing Brazil raster member bytes");
+            if (begin != member.offset + written) throw SnapshotDataError("Missing Brazil raster member bytes");
             if (!output.is_open()) {
                 const auto safe = chartArchiveMemberPath(member.path);
                 if (!safe || !chartFile(*safe)) throw std::runtime_error("Invalid Brazil raster snapshot member");
@@ -451,13 +549,23 @@ BrazilRasterSheetInputs extractBrazilRasterSnapshotSheet(const fs::path& cacheDi
                 fs::create_directories(destination.parent_path());
                 output.open(destination, std::ios::binary);
                 if (!output) throw std::runtime_error("Cannot stage " + destination.string());
+                if (!digest || EVP_DigestInit_ex(digest.get(), EVP_sha256(), nullptr) != 1) {
+                    throw std::runtime_error("Cannot initialize Brazil raster member digest");
+                }
                 sheet.files.push_back(destination);
             }
             if (!output.write(bytes + (begin - offset), end - begin)) {
                 throw std::runtime_error("Cannot write " + sheet.files.back().string());
             }
+            if (EVP_DigestUpdate(digest.get(), bytes + (begin - offset), end - begin) != 1) {
+                throw std::runtime_error("Cannot hash Brazil raster member");
+            }
             written += end - begin;
             if (written < member.size) break;
+            if (!digestMatches(digest.get(), member.digest)) {
+                throw SnapshotDataError("Brazil raster snapshot member does not match its pinned SHA-256: " +
+                                        std::string(member.path));
+            }
             output.close();
             if (!output) throw std::runtime_error("Cannot finish " + sheet.files.back().string());
             written = 0;
@@ -466,25 +574,58 @@ BrazilRasterSheetInputs extractBrazilRasterSnapshotSheet(const fs::path& cacheDi
     };
     for (const auto& block : snapshotBlocks) {
         if (next == selected.size()) break;
-        const auto& member = *selected[next];
-        if (member.offset < block.offset + block.size && member.offset + member.size > block.offset) {
-            readSnapshotBlock(input, block, resources, stop, write);
+        const auto blockEnd = block.offset + block.size;
+        auto requiredEnd = block.offset;
+        for (const auto* member : selected.subspan(next)) {
+            if (member->offset >= blockEnd) break;
+            requiredEnd = std::max(requiredEnd, std::min(blockEnd, member->offset + member->size));
+        }
+        if (requiredEnd > block.offset) {
+            readSnapshotBlock(input, block, requiredEnd - block.offset, resources, stop, write);
         }
     }
-    if (next != selected.size()) throw std::runtime_error("Incomplete Brazil raster snapshot sheet " + sheet.chartNumber);
+    if (next != selected.size()) throw SnapshotDataError("Incomplete Brazil raster snapshot sheet " + sheet.chartNumber);
     return sheet;
 }
 
-void extractBrazilRasterSnapshot(const fs::path& package, const fs::path& staging, std::stop_token stop) {
+BrazilRasterSheetInputs extractBrazilRasterSnapshotSheet(const fs::path& cacheDirectory, const fs::path& staging,
+        std::string_view chartNumber, const ResourceManager* resources, std::stop_token stop, bool offline) {
+    const auto matches = snapshotSheetMembers(chartNumber);
+    if (matches.empty()) throw std::runtime_error("Brazil raster snapshot has no sheet " + std::string(chartNumber));
+    std::vector<const SnapshotMember*> selected;
+    for (const auto& member : matches) selected.push_back(&member);
+    std::ranges::sort(selected, {}, &SnapshotMember::offset);
+
+    const bool cached = hasCachedBrazilRasterSnapshot(cacheDirectory);
+    const auto archive = cached ? brazilRasterSnapshotPath(cacheDirectory) :
+        ensureSnapshot(cacheDirectory, stop, resources, true, offline);
+    if (!fs::create_directory(staging)) throw std::runtime_error("Brazil raster staging directory already exists");
+    try {
+        auto sheet = readSnapshotSheet(archive, staging, chartNumber, selected, resources, stop);
+        if (cached) markCacheEntryUsed(archive);
+        return sheet;
+    } catch (const SnapshotDataError&) {
+        if (offline || !cached || stop.stop_requested()) throw;
+        rememberSnapshot({});
+        const auto refreshed = ensureSnapshot(cacheDirectory, stop, resources, true, false);
+        fs::remove_all(staging);
+        fs::create_directory(staging);
+        return readSnapshotSheet(refreshed, staging, chartNumber, selected, resources, stop);
+    }
+}
+
+void extractBrazilRasterSnapshot(const fs::path& package, const fs::path& staging, std::stop_token stop,
+        const ResourceManager* resources) {
     checkStop(stop);
     if (!fs::is_regular_file(fs::symlink_status(package)) || fs::file_size(package) > maxSnapshotBytes) {
         throw std::runtime_error("Expected a Brazil raster archive of at most 256 MiB: " + package.string());
     }
+    SnapshotTarInput input(package, resources, stop);
+    auto disk = reserveSnapshotResource(resources, ResourceKind::disk, 0, stop);
     const ArchiveReader reader(archive_read_new(), archive_read_free);
     if (!reader) throw std::runtime_error("Cannot allocate a Brazil raster archive reader");
-    if (archive_read_append_filter(reader.get(), ARCHIVE_FILTER_XZ) != ARCHIVE_OK ||
-        archive_read_support_format_tar(reader.get()) != ARCHIVE_OK ||
-        archive_read_open_filename(reader.get(), package.c_str(), 64 * 1024) != ARCHIVE_OK) {
+    if (archive_read_support_format_tar(reader.get()) != ARCHIVE_OK ||
+        archive_read_open(reader.get(), &input, nullptr, SnapshotTarInput::read, nullptr) != ARCHIVE_OK) {
         throw archiveError(reader.get(), "Cannot open the Brazil raster tar.xz archive");
     }
     if (!fs::create_directory(staging)) throw std::runtime_error("Brazil raster staging directory already exists");
@@ -515,15 +656,21 @@ void extractBrazilRasterSnapshot(const fs::path& package, const fs::path& stagin
             throw std::runtime_error("Brazil raster archive exceeds its expanded size limit");
         }
         expandedBytes += static_cast<std::uint64_t>(size);
-        fs::path destination;
-        if (chartFile(*member)) {
-            if (!size || !written.insert(*member).second) {
-                throw std::runtime_error("Empty or repeated Brazil raster archive member: " + member->string());
+        if (!chartFile(*member)) {
+            if (archive_read_data_skip(reader.get()) != ARCHIVE_OK) {
+                throw archiveError(reader.get(), "Cannot skip Brazil raster archive member");
             }
-            destination = staging / *member;
+            continue;
         }
-        readArchiveMember(reader.get(), static_cast<std::uint64_t>(size), destination, stop);
+        if (!size || !written.insert(*member).second) {
+            throw std::runtime_error("Empty or repeated Brazil raster archive member: " + member->string());
+        }
+        if (resources && !disk.tryGrow(static_cast<std::size_t>(size))) {
+            throw ResourcePressure("Brazil raster extraction exceeds the available disk budget");
+        }
+        readArchiveMember(reader.get(), static_cast<std::uint64_t>(size), staging / *member, stop);
     }
+    input.finish(reader.get());
     if (written.empty()) throw std::runtime_error("Brazil raster archive contains no BSB or KAP files");
 }
 

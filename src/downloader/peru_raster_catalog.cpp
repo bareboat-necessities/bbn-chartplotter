@@ -92,6 +92,22 @@ bool element(const xmlNode* node, const char* name) {
     return node->type == XML_ELEMENT_NODE && xmlStrEqual(node->name, BAD_CAST name);
 }
 
+ProviderCell makePeruRasterCell(std::string_view number) {
+    ProviderCell cell;
+    cell.cell = number;
+    cell.provider = ChartProvider::peru;
+    cell.producer = peruRasterProducer;
+    cell.packageId = cell.cell;
+    cell.packageUrl = std::string(downloadPrefix) + cell.cell + ".rar";
+    cell.packageVersion = cell.packageUrl;
+    for (const auto& footprint : footprints) {
+        if (footprint.number != number) continue;
+        cell.coverage.push_back(footprint.bounds);
+        cell.compilationScale = footprint.scale;
+    }
+    return cell;
+}
+
 ProviderCell readRow(const xmlNode* row) {
     std::vector<const xmlNode*> columns;
     for (auto* node = row->children; node; node = node->next) {
@@ -101,27 +117,19 @@ ProviderCell readRow(const xmlNode* row) {
     }
     if (columns.size() != 3) invalid("incomplete chart row");
 
-    ProviderCell cell;
-    cell.cell = field(xmlNodeGetContent(columns[0]));
-    if (cell.cell.size() < 3 || cell.cell.size() > 6 || cell.cell.find_first_not_of("0123456789") != cell.cell.npos) {
+    const auto number = field(xmlNodeGetContent(columns[0]));
+    if (number.size() < 3 || number.size() > 6 || number.find_first_not_of("0123456789") != number.npos) {
         invalid("invalid chart number");
     }
+    auto cell = makePeruRasterCell(number);
     cell.title = field(xmlNodeGetContent(columns[1]));
+    std::string url;
     for (auto* node = columns[2]->children; node; node = node->next) {
         if (!element(node, "a")) continue;
-        if (!cell.packageUrl.empty()) invalid("ambiguous chart link");
-        cell.packageUrl = field(xmlGetProp(node, BAD_CAST "href"));
+        if (!url.empty()) invalid("ambiguous chart link");
+        url = field(xmlGetProp(node, BAD_CAST "href"));
     }
-    if (cell.packageUrl != std::string(downloadPrefix) + cell.cell + ".rar") invalid("unexpected chart package URL");
-    cell.provider = ChartProvider::peru;
-    cell.producer = peruRasterProducer;
-    cell.packageId = cell.cell;
-    cell.packageVersion = cell.packageUrl;
-    for (const auto& footprint : footprints) {
-        if (footprint.number != cell.cell) continue;
-        cell.coverage.push_back(footprint.bounds);
-        cell.compilationScale = footprint.scale;
-    }
+    if (url != cell.packageUrl) invalid("unexpected chart package URL");
     return cell;
 }
 
@@ -131,6 +139,21 @@ bool peruRasterCoverageIntersects(Bounds view) {
     return std::ranges::any_of(footprints, [&](const auto& entry) {
         return providerCoverageIntersects(entry.bounds, view);
     });
+}
+
+std::vector<ProviderCell> cachedPeruRasterPackages(const std::filesystem::path& cache, std::stop_token stop) {
+    std::vector<ProviderCell> cells;
+    std::set<std::string_view> seen;
+    for (const auto& footprint : footprints) {
+        if (stop.stop_requested()) invalid("cache discovery canceled");
+        if (!seen.insert(footprint.number).second) continue;
+        auto cell = makePeruRasterCell(footprint.number);
+        std::error_code ignored;
+        if (std::filesystem::is_regular_file(providerPackagePath(cache, cell), ignored)) {
+            cells.push_back(std::move(cell));
+        }
+    }
+    return cells;
 }
 
 std::vector<ProviderCell> readPeruRasterCatalogue(const std::filesystem::path& path, std::stop_token stop) {
