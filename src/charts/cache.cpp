@@ -32,7 +32,7 @@ namespace {
 namespace fs = std::filesystem;
 
 // Advance the little-endian format signature whenever this layout changes.
-constexpr std::array<char, 8> pageMagic{'E', 'N', 'C', 'P', 'A', 'G', '1', '2'};
+constexpr std::array<char, 8> pageMagic{'E', 'N', 'C', 'P', 'A', 'G', '1', '3'};
 constexpr std::size_t maxCacheBytes = 512ULL * 1024 * 1024;
 constexpr std::size_t maxNameBytes = 1024;
 constexpr std::size_t maxTiles = 250'000;
@@ -90,7 +90,7 @@ static_assert(sizeof(VisibilityHeader) == 32);
 struct ControllerHeader {
     Point anchor;
     std::uint32_t flags;
-    std::uint32_t reserved{};
+    std::uint32_t supportFlags;
 };
 static_assert(sizeof(ControllerHeader) == 24);
 constexpr std::uint32_t movableFlag = 1U << 8;
@@ -203,8 +203,16 @@ bool validLayoutRanges(const Tile& tile) {
     if (tile.visibilityControllers.size() > tile.layoutRanges.size()) return false;
     for (const auto& controller : tile.visibilityControllers) {
         const auto& visibility = controller.visibility;
+        const auto& support = controller.support;
         if (!std::isfinite(controller.anchor.x) || !std::isfinite(controller.anchor.y) ||
             !visibility.feature || !validVisibilityMetadata(visibility) || visibility.dependentGeometry) return false;
+        if (support.feature) {
+            if (support.feature != visibility.parent || support.feature == visibility.feature ||
+                (support.parent && support.parent != support.feature) || !validVisibilityMetadata(support) ||
+                support.dependentGeometry) return false;
+        } else if (support != VisibilityMetadata{}) {
+            return false;
+        }
     }
     std::size_t end = 0;
     for (const auto& range : tile.layoutRanges) {
@@ -490,8 +498,10 @@ TileHeader encodeTile(Payload& payload, const Tile& geometry, std::stop_token st
         payload.put(encodeVisibility(range.visibility));
     }
     for (const auto& controller : geometry.visibilityControllers) {
-        payload.put(ControllerHeader{controller.anchor, visibilityFlags(controller.visibility)});
+        payload.put(ControllerHeader{controller.anchor, visibilityFlags(controller.visibility),
+                                    visibilityFlags(controller.support)});
         payload.put(encodeVisibility(controller.visibility));
+        payload.put(encodeVisibility(controller.support));
     }
     payload.putAll(geometry.featureRanges);
     return {geometry.origin, geometry.bounds, static_cast<std::uint32_t>(geometry.vertices.size()), geometry.order,
@@ -519,7 +529,7 @@ std::size_t tilePayloadBytes(const TileHeader& tile) {
         static_cast<std::size_t>(tile.vertexCount) * (narrow ? sizeof(std::uint16_t) : sizeof(std::uint32_t)) +
         static_cast<std::size_t>(tile.reliefRangeCount) * sizeof(ReliefRangeHeader) +
         static_cast<std::size_t>(tile.layoutRangeCount) * (sizeof(LayoutRangeHeader) + sizeof(VisibilityHeader)) +
-        static_cast<std::size_t>(tile.controllerCount) * (sizeof(ControllerHeader) + sizeof(VisibilityHeader)) +
+        static_cast<std::size_t>(tile.controllerCount) * (sizeof(ControllerHeader) + 2 * sizeof(VisibilityHeader)) +
         static_cast<std::size_t>(tile.featureRangeCount) * sizeof(FeatureRange);
 }
 
@@ -594,11 +604,12 @@ void decodeTile(Cursor& cursor, const TileHeader& tile, Tile& geometry) {
     geometry.visibilityControllers.reserve(tile.controllerCount);
     for (std::uint32_t i = 0; i < tile.controllerCount; ++i) {
         const auto controller = cursor.take<ControllerHeader>();
-        if (controller.reserved || (controller.flags & (reservedLayoutFlags | byteMask | movableFlag))) {
+        if ((controller.flags | controller.supportFlags) & (reservedLayoutFlags | byteMask | movableFlag)) {
             throw std::runtime_error("Invalid ENC geometry controller flags");
         }
         geometry.visibilityControllers.push_back(
-            {controller.anchor, decodeVisibility(cursor.take<VisibilityHeader>(), controller.flags)});
+            {controller.anchor, decodeVisibility(cursor.take<VisibilityHeader>(), controller.flags),
+             decodeVisibility(cursor.take<VisibilityHeader>(), controller.supportFlags)});
     }
     if (!validLayoutRanges(geometry)) throw std::runtime_error("Invalid ENC annotation vertex ranges");
     if (standardTileScaleUpperBound(geometry) != tile.maxStandardMpp) {

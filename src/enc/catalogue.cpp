@@ -108,7 +108,8 @@ public:
         if (reliefArea) batch.markRelief(ReliefKind::area, first);
         batch.markFeature(sourceRecord, first);
         if (visibility.feature && visibility.dependentGeometry) {
-            const VisibilityController projected{world(controller.anchor.x, controller.anchor.y), controller.visibility};
+            const VisibilityController projected{world(controller.anchor.x, controller.anchor.y),
+                                                 controller.visibility, controller.support};
             batch.markLayout({0, first, static_cast<std::uint32_t>(vertices.size()), 0,
                               LayoutKind::geometry, false, visibility},
                              controller.visibility.feature ? &projected : nullptr);

@@ -126,6 +126,9 @@ struct LayoutRange {
 struct VisibilityController {
     Point anchor;
     VisibilityMetadata visibility;
+    // Co-located primary support for a sector whose light and support glyphs
+    // can both fall outside the resident mesh page.
+    VisibilityMetadata support{};
 
     bool operator==(const VisibilityController&) const = default;
 };

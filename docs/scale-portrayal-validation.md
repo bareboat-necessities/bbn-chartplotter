@@ -33,7 +33,7 @@ xvfb-run -a -s '-screen 0 1400x1000x24 -noreset' \
   --orientations --motion --check-settings
 ```
 
-Use `--region new-york --scale 4610 --scale 10` for a shorter run. `--noaa-seed`, `--inland-seed`, `--rws-archive` and `--catalogue` allow the same source bytes to be reused. The tool prints source and capture failures, preserves the corresponding logs, and checks that all chart mesh files retain their sizes and modification times on warm reopen, after rotation and tilt, and after all three new declutter configurations. The interaction run replays the same pan, zoom, rotation and tilt input sequence against each build and checks that prepared meshes were reused.
+Use `--region new-york --scale 4610 --scale 10` for a shorter run. `--noaa-seed`, `--inland-seed`, `--rws-archive` and `--catalogue` allow the same source bytes to be reused. The tool prints source and capture failures, preserves the corresponding logs, and checks that all chart mesh files retain their sizes and modification times on warm reopen, after rotation and tilt, and after all three new declutter configurations. The settings check also requires pixel-identical captures from a default native launch and `--declutter standard` in New York at 4,610 ground m/px and Boston at 10 ground m/px. The interaction run replays the same pan, zoom, rotation and tilt input sequence against each build and checks that prepared meshes were reused.
 
 ## Measurement interpretation
 

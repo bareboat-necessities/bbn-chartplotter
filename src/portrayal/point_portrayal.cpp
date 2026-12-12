@@ -3334,6 +3334,33 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
     } else {
         layout_labels(output, scene.compilation_scale, chart1);
     }
+    // The mesh may page in a sector without its offscreen point tiles. Retain
+    // the emitted support's own scale and portrayal rules with the light.
+    std::map<std::pair<std::uint64_t, std::uint64_t>, VisibilityMetadata> sectorSupports;
+    for (const auto& controller : scene.pointTriangleControllers) {
+        if (controller.visibility.parent && controller.visibility.parent != controller.visibility.feature) {
+            sectorSupports.try_emplace({controller.visibility.parent,
+                position_key(static_cast<float>(controller.anchor.x), static_cast<float>(controller.anchor.y))});
+        }
+    }
+    if (!sectorSupports.empty()) {
+        for (const auto& layer : output.layers) {
+            for (const auto& symbol : layer) {
+                const auto& visibility = symbol.visibility;
+                if (symbol.layer != ChartLayer::symbols ||
+                    (symbol.layout_kind != LayoutKind::aid && symbol.layout_kind != LayoutKind::symbol) ||
+                    (visibility.parent && visibility.parent != visibility.feature)) continue;
+                const auto found = sectorSupports.find({visibility.feature, position_key(symbol.x, symbol.y)});
+                if (found != sectorSupports.end() && !found->second.feature) found->second = visibility;
+            }
+        }
+        for (auto& controller : scene.pointTriangleControllers) {
+            if (!controller.visibility.parent) continue;
+            const auto found = sectorSupports.find({controller.visibility.parent,
+                position_key(static_cast<float>(controller.anchor.x), static_cast<float>(controller.anchor.y))});
+            if (found != sectorSupports.end()) controller.support = found->second;
+        }
+    }
     std::size_t count = 0;
     for (const auto& layer : output.layers) {
         count += layer.size();

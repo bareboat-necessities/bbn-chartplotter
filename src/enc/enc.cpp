@@ -23,6 +23,7 @@
 #include <array>
 #include <charconv>
 #include <compare>
+#include <cstring>
 #include <initializer_list>
 #include <iostream>
 #include <map>
@@ -357,6 +358,8 @@ public:
           support_(db_.get(), "INSERT INTO supports VALUES(?,?) ON CONFLICT(child) DO UPDATE SET "
                               "parent=CASE WHEN parent=excluded.parent THEN parent ELSE 0 END"),
           parent_(db_.get(), "SELECT parent FROM supports WHERE child=?"),
+          supportBody_(db_.get(), "INSERT OR IGNORE INTO supportBodies VALUES(?,?,?,?)"),
+          findSupportBody_(db_.get(), "SELECT payload FROM supportBodies WHERE feature=? AND x=? AND y=?"),
           aidAnchor_(db_.get(), "INSERT INTO aidAnchors VALUES(?,?,?,?) ON CONFLICT(x,y,topmark) "
                                 "DO UPDATE SET feature=0"),
           colocatedBuoy_(db_.get(), R"sql(
@@ -424,6 +427,23 @@ public:
         const auto parent = static_cast<std::uint64_t>(parent_.integer(0));
         parent_.next();
         return parent;
+    }
+
+    void recordSupportBody(Point anchor, const VisibilityMetadata& visibility) {
+        supportBody_.run(visibility.feature, anchor.x, anchor.y,
+            std::span(reinterpret_cast<const std::uint8_t*>(&visibility), sizeof(visibility)));
+    }
+
+    VisibilityMetadata supportBody(std::uint64_t feature, Point anchor) {
+        if (!feature) return {};
+        findSupportBody_.bind(feature, anchor.x, anchor.y);
+        if (!findSupportBody_.next()) return {};
+        const auto bytes = findSupportBody_.blob(0);
+        VisibilityMetadata result{};
+        if (bytes.size() != sizeof(result)) throw std::runtime_error("Invalid staged ENC support visibility");
+        std::memcpy(&result, bytes.data(), sizeof(result));
+        findSupportBody_.next();
+        return result;
     }
 
     void recordAidAnchor(Point point, bool topmark, std::uint64_t feature) {
@@ -567,6 +587,7 @@ private:
             CREATE VIRTUAL TABLE obstacleIndex USING rtree(id,w,e,s,n);
             CREATE TABLE buoys(x REAL, y REAL, PRIMARY KEY(x,y)) WITHOUT ROWID;
             CREATE TABLE supports(child INTEGER PRIMARY KEY, parent INTEGER) WITHOUT ROWID;
+            CREATE TABLE supportBodies(feature INTEGER PRIMARY KEY, x REAL, y REAL, payload BLOB) WITHOUT ROWID;
             CREATE TABLE aidAnchors(x REAL, y REAL, topmark INTEGER, feature INTEGER,
                                     PRIMARY KEY(x,y,topmark)) WITHOUT ROWID;
             CREATE TABLE occupiedPoints(columnX INTEGER, columnY INTEGER, x REAL, y REAL,
@@ -579,7 +600,8 @@ private:
     portrayal_sqlite::Database db_;
     Point maxObstacle_{};
     bool hasSupports_{};
-    Statement label_, sounding_, obstacle_, obstacleIndex_, buoy_, support_, parent_, aidAnchor_, colocatedBuoy_;
+    Statement label_, sounding_, obstacle_, obstacleIndex_, buoy_, support_, parent_, supportBody_, findSupportBody_;
+    Statement aidAnchor_, colocatedBuoy_;
     Statement labelOffset_, placedLabel_, soundingCutoff_;
     Statement admittedSounding_;
     Statement putPoint_, getPoint_;
@@ -609,6 +631,15 @@ public:
         if (const auto point = associationAnchor(geometry)) store_.recordAidAnchor(*point, name == "TOPMAR", id);
     }
 
+    void recordAidSupportBody(std::string_view name, const OGRFeature& feature, std::uint64_t id) {
+        if (!id || styleFor(name, feature, safetyContour_).mark == Mark::none) return;
+        const auto point = associationAnchor(feature.GetGeometryRef());
+        if (!point) return;
+        if (const auto anchor = project(point->x, point->y)) {
+            store_.recordSupportBody(*anchor, pointVisibility(name, feature, id));
+        }
+    }
+
     void read(std::string_view name, const OGRFeature& feature, std::uint32_t sourceRecord) {
         selectFeature(sourceRecord);
         const auto* geometry = feature.GetGeometryRef();
@@ -622,7 +653,7 @@ public:
         const Style style = name == "SOUNDG" ? Style{} : styleFor(name, feature, safetyContour_);
         featureIdentity_ = featureLongName(feature);
         if (!featureIdentity_) featureIdentity_ = sourceRecord ? sourceRecord : ++anonymousFeature_;
-        if (style.mark != Mark::none) markVisibility_ = pointVisibility(name, feature);
+        if (style.mark != Mark::none) markVisibility_ = pointVisibility(name, feature, featureIdentity_);
         if (name == "SOUNDG" || style.fill || style.edge || style.mark != Mark::none) {
             readGeometry(*geometry, name, feature, style);
         }
@@ -691,7 +722,7 @@ private:
             ? static_cast<std::uint32_t>(denominator) : 0;
     }
 
-    VisibilityMetadata pointVisibility(std::string_view name, const OGRFeature& feature) {
+    VisibilityMetadata pointVisibility(std::string_view name, const OGRFeature& feature, std::uint64_t id) {
         EncPoint point{0, 0, std::string(name), {}, {}, 0, safetyContour_};
         constexpr std::array fields{"SCAMIN", "VALNMR", "CATLIT", "CATLAM", "CATCAM", "CATSPM", "CATWRK",
                                     "CATOBS", "VALSOU", "WATLEV", "QUASOU", "EXPSOU", "STATUS", "LITCHR", "CATLMK"};
@@ -715,13 +746,13 @@ private:
             point.attributes.emplace_back("PORTRAYAL_UNBOUNDED_BASE", "1");
         }
         auto visibility = classifyPointVisibility(point, static_cast<float>(chart_.compilationScale), chart_.usageBand, inland_);
-        visibility.feature = featureIdentity_;
+        visibility.feature = id;
         if (name == "LIGHTS" || name == "TOPMAR" || name == "DAYMAR" || name == "FOGSIG" || name == "RTPBCN") {
-            const auto parent = store_.aidSupport(featureIdentity_);
+            const auto parent = store_.aidSupport(id);
             visibility.parent = parent.value_or(0);
             if (name == "TOPMAR" && !parent) {
                 if (const auto point = associationAnchor(feature.GetGeometryRef())) {
-                    visibility.parent = store_.colocatedBuoy(*point, featureIdentity_);
+                    visibility.parent = store_.colocatedBuoy(*point, id);
                 }
             }
             // Without a unique encoded or exactly coincident buoy, the topmark has no independent portrayal.
@@ -1938,15 +1969,18 @@ private:
         constexpr double majorRadius = 76;
         constexpr double normalRadius = 54;
         const bool major = nominalRange >= 10 && !special && firstCode(feature, "LITCHR") != 12;
+        std::optional<VisibilityController> controller;
         const auto markSector = [&] {
             auto sector = markVisibility_;
             sector.parent = sector.feature;
             sector.dependentGeometry = true;
             const auto end = static_cast<std::uint32_t>(tile.vertices.size());
             if (firstBodyVertex != end) {
-                const VisibilityController controller{point, markVisibility_};
+                if (!controller) {
+                    controller = VisibilityController{point, markVisibility_, store_.supportBody(markVisibility_.parent, point)};
+                }
                 tile.markLayout({0, firstBodyVertex, end - firstBodyVertex, 0, LayoutKind::geometry, false, sector},
-                                &controller);
+                                &*controller);
             }
             firstBodyVertex = end;
         };
@@ -2315,10 +2349,15 @@ Chart compileEnc(const std::filesystem::path& baseCell, std::stop_token stop, co
             int count{};
             const auto* roles = feature->GetFieldAsIntegerList(rolesIndex, &count);
             if (!roles || CSLCount(references) != count) continue;
+            bool hasEquipment = false;
             for (int i = 0; i < count; ++i) {
                 if (name == "TOPMAR" && roles[i] == 1) builder.linkAid(owner, longNameIdentity(references[i]));
-                if (name != "TOPMAR" && roles[i] == 2) builder.linkAid(longNameIdentity(references[i]), owner);
+                if (name != "TOPMAR" && roles[i] == 2) {
+                    builder.linkAid(longNameIdentity(references[i]), owner);
+                    hasEquipment = true;
+                }
             }
+            if (hasEquipment) builder.recordAidSupportBody(name, *feature, owner);
         }
     }
     std::map<std::pair<std::string_view, std::string_view>, std::uint32_t> sourceRecords;
@@ -2408,10 +2447,16 @@ Chart compileEnc(const std::filesystem::path& baseCell, const ChartRecordSource&
     records.replaySourceTypes(aidAssociationSources, ChartRecordLinks::required, [&](const ChartFeature& feature, std::size_t) {
         const auto owner = longNameIdentity(feature.sourceId);
         const bool topmark = feature.sourceType == "TOPMAR";
-        if ((topmark || feature.sourceType.starts_with("BOY")) && feature.bounds &&
+        const bool hasEquipment = !topmark && std::ranges::any_of(feature.links, [](const FeatureLink& link) {
+            return link.kind == RecordKind::feature && link.role == "2";
+        });
+        if ((topmark || hasEquipment || feature.sourceType.starts_with("BOY")) && feature.bounds &&
             feature.bounds->minX == feature.bounds->maxX && feature.bounds->minY == feature.bounds->maxY) {
             const auto point = makePortrayalRecord(feature, EncStandard::s57);
-            builder.recordAidAnchor(feature.sourceType, point->GetGeometryRef(), owner);
+            if (topmark || feature.sourceType.starts_with("BOY")) {
+                builder.recordAidAnchor(feature.sourceType, point->GetGeometryRef(), owner);
+            }
+            if (hasEquipment) builder.recordAidSupportBody(feature.sourceType, *point, owner);
         }
         for (const auto& link : feature.links) {
             if (link.kind != RecordKind::feature) continue;

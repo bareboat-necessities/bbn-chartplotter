@@ -1110,23 +1110,32 @@ void testScaleDependentPortrayal(chart::Renderer& renderer,
 }
 
 void testOffscreenSectorCoverage(chart::Renderer& renderer,
-                                 const std::shared_ptr<const chart::DatasetGeneration>& generation) {
+                                 const std::shared_ptr<const chart::DatasetGeneration>& generation,
+                                 bool linkedSupport) {
     using namespace chart;
     constexpr auto rayInk = color(212, 73, 117);
     constexpr auto lightInk = color(255, 217, 27);
     constexpr Point lightAnchor{-2100, 0};
     constexpr View close{{}, 4};
     const VisibilityController controller{lightAnchor,
-        {.feature = 31, .sourceScale = 20'000, .category = VisibilityClass::landfall, .source = ScaleSource::s57}};
+        {.feature = 31, .parent = linkedSupport ? 30U : 0U, .sourceScale = 20'000, .category = VisibilityClass::landfall,
+         .source = ScaleSource::s57},
+        linkedSupport ? VisibilityMetadata{.feature = 30, .sourceScale = 18'000, .category = VisibilityClass::channelAid,
+            .source = ScaleSource::s57} : VisibilityMetadata{}};
     const auto source = std::make_shared<Chart>();
-    source->name = "OFFSCREEN-LIGHT";
+    source->name = linkedSupport ? "PAGED-LINKED-OFFSCREEN-LIGHT" : "OFFSCREEN-LIGHT";
     source->bounds = {-2300, -120, 400, 120};
     source->generation = generation;
-    auto& light = source->tiles.emplace_back();
-    light.order = 12;
-    light.layer = ChartLayer::symbols;
-    addMarker(light, lightAnchor, lightInk);
-    light.markLayout({31, 0, 6, 0, LayoutKind::aid, false, controller.visibility});
+    if (linkedSupport) {
+        // Both co-located glyph frames are outside this decoded page.
+        source->meshPage = ChartMeshPage{{-2000, -120, 400, 120}};
+    } else {
+        auto& light = source->tiles.emplace_back();
+        light.order = 12;
+        light.layer = ChartLayer::symbols;
+        addMarker(light, lightAnchor, lightInk);
+        light.markLayout({31, 0, 6, 0, LayoutKind::aid, false, controller.visibility});
+    }
     auto& ray = source->tiles.emplace_back();
     ray.order = 11;
     ray.layer = ChartLayer::symbols;
@@ -1152,6 +1161,11 @@ void testOffscreenSectorCoverage(chart::Renderer& renderer,
     const View wide{{1500, 0}, 8};
     expect(!hasColor(snapshot(renderer, wide), rayInk),
            "A visible sector must respect its offscreen light's source scale limit");
+    if (linkedSupport) {
+        const View supportTooFar{{750, 0}, 5.5};
+        expect(!hasColor(snapshot(renderer, supportTooFar), rayInk),
+               "A visible sector must respect its offscreen support's separate source scale limit");
+    }
 
     const auto overlayCoverage = [&](std::string name, Bounds bounds) {
         const auto upper = std::make_shared<Chart>();
@@ -1179,6 +1193,20 @@ void testOffscreenSectorCoverage(chart::Renderer& renderer,
            "Higher chart coverage at the offscreen controlling light must hide the lower ray and its pick");
     renderer.removeChart(*upper);
     renderer.removeChart(*source);
+    if (linkedSupport) {
+        const auto sharedFrame = std::make_shared<Chart>(*source);
+        auto& tile = sharedFrame->tiles.front();
+        const auto bounds = tile.bounds;
+        addMarker(tile, {lightAnchor.x - tile.origin.x, lightAnchor.y - tile.origin.y}, lightInk);
+        tile.bounds = bounds;
+        tile.markLayout({31, 6, 6, 0, LayoutKind::aid, false, controller.visibility});
+        renderer.addChart(sharedFrame);
+        renderer.setActiveCharts(std::array<const Chart*, 1>{sharedFrame.get()});
+        const auto frame = snapshot(renderer, close);
+        expect(hasColor(frame, rayInk) && !hasColor(frame, lightInk),
+               "An offscreen light in the sector tile must still use its paged-out support's eligibility");
+        renderer.removeChart(*sharedFrame);
+    }
 }
 
 void testAnnotationPriorityAtCapacity(chart::Renderer& renderer) {
@@ -1360,7 +1388,8 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
     expect(first.chartFeatures.front().generation->version().source == "synthetic",
            "A pick should pin its generation after chart removal");
     testScaleDependentPortrayal(renderer, generation);
-    testOffscreenSectorCoverage(renderer, generation);
+    testOffscreenSectorCoverage(renderer, generation, false);
+    testOffscreenSectorCoverage(renderer, generation, true);
 }
 
 void testChartRasterPages(chart::Renderer& renderer) {

@@ -1474,7 +1474,9 @@ void testBasicAidAssociations(const std::filesystem::path& scratch) {
         return feature;
     };
     constexpr std::int64_t scamin = 10'000;
-    add("BOYLAT", "1", -71.00).sourceAttributes.push_back({"SCAMIN", scamin});
+    auto& lightSupport = add("BOYLAT", "1", -71.00);
+    lightSupport.sourceAttributes.push_back({"SCAMIN", scamin});
+    lightSupport.links.push_back({chart::RecordKind::feature, {}, "0000000000000003", {}, "2"});
     add("TOPMAR", "2", -71.00);
     add("LIGHTS", "3", -71.00).sourceAttributes.push_back({"VALNMR", 12.0});
     add("BOYLAT", "4", -70.99);
@@ -1491,6 +1493,7 @@ void testBasicAidAssociations(const std::filesystem::path& scratch) {
     std::array<std::uint64_t, 14> support{};
     bool boundaryTested = false;
     std::optional<chart::VisibilityMetadata> light;
+    std::optional<chart::VisibilityMetadata> lightSupportVisibility;
     std::optional<chart::VisibilityController> sector;
     chart::compileEnc(scratch / "TESTAIDS.000", chart::chartRecords(data), [&](const chart::Tile& tile) {
         for (const auto& range : tile.layoutRanges) {
@@ -1503,6 +1506,7 @@ void testBasicAidAssociations(const std::filesystem::path& scratch) {
             support.at(range.visibility.feature) = range.visibility.parent;
             if (range.visibility.feature == 3) light = range.visibility;
             if (range.visibility.feature == 1) {
+                lightSupportVisibility = range.visibility;
                 require(range.visibility.sourceScale == scamin &&
                         chart::ViewFootprint::showsAtScale(tile, scamin * chart::metresPerDisplayPixel),
                         "The prepared tile rounded down and hid a buoy at its producer scale boundary");
@@ -1511,11 +1515,12 @@ void testBasicAidAssociations(const std::filesystem::path& scratch) {
         }
     }, scratch, {});
     constexpr auto unresolved = std::numeric_limits<std::uint64_t>::max();
-    require(boundaryTested && support[2] == 1 && support[3] == 0 && support[5] == unresolved &&
+    require(boundaryTested && support[2] == 1 && support[3] == 1 && support[5] == unresolved &&
             support[6] == unresolved && support[9] == unresolved && support[12] == 10 && support[13] == unresolved,
             "Only one exactly colocated topmark and buoy may associate without an explicit ENC link");
-    require(light && sector && sector->visibility == *light && sector->anchor == chart::mercator(-71.0, 42.0),
-            "The basic sector and its controlling light must share geographic and visibility metadata");
+    require(light && lightSupportVisibility && sector && sector->visibility == *light &&
+            sector->support == *lightSupportVisibility && sector->anchor == chart::mercator(-71.0, 42.0),
+            "The basic sector must retain its light anchor and the light and linked support visibility limits");
 }
 
 void testCoverageSubdivision(const std::filesystem::path& scratch) {

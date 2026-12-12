@@ -3026,16 +3026,25 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         if (!std::isfinite(anchor.x) || !std::isfinite(anchor.y)) return false;
         if (footprint.intersects({anchor.x, anchor.y, anchor.x, anchor.y}, 0)) return false;
         if (coveredByHigherChart(entry.chartIndex, anchor, footprint.bounds())) return false;
+        const auto& chart = *active_[entry.chartIndex]->chart;
+        const auto eligible = [&](const VisibilityMetadata& symbol) {
+            if (world && groundMpp > 2'000 && !symbol.mandatory &&
+                symbol.category != VisibilityClass::majorGeographic) return false;
+            const bool retained = recentlyVisible_.contains(visibilityKey(chart, symbol.feature, LayoutKind::aid)) ||
+                recentlyVisible_.contains(visibilityKey(chart, symbol.feature, LayoutKind::symbol));
+            return !evaluateVisibility(symbol, groundMpp, settings, retained).rejected;
+        };
         const auto& primary = controller->visibility;
         if (primary.parent && primary.parent != primary.feature) {
             const auto support = parentOf(entry, primary.parent);
-            const auto owner = support ? ownerOf(*support) : std::nullopt;
-            if (!owner || !candidates[*owner].position) return false;
+            if (support) {
+                const auto owner = ownerOf(*support);
+                if (!owner || !candidates[*owner].position) return false;
+            } else if (controller->support.feature != primary.parent || !eligible(controller->support)) {
+                return false;
+            }
         }
-        const auto& chart = *active_[entry.chartIndex]->chart;
-        const bool retained = recentlyVisible_.contains(visibilityKey(chart, primary.feature, LayoutKind::aid)) ||
-            recentlyVisible_.contains(visibilityKey(chart, primary.feature, LayoutKind::symbol));
-        return !evaluateVisibility(primary, groundMpp, settings, retained).rejected;
+        return eligible(primary);
     };
 
     for (std::size_t i = 0; i < candidates.size(); ++i) {
@@ -3091,7 +3100,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
             const auto owner = parent ? ownerOf(*parent) : std::nullopt;
             if (owner && candidates[*owner].position) {
                 entry.association = *owner + 1;
-            } else if (!entry.visibility.mandatory && (parent || !offscreenController(entry))) {
+            } else if (!entry.visibility.mandatory && (owner || !offscreenController(entry))) {
                 inspect(VisibilityCause::hiddenParent);
                 continue;
             }

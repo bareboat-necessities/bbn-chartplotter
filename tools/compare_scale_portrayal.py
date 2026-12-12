@@ -200,8 +200,10 @@ def viewport_argument(coordinates):
     return "--view=" + coordinate_list(bounds)
 
 
-def capture(viewer, cache_flags, area, projected, view_flags, path, logs, frames, nautical, orientation=None):
-    command = [viewer, *cache_flags, *view_flags, "--portrayal", "native", "--palette", "day",
+def capture(viewer, cache_flags, area, projected, view_flags, path, logs, frames, nautical, orientation=None,
+            *, explicit_native=True):
+    portrayal = ["--portrayal", "native"] if explicit_native else []
+    command = [viewer, *cache_flags, *view_flags, *portrayal, "--palette", "day",
                "--symbols", "traditional", "--no-relief", "--size", f"{SIZE[0]}x{SIZE[1]}",
                "--frames", frames, "--snapshot", path, "--profile"]
     if orientation:
@@ -384,18 +386,32 @@ def run_region(args, region, root, catalogue, run):
 
     if source is not None and args.check_settings and region.identifier in {"boston", "new-york"}:
         run["runtime_settings"] = {}
+        ground = 4610 if region.identifier == "new-york" else 10
         area = Area(region.identifier, region.title, region.longitude, region.latitude,
-                    10 / math.cos(math.radians(region.latitude)))
+                    ground / math.cos(math.radians(region.latitude)))
         extent, coordinates = area.viewport()
         flags = [viewport_argument(coordinates)]
-        for mode, symbol_density, sounding_density in (("standard", 100, 100), ("overview", 50, 50), ("full", 150, 125)):
-            settings = ["--declutter", mode, "--symbol-density", symbol_density, "--sounding-density", sounding_density]
+        settings_by_mode = {
+            "default": [],
+            "standard": ["--declutter", "standard"],
+            "overview": ["--declutter", "overview", "--symbol-density", 50, "--sounding-density", 50],
+            "full": ["--declutter", "full", "--symbol-density", 150, "--sounding-density", 125],
+        }
+        default_image = None
+        for mode, settings in settings_by_mode.items():
             log = logs / f"settings-{mode}.log"
-            _, metrics = capture(args.candidate, [*caches["after"], *settings], area, extent, flags,
-                                 images / f"settings-{mode}.png", log, 2, True)
+            image, metrics = capture(args.candidate, [*caches["after"], *settings], area, extent, flags,
+                                     images / f"settings-{mode}.png", log, 2, True, explicit_native=False)
             run["runtime_settings"][mode] = metrics
             if re.search(r"^Preprocessing ", log.read_text(encoding="utf-8"), re.M):
                 raise RuntimeError(f"Changing declutter settings rebuilt an ENC mesh: {log}")
+            if mode == "default":
+                default_image = image
+            if mode == "standard":
+                identical = ImageChops.difference(default_image, image).getbbox() is None
+                metrics["matches_default_pixels"] = identical
+                if not identical:
+                    raise RuntimeError(f"Default decluttering differs from explicit Standard: {log}")
 
     if source is not None and args.motion and region.identifier in {"gulf", "new-york", "boston"}:
         ground = 4610 if region.identifier in {"gulf", "new-york"} else 10

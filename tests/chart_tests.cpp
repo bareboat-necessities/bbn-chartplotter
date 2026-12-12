@@ -1051,8 +1051,10 @@ void testCache(const fs::path& path) {
         .ruleScale = 120000, .fallbackMpp = 125, .compilationMpp = 130, .category = chart::VisibilityClass::offshoreAid,
         .source = chart::ScaleSource::s101, .mandatory = true, .dependentGeometry = true, .ruleOverridesSource = true};
     const chart::VisibilityController rayController{{-325'000.25, 800'000.5},
-        {.feature = 202, .sourceScale = 19'999'999, .ruleScale = 95'000, .fallbackMpp = 125, .compilationMpp = 130,
-         .category = chart::VisibilityClass::offshoreAid, .source = chart::ScaleSource::s101}};
+        {.feature = 202, .parent = 303, .sourceScale = 19'999'999, .ruleScale = 95'000, .fallbackMpp = 125,
+         .compilationMpp = 130, .category = chart::VisibilityClass::offshoreAid, .source = chart::ScaleSource::s101},
+        {.feature = 303, .sourceScale = 90'000, .ruleScale = 75'000, .category = chart::VisibilityClass::channelAid,
+         .source = chart::ScaleSource::s101}};
     const chart::Tile alternateSoundings{.origin = {100.0, 200.0}, .bounds = bounds, .order = 8,
         .vertices = {vertices.begin() + 3, vertices.end()}, .layer = chart::ChartLayer::soundings,
         .soundingUnit = chart::SoundingUnit::fathoms,
@@ -1217,6 +1219,9 @@ void testCache(const fs::path& path) {
     invalid = source;
     invalid.tiles.front().visibilityControllers.front().visibility.feature = 303;
     expect(rejectsWrite(), "Accepted a geometry controller belonging to a different feature");
+    invalid = source;
+    invalid.tiles.front().visibilityControllers.front().support.feature = 404;
+    expect(rejectsWrite(), "Accepted a geometry controller support belonging to a different feature");
     expect(chart::readCache(path).tiles.front().vertices.back().u == vertices.back().u,
         "Failed cache writes replaced the previous mesh");
 
@@ -1644,7 +1649,8 @@ void testCatalogueVisibilityMetadata() {
            }), "Related light geometry had no shared local flare anchor");
     expect(scene.pointTriangleControllers.size() == scene.pointTriangleVisibility.size() &&
            std::ranges::all_of(scene.pointTriangleControllers, [&](const auto& controller) {
-               return controller.anchor == chart::Point{flare.x, flare.y} && controller.visibility == flare.visibility;
+               return controller.anchor == chart::Point{flare.x, flare.y} && controller.visibility == flare.visibility &&
+                   controller.support == body.visibility;
            }), "Light sectors lost the flare's source rules, anchor, or support identity during preparation");
     expect(wreck.visibility.mandatory && wreck.visibility.ruleOverridesSource && wreck.visibility.sourceScale == 4000 &&
            wreck.max_scale == 0, "Catalogue Display Base exception lost its encoded source scale or stayed bounded");
