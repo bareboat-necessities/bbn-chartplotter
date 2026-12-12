@@ -212,7 +212,7 @@ OGRSpatialReference spatialReference(int epsg) {
 std::string fileIdentity(const fs::path& path) {
     struct stat status{};
     if (::stat(path.c_str(), &status) != 0) {
-        throw std::runtime_error("Cannot read NOAA NetCDF relief grid " + path.string());
+        throw std::runtime_error("Cannot read NetCDF relief grid " + path.string());
     }
     // Copying or touching a file cannot set its change time, so a replaced
     // download always has a new identity.
@@ -258,7 +258,7 @@ ConvertedGrid netCdfAsGeoTiff(const fs::path& source, double targetLongitude, st
     if (!input || !tiff || input->GetRasterCount() != 1 ||
         input->GetRasterXSize() > maxNetCdfDimension || input->GetRasterYSize() > maxNetCdfDimension ||
         input->GetGeoTransform(transform.data()) != CE_None) {
-        throw std::runtime_error("Invalid NOAA NetCDF relief grid " + source.string());
+        throw std::runtime_error("Invalid NetCDF relief grid " + source.string());
     }
     const bool geographic = !input->GetSpatialRef() || input->GetSpatialRef()->IsGeographic();
     if (geographic) alignEtopoGrid(*input, transform, targetLongitude);
@@ -291,12 +291,12 @@ ConvertedGrid netCdfAsGeoTiff(const fs::path& source, double targetLongitude, st
         }
         if (!raster) {
             discard();
-            throw std::runtime_error("Cannot decode NOAA NetCDF relief grid " + source.string());
+            throw std::runtime_error("Cannot decode NetCDF relief grid " + source.string());
         }
         if (raster->SetGeoTransform(transform.data()) != CE_None) {
             raster.reset();
             discard();
-            throw std::runtime_error("Cannot position NOAA NetCDF relief grid " + source.string());
+            throw std::runtime_error("Cannot position NetCDF relief grid " + source.string());
         }
         // ERDDAP's ETOPO grid longitude and latitude are WGS 84 even when
         // the response omits a `grid_mapping` variable.
@@ -305,7 +305,7 @@ ConvertedGrid netCdfAsGeoTiff(const fs::path& source, double targetLongitude, st
             if (raster->SetSpatialRef(&geographic) != CE_None) {
                 raster.reset();
                 discard();
-                throw std::runtime_error("Cannot georeference NOAA NetCDF relief grid " + source.string());
+                throw std::runtime_error("Cannot georeference NetCDF relief grid " + source.string());
             }
         }
         // GDAL reports write failures while it closes the dataset.
@@ -318,7 +318,7 @@ ConvertedGrid netCdfAsGeoTiff(const fs::path& source, double targetLongitude, st
     }
     if (fileIdentity(source) != identity) {
         discard();
-        throw std::runtime_error("NOAA NetCDF relief grid changed while converting " + source.string());
+        throw std::runtime_error("NetCDF relief grid changed while converting " + source.string());
     }
     if (!shared) return {partial, true};
     fs::rename(partial, output, error);
@@ -477,6 +477,7 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
     std::vector<float> surveyedLand(count, missing);
     std::vector<float> charted(count, missing);
     std::vector<float> landPreview;
+    std::vector<float> nativeRegional, nativeSurvey;
     std::vector<std::uint8_t> withheldSeabed(count, 0);
     // Source-space values keep the inferred shoreline independent of the
     // physical datum shift and interpolate through triangles.
@@ -500,6 +501,7 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
         const bool landDem = source.kind == ReliefRasterKind::landDem;
         const bool landOnly = !encoded && (landDem || source.landOnly);
         const bool knownDatum = source.datum.known();
+        const bool nativePreview = source.nativePreview != ReliefNativePreview::none;
         const bool canPreview = !encoded && hasNonWaterSamples && (knownDatum || landDem) &&
             source.coverage != ReliefRasterCoverage::nonPositive;
         auto& remaining = encoded ? missingCharted : landDem ? missingSurveyedLand : landOnly ? missingLand : missingSurface;
@@ -517,7 +519,7 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
         std::optional<float> coverageValue;
         const bool knownSign = source.coverage == ReliefRasterCoverage::positive ||
                                source.coverage == ReliefRasterCoverage::nonPositive;
-        if (!encoded && !canPreview && source.coverage != ReliefRasterCoverage::unchecked && (landOnly || knownSign) &&
+        if (!encoded && !nativePreview && !canPreview && source.coverage != ReliefRasterCoverage::unchecked && (landOnly || knownSign) &&
             normalizer.unavailable(source.datum)) {
             coverageValue = source.coverage == ReliefRasterCoverage::positive ? 1.0F : 0.0F;
         }
@@ -547,11 +549,22 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
         {
             const relief_profile::Scope timer(relief_profile::Stage::meshDatum);
             record = normalizer.normalize(elevations, source.datum, record.source, material, encoded,
-                                          landOnly ? nullptr : &withheldSeabed);
+                                          landOnly || nativePreview ? nullptr : &withheldSeabed);
         }
         auto& target = encoded ? charted : landDem ? surveyedLand : landOnly ? land : regional;
         for (std::size_t i = 0; i < count; ++i) {
             const float value = elevations[i];
+            if (nativePreview && !std::isfinite(value) && material[i] == ReliefMaterial::inferred &&
+                !std::isfinite(regional[i]) && std::abs(sourceOriginal[i]) <= maxElevation) {
+                const bool survey = source.nativePreview == ReliefNativePreview::surveyedWater;
+                // The masked survey product can contain land. Collect only its
+                // unambiguously submerged values for the offshore visual layer.
+                if (!survey || sourceOriginal[i] < -20) {
+                    auto& draft = survey ? nativeSurvey : nativeRegional;
+                    if (draft.empty()) draft.assign(count, missing);
+                    if (!std::isfinite(draft[i])) draft[i] = sourceOriginal[i];
+                }
+            }
             // Keep a dry visual surface when the model cannot transform the DEM.
             // An unverified land DEM can contribute only inside an ENC land mask.
             if (canPreview && !std::isfinite(value) && sourceOriginal[i] > 0 && sourceOriginal[i] <= maxElevation &&
@@ -604,6 +617,23 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
     grid.width = gridWidth;
     grid.step = step;
     const bool hasLandPreview = !landPreview.empty();
+    const auto marinePreview = [&](std::size_t i, float baseline) {
+        if (nativeSurvey.empty() || !std::isfinite(nativeSurvey[i]) ||
+            (std::isfinite(baseline) && baseline >= -20)) return baseline;
+        // Reduce steps at the survey's NoData footprint. Keep directly
+        // sampled terrain in the interior and retain the global draft
+        // unaltered in unsurveyed water.
+        unsigned covered{};
+        for (int dy = -1; dy <= 1; ++dy) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                const auto neighbor = static_cast<std::ptrdiff_t>(i) + dy * width + dx;
+                covered += std::isfinite(nativeSurvey[neighbor]);
+            }
+        }
+        if (!std::isfinite(baseline)) return covered == 9 ? nativeSurvey[i] : baseline;
+        const auto weight = std::clamp((static_cast<float>(covered) - 1.0F) / 8.0F, 0.0F, 1.0F);
+        return std::lerp(baseline, nativeSurvey[i], weight * weight * (3.0F - 2.0F * weight));
+    };
     const auto gridSize = static_cast<std::size_t>(gridWidth) * gridWidth;
     grid.elevation.reserve(gridSize);
     grid.physical.reserve(gridSize);
@@ -623,18 +653,30 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
             const auto kind = material[i];
             float height = regional[i];
             auto classification = regionalOriginal[i];
+            float physical = height;
+            if (kind == ReliefMaterial::inferred) {
+                const auto draft = nativeRegional.empty() ? missing : nativeRegional[i];
+                if (std::isfinite(draft)) {
+                    height = classification = draft;
+                    physical = missing;
+                }
+                const auto surveyed = marinePreview(i, height);
+                if (std::isfinite(surveyed) && surveyed != height) {
+                    height = classification = surveyed;
+                    physical = missing;
+                }
+            }
             const bool inferredLand = !std::isfinite(classification) || classification >= 0;
             if (std::isfinite(depth)) {
-                height = depth;
+                height = physical = depth;
                 classification = -std::abs(depth);
             } else if (std::isfinite(surveyedLand[i]) && (surveyedLand[i] > 0 || inferredLand)) {
-                height = surveyedLand[i];
+                height = physical = surveyedLand[i];
                 classification = std::abs(height);
             } else if (std::isfinite(land[i]) && inferredLand) {
-                height = land[i];
+                height = physical = land[i];
                 classification = std::abs(height);
             }
-            float physical = height;
             const auto preview = hasLandPreview ? landPreview[i] : missing;
             if (!std::isfinite(height) && std::isfinite(preview)) {
                 height = preview;
@@ -1606,6 +1648,7 @@ double OffshoreElevationGrid::elevationAt(Point local, Bounds bounds) const {
 }
 
 double ReliefMesh::physicalOnTriangle(std::array<std::uint32_t, 3> face, std::array<double, 3> weights) const {
+    if (offshoreGrid.visualOnly) return std::numeric_limits<double>::quiet_NaN();
     if (!offshoreGrid.width) {
         return weights[0] * physical[face[0]] + weights[1] * physical[face[1]] + weights[2] * physical[face[2]];
     }
@@ -1690,8 +1733,11 @@ ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<co
     // identically (drawn, classified and physical). The error check sees the
     // fused grid, including any change across overlapping rasters. Require
     // continuous deep water across the entire tile and its halo.
+    const bool visualOffshore = !rasters.empty() && std::ranges::all_of(rasters, [](const ReliefRaster& source) {
+        return source.nativePreview != ReliefNativePreview::none;
+    }) && std::ranges::none_of(grid.physical, [](float z) { return std::isfinite(z); });
     if (allowOffshoreDecimation && controls.empty() && shorelines.empty() && surfaceMasks.empty() &&
-        datumMasks.empty() && offshoreRasterInputs(rasters, frame.datum) &&
+        datumMasks.empty() && (visualOffshore || offshoreRasterInputs(rasters, frame.datum)) &&
         std::ranges::all_of(grid.elevation, [](float z) { return std::isfinite(z) && z < -200.0F; })) {
         if (triangulateOffshore(mesh, grid, addVertex, stop)) {
             // Keep conservative culling bounds even for extrema between kept knots.
@@ -1701,7 +1747,9 @@ ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<co
                 mesh.minimumElevation = std::min(mesh.minimumElevation, *lo);
                 mesh.maximumElevation = std::max(mesh.maximumElevation, *hi);
             }
-            mesh.offshoreGrid = {static_cast<std::uint32_t>(grid.width), std::move(grid.physical)};
+            mesh.offshoreGrid = {static_cast<std::uint32_t>(grid.width),
+                                 visualOffshore ? std::move(grid.elevation) : std::move(grid.physical),
+                                 false, visualOffshore};
             mesh.provenance = std::move(provenance);
             return mesh;
         }
@@ -1861,10 +1909,10 @@ std::optional<ReliefMesh> parseReliefMesh(std::span<const std::uint8_t> payload)
     }
     if (!input.done()) {
         auto& grid = mesh.offshoreGrid;
-        std::uint8_t stitched{};
+        std::uint8_t flags{};
         if (!input.read(&grid.width, sizeof(grid.width)) || grid.width < 4 || grid.width > maxGridIntervals + 3 ||
-            !input.values(grid.elevations, grid.width * grid.width) || !input.read(&stitched, sizeof(stitched)) ||
-            stitched > 1) {
+            !input.values(grid.elevations, grid.width * grid.width) || !input.read(&flags, sizeof(flags)) ||
+            flags > 3) {
             return std::nullopt;
         }
         std::uint32_t bits{};
@@ -1873,7 +1921,8 @@ std::optional<ReliefMesh> parseReliefMesh(std::span<const std::uint8_t> payload)
             z = std::bit_cast<float>(bits);
             if (!std::isfinite(z)) return std::nullopt;
         }
-        grid.stitched = stitched != 0;
+        grid.stitched = (flags & 1) != 0;
+        grid.visualOnly = (flags & 2) != 0;
     }
     if (!input.done() || mesh.frame.empty() || mesh.indices.size() % 3 != 0 ||
         std::ranges::any_of(mesh.indices, [&](std::uint32_t index) { return index >= mesh.vertices.size(); })) {
@@ -1884,7 +1933,7 @@ std::optional<ReliefMesh> parseReliefMesh(std::span<const std::uint8_t> payload)
 
 } // namespace
 
-std::optional<ReliefMesh> readReliefMesh(const fs::path& path) {
+std::optional<ReliefMesh> readReliefMesh(const fs::path& path, bool markUsed) {
     std::vector<std::uint8_t> bytes;
     try {
         bytes = readWholeFile(path, maxReliefMeshBytes);
@@ -1912,7 +1961,7 @@ std::optional<ReliefMesh> readReliefMesh(const fs::path& path) {
     } catch (const std::runtime_error&) {
         return std::nullopt;
     }
-    if (mesh) markCacheEntryUsed(path);
+    if (mesh && markUsed) markCacheEntryUsed(path);
     return mesh;
 }
 
@@ -1986,8 +2035,8 @@ void writeReliefMesh(const fs::path& path, const ReliefMesh& mesh) {
             next += sizeof(delta);
             previous = bits;
         }
-        const std::uint8_t stitched = grid.stitched;
-        append(&stitched, sizeof(stitched));
+        const std::uint8_t flags = (grid.stitched ? 1 : 0) | (grid.visualOnly ? 2 : 0);
+        append(&flags, sizeof(flags));
     }
     const std::uint64_t size = payload.size();
     const auto frame = zstdCompress(payload);

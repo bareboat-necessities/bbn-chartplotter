@@ -5,6 +5,7 @@
 #pragma once
 
 #include "relief/relief_mesh.hpp"
+#include "relief/relief_providers.hpp"
 #include "relief/relief_stitch.hpp"
 #include "relief/vdatum.hpp"
 #include "scheduler/scheduler.hpp"
@@ -155,7 +156,16 @@ using ReliefDownloadProgress = std::function<void(std::size_t completed, std::si
 void downloadReliefRasters(Point geographicCenter, double radiusNm, const std::filesystem::path& cache,
                            bool offline, const ResourceManager* resources,
                            const ReliefDownloadProgress& progress = {}, std::stop_token stop = {},
-                           const ReliefDownload& download = {}, const ReliefDownload& metadata = {});
+                           const ReliefDownload& download = {}, const ReliefDownload& metadata = {},
+                           ReliefProviderSelection providers = defaultReliefProviders());
+
+// Geographic coordinate bbox ordered west,south,east,north, in degrees.
+// A west value greater than east crosses the antimeridian.
+void downloadReliefRasters(Bounds geographicArea, const std::filesystem::path& cache,
+                           bool offline, const ResourceManager* resources,
+                           const ReliefDownloadProgress& progress = {}, std::stop_token stop = {},
+                           const ReliefDownload& download = {}, const ReliefDownload& metadata = {},
+                           ReliefProviderSelection providers = defaultReliefProviders());
 
 struct ReliefPreparationResult {
     std::size_t ready{};
@@ -173,6 +183,7 @@ struct ReliefRasterSource {
     ReliefDownload download{};
     // How long after a download fails to ask again for the tiles left without it.
     std::chrono::steady_clock::duration retry{std::chrono::seconds(30)};
+    ReliefProviderSelection providers{defaultReliefProviders()};
 };
 
 class ReliefLoader {

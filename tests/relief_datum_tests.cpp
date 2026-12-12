@@ -1616,7 +1616,8 @@ void testReliefPreviewCoverage(const std::filesystem::path& cache, LocalReliefPr
     };
     chart::WorkerPool pool(1);
     std::counting_semaphore<1024> available{0};
-    chart::ReliefLoader loader(pool, cache, false, false, 0, [&] { available.release(); }, {}, {download});
+    chart::ReliefLoader loader(pool, cache, false, false, 0, [&] { available.release(); }, {},
+                              {.download = download, .providers = chart::parseReliefProviders("etopo")});
     loader.requestViewport(initial, viewport, chart::Activity::idle, true);
     loader.wait();
     const auto shown = loader.take();
@@ -1747,7 +1748,7 @@ void testVdatumLoader(const std::filesystem::path& cache) {
         FakeVdatum vdatum;
         std::counting_semaphore<1024> available{0};
         chart::ReliefLoader loader(pool, cache, false, true, 0, [&] { available.release(); },
-                                   {{}, vdatum.transport()});
+                                   {{}, vdatum.transport()}, {.providers = chart::parseReliefProviders("etopo,3dep")});
         const auto run = collect(loader, available);
         require(run.last.meshes.size() == 2 && run.last.datum.text() == "Relief datum EGM2008",
                 "Relief with VDatum on demand did not finish in its EGM2008 frame: " + run.last.datum.text());
@@ -1816,7 +1817,8 @@ void testVdatumLoader(const std::filesystem::path& cache) {
         vdatum.unreachable = true;
         std::counting_semaphore<1024> available{0};
         chart::ReliefLoader loader(pool, outage, false, true, 0, [&] { available.release(); },
-                                   {{}, vdatum.transport(), 8, std::chrono::milliseconds(20)});
+                                   {{}, vdatum.transport(), 8, std::chrono::milliseconds(20)},
+                                   {.providers = chart::parseReliefProviders("etopo,3dep")});
         const auto run = collect(loader, available);
         require(run.last.datum.unavailable == std::vector<std::string>{"USGS 3DEP"},
                 "Relief did not go ahead without an unreachable VDatum: " + run.last.datum.text());
@@ -1839,7 +1841,8 @@ void testVdatumLoader(const std::filesystem::path& cache) {
         vdatum.unreachable = true;
         std::counting_semaphore<1024> available{0};
         chart::ReliefLoader loader(pool, stuck, false, true, 0, [&] { available.release(); },
-                                   {{}, vdatum.transport(), 8, std::chrono::milliseconds(20)});
+                                   {{}, vdatum.transport(), 8, std::chrono::milliseconds(20)},
+                                   {.providers = chart::parseReliefProviders("etopo,3dep")});
         const auto run = collect(loader, available, {}, 10);
         require(run.last.meshes.size() == 2 && run.last.datum.omitted == 2,
                 "Relief did not go ahead without an unreachable VDatum");
@@ -1902,7 +1905,8 @@ void testProgressiveLoader(const std::filesystem::path& cache, bool benchmark = 
     auto firstUsable = begun, refinedAt = begun;
     std::size_t updatedTiles = 0;
     {
-        chart::ReliefLoader loader(pool, cache, false, false, 0, [&] { available.release(); }, {{}, transport});
+        chart::ReliefLoader loader(pool, cache, false, false, 0, [&] { available.release(); }, {{}, transport},
+                                   {.providers = chart::parseReliefProviders("etopo,3dep")});
         loader.requestViewport(view, viewport, chart::Activity::idle, true);
         require(requested.try_acquire_until(deadline()), "Visible relief did not queue a datum transfer");
         const auto preview = receive(loader, [](const auto& update) { return update.meshes.size() == 2; });
@@ -2123,7 +2127,7 @@ void testRasterRetry(const std::filesystem::path& cache) {
     chart::WorkerPool pool(2);
     std::counting_semaphore<1024> available{0};
     chart::ReliefLoader loader(pool, cache, false, true, 0, [&] { available.release(); }, {model},
-                               {download, std::chrono::milliseconds(20)});
+                               {download, std::chrono::milliseconds(20), chart::parseReliefProviders("etopo,3dep")});
     const auto etopo = [](const chart::ReliefUpdate& update, int x) {
         return std::ranges::any_of(update.meshes, [&](const auto& entry) {
             return entry.first.x == x && std::ranges::any_of(entry.second->provenance, [](const auto& record) {

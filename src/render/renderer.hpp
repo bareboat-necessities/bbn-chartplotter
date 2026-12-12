@@ -53,6 +53,8 @@ struct VisibilityReport {
     std::size_t categoryFeatures{};
     std::size_t resourceLimitedTiles{};
     std::size_t resourceLimitedRelief{};
+    std::size_t visibleDraftRelief{};
+    std::size_t visibleDetailedRelief{};
     std::size_t resourceLimitedOverlays{};
     std::size_t rejectedOverlayUpdates{};
     std::size_t resourceLimitedRasterPages{};
@@ -137,6 +139,9 @@ public:
     // Change visible overlays and sounding numerals without replacing charts.
     void setChartDisplay(ChartDisplay display);
     void setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes);
+    // Keep an independent surface for areas where prepared detail cannot draw yet.
+    // Draft elevations are used for shading and are excluded from terrain picking.
+    void setReliefDraft(std::vector<std::shared_ptr<const ReliefMesh>> meshes);
     // Show charts with this atlas's symbols, palette and background. The first
     // chart with an atlas sets one if none is set. Chart vertices hold palette
     // tokens, so this changes the palette without re-uploading chart geometry.

@@ -137,7 +137,8 @@ void testRawReliefDownload(const std::filesystem::path& cache) {
         completed = 0;
         reports.clear();
         try {
-            chart::downloadReliefRasters(center, radius, directory, offline, nullptr, progress, {}, transport, metadata);
+            chart::downloadReliefRasters(center, radius, directory, offline, nullptr, progress, {}, transport, metadata,
+                                         chart::parseReliefProviders("etopo,3dep"));
         } catch (const std::runtime_error&) {
             if (!expectedFailure.empty() && std::ranges::any_of(reports, [&](std::string_view report) {
                 return report.find(expectedFailure) != std::string_view::npos;
@@ -220,6 +221,69 @@ void testRawReliefDownload(const std::filesystem::path& cache) {
                 throw std::runtime_error("Raw relief download created a prepared artifact");
             }
         }
+    }
+}
+
+void testWorldwideReliefProviderSelection(const std::filesystem::path& cache) {
+    const auto index = [](chart::ReliefProvider provider) { return static_cast<std::size_t>(provider); };
+    const auto defaults = chart::defaultReliefProviders();
+    if (!defaults[index(chart::ReliefProvider::gebco)] || defaults[index(chart::ReliefProvider::etopo)]) {
+        throw std::runtime_error("Global relief providers should not download duplicate defaults");
+    }
+    const auto empty = chart::parseReliefProviders("none");
+    const auto selected = chart::parseReliefProviders("gebco, copernicus");
+    if (std::ranges::any_of(empty, std::identity{}) ||
+        std::ranges::count(selected, true) != 3 ||
+        !selected[index(chart::ReliefProvider::copernicus90)] ||
+        !selected[index(chart::ReliefProvider::copernicus30)]) {
+        throw std::runtime_error("Relief provider selection did not expand the land DEM group");
+    }
+
+    const chart::ReliefTile fixture{fixtureZoom, 309, 378};
+    const auto netcdf = cache / "fixture.nc";
+    writeReliefTile(cache, fixture, true, 0, netcdf);
+    std::vector<std::string> requests;
+    const auto transport = [&](std::string_view url, const std::filesystem::path& output, std::stop_token) {
+        if (url.find("gebco_2026") == std::string_view::npos || url.find("horizStride=") == std::string_view::npos) {
+            throw std::runtime_error("Expected selective GEBCO subset request");
+        }
+        requests.emplace_back(url);
+        std::filesystem::copy_file(netcdf, output);
+    };
+    const chart::Bounds crossing{179.9, 0.1, -179.9, 0.2};
+    const auto onlyGebco = chart::parseReliefProviders("gebco");
+    chart::downloadReliefRasters(crossing, cache, false, nullptr, {}, {}, transport, {}, onlyGebco);
+    const auto downloaded = requests.size();
+    if (downloaded < 2 || std::ranges::none_of(requests, [](const auto& url) { return url.find("west=-180") != std::string::npos; }) ||
+        std::ranges::none_of(requests, [](const auto& url) { return url.find("east=180") != std::string::npos; })) {
+        throw std::runtime_error("GEBCO antimeridian request did not cover both world copies");
+    }
+    chart::downloadReliefRasters(crossing, cache, true, nullptr, {}, {}, transport, {}, onlyGebco);
+    if (requests.size() != downloaded) throw std::runtime_error("Offline GEBCO verification contacted the server");
+}
+
+void testNominalReliefIsVisual(const std::filesystem::path& cache) {
+    const auto path = cache / "nominal-gebco.tif";
+    const auto bounds = chart::reliefTileBounds({fixtureZoom, 309, 378});
+    writeElevationFixture(path, bounds, [](double, double) { return -2600; });
+    auto visual = raster(path, chart::ReliefRasterKind::regional, false, chart::VerticalDatum::regional("GEBCO:nominal"));
+    visual.nativePreview = chart::ReliefNativePreview::combined;
+    const std::array rasters{visual};
+    const auto mesh = chart::prepareReliefMesh(bounds, chartFrame(), rasters, 48);
+    if (mesh.indices.empty() || mesh.offshoreGrid.width == 0 ||
+        std::ranges::any_of(mesh.physical, [](float height) { return std::isfinite(height); }) ||
+        std::ranges::any_of(mesh.vertices, [](const auto& vertex) { return vertex.elevation != -2600; }) ||
+        std::isfinite(mesh.physicalOnTriangle({mesh.indices[0], mesh.indices[1], mesh.indices[2]},
+                                              {0.25, 0.25, 0.5}))) {
+        throw std::runtime_error("Nominal bathymetry must draw a simplified surface without giving physical depths");
+    }
+    const auto saved = cache / "nominal-gebco.mesh";
+    chart::writeReliefMesh(saved, mesh);
+    const auto reopened = chart::readReliefMesh(saved);
+    if (!reopened || !reopened->offshoreGrid.visualOnly || reopened->offshoreGrid.width != mesh.offshoreGrid.width ||
+        std::isfinite(reopened->physicalOnTriangle({mesh.indices[0], mesh.indices[1], mesh.indices[2]},
+                                                   {0.25, 0.25, 0.5}))) {
+        throw std::runtime_error("Reopening nominal relief restored a physical depth");
     }
 }
 
@@ -1983,6 +2047,8 @@ int main(int argc, char** argv) {
             testOfflineOffshoreMosaic(cache / "offshore-mosaic", true);
         } else {
             testRawReliefDownload(cache / "raw-download");
+            testWorldwideReliefProviderSelection(cache / "raw-worldwide");
+            testNominalReliefIsVisual(cache);
             testRawGridMemo(cache / "raw-grid-memo");
             testNearNoDataCoverage(cache / "near-nodata");
             testMesh(cache);

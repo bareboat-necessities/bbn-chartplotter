@@ -162,6 +162,48 @@ bool hasColor(const chart::Raster& image, std::uint32_t color) {
     return false;
 }
 
+void testDraftReliefComposition(chart::Renderer& renderer) {
+    using namespace chart;
+    constexpr View steep{{0, 0}, 1, 0, 70};
+    constexpr Point center{width / 2, height / 2};
+    constexpr int outsideDetail = width / 2 + 160;
+    const auto coarse = surface({-1100, -1100, 1100, 1100}, 8, ReliefMaterial::land);
+    const auto detail = surface({-110, -900, 110, 900}, 0, ReliefMaterial::water);
+    renderer.setActiveCharts({});
+    renderer.setRelief({detail});
+    const auto detailOnly = snapshot(renderer, steep);
+    renderer.setRelief({});
+    renderer.setReliefDraft({coarse});
+    const auto draft = snapshot(renderer, steep);
+    expect(renderer.visibilityReport().visibleDraftRelief == 1 && !renderer.pick(center).terrain,
+           "Draft terrain must shade the viewport without a pickable elevation");
+    expect(pixel(draft, width / 2, height / 2) != pixel(detailOnly, width / 2, height / 2),
+           "Draft and detailed test surfaces must use distinct colors");
+
+    renderer.setRelief({detail});
+    const auto refined = snapshot(renderer, steep);
+    expect(pixel(refined, width / 2, height / 2) == pixel(detailOnly, width / 2, height / 2),
+           "A higher draft surface must not occlude refined detail");
+    expect(pixel(refined, outsideDetail, height / 2) == pixel(draft, outsideDetail, height / 2),
+           "Draft relief must remain visible outside the refined region");
+    expect(renderer.pick(center).terrain.has_value(), "Refined terrain must remain pickable");
+
+    const auto chart = testChart();
+    renderer.addChart(chart);
+    const std::array active{&chart};
+    renderer.setActiveCharts(active);
+    const auto incompatible = std::make_shared<ReliefMesh>(*detail);
+    incompatible->provenance.push_back({"test datum", "MLLW", DatumStatus::unavailable, 0, 1});
+    renderer.setRelief({incompatible});
+    const auto protectedArea = snapshot(renderer, steep);
+    renderer.setReliefDraft({});
+    const auto flatChartFill = snapshot(renderer, steep);
+    expect(pixel(protectedArea, outsideDetail, height / 2) == pixel(flatChartFill, outsideDetail, height / 2),
+           "Chart fill with unavailable datum conversion must remain visible above draft relief");
+    renderer.removeChart(chart);
+    renderer.setRelief({});
+}
+
 void testBasemapComposition(chart::Renderer& renderer) {
     using namespace chart;
     constexpr View view{{}, 1};
@@ -2275,6 +2317,7 @@ int main(int argc, char** argv) {
         chart::Renderer renderer(window.get(), {.samples = 1, .resources = resources});
         testReliefReplacementAllocationFailure(renderer, *resources);
         testReliefTiltContinuity(renderer);
+        testDraftReliefComposition(renderer);
         testDecluttering(renderer, fixture);
         testExaggeration(renderer);
         testChartedMaterials(renderer);

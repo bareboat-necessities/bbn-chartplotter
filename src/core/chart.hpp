@@ -340,12 +340,21 @@ struct Chart {
     [[nodiscard]] const std::string& id() const { return inventoryId.empty() ? name : inventoryId; }
 };
 
+struct ReliefStyle {
+    double tiltThreshold{60.0};
+    float landExaggeration{2.0F};
+    float depthExaggeration{12.0F};
+
+    bool operator==(const ReliefStyle&) const = default;
+};
+
 struct View {
     Point center;
     double metersPerPixel{1.0}; // Per logical window pixel.
     double rotation{}; // Clockwise chart rotation, in degrees.
     double tilt{}; // Tilt from overhead, in degrees.
     bool retainRelief{}; // Carry the previous mode through the tilt hysteresis band.
+    ReliefStyle relief{};
 
     bool operator==(const View&) const = default;
 };

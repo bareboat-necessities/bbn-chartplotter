@@ -141,7 +141,8 @@ Point ChartCoordinates::screenAtGeo(GeoPoint geo, PixelSpace space) const {
     return screenAtProjected(nearestWorldCopy(toProjected(geo), view_.center.x), space);
 }
 
-ReliefProjection::ReliefProjection(View view, double logicalHeight) {
+ReliefProjection::ReliefProjection(View view, double logicalHeight)
+    : landExaggeration(view.relief.landExaggeration), depthExaggeration(view.relief.depthExaggeration) {
     const auto angle = view.tilt * radiansPerDegree;
     sine = std::sin(angle);
     cosine = std::cos(angle);

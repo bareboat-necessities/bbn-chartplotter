@@ -126,7 +126,8 @@ add_library(chart-data STATIC
     src/raster/brazil_chart_inputs.cpp
     src/relief/enc_relief.cpp src/relief/enc_relief_constraints.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
     src/relief/relief_mesh.cpp src/relief/relief_stitch.cpp src/relief/relief_profile.cpp src/relief/vdatum.cpp
-    src/relief/vertical_datum.cpp)
+    src/relief/vertical_datum.cpp src/relief/gebco_grid.cpp src/relief/world_relief.cpp
+    src/relief/relief_providers.cpp src/relief/regional_relief.cpp src/relief/relief_cache.cpp)
 target_include_directories(chart-data PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(chart-data PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto LibLZMA::LibLZMA SQLite::SQLite3
     Threads::Threads)
@@ -276,6 +277,11 @@ if(BUILD_TESTING)
     add_executable(enc-features-tests tests/enc_features_tests.cpp src/app/background_loader.cpp)
     target_link_libraries(enc-features-tests PRIVATE chart-data PkgConfig::CHART_DATA PkgConfig::SDL)
     add_test(NAME enc-features-tests COMMAND enc-features-tests)
+    add_executable(world-relief-tests tests/world_relief_tests.cpp)
+    target_link_libraries(world-relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    add_test(NAME world-relief-tests COMMAND world-relief-tests)
+    set_tests_properties(world-relief-tests PROPERTIES TIMEOUT 20)
+
     add_executable(relief-tests tests/relief_tests.cpp)
     target_link_libraries(relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
     add_test(NAME relief-tests COMMAND relief-tests)

@@ -1,0 +1,506 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "relief/regional_relief.hpp"
+
+#include "downloader/http_fetch.hpp"
+#include "util/gdal_registration.hpp"
+
+#include <cpl_minixml.h>
+#include <cpl_string.h>
+#include <gdal_priv.h>
+#include <gdalwarper.h>
+#include <ogrsf_frmts.h>
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <numbers>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace chart {
+namespace {
+
+namespace fs = std::filesystem;
+using Dataset = std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
+using Xml = std::unique_ptr<CPLXMLNode, decltype(&CPLDestroyXMLNode)>;
+
+constexpr std::string_view blueTopoHost = "https://noaa-ocs-nationalbathymetry-pds.s3.amazonaws.com/";
+constexpr std::string_view blueTopoKey = "BlueTopo/_BlueTopo_Tile_Scheme/BlueTopo_Tile_Scheme";
+constexpr float missing = std::numeric_limits<float>::quiet_NaN();
+constexpr std::size_t maxSourceTiles = 64;
+
+struct Tile {
+    std::string raster;
+    std::string catalogue;
+    int resolution;
+};
+
+class ThreadConfig {
+public:
+    ThreadConfig() : saved_(CPLGetThreadLocalConfigOptions()) {
+        CPLSetThreadLocalConfigOption("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR");
+        CPLSetThreadLocalConfigOption("GDAL_PAM_ENABLED", "NO");
+        CPLSetThreadLocalConfigOption("GDAL_HTTP_CONNECTTIMEOUT", "8");
+        CPLSetThreadLocalConfigOption("GDAL_HTTP_TIMEOUT", "20");
+        CPLSetThreadLocalConfigOption("GDAL_HTTP_MAX_RETRY", "0");
+    }
+    ~ThreadConfig() { CPLSetThreadLocalConfigOptions(saved_.List()); }
+    ThreadConfig(const ThreadConfig&) = delete;
+    ThreadConfig& operator=(const ThreadConfig&) = delete;
+
+private:
+    CPLStringList saved_;
+};
+
+bool safeKey(std::string_view key) {
+    constexpr std::string_view alphabet =
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/_.-";
+    return !key.empty() && key.find("..") == key.npos && key.find_first_not_of(alphabet) == key.npos;
+}
+
+bool safeTileUrl(std::string_view url, std::string_view suffix) {
+    return url.starts_with(blueTopoHost) && url.substr(blueTopoHost.size()).starts_with("BlueTopo/") &&
+           safeKey(url.substr(blueTopoHost.size())) && url.ends_with(suffix);
+}
+
+bool geographicCrop(Bounds bounds) {
+    return bounds.west >= -180 && bounds.east <= 180 && bounds.south >= -90 && bounds.north <= 90 &&
+           bounds.west < bounds.east && bounds.south < bounds.north;
+}
+
+template<class Integer>
+bool parseInteger(std::string_view value, Integer& parsed) {
+    const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), parsed);
+    return error == std::errc{} && end == value.data() + value.size();
+}
+
+Dataset openCatalogue(const fs::path& file) {
+    const char* drivers[]{"GPKG", nullptr};
+    return {static_cast<GDALDataset*>(GDALOpenEx(file.c_str(), GDAL_OF_VECTOR, drivers, nullptr, nullptr)), &GDALClose};
+}
+
+bool validCatalogue(GDALDataset* catalogue) {
+    if (!catalogue || catalogue->GetLayerCount() != 1) return false;
+    auto* layer = catalogue->GetLayer(0);
+    if (!layer || !layer->GetSpatialRef()) return false;
+    OGRSpatialReference wgs84;
+    wgs84.SetWellKnownGeogCS("WGS84");
+    wgs84.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
+    const auto* schema = layer->GetLayerDefn();
+    return schema && layer->GetSpatialRef()->IsSame(&wgs84) &&
+           schema->GetFieldIndex("GeoTIFF_Link") >= 0 && schema->GetFieldIndex("RAT_Link") >= 0 &&
+           schema->GetFieldIndex("Resolution") >= 0;
+}
+
+std::string latestCatalogueKey(const fs::path& listing) {
+    const Xml document(CPLParseXMLFile(listing.c_str()), &CPLDestroyXMLNode);
+    const auto* list = CPLGetXMLNode(document.get(), "=ListBucketResult");
+    if (!list || std::string_view(CPLGetXMLValue(list, "IsTruncated", "")) != "false") {
+        throw std::runtime_error("BlueTopo returned an incomplete tile index listing");
+    }
+    std::string key, timestamp;
+    for (const auto* item = list->psChild; item; item = item->psNext) {
+        if (item->eType != CXT_Element || std::string_view(item->pszValue) != "Contents") continue;
+        const std::string_view candidate = CPLGetXMLValue(item, "Key", "");
+        const std::string_view modified = CPLGetXMLValue(item, "LastModified", "");
+        if (candidate.starts_with(blueTopoKey) && candidate.ends_with(".gpkg") && safeKey(candidate) &&
+            modified > timestamp) {
+            key = candidate;
+            timestamp = modified;
+        }
+    }
+    if (key.empty()) throw std::runtime_error("BlueTopo tile index was not found");
+    return key;
+}
+
+Dataset loadCatalogue(const fs::path& cache, const fs::path& staging, std::stop_token stop) {
+    const auto file = cache / "relief-v1" / "provider-index" / "bluetopo.gpkg";
+    std::error_code error;
+    const auto lastWrite = fs::last_write_time(file, error);
+    Dataset previous(nullptr, &GDALClose);
+    if (!error) {
+        previous = openCatalogue(file);
+        if (!validCatalogue(previous.get())) previous.reset();
+        else if (fs::file_time_type::clock::now() - lastWrite < std::chrono::hours(24)) return previous;
+    }
+    try {
+        const auto listing = staging / "bluetopo-list.xml";
+        fetchHttps(std::string(blueTopoHost) + "?list-type=2&prefix=" + std::string(blueTopoKey) + "&max-keys=32",
+                   listing, 64 * 1024, stop, 30);
+        const auto pending = staging / "bluetopo-index.gpkg";
+        fetchHttps(std::string(blueTopoHost) + latestCatalogueKey(listing), pending, 32 * 1024 * 1024, stop, 90);
+        auto downloaded = openCatalogue(pending);
+        if (!validCatalogue(downloaded.get())) throw std::runtime_error("Invalid BlueTopo tile index");
+        downloaded.reset();
+        if (stop.stop_requested()) return previous;
+        fs::create_directories(file.parent_path());
+        fs::rename(pending, file);
+        return openCatalogue(file);
+    } catch (const std::exception&) {
+        if (previous || stop.stop_requested()) return previous;
+        throw;
+    }
+}
+
+std::vector<Tile> intersectingTiles(GDALDataset& catalogue, Bounds bounds, std::stop_token stop) {
+    auto* layer = catalogue.GetLayer(0);
+    layer->SetSpatialFilterRect(bounds.west, bounds.south, bounds.east, bounds.north);
+    layer->ResetReading();
+    const auto* schema = layer->GetLayerDefn();
+    const auto link = schema->GetFieldIndex("GeoTIFF_Link");
+    const auto rat = schema->GetFieldIndex("RAT_Link");
+    const auto spacing = schema->GetFieldIndex("Resolution");
+    std::vector<Tile> tiles;
+    for (auto&& feature : *layer) {
+        if (stop.stop_requested()) return {};
+        const std::string_view raster = feature->GetFieldAsString(link);
+        const std::string_view table = feature->GetFieldAsString(rat);
+        std::string_view resolution = feature->GetFieldAsString(spacing);
+        if (!safeTileUrl(raster, ".tiff") || !safeTileUrl(table, ".tiff.aux.xml") ||
+            !table.starts_with(raster) || !resolution.ends_with('m')) continue;
+        resolution.remove_suffix(1);
+        int metres = 0;
+        if (!parseInteger(resolution, metres) || metres <= 0) continue;
+        tiles.push_back({std::string(raster), std::string(table), metres});
+        // Overview tiles spanning too many sources are served by global relief.
+        if (tiles.size() > maxSourceTiles) return {};
+    }
+    std::ranges::sort(tiles, [](const Tile& a, const Tile& b) {
+        return a.resolution == b.resolution ? a.raster < b.raster : a.resolution < b.resolution;
+    });
+    return tiles;
+}
+
+// Only use BlueTopo contributor IDs with measured bathymetric coverage.
+// Generalized/interpolated cells are deliberately left for the global layer.
+std::vector<int> measuredContributors(const fs::path& catalogue) {
+    const Xml document(CPLParseXMLFile(catalogue.c_str()), &CPLDestroyXMLNode);
+    const auto* pam = CPLGetXMLNode(document.get(), "=PAMDataset");
+    const CPLXMLNode* table = nullptr;
+    for (const auto* band = pam ? pam->psChild : nullptr; band; band = band->psNext) {
+        if (band->eType == CXT_Element && std::string_view(band->pszValue) == "PAMRasterBand" &&
+            std::string_view(CPLGetXMLValue(band, "band", "")) == "3") {
+            table = CPLGetXMLNode(band, "GDALRasterAttributeTable");
+            break;
+        }
+    }
+    int idColumn = -1, measuredColumn = -1;
+    for (const auto* field = table ? table->psChild : nullptr; field; field = field->psNext) {
+        if (field->eType != CXT_Element || std::string_view(field->pszValue) != "FieldDefn") continue;
+        const std::string_view name = CPLGetXMLValue(field, "Name", "");
+        if (name == "value") parseInteger(CPLGetXMLValue(field, "index", ""), idColumn);
+        if (name == "bathy_coverage") parseInteger(CPLGetXMLValue(field, "index", ""), measuredColumn);
+    }
+    if (idColumn < 0 || measuredColumn < 0) throw std::runtime_error("Invalid BlueTopo quality table");
+    std::vector<int> contributors;
+    for (const auto* row = table->psChild; row; row = row->psNext) {
+        if (row->eType != CXT_Element || std::string_view(row->pszValue) != "Row") continue;
+        int id = -1, measured = 0, column = 0;
+        for (const auto* field = row->psChild; field; field = field->psNext) {
+            if (field->eType != CXT_Element || std::string_view(field->pszValue) != "F") continue;
+            if (column == idColumn) parseInteger(CPLGetXMLValue(field, "", ""), id);
+            if (column == measuredColumn) parseInteger(CPLGetXMLValue(field, "", ""), measured);
+            ++column;
+        }
+        if (id >= 0 && measured == 1) contributors.push_back(id);
+    }
+    std::ranges::sort(contributors);
+    return contributors;
+}
+
+Dataset openBlueTopo(const std::string& url) {
+    const char* drivers[]{"GTiff", nullptr};
+    const auto vsi = "/vsicurl/" + url;
+    Dataset source(static_cast<GDALDataset*>(GDALOpenEx(vsi.c_str(), GDAL_OF_RASTER, drivers, nullptr, nullptr)),
+                   &GDALClose);
+    const auto* datum = source ? source->GetMetadataItem("VERTICALDATUMWKT") : nullptr;
+    if (!source || source->GetRasterCount() != 3 || !source->GetSpatialRef() || !datum ||
+        !std::string_view(datum).starts_with("VERTCRS[\"navd88\"")) {
+        throw std::runtime_error("BlueTopo raster needs three bands in NAVD 88");
+    }
+    return source;
+}
+
+void configureGrid(GDALDataset& dataset, Bounds bounds, const OGRSpatialReference& wgs84, int side) {
+    std::array transform{bounds.west, (bounds.east - bounds.west) / side, 0.0,
+                         bounds.north, 0.0, (bounds.south - bounds.north) / side};
+    if (dataset.SetGeoTransform(transform.data()) != CE_None || dataset.SetSpatialRef(&wgs84) != CE_None) {
+        throw std::runtime_error("Cannot set the BlueTopo crop georeference");
+    }
+    for (int i = 1; i <= dataset.GetRasterCount(); ++i) {
+        if (dataset.GetRasterBand(i)->SetNoDataValue(missing) != CE_None) {
+            throw std::runtime_error("Cannot set the BlueTopo crop no-data value");
+        }
+    }
+}
+
+bool warpBands(GDALDataset& source, GDALDataset& target, int side, std::stop_token stop) {
+    CPLStringList transformerOptions;
+    // Keep NAVD 88 sample heights. Only reproject horizontal coordinates.
+    OGRSpatialReference sourceCrs(*source.GetSpatialRef());
+    if (sourceCrs.StripVertical() != OGRERR_NONE) throw std::runtime_error("Invalid BlueTopo horizontal reference");
+    char* wkt = nullptr;
+    if (sourceCrs.exportToWkt(&wkt) != OGRERR_NONE || !wkt) {
+        CPLFree(wkt);
+        throw std::runtime_error("Cannot identify BlueTopo horizontal reference");
+    }
+    transformerOptions.SetNameValue("SRC_SRS", wkt);
+    CPLFree(wkt);
+    const std::unique_ptr<void, decltype(&GDALDestroyGenImgProjTransformer)> transform(
+        GDALCreateGenImgProjTransformer2(&source, &target, transformerOptions.List()), GDALDestroyGenImgProjTransformer);
+    if (!transform) throw std::runtime_error("Cannot transform BlueTopo horizontal coordinates");
+
+    const std::unique_ptr<GDALWarpOptions, decltype(&GDALDestroyWarpOptions)> options(
+        GDALCreateWarpOptions(), GDALDestroyWarpOptions);
+    options->hSrcDS = &source;
+    options->hDstDS = &target;
+    options->eResampleAlg = GRA_NearestNeighbour;
+    options->dfWarpMemoryLimit = 8 * 1024 * 1024;
+    GDALWarpInitDefaultBandMapping(options.get(), 3);
+    GDALWarpInitSrcNoDataReal(options.get(), missing);
+    GDALWarpInitDstNoDataReal(options.get(), missing);
+    options->papszWarpOptions = CSLSetNameValue(options->papszWarpOptions, "INIT_DEST", "NO_DATA");
+    options->pfnTransformer = GDALGenImgProjTransform;
+    options->pTransformerArg = transform.get();
+    options->pfnProgress = [](double, const char*, void* user) {
+        return !static_cast<const std::stop_token*>(user)->stop_requested() ? 1 : 0;
+    };
+    options->pProgressArg = &stop;
+    GDALWarpOperation warp;
+    const bool ok = warp.Initialize(options.get()) == CE_None && warp.ChunkAndWarpImage(0, 0, side, side) == CE_None;
+    if (stop.stop_requested()) return false;
+    if (!ok) throw std::runtime_error("Cannot read BlueTopo raster window");
+    return true;
+}
+
+int cropSide(Bounds bounds, int nativeMeters) {
+    constexpr int maximumSide = 300;
+    constexpr double metresPerDegree = 111'319.49;
+    const double latitude = bounds.center().y * std::numbers::pi / 180.0;
+    const double width = (bounds.east - bounds.west) * metresPerDegree * std::cos(latitude);
+    const double height = (bounds.north - bounds.south) * metresPerDegree;
+    return static_cast<int>(std::clamp(std::floor(std::min(width, height) / nativeMeters),
+                                       2.0, static_cast<double>(maximumSide)));
+}
+
+struct EmodnetGrid {
+    std::string_view name;
+    Bounds bounds;
+};
+
+constexpr std::array emodnetGrids{
+    EmodnetGrid{"bathymetry_dtm_2024", {-36., 15., 43., 90.}},
+    EmodnetGrid{"bathymetry_dtm_carib_2024", {-70.5, 11., -59.5, 19.}}
+};
+constexpr std::string_view emodnetServer = "https://erddap.emodnet.eu/erddap/griddap/";
+constexpr std::array<std::string_view, 4> emodnetVariables{
+    "elevation", "value_count", "interpolation_flag", "cdi_index"
+};
+
+std::string emodnetSubset(Bounds bounds, const EmodnetGrid& grid) {
+    constexpr int samplesPerDegree = 960;
+    constexpr double targetSamples = 250;
+    const double span = std::max(std::min(bounds.east, grid.bounds.east) - std::max(bounds.west, grid.bounds.west),
+                                 std::min(bounds.north, grid.bounds.north) - std::max(bounds.south, grid.bounds.south));
+    const int stride = std::max(1, static_cast<int>(std::ceil(span * samplesPerDegree / targetSamples)));
+    const auto indices = [stride](double lower, double upper, double origin, double limit) {
+        const int last = static_cast<int>((limit - origin) * samplesPerDegree) - 1;
+        const double firstPixel = (std::max(lower, origin) - origin) * samplesPerDegree - 0.5;
+        const double lastPixel = (std::min(upper, limit) - origin) * samplesPerDegree - 0.5;
+        // Use the same parent grid alignment and an extra sample beyond the requested bounds.
+        const int first = std::max(0, (static_cast<int>(std::floor(firstPixel / stride)) - 1) * stride);
+        const int end = std::min(last, (static_cast<int>(std::ceil(lastPixel / stride)) + 1) * stride);
+        return "%5B" + std::to_string(first) + ':' + std::to_string(stride) + ':' + std::to_string(end) + "%5D";
+    };
+    const auto crop = indices(bounds.south, bounds.north, grid.bounds.south, grid.bounds.north) +
+                      indices(bounds.west, bounds.east, grid.bounds.west, grid.bounds.east);
+    auto query = std::string(emodnetServer) + std::string(grid.name) + ".nc?";
+    for (const auto name : emodnetVariables) {
+        if (name != emodnetVariables.front()) query += ',';
+        query += name;
+        query += crop;
+    }
+    return query;
+}
+
+Dataset openEmodnetBand(const fs::path& path, std::string_view variable) {
+    const char* drivers[]{"netCDF", nullptr};
+    const auto name = "NETCDF:\"" + path.string() + "\":" + std::string(variable);
+    Dataset dataset(static_cast<GDALDataset*>(GDALOpenEx(name.c_str(), GDAL_OF_RASTER, drivers, nullptr, nullptr)),
+                    &GDALClose);
+    if (!dataset || dataset->GetRasterCount() != 1) throw std::runtime_error("Invalid EMODnet raster subset");
+    return dataset;
+}
+
+void writeCrop(const fs::path& destination, std::array<double, 6> transform, int width, int height,
+               std::span<float> elevation, const char* datum, const char* source) {
+    CPLStringList creation;
+    creation.SetNameValue("COMPRESS", "DEFLATE");
+    creation.SetNameValue("TILED", "YES");
+    creation.SetNameValue("PREDICTOR", "3");
+    auto* tiff = GetGDALDriverManager()->GetDriverByName("GTiff");
+    Dataset result(tiff ? tiff->Create(destination.c_str(), width, height, 1, GDT_Float32, creation.List()) : nullptr,
+                   &GDALClose);
+    if (!result) throw std::runtime_error("Cannot write relief provider crop");
+    OGRSpatialReference wgs84;
+    wgs84.SetWellKnownGeogCS("WGS84");
+    wgs84.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
+    auto* band = result->GetRasterBand(1);
+    if (result->SetGeoTransform(transform.data()) != CE_None || result->SetSpatialRef(&wgs84) != CE_None ||
+        result->SetMetadataItem("VERTICAL_DATUM", datum) != CE_None ||
+        result->SetMetadataItem("SOURCE", source) != CE_None || band->SetNoDataValue(missing) != CE_None ||
+        band->SetUnitType("m") != CE_None ||
+        band->RasterIO(GF_Write, 0, 0, width, height, elevation.data(), width, height, GDT_Float32, 0, 0, nullptr) !=
+            CE_None || result->FlushCache() != CE_None) {
+        throw std::runtime_error("Cannot store relief provider crop measurements");
+    }
+}
+
+} // namespace
+
+bool downloadBlueTopoRelief(const fs::path& cache, Bounds bounds, const fs::path& destination, std::stop_token stop) {
+    if (stop.stop_requested()) return false;
+    if (!geographicCrop(bounds)) {
+        throw std::invalid_argument("BlueTopo crop needs a non-wrapping geographic bounds");
+    }
+    registerGdalDrivers();
+    const ThreadConfig threadConfig;
+    const auto staging = destination.parent_path();
+    auto catalogue = loadCatalogue(cache, staging, stop);
+    if (stop.stop_requested()) return false;
+    if (!validCatalogue(catalogue.get())) throw std::runtime_error("Cannot reopen BlueTopo tile index");
+    const auto tiles = intersectingTiles(*catalogue, bounds, stop);
+    if (tiles.empty()) return false;
+
+    const int side = cropSide(bounds, tiles.front().resolution);
+    const auto samples = static_cast<std::size_t>(side) * side;
+    OGRSpatialReference wgs84;
+    wgs84.SetWellKnownGeogCS("WGS84");
+    wgs84.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
+    auto* memoryDriver = GetGDALDriverManager()->GetDriverByName("MEM");
+    Dataset target(memoryDriver ? memoryDriver->Create("", side, side, 3, GDT_Float32, nullptr) : nullptr, &GDALClose);
+    if (!target) throw std::runtime_error("Cannot allocate BlueTopo crop");
+    configureGrid(*target, bounds, wgs84, side);
+
+    std::vector<float> elevation(samples, missing);
+    std::vector<float> uncertainty(samples, std::numeric_limits<float>::infinity());
+    std::vector<float> tileElevation(samples), tileUncertainty(samples), tileContributor(samples);
+    const std::array bands{tileElevation.data(), tileUncertainty.data(), tileContributor.data()};
+    bool covered = false;
+    for (const auto& tile : tiles) {
+        if (stop.stop_requested()) return false;
+        const auto tablePath = staging / "bluetopo-rat.xml";
+        try {
+            fetchHttps(tile.catalogue, tablePath, 8 * 1024 * 1024, stop, 30);
+        } catch (const DownloadCanceled&) {
+            return false;
+        }
+        const auto measured = measuredContributors(tablePath);
+        if (measured.empty()) continue;
+        auto source = openBlueTopo(tile.raster);
+        if (!warpBands(*source, *target, side, stop)) return false;
+        for (int band = 1; band <= 3; ++band) {
+            if (target->GetRasterBand(band)->RasterIO(GF_Read, 0, 0, side, side, bands[band - 1],
+                                                     side, side, GDT_Float32, 0, 0, nullptr) != CE_None) {
+                throw std::runtime_error("Cannot decode BlueTopo crop band");
+            }
+        }
+        for (std::size_t i = 0; i < samples; ++i) {
+            if (i % side == 0 && stop.stop_requested()) return false;
+            const float contributor = tileContributor[i];
+            if (!std::isfinite(tileElevation[i]) || !std::isfinite(tileUncertainty[i]) || tileUncertainty[i] < 0 ||
+                tileUncertainty[i] >= uncertainty[i] || !(contributor >= 0 && contributor <= 16'777'216) ||
+                std::floor(contributor) != contributor ||
+                !std::ranges::binary_search(measured, static_cast<int>(contributor))) continue;
+            elevation[i] = tileElevation[i];
+            uncertainty[i] = tileUncertainty[i];
+            covered = true;
+        }
+    }
+    if (!covered || stop.stop_requested()) return false;
+
+    std::array<double, 6> transform{};
+    if (target->GetGeoTransform(transform.data()) != CE_None) throw std::runtime_error("Invalid BlueTopo crop grid");
+    writeCrop(destination, transform, side, side, elevation, "NAVD88", "NOAA Office of Coast Survey BlueTopo");
+    return !stop.stop_requested();
+}
+
+bool downloadEmodnetRelief(Bounds bounds, const fs::path& destination, std::stop_token stop) {
+    if (stop.stop_requested()) return false;
+    if (!geographicCrop(bounds)) throw std::invalid_argument("EMODnet crop needs non-wrapping geographic bounds");
+    const auto grid = std::ranges::find_if(emodnetGrids, [&](const EmodnetGrid& candidate) {
+        const auto area = candidate.bounds;
+        return bounds.west < area.east && bounds.east > area.west &&
+               bounds.south < area.north && bounds.north > area.south;
+    });
+    if (grid == emodnetGrids.end()) return false;
+    registerGdalDrivers();
+    const auto subset = destination.parent_path() / "emodnet-observations.nc";
+    try {
+        fetchHttps(emodnetSubset(bounds, *grid), subset, 3 * 1024 * 1024, stop, 45);
+    } catch (const DownloadCanceled&) {
+        return false;
+    }
+    if (stop.stop_requested()) return false;
+
+    const auto source = openEmodnetBand(subset, emodnetVariables[0]);
+    const auto width = source->GetRasterXSize();
+    const auto height = source->GetRasterYSize();
+    std::array<double, 6> transform{};
+    constexpr int maximumSide = 300;
+    const auto* datum = source->GetMetadataItem("elevation#long_name");
+    const auto* units = source->GetMetadataItem("elevation#units");
+    const auto* version = source->GetMetadataItem("NC_GLOBAL#references");
+    const auto* projection = source->GetMetadataItem("NC_GLOBAL#grid_mapping_epsg_code");
+    if (width < 1 || width > maximumSide || height < 1 || height > maximumSide ||
+        source->GetGeoTransform(transform.data()) != CE_None ||
+        !std::ranges::all_of(transform, [](double value) { return std::isfinite(value); }) ||
+        transform[1] <= 0 || transform[2] != 0 || transform[4] != 0 || transform[5] >= 0 ||
+        !projection || std::string_view(projection) != "EPSG:4326" ||
+        !datum || std::string_view(datum) != "Elevation relative to Lowest Astronomical Tide datum" ||
+        !units || std::string_view(units) != "m" ||
+        !version || std::string_view(version).find("cf51df64-56f9-4a99-b1aa-36b8d7b743a1") == std::string_view::npos) {
+        throw std::runtime_error("EMODnet crop has unverified geometry, units or datum");
+    }
+    const auto samples = static_cast<std::size_t>(width) * height;
+    std::vector<float> elevation(samples);
+    std::vector<std::int32_t> count(samples), flags(samples), references(samples);
+    const auto read = [&](GDALDataset& gridBand, void* destinationData, GDALDataType type) {
+        std::array<double, 6> bandTransform{};
+        if (gridBand.GetRasterXSize() != width || gridBand.GetRasterYSize() != height ||
+            gridBand.GetGeoTransform(bandTransform.data()) != CE_None || bandTransform != transform ||
+            gridBand.GetRasterBand(1)->RasterIO(GF_Read, 0, 0, width, height, destinationData, width, height,
+                                               type, 0, 0, nullptr) != CE_None) {
+            throw std::runtime_error("Cannot decode co-located EMODnet quality and elevation samples");
+        }
+    };
+    read(*source, elevation.data(), GDT_Float32);
+    read(*openEmodnetBand(subset, emodnetVariables[1]), count.data(), GDT_Int32);
+    read(*openEmodnetBand(subset, emodnetVariables[2]), flags.data(), GDT_Int32);
+    read(*openEmodnetBand(subset, emodnetVariables[3]), references.data(), GDT_Int32);
+
+    bool covered = false;
+    for (std::size_t i = 0; i < samples; ++i) {
+        if (i % width == 0 && stop.stop_requested()) return false;
+        // Exclude extrapolation, land, and observations without source metadata.
+        if (!(std::isfinite(elevation[i]) && elevation[i] < 0 && count[i] > 0 && flags[i] == 0 &&
+              references[i] >= 0)) elevation[i] = missing;
+        else covered = true;
+    }
+    if (!covered || stop.stop_requested()) return false;
+    writeCrop(destination, transform, width, height, elevation, "EMODnet DTM 2024 LAT", "EMODnet Bathymetry Consortium");
+    return !stop.stop_requested();
+}
+
+} // namespace chart

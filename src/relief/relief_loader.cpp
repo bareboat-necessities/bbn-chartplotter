@@ -8,6 +8,8 @@
 #include "charts/inventory_store.hpp"
 #include "core/navigation.hpp"
 #include "downloader/downloads.hpp"
+#include "relief/gebco_grid.hpp"
+#include "relief/regional_relief.hpp"
 #include "relief/enc_relief.hpp"
 #include "relief/netcdf_extent.hpp"
 #include "relief/raster_sidecars.hpp"
@@ -152,7 +154,10 @@ int meshIntervals(ReliefTile tile) {
 
 bool offshoreRasterOnly(const ReliefMeshInputs& input) {
     return input.enc.empty() && !input.rasters.empty() &&
-           offshoreRasterInputs(input.rasters, input.rasters.front().datum);
+           (offshoreRasterInputs(input.rasters, input.rasters.front().datum) ||
+            std::ranges::all_of(input.rasters, [](const auto& raster) {
+                return raster.nativePreview != ReliefNativePreview::none;
+            }));
 }
 
 using EncReliefKey = std::tuple<std::string, fs::path, std::optional<std::size_t>, std::string, std::string,
@@ -427,21 +432,28 @@ void sortByDistance(std::vector<ReliefTile>& tiles, Point center) {
     std::ranges::transform(ranked, tiles.begin(), &std::pair<double, ReliefTile>::second);
 }
 
-enum class Source { etopo, usgs };
-constexpr std::array sources{Source::etopo, Source::usgs};
+using Source = ReliefProvider;
+constexpr auto sources = [] {
+    std::array<Source, reliefProviderCount> result{};
+    for (std::size_t index = 0; index < result.size(); ++index) result[index] = static_cast<Source>(index);
+    return result;
+}();
+
+constexpr auto sourceIndex(Source source) { return static_cast<std::size_t>(source); }
+
+bool globalSource(Source source) { return source == Source::etopo || source == Source::gebco; }
 
 ReliefTile sourceTile(Source source, ReliefTile tile) {
-    // Oversampling ETOPO's 15 arc-second grid in tiny requests yields no
-    // extra detail. Neighboring fine mesh tiles share a regional crop.
-    constexpr int etopoZoom = 13;
-    if (source == Source::etopo && tile.zoom > etopoZoom) {
-        const int shift = tile.zoom - etopoZoom;
-        return {etopoZoom, tile.x >> shift, tile.y >> shift};
+    // Neighboring mesh tiles share one worldwide grid crop at source scale.
+    const int finestCrop = source == Source::gebco ? 10 : source == Source::etopo ? 13 : tile.zoom;
+    if (tile.zoom > finestCrop) {
+        const int shift = tile.zoom - finestCrop;
+        return {finestCrop, tile.x >> shift, tile.y >> shift};
     }
     return tile;
 }
 
-std::string_view sourceName(Source source) { return source == Source::etopo ? "etopo" : "3dep"; }
+std::string_view sourceName(Source source) { return reliefProviderInfo(source).key; }
 
 constexpr std::array usgsRanges{
     Bounds{-125, 23, -65, 50}, Bounds{-180, 50, -129, 72}, Bounds{171, 50, 180, 54},
@@ -450,57 +462,84 @@ constexpr std::array usgsRanges{
 };
 constexpr int usgsDetailZoom = 9;
 
-bool usgsCoverage(ReliefTile tile) {
-    if (tile.zoom < usgsDetailZoom) return false;
+int minimumSourceZoom(Source source) {
+    switch (source) {
+    case Source::usgs: return usgsDetailZoom;
+    case Source::copernicus30: return 11;
+    case Source::copernicus90:
+    case Source::gmrt:
+    case Source::emodnet:
+    case Source::bluetopo: return 9;
+    default: return 1;
+    }
+}
+
+// Bounding filters limit requests sent to regional servers. The respective
+// catalogues and raster masks decide whether the requested crop has coverage.
+bool admitsDownload(Source source, ReliefTile tile) {
+    if (tile.zoom < minimumSourceZoom(source)) return false;
+    if (source != Source::usgs && source != Source::bluetopo && source != Source::emodnet) return true;
     const auto area = geographic(reliefTileBounds(tile));
+    if (source == Source::bluetopo) return area.intersects({-139, 16, -63, 61});
+    if (source == Source::emodnet) return area.intersects({-36, 15, 43, 90}) || area.intersects({-70.5, 11, -59.5, 19});
     return std::ranges::any_of(usgsRanges, [&](Bounds range) { return area.intersects(range); });
 }
 
-std::array<std::vector<ReliefTile>, sources.size()> reliefDownloadTiles(Point center, double radiusNm) {
-    const auto radius = radiusNm * 1852.0 / earthRadius;
-    const auto extent = prefetchExtent(mercator(center.x, center.y), radius);
-    const auto limit = 1 - std::cos(radius) + 8 * std::numeric_limits<double>::epsilon();
-    // Match the nominal scale for an area fitted in the default window. A
-    // finer-only cache cannot be reused at the overview's coarser zoom.
+using ReliefRequests = std::array<std::vector<ReliefTile>, sources.size()>;
+
+ReliefRequests reliefDownloadTiles(Bounds extent, Point center, ReliefProviderSelection enabled,
+                                   std::optional<double> distanceLimit = {}) {
+    // Match the nominal scale for an area fitted in the default window.
     constexpr Point overviewSize{1280, 800};
     const auto metersPerPixel = std::max((extent.east - extent.west) / overviewSize.x,
                                          (extent.north - extent.south) / overviewSize.y);
     const auto detail = reliefZoom(metersPerPixel, [&](int zoom) { return tileRange(extent, zoom).count(); });
-    const auto insideCircle = [&](ReliefTile tile) { return distanceRank(tile, center) <= limit; };
+    const auto inside = [&](ReliefTile tile) { return !distanceLimit || distanceRank(tile, center) <= *distanceLimit; };
     const auto insideUsgs = [&](ReliefTile tile) {
         const auto area = geographic(reliefTileBounds(tile));
         return std::ranges::any_of(usgsRanges, [&](Bounds range) {
             if (!area.intersects(range)) return false;
             const Bounds overlap{std::max(area.west, range.west), std::max(area.south, range.south),
                                  std::min(area.east, range.east), std::min(area.north, range.north)};
-            return distanceRank(overlap, center) <= limit;
+            return !distanceLimit || distanceRank(overlap, center) <= *distanceLimit;
         });
     };
 
-    std::set<ReliefTile> etopo;
-    std::set<ReliefTile> usgs;
-    for (const auto tile : tilesIn(extent, detail)) {
-        if (!insideCircle(tile)) continue;
-        etopo.insert(sourceTile(Source::etopo, tile));
-        if (insideUsgs(tile)) usgs.insert(tile);
+    ReliefRequests requests;
+    for (const auto source : sources) {
+        const auto index = sourceIndex(source);
+        if (!enabled[index]) continue;
+        std::set<ReliefTile> selected;
+        const auto collect = [&](int zoom) {
+            // Restrict CLI requests to the selected viewport/near-radius
+            // scale instead of silently requesting thousands of fine crops.
+            const bool usgs = source == Source::usgs;
+            const auto candidateLimit = usgs ? maxVisible * 16 : maxVisible;
+            if (tileRange(extent, zoom).count() > candidateLimit) return;
+            std::set<ReliefTile> accepted;
+            for (const auto tile : tilesIn(extent, zoom)) {
+                if (!inside(tile)) continue;
+                if (usgs ? insideUsgs(tile) : admitsDownload(source, tile)) {
+                    accepted.insert(sourceTile(source, tile));
+                    if (accepted.size() > maxVisible) return;
+                }
+            }
+            selected.merge(accepted);
+        };
+        if (source == Source::usgs) {
+            collect(detail);
+            if (detail != usgsDetailZoom && !selected.empty()) collect(usgsDetailZoom);
+        } else {
+            collect(std::max(detail, minimumSourceZoom(source)));
+        }
+        requests[index].assign(selected.begin(), selected.end());
+        sortByDistance(requests[index], center);
     }
-    // Include the first level normally requested by the viewer for 3DEP when
-    // it fits the budget, alongside the single overview level.
-    if (detail != usgsDetailZoom && !usgs.empty()) {
-        auto standardUsgs = tilesIn(extent, usgsDetailZoom);
-        std::erase_if(standardUsgs, [&](ReliefTile tile) { return !insideUsgs(tile); });
-        if (standardUsgs.size() <= maxVisible) usgs.insert(standardUsgs.begin(), standardUsgs.end());
-    }
-
-    std::array<std::vector<ReliefTile>, sources.size()> requests;
-    requests[0].assign(etopo.begin(), etopo.end());
-    requests[1].assign(usgs.begin(), usgs.end());
-    for (auto& tiles : requests) sortByDistance(tiles, center);
     return requests;
 }
 
 fs::path rawPath(const fs::path& cache, Source source, ReliefTile tile, std::string_view suffix) {
-    return cache / "relief-v1" / sourceName(source) / std::to_string(tile.zoom) /
+    return cache / "relief-v1" / reliefProviderCacheKey(source) / std::to_string(tile.zoom) /
            std::to_string(tile.x) / (std::to_string(tile.y) + std::string(suffix));
 }
 
@@ -509,6 +548,7 @@ enum class GridDatum { unknown, egm2008 };
 struct GridMetadata {
     GridDatum datum{};
     ReliefRasterCoverage coverage{};
+    bool empty{};
 };
 
 std::optional<GridMetadata> readableRawGrid(const fs::path& path, Source source, bool netcdf,
@@ -591,7 +631,7 @@ std::optional<GridMetadata> readableRawGrid(const fs::path& path, Source source,
             }
         }
     }
-    if (!hasElevation) return {};
+    if (!hasElevation && source != Source::gmrt) return {};
     // ERDDAP ETOPO 2022 raster metadata describes its EGM2008 heights.
     // Read this from the validated GDAL handle instead of reopening the file.
     bool etopo = false, egm2008 = false;
@@ -606,7 +646,7 @@ std::optional<GridMetadata> readableRawGrid(const fs::path& path, Source source,
     if (dense) dense = CPLStringList(raster->GetFileList()).Count() == 1;
     if (dense) coverage = positive ? ReliefRasterCoverage::positive :
         nonPositive ? ReliefRasterCoverage::nonPositive : ReliefRasterCoverage::dense;
-    return GridMetadata{etopo && egm2008 ? GridDatum::egm2008 : GridDatum::unknown, coverage};
+    return GridMetadata{etopo && egm2008 ? GridDatum::egm2008 : GridDatum::unknown, coverage, !hasElevation};
 }
 
 struct RawGrid {
@@ -711,7 +751,8 @@ private:
                     body.remove_prefix(7);
                 } else return {};
                 if (body.empty()) return result;
-                if (body == "+dense") result.coverage = ReliefRasterCoverage::dense;
+                if (body == "+empty") result.empty = true;
+                else if (body == "+dense") result.coverage = ReliefRasterCoverage::dense;
                 else if (body == "+positive") result.coverage = ReliefRasterCoverage::positive;
                 else if (body == "+nonpositive") result.coverage = ReliefRasterCoverage::nonPositive;
                 else return {};
@@ -727,6 +768,7 @@ private:
         if (!useMemos_ || memo.empty()) return;
         auto body = memoStamp(grid.info, grid.sidecars) +
             (grid.metadata.datum == GridDatum::egm2008 ? "EGM2008" : "unknown");
+        if (grid.metadata.empty) body += "+empty";
         switch (grid.metadata.coverage) {
         case ReliefRasterCoverage::unchecked: break;
         case ReliefRasterCoverage::dense: body += "+dense"; break;
@@ -746,7 +788,7 @@ private:
 
 fs::path rawGridMemo(const fs::path& cache, Source source, ReliefTile tile, bool netcdf) {
     return cache / meshCacheDirectory / (std::string(netcdf ? "raw-grid-v2-" : "raw-grid-v3-") +
-        std::string(sourceName(source)) + '-' +
+        std::string(reliefProviderCacheKey(source)) + '-' +
         std::to_string(tile.zoom) + '-' + std::to_string(tile.x) + '-' + std::to_string(tile.y) +
         (netcdf ? ".nc.memo" : ".tif.memo"));
 }
@@ -757,6 +799,25 @@ struct RawRaster {
     [[nodiscard]] explicit operator bool() const noexcept { return !path.empty(); }
 };
 
+RawRaster noCoverage(const fs::path& cache, Source source, ReliefTile tile) {
+    if (!reliefProviderInfo(source).surveyOnly) return {};
+    const auto marker = rawPath(cache, source, tile, ".no-survey");
+    struct stat info{};
+    std::error_code error;
+    const auto modified = fs::last_write_time(marker, error);
+    if (error || fs::file_time_type::clock::now() - modified > std::chrono::days(7) ||
+        ::lstat(marker.c_str(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size != 1) return {};
+    return {marker, {info, {}, {.empty = true}}};
+}
+
+RawRaster rememberNoCoverage(const fs::path& cache, Source source, ReliefTile tile, std::stop_token stop) {
+    if (stop.stop_requested()) return {};
+    const auto marker = rawPath(cache, source, tile, ".no-survey");
+    constexpr std::array<std::uint8_t, 1> missingCoverage{1};
+    publishFile(marker, {missingCoverage});
+    return noCoverage(cache, source, tile);
+}
+
 RawRaster cachedRaw(const fs::path& cache, Source source, ReliefTile tile, RawGridChecks& checks, std::stop_token stop) {
     const auto probe = [&](bool netcdf) -> RawRaster {
         auto path = rawPath(cache, source, tile, netcdf ? ".nc" : ".tif");
@@ -764,8 +825,8 @@ RawRaster cachedRaw(const fs::path& cache, Source source, ReliefTile tile, RawGr
         return checked ? RawRaster{std::move(path), *checked} : RawRaster{};
     };
     auto tiff = probe(false);
-    if (tiff || source == Source::usgs) return tiff;
-    return probe(true);
+    if (tiff) return tiff;
+    return globalSource(source) ? probe(true) : noCoverage(cache, source, tile);
 }
 
 std::optional<int> cacheTileIndex(const fs::path& component) {
@@ -786,7 +847,7 @@ std::vector<RawRaster> cachedFinerRasters(const fs::path& cache, Source source, 
     std::vector<RawRaster> rasters;
     std::vector<ReliefTile> covered;
     const auto add = [&](ReliefTile tile) {
-        if (auto raster = cachedRaw(cache, source, tile, checks, stop)) {
+        if (auto raster = cachedRaw(cache, source, tile, checks, stop); raster && !raster.grid.metadata.empty) {
             rasters.push_back(std::move(raster));
             covered.push_back(tile);
             uncoveredCells -= cellsAtMaxZoom(tile.zoom);
@@ -801,9 +862,10 @@ std::vector<RawRaster> cachedFinerRasters(const fs::path& cache, Source source, 
 
     // Fill unused branches from the sparse cache. A usable child keeps
     // precedence within its own footprint without masking its siblings.
-    const auto sourceDirectory = cache / "relief-v1" / sourceName(source);
+    const auto sourceDirectory = cache / "relief-v1" / reliefProviderCacheKey(source);
+    std::size_t entriesLeft = 4096;
     for (int zoom = parent.zoom + 2; zoom <= maxZoom && uncoveredCells != 0 && rasters.size() < maxRasters &&
-         !stop.stop_requested(); ++zoom) {
+         entriesLeft != 0 && !stop.stop_requested(); ++zoom) {
         const int scale = 1 << (zoom - parent.zoom);
         const int west = parent.x * scale;
         const int north = parent.y * scale;
@@ -816,14 +878,16 @@ std::vector<RawRaster> cachedFinerRasters(const fs::path& cache, Source source, 
         std::vector<ReliefTile> candidates;
         std::error_code columnError;
         for (fs::directory_iterator column(sourceDirectory / std::to_string(zoom), columnError), end;
-             !columnError && column != end && !stop.stop_requested(); column.increment(columnError)) {
+             !columnError && column != end && entriesLeft != 0 && !stop.stop_requested(); column.increment(columnError)) {
+            --entriesLeft;
             const auto x = cacheTileIndex(column->path().filename());
             if (!x || *x < west || *x >= west + scale) continue;
             std::error_code rowError;
             for (fs::directory_iterator row(column->path(), rowError), rowEnd;
-                 !rowError && row != rowEnd && !stop.stop_requested(); row.increment(rowError)) {
+                 !rowError && row != rowEnd && entriesLeft != 0 && !stop.stop_requested(); row.increment(rowError)) {
+                --entriesLeft;
                 const auto extension = row->path().extension();
-                if (extension != ".tif" && (source != Source::etopo || extension != ".nc")) continue;
+                if (extension != ".tif" && (!globalSource(source) || extension != ".nc")) continue;
                 const auto y = cacheTileIndex(row->path().stem());
                 if (y && *y >= north && *y < north + scale && !isCovered(*x, *y)) {
                     candidates.push_back({zoom, *x, *y});
@@ -851,8 +915,9 @@ std::string reliefTileLabel(ReliefTile tile) {
 
 std::set<ReliefTile> cachedReliefTiles(const fs::path& cache, std::stop_token stop) {
     std::set<ReliefTile> result;
+    RawGridChecks checks(true);
     for (const auto source : sources) {
-        const auto directory = cache / "relief-v1" / sourceName(source);
+        const auto directory = cache / "relief-v1" / reliefProviderCacheKey(source);
         std::error_code error;
         const auto status = fs::symlink_status(directory, error);
         if (error == std::errc::no_such_file_or_directory) continue;
@@ -864,7 +929,7 @@ std::set<ReliefTile> cachedReliefTiles(const fs::path& cache, std::stop_token st
         for (fs::recursive_directory_iterator it(directory, error), end;
              !error && it != end && !stop.stop_requested(); it.increment(error)) {
             const auto extension = it->path().extension();
-            if (extension != ".tif" && (source != Source::etopo || extension != ".nc")) continue;
+            if (extension != ".tif" && (!globalSource(source) || extension != ".nc")) continue;
             std::error_code statusError;
             const auto fileStatus = it->symlink_status(statusError);
             if (statusError && statusError != std::errc::no_such_file_or_directory) {
@@ -878,7 +943,13 @@ std::set<ReliefTile> cachedReliefTiles(const fs::path& cache, std::stop_token st
             const auto y = cacheTileIndex(relative.stem());
             if (!zoom || *zoom < 1 || *zoom > 18 || !x || !y) continue;
             const auto side = 1 << *zoom;
-            if (*x < side && *y < side) result.insert({*zoom, *x, *y});
+            if (*x >= side || *y >= side) continue;
+            const ReliefTile tile{*zoom, *x, *y};
+            if (source == Source::gmrt) {
+                const auto raw = cachedRaw(cache, source, tile, checks, stop);
+                if (raw && raw.grid.metadata.empty) continue;
+            }
+            result.insert(tile);
         }
         check(directory);
     }
@@ -991,32 +1062,93 @@ std::optional<VerticalDatum> fetchUsgsDatums(const fs::path& raster, ReliefTile 
     return datum;
 }
 
+Bounds geographicRequest(Bounds bounds) {
+    return geographic({std::max(-worldWidth * 0.5, bounds.west),
+                       std::max(-worldWidth * 0.5, bounds.south),
+                       std::min(worldWidth * 0.5, bounds.east),
+                       std::min(worldWidth * 0.5, bounds.north)});
+}
+
+std::string gebcoQuery(Bounds bounds) {
+    constexpr double samplesPerDegree = 240;
+    const auto stride = std::max(1u, static_cast<unsigned>(std::ceil(
+        std::max(bounds.east - bounds.west, bounds.north - bounds.south) * samplesPerDegree / 192)));
+    // The service strides from the subset's first sample; choose a shared
+    // global lattice so neighboring coarse queries contain matching values.
+    const auto align = [stride](double degree, int origin, bool upper) {
+        const double index = (degree - origin) * samplesPerDegree - 0.5;
+        const double steps = upper ? std::ceil(index / stride) : std::floor(index / stride);
+        return origin + (steps * stride + 0.5) / samplesPerDegree;
+    };
+    return gebcoSubsetUrl({std::max(-180.0, align(bounds.west, -180, false)),
+                           std::max(-90.0, align(bounds.south, -90, false)),
+                           std::min(180.0, align(bounds.east, -180, true)),
+                           std::min(90.0, align(bounds.north, -90, true))}, stride);
+}
+
+std::string gmrtQuery(Bounds bounds, ReliefTile tile) {
+    const auto scene = reliefTileBounds(tile);
+    const double metres = (scene.east - scene.west) * std::cos(bounds.center().y * radians);
+    const auto resolution = std::max(120u, static_cast<unsigned>(std::ceil(metres / 192)));
+    return "https://www.gmrt.org/services/GridServer?layer=topo-mask&format=geotiff&mresolution=" +
+        std::to_string(resolution) + "&west=" + std::to_string(bounds.west) + "&south=" +
+        std::to_string(bounds.south) + "&east=" + std::to_string(bounds.east) + "&north=" + std::to_string(bounds.north);
+}
+
+std::size_t transferMemory(Source source) {
+    switch (source) {
+    case Source::bluetopo:
+    case Source::emodnet:
+    case Source::copernicus30:
+    case Source::copernicus90: return 8U << 20;
+    default: return 256U << 10;
+    }
+}
+
 RawRaster fetchRaw(const fs::path& cache, Source source, ReliefTile tile, const ReliefDownload& download,
-                   RawGridChecks& checks, std::stop_token stop) {
+                   RawGridChecks& checks, CopernicusRelief* copernicus, ReliefProviderSelection enabled,
+                   std::stop_token stop) {
     if (auto existing = cachedRaw(cache, source, tile, checks, stop)) return existing;
-    const bool etopo = source == Source::etopo;
-    const auto output = rawPath(cache, source, tile, etopo ? ".nc" : ".tif");
-    auto bounds = requestBounds(tile);
-    const auto query = etopo ? etopoQuery(geographic({std::max(-worldWidth * 0.5, bounds.west),
-                                                     std::max(-worldWidth * 0.5, bounds.south),
-                                                     std::min(worldWidth * 0.5, bounds.east),
-                                                     std::min(worldWidth * 0.5, bounds.north)})) : usgsQuery(bounds);
+    const bool netcdf = globalSource(source);
+    const auto output = rawPath(cache, source, tile, netcdf ? ".nc" : ".tif");
+    const auto bounds = requestBounds(tile);
+    const auto geographicBounds = geographicRequest(bounds);
     const StagingDirectory staging(output.parent_path());
     const auto pending = staging.path / output.filename();
-    try {
-        download(query, pending, stop);
-    } catch (const std::exception&) {
-        if (stop.stop_requested()) return {};
-        download(query, pending, stop);
+    if (stop.stop_requested()) return {};
+    switch (source) {
+    case Source::etopo: download(etopoQuery(geographicBounds), pending, stop); break;
+    case Source::gebco: download(gebcoQuery(geographicBounds), pending, stop); break;
+    case Source::gmrt: download(gmrtQuery(geographicBounds, tile), pending, stop); break;
+    case Source::usgs: download(usgsQuery(bounds), pending, stop); break;
+    case Source::bluetopo:
+        if (!downloadBlueTopoRelief(cache, geographicBounds, pending, stop)) {
+            return rememberNoCoverage(cache, source, tile, stop);
+        }
+        break;
+    case Source::emodnet:
+        if (!downloadEmodnetRelief(geographicBounds, pending, stop)) {
+            return rememberNoCoverage(cache, source, tile, stop);
+        }
+        break;
+    case Source::copernicus30:
+    case Source::copernicus90: {
+        const bool preferGlo30 = source == Source::copernicus90 && tile.zoom >= minimumSourceZoom(Source::copernicus30) &&
+            enabled[sourceIndex(Source::copernicus30)];
+        if (!copernicus->writeCrop(source, geographicBounds, preferGlo30, cache, pending, download, stop)) return {};
+        break;
+    }
+    default: throw std::invalid_argument("Unknown relief source");
     }
     if (stop.stop_requested()) return {};
-    const auto verified = checks.inspect(pending, source, etopo, {}, stop);
+    const auto verified = checks.inspect(pending, source, netcdf, {}, stop);
     if (!verified) {
         if (stop.stop_requested()) return {};
         throw std::runtime_error("Relief server returned an incomplete or unreadable elevation raster");
     }
+    if (verified->metadata.empty) return rememberNoCoverage(cache, source, tile, stop);
     fs::rename(pending, output);
-    if (const auto published = checks.renamed(output, *verified, etopo, rawGridMemo(cache, source, tile, etopo))) {
+    if (const auto published = checks.renamed(output, *verified, netcdf, rawGridMemo(cache, source, tile, netcdf))) {
         return {output, *published};
     }
     if (auto replaced = cachedRaw(cache, source, tile, checks, stop)) return replaced;
@@ -1120,15 +1252,14 @@ ReliefSelection selectReliefTiles(View view, Point logicalSize, unsigned prefetc
     return selection;
 }
 
-void downloadReliefRasters(Point center, double radiusNm, const fs::path& cache,
-                           bool offline, const ResourceManager* resources, const ReliefDownloadProgress& progress,
-                           std::stop_token stop, const ReliefDownload& download, const ReliefDownload& metadata) {
-    if (!std::isfinite(center.x) || !std::isfinite(center.y) || !std::isfinite(radiusNm) ||
-        std::abs(center.x) > 180 || std::abs(center.y) > maximumLatitude || radiusNm <= 0 || radiusNm > 500) {
-        throw std::invalid_argument("Relief downloads require a valid map center and a radius from 0 to 500 NM");
-    }
-    const auto requests = reliefDownloadTiles(center, radiusNm);
-    const auto total = requests[0].size() + requests[1].size();
+namespace {
+
+void downloadReliefRequests(const ReliefRequests& requests, const fs::path& cache, bool offline,
+                            const ResourceManager* resources, const ReliefDownloadProgress& progress,
+                            std::stop_token stop, const ReliefDownload& download, const ReliefDownload& metadata,
+                            ReliefProviderSelection providers) {
+    std::size_t total{};
+    for (const auto& tiles : requests) total += tiles.size();
     const auto transport = download ? download : ReliefDownload(downloadReliefRaster);
     const auto metadataTransport = metadata ? metadata : ReliefDownload(downloadReliefMetadata);
     std::mutex results;
@@ -1137,6 +1268,8 @@ void downloadReliefRasters(Point center, double radiusNm, const fs::path& cache,
     std::string firstFailure;
     const auto fetch = [&](Source source, const std::vector<ReliefTile>& tiles) {
         RawGridChecks checks;
+        const bool cop = source == Source::copernicus30 || source == Source::copernicus90;
+        auto copernicus = cop ? std::make_unique<CopernicusRelief>() : nullptr;
         for (const auto tile : tiles) {
             if (stop.stop_requested()) return;
             const auto name = std::string(sourceName(source)) + ' ' + reliefTileLabel(tile);
@@ -1144,21 +1277,30 @@ void downloadReliefRasters(Point center, double radiusNm, const fs::path& cache,
             bool failure = false;
             try {
                 auto raster = cachedRaw(cache, source, tile, checks, stop);
+                if (!raster && source == Source::gebco && providers == defaultReliefProviders()) {
+                    const auto etopo = cachedRaw(cache, Source::etopo, tile, checks, stop);
+                    if (etopo && etopo.grid.metadata.datum == GridDatum::egm2008) {
+                        raster = etopo;
+                        status = " covered by cached ETOPO 2022";
+                    }
+                }
                 const auto hasMetadata = source != Source::usgs || (raster && cachedUsgsDatum(raster.path));
-                if (raster) status = " cached";
+                if (raster && status.empty()) {
+                    status = raster.grid.metadata.empty ? " no survey coverage (cached)" : " cached";
+                }
                 if (!raster && offline) throw std::runtime_error("no readable cached raster");
                 if (!raster || (!offline && !hasMetadata)) {
                     std::optional<ResourceReservation> buffer;
                     if (resources) {
-                        buffer = resources->reserve(ResourceKind::download, 256 * 1024, stop, Priority::visibleRelief);
+                        buffer = resources->reserve(ResourceKind::download, transferMemory(source), stop, Priority::visibleRelief);
                         if (!buffer) throw std::runtime_error("relief download memory budget is unavailable");
                     }
                     if (!raster) {
-                        raster = fetchRaw(cache, source, tile, transport, checks, stop);
-                        if (!raster) return;
-                        status = " downloaded";
+                        raster = fetchRaw(cache, source, tile, transport, checks, copernicus.get(), providers, stop);
+                        if (stop.stop_requested()) return;
+                        status = !raster || raster.grid.metadata.empty ? " no coverage" : " downloaded";
                     }
-                    if (!hasMetadata && !fetchUsgsDatums(raster.path, tile, metadataTransport, stop)) {
+                    if (raster && !hasMetadata && !fetchUsgsDatums(raster.path, tile, metadataTransport, stop)) {
                         throw std::runtime_error("3DEP catalogue supplied no usable datum metadata");
                     }
                 } else if (!hasMetadata) {
@@ -1187,6 +1329,46 @@ void downloadReliefRasters(Point center, double radiusNm, const fs::path& cache,
         throw std::runtime_error(std::to_string(failed) + " of " + std::to_string(total) +
                                  " relief source requests incomplete. " + firstFailure);
     }
+}
+
+} // namespace
+
+void downloadReliefRasters(Point center, double radiusNm, const fs::path& cache,
+                           bool offline, const ResourceManager* resources, const ReliefDownloadProgress& progress,
+                           std::stop_token stop, const ReliefDownload& download, const ReliefDownload& metadata,
+                           ReliefProviderSelection providers) {
+    if (!std::isfinite(center.x) || !std::isfinite(center.y) || !std::isfinite(radiusNm) ||
+        std::abs(center.x) > 180 || std::abs(center.y) > maximumLatitude || radiusNm <= 0 || radiusNm > 500) {
+        throw std::invalid_argument("Relief downloads require a valid map center and a radius from 0 to 500 NM");
+    }
+    const auto radius = radiusNm * 1852.0 / earthRadius;
+    const auto extent = prefetchExtent(mercator(center.x, center.y), radius);
+    const auto limit = 1 - std::cos(radius) + 8 * std::numeric_limits<double>::epsilon();
+    const auto requests = reliefDownloadTiles(extent, center, providers, limit);
+    downloadReliefRequests(requests, cache, offline, resources, progress, stop, download, metadata, providers);
+}
+
+void downloadReliefRasters(Bounds area, const fs::path& cache, bool offline, const ResourceManager* resources,
+                           const ReliefDownloadProgress& progress, std::stop_token stop,
+                           const ReliefDownload& download, const ReliefDownload& metadata,
+                           ReliefProviderSelection providers) {
+    if (!std::isfinite(area.west) || !std::isfinite(area.east) ||
+        !std::isfinite(area.south) || !std::isfinite(area.north) ||
+        std::abs(area.west) > 180 || std::abs(area.east) > 180 ||
+        std::abs(area.south) > 90 || std::abs(area.north) > 90 || area.west == area.east ||
+        area.south >= area.north) {
+        throw std::invalid_argument("Relief bounds must be west,south,east,north in degrees");
+    }
+    // Mercator keeps an unwrapped X axis; wrapped tile IDs remain unique.
+    if (area.east < area.west) area.east += 360;
+    const auto start = mercator(area.west, area.south);
+    const auto finish = mercator(area.east, area.north);
+    const Bounds extent{start.x, start.y, finish.x, finish.y};
+    if (extent.south >= extent.north || extent.west >= extent.east) {
+        throw std::invalid_argument("Relief bounds outside the chart projection");
+    }
+    const auto requests = reliefDownloadTiles(extent, area.center(), providers);
+    downloadReliefRequests(requests, cache, offline, resources, progress, stop, download, metadata, providers);
 }
 
 VerticalDatum reliefFrame(std::span<const ReliefMeshInputs::Layer> cells) {
@@ -1228,6 +1410,9 @@ std::optional<std::string> ReliefMeshInputs::cacheKey(ReliefTile tile, int gridI
         key << '|' << raster.path.string() << ':' << raster.identity << ':' << raster.datum.id << ':'
                 << raster.landOnly << ':' << static_cast<int>(raster.kind);
         if (!raster.footprint.empty()) key << ':' << raster.footprint.string();
+        if (raster.nativePreview != ReliefNativePreview::none) {
+            key << ":native-preview-v2:" << static_cast<int>(raster.nativePreview);
+        }
     }
     for (const auto& layer : enc) {
         if (!layer.data || layer.data->cacheKey.empty()) return std::nullopt;
@@ -1267,12 +1452,16 @@ public:
           prefetchNm_(viewportOnly ? 0 : prefetchNm), cacheOnly_(cacheOnly), wake_(std::move(wake)), fixedModel_(std::move(datums.fixed)),
           localModel_(std::move(datums.local)), vdatumRetry_(datums.vdatumRetry),
           download_(rasters.download ? std::move(rasters.download) : ReliefDownload(downloadReliefRaster)),
-          rasterRetry_(rasters.retry),
+          rasterRetry_(rasters.retry), enabledSources_(rasters.providers),
+          avoidDuplicateGlobal_(rasters.providers == defaultReliefProviders()),
           separations_(cache_ / "vdatum-v2", datums.vdatumRequests, std::move(datums.vdatum),
                        std::move(datums.vdatumPolicy), resources_),
           inventory_(std::make_shared<ReliefInventory>(preparation_, cache_)) {
+        readsSources_ = enabledSources_;
+        if (cacheOnly_) readsSources_.fill(true);
+        if (readsSources_[sourceIndex(Source::gebco)]) readsSources_[sourceIndex(Source::etopo)] = true;
         for (std::size_t i = 0; i < sources.size(); ++i) {
-            downloaders_[i] = std::jthread([this, i](std::stop_token stop) { load(i, stop); });
+            if (readsSources_[i]) downloaders_[i] = std::jthread([this, i](std::stop_token stop) { load(i, stop); });
         }
         datumLoader_ = std::jthread([this](std::stop_token stop) { loadDatums(stop); });
     }
@@ -1333,15 +1522,18 @@ public:
             ordered.reserve(ids.size());
             for (const auto id : ids) {
                 const auto found = tiles_.find(id);
-                auto tile = found == tiles_.end() ? std::make_shared<Tile>(id) : found->second;
+                auto tile = found == tiles_.end() ? std::make_shared<Tile>(id, readsSources_) : found->second;
                 const bool onScreen = std::ranges::binary_search(visible, id);
                 if (!onScreen && tile->visible) {
                     tile->prepareStop.request_stop();
                     stopTransfers(*tile);
                 }
                 if (onScreen && !tile->visible && offline_ && !cacheOnly_) {
-                    for (auto& part : tile->parts) {
-                        if (part.phase == Phase::done && part.rasters.empty()) part.phase = Phase::unchecked;
+                    for (std::size_t index = 0; index < tile->parts.size(); ++index) {
+                        auto& part = tile->parts[index];
+                        if (readsSources_[index] && part.phase == Phase::done && part.rasters.empty()) {
+                            part.phase = Phase::unchecked;
+                        }
                     }
                 }
                 tile->visible = onScreen;
@@ -1367,7 +1559,8 @@ public:
                 evictRetainedMesh(*tile);
                 ++evicted;
             }
-            if (!mayTransfer(*tile)) stopDownloads(*tile);
+            if (!mayProbe(*tile)) stopDownloads(*tile);
+            else if (!mayTransfer(*tile)) stopTransfers(*tile);
         }
         if (evicted) resources_->recordEvictions(evicted);
         // Nearer the middle of the screen first, then finer charts.
@@ -1585,6 +1778,9 @@ private:
         Phase phase{Phase::unchecked};
         // Done without the raster, whose download failed: ask again after the retry delay.
         bool retry{};
+        // A same-level input with a verified vertical reference can cover
+        // the default global request without another equivalent transfer.
+        bool verifiedExact{};
         // When the raster was last asked for.
         std::chrono::steady_clock::time_point asked{};
         std::vector<ReliefRaster> rasters;
@@ -1639,7 +1835,11 @@ private:
     };
 
     struct Tile {
-        explicit Tile(ReliefTile tile) : id(tile) {}
+        Tile(ReliefTile tile, const ReliefProviderSelection& enabled) : id(tile) {
+            for (std::size_t index = 0; index < parts.size(); ++index) {
+                if (!enabled[index]) parts[index].phase = Phase::done;
+            }
+        }
         Tile(const Tile&) = delete;
         Tile& operator=(const Tile&) = delete;
         ~Tile() { relief_profile::adjust(relief_profile::Gauge::meshBytes, -meshBytes(mesh)); }
@@ -1773,10 +1973,10 @@ private:
         const auto prioritize = [&](auto part, auto eligible) {
             bool needsProbe = false, needsDownload = false;
             for (const auto& tile : ordered_) {
-                if (!tile->visible || !mayTransfer(*tile) || !eligible(*tile)) continue;
+                if (!tile->visible || !mayProbe(*tile) || !eligible(*tile)) continue;
                 const auto phase = part(*tile).phase;
                 needsProbe |= phase == Phase::unchecked;
-                needsDownload |= phase == Phase::missing;
+                needsDownload |= phase == Phase::missing && mayTransfer(*tile);
             }
             if (!needsProbe && !needsDownload) return;
             for (const auto& tile : ordered_) {
@@ -1990,7 +2190,8 @@ private:
                 });
                 status.omitted |= usesGeneration && tile.datum.omitted != 0;
                 status.failed |= usesGeneration && tile.preparationFailed;
-                status.missing |= tile.parts[0].rasters.empty() || (usgsCoverage(id) && tile.parts[1].rasters.empty());
+                status.missing |= tile.parts[sourceIndex(Source::etopo)].rasters.empty() &&
+                                  tile.parts[sourceIndex(Source::gebco)].rasters.empty();
                 if (tile.resourceBlock) {
                     status.limited |= std::ranges::any_of(inputs(tile).enc, [&](const auto& layer) {
                         return layer.data == part->data;
@@ -2222,10 +2423,14 @@ private:
         return summary;
     }
 
-    // Shown tiles can refine while charts load. Unseen relief I/O yields to chart I/O.
+    // Local visible relief can refine while charts load. Relief transfers
+    // yield their network slots while charts of equal or greater urgency load.
     bool mayTransfer(const Tile& tile) const {
-        if (tile.visible && shown_) return true;
         return transferMayRun(tile.visible ? Activity::visible : Activity::background, charts_);
+    }
+
+    bool mayProbe(const Tile& tile) const {
+        return (tile.visible && shown_) || mayTransfer(tile);
     }
 
     // Hidden relief is speculative. Keep its progress, but release workers
@@ -2250,7 +2455,18 @@ private:
     // the others.
     std::shared_ptr<Tile> nextPart(std::size_t source, bool retrying) const {
         return nextTransfer(retrying, [source](const Tile& tile) -> const Part& { return tile.parts[source]; },
-                            [](const Tile&) { return true; });
+            [&](const Tile& tile) {
+                if (!avoidDuplicateGlobal_ || source != sourceIndex(Source::gebco) ||
+                    tile.parts[source].phase == Phase::unchecked) return true;
+                const auto& etopo = tile.parts[sourceIndex(Source::etopo)];
+                return etopo.phase != Phase::unchecked && etopo.phase != Phase::checking;
+            });
+    }
+
+    void skipDuplicateGlobal(Tile& tile) const {
+        if (!avoidDuplicateGlobal_ || !tile.parts[sourceIndex(Source::etopo)].verifiedExact) return;
+        auto& gebco = tile.parts[sourceIndex(Source::gebco)];
+        if (gebco.phase == Phase::missing) gebco.phase = Phase::done;
     }
 
     template<class PartOf, class Eligible>
@@ -2258,10 +2474,11 @@ private:
         for (const bool visible : {true, false}) {
             std::shared_ptr<Tile> next;
             for (const auto& tile : ordered_) {
-                if (tile->visible != visible || !mayTransfer(*tile) || !eligible(*tile)) continue;
+                if (tile->visible != visible || !mayProbe(*tile) || !eligible(*tile)) continue;
                 const auto& part = partOf(*tile);
                 if (part.phase == Phase::unchecked) return tile;
-                if ((part.phase == Phase::missing || (retrying && part.phase == Phase::done && part.retry)) &&
+                if (mayTransfer(*tile) &&
+                    (part.phase == Phase::missing || (retrying && part.phase == Phase::done && part.retry)) &&
                     (!next || part.asked < partOf(*next).asked)) {
                     next = tile;
                 }
@@ -2274,11 +2491,20 @@ private:
     void load(std::size_t index, std::stop_token shutdown) {
         using Clock = std::chrono::steady_clock;
         const Source source = sources[index];
+        const auto& provider = reliefProviderInfo(source);
+        const bool cop = source == Source::copernicus30 || source == Source::copernicus90;
+        auto copernicus = cop ? std::make_unique<CopernicusRelief>() : nullptr;
         RawGridChecks checks(true);
         std::unique_lock lock(mutex_);
         std::shared_ptr<Tile> tile;
         bool warned = false;
+        unsigned failedTransfers{};
         Clock::time_point retryAfter{};
+        const auto backoff = [&] {
+            const auto exponent = std::min(3u, failedTransfers);
+            retryAfter = Clock::now() + rasterRetry_ * (1 << exponent);
+            failedTransfers = exponent + 1;
+        };
         for (;;) {
             const auto pick = [&] { return (tile = nextPart(index, Clock::now() >= retryAfter)) != nullptr; };
             // While downloads are failing, wake when the retry delay has passed.
@@ -2292,7 +2518,7 @@ private:
             part.stop = std::stop_source{};
             const auto token = part.stop.get_token();
             const std::stop_callback cancelJob(shutdown, [source = part.stop]() mutable { source.request_stop(); });
-            const bool available = source == Source::etopo || usgsCoverage(tile->id);
+            const bool available = enabledSources_[index] && admitsDownload(source, tile->id);
             const bool onScreen = tile->visible;
             const auto id = tile->id;
             const auto requested = sourceTile(source, id);
@@ -2303,12 +2529,14 @@ private:
             std::vector<ReliefRaster> rasters;
             bool exact = false;
             bool unverified = false;
+            bool etopoVerified = false;
             bool failed = false;
             try {
                 if (checking) {
                     raster = cachedRaw(cache_, source, id, checks, token);
                     if (!raster && requested != id) raster = cachedRaw(cache_, source, requested, checks, token);
                     exact = static_cast<bool>(raster);
+                    etopoVerified = source == Source::etopo && exact && raster.grid.metadata.datum == GridDatum::egm2008;
                     if (!exact && onScreen) {
                         auto parent = requested;
                         while (parent.zoom > 1 && !raster && !token.stop_requested()) {
@@ -2318,9 +2546,11 @@ private:
                     }
                 } else if (fetching) {
                     std::optional<ResourceReservation> buffer;
-                    if (resources_) buffer = resources_->tryReserve(ResourceKind::download, 256 * 1024,
+                    if (resources_) buffer = resources_->tryReserve(ResourceKind::download, transferMemory(source),
                                                                     Priority::visibleRelief);
-                    if (!resources_ || buffer) raster = fetchRaw(cache_, source, requested, download_, checks, token);
+                    if (!resources_ || buffer) {
+                        raster = fetchRaw(cache_, source, requested, download_, checks, copernicus.get(), enabledSources_, token);
+                    }
                     else {
                         failed = true;
                         retryAfter = Clock::now() + rasterRetry_;
@@ -2330,45 +2560,56 @@ private:
                     failed = available;
                 }
                 const auto add = [&](RawRaster raw) {
-                    if (!raw || token.stop_requested()) return;
+                    if (!raw || raw.grid.metadata.empty || token.stop_requested()) return;
                     auto identity = (raw.path.extension() == ".tif" ? relief_detail::rawTiffIdentity(raw.grid.info) :
                         relief_detail::fileIdentity(raw.grid.info)) + raw.grid.sidecars;
                     VerticalDatum datum;
                     if (source == Source::etopo) {
                         datum = raw.grid.metadata.datum == GridDatum::egm2008 ? VerticalDatum::egm2008() :
                             VerticalDatum::unknown("ETOPO without EGM2008 metadata");
-                    } else {
+                    } else if (source == Source::usgs) {
                         datum = VerticalDatum::unknown("3DEP vertical datum not verified");
                         const auto recorded = fetching ? fetchUsgsDatums(raw.path, requested, downloadReliefMetadata, token) :
                                                         cachedUsgsDatum(raw.path);
                         if (recorded) datum = *recorded;
                         else if (fetching) {
                             failed = true;
-                            retryAfter = Clock::now() + rasterRetry_;
+                            backoff();
                         } else unverified = exact;
                     }
-                    const bool land = source == Source::usgs;
-                    rasters.push_back({std::move(raw.path), land, land ? ReliefRasterKind::landDem : ReliefRasterKind::regional,
-                                       std::move(datum), land ? "USGS 3DEP" : "ETOPO 2022", std::move(identity),
-                                       {}, raw.grid.metadata.coverage});
+                    if (cop) datum = VerticalDatum::egm2008();
+                    if (source == Source::bluetopo) datum = VerticalDatum::navd88();
+                    if (source == Source::gebco) datum = VerticalDatum::regional("GEBCO:2026_NOMINAL_MSL");
+                    if (source == Source::gmrt) datum = VerticalDatum::unknown("GMRT survey datum not verified");
+                    if (source == Source::emodnet) datum = VerticalDatum::regional("EMODNET:DTM2024_LAT");
+                    const auto name = source == Source::etopo ? std::string{"ETOPO 2022"} :
+                        globalSource(source) ? std::string(provider.name) + ' ' + std::string(provider.version) :
+                        std::string(provider.name);
+                    const auto preview = source == Source::gebco ? ReliefNativePreview::combined :
+                        source == Source::gmrt || source == Source::emodnet ? ReliefNativePreview::surveyedWater :
+                        ReliefNativePreview::none;
+                    rasters.push_back({std::move(raw.path), provider.landOnly,
+                                       provider.landOnly ? ReliefRasterKind::landDem : ReliefRasterKind::regional,
+                                       std::move(datum), name, std::move(identity), {}, raw.grid.metadata.coverage,
+                                       preview});
                 };
-                if (raster) {
-                    add(std::move(raster));
-                } else if (checking && offline_ && !cacheOnly_ && onScreen && requested.zoom < 18) {
+                if (!exact && checking && offline_ && !cacheOnly_ && onScreen && requested.zoom < 18) {
                     for (auto& finer : cachedFinerRasters(cache_, source, requested, checks, token)) {
                         add(std::move(finer));
                     }
                 }
+                if (raster) add(std::move(raster));
             } catch (const std::exception& error) {
                 if (!token.stop_requested()) {
                     failed = !checking;
-                    retryAfter = Clock::now() + rasterRetry_;
+                    if (!checking) backoff();
                     if (!warned) {
                         std::cerr << "Relief " << sourceName(source) << ": " << error.what() << '\n';
                         warned = true;
                     }
                 }
             }
+            if (fetching && !failed && !token.stop_requested()) failedTransfers = 0;
             lock.lock();
             if (shutdown.stop_requested()) return;
             if (!active(*tile)) continue;
@@ -2388,6 +2629,8 @@ private:
             const bool missing = available && !offline_ && checking && (!exact || unverified);
             part.phase = missing ? Phase::missing : Phase::done;
             part.retry = failed && !missing;
+            if (checking) part.verifiedExact = etopoVerified;
+            skipDuplicateGlobal(*tile);
             if (tile->visible && ready()) publish();
             schedulePreparation();
             changed_.notify_all();
@@ -3076,6 +3319,9 @@ private:
     std::chrono::steady_clock::duration vdatumRetry_;
     ReliefDownload download_;
     std::chrono::steady_clock::duration rasterRetry_;
+    ReliefProviderSelection enabledSources_;
+    const bool avoidDuplicateGlobal_;
+    ReliefProviderSelection readsSources_{};
     VdatumSeparations separations_;
     std::shared_ptr<ReliefInventory> inventory_;
     std::mutex mutex_;

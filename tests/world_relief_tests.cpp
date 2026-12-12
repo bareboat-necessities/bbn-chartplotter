@@ -1,0 +1,354 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "core/coordinates.hpp"
+#include "relief/relief_loader.hpp"
+#include "relief/world_relief.hpp"
+#include "util/gdal_registration.hpp"
+
+#include <gdal_priv.h>
+#include <ogr_spatialref.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <numbers>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using namespace chart;
+namespace fs = std::filesystem;
+
+constexpr auto coarse = WorldReliefResolution::coarse;
+constexpr Point viewport{1000, 700};
+constexpr short noData = -32768;
+
+void require(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+template <class Action>
+void requireRejected(Action action, const char* message) {
+    try {
+        action();
+    } catch (const std::runtime_error&) {
+        return;
+    }
+    throw std::runtime_error(message);
+}
+
+class TemporaryDirectory {
+public:
+    TemporaryDirectory() {
+        auto pattern = (fs::temp_directory_path() / "bbn-world-relief-XXXXXX").string();
+        if (!::mkdtemp(pattern.data())) throw std::runtime_error("Cannot create world relief test directory");
+        path = pattern;
+    }
+
+    ~TemporaryDirectory() {
+        std::error_code error;
+        fs::remove_all(path, error);
+    }
+
+    fs::path path;
+};
+
+enum class Fixture { complete, refined, flatOcean, noDataPatch, empty, invalidElevation, regional };
+
+void writeFixture(const fs::path& path, Fixture kind, double west = -180) {
+    constexpr double radians = std::numbers::pi / 180.;
+    const auto spacing = kind == Fixture::refined ? 0.25 : 1.0;
+    const auto columns = static_cast<int>(360 / spacing);
+    const auto rows = columns / 2;
+
+    registerGdalDrivers();
+    auto* driver = GetGDALDriverManager()->GetDriverByName("GTiff");
+    require(driver != nullptr, "GeoTIFF fixture driver missing");
+    const std::unique_ptr<GDALDataset, decltype(&GDALClose)> grid(
+        driver->Create(path.c_str(), columns, rows, 1, GDT_Int16, nullptr), GDALClose);
+    require(grid != nullptr, "Cannot create the world relief fixture");
+
+    OGRSpatialReference spatial;
+    require(spatial.importFromEPSG(4326) == OGRERR_NONE, "Cannot set fixture CRS");
+    spatial.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
+    require(grid->SetSpatialRef(&spatial) == CE_None, "Cannot store fixture CRS");
+    double transform[] = {west, kind == Fixture::regional ? 0.5 : spacing, 0.0, 90.0, 0.0, -spacing};
+    require(grid->SetGeoTransform(transform) == CE_None, "Cannot georeference world relief fixture");
+
+    auto* band = grid->GetRasterBand(1);
+    require(band->SetNoDataValue(noData) == CE_None && band->SetUnitType("m") == CE_None,
+            "Cannot store fixture NoData or elevation units");
+    std::vector<short> samples(columns * rows);
+    for (int y = 0; y < rows; ++y) {
+        const auto lat = 90 - (y + 0.5) * spacing;
+        for (int x = 0; x < columns; ++x) {
+            const auto lon = west + (x + 0.5) * spacing;
+            auto& sample = samples[static_cast<std::size_t>(y) * columns + x];
+            const auto base = 600 * std::sin(lon * radians) + 250 * std::sin(lat * radians);
+            sample = static_cast<short>(std::lround(base + (kind == Fixture::refined ? 2'000 : 0)));
+            if (kind == Fixture::flatOcean) sample = -4200;
+            if (kind == Fixture::empty || (kind == Fixture::noDataPatch && std::abs(lat) < 14 && std::abs(lon) < 14)) {
+                sample = noData;
+            }
+        }
+    }
+    if (kind == Fixture::invalidElevation) samples.back() = 20'000;
+    require(band->RasterIO(GF_Write, 0, 0, columns, rows, samples.data(), columns, rows,
+                           GDT_Int16, 0, 0, nullptr) == CE_None, "Cannot write world relief fixture values");
+}
+
+WorldReliefMeshes awaitViewport(WorldReliefLoader& loader, View view) {
+    loader.requestViewport(view, viewport, true);
+    loader.wait();
+    auto result = loader.take();
+    require(result.has_value() && !result->empty(), "World relief failed to publish visible terrain");
+    return std::move(*result);
+}
+
+void checkCoverage(const fs::path& cache, const fs::path& input) {
+    require(worldReliefStatus(cache, true).empty(), "Empty cache reported installed world terrain");
+    requireRejected([&] { installWorldRelief(cache, coarse, true, false); },
+                    "Offline installation unexpectedly succeeded on an empty cache");
+    importWorldRelief(cache, coarse, input);
+    installWorldRelief(cache, coarse, true, false);
+    const auto installed = worldReliefStatus(cache, true);
+    require(installed.size() == 1 && installed.front().valid && installed.front().resolution == coarse &&
+            installed.front().columns == 360 && installed.front().rows == 180 && installed.front().arcSeconds == 3600,
+            "World relief status did not report the imported global grid");
+
+    WorldReliefLoader loader(cache);
+    const View origin{mercator(2, 3), 12'000, 0, 72};
+    const auto meshes = awaitViewport(loader, origin);
+    require(loader.installed(), "Asynchronous loader did not discover the installed grid");
+
+    bool land = false, seabed = false;
+    std::vector<const ReliefMesh*> surfaces;
+    for (const auto& mesh : meshes) {
+        require(mesh->physical.empty(), "Worldwide draft exposed authoritative physical elevations");
+        for (const auto index : mesh->indices) {
+            require(index < mesh->vertices.size(), "Draft triangle referenced an invalid vertex");
+            const auto& vertex = mesh->vertices[index];
+            require(std::isfinite(vertex.elevation) && vertex.elevation == vertex.classificationElevation,
+                    "Draft surface lost signed source heights");
+            land |= vertex.elevation > 1;
+            seabed |= vertex.elevation < -1;
+        }
+        surfaces.push_back(mesh.get());
+    }
+    require(land && seabed, "Draft terrain did not contain both land and seabed");
+    const ChartCoordinates coordinates(origin, viewport, viewport);
+    const auto hit = coordinates.terrainAtScreen({viewport.x / 2, viewport.y / 2}, surfaces);
+    require(hit.has_value(), "Picking the displayed worldwide relief did not hit terrain");
+    require(!hit->physicalElevationMetres, "Picking visual terrain returned a physical depth or elevation");
+
+    loader.requestViewport(origin, viewport, false);
+    loader.wait();
+    require(!loader.take(), "Leaving relief mode did not clear the pending terrain update");
+    const auto resumed = awaitViewport(loader, origin);
+    require(meshes == resumed, "Reentering the same view rebuilt resident world relief tiles");
+}
+
+void checkSeams(const fs::path& cache) {
+    WorldReliefLoader loader(cache);
+    const auto meshes = awaitViewport(loader, {mercator(179.8, 8), 6'000, 0, 70});
+    constexpr double edgeTolerance = 2.0;
+    const auto edge = [&](const ReliefMesh& mesh, bool east) {
+        std::vector<ReliefVertex> vertices;
+        const auto x = (east ? mesh.bounds.east : mesh.bounds.west) - mesh.origin.x;
+        for (const auto& vertex : mesh.vertices) {
+            if (std::abs(vertex.x - x) < edgeTolerance) vertices.push_back(vertex);
+        }
+        std::ranges::sort(vertices, {}, &ReliefVertex::y);
+        return vertices;
+    };
+
+    std::size_t seams{};
+    for (const auto& left : meshes) {
+        if (std::abs(left->bounds.east - worldWidth / 2) > edgeTolerance) continue;
+        const auto right = std::ranges::find_if(meshes, [&](const auto& mesh) {
+            return std::abs(mesh->bounds.west + worldWidth / 2) < edgeTolerance &&
+                mesh->bounds.south == left->bounds.south && mesh->bounds.north == left->bounds.north;
+        });
+        if (right == meshes.end()) continue;
+        const auto a = edge(*left, true);
+        const auto b = edge(**right, false);
+        require(a.size() == b.size() && a.size() > 2, "Antimeridian tiles did not share a sampled mesh edge");
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            require(a[i].y == b[i].y && std::abs(a[i].elevation - b[i].elevation) < 0.001F &&
+                    std::abs(a[i].nx - b[i].nx) < 0.00001F && std::abs(a[i].ny - b[i].ny) < 0.00001F,
+                    "World relief heights or normals split at an antimeridian seam");
+        }
+        ++seams;
+    }
+    require(seams > 0, "Antimeridian fixture did not render tiles on both sides of the dateline");
+}
+
+void checkFlatOcean(const fs::path& directory) {
+    const auto input = directory / "flat-ocean.tif";
+    const auto cache = directory / "flat-ocean";
+    writeFixture(input, Fixture::flatOcean);
+    importWorldRelief(cache, coarse, input);
+    WorldReliefLoader loader(cache);
+    const auto meshes = awaitViewport(loader, {mercator(179.8, 8), 6'000, 0, 70});
+    for (const auto& mesh : meshes) {
+        require(mesh->indices.size() == 176 * 3, "Flat ocean did not produce the expected 176 draft faces");
+        require(mesh->minimumElevation == -4200 && mesh->maximumElevation == -4200,
+                "Flat offshore terrain bounds should match its signed depth");
+
+        const auto& northwest = mesh->vertices.front();
+        const auto& southeast = mesh->vertices.back();
+        std::array<unsigned, 4> boundarySegments{};
+        double area = 0;
+        for (std::size_t i = 0; i < mesh->indices.size(); i += 3) {
+            const auto& a = mesh->vertices.at(mesh->indices[i]);
+            const auto& b = mesh->vertices.at(mesh->indices[i + 1]);
+            const auto& c = mesh->vertices.at(mesh->indices[i + 2]);
+            const auto twiceArea = (double{b.x} - a.x) * (double{c.y} - a.y) -
+                (double{b.y} - a.y) * (double{c.x} - a.x);
+            require(twiceArea > 0 && a.elevation == -4200 && b.elevation == -4200 && c.elevation == -4200,
+                    "Offshore simplification changed face winding or moved the seabed");
+            area += twiceArea / 2;
+            const auto countEdge = [&](const ReliefVertex& first, const ReliefVertex& second) {
+                if (first.x == northwest.x && second.x == northwest.x) ++boundarySegments[0];
+                if (first.x == southeast.x && second.x == southeast.x) ++boundarySegments[1];
+                if (first.y == northwest.y && second.y == northwest.y) ++boundarySegments[2];
+                if (first.y == southeast.y && second.y == southeast.y) ++boundarySegments[3];
+            };
+            countEdge(a, b);
+            countEdge(b, c);
+            countEdge(c, a);
+        }
+        require(boundarySegments == std::array{32U, 32U, 32U, 32U},
+                "Offshore simplification removed an external edge segment");
+        const auto tileArea = (double{southeast.x} - northwest.x) * (double{northwest.y} - southeast.y);
+        require(std::abs(area / tileArea - 1) < 1e-9, "Simplified offshore faces left uncovered terrain or overlapped");
+    }
+    checkSeams(cache);
+}
+
+void checkNoData(const fs::path& directory) {
+    const auto input = directory / "masked.tif";
+    const auto cache = directory / "masked";
+    writeFixture(input, Fixture::noDataPatch);
+    importWorldRelief(cache, coarse, input);
+    WorldReliefLoader loader(cache);
+    const auto meshes = awaitViewport(loader, {mercator(6, 4), 12'000, 0, 72});
+    bool uncovered = false;
+    for (const auto& mesh : meshes) {
+        for (const auto& vertex : mesh->vertices) uncovered |= !std::isfinite(vertex.classificationElevation);
+        for (const auto index : mesh->indices) {
+            require(index < mesh->vertices.size() && std::isfinite(mesh->vertices[index].classificationElevation),
+                    "A NoData location was rendered as an invented elevation");
+        }
+    }
+    require(uncovered, "The masked relief fixture did not exercise a visible NoData boundary");
+}
+
+void checkResolutionChanges(const fs::path& directory, const fs::path& input) {
+    const auto refined = directory / "refined.tif";
+    const auto cache = directory / "levels";
+    writeFixture(refined, Fixture::refined);
+    importWorldRelief(cache, coarse, input);
+    importWorldRelief(cache, WorldReliefResolution::medium, refined);
+    WorldReliefLoader loader(cache);
+    const auto center = mercator(20, 18);
+    const View wide{center, 25'000, 0, 72};
+    const auto draft = awaitViewport(loader, wide);
+    const auto detail = awaitViewport(loader, {center, 1000, 0, 72});
+    const auto usesRefinedHeights = [](const auto& mesh) {
+        return std::ranges::any_of(mesh->vertices, [](const auto& vertex) { return vertex.elevation > 1'000; });
+    };
+    require(std::ranges::none_of(draft, usesRefinedHeights), "A wide view decoded unnecessarily fine relief");
+    require(std::ranges::all_of(detail, usesRefinedHeights), "Zooming in did not use available higher-resolution terrain");
+    require(draft == awaitViewport(loader, wide), "Returning to a wide view rebuilt its resident draft terrain");
+}
+
+void checkBadImports(const fs::path& directory, const fs::path& good) {
+    const auto cache = directory / "atomic";
+    importWorldRelief(cache, coarse, good);
+    const auto previous = worldReliefStatus(cache, true);
+    const auto bad = directory / "bad.tif";
+    for (const auto kind : {Fixture::regional, Fixture::empty, Fixture::invalidElevation}) {
+        writeFixture(bad, kind);
+        requireRejected([&] { importWorldRelief(cache, coarse, bad); }, "An invalid grid was imported successfully");
+        const auto retained = worldReliefStatus(cache, true);
+        require(retained.size() == 1 && retained.front().valid && retained.front().bytes == previous.front().bytes,
+                "A rejected import replaced a previously verified world grid");
+    }
+
+    // Replace the installed grid after every reader has closed it so this
+    // exercises fresh startup with corrupt data.
+    std::vector<fs::path> files;
+    for (const auto& entry : fs::recursive_directory_iterator(cache)) {
+        if (entry.is_regular_file() && entry.path().extension() != ".lock") files.push_back(entry.path());
+    }
+    require(files.size() == 1, "Failed imports left temporary grid files in the cache");
+    std::ofstream(files.front(), std::ios::binary | std::ios::trunc) << "invalid world grid";
+    const auto damaged = worldReliefStatus(cache, true);
+    require(damaged.size() == 1 && !damaged.front().valid, "Cache verification accepted corrupt data");
+    requireRejected([&] { installWorldRelief(cache, coarse, true, false); },
+                    "Offline startup accepted a corrupt world relief grid");
+    importWorldRelief(cache, coarse, good);
+    require(worldReliefStatus(cache, true).front().valid, "A good import could not replace a corrupt cache entry");
+}
+
+void checkViewportReplacement(const fs::path& cache) {
+    std::atomic_uint wakeups{};
+    const View latest{mercator(-68, -43), 2'000, 11, 76};
+    const auto expected = selectReliefTiles(latest, viewport, 0).visible;
+    {
+        WorldReliefLoader loader(cache, [&] { ++wakeups; });
+        for (int i = 0; i < 20; ++i) {
+            const View elsewhere{mercator(125 + i, 30 - i), 1'000. + i * 40, 12. * i, 62. + i * 0.4};
+            loader.requestViewport(elsewhere, viewport, true);
+            loader.requestViewport(elsewhere, viewport, false);
+        }
+        const auto meshes = awaitViewport(loader, latest);
+        require(meshes.size() == expected.size(), "Latest viewport did not receive all its world relief tiles");
+        for (const auto& mesh : meshes) {
+            require(std::ranges::any_of(expected, [&](auto tile) { return mesh->bounds == reliefTileBounds(tile); }),
+                    "An obsolete viewport published a world relief tile");
+        }
+    }
+    require(wakeups > 0, "World relief worker did not signal terrain availability before shutdown");
+
+    for (int i = 0; i < 12; ++i) {
+        WorldReliefLoader loader(cache, [&] { ++wakeups; });
+        loader.requestViewport(latest, viewport, true);
+        loader.requestViewport(latest, viewport, i % 2 == 0);
+    }
+}
+
+} // namespace
+
+int main() {
+    try {
+        TemporaryDirectory directory;
+        const auto fixture = directory.path / "world.tif";
+        const auto cache = directory.path / "world";
+        writeFixture(fixture, Fixture::complete);
+        checkCoverage(cache, fixture);
+        checkSeams(cache);
+        writeFixture(fixture, Fixture::complete, 0);
+        importWorldRelief(cache, coarse, fixture);
+        checkSeams(cache);
+        checkFlatOcean(directory.path);
+        checkNoData(directory.path);
+        checkResolutionChanges(directory.path, fixture);
+        checkBadImports(directory.path, fixture);
+        checkViewportReplacement(cache);
+        std::cout << "World relief tests passed\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

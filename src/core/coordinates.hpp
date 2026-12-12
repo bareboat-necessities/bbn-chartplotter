@@ -56,8 +56,6 @@ struct TerrainHit {
 // The CPU equivalent of the elevation projection in relief.vert, shared by
 // terrain picking and the renderer's culling and shader setup.
 struct ReliefProjection {
-    static constexpr float landExaggeration = 2.0F;
-    static constexpr float depthExaggeration = 12.0F;
     static constexpr double heightLimitFraction = 0.35;
 
     ReliefProjection(View view, double logicalHeight);
@@ -67,6 +65,8 @@ struct ReliefProjection {
     double sine{};
     double groundToMercator{};
     double heightLimit{};
+    float landExaggeration{};
+    float depthExaggeration{};
 };
 
 // One camera and viewport snapshot. All screen coordinates start at the

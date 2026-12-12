@@ -9,7 +9,6 @@
 
 #include <filesystem>
 #include <limits>
-#include <limits>
 #include <optional>
 #include <span>
 #include <stop_token>
@@ -64,6 +63,7 @@ struct OffshoreElevationGrid {
     std::uint32_t width{};
     std::vector<float> elevations{};
     bool stitched{};
+    bool visualOnly{};
     [[nodiscard]] double elevationAt(Point local, Bounds bounds) const;
 };
 
@@ -94,6 +94,10 @@ struct ReliefMesh {
 
 enum class ReliefRasterKind { regional, encDepth, landDem };
 
+// Regional sources with a nominal or survey-specific vertical reference may
+// provide visual terrain where chart masks do not classify the surface.
+enum class ReliefNativePreview { none, combined, surveyedWater };
+
 // Certified by a full scan of an unmasked, unscaled, finite Float32 grid.
 enum class ReliefRasterCoverage { unchecked, dense, positive, nonPositive };
 
@@ -113,6 +117,7 @@ struct ReliefRaster {
     std::filesystem::path footprint{};
 
     ReliefRasterCoverage coverage{};
+    ReliefNativePreview nativePreview{};
     bool operator==(const ReliefRaster&) const = default;
 };
 
@@ -177,7 +182,7 @@ ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<co
 
 // Relief meshes are stored by a key over all their inputs. A missing,
 // damaged or foreign file reads as nothing; writes are atomic.
-std::optional<ReliefMesh> readReliefMesh(const std::filesystem::path& path);
+std::optional<ReliefMesh> readReliefMesh(const std::filesystem::path& path, bool markUsed = true);
 void writeReliefMesh(const std::filesystem::path& path, const ReliefMesh& mesh);
 
 } // namespace chart
