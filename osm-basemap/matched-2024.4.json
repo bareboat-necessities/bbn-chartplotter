@@ -1,0 +1,98 @@
+{
+  "dataset_version": "2024.4",
+  "catalogue": "https://raw.githubusercontent.com/chartcatalogs/catalogs/master/OSMSHP_Catalog.xml",
+  "attribution": "© OpenStreetMap contributors",
+  "license": "https://opendatacommons.org/licenses/odbl/1-0/",
+  "opencpn_reference_version": "5.10.2",
+  "bbn_executable_sha256": "b3ba2fa2414e26468b6f1ba1ed5bba57a7a179db2f23486bece2c0083c6c7c0e",
+  "cases": [
+    {
+      "area": "Worldwide overview",
+      "image": "worldwide-comparison.jpg",
+      "image_sha256": "72601e5db2e273385fefbadb6b1fa666f760a69d05a2603e4aeef5d0420812e8",
+      "resolution": "crude",
+      "display_scale_denominator": 111000000,
+      "extent_epsg_3857": [
+        -18648000.000043597,
+        -12432000.000029065,
+        18648000.000043597,
+        12432000.000029065
+      ],
+      "shapefile_component_sha256": {
+        "basemap_crude_10x10.prj": "a02a27b1d1982c8516d83398e85a3c8b1aef1713c13ef4d84d7bde17430c07c4",
+        "basemap_crude_10x10.shp": "89edf5f3410c9116a29ad74505768a49c9216135018740f5a5ecb267170782a6",
+        "basemap_crude_10x10.dbf": "72d50b820768d1a08227fc2ddc1dffadfb7e6db8a979a458c14e92ee7fcd9a88",
+        "basemap_crude_10x10.shx": "fcffc9fa622bfda7782b52d0e0bec6be8a39f1358ea8d072034dd16349d2b6c1",
+        "basemap_crude_10x10.cpg": "bbc5e661e106c6dcd8dc6dd186454c2fcba3c710fb4d8e71a60c93eaf077f073"
+      },
+      "reference_archive_sha256": "fa959fc6cfd8cb5e6f8c32dcf37ed4bcf2c3ed8dc7f43f28515fb1bcbfa8ff53",
+      "sampled_land_water_agreement": 0.9934610589522428
+    },
+    {
+      "area": "New York Harbor",
+      "image": "new-york-comparison.jpg",
+      "image_sha256": "1bd4f0f3cfeba11b6fbc77792df12a2563ccd84f8a3f04f979861a821644ae38",
+      "resolution": "high",
+      "display_scale_denominator": 115000,
+      "extent_epsg_3857": [
+        -8268101.714800375,
+        4938312.428452488,
+        -8217201.6767755095,
+        4972245.787135731
+      ],
+      "shapefile_component_sha256": {
+        "basemap_high.prj": "a02a27b1d1982c8516d83398e85a3c8b1aef1713c13ef4d84d7bde17430c07c4",
+        "basemap_high.shx": "72ab2a379b557d81eede5da97c7d06aaba97b5dc07190e7e52118993aa2f9f6e",
+        "basemap_high.cpg": "bbc5e661e106c6dcd8dc6dd186454c2fcba3c710fb4d8e71a60c93eaf077f073",
+        "basemap_high.shp": "984d4e73c68487c81e7877cb4fbad4fd388e9a058636c3ac1928cef0c494f9f9",
+        "basemap_high.dbf": "d116a1238230e9ba9417f83f6a1bfd5694d914dd16f008a8568b854d1386ae92"
+      },
+      "reference_archive_sha256": "6c7e0296feabb90cf95cad7a4735938902fea15fd7135b44ce938a7e502f6359",
+      "sampled_land_water_agreement": 1.0
+    },
+    {
+      "area": "Helsinki coast",
+      "image": "helsinki-comparison.jpg",
+      "image_sha256": "d090850932c456abb4fa65c2799db7c381e4e44ac41efc464f6b116897929dfe",
+      "resolution": "medium",
+      "display_scale_denominator": 580000,
+      "extent_epsg_3857": [
+        2587367.6073408034,
+        8297207.390254648,
+        2978606.9323228756,
+        8558033.606909363
+      ],
+      "shapefile_component_sha256": {
+        "basemap_medium.shp": "7093c60eb292aa4fed68c020a842e2aa3bfec55415c2ba5e68c63900da47f953",
+        "basemap_medium.prj": "a02a27b1d1982c8516d83398e85a3c8b1aef1713c13ef4d84d7bde17430c07c4",
+        "basemap_medium.shx": "bc8c52350a8374f203cf9f9bac6618321e2ec2220d1344ee8e08a082f61b6ee2",
+        "basemap_medium.dbf": "7a32c4da97ba4c96ef462584614dc1276d1166421ad130daa766925c39f9a3e6",
+        "basemap_medium.cpg": "bbc5e661e106c6dcd8dc6dd186454c2fcba3c710fb4d8e71a60c93eaf077f073"
+      },
+      "reference_archive_sha256": "d7afcffd688082c62c5b782c2869e570c08fbd091f45ba496941dfa5c4197120",
+      "sampled_land_water_agreement": 1.0
+    },
+    {
+      "area": "Melbourne and Port Phillip Bay",
+      "image": "melbourne-comparison.jpg",
+      "image_sha256": "c35eea9581034c955a42e1265bcc2a559d702ecfa0b1182b6985c9780a765aa8",
+      "resolution": "high",
+      "display_scale_denominator": 187000,
+      "extent_epsg_3857": [
+        16089783.724615917,
+        -4602464.01563848,
+        16169491.512366831,
+        -4549325.490471205
+      ],
+      "shapefile_component_sha256": {
+        "basemap_high.prj": "a02a27b1d1982c8516d83398e85a3c8b1aef1713c13ef4d84d7bde17430c07c4",
+        "basemap_high.shx": "72ab2a379b557d81eede5da97c7d06aaba97b5dc07190e7e52118993aa2f9f6e",
+        "basemap_high.cpg": "bbc5e661e106c6dcd8dc6dd186454c2fcba3c710fb4d8e71a60c93eaf077f073",
+        "basemap_high.shp": "984d4e73c68487c81e7877cb4fbad4fd388e9a058636c3ac1928cef0c494f9f9",
+        "basemap_high.dbf": "d116a1238230e9ba9417f83f6a1bfd5694d914dd16f008a8568b854d1386ae92"
+      },
+      "reference_archive_sha256": "6c7e0296feabb90cf95cad7a4735938902fea15fd7135b44ce938a7e502f6359",
+      "sampled_land_water_agreement": 1.0
+    }
+  ]
+}
