@@ -1,6 +1,6 @@
 {
-  "revision": "391218ee7e58b44e4613b52b5a184199cb4b4e1d",
-  "plotter_sha256": "70fca3cd4a6be8766f6d59818686863f20ca38e8d1bbdc090e3de1ae3bb42f50",
+  "revision": "6ae1b4f0905e2e4151e41298d09ab3595c6721e5",
+  "plotter_sha256": "e2cb3452abcc39f8482dcdc33d4a05a0d4fb08d9d9347fa8f3dcf02591b2172d",
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
   "native_profile": [
     "--palette",
@@ -46,7 +46,7 @@
           "package_sha256": "7a302d4382602b6a1ccfaf8acd6857f0e9438641dede0373c2fa4cb5621560ac"
         }
       ],
-      "retrieved_utc": "2026-12-12T23:05:01.603585+00:00",
+      "retrieved_utc": "2026-12-12T23:21:07.387295+00:00",
       "native": {
         "path": "usace/allegheny-harmar-native.png",
         "sha256": "5e4a3ddf4e2c80335fb86413169628dc17362f8292221ee5f90af9b5615cb541"
@@ -102,7 +102,7 @@
           "package_sha256": "ecf2246699ddaecb9b0d4e7d0a44df6f437c62e47c0c910d3ce6a190ca537cb7"
         }
       ],
-      "retrieved_utc": "2026-12-12T23:05:09.010313+00:00",
+      "retrieved_utc": "2026-12-12T23:21:14.027341+00:00",
       "native": {
         "path": "usace/monongahela-braddock-native.png",
         "sha256": "2821c19ef46e0aecac0271be113a1d7cd1c65a00ab3dbad02568c1b1fc1b5a0c"
@@ -178,7 +178,7 @@
           "package_sha256": "e440112ec47ecc5306c41b4b1e801dc1277758b6718814d622d0bc47b7bc09e7"
         }
       ],
-      "retrieved_utc": "2026-12-12T23:05:24.216065+00:00",
+      "retrieved_utc": "2026-12-12T23:21:36.850091+00:00",
       "native": {
         "path": "elwis/lahn-lahnstein-native.png",
         "sha256": "3bd7ba07280d259b024937c08c431780b73ddd51f678d38e8f9b8467d3c95bbe"
@@ -245,7 +245,7 @@
           "package_sha256": "d18bdf9976d348dbe6641f89b592ba40f06d1bbcc6152cda5973a90f692f16f7"
         }
       ],
-      "retrieved_utc": "2026-12-12T23:05:28.338280+00:00",
+      "retrieved_utc": "2026-12-12T23:21:42.416922+00:00",
       "native": {
         "path": "elwis/peene-anklam-native.png",
         "sha256": "d91a7986e0786c9bfbb473f758caff4106ebdf3fd5d05e9e85fe0039697ccab1"
