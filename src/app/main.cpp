@@ -1628,13 +1628,17 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         startupSources.noaaCells.clear();
         startupSources.remoteCells.clear();
         startupSources.localInputs.clear();
-    } else if (!hasSources(startupSources) && !options.basemapOnly &&
-               (!startupSources.offline || cachedCatalog)) {
-        if (requestedView && !chart::chartProvidersForView(startupSources.providers, *startupView).empty()) {
+    } else if (!hasSources(startupSources) && !options.basemapOnly) {
+        const bool canSelectArea = !startupSources.offline || cachedCatalog;
+        if (requestedView && canSelectArea &&
+            !chart::chartProvidersForView(startupSources.providers, *startupView).empty()) {
             startupSources.area = requestedView;
         } else if (startupSources.enableNoaa && (!requestedView || options.portrayal == Portrayal::noaa ||
                                                  (batchMode && !optionalNauticalCoverage))) {
-            startupSources.noaaCells.push_back(defaultCell(startupSources, resume));
+            auto cell = defaultCell(startupSources, resume);
+            if (!startupSources.offline || cachedNoaaArchive(startupSources.cacheDirectory, cell)) {
+                startupSources.noaaCells.push_back(std::move(cell));
+            }
         }
     }
     if (startupView) {
