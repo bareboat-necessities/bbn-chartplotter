@@ -48,15 +48,21 @@ struct FixtureDirectory {
 };
 
 chart::Chart fixtureChart() {
+    constexpr auto ink = chart::color(42, 80, 99);
     const auto tile = [](double west) {
-        constexpr auto ink = chart::color(42, 80, 99);
         return chart::Tile{
             .origin = {west, 20}, .bounds = {west, 20, west + 25, 45},
             .vertices = {{0, 0, 0, 0, ink}, {25, 0, 0, 0, ink}, {0, 25, 0, 0, ink}},
             .reliefRanges = {{chart::ReliefKind::area, 0, 3}}, .layer = chart::ChartLayer::areas};
     };
+    auto mark = tile(50);
+    mark.layer = chart::ChartLayer::symbols;
+    mark.reliefRanges.clear();
+    mark.vertices = {{0, 0, 0, 0, ink}, {0, 0, 25, 0, ink}, {0, 0, 0, 25, ink}};
+    mark.markLayout({1, 0, 3, 0, chart::LayoutKind::aid, false,
+                     {.feature = 42, .fallbackMpp = 20, .category = chart::VisibilityClass::channelAid}});
     return {.name = "CACHE-ROBUSTNESS", .bounds = {0, 20, 75, 45}, .compilationScale = 25'000,
-            .usageBand = 5, .tiles = {tile(0), tile(50)}};
+            .usageBand = 5, .tiles = {tile(0), std::move(mark)}};
 }
 
 enum class Mutation { truncate, flipBit, append, replace };
@@ -115,9 +121,15 @@ void testCaches(unsigned cases, unsigned seed) {
     };
     const chart::ChartCacheRead viewport{.region = chart::Bounds{10, 25, 15, 30}, .verifyFrames = true};
     const chart::ChartCacheRead metadata{.metadataOnly = true, .verifyFrames = true};
-    if (readChart(originalPath, {}).tiles.size() != 2 || readChart(originalPath, viewport).tiles.size() != 1 ||
-        !readChart(originalPath, metadata).geometryCounts || chart::zstdDecompress(compressed, payload.size()) != payload) {
-        throw std::logic_error("Could not read the unchanged cache fixtures");
+    {
+        const auto full = readChart(originalPath, {});
+        if (full.tiles.size() != 2 || readChart(originalPath, viewport).tiles.size() != 1 ||
+            full.tiles.back().maxStandardMpp < 20 * chart::maximumVisibilityDensity * chart::optionalVisibilityHysteresis ||
+            full.tiles.back().layoutRanges.size() != 1 ||
+            full.tiles.back().layoutRanges.front().visibility != expected.tiles.back().layoutRanges.front().visibility ||
+            !readChart(originalPath, metadata).geometryCounts || chart::zstdDecompress(compressed, payload.size()) != payload) {
+            throw std::logic_error("Could not read the unchanged cache fixtures");
+        }
     }
 
     for (unsigned i = 0; i < cases; ++i) {

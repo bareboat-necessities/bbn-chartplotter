@@ -92,10 +92,11 @@ public:
     [[nodiscard]] double coverageBlockSize() const { return 8 * size_; }
 
     void triangle(const std::array<Vertex, 3>& vertices, std::uint32_t order, ChartLayer layer,
-                  float maxScale, bool reliefArea = false, std::uint32_t sourceRecord = 0) {
+                  float maxScale, bool reliefArea = false, std::uint32_t sourceRecord = 0,
+                  const VisibilityMetadata& visibility = {}, const VisibilityController& controller = {}) {
         checkStop(stop_);
         const Point anchor = world(vertices[0].x, vertices[0].y);
-        auto& batch = tile(anchor, order, cutoff(maxScale), layer, SoundingUnit::any, vertices.size());
+        auto& batch = tile(anchor, order, cutoff(maxScale, visibility), layer, SoundingUnit::any, vertices.size());
         const auto first = static_cast<std::uint32_t>(batch.vertices.size());
         for (auto vertex : vertices) {
             const auto position = world(vertex.x, vertex.y);
@@ -106,10 +107,18 @@ public:
         }
         if (reliefArea) batch.markRelief(ReliefKind::area, first);
         batch.markFeature(sourceRecord, first);
+        if (visibility.feature && visibility.dependentGeometry) {
+            const VisibilityController projected{world(controller.anchor.x, controller.anchor.y),
+                                                 controller.visibility, controller.support};
+            batch.markLayout({0, first, static_cast<std::uint32_t>(vertices.size()), 0,
+                              LayoutKind::geometry, false, visibility},
+                             controller.visibility.feature ? &projected : nullptr);
+        }
     }
 
     void geometry(const std::array<Vertex, 3>& vertices, ChartLayer layer, float maxScale,
-                  bool reliefArea = false, std::uint32_t sourceRecord = 0) {
+                  bool reliefArea = false, std::uint32_t sourceRecord = 0,
+                  const VisibilityMetadata& visibility = {}, const VisibilityController& controller = {}) {
         const auto color = vertices.front().rgba;
         const bool uniform = std::ranges::all_of(vertices, [=](const Vertex& vertex) {
             return vertex.rgba == color;
@@ -121,7 +130,7 @@ public:
             ++paintOrder_;
         }
         geometryColor_ = uniform ? std::optional{color} : std::nullopt;
-        triangle(vertices, paintOrder_, layer, maxScale, reliefArea, sourceRecord);
+        triangle(vertices, paintOrder_, layer, maxScale, reliefArea, sourceRecord, visibility, controller);
     }
 
     void line(const ChartVertex& a, const ChartVertex& b) {
@@ -147,8 +156,8 @@ public:
         // them even when they occupy a different tile from the backplate.
         constexpr auto lastOrder = std::numeric_limits<std::uint32_t>::max();
         const bool depthAnnotation = symbol.layer == ChartLayer::symbols && symbol.soundingUnit != SoundingUnit::any;
-        auto& batch = tile(position, depthAnnotation ? lastOrder : lastOrder - 1, cutoff(symbol.max_scale),
-                           symbol.layer, symbol.soundingUnit, clipped ? 3 : 6);
+        auto& batch = tile(position, depthAnnotation ? lastOrder : lastOrder - 1,
+                           cutoff(symbol.max_scale, symbol.visibility), symbol.layer, symbol.soundingUnit, clipped ? 3 : 6);
         const auto first = static_cast<std::uint32_t>(batch.vertices.size());
         const auto localX = static_cast<float>(position.x - batch.origin.x);
         const auto localY = static_cast<float>(position.y - batch.origin.y);
@@ -187,7 +196,7 @@ public:
         if (symbol.layout_group != 0) {
             batch.markLayout({symbol.layout_group, first,
                 static_cast<std::uint32_t>(batch.vertices.size()) - first,
-                symbol.layout_rank, symbol.layout_kind, symbol.layout_movable});
+                symbol.layout_rank, symbol.layout_kind, symbol.layout_movable, symbol.visibility});
         }
     }
 
@@ -203,6 +212,7 @@ public:
         chart_.tiles.reserve(tiles_.size());
         for (auto& entry : tiles_) {
             chart_.bounds.merge(entry.second.bounds);
+            entry.second.maxStandardMpp = standardTileScaleUpperBound(entry.second);
             chart_.tiles.push_back(std::move(entry.second));
         }
     }
@@ -214,8 +224,17 @@ private:
     static constexpr std::size_t maxPendingVertices = 8 * maxChunkVertices;
     static constexpr std::size_t maxPendingTiles = 128;
 
-    [[nodiscard]] float cutoff(float scaleDenominator) const {
-        return scaleDenominator > 0 ? static_cast<float>(scaleDenominator * metresPerDisplayPixel * stretch_) : 0;
+    [[nodiscard]] static float cutoff(float legacyLimit, const VisibilityMetadata& visibility) {
+        const auto source = visibility.ruleOverridesSource ? 0 : visibility.sourceScale;
+        const auto rule = visibility.ruleScale;
+        const auto strictLimit = source && rule ? std::min(source, rule) : std::max(source, rule);
+        const auto denominator = strictLimit && (legacyLimit <= 0 || legacyLimit >= static_cast<float>(strictLimit))
+            ? static_cast<double>(strictLimit) : legacyLimit;
+        if (denominator <= 0) return 0;
+        // Page rejection must not precede the exact feature-scale comparison.
+        const auto ground = denominator * metresPerDisplayPixel;
+        const auto scaled = static_cast<float>(ground);
+        return scaled < ground ? std::nextafter(scaled, std::numeric_limits<float>::infinity()) : scaled;
     }
 
     Tile& tile(Point position, std::uint32_t order, float cutoff, ChartLayer layer,
@@ -387,6 +406,7 @@ void addFogLabels(EncScene& scene) {
         }
         EncPoint label{point.x, point.y, "NEWOBJ", {}};
         label.source_record = point.source_record;
+        label.native_s101 = point.native_s101;
         if (point.sourceOrder != 0) label.sourceOrder = point.sourceOrder + CatalogueMarkSpool::fogOrderOffset;
         std::string escaped;
         for (const auto character : description) {
@@ -397,6 +417,9 @@ void addFogLabels(EncScene& scene) {
         }
         label.attributes.emplace_back("SYMINS", "TX('" + escaped + "',3,2,2,'15109',1,1,CHBLK,23)");
         label.attributes.emplace_back("S101_TEXT", "1");
+        label.attributes.emplace_back("ENC_PLACE_CLASS", "FOGSIG");
+        const auto parent = classifyPointVisibility(point, scene.compilation_scale, scene.usage_band, scene.inland);
+        label.attributes.emplace_back("PORTRAYAL_PARENT_FEATURE", std::to_string(parent.feature));
         if (auto limit = std::ranges::find(point.attributes, "SCAMIN", &std::pair<std::string, std::string>::first);
             limit != point.attributes.end()) {
             label.attributes.push_back(*limit);
@@ -463,7 +486,15 @@ struct CatalogueCompiler::Impl {
         }
     }
 
-    void geometry(Tiles& tiles, std::span<const ChartVertex> vertices) const {
+    void geometry(Tiles& tiles, std::span<const ChartVertex> vertices,
+                  std::span<const VisibilityMetadata> pointVisibility = {},
+                  std::span<const VisibilityController> pointControllers = {}) const {
+        if (pointVisibility.size() > vertices.size() / 3 || pointControllers.size() != pointVisibility.size()) {
+            throw std::runtime_error("Invalid ENC point geometry visibility metadata");
+        }
+        const auto pointStart = vertices.size() / 3 - pointVisibility.size();
+        constexpr VisibilityMetadata unclassified;
+        constexpr VisibilityController noController;
         for (std::size_t i = 0; i + 2 < vertices.size(); i += 3) {
             const auto vertex = [&](std::size_t j) {
                 const auto& point = vertices[i + j];
@@ -476,7 +507,10 @@ struct CatalogueCompiler::Impl {
             const bool reliefArea = layer == ChartLayer::areas && std::ranges::all_of(triangle, [&](const auto& point) {
                 return reliefFills.contains(point.rgba);
             });
-            tiles.geometry(triangle, layer, vertices[i].max_scale, reliefArea, vertices[i].source_record);
+            const auto& visibility = i / 3 < pointStart ? unclassified : pointVisibility[i / 3 - pointStart];
+            const auto& controller = i / 3 < pointStart ? noController : pointControllers[i / 3 - pointStart];
+            tiles.geometry(triangle, layer, vertices[i].max_scale, reliefArea, vertices[i].source_record,
+                           visibility, controller);
         }
     }
 
@@ -593,7 +627,7 @@ Chart CatalogueCompiler::compile(const std::filesystem::path& base, const Portra
     result.safetyPortrayal = layout.safety;
     Tiles tiles(result, *layout.origin, stop);
     Coverage().paint(std::move(layout), tiles, impl_->engine.colors.color("NODTA"), stop);
-    impl_->geometry(tiles, scene.triangles);
+    impl_->geometry(tiles, scene.triangles, scene.pointTriangleVisibility, scene.pointTriangleControllers);
     scene.triangles = std::vector<ChartVertex>{};
     for (std::size_t i = 0; i + 1 < scene.lines.size(); i += 2) {
         tiles.line(scene.lines[i], scene.lines[i + 1]);
@@ -646,6 +680,7 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
             marks.forEachBatch(compilationScale, [&](EncScene& batch) {
                 checkStop(stop);
                 batch.inland = isInlandEnc(records.metadata);
+                batch.usage_band = static_cast<std::uint8_t>(result.usageBand);
                 if (!settings.chart_one) addFogLabels(batch);
                 auto anchors = reliefAnchors(batch);
                 std::vector<SymbolInstance> symbols;
@@ -660,10 +695,23 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
                 stats.rule_errors += mapping.rule_errors;
                 stats.missing_symbols += mapping.missing_symbols;
                 stats.sounding_labels += mapping.sounding_labels;
+                if (triangleSources.size() != batch.triangles.size() / 3 ||
+                    batch.pointTriangleVisibility.size() > triangleSources.size() ||
+                    batch.pointTriangleControllers.size() != batch.pointTriangleVisibility.size()) {
+                    throw std::runtime_error("Invalid staged ENC point geometry metadata");
+                }
+                const auto pointStart = triangleSources.size() - batch.pointTriangleVisibility.size();
+                constexpr VisibilityMetadata unclassified;
+                constexpr VisibilityController noController;
                 for (std::size_t i = 0; i < triangleSources.size(); ++i) {
-                    marks.appendTriangle(triangleSources[i], std::span<const ChartVertex, 3>(batch.triangles.data() + i * 3, 3));
+                    const auto vertices = std::span<const ChartVertex, 3>(batch.triangles.data() + i * 3, 3);
+                    const auto& visibility = i < pointStart ? unclassified : batch.pointTriangleVisibility[i - pointStart];
+                    const auto& controller = i < pointStart ? noController : batch.pointTriangleControllers[i - pointStart];
+                    marks.appendTriangle(triangleSources[i], vertices, visibility, controller);
                 }
                 batch.triangles.clear();
+                batch.pointTriangleVisibility.clear();
+                batch.pointTriangleControllers.clear();
                 std::uint32_t maximumGroup = 0;
                 for (auto& symbol : symbols) {
                     if (!symbol.layout_group) continue;
@@ -681,7 +729,9 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
                                });
             }, stop);
             if (settings.chart_one) marks.placeChartOneLabels(compilationScale, stop);
-            marks.replayTriangles([&](auto triangle) { impl_->geometry(*tiles, triangle); }, stop);
+            marks.replayTriangles([&](auto triangle, const auto& visibility, const auto& controller) {
+                impl_->geometry(*tiles, triangle, std::span(&visibility, 1), std::span(&controller, 1));
+            }, stop);
         },
         .lines = [&](auto vertices) {
             for (std::size_t i = 0; i + 1 < vertices.size(); i += 2) tiles->line(vertices[i], vertices[i + 1]);

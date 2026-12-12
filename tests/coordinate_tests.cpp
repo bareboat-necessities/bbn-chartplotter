@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <iostream>
+#include <numbers>
 #include <stdexcept>
 
 namespace {
@@ -73,6 +74,24 @@ void testGeodesics() {
     }
 }
 
+void testPortrayalScale() {
+    using namespace chart;
+    constexpr std::array centers{GeoPoint{-80.2, 25.8}, GeoPoint{-74.0, 40.7},
+                                 GeoPoint{24.9, 60.2}, GeoPoint{25.8, 70.9}};
+    constexpr double groundResolution = 50;
+    constexpr double scale = groundResolution / 0.00028;
+    for (const auto center : centers) {
+        const auto projected = toProjected(center);
+        const double metresPerPixel = groundResolution / std::cos(center.latitude * std::numbers::pi / 180.0);
+        for (const auto view : {View{projected, metresPerPixel}, View{projected, metresPerPixel, 30, 74}}) {
+            expect(close(groundMetresPerPixel(view), groundResolution), "Equivalent ground view changed with latitude or tilt");
+            expect(close(displayedScale(view), scale), "ENC scale changed with latitude or tilt");
+            expect(close(displayedScale(view, metresPerPixel / 2), scale / 2),
+                   "An explicit drawable pixel size did not use its center latitude");
+        }
+    }
+}
+
 chart::ReliefMesh terrain(chart::Point origin, float elevation) {
     chart::ReliefMesh mesh;
     mesh.origin = origin;
@@ -131,6 +150,7 @@ int main() {
     try {
         testCamera();
         testGeodesics();
+        testPortrayalScale();
         testTerrainRay();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

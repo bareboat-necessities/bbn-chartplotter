@@ -48,10 +48,18 @@ bool usesWorldOverview(View view, Point viewport) {
     return view.metersPerPixel * std::max(viewport.x, chartHeight) >= worldWidth * 0.5;
 }
 
-double displayedScale(View view, double metresPerDrawablePixel) {
+double projectedToGroundScale(double northing) {
     constexpr double earthRadius = worldWidth / (2.0 * std::numbers::pi);
-    const auto metresPerPixel = metresPerDrawablePixel > 0 ? metresPerDrawablePixel : view.metersPerPixel;
-    return metresPerPixel / (std::cosh(view.center.y / earthRadius) * metresPerDisplayPixel);
+    return 1.0 / std::cosh(std::clamp(northing, -worldWidth * 0.5, worldWidth * 0.5) / earthRadius);
+}
+
+double groundMetresPerPixel(View view) {
+    return view.metersPerPixel * projectedToGroundScale(view.center.y);
+}
+
+double displayedScale(View view, double metresPerDrawablePixel) {
+    if (metresPerDrawablePixel > 0) view.metersPerPixel = metresPerDrawablePixel;
+    return portrayalScaleDenominator(groundMetresPerPixel(view));
 }
 
 Point projectedAtLogicalPixel(View view, ViewBasis basis, Point viewport, Point pixel) {

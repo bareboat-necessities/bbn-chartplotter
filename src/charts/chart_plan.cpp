@@ -79,6 +79,8 @@ public:
         if (hasArea(view)) pieces_.push_back(view);
     }
 
+    [[nodiscard]] bool empty() const { return pieces_.empty(); }
+
     // Gap area the footprints cover, counting overlapping footprints once.
     // -1 when they cover no gap at all.
     [[nodiscard]] double overlap(std::span<const Bounds> footprints) const {
@@ -138,6 +140,8 @@ public:
               : rectangle(view_)),
           gaps_(handle(GEOSGeom_clone_r(context_.get(), viewport_.get()))) {}
 
+    [[nodiscard]] bool empty() const { return empty_; }
+
     Geometry footprint(const CoverageCandidate& candidate) const {
         auto covered = handle();
         auto excluded = handle();
@@ -175,6 +179,8 @@ public:
 
     void subtract(const GEOSGeometry* shape) {
         gaps_ = handle(GEOSDifference_r(context_.get(), gaps_.get(), shape));
+        if (!gaps_) throw std::runtime_error("Cannot subtract exact chart coverage");
+        empty_ = GEOSisEmpty_r(context_.get(), gaps_.get()) == 1;
     }
 
 private:
@@ -230,6 +236,7 @@ private:
     Bounds view_;
     Geometry viewport_;
     Geometry gaps_;
+    bool empty_{};
 };
 
 ChartRole roleFor(const Chart& chart, const DesiredCharts& desired) {
@@ -342,6 +349,7 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
         ? request.displayBand : std::max(request.displayBand, coarsest);
 
     Gaps gaps(request.view);
+    const auto hasGaps = [&] { return !(exact ? exact->empty() : gaps.empty()); };
     const auto fillsGap = [&](const CoverageCandidate& candidate) {
         const auto overlap = exact ? exact->overlap(exactFootprints.at(&candidate).get()) : gaps.overlap(candidate.footprints);
         return overlap >= 0 && overlap >= request.minimumGapArea;
@@ -356,13 +364,14 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
         checkStop(stop);
         if (candidate->usable && candidate->band <= result.targetBand) {
             result.charts.push_back(candidate->id);
-            claim(*candidate);
+            if (hasGaps()) claim(*candidate);
         }
     }
     // Finer charts where they supply the only usable coverage, nearest the
     // target band first.
     for (const auto* candidate : ordered) {
         checkStop(stop);
+        if (!hasGaps()) break;
         if (candidate->usable && candidate->band > result.targetBand && fillsGap(*candidate)) {
             result.charts.push_back(candidate->id);
             claim(*candidate);
@@ -371,6 +380,7 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
     // What is left uncovered and could have been covered.
     for (const auto* candidate : ordered) {
         checkStop(stop);
+        if (!hasGaps()) break;
         if (!candidate->usable && fillsGap(*candidate)) {
             result.unavailable.push_back(candidate->id);
             claim(*candidate);
@@ -606,7 +616,8 @@ std::size_t residentBytes(const Chart& chart) {
     // The atlas is owned by the portrayal compiler and shared across its charts.
     for (const auto& tile : chart.tiles) {
         bytes += tile.vertices.capacity() * sizeof(Vertex) + tile.reliefRanges.capacity() * sizeof(ReliefRange) +
-            tile.layoutRanges.capacity() * sizeof(LayoutRange) + tile.featureRanges.capacity() * sizeof(FeatureRange);
+            tile.layoutRanges.capacity() * sizeof(LayoutRange) + tile.featureRanges.capacity() * sizeof(FeatureRange) +
+            tile.visibilityControllers.capacity() * sizeof(VisibilityController);
     }
     return bytes;
 }
@@ -708,7 +719,8 @@ ChartTiles chartTiles(const Chart& chart) {
 ViewFootprint::ViewFootprint(View view, Point size, double marginPixels)
     : view_(view), footprint_(viewportBounds(view, size, marginPixels)),
       half_{(size.x * 0.5 + marginPixels) * view.metersPerPixel, (size.y * 0.5 + marginPixels) * view.metersPerPixel},
-      basis_(viewBasis(view)), oriented_(view.rotation != 0.0 || view.tilt != 0.0) {}
+      basis_(viewBasis(view)), groundMetresPerPixel_(groundMetresPerPixel(view)),
+      oriented_(view.rotation != 0.0 || view.tilt != 0.0) {}
 
 std::array<double, 3> ViewFootprint::shifts(Bounds bounds) const {
     const double nearest = std::round((view_.center.x - bounds.center().x) / worldWidth);

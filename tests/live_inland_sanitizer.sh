@@ -63,3 +63,27 @@ elwis-mainz elwis 8.21,50.00,8.34,50.05 8.267,50.011,8.306,50.032
 usace-pittsburgh usace -79.965,40.455,-79.928,40.483 -79.955,40.463,-79.938,40.478
 usace-cincinnati usace -84.55,39.07,-84.47,39.12 -84.518,39.079,-84.493,39.099
 CASES
+
+# Keep compatibility with fixture roots that only seed the original Inland cases.
+if [[ -z "$seed_root" || -d "$seed_root/noaa-boston/noaa" ]]; then
+    printf '\nChecking NOAA Boston Harbor (noaa)\n'
+    case_dir="$work_dir/noaa-boston"
+    cache="$case_dir/cache"
+    mkdir -p "$cache"
+    chart_args=(--cell US5BOSCD --cell US5BOSCE --no-relief --prepare-jobs 1
+                --cache-dir "$cache" --profile)
+    prepare=(timeout 150s "$plotter" "${chart_args[@]}" --prepare-only)
+    if [[ -n "$seed_root" ]]; then
+        cp -aL -- "$seed_root/noaa-boston/portrayal" "$seed_root/noaa-boston/noaa" "$cache/"
+        prepare=("${offline[@]}" "${prepare[@]}" --offline)
+    else
+        cp -a -- "$work_dir/shared/portrayal" "$cache/"
+    fi
+    "${prepare[@]}" </dev/null 2>&1 | tee "$case_dir/prepare.log"
+    grep -Eq 'Ready with 2 ENC cell\(s\), [1-9][0-9]* render batches' "$case_dir/prepare.log"
+    render_view overview '-89.7,30,-53.5,53' 0 </dev/null
+    render_view detail '-71.04,42.34,-70.99,42.37' 27 </dev/null
+    if grep -Eq 'Validation Error|VUID-[^ ]+|SYNC-HAZARD|ERROR: (AddressSanitizer|LeakSanitizer)|runtime error:' "$case_dir"/*.log; then
+        exit 1
+    fi
+fi

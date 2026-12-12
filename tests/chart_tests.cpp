@@ -60,6 +60,93 @@ bool close(double a, double b) {
     return std::abs(a - b) < 1e-7;
 }
 
+void testScaleVisibilityPolicy() {
+    using chart::DeclutterMode;
+    using chart::ScaleSource;
+    using chart::VisibilityClass;
+    using chart::VisibilityRejection;
+    using chart::VisibilitySettings;
+
+    chart::EncPoint light{.x = 100, .y = 200, .acronym = "LIGHTS", .attributes = {{"VALNMR", "25"},
+        {"LITCHR", "2"}, {"LNAM", "test-light"}}};
+    const auto landfall = chart::classifyPointVisibility(light, 100'000, 3, false);
+    expect(landfall.category == VisibilityClass::landfall && landfall.fallbackMpp == 500 && landfall.feature != 0,
+           "A major marine light lost its regional visibility");
+    light.attributes.front().second = "2";
+    light.attributes.emplace_back("CATLIT", "(2:9,11)");
+    const auto marina = chart::classifyPointVisibility(light, 4'000, 5, false);
+    expect(marina.category == VisibilityClass::localMark && marina.fallbackMpp == 3 && marina.feature == landfall.feature,
+           "A short-range site light was classified as a major aid or changed stable identity");
+    expect(chart::visibilityDecision(marina, 3.2, VisibilitySettings{}) == VisibilityRejection::semanticScale &&
+           chart::visibilityDecision(marina, 3.2, VisibilitySettings{}, true) == VisibilityRejection::none,
+           "Optional visibility hysteresis failed around a semantic limit");
+    light.attributes.front().second = "25";
+    light.attributes.back() = {"CATLIT", "(2:4,12)"};
+    const auto leading = chart::classifyPointVisibility(light, 100'000, 3, false);
+    expect(leading.category == VisibilityClass::channelAid && leading.fallbackMpp == 20,
+           "An encoded leading light was treated as a landfall light based solely on range");
+
+    const chart::EncPoint lateral{.x = 1, .y = 2, .acronym = "BOYLAT", .attributes = {{"CATLAM", "1"}}};
+    const auto detailed = chart::classifyPointVisibility(lateral, 2'000, 5, false);
+    const auto inland = chart::classifyPointVisibility(lateral, 2'000, 5, true);
+    expect(detailed.fallbackMpp == 5 && inland.fallbackMpp == 8 && inland.compilationMpp > detailed.compilationMpp,
+           "Inland lateral navigation marks used the marine harbour fallback");
+
+    const auto mode = [](DeclutterMode value) { return VisibilitySettings{.mode = value}; };
+    expect(chart::visibilityDecision(detailed, 4.6, mode(DeclutterMode::standard)) == VisibilityRejection::compilationScale &&
+           chart::visibilityDecision(detailed, 4.6, mode(DeclutterMode::full)) == VisibilityRejection::none,
+           "Compilation generalization was not optional");
+    expect(chart::visibilityDecision(marina, 2, mode(DeclutterMode::overview)) == VisibilityRejection::displayMode,
+           "Overview limits did not reduce optional mark detail");
+    expect(close(chart::evaluateVisibility(marina, 3.2, VisibilitySettings{}, true).limit, 3.36),
+           "The admitted optional feature did not report its active hysteresis ceiling");
+    const VisibilitySettings denseOverview{.mode = DeclutterMode::overview, .symbolDensity = 1.5F};
+    const auto overviewLimit = chart::evaluateVisibility(marina, 2.8, denseOverview, true);
+    expect(overviewLimit.reason() == VisibilityRejection::displayMode && close(overviewLimit.limit, 2.772),
+           "Overview diagnostics omitted symbol density, hysteresis, or the overview factor");
+    const auto compilationLimit = chart::evaluateVisibility(detailed, 2.6, {.symbolDensity = 0.5F}, true);
+    expect(compilationLimit.reason() == VisibilityRejection::compilationScale &&
+           close(compilationLimit.limit, detailed.compilationMpp * 0.5 * chart::optionalVisibilityHysteresis),
+           "Compilation diagnostics reported a preparation limit instead of the effective ceiling");
+
+    light.attributes.emplace_back("SCAMIN", "19999999");
+    const auto s57 = chart::classifyPointVisibility(light, 100'000, 3, false);
+    light.native_s101 = true;
+    auto s101 = chart::classifyPointVisibility(light, 100'000, 3, false);
+    const auto boundary = 19'999'999 * chart::metresPerDisplayPixel;
+    expect(s57.source == ScaleSource::s57 && s101.source == ScaleSource::s101 && s101.sourceScale == 19'999'999 &&
+           chart::visibilityDecision(s101, boundary, mode(DeclutterMode::full)) == VisibilityRejection::none &&
+           chart::visibilityDecision(s101, std::nextafter(boundary, std::numeric_limits<double>::infinity()),
+                                     mode(DeclutterMode::full), true) == VisibilityRejection::sourceScale,
+           "A valid source scale was rounded or bypassed at the visibility threshold");
+    const auto exactSource = chart::evaluateVisibility(s101, boundary, mode(DeclutterMode::full));
+    expect(!exactSource.rejected && exactSource.limitKind == VisibilityRejection::sourceScale &&
+           exactSource.limit == 19'999'999, "Source visibility diagnostics lost the original scale denominator");
+    s101.ruleScale = 10'000;
+    expect(chart::visibilityDecision(s101, 3, mode(DeclutterMode::full), true) == VisibilityRejection::ruleScale,
+           "Diagnostic mode or hysteresis overrode a rule scale");
+    s101.mandatory = true;
+    s101.ruleScale = 0;
+    s101.ruleOverridesSource = true;
+    expect(chart::visibilityDecision(s101, boundary * 2, mode(DeclutterMode::overview)) == VisibilityRejection::none &&
+           chart::visibilityPriority(s101, boundary) > chart::visibilityPriority(landfall, boundary),
+           "The Display Base exception was hidden by optional generalization");
+    light.attributes.back().second = "NaN";
+    expect(chart::classifyPointVisibility(light, 100'000, 3, false).source == ScaleSource::none,
+           "An invalid producer scale blocked the semantic fallback");
+
+    chart::EncPoint wreck{.x = 10, .y = 20, .acronym = "WRECKS", .attributes = {{"CATWRK", "1"},
+        {"VALSOU", "30"}}};
+    const auto benign = chart::classifyPointVisibility(wreck, 100'000, 3, false);
+    wreck.attributes.emplace_back("QUASOU", "7");
+    const auto uncertain = chart::classifyPointVisibility(wreck, 100'000, 3, false);
+    wreck.attributes.emplace_back("EXPSOU", "2");
+    const auto shoaler = chart::classifyPointVisibility(wreck, 100'000, 3, false);
+    expect(benign.category == VisibilityClass::localMark && uncertain.category == VisibilityClass::hazard &&
+           shoaler.fallbackMpp > uncertain.fallbackMpp && !uncertain.mandatory,
+           "Incomplete or shoal-biased hazard evidence was treated as a verified benign wreck or Display Base feature");
+}
+
 void testChartDisplay() {
     using chart::ChartLayer;
     using chart::SoundingUnit;
@@ -123,6 +210,7 @@ void testBasicDepthAnnotations(const fs::path& directory) {
         coordinate(contour, 42.01);
     }
     auto& sounding = feature("SOUNDG", {-71, 42.02, -71, 42.02}, 1001);
+    sounding.sourceAttributes.push_back({"EXPSOU", std::int64_t{2}});
     coordinate(sounding, -71);
     coordinate(sounding, 42.02);
     coordinate(sounding, 5.0);
@@ -152,6 +240,11 @@ void testBasicDepthAnnotations(const fs::path& directory) {
                 }
                 if (range.record == 3) {
                     expect(range.soundingDepth == 5.0F, "Changing the sounding display units changed the picked depth");
+                    const auto layout = std::ranges::find(tile.layoutRanges, range.firstVertex,
+                                                          &chart::LayoutRange::firstVertex);
+                    expect(layout != tile.layoutRanges.end() && layout->visibility.isolatedSounding &&
+                           layout->rank == range.soundingDepth,
+                           "An isolated shoal must retain its measured depth as the sounding rank");
                     const auto rgb = tile.vertices[range.firstVertex].rgba & 0x00FFFFFFU;
                     expect(rgb == soundingColour.value_or(rgb), "Changing display units changed the safety colour");
                     soundingColour = rgb;
@@ -641,7 +734,7 @@ void testMeshPaging(const fs::path& path) {
             return resources.snapshot().cpuBytes == 0;
         }
     };
-    constexpr std::size_t directoryEntryBytes = 104, orderOffset = 52;
+    constexpr std::size_t directoryEntryBytes = 112, orderOffset = 52;
     const auto directoryBytes = static_cast<std::streamoff>(
         source.name.size() + source.tiles.size() * directoryEntryBytes + sizeof(std::uint64_t));
     const auto lastFrameByte = -directoryBytes - 1;
@@ -821,7 +914,12 @@ void testTileSpoolCoalescing(const fs::path& directory) {
     dense.append(part, 0, 0);
     part.vertices.resize(frameLimit + 6, {.u = 0});
     part.reliefRanges.front().vertexCount = static_cast<std::uint32_t>(part.vertices.size());
-    part.layoutRanges.front().vertexCount = part.reliefRanges.front().vertexCount;
+    part.layoutRanges.clear();
+    const chart::VisibilityController rayController{{-75'000, 12'000},
+        {.feature = 42, .sourceScale = 50'000, .fallbackMpp = 50, .category = chart::VisibilityClass::offshoreAid,
+         .source = chart::ScaleSource::s57}};
+    part.markLayout({0, 0, part.reliefRanges.front().vertexCount, 0, chart::LayoutKind::geometry, false,
+                     {.feature = 11, .parent = 42, .dependentGeometry = true}}, &rayController);
     part.featureRanges.front().vertexCount = part.reliefRanges.front().vertexCount;
     dense.append(part, 0, 0);
     std::size_t frames = 0;
@@ -834,6 +932,9 @@ void testTileSpoolCoalescing(const fs::path& directory) {
                    tile.layoutRanges.back().firstVertex == offset && tile.layoutRanges.back().vertexCount == count - offset &&
                    tile.featureRanges.back().firstVertex == offset && tile.featureRanges.back().vertexCount == count - offset,
                "A large fragment must split on a triangle boundary and preserve all intersecting range pieces");
+        const auto* controller = tile.geometryController(tile.layoutRanges.back());
+        expect(controller && *controller == rayController && tile.visibilityControllers.size() == 1,
+               "Every staged ray fragment must keep its own controlling light");
     }, {});
     expect(frames == 2, "A dense tile must occupy just the number of bounded frames its vertices require");
 }
@@ -843,21 +944,36 @@ void testStagedCatalogueAttribution(const fs::path& directory) {
     spool.append(chart::EncPoint{.x = 1, .y = 1, .acronym = "BOYSPP",
                                 .attributes = {{"LNAM_REFS", "mark"}}, .source_record = 17});
     spool.append(chart::EncPoint{.x = 2, .y = 2, .acronym = "TOPMAR",
-                                .attributes = {{"LNAM", "mark"}, {"TOPSHP", "3"}}, .source_record = 41});
+                                .attributes = {{"LNAM", "mark"}, {"TOPSHP", "3"}, {"SCAMIN", "19999999.0"}},
+                                .source_record = 41});
+    spool.append(chart::EncPoint{.x = 3, .y = 3, .acronym = "BOYSPP", .attributes = {}, .source_record = 51});
+    spool.append(chart::EncPoint{.x = 3, .y = 3, .acronym = "BCNSPP", .attributes = {}, .source_record = 52});
+    spool.append(chart::EncPoint{.x = 3, .y = 3, .acronym = "TOPMAR",
+                                .attributes = {{"TOPSHP", "4"}}, .source_record = 53});
+    spool.append(chart::EncPoint{.x = 4, .y = 4, .acronym = "BOYSPP", .attributes = {}, .source_record = 61});
+    spool.append(chart::EncPoint{.x = 4, .y = 4, .acronym = "TOPMAR",
+                                .attributes = {{"TOPSHP", "5"}}, .source_record = 62});
     std::size_t replayed = 0;
     spool.forEachBatch(10'000, [&](const chart::EncScene& batch) {
         for (const auto& point : batch.points) {
-            if (point.acronym == "BOYSPP") {
-                expect(point.source_record == 17 && point.resolvedTopmark == 3 && point.resolvedTopmarkRecord == 41,
-                       "Streamed buoy symbol must keep its linked topmark's own record");
+            const auto record = point.source_record;
+            if (record == 17) {
+                expect(point.resolvedTopmark == 3 && point.resolvedTopmarkRecord == 41 &&
+                       point.resolvedTopmarkScale == 19'999'999,
+                       "Streamed buoy symbol must preserve its linked topmark's identity and source-scale limit");
+            } else if (record == 41 || record == 62) {
+                expect(point.attachedTopmark, "Streamed topmark must retain its attachment");
+            } else if (record == 61) {
+                expect(point.resolvedTopmark == 5 && point.resolvedTopmarkRecord == 62,
+                       "An unambiguous co-located topmark must retain its attachment");
             } else {
-                expect(point.source_record == 41 && point.attachedTopmark,
-                       "Streamed topmark record must retain its identity and attachment");
+                expect(record >= 51 && record <= 53 && !point.resolvedTopmark && !point.attachedTopmark,
+                       "Unrelated co-located features must retain independent identities");
             }
             ++replayed;
         }
     }, {});
-    expect(replayed == 2, "Streamed mark staging must replay both linked records");
+    expect(replayed == 7, "Streamed mark staging must replay both linked and unrelated records");
 }
 
 void benchmarkMeshPaging(std::string_view mode, const fs::path& path) {
@@ -928,17 +1044,38 @@ void testCache(const fs::path& path) {
         {0, 0, 0, 2, chart::color(255, 255, 255), 0.25F, 1.0F, -3.0F}
     }};
     const chart::Bounds bounds{100.0, 200.0, 104.0, 204.0};
+    const chart::VisibilityMetadata soundingVisibility{.feature = 0xf123456789abcdefULL, .sourceScale = 19'999'999,
+        .ruleScale = 21500, .fallbackMpp = 7.5F, .compilationMpp = 12, .category = chart::VisibilityClass::sounding,
+        .source = chart::ScaleSource::s57, .isolatedSounding = true};
+    const chart::VisibilityMetadata sectorVisibility{.feature = 201, .parent = 202, .sourceScale = 110000,
+        .ruleScale = 120000, .fallbackMpp = 125, .compilationMpp = 130, .category = chart::VisibilityClass::offshoreAid,
+        .source = chart::ScaleSource::s101, .mandatory = true, .dependentGeometry = true, .ruleOverridesSource = true};
+    const chart::VisibilityController rayController{{-325'000.25, 800'000.5},
+        {.feature = 202, .parent = 303, .sourceScale = 19'999'999, .ruleScale = 95'000, .fallbackMpp = 125,
+         .compilationMpp = 130, .category = chart::VisibilityClass::offshoreAid, .source = chart::ScaleSource::s101},
+        {.feature = 303, .sourceScale = 90'000, .ruleScale = 75'000, .category = chart::VisibilityClass::channelAid,
+         .source = chart::ScaleSource::s101}};
     const chart::Tile alternateSoundings{.origin = {100.0, 200.0}, .bounds = bounds, .order = 8,
         .vertices = {vertices.begin() + 3, vertices.end()}, .layer = chart::ChartLayer::soundings,
         .soundingUnit = chart::SoundingUnit::fathoms,
-        .layoutRanges = {{1, 0, 3, 4.5F, chart::LayoutKind::sounding, false}},
+        .layoutRanges = {{1, 0, 3, 4.5F, chart::LayoutKind::sounding, false, soundingVisibility}},
         .featureRanges = {{26, 0, 3, 4.5F}}};
-    const chart::Chart source{
+    chart::Chart source{
         "US5CACHE", bounds, 25000, 5,
         {{{100.0, 200.0}, bounds, 7, 12.0F, {vertices.begin(), vertices.end()},
-            {{chart::ReliefKind::area, 0, 3}, {chart::ReliefKind::buoy, 3, 3}}}, alternateSoundings},
+            {{chart::ReliefKind::area, 0, 3}, {chart::ReliefKind::buoy, 3, 3}}, chart::ChartLayer::areas,
+            chart::SoundingUnit::any, {}},
+            alternateSoundings},
         std::make_shared<const chart::SymbolAtlas>(chart::SymbolAtlas{{0, 0, 0, 255}, 1, 1}), {}, {2, 3}
     };
+    auto& sector = source.tiles.front();
+    sector.markLayout({0, 0, 3, 0, chart::LayoutKind::geometry, false, sectorVisibility}, &rayController);
+    sector.markLayout({2, 3, 3, 0, chart::LayoutKind::symbol, false,
+                       {.feature = 202, .fallbackMpp = 125, .category = chart::VisibilityClass::offshoreAid}});
+    auto allOptional = sector;
+    allOptional.layoutRanges.front().visibility.mandatory = false;
+    expect(chart::standardTileScaleUpperBound(allOptional) > 0,
+           "Mandatory envelope test must otherwise admit a finite scale bound");
     chart::writeCache(path, source);
     const auto restored = chart::readCache(path);
     expect(restored.name == source.name && restored.compilationScale == source.compilationScale &&
@@ -1008,8 +1145,21 @@ void testCache(const fs::path& path) {
     const auto& layout = restored.tiles.back().layoutRanges;
     expect(layout.size() == 1 && layout.front().group == 1 && layout.front().vertexCount == 3 &&
            layout.front().rank == 4.5F && layout.front().kind == chart::LayoutKind::sounding &&
+           layout.front().visibility == soundingVisibility &&
            restored.rejected.date == 2 && restored.rejected.category == 3,
            "Cached layout or visibility diagnostics changed");
+    const double largestSoundingScale = 12 * chart::maximumVisibilityDensity * chart::optionalVisibilityHysteresis;
+    expect(restored.tiles.back().maxStandardMpp >= largestSoundingScale &&
+           restored.tiles.back().maxStandardMpp - largestSoundingScale < 0.001 &&
+           restored.tiles.front().maxStandardMpp == 0,
+           "Optional tile bound rejected a supported density/hysteresis range or skipped mandatory geometry");
+    const auto& sectors = restored.tiles.front().layoutRanges;
+    expect(sectors.size() == 2 && sectors.front().kind == chart::LayoutKind::geometry &&
+           sectors.front().visibility == sectorVisibility && sectors.front().vertexCount == 3,
+           "Cached point geometry lost its safety classification or parent linkage");
+    const auto* controller = restored.tiles.front().geometryController(sectors.front());
+    expect(controller && *controller == rayController,
+           "Cache changed the offscreen light position or its scale eligibility");
     const auto& pickRanges = restored.tiles.back().featureRanges;
     expect(pickRanges.size() == 1 && pickRanges.front().record == 26 &&
            pickRanges.front().vertexCount == 3 && pickRanges.front().soundingDepth == 4.5F,
@@ -1051,6 +1201,27 @@ void testCache(const fs::path& path) {
     invalid = source;
     invalid.tiles.back().featureRanges.push_back({26, 0, 3, 9.0F});
     expect(rejectsWrite(), "Accepted overlapping ENC pick ranges");
+    invalid = source;
+    invalid.tiles.back().layoutRanges.front().visibility.fallbackMpp = std::numeric_limits<float>::quiet_NaN();
+    expect(rejectsWrite(), "Accepted a non-finite semantic visibility limit");
+    invalid = source;
+    invalid.tiles.back().layoutRanges.front().visibility.source = static_cast<chart::ScaleSource>(255);
+    expect(rejectsWrite(), "Accepted an unknown source-scale provenance");
+    invalid = source;
+    invalid.tiles.front().layoutRanges.front().visibility.dependentGeometry = false;
+    expect(rejectsWrite(), "Accepted point geometry without its dependency flag");
+    invalid = source;
+    invalid.tiles.front().layoutRanges.front().group = 2;
+    expect(rejectsWrite(), "Accepted an out-of-range geometry controller index");
+    invalid = source;
+    invalid.tiles.front().visibilityControllers.front().anchor.y = std::numeric_limits<double>::quiet_NaN();
+    expect(rejectsWrite(), "Accepted a geometry controller at a non-finite location");
+    invalid = source;
+    invalid.tiles.front().visibilityControllers.front().visibility.feature = 303;
+    expect(rejectsWrite(), "Accepted a geometry controller belonging to a different feature");
+    invalid = source;
+    invalid.tiles.front().visibilityControllers.front().support.feature = 404;
+    expect(rejectsWrite(), "Accepted a geometry controller support belonging to a different feature");
     expect(chart::readCache(path).tiles.front().vertices.back().u == vertices.back().u,
         "Failed cache writes replaced the previous mesh");
 
@@ -1407,6 +1578,84 @@ void testInlandNoticeMarks() {
     expect(symbols.back().source_record == 1, "Co-located prohibitions must paint above other notices");
 }
 
+void testCatalogueVisibilityMetadata() {
+    auto catalogue = std::make_shared<chart::PreparedCatalogue>();
+    catalogue->rules.emplace("S100Scripting", R"(
+        function CreateScaledDecimal(value, scale) return {Value = value, Scale = scale} end
+        return {}
+    )");
+    catalogue->rules.emplace("SNDFRM04", "return {}");
+    catalogue->rules.emplace("CardinalBuoy", R"(
+        function CardinalBuoy(feature, portrayal, context)
+            portrayal:AddInstructions('ViewingGroup:27010;ScaleMinimum:20000;PointInstruction:BOYCAR01')
+            if feature.topmark then
+                portrayal:AddInstructions('ScaleMinimum:0;PointInstruction:TOPMAR01')
+            end
+        end
+    )");
+    catalogue->rules.emplace("Wreck", R"(
+        function Wreck(feature, portrayal, context)
+            portrayal:AddInstructions('ViewingGroup:14010;ScaleMinimum:' .. scaminInfinite .. ';PointInstruction:ISODGR01')
+        end
+    )");
+    catalogue->rules.emplace("LightSectored", R"(
+        function LightSectored(feature, portrayal, context)
+            portrayal:AddInstructions('ViewingGroup:27070;ArcByRadius:0,0,26,10,20')
+            portrayal:SimpleLineStyle('solid', 0.64, 'CHBLK')
+            portrayal:AddInstructions('LineInstruction:_simple_')
+        end
+    )");
+    catalogue->rules.emplace("LightAllAround", R"(
+        function LightAllAround(feature, portrayal, context)
+            portrayal:AddInstructions('PointInstruction:LIGHTS01')
+        end
+    )");
+    chart::PortrayalAtlas atlas;
+    atlas.prepared = catalogue;
+    atlas.colors = chart::PaletteColors::tokens(paletteStylesheet(20));
+    for (const auto* glyph : {"BOYCAR01", "TOPMAR01", "ISODGR01", "LIGHTS01"}) {
+        atlas.symbols.emplace(glyph, chart::AtlasSymbol{14, 14, 7, 7, 0.1F, 0, 0.2F, 1});
+    }
+    chart::EncScene scene;
+    scene.points.push_back({0, 0, "BOYCAR", {{"LNAM", "buoy"}, {"SCAMIN", "60000"}}});
+    scene.points.back().source_record = 1;
+    scene.points.push_back({0, 0, "TOPMAR", {{"TOPSHP", "1"}, {"SCAMIN", "45000"}}});
+    scene.points.back().source_record = 2;
+    scene.points.push_back({0, 0, "LIGHTS", {{"LNAM", "light"}, {"CATLIT", "1"}, {"SECTR1", "10"}, {"SECTR2", "30"},
+        {"PORTRAYAL_ASSOCIATED_SUPPORT", "buoy"}}});
+    scene.points.back().source_record = 3;
+    scene.points.push_back({10, 10, "WRECKS", {{"SCAMIN", "4000"}}});
+    scene.points.back().source_record = 4;
+    std::vector<chart::SymbolInstance> symbols;
+    const auto stats = chart::portray(scene, atlas, symbols, {}, false, true);
+    expect(stats.rule_errors == 0 && symbols.size() == 4, "Related point preparation lost an anchor or mark");
+    const auto get = [&](std::uint32_t record) -> const chart::SymbolInstance& {
+        const auto symbol = std::ranges::find(symbols, record, &chart::SymbolInstance::source_record);
+        expect(symbol != symbols.end(), "Prepared point glyph lost its exact source record");
+        return *symbol;
+    };
+    const auto& body = get(1);
+    const auto& topmark = get(2);
+    const auto& flare = get(3);
+    const auto& wreck = get(4);
+    expect(body.visibility.sourceScale == 60'000 && body.visibility.ruleScale == 20'000 && body.max_scale == 20'000 &&
+           topmark.visibility.sourceScale == 45'000 && topmark.visibility.parent == body.visibility.feature &&
+           topmark.visibility.feature != body.visibility.feature && topmark.layout_group != body.layout_group,
+           "The topmark lost its own producer scale or ability to follow its controlling primary symbol");
+    expect(flare.visibility.parent == body.visibility.feature && !scene.pointTriangleVisibility.empty() &&
+           scene.pointTriangleVisibility.size() == scene.triangles.size() / 3 &&
+           std::ranges::all_of(scene.pointTriangleVisibility, [&](const auto& geometry) {
+               return geometry.dependentGeometry && geometry.parent == flare.visibility.feature;
+           }), "Related light geometry had no shared local flare anchor");
+    expect(scene.pointTriangleControllers.size() == scene.pointTriangleVisibility.size() &&
+           std::ranges::all_of(scene.pointTriangleControllers, [&](const auto& controller) {
+               return controller.anchor == chart::Point{flare.x, flare.y} && controller.visibility == flare.visibility &&
+                   controller.support == body.visibility;
+           }), "Light sectors lost the flare's source rules, anchor, or support identity during preparation");
+    expect(wreck.visibility.mandatory && wreck.visibility.ruleOverridesSource && wreck.visibility.sourceScale == 4000 &&
+           wreck.max_scale == 0, "Catalogue Display Base exception lost its encoded source scale or stayed bounded");
+}
+
 void testCatalogueDepthAnnotations() {
     using chart::SoundingUnit;
     auto catalogue = std::make_shared<chart::PreparedCatalogue>();
@@ -1527,9 +1776,11 @@ int main(int argc, char** argv) {
     }
     int result = 0;
     try {
+        testScaleVisibilityPolicy();
         testChartDisplay();
         testBasicDepthAnnotations(temp);
         testInlandNoticeMarks();
+        testCatalogueVisibilityMetadata();
         testCatalogueDepthAnnotations();
         testNavigation();
         testReliefTiltHysteresis();

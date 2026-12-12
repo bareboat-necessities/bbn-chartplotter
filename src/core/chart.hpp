@@ -5,6 +5,7 @@
 #pragma once
 
 #include "core/chart_layers.hpp"
+#include "core/scale_visibility.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -64,7 +65,6 @@ struct Bounds {
 constexpr double worldWidth = 40075016.68557849;
 constexpr double metersPerDegree = worldWidth / 360.0;
 constexpr double maximumLatitude = 85.0511287798066;
-constexpr double metresPerDisplayPixel = 0.00028;
 
 inline Point mercator(double longitude, double latitude) {
     constexpr double radians = 0.017453292519943295;
@@ -109,15 +109,28 @@ constexpr std::uint32_t paletteToken(std::uint32_t index, std::uint32_t alpha = 
 
 enum class ReliefKind : std::uint8_t { area, geographicLabel, buoy };
 
-enum class LayoutKind : std::uint8_t { none, aid, symbol, navigationText, sounding, name, berthName, text };
+enum class LayoutKind : std::uint8_t { none, aid, symbol, navigationText, sounding, name, berthName, text, geometry };
 
 struct LayoutRange {
+    // For world-size dependent geometry only, this is a 1-based index into
+    // the tile's optional controlling symbols. Other ranges use a layout ID.
     std::uint32_t group{};
     std::uint32_t firstVertex{};
     std::uint32_t vertexCount{};
     float rank{};
     LayoutKind kind{};
     bool movable{};
+    VisibilityMetadata visibility{};
+};
+
+struct VisibilityController {
+    Point anchor;
+    VisibilityMetadata visibility;
+    // Co-located primary support for a sector whose light and support glyphs
+    // can both fall outside the resident mesh page.
+    VisibilityMetadata support{};
+
+    bool operator==(const VisibilityController&) const = default;
 };
 
 struct ReliefRange {
@@ -146,7 +159,7 @@ struct Tile {
     Point origin;
     Bounds bounds;
     std::uint32_t order{};
-    float maxMetersPerPixel{}; // Zero means visible at every zoom.
+    float maxMetersPerPixel{}; // Maximum ground metres per portrayal pixel. Zero means unbounded.
     std::vector<Vertex> vertices;
     // Ordered, disjoint subsets of the existing triangles. Point ranges
     // share an anchor and leave the ordinary chart's vertex order intact.
@@ -155,6 +168,10 @@ struct Tile {
     SoundingUnit soundingUnit{SoundingUnit::any};
     std::vector<LayoutRange> layoutRanges{};
     std::vector<FeatureRange> featureRanges{};
+    // Cached upper bound for fully annotated, optional tiles. Zero requires
+    // per-range evaluation. Full mode always uses the individual ranges.
+    float maxStandardMpp{};
+    std::vector<VisibilityController> visibilityControllers{};
 
     void markFeature(std::uint32_t record, std::uint32_t first, float soundingDepth = 0) {
         const auto count = static_cast<std::uint32_t>(vertices.size()) - first;
@@ -173,10 +190,24 @@ struct Tile {
         featureRanges.push_back({record, first, count, soundingDepth});
     }
 
-    void markLayout(LayoutRange range) {
+    std::uint32_t retainGeometryController(const VisibilityController& controller) {
+        if (visibilityControllers.empty() || visibilityControllers.back() != controller) {
+            visibilityControllers.push_back(controller);
+        }
+        return static_cast<std::uint32_t>(visibilityControllers.size());
+    }
+
+    [[nodiscard]] const VisibilityController* geometryController(const LayoutRange& range) const {
+        return range.kind == LayoutKind::geometry && range.group > 0 && range.group <= visibilityControllers.size()
+            ? &visibilityControllers[range.group - 1] : nullptr;
+    }
+
+    void markLayout(LayoutRange range, const VisibilityController* controller = nullptr) {
+        if (controller) range.group = retainGeometryController(*controller);
         if (!layoutRanges.empty()) {
             auto& previous = layoutRanges.back();
-            if (previous.group == range.group &&
+            if (previous.group == range.group && previous.kind == range.kind && previous.movable == range.movable &&
+                previous.rank == range.rank && previous.visibility == range.visibility &&
                 previous.firstVertex + previous.vertexCount == range.firstVertex) {
                 previous.vertexCount += range.vertexCount;
                 return;
@@ -201,6 +232,19 @@ struct Tile {
         reliefRanges.push_back({kind, first, count});
     }
 };
+
+inline float standardTileScaleUpperBound(const Tile& tile) {
+    float bound = 0;
+    std::size_t end = 0;
+    for (const auto& range : tile.layoutRanges) {
+        if (range.firstVertex != end) return 0;
+        const auto limit = optionalVisibilityUpperBound(range.visibility);
+        if (limit == 0) return 0;
+        bound = std::max(bound, limit);
+        end = std::size_t{range.firstVertex} + range.vertexCount;
+    }
+    return end == tile.vertices.size() ? bound : 0;
+}
 
 // The palette-dependent part of the portrayal: symbol pixels drawn in one
 // palette's colors, with that palette's token colors and background.

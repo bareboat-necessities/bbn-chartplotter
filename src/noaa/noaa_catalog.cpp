@@ -605,6 +605,10 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
     }
     std::vector<CoverageCandidate> ordered;
     ordered.reserve(advertised.size() + local.size());
+    std::optional<ViewFootprint> orientedFootprint;
+    if (viewport.view && viewport.view->rotation != 0 && viewport.logicalSize) {
+        orientedFootprint.emplace(*viewport.view, *viewport.logicalSize, chartSymbolMarginPixels);
+    }
     const auto add = [&](std::string id, unsigned band, bool available, std::span<const Bounds> coverage,
                          const std::vector<CoveragePolygon>& polygons) {
         checkStop(stop);
@@ -613,6 +617,14 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
         candidate.band = band;
         candidate.distance = std::numeric_limits<double>::infinity();
         for (const auto box : coverage) {
+            if (orientedFootprint) {
+                const auto lower = mercator(box.west, box.south);
+                const auto upper = mercator(box.east, box.north);
+                const Bounds projected{lower.x, lower.y, upper.x, upper.y};
+                if (std::ranges::none_of(orientedFootprint->shifts(projected), [&](double shift) {
+                    return orientedFootprint->intersects(projected, shift);
+                })) continue;
+            }
             const auto recordCenter = box.center();
             const double delta = std::remainder(recordCenter.x - center.x, 360.0);
             const double nearest = center.x + delta - recordCenter.x;
@@ -803,7 +815,8 @@ std::vector<std::string> noaaCellsForArea(const NoaaArea& area, const fs::path& 
 
 NoaaViewport noaaViewport(View view, Point logicalSize) {
     // Cells that relief lifts partly into view are visible too.
-    const auto bounds = viewportBounds(view, displayedSize(view, logicalSize));
+    const auto visibleSize = displayedSize(view, logicalSize);
+    const auto bounds = viewportBounds(view, visibleSize);
     constexpr double radius = metersPerDegree / radians;
     const auto latitude = [&](double y) {
         return std::atan(std::sinh(std::clamp(y, -worldWidth * 0.5, worldWidth * 0.5) / radius)) / radians;
@@ -822,7 +835,7 @@ NoaaViewport noaaViewport(View view, Point logicalSize) {
     return {area, chartBandForScale(scale), std::pair{longitude(view.center.x), latitude(view.center.y)}, view,
             ChartPageRequest{viewportBounds(view, logicalSize, chartSymbolMarginPixels),
                              viewportBounds(view, logicalSize, margin), view.metersPerPixel,
-                             viewportBounds(view, logicalSize)}};
+                             viewportBounds(view, logicalSize)}, visibleSize};
 }
 
 std::vector<std::string> noaaCellsForViewport(const NoaaViewport& viewport, const fs::path& cacheDir,

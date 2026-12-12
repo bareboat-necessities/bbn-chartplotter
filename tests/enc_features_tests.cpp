@@ -1456,6 +1456,73 @@ void testSoundingObstacleLookup(const std::filesystem::path& scratch) {
             "Obstacle lookup must hide colliding soundings and retain clear soundings at the same longitude");
 }
 
+void testBasicAidAssociations(const std::filesystem::path& scratch) {
+    chart::ChartDataset data;
+    data.metadata.compilationScale = 14'000;
+    data.metadata.usageBand = 5;
+    const auto add = [&](std::string_view type, std::string_view id, double longitude) -> chart::ChartFeature& {
+        constexpr double latitude = 42.0;
+        const OGRPoint point(longitude, latitude);
+        auto& feature = data.features.emplace_back();
+        feature.sourceType = type;
+        feature.sourceId = std::string(15, '0') + std::string(id);
+        feature.sourceAttributes.push_back({"LNAM", feature.sourceId});
+        feature.bounds = chart::FeatureBounds{longitude, latitude, longitude, latitude};
+        feature.geometry.resize(point.WkbSize());
+        require(static_cast<const OGRGeometry&>(point).exportToWkb(wkbNDR, feature.geometry.data(), wkbVariantIso)
+                    == OGRERR_NONE, "Cannot encode aid association fixture");
+        return feature;
+    };
+    constexpr std::int64_t scamin = 10'000;
+    auto& lightSupport = add("BOYLAT", "1", -71.00);
+    lightSupport.sourceAttributes.push_back({"SCAMIN", scamin});
+    lightSupport.links.push_back({chart::RecordKind::feature, {}, "0000000000000003", {}, "2"});
+    add("TOPMAR", "2", -71.00);
+    add("LIGHTS", "3", -71.00).sourceAttributes.push_back({"VALNMR", 12.0});
+    add("BOYLAT", "4", -70.99);
+    add("TOPMAR", "5", -70.99);
+    add("TOPMAR", "6", -70.99);
+    add("BOYLAT", "7", -70.98);
+    add("BOYCAR", "8", -70.98);
+    add("TOPMAR", "9", -70.98);
+    add("BOYLAT", "a", -70.97).links.push_back({chart::RecordKind::feature, {}, "000000000000000c", {}, "2"});
+    add("BOYLAT", "b", -70.96);
+    add("TOPMAR", "c", -70.96);
+    add("TOPMAR", "d", -70.96001);
+
+    std::array<std::uint64_t, 14> support{};
+    bool boundaryTested = false;
+    std::optional<chart::VisibilityMetadata> light;
+    std::optional<chart::VisibilityMetadata> lightSupportVisibility;
+    std::optional<chart::VisibilityController> sector;
+    chart::compileEnc(scratch / "TESTAIDS.000", chart::chartRecords(data), [&](const chart::Tile& tile) {
+        for (const auto& range : tile.layoutRanges) {
+            if (range.kind == chart::LayoutKind::geometry && range.visibility.feature == 3) {
+                const auto* controller = tile.geometryController(range);
+                require(controller && range.visibility.parent == 3, "The basic light sector lost its controller");
+                sector = *controller;
+            }
+            if (range.kind != chart::LayoutKind::symbol) continue;
+            support.at(range.visibility.feature) = range.visibility.parent;
+            if (range.visibility.feature == 3) light = range.visibility;
+            if (range.visibility.feature == 1) {
+                lightSupportVisibility = range.visibility;
+                require(range.visibility.sourceScale == scamin &&
+                        chart::ViewFootprint::showsAtScale(tile, scamin * chart::metresPerDisplayPixel),
+                        "The prepared tile rounded down and hid a buoy at its producer scale boundary");
+                boundaryTested = true;
+            }
+        }
+    }, scratch, {});
+    constexpr auto unresolved = std::numeric_limits<std::uint64_t>::max();
+    require(boundaryTested && support[2] == 1 && support[3] == 1 && support[5] == unresolved &&
+            support[6] == unresolved && support[9] == unresolved && support[12] == 10 && support[13] == unresolved,
+            "Only one exactly colocated topmark and buoy may associate without an explicit ENC link");
+    require(light && lightSupportVisibility && sector && sector->visibility == *light &&
+            sector->support == *lightSupportVisibility && sector->anchor == chart::mercator(-71.0, 42.0),
+            "The basic sector must retain its light anchor and the light and linked support visibility limits");
+}
+
 void testCoverageSubdivision(const std::filesystem::path& scratch) {
     chart::CoverageSpool coverage(scratch, {});
     const std::unique_ptr<std::remove_pointer_t<GEOSContextHandle_t>, decltype(&GEOS_finish_r)>
@@ -1684,6 +1751,7 @@ void testColdPreparation(int zonesPerSide, bool benchmark = false) {
             "Cancelling a cold ENC must leave no published mesh");
     testCoincidentMotifBatches(scratch.path);
     testSoundingObstacleLookup(scratch.path);
+    testBasicAidAssociations(scratch.path);
     testCoverageSubdivision(scratch.path);
     testChartOneLabelSpool(scratch.path);
 }

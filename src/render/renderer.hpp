@@ -22,18 +22,29 @@ enum class ChartPalette;
 class ResourceManager;
 class DatasetGeneration;
 
-enum class VisibilityCause { scale, coverage, collision };
+enum class VisibilityCause {
+    scale, sourceScamin, scaleMinimum, portrayalScale, compilationScale, semanticScale,
+    displayMode, worldView, reliefView, layer, coverage, collision, soundingDensity, hiddenParent, annotationBudget
+};
 
 struct VisibilityFinding {
     std::string cell;
     VisibilityCause cause;
     LayoutKind kind{};
-    float scaleLimit{};
+    double scaleLimit{};
 };
 
 struct VisibilityReport {
     std::size_t scaleTiles{};
     std::size_t layerTiles{};
+    std::size_t annotationCandidates{};
+    std::size_t scaleAnnotations{};
+    std::size_t semanticAnnotations{};
+    std::size_t renderedAnnotations{};
+    std::size_t mandatoryAnnotations{};
+    std::size_t limitedAnnotations{};
+    std::size_t soundingDensityRejected{};
+    double annotationLayoutMilliseconds{};
     std::size_t coveredAnnotations{};
     std::size_t collidingAnnotations{};
     std::size_t dateFeatures{};

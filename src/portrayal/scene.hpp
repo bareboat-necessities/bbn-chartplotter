@@ -7,6 +7,7 @@
 #include "core/chart_layers.hpp"
 
 #include "core/chart.hpp"
+#include "core/scale_visibility.hpp"
 
 #include <array>
 #include <cstdint>
@@ -81,6 +82,7 @@ struct EncPoint {
     std::optional<int> resolvedTopmark{};
     std::uint32_t resolvedTopmarkRecord{};
     bool attachedTopmark{};
+    std::uint32_t resolvedTopmarkScale{};
 };
 
 struct Sounding {
@@ -95,6 +97,9 @@ struct Sounding {
     std::uint8_t horizontal_quality{}; // QUAPOS; zero when unknown.
     std::uint32_t source_record{};
     std::uint64_t sourceOrder{};
+    bool native_s101{};
+    bool shoalerThanDepthArea{};
+    std::uint32_t sourceScale{};
 };
 
 struct FeatureInfo {
@@ -120,6 +125,11 @@ struct EncScene {
     float compilation_scale{14'000.0F};
     PortrayalRejections rejected{};
     bool inland{};
+    std::uint8_t usage_band{};
+    // Metadata for the suffix of triangles emitted by point portrayal only.
+    std::vector<VisibilityMetadata> pointTriangleVisibility;
+    // One optional locally anchored primary-light controller per triangle above.
+    std::vector<VisibilityController> pointTriangleControllers;
 };
 
 struct SymbolInstance {
@@ -148,6 +158,7 @@ struct SymbolInstance {
     float sounding_depth{}; // Original observation, before display-unit conversion.
     std::uint64_t sourceOrder{};
     std::uint8_t portrayalPriority{};
+    VisibilityMetadata visibility{};
 };
 
 struct AtlasImage {

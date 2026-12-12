@@ -6,6 +6,7 @@
 
 #include <array>
 #include <iostream>
+#include <limits>
 
 int main() {
     using namespace chart;
@@ -13,16 +14,41 @@ int main() {
     const std::array overlays{Bounds{14, 14, 25, 25}};
     ScreenLayout layout(screen, overlays);
     const Bounds label{-5, -5, 5, 5};
-    if (!layout.place(label, {0, 0}, LayoutKind::aid) ||
-        !layout.place(label, {0, 0}, LayoutKind::aid) ||
-        layout.place(label, {1, 1}, LayoutKind::sounding) ||
-        layout.place(overlays.front(), {20, 20}, LayoutKind::symbol)) {
-        std::cerr << "Shared layout should preserve aids and reserve their and the overlay's screen area\n";
+    if (!layout.place(label, false, false, 1) ||
+        !layout.place(label, false, false, 1) ||
+        layout.place(label, false, false, 2) ||
+        layout.place(overlays.front()) ||
+        !layout.place(overlays.front(), false, true, 3) ||
+        !layout.place(label, false, true, 4)) {
+        std::cerr << "Optional marks should share space only with their own group. Required marks must remain visible.\n";
         return 1;
     }
-    const auto placed = layout.place(label, {0, 0}, LayoutKind::name, true);
-    if (!placed || placed->y <= 0) {
+    const auto placed = layout.place(label, true);
+    if (!placed || placed->x != 0 || placed->y <= 0 || placed->y > 24) {
         std::cerr << "Movable labels should be placed clear of previously accepted marks\n";
+        return 1;
+    }
+    const Bounds tallLabel{-12, -15, 12, 15};
+    const std::array tallObstacles{Bounds{-12, -39, 12, 39}};
+    layout.reset(screen, tallObstacles);
+    const auto tallPlaced = layout.place(tallLabel, true);
+    if (!tallPlaced || tallPlaced->x != 0 || tallLabel.south + tallPlaced->y <= tallObstacles.front().north ||
+        tallLabel.north + tallPlaced->y > screen.north) {
+        std::cerr << "Height-based fallback should clear a tall obstacle when compact offsets fail\n";
+        return 1;
+    }
+    const std::array topLabel{Bounds{-12, 49, 12, 79}};
+    layout.reset(screen, topLabel);
+    const auto topPlaced = layout.place(topLabel.front(), true);
+    if (!topPlaced || topLabel.front().north + topPlaced->y >= topLabel.front().south ||
+        topLabel.front().south + topPlaced->y < screen.south) {
+        std::cerr << "Height-based fallback should try the opposite offset at a screen edge\n";
+        return 1;
+    }
+    layout.reset(screen);
+    if (!layout.place(overlays.front()) || !layout.place({95, -5, 105, 5}) ||
+        layout.place({101, -5, 105, 5}, false, true)) {
+        std::cerr << "Layout reset should release old reservations and retain partially visible marks\n";
         return 1;
     }
     const View view{{4000, 5000}, 2, 90, 60};
@@ -32,5 +58,68 @@ int main() {
     if (std::abs(projected.x - 4) > 1e-6 || std::abs(projected.y - 3) > 1e-6) {
         std::cerr << "Screen-sized glyphs should stay upright after applying the view basis\n";
         return 1;
+    }
+
+    SoundingGrid grid;
+    const double cellSize = std::ldexp(worldWidth, -20);
+    const double spacing = 32;
+    const Point shallow{0, 2};
+    const Point other{0, 26};
+    grid.reset(cellSize / spacing, spacing);
+    grid.consider(other, 80, 2, 0);
+    grid.consider(shallow, 3.2, 3, 1);
+    grid.consider(shallow, std::numeric_limits<double>::quiet_NaN(), 1, 2, true);
+    if (!grid.selected(shallow, 1) || grid.selected(other, 0)) {
+        std::cerr << "A sounding cell should retain its least valid original depth\n";
+        return 1;
+    }
+    grid.reset(cellSize * 0.7 / spacing, spacing);
+    grid.consider(shallow, 3.2, 3, 1);
+    grid.consider(other, 80, 2, 0);
+    if (!grid.selected(shallow, 1) || grid.selected(other, 0)) {
+        std::cerr << "Small zoom changes at a grid level boundary should preserve the previous density\n";
+        return 1;
+    }
+    grid.reset(cellSize * 0.5 / spacing, spacing);
+    grid.consider(shallow, 3.2, 3, 1);
+    grid.consider(other, 80, 2, 0);
+    if (!grid.selected(shallow, 1) || !grid.selected(other, 0)) {
+        std::cerr << "Zooming in should expose an additional observation in the finer grid\n";
+        return 1;
+    }
+    grid.reset(cellSize / spacing, spacing);
+    grid.consider(shallow, 3.2, 3, 1);
+    grid.consider(other, 10, 2, 0, true);
+    const Point secondIsolated{0, 20};
+    grid.consider(secondIsolated, 12, 4, 2, true);
+    if (!grid.selected(other, 0) || !grid.selected(shallow, 1) || grid.selected(secondIsolated, 2)) {
+        std::cerr << "The shallowest identified isolated shoal should be retained alongside the least depth\n";
+        return 1;
+    }
+    grid.reset(cellSize / spacing, spacing);
+    grid.consider(secondIsolated, 12, 4, 2, true);
+    grid.consider(other, 10, 2, 0, true);
+    grid.consider(shallow, 3.2, 3, 1, true);
+    if (!grid.selected(other, 0) || !grid.selected(shallow, 1) || grid.selected(secondIsolated, 2)) {
+        std::cerr << "A least depth marked as isolated should retain the next distinct isolated shoal\n";
+        return 1;
+    }
+    const Point east{worldWidth / 2 - 0.01, 2};
+    const Point west{-worldWidth / 2 + 0.01, 2};
+    grid.reset(cellSize / spacing, spacing);
+    grid.consider(east, 8, 2, 0);
+    grid.consider(west, 8, 1, 1);
+    if (grid.selected(east, 0) || !grid.selected(west, 1) || !grid.selected({west.x + worldWidth, west.y}, 1)) {
+        std::cerr << "A sounding tie across the antimeridian should resolve by stable identity across world copies\n";
+        return 1;
+    }
+
+    grid.reset(cellSize / spacing, spacing);
+    for (std::size_t i = 0; i < 128; ++i) grid.consider({0, (i + 0.25) * cellSize}, 12, i, i);
+    for (std::size_t i = 0; i < 128; ++i) {
+        if (!grid.selected({0, (i + 0.25) * cellSize}, i)) {
+            std::cerr << "Growing the sounding index should preserve previously selected observations\n";
+            return 1;
+        }
     }
 }
