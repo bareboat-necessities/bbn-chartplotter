@@ -4,6 +4,8 @@
 
 #include "charts/basemap_sources.hpp"
 #include "charts/basemap_mesh.hpp"
+#include "downloader/downloads.hpp"
+#include "downloader/http_fetch.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "util/cache_lock.hpp"
 
@@ -13,6 +15,7 @@
 #include <ogrsf_frmts.h>
 #include <openssl/evp.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <filesystem>
@@ -23,6 +26,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -82,6 +86,36 @@ bool rejects(const Operation& run) {
         return true;
     }
     return false;
+}
+
+void checkDownloadCheckpointLimit(const Scratch& scratch) {
+    constexpr std::uint64_t limit = 7;
+    const auto destination = scratch.directory / "checkpoint" / "fixture.tar.xz";
+    const auto part = fs::path(destination.string() + ".part");
+    const auto validator = chart::httpValidatorFile(part);
+    auto budgets = chart::ResourceBudgets{};
+    // A denied reservation ends each attempt before opening a connection.
+    budgets.temporaryBytes = 1;
+    const chart::ResourceManager limited(budgets);
+    const auto download = [&](std::stop_token stop = {}) {
+        (void)chart::downloadChartPackage("https://example.invalid/archive", destination, limit,
+            [](const fs::path&) {}, stop, {}, 1, &limited);
+    };
+
+    write(part, "1234567");
+    chart::writeHttpValidator(validator, {"\"fixture\"", {}});
+    std::stop_source canceled;
+    canceled.request_stop();
+    require(rejects([&] { download(canceled.get_token()); }) && fs::exists(part) && fs::exists(validator),
+        "Canceling before a retry must preserve the exact-limit checkpoint");
+    require(rejects([&] { download(); }) && !fs::exists(part) && !fs::exists(validator),
+        "An exact-limit checkpoint must be cleared before starting a fresh transfer");
+
+    write(part, "123456");
+    chart::writeHttpValidator(validator, {"\"fixture\"", {}});
+    require(rejects([&] { download(); }) && fs::file_size(part) == limit - 1 && fs::exists(validator),
+        "A smaller checkpoint must remain resumable when transfer admission fails");
+    require(!fs::exists(destination), "A checkpoint must never be published without a validated transfer");
 }
 
 void parseCatalogue(const Scratch& scratch) {
@@ -291,9 +325,28 @@ void recoverDownload(const Scratch& scratch) {
         fs::is_regular_file(incomplete), "Keep a completed archive when local extraction cannot reserve its memory");
     budgets.temporaryBytes = 71U << 20;
     const chart::ResourceManager adequate(budgets);
-    const auto completed = chart::installBasemapSources(cache, BasemapResolution::low, true, false, {}, &adequate);
+    using Phase = chart::BasemapSourcePhase;
+    std::stop_source canceled;
+    require(rejects([&] {
+        (void)chart::installBasemapSources(cache, BasemapResolution::low, true, false, canceled.get_token(), &adequate,
+            [&](const auto& update) { if (update.phase == Phase::extracting) canceled.request_stop(); });
+    }) && fs::is_regular_file(incomplete) && chart::installedBasemapSources(cache).size() == 1,
+        "Canceling extraction keeps its complete archive and the previously installed resolution");
+    std::vector<chart::BasemapSourceProgress> progress;
+    const auto report = [&](const auto& update) { progress.push_back(update); };
+    const auto completed = chart::installBasemapSources(cache, BasemapResolution::low, true, false, {}, &adequate, report);
     require(completed.size() == 2 && completed[1].resolution == BasemapResolution::low && !fs::exists(incomplete),
         "Complete the recovery when the catalogue only lists the level still missing");
+    require(!progress.empty() && progress.front().phase == Phase::catalogue &&
+        progress.back().phase == Phase::installed && progress.back().resolution == BasemapResolution::low &&
+        std::ranges::any_of(progress, [&](const auto& update) {
+            return update.phase == Phase::extracting && update.bytes == completed[1].archiveBytes &&
+                update.totalBytes == update.bytes;
+        }) && std::ranges::none_of(progress, [](const auto& update) { return update.phase == Phase::downloading; }),
+        "Offline archive recovery reports extraction and installation without transfer activity");
+    progress.clear();
+    (void)chart::installBasemapSources(cache, BasemapResolution::low, true, false, {}, &adequate, report);
+    require(progress.empty(), "Warm installation does not reopen the catalogue or source archives");
     require(chart::basemapSourceStorage(cache).temporaryBytes == 0, "Completed installation must release staging space");
 }
 
@@ -304,6 +357,7 @@ int main() {
         GDALAllRegister();
         const Scratch scratch;
         parseCatalogue(scratch);
+        checkDownloadCheckpointLimit(scratch);
         localImport(scratch);
         recoverDownload(scratch);
     } catch (const std::exception& error) {

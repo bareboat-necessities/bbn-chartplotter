@@ -34,16 +34,19 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <span>
 #include <stdexcept>
 #include <system_error>
+#include <thread>
 #include <utility>
 
 namespace chart {
 namespace {
 
 namespace fs = std::filesystem;
+using Clock = std::chrono::steady_clock;
 
 constexpr std::array<std::string_view, 5> levelNames{"crude", "low", "medium", "high", "full"};
 constexpr std::array<std::string_view, 5> catalogueIds{"basemap_c", "basemap_l", "basemap_i", "basemap_h", "basemap_f"};
@@ -57,6 +60,7 @@ constexpr std::uint64_t archiveLimit = 1ULL << 30;
 constexpr std::uint64_t sourceLimit = 3ULL << 30;
 constexpr std::uint64_t xzMemoryLimit = 70ULL << 20;
 constexpr std::size_t bufferSize = 128ULL << 10;
+constexpr std::uint64_t extractionMemory = xzMemoryLimit + 4 * bufferSize;
 
 struct FileInfo {
     std::string extension, sha256;
@@ -277,10 +281,17 @@ std::runtime_error archiveError(archive* reader) {
     return std::runtime_error(detail ? std::string("Invalid basemap archive: ") + detail : "Invalid basemap archive");
 }
 
+bool isDiskSpaceError(const std::error_code& error) {
+    return error == std::errc::no_space_on_device ||
+        error.default_error_condition() == std::error_condition(EDQUOT, std::generic_category());
+}
+
 void checkSourceDisk(const fs::path& stage, std::uint64_t size) {
     // Persistent basemaps share the filesystem with the disposable chart
     // cache, but this allocation is outside that cache's pruning quota.
-    if (size > fs::space(stage).available) throw ResourcePressure("Insufficient disk space for basemap source files");
+    if (size > fs::space(stage).available) {
+        throw std::system_error(std::make_error_code(std::errc::no_space_on_device), "Write basemap source staging");
+    }
 }
 
 template<class Read>
@@ -310,13 +321,25 @@ FileInfo writeMember(const fs::path& path, std::uint64_t size, std::stop_token s
 }
 
 SourceRecord extractArchive(const fs::path& package, const fs::path& stage, const BasemapCatalogueEntry& entry,
-                            std::stop_token stop, const ResourceManager* resources) {
+                            std::stop_token stop, const ResourceManager* resources,
+                            const BasemapSourceProgressCallback& progress) {
     const auto archiveBytes = fs::file_size(package);
     if (archiveBytes == 0 || archiveBytes > archiveLimit || !fs::is_regular_file(fs::symlink_status(package))) {
         throw std::runtime_error("Basemap package is not a regular archive within the compressed size limit");
     }
-    const auto memory = reserve(resources, ResourceKind::decompression, xzMemoryLimit + 4 * bufferSize);
+    const auto started = Clock::now();
+    auto nextProgress = started + std::chrono::seconds(2);
+    if (progress) progress({BasemapSourcePhase::extracting, entry.resolution, 0, archiveBytes});
+    const auto memory = reserve(resources, ResourceKind::decompression, extractionMemory);
     ArchiveInput input(package, stop);
+    const auto report = [&](bool complete = false) {
+        if (!progress) return;
+        const auto now = Clock::now();
+        if (complete || now >= nextProgress) {
+            progress({BasemapSourcePhase::extracting, entry.resolution, input.stream.total_in, archiveBytes, now - started});
+            nextProgress = now + std::chrono::seconds(2);
+        }
+    };
     const std::unique_ptr<archive, decltype(&archive_read_free)> reader(archive_read_new(), archive_read_free);
     if (!reader) throw std::runtime_error("Cannot allocate basemap tar reader");
     if (archive_read_support_format_tar(reader.get()) != ARCHIVE_OK ||
@@ -362,6 +385,7 @@ SourceRecord extractArchive(const fs::path& package, const fs::path& stage, cons
             [&](char* bytes, std::size_t requested) {
                 const auto actual = archive_read_data(reader.get(), bytes, requested);
                 if (actual < 0) throw archiveError(reader.get());
+                report();
                 return static_cast<std::size_t>(actual);
             }));
         record.source.sourceBytes += size;
@@ -372,6 +396,7 @@ SourceRecord extractArchive(const fs::path& package, const fs::path& stage, cons
         const void* ignored{};
         if (readTar(reader.get(), &input, &ignored) < 0) throw archiveError(reader.get());
     }
+    report(true);
     return record;
 }
 
@@ -674,27 +699,64 @@ std::vector<BasemapCatalogueEntry> getCatalogue(const fs::path& root, bool offli
     }
 }
 
-std::pair<SourceRecord, fs::path> downloadSource(const fs::path& root, const BasemapCatalogueEntry& entry,
-                                                bool offline, std::stop_token stop, const ResourceManager* resources) {
-    const auto stage = root / "sources" / ".staging";
-    SourceStage staging(stage);
-    const auto downloads = root / "downloads" / basemapResolutionName(entry.resolution);
-    fs::create_directories(downloads);
+fs::path sourcePackage(const fs::path& root, const BasemapCatalogueEntry& entry) {
     Sha256 identity;
     identity.update(entry.url);
     identity.update(entry.timestamp);
-    const auto package = downloads / (identity.finish() + ".tar.xz");
+    return root / "downloads" / basemapResolutionName(entry.resolution) / (identity.finish() + ".tar.xz");
+}
+
+bool discardStagedSourcePackage(const fs::path& package) {
+    bool reclaimed = false;
+    for (const auto& staged : {package, fs::path(package.string() + ".part")}) {
+        std::error_code error;
+        if (fs::is_regular_file(fs::symlink_status(staged, error)) && fs::remove(staged, error)) {
+            fs::remove(httpValidatorFile(staged), error);
+            reclaimed = true;
+        }
+    }
+    return reclaimed;
+}
+
+void fetchSourcePackage(const fs::path& package, const BasemapCatalogueEntry& entry, std::stop_token stop,
+                        const ResourceManager* resources,
+                        const BasemapSourceProgressCallback& progress) {
+    const auto downloads = package.parent_path();
+    fs::create_directories(downloads);
+    checkSourceDisk(downloads, 1);
+    const auto started = Clock::now();
+    const DownloadProgress transfer = progress ? DownloadProgress([&](auto bytes, auto total) {
+        progress({BasemapSourcePhase::downloading, entry.resolution, bytes, total, Clock::now() - started});
+    }) : DownloadProgress{};
+    // Keep the completed transfer private until the source passes validation.
+    // A later invocation can extract it without requesting the body again.
+    (void)downloadChartPackage(entry.url, package, archiveLimit, [](const fs::path&) {}, stop, {}, 3600, resources,
+                               transfer);
+}
+
+std::pair<SourceRecord, fs::path> downloadSource(const fs::path& root, const BasemapCatalogueEntry& entry,
+                                                bool offline, std::stop_token stop, const ResourceManager* resources,
+                                                const BasemapSourceProgressCallback& progress) {
+    const auto stage = root / "sources" / ".staging";
+    SourceStage staging(stage);
+    const auto package = sourcePackage(root, entry);
     std::optional<SourceRecord> record;
-    const auto validate = [&](const fs::path& candidate) {
-        fs::remove_all(stage);
-        fs::create_directory(stage);
-        record = extractArchive(candidate, stage, entry, stop, resources);
-        validateComponents(record->files);
-        validateShapefile(stage / (record->stem + ".shp"), stop, resources);
-    };
-    if (fs::is_regular_file(fs::symlink_status(package))) {
+    bool hasArchive = fs::is_regular_file(fs::symlink_status(package));
+    const auto part = fs::path(package.string() + ".part");
+    const bool hasPartial = fs::is_regular_file(fs::symlink_status(part)) &&
+        !readHttpValidator(httpValidatorFile(part)).empty();
+    for (bool retry = hasArchive || hasPartial; ; retry = false) {
+        if (!hasArchive) {
+            if (offline) throw std::runtime_error("The " + std::string(basemapResolutionName(entry.resolution)) +
+                                                  " basemap archive is unavailable offline");
+            fetchSourcePackage(package, entry, stop, resources, progress);
+        }
         try {
-            validate(package);
+            record = extractArchive(package, stage, entry, stop, resources, progress);
+            if (progress) progress({BasemapSourcePhase::validating, entry.resolution});
+            validateComponents(record->files);
+            validateShapefile(stage / (record->stem + ".shp"), stop, resources);
+            break;
         } catch (const ResourcePressure&) {
             throw;
         } catch (const std::system_error&) {
@@ -702,32 +764,13 @@ std::pair<SourceRecord, fs::path> downloadSource(const fs::path& root, const Bas
         } catch (const std::exception&) {
             checkStop(stop);
             discardChartDownload(package);
-            if (offline) throw;
-            record.reset();
+            if (offline || !retry) throw;
+            fs::remove_all(stage);
+            fs::create_directory(stage);
+            hasArchive = false;
         }
     }
-    if (!record) {
-        if (offline) throw std::runtime_error("The " + std::string(basemapResolutionName(entry.resolution)) +
-                                              " basemap archive is unavailable offline");
-        std::error_code error;
-        const auto partialBytes = fs::file_size(package.string() + ".part", error);
-        const auto free = std::min<std::uint64_t>(archiveLimit, fs::space(downloads).available);
-        const auto limit = free + (error ? 0 : std::min<std::uint64_t>(archiveLimit - free, partialBytes));
-        if (limit == 0) throw ResourcePressure("Insufficient disk space to download a basemap source");
-        std::exception_ptr installLater;
-        (void)downloadChartPackage(entry.url, package, limit, [&](const fs::path& candidate) {
-            try {
-                validate(candidate);
-            } catch (const ResourcePressure&) {
-                // The HTTP transfer completed. Retain its private archive for
-                // a later validation attempt when the local capacity returns.
-                installLater = std::current_exception();
-            } catch (const std::system_error&) {
-                installLater = std::current_exception();
-            }
-        }, stop, {}, 3600, resources);
-        if (installLater) std::rethrow_exception(installLater);
-    }
+    if (progress) progress({BasemapSourcePhase::publishing, entry.resolution});
     publishSource(root, stage, *record, stop);
     return {std::move(*record), package};
 }
@@ -876,7 +919,8 @@ BasemapSourceStorage basemapSourceStorage(const fs::path& cacheDir) {
 }
 
 std::vector<BasemapSource> installBasemapSources(const fs::path& cacheDir, BasemapResolution through,
-    bool offline, bool refresh, std::stop_token stop, const ResourceManager* resources) {
+    bool offline, bool refresh, std::stop_token stop, const ResourceManager* resources,
+    const BasemapSourceProgressCallback& progress, unsigned downloadJobs) {
     const auto root = cacheDir / "basemap";
     fs::create_directories(root);
     const CacheLock lock(root / "operation.lock", stop);
@@ -891,26 +935,136 @@ std::vector<BasemapSource> installBasemapSources(const fs::path& cacheDir, Basem
     if ((offline || !refresh) && complete()) {
         return sourcesFromRecords(std::move(records));
     }
+    if (progress) progress({BasemapSourcePhase::catalogue, through});
     const auto catalogue = getCatalogue(root, offline, refresh, stop);
-    for (std::size_t index = 0; index <= static_cast<std::size_t>(through); ++index) {
-        const auto resolution = static_cast<BasemapResolution>(index);
-        if (!refresh && findLevel(records, resolution) != records.end()) continue;
-        const auto entry = std::ranges::find(catalogue, resolution, &BasemapCatalogueEntry::resolution);
-        if (entry == catalogue.end()) throw std::runtime_error("Catalogue has no " + std::string(basemapResolutionName(resolution)) + " basemap");
-    }
+    std::vector<const BasemapCatalogueEntry*> pending;
     for (std::size_t index = 0; index <= static_cast<std::size_t>(through); ++index) {
         const auto resolution = static_cast<BasemapResolution>(index);
         const auto current = findLevel(records, resolution);
+        if (current != records.end() && !refresh) continue;
         const auto entry = std::ranges::find(catalogue, resolution, &BasemapCatalogueEntry::resolution);
-        if (current != records.end() && (!refresh || (current->url == entry->url && current->timestamp == entry->timestamp))) continue;
-        auto [record, package] = downloadSource(root, *entry, offline, stop, resources);
+        if (entry == catalogue.end()) throw std::runtime_error("Catalogue has no " + std::string(basemapResolutionName(resolution)) + " basemap");
+        if (current == records.end() || current->url != entry->url || current->timestamp != entry->timestamp) {
+            pending.push_back(&*entry);
+        }
+    }
+
+    // Start the largest archives first while installing the coarsest source
+    // in the caller. Workers only write compressed archives into private
+    // staging. The caller uses one extractor and publishes coarsest first.
+    std::mutex progressMutex;
+    const BasemapSourceProgressCallback report = progress ? BasemapSourceProgressCallback([&](const auto& update) {
+        const std::lock_guard guard(progressMutex);
+        progress(update);
+    }) : BasemapSourceProgressCallback{};
+    struct Prefetch {
+        std::exception_ptr failure;
+        bool retry{};
+        std::jthread worker;
+    };
+    std::array<Prefetch, levelNames.size()> prefetches;
+    const auto stopPrefetches = [&] {
+        for (auto& prefetch : prefetches) prefetch.worker.request_stop();
+        for (auto& prefetch : prefetches) {
+            if (prefetch.worker.joinable()) prefetch.worker.join();
+        }
+    };
+    if (!offline && downloadJobs > 1 && pending.size() > 1) {
+        // Leave room for the foreground extraction before admitting whole
+        // archives. The catalogue does not provide reliable source sizes.
+        const auto available = fs::space(root).available;
+        const auto transferSpace = available - std::min<std::uintmax_t>(available, sourceLimit);
+        auto slots = std::min<std::uintmax_t>(downloadJobs, transferSpace / archiveLimit);
+        if (resources) {
+            const auto budget = resources->snapshot().budget;
+            const auto temporary = std::min({std::uint64_t(budget.temporaryBytes), std::uint64_t(budget.cpuBytes),
+                budget.sharedBytes ? std::uint64_t(budget.sharedBytes) : std::uint64_t(budget.cpuBytes)});
+            slots = std::min<std::uintmax_t>(slots, (temporary - std::min(temporary, extractionMemory)) /
+                chartPackageDownloadMemoryBytes);
+        }
+        for (auto next = pending.rbegin(); slots > 1 && *next != pending.front(); ++next) {
+            const auto* entry = *next;
+            const auto package = sourcePackage(root, *entry);
+            if (fs::is_regular_file(fs::symlink_status(package))) continue;
+            --slots;
+            auto* prefetch = &prefetches[static_cast<std::size_t>(entry->resolution)];
+            const auto download = [&, entry, package, prefetch](std::stop_token workerStop) {
+                try {
+                    std::stop_source combined;
+                    const auto cancel = [&] { combined.request_stop(); };
+                    const std::stop_callback cancelOperation(stop, cancel);
+                    const std::stop_callback cancelWorker(workerStop, cancel);
+                    fetchSourcePackage(package, *entry, combined.get_token(), resources, report);
+                } catch (const DownloadCanceled&) {
+                    // The caller will reuse any checkpoint when installation continues.
+                } catch (const RetryableDownloadError&) {
+                    prefetch->retry = true;
+                } catch (const ResourcePressure&) {
+                    prefetch->retry = true;
+                } catch (const std::system_error& error) {
+                    if (isDiskSpaceError(error.code())) prefetch->retry = true;
+                    else prefetch->failure = std::current_exception();
+                } catch (...) {
+                    prefetch->failure = std::current_exception();
+                }
+            };
+            try {
+                prefetch->worker = std::jthread(download);
+            } catch (const std::system_error& error) {
+                if (error.code() != std::errc::resource_unavailable_try_again) throw;
+                stopPrefetches();
+                break;
+            }
+        }
+    }
+    const auto loadSource = [&](const BasemapCatalogueEntry& entry) {
+        try {
+            return downloadSource(root, entry, offline, stop, resources, report);
+        } catch (const RetryableDownloadError&) {
+            // The foreground transfer can also be throttled by prefetching.
+            if (!std::ranges::any_of(prefetches, [](const auto& job) { return job.worker.joinable(); })) throw;
+            stopPrefetches();
+            checkStop(stop);
+            return downloadSource(root, entry, offline, stop, resources, report);
+        }
+    };
+    const auto withDiskRecovery = [&](const BasemapCatalogueEntry& entry, auto operation) {
+        try {
+            return operation();
+        } catch (const std::system_error& error) {
+            if (offline || !isDiskSpaceError(error.code())) throw;
+            stopPrefetches();
+            checkStop(stop);
+            // Reclaim only later downloads that can be fetched again. The
+            // current checkpoint and published source generations stay intact.
+            bool reclaimed = false;
+            for (auto next = pending.rbegin(); next != pending.rend() && (*next)->resolution > entry.resolution;
+                 ++next) {
+                checkStop(stop);
+                if (discardStagedSourcePackage(sourcePackage(root, **next))) reclaimed = true;
+            }
+            if (!reclaimed) throw;
+            return operation();
+        }
+    };
+    for (const auto* entry : pending) {
+        auto& prefetch = prefetches[static_cast<std::size_t>(entry->resolution)];
+        if (prefetch.worker.joinable()) prefetch.worker.join();
+        checkStop(stop);
+        if (prefetch.failure) std::rethrow_exception(prefetch.failure);
+        if (prefetch.retry) stopPrefetches();
+        const auto started = Clock::now();
+        auto [record, package] = withDiskRecovery(*entry, [&] { return loadSource(*entry); });
+        const auto current = findLevel(records, entry->resolution);
         auto stored = current;
         if (stored == records.end()) stored = records.insert(records.end(), std::move(record));
         else *stored = std::move(record);
         checkStop(stop);
-        publishManifest(root, records);
+        withDiskRecovery(*entry, [&] { publishManifest(root, records); });
         discardChartDownload(package);
         reclaimSupersededSources(cacheDir, *stored, stop);
+        if (report) report({BasemapSourcePhase::installed, entry->resolution, stored->source.sourceBytes, 0,
+                            Clock::now() - started});
     }
     return sourcesFromRecords(std::move(records));
 }

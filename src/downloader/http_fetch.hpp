@@ -6,6 +6,8 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <stdexcept>
 #include <stop_token>
 #include <string>
 
@@ -19,6 +21,18 @@ struct HttpValidator {
     [[nodiscard]] bool empty() const { return etag.empty() && lastModified.empty(); }
 };
 
+using DownloadProgress = std::function<void(std::uint64_t bytes, std::uint64_t totalBytes)>;
+
+class RetryableDownloadError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+class DownloadCanceled : public std::runtime_error {
+public:
+    DownloadCanceled() : std::runtime_error("Download canceled") {}
+};
+
 struct HttpFetchOptions {
     long timeoutSeconds{300};
     // Give up when slower than 512 bytes/s for this long; 0 leaves only the timeout.
@@ -29,12 +43,19 @@ struct HttpFetchOptions {
     std::string ifRange;
     // Ask for the body only if it changed since this version.
     HttpValidator unless;
+    bool identityEncoding{};
+    long receiveBufferBytes{};
+    const DownloadProgress* progress{};
+    // Record the response version while a resumable body is being written.
+    const std::filesystem::path* checkpointValidator{};
 };
 
 struct HttpFetchResult {
     long status{};
     HttpValidator validator;
     std::uint64_t bytes{};
+    // The response ignored or rejected the requested byte range.
+    bool rangeRefused{};
 };
 
 // Fetch an HTTPS URL into destination, or append to it from options.resumeFrom.

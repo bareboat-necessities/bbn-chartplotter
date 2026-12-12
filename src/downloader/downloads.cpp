@@ -34,7 +34,8 @@ fs::path downloadNoaaCell(std::string_view cell, const fs::path& dir, bool refre
 
 fs::path downloadChartPackage(std::string_view url, const fs::path& destination, std::uint64_t limit,
                               const PackageValidator& validate, std::stop_token stop, const fs::path& current,
-                              long timeoutSeconds, const ResourceManager* resources) {
+                              long timeoutSeconds, const ResourceManager* resources, const DownloadProgress& progress) {
+    if (stop.stop_requested()) throw DownloadCanceled();
     if (!destination.parent_path().empty()) fs::create_directories(destination.parent_path());
     auto part = destination;
     part += ".part";
@@ -46,28 +47,33 @@ fs::path downloadChartPackage(std::string_view url, const fs::path& destination,
     };
     HttpFetchOptions options;
     options.timeoutSeconds = timeoutSeconds;
+    options.identityEncoding = true;
+    options.receiveBufferBytes = 256L << 10;
+    if (progress) options.progress = &progress;
+    options.checkpointValidator = &partVersion;
     const bool conditional = !current.empty() && fs::is_regular_file(current);
     if (conditional) options.unless = readHttpValidator(httpValidatorFile(current));
     std::error_code error;
     const auto stored = fs::file_size(part, error);
     const auto version = readHttpValidator(partVersion);
-    if (!error && stored > 0 && !version.empty()) {
+    const auto& ifRange = !version.etag.empty() && !version.etag.starts_with("W/") ? version.etag : version.lastModified;
+    if (!error && stored > 0 && stored < limit && !ifRange.empty()) {
         options.resumeFrom = stored;
-        options.ifRange = version.etag.empty() ? version.lastModified : version.etag;
+        options.ifRange = ifRange;
     } else {
         discardPart();
     }
 
     HttpFetchResult result;
     const auto fetch = [&] {
-        auto memory = resources ? resources->tryReserve(ResourceKind::download, 1 << 20)
+        auto memory = resources ? resources->tryReserve(ResourceKind::download, chartPackageDownloadMemoryBytes)
                                 : std::optional<ResourceReservation>(std::in_place);
         if (!memory) throw ResourcePressure("Chart package download exceeds the memory budget");
         try {
             fetchHttps(std::string(url), part, limit, stop, options, result);
         } catch (...) {
             // Keep what arrived of a full or continued body for a later attempt.
-            if ((result.status == 200 || result.status == 206) && !result.validator.empty()) {
+            if (!result.rangeRefused && result.status == (options.resumeFrom ? 206 : 200) && !result.validator.empty()) {
                 writeHttpValidator(partVersion, result.validator);
             } else if (options.resumeFrom == 0) {
                 discardPart();
@@ -81,7 +87,7 @@ fs::path downloadChartPackage(std::string_view url, const fs::path& destination,
         // A transport failure keeps the bytes received so far for the next
         // attempt. Start again only when the server answered without
         // continuing the stored version.
-        if (options.resumeFrom == 0 || stop.stop_requested() || result.status == 0 || result.status == 206) throw;
+        if (!result.rangeRefused || stop.stop_requested()) throw;
         discardPart();
         options.resumeFrom = 0;
         options.ifRange.clear();

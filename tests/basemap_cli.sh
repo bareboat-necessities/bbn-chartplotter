@@ -19,16 +19,24 @@ fi
 install_result=0
 "$plotter" --install-basemap all --offline --cache-dir "$cache" >"$work/missing.log" 2>&1 || install_result=$?
 missing_message='chartplotter: No cached OSM basemap catalogue is available offline'
-if ((install_result != 1)) || [[ $(<"$work/missing.log") != "$missing_message" ]]; then
+if ((install_result != 1)) || ! grep -Fxq "$missing_message" "$work/missing.log"; then
     cat "$work/missing.log" >&2
     echo "Installing missing offline basemaps returned unexpected status $install_result" >&2
     exit 1
 fi
 
 "$fixture" --write-fixture "$work/shapefiles"
-"$plotter" --offline --import-basemap "$work/shapefiles" --cache-dir "$cache" --prepare-jobs 2     | grep -F 'resolution crude | built'
+"$plotter" --offline --import-basemap "$work/shapefiles" --cache-dir "$cache" --prepare-jobs 2 >"$work/cold.log" 2>&1
+grep -F 'crude | preparing meshes' "$work/cold.log"
+grep -F 'crude | syncing and publishing mesh database' "$work/cold.log"
+grep -F 'resolution crude | built' "$work/cold.log"
 "$plotter" --basemap-status --cache-dir "$cache" | grep -F 'crude | source local-'
-"$plotter" --install-basemap crude --offline --cache-dir "$cache" --prepare-jobs 2     | grep -F 'resolution crude | reused'
+"$plotter" --install-basemap crude --offline --cache-dir "$cache" --prepare-jobs 2 >"$work/warm.log" 2>&1
+grep -F 'resolution crude | reused' "$work/warm.log"
+if grep -E 'downloading archive|extracting archive|preparing meshes' "$work/warm.log"; then
+    echo "Reinstalling a prepared in-date basemap started expensive work" >&2
+    exit 1
+fi
 "$plotter" --offline --prepare-cached --cache-dir "$cache" --prepare-jobs 2     | grep -F 'resolution crude | reused'
 "$plotter" --prune-cache --cache-dir "$cache"
 "$plotter" --offline --prepare-basemap --cache-dir "$cache" | grep -F 'resolution crude | reused'

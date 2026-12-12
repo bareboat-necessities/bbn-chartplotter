@@ -4,9 +4,11 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <stop_token>
 #include <string>
@@ -43,6 +45,17 @@ struct BasemapSourceStorage {
     std::uint64_t sourceBytes{}, temporaryBytes{};
 };
 
+enum class BasemapSourcePhase { catalogue, downloading, extracting, validating, publishing, installed };
+
+struct BasemapSourceProgress {
+    BasemapSourcePhase phase;
+    BasemapResolution resolution;
+    std::uint64_t bytes{}, totalBytes{};
+    std::chrono::steady_clock::duration elapsed{};
+};
+
+using BasemapSourceProgressCallback = std::function<void(const BasemapSourceProgress&)>;
+
 // Reads the source manifest and checks component sizes. Geometry is never read.
 std::vector<BasemapSource> installedBasemapSources(const std::filesystem::path& cacheDir);
 BasemapSourceStorage basemapSourceStorage(const std::filesystem::path& cacheDir);
@@ -52,7 +65,8 @@ std::size_t largestBasemapShapefileRecord(const std::filesystem::path& shapefile
 
 std::vector<BasemapSource> installBasemapSources(
     const std::filesystem::path& cacheDir, BasemapResolution through, bool offline, bool refresh,
-    std::stop_token stop = {}, const ResourceManager* resources = nullptr);
+    std::stop_token stop = {}, const ResourceManager* resources = nullptr,
+    const BasemapSourceProgressCallback& progress = {}, unsigned downloadJobs = 2);
 
 std::vector<BasemapSource> importBasemapSources(
     const std::filesystem::path& cacheDir, const std::filesystem::path& directory,
