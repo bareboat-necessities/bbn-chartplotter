@@ -35,6 +35,7 @@ fs::path downloadNoaaCell(std::string_view cell, const fs::path& dir, bool refre
 fs::path downloadChartPackage(std::string_view url, const fs::path& destination, std::uint64_t limit,
                               const PackageValidator& validate, std::stop_token stop, const fs::path& current,
                               long timeoutSeconds, const ResourceManager* resources, const DownloadProgress& progress) {
+    if (stop.stop_requested()) throw DownloadCanceled();
     if (!destination.parent_path().empty()) fs::create_directories(destination.parent_path());
     auto part = destination;
     part += ".part";
@@ -56,7 +57,7 @@ fs::path downloadChartPackage(std::string_view url, const fs::path& destination,
     const auto stored = fs::file_size(part, error);
     const auto version = readHttpValidator(partVersion);
     const auto& ifRange = !version.etag.empty() && !version.etag.starts_with("W/") ? version.etag : version.lastModified;
-    if (!error && stored > 0 && !ifRange.empty()) {
+    if (!error && stored > 0 && stored < limit && !ifRange.empty()) {
         options.resumeFrom = stored;
         options.ifRange = ifRange;
     } else {

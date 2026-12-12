@@ -4,6 +4,8 @@
 
 #include "charts/basemap_sources.hpp"
 #include "charts/basemap_mesh.hpp"
+#include "downloader/downloads.hpp"
+#include "downloader/http_fetch.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "util/cache_lock.hpp"
 
@@ -84,6 +86,36 @@ bool rejects(const Operation& run) {
         return true;
     }
     return false;
+}
+
+void checkDownloadCheckpointLimit(const Scratch& scratch) {
+    constexpr std::uint64_t limit = 7;
+    const auto destination = scratch.directory / "checkpoint" / "fixture.tar.xz";
+    const auto part = fs::path(destination.string() + ".part");
+    const auto validator = chart::httpValidatorFile(part);
+    auto budgets = chart::ResourceBudgets{};
+    // A denied reservation ends each attempt before opening a connection.
+    budgets.temporaryBytes = 1;
+    const chart::ResourceManager limited(budgets);
+    const auto download = [&](std::stop_token stop = {}) {
+        (void)chart::downloadChartPackage("https://example.invalid/archive", destination, limit,
+            [](const fs::path&) {}, stop, {}, 1, &limited);
+    };
+
+    write(part, "1234567");
+    chart::writeHttpValidator(validator, {"\"fixture\"", {}});
+    std::stop_source canceled;
+    canceled.request_stop();
+    require(rejects([&] { download(canceled.get_token()); }) && fs::exists(part) && fs::exists(validator),
+        "Canceling before a retry must preserve the exact-limit checkpoint");
+    require(rejects([&] { download(); }) && !fs::exists(part) && !fs::exists(validator),
+        "An exact-limit checkpoint must be cleared before starting a fresh transfer");
+
+    write(part, "123456");
+    chart::writeHttpValidator(validator, {"\"fixture\"", {}});
+    require(rejects([&] { download(); }) && fs::file_size(part) == limit - 1 && fs::exists(validator),
+        "A smaller checkpoint must remain resumable when transfer admission fails");
+    require(!fs::exists(destination), "A checkpoint must never be published without a validated transfer");
 }
 
 void parseCatalogue(const Scratch& scratch) {
@@ -325,6 +357,7 @@ int main() {
         GDALAllRegister();
         const Scratch scratch;
         parseCatalogue(scratch);
+        checkDownloadCheckpointLimit(scratch);
         localImport(scratch);
         recoverDownload(scratch);
     } catch (const std::exception& error) {
