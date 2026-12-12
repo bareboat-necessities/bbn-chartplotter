@@ -42,6 +42,8 @@ struct VisibilityReport {
     std::size_t semanticAnnotations{};
     std::size_t renderedAnnotations{};
     std::size_t mandatoryAnnotations{};
+    std::size_t compactedHazards{};
+    std::size_t compactedShorelinePoints{};
     std::size_t limitedAnnotations{};
     std::size_t soundingDensityRejected{};
     double annotationLayoutMilliseconds{};

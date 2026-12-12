@@ -45,7 +45,30 @@ void ScreenLayout::insert(Occupied footprint) {
     });
 }
 
-std::optional<Point> ScreenLayout::place(Bounds pixels, bool movable, bool mandatory, std::uint64_t association) {
+void ScreenLayout::reserve(Bounds pixels, std::uint64_t association) {
+    if (pixels.valid() && pixels.intersects(screen_)) insert({pixels, association});
+}
+
+double ScreenLayout::overlapFraction(Bounds pixels, std::uint64_t association) {
+    const double width = pixels.east - pixels.west;
+    const double height = pixels.north - pixels.south;
+    if (!pixels.valid() || !pixels.intersects(screen_) || !std::isfinite(width) || !std::isfinite(height) ||
+        width <= 0 || height <= 0) return 0;
+
+    constexpr double maximumOverlap = 0.5;
+    double fraction = 0;
+    visitOverlaps(pixels, [&](const Occupied& other) {
+        if (other.association == association) return false;
+        const double horizontal = std::min(pixels.east, other.box.east) - std::max(pixels.west, other.box.west);
+        const double vertical = std::min(pixels.north, other.box.north) - std::max(pixels.south, other.box.south);
+        fraction = std::max(fraction, std::min(horizontal / width, vertical / height));
+        return fraction >= maximumOverlap;
+    });
+    return std::min(fraction, maximumOverlap);
+}
+
+std::optional<Point> ScreenLayout::place(Bounds pixels, bool movable, bool mandatory, std::uint64_t association,
+                                         bool body) {
     if (!pixels.valid() || !pixels.intersects(screen_)) return std::nullopt;
     constexpr double gap = 1.5;
     const Bounds padded{pixels.west - gap, pixels.south - gap, pixels.east + gap, pixels.north + gap};
@@ -63,20 +86,29 @@ std::optional<Point> ScreenLayout::place(Bounds pixels, bool movable, bool manda
         if (!box.intersects(screen_) || (dy != 0 && (box.south < screen_.south || box.north > screen_.north))) {
             continue;
         }
-        const bool blocked = !mandatory && visit(box, [&](std::size_t entry) {
-            for (; entry != noEntry; entry = bucketEntries_[entry].next) {
-                const auto& other = occupied_[bucketEntries_[entry].occupied];
-                if (association != 0 && other.association == association) continue;
-                if (box.intersects(other.box)) return true;
-            }
-            return false;
+        const bool blocked = !mandatory && visitOverlaps(box, [&](const Occupied& other) {
+            return !other.body || association == 0 || other.association != association;
         });
         if (!blocked) {
-            insert({box, association});
+            insert({box, association, body});
             return Point{0, dy};
         }
     }
     return std::nullopt;
+}
+
+double soundingSpacingPixels(double groundMpp, const VisibilitySettings& settings) {
+    constexpr double closeGroundMpp = 2.0;
+    constexpr double midGroundMpp = 14.0;
+    // Start thinning sooner in general-use views while retaining close detail.
+    const double progress = std::clamp((groundMpp - closeGroundMpp) / (midGroundMpp - closeGroundMpp), 0.0, 1.0);
+    const double extraSpacing = settings.mode == DeclutterMode::full ? 0.0 : 18.0 * progress;
+    const double spacing = std::clamp(17.0 + 8 * std::log2(1 + groundMpp / 2) + extraSpacing, 17.0, 65.0);
+    const double density = std::isfinite(settings.soundingDensity)
+        ? std::clamp(static_cast<double>(settings.soundingDensity), 0.25, 2.0) : 1.0;
+    const double modeFactor = settings.mode == DeclutterMode::overview ? 1.55 :
+                              settings.mode == DeclutterMode::full ? 0.70 : 1.0;
+    return spacing * modeFactor / density;
 }
 
 void SoundingGrid::reset(double projectedMetresPerPixel, double spacingPixels) {

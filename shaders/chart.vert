@@ -27,6 +27,7 @@ layout(push_constant) uniform Transform {
     uint flags;
     uint reliefFill;
     vec2 layoutOffset;
+    float glyphScale;
 } transform;
 
 vec3 toLinear(vec3 srgb) {
@@ -52,7 +53,7 @@ void main() {
         scale = offsetScale < 0.0 ? min(worldScale, 1.0) : worldScale;
     }
     vec2 projected = position;
-    vec2 offset = pixelOffset * scale;
+    vec2 offset = pixelOffset * (scale * transform.glyphScale);
     if (transform.oriented != 0u) {
         projected = cameraSpace(projected);
         // Solid strokes and world-sized marks follow the chart. Screen-sized

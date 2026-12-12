@@ -69,9 +69,21 @@ PortrayalAtlas openAtlas(const std::filesystem::path& directory, const std::file
 
 // Takes the atlas pixels. Portrayal reads only the symbol positions and colors.
 std::shared_ptr<const SymbolAtlas> symbolAtlas(PortrayalAtlas& atlas) {
+    using enum SymbolAtlas::PointDetail;
+    constexpr std::pair<std::string_view, SymbolAtlas::PointDetail> details[]{
+        {"MORFAC03", shoreline}, {"PILPNT02", shoreline},
+        {"WRECKS01", hazard}, {"WRECKS04", hazard}, {"WRECKS05", hazard},
+        {"OBSTRN01", hazard}, {"OBSTRN03", hazard},
+    };
+    std::vector<SymbolAtlas::DetailSymbol> identifiers;
+    for (const auto& [name, detail] : details) {
+        if (const auto symbol = atlas.symbols.find(std::string(name)); symbol != atlas.symbols.end()) {
+            identifiers.push_back({symbol->second.u0, symbol->second.v0, detail});
+        }
+    }
     return std::make_shared<const SymbolAtlas>(SymbolAtlas{
         std::move(atlas.image.rgba), atlas.image.width, atlas.image.height, atlas.colors.color("NODTA"),
-        paletteTokenColors(atlas.colors), atlas.layout_digest});
+        paletteTokenColors(atlas.colors), atlas.layout_digest, std::move(identifiers)});
 }
 
 class Tiles {
