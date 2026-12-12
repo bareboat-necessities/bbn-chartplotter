@@ -7,6 +7,7 @@
 #include "charts/cache.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
+#include "third_party/mapbox/earcut.hpp"
 #include "util/cache_file.hpp"
 #include "util/cache_lock.hpp"
 #include "util/gdal_registration.hpp"
@@ -27,6 +28,7 @@
 #include <cerrno>
 #include <cstring>
 #include <deque>
+#include <list>
 #include <map>
 #include <mutex>
 #include <numbers>
@@ -45,7 +47,8 @@ constexpr std::array levels{BasemapResolution::crude, BasemapResolution::low, Ba
 constexpr std::array names{"crude", "low", "medium", "high", "full"};
 constexpr std::array steps{30.0, 5.0, 2.0, 1.0, 0.25};
 constexpr std::array quanta{1.0, 0.5, 0.25, 0.125, 0.0625};
-constexpr int formatVersion = 2;
+constexpr int legacyMeshFormat = 2;
+constexpr int halfDegreeFullFormat = 3;
 constexpr int applicationId = 0x42424D50; // BBMP
 constexpr std::size_t maxFrameVertices = 49'152; // 1.5 MiB expanded
 constexpr std::size_t maxPageVertices = 65'535; // 2 MiB expanded
@@ -188,8 +191,10 @@ private:
 
 class Grid {
 public:
-    explicit Grid(BasemapResolution level)
-        : resolution(level), degrees(steps[levelIndex(level)]), quantum(quanta[levelIndex(level)]),
+    Grid(BasemapResolution level, int format)
+        : resolution(level), formatVersion(format),
+          degrees(format == halfDegreeFullFormat ? 0.5 : steps[levelIndex(level)]),
+          quantum(quanta[levelIndex(level)]),
           width(static_cast<int>(360 / degrees)), height(static_cast<int>(180 / degrees)) {}
 
     [[nodiscard]] int x(double longitude) const {
@@ -270,6 +275,7 @@ public:
     }
 
     BasemapResolution resolution;
+    int formatVersion;
     double degrees, quantum;
     int width, height;
 };
@@ -286,6 +292,8 @@ struct GeometryPart {
 };
 
 struct PackedPage {
+    Bounds bounds;
+    Point origin;
     std::vector<Position> vertices;
 };
 
@@ -293,6 +301,16 @@ struct GeometryBatch {
     ResourceReservation charge;
     std::map<int, PackedPage> pages;
     std::chrono::nanoseconds clipping{}, triangulation{};
+
+    void releaseWorkspace() {
+        std::erase_if(pages, [](const auto& entry) { return entry.second.vertices.empty(); });
+        // The queued result keeps its map nodes and vector allocations. The
+        // builder and source capture have already released their workspace.
+        constexpr auto mapNodeBytes = sizeof(decltype(pages)::value_type) + 4 * sizeof(void*);
+        auto bytes = sizeof(GeometryBatch) + pages.size() * mapNodeBytes;
+        for (const auto& [id, page] : pages) bytes += page.vertices.capacity() * sizeof(Position);
+        charge.shrink(bytes);
+    }
 };
 
 template <typename Work>
@@ -509,8 +527,13 @@ private:
 
     void divideContained(const GEOSGeometry* shape, Bounds envelope, int west, int south, int east, int north) {
         if (west == east && south == north) {
-            const auto page = grid_.page(west, south);
-            timeWork(output_.triangulation, [&] { triangulate(shape, page, grid_.origin(page.bounds)); });
+            auto [iter, inserted] = output_.pages.try_emplace(grid_.id(west, south));
+            auto& page = iter->second;
+            if (inserted) {
+                page.bounds = grid_.page(west, south).bounds;
+                page.origin = grid_.origin(page.bounds);
+            }
+            timeWork(output_.triangulation, [&] { triangulate(shape, page); });
             return;
         }
         if (east - west >= north - south) {
@@ -524,34 +547,142 @@ private:
         }
     }
 
-    void triangle(const GEOSCoordSequence* ring, unsigned a, unsigned b, unsigned c,
-                  const BasemapPage& page, Point origin) {
-        std::array<Position, 3> projected;
-        const std::array<unsigned, 3> indices{a, b, c};
-        const auto ctx = context_.get();
-        for (unsigned i = 0; i < indices.size(); ++i) {
-            double longitude{}, latitude{};
-            if (!GEOSCoordSeq_getXY_r(ctx, ring, indices[i], &longitude, &latitude)) {
-                throw std::runtime_error("Cannot read a basemap mesh vertex");
-            }
-            auto world = grid_.project(longitude, latitude);
-            world.x = std::clamp(world.x, page.bounds.west, page.bounds.east);
-            world.y = std::clamp(world.y, page.bounds.south, page.bounds.north);
-            projected[i] = grid_.position(world, origin);
-        }
-        const auto& [p, q, r] = projected;
-        if (static_cast<std::int64_t>(q.x - p.x) * (r.y - p.y) ==
-            static_cast<std::int64_t>(q.y - p.y) * (r.x - p.x)) return;
-        auto& vertices = output_.pages[grid_.id(page.x, page.y)].vertices;
+    using Coordinate = std::array<double, 2>;
+    using Index = std::uint32_t;
+    using ProjectedCoordinate = std::array<std::int32_t, 2>;
+
+    [[nodiscard]] Position project(const Coordinate& point, const PackedPage& page) const {
+        auto world = grid_.project(point[0], point[1]);
+        world.x = std::clamp(world.x, page.bounds.west, page.bounds.east);
+        world.y = std::clamp(world.y, page.bounds.south, page.bounds.north);
+        return grid_.position(world, page.origin);
+    }
+
+    [[nodiscard]] static std::int64_t area(Position p, Position q, Position r) {
+        const auto qx = static_cast<std::int64_t>(q.x) - p.x;
+        const auto qy = static_cast<std::int64_t>(q.y) - p.y;
+        const auto rx = static_cast<std::int64_t>(r.x) - p.x;
+        const auto ry = static_cast<std::int64_t>(r.y) - p.y;
+        return qx * ry - qy * rx;
+    }
+
+    void triangle(Position p, Position q, Position r, PackedPage& page) {
+        if (!area(p, q, r)) return;
+        auto& vertices = page.vertices;
         if (vertices.size() > maxBatchPageVertices - 3 ||
             (output_.charge.bytes() && (emitted_ + 3) > output_.charge.bytes() / (sizeof(Position) * 4))) {
             throw ResourcePressure("Basemap triangulation output exceeded its preparation reservation");
         }
-        vertices.insert(vertices.end(), projected.begin(), projected.end());
-        emitted_ += projected.size();
+        vertices.insert(vertices.end(), {p, q, r});
+        emitted_ += 3;
     }
 
-    void triangulate(const GEOSGeometry* shape, const BasemapPage& page, Point origin, unsigned depth = 0) {
+    [[nodiscard]] int orientation(const Coordinate& a, const Coordinate& b, const Coordinate& c) const {
+        return GEOSOrientationIndex_r(context_.get(), a[0], a[1], b[0], b[1], c[0], c[1]);
+    }
+
+    void addEdge(Index from, Index to) {
+        const auto [lo, hi] = std::minmax(from, to);
+        edges_.push_back((static_cast<std::uint64_t>(lo) << 33) | (static_cast<std::uint64_t>(hi) << 1) |
+                         static_cast<std::uint64_t>(from < to));
+    }
+
+    [[nodiscard]] static Position position(ProjectedCoordinate point) {
+        return {point[0], point[1]};
+    }
+
+    [[nodiscard]] static bool between(ProjectedCoordinate a, ProjectedCoordinate p, ProjectedCoordinate b) {
+        return p[0] >= std::min(a[0], b[0]) && p[0] <= std::max(a[0], b[0]) &&
+               p[1] >= std::min(a[1], b[1]) && p[1] <= std::max(a[1], b[1]) &&
+               !area(position(a), position(p), position(b));
+    }
+
+    bool appendRing(const GEOSGeometry* ring, bool shell, const PackedPage& page) {
+        const auto ctx = context_.get();
+        const auto* seq = ring ? GEOSGeom_getCoordSeq_r(ctx, ring) : nullptr;
+        unsigned size{};
+        char ccw{};
+        if (!seq || !GEOSCoordSeq_getSize_r(ctx, seq, &size) || size < 4 ||
+            !GEOSCoordSeq_isCCW_r(ctx, seq, &ccw)) return false;
+        // Triangulate the actual fixed-point surface used by the renderer.
+        // Consecutive duplicates and points exactly between their neighbours
+        // on a projected line leave the domain and its clipped seams intact.
+        const auto start = static_cast<Index>(coordinates_.size());
+        for (unsigned i = 0; i < size - 1; ++i) {
+            if (i % 4096 == 0) checkStop(stop_);
+            Coordinate point{};
+            if (!GEOSCoordSeq_getXY_r(ctx, seq, i, &point[0], &point[1])) return false;
+            const auto [x, y] = project(point, page);
+            const ProjectedCoordinate projected{x, y};
+            if (coordinates_.size() > start && coordinates_.back() == projected) continue;
+            while (coordinates_.size() > start + 1 &&
+                   between(coordinates_[coordinates_.size() - 2], coordinates_.back(), projected)) {
+                coordinates_.pop_back();
+            }
+            coordinates_.push_back(projected);
+        }
+        if (coordinates_.size() > start && coordinates_[start] == coordinates_.back()) coordinates_.pop_back();
+        const auto remaining = static_cast<Index>(coordinates_.size()) - start;
+        if (remaining < 3) {
+            coordinates_.resize(start);
+            return !shell;
+        }
+        for (Index i = 0; i < remaining; ++i) {
+            const auto from = start + i;
+            const auto to = i + 1 == remaining ? start : from + 1;
+            // Subtract the source's domain boundary from the triangle edges.
+            if ((ccw != 0) == shell) addEdge(to, from);
+            else addEdge(from, to);
+        }
+        rings_.emplace_back(std::span{coordinates_}.subspan(start, remaining));
+        return true;
+    }
+
+    bool triangulateCertified(const GEOSGeometry* shape, int holes, PackedPage& page) {
+        const auto ctx = context_.get();
+        const auto count = GEOSGetNumCoordinates_r(ctx, shape);
+        if (count <= 0 || static_cast<std::size_t>(count) > maxBatchPageVertices) return false;
+        coordinates_.clear();
+        coordinates_.reserve(static_cast<std::size_t>(count));
+        rings_.clear();
+        edges_.clear();
+        if (!appendRing(GEOSGetExteriorRing_r(ctx, shape), true, page)) return false;
+        for (int i = 0; i < holes; ++i) {
+            if (!appendRing(GEOSGetInteriorRingN_r(ctx, shape, i), false, page)) return false;
+        }
+        const auto indices = mapbox::earcut<Index>(rings_);
+        checkStop(stop_);
+        if (indices.empty() || indices.size() % 3 != 0 ||
+            indices.size() > 3 * (coordinates_.size() + 2 * (rings_.size() - 1) - 2)) return false;
+        edges_.reserve(edges_.size() + indices.size());
+        for (std::size_t i = 0; i < indices.size(); i += 3) {
+            const auto a = indices[i], b = indices[i + 1], c = indices[i + 2];
+            if (std::max({a, b, c}) >= coordinates_.size() ||
+                area(position(coordinates_[a]), position(coordinates_[b]), position(coordinates_[c])) <= 0) return false;
+            addEdge(a, b);
+            addEdge(b, c);
+            addEdge(c, a);
+        }
+        // Positive projected triangles cover the same domain as the rings
+        // when their interior edges cancel and only the domain boundary
+        // remains. GEOS is the fallback if snapping prevents that proof.
+        std::ranges::sort(edges_);
+        for (std::size_t i = 0; i < edges_.size();) {
+            const auto edge = edges_[i] >> 1;
+            int winding = 0;
+            do {
+                winding += (edges_[i++] & 1) ? 1 : -1;
+            } while (i < edges_.size() && edges_[i] >> 1 == edge);
+            if (winding) return false;
+        }
+        for (std::size_t i = 0; i < indices.size(); i += 3) {
+            triangle(position(coordinates_[indices[i]]), position(coordinates_[indices[i + 1]]),
+                     position(coordinates_[indices[i + 2]]), page);
+        }
+        return true;
+    }
+
+    void triangulate(const GEOSGeometry* shape, PackedPage& page, unsigned depth = 0) {
         const auto ctx = context_.get();
         if (depth > 16) throw std::runtime_error("Too many nested basemap mesh geometries");
         const auto type = GEOSGeomTypeId_r(ctx, shape);
@@ -559,7 +690,7 @@ private:
             const auto count = GEOSGetNumGeometries_r(ctx, shape);
             for (int i = 0; i < count; ++i) {
                 if (i % 64 == 0) checkStop(stop_);
-                triangulate(GEOSGetGeometryN_r(ctx, shape, i), page, origin, depth + 1);
+                triangulate(GEOSGetGeometryN_r(ctx, shape, i), page, depth + 1);
             }
             return;
         }
@@ -570,43 +701,49 @@ private:
         if (!coordinates || !GEOSCoordSeq_getSize_r(ctx, coordinates, &size) || size < 4) {
             throw std::runtime_error("Invalid basemap polygon for triangulation");
         }
-        if (GEOSGetNumInteriorRings_r(ctx, shape) == 0) {
-            if (size == 4) {
-                triangle(coordinates, 0, 1, 2, page, origin);
-                return;
-            }
-            if (size == 5) {
-                std::array<Point, 4> points;
-                for (unsigned i = 0; i < points.size(); ++i) {
-                    if (!GEOSCoordSeq_getXY_r(ctx, coordinates, i, &points[i].x, &points[i].y)) {
-                        throw std::runtime_error("Cannot read basemap rectangle corner");
-                    }
+        const auto holes = GEOSGetNumInteriorRings_r(ctx, shape);
+        if (holes == 0 && size <= 5) {
+            std::array<Coordinate, 4> points{};
+            for (unsigned i = 0; i < size - 1; ++i) {
+                if (!GEOSCoordSeq_getXY_r(ctx, coordinates, i, &points[i][0], &points[i][1])) {
+                    throw std::runtime_error("Cannot read basemap mesh vertex");
                 }
-                const auto orientation = [&](unsigned a, unsigned b, unsigned c) {
-                    return GEOSOrientationIndex_r(ctx, points[a].x, points[a].y, points[b].x, points[b].y,
-                                                 points[c].x, points[c].y);
-                };
-                const auto direction = orientation(0, 1, 2);
-                if (direction && direction == orientation(1, 2, 3) && direction == orientation(2, 3, 0) &&
-                    direction == orientation(3, 0, 1)) {
-                    triangle(coordinates, 0, 1, 2, page, origin);
-                    triangle(coordinates, 0, 2, 3, page, origin);
+            }
+            const auto [a, b, c, d] = points;
+            const auto direction = size == 5 ? orientation(a, b, c) : 0;
+            if (size == 4 || (direction && direction == orientation(b, c, d) &&
+                             direction == orientation(c, d, a) && direction == orientation(d, a, b))) {
+                const auto p = project(a, page);
+                const auto q = project(b, page);
+                const auto r = project(c, page);
+                if (size == 4) {
+                    triangle(p, q, r, page);
+                    return;
+                }
+                const auto s = project(d, page);
+                if (area(p, q, r) * direction >= 0 && area(p, r, s) * direction >= 0) {
+                    triangle(p, q, r, page);
+                    triangle(p, r, s, page);
                     return;
                 }
             }
         }
+        if (holes >= 0 && triangulateCertified(shape, holes, page)) return;
         auto triangles = geometry(GEOSConstrainedDelaunayTriangulation_r(ctx, shape));
         if (!triangles || GEOSGetNumGeometries_r(ctx, triangles.get()) <= 0) {
             throw std::runtime_error("Cannot triangulate a basemap land polygon");
         }
         // GEOS returns a collection of triangular polygons.
-        triangulate(triangles.get(), page, origin, depth + 1);
+        triangulate(triangles.get(), page, depth + 1);
     }
 
     const Grid grid_;
     const std::stop_token stop_;
     GeometryBatch output_;
     std::size_t emitted_{};
+    std::vector<ProjectedCoordinate> coordinates_;
+    std::vector<std::span<const ProjectedCoordinate>> rings_;
+    std::vector<std::uint64_t> edges_;
     const std::unique_ptr<GEOSContextHandle_HS, decltype(&GEOS_finish_r)> context_{GEOS_init_r(), GEOS_finish_r};
 };
 
@@ -614,13 +751,20 @@ struct FileMetadata {
     std::string version, fingerprint, generation;
     BasemapPreparationStats statistics;
     bool wrapAntimeridian{};
+    int formatVersion{};
 };
 
 FileMetadata readMetadata(const Database& db, BasemapResolution level, std::uintmax_t fileBytes) {
     Query format(db, "PRAGMA user_version");
     Query identifier(db, "PRAGMA application_id");
-    if (!format.next() || format.number(0) != formatVersion || !identifier.next() ||
-        identifier.number(0) != applicationId) throw std::runtime_error("Unsupported basemap mesh format");
+    if (!format.next() || !identifier.next() || identifier.number(0) != applicationId) {
+        throw std::runtime_error("Unsupported basemap mesh format");
+    }
+    const auto versionNumber = format.number(0);
+    if (versionNumber != legacyMeshFormat &&
+        (versionNumber != halfDegreeFullFormat || level != BasemapResolution::full)) {
+        throw std::runtime_error("Unsupported basemap mesh format");
+    }
 
     Query data(db,
         "SELECT resolution, version, fingerprint, generation, pages, frames, vertices, peak_work,"
@@ -659,7 +803,8 @@ FileMetadata readMetadata(const Database& db, BasemapResolution level, std::uint
         std::chrono::nanoseconds(data.number(10)), std::chrono::nanoseconds(data.number(11)),
         std::chrono::nanoseconds(data.number(12)), std::chrono::nanoseconds(data.number(13))
     };
-    return {std::move(version), std::move(fingerprint), std::move(generation), statistics, wrapAntimeridian};
+    return {std::move(version), std::move(fingerprint), std::move(generation), statistics, wrapAntimeridian,
+            static_cast<int>(versionNumber)};
 }
 
 sqlite3_int64 frameChecksum(sqlite3_int64 id, std::int64_t ordinal, std::size_t vertices,
@@ -688,13 +833,13 @@ void synchronize(const fs::path& path, int flags) {
 
 class MeshWriter {
 public:
-    MeshWriter(const fs::path& file, Grid grid, std::stop_token stop)
+    MeshWriter(const fs::path& file, Grid grid, const ResourceManager& resources, std::stop_token stop)
         : db_(file, SQLITE_OPEN_READWRITE | SQLITE_OPEN_PRIVATECACHE), stop_(stop), parent_(file.parent_path()),
-          grid_(grid) {
+          grid_(grid), resources_(resources) {
         checkDiskSpace(0);
         db_.exec("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=MEMORY;"
                  " PRAGMA locking_mode=EXCLUSIVE; PRAGMA cache_size=-4096;");
-        db_.exec(("PRAGMA user_version=" + std::to_string(formatVersion)).c_str());
+        db_.exec(("PRAGMA user_version=" + std::to_string(grid_.formatVersion)).c_str());
         db_.exec(("PRAGMA application_id=" + std::to_string(applicationId)).c_str());
         db_.exec("BEGIN;"
                  " CREATE TABLE metadata(resolution,version,fingerprint,generation,pages,frames,vertices,peak_work,"
@@ -715,11 +860,27 @@ public:
     void append(const GeometryBatch& batch, BasemapPreparationStats& stats) {
         stats.clipping += batch.clipping;
         stats.triangulation += batch.triangulation;
-        for (const auto& [id, geometry] : batch.pages) {
-            if (!geometry.vertices.empty()) {
-                writePage(grid_.page(id % grid_.width, id / grid_.width), geometry.vertices, stats);
+        if (grid_.resolution == BasemapResolution::full && !bufferMemory_) {
+            bufferMemory_ = resources_.tryReserve(ResourceKind::preparation,
+                bufferedPageCount * (bufferedVertices * sizeof(Position) + sizeof(BufferedPage) + 128));
+            if (bufferMemory_) {
+                stats.peakWorkingBytes = std::max(stats.peakWorkingBytes, resources_.snapshot().temporaryBytes);
             }
         }
+        for (const auto& [id, geometry] : batch.pages) {
+            if (geometry.vertices.empty()) continue;
+            if (bufferMemory_) buffer(id, geometry.vertices, stats);
+            else writePage(basePage(id), geometry.vertices, stats);
+        }
+    }
+
+    void flush(BasemapPreparationStats& stats) {
+        while (!buffered_.empty()) {
+            const auto& entry = buffered_.back();
+            writePage(basePage(entry.id), entry.positions, stats);
+            buffered_.pop_back();
+        }
+        bufferMemory_.reset();
     }
 
     void finish(const BasemapSource& source, BasemapPreparationStats& stats) {
@@ -757,6 +918,49 @@ public:
     }
 
 private:
+    // Consecutive source records frequently contribute to the same mesh
+    // partition. Keep a bounded set of recent fragments until a frame can
+    // be compressed and inserted in one operation.
+    struct BufferedPage {
+        int id;
+        std::vector<Position> positions;
+    };
+    static constexpr std::size_t bufferedPageCount = 16;
+    static constexpr std::size_t bufferedVertices = 8190;
+
+    [[nodiscard]] BasemapPage basePage(int id) const {
+        return grid_.page(id % grid_.width, id / grid_.width);
+    }
+
+    void buffer(int id, std::span<const Position> positions, BasemapPreparationStats& stats) {
+        auto entry = std::ranges::find(buffered_, id, &BufferedPage::id);
+        if (positions.size() >= bufferedVertices) {
+            if (entry != buffered_.end()) {
+                writePage(basePage(id), entry->positions, stats);
+                buffered_.erase(entry);
+            }
+            writePage(basePage(id), positions, stats);
+            return;
+        }
+        if (entry == buffered_.end()) {
+            if (buffered_.size() == bufferedPageCount) {
+                entry = std::prev(buffered_.end());
+                writePage(basePage(entry->id), entry->positions, stats);
+                entry->id = id;
+                entry->positions.clear();
+            } else {
+                buffered_.push_front({id, {}});
+                entry = buffered_.begin();
+                entry->positions.reserve(bufferedVertices);
+            }
+        } else if (positions.size() > bufferedVertices - entry->positions.size()) {
+            writePage(basePage(id), entry->positions, stats);
+            entry->positions.clear();
+        }
+        entry->positions.insert(entry->positions.end(), positions.begin(), positions.end());
+        buffered_.splice(buffered_.begin(), buffered_, entry);
+    }
+
     void writeFrames(sqlite3_int64 id, std::span<const Position> remaining, BasemapPreparationStats& stats) {
         while (!remaining.empty()) {
             checkStop(stop_);
@@ -920,6 +1124,9 @@ private:
     const std::stop_token stop_;
     fs::path parent_;
     Grid grid_;
+    const ResourceManager& resources_;
+    std::optional<ResourceReservation> bufferMemory_;
+    std::list<BufferedPage> buffered_;
     std::int64_t serial_{};
     std::size_t diskAllowance_{};
     std::unordered_set<sqlite3_int64> splits_;
@@ -946,7 +1153,7 @@ public:
     GeometryPipeline(Grid grid, WorkerPool& pool, const ResourceManager& resources, MeshWriter& output,
                      BasemapPreparationStats& statistics, std::stop_token stop)
         : grid_(grid), pool_(pool), resources_(resources), output_(output), stats_(statistics), stop_(stop),
-          concurrency_(std::max<std::size_t>(1, std::min<std::size_t>(pool.size(),
+          concurrency_(std::max<std::size_t>(1, std::min(static_cast<std::size_t>(pool.size()) * 2,
               resources.snapshot().budget.temporaryBytes / (4U << 20)))) {}
 
     ~GeometryPipeline() {
@@ -981,12 +1188,19 @@ private:
         if (source_.empty()) return;
         checkStop(stop_);
         while (pending_.size() >= concurrency_) consume();
-        // OGR export, GEOS clipping/CDT workspaces and the packed vertices
-        // overlap. The constant also covers groups of small source records.
+        // OGR export, GEOS clipping or CDT workspaces, and the packed
+        // vertices overlap. Earcut releases its temporary nodes before the
+        // edge check and projection allocate their scratch. Its indices and
+        // per-vertex workspace fit within the GEOS allowance, and the
+        // constant covers many small source records and clipped boundaries.
         const auto estimate = rawBytes_ * 14 + (3U << 20);
         auto reservation = resources_.tryReserve(ResourceKind::preparation, estimate);
         while (!reservation && !pending_.empty()) {
             consume();
+            reservation = resources_.tryReserve(ResourceKind::preparation, estimate);
+        }
+        if (!reservation) {
+            output_.flush(stats_);
             reservation = resources_.tryReserve(ResourceKind::preparation, estimate);
         }
         if (!reservation) throw ResourcePressure("Basemap geometry preparation working memory");
@@ -1000,7 +1214,10 @@ private:
                 const auto cancel = [&combined] { combined.request_stop(); };
                 std::stop_callback first(stop, cancel);
                 std::stop_callback second(stopExternal, cancel);
-                return MeshBuilder(grid, combined.get_token(), std::move(charge)).build(source);
+                auto result = MeshBuilder(grid, combined.get_token(), std::move(charge)).build(source);
+                std::vector<GeometryPart>().swap(source);
+                result.releaseWorkspace();
+                return result;
             }));
     }
 
@@ -1025,7 +1242,8 @@ private:
 
 void generate(const fs::path& staged, const BasemapSource& source, WorkerPool* sharedPool, unsigned jobs,
               const ResourceManager& resources, BasemapPreparationStats& stats, std::stop_token stop,
-              Clock::time_point started) {
+              Clock::time_point started, const BasemapPreparationObserver& observer,
+              BasemapPreparationProgress& progress) {
     const auto largestRecord = largestBasemapShapefileRecord(source.shapefile, stop);
     auto index = source.shapefile;
     index.replace_extension(".shx");
@@ -1051,12 +1269,18 @@ void generate(const fs::path& staged, const BasemapSource& source, WorkerPool* s
     if (layer->SetIgnoredFields(ignored.data()) != OGRERR_NONE) {
         throw std::runtime_error("Cannot configure basemap shapefile fields");
     }
-    MeshWriter writer(staged, Grid(source.resolution), stop);
+    const Grid grid(source.resolution,
+        source.resolution == BasemapResolution::full ? halfDegreeFullFormat : legacyMeshFormat);
+    MeshWriter writer(staged, grid, resources, stop);
     const auto ownedPool = sharedPool ? nullptr : std::make_unique<WorkerPool>(jobs, nullptr,
         WorkerPool::CountPolicy::headless);
-    GeometryPipeline pipeline(Grid(source.resolution), sharedPool ? *sharedPool : *ownedPool, resources, writer,
-                              stats, stop);
+    GeometryPipeline pipeline(grid, sharedPool ? *sharedPool : *ownedPool, resources, writer, stats, stop);
     layer->ResetReading();
+    auto nextProgress = Clock::now() + std::chrono::seconds(2);
+    if (observer) {
+        progress.totalFeatures = static_cast<std::uint64_t>(std::max<GIntBig>(0, layer->GetFeatureCount(false)));
+        observer(progress);
+    }
     using Feature = std::unique_ptr<OGRFeature, decltype(&OGRFeature::DestroyFeature)>;
     for (;;) {
         checkStop(stop);
@@ -1076,8 +1300,16 @@ void generate(const fs::path& staged, const BasemapSource& source, WorkerPool* s
             }
             pipeline.append(*shape, source.wrapAntimeridian);
         }
+        ++progress.featuresRead;
+        if (observer && Clock::now() >= nextProgress) {
+            observer(progress);
+            nextProgress = Clock::now() + std::chrono::seconds(2);
+        }
     }
+    progress.stage = BasemapPreparationProgress::Stage::finishing;
+    if (observer) observer(progress);
     pipeline.finish();
+    writer.flush(stats);
     stats.elapsed = Clock::now() - started;
     writer.finish(source, stats);
 }
@@ -1122,7 +1354,7 @@ public:
         const auto size = static_cast<std::size_t>(count.number(0));
         if (resources && !charge.tryGrow(size * 64)) throw ResourcePressure("Basemap subdivision index budget");
         splits.reserve(size);
-        const Grid grid(resolution);
+        const Grid grid(resolution, metadata.formatVersion);
         Query rows(*db, "SELECT id FROM subdivisions");
         while (rows.next()) {
             const auto id = rows.number(0);
@@ -1214,7 +1446,8 @@ void validateInstalledSource(const fs::path& cacheDir, const BasemapSource& sour
 }
 
 BasemapPreparationStats prepareBasemapWithPool(const std::filesystem::path& cacheDir, const BasemapSource& source,
-    WorkerPool* sharedPool, std::size_t jobs, const ResourceManager& resources, std::stop_token stop) {
+    WorkerPool* sharedPool, std::size_t jobs, const ResourceManager& resources, std::stop_token stop,
+    const BasemapPreparationObserver& observer) {
     const auto started = Clock::now();
     const auto path = preparedBasemapPath(cacheDir, source.resolution);
     const auto directory = path.parent_path();
@@ -1250,7 +1483,12 @@ BasemapPreparationStats prepareBasemapWithPool(const std::filesystem::path& cach
     }
     StagedFile staged(path);
     BasemapPreparationStats statistics;
-    generate(staged.path(), source, sharedPool, static_cast<unsigned>(jobs), resources, statistics, stop, started);
+    BasemapPreparationProgress progress{BasemapPreparationProgress::Stage::reading};
+    generate(staged.path(), source, sharedPool, static_cast<unsigned>(jobs), resources, statistics, stop, started,
+             observer, progress);
+    checkStop(stop);
+    progress.stage = BasemapPreparationProgress::Stage::publishing;
+    if (observer) observer(progress);
     checkStop(stop);
     synchronize(staged.path(), 0);
     statistics.preparedBytes = fs::file_size(staged.path());
@@ -1270,13 +1508,15 @@ BasemapPreparationStats prepareBasemapWithPool(const std::filesystem::path& cach
 } // namespace
 
 BasemapPreparationStats prepareBasemap(const std::filesystem::path& cacheDir, const BasemapSource& source,
-    std::size_t jobs, const ResourceManager& resources, std::stop_token stop) {
-    return prepareBasemapWithPool(cacheDir, source, nullptr, jobs, resources, stop);
+    std::size_t jobs, const ResourceManager& resources, std::stop_token stop,
+    const BasemapPreparationObserver& observer) {
+    return prepareBasemapWithPool(cacheDir, source, nullptr, jobs, resources, stop, observer);
 }
 
 BasemapPreparationStats prepareBasemap(const std::filesystem::path& cacheDir, const BasemapSource& source,
-    WorkerPool& pool, const ResourceManager& resources, std::stop_token stop) {
-    return prepareBasemapWithPool(cacheDir, source, &pool, 0, resources, stop);
+    WorkerPool& pool, const ResourceManager& resources, std::stop_token stop,
+    const BasemapPreparationObserver& observer) {
+    return prepareBasemapWithPool(cacheDir, source, &pool, 0, resources, stop, observer);
 }
 
 struct BasemapMeshStore::Impl {
@@ -1348,7 +1588,7 @@ std::vector<BasemapPage> BasemapMeshStore::pages(BasemapResolution resolution, B
     std::size_t limit, std::stop_token stop) const {
     const auto& source = impl_->sources[levelIndex(resolution)];
     if (!source || !limit || !projectedBounds.valid()) return {};
-    const Grid grid(resolution);
+    const Grid grid(resolution, source->metadata.formatVersion);
     constexpr auto half = worldWidth * 0.5;
     const auto span = std::min(worldWidth, projectedBounds.east - projectedBounds.west);
     auto west = std::fmod(projectedBounds.west + half, worldWidth);
@@ -1412,8 +1652,9 @@ Chart BasemapMeshStore::read(const BasemapPage& page, const ResourceManager* res
     if (statistics) *statistics = {};
     checkStop(stop);
     const auto& source = impl_->sources[levelIndex(page.resolution)];
-    const Grid grid(page.resolution);
-    if (!source || page.x < 0 || page.x >= grid.width || page.y < 0 || page.y >= grid.height ||
+    if (!source) throw std::invalid_argument("Unavailable basemap mesh resolution");
+    const Grid grid(page.resolution, source->metadata.formatVersion);
+    if (page.x < 0 || page.x >= grid.width || page.y < 0 || page.y >= grid.height ||
         !page.bounds.valid() || grid.page(page.x, page.y, page.subdivision).bounds != page.bounds ||
         source->splits.contains(grid.id(page))) {
         throw std::invalid_argument("Invalid or unavailable basemap mesh page");

@@ -151,3 +151,93 @@ OpenStreetMap data © OpenStreetMap contributors, ODbL. [License and attribution
 ### Worldwide viewport loading
 
 Five alternating starts per build on the same 1200×800 llvmpipe display loaded all 72 Crude pages from the warm operating-system cache. Grouping visible coarse pages within the existing four-reader limit reduced the median time from first request to complete presentation from 556.15 ms to 297.69 ms. Individual grouped runs took 177.94–330.75 ms. Progressive presentations dropped from 20 to five, and median per-run page-read p95 fell from 3.13 to 2.63 ms. Both builds used 9 MiB of basemap GPU geometry and admitted all visible pages. A separate dense Full view in Tierra del Fuego presented in 157.77 ms with a 64 MiB CPU and 32 MiB total GPU budget.
+
+## Faster preparation of High and Full
+
+The amd64 Debian 13 Release measurements use the original OpenCPN 2024.4
+shapefiles. Cold runs began with extracted sources and empty prepared
+directories. Both Full runs requested eight workers with a 64 MiB managed
+working limit. The process RSS also includes GDAL, GEOS, SQLite and allocator
+memory. The operating-system cache was kept in its normal state.
+
+| Full measurement | Previous preparation | Projected triangulation and 0.5° grid |
+| --- | ---: | ---: |
+| Mesh preparation wall time | 232.512 s | 51.755 s |
+| Prepared database | 1,247,498,240 B | 1,058,070,528 B |
+| Land pages | 349,097 | 94,993 |
+| Compressed frames | 793,915 | 367,246 |
+| Triangles | 107,987,706 | 107,254,745 |
+
+The new all-level cold run took 58.134 s of process wall time and peaked at
+243,416 KiB RSS. Full used 52.57 worker-seconds of triangulation and 46.39 s
+in the combined clipping timers. Its writer spent 17.25 s compressing and
+12.34 s writing. Worker timings can overlap each other and the writer.
+In a separate paired High run with four workers and a 64 MiB limit, High
+preparation fell from 29.064 s to 4.682 s and the complete command through
+High fell from 30.279 s to 5.491 s. A warm run reused all four databases in
+0.078 s.
+
+The triangulator operates on the quantized coordinates used for drawing.
+It drops consecutive duplicate and exactly collinear intermediate vertices,
+then verifies the candidate triangles' orientation and directed boundary
+against the rings. GEOS handles the cases that fail those checks. Completed
+workers release their geometry scratch reservations as soon as they hand off
+the packed results. A bounded write buffer combines small fragments from
+the same Full page before compression and SQLite insertion. Existing Full
+mesh databases with the 0.25° grid continue to open and pass warm validation.
+
+An all-frame comparison decoded both complete Full databases. The same
+91,183 half-degree cells contained land. The maximum relative difference of
+summed triangle area in any of those cells was 0.00614%. The summed
+absolute area difference across the cells was 1.35 parts per billion of the
+baseline total. This checks area and coverage locations, while separate
+snapshot and geometry tests check coastlines, islands and holes.
+
+| Full page reads at 1:9,000 across 24 viewports | Previous 0.25° | New 0.5° |
+| --- | ---: | ---: |
+| First-read latency p95 | 4.963 ms | 1.751 ms |
+| Repeat-read latency p95 | 0.997 ms | 0.841 ms |
+| Decoded CPU geometry per viewport p95 | 1.550 MB | 1.764 MB |
+
+The page-read benchmark used the same reader for both formats and excluded
+GPU upload. The new format has fewer, larger partitions. The adaptive
+subdivision cap still limits dense pages, and the viewport measurements
+show the associated change in resident decoded geometry.
+
+With a cached catalogue and live GitHub CDN downloads, the released amd64
+build took 21.33 s to install the source archives through High, excluding
+mesh preparation. The candidate's two default runs took 18.49–19.98 s.
+With one download job they took 18.27–19.91 s, so the local route showed no
+repeatable concurrency advantage. A killed transfer reused 8,499,200
+downloaded bytes on restart.
+
+### Triangulation and encoding experiments
+
+On 79,992 features drawn from the authentic Full source, the first candidate
+took 14.95 s using geographic-coordinate Earcut, followed by validation
+after projection. Running Earcut on projected fixed-point coordinates took
+5.12 s with the same 0.25° grid. The triangulation timers dropped from
+33.61 to 4.70 worker-seconds. The updated upstream Earcut v3.2.4 scratch
+test took 4.76 s at 0.25° and 4.30 s at 0.5°. The tested 1° configuration
+exceeded the maximum adaptive subdivision depth in a dense cell.
+[Earcut v3.2.4 release](https://github.com/mapbox/earcut.hpp/releases/tag/v3.2.4)
+
+The SoCG 2026 algorithm of Chan gives optimal deterministic
+`O(n + h log h)` triangulation for polygons with holes. It uses Chazelle's
+linear-time simple-polygon algorithm as a subroutine. The publication is
+an algorithmic result and supplies no benchmark implementation for these
+inputs. The January 2026 preprint by Shpagin and Tereschenko evaluates
+input-sensitive monotone decomposition for simple polygons. Its parameter
+`k` depends on the number of sweep extrema. OSM preparation also has to
+handle holes, geometric clipping and quantization.
+[Chan, SoCG 2026](https://doi.org/10.4230/LIPIcs.SoCG.2026.28)
+· [Shpagin and Tereschenko, SSRN](https://doi.org/10.2139/ssrn.6146463)
+
+An experimental local vertex index and delta-coded coordinates round-tripped
+2,004 sampled Full frames. It cut compressed payloads from 8.35 to 5.76 MB
+in the global sample. At the same compression level, decode and index
+expansion increased from 45.7 to 57.9 ms. The production cache uses the
+existing compressed triangle layout to preserve its decoding behavior.
+
+These are development-host measurements. Native Raspberry Pi 4 and 5
+measurements on microSD and SSD are still open.

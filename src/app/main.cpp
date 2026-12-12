@@ -200,6 +200,7 @@ constexpr std::string_view usage =
     "       chartplotter --download-brazil-raster-snapshot [--cache-dir DIR]\n"
     "       chartplotter --import-brazil-raster DIR [--cache-dir DIR]\n"
     "       chartplotter --install-basemap crude|low|medium|high|full|all [--refresh | --offline]\n"
+    "                                    [--download-jobs COUNT] [--prepare-jobs COUNT] [--cache-dir DIR]\n"
     "       chartplotter --import-basemap DIR [--cache-dir DIR]\n"
     "       chartplotter --prepare-basemap [--offline] [--cache-dir DIR] [--prepare-jobs COUNT]\n"
     "       chartplotter --basemap-status [--cache-dir DIR]\n"
@@ -290,7 +291,7 @@ constexpr std::string_view usage =
     "  --gpu-memory-mib MIB      Total managed Vulkan allocations (default automatic)\n"
     "  --disk-cache-mib MIB      Budget for disposable chart meshes and raster tiles (default 2048)\n"
     "  --present fifo|mailbox    Queue frames in order (default) or show the newest at each refresh\n"
-    "  --download-jobs COUNT     Concurrent chart package downloads (1–8, default 4)\n"
+    "  --download-jobs COUNT     Concurrent chart or basemap downloads (1–8, default 4)\n"
     "  --vdatum-jobs COUNT       Concurrent NOAA VDatum requests for relief datums (1–8, default 8)\n"
     "  --prepare-jobs COUNT      Limit viewer workers or set headless preparation workers (1-64)\n"
     "  --prefetch-nm RADIUS      Nearby chart and relief download radius (0–500, default 200)\n";
@@ -2648,19 +2649,66 @@ void printBasemapStatus(const std::filesystem::path& cache) {
               << " B | temporary " << storage.temporaryBytes + chart::preparedBasemapTemporaryBytes(cache) << " B\n";
 }
 
+void reportBasemapSourceProgress(const chart::BasemapSourceProgress& progress) {
+    using Phase = chart::BasemapSourcePhase;
+    std::osyncstream line(std::clog);
+    if (progress.phase == Phase::catalogue) {
+        line << "Checking the OpenCPN basemap catalogue" << std::endl;
+        return;
+    }
+    line << "Basemap " << chart::basemapResolutionName(progress.resolution) << " | ";
+    switch (progress.phase) {
+        case Phase::catalogue: break;
+        case Phase::downloading: line << "downloading archive"; break;
+        case Phase::extracting: line << "extracting archive"; break;
+        case Phase::validating: line << "validating shapefiles"; break;
+        case Phase::publishing: line << "installing validated source"; break;
+        case Phase::installed: line << "source installed"; break;
+    }
+    if (progress.bytes || progress.totalBytes) {
+        constexpr double mib = 1024.0 * 1024.0;
+        line << " | " << std::fixed << std::setprecision(1) << progress.bytes / mib;
+        if (progress.totalBytes) line << '/' << progress.totalBytes / mib;
+        line << " MiB";
+    }
+    if (progress.elapsed > std::chrono::steady_clock::duration::zero()) {
+        line << " | " << std::fixed << std::setprecision(1)
+             << std::chrono::duration<double>(progress.elapsed).count() << " s";
+    }
+    line << std::endl;
+}
+
 void prepareBasemapSources(const Options& options, chart::WorkerPool& preparation,
                            std::span<const chart::BasemapSource> sources) {
     const auto elapsed = [](std::chrono::nanoseconds time) {
         return std::chrono::duration<double>(time).count();
     };
-    for (const auto& source : sources) {
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        const auto& source = sources[i];
         const auto level = chart::basemapResolutionName(source.resolution);
         const auto stats = chart::prepareBasemap(options.sources.cacheDirectory, source, preparation,
-                                                 *options.sources.resources);
+            *options.sources.resources, {}, [&](const chart::BasemapPreparationProgress& progress) {
+                using Stage = chart::BasemapPreparationProgress::Stage;
+                std::osyncstream line(std::clog);
+                line << "Basemap [" << i + 1 << '/' << sources.size() << "] " << level << " | ";
+                switch (progress.stage) {
+                    case Stage::reading:
+                        line << "preparing meshes";
+                        if (progress.featuresRead || progress.totalFeatures) {
+                            line << " | " << progress.featuresRead;
+                            if (progress.totalFeatures) line << '/' << progress.totalFeatures;
+                            line << " source features read";
+                        }
+                        break;
+                    case Stage::finishing: line << "finishing queued meshes"; break;
+                    case Stage::publishing: line << "syncing and publishing mesh database"; break;
+                }
+                line << std::endl;
+            });
         std::cout << "Basemap preparation | resolution " << level << " | "
                   << (stats.reused ? "reused" : "built") << " | version " << source.version
                   << " | " << stats.pages << " land pages | " << stats.frames << " frames | "
-                  << stats.preparedBytes << " B prepared | " << elapsed(stats.elapsed) << " s\n";
+                  << stats.preparedBytes << " B prepared | " << elapsed(stats.elapsed) << " s" << std::endl;
         if (options.rendering.profile && !stats.reused) {
             std::clog << "Basemap preparation profile | " << level << " | archive " << source.archiveBytes
                       << " B | source " << source.sourceBytes << " B | " << stats.vertices << " vertices | "
@@ -2910,7 +2958,8 @@ int main(int argc, char** argv) {
             std::vector<chart::BasemapSource> sources;
             if (options.basemapInstall) {
                 sources = chart::installBasemapSources(cache, *options.basemapInstall, options.sources.offline,
-                    options.sources.refresh, {}, options.sources.resources.get());
+                    options.sources.refresh, {}, options.sources.resources.get(), reportBasemapSourceProgress,
+                    options.sources.downloadJobs);
                 std::erase_if(sources, [&](const auto& source) { return source.resolution > *options.basemapInstall; });
             } else if (!options.basemapImport.empty()) {
                 sources = chart::importBasemapSources(cache, options.basemapImport, {},

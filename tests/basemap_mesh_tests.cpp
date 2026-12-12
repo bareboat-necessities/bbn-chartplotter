@@ -43,7 +43,7 @@ public:
 };
 
 void addPolygon(OGRLayer& layer, std::initializer_list<Point> exterior,
-                std::initializer_list<Point> interior = {}) {
+                std::initializer_list<std::initializer_list<Point>> interiors = {}) {
     const auto ring = [](std::initializer_list<Point> points) {
         OGRLinearRing value;
         for (const auto point : points) value.addPoint(point.x, point.y);
@@ -53,7 +53,7 @@ void addPolygon(OGRLayer& layer, std::initializer_list<Point> exterior,
     OGRPolygon polygon;
     auto shell = ring(exterior);
     require(polygon.addRing(&shell) == OGRERR_NONE, "Could not add fixture polygon shell");
-    if (interior.size()) {
+    for (const auto& interior : interiors) {
         auto hole = ring(interior);
         require(polygon.addRing(&hole) == OGRERR_NONE, "Could not add fixture polygon hole");
     }
@@ -90,12 +90,17 @@ void createFixture(const fs::path& path, bool replacement = false, int epsg = 43
         addPolygon(*layer, {{54, 2}, {56, 2}, {56, 4}, {54, 4}});
         return;
     }
-    addPolygon(*layer, {{-8, -6}, {8, -6}, {8, 6}, {-8, 6}}, {{-4, -3}, {-4, 3}, {4, 3}, {4, -3}});
+    addPolygon(*layer, {{-8, -6}, {8, -6}, {8, 6}, {-8, 6}}, {{{-4, -3}, {-4, 3}, {4, 3}, {4, -3}}});
     addPolygon(*layer, {{-0.6, -0.5}, {0.6, -0.5}, {0.6, 0.5}, {-0.6, 0.5}});
     addPolygon(*layer, {{-160, 10}, {160, 10}, {160, 11}, {-160, 11}});
     addPolygon(*layer, {{179.4, 35}, {-179.4, 35}, {-179.4, 36}, {179.4, 36}});
     addPolygon(*layer, {{179.9995, 32}, {-179.9995, 32}, {-179.9995, 33}, {179.9995, 33}});
     addPolygon(*layer, {{20, 84}, {21, 84}, {21, 88}, {20, 88}});
+    addPolygon(*layer, {{12.01, 5.01}, {12.23, 5.01}, {12.23, 5.08}, {12.09, 5.08},
+                        {12.09, 5.16}, {12.23, 5.16}, {12.23, 5.23}, {12.01, 5.23}},
+                       {{{12.12, 5.025}, {12.12, 5.065}, {12.19, 5.065}, {12.19, 5.025}},
+                        {{12.12, 5.175}, {12.12, 5.215}, {12.19, 5.215}, {12.19, 5.175}}});
+    addPolygon(*layer, {{0, 80.005}, {0.1, 80.1051}, {0.2, 80.205}, {0.02, 80.015}});
 }
 
 BasemapPage pageAt(const BasemapMeshStore& store, BasemapResolution resolution, double lon, double lat) {
@@ -163,6 +168,14 @@ void checkGeometry(const BasemapMeshStore& store, const ResourceManager& resourc
     require(middle.tiles.size() == 1 && middle.tiles.front().layer == ChartLayer::basemapWater &&
             middle.tiles.front().vertices.size() == 6, "Empty ocean partition was not cheap opaque water");
     require(hasLand(read(20.1, 85), 20.1, 85), "A polar polygon vanished inside projection limits");
+    const auto concave = read(12.05, 5.12);
+    require(hasLand(concave, 12.05, 5.12) && hasLand(concave, 12.21, 5.04) &&
+            hasLand(concave, 12.21, 5.19), "Triangulation lost sections of a concave polygon");
+    require(!hasLand(concave, 12.15, 5.12) && !hasLand(concave, 12.16, 5.045) &&
+            !hasLand(concave, 12.16, 5.195), "Triangulation filled a concavity or a polygon hole");
+    const auto projectedQuad = read(0.1, 80.102);
+    require(hasLand(projectedQuad, 0.1, 80.102) && !hasLand(projectedQuad, 0.1, 80.10535),
+            "A quadrilateral that became concave when projected used an outside diagonal");
     const auto east = mercator(179.8, 35.1);
     const auto wrapped = store.pages(resolution, {east.x - 10, east.y - 10, east.x + 50'000, east.y + 10}, 64);
     require(std::ranges::any_of(wrapped, [](const auto& page) { return page.bounds.west < -19'000'000; }) &&
@@ -319,8 +332,16 @@ void runTests() {
     const ResourceManager resources({128U << 20, 64U << 20, 64U << 20, 1, 0});
     const auto cache = temporary.path / "cache";
     const auto source = fixtureSource(input, BasemapResolution::full, "first-fixture", true);
-    const auto cold = prepareBasemap(cache, source, 2, resources);
+    using Stage = BasemapPreparationProgress::Stage;
+    std::vector<BasemapPreparationProgress> progress;
+    const auto observe = [&](const auto& update) { progress.push_back(update); };
+    const auto cold = prepareBasemap(cache, source, 2, resources, {}, observe);
     require(!cold.reused && cold.pages > 100 && cold.preparedBytes, "Cold preparation did not publish a mesh");
+    require(progress.size() >= 3 && progress.front().stage == Stage::reading &&
+            progress.front().featuresRead == 0 && progress.front().totalFeatures == 8 &&
+            progress[progress.size() - 2].stage == Stage::finishing &&
+            progress.back().stage == Stage::publishing && progress.back().featuresRead == 8,
+            "Preparation did not report source and publication progress");
     const BasemapMeshStore first(cache);
     require(first.available(BasemapResolution::full) && !first.available(BasemapResolution::high),
             "A missing level was incorrectly considered available");
@@ -329,8 +350,10 @@ void runTests() {
 
     auto unavailableSource = source;
     unavailableSource.shapefile = temporary.path / "missing.shp";
-    const auto warm = prepareBasemap(cache, unavailableSource, 2, resources);
+    progress.clear();
+    const auto warm = prepareBasemap(cache, unavailableSource, 2, resources, {}, observe);
     require(warm.reused && warm.vertices == cold.vertices, "Warm preparation reopened source geometry");
+    require(progress.empty(), "Warm preparation reported unnecessary source or publication work");
 
     const auto badSource = fixtureSource(bad, BasemapResolution::full, "invalid-crs");
     rejects([&] { (void)prepareBasemap(cache, badSource, 2, resources); }, "Wrong CRS was accepted");
@@ -339,6 +362,12 @@ void runTests() {
     stopped.request_stop();
     rejects([&] { (void)prepareBasemap(cache, newer, 2, resources, stopped.get_token()); },
             "Cancelled preparation was accepted");
+    std::stop_source duringPublication;
+    rejects([&] {
+        (void)prepareBasemap(cache, newer, 2, resources, duringPublication.get_token(), [&](const auto& update) {
+            if (update.stage == Stage::publishing) duringPublication.request_stop();
+        });
+    }, "Cancellation at publication was ignored");
     {
         const BasemapMeshStore stillFirst(cache);
         require(first.identity(BasemapResolution::full) == stillFirst.identity(BasemapResolution::full),

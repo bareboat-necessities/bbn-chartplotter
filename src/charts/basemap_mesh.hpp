@@ -8,6 +8,7 @@
 #include "core/chart.hpp"
 
 #include <chrono>
+#include <functional>
 #include <limits>
 #include <stop_token>
 
@@ -24,15 +25,24 @@ struct BasemapPreparationStats {
     std::chrono::nanoseconds elapsed{}, sourceRead{}, clipping{}, triangulation{}, compression{}, diskWrite{};
 };
 
+struct BasemapPreparationProgress {
+    enum class Stage { reading, finishing, publishing };
+    Stage stage;
+    std::uint64_t featuresRead{}, totalFeatures{};
+};
+using BasemapPreparationObserver = std::function<void(const BasemapPreparationProgress&)>;
+
 [[nodiscard]] std::filesystem::path preparedBasemapPath(const std::filesystem::path& cacheDir,
                                                        BasemapResolution resolution);
 [[nodiscard]] std::filesystem::path basemapPreparationLockPath(const std::filesystem::path& cacheDir,
                                                               BasemapResolution resolution);
 [[nodiscard]] std::uintmax_t preparedBasemapTemporaryBytes(const std::filesystem::path& cacheDir);
 [[nodiscard]] BasemapPreparationStats prepareBasemap(const std::filesystem::path& cacheDir,
-    const BasemapSource& source, std::size_t jobs, const ResourceManager& resources, std::stop_token stop = {});
+    const BasemapSource& source, std::size_t jobs, const ResourceManager& resources, std::stop_token stop = {},
+    const BasemapPreparationObserver& observer = {});
 [[nodiscard]] BasemapPreparationStats prepareBasemap(const std::filesystem::path& cacheDir,
-    const BasemapSource& source, WorkerPool& pool, const ResourceManager& resources, std::stop_token stop = {});
+    const BasemapSource& source, WorkerPool& pool, const ResourceManager& resources, std::stop_token stop = {},
+    const BasemapPreparationObserver& observer = {});
 
 struct BasemapPage {
     BasemapResolution resolution{};
