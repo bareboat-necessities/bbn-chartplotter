@@ -147,3 +147,7 @@ for these runs. The amd64 and arm64 CI jobs use software Vulkan, and Pi
 microSD and SSD results require separate physical hardware runs.
 
 OpenStreetMap data © OpenStreetMap contributors, ODbL. [License and attribution](https://www.openstreetmap.org/copyright)
+
+### Worldwide viewport loading
+
+Five alternating starts per build on the same 1200×800 llvmpipe display loaded all 72 Crude pages from the warm operating-system cache. Grouping visible coarse pages within the existing four-reader limit reduced the median time from first request to complete presentation from 556.15 ms to 297.69 ms. Individual grouped runs took 177.94–330.75 ms. Progressive presentations dropped from 20 to five, and median per-run page-read p95 fell from 3.13 to 2.63 ms. Both builds used 9 MiB of basemap GPU geometry and admitted all visible pages. A separate dense Full view in Tierra del Fuego presented in 157.77 ms with a 64 MiB CPU and 32 MiB total GPU budget.

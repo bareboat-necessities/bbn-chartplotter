@@ -38,6 +38,7 @@ constexpr std::array scaleBoundaries{15'000'000.0, 1'000'000.0, 300'000.0, 10'00
 constexpr std::size_t maxVisiblePages = 768;
 constexpr std::size_t maxNearbyPages = 48;
 constexpr std::size_t minimumResidentPages = 160;
+constexpr std::size_t maximumReadBatch = 8;
 constexpr auto inventoryInterval = 4s;
 constexpr std::size_t mebibyte = 1U << 20;
 
@@ -193,9 +194,9 @@ public:
     ~Impl() {
         if (wake_) wake_->close();
         if (discovery_.future.valid()) workers_.cancelQueued(discovery_.id);
-        for (auto& [key, work] : pending_) {
-            work.stop.request_stop();
-            workers_.cancelQueued(work.job.id);
+        for (auto& batch : pending_) {
+            for (auto& read : batch.reads) read.stop.request_stop();
+            workers_.cancelQueued(batch.job.id);
         }
     }
 
@@ -211,9 +212,15 @@ private:
         InventoryStamp stamp;
         std::shared_ptr<const BasemapMeshStore> store;
     };
-    struct Pending {
+    struct PageRead {
+        PageKey key;
+        BasemapPage page;
         std::stop_source stop;
-        Scheduled<DecodedPage> job;
+    };
+    using ReadResults = std::array<DecodedPage, maximumReadBatch>;
+    struct Pending {
+        std::vector<PageRead> reads;
+        Scheduled<ReadResults> job;
         Priority priority{};
     };
     struct Resident {
@@ -232,7 +239,9 @@ private:
     }
     bool discover();
     void replan(View view, Point logical, double metresPerDrawablePixel);
+    void updateQueuedReads();
     void collect();
+    void collectPage(const PageRead& read, DecodedPage result);
     void schedule();
     [[nodiscard]] Priority priorityFor(const PageRequest& request) const;
     bool publish();
@@ -265,7 +274,8 @@ private:
     std::vector<PageRequest> requests_;
     std::vector<PageKey> visibleKeys_;
     std::set<PageKey> requested_;
-    std::map<PageKey, Pending> pending_;
+    std::vector<Pending> pending_;
+    std::set<PageKey> pendingKeys_;
     std::map<PageKey, Resident> resident_;
     std::vector<std::shared_ptr<const Chart>> retained_;
     std::optional<std::set<const Chart*>> gpuFallbackPages_;
@@ -409,22 +419,32 @@ void BasemapRuntime::Impl::replan(View view, Point logical, double metresPerDraw
             if (request.visible) pins_.insert(found->second.geometry.get());
         }
     }
-    for (auto item = pending_.begin(); item != pending_.end();) {
-        auto& work = item->second;
-        if (!requested_.contains(item->first)) {
-            if (work.stop.request_stop()) ++cancelled_;
-            if (workers_.cancelQueued(work.job.id)) {
-                item = pending_.erase(item);
+    updateQueuedReads();
+    releaseUnused(cpuLimit_, false);
+}
+
+void BasemapRuntime::Impl::updateQueuedReads() {
+    for (auto batch = pending_.begin(); batch != pending_.end();) {
+        std::optional<Priority> next;
+        for (auto& read : batch->reads) {
+            if (!requested_.contains(read.key)) {
+                if (read.stop.request_stop()) ++cancelled_;
                 continue;
             }
-        } else if (const auto request = std::ranges::find(requests_, item->first, &PageRequest::key);
-                   request != requests_.end() && work.priority != priorityFor(*request)) {
-            const auto next = priorityFor(*request);
-            if (workers_.prioritize(work.job.id, next)) work.priority = next;
+            const auto request = std::ranges::find(requests_, read.key, &PageRequest::key);
+            if (request != requests_.end() && !read.stop.stop_requested()) {
+                const auto priority = priorityFor(*request);
+                if (!next || priority < *next) next = priority;
+            }
         }
-        ++item;
+        if (!next && workers_.cancelQueued(batch->job.id)) {
+            for (const auto& read : batch->reads) pendingKeys_.erase(read.key);
+            batch = pending_.erase(batch);
+            continue;
+        }
+        if (next && *next != batch->priority && workers_.prioritize(batch->job.id, *next)) batch->priority = *next;
+        ++batch;
     }
-    releaseUnused(cpuLimit_, resources_ && resources_->snapshot().pressured());
 }
 
 void BasemapRuntime::Impl::releaseUnused(std::size_t byteLimit, bool pressure, std::size_t incomingPages) {
@@ -458,41 +478,46 @@ void BasemapRuntime::Impl::releaseUnused(std::size_t byteLimit, bool pressure, s
 }
 
 void BasemapRuntime::Impl::collect() {
-    for (auto item = pending_.begin(); item != pending_.end();) {
-        if (!ready(item->second.job.future)) {
-            ++item;
+    for (auto batch = pending_.begin(); batch != pending_.end();) {
+        if (!ready(batch->job.future)) {
+            ++batch;
             continue;
         }
-        const auto key = item->first;
-        const bool discarded = item->second.stop.stop_requested() || !requested_.contains(key);
-        auto result = item->second.job.future.get();
-        item = pending_.erase(item);
-        ++reads_;
-        compressedBytes_ += result.reads.compressedBytesRead;
-        framesRead_ += result.reads.tileFramesRead;
-        if (result.milliseconds > 0) readTimes_[readSamples_++ % readTimes_.size()] = result.milliseconds;
-        if (discarded) continue;
-        const auto request = std::ranges::find(requests_, key, &PageRequest::key);
-        if (request == requests_.end()) continue;
-        const auto bytes = result.geometry ? chart::residentBytes(*result.geometry) : 0;
-        if (result.geometry) {
-            releaseUnused(cpuLimit_ - std::min(bytes, cpuLimit_), false, 1);
-            if (bytes <= cpuLimit_ - std::min(cpuLimit_, residentBytes_)) {
-                if (request->visible) {
-                    pins_.insert(result.geometry.get());
-                    renderDirty_ = true;
-                }
-                residentBytes_ += bytes;
-                resident_.emplace(key, Resident{std::move(result.geometry), bytes, sequence_});
-                continue;
-            }
-            result.resourceLimited = true;
+        auto results = batch->job.future.get();
+        for (std::size_t i = 0; i < batch->reads.size(); ++i) {
+            collectPage(batch->reads[i], std::move(results[i]));
         }
-        if (result.resourceLimited) ++resourceLimited_;
-        else ++failures_;
-        requested_.erase(key);
-        if (request->visible) limitResolution(key.resolution);
+        batch = pending_.erase(batch);
     }
+}
+
+void BasemapRuntime::Impl::collectPage(const PageRead& read, DecodedPage result) {
+    pendingKeys_.erase(read.key);
+    ++reads_;
+    compressedBytes_ += result.reads.compressedBytesRead;
+    framesRead_ += result.reads.tileFramesRead;
+    if (result.milliseconds > 0) readTimes_[readSamples_++ % readTimes_.size()] = result.milliseconds;
+    if (read.stop.stop_requested() || !requested_.contains(read.key)) return;
+    const auto request = std::ranges::find(requests_, read.key, &PageRequest::key);
+    if (request == requests_.end()) return;
+    const auto bytes = result.geometry ? chart::residentBytes(*result.geometry) : 0;
+    if (result.geometry) {
+        releaseUnused(cpuLimit_ - std::min(bytes, cpuLimit_), false, 1);
+        if (bytes <= cpuLimit_ - std::min(cpuLimit_, residentBytes_)) {
+            if (request->visible) {
+                pins_.insert(result.geometry.get());
+                renderDirty_ = true;
+            }
+            residentBytes_ += bytes;
+            resident_.emplace(read.key, Resident{std::move(result.geometry), bytes, sequence_});
+            return;
+        }
+        result.resourceLimited = true;
+    }
+    if (result.resourceLimited) ++resourceLimited_;
+    else ++failures_;
+    requested_.erase(read.key);
+    if (request->visible) limitResolution(read.key.resolution);
 }
 
 Priority BasemapRuntime::Impl::priorityFor(const PageRequest& request) const {
@@ -504,18 +529,34 @@ void BasemapRuntime::Impl::schedule() {
     if (!store_ || pending_.size() >= readers_) return;
     const bool haveMissing = std::ranges::any_of(requests_ | std::views::take(visibleCount_),
         [&](const PageRequest& request) { return !resident_.contains(request.key) && requested_.contains(request.key); });
-    for (const auto& request : requests_) {
-        if (!requested_.contains(request.key) || resident_.contains(request.key) || pending_.contains(request.key)) continue;
-        if (!request.visible && (haveMissing || pending_.size() >= std::max(1U, readers_ / 2))) break;
-        const auto priority = priorityFor(request);
-        std::stop_source stop;
-        auto job = trySubmit(workers_, priority, wake_,
-            [store = store_, page = request.page, resources = resources_, token = stop.get_token()] {
-                return decode(*store, page, resources.get(), token);
-            });
+    const auto needsRead = [&](const PageRequest& request) {
+        return requested_.contains(request.key) && !resident_.contains(request.key) && !pendingKeys_.contains(request.key);
+    };
+    auto next = requests_.begin();
+    while (pending_.size() < readers_) {
+        next = std::find_if(next, requests_.end(), needsRead);
+        if (next == requests_.end()) break;
+        if (!next->visible && (haveMissing || pending_.size() >= std::max(1U, readers_ / 2))) break;
+        const auto priority = priorityFor(*next);
+        // Small coarse pages can be read ahead while the UI presents a frame.
+        // Fine pages stay individual to bound queued decoded bytes and prioritize motion.
+        const auto limit = next->visible && next->page.resolution == BasemapResolution::crude ? maximumReadBatch
+                         : next->visible && next->page.resolution == BasemapResolution::low ? maximumReadBatch / 2 : 1;
+        std::vector<PageRead> reads;
+        reads.reserve(limit);
+        for (; next != requests_.end() && reads.size() < limit && priorityFor(*next) == priority; ++next) {
+            if (needsRead(*next)) reads.push_back({next->key, next->page, {}});
+        }
+        auto job = trySubmit(workers_, priority, wake_, [store = store_, reads, resources = resources_] {
+            ReadResults results;
+            for (std::size_t i = 0; i < reads.size(); ++i) {
+                results[i] = decode(*store, reads[i].page, resources.get(), reads[i].stop.get_token());
+            }
+            return results;
+        });
         if (!job.future.valid()) break;
-        pending_.emplace(request.key, Pending{std::move(stop), std::move(job), priority});
-        if (pending_.size() >= readers_) break;
+        for (const auto& read : reads) pendingKeys_.insert(read.key);
+        pending_.push_back({std::move(reads), std::move(job), priority});
     }
 }
 
@@ -612,7 +653,7 @@ std::string BasemapRuntime::Impl::profileReport() const {
     const auto fallback = std::ranges::count(renderSet_.pages, false, &BasemapRenderPage::target);
     const auto totalHits = cacheHits_ + reads_;
     out << " | requested pages " << visibleCount_ << " | visible pages " << renderSet_.pages.size()
-        << " | resident pages " << resident_.size() << " | pending pages " << pending_.size()
+        << " | resident pages " << resident_.size() << " | pending pages " << pendingKeys_.size()
         << " | cancelled pages " << cancelled_ << " | decoded bytes " << residentBytes_
         << " | compressed bytes read " << compressedBytes_ << " | compressed frames read " << framesRead_
         << " | cache hit rate " << (totalHits ? 100.0 * cacheHits_ / totalHits : 0) << '%'
