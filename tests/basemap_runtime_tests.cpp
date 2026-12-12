@@ -12,6 +12,7 @@
 #include <gdal_priv.h>
 #include <ogrsf_frmts.h>
 
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <iostream>
@@ -50,6 +51,30 @@ void checkScale() {
             "Mercator scale must use ground distance at the center latitude");
     require(displayedScale(equator, 500.0) == displayedScale(equator) * 0.5,
             "High DPI rendering must use drawable metres per pixel");
+}
+
+void checkTrackedPriority() {
+    std::promise<void> started, release;
+    auto ready = started.get_future();
+    auto go = release.get_future();
+    std::vector<int> order;
+    WorkerPool workers(1);
+    auto gate = workers.submit(Priority::criticalOverlay, [&] {
+        started.set_value();
+        go.wait_for(4s);
+    });
+    require(ready.wait_for(2s) == std::future_status::ready, "Worker did not start for priority test");
+    const auto skipped = workers.tryPostTracked(Priority::visibleBasemap, [&] { order.push_back(9); });
+    const auto promoted = workers.tryPostTracked(Priority::nearbyBasemap, [&] { order.push_back(2); });
+    auto relief = workers.submit(Priority::shownRelief, [&] { order.push_back(3); });
+    auto chart = workers.submit(Priority::visibleChart, [&] { order.push_back(1); });
+    require(skipped && workers.cancelQueued(*skipped), "Queued obsolete work was not removed");
+    require(promoted && workers.prioritize(*promoted, Priority::visibleBasemap), "Queued page was not promoted");
+    release.set_value();
+    gate.get();
+    chart.get();
+    relief.get();
+    require(order == std::vector{1, 2, 3}, "An admitted basemap must follow official charts and precede relief");
 }
 
 class Directory {
@@ -116,9 +141,18 @@ void waitFor(BasemapRuntime& map, View view, std::string_view wanted) {
 void checkPaging(const fs::path& cache) {
     auto resources = std::make_shared<ResourceManager>();
     WorkerPool workers(1, resources);
-    BasemapRuntime map(workers, cache, resources);
+    std::promise<void> firstWake;
+    auto signalled = firstWake.get_future();
+    std::atomic_flag wakeDelivered;
+    BasemapRuntime map(workers, cache, resources, true, [&] {
+        if (!wakeDelivered.test_and_set()) firstWake.set_value();
+    });
+    map.update(overview, viewport);
+    require(signalled.wait_for(2s) == std::future_status::ready, "Asynchronous basemap discovery did not wake the UI");
     waitFor(map, overview, "resolution crude");
     require(map.usingOsm(), "Installed crude coverage was not used");
+    require(!map.confirmPresentation() && map.profileReport().find("request-to-present p95 ms") != std::string::npos,
+            "Visible coverage acceptance did not record its request-to-present latency");
     const auto coarse = map.renderSet().pages.front().geometry;
     map.update(local, viewport);
     require(std::ranges::any_of(map.renderSet().pages, [&](const auto& page) {
@@ -155,7 +189,11 @@ void checkPaging(const fs::path& cache) {
     }
     require(resources->snapshot().bytes[static_cast<std::size_t>(ResourceKind::decodedBasemap)] <= (64U << 20),
             "Repeated pan/zoom exceeded the decoded basemap cap");
-    // Destroy the controller and worker pool while page results may be pending.
+    waitFor(map, local, "resolution full");
+    const std::array<const Chart*, 1> presented{map.renderSet().pages.back().geometry.get()};
+    require(map.degradeForGpu(presented), "GPU pressure did not select a prepared coarser level");
+    waitFor(map, local, "resolution crude");
+    // Destroy the controller and worker pool while speculative work may be pending.
 }
 
 void checkGeneration(const fs::path& cache, const fs::path& shapefile) {
@@ -182,11 +220,23 @@ void checkCoarserOnly(const fs::path& cache) {
     require(map.usingOsm(), "Finer installed coverage should appear at an appropriate scale");
 }
 
+void checkResourcePressure(const fs::path& cache) {
+    // Even a small land frame needs a bounded decompression workspace. Deny
+    // that reservation to force an orderly fallback while indexes still fit.
+    const auto resources = std::make_shared<ResourceManager>(ResourceBudgets{8U << 20, 96U << 10, 32U << 20, 16U << 20});
+    WorkerPool workers(1, resources);
+    BasemapRuntime map(workers, cache, resources);
+    waitFor(map, local, "resolution natural-earth");
+    require(!map.usingOsm() && map.profileReport().find("resource-limited pages 0 |") == std::string::npos,
+            "Pressure did not report a safe prepared-geometry fallback");
+}
+
 } // namespace
 
 int main() {
     try {
         checkScale();
+        checkTrackedPriority();
         Directory fixture;
         const auto shapefile = fixture.path / "land.shp";
         createFixture(shapefile);
@@ -195,6 +245,7 @@ int main() {
         static_cast<void>(prepareBasemap(cache, source(shapefile, BasemapResolution::crude, "first-crude"), 2, resources));
         static_cast<void>(prepareBasemap(cache, source(shapefile, BasemapResolution::full, "first-full"), 2, resources));
         checkPaging(cache);
+        checkResourcePressure(cache);
         checkGeneration(cache, shapefile);
         const auto fullOnly = fixture.path / "full-only";
         static_cast<void>(prepareBasemap(fullOnly, source(shapefile, BasemapResolution::full, "first-full"), 2, resources));

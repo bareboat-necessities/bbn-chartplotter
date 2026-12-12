@@ -35,7 +35,9 @@ current OpenCPN, so exposing one shapefile family ensures both images use the
 same resolution. Worldwide and selected complex coastal cases use Mesa software
 OpenGL. The harness samples solid land and water colors in the interior of both
 images, excluding antialiased edges and the main toolbars. It records the
-agreement rate for visual review.
+agreement rate for visual review. The 2024.4 Full shapefile covers the sampled
+central Venice Lagoon as land in both engines. The Venice case therefore uses
+the Lido coast, where the source includes the shoreline and water channels.
 
 For local reproduction with a fresh cache and software Vulkan:
 
@@ -94,17 +96,44 @@ preparation. Every prepared mesh path, size and modification time was retained.
 At the Helsinki viewport the median change from enabling the basemap was
 **+8.151 ms** mean CPU frame time and **+8.267 ms** mean software GPU frame time.
 These figures describe llvmpipe on the development host. The Pi 5 frame-time
-target remains unverified.
+target remains unverified. A later run using the full cache measured a median
+difference of **+4.141 ms** mean CPU time and **+4.082 ms** mean software GPU
+time at the same Helsinki view. The two configurations in that run measured:
+
+| Helsinki software Vulkan | Mean CPU frame | CPU p95 | Mean GPU frame | GPU p95 |
+| --- | ---: | ---: | ---: | ---: |
+| OSM basemap enabled | 10.171 ms | 17.629 ms | 9.738 ms | 15.430 ms |
+| OSM basemap disabled | 6.030 ms | 10.153 ms | 5.656 ms | 9.815 ms |
+
+A later amd64 Release build prepared all five authentic 2024.4 sources offline.
+The reported cold per-level times and prepared storage were:
+
+| Resolution | Cold preparation | Prepared bytes |
+| --- | ---: | ---: |
+| Crude | 0.092 s | 1,179,648 |
+| Low | 0.171 s | 4,608,000 |
+| Medium | 0.638 s | 16,347,136 |
+| High | 27.072 s | 193,662,976 |
+| Full | 249.138 s | 1,247,494,144 |
+
+The full cold process peaked at 229,388 KiB RSS. The next all-level preparation
+reused every mesh and took 0.0795 s of process wall time. Venice Lido loaded one
+Full page, with 191,292 decoded bytes, 18,725 compressed bytes read, and a
+0.982 ms page-read p95. The full-only cache read zero pages at worldwide scale
+and loaded Full on the matched Lido view.
 
 On the same setup, rapid input and shutdown under synchronization validation
-completed without a validation error. The partial install replay cancelled six
-requests and still had one pending page on exit. It reported a page-read p95 of
-2.52 ms. The complete on-disk geometry measurements and renderer profiles are
-recorded with the captures.
+completed without a validation error. The partial install replay cancelled 54
+requests and still had two pending pages on exit. It reported a page-read p95 of
+2.39 ms. With all five levels available, the same replay cancelled 83 page
+requests, exited with four pending, and reported a page-read p95 of 1.91 ms.
+Vulkan synchronization validation passed for both runs. The complete on-disk
+geometry measurements and renderer profiles are recorded with the captures.
 
-Matched OpenCPN captures with authentic crude through high data classified the
-same land or water at **99.346%** of mutually classifiable worldwide interior
-samples and **at least 99.998%** of samples in the other six paired views.
+Matched OpenCPN captures across all five resolutions classified the same
+land or water at **99.346%** of mutually classifiable worldwide interior
+samples and **at least 99.998%** of samples in the seven other paired views,
+including Venice Lido at Full.
 This agreement measures solid interior colors in the captured scenes.
 
 Local captures with the High basemap loaded NOAA New York Harbor, USACE

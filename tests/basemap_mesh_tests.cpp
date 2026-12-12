@@ -93,6 +93,7 @@ void createFixture(const fs::path& path, bool replacement = false, int epsg = 43
     addPolygon(*layer, {{-8, -6}, {8, -6}, {8, 6}, {-8, 6}}, {{-4, -3}, {-4, 3}, {4, 3}, {4, -3}});
     addPolygon(*layer, {{-0.6, -0.5}, {0.6, -0.5}, {0.6, 0.5}, {-0.6, 0.5}});
     addPolygon(*layer, {{179.4, 35}, {-179.4, 35}, {-179.4, 36}, {179.4, 36}});
+    addPolygon(*layer, {{179.9995, 32}, {-179.9995, 32}, {-179.9995, 33}, {179.9995, 33}});
     addPolygon(*layer, {{20, 84}, {21, 84}, {21, 88}, {20, 88}});
 }
 
@@ -153,6 +154,7 @@ void checkGeometry(const BasemapMeshStore& store, const ResourceManager& resourc
     require(hasLand(read(0.1, -0.1), 0.1, -0.1), "Island lost on the east of a tile seam");
     require(hasLand(read(179.8, 35.1), 179.8, 35.1), "Antimeridian polygon missing east of Greenwich");
     require(hasLand(read(-179.8, 35.1), -179.8, 35.1), "Antimeridian polygon missing west of Greenwich");
+    require(hasLand(read(-179.9998, 32.1), -179.9998, 32.1), "Narrow antimeridian island was inverted");
     const auto middle = read(0.1, 35.1);
     require(!hasLand(middle, 0.1, 35.1), "An antimeridian polygon covered its inverse");
     require(middle.tiles.size() == 1 && middle.tiles.front().layer == ChartLayer::basemapWater &&
@@ -205,6 +207,24 @@ void checkSubdivision(const fs::path& path, const ResourceManager& resources) {
             "Existing land geometry was lost while splitting a dense page");
     require(!hasLand(store.read(pageAt(store, full, 10.0023, 10.0015), &resources), 10.0023, 10.0015),
             "Water between clipped islets was filled with land");
+}
+
+void checkSourceSupersession(const fs::path& path, const ResourceManager& resources) {
+    const auto original = path / "superseded" / "basemap_crude_10x10.shp";
+    const auto replacement = path / "current" / "basemap_crude_10x10.shp";
+    const auto cache = path / "cache-supersession";
+    createFixture(original);
+    createFixture(replacement, true);
+    const auto old = importBasemapSources(cache, original.parent_path());
+    const auto current = importBasemapSources(cache, replacement.parent_path());
+    require(old.size() == 1 && current.size() == 1 && old.front().fingerprint != current.front().fingerprint,
+            "Fixture import did not create distinct immutable sources");
+    (void)prepareBasemap(cache, current.front(), 2, resources);
+    rejects([&] { (void)prepareBasemap(cache, old.front(), 2, resources); },
+            "Old preparation replaced a newer installed source");
+    const BasemapMeshStore store(cache);
+    require(store.sourceFingerprint(BasemapResolution::crude) == current.front().fingerprint,
+            "The active mesh was rolled back to an old source");
 }
 
 void runTests() {
@@ -270,6 +290,7 @@ void runTests() {
     require(!prepareBasemap(cache, newer, 2, resources).reused, "Preparation reused a damaged generation");
     require(BasemapMeshStore(cache).available(full), "Rebuilt mesh remained damaged");
     checkSubdivision(temporary.path, resources);
+    checkSourceSupersession(temporary.path, resources);
 }
 
 } // namespace

@@ -219,9 +219,23 @@ The scale cutoffs follow [OpenCPN's source](https://opencpn-manuals.github.io/ma
 | High | Above 10,000 through 300,000 | 137,179,220 | 356,166,261 |
 | Full | At most 10,000 | 633,899,372 | 1,892,749,267 |
 
-Allow space for the extracted sources, prepared databases and the archive and staging data in progress. An update also needs room for the currently installed edition. The source manifest and catalogue live under `CACHE/basemap/`. Its `sources/` directory holds validated shapefile families, `prepared/` holds indexed SQLite meshes, and `downloads/` holds interrupted transfers and their metadata. Disposable chart-cache pruning leaves this data installed. `--basemap-status` reports source, prepared and temporary storage. `--profile` reports preparation phase timings and viewport paging statistics. Basemap workers and Vulkan geometry use the chartplotter's managed resource budgets. The current archives require about 65 MiB for XZ decoding. Online installation defaults to at least 80 MiB of temporary memory. For a smaller explicit preparation budget, import already extracted shapefiles.
+Allow space for the extracted sources, prepared databases and the archive and staging data in progress. An update also needs room for the currently installed edition. Preparation uses 30°, 5°, 2°, 1° and 0.25° base partitions from Crude through Full. Dense partitions subdivide into independently compressed pages with a decoded land-vertex target below 2 MiB. The source manifest and catalogue live under `CACHE/basemap/`. Its `sources/` directory holds validated shapefile families, `prepared/` holds indexed SQLite meshes, and `downloads/` holds interrupted transfers and their metadata. Disposable chart-cache pruning leaves this data installed. `--basemap-status` reports source, prepared and temporary storage. `--profile` reports preparation phase timings and viewport paging statistics. Basemap workers and Vulkan geometry use the chartplotter's managed resource budgets. The current archives require about 65 MiB for XZ decoding. Online installation defaults to at least 80 MiB of temporary memory. For a smaller explicit preparation budget, import already extracted shapefiles.
 
 The basemap draws underneath nautical charts. The source represents coastal land and some inland water, including the Great Lakes. Inland coverage varies by level and location. The Full 2024.4 source depicts central Venice’s lagoon as land, so the Venice comparison uses the Lido coastline. Treat all basemap water as unknown depth and use official chart data for navigation. Basemap data © OpenStreetMap contributors, available under the [Open Database License](https://opendatacommons.org/licenses/odbl/1-0/). See the [OpenStreetMap attribution and license notice](https://www.openstreetmap.org/copyright).
+
+### Basemap preparation and paging measurements
+
+A Debian Trixie amd64 Release build prepared the original 2024.4 shapefiles with eight requested workers and a 64 MiB managed preparation limit. This run started with the extracted sources and empty prepared caches. The separate archive extraction and validation test took 55.35 s for all five levels, excluding network transfer.
+
+| Resolution | Cold mesh preparation | Prepared database | Land pages |
+| --- | ---: | ---: | ---: |
+| Crude | 0.092 s | 1,179,648 B | 69 |
+| Low | 0.171 s | 4,608,000 B | 1,464 |
+| Medium | 0.638 s | 16,347,136 B | 6,911 |
+| High | 27.072 s | 193,662,976 B | 24,903 |
+| Full | 249.138 s | 1,247,494,144 B | 349,097 |
+
+This edition used about 3.52 GiB for all installed sources and prepared meshes. The cold process peaked at 224 MiB RSS, including GDAL, GEOS and allocator memory. A warm rerun reused all five levels in 0.080 s of process wall time. Full viewport page reads reached p95 of 5.40 ms on the first pass and 0.82 ms on repeat reads across the local test views. These timings cover disk access and decoding, with normal operating-system caching. Physical Raspberry Pi 4/5, microSD and SSD performance is unmeasured. See the [benchmark setup and visual results](docs/basemap-visual-validation.md).
 
 ### Compare the OSM basemap with OpenCPN
 

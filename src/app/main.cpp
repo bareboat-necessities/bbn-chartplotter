@@ -41,6 +41,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <iterator>
@@ -239,6 +240,7 @@ constexpr std::string_view usage =
     "--import-basemap copies and prepares local OpenCPN shapefile families.\n"
     "--prepare-basemap prepares installed shapefiles offline. --basemap-status reports installed and prepared data.\n"
     "--basemap-only shows the basemap without selecting nautical charts. --no-basemap uses Natural Earth.\n"
+    "OSM basemap data © OpenStreetMap contributors, ODbL. https://www.openstreetmap.org/copyright\n"
     "  Pass the same native portrayal options you plan to use in the viewer.\n"
     "--prepare-cached-relief builds or verifies 3D meshes for every cached elevation tile offline.\n"
     "--download-radius caches chart packages and relief rasters within a geographic radius (up to 500 NM).\n"
@@ -251,7 +253,7 @@ constexpr std::string_view usage =
     "--overlay-demo shows simulated vessels, a route and range rings over the bundled coastline.\n"
     "--overlay-benchmark runs deterministic ownship, AIS, raster and pan workloads in the overlay demo.\n"
     "Drag to pan, scroll or pinch to zoom, Home to fit, F11 for fullscreen and Esc to exit.\n"
-    "F9 reports chart visibility and inspects hidden native objects around the pointer.\n"
+    "F9 reports chart visibility and basemap paging, and inspects hidden objects around the pointer.\n"
     "--touch-crosshair enables a fixed center cursor, touch buttons and paged object details.\n"
     "C toggles the center cursor; Enter inspects it, Tab selects the next object.\n"
     "Click or tap to inspect a displayed object. Tab or repeated taps cycle overlapping objects.\n"
@@ -1576,7 +1578,19 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     std::vector<chart::Bounds> bounds;
     chart::Renderer renderer(window.get(), options.rendering);
     const bool basemapEnabled = options.basemapEnabled && !coastlineSnapshot;
-    chart::BasemapRuntime basemap(preparation, options.sources.cacheDirectory, options.sources.resources, basemapEnabled);
+    std::function<void()> wakeBasemap;
+    if (basemapEnabled) {
+        const auto eventType = SDL_RegisterEvents(1);
+        if (eventType != static_cast<Uint32>(-1)) {
+            wakeBasemap = [eventType] {
+                SDL_Event event{};
+                event.type = eventType;
+                SDL_PushEvent(&event);
+            };
+        }
+    }
+    chart::BasemapRuntime basemap(preparation, options.sources.cacheDirectory, options.sources.resources,
+                                 basemapEnabled, std::move(wakeBasemap));
     renderer.setBasemapPalette(options.sources.portrayal.palette);
     const auto inspectEvent = SDL_RegisterEvents(1);
     if (inspectEvent == static_cast<Uint32>(-1)) throw std::runtime_error("Could not register ENC inspection events");
@@ -2886,6 +2900,7 @@ int main(int argc, char** argv) {
             if (options.basemapInstall) {
                 sources = chart::installBasemapSources(cache, *options.basemapInstall, options.sources.offline,
                     options.sources.refresh, {}, options.sources.resources.get());
+                std::erase_if(sources, [&](const auto& source) { return source.resolution > *options.basemapInstall; });
             } else if (!options.basemapImport.empty()) {
                 sources = chart::importBasemapSources(cache, options.basemapImport, {}, options.sources.resources.get());
             } else {

@@ -32,6 +32,10 @@ EXTENT_PATTERN = re.compile(r"^Snapshot EPSG:3857 extent ([\d.,+eE-]+)$", re.M)
 FRAME_PATTERN = re.compile(r"^Profile: (.+)$", re.M)
 OPENCPN_READY = re.compile(r"OpenCPN Initialized in")
 OPENCPN_MERCATOR_FACTOR = 0.9996
+BBN_DAY_LAND = (224, 210, 173)
+BBN_DAY_WATER = (147, 181, 204)
+OPENCPN_DAY_LAND = (170, 175, 80)
+OPENCPN_DAY_WATER = (170, 195, 240)
 
 
 @dataclass(frozen=True)
@@ -192,8 +196,11 @@ def snapshot(viewer, cache, output, view, available, *, stamp=None, online=False
         uniform = all(lo == hi for lo, hi in extrema)
         if active == view.level and not view.ocean and uniform:
             raise RuntimeError(f"Unexpected uniform coastal image in {target}")
-        if view.ocean and not uniform:
-            raise RuntimeError(f"Open ocean must be uniform with no chart or overlays in {target}")
+        if view.ocean:
+            if not uniform:
+                raise RuntimeError(f"Open ocean must be uniform away from the attribution in {target}")
+            if active != "natural-earth" and tuple(lo for lo, _ in extrema) != BBN_DAY_WATER:
+                raise RuntimeError(f"Open ocean must use the unknown-depth basemap water color in {target}")
     return {
         **asdict(view), "id": name, "input_extent_lonlat": view.bounds(), "image_size": SIZE,
         "extent_epsg_3857": [float(value) for value in extent[1].split(",")],
@@ -423,8 +430,8 @@ def compare_surface_pixels(bbn, reference):
     reference_land = 0
     for y in range(48, SIZE[1] - 60, 3):
         for x in range(60, SIZE[0] - 100, 3):
-            native = surface(bbn.getpixel((x, y)), (224, 210, 173), (147, 181, 204))
-            upstream = surface(reference.getpixel((x, y)), (170, 175, 80), (170, 195, 240))
+            native = surface(bbn.getpixel((x, y)), BBN_DAY_LAND, BBN_DAY_WATER)
+            upstream = surface(reference.getpixel((x, y)), OPENCPN_DAY_LAND, OPENCPN_DAY_WATER)
             count += 1
             if native and upstream:
                 classified += 1

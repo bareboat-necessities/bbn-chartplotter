@@ -377,7 +377,7 @@ private:
         // Official OpenCPN partitions are already cut at the date line. A
         // manually imported ring straddling it instead needs an unwrap.
         auto normalized = geometry(nullptr);
-        if (geographicWrap && bounds.west < -150 && bounds.east > 150 && bounds.east - bounds.west < 359.99) {
+        if (geographicWrap && bounds.west > -180 && bounds.west < -150 && bounds.east > 150 && bounds.east < 180) {
             normalized = normalizePolygon(shape);
             if (!normalized) throw std::runtime_error("Cannot normalize basemap polygon across the date line");
             shape = normalized.get();

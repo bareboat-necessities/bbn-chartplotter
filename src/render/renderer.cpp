@@ -531,7 +531,7 @@ double millis(Clock::duration duration) { return std::chrono::duration<double, s
 struct Profile {
     std::size_t frames{}, draws{}, gpuFrames{}, reliefUploads{};
     double cpu{}, wait{}, tiles{}, record{}, present{}, gpu{}, slowest{}, reliefUpload{};
-    VkDeviceSize geometry{}, staging{}, multisample{}, reliefUploadBytes{};
+    VkDeviceSize geometry{}, basemapGeometry{}, staging{}, multisample{}, reliefUploadBytes{};
     std::vector<double> frameTimes{};
     std::vector<double> gpuTimes{};
 };
@@ -3738,7 +3738,9 @@ std::size_t Renderer::Impl::recordBackground(VkCommandBuffer commands, View view
                                             bool reliefFill) const {
     // Each OSM page starts with opaque water. Its land then replaces the
     // older representation only within the newly available page footprint.
-    const auto fallback = recordNative(commands, view, basis, width, height, coastline, false, reliefFill);
+    const bool coversView = basemapReadyToPresent_ && !basemapDraws_.empty() &&
+        display_.shows(ChartLayer::basemapWater);
+    const auto fallback = coversView ? 0 : recordNative(commands, view, basis, width, height, coastline, false, reliefFill);
     return fallback +
         recordNative(commands, view, basis, width, height, basemapDraws_, false, reliefFill, basemapTexture_.get());
 }
@@ -3888,6 +3890,7 @@ void Renderer::Impl::printProfile(double idleTime) {
     std::clog << " raster_uploads=" << geometryActivity_.chartRasterUploads
               << " raster_upload_bytes=" << geometryActivity_.chartRasterUploadBytes
               << " geometry_peak_mib=" << static_cast<double>(p.geometry) / mebibyte
+              << " basemap_geometry_peak_mib=" << static_cast<double>(p.basemapGeometry) / mebibyte
               << " staging_peak_mib=" << static_cast<double>(p.staging) / mebibyte
               << " msaa_peak_mib=" << static_cast<double>(p.multisample) / mebibyte
               << " device_idle_on_close_ms=" << idleTime << '\n';
@@ -4033,6 +4036,7 @@ bool Renderer::Impl::draw(View view) {
         profile_.slowest = std::max(profile_.slowest, millis(presentedAt - start));
         profile_.frameTimes.push_back(millis(presentedAt - start));
         profile_.geometry = std::max(profile_.geometry, cachedBytes_);
+        profile_.basemapGeometry = std::max(profile_.basemapGeometry, cachedBasemapBytes_);
         profile_.staging = std::max(profile_.staging, frames_[0].staging.capacity + frames_[1].staging.capacity);
         profile_.multisample = std::max(profile_.multisample, multisampleColor_.bytes);
     }

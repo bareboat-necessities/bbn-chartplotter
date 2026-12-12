@@ -7,6 +7,7 @@
 #include "charts/basemap_sources.hpp"
 #include "core/chart.hpp"
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -40,7 +41,8 @@ struct BasemapRenderSet {
 class BasemapRuntime {
 public:
     BasemapRuntime(WorkerPool& workers, std::filesystem::path cacheDirectory,
-                   std::shared_ptr<ResourceManager> resources, bool enabled = true);
+                   std::shared_ptr<ResourceManager> resources, bool enabled = true,
+                   std::function<void()> wake = {});
     ~BasemapRuntime();
 
     BasemapRuntime(const BasemapRuntime&) = delete;

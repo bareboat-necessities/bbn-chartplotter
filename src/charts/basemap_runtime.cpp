@@ -16,6 +16,7 @@
 #include <chrono>
 #include <future>
 #include <map>
+#include <mutex>
 #include <ranges>
 #include <set>
 #include <sstream>
@@ -71,6 +72,36 @@ InventoryStamp stamp(const std::filesystem::path& cache) {
     return result;
 }
 
+class Wakeup {
+public:
+    explicit Wakeup(std::function<void()> callback) : callback_(std::move(callback)) {}
+
+    void signal() {
+        const std::lock_guard lock(mutex_);
+        if (std::exchange(queued_, true) || !callback_) return;
+        try {
+            callback_();
+        } catch (const std::exception&) {
+            // The UI's ordinary polling remains available if delivery fails.
+        }
+    }
+
+    void consume() {
+        const std::lock_guard lock(mutex_);
+        queued_ = false;
+    }
+
+    void close() {
+        const std::lock_guard lock(mutex_);
+        callback_ = {};
+    }
+
+private:
+    std::mutex mutex_;
+    std::function<void()> callback_;
+    bool queued_{};
+};
+
 template <typename Result>
 struct Scheduled {
     Scheduler::JobId id{};
@@ -78,11 +109,14 @@ struct Scheduled {
 };
 
 template <typename Work>
-auto trySubmit(WorkerPool& workers, Priority priority, Work&& work) {
+auto trySubmit(WorkerPool& workers, Priority priority, const std::shared_ptr<Wakeup>& wake, Work&& work) {
     using Result = std::invoke_result_t<Work>;
     Scheduled<Result> result;
     auto task = std::make_shared<std::packaged_task<Result()>>(std::forward<Work>(work));
-    if (const auto id = workers.tryPostTracked(priority, [task] { (*task)(); })) {
+    if (const auto id = workers.tryPostTracked(priority, [task, wake] {
+        (*task)();
+        if (wake) wake->signal();
+    })) {
         result = {*id, task->get_future()};
     }
     return result;
@@ -150,11 +184,14 @@ BasemapResolution basemapResolutionForScale(double denominator, std::optional<Ba
 
 class BasemapRuntime::Impl {
 public:
-    Impl(WorkerPool& workers, std::filesystem::path cache, std::shared_ptr<ResourceManager> resources, bool enabled)
+    Impl(WorkerPool& workers, std::filesystem::path cache, std::shared_ptr<ResourceManager> resources, bool enabled,
+         std::function<void()> wake)
         : workers_(workers), cachePath_(std::move(cache)), resources_(std::move(resources)), enabled_(enabled),
-          cpuLimit_(cpuLimit(resources_.get())), readers_(readerCount(resources_.get(), workers.size())) {}
+          cpuLimit_(cpuLimit(resources_.get())), readers_(readerCount(resources_.get(), workers.size())),
+          wake_(enabled && wake ? std::make_shared<Wakeup>(std::move(wake)) : nullptr) {}
 
     ~Impl() {
+        if (wake_) wake_->close();
         if (discovery_.future.valid()) workers_.cancelQueued(discovery_.id);
         for (auto& [key, work] : pending_) {
             work.stop.request_stop();
@@ -208,6 +245,7 @@ private:
     const bool enabled_;
     const std::size_t cpuLimit_;
     const unsigned readers_;
+    const std::shared_ptr<Wakeup> wake_;
     Scheduled<Discovery> discovery_;
     std::optional<InventoryStamp> stamp_;
     Clock::time_point nextDiscovery_{};
@@ -225,6 +263,7 @@ private:
     bool planDirty_{};
     bool renderDirty_{true};
     std::vector<PageRequest> requests_;
+    std::vector<PageKey> visibleKeys_;
     std::set<PageKey> requested_;
     std::map<PageKey, Pending> pending_;
     std::map<PageKey, Resident> resident_;
@@ -239,6 +278,9 @@ private:
     std::size_t resourceLimited_{}, compressedBytes_{}, framesRead_{};
     std::array<double, 256> readTimes_{};
     std::size_t readSamples_{};
+    std::optional<Clock::time_point> viewportSince_;
+    std::array<double, 256> presentTimes_{};
+    std::size_t presentSamples_{};
 };
 
 bool BasemapRuntime::Impl::discover() {
@@ -265,7 +307,7 @@ bool BasemapRuntime::Impl::discover() {
         nextDiscovery_ = Clock::now() + inventoryInterval;
     }
     if (!discovery_.future.valid() && Clock::now() >= nextDiscovery_) {
-        discovery_ = trySubmit(workers_, inventoryScanned_ ? Priority::nearbyBasemap : Priority::visibleBasemap,
+        discovery_ = trySubmit(workers_, inventoryScanned_ ? Priority::nearbyBasemap : Priority::visibleBasemap, wake_,
             [cache = cachePath_, previous = stamp_, resources = resources_] {
                 Discovery result{stamp(cache), {}};
                 if (!previous || result.stamp != *previous) {
@@ -338,6 +380,15 @@ void BasemapRuntime::Impl::replan(View view, Point logical, double metresPerDraw
             break;
         }
     }
+    std::vector<PageKey> visibleKeys;
+    visibleKeys.reserve(visibleCount_);
+    for (const auto& request : requests_ | std::views::take(visibleCount_)) visibleKeys.push_back(request.key);
+    std::ranges::sort(visibleKeys);
+    if (visibleKeys_ != visibleKeys) {
+        visibleKeys_ = std::move(visibleKeys);
+        if (!visibleKeys_.empty() && !viewportSince_) viewportSince_ = Clock::now();
+    }
+    if (visibleKeys_.empty() && inventoryScanned_) viewportSince_.reset();
     const auto oldLevel = std::exchange(activeLevel_, active);
     const auto oldGeneration = std::exchange(plannedGeneration_, generation);
     if (oldLevel != active || oldGeneration != generation) {
@@ -458,7 +509,7 @@ void BasemapRuntime::Impl::schedule() {
         if (!request.visible && (haveMissing || pending_.size() >= std::max(1U, readers_ / 2))) break;
         const auto priority = priorityFor(request);
         std::stop_source stop;
-        auto job = trySubmit(workers_, priority,
+        auto job = trySubmit(workers_, priority, wake_,
             [store = store_, page = request.page, resources = resources_, token = stop.get_token()] {
                 return decode(*store, page, resources.get(), token);
             });
@@ -498,14 +549,17 @@ bool BasemapRuntime::Impl::publish() {
 bool BasemapRuntime::Impl::update(View view, Point logical, double metresPerDrawablePixel) {
     if (!enabled_ || logical.x <= 0 || logical.y <= 0 || !(view.metersPerPixel > 0) ||
         !std::isfinite(view.metersPerPixel) || !std::isfinite(view.center.x) || !std::isfinite(view.center.y)) return false;
+    if (wake_) wake_->consume();
     const bool inventoryChanged = discover();
-    if (inventoryChanged || planDirty_ || view_ != view || logical_ != logical ||
-        metresPerDrawablePixel_ != metresPerDrawablePixel) {
+    const bool cameraChanged = view_ != view || logical_ != logical || metresPerDrawablePixel_ != metresPerDrawablePixel;
+    if (cameraChanged && (!view_ || viewportSince_)) viewportSince_ = Clock::now();
+    if (inventoryChanged || planDirty_ || cameraChanged) {
         view_ = view;
         logical_ = logical;
         metresPerDrawablePixel_ = metresPerDrawablePixel;
         replan(view, logical, metresPerDrawablePixel);
     }
+    if (resources_ && resources_->snapshot().pressured()) releaseUnused(cpuLimit_, true);
     collect();
     if (planDirty_) replan(view, logical, metresPerDrawablePixel);
     schedule();
@@ -513,6 +567,11 @@ bool BasemapRuntime::Impl::update(View view, Point logical, double metresPerDraw
 }
 
 bool BasemapRuntime::Impl::confirmPresentation(bool complete, std::span<const Chart* const> replaced) {
+    if (complete && renderSet_.targetComplete && viewportSince_ && !visibleKeys_.empty()) {
+        presentTimes_[presentSamples_++ % presentTimes_.size()] =
+            std::chrono::duration<double, std::milli>(Clock::now() - *viewportSince_).count();
+        viewportSince_.reset();
+    }
     if (retained_.empty()) return false;
     const auto before = retained_.size();
     if (complete && renderSet_.targetComplete) retained_.clear();
@@ -560,12 +619,13 @@ std::string BasemapRuntime::Impl::profileReport() const {
         << " | evictions " << evictions_ << " | unreadable pages " << failures_
         << " | resource-limited pages " << resourceLimited_ << " | fallback pages " << fallback;
     if (activeLevel_ != desiredLevel_ && desiredLevel_) out << " | desired " << levelNames[resolutionIndex(*desiredLevel_)];
-    if (readSamples_) {
-        auto sorted = readTimes_;
-        const auto count = std::min(readSamples_, sorted.size());
+    const auto percentile = [](auto sorted, std::size_t samples) {
+        const auto count = std::min(samples, sorted.size());
         std::ranges::sort(std::span{sorted}.first(count));
-        out << " | page read p95 ms " << sorted[(count - 1) * 95 / 100];
-    }
+        return sorted[(count * 95 + 99) / 100 - 1];
+    };
+    if (readSamples_) out << " | page read p95 ms " << percentile(readTimes_, readSamples_);
+    if (presentSamples_) out << " | request-to-present p95 ms " << percentile(presentTimes_, presentSamples_);
     if (resources_) {
         const auto resource = resources_->snapshot();
         const auto category = static_cast<std::size_t>(ResourceKind::basemapTemporary);
@@ -576,8 +636,8 @@ std::string BasemapRuntime::Impl::profileReport() const {
 }
 
 BasemapRuntime::BasemapRuntime(WorkerPool& workers, std::filesystem::path cacheDirectory,
-                               std::shared_ptr<ResourceManager> resources, bool enabled)
-    : impl_(std::make_unique<Impl>(workers, std::move(cacheDirectory), std::move(resources), enabled)) {}
+                               std::shared_ptr<ResourceManager> resources, bool enabled, std::function<void()> wake)
+    : impl_(std::make_unique<Impl>(workers, std::move(cacheDirectory), std::move(resources), enabled, std::move(wake))) {}
 BasemapRuntime::~BasemapRuntime() = default;
 bool BasemapRuntime::update(View view, Point logical, double metresPerDrawablePixel) {
     return impl_->update(view, logical, metresPerDrawablePixel);
