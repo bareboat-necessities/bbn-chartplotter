@@ -5,6 +5,7 @@
 #include "relief/world_relief.hpp"
 
 #include "core/navigation.hpp"
+#include "downloader/downloads.hpp"
 #include "downloader/http_fetch.hpp"
 #include "relief/gebco_grid.hpp"
 #include "relief/relief_loader.hpp"
@@ -37,6 +38,7 @@ using DataSet = std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
 constexpr std::array resolutions{Resolution::coarse, Resolution::medium, Resolution::full};
 constexpr std::uint64_t threeGiB = 3ULL * 1024 * 1024 * 1024;
 constexpr std::uint64_t fullLimit = 8ULL * 1024 * 1024 * 1024;
+constexpr std::uint64_t gebcoNativeBytes = 7466018396ULL;
 constexpr int intervals = 32;
 constexpr int knotCount = intervals + 1;
 constexpr int haloCount = knotCount + 2;
@@ -45,6 +47,25 @@ constexpr float missing = std::numeric_limits<float>::quiet_NaN();
 
 fs::path gridPath(const fs::path& cache, Resolution resolution) {
     return cache / worldReliefCacheDirectory / (std::string(worldReliefResolutionName(resolution)) + ".grid");
+}
+
+fs::path downloadPart(const fs::path& destination) {
+    auto part = destination;
+    part += ".part";
+    return part;
+}
+
+fs::path nativeDownloadPath(const fs::path& destination) {
+    auto incoming = destination;
+    incoming += ".download.nc";
+    return incoming;
+}
+
+std::uint64_t regularFileBytes(const fs::path& file) {
+    std::error_code error;
+    if (!fs::is_regular_file(fs::symlink_status(file, error))) return 0;
+    const auto bytes = fs::file_size(file, error);
+    return error ? 0 : bytes;
 }
 
 int modulo(int value, int modulus) {
@@ -65,6 +86,12 @@ struct Raster {
         if (!fs::is_regular_file(path, error)) throw std::runtime_error("World relief grid is unavailable");
         registerGdalDrivers();
         data.reset(static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), flags, allowed, nullptr, nullptr)));
+        if (!data) {
+            // GDAL's HDF5-backed netCDF driver must be the sole candidate
+            // when the installed grid or its staging file has no .nc suffix.
+            const char* netcdf[] = {"netCDF", nullptr};
+            data.reset(static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), flags, netcdf, nullptr, nullptr)));
+        }
         if (!data || data->GetRasterCount() != 1 || data->GetGeoTransform(projection.data()) != CE_None) {
             throw std::runtime_error("Expected a single-band geographic GeoTIFF or NetCDF world relief grid");
         }
@@ -99,7 +126,7 @@ struct Raster {
         const auto scale = band->GetScale(&marked);
         const bool scaled = marked && scale != 1;
         const auto offset = band->GetOffset(&marked);
-        if ((!unit.empty() && unit != "m" && unit != "metre" && unit != "meters") ||
+        if ((!unit.empty() && unit != "m" && unit != "metre" && unit != "metres" && unit != "meters") ||
             scaled || (marked && offset != 0)) {
             throw std::runtime_error("World relief grid must store signed elevations in metres");
         }
@@ -173,6 +200,72 @@ void checkSpace(const fs::path& directory, std::uint64_t bytes) {
     if (fs::space(directory).available < bytes) throw std::runtime_error("Insufficient disk space for world relief");
 }
 
+void validateWorldDownload(const fs::path& path, int columns, bool native, std::stop_token stop) {
+    const Raster raster(path);
+    if (raster.columns != columns || raster.rows != columns / 2) {
+        throw std::runtime_error("Unexpected dimensions in the GEBCO 2026 world grid");
+    }
+    if (!native) {
+        raster.verify();
+        return;
+    }
+    if (regularFileBytes(path) != gebcoNativeBytes) {
+        throw std::runtime_error("Incomplete native GEBCO 2026 download");
+    }
+    // Check independently located blocks in the original NetCDF before
+    // publishing it. Explicit cache verification can read every block.
+    for (const Point point : {Point{-157.5, -18}, Point{-74, 40.8}, Point{10, 78},
+                              Point{148, -43}, Point{167, -78}}) {
+        if (stop.stop_requested()) throw DownloadCanceled();
+        float elevation = missing;
+        raster.read(static_cast<int>(std::round(raster.column(point.x))),
+                    static_cast<int>(std::round(raster.row(point.y))), 1, 1, &elevation, 1);
+        if (!raster.valid(elevation)) throw std::runtime_error("Invalid sample in native GEBCO 2026 grid");
+    }
+}
+
+void installNativeWorld(const fs::path& destination, bool refresh, const DownloadProgress& progress,
+                        std::stop_token stop) {
+    const auto incoming = nativeDownloadPath(destination);
+    const auto part = downloadPart(incoming);
+    const auto previousPart = downloadPart(destination);
+    if (regularFileBytes(previousPart) && !fs::exists(part) && !fs::exists(incoming)) {
+        commitChartDownload(previousPart, part);
+    }
+    const auto validateBytes = [](const fs::path& candidate) {
+        if (regularFileBytes(candidate) != gebcoNativeBytes) {
+            throw std::runtime_error("Incomplete native GEBCO 2026 download");
+        }
+    };
+    if (refresh) discardChartDownload(incoming);
+    if (!fs::exists(incoming)) {
+        auto stored = regularFileBytes(part);
+        if (stored == gebcoNativeBytes) {
+            const auto checkpoint = readHttpValidator(httpValidatorFile(part));
+            const bool hasVersion = (!checkpoint.etag.empty() && !checkpoint.etag.starts_with("W/")) ||
+                !checkpoint.lastModified.empty();
+            if (refresh || !hasVersion) {
+                discardChartDownload(part);
+                stored = 0;
+            } else {
+                commitChartDownload(part, incoming);
+            }
+        }
+        if (!fs::exists(incoming)) {
+            checkSpace(destination.parent_path(), gebcoNativeBytes - std::min(stored, gebcoNativeBytes));
+            const auto current = refresh ? destination : fs::path{};
+            constexpr auto timeoutSeconds = 4 * 60 * 60;
+            if (downloadChartPackage(gebco2026GlobalUrl, incoming, gebcoNativeBytes, validateBytes,
+                                     stop, current, timeoutSeconds, nullptr, progress) == destination) return;
+        }
+    }
+    // Keep the completed HTTP body if raster validation fails. The installed
+    // path only changes after the native raster has been opened and sampled.
+    validateWorldDownload(incoming, 86400, true, stop);
+    if (stop.stop_requested()) throw DownloadCanceled();
+    commitChartDownload(incoming, destination);
+}
+
 void installLevel(const fs::path& cache, Resolution resolution, bool offline, bool refresh,
                   const WorldReliefProgress& progress, std::stop_token stop) {
     const auto destination = gridPath(cache, resolution);
@@ -190,35 +283,24 @@ void installLevel(const fs::path& cache, Resolution resolution, bool offline, bo
                                                   " grid is missing or invalid in offline mode");
         }
     }
-    const bool full = resolution == Resolution::full;
+    DownloadProgress report;
+    if (progress) report = [&](std::uint64_t bytes, std::uint64_t total) { progress(resolution, bytes, total); };
+    if (resolution == Resolution::full) {
+        installNativeWorld(destination, refresh, report, stop);
+        return;
+    }
     const auto stride = resolution == Resolution::coarse ? 64U : 16U;
-    const auto url = full ? std::string(gebco2026GlobalUrl) : gebcoSubsetUrl({-180, -90, 180, 90}, stride);
-    const auto byteLimit = full ? fullLimit : (resolution == Resolution::coarse ? 8ULL : 96ULL) * 1024 * 1024;
+    const auto url = gebcoSubsetUrl({-180, -90, 180, 90}, stride);
+    const auto byteLimit = (resolution == Resolution::coarse ? 8ULL : 96ULL) * 1024 * 1024;
     StagedFile staged(destination);
-    checkSpace(staged.path().parent_path(), full ? 7466018396ULL : byteLimit);
-    const DownloadProgress report = [&](std::uint64_t bytes, std::uint64_t total) {
-        if (progress) progress(resolution, bytes, total);
-    };
+    checkSpace(staged.path().parent_path(), byteLimit);
     HttpFetchOptions options;
-    options.timeoutSeconds = full ? 14400 : (resolution == Resolution::coarse ? 60 : 600);
+    options.timeoutSeconds = resolution == Resolution::coarse ? 60 : 600;
     options.progress = progress ? &report : nullptr;
     HttpFetchResult outcome;
     fetchHttps(url, staged.path(), byteLimit, stop, options, outcome);
     if (stop.stop_requested()) throw DownloadCanceled();
-    {
-        const Raster raster(staged.path());
-        const auto expectedColumns = full ? 86400 : static_cast<int>(86400 / stride);
-        if (raster.columns != expectedColumns || raster.rows != expectedColumns / 2) {
-            throw std::runtime_error("Unexpected dimensions in the GEBCO 2026 world grid");
-        }
-        if (full) {
-            if (fs::file_size(staged.path()) != 7466018396ULL) {
-                throw std::runtime_error("Incomplete native GEBCO 2026 download");
-            }
-        } else if (resolution == Resolution::coarse) {
-            raster.verify();
-        }
-    }
+    validateWorldDownload(staged.path(), static_cast<int>(86400 / stride), false, stop);
     if (stop.stop_requested()) throw DownloadCanceled();
     staged.publish();
 }
@@ -428,6 +510,8 @@ void importWorldRelief(const fs::path& cache, Resolution resolution, const fs::p
         imported.verify();
     }
     staged.publish();
+    std::error_code ignored;
+    fs::remove(httpValidatorFile(destination), ignored);
 }
 
 std::vector<WorldReliefLevel> worldReliefStatus(const fs::path& cache, bool verify) {
@@ -435,6 +519,14 @@ std::vector<WorldReliefLevel> worldReliefStatus(const fs::path& cache, bool veri
     for (const auto resolution : resolutions) {
         std::error_code error;
         const auto path = gridPath(cache, resolution);
+        if (resolution == Resolution::full) {
+            const auto incoming = nativeDownloadPath(path);
+            const auto bytes = std::max({regularFileBytes(incoming), regularFileBytes(downloadPart(incoming)),
+                                        regularFileBytes(downloadPart(path))});
+            if (bytes > 0) {
+                result.push_back({.resolution = resolution, .bytes = bytes, .partial = true});
+            }
+        }
         if (!fs::is_regular_file(path, error)) continue;
         const auto bytes = fs::file_size(path, error);
         WorldReliefLevel status{resolution, error ? 0 : bytes};

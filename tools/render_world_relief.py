@@ -157,7 +157,7 @@ def run(command, log_path, timeout=120):
     return output, elapsed
 
 
-def capture(binary, case, phase, cache, output):
+def capture(binary, case, phase, cache, output, frames=12):
     tag = f"{case.name}-{phase}"
     log = output / "logs" / f"{tag}.log"
     image = output / "images" / f"{tag}.png"
@@ -165,7 +165,7 @@ def capture(binary, case, phase, cache, output):
         [binary, "--offline", "--basemap-only",
          "--cache-dir", cache, case.view_argument(), "--size", f"{WIDTH}x{HEIGHT}",
          "--tilt", str(TILT), "--prefetch-nm", "0", "--prepare-jobs", "2", "--profile",
-         "--frames", "12", "--snapshot", image], log,
+         "--frames", str(frames), "--snapshot", image], log,
     )
     with image.open("rb") as stream:
         header = stream.read(24)
@@ -178,10 +178,11 @@ def capture(binary, case, phase, cache, output):
         raise RuntimeError(f"Capture did not present a frame: {log}")
     profiles = re.findall(r"^Profile: (.*)$", text, re.MULTILINE)
     profile = dict(re.findall(r"(\w+)=([\d.e+-]+)", profiles[-1])) if profiles else {}
+    device = re.search(r"^Vulkan device (.*)$", text, re.MULTILINE)
     events = {label: float(elapsed) for label, elapsed in RELIEF_EVENT.findall(text)}
     print(tag, f"{time_seconds:.3f} s", events, flush=True)
     return {"image": str(image.relative_to(output)), "sha256": digest, "wall_seconds": time_seconds,
-            "relief_events_seconds": events, "renderer": profile}
+            "relief_events_seconds": events, "renderer": profile, "vulkan_device": device[1] if device else None}
 
 
 def stress_viewport(binary, case, cache, log_path):
@@ -197,7 +198,8 @@ def stress_viewport(binary, case, cache, log_path):
         print(shlex.join(map(str, command)), file=log, flush=True)
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
         try:
-            window = xdotool("search", "--sync", "--limit", "1", "--onlyvisible", "--name", "^BBN Chartplotter").strip()
+            window = xdotool("search", "--sync", "--limit", "1", "--onlyvisible", "--all",
+                             "--pid", str(process.pid), "--name", "^BBN Chartplotter").strip()
             xdotool("windowfocus", "--sync", window, "key", "w", "w")
             limit = time.monotonic() + 12
             while "Relief draft first frame after" not in log_path.read_text(encoding="utf-8"):

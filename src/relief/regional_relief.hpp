@@ -22,4 +22,18 @@ namespace chart {
 [[nodiscard]] bool downloadEmodnetRelief(Bounds geographicBounds, const std::filesystem::path& destination,
                                         std::stop_token stop);
 
+// The Chart Datum documented by CHS is local and includes legacy sources.
+// Keep only submerged samples inside the source's actual raster coverage.
+[[nodiscard]] bool downloadChsNonnaRelief(Bounds geographicBounds, const std::filesystem::path& destination,
+                                          std::stop_token stop);
+
+// The national LINZ coastal LiDAR mosaic publishes metre-scale bare earth in
+// NZVD2016. Only its submerged, valid cells enter this regional provider.
+[[nodiscard]] bool downloadLinzCoastalRelief(const std::filesystem::path& cache, Bounds geographicBounds,
+                                             const std::filesystem::path& destination, std::stop_token stop);
+
+// Survey-supported cells from the fixed IBCSO 2025 Southern Ocean release.
+[[nodiscard]] bool downloadIbcsoRelief(Bounds geographicBounds, const std::filesystem::path& destination,
+                                      std::stop_token stop);
+
 } // namespace chart

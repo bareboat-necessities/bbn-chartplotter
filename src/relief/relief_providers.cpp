@@ -26,6 +26,10 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr std::array<ReliefProviderInfo, reliefProviderCount> known{{
+    {ReliefProvider::mapzen, "mapzen", "Mapzen Terrain Tiles", "AWS Open Data",
+     "Web Mercator land and ocean tiles through level 14", "Mixed source references; visual preview",
+     "Per-source attribution and reuse terms",
+     "https://registry.opendata.aws/terrain-tiles/", 0, false, false, false},
     {ReliefProvider::etopo, "etopo", "NOAA ETOPO", "2022", "Worldwide land and ocean",
      "EGM2008", "NOAA public data; cite DOI 10.25921/fd45-gt74",
      "https://www.ncei.noaa.gov/products/etopo-global-relief-model", 463, false, false, false},
@@ -33,6 +37,10 @@ constexpr std::array<ReliefProviderInfo, reliefProviderCount> known{{
      "Nominal mean sea level; some shallow sources use other datums",
      "Public domain; attribution, GEBCO terms of use and navigation disclaimer apply",
      "https://www.gebco.net/data-products-gridded-bathymetry-data/gebco2026-grid", 463, true, false, false},
+    {ReliefProvider::ibcso, "ibcso", "International Bathymetric Chart of the Southern Ocean", "2025 annual release",
+     "Directly observed Southern Ocean cells south of 50° S", "Nominal mean sea level; visual preview",
+     "CC BY 4.0; credit the IBCSO team and Australian Antarctic Division COG distribution",
+     "https://ibcso.org/ibcso-2025-annual-release/", 500, false, false, true},
     {ReliefProvider::gmrt, "gmrt", "GMRT masked multibeam", "4.5.1",
      "Worldwide curated survey footprints", "Survey source reference; no common datum verified",
      "CC BY 4.0; cite GMRT and the identifiable contributing surveys",
@@ -41,14 +49,31 @@ constexpr std::array<ReliefProviderInfo, reliefProviderCount> known{{
      "Survey-supported pixels in Europe, adjacent seas and the Caribbean", "EMODnet DTM 2024 nominal LAT",
      "CC BY 4.0; cite EMODnet Bathymetry Consortium, DOI 10.12770/cf51df64-56f9-4a99-b1aa-36b8d7b743a1",
      "https://emodnet.ec.europa.eu/en/bathymetry", 115, false, false, true},
+    {ReliefProvider::chsNonna, "chs-nonna", "Canadian Hydrographic Service NONNA", "10 m and 100 m",
+     "Published Canadian hydrographic survey coverage", "Local chart datum, with legacy regional differences",
+     "Open Government Licence – Canada and NONNA terms; credit Canadian Hydrographic Service",
+     "https://www.charts.gc.ca/data-gestion/nonna/index-eng.html", 0, false, false, true},
+    {ReliefProvider::linzCoastal, "linz-coastal", "LINZ Coastal Elevation", "National 1 m collection",
+     "Published New Zealand coastal LiDAR footprints", "NZVD2016",
+     "CC BY 4.0; credit Toitū Te Whenua Land Information New Zealand and collection contributors",
+     "https://registry.opendata.aws/nz-coastal/", 1,
+     false, false, true},
     {ReliefProvider::bluetopo, "bluetopo", "NOAA BlueTopo", "rolling",
      "Published NOAA bathymetric tile footprints", "NAVD88 where verified in source metadata",
      "CC0 1.0; credit NOAA and the original contributing surveys",
      "https://nauticalcharts.noaa.gov/data/bluetopo.html", 0, true, false, true},
+    {ReliefProvider::srtm, "srtm", "NASA SRTM land DEM", "v3 (GMT archive)",
+     "Published land tiles from about 56° S to 60° N", "EGM96",
+     "NASA and USGS public data; credit the SRTM mission and GMT distribution",
+     "https://www.generic-mapping-tools.org/remote-datasets/earth-relief.html", 0, false, true, false},
     {ReliefProvider::copernicus90, "copernicus-90", "Copernicus GLO-90", "2021 (AWS COG)",
      "Worldwide land granules in the published inventory", "EGM2008",
      "Copernicus DEM licence; modified-product source notice required",
      "https://registry.opendata.aws/copernicus-dem/", 90, true, true, false},
+    {ReliefProvider::aw3d30, "aw3d30", "JAXA ALOS AW3D30", "v3.2 (JAXA Earth COG)",
+     "Published near-global land surface-model granules", "EGM96",
+     "JAXA terms require attribution and advance notice for commercial use",
+     "https://eolp.jaxa.jp/research/ALOS_Global_DSM_dataset.html", 30, false, true, false},
     {ReliefProvider::copernicus30, "copernicus-30", "Copernicus GLO-30 Public", "2021 (AWS COG)",
      "Public worldwide land granules; some granules are withheld", "EGM2008",
      "Copernicus DEM licence; modified-product source notice required",
@@ -59,6 +84,13 @@ constexpr std::array<ReliefProviderInfo, reliefProviderCount> known{{
 }};
 
 constexpr auto providerIndex(ReliefProvider provider) { return static_cast<std::size_t>(provider); }
+
+static_assert([] {
+    for (std::size_t index = 0; index < known.size(); ++index) {
+        if (providerIndex(known[index].id) != index) return false;
+    }
+    return true;
+}(), "Relief provider records must match the enum order");
 
 bool cropValid(Bounds bounds) {
     return std::isfinite(bounds.west) && std::isfinite(bounds.south) &&
@@ -173,10 +205,16 @@ ReliefProviderSelection parseReliefProviders(std::string_view keys) {
 
 std::string_view reliefProviderCacheKey(ReliefProvider provider) {
     switch (provider) {
+        case ReliefProvider::mapzen: return "mapzen-geotiff-v1";
         case ReliefProvider::gebco: return "gebco-2026";
+        case ReliefProvider::ibcso: return "ibcso-annual-2025-survey";
         case ReliefProvider::gmrt: return "gmrt-survey";
         case ReliefProvider::bluetopo: return "bluetopo-survey-v1";
         case ReliefProvider::emodnet: return "emodnet-2024-survey";
+        case ReliefProvider::chsNonna: return "chs-nonna-wcs-v1";
+        case ReliefProvider::linzCoastal: return "linz-coastal-nzvd2016-v1";
+        case ReliefProvider::srtm: return "srtm-v3-gmt";
+        case ReliefProvider::aw3d30: return "jaxa-aw3d30-v3.2";
         case ReliefProvider::copernicus30: return "copernicus-30-2021";
         case ReliefProvider::copernicus90: return "copernicus-90-2021";
         default: return reliefProviderInfo(provider).key;

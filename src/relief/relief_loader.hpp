@@ -170,6 +170,7 @@ void downloadReliefRasters(Bounds geographicArea, const std::filesystem::path& c
 struct ReliefPreparationResult {
     std::size_t ready{};
     std::size_t total{};
+    std::size_t skipped{};
 };
 
 // Prepare or reopen a mesh for every distinct cached raw relief tile. Only

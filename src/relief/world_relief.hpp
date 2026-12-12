@@ -26,6 +26,7 @@ struct WorldReliefLevel {
     int columns{}, rows{};
     double arcSeconds{};
     bool valid{};
+    bool partial{};
 };
 
 using WorldReliefMeshes = std::vector<std::shared_ptr<const ReliefMesh>>;

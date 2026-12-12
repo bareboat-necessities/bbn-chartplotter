@@ -41,6 +41,14 @@ A separate cold offline launch used NOAA ENC cells `US5NYCCF` and `US5NYCCG` alo
 
 ![Matched Hawaii renders before and after the worldwide draft and ETOPO refinement](world-relief-hawaii.png)
 
+### Detail edges and survey metadata
+
+Three alternating warm 60-frame runs used the same 640 × 400 Hawaii viewport at 65° tilt with one ETOPO tile over the GEBCO draft. In 37 rows with an exposed hard edge, the mean adjacent RGB-channel jump on the 0–255 scale fell from 59.3 to 3.9. The mean peak jump across the 12-pixel transition band fell from 60.1 to 17.8. Median run-average GPU render time on Lavapipe was 5.75 ms before feathering and 5.84 ms with feathering. CPU frame-time p50 was 6.05 and 6.36 ms. Geometry uploads occupied 0.466 MiB in both versions.
+
+![Matched Hawaii detail edge before and after the opacity taper](world-relief-boundary.png)
+
+A live New York Harbor request cached one GEBCO elevation crop and its co-registered classification crop in 4.68 seconds. The TID file used 15,148 bytes. The cache verifier reported zero invalid entries.
+
 ## Reproduce the comparisons
 
 Run the capture tool in an X11 environment with Vulkan. The workflow publishes PNGs, renderer profiles, provider transfer durations and individual logs. It captures each view with a clean baseline cache, an installed draft, one local ETOPO tile, four adjacent ETOPO tiles and the prepared cache reopened in a new process. The refined and reopened snapshots must match, and the second process must leave the prepared mesh files unchanged. The Hawaii case tests a corrupt local raster and checks that the draft stays available.
@@ -53,3 +61,38 @@ xvfb-run -a python3 tools/render_world_relief.py ./build/chartplotter ./world-re
 The interactive replay tilts past 60°, waits for draft geometry to be presented, then pans, zooms, rotates and repeatedly crosses the tilt threshold under constrained memory budgets before closing. Use the Vulkan validation layer to verify synchronization during the replay. Each snapshot tests the cache contents visible in a distinct launch. Measuring network-on refinement requires a separate live run.
 
 The extended viewpoints cover North America, Europe, Latin America, the Caribbean, Australia, New Zealand, the Mariana Trench, the Arctic and Antarctic, the Mid-Atlantic Ridge and the Rhine and Mississippi rivers. These additional captures exercise the offline world grid. Regional source coverage and ENC alignment require tests with the relevant local data. Run `tools/benchmark_preparation.py` with the same pair of builds and a representative local cache to compare preparation throughput with real regional data and ENC constraints.
+
+## Native GEBCO transfer and raster access
+
+CEDA reported a 7,466,018,396-byte NetCDF object with a strong ETag and byte ranges. A 32 MiB byte range transferred in 7.38 seconds at 4.55 MB/s. A regular stream stopped after 32 MiB transferred in 12.07 seconds at 2.78 MB/s. These short default curl probes transferred more slowly than the longer application run. A conditional curl resume at the start of the final 4 MiB returned `206` and reproduced the independently downloaded tail. [GEBCO 2026 source and access](https://www.gebco.net/data-products/gridded-bathymetry-data/gebco2026-grid)
+
+An interrupted `--download-relief-world --relief-resolution full` run retained 115,994,624 bytes after 14 seconds. A second invocation continued from 110.6 MiB in its progress output and appended 167,645,184 bytes in 16 seconds. The stored HTTP validator and first attempt's SHA-256 prefix remained identical. The offline verifier reported the exact 283,639,808-byte partial download and zero invalid entries.
+
+A subsequent transfer reached the exact published file length. The installation attempt exposed a GDAL driver selection issue for HDF5-backed NetCDF under the cache filename. An explicit NetCDF driver probe now opens the file under that name. Regression tests verify the import, cache inspection and offline rendering of a NetCDF4 grid. A completed HTTP body stays staged when raster validation fails so a retry can reuse those bytes.
+
+GDAL opened the actual native header as a north-up WGS 84 grid with 86,400 × 43,200 signed Int16 elevations and 15 arc-second spacing. The HDF5 elevation array occupies a contiguous extent. Targeted byte ranges reproduced all 64 elevations in each of four windows from independently requested CEDA NetCDF subsets. The windows were in Hawaii, both sides of the antimeridian, and Antarctica. The diagnostic fixture used sparse storage for the unread portions and stayed outside the application cache.
+
+Five alternating runs on the same amd64 executor compared the 5,400 × 2,700 GEBCO medium grid with lossless 256 × 256 tiled GeoTIFF conversions. Each run used 240 identical pseudorandom 256 × 256 sample windows, an 8 MiB GDAL block cache, and warm OS file caches. Every format produced the same signed elevation array. The sequential scan reads one full array. Encode time includes GDAL process startup and is a single sample per output.
+
+| Raster format | Bytes | 240 windows | Sequential scan | Encode |
+| --- | ---: | ---: | ---: | ---: |
+| Provider NetCDF | 29,229,880 | 208 ms | 16 ms | — |
+| Uncompressed tiled GeoTIFF | 31,728,386 | 13 ms | 8 ms | 313 ms |
+| Tiled GeoTIFF with Deflate level 6 | 17,758,980 | 255 ms | 87 ms | 842 ms |
+| Tiled GeoTIFF with Zstandard level 3 | 17,435,047 | 183 ms | 64 ms | 356 ms |
+
+Native NetCDF supports simple streaming installation and fast sequential verification. Uncompressed tiled GeoTIFF had the shortest warm random reads in this workload. Zstandard used 40% less space than the provider file and decoded faster than Deflate here. Results for native-size windows on SD and SSD storage require separate tests before choosing a different storage format. Geographic subset requests remain the default for small areas.
+
+## Opt-in Raspberry Pi 4 and 5 benchmark
+
+Run the benchmark in a local desktop session with the Pi's Mesa V3DV Vulkan driver. The hardware guard checks the Linux device-tree board model, arm64 userspace and the actual Vulkan device selected by Chartplotter. Hosted arm64 CI checks build and runtime compatibility with software Vulkan. Physical Pi performance remains unmeasured. [Mesa V3D and V3DV documentation](https://docs.mesa3d.org/drivers/v3d.html)
+
+Provision a dedicated cache before timing. For draft-only measurements, install just the coarse world grid. For a second run with detail, use a separate cache containing the same coarse grid and the relevant downloaded rasters. Preprocess the detailed cache once for restart measurements. Preserve both raw and prepared inputs for matched comparisons across boards and binaries.
+
+```sh
+chartplotter --cache-dir ./pi-relief-draft --download-relief-world
+python3 tools/benchmark_world_relief.py "$(command -v chartplotter)" ./pi-relief-draft-report \
+  --cache-dir ./pi-relief-draft --expect-pi --runs 5 --frames 120
+```
+
+Run again with `--cache-dir ./pi-relief-detailed` and a new output directory to measure a pre-provisioned detailed cache. Add `--stress` from an X11 session with `xdotool` to replay rapid viewport changes. The report retains per-run Vulkan logs, screenshots, first-draft and first-detail timings, upload and geometry totals, and p50, p95 and p99 frame times. Compare the same window size, case, disk type and worker count. Record board memory, storage medium, cooling and any thermal throttling with the results. Use `tools/benchmark_preparation.py` on the same input cache to measure cold mesh throughput and peak RSS separately from rendering.

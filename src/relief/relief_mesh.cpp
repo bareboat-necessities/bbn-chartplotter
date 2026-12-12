@@ -444,7 +444,7 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
         return source.kind == ReliefRasterKind::regional && !source.landOnly;
     });
     const bool featherSurvey = std::ranges::any_of(rasters, [](const ReliefRaster& source) {
-        return source.nativePreview == ReliefNativePreview::surveyedWater;
+        return isSurveyPreview(source.nativePreview);
     });
     // Both stencils run on the normal-computation halo as well as the
     // visible knots. Sample another ring so every neighbor exists.
@@ -481,6 +481,7 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
     std::vector<float> charted(count, missing);
     std::vector<float> landPreview;
     std::vector<float> nativeRegional, nativeSurvey;
+    std::vector<std::uint8_t> nativeRegionalDirect, nativeCoastal;
     std::vector<std::uint8_t> withheldSeabed(count, 0);
     // Source-space values keep the inferred shoreline independent of the
     // physical datum shift and interpolate through triangles.
@@ -530,6 +531,11 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
         auto elevations = harbor::sampleElevationRasters(input, webMercator, tile.west - halo * step,
             -(tile.north + halo * step), step, width, width, stop);
         if (stop.stop_requested()) return {};
+        const auto direct = source.gebcoTypes && featherSurvey ?
+            sampleGebcoDirectCells(source.path, *source.gebcoTypes,
+                {tile.west - halo * step, tile.north + halo * step}, step, width, stop) :
+            std::vector<std::uint8_t>{};
+        if (stop.stop_requested()) return {};
         if (encoded && !source.footprint.empty()) {
             // Accept a warped value only in this source's exact geometry.
             // Applying the polygon to native raster cells alone leaks values
@@ -559,13 +565,25 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
             const float value = elevations[i];
             if (nativePreview && !std::isfinite(value) && material[i] == ReliefMaterial::inferred &&
                 !std::isfinite(regional[i]) && std::abs(sourceOriginal[i]) <= maxElevation) {
-                const bool survey = source.nativePreview == ReliefNativePreview::surveyedWater;
+                const bool survey = isSurveyPreview(source.nativePreview);
+                const bool coastal = source.nativePreview == ReliefNativePreview::surveyedCoastalWater;
+                const float cutoff = coastal ? -2.0F : -20.0F;
                 // The masked survey product can contain land. Collect only its
                 // unambiguously submerged values for the offshore visual layer.
-                if (!survey || sourceOriginal[i] < -20) {
+                if (!survey || sourceOriginal[i] < cutoff) {
                     auto& draft = survey ? nativeSurvey : nativeRegional;
                     if (draft.empty()) draft.assign(count, missing);
-                    if (!std::isfinite(draft[i])) draft[i] = sourceOriginal[i];
+                    if (!std::isfinite(draft[i])) {
+                        draft[i] = sourceOriginal[i];
+                        if (!survey && !direct.empty() && direct[i]) {
+                            if (nativeRegionalDirect.empty()) nativeRegionalDirect.assign(count, 0);
+                            nativeRegionalDirect[i] = 1;
+                        }
+                        if (coastal) {
+                            if (nativeCoastal.empty()) nativeCoastal.assign(count, 0);
+                            nativeCoastal[i] = 1;
+                        }
+                    }
                 }
             }
             // Keep a dry visual surface when the model cannot transform the DEM.
@@ -621,8 +639,9 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
     grid.step = step;
     const bool hasLandPreview = !landPreview.empty();
     const auto marinePreview = [&](std::size_t i, float baseline) {
+        const float cutoff = !nativeCoastal.empty() && nativeCoastal[i] ? -2.0F : -20.0F;
         if (nativeSurvey.empty() || !std::isfinite(nativeSurvey[i]) ||
-            (std::isfinite(baseline) && baseline >= -20)) return baseline;
+            (std::isfinite(baseline) && baseline >= cutoff)) return baseline;
         // Reduce steps at the survey's NoData footprint. Keep directly
         // sampled terrain in the interior and retain the global draft
         // unaltered in unsurveyed water.
@@ -634,8 +653,13 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
             }
         }
         if (!std::isfinite(baseline)) return covered == 9 ? nativeSurvey[i] : baseline;
-        const auto weight = std::clamp((static_cast<float>(covered) - 1.0F) / 8.0F, 0.0F, 1.0F);
-        return std::lerp(baseline, nativeSurvey[i], weight * weight * (3.0F - 2.0F * weight));
+        const auto coverage = std::clamp((static_cast<float>(covered) - 1.0F) / 8.0F, 0.0F, 1.0F);
+        auto weight = coverage * coverage * (3.0F - 2.0F * coverage);
+        // A direct GEBCO source carries more evidence than mixed or predicted
+        // cells at the edge of a regional survey. Source type never changes
+        // datum authority, and complete regional coverage still wins.
+        if (!nativeRegionalDirect.empty() && nativeRegionalDirect[i]) weight *= weight;
+        return std::lerp(baseline, nativeSurvey[i], weight);
     };
     const auto gridSize = static_cast<std::size_t>(gridWidth) * gridWidth;
     grid.elevation.reserve(gridSize);

@@ -5,6 +5,7 @@
 #pragma once
 
 #include "core/chart.hpp"
+#include "relief/gebco_grid.hpp"
 #include "relief/vertical_datum.hpp"
 
 #include <filesystem>
@@ -96,7 +97,11 @@ enum class ReliefRasterKind { regional, encDepth, landDem };
 
 // Regional sources with a nominal or survey-specific vertical reference may
 // provide visual terrain where chart masks do not classify the surface.
-enum class ReliefNativePreview { none, combined, surveyedWater };
+enum class ReliefNativePreview { none, combined, surveyedWater, surveyedCoastalWater };
+
+constexpr bool isSurveyPreview(ReliefNativePreview preview) {
+    return preview == ReliefNativePreview::surveyedWater || preview == ReliefNativePreview::surveyedCoastalWater;
+}
 
 // Certified by a full scan of an unmasked, unscaled, finite Float32 grid.
 enum class ReliefRasterCoverage { unchecked, dense, positive, nonPositive };
@@ -118,6 +123,7 @@ struct ReliefRaster {
 
     ReliefRasterCoverage coverage{};
     ReliefNativePreview nativePreview{};
+    std::optional<GebcoTypeIdentifiers> gebcoTypes{};
     bool operator==(const ReliefRaster&) const = default;
 };
 

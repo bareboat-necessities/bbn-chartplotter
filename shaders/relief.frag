@@ -5,6 +5,7 @@ layout(location = 1) in float elevation;
 layout(location = 2) flat in uint shoreline;
 layout(location = 3) flat in uint material;
 layout(location = 4) in float classificationElevation;
+layout(location = 7) in vec4 reliefEdgeDistance;
 layout(location = 0) out vec4 color;
 
 layout(constant_id = 0) const bool srgbTarget = false;
@@ -74,5 +75,7 @@ void main() {
 #endif
     float direct = max(0.0, dot(normalize(normal), sunDirection));
     vec3 shaded = clamp(albedo * (0.14 + 1.45 * direct), 0.0, 1.0);
-    color = vec4(srgbTarget ? shaded : linearToSrgb(shaded), 1.0);
+    float nearestEdge = min(min(reliefEdgeDistance.x, reliefEdgeDistance.y),
+                            min(reliefEdgeDistance.z, reliefEdgeDistance.w));
+    color = vec4(srgbTarget ? shaded : linearToSrgb(shaded), smoothstep(0.0, 1.0, nearestEdge));
 }

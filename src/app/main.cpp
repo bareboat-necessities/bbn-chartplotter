@@ -1794,8 +1794,9 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     };
     std::optional<chart::WorldReliefLoader> worldRelief;
     if (options.reliefEnabled) {
+        const auto gebcoEnabled = options.reliefProviders[static_cast<std::size_t>(chart::ReliefProvider::gebco)];
         worldRelief.emplace(options.sources.cacheDirectory, reliefWake(),
-                           options.reliefAutoDownload && !options.sources.offline);
+                           gebcoEnabled && options.reliefAutoDownload && !options.sources.offline);
     }
     std::optional<chart::ReliefLoader> relief;
     const auto startReliefLoader = [&] {
@@ -2864,11 +2865,27 @@ int runReliefCommand(const Options& options) {
                 }
             }
             return 0;
-        case ReliefCommand::world:
-            chart::installWorldRelief(cache, resolution, options.sources.offline, options.sources.refresh);
+        case ReliefCommand::world: {
+            std::optional<chart::WorldReliefResolution> lastLevel;
+            std::chrono::steady_clock::time_point lastReport;
+            const auto report = [&](chart::WorldReliefResolution level, std::uint64_t bytes, std::uint64_t total) {
+                const auto now = std::chrono::steady_clock::now();
+                if (lastLevel == level && now - lastReport < std::chrono::seconds(2) && (!total || bytes < total)) {
+                    return;
+                }
+                lastLevel = level;
+                lastReport = now;
+                std::ostringstream line;
+                line << "World relief " << chart::worldReliefResolutionName(level) << " | " << std::fixed
+                     << std::setprecision(1) << static_cast<double>(bytes) / mebibyte;
+                if (total) line << '/' << static_cast<double>(total) / mebibyte;
+                std::clog << line.str() << " MiB" << std::endl;
+            };
+            chart::installWorldRelief(cache, resolution, options.sources.offline, options.sources.refresh, report);
             std::cout << "World relief available through " << chart::worldReliefResolutionName(resolution)
                       << " resolution\n";
             return 0;
+        }
         case ReliefCommand::importWorld:
             chart::importWorldRelief(cache, resolution, options.worldReliefImport);
             std::cout << "Imported " << chart::worldReliefResolutionName(resolution) << " world relief\n";
@@ -2892,7 +2909,9 @@ int runReliefCommand(const Options& options) {
             for (const auto& level : world) {
                 std::cout << "World relief | " << chart::worldReliefResolutionName(level.resolution) << " | "
                           << level.bytes << " B | ";
-                if (level.valid) {
+                if (level.partial) {
+                    std::cout << "partial download\n";
+                } else if (level.valid) {
                     std::cout << level.columns << 'x' << level.rows << " | " << level.arcSeconds
                               << " arc-seconds | worldwide\n";
                 } else {
@@ -2904,7 +2923,7 @@ int runReliefCommand(const Options& options) {
                 std::cout << provider.key << " | " << local.sourceTiles[static_cast<std::size_t>(provider.id)]
                           << " cached raster tiles | " << provider.coverage << '\n';
             }
-            std::cout << local.sourceBytes << " B source cache | " << local.meshes << " prepared relief meshes | "
+            std::cout << local.sourceBytes << " B source cache | " << local.meshes << " prepared relief cache entries | "
                       << local.meshBytes << " B mesh cache\n";
             if (verify) std::cout << errors << " invalid relief entries\n";
             return errors == 0 ? 0 : 1;
@@ -2977,6 +2996,18 @@ void reportBasemapSourceProgress(const chart::BasemapSourceProgress& progress) {
              << std::chrono::duration<double>(progress.elapsed).count() << " s";
     }
     line << std::endl;
+    if (const auto& profile = progress.archiveProfile) {
+        const auto seconds = [](std::chrono::steady_clock::duration duration) {
+            return std::chrono::duration<double>(duration).count();
+        };
+        line << "Basemap extraction profile | " << chart::basemapResolutionName(progress.resolution)
+             << std::defaultfloat << std::setprecision(6)
+             << " | archive " << progress.bytes << " B | extracted " << profile->outputBytes
+             << " B | read " << seconds(profile->readTime) << " s | XZ decode " << seconds(profile->decodeTime)
+             << " s | SHA-256 " << seconds(profile->hashTime) << " s | write " << seconds(profile->writeTime)
+             << " s | sync " << seconds(profile->syncTime) << " s | read-ahead "
+             << (profile->readAhead ? "on" : "off") << std::endl;
+    }
 }
 
 void prepareBasemapSources(const Options& options, chart::WorkerPool& preparation,
@@ -3110,13 +3141,18 @@ void prepareCachedRelief(const Options& options, chart::WorkerPool& preparation)
         });
     const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - started;
     std::cout << "Cached relief meshes ready: " << outcome.ready << '/' << outcome.total << " (" << elapsed.count() << " s)\n";
+    if (outcome.skipped != 0) {
+        std::cout << outcome.skipped << " coastal tile(s) have no drawable coverage in the current datum\n";
+    }
     if (std::ranges::any_of(chart::worldReliefStatus(sources.cacheDirectory), &chart::WorldReliefLevel::valid)) {
         std::cout << "World relief grids are installed and ready for on-demand rendering\n";
     }
     if (options.rendering.profile) {
         std::clog << chart::relief_profile::report(chart::relief_profile::snapshot()) << '\n';
     }
-    if (outcome.ready != outcome.total) throw std::runtime_error("Some cached relief tiles could not be prepared");
+    if (outcome.ready + outcome.skipped != outcome.total) {
+        throw std::runtime_error("Some cached relief tiles could not be prepared");
+    }
 }
 
 void reportPruned(const chart::CachePruneResult& pruned) {
@@ -3187,7 +3223,7 @@ int main(int argc, char** argv) {
         constexpr std::size_t mebibyte = 1024 * 1024;
         const auto decoded = chart::decodedChartBudget(options.chartCacheMiB);
         // OpenCPN's XZ archives need a 64 MiB dictionary plus decoder memory.
-        const auto minimumTemporary = (options.basemapInstall && !options.sources.offline ? 80 : 32) * mebibyte;
+        const auto minimumTemporary = (options.basemapInstall ? 80 : 32) * mebibyte;
         const auto temporary = options.preparationMiB ? options.preparationMiB * mebibyte :
             std::clamp(decoded / 2, minimumTemporary, 192 * mebibyte);
         const auto cpu = options.managedCpuMiB ? options.managedCpuMiB * mebibyte :
@@ -3264,7 +3300,8 @@ int main(int argc, char** argv) {
             if (options.basemapInstall) {
                 sources = chart::installBasemapSources(cache, *options.basemapInstall, options.sources.offline,
                     options.sources.refresh, {}, options.sources.resources.get(), reportBasemapSourceProgress,
-                    options.sources.downloadJobs);
+                    {.downloadJobs = options.sources.downloadJobs, .profile = options.rendering.profile,
+                     .readAhead = preparation.size() > 1});
                 std::erase_if(sources, [&](const auto& source) { return source.resolution > *options.basemapInstall; });
             } else if (!options.basemapImport.empty()) {
                 sources = chart::importBasemapSources(cache, options.basemapImport, {},

@@ -127,7 +127,8 @@ add_library(chart-data STATIC
     src/relief/enc_relief.cpp src/relief/enc_relief_constraints.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
     src/relief/relief_mesh.cpp src/relief/relief_stitch.cpp src/relief/relief_profile.cpp src/relief/vdatum.cpp
     src/relief/vertical_datum.cpp src/relief/gebco_grid.cpp src/relief/world_relief.cpp
-    src/relief/relief_providers.cpp src/relief/regional_relief.cpp src/relief/relief_cache.cpp)
+    src/relief/relief_providers.cpp src/relief/regional_relief.cpp src/relief/auxiliary_relief.cpp
+    src/relief/relief_cache.cpp)
 target_include_directories(chart-data PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(chart-data PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto LibLZMA::LibLZMA SQLite::SQLite3
     Threads::Threads)
@@ -220,6 +221,7 @@ if(BUILD_TESTING)
         add_test(NAME basemap-${suite}-tests COMMAND basemap-${suite}-tests)
         set_tests_properties(basemap-${suite}-tests PROPERTIES TIMEOUT 60)
     endforeach()
+    target_link_options(basemap-sources-tests PRIVATE "LINKER:--wrap=archive_read_open" "LINKER:--wrap=lzma_code")
     add_test(NAME basemap-cli
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/basemap_cli.sh"
                 $<TARGET_FILE:chartplotter> $<TARGET_FILE:basemap-mesh-tests>)
@@ -281,6 +283,11 @@ if(BUILD_TESTING)
     target_link_libraries(world-relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
     add_test(NAME world-relief-tests COMMAND world-relief-tests)
     set_tests_properties(world-relief-tests PROPERTIES TIMEOUT 20)
+
+    add_executable(auxiliary-relief-tests tests/auxiliary_relief_tests.cpp)
+    target_link_libraries(auxiliary-relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    add_test(NAME auxiliary-relief-tests COMMAND auxiliary-relief-tests)
+    set_tests_properties(auxiliary-relief-tests PROPERTIES TIMEOUT 20)
 
     add_executable(relief-tests tests/relief_tests.cpp)
     target_link_libraries(relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)

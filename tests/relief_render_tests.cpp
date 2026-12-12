@@ -133,7 +133,7 @@ std::shared_ptr<chart::ReliefMesh> surface(chart::Bounds bounds, float elevation
     for (const auto point : triangles(bounds)) {
         mesh->indices.push_back(static_cast<std::uint32_t>(mesh->vertices.size()));
         mesh->vertices.push_back({static_cast<float>(point.x), static_cast<float>(point.y),
-                                  elevation, 0, 0, 1, material});
+                                  elevation, 0, 0, 1, material, elevation});
     }
     return mesh;
 }
@@ -202,6 +202,71 @@ void testDraftReliefComposition(chart::Renderer& renderer) {
            "Chart fill with unavailable datum conversion must remain visible above draft relief");
     renderer.removeChart(chart);
     renderer.setRelief({});
+}
+
+void testReliefEdgeFeather(chart::Renderer& renderer) {
+    using namespace chart;
+    constexpr View steep{{}, 1, 0, 70};
+    constexpr int row = height / 2;
+    constexpr int leftEdge = width / 2 - 110;
+    constexpr int rightEdge = width / 2 + 110;
+    const auto coarse = surface({-1100, -1100, 1100, 1100}, 0, ReliefMaterial::land);
+    const auto detail = surface({-110, -900, 110, 900}, 0, ReliefMaterial::water);
+    detail->frame = "EGM2008";
+    detail->physical.assign(detail->vertices.size(), -14);
+    const auto adjacent = surface({110, -900, 420, 900}, -10, ReliefMaterial::water);
+    adjacent->frame = detail->frame;
+    const auto colorDifference = [](std::uint32_t a, std::uint32_t b) {
+        int difference{};
+        for (unsigned shift : {0U, 8U, 16U}) {
+            difference += std::abs(static_cast<int>((a >> shift) & 255) - static_cast<int>((b >> shift) & 255));
+        }
+        return difference;
+    };
+    renderer.setActiveCharts({});
+    renderer.setReliefDraft({coarse});
+    const auto draft = snapshot(renderer, steep);
+    renderer.setRelief({detail});
+    const auto feathered = snapshot(renderer, steep);
+    const auto draftColor = pixel(draft, leftEdge, row);
+    const auto detailColor = pixel(feathered, width / 2, row);
+    const auto hardStep = colorDifference(draftColor, detailColor);
+    int blendedStep{};
+    for (int x = leftEdge - 1; x < leftEdge + 14; ++x) {
+        blendedStep = std::max(blendedStep, colorDifference(pixel(feathered, x, row), pixel(feathered, x + 1, row)));
+    }
+    expect(hardStep > 32 && blendedStep * 4 < hardStep &&
+               pixel(feathered, leftEdge - 1, row) == draftColor &&
+               pixel(feathered, leftEdge + 18, row) == detailColor,
+           "The draft edge should feather over a narrow band without obscuring the detail interior");
+    const auto terrain = renderer.pick({leftEdge + 5, row}).terrain;
+    expect(terrain && terrain->physicalElevationMetres && std::abs(*terrain->physicalElevationMetres + 14) < 1e-9,
+           "Visual feathering must retain the detailed mesh's physical elevation");
+
+    renderer.setRelief({detail, adjacent});
+    const auto continued = snapshot(renderer, steep);
+    expect(pixel(continued, rightEdge - 1, row) == detailColor &&
+               pixel(continued, rightEdge, row) == pixel(continued, rightEdge + 20, row),
+           "A continuation in the same datum must not expose draft between detailed tiles");
+
+    const auto separate = std::make_shared<ReliefMesh>(*adjacent);
+    separate->frame = "NAVD88";
+    renderer.setRelief({detail, separate});
+    const auto mixed = snapshot(renderer, steep);
+    expect(colorDifference(pixel(mixed, rightEdge - 1, row), draftColor) < 5 &&
+               colorDifference(pixel(mixed, rightEdge, row), draftColor) < 5 &&
+               pixel(mixed, rightEdge + 20, row) == pixel(continued, rightEdge + 20, row),
+           "Edges in different datums should shade into the draft without moving the detailed surfaces");
+
+    const auto chart = testChart();
+    renderer.addChart(chart);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{&chart});
+    const auto charted = snapshot(renderer, steep);
+    expect(pixel(charted, leftEdge + 4, row) == detailColor,
+           "The displayed draft should leave charted relief edges opaque");
+    renderer.removeChart(chart);
+    renderer.setRelief({});
+    renderer.setReliefDraft({});
 }
 
 void testBasemapComposition(chart::Renderer& renderer) {
@@ -2318,6 +2383,7 @@ int main(int argc, char** argv) {
         testReliefReplacementAllocationFailure(renderer, *resources);
         testReliefTiltContinuity(renderer);
         testDraftReliefComposition(renderer);
+        testReliefEdgeFeather(renderer);
         testDecluttering(renderer, fixture);
         testExaggeration(renderer);
         testChartedMaterials(renderer);

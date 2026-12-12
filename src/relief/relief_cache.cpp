@@ -64,6 +64,12 @@ ReliefCacheStatus reliefCacheStatus(const fs::path& cache, bool verify) {
     for (const auto& provider : reliefProviders()) {
         visitCacheFiles(cache / "relief-v1" / reliefProviderCacheKey(provider.id), [&](const fs::path& path) {
             result.sourceBytes += bytes(path);
+            if (provider.id == ReliefProvider::gebco && path.filename().string().ends_with(".tid.nc")) {
+                auto elevation = path.stem();
+                elevation.replace_extension(".nc");
+                if (verify && !validGebcoTypeIdentifiers(path.parent_path() / elevation, path)) invalid(path);
+                return;
+            }
             if (path.extension() != ".tif" && path.extension() != ".nc") return;
             ++result.sourceTiles[static_cast<std::size_t>(provider.id)];
             if (verify && !readableRaster(path)) invalid(path);

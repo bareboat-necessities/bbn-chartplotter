@@ -12,17 +12,21 @@
 #include <archive.h>
 #include <archive_entry.h>
 #include <gdal_priv.h>
+#include <lzma.h>
 #include <ogrsf_frmts.h>
 #include <openssl/evp.h>
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -38,6 +42,18 @@ constexpr std::string_view endpoint = "https://github.com/chartcatalogs/shapefil
 constexpr std::string_view timestamp = "2024-04-20T00:00:00Z";
 constexpr std::string_view version = "fixture.1";
 constexpr std::string_view crudeStem = "basemap_crude_10x10";
+constexpr std::size_t readAheadCapacity = 8;
+
+struct ReadAheadCancellation {
+    ReadAheadCancellation() { active = this; }
+    ~ReadAheadCancellation() { active = nullptr; }
+
+    static inline ReadAheadCancellation* active{};
+    std::stop_source stop;
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::size_t expandedBlocks{};
+};
 
 void require(bool condition, std::string_view message) {
     if (!condition) throw std::runtime_error(std::string(message));
@@ -153,7 +169,7 @@ void parseCatalogue(const Scratch& scratch) {
 enum class ShapeRecords { polygons, nullOnly, nullThenPolygon };
 
 fs::path shapefile(const fs::path& directory, std::string_view stem, double offset = 0.0,
-                   ShapeRecords records = ShapeRecords::polygons) {
+                   ShapeRecords records = ShapeRecords::polygons, std::size_t polygonCount = 1) {
     fs::create_directories(directory);
     const auto path = directory / (std::string(stem) + ".shp");
     auto* driver = GetGDALDriverManager()->GetDriverByName("ESRI Shapefile");
@@ -182,7 +198,10 @@ fs::path shapefile(const fs::path& directory, std::string_view stem, double offs
     const std::unique_ptr<OGRFeature, decltype(&OGRFeature::DestroyFeature)> feature(
         OGRFeature::CreateFeature(layer->GetLayerDefn()), OGRFeature::DestroyFeature);
     feature->SetGeometryDirectly(polygon.release());
-    require(layer->CreateFeature(feature.get()) == OGRERR_NONE, "Cannot write fixture geometry");
+    for (std::size_t i = 0; i < polygonCount; ++i) {
+        feature->SetFID(OGRNullFID);
+        require(layer->CreateFeature(feature.get()) == OGRERR_NONE, "Cannot write fixture geometry");
+    }
     return path;
 }
 
@@ -302,8 +321,16 @@ void recoverDownload(const Scratch& scratch) {
     const auto archiveBytes = fs::file_size(package);
     const auto incomplete = packagePath(cache, "low");
     createArchive(incomplete, low, true);
-    require(rejects([&] { (void)chart::installBasemapSources(cache, BasemapResolution::low, true, false); }),
+    std::vector<chart::BasemapSourceProgress> progress;
+    const auto report = [&](const auto& update) { progress.push_back(update); };
+    require(rejects([&] {
+        (void)chart::installBasemapSources(cache, BasemapResolution::low, true, false, {}, nullptr, report);
+    }),
         "Reject a cached TAR with a traversal path while offline");
+    require(!progress.empty() && std::ranges::none_of(progress, [](const auto& update) {
+        return update.archiveProfile.has_value();
+    }),
+        "Ordinary installation does not emit archive timings");
     require(!fs::exists(interrupted) && !fs::exists(incomplete),
         "Discard interrupted extraction and a defective completed archive");
     const auto installed = chart::installedBasemapSources(cache);
@@ -312,7 +339,10 @@ void recoverDownload(const Scratch& scratch) {
         "Recover a completed archive offline and keep it installed if a later level fails");
     createArchive(incomplete, low);
     fs::resize_file(incomplete, fs::file_size(incomplete) - 10);
-    require(rejects([&] { (void)chart::installBasemapSources(cache, BasemapResolution::low, true, false); }),
+    require(rejects([&] {
+        (void)chart::installBasemapSources(cache, BasemapResolution::low, true, false, {}, nullptr, {},
+                                           {.readAhead = true});
+    }),
         "Reject a truncated XZ even if the TAR members have already been decoded");
     require(chart::installedBasemapSources(cache).size() == 1,
         "Discarding a corrupt generation must preserve existing resolutions");
@@ -325,32 +355,98 @@ void recoverDownload(const Scratch& scratch) {
         fs::is_regular_file(incomplete), "Keep a completed archive when local extraction cannot reserve its memory");
     budgets.temporaryBytes = 71U << 20;
     const chart::ResourceManager adequate(budgets);
+    budgets.temporaryBytes = 80U << 20;
+    const chart::ResourceManager readAhead(budgets);
     using Phase = chart::BasemapSourcePhase;
     std::stop_source canceled;
     require(rejects([&] {
-        (void)chart::installBasemapSources(cache, BasemapResolution::low, true, false, canceled.get_token(), &adequate,
-            [&](const auto& update) { if (update.phase == Phase::extracting) canceled.request_stop(); });
+        (void)chart::installBasemapSources(cache, BasemapResolution::low, true, false, canceled.get_token(), &readAhead,
+            [&](const auto& update) { if (update.phase == Phase::extracting) canceled.request_stop(); }, {.readAhead = true});
     }) && fs::is_regular_file(incomplete) && chart::installedBasemapSources(cache).size() == 1,
         "Canceling extraction keeps its complete archive and the previously installed resolution");
-    std::vector<chart::BasemapSourceProgress> progress;
-    const auto report = [&](const auto& update) { progress.push_back(update); };
-    const auto completed = chart::installBasemapSources(cache, BasemapResolution::low, true, false, {}, &adequate, report);
+
+    const auto largeLow = scratch.directory / "large-archive-low";
+    const auto largeShape = shapefile(largeLow, "basemap_low", 0.0, ShapeRecords::polygons, 16'000);
+    require(fs::file_size(largeShape) > (2U << 20), "Cancellation fixture must exceed the decoded read-ahead window");
+    createArchive(incomplete, largeLow);
+    const auto completeSize = fs::file_size(incomplete);
+    {
+        ReadAheadCancellation fullWindow;
+        require(rejects([&] {
+            (void)chart::installBasemapSources(cache, BasemapResolution::low, true, false, fullWindow.stop.get_token(),
+                                               &readAhead, {}, {.readAhead = true});
+        }) && fullWindow.stop.stop_requested() && fullWindow.expandedBlocks == readAheadCapacity,
+            "Cancel extraction after the worker has filled the read-ahead window");
+    }
+    require(fs::is_regular_file(incomplete) && fs::file_size(incomplete) == completeSize &&
+        chart::installedBasemapSources(cache).size() == 1 && readAhead.snapshot().temporaryBytes == 0,
+        "Full-window cancellation releases the worker and keeps the archive and installed source");
+
+    progress.clear();
+    const auto completed = chart::installBasemapSources(cache, BasemapResolution::low, true, false, {}, &adequate,
+                                                       report, {.profile = true, .readAhead = true});
     require(completed.size() == 2 && completed[1].resolution == BasemapResolution::low && !fs::exists(incomplete),
         "Complete the recovery when the catalogue only lists the level still missing");
     require(!progress.empty() && progress.front().phase == Phase::catalogue &&
         progress.back().phase == Phase::installed && progress.back().resolution == BasemapResolution::low &&
+        std::ranges::count_if(progress, [](const auto& update) { return update.archiveProfile.has_value(); }) == 1 &&
         std::ranges::any_of(progress, [&](const auto& update) {
             return update.phase == Phase::extracting && update.bytes == completed[1].archiveBytes &&
-                update.totalBytes == update.bytes;
+                update.totalBytes == update.bytes && update.archiveProfile &&
+                update.archiveProfile->outputBytes == completed[1].sourceBytes &&
+                update.archiveProfile->decodeTime > decltype(update.elapsed)::zero() && !update.archiveProfile->readAhead;
         }) && std::ranges::none_of(progress, [](const auto& update) { return update.phase == Phase::downloading; }),
         "Offline archive recovery reports extraction and installation without transfer activity");
     progress.clear();
     (void)chart::installBasemapSources(cache, BasemapResolution::low, true, false, {}, &adequate, report);
     require(progress.empty(), "Warm installation does not reopen the catalogue or source archives");
     require(chart::basemapSourceStorage(cache).temporaryBytes == 0, "Completed installation must release staging space");
+
+    const auto readAheadCache = scratch.directory / "read-ahead-cache";
+    write(readAheadCache / "basemap" / "catalogue.xml", catalogue(crude));
+    createArchive(packagePath(readAheadCache, "crude"), source);
+    const auto threaded = chart::installBasemapSources(readAheadCache, BasemapResolution::crude, true, false, {},
+                                                      &readAhead, report, {.profile = true, .readAhead = true});
+    require(threaded.size() == 1 && threaded[0].fingerprint == installed[0].fingerprint &&
+        std::ranges::any_of(progress, [](const auto& update) {
+            return update.archiveProfile && update.archiveProfile->readAhead;
+        }), "Read-ahead must install the same source and report its use");
 }
 
 } // namespace
+
+extern "C" lzma_ret __real_lzma_code(lzma_stream* stream, lzma_action action);
+extern "C" lzma_ret __wrap_lzma_code(lzma_stream* stream, lzma_action action) {
+    const auto available = stream->avail_out;
+    const auto status = __real_lzma_code(stream, action);
+    // ArchiveInput returns a block once lzma_code produces any bytes.
+    if (auto* test = ReadAheadCancellation::active; test && stream->avail_out < available) {
+        const std::lock_guard lock(test->mutex);
+        ++test->expandedBlocks;
+        test->changed.notify_all();
+    }
+    return status;
+}
+
+extern "C" int __real_archive_read_open(archive*, void*, archive_open_callback*, archive_read_callback*,
+                                         archive_close_callback*);
+extern "C" int __wrap_archive_read_open(archive* reader, void* data, archive_open_callback* open,
+                                        archive_read_callback* read, archive_close_callback* close) {
+    // The worker has started, but libarchive cannot consume any block while
+    // this test waits for the decoder to fill the window.
+    if (auto* test = ReadAheadCancellation::active) {
+        std::unique_lock lock(test->mutex);
+        if (!test->changed.wait_for(lock, std::chrono::seconds(10), [&] {
+            return test->expandedBlocks == readAheadCapacity;
+        })) {
+            archive_set_error(reader, 0, "Fixture decoder did not fill the read-ahead window");
+            return ARCHIVE_FATAL;
+        }
+        lock.unlock();
+        test->stop.request_stop();
+    }
+    return __real_archive_read_open(reader, data, open, read, close);
+}
 
 int main() {
     try {

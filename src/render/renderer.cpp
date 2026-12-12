@@ -634,6 +634,8 @@ struct ReliefTransform {
     float landExaggeration;
     float depthExaggeration;
     float shorelineDepthBias;
+    std::array<float, 4> edgeBounds;
+    std::array<float, 4> inverseFeatherWidths;
     float inverseTileWidth;
     std::uint32_t stitchedEdges;
 };
@@ -697,18 +699,21 @@ struct ReliefGeometry {
     std::unique_ptr<ReliefHeightIndex> overlayHeightIndex;
     std::unique_ptr<Texture> normalTexture;
     bool draft{};
+    bool completeDraft{};
 };
 
 struct VisibleRelief {
     ReliefGeometry* geometry;
     double shift;
+    std::array<float, 4> inverseFeatherWidths{};
 };
 
 enum class DrawPass { chart, raster, relief, reliefLine, reliefFill, offshore, reliefChartFill };
 
 static_assert(sizeof(ChartTransform) == 68);
 static_assert(sizeof(RasterTransform) == 48);
-static_assert(sizeof(ReliefTransform) == 72);
+static_assert(sizeof(ReliefTransform) == 104);
+static_assert(offsetof(ReliefTransform, edgeBounds) == 64);
 static_assert(sizeof(ReliefVertex) == 32);
 static_assert(static_cast<std::uint32_t>(ReliefMaterial::inferred) == 0);
 static_assert(static_cast<std::uint32_t>(ReliefMaterial::land) == 1);
@@ -720,6 +725,13 @@ double dot(Point a, Point b) {
 
 bool hasReliefSurface(const ReliefMesh& mesh) {
     return !mesh.vertices.empty() && !mesh.indices.empty();
+}
+
+Bounds reliefBounds(VisibleRelief draw) {
+    auto bounds = draw.geometry->mesh->bounds;
+    bounds.west += draw.shift;
+    bounds.east += draw.shift;
+    return bounds;
 }
 
 // Sum the gradients of the six regular faces incident on each knot. The
@@ -1705,7 +1717,7 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
     depth.depthCompareOp = reliefChartFill ? VK_COMPARE_OP_LESS_OR_EQUAL : reliefFill ? VK_COMPARE_OP_EQUAL :
                           reliefLine ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_LESS;
     VkPipelineColorBlendAttachmentState attachment{};
-    attachment.blendEnable = pass != DrawPass::relief && !offshore;
+    attachment.blendEnable = VK_TRUE;
     attachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
     attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
@@ -2253,6 +2265,10 @@ void Renderer::Impl::setRelief(std::vector<std::shared_ptr<const ReliefMesh>> me
             auto geometry = std::make_unique<ReliefGeometry>();
             geometry->mesh = std::move(mesh);
             geometry->draft = draft;
+            geometry->completeDraft = draft && hasReliefSurface(*geometry->mesh) &&
+                std::ranges::all_of(geometry->mesh->vertices, [](const ReliefVertex& vertex) {
+                    return std::isfinite(vertex.classificationElevation);
+                });
             next.push_back(std::move(geometry));
         }
     }
@@ -2610,6 +2626,75 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
         item.lastUse = serial_;
         visibleRelief_.push_back(entry.draw);
     }
+
+    if (!std::ranges::any_of(visibleRelief_, [](VisibleRelief draw) { return draw.geometry->completeDraft; })) {
+        return resourceLimited;
+    }
+    // Feather the portrayal over the available draft. The geometry, source
+    // datum and physical elevations used for picking stay intact.
+    constexpr double featherPixels = 12;
+    constexpr double edgeTolerance = 1e-6;
+    const auto pixelsToEdge = featherPixels * view.metersPerPixel / cosine;
+    const auto acrossEast = pixelsToEdge * std::hypot(basis.horizontal.y, basis.vertical.y);
+    const auto acrossNorth = pixelsToEdge * std::hypot(basis.horizontal.x, basis.vertical.x);
+    for (auto& draw : visibleRelief_) {
+        const auto& mesh = *draw.geometry->mesh;
+        if (draw.geometry->draft || !hasReliefSurface(mesh) || !mesh.shorelines.empty() ||
+            !mesh.boundaryPins.empty() || std::ranges::any_of(mesh.provenance,
+                [](const ReliefProvenance& source) { return source.omitted != 0; })) continue;
+        const auto bounds = reliefBounds(draw);
+        if (std::ranges::any_of(active_, [&](const ChartTiles* chart) {
+            auto surveyed = chart->chart->bounds;
+            if (!surveyed.valid()) return false;
+            const double shift = std::round((bounds.center().x - surveyed.center().x) / worldWidth) * worldWidth;
+            surveyed.west += shift;
+            surveyed.east += shift;
+            return surveyed.intersects(bounds);
+        })) continue;
+
+        const auto [west, south, east, north] = bounds;
+        const std::array edges{Bounds{west, south, west, north}, Bounds{west, south, east, south},
+                               Bounds{east, south, east, north}, Bounds{west, north, east, north}};
+        for (std::size_t side = 0; side < edges.size(); ++side) {
+            const auto eastWest = side % 2 == 0;
+            const auto extent = eastWest ? east - west : north - south;
+            const auto feather = std::min(eastWest ? acrossEast : acrossNorth, extent * 0.25);
+            if (!(feather > 0)) continue;
+            auto band = edges[side];
+            switch (side) {
+                case 0: band.east += feather; break;
+                case 1: band.north += feather; break;
+                case 2: band.west -= feather; break;
+                case 3: band.south -= feather; break;
+            }
+            const bool hasUnderlay = std::ranges::any_of(visibleRelief_, [&](VisibleRelief candidate) {
+                if (!candidate.geometry->completeDraft) return false;
+                auto draft = reliefBounds(candidate);
+                draft.west -= edgeTolerance;
+                draft.south -= edgeTolerance;
+                draft.east += edgeTolerance;
+                draft.north += edgeTolerance;
+                return draft.contains(band);
+            });
+            if (!hasUnderlay) continue;
+            const bool continuous = std::ranges::any_of(visibleRelief_, [&](VisibleRelief candidate) {
+                const auto& neighbor = *candidate.geometry->mesh;
+                if (candidate.geometry->draft || candidate.geometry == draw.geometry || mesh.frame.empty() ||
+                    mesh.frame != neighbor.frame || !hasReliefSurface(neighbor)) return false;
+                const auto adjacent = reliefBounds(candidate);
+                if (side == 0 || side == 2) {
+                    return std::min(north, adjacent.north) - std::max(south, adjacent.south) > edgeTolerance &&
+                        (side == 0 ? adjacent.west < west - edgeTolerance && adjacent.east >= west - edgeTolerance
+                                   : adjacent.east > east + edgeTolerance && adjacent.west <= east + edgeTolerance);
+                }
+                return std::min(east, adjacent.east) - std::max(west, adjacent.west) > edgeTolerance &&
+                    (side == 1 ? adjacent.south < south - edgeTolerance && adjacent.north >= south - edgeTolerance
+                               : adjacent.north > north + edgeTolerance && adjacent.south <= north + edgeTolerance);
+            });
+            if (continuous) continue;
+            draw.inverseFeatherWidths[side] = static_cast<float>(1.0 / feather);
+        }
+    }
     return resourceLimited;
 }
 
@@ -2664,7 +2749,7 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
         static_cast<float>(projection.cosine), static_cast<float>(projection.sine),
         static_cast<float>(0.49 / depthHalfSpan_), static_cast<float>(projection.groundToMercator),
         static_cast<float>(projection.heightLimit), projection.landExaggeration,
-        projection.depthExaggeration, 0, 0, 0};
+        projection.depthExaggeration, 0, {}, {}, 0, 0};
     // A one-pixel line can be sampled slightly above or below its center. Convert
     // a pixel's vertical span at sea level to depth to keep coplanar lines visible.
     const auto shorelineDepthBias = 0.00004F + transform.depthScale *
@@ -2675,6 +2760,10 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
                             static_cast<float>(mesh.origin.y - view.center.y)};
         transform.depthScale = static_cast<float>(0.49 / (draw.geometry->draft ? draftDepthHalfSpan_ : depthHalfSpan_));
         transform.shorelineDepthBias = shoreline ? shorelineDepthBias : 0.0F;
+        transform.edgeBounds = {
+            static_cast<float>(mesh.bounds.west - mesh.origin.x), static_cast<float>(mesh.bounds.south - mesh.origin.y),
+            static_cast<float>(mesh.bounds.east - mesh.origin.x), static_cast<float>(mesh.bounds.north - mesh.origin.y)};
+        transform.inverseFeatherWidths = shoreline ? std::array<float, 4>{} : draw.inverseFeatherWidths;
         if (draw.geometry->normalTexture) {
             transform.inverseTileWidth = static_cast<float>(1.0 / (mesh.bounds.east - mesh.bounds.west));
             transform.stitchedEdges = mesh.offshoreGrid.stitched;
@@ -2713,8 +2802,13 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
     };
     constexpr float chartDepth = 0.5F;
     const bool hasDraft = std::ranges::any_of(visibleRelief_, [](VisibleRelief draw) { return draw.geometry->draft; });
-    if (hasDraft) depthRange(0, chartDepth);
-    terrain(false);
+    const bool hasFeather = std::ranges::any_of(visibleRelief_, [](VisibleRelief draw) {
+        return std::ranges::any_of(draw.inverseFeatherWidths, [](float width) { return width > 0; });
+    });
+    if (!hasFeather) {
+        if (hasDraft) depthRange(0, chartDepth);
+        terrain(false);
+    }
     std::size_t protectedFills{};
     if (hasDraft) {
         const bool datumOmissions = std::ranges::any_of(visibleRelief_, [](VisibleRelief draw) {
@@ -2737,6 +2831,12 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
     // A fill at the cleared depth can shade only samples left uncovered by
     // terrain. Draw it before the translucent charted shoreline.
     const auto fillDraws = fillBackground();
+    if (hasFeather) {
+        // Edge fragments blend into an already painted surface. Relief still
+        // writes its normal depth, so draft can never occlude refined detail.
+        depthRange(0, chartDepth);
+        terrain(false);
+    }
 
     // Give all terrain tiles a chance to occlude the charted shoreline before drawing it.
     if (hasDraft) depthRange(0, chartDepth);

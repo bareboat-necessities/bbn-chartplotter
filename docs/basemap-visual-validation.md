@@ -248,3 +248,60 @@ existing compressed triangle layout to preserve its decoding behavior.
 
 These are development-host measurements. Native Raspberry Pi 4 and 5
 measurements on microSD and SSD are still open.
+
+## Archive extraction benchmark
+
+The 2024.4 OpenCPN downloads use TAR inside concatenated XZ streams. High
+contains two XZ streams and Full contains ten. Each has a single LZMA2 block
+with a 64 MiB dictionary and a CRC64 check. Their block headers omit the sizes
+that liblzma's general multithreaded stream decoder uses. This decoder also
+processes concatenated XZ streams in order.
+[XZ Utils decoder API](https://tukaani.org/xz/liblzma-api/container_8h.html)
+
+On a Debian Trixie amd64 host writing to virtual ext4, the extractor wrote
+339.7 MiB for High and 1,805.1 MiB for Full. These measurements start with a
+local archive in the operating system's page cache and end after each
+shapefile component is synced. Network, shapefile validation and mesh
+preparation are outside the timer. The tool comparisons use the same TAR
+reader, writer, file sync and SHA-256 checks. All five output hashes matched.
+
+| High extraction path | Wall time, one run |
+| --- | ---: |
+| BBN direct liblzma and libarchive TAR | 7.31 s |
+| libarchive's built-in XZ filter | 6.94 s |
+| XZ Utils 5.8.1 with two threads | 7.34 s |
+| Debian 7-Zip 25.01 with one thread | 7.16 s |
+| Debian 7-Zip 25.01 with two threads | 7.94 s |
+| pixz 1.0.7 with two threads | 6.93 s |
+
+Two instrumented High runs averaged 6.99 s with the original buffers.
+Decoding accounted for 5.97 s, writes 0.62 s, hashing 0.21 s, input reads
+0.05 s and file sync 0.12 s. The combination of a 1 MiB XZ output buffer and
+deferred sync averaged 6.67 s. Removing the TAR data copy alone averaged 7.42 s.
+XZ Embedded took 40.16 s to decode Full to a null sink, while liblzma 5.8.1
+took 29.81 s.
+[XZ Embedded](https://tukaani.org/xz/embedded.html)
+
+Two paired Full experiments compared the original ordered extraction with a
+single-decoder pipeline that held eight 128 KiB buffers. The original ran in
+36.27 and 34.79 s. Overlapping decode with ordered writes and hashing took
+32.17 and 31.62 s with less than 1 MiB of added peak process RSS. Both paths
+produced identical component hashes and wrote the same payload bytes.
+
+An additional prototype read the XZ indexes, used libarchive to find TAR member
+offsets, and decoded two independent streams into the staged shapefile
+components with positioned writes. It completed Full in 22.18 s, including
+building the offset map and reading the staged components for SHA-256. Peak
+RSS was 133.5 MiB. All five component hashes matched. That prototype requires
+an additional 1.76 GiB of logical reads for Full. On storage where the
+extracted files have fallen out of the page cache, the extra reads can erode
+the benefit.
+
+The installer uses the bounded ordered pipeline when more than one worker is
+available and the resource manager grants its buffer reservation. Set
+`--prepare-jobs 1` for a serial comparison. With `--profile`, the
+extraction profile reports compressed and extracted bytes, whether read-ahead
+ran, and time spent reading, decoding, hashing, writing, and syncing. Stage
+times can overlap. At a sustained 20 MiB/s, writing the Full shapefile
+components alone would take about 90 s. That calculation does not measure a
+Raspberry Pi or microSD card.

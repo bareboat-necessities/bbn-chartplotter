@@ -21,7 +21,8 @@ namespace chart {
 // Low-to-high source precedence within each material. ENC depth and land/water
 // masks are assembled separately and retain precedence over regional rasters.
 enum class ReliefProvider {
-    etopo, gebco, gmrt, emodnet, bluetopo, copernicus90, copernicus30, usgs, count
+    mapzen, etopo, gebco, ibcso, gmrt, emodnet, chsNonna, linzCoastal, bluetopo,
+    srtm, copernicus90, aw3d30, copernicus30, usgs, count
 };
 
 inline constexpr auto reliefProviderCount = static_cast<std::size_t>(ReliefProvider::count);

@@ -316,6 +316,48 @@ void checkBadImports(const fs::path& directory, const fs::path& good) {
     require(worldReliefStatus(cache, true).front().valid, "A good import could not replace a corrupt cache entry");
 }
 
+void checkInterruptedDownload(const fs::path& directory, const fs::path& input) {
+    const auto cache = directory / "interrupted";
+    importWorldRelief(cache, coarse, input);
+    importWorldRelief(cache, WorldReliefResolution::medium, input);
+    const auto part = cache / worldReliefCacheDirectory / "full.grid.part";
+    std::ofstream(part, std::ios::binary) << "partial";
+    const auto levels = worldReliefStatus(cache, true);
+    require(levels.size() == 3 && levels[0].valid && levels[1].valid &&
+            levels[2].resolution == WorldReliefResolution::full && levels[2].bytes == 7 &&
+            levels[2].partial && !levels[2].valid, "An interrupted download was reported as an installed grid");
+    requireRejected([&] { installWorldRelief(cache, WorldReliefResolution::full, true, false); },
+                    "Offline installation accepted an interrupted full download");
+    require(fs::file_size(part) == 7, "Offline verification removed the resumable portion");
+    WorldReliefLoader loader(cache);
+    require(!awaitViewport(loader, {mercator(2, 3), 12000, 0, 72}).empty(),
+            "Partial full download prevented the installed draft from rendering");
+}
+
+void checkNetcdf4Cache(const fs::path& directory, const fs::path& input) {
+    registerGdalDrivers();
+    const auto path = directory / "world-netcdf4.nc";
+    const std::unique_ptr<GDALDataset, decltype(&GDALClose)> raster(
+        static_cast<GDALDataset*>(GDALOpen(input.c_str(), GA_ReadOnly)), GDALClose);
+    auto* driver = GetGDALDriverManager()->GetDriverByName("netCDF");
+    require(raster && driver, "Cannot open a source or driver for the NetCDF4 fixture");
+    CPLStringList options;
+    options.SetNameValue("FORMAT", "NC4");
+    {
+        const std::unique_ptr<GDALDataset, decltype(&GDALClose)> netcdf(
+            driver->CreateCopy(path.c_str(), raster.get(), true, options.List(), nullptr, nullptr), GDALClose);
+        require(netcdf != nullptr, "Cannot create a NetCDF4 world relief fixture");
+    }
+    const auto cache = directory / "netcdf4";
+    importWorldRelief(cache, coarse, path);
+    const auto levels = worldReliefStatus(cache, true);
+    require(levels.size() == 1 && levels[0].valid && levels[0].columns == 360,
+            "NetCDF4 relief did not retain its geographic grid under the cache filename");
+    WorldReliefLoader loader(cache);
+    require(!awaitViewport(loader, {mercator(2, 3), 12000, 0, 72}).empty(),
+            "The installed NetCDF4 grid did not produce offline world terrain");
+}
+
 void checkViewportReplacement(const fs::path& cache) {
     std::atomic_uint wakeups{};
     const View latest{mercator(-68, -43), 2'000, 11, 76};
@@ -360,6 +402,8 @@ int main() {
         checkNoData(directory.path);
         checkResolutionChanges(directory.path, fixture);
         checkBadImports(directory.path, fixture);
+        checkInterruptedDownload(directory.path, fixture);
+        checkNetcdf4Cache(directory.path, fixture);
         checkViewportReplacement(cache);
         std::cout << "World relief tests passed\n";
         return 0;
