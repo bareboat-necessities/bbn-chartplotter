@@ -72,7 +72,7 @@ fs::path downloadChartPackage(std::string_view url, const fs::path& destination,
             fetchHttps(std::string(url), part, limit, stop, options, result);
         } catch (...) {
             // Keep what arrived of a full or continued body for a later attempt.
-            if (result.status == (options.resumeFrom ? 206 : 200) && !result.validator.empty()) {
+            if (!result.rangeRefused && result.status == (options.resumeFrom ? 206 : 200) && !result.validator.empty()) {
                 writeHttpValidator(partVersion, result.validator);
             } else if (options.resumeFrom == 0) {
                 discardPart();
@@ -86,7 +86,7 @@ fs::path downloadChartPackage(std::string_view url, const fs::path& destination,
         // A transport failure keeps the bytes received so far for the next
         // attempt. Start again only when the server answered without
         // continuing the stored version.
-        if (options.resumeFrom == 0 || stop.stop_requested() || result.status == 0 || result.status == 206) throw;
+        if (!result.rangeRefused || stop.stop_requested()) throw;
         discardPart();
         options.resumeFrom = 0;
         options.ifRange.clear();

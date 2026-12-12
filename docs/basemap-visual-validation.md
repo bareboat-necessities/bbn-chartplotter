@@ -162,17 +162,18 @@ memory. The operating-system cache was kept in its normal state.
 
 | Full measurement | Previous preparation | Projected triangulation and 0.5° grid |
 | --- | ---: | ---: |
-| Mesh preparation wall time | 232.512 s | 51.755 s |
-| Prepared database | 1,247,498,240 B | 1,058,070,528 B |
+| Mesh preparation wall time | 232.512 s | 45.780 s |
+| Prepared database | 1,247,498,240 B | 1,143,730,176 B |
 | Land pages | 349,097 | 94,993 |
-| Compressed frames | 793,915 | 367,246 |
+| Compressed frames | 793,915 | 392,687 |
 | Triangles | 107,987,706 | 107,254,745 |
 
-The new all-level cold run took 58.134 s of process wall time and peaked at
-243,416 KiB RSS. Full used 52.57 worker-seconds of triangulation and 46.39 s
-in the combined clipping timers. Its writer spent 17.25 s compressing and
-12.34 s writing. Worker timings can overlap each other and the writer.
-In a separate paired High run with four workers and a 64 MiB limit, High
+The new all-level cold run took 51.181 s of process wall time and peaked at
+235,792 KiB RSS. A warm run reused all five databases in 0.142 s. Full used
+47.25 worker-seconds of triangulation and 41.30 s in the combined clipping
+timers. Its writer spent 16.48 s compressing and 9.61 s writing. Worker
+timings can overlap each other and the writer. In a separate paired High
+run of the earlier half-degree build with four workers and a 64 MiB limit, High
 preparation fell from 29.064 s to 4.682 s and the complete command through
 High fell from 30.279 s to 5.491 s. A warm run reused all four databases in
 0.078 s.
@@ -182,9 +183,11 @@ It drops consecutive duplicate and exactly collinear intermediate vertices,
 then verifies the candidate triangles' orientation and directed boundary
 against the rings. GEOS handles the cases that fail those checks. Completed
 workers release their geometry scratch reservations as soon as they hand off
-the packed results. A bounded write buffer combines small fragments from
-the same Full page before compression and SQLite insertion. Existing Full
-mesh databases with the 0.25° grid continue to open and pass warm validation.
+the packed results. The writer bounds clipping fragments at each subdivision
+level and combines small fragments from the same Full page before compression
+and SQLite insertion. Full can switch to the 0.25° grid for very large records
+or when a half-degree cell hits a density limit. Existing 0.25° Full databases
+continue to open and pass warm validation.
 
 An all-frame comparison decoded both complete Full databases. The same
 91,183 half-degree cells contained land. The maximum relative difference of
@@ -200,16 +203,20 @@ snapshot and geometry tests check coastlines, islands and holes.
 | Decoded CPU geometry per viewport p95 | 1.550 MB | 1.764 MB |
 
 The page-read benchmark used the same reader for both formats and excluded
-GPU upload. The new format has fewer, larger partitions. The adaptive
-subdivision cap still limits dense pages, and the viewport measurements
-show the associated change in resident decoded geometry.
+GPU upload. It used the initial half-degree build. Bounded clipping fragments
+added 25,441 frames in the final build while leaving the summed triangle area
+identical in every occupied cell. The new format has fewer, larger partitions.
+The adaptive subdivision cap still limits dense pages, and the viewport
+measurements show the associated change in resident decoded geometry.
 
 With a cached catalogue and live GitHub CDN downloads, the released amd64
 build took 21.33 s to install the source archives through High, excluding
 mesh preparation. The candidate's two default runs took 18.49–19.98 s.
 With one download job they took 18.27–19.91 s, so the local route showed no
 repeatable concurrency advantage. A killed transfer reused 8,499,200
-downloaded bytes on restart.
+downloaded bytes on restart. A local HTTPS fixture verified that HTTP 429 or
+503 during concurrent transfers triggers a serial retry with the saved
+archive range, and that an HTTP 404 remains a hard error.
 
 ### Triangulation and encoding experiments
 

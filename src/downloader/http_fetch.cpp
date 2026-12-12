@@ -71,12 +71,33 @@ std::size_t readHeader(char* buffer, std::size_t size, std::size_t count, void* 
     return size * count;
 }
 
+bool retryableDownload(CURLcode error, long status) {
+    if (error == CURLE_HTTP_RETURNED_ERROR) {
+        return status == 408 || status == 425 || status == 429 || (status >= 500 && status <= 599);
+    }
+    switch (error) {
+        case CURLE_COULDNT_RESOLVE_PROXY:
+        case CURLE_COULDNT_RESOLVE_HOST:
+        case CURLE_COULDNT_CONNECT:
+        case CURLE_OPERATION_TIMEDOUT:
+        case CURLE_PARTIAL_FILE:
+        case CURLE_GOT_NOTHING:
+        case CURLE_SEND_ERROR:
+        case CURLE_RECV_ERROR:
+        case CURLE_HTTP2:
+        case CURLE_HTTP2_STREAM:
+            return true;
+        default: return false;
+    }
+}
+
 } // namespace
 
 void fetchHttps(const std::string& url, const fs::path& destination, std::uint64_t limit, std::stop_token stop,
                const HttpFetchOptions& options, HttpFetchResult& outcome) {
+    outcome = {};
     if (stop.stop_requested()) {
-        throw std::runtime_error("Download canceled");
+        throw DownloadCanceled{};
     }
     static const auto curlStatus = curl_global_init(CURL_GLOBAL_DEFAULT);
     if (curlStatus != CURLE_OK) {
@@ -97,7 +118,6 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     }
     std::array<char, CURL_ERROR_SIZE> error{};
     DownloadSink sink{file.get(), limit - options.resumeFrom};
-    outcome = {};
     curl_easy_setopt(transfer.get(), CURLOPT_URL, url.c_str());
     curl_easy_setopt(transfer.get(), CURLOPT_ERRORBUFFER, error.data());
     curl_easy_setopt(transfer.get(), CURLOPT_USERAGENT, "chart-experiment3/1.0");
@@ -193,7 +213,7 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
         if (polled != CURLM_OK) break;
     }
     record();
-    if (stop.stop_requested()) throw std::runtime_error("Download canceled");
+    if (stop.stop_requested()) throw DownloadCanceled{};
     if (sink.error) throw std::system_error(sink.error, std::generic_category(), "Write download file");
     if (polled != CURLM_OK) {
         throw std::runtime_error(std::string("Cannot poll download: ") + curl_multi_strerror(polled));
@@ -201,9 +221,13 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     int messages{};
     const auto* result = curl_multi_info_read(client.get(), &messages);
     const auto status = result && result->msg == CURLMSG_DONE ? result->data.result : CURLE_RECV_ERROR;
+    outcome.rangeRefused = options.resumeFrom > 0 && (outcome.status == 200 || outcome.status == 416 ||
+        status == CURLE_RANGE_ERROR || status == CURLE_BAD_DOWNLOAD_RESUME);
     if (status != CURLE_OK) {
         const char* detail = error[0] ? error.data() : curl_easy_strerror(status);
-        throw std::runtime_error("Cannot download " + url + ": " + detail);
+        const auto message = "Cannot download " + url + ": " + detail;
+        if (retryableDownload(status, outcome.status)) throw RetryableDownloadError(message);
+        throw std::runtime_error(message);
     }
     if (options.resumeFrom > 0 && outcome.status != 206 && outcome.status != 304) {
         throw std::runtime_error("Server did not continue the partial download: " + url);

@@ -53,6 +53,7 @@ constexpr int applicationId = 0x42424D50; // BBMP
 constexpr std::size_t maxFrameVertices = 49'152; // 1.5 MiB expanded
 constexpr std::size_t maxPageVertices = 65'535; // 2 MiB expanded
 constexpr std::size_t maxBatchPageVertices = 1'048'575;
+constexpr std::size_t halfDegreeMaximumRecordBytes = 4U << 20;
 constexpr std::uint32_t subdivisionLimit = 1U << 14;
 constexpr std::size_t sourceBatchBytes = 192U << 10;
 constexpr std::size_t sqliteReadCache = 512U << 10;
@@ -66,6 +67,11 @@ struct Position {
     bool operator==(const Position&) const = default;
 };
 static_assert(sizeof(Position) == 8);
+
+class GridDensity : public ResourcePressure {
+public:
+    using ResourcePressure::ResourcePressure;
+};
 
 void checkStop(std::stop_token stop) {
     if (stop.stop_requested()) throw std::runtime_error("Basemap operation cancelled");
@@ -569,8 +575,10 @@ private:
     void triangle(Position p, Position q, Position r, PackedPage& page) {
         if (!area(p, q, r)) return;
         auto& vertices = page.vertices;
-        if (vertices.size() > maxBatchPageVertices - 3 ||
-            (output_.charge.bytes() && (emitted_ + 3) > output_.charge.bytes() / (sizeof(Position) * 4))) {
+        if (vertices.size() > maxBatchPageVertices - 3) {
+            throw GridDensity("Basemap partition exceeds the preparation vertex limit");
+        }
+        if (output_.charge.bytes() && (emitted_ + 3) > output_.charge.bytes() / (sizeof(Position) * 4)) {
             throw ResourcePressure("Basemap triangulation output exceeded its preparation reservation");
         }
         vertices.insert(vertices.end(), {p, q, r});
@@ -994,6 +1002,13 @@ private:
     // neighbouring child gets the same rounded intersection at a shared edge.
     void writeChildren(const BasemapPage& parent, std::span<const Position> positions,
                        BasemapPreparationStats& stats) {
+        constexpr std::size_t fragmentVertices = 4092;
+        // Clipping a triangle by four half planes leaves at most seven
+        // corners, emitted as at most five triangles.
+        constexpr std::size_t maxClippedTriangleVertices = 15;
+        std::vector<Position> clipped;
+        clipped.reserve(std::min(fragmentVertices + maxClippedTriangleVertices,
+                                 positions.size() * (maxClippedTriangleVertices / 3)));
         const auto origin = grid_.origin(parent.bounds);
         for (unsigned quadrant = 0; quadrant < 4; ++quadrant) {
             checkStop(stop_);
@@ -1001,14 +1016,16 @@ private:
             const auto bottom = grid_.position({child.bounds.west, child.bounds.south}, origin);
             const auto top = grid_.position({child.bounds.east, child.bounds.north}, origin);
             const auto center = grid_.position(grid_.origin(child.bounds), origin);
-            std::vector<Position> clipped;
-            timeWork(stats.clipping, [&] {
-                for (std::size_t i = 0; i < positions.size(); i += 3) {
-                    if (i % (256 * 3) == 0) checkStop(stop_);
-                    clipTriangle(positions.subspan(i, 3), bottom, top, center, clipped);
-                }
-            });
-            if (!clipped.empty()) writePage(child, clipped, stats);
+            for (std::size_t i = 0; i < positions.size();) {
+                timeWork(stats.clipping, [&] {
+                    for (; i < positions.size() && clipped.size() < fragmentVertices; i += 3) {
+                        if (i % (256 * 3) == 0) checkStop(stop_);
+                        clipTriangle(positions.subspan(i, 3), bottom, top, center, clipped);
+                    }
+                });
+                if (!clipped.empty()) writePage(child, clipped, stats);
+                clipped.clear();
+            }
         }
     }
 
@@ -1075,36 +1092,38 @@ private:
             return;
         }
         if (page.subdivision >= subdivisionLimit / 4) {
-            throw ResourcePressure("Basemap mesh remains too dense after spatial subdivision");
+            throw GridDensity("Basemap mesh remains too dense after spatial subdivision");
         }
         splits_.insert(id);
         Query addSplit(db_, "INSERT INTO subdivisions VALUES(?1)");
         addSplit.bind(1, id);
         addSplit.execute();
 
-        std::vector<Position> old;
-        old.reserve(vertices);
         {
-            Query frames(db_, "SELECT vertices,payload FROM frames WHERE id=?1");
-            frames.bind(1, id);
-            while (frames.next()) {
-                checkStop(stop_);
-                const auto size = static_cast<std::size_t>(frames.number(0));
-                const auto decoded = zstdDecompress(frames.bytes(1), size * sizeof(Position));
-                const auto offset = old.size();
-                old.resize(offset + size);
-                std::memcpy(old.data() + offset, decoded.data(), decoded.size());
-                --stats.frames;
-                stats.vertices -= size;
+            std::vector<Position> old;
+            old.reserve(vertices);
+            {
+                Query frames(db_, "SELECT vertices,payload FROM frames WHERE id=?1");
+                frames.bind(1, id);
+                while (frames.next()) {
+                    checkStop(stop_);
+                    const auto size = static_cast<std::size_t>(frames.number(0));
+                    const auto decoded = zstdDecompress(frames.bytes(1), size * sizeof(Position));
+                    const auto offset = old.size();
+                    old.resize(offset + size);
+                    std::memcpy(old.data() + offset, decoded.data(), decoded.size());
+                    --stats.frames;
+                    stats.vertices -= size;
+                }
             }
+            Query removeFrames(db_, "DELETE FROM frames WHERE id=?1");
+            removeFrames.bind(1, id);
+            removeFrames.execute();
+            Query removePage(db_, "DELETE FROM pages WHERE id=?1");
+            removePage.bind(1, id);
+            removePage.execute();
+            if (!old.empty()) writeChildren(page, old, stats);
         }
-        Query removeFrames(db_, "DELETE FROM frames WHERE id=?1");
-        removeFrames.bind(1, id);
-        removeFrames.execute();
-        Query removePage(db_, "DELETE FROM pages WHERE id=?1");
-        removePage.bind(1, id);
-        removePage.execute();
-        if (!old.empty()) writeChildren(page, old, stats);
         writeChildren(page, positions, stats);
     }
 
@@ -1240,14 +1259,17 @@ private:
     std::size_t rawBytes_{};
 };
 
-void generate(const fs::path& staged, const BasemapSource& source, WorkerPool* sharedPool, unsigned jobs,
+void generate(const fs::path& staged, const BasemapSource& source, Grid grid, std::size_t largestRecord,
+              WorkerPool* sharedPool, unsigned jobs,
               const ResourceManager& resources, BasemapPreparationStats& stats, std::stop_token stop,
               Clock::time_point started, const BasemapPreparationObserver& observer,
               BasemapPreparationProgress& progress) {
-    const auto largestRecord = largestBasemapShapefileRecord(source.shapefile, stop);
     auto index = source.shapefile;
     index.replace_extension(".shx");
     const auto indexBytes = fs::file_size(index);
+    // Writer scratch includes one migrated leaf and one clipping fragment
+    // per active subdivision level. Descendants compress at most a fragment.
+    // Full-size compression frames are only written at the root.
     const auto workingBytes = sqliteWriteCache + (4U << 20) + largestRecord * 3;
     if (indexBytes > std::numeric_limits<std::size_t>::max() - workingBytes) {
         throw ResourcePressure("Basemap shapefile index is too large");
@@ -1269,8 +1291,6 @@ void generate(const fs::path& staged, const BasemapSource& source, WorkerPool* s
     if (layer->SetIgnoredFields(ignored.data()) != OGRERR_NONE) {
         throw std::runtime_error("Cannot configure basemap shapefile fields");
     }
-    const Grid grid(source.resolution,
-        source.resolution == BasemapResolution::full ? halfDegreeFullFormat : legacyMeshFormat);
     MeshWriter writer(staged, grid, resources, stop);
     const auto ownedPool = sharedPool ? nullptr : std::make_unique<WorkerPool>(jobs, nullptr,
         WorkerPool::CountPolicy::headless);
@@ -1481,24 +1501,40 @@ BasemapPreparationStats prepareBasemapWithPool(const std::filesystem::path& cach
             }
         }
     }
-    StagedFile staged(path);
+    const auto largestRecord = largestBasemapShapefileRecord(source.shapefile, stop);
+    const auto format = source.resolution == BasemapResolution::full && largestRecord <= halfDegreeMaximumRecordBytes
+        ? halfDegreeFullFormat : legacyMeshFormat;
+    std::optional<StagedFile> staged;
     BasemapPreparationStats statistics;
     BasemapPreparationProgress progress{BasemapPreparationProgress::Stage::reading};
-    generate(staged.path(), source, sharedPool, static_cast<unsigned>(jobs), resources, statistics, stop, started,
-             observer, progress);
+    const auto prepareGrid = [&](int meshFormat) {
+        staged.emplace(path);
+        generate(staged->path(), source, Grid(source.resolution, meshFormat), largestRecord, sharedPool,
+                 static_cast<unsigned>(jobs), resources, statistics, stop, started, observer, progress);
+    };
+    try {
+        prepareGrid(format);
+    } catch (const GridDensity&) {
+        if (format != halfDegreeFullFormat) throw;
+        checkStop(stop);
+        staged.reset();
+        statistics = {};
+        progress = {BasemapPreparationProgress::Stage::reading};
+        prepareGrid(legacyMeshFormat);
+    }
     checkStop(stop);
     progress.stage = BasemapPreparationProgress::Stage::publishing;
     if (observer) observer(progress);
     checkStop(stop);
-    synchronize(staged.path(), 0);
-    statistics.preparedBytes = fs::file_size(staged.path());
+    synchronize(staged->path(), 0);
+    statistics.preparedBytes = fs::file_size(staged->path());
     {
         // Install/import releases its source lock while expensive preparation
         // runs. Recheck the source identity before publishing the result.
         const CacheLock sourceLock(sourceLockPath, stop);
         validateInstalledSource(cacheDir, source);
         checkStop(stop);
-        staged.publish();
+        staged->publish();
         synchronize(directory, O_DIRECTORY);
     }
     statistics.elapsed = Clock::now() - started;

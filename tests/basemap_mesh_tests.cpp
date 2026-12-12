@@ -42,6 +42,13 @@ public:
     fs::path path;
 };
 
+void writePolygon(OGRLayer& layer, const OGRPolygon& polygon) {
+    const std::unique_ptr<OGRFeature, decltype(&OGRFeature::DestroyFeature)> feature(
+        OGRFeature::CreateFeature(layer.GetLayerDefn()), OGRFeature::DestroyFeature);
+    require(feature->SetGeometry(&polygon) == OGRERR_NONE, "Could not create fixture feature geometry");
+    require(layer.CreateFeature(feature.get()) == OGRERR_NONE, "Could not add fixture feature");
+}
+
 void addPolygon(OGRLayer& layer, std::initializer_list<Point> exterior,
                 std::initializer_list<std::initializer_list<Point>> interiors = {}) {
     const auto ring = [](std::initializer_list<Point> points) {
@@ -57,18 +64,15 @@ void addPolygon(OGRLayer& layer, std::initializer_list<Point> exterior,
         auto hole = ring(interior);
         require(polygon.addRing(&hole) == OGRERR_NONE, "Could not add fixture polygon hole");
     }
-    const std::unique_ptr<OGRFeature, decltype(&OGRFeature::DestroyFeature)> feature(
-        OGRFeature::CreateFeature(layer.GetLayerDefn()), OGRFeature::DestroyFeature);
-    require(feature->SetGeometry(&polygon) == OGRERR_NONE, "Could not create fixture feature geometry");
-    require(layer.CreateFeature(feature.get()) == OGRERR_NONE, "Could not add fixture feature");
+    writePolygon(layer, polygon);
 }
 
-void createFixture(const fs::path& path, bool replacement = false, int epsg = 4326, bool dense = false) {
+auto createShapefile(const fs::path& path, int epsg = 4326) {
     registerGdalDrivers();
     fs::create_directories(path.parent_path());
     const auto driver = GetGDALDriverManager()->GetDriverByName("ESRI Shapefile");
     require(driver != nullptr, "No shapefile fixture driver");
-    const std::unique_ptr<GDALDataset, decltype(&GDALClose)> dataset(
+    std::unique_ptr<GDALDataset, decltype(&GDALClose)> dataset(
         driver->Create(path.c_str(), 0, 0, 0, GDT_Unknown, nullptr), GDALClose);
     require(dataset != nullptr, "Could not create shapefile fixture");
     OGRSpatialReference crs;
@@ -76,6 +80,12 @@ void createFixture(const fs::path& path, bool replacement = false, int epsg = 43
     crs.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
     auto* layer = dataset->CreateLayer(path.stem().c_str(), &crs, wkbPolygon, nullptr);
     require(layer != nullptr, "Could not create polygon fixture layer");
+    return dataset;
+}
+
+void createFixture(const fs::path& path, bool replacement = false, int epsg = 4326, bool dense = false) {
+    const auto dataset = createShapefile(path, epsg);
+    auto* layer = dataset->GetLayer(0);
     if (dense) {
         for (int j = 0; j < 96; ++j) {
             for (int i = 0; i < 128; ++i) {
@@ -234,6 +244,99 @@ void checkSubdivision(const fs::path& path, const ResourceManager& resources) {
     const auto fullWorld = store.pages(full, {start.x, start.y - 1, start.x + worldWidth, start.y + 1}, 2000);
     require(std::ranges::count(fullWorld, left) == 1 && std::ranges::count(fullWorld, right) == 1,
             "A full-world viewport omitted or duplicated a split leaf");
+}
+
+void requireQuarterDegreeGrid(const BasemapMeshStore& store) {
+    const auto page = pageAt(store, BasemapResolution::full, 0.1, 0.1);
+    require(std::abs((page.bounds.east - page.bounds.west) / metersPerDegree - 0.25) < 1e-5,
+            "Expected a quarter-degree Full mesh");
+}
+
+void checkDenseGridFallback(const fs::path& path) {
+    constexpr auto full = BasemapResolution::full;
+    using Stage = BasemapPreparationProgress::Stage;
+    const auto input = path / "dense-grid" / "basemap_full.shp";
+    const auto original = path / "dense-grid-before" / "basemap_full.shp";
+    const auto cache = path / "cache-dense-grid";
+    createFixture(original, true);
+    {
+        const auto dataset = createShapefile(input);
+        auto* layer = dataset->GetLayer(0);
+        // 72,000 vertices in a single terminal half-degree subdivision.
+        // The legacy grid can divide the same area at least once more.
+        for (int j = 0; j < 100; ++j) {
+            for (int i = 0; i < 120; ++i) {
+                const auto x = 10.0001 + i * 0.000062;
+                const auto y = 0.0001 + j * 0.000074;
+                addPolygon(*layer, {{x, y}, {x + 0.000028, y},
+                                    {x + 0.000028, y + 0.000028}, {x, y + 0.000028}});
+            }
+        }
+    }
+
+    const ResourceManager resources({64U << 20, 16U << 20, 64U << 20, 1, 0});
+    const ResourceManager insufficient({64U << 20, 10U << 20, 64U << 20, 1, 0});
+    (void)prepareBasemap(cache, fixtureSource(original, full, "dense-grid-before"), 2, resources);
+    const BasemapMeshStore before(cache);
+    const auto source = fixtureSource(input, full, "dense-grid");
+    auto attempts = 0;
+    const auto observe = [&](const auto& update) {
+        if (update.stage != Stage::reading || update.featuresRead) return;
+        ++attempts;
+        require(BasemapMeshStore(cache).identity(full) == before.identity(full),
+                "An unfinished generation displaced a usable basemap");
+    };
+    rejects([&] { (void)prepareBasemap(cache, source, 2, insufficient, {}, observe); },
+            "Basemap preparation exceeded the working-memory budget");
+    require(attempts == 1 && !insufficient.snapshot().temporaryBytes,
+            "Working-memory exhaustion retried the grid or retained a reservation");
+    attempts = 0;
+    const auto stats = prepareBasemap(cache, source, 2, resources, {}, observe);
+    require(attempts == 2 && !stats.reused && stats.vertices >= 72'000,
+            "Dense Full preparation did not retry with the finer grid");
+    require(!preparedBasemapTemporaryBytes(cache) && !resources.snapshot().temporaryBytes &&
+            stats.peakWorkingBytes <= resources.snapshot().budget.temporaryBytes,
+            "Dense Full preparation retained a staged file or exceeded its working-memory budget");
+    const BasemapMeshStore after(cache);
+    requireQuarterDegreeGrid(after);
+    const auto land = after.read(pageAt(after, full, 10.00011, 0.00011));
+    require(hasLand(land, 10.00011, 0.00011) && !hasLand(land, 10.00014, 0.00014),
+            "Dense clipping lost an island or filled its neighbouring water");
+    require(prepareBasemap(cache, source, 2, resources).reused,
+            "Warm preparation rebuilt a compatible quarter-degree mesh");
+}
+
+void checkLargeRecordGrid(const fs::path& path) {
+    constexpr auto full = BasemapResolution::full;
+    using Stage = BasemapPreparationProgress::Stage;
+    const auto input = path / "large-record" / "basemap_full.shp";
+    const auto cache = path / "cache-large-record";
+    {
+        const auto dataset = createShapefile(input);
+        auto* layer = dataset->GetLayer(0);
+        // Put the large record beyond the projection limit so the fixture
+        // tests SHX selection without an expensive dense triangulation.
+        OGRLinearRing ring;
+        constexpr int count = 265'000;
+        for (int i = 0; i < count; ++i) ring.addPoint(20 + 0.5 * i / count, 86.0);
+        ring.addPoint(20.5, 86.5);
+        ring.addPoint(20, 86.5);
+        ring.closeRings();
+        OGRPolygon polygon;
+        require(polygon.addRing(&ring) == OGRERR_NONE, "Could not add large fixture ring");
+        writePolygon(*layer, polygon);
+        addPolygon(*layer, {{54, 2}, {56, 2}, {56, 4}, {54, 4}});
+    }
+    require(largestBasemapShapefileRecord(input, {}) > (4U << 20), "Fixture record is too small");
+    const ResourceManager resources({192U << 20, 128U << 20, 64U << 20, 1, 0});
+    auto attempts = 0;
+    const auto stats = prepareBasemap(cache, fixtureSource(input, full, "large-record"), 2, resources, {},
+        [&](const auto& update) { if (update.stage == Stage::reading && !update.featuresRead) ++attempts; });
+    require(!stats.reused && stats.vertices && attempts == 1, "Large Full source was prepared more than once");
+    const BasemapMeshStore store(cache);
+    requireQuarterDegreeGrid(store);
+    require(hasLand(store.read(pageAt(store, full, 55.1, 3.1)), 55.1, 3.1),
+            "Large-record grid selection lost valid land");
 }
 
 void checkSourceSupersession(const fs::path& path, const ResourceManager& resources) {
@@ -404,6 +507,8 @@ void runTests() {
             "A land page with orphan frames was rendered as open ocean");
     require(!BasemapMeshStore(cache).available(full), "Orphan frame damage went unmarked");
     checkSubdivision(temporary.path, resources);
+    checkDenseGridFallback(temporary.path);
+    checkLargeRecordGrid(temporary.path);
     checkSourceSupersession(temporary.path, resources);
     checkImportPolicyAndSeams(temporary.path, resources);
     checkPartialIndexPressure(temporary.path, resources);

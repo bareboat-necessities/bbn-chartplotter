@@ -943,9 +943,16 @@ std::vector<BasemapSource> installBasemapSources(const fs::path& cacheDir, Basem
     }) : BasemapSourceProgressCallback{};
     struct Prefetch {
         std::exception_ptr failure;
+        bool retry{};
         std::jthread worker;
     };
     std::array<Prefetch, levelNames.size()> prefetches;
+    const auto stopPrefetches = [&] {
+        for (auto& prefetch : prefetches) prefetch.worker.request_stop();
+        for (auto& prefetch : prefetches) {
+            if (prefetch.worker.joinable()) prefetch.worker.join();
+        }
+    };
     if (!offline && downloadJobs > 1 && pending.size() > 1) {
         // Allow space for each transfer at its maximum permitted size. Keep
         // decoder headroom even if all of the background transfers are active.
@@ -963,32 +970,54 @@ std::vector<BasemapSource> installBasemapSources(const fs::path& cacheDir, Basem
             if (fs::is_regular_file(fs::symlink_status(package))) continue;
             --slots;
             auto* prefetch = &prefetches[static_cast<std::size_t>(entry->resolution)];
-            prefetch->worker = std::jthread([&, entry, package, prefetch](std::stop_token workerStop) {
+            const auto download = [&, entry, package, prefetch](std::stop_token workerStop) {
                 try {
                     std::stop_source combined;
                     const auto cancel = [&] { combined.request_stop(); };
                     const std::stop_callback cancelOperation(stop, cancel);
                     const std::stop_callback cancelWorker(workerStop, cancel);
                     fetchSourcePackage(package, *entry, combined.get_token(), resources, report);
+                } catch (const DownloadCanceled&) {
+                    // The caller will reuse any checkpoint when installation continues.
+                } catch (const RetryableDownloadError&) {
+                    prefetch->retry = true;
                 } catch (const ResourcePressure&) {
-                    // Retry in the caller after coarser archives are released.
+                    prefetch->retry = true;
                 } catch (const std::system_error& error) {
-                    if (error.code() != std::errc::no_space_on_device) prefetch->failure = std::current_exception();
+                    if (error.code() == std::errc::no_space_on_device) prefetch->retry = true;
+                    else prefetch->failure = std::current_exception();
                 } catch (...) {
                     prefetch->failure = std::current_exception();
                 }
-            });
+            };
+            try {
+                prefetch->worker = std::jthread(download);
+            } catch (const std::system_error& error) {
+                if (error.code() != std::errc::resource_unavailable_try_again) throw;
+                stopPrefetches();
+                break;
+            }
         }
     }
+    const auto loadSource = [&](const BasemapCatalogueEntry& entry) {
+        try {
+            return downloadSource(root, entry, offline, stop, resources, report);
+        } catch (const RetryableDownloadError&) {
+            // The foreground transfer can also be throttled by prefetching.
+            if (!std::ranges::any_of(prefetches, [](const auto& job) { return job.worker.joinable(); })) throw;
+            stopPrefetches();
+            checkStop(stop);
+            return downloadSource(root, entry, offline, stop, resources, report);
+        }
+    };
     for (const auto* entry : pending) {
         auto& prefetch = prefetches[static_cast<std::size_t>(entry->resolution)];
-        if (prefetch.worker.joinable()) {
-            prefetch.worker.join();
-            checkStop(stop);
-            if (prefetch.failure) std::rethrow_exception(prefetch.failure);
-        }
+        if (prefetch.worker.joinable()) prefetch.worker.join();
+        checkStop(stop);
+        if (prefetch.failure) std::rethrow_exception(prefetch.failure);
+        if (prefetch.retry) stopPrefetches();
         const auto started = Clock::now();
-        auto [record, package] = downloadSource(root, *entry, offline, stop, resources, report);
+        auto [record, package] = loadSource(*entry);
         const auto current = findLevel(records, entry->resolution);
         auto stored = current;
         if (stored == records.end()) stored = records.insert(records.end(), std::move(record));
