@@ -219,6 +219,7 @@ if(BUILD_TESTING)
         add_test(NAME basemap-${suite}-tests COMMAND basemap-${suite}-tests)
         set_tests_properties(basemap-${suite}-tests PROPERTIES TIMEOUT 60)
     endforeach()
+    target_link_options(basemap-sources-tests PRIVATE "LINKER:--wrap=archive_read_open" "LINKER:--wrap=lzma_code")
     add_test(NAME basemap-cli
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/basemap_cli.sh"
                 $<TARGET_FILE:chartplotter> $<TARGET_FILE:basemap-mesh-tests>)
