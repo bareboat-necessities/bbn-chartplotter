@@ -1,0 +1,153 @@
+# OSM basemap validation
+
+The **OSM basemap visual regression and profiling** workflow builds the same code for
+Debian Trixie on amd64 and arm64. Its `osm-basemap-visuals-<architecture>` artifacts
+contain PNGs, source and viewport metadata, preparation profiles, frame profiles, and
+Vulkan validation logs. The `basemap-visuals` pull request label runs a partial-install
+suite through medium resolution. `basemap-visuals-full` runs all five resolutions plus
+the official-chart coverage cases. The full suite transfers about 791 MB of compressed
+OSM source data per architecture for the April 2024 catalogue and needs free space
+for source copies, prepared generations, and all build products.
+
+| View | Requested BBN scale | Coverage or rendering exercised |
+| --- | ---: | --- |
+| Worldwide | 1:111,000,000 | Crude, Natural Earth, and an installation with only full prepared |
+| Open Atlantic | 1:6,000,000 | Low and uniform unknown-depth water |
+| North Sea | 1:7,200,000 | Low coastline |
+| Helsinki | 1:580,000 | Medium, day, dusk, and night |
+| Stockholm archipelago | 1:185,000 | High and small islands |
+| Amsterdam and IJmuiden | 1:660,000 | Medium, coastal outline and inland-water limits |
+| Venice Lido coast | 1:7,500 | Full shoreline, islands, and coastal water channels |
+| Melbourne and Port Phillip Bay | 1:187,000 | High, with a second rotated and tilted view |
+| Fiji near the antimeridian | 1:560,000 | Medium, wrapping, with a second rotated and tilted view |
+| New York Harbor | 1:115,000 | High, then overlapping NOAA ENC; separate tilted ENC and relief view |
+| Allegheny River | 1:45,000 | High and official USACE inland ENC |
+| Callao Harbor | 1:45,000 | High and official DIHIDRONAV raster |
+
+BBN records the actual EPSG:3857 viewport extent and selected level for each
+capture. The OpenCPN job uses those extents to configure its Mercator camera and
+isolates the selected original shapefile family. The comparison manifest includes
+SHA-256 digests for each component and the OpenCPN build version. Coastline
+colors, antialiasing, and user-interface controls differ by renderer, so these
+images are intended for geographic review. The reference job uses OpenCPN
+5.10.2 from Debian Trixie. Its scale threshold for the full dataset differs from
+current OpenCPN, so exposing one shapefile family ensures both images use the
+same resolution. Worldwide and selected complex coastal cases use Mesa software
+OpenGL. The harness samples solid land and water colors in the interior of both
+images, excluding antialiased edges and the main toolbars. It records the
+agreement rate for visual review. The 2024.4 Full shapefile covers the sampled
+central Venice Lagoon as land in both engines. The Venice case therefore uses
+the Lido coast, where the source includes the shoreline and water channels.
+
+For local reproduction with a fresh cache and software Vulkan:
+
+```sh
+export SDL_VIDEODRIVER=x11
+export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+xvfb-run -a -s '-screen 0 1400x1000x24 -noreset' \
+  python3 tools/compare_osm_basemap.py build/chartplotter ./basemap-evidence \
+    --cache-dir ./basemap-cache --install all --benchmark --prepare-jobs 4 \
+    --capture-opencpn opencpn
+```
+
+Use `--levels crude,low,medium` and omit `--install` to test an existing partial
+cache. Use `--official` to allow the runner to fetch NOAA and inland ENCs, the
+Peru raster, and relief inputs for overlap scenes. The suite first verifies an
+online capture for each official source, then captures it again offline.
+All basemap-only renders are offline. The external provider views remain in
+the CI artifact. The workflow can publish reviewed basemap-only images and
+their source manifest to the `chart-comparisons` branch when dispatched with
+publication enabled.
+
+## Measurement conventions
+
+Cold preparation begins with a private copy of the installed raw sources and
+no prepared generations. Input copying is outside the timer. Three warm runs
+must keep every prepared file's path, size, and modification time stable. The
+OS file cache remains in place throughout. These measurements describe
+preparation, which is separate from archive transfer and extraction.
+
+Frame profiling alternates basemap enabled and disabled across three runs at
+the same Helsinki viewport, each requesting 120 frames at 1200×800. It reports
+the renderer's CPU and GPU timing summaries and the median enabled-minus-disabled
+difference. The process wall time also includes startup, residency, and
+shutdown. Page-read timings and geometry memory from `--profile` are included
+in the evidence log. Synchronization validation is a separate run. The
+interactive replay stresses pan, zoom, rotation, tilt, and shutdown under
+64 MiB managed CPU and Vulkan allocation limits.
+
+### Natural Earth baseline
+
+Three pre-change runs at commit `8c1f459` measured the existing Natural Earth
+path on an amd64 host using Xvfb and Mesa llvmpipe 25.0.7 with LLVM 19.1.7.
+Each run displayed 120 frames at 1200×800. Values are medians of per-run
+renderer metrics.
+
+| View | Mean CPU frame | CPU p95 | Mean GPU frame | GPU p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Worldwide at 1:119,000,000 | 31.480 ms | 49.907 ms | 29.970 ms | 49.242 ms |
+| Helsinki at 1:580,000 | 17.709 ms | 27.791 ms | 16.837 ms | 26.080 ms |
+
+### Candidate measurements
+
+The initial amd64 software-Vulkan run with original OpenCPN crude, low and
+medium data took **1.502 s** for cold preparation and **0.114 s** for median warm
+preparation. Every prepared mesh path, size and modification time was retained.
+At the Helsinki viewport the median change from enabling the basemap was
+**+8.151 ms** mean CPU frame time and **+8.267 ms** mean software GPU frame time.
+These figures describe llvmpipe on the development host. The Pi 5 frame-time
+target remains unverified. A later run using the full cache measured a median
+difference of **+4.141 ms** mean CPU time and **+4.082 ms** mean software GPU
+time at the same Helsinki view. The two configurations in that run measured:
+
+| Helsinki software Vulkan | Mean CPU frame | CPU p95 | Mean GPU frame | GPU p95 |
+| --- | ---: | ---: | ---: | ---: |
+| OSM basemap enabled | 10.171 ms | 17.629 ms | 9.738 ms | 15.430 ms |
+| OSM basemap disabled | 6.030 ms | 10.153 ms | 5.656 ms | 9.815 ms |
+
+A later amd64 Release build prepared all five authentic 2024.4 sources offline.
+The reported cold per-level times and prepared storage were:
+
+| Resolution | Cold preparation | Prepared bytes |
+| --- | ---: | ---: |
+| Crude | 0.092 s | 1,179,648 |
+| Low | 0.171 s | 4,608,000 |
+| Medium | 0.638 s | 16,347,136 |
+| High | 27.072 s | 193,662,976 |
+| Full | 249.138 s | 1,247,494,144 |
+
+The full cold process peaked at 229,388 KiB RSS. The next all-level preparation
+reused every mesh and took 0.0795 s of process wall time. Venice Lido loaded one
+Full page, with 191,292 decoded bytes, 18,725 compressed bytes read, and a
+0.982 ms page-read p95. The full-only cache read zero pages at worldwide scale
+and loaded Full on the matched Lido view.
+
+On the same setup, rapid input and shutdown under synchronization validation
+completed without a validation error. The partial install replay cancelled 54
+requests and still had two pending pages on exit. It reported a page-read p95 of
+2.39 ms. With all five levels available, the same replay cancelled 83 page
+requests, exited with four pending, and reported a page-read p95 of 1.91 ms.
+Vulkan synchronization validation passed for both runs. The complete on-disk
+geometry measurements and renderer profiles are recorded with the captures.
+
+Matched OpenCPN captures across all five resolutions classified the same
+land or water at **99.346%** of mutually classifiable worldwide interior
+samples and **at least 99.998%** of samples in the seven other paired views,
+including Venice Lido at Full.
+This agreement measures solid interior colors in the captured scenes.
+
+Local captures with the High basemap loaded NOAA New York Harbor, USACE
+Allegheny River, and the DIHIDRONAV Callao raster. Each view rendered with its
+provider online and then reopened with `--offline`. The 70° New York relief
+view also passed both runs with nine relief uploads. Its offline first
+relief mesh arrived in 0.110 s and the basemap page-read p95 was 1.94 ms.
+
+No hardware Vulkan or physical Raspberry Pi 4/5 measurements were available
+for these runs. The amd64 and arm64 CI jobs use software Vulkan, and Pi
+microSD and SSD results require separate physical hardware runs.
+
+OpenStreetMap data © OpenStreetMap contributors, ODbL. [License and attribution](https://www.openstreetmap.org/copyright)
+
+### Worldwide viewport loading
+
+Five alternating starts per build on the same 1200×800 llvmpipe display loaded all 72 Crude pages from the warm operating-system cache. Grouping visible coarse pages within the existing four-reader limit reduced the median time from first request to complete presentation from 556.15 ms to 297.69 ms. Individual grouped runs took 177.94–330.75 ms. Progressive presentations dropped from 20 to five, and median per-run page-read p95 fell from 3.13 to 2.63 ms. Both builds used 9 MiB of basemap GPU geometry and admitted all visible pages. A separate dense Full view in Tierra del Fuego presented in 157.77 ms with a 64 MiB CPU and 32 MiB total GPU budget.

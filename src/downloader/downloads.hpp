@@ -12,12 +12,15 @@
 
 namespace chart {
 
+class ResourceManager;
+
 // Download a validated version to destination. The caller serializes access
 // to the package aliases. If unchanged, the current artifact is returned.
 using PackageValidator = std::function<void(const std::filesystem::path&)>;
 std::filesystem::path downloadChartPackage(std::string_view url, const std::filesystem::path& destination,
                                            std::uint64_t limit, const PackageValidator& validate,
-                                           std::stop_token stop, const std::filesystem::path& current = {});
+                                           std::stop_token stop, const std::filesystem::path& current = {},
+                                           long timeoutSeconds = 300, const ResourceManager* resources = nullptr);
 std::filesystem::path downloadNoaaCell(std::string_view cell, const std::filesystem::path& dir, bool refresh,
                                        std::stop_token stop = {}, const std::filesystem::path& current = {});
 void commitChartDownload(const std::filesystem::path& staged, const std::filesystem::path& saved);

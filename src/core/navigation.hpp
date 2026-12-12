@@ -36,6 +36,8 @@ struct ViewBasis {
 [[nodiscard]] ViewBasis viewBasis(View view);
 // The longest visible chart edge spans at least half the projected world.
 [[nodiscard]] bool usesWorldOverview(View view, Point viewport);
+// Ground scale at the chart center, using the portrayal display-pixel convention.
+[[nodiscard]] double displayedScale(View view, double metresPerDrawablePixel = 0);
 // Flat chart plane transforms. Pixels are logical and measured from the
 // top-left. Projected coordinates stay in the caller's world copy.
 [[nodiscard]] Point projectedAtLogicalPixel(View view, ViewBasis basis, Point viewport, Point pixel);

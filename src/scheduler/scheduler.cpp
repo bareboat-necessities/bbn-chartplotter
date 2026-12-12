@@ -58,6 +58,11 @@ void Scheduler::post(Priority priority, Job job) {
 }
 
 bool Scheduler::tryPost(Priority priority, Job job) {
+    return tryPostTracked(priority, std::move(job)).has_value();
+}
+
+std::optional<Scheduler::JobId> Scheduler::tryPostTracked(Priority priority, Job job) {
+    JobId id{};
     {
         const std::lock_guard lock(mutex_);
         if (closed_) throw std::runtime_error("Scheduler is closed");
@@ -65,11 +70,45 @@ bool Scheduler::tryPost(Priority priority, Job job) {
                                             [](std::size_t n, const auto& queue) { return n + queue.size(); });
         // Each batch can post one job per worker. Leave room for coexisting
         // chart, relief, and catalogue work while bounding producer mistakes.
-        if (queued >= 4 * static_cast<std::size_t>(workers_) + 16) return false;
-        queues_[static_cast<std::size_t>(priority)].push_back(std::move(job));
+        if (queued >= 4 * static_cast<std::size_t>(workers_) + 16) return std::nullopt;
+        id = ++nextJobId_;
+        queues_[static_cast<std::size_t>(priority)].push_back({id, std::move(job)});
     }
     changed_->notify_one();
-    return true;
+    return id;
+}
+
+bool Scheduler::cancelQueued(JobId job) {
+    Job removed;
+    {
+        const std::lock_guard lock(mutex_);
+        for (auto& queue : queues_) {
+            const auto found = std::ranges::find(queue, job, &QueuedJob::id);
+            if (found == queue.end()) continue;
+            removed = std::move(found->work);
+            queue.erase(found);
+            break;
+        }
+    }
+    if (removed) changed_->notify_all();
+    return static_cast<bool>(removed);
+}
+
+bool Scheduler::prioritize(JobId job, Priority priority) {
+    {
+        const std::lock_guard lock(mutex_);
+        auto& target = queues_[static_cast<std::size_t>(priority)];
+        for (auto& queue : queues_) {
+            const auto found = std::ranges::find(queue, job, &QueuedJob::id);
+            if (found == queue.end()) continue;
+            if (&target == &queue) return true;
+            target.push_back(std::move(*found));
+            queue.erase(found);
+            changed_->notify_all();
+            return true;
+        }
+    }
+    return false;
 }
 
 void Scheduler::requeue(Priority from, Priority to) {
@@ -131,7 +170,7 @@ void Scheduler::work(std::stop_token stop) {
         });
         if (gated) --waitingForCapacity_;
         if (!next) return;
-        auto job = std::move(queues_[*next].front());
+        auto job = std::move(queues_[*next].front().work);
         queues_[*next].pop_front();
         ++running_[*next];
         peakRunning_ = std::max(peakRunning_, std::accumulate(running_.begin(), running_.end(), 0U));

@@ -3,11 +3,13 @@
 */
 
 #include "charts/cache.hpp"
+#include "charts/basemap_runtime.hpp"
 #include "charts/chart_plan.hpp"
 #include "charts/charts.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/world_coastline.hpp"
 #include "core/navigation.hpp"
+#include "portrayal/palette.hpp"
 #include "relief/relief_mesh.hpp"
 #include "render/renderer.hpp"
 #include "scheduler/resource_manager.hpp"
@@ -158,6 +160,153 @@ bool hasColor(const chart::Raster& image, std::uint32_t color) {
         if (chart::color(image.rgba[index], image.rgba[index + 1], image.rgba[index + 2]) == color) return true;
     }
     return false;
+}
+
+void testBasemapComposition(chart::Renderer& renderer) {
+    using namespace chart;
+    constexpr View view{{}, 1};
+    constexpr auto land = color(224, 210, 173);
+    constexpr auto water = color(147, 181, 204);
+    constexpr auto official = color(68, 136, 67);
+    constexpr auto rasterColor = color(180, 80, 39);
+    const auto tile = [](Bounds bounds, ChartLayer layer, std::uint32_t ink) {
+        Tile result;
+        result.bounds = bounds;
+        result.layer = layer;
+        for (const auto point : triangles(bounds)) {
+            result.vertices.push_back({static_cast<float>(point.x), static_cast<float>(point.y), 0, 0, ink});
+        }
+        return result;
+    };
+    const auto coarse = std::make_shared<Chart>();
+    coarse->bounds = {-350, -220, 350, 220};
+    coarse->tiles = {tile(coarse->bounds, ChartLayer::basemapWater, paletteToken(basemapWaterPaletteIndex)),
+                     tile(coarse->bounds, ChartLayer::basemapLand, paletteToken(basemapLandPaletteIndex))};
+    const auto fine = std::make_shared<Chart>();
+    fine->bounds = {-180, -190, 180, 190};
+    fine->tiles = {tile(fine->bounds, ChartLayer::basemapWater, paletteToken(basemapWaterPaletteIndex))};
+    const auto at = [](const Raster& image, int x, int y = 0) { return pixel(image, width / 2 + x, height / 2 - y); };
+
+    renderer.setActiveCharts({});
+    renderer.setRelief({});
+    renderer.setChartDisplay({});
+    renderer.setBasemapPalette(ChartPalette::day);
+    renderer.setBasemap({{{coarse, false}, {fine, true}}, false});
+    const auto mixed = snapshot(renderer, view);
+    expect(at(mixed, -250) == land && at(mixed, 0) == water,
+           "Opaque refinement water must mask coarse land only inside its partition");
+
+    auto vector = std::make_shared<Chart>();
+    vector->bounds = {-140, -120, 140, 120};
+    for (const auto bounds : {Bounds{-140, -120, -50, 120}, Bounds{50, -120, 140, 120},
+                              Bounds{-50, -120, 50, -40}, Bounds{-50, 40, 50, 120}}) {
+        vector->tiles.push_back(tile(bounds, ChartLayer::coverage, official));
+    }
+    renderer.addChart(vector);
+    const std::array<const Chart*, 1> vectorOnly{vector.get()};
+    renderer.setActiveCharts(vectorOnly);
+    const auto covered = snapshot(renderer, view);
+    expect(at(covered, -90) == official && at(covered, 0) == water,
+           "Exact ENC coverage and its hole must take precedence over the basemap");
+
+    auto raster = std::make_shared<Chart>();
+    raster->bounds = {-100, -30, 100, 30};
+    auto rasterPage = std::make_shared<ChartRasterPage>();
+    rasterPage->raster = {raster->bounds, 4, 1,
+        {180, 80, 39, 0, 180, 80, 39, 0, 180, 80, 39, 255, 180, 80, 39, 255}};
+    raster->rasterPage = std::move(rasterPage);
+    renderer.addChart(raster);
+    const std::array<const Chart*, 2> combined{raster.get(), vector.get()};
+    renderer.setActiveCharts(combined);
+    const auto composite = snapshot(renderer, view);
+    expect(at(composite, 27) == rasterColor && at(composite, -27) == water && at(composite, 80) == official,
+           "Raster alpha coverage must expose the basemap, with exact ENC coverage above both");
+    renderer.removeChart(*raster);
+    renderer.removeChart(*vector);
+
+    auto tooLarge = std::make_shared<Chart>(*fine);
+    tooLarge->tiles.push_back(tile(tooLarge->bounds, ChartLayer::basemapLand, paletteToken(basemapLandPaletteIndex)));
+    tooLarge->tiles.back().vertices.resize(24'000);
+    renderer.setBasemap({{{coarse, false}, {tooLarge, true}}, true});
+    const auto allocations = injectedAllocationCalls;
+    injectedAllocationResult = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    const auto partial = snapshot(renderer, view);
+    injectedAllocationResult = VK_SUCCESS;
+    expect(injectedAllocationCalls > allocations && !renderer.basemapViewReady() && at(partial, 0) == land,
+           "A rejected land upload must retain old land instead of revealing incomplete refinement water");
+
+    renderer.setBasemap({{{coarse, false}, {fine, true}}, true});
+    renderer.setRelief({surface({-45, -140, 45, 140}, 0, ReliefMaterial::land)});
+    const auto relief = snapshot(renderer, {{}, 1, 0, 70});
+    expect(at(relief, 100) == water && at(relief, 0) != water && renderer.basemapViewReady(),
+           "Basemap must shade relief gaps without painting over admitted terrain");
+    renderer.setRelief({});
+    renderer.setBasemap({});
+    renderer.setBasemapPalette(ChartPalette::night);
+    renderer.setBasemap({{{coarse, false}, {fine, true}}, true});
+    const auto night = snapshot(renderer, view);
+    expect(at(night, 0) == color(14, 24, 37) && at(night, -250) == color(53, 42, 27),
+           "A palette changed without coverage must appear when prepared geometry returns");
+    renderer.setBasemap({});
+    renderer.setBasemapPalette(ChartPalette::day);
+}
+
+void testBasemapGpuPressure() {
+    using namespace chart;
+    constexpr std::size_t mib = 1U << 20;
+    const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
+        SDL_CreateWindow("Basemap GPU pressure test", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+                         width, height, SDL_WINDOW_VULKAN), SDL_DestroyWindow);
+    if (!window) throw std::runtime_error(SDL_GetError());
+    ResourceBudgets budgets;
+    budgets.gpuBytes = 48 * mib;
+    const auto resources = std::make_shared<ResourceManager>(budgets);
+    Renderer renderer(window.get(), {.samples = 1, .resources = resources});
+    const auto mesh = [](View view, ChartLayer layer, std::uint32_t ink, std::size_t vertices) {
+        auto result = std::make_shared<Chart>();
+        const auto center = view.center;
+        result->bounds = {center.x - 70, center.y - 60, center.x + 70, center.y + 60};
+        auto& tile = result->tiles.emplace_back();
+        tile.bounds = result->bounds;
+        tile.layer = layer;
+        tile.origin = center;
+        tile.vertices.resize(vertices);
+        for (const auto point : triangles({-70, -60, 70, 60})) {
+            tile.vertices.push_back({static_cast<float>(point.x), static_cast<float>(point.y), 0, 0, ink});
+        }
+        return result;
+    };
+    const View first{{0, 0}, 1};
+    const View second{{3000, 0}, 1};
+    constexpr auto basemapInk = color(192, 177, 143);
+    constexpr auto chartInk = color(92, 113, 155);
+    const auto original = mesh(first, ChartLayer::basemapLand, basemapInk, 219'999);
+    const auto replacement = mesh(second, ChartLayer::basemapLand, basemapInk, 219'999);
+    renderer.setBasemap({{{original, true}}, true});
+    expect(pixel(snapshot(renderer, first), width / 2, height / 2) == basemapInk,
+           "GPU pressure fixture did not admit the first basemap");
+    renderer.setBasemap({{{original, false}, {replacement, true}}, true});
+    snapshot(renderer, second);
+    expect(!renderer.basemapViewReady() && renderer.visibilityReport().resourceLimitedBasemapPages == 1,
+           "The old GPU allocation must still occupy the budget before its fence is processed");
+    expect(renderer.basemapUploadMayRetry(), "A completed offscreen basemap allocation did not wake the idle retry");
+    expect(pixel(snapshot(renderer, second), width / 2, height / 2) == basemapInk && renderer.basemapViewReady(),
+           "The recycled GPU allocation did not admit the replacement basemap");
+
+    const auto official = mesh(second, ChartLayer::coverage, chartInk, 108'000);
+    const auto current = resources->snapshot();
+    auto pressure = resources->tryReserve(ResourceKind::gpuOther, current.budget.gpuBytes - current.gpuBytes - mib,
+                                          Priority::criticalOverlay);
+    expect(pressure.has_value(), "Could not leave less GPU capacity than the official chart needs");
+    renderer.addChart(official);
+    const std::array<const Chart*, 1> active{official.get()};
+    renderer.setActiveCharts(active);
+    const auto image = snapshot(renderer, second);
+    expect(pixel(image, width / 2, height / 2) == chartInk && renderer.visibilityReport().resourceLimitedTiles == 0,
+           "Resident basemap geometry blocked an official chart under GPU pressure");
+    expect(renderer.visibilityReport().basemapGpuBytes == 0,
+           "The optional basemap must defer residency while it would displace official geometry");
+    renderer.removeChart(*official);
 }
 
 void testScreenOverlayAntialiasing(chart::Renderer& renderer) {
@@ -1685,6 +1834,8 @@ int main(int argc, char** argv) {
         testVectorAdmissionAfterRasterPan(renderer, *resources);
         testReliefAdmissionAfterPan(renderer, *resources);
         testReliefRetryAfterChartRetirement(renderer, *resources);
+        testBasemapComposition(renderer);
+        testBasemapGpuPressure();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

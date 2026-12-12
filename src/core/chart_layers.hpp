@@ -9,12 +9,16 @@
 
 namespace chart {
 
-enum class ChartLayer : std::uint8_t { coverage, areas, contours, symbols, soundings, coastline };
+enum class ChartLayer : std::uint8_t {
+    coverage, areas, contours, symbols, soundings, coastline,
+    basemapWater, basemapLand, basemapInlandWater, basemapCoastline
+};
 enum class SoundingUnit : std::uint8_t { metres, feet, fathoms, any };
 inline constexpr std::array soundingUnits{SoundingUnit::metres, SoundingUnit::feet, SoundingUnit::fathoms};
 
 constexpr unsigned layerBit(ChartLayer layer) { return 1U << static_cast<unsigned>(layer); }
-inline constexpr unsigned allChartLayers = (layerBit(ChartLayer::coastline) << 1U) - 1U;
+inline constexpr unsigned nauticalChartLayers = (layerBit(ChartLayer::coastline) << 1U) - 1U;
+inline constexpr unsigned allChartLayers = (layerBit(ChartLayer::basemapCoastline) << 1U) - 1U;
 
 // Source depths and safety settings remain metres. Convert the portrayed value only.
 constexpr double displaySoundingDepth(double metres, SoundingUnit unit) {
@@ -38,7 +42,7 @@ struct ChartDisplay {
     // Raster and terrain are composite depictions. An inspection view draws
     // its selected vector layers without either composite obscuring them.
     [[nodiscard]] bool inspecting() const {
-        constexpr auto exceptSoundings = allChartLayers & ~layerBit(ChartLayer::soundings);
+        constexpr auto exceptSoundings = nauticalChartLayers & ~layerBit(ChartLayer::soundings);
         return (layers & exceptSoundings) != exceptSoundings;
     }
 

@@ -98,6 +98,10 @@ constexpr std::uint32_t color(unsigned r, unsigned g, unsigned b, unsigned a = 2
 // looks tokens up in the symbol atlas's palette, so chart geometry, the mesh
 // cache and GPU buffers are the same for the day, dusk and night palettes.
 inline constexpr std::size_t paletteTokenCount = 256;
+inline constexpr unsigned basemapWaterPaletteIndex = 251;
+inline constexpr unsigned basemapLandPaletteIndex = 252;
+inline constexpr unsigned basemapInlandWaterPaletteIndex = 253;
+inline constexpr unsigned basemapCoastlinePaletteIndex = 254;
 
 constexpr std::uint32_t paletteToken(std::uint32_t index, std::uint32_t alpha = 255) {
     return color(1, 2, index, alpha);

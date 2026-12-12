@@ -6,6 +6,7 @@
 #include "downloader/enc_archive.hpp"
 #include "downloader/http_fetch.hpp"
 #include "noaa/noaa_cell.hpp"
+#include "scheduler/resource_manager.hpp"
 
 #include <stdexcept>
 #include <string>
@@ -32,7 +33,8 @@ fs::path downloadNoaaCell(std::string_view cell, const fs::path& dir, bool refre
 }
 
 fs::path downloadChartPackage(std::string_view url, const fs::path& destination, std::uint64_t limit,
-                              const PackageValidator& validate, std::stop_token stop, const fs::path& current) {
+                              const PackageValidator& validate, std::stop_token stop, const fs::path& current,
+                              long timeoutSeconds, const ResourceManager* resources) {
     if (!destination.parent_path().empty()) fs::create_directories(destination.parent_path());
     auto part = destination;
     part += ".part";
@@ -43,6 +45,7 @@ fs::path downloadChartPackage(std::string_view url, const fs::path& destination,
         fs::remove(partVersion, ignored);
     };
     HttpFetchOptions options;
+    options.timeoutSeconds = timeoutSeconds;
     const bool conditional = !current.empty() && fs::is_regular_file(current);
     if (conditional) options.unless = readHttpValidator(httpValidatorFile(current));
     std::error_code error;
@@ -57,6 +60,9 @@ fs::path downloadChartPackage(std::string_view url, const fs::path& destination,
 
     HttpFetchResult result;
     const auto fetch = [&] {
+        auto memory = resources ? resources->tryReserve(ResourceKind::download, 1 << 20)
+                                : std::optional<ResourceReservation>(std::in_place);
+        if (!memory) throw ResourcePressure("Chart package download exceeds the memory budget");
         try {
             fetchHttps(std::string(url), part, limit, stop, options, result);
         } catch (...) {

@@ -8,6 +8,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -22,9 +23,12 @@ namespace chart {
 class ResourceManager;
 namespace resource_detail { struct State; }
 
-// Essential chart and safety overlay work always comes before optional terrain.
-enum class Priority : unsigned char { criticalOverlay, visibleChart, shownRelief, visibleRelief, nearbyChart };
-inline constexpr std::size_t priorityCount = 5;
+// Current chart and safety overlay work takes priority over background coverage.
+enum class Priority : unsigned char {
+    criticalOverlay, visibleChart, visibleBasemap, basemapUpgrade,
+    shownRelief, visibleRelief, nearbyBasemap, nearbyChart
+};
+inline constexpr std::size_t priorityCount = static_cast<std::size_t>(Priority::nearbyChart) + 1;
 
 namespace scheduler_detail {
 inline thread_local Priority runningPriority = Priority::visibleChart;
@@ -66,6 +70,7 @@ enum class Activity : unsigned char { idle, background, visible };
 class Scheduler {
 public:
     using Job = std::function<void()>;
+    using JobId = std::uint64_t;
 
     explicit Scheduler(unsigned workers, std::shared_ptr<ResourceManager> resources = {});
 
@@ -73,6 +78,11 @@ public:
     void post(Priority priority, Job job);
     // Optional work can run inline when the queue is full. A closed scheduler still throws.
     bool tryPost(Priority priority, Job job);
+    [[nodiscard]] std::optional<JobId> tryPostTracked(Priority priority, Job job);
+    // A running job can no longer be removed or promoted. Its owner can
+    // request cooperative cancellation through the job's stop token.
+    bool cancelQueued(JobId job);
+    bool prioritize(JobId job, Priority priority);
     // Moves the jobs queued at one priority behind those queued at another.
     void requeue(Priority from, Priority to);
     // Keeps `workers` of the workers free of jobs less urgent than `priority`,
@@ -86,6 +96,10 @@ public:
     [[nodiscard]] SchedulerSnapshot snapshot() const;
 
 private:
+    struct QueuedJob {
+        JobId id{};
+        Job work;
+    };
     [[nodiscard]] std::optional<std::size_t> runnable(bool& pressureLimited) const;
     [[nodiscard]] unsigned concurrency() const;
 
@@ -94,7 +108,8 @@ private:
     std::mutex localMutex_;
     std::mutex& mutex_;
     const std::shared_ptr<std::condition_variable_any> changed_{std::make_shared<std::condition_variable_any>()};
-    std::array<std::deque<Job>, priorityCount> queues_;
+    std::array<std::deque<QueuedJob>, priorityCount> queues_;
+    JobId nextJobId_{};
     std::array<unsigned, priorityCount> running_{};
     std::array<unsigned, priorityCount> reserved_{};
     unsigned waitingForCapacity_{};

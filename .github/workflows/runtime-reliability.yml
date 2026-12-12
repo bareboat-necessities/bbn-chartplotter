@@ -49,7 +49,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 update
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
             build-essential clang-18 libclang-rt-18-dev cmake fonts-dejavu-core glslang-tools ninja-build pkg-config \
-            libarchive-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev liblua5.4-dev \
+            libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev liblua5.4-dev \
             libpng-dev librsvg2-dev libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev \
             libzstd-dev mesa-vulkan-drivers vulkan-validationlayers xauth xvfb zlib1g-dev
 
@@ -62,9 +62,10 @@ jobs:
             -DCMAKE_CXX_COMPILER=clang++-18 -DBBN_SANITIZER="$BBN_SANITIZER"
           if [[ "$BBN_SANITIZER" == thread ]]; then
             cmake --build build --parallel 4 --target scheduler-tests feature-store-tests \
-              feature-inspection-tests chart-inventory-tests enc-features-tests normalized-relief-tests
+              feature-inspection-tests chart-inventory-tests enc-features-tests normalized-relief-tests \
+              basemap-sources-tests basemap-mesh-tests basemap-runtime-tests
           elif [[ "$BBN_SANITIZER" == none ]]; then
-            cmake --build build --parallel 4 --target relief-render-tests chartplotter
+            cmake --build build --parallel 4 --target relief-render-tests chartplotter basemap-mesh-tests
           else
             cmake --build build --parallel 4
           fi
@@ -84,7 +85,7 @@ jobs:
         run: |
           # Keep ASLR enabled on the runner and use a compatible address layout only for these tests.
           setarch "$(uname -m)" -R ctest --test-dir build --output-on-failure \
-            -R '^(scheduler|feature-store|feature-inspection|chart-inventory|enc-features|normalized-relief)-tests$' \
+            -R '^(scheduler|feature-store|feature-inspection|chart-inventory|enc-features|normalized-relief|basemap-sources|basemap-mesh|basemap-runtime)-tests$' \
             --repeat until-fail:5 --timeout 120
 
       - name: Validate Vulkan chart, relief, raster and overlay fixtures
@@ -116,8 +117,10 @@ jobs:
               --size 640x400 --frames 4 --cache-dir "$work_dir/cache" \
               --snapshot "$work_dir/overlays.png" 2>&1 | tee -a "$work_dir/vulkan.log"
           done
+          timeout 90s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' \
+            bash tests/basemap_cli.sh build/chartplotter build/basemap-mesh-tests visual 2>&1 | tee -a "$work_dir/vulkan.log"
           test -s "$work_dir/overlays.png"
-          if grep -Eq 'Validation Error|VUID-[^ ]+|SYNC-HAZARD' "$work_dir/vulkan.log"; then
+          if grep -Eq 'Validation Error|VUID-[^ ]+|SYNC-HAZARD|ERROR: (AddressSanitizer|LeakSanitizer)|runtime error:' "$work_dir/vulkan.log"; then
             exit 1
           fi
 

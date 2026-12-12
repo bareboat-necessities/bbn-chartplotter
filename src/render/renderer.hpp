@@ -17,6 +17,8 @@ struct SDL_Window;
 namespace chart {
 
 struct ReliefMesh;
+struct BasemapRenderSet;
+enum class ChartPalette;
 class ResourceManager;
 class DatasetGeneration;
 
@@ -42,6 +44,9 @@ struct VisibilityReport {
     std::size_t rejectedOverlayUpdates{};
     std::size_t resourceLimitedRasterPages{};
     std::size_t retainedRasterDraws{};
+    std::size_t visibleBasemapPages{};
+    std::size_t resourceLimitedBasemapPages{};
+    std::size_t basemapGpuBytes{};
 };
 
 struct RendererOptions {
@@ -114,6 +119,8 @@ public:
     // Registered charts left out stay available for a later plan.
     void setActiveCharts(std::span<const Chart* const> charts,
                          std::optional<ChartRasterViewport> rasterViewport = {});
+    void setBasemap(const BasemapRenderSet& basemap);
+    void setBasemapPalette(ChartPalette palette);
     // Change visible overlays and sounding numerals without replacing charts.
     void setChartDisplay(ChartDisplay display);
     void setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes);
@@ -149,6 +156,10 @@ public:
     [[nodiscard]] bool reliefUploadMayRetry();
     // Poll completed upload fences and check for room to retry a denied chart raster upload.
     [[nodiscard]] bool chartRasterUploadMayRetry();
+    [[nodiscard]] bool basemapUploadMayRetry();
+    [[nodiscard]] bool basemapViewReady() const;
+    [[nodiscard]] std::span<const Chart* const> supersededBasemapPages() const;
+    [[nodiscard]] std::span<const Chart* const> presentedBasemapPages() const;
     // Capture the next successfully presented frame on the render thread.
     void requestSnapshot();
     [[nodiscard]] std::optional<Raster> takeSnapshot();
