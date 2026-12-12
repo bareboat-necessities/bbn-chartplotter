@@ -12,7 +12,6 @@
 #include <functional>
 #include <memory>
 #include <optional>
-#include <stop_token>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -24,8 +23,6 @@ inline constexpr std::string_view portrayal_catalogue_url =
     "https://registry.iho.int/cmm/downLoad.do?idx=1138";
 inline constexpr std::string_view portrayal_catalogue_sha256 =
     "33cd0ac8bb883eb4484ab8c7e538f6701247e28ce02abd45326d50412bbbce6c";
-
-void download_official_portrayal_bundle(const std::filesystem::path& destination, std::stop_token stop = {});
 
 struct AtlasSymbol {
     float width;

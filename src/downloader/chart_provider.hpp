@@ -15,7 +15,7 @@
 
 namespace chart {
 
-enum class ProductProfile { marineS57, inlandEnc24, rasterBsb, communityOsm };
+enum class ProductProfile { marineS57, inlandEnc24, rasterBsb };
 enum class DeliveryProtection { none, s63 };
 
 struct ProviderCell {
@@ -25,8 +25,6 @@ struct ProviderCell {
     std::vector<Bounds> coverage;
     std::uint32_t compilationScale{}, usage{};
     ChartProvider provider{ChartProvider::usace};
-    std::string packageExtension;
-    std::vector<std::uint8_t> sourceCoverage;
 
     [[nodiscard]] std::string id() const;
     [[nodiscard]] bool installedOnly() const { return packageUrl.empty(); }
@@ -57,8 +55,8 @@ struct CachedEncSources {
 };
 
 inline constexpr std::array activeChartProviders{ChartProvider::noaa, ChartProvider::usace,
-    ChartProvider::elwis, ChartProvider::brasil, ChartProvider::peru, ChartProvider::openseamap};
-inline constexpr std::array automaticChartProviders{ChartProvider::elwis, ChartProvider::brasil, ChartProvider::peru, ChartProvider::openseamap};
+    ChartProvider::elwis, ChartProvider::brasil, ChartProvider::peru};
+inline constexpr std::array automaticChartProviders{ChartProvider::elwis, ChartProvider::brasil, ChartProvider::peru};
 
 [[nodiscard]] constexpr bool isRasterProvider(ChartProvider provider) {
     return provider == ChartProvider::brasil || provider == ChartProvider::peru;

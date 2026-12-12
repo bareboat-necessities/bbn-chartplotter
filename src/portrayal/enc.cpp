@@ -189,7 +189,7 @@ Color depth_color(const OGRFeature& feature, double safety_contour) {
 }
 
 enum class Pass : std::size_t {
-    water, land, shorelineContext, communityWater, communityShore, structures, boundaries, hazards, count
+    water, land, structures, boundaries, hazards, count
 };
 
 struct PositionedSymbol {
@@ -199,52 +199,7 @@ struct PositionedSymbol {
     double offset_y{};
     float max_scale{};
     SoundingUnit depth_unit{SoundingUnit::any};
-    bool geographic_rotation{};
 };
-
-std::optional<PositionedSymbol> community_geometry_fallback(std::string_view acronym, int primitive,
-                                                            const OGRFeature& feature) {
-    constexpr unsigned point = 1U << 1;
-    constexpr unsigned curve = 1U << 2;
-    constexpr unsigned surface = 1U << 3;
-    struct Rule {
-        std::string_view acronym;
-        unsigned nativePrimitives;
-        std::string_view glyph{"CHINFO07"};
-    };
-    constexpr Rule rules[]{
-        {"OSMDIVE", 0}, {"OSMKAYAK", 0}, {"CRANES", point | surface}, {"DRYDOC", surface},
-        {"OSMREEF", 0}, {"OSMROCK", 0}, {"OSMCLIFF", curve | surface}, {"OSMSED", curve | surface},
-        {"OSMWRECK", 0},
-        {"FLODOC", curve | surface}, {"FERYRT", curve | surface, "FRYARE51"}, {"CBLSUB", curve},
-        {"CBLOHD", curve}, {"CONVYR", curve | surface}, {"DAMCON", curve | surface}, {"WATFAL", point | curve},
-        {"OFSPLF", point | surface}, {"RSCSTA", point | surface, "RSCSTA02"}, {"SILTNK", point | surface},
-        {"LOKBSN", surface},
-        {"CBLARE", surface, "CBLARE51"}, {"PIPSOL", curve}, {"PIPARE", point | surface, "INFARE51"},
-        {"RESARE", surface, "INFARE51"}, {"TSSLPT", surface, "CTNARE51"}, {"TSSBND", curve},
-        {"TSSCRS", surface, "TSSCRS51"}, {"TSSRON", surface, "TSSRON51"},
-        {"TSEZNE", curve | surface}, {"RCTLPT", surface, "RTLDEF51"}, {"TWRTPT", surface, "TWRDEF51"},
-    };
-    const auto rule = std::ranges::find(rules, acronym, &Rule::acronym);
-    if (rule == std::end(rules) || (rule->nativePrimitives & (1U << primitive))) return {};
-    const auto bearing = number(feature, "ORIENT");
-    if (bearing && *bearing >= 0 && *bearing <= 360) {
-        if (acronym == "TSSLPT") {
-            return PositionedSymbol{.glyph = "TSSLPT51", .rotation = *bearing, .geographic_rotation = true};
-        }
-        if (acronym == "RCTLPT") {
-            return PositionedSymbol{.glyph = "RCTLPT52", .rotation = *bearing, .geographic_rotation = true};
-        }
-        if (acronym == "TWRTPT") {
-            const auto flow = number(feature, "TRAFIC");
-            if (flow && *flow >= 1 && *flow <= 4) {
-                return PositionedSymbol{.glyph = *flow == 4 ? "TWRTPT52" : "TWRTPT53",
-                                        .rotation = *bearing, .geographic_rotation = true};
-            }
-        }
-    }
-    return PositionedSymbol{.glyph = rule->glyph};
-}
 
 struct PositionedText {
     std::string_view label;
@@ -300,15 +255,8 @@ bool geographic_name_class(std::string_view acronym) {
     static constexpr std::string_view classes[]{
         "LNDARE", "LNDRGN", "BUAARE", "SEAARE", "RIVERS", "LAKARE", "CANALS",
         "DOCARE", "HRBARE", "HRBBSN", "FAIRWY", "WTWAXS", "ACHARE", "ACHBRT", "RESARE", "BRIDGE", "LNDMRK", "BUISGL",
-        "OSMWATER", "OSMNAME", "OSMREEF", "OSMROCK", "OSMCLIFF", "OSMTIDE", "OSMSED", "OSMWRECK",
     };
     return std::ranges::find(classes, acronym) != std::end(classes);
-}
-
-bool named_community_facility(std::string_view acronym) {
-    constexpr std::array classes{"SMCFAC", "HRBFAC", "DRYDOC", "FLODOC", "CRANES", "RSCSTA", "OFSPLF", "SILTNK",
-                                 "DAMCON", "GATCON", "WATFAL", "OSMDIVE", "OSMKAYAK", "OSMMOOR"};
-    return std::ranges::find(classes, acronym) != classes.end();
 }
 
 std::string catalogue_text_instruction(const PositionedText& text) {
@@ -357,7 +305,6 @@ struct Style {
     PlaceName* place_name{};
     float max_scale{};
     float fill_max_scale{};
-    bool compact_line_motifs{};
 };
 
 using CatalogueCommands = std::array<std::vector<std::string>, soundingUnits.size()>;
@@ -505,13 +452,6 @@ Style style_for(std::string_view acronym, const OGRFeature& feature, const Chart
 
     static const std::unordered_map<std::string_view, Style> styles{
         {"UNSARE", {no_data, 0, Pass::water}},
-        {"OSMTIDE", {intertidal, contour, Pass::communityShore}},
-        {"OSMSED", {land_fill, land_feature, Pass::communityShore}},
-        {"OSMREEF", {0, contour, Pass::boundaries}},
-        {"OSMROCK", {0, coastline, Pass::boundaries}},
-        {"OSMCLIFF", {0, land_feature, Pass::boundaries}},
-        {"OSMWRECK", {0, contour, Pass::boundaries}},
-        {"OSMMOOR", {0, contour, Pass::boundaries}},
         {"LNDARE", {land_fill, 0, Pass::land}},
         {"COALNE", {0, coastline, Pass::land}},
         {"SLCONS", {land_fill, coastline, Pass::structures}},
@@ -689,7 +629,7 @@ Style expand_catalogue_commands(const Chart1Patterns& patterns, std::span<const 
                 placement.max_scale = static_cast<float>(std::max(0.0, numeric_token(argument).value_or(0)));
                 text.max_scale = placement.max_scale;
             } else if (verb == "Rotation") {
-                placement.geographic_rotation = take_token(argument, ',') == "GeographicCRS";
+                take_token(argument, ',');
                 placement.rotation = numeric_token(take_token(argument, ',')).value_or(0);
             } else if (verb == "LocalOffset") {
                 placement.offset_x = numeric_token(take_token(argument, ',')).value_or(0);
@@ -1238,34 +1178,6 @@ public:
             return;
         }
         const auto primitive = static_cast<int>(number(feature, "PRIM").value_or(0));
-        const bool community = standard == EncStandard::openSeaMap;
-        if (community && primitive > 1 && (acronym == "LIGHTS" || acronym == "TOPMAR" ||
-                                           acronym.starts_with("BCN") || acronym.starts_with("BOY"))) {
-            // OSM can attach a point aid to a structure footprint. Use an anchor
-            // on that geometry for portrayal and leave the stored object intact.
-            const auto ctx = geos_.context;
-            const GeosGeometry shape(geometry->exportToGEOS(ctx), GeosDeleter{ctx});
-            const GeosGeometry anchor(shape ? GEOSPointOnSurface_r(ctx, shape.get()) : nullptr, GeosDeleter{ctx});
-            double longitude{}, latitude{};
-            if (!anchor || !GEOSGeomGetX_r(ctx, anchor.get(), &longitude) ||
-                !GEOSGeomGetY_r(ctx, anchor.get(), &latitude)) return;
-            const auto position = projection_(longitude, latitude);
-            if (!finite(position)) return;
-            geometry_bounds_.include(position);
-            emitPoint(feature_point(position, acronym, feature, true));
-            return;
-        }
-        if (acronym == "OSMROAD" || acronym == "OSMBUILD") {
-            const bool road = acronym == "OSMROAD";
-            if (primitive != (road ? 2 : 3)) return;
-            const auto colors = shorelineContextColors(land_fill, land_feature);
-            const auto paint = patterns_
-                ? paletteToken(road ? shorelineRoadPaletteIndex : shorelineBuildingPaletteIndex)
-                : (road ? colors.road : colors.building);
-            read_geometry(*geometry, acronym, feature, {.fill = road ? 0 : paint, .edge = road ? paint : 0,
-                          .pass = Pass::shorelineContext, .max_scale = feature_scale_limit(feature)});
-            return;
-        }
         if (patterns_ && primitive >= 2 && primitive <= 3 && underwater_hazard(acronym)) {
             // Hazard portrayal needs the deepest surrounding depth over its full geometry.
             // Capture the geometry and anchor now, then style it after the depth index runs.
@@ -1311,26 +1223,11 @@ public:
         // safety contour remains available as the view scale changes.
         style.max_scale = safety_line || number(feature, "GRUP") == 1 ? 0 : feature_scale_limit(feature);
         const bool inlandWaterwayLine = acronym == "WTWAXS" || acronym == "WTWPRF";
-        auto communityFallback = community ? community_geometry_fallback(acronym, primitive, feature) : std::nullopt;
-        if (community && object.type == "WindTurbine" && primitive > 1) {
-            communityFallback.emplace(PositionedSymbol{.glyph = "WIMCON01"});
-        }
-        const bool communityFacilityLine = community && (acronym == "SMCFAC" || acronym == "HRBFAC") && primitive == 2;
-        const bool communityWaterwayLine = community && primitive == 2 &&
-            (acronym == "RIVERS" || acronym == "CANALS" || acronym == "LOKBSN");
-        const bool communityNamedWaterCurve = community && primitive == 2 && acronym == "SEAARE";
-        const bool navigationLine = acronym == "NAVLNE" || acronym == "RECTRC";
-        const bool communityChannelOutline = community && (acronym == "FAIRWY" || (navigationLine && primitive == 3));
-        const bool manualCommunityStyle = community &&
-            (acronym.starts_with("OSM") ||
-             communityFacilityLine || communityWaterwayLine || communityNamedWaterCurve ||
-             communityChannelOutline || communityFallback);
         if (patterns_ && (inlandWaterwayLine || acronym == "HRBBSN")) {
             // Inland ENC 2.4 line and area lookups leave depth fills to their own objects.
             style.catalogue_strokes.push_back(simple_stroke(inlandWaterwayLine ? "dot,0.32,CHGRD" : "dash,0.32,CHGRF"));
         } else if (patterns_ && patterns_->geometry_portrayal && primitive >= 2 && primitive <= 3 &&
-                   acronym != "NEWOBJ" && acronym != "M_NSYS" && !underwater_hazard(acronym) &&
-                   !manualCommunityStyle) {
+                   acronym != "NEWOBJ" && acronym != "M_NSYS" && !underwater_hazard(acronym)) {
             auto attributes = feature_point({0, 0}, acronym, feature);
             resolve_catalogue_style(attributes, primitive, commands, style, safety_line);
             if (acronym == "COALNE" || acronym == "DEPCNT") {
@@ -1352,60 +1249,8 @@ public:
             }
             style.edge = 0;
         }
-        if (community) {
-            const auto waterline = patterns_ ? patterns_->palette.color("DEPCN") : contour;
-            // Water outlines are chart geography. They carry no safety
-            // classification and cannot use a catalogue depth-area fill.
-            constexpr std::array waterAreas{"OSMWATER", "RIVERS", "LAKARE", "CANALS", "DOCARE", "LOKBSN"};
-            if (primitive == 3 && std::ranges::find(waterAreas, acronym) != waterAreas.end()) {
-                const auto tidalChannel = [&] {
-                    for (const auto* key : {"waterway", "water"}) {
-                        if (const auto* tag = featureAttribute(object.sourceAttributes, key);
-                            tag && attributeText(*tag) == "tidal_channel") return true;
-                    }
-                    return false;
-                };
-                style.fill = patterns_ ? paletteToken(unknownDepthWaterPaletteIndex) : unknownDepthWaterColor(ChartPalette::day);
-                style.pass = Pass::communityWater;
-                style.pattern_fill = {};
-                style.catalogue_fills.clear();
-                style.edge = acronym == "RIVERS" || acronym == "CANALS" || acronym == "LOKBSN" ||
-                    (acronym == "OSMWATER" && tidalChannel()) ? waterline : 0;
-                style.complex_line = {};
-                style.catalogue_strokes.clear();
-            }
-            // Keep mapped banks and centreline-only waterways as thin chart lines.
-            if (communityWaterwayLine || communityChannelOutline) style.edge = waterline;
-            if (acronym == "OSMTIDE" && patterns_) style.fill = patterns_->palette.color("DEPIT");
-            constexpr std::array marineLines{"FERYRT", "CBLSUB", "CBLARE", "PIPSOL", "PIPARE", "RESARE",
-                "TSSBND", "TSSLPT", "TSSCRS", "TSSRON", "TSEZNE", "TWRTPT", "RCTLPT", "DRYDOC", "FLODOC",
-                "CBLOHD", "CONVYR", "DAMCON", "WATFAL", "OFSPLF"};
-            const bool marineLine = std::ranges::find(marineLines, acronym) != marineLines.end();
-            const bool shoreStructure = acronym == "SLCONS";
-            if (acronym == "BRIDGE" || navigationLine || marineLine || shoreStructure) {
-                const auto maximumWidth = (shoreStructure ? 3.0 : 1.5) / line_metres_per_mm_;
-                for (auto& stroke : style.catalogue_strokes) stroke.width = std::min(stroke.width, maximumWidth);
-            }
-            style.compact_line_motifs = acronym == "RECTRC" || marineLine || shoreStructure;
-            if (acronym == "TSSLPT") style.catalogue_fills.clear();
-            if (communityFallback && primitive > 1) {
-                style.catalogue_symbols.push_back(*communityFallback);
-                style.surface_symbol = false;
-                if (primitive == 2 && !style.edge && marineLine) {
-                    style.edge = patterns_ ? patterns_->palette.color("CHMGD") : regulation;
-                }
-            }
-            if (acronym == "OSMMARK" && primitive > 1) {
-                style.catalogue_symbols.push_back({.glyph = "NEWOBJ01"});
-            }
-            if (communityFacilityLine) {
-                const bool marina = acronym == "SMCFAC" || (list_flags(feature, "CATHAF") & (1U << 5));
-                style.catalogue_symbols.push_back({.glyph = marina ? "SMCFAC02" : "CHINFO07"});
-            }
-        }
-        const bool namedClass = geographic_name_class(acronym) ||
-            (community && (acronym == "LOKBSN" || named_community_facility(acronym)));
-        const auto name = !settings_.chart_one && primitive >= 2 && primitive <= 3 && namedClass
+        const auto name = !settings_.chart_one && primitive >= 2 && primitive <= 3 &&
+                                  geographic_name_class(acronym)
             ? encoded_feature_name(text_field(feature, "OBJNAM"), text_field(feature, "NOBJNM"))
             : std::string{};
         if (name.empty()) {
@@ -1435,10 +1280,9 @@ public:
         read_geometry(*geometry, acronym, feature, style);
         if (placement.anchor) {
             const auto instruction = catalogue_text_instruction(name_text);
-            const auto labelClass = community && acronym == "BRIDGE" ? "OSMBRIDGE" : acronym;
-            add_chart_instruction(*placement.anchor, feature, instruction, true, name_text.max_scale, name, labelClass);
+            add_chart_instruction(*placement.anchor, feature, instruction, true, name_text.max_scale, name, acronym);
             for (const auto anchor : placement.repeats) {
-                add_chart_instruction(anchor, feature, instruction, true, name_text.max_scale, name, labelClass);
+                add_chart_instruction(anchor, feature, instruction, true, name_text.max_scale, name, acronym);
             }
         }
     }
@@ -1866,23 +1710,17 @@ private:
         symbol(position, acronym, feature, std::move(shape));
     }
 
-    EncPoint feature_point(XY position, std::string_view acronym, const OGRFeature& feature,
-                           bool pointPrimitive = false) const {
+    EncPoint feature_point(XY position, std::string_view acronym, const OGRFeature& feature) const {
         EncPoint point{static_cast<float>(position.x), static_cast<float>(position.y),
                        std::string(acronym), {}};
         point.safety_contour = safety_contour_;
         point.native_s101 = current_standard_ == EncStandard::s101;
         point.source_record = source_record_;
-        if (current_feature_ && !current_feature_->type.starts_with("InlandEncObject:") &&
-            !(current_standard_ == EncStandard::openSeaMap && acronym == "TOPMAR")) {
+        if (current_feature_ && !current_feature_->type.starts_with("InlandEncObject:")) {
             point.s101_type = current_feature_->type;
         }
         for (int i = 0; i < feature.GetFieldCount(); ++i) {
             std::string_view name = feature.GetFieldDefnRef(i)->GetNameRef();
-            if (pointPrimitive && name == "PRIM") {
-                point.attributes.emplace_back(name, "1");
-                continue;
-            }
             const bool explicitly_empty = feature.IsFieldNull(i) ||
                 (feature.IsFieldSetAndNotNull(i) && empty_number(feature, i));
             if (!feature.IsFieldSetAndNotNull(i) || explicitly_empty) {
@@ -1942,76 +1780,12 @@ private:
 
     void symbol(XY position, std::string_view acronym, const OGRFeature& feature, GeosGeometry shape) {
         geometry_bounds_.include(position);
-        if (acronym == "OSMNAME" || (current_standard_ == EncStandard::openSeaMap &&
-            (acronym == "CANALS" || acronym == "RIVERS" || acronym == "LAKARE" || acronym == "OSMWATER"))) {
-            const auto name = encoded_feature_name(text_field(feature, "OBJNAM"), text_field(feature, "NOBJNM"));
-            if (!name.empty()) {
-                const auto instruction = catalogue_text_instruction({.label = name, .offset_y = 0});
-                add_chart_instruction(position, feature, instruction, true, 0, name, acronym);
-            }
-            return;
-        }
-        if (acronym == "OSMMOOR" ||
-            (acronym == "OSMMARK" && current_feature_ && current_feature_->sourceType == "seamark:mooring")) {
-            community_mooring(position, feature);
-            return;
-        }
-        if (acronym == "OSMMARK") {
-            add_chart_instruction(position, feature, "SY(NEWOBJ01)");
-            return;
-        }
-        if (current_standard_ == EncStandard::openSeaMap) {
-            if (const auto fallback = community_geometry_fallback(acronym, 1, feature)) {
-                catalogue_marks(position, feature, Style{.catalogue_symbols = {*fallback}}, acronym);
-                const auto name = encoded_feature_name(text_field(feature, "OBJNAM"), text_field(feature, "NOBJNM"));
-                if (!name.empty()) {
-                    const auto instruction = catalogue_text_instruction({.label = name});
-                    add_chart_instruction(position, feature, instruction, true, 0, name, acronym);
-                }
-                return;
-            }
-        }
-        if (current_standard_ == EncStandard::openSeaMap && acronym == "BRIDGE") {
-            // The catalogue bridge and span rules need a curve or surface.
-            // A mapped bridge location still supplies a mark and a name.
-            const bool opens = current_feature_ && current_feature_->type == "SpanOpening";
-            add_chart_instruction(position, feature, opens ? "SY(BRIDGE01)" : "SY(NEWOBJ01)");
-            const auto name = encoded_feature_name(text_field(feature, "OBJNAM"), text_field(feature, "NOBJNM"));
-            if (!name.empty()) {
-                const auto instruction = catalogue_text_instruction({.label = name});
-                add_chart_instruction(position, feature, instruction, true, 0, name, "OSMBRIDGE");
-            }
-            return;
-        }
         auto point = feature_point(position, acronym, feature);
-        if (current_standard_ == EncStandard::openSeaMap && named_community_facility(acronym)) {
-            auto name = encoded_feature_name(text_field(feature, "OBJNAM"), text_field(feature, "NOBJNM"));
-            if (!name.empty()) point.attributes.emplace_back("ENC_PLACE_NAME", std::move(name));
-        }
         if (shape) {
             if (consumer_) surrounding_depths_.annotateSpilled(point, shape.get());
             else surrounding_depths_.hazard(std::move(shape), scene_.points.size());
         }
         emitPoint(std::move(point));
-    }
-
-    void community_mooring(XY position, const OGRFeature& feature) {
-        const auto maxScale = stricter_scale_limit(feature_scale_limit(feature), 10000.0F);
-        const auto ink = patterns_ ? patterns_->palette.color("DEPCN") : contour;
-        constexpr double radius = 2.2;
-        const XY left{position.x - radius, position.y}, right{position.x + radius, position.y};
-        const XY top{position.x, position.y + radius}, bottom{position.x, position.y - radius};
-        auto& output = triangles_[static_cast<std::size_t>(Pass::boundaries)];
-        for (const auto corner : {left, bottom, right, left, right, top}) {
-            auto mark = vertex(corner, ink, maxScale);
-            mark.layer = ChartLayer::symbols;
-            output.push_back(mark);
-        }
-        const auto name = encoded_feature_name(text_field(feature, "OBJNAM"), text_field(feature, "NOBJNM"));
-        if (!name.empty()) {
-            const auto instruction = catalogue_text_instruction({.label = name});
-            add_chart_instruction(position, feature, instruction, true, maxScale, name);
-        }
     }
 
     void emitPoint(EncPoint point) {
@@ -2047,12 +1821,6 @@ private:
             const auto offset_x = mark.offset_x * metres_per_mm_;
             const auto offset_y = mark.offset_y * metres_per_mm_;
             const auto angle = std::fmod(std::fmod(mark.rotation, 360.0) + 360.0, 360.0);
-            if (current_standard_ == EncStandard::openSeaMap && mark.geographic_rotation &&
-                (acronym == "TSSLPT" || acronym == "RCTLPT" || acronym == "TWRTPT")) {
-                motif({center.x + offset_x, center.y + offset_y}, std::string(mark.glyph),
-                      stricter_scale_limit(feature_scale_limit(feature), mark.max_scale), 5.0, angle);
-                continue;
-            }
             add_chart_instruction({center.x + offset_x, center.y + offset_y}, feature,
                 "SY(" + std::string(mark.glyph) + ',' + std::to_string(angle) + ')', false, mark.max_scale,
                 {}, {}, mark.depth_unit);
@@ -2109,7 +1877,7 @@ private:
     void line_run(const OGRLineString& source, const Style& style) {
         if (!style.catalogue_strokes.empty()) {
             for (const auto& stroke : style.catalogue_strokes) {
-                line_stroke(source, stroke, style.max_scale, 0, style.compact_line_motifs);
+                line_stroke(source, stroke, style.max_scale);
             }
             return;
         }
@@ -2191,14 +1959,10 @@ private:
     }
 
     void line_stroke(const OGRLineString& source, const Chart1Stroke& stroke, float feature_limit,
-                     Color override_color = 0, bool compact_motifs = false) {
+                     Color override_color = 0) {
         const auto interval = stroke.interval * line_metres_per_mm_;
         const auto color = override_color ? override_color : chart_one_color(stroke.color, patterns_);
         const auto max_scale = stricter_scale_limit(feature_limit, stroke.max_scale);
-        // OpenSeaMap extracts have a common compilation scale. Keep the
-        // recommended-track glyphs legible at much larger display scales
-        // while preserving their catalogue spacing and chart alignment.
-        const auto motif_scale = compact_motifs ? std::min(line_metres_per_mm_, 1.5) : line_metres_per_mm_;
         double accumulated = 0;
         std::size_t repeats = 0;
         for (int index = 1; index < source.getNumPoints(); ++index) {
@@ -2240,7 +2004,7 @@ private:
                         const auto glyph_position = repeat + glyph.position * line_metres_per_mm_;
                         if (!glyph.glyph.empty() && glyph_position >= accumulated && glyph_position < end_distance) {
                             motif(point_at(glyph_position - accumulated), glyph.glyph, max_scale,
-                                  motif_scale, rotation);
+                                  line_metres_per_mm_, rotation);
                         }
                     }
                 }
@@ -2983,9 +2747,7 @@ std::pair<EncOrigin, std::optional<double>> scanEncRecords(const ChartRecordSour
         if (!origin && object.bounds) {
             const auto acronym = portrayalAcronym(object, source.metadata.standard, inland24);
             if (!coverage && acronym == "M_COVR") {
-                const auto* category = source.metadata.standard == EncStandard::openSeaMap
-                    ? featureAttribute(object.attributes, "categoryOfCoverage")
-                    : featureAttribute(object.sourceAttributes, "CATCOV");
+                const auto* category = featureAttribute(object.sourceAttributes, "CATCOV");
                 if (!category || attributeText(*category) != "2") coverage = object.bounds;
             } else if (!drawable && drawable_layer(acronym)) {
                 drawable = object.bounds;
@@ -3155,9 +2917,6 @@ EncScene read_enc(const std::filesystem::path& base_cell, EncCellLayout* layout,
                   const ChartDataset* ingested, std::stop_token stop) {
     const auto standard = ingested ? ingested->metadata.standard :
         (isS101Cell(base_cell) ? EncStandard::s101 : EncStandard::s57);
-    if (standard == EncStandard::openSeaMap) {
-        return readEncodedRecords(nullptr, layout, patterns, settings, feature_info, chartRecords(*ingested), stop);
-    }
     auto input = openChartDataset(base_cell, standard);
     std::optional<ChartDataset> local;
     if (!ingested) {

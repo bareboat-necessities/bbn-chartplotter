@@ -7,7 +7,6 @@
 #include "core/chart_layers.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -199,15 +198,6 @@ struct Tile {
     }
 };
 
-// Atlas glyph and logical-pixel lattice for the OpenSeaMap water pattern.
-struct AtlasWaterPattern {
-    std::array<float, 4> uv{};
-    std::array<float, 2> glyphSize{};
-    std::array<float, 2> repeat{};
-    float rowShift{};
-    std::uint32_t ink{};
-};
-
 // The palette-dependent part of the portrayal: symbol pixels drawn in one
 // palette's colors, with that palette's token colors and background.
 struct SymbolAtlas {
@@ -219,7 +209,6 @@ struct SymbolAtlas {
     std::vector<std::uint32_t> palette{};
     // Digest of the symbol positions. Atlases with the same layout fit the same chart geometry.
     std::string layout{};
-    AtlasWaterPattern waterPattern{};
 };
 
 struct EncSource {

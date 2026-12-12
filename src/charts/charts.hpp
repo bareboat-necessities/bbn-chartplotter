@@ -135,8 +135,7 @@ private:
 
 // Keep the compiler and atlas for successive loads with the same cache and portrayal settings.
 [[nodiscard]] std::vector<ChartProvider> requestedProviderCatalogues(const ChartSources& sources);
-[[nodiscard]] bool noaaCatalogueForView(const ChartSources& sources,
-                                        std::span<const ChartProvider> regionalProviders = {});
+[[nodiscard]] bool noaaCatalogueForView(const ChartSources& sources, bool regional);
 // Refresh selected origins independently, retaining their last good catalogues and the other providers.
 std::shared_ptr<const ProviderCatalogue> loadProviderCatalogues(const ChartSources& sources,
     std::span<const ChartProvider> providers, std::stop_token stop);
@@ -147,12 +146,6 @@ std::filesystem::path remoteChartArchive(const ChartSources& sources, const std:
 // sources, report missing selected archives without making network requests.
 void downloadChartsForRadius(const ChartSources& sources, Point longitudeLatitude, ChartArea bounds, double radiusNm,
                              const std::function<void(LoadProgress)>& onProgress = {}, std::stop_token stop = {});
-
-// Places a raw vector extract and optional WGS 84 coastal surfaces in the
-// provider cache. Ordinary cached chart preparation activates the generation.
-std::string importOpenSeaMap(const ChartSources& sources, const std::filesystem::path& input,
-                            std::string_view name, const std::filesystem::path& water = {},
-                            const std::filesystem::path& land = {}, std::stop_token stop = {});
 
 // Find the existing ENC coverage and source identities for a relief-only build.
 [[nodiscard]] std::vector<EncReliefCell> cachedEncReliefCells(const ChartSources& sources,

@@ -92,7 +92,7 @@ std::string abbreviations(const OGRFeature& feature, const char* field,
 
 bool reliefGeographicClass(std::string_view layer) {
     constexpr std::array classes{"LNDARE", "LNDRGN", "BUAARE", "SEAARE", "RIVERS", "LAKARE",
-                                 "CANALS", "DOCARE", "HRBARE", "FAIRWY", "OSMWATER", "OSMNAME"};
+                                 "CANALS", "DOCARE", "HRBARE", "FAIRWY"};
     return std::ranges::find(classes, layer) != classes.end();
 }
 

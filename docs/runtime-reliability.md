@@ -7,19 +7,7 @@ ordinary Trixie CI keeps its short offline unit and Vulkan fixtures.
 Enable `live_inland` on a manual run or label a PR `runtime-reliability-inland`
 to add live ELWIS and USACE coverage. The job prepares the Koblenz, Mainz,
 Pittsburgh, and Cincinnati inland ENCs under ASan and UBSan, then presents
-an offline overview and a rotated close-up for each area. It checks the
-explicitly selected `--feature-db` against active inventory generations and
-compares public text, spatial, and object-inspection query results before and
-after an offline restart. The `live-inland-evidence` artifact includes source
-package hashes, normalized and source attribute examples, class and conversion
-counts, Vulkan captures, and cold and warm preparation logs.
-
-Enable `live_openseamap` or label a PR `runtime-reliability-openseamap` to
-exercise the pinned Warnemünde and Malchow OpenStreetMap snapshots from the
-native portrayal comparison. The suite imports XML and PBF, prepares both
-formats offline, checks the persisted text index, and captures Vulkan frames
-with validation enabled. The `live-openseamap-evidence` artifact includes the
-source manifest, preparation logs, search output, and captured images.
+an offline overview and a rotated close-up for each area.
 
 ## Local checks
 
@@ -69,12 +57,6 @@ with the sanitizer and Vulkan settings above. The seed root contains
 `elwis-koblenz`, `elwis-mainz`, `usace-pittsburgh`, and `usace-cincinnati`, each
 with its `providers` and `portrayal` cache directories. The script copies those
 inputs to a temporary cache and prepares them offline.
-Set `BBN_INLAND_EVIDENCE_DIR` to retain query results, logs, and images. With
-`osmium-tool` installed, run the OpenSeaMap suite using the same environment.
-
-```sh
-xvfb-run -a bash tests/live_openseamap_sanitizer.sh build-asan/chartplotter openseamap-evidence
-```
 
 ## Thread ownership
 

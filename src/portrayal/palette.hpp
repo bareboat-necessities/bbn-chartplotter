@@ -17,20 +17,6 @@ enum class ChartPalette { day, dusk, night };
 
 std::string_view palette_name(ChartPalette palette);
 
-// Catalogue colors occupy the low indexes. The last index is world land.
-inline constexpr unsigned shorelineRoadPaletteIndex = 252;
-inline constexpr unsigned shorelineBuildingPaletteIndex = 253;
-inline constexpr unsigned unknownDepthWaterPaletteIndex = 254;
-[[nodiscard]] std::uint32_t unknownDepthWaterColor(ChartPalette palette);
-[[nodiscard]] std::uint32_t unknownDepthWaterPatternColor(ChartPalette palette);
-
-struct ShorelineContextColors {
-    std::uint32_t road;
-    std::uint32_t building;
-};
-
-[[nodiscard]] ShorelineContextColors shorelineContextColors(std::uint32_t land, std::uint32_t landDetail);
-
 class PaletteColors {
 public:
     PaletteColors() = default;

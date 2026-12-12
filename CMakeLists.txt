@@ -111,14 +111,12 @@ add_library(chart-data STATIC
     src/downloader/downloads.cpp src/downloader/enc_archive.cpp src/downloader/enc_sources.cpp
     src/downloader/http_fetch.cpp
     src/downloader/chart_provider.cpp src/downloader/usace_catalog.cpp src/downloader/elwis_catalog.cpp
-    src/downloader/openseamap_catalog.cpp
     src/downloader/brazil_raster_catalog.cpp src/downloader/peru_raster_catalog.cpp
     src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp src/noaa/freshness.cpp
     src/enc/catalogue.cpp src/enc/catalogue_mark_spool.cpp src/enc/enc.cpp src/enc/enc_signals.cpp
-    src/enc/enc_text.cpp src/enc/openseamap.cpp src/enc/s57_slices.cpp src/enc/tile_spool.cpp
+    src/enc/enc_text.cpp src/enc/s57_slices.cpp src/enc/tile_spool.cpp
     src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/chart_inventory.cpp src/charts/chart_plan.cpp src/charts/charts.cpp
     src/charts/dataset_generation.cpp src/charts/geographic_coverage.cpp src/charts/inventory_store.cpp
-    src/charts/openseamap_ingestion.cpp src/charts/openseamap_land_surface.cpp
     src/charts/safety_preparation.cpp src/charts/supporting_text.cpp
     src/charts/world_coastline.cpp
     src/raster/bsb_chart.cpp src/raster/raster_generation.cpp src/raster/raster_tile_cache.cpp

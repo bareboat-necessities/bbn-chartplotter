@@ -3,7 +3,7 @@
 */
 
 #include "portrayal/portrayal.hpp"
-#include "downloader/downloads.hpp"
+#include "downloader/enc_sources.hpp"
 #include "portrayal/chart1_instructions.hpp"
 #include "portrayal/portrayal_bundle.hpp"
 #include "util/cache_file.hpp"
@@ -21,7 +21,6 @@
 #include <cerrno>
 #include <cmath>
 #include <fstream>
-#include <iostream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -48,10 +47,6 @@ constexpr std::size_t atlas_entry_count = official_symbol_count + supplemental_s
 constexpr std::string_view bundle_name = "Signed101_PC_2.1.0.zip";
 constexpr std::string_view inner_archive = "S-101/CATALOGUES/101_PC_2.1.0.zip";
 constexpr std::string_view catalogue_prefix = "S-101_Portrayal-Catalogue-2.1.0/PortrayalCatalog/";
-// All 1,038 PortrayalCatalog files in this official release source are
-// byte-identical to the files in the pinned registry bundle.
-constexpr std::string_view source_commit = "05063500e898544c90078ab78a61efc72b7e62f3";
-constexpr std::string_view source_archive_sha256 = "dba87e1a54bebf2d23bdeca7db0601416cf5978faefef57c87bb5b16b9604112";
 // Bump when the prepared catalogue layout changes.
 constexpr std::string_view prepared_version = "s101-2.1.0-prepared-v1";
 constexpr std::size_t prepared_limit = 64U * 1024U * 1024U;
@@ -101,15 +96,14 @@ std::string hex_digest(std::span<const std::uint8_t> digest) {
 
 Bytes verified_archive(const std::filesystem::path& path) {
     auto bytes = read_bytes(path, archive_limit);
-    const auto digest = hex_digest(sha256(bytes));
-    if (digest != portrayal_catalogue_sha256 && digest != source_archive_sha256) {
+    if (hex_digest(sha256(bytes)) != portrayal_catalogue_sha256) {
         throw std::runtime_error("IHO S-101 catalogue SHA-256 mismatch: " + path.string());
     }
     return bytes;
 }
 
 template <typename Select>
-Entries read_zip(std::span<const std::uint8_t> bytes, Select select, std::string_view source_prefix = {}) {
+Entries read_zip(std::span<const std::uint8_t> bytes, Select select) {
     Archive file(archive_read_new(), &archive_read_free);
     if (!file || archive_read_support_format_zip(file.get()) != ARCHIVE_OK ||
         archive_read_open_memory(file.get(), bytes.data(), bytes.size()) != ARCHIVE_OK) {
@@ -133,10 +127,6 @@ Entries read_zip(std::span<const std::uint8_t> bytes, Select select, std::string
         }
         std::string name(path);
         std::ranges::replace(name, '\\', '/');
-        if (!source_prefix.empty()) {
-            if (!name.starts_with(source_prefix)) continue;
-            name.replace(0, source_prefix.size(), catalogue_prefix);
-        }
         if (!select(name)) {
             continue;
         }
@@ -167,10 +157,7 @@ Entries read_catalogue(std::span<const std::uint8_t> bytes, Select select) {
     const auto outer = read_zip(bytes, [](auto name) { return name == inner_archive; });
     const auto iterator = outer.find(std::string(inner_archive));
     if (iterator == outer.end()) {
-        const auto source_prefix = "S-101_Portrayal-Catalogue-" + std::string(source_commit) + "/PortrayalCatalog/";
-        auto files = read_zip(bytes, select, source_prefix);
-        if (files.empty()) throw std::runtime_error("Verified IHO ZIP lacks its portrayal catalogue");
-        return files;
+        throw std::runtime_error("Official signed IHO catalogue ZIP lacks its portrayal catalogue");
     }
     const auto& nested = iterator->second;
     return read_zip(std::span(reinterpret_cast<const std::uint8_t*>(nested.data()), nested.size()),
@@ -783,20 +770,6 @@ std::shared_ptr<PreparedCatalogue> read_prepared(const std::filesystem::path& pa
 
 } // namespace
 
-void download_official_portrayal_bundle(const std::filesystem::path& destination, std::stop_token stop) {
-    try {
-        downloadPortrayalBundle(portrayal_catalogue_url, destination, stop);
-        (void)verified_archive(destination);
-        return;
-    } catch (const std::runtime_error& failure) {
-        if (stop.stop_requested()) throw;
-        std::clog << failure.what() << '\n' << "Trying the pinned official IHO S-101 release source\n";
-    }
-    const auto url = "https://codeload.github.com/iho-ohi/S-101_Portrayal-Catalogue/zip/" + std::string(source_commit);
-    downloadPortrayalBundle(url, destination, stop);
-    (void)verified_archive(destination);
-}
-
 PortrayalAtlas load_portrayal_atlas(const std::filesystem::path& cache_directory,
                                     const std::filesystem::path& local_catalogue, bool offline,
                                     ChartPalette palette) {
@@ -827,7 +800,7 @@ PortrayalAtlas load_portrayal_atlas(const std::filesystem::path& cache_directory
                                          source_path.string());
             }
             StagedFile download(source_path);
-            download_official_portrayal_bundle(download.path());
+            download_file(portrayal_catalogue_url, download.path());
             archive = verified_archive(download.path());
             download.publish();
         }

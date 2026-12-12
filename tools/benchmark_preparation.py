@@ -65,7 +65,7 @@ def run(binary, cache, kind, jobs, extra=()):
         wall = time.monotonic() - start
         log.seek(0)
         output = log.read()
-    summary = re.search(r"^Cached (?:ENC|vector chart|relief) meshes ready: (\d+)/(\d+) ", output, re.M)
+    summary = re.search(r"^Cached (?:ENC|relief) meshes ready: (\d+)/(\d+) ", output, re.M)
     entries = re.findall(r"^\[\d+/\d+\] (?:relief )?(\S+) ", output, re.M)
     targets = frozenset(entries)
     if (process.returncode or not summary or int(summary[1]) == 0 or summary[1] != summary[2]

@@ -261,13 +261,6 @@ public:
     void defaults(const DatasetMetadata& dataset) {
         constexpr LookupSource defaults{datasetDefault, nullptr, nullptr, {}, {}};
         constexpr LookupSource conventions{sourceConvention, nullptr, nullptr, {}, {}};
-        if (dataset.standard == EncStandard::openSeaMap) {
-            if (!dataset.horizontalCrs.empty()) {
-                add(horizontalCrs, conventions, "OpenStreetMap horizontal reference", dataset.horizontalCrs);
-            }
-            add(clearanceUnits, conventions, "OpenSeaMap normalized clearance unit", std::string{"m"});
-            return;
-        }
         const bool s57 = dataset.standard == EncStandard::s57;
         const auto encoded = [&](MetadataCategory category, std::string_view code, const std::string& value) {
             const auto* raw = featureAttribute(dataset.sourceAttributes, code);

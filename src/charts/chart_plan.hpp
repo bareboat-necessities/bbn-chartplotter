@@ -29,7 +29,6 @@
 #include <span>
 #include <stop_token>
 #include <string>
-#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -46,10 +45,6 @@ inline constexpr std::size_t maxViewportCharts = 512;
 // A finer chart is only added for a gap at least this many screen pixels in area.
 inline constexpr double minimumGapPixels = 64.0;
 
-[[nodiscard]] inline bool isOpenSeaMapChart(std::string_view id) {
-    return id.starts_with("openseamap:");
-}
-
 // A chart the catalog can supply for a view.
 struct CoverageCandidate {
     std::string id;
@@ -63,7 +58,6 @@ struct CoverageCandidate {
     // Original polygons in their own WGS84 copies. Coverage holes and excluded
     // polygons are honored when available. Legacy rectangles are approximate.
     std::vector<CoveragePolygon> polygons{};
-    bool community{};
 };
 
 struct CoverageRequest {
@@ -75,7 +69,6 @@ struct CoverageRequest {
     double minimumGapArea{};
     std::size_t maxCharts{maxViewportCharts};
     std::optional<CoveragePolygon> viewportPolygon{};
-    ChartSelectionPurpose purpose{ChartSelectionPurpose::display};
 };
 
 struct CoverageSelection {

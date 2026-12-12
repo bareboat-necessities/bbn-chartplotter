@@ -63,41 +63,6 @@ void testCoverage() {
                std::vector<std::string>{"dateline"}, "A wrapped viewport must select the coverage polygon");
 }
 
-void testCommunityCoverage() {
-    const Bounds extent{0, 0, 6, 6};
-    const Bounds hole{2, 2, 4, 4};
-    const std::array holes{ring(hole)};
-    auto candidates = std::array{
-        CoverageCandidate{"openseamap:gap1", 2, {hole}, 0, true, {geographicPolygon(ring(hole))}, true},
-        CoverageCandidate{"elwis:base", 5, {extent}, 0, true, {geographicPolygon(ring(extent), holes)}},
-        CoverageCandidate{"openseamap:gap2", 2, {hole}, 1, true, {geographicPolygon(ring(hole))}, true},
-        CoverageCandidate{"openseamap:covered", 2, {extent}, 2, true, {geographicPolygon(ring(extent), holes)}, true},
-    };
-    const CoverageRequest request{extent, 2, 0.1};
-    const auto selection = selectCoverage(request, candidates);
-    expect(selection.targetBand == 5 &&
-               selection.charts == std::vector<std::string>{"elwis:base", "openseamap:gap1", "openseamap:gap2"},
-           "Community candidates fill official coverage holes at any scale without hiding each other");
-
-    Chart community;
-    community.inventoryId = "openseamap:gap1";
-    community.usageBand = 2;
-    Chart official;
-    official.inventoryId = "elwis:base";
-    official.usageBand = 5;
-    ChartActivation activation;
-    activation.addResident(official);
-    activation.addResident(community);
-    DesiredCharts desired{};
-    desired.generation = 1;
-    desired.targetBand = 2;
-    desired.charts = {official.id(), community.id()};
-    activation.setDesired(std::move(desired));
-    activation.update();
-    expect(activation.plan().drawOrder() == std::vector<const Chart*>{&community, &official},
-           "Official charts paint above community data even in the lower fill tier");
-}
-
 void testGeneration(const std::filesystem::path& root) {
     const auto path = root / "inventory.sqlite";
     InventoryRevision a;
@@ -487,7 +452,6 @@ int main() {
     int status = 0;
     try {
         testCoverage();
-        testCommunityCoverage();
         testGeneration(directory);
         testMixedViewport(std::filesystem::path(directory) / "mixed");
         testOfflineManifest(std::filesystem::path(directory) / "offline");

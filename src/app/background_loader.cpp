@@ -577,7 +577,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         }
     }
     bool awaitingInventory = inventory.cells.empty() && !inventory.deferred.empty() &&
-        !(requestedNoaa && noaaCatalogueForView(sources)) && initialError.empty();
+        !(requestedNoaa && noaaCatalogueForView(sources, false)) && initialError.empty();
     if (!awaitingInventory) {
         if (!followViewport_ && !warmCachedMeshes_) trimCache(stop);
         finish(std::move(initialError));
@@ -737,17 +737,15 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
         }
     };
     const auto select = [&](const NoaaViewport& viewport, bool checkRefresh, std::stop_token token, NoaaMotion motion,
-                            const std::vector<std::string>& unavailable,
-                            ChartSelectionPurpose purpose = ChartSelectionPurpose::display) {
+                            const std::vector<std::string>& unavailable) {
         const auto regional = chartProvidersForView(sources.providers, viewport);
         if (checkRefresh) refreshProviders(regional, token);
         if (token.stop_requested()) return NoaaViewSelection{};
-        const bool includeNoaa = requestedNoaa && noaaCatalogueForView(sources, regional);
+        const bool includeNoaa = requestedNoaa && noaaCatalogueForView(sources, !regional.empty());
         const auto combined = withRemoteInventory(sources, inventory.cells, viewport);
         const auto selectCells = [&](bool refresh) {
             return chartCellsForViewportAndNearby(viewport, combined, sources.cacheDirectory, includeNoaa,
-                                                  refresh, sources.offline, token, sources.prefetchNm, motion, unavailable,
-                                                  purpose);
+                                                  refresh, sources.offline, token, sources.prefetchNm, motion, unavailable);
         };
         try {
             if (!checkRefresh || !includeNoaa) return selectCells(false);
@@ -760,8 +758,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             if (combined.empty() || token.stop_requested()) throw;
             std::osyncstream(std::cerr) << "NOAA catalog: " << failure.what() << '\n';
             return chartCellsForViewportAndNearby(viewport, combined, sources.cacheDirectory, false,
-                                                  false, sources.offline, token, sources.prefetchNm, motion, unavailable,
-                                                  purpose);
+                                                  false, sources.offline, token, sources.prefetchNm, motion, unavailable);
         }
     };
     std::unordered_map<std::string, Clock::time_point> retryAfter;
@@ -858,7 +855,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             std::optional<NoaaViewSelection> selected;
             std::string failure;
             try {
-                selected = select(view, false, token, {}, {}, ChartSelectionPurpose::safety);
+                selected = select(view, false, token, {}, {});
                 auto desired = desiredCharts(0, view, *selected, pinned_);
                 const auto raster = [&](const std::string& id) { return isRasterCell(sources, id); };
                 std::erase_if(desired.charts, raster);

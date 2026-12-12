@@ -99,7 +99,7 @@ private:
 
 class ModelReader {
 public:
-    explicit ModelReader(std::span<const std::uint8_t> bytes) : input_(bytes) {}
+    explicit ModelReader(const Bytes& bytes) : input_(bytes) {}
 
     std::uint8_t byte() { return take(1).front(); }
     std::uint64_t word() {

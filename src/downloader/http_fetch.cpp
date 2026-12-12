@@ -23,31 +23,17 @@ namespace {
 namespace fs = std::filesystem;
 
 struct DownloadSink {
-    const fs::path& destination;
+    std::FILE* file;
     std::uint64_t limit;
-    bool append;
-    std::unique_ptr<std::FILE, decltype(&std::fclose)> file{nullptr, std::fclose};
     std::uint64_t bytes{};
-    int openError{};
-    bool exceeded{};
 };
 
 std::size_t writeDownload(char* buffer, std::size_t size, std::size_t count, void* user) {
     auto& sink = *static_cast<DownloadSink*>(user);
-    if (size == 0) return 0;
-    if (count > (sink.limit - sink.bytes) / size) {
-        sink.exceeded = true;
+    if (size == 0 || count > (sink.limit - sink.bytes) / size) {
         return 0;
     }
-    // A 304 response must not allocate a destination, even on a full disk.
-    if (!sink.file) {
-        sink.file.reset(std::fopen(sink.destination.c_str(), sink.append ? "ab" : "wb"));
-        if (!sink.file) {
-            sink.openError = errno;
-            return 0;
-        }
-    }
-    const auto written = std::fwrite(buffer, 1, size * count, sink.file.get());
+    const auto written = std::fwrite(buffer, 1, size * count, sink.file);
     sink.bytes += written;
     return written;
 }
@@ -86,7 +72,7 @@ std::size_t readHeader(char* buffer, std::size_t size, std::size_t count, void* 
 void fetchHttps(const std::string& url, const fs::path& destination, std::uint64_t limit, std::stop_token stop,
                const HttpFetchOptions& options, HttpFetchResult& outcome) {
     if (stop.stop_requested()) {
-        throw std::runtime_error("HTTPS download canceled");
+        throw std::runtime_error("NOAA download canceled");
     }
     static const auto curlStatus = curl_global_init(CURL_GLOBAL_DEFAULT);
     if (curlStatus != CURLE_OK) {
@@ -94,13 +80,19 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     }
     const std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> transfer(curl_easy_init(), curl_easy_cleanup);
     if (!transfer) {
-        throw std::runtime_error("Cannot allocate HTTPS download");
+        throw std::runtime_error("Cannot allocate NOAA download");
     }
-    if (options.resumeFrom != 0 && options.resumeFrom >= limit) {
-        throw std::runtime_error("Partial HTTPS download exceeds the size limit");
+    if (options.resumeFrom >= limit) {
+        throw std::runtime_error("Partial NOAA download exceeds the size limit");
+    }
+    const auto closeFile = [](std::FILE* handle) { std::fclose(handle); };
+    std::unique_ptr<std::FILE, decltype(closeFile)> file(
+        std::fopen(destination.c_str(), options.resumeFrom > 0 ? "ab" : "wb"), closeFile);
+    if (!file) {
+        throw std::system_error(errno, std::generic_category(), "Open NOAA download file");
     }
     std::array<char, CURL_ERROR_SIZE> error{};
-    DownloadSink sink{destination, limit - options.resumeFrom, options.resumeFrom != 0};
+    DownloadSink sink{file.get(), limit - options.resumeFrom};
     outcome = {};
     curl_easy_setopt(transfer.get(), CURLOPT_URL, url.c_str());
     curl_easy_setopt(transfer.get(), CURLOPT_ERRORBUFFER, error.data());
@@ -119,8 +111,7 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     curl_easy_setopt(transfer.get(), CURLOPT_NOSIGNAL, 1L);
     // A resumed range must continue the stored bytes exactly, so ask for no content coding.
     if (options.resumeFrom == 0) curl_easy_setopt(transfer.get(), CURLOPT_ACCEPT_ENCODING, "");
-    if (options.headersOnly) curl_easy_setopt(transfer.get(), CURLOPT_NOBODY, 1L);
-    else curl_easy_setopt(transfer.get(), CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(sink.limit));
+    curl_easy_setopt(transfer.get(), CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(sink.limit));
     curl_easy_setopt(transfer.get(), CURLOPT_WRITEFUNCTION, writeDownload);
     curl_easy_setopt(transfer.get(), CURLOPT_WRITEDATA, &sink);
     curl_easy_setopt(transfer.get(), CURLOPT_HEADERFUNCTION, readHeader);
@@ -128,7 +119,7 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     curl_slist* list = nullptr;
     const auto append = [&](const std::string& header) {
         if (auto* next = curl_slist_append(list, header.c_str())) list = next;
-        else throw std::runtime_error("Cannot prepare HTTPS download headers");
+        else throw std::runtime_error("Cannot prepare NOAA download headers");
     };
     const std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(nullptr, curl_slist_free_all);
     try {
@@ -150,7 +141,7 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     thread_local const std::unique_ptr<CURLM, decltype(&curl_multi_cleanup)> client(
         curl_multi_init(), curl_multi_cleanup);
     if (!client || curl_multi_add_handle(client.get(), transfer.get()) != CURLM_OK) {
-        throw std::runtime_error("Cannot start HTTPS download");
+        throw std::runtime_error("Cannot start NOAA download");
     }
     const auto detach = [&](CURL* handle) { curl_multi_remove_handle(client.get(), handle); };
     const std::unique_ptr<CURL, decltype(detach)> active(transfer.get(), detach);
@@ -160,10 +151,7 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     const auto record = [&] {
         curl_easy_getinfo(transfer.get(), CURLINFO_RESPONSE_CODE, &outcome.status);
         outcome.bytes = sink.bytes;
-        curl_off_t contentLength{};
-        if (curl_easy_getinfo(transfer.get(), CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &contentLength) == CURLE_OK &&
-            contentLength > 0) outcome.contentLength = static_cast<std::uint64_t>(contentLength);
-        if (sink.file) std::fflush(sink.file.get());
+        std::fflush(file.get());
     };
     while (!stop.stop_requested()) {
         polled = curl_multi_perform(client.get(), &pending);
@@ -172,29 +160,22 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
         if (polled != CURLM_OK) break;
     }
     record();
-    if (stop.stop_requested()) throw std::runtime_error("HTTPS download canceled");
+    if (stop.stop_requested()) throw std::runtime_error("NOAA download canceled");
     if (polled != CURLM_OK) {
-        throw std::runtime_error(std::string("Cannot poll HTTPS download: ") + curl_multi_strerror(polled));
+        throw std::runtime_error(std::string("Cannot poll NOAA download: ") + curl_multi_strerror(polled));
     }
     int messages{};
     const auto* result = curl_multi_info_read(client.get(), &messages);
     const auto status = result && result->msg == CURLMSG_DONE ? result->data.result : CURLE_RECV_ERROR;
-    if (sink.openError) throw std::system_error(sink.openError, std::generic_category(), "Open HTTPS download file");
-    if (sink.exceeded || status == CURLE_FILESIZE_EXCEEDED) {
-        const auto amount = outcome.contentLength ? std::to_string(outcome.contentLength) + " bytes" : "more space";
-        throw std::runtime_error("HTTPS download requires " + amount + ", with a " +
-                                 std::to_string(sink.limit) + " byte transfer limit: " + url);
-    }
     if (status != CURLE_OK) {
         const char* detail = error[0] ? error.data() : curl_easy_strerror(status);
         throw std::runtime_error("Cannot download " + url + ": " + detail);
     }
     if (options.resumeFrom > 0 && outcome.status != 206 && outcome.status != 304) {
-        throw std::runtime_error("HTTPS server did not continue the partial download: " + url);
+        throw std::runtime_error("NOAA server did not continue the partial download: " + url);
     }
-    if (!options.headersOnly && outcome.status != 304 &&
-        (!sink.file || std::fclose(sink.file.release()) != 0 || sink.bytes == 0)) {
-        throw std::runtime_error("HTTPS download is empty or could not be saved: " + url);
+    if (std::fclose(file.release()) != 0 || (sink.bytes == 0 && outcome.status != 304)) {
+        throw std::runtime_error("NOAA download is empty or could not be saved: " + url);
     }
 }
 
@@ -205,15 +186,6 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     options.accept = accept;
     HttpFetchResult result;
     fetchHttps(url, destination, limit, stop, options, result);
-}
-
-std::uint64_t httpsFileSize(const std::string& url, std::stop_token stop) {
-    HttpFetchOptions options;
-    options.timeoutSeconds = 15;
-    options.headersOnly = true;
-    HttpFetchResult result;
-    fetchHttps(url, {}, 1, stop, options, result);
-    return result.contentLength;
 }
 
 fs::path httpValidatorFile(const fs::path& file) {

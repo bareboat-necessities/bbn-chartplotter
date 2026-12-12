@@ -245,12 +245,9 @@ ChartRole roleFor(const Chart& chart, const DesiredCharts& desired) {
 // then preferred charts with the finest on top. Every chart has a distinct key
 // unless it is the same source, so arrival order never decides the result.
 bool paintsBelow(const ActiveChart& left, const ActiveChart& right) {
+    if (left.role != right.role) return left.role < right.role;
     const auto& a = *left.chart;
     const auto& b = *right.chart;
-    const bool communityA = isOpenSeaMapChart(a.id());
-    const bool communityB = isOpenSeaMapChart(b.id());
-    if (communityA != communityB) return communityA;
-    if (left.role != right.role) return left.role < right.role;
     const auto source = [](const Chart& chart) {
         return std::tuple{std::string_view(chart.name), std::string_view(chart.encSource.path.native()),
                           chart.encSource.archiveIndex.value_or(std::numeric_limits<std::size_t>::max()),
@@ -333,13 +330,13 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
         ordered.push_back(&candidate);
     }
     std::ranges::sort(ordered, {}, [](const CoverageCandidate* candidate) {
-        return std::tuple{candidate->community, candidate->band, candidate->distance, std::string_view(candidate->id)};
+        return std::tuple{candidate->band, candidate->distance, std::string_view(candidate->id)};
     });
 
     CoverageSelection result;
     unsigned coarsest = std::numeric_limits<unsigned>::max();
     for (const auto* candidate : ordered) {
-        if (candidate->usable && !candidate->community) coarsest = std::min(coarsest, candidate->band);
+        if (candidate->usable) coarsest = std::min(coarsest, candidate->band);
     }
     result.targetBand = coarsest == std::numeric_limits<unsigned>::max()
         ? request.displayBand : std::max(request.displayBand, coarsest);
@@ -357,7 +354,7 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
     // charts paint over coarser ones within their exact coverage.
     for (const auto* candidate : ordered) {
         checkStop(stop);
-        if (candidate->usable && !candidate->community && candidate->band <= result.targetBand) {
+        if (candidate->usable && candidate->band <= result.targetBand) {
             result.charts.push_back(candidate->id);
             claim(*candidate);
         }
@@ -366,48 +363,21 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
     // target band first.
     for (const auto* candidate : ordered) {
         checkStop(stop);
-        if (candidate->usable && !candidate->community && candidate->band > result.targetBand && fillsGap(*candidate)) {
+        if (candidate->usable && candidate->band > result.targetBand && fillsGap(*candidate)) {
             result.charts.push_back(candidate->id);
             claim(*candidate);
         }
     }
-    // A community chart can supplement any scale of official coverage.
-    // Overlapping extracts may each contain different data within their
-    // common extent, so evaluate them against the same official gaps.
-    std::vector<const CoverageCandidate*> communityCharts;
-    for (const auto* candidate : ordered) {
-        checkStop(stop);
-        if (candidate->usable && candidate->community && fillsGap(*candidate)) {
-            result.charts.push_back(candidate->id);
-            communityCharts.push_back(candidate);
-        }
-    }
-    const auto recordUnavailable = [&](const CoverageCandidate& candidate) {
-        if (!candidate.usable && fillsGap(candidate)) {
-            result.unavailable.push_back(candidate.id);
-            claim(candidate);
-        }
-    };
-    // Community coverage is valid for display but cannot replace an official
-    // cell needed to apply a safety portrayal in that part of the viewport.
-    const bool safety = request.purpose == ChartSelectionPurpose::safety;
-    if (safety) {
-        for (const auto* candidate : ordered) {
-            checkStop(stop);
-            if (!candidate->community) recordUnavailable(*candidate);
-        }
-    }
-    for (const auto* candidate : communityCharts) {
-        checkStop(stop);
-        claim(*candidate);
-    }
     // What is left uncovered and could have been covered.
     for (const auto* candidate : ordered) {
         checkStop(stop);
-        if (!safety || candidate->community) recordUnavailable(*candidate);
+        if (!candidate->usable && fillsGap(*candidate)) {
+            result.unavailable.push_back(candidate->id);
+            claim(*candidate);
+        }
     }
     if (result.charts.size() > request.maxCharts) {
-        // Keep official coverage first, then the lowest detail bands.
+        // Charts are in band order, so the finest are dropped first.
         result.charts.resize(request.maxCharts);
         result.truncated = true;
     }
