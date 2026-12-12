@@ -1109,6 +1109,88 @@ void testScaleDependentPortrayal(chart::Renderer& renderer,
     renderer.removeChart(*fixture);
 }
 
+void testCrowdedHazards(chart::Renderer& renderer,
+                        const std::shared_ptr<const chart::DatasetGeneration>& generation) {
+    using namespace chart;
+    constexpr auto firstInk = color(217, 55, 181);
+    constexpr auto secondInk = color(182, 29, 136);
+    constexpr auto separateInk = color(105, 53, 182);
+    constexpr auto shallowInk = color(219, 155, 83);
+    constexpr auto shallowFractionInk = color(182, 138, 77);
+    constexpr auto deepInk = color(21, 164, 113);
+    constexpr auto otherPlacementInk = color(157, 60, 14);
+    constexpr Point first{-800, 0};
+    constexpr Point second{-620, 0};
+    constexpr Point separate{550, 0};
+    constexpr View wide{{}, 13.8};
+    constexpr View close{{-650, 0}, 2};
+    const auto fixture = std::make_shared<Chart>();
+    fixture->name = "CROWDED-HAZARDS";
+    fixture->bounds = {-1000, -500, 1000, 1000};
+    fixture->generation = generation;
+    auto& symbols = fixture->tiles.emplace_back();
+    symbols.order = 10;
+    symbols.layer = ChartLayer::symbols;
+    const auto mark = [](Tile& tile, Point anchor, std::uint32_t id, std::uint32_t ink, float depth = 0,
+                         float dx = 0, float dy = 0) {
+        const auto firstVertex = static_cast<std::uint32_t>(tile.vertices.size());
+        addMarker(tile, anchor, ink);
+        for (auto& vertex : std::span{tile.vertices}.subspan(firstVertex)) {
+            vertex.offsetX += dx;
+            vertex.offsetY += dy;
+        }
+        tile.markFeature(id, firstVertex);
+        tile.markLayout({id, firstVertex, 6, depth, LayoutKind::symbol, false,
+                         {.feature = id, .category = VisibilityClass::hazard, .mandatory = true}});
+    };
+    mark(symbols, first, 1, firstInk);
+    mark(symbols, second, 2, secondInk);
+    mark(symbols, separate, 3, separateInk);
+    auto& depths = fixture->tiles.emplace_back();
+    depths.order = 12;
+    depths.layer = ChartLayer::symbols;
+    depths.soundingUnit = SoundingUnit::metres;
+    mark(depths, first, 1, shallowInk, 2, 25, 47);
+    mark(depths, first, 1, shallowFractionInk, 2, 37, 47);
+    mark(depths, second, 2, deepInk, 20, 12, 47);
+    mark(depths, separate, 1, otherPlacementInk, 2);
+
+    renderer.addChart(fixture);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{fixture.get()});
+    renderer.setChartDisplay({});
+    const auto pick = [&](View view, Point point, double dx = 0) {
+        auto pixel = logicalPixelAtProjected(view, viewBasis(view), {width, height}, point);
+        pixel.x += dx;
+        return renderer.pick(pixel, 0).chartFeatures;
+    };
+    const auto standard = snapshot(renderer, wide);
+    expect(renderer.visibilityReport().compactedHazards == 2 && renderer.visibilityReport().mandatoryAnnotations == 3,
+           "Only the two touching required hazard bodies should compact, with all three retained");
+    expect(hasColor(standard, firstInk) && hasColor(standard, secondInk) && hasColor(standard, separateInk) &&
+               hasColor(standard, shallowInk) && hasColor(standard, shallowFractionInk) &&
+               !hasColor(standard, deepInk) && !hasColor(standard, otherPlacementInk),
+           "Depth readouts should compete as complete groups at each anchor while their required bodies remain");
+    expect(!pick(wide, first).empty() && !pick(wide, second).empty() && !pick(wide, separate, -10).empty() &&
+               pick(wide, first, -10).empty(),
+           "Picking should retain each true anchor and use the shown width of a compact marker");
+
+    const auto uploads = renderer.geometryActivity().chartUploads;
+    const auto detail = snapshot(renderer, close);
+    expect(renderer.visibilityReport().compactedHazards == 0 && hasColor(detail, deepInk) &&
+               !pick(close, first, -10).empty(),
+           "Zooming in should restore full symbol size and expose separated readings");
+    expect(snapshot(renderer, wide).rgba == standard.rgba &&
+               renderer.geometryActivity().chartUploads == uploads,
+           "Returning to the wide view should restore the same layout from resident geometry");
+
+    renderer.setChartDisplay({.visibility = {.mode = DeclutterMode::full}});
+    snapshot(renderer, wide);
+    expect(renderer.visibilityReport().compactedHazards == 0 && !pick(wide, first, -10).empty(),
+           "Full inspection should retain full-size hazard artwork");
+    renderer.setChartDisplay({});
+    renderer.removeChart(*fixture);
+}
+
 void testOffscreenSectorCoverage(chart::Renderer& renderer,
                                  const std::shared_ptr<const chart::DatasetGeneration>& generation,
                                  bool linkedSupport) {
@@ -1388,6 +1470,7 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
     expect(first.chartFeatures.front().generation->version().source == "synthetic",
            "A pick should pin its generation after chart removal");
     testScaleDependentPortrayal(renderer, generation);
+    testCrowdedHazards(renderer, generation);
     testOffscreenSectorCoverage(renderer, generation, false);
     testOffscreenSectorCoverage(renderer, generation, true);
 }

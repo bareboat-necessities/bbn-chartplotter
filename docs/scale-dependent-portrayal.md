@@ -103,8 +103,10 @@ Its quilt uses intersecting coverage and overlapping scale ranges. Its vector
 portrayal optionally derives additional scale limits from compilation scale.
 [OpenCPN chart quilt](https://github.com/OpenCPN/OpenCPN/blob/88104e3fc5ea5ba5a715c861dd4d1f5a1afef1cc/gui/src/quilt.cpp#L1939) · [OpenCPN vector scale filtering](https://github.com/OpenCPN/OpenCPN/blob/88104e3fc5ea5ba5a715c861dd4d1f5a1afef1cc/libs/s52plib/src/s52plib.cpp#L10849)
 
-The existing 32-pixel layout buckets check projected bounds. Mandatory
-portrayals remain visible when they collide. Optional features compete by
+The existing 32-pixel layout buckets check projected bounds. Standard and
+Overview compact overlapping required hazard symbols as the view zooms out.
+Each symbol keeps its shape, charted position, and pick target. Full mode
+uses the original symbol sizes. Optional features compete by
 navigational and geographic significance, with stable identities resolving
 ties. Body symbols retain their charted positions, and eligible captions can
 try nearby positions. Linked symbols and geometry use the primary feature's
@@ -117,7 +119,10 @@ their crossings. Drawing priority controls the paint order of accepted
 symbols. [S-100 Part 9a drawing instructions](https://iho.int/uploads/user/pubs/standards/s-100/S-100_5.2.0_Final_Clean.pdf) · [S-98 Appendix E](https://iho.int/uploads/user/pubs/standards/S-98/S-98%20Ed%203.0.0_FINAL.pdf)
 
 Soundings are spatially distributed using a geographically anchored selection
-grid. Each cell contributes its least depth and can also contribute one
+grid. Standard and Overview increase the spacing as the view zooms out.
+Catalogue depth readouts on hazard symbols compete for space as complete
+labels in these modes, independently of their hazard markers. Each sounding
+cell contributes its least depth and can also contribute one
 distinct producer-identified shoal. If their labels collide, the shallower
 observation takes priority. For S-57, `EXPSOU=2` identifies a sounding shallower
 than the surrounding depth area. When a producer omits that attribute, the
