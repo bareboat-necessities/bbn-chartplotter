@@ -185,8 +185,6 @@ constexpr std::array inspectionLayers{
 constexpr std::array basemapLayers{
     std::pair{chart::ChartLayer::basemapWater, std::string_view{"basemap-water"}},
     std::pair{chart::ChartLayer::basemapLand, std::string_view{"basemap-land"}},
-    std::pair{chart::ChartLayer::basemapInlandWater, std::string_view{"basemap-inland-water"}},
-    std::pair{chart::ChartLayer::basemapCoastline, std::string_view{"basemap-coastline"}},
 };
 
 constexpr std::string_view usage =
@@ -278,7 +276,7 @@ constexpr std::string_view usage =
     "  --soundings on|off       Show depth soundings (default on)\n"
     "  --sounding-units meters|feet|fathoms for vector chart depths. U cycles the units.\n"
     "  --layer all|areas|contours|symbols|soundings|coverage|coastline\n"
-    "          |basemap-water|basemap-land|basemap-inland-water|basemap-coastline\n"
+    "          |basemap-water|basemap-land\n"
     "  1–6 isolate those layers, Shift+1–6 toggle them, and 0 restores the normal view.\n"
     "\nPerformance options\n"
     "  --profile                 Report preparation workers and Vulkan timings and allocations\n"
@@ -1776,7 +1774,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             pendingPalette.reset();
             return;
         }
-        if (charts.empty()) {
+        if (charts.empty() && !expectInitialCharts && !followViewport) {
             pendingPalette.reset();
             palette = next;
             renderer.setBasemapPalette(palette);
