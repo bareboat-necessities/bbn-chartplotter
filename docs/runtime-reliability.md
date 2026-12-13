@@ -239,6 +239,33 @@ cache database continued to acquire normalized tiles from successive source
 generations. The final home WAL samples held at 636 KiB. This checkpoint
 measures software Vulkan and local file cache behavior on the executor.
 
+### First 30 minutes of integrated retention replay
+
+The integrated Release build (`c7eb4a159d12`) reached 1,800.7 seconds of the
+two-hour replay at 1920 × 1080 with 96 MiB CPU and GPU budgets, requested
+4× MSAA and Lavapipe. The run used cached ETOPO, GEBCO medium and periodic
+worldwide replacements with the medium and packaged grids. Through the
+first complete home checkpoint at 30 minutes it performed 425 tours.
+All 498 sampled relief-active frames drew terrain. There were 83 home samples
+through that checkpoint.
+
+| Elapsed interval (min) | Median home RSS (MiB) | Median home anonymous memory (MiB) | Median managed Vulkan (MiB) | Median texture descriptor sets | Median GDAL cache (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0–5 | 325.9 | 104.5 | 67.90 | 385 | 25.93 |
+| 5–10 | 334.1 | 113.8 | 67.83 | 385 | 3.55 |
+| 10–15 | 324.8 | 105.2 | 67.90 | 385 | 25.93 |
+| 15–20 | 304.7 | 102.8 | 67.87 | 385 | 3.55 |
+| 20–25 | 273.8 | 112.2 | 67.90 | 385 | 25.93 |
+| 25–30 | 241.2 | 119.6 | 67.83 | 385 | 3.55 |
+
+Home medians held at 17 open file descriptors and zero fence-retired
+textures. The sampled managed Vulkan peak was 68.0 MiB. GDAL cache use
+alternated with the installed source. Median home anonymous memory was
+13.2 MiB higher in the final third than in the preceding third, even as
+RSS declined. This first segment establishes managed residency stability and
+terrain continuity at the sampled checkpoints. A process-memory plateau
+and two-hour endurance remain to be verified.
+
 ### Multisample attachment pressure
 
 At 1920 × 1080 on Lavapipe, the color and depth attachments for requested
