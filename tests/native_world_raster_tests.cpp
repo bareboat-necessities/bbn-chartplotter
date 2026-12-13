@@ -75,6 +75,7 @@ struct Fixture {
     int type{NC_SHORT};
     bool chunked{};
     bool range{};
+    bool northFirst{};
 };
 
 void writeRaster(const fs::path& path, short value, Fixture fixture = {}) {
@@ -112,17 +113,30 @@ void writeRaster(const fs::path& path, short value, Fixture fixture = {}) {
     }
     check(nc_enddef(f.id));
     std::vector<double> axis(columns);
-    for (std::size_t i = 0; i < rows; ++i) axis[i] = -90 + (i + 0.5) * spacing;
+    for (std::size_t i = 0; i < rows; ++i) {
+        const auto row = fixture.northFirst ? rows - 1 - i : i;
+        axis[i] = -90 + (row + 0.5) * spacing;
+    }
     check(nc_put_var_double(f.id, lat, axis.data()));
     for (std::size_t i = 0; i < columns; ++i) axis[i] = -180 + (i + 0.5) * spacing;
     check(nc_put_var_double(f.id, lon, axis.data()));
-    // Allocate contiguous storage on the first write without initializing the
-    // other 7 GiB. The two knots exercised below are on opposite file edges.
-    const std::array<std::size_t, 2> northWest{rows - 1, 0};
-    const std::array<std::size_t, 2> southEast{0, columns - 1};
+    // Allocate contiguous storage without initializing the other 7 GiB.
+    const std::size_t northRow = fixture.northFirst ? 0 : rows - 1;
+    const std::size_t nextRow = fixture.northFirst ? 1 : rows - 2;
+    const std::size_t southRow = fixture.northFirst ? rows - 1 : 0;
+    const std::array<std::size_t, 2> northWest{northRow, 0};
+    const std::array<std::size_t, 2> nextWest{nextRow, 0};
+    const std::array<std::size_t, 2> northEast{northRow, columns - 1};
+    const std::array<std::size_t, 2> nextEast{nextRow, columns - 1};
+    const std::array<std::size_t, 2> southEast{southRow, columns - 1};
+    const auto next = static_cast<short>(value + 1);
+    const auto east = static_cast<short>(-value);
+    const auto nextAcross = static_cast<short>(east + 1);
     check(nc_put_var1_short(f.id, elevation, northWest.data(), &value));
-    const auto south = static_cast<short>(-value);
-    check(nc_put_var1_short(f.id, elevation, southEast.data(), &south));
+    check(nc_put_var1_short(f.id, elevation, nextWest.data(), &next));
+    check(nc_put_var1_short(f.id, elevation, northEast.data(), &east));
+    check(nc_put_var1_short(f.id, elevation, nextEast.data(), &nextAcross));
+    check(nc_put_var1_short(f.id, elevation, southEast.data(), &east));
     f.close();
 }
 
@@ -190,6 +204,13 @@ void checkConcurrentReads(const WorldElevationRaster& raster) {
     require(correct, "Concurrent big-endian reads changed the raster samples or geographic wrap");
 }
 
+void checkWindow(const WorldElevationRaster& raster) {
+    std::array<float, 6> values{0, 0, 42, 0, 0, 42};
+    require(raster.read(-1, 0, 2, 2, values.data(), 3, {}), "Wrapped window read was unexpectedly canceled");
+    require(values == std::array<float, 6>{2814, -2814, 42, 2815, -2813, 42},
+            "Wrapped window used the wrong source row, sample order or output pitch");
+}
+
 void checkLayouts(const fs::path& directory) {
     const auto path = directory / "layout.nc";
     writeRaster(path, -2814, {.endianness = NC_ENDIAN_BIG});
@@ -197,6 +218,13 @@ void checkLayouts(const fs::path& directory) {
         const WorldElevationRaster raster(path);
         require(raster.canReadConcurrently(), "Big-endian contiguous fixture did not select positional reads");
         checkConcurrentReads(raster);
+        checkWindow(raster);
+    }
+    writeRaster(path, -2814, {.northFirst = true});
+    {
+        const WorldElevationRaster raster(path);
+        require(raster.canReadConcurrently(), "North-first contiguous fixture did not select positional reads");
+        checkWindow(raster);
     }
     writeRaster(path, -355, {.chunked = true});
     // Exercise the layout check even for chunked files large enough to be

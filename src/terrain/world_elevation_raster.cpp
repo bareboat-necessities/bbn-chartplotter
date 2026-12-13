@@ -25,6 +25,7 @@
 
 #include <bit>
 #include <cerrno>
+#include <chrono>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -169,6 +170,9 @@ struct WorldElevationRaster::NativeRows {
         H5E_BEGIN_TRY {
             valid = candidate();
         } H5E_END_TRY;
+        // One native window spans short intervals in widely separated scanlines.
+        // Suppress speculative reads between those intervals on this descriptor.
+        if (valid) randomAdvice = ::posix_fadvise(fd, 0, 0, POSIX_FADV_RANDOM) == 0;
         return valid;
     }
 
@@ -176,12 +180,30 @@ struct WorldElevationRaster::NativeRows {
               const std::stop_token& stop) const {
         const auto buffer = std::make_unique_for_overwrite<std::uint16_t[]>(width);
         const std::span values(buffer.get(), static_cast<std::size_t>(width));
-        for (int line = 0; line < height; ++line) {
+        const auto bytes = std::as_writable_bytes(values);
+        constexpr int rowsPerBatch = 72;
+        constexpr auto coldRead = std::chrono::microseconds(70);
+        const bool narrowWindow = randomAdvice && bytes.size() <= 4096;
+        const auto sampleBytes = static_cast<off_t>(sizeof(std::int16_t));
+        const auto stride = (southFirst ? -columns : columns) * sampleBytes;
+        const auto fileRow = southFirst ? rows - 1 - y : y;
+        auto position = offset + (static_cast<off_t>(fileRow) * columns + x) * sampleBytes;
+        for (int line = 0; line < height; ++line, position += stride) {
             if (stop.stop_requested()) return false;
-            const auto fileRow = southFirst ? rows - 1 - y - line : y + line;
-            const auto first = offset + (static_cast<off_t>(fileRow) * columns + x) *
-                static_cast<off_t>(sizeof(std::int16_t));
-            preadAll(fd, std::as_writable_bytes(values), first);
+            using Clock = std::chrono::steady_clock;
+            const bool probe = narrowWindow && line % rowsPerBatch == 0 && height - line > 3;
+            const auto before = probe ? Clock::now() : Clock::time_point{};
+            preadAll(fd, bytes, position);
+            if (probe && Clock::now() - before > coldRead) {
+                // Queue just the needed row ranges after a slow read. At most
+                // one bounded batch of lookahead is outstanding for this window.
+                const auto count = std::min(height - line, rowsPerBatch);
+                auto next = position + stride;
+                for (int ahead = 1; ahead < count; ++ahead, next += stride) {
+                    if (stop.stop_requested()) return false;
+                    (void)::posix_fadvise(fd, next, static_cast<off_t>(bytes.size()), POSIX_FADV_WILLNEED);
+                }
+            }
             auto* begin = output + static_cast<std::size_t>(line) * pitch;
             for (std::uint16_t bits : values) {
                 if (swapBytes) bits = static_cast<std::uint16_t>((bits >> 8) | (bits << 8));
@@ -194,7 +216,7 @@ struct WorldElevationRaster::NativeRows {
     int fd{-1};
     hsize_t fileSize{};
     off_t offset{};
-    bool southFirst{}, swapBytes{};
+    bool southFirst{}, swapBytes{}, randomAdvice{};
 #endif
 };
 
