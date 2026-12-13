@@ -89,10 +89,16 @@ public:
     }
 
     bool presented(const std::function<bool(TerrainTileId, const HeightTile*)>& test) const {
-        const std::lock_guard lock(presentationMutex_);
-        return std::ranges::any_of(regionalTiles_, [&](const auto& item) {
-            const auto current = item.second.lock();
-            return current && test(item.first, current.get());
+        std::vector<std::pair<TerrainTileId, std::shared_ptr<const HeightTile>>> candidates;
+        {
+            const std::lock_guard lock(presentationMutex_);
+            candidates.reserve(regionalTiles_.size());
+            for (const auto& [id, tile] : regionalTiles_) {
+                if (auto current = tile.lock()) candidates.emplace_back(id, std::move(current));
+            }
+        }
+        return std::ranges::any_of(candidates, [&](const auto& item) {
+            return test(item.first, item.second.get());
         });
     }
 
@@ -200,7 +206,8 @@ public:
     }
 
     bool confirmPresentation(const std::function<bool(TerrainTileId, const HeightTile*)>& test) {
-        return source_ && source_->presented(test);
+        const auto source = source_;
+        return source && source->presented(test);
     }
 
 private:

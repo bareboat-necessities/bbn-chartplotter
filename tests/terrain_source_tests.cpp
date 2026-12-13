@@ -3,6 +3,7 @@
 */
 
 #include "relief/world_relief.hpp"
+#include "relief_fixtures.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "terrain/terrain_canvas.hpp"
@@ -167,6 +168,130 @@ void testShadedCanvasRecoversFromChartPressure() {
     const auto retained = update(second);
     require(!retained.surface.tiles.empty() && retained.surface.tiles.front() == secondRoot,
             "Canceling one canvas invalidated another canvas's presented fallback");
+}
+
+void testCanvasCancellationDuringSharedPreparation() {
+    using namespace std::chrono_literals;
+    TemporaryDirectory directory;
+    const auto raw = directory.path / worldReliefCacheDirectory;
+    fs::create_directories(raw);
+    const auto medium = raw / "medium.grid";
+    writeStandingWaterFixture(medium, -831);
+    const auto resources = std::make_shared<ResourceManager>(
+        ResourceBudgets{.cpuBytes = 32U << 20, .temporaryBytes = 8U << 20});
+    WorkerPool workers(1, resources);
+    std::promise<void> releaseWorker;
+    std::promise<void> workerEntered;
+    const auto entered = workerEntered.get_future();
+    auto blockingWork = workers.submit(Priority::visibleChart,
+        [ready = std::move(workerEntered), release = releaseWorker.get_future()]() mutable {
+            ready.set_value();
+            release.wait();
+        });
+    require(entered.wait_for(5s) == std::future_status::ready, "The shared worker did not start");
+
+    std::atomic<unsigned> firstWakes{};
+    std::atomic<unsigned> secondWakes{};
+    auto first = std::make_unique<TerrainCanvas>(workers, TerrainCanvasOptions{
+        .cacheDirectory = directory.path, .resources = resources, .wake = [&] { ++firstWakes; },
+        .offline = true, .viewportOnly = true});
+    TerrainCanvas second(workers, {.cacheDirectory = directory.path, .resources = resources,
+        .wake = [&] { ++secondWakes; }, .offline = true, .viewportOnly = true});
+    constexpr Point size{640, 400};
+    const View initial{.center = mercator(-71, 42), .metersPerPixel = 60'000,
+        .relief = {.mode = ReliefPresentation::shaded}};
+    const View distant{.center = mercator(151, -34), .metersPerPixel = 20'000,
+        .rotation = 32, .tilt = 67, .relief = {.mode = ReliefPresentation::exploration}};
+    const auto firstRequest = first->update(initial, size, Activity::idle, true, false, false);
+    const auto secondRequest = second.update(distant, size, Activity::idle, true, false, false);
+    const auto coarse = static_cast<std::size_t>(Priority::coarseTerrain);
+    const auto nearby = static_cast<std::size_t>(Priority::nearbyChart);
+    const auto queued = workers.snapshot().queued;
+    require(firstRequest.surface.pending && secondRequest.surface.pending &&
+            queued[coarse] == 2 && queued[nearby] == 2,
+            "Both terrain canvases must be queued behind chart preparation");
+    first.reset();
+    const auto remaining = workers.snapshot().queued;
+    require(remaining[coarse] == 1 && remaining[nearby] == 1,
+            "Destroying a canvas removed another canvas's queued tile or refresh job");
+    releaseWorker.set_value();
+    blockingWork.get();
+
+    const auto waitForRoot = [&](View view, int expected) {
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        do {
+            auto frame = second.update(view, size, Activity::idle, true, false, false);
+            if (!frame.surface.tiles.empty()) {
+                auto root = frame.surface.tiles.front();
+                require(root->id == TerrainTileId{}, "Changing the view lost root coverage");
+                if (elevation(*root, 0, 0) == expected) return root;
+            }
+            std::this_thread::sleep_for(5ms);
+        } while (std::chrono::steady_clock::now() < deadline);
+        throw std::runtime_error("The surviving canvas did not present the expected terrain generation");
+    };
+    const auto oldRoot = waitForRoot(distant, -831);
+    require(firstWakes == 0 && secondWakes > 0, "Canvas destruction delivered a stale wake or suppressed an active one");
+    for (int iteration = 0; iteration < 3; ++iteration) {
+        require(second.update(initial, size, Activity::idle, false, false, false).surface.tiles.empty(),
+                "Leaving relief must stop presenting the terrain");
+        require(waitForRoot(distant, -831) == oldRoot, "Relief re-entry discarded the retained root");
+    }
+    const auto replacement = raw / "replacement.grid";
+    writeStandingWaterFixture(replacement, -1234);
+    fs::rename(replacement, medium);
+    const auto newRoot = waitForRoot(distant, -1234);
+    require(newRoot != oldRoot && elevation(*oldRoot, 0, 0) == -831,
+            "Source replacement mutated a terrain generation retained by a caller");
+    second.cancel();
+    require(elevation(*newRoot, 0, 0) == -1234,
+            "Canvas cancellation must preserve already published terrain references");
+}
+
+void testRegionalCanvasPublication() {
+    using namespace std::chrono_literals;
+    TemporaryDirectory directory;
+    const auto resources = std::make_shared<ResourceManager>();
+    WorkerPool workers(2, resources);
+    constexpr Point size{640, 400};
+    const View view{.center = mercator(-71, 42.34), .metersPerPixel = 20, .rotation = 19, .tilt = 65,
+        .relief = {.mode = ReliefPresentation::exploration}};
+    const auto visible = selectReliefTiles(view, size, 0).visible;
+    require(!visible.empty(), "The regional canvas fixture needs a visible raster");
+    registerGdalDrivers();
+    relief_fixtures::writeReliefTile(directory.path, visible.front());
+    ReliefProviderSelection providers{};
+    providers[static_cast<std::size_t>(ReliefProvider::etopo)] = true;
+    const TerrainCanvasOptions options{.cacheDirectory = directory.path, .resources = resources, .wake = {},
+        .providers = providers, .offline = true, .viewportOnly = true};
+    TerrainCanvas first(workers, options);
+    TerrainCanvas second(workers, options);
+
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    do {
+        const auto left = first.update(view, size, Activity::idle, true, false, true);
+        const auto right = second.update(view, size, Activity::idle, true, false, true);
+        const auto find = [](const TerrainCanvasFrame& frame, const HeightTile* source) {
+            return std::ranges::any_of(frame.surface.tiles, [&](const auto& tile) { return tile.get() == source; });
+        };
+        if (first.confirmPresentation([&](TerrainTileId id, const HeightTile* source) {
+            if (!find(left, source)) return false;
+            // A presenter may query an observed tile again. The callback
+            // must run with no source publication lock held.
+            return first.confirmPresentation([&](TerrainTileId repeated, const HeightTile* current) {
+                return repeated == id && current == source;
+            }) && second.confirmPresentation([&](TerrainTileId shared, const HeightTile* other) {
+                return shared == id && find(right, other) && *source == *other;
+            });
+        })) {
+            first.cancel();
+            require(second.confirmPresentation([&](TerrainTileId, const HeightTile* tile) { return find(right, tile); }),
+                    "Canceling one canvas discarded another canvas's regional presentation");
+            return;
+        }
+        std::this_thread::sleep_for(5ms);
+    } while (std::chrono::steady_clock::now() < deadline);
+    throw std::runtime_error("Two canvases did not publish matching regional terrain from the same cache");
 }
 
 void test(const fs::path& asset) {
@@ -379,6 +504,8 @@ int main(int argc, char** argv) {
         testPreparedTail(asset);
         testCancelledCanvas();
         testShadedCanvasRecoversFromChartPressure();
+        testCanvasCancellationDuringSharedPreparation();
+        testRegionalCanvasPublication();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

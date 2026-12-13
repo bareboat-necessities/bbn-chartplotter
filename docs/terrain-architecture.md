@@ -256,6 +256,25 @@ Pass shared references to the active chart set with `setCharts`. The worker
 pool must outlive the canvas. Calling `cancel` ends streaming for that canvas. `prepareWorldTerrain` prewarms the same normalized store for a
 headless view.
 
+Simultaneous canvases can share a worker pool, cache directory, and resource
+manager. Each canvas owns its viewport, source catalog view, and tracked
+requests. Cancellation removes its own queued requests and stops its running
+requests cooperatively. A retained frame keeps its immutable height tiles
+alive across source replacement and canvas destruction. Wake callbacks run
+on workers and should post a host event and return. The regional presentation
+predicate runs on the canvas thread after releasing the publication lock.
+
+The terrain source tests hold the shared worker with a chart job while two
+canvases enqueue work. Destroying one leaves the other's coarse tile and
+source refresh jobs queued. The surviving canvas resumes loading, re-enters
+relief repeatedly, and presents a replaced worldwide source while the
+caller still holds the old generation. A regional fixture exercises two
+canvases using the same ETOPO cache. The Vulkan test draws two separate
+windows against a shared 64 MiB GPU budget, holds the second window's
+coarse surface during pressure, and checks refinement after the first
+window's renderer releases its allocations. It also checks relief re-entry,
+drawable growth, and the release of all tracked GPU memory.
+
 The canvas uses active coverage polygons for chart portrayal. Views with partial
 coverage, chart holes and uncovered land retain normalized terrain. A proof of
 full active ENC coverage can defer network acquisition for an obscured crop.

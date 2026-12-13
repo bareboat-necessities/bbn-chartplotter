@@ -2791,6 +2791,70 @@ void testVisibleTerrainUploadPriority(SDL_Window* window) {
            "A prioritized tile must finish admission and provide settled detail");
 }
 
+void testSimultaneousRenderers(SDL_Window* window) {
+    using namespace chart;
+    const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> otherWindow(
+        SDL_CreateWindow("Second terrain canvas", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+                         width, height, SDL_WINDOW_VULKAN), SDL_DestroyWindow);
+    expect(otherWindow != nullptr, "Could not create the second terrain window");
+    const auto resources = std::make_shared<ResourceManager>(ResourceBudgets{.gpuBytes = 64U << 20});
+    auto first = std::make_unique<Renderer>(window, RendererOptions{.samples = 1, .resources = resources});
+    auto second = std::make_unique<Renderer>(otherWindow.get(), RendererOptions{.samples = 1, .resources = resources});
+    const auto firstRoot = uniformHeightTile(1350, TerrainSurface::land);
+    const auto secondRoot = uniformHeightTile(-1100, TerrainSurface::water);
+    first->setTerrainTiles({firstRoot});
+    second->setTerrainTiles({secondRoot});
+    const View firstView{.center = mercator(-105, 46), .metersPerPixel = 16'000, .rotation = 18,
+        .relief = {.mode = ReliefPresentation::shaded}};
+    auto secondView = View{.center = terrainTileSample({1, 1, 0}, 18, 17), .metersPerPixel = 4'000,
+        .rotation = -27, .tilt = 66, .relief = {.depthExaggeration = 20, .mode = ReliefPresentation::exploration}};
+    const auto firstImage = snapshot(*first, firstView);
+    const auto coarse = snapshot(*second, secondView);
+    expect(first->presentedTerrainTile({}, firstRoot.get()) && !first->presentedTerrainTile({}, secondRoot.get()) &&
+           second->presentedTerrainTile({}, secondRoot.get()) && !second->presentedTerrainTile({}, firstRoot.get()),
+           "Renderers sharing a budget selected another renderer's height tile");
+
+    auto detail = uniformHeightTile(-2700, TerrainSurface::water);
+    detail->id = {1, 1, 0};
+    const auto usage = resources->snapshot();
+    const auto optionalBudget = usage.budget.gpuBytes - usage.budget.gpuBytes / 4;
+    expect(optionalBudget > usage.gpuBytes + 1024,
+           "Two coarse terrain renderers exceeded the test budget");
+    auto pressure = resources->tryReserve(ResourceKind::gpuOther, optionalBudget - usage.gpuBytes - 1024);
+    expect(pressure.has_value(), "Could not reserve shared GPU memory for the pressure test");
+    second->setTerrainTiles({secondRoot, detail});
+    expect(snapshot(*second, secondView).rgba == coarse.rgba &&
+           second->visibilityReport().resourceLimitedRelief > 0,
+           "GPU pressure must keep the second canvas's coarse terrain visible");
+    expect(snapshot(*first, firstView).rgba == firstImage.rgba,
+           "The second canvas's upload retry changed the first canvas's terrain");
+
+    first.reset();
+    expect(second->reliefUploadMayRetry(),
+           "Releasing one canvas's GPU allocations did not unblock terrain admission in the other");
+    const auto refined = settledTerrain(*second, secondView);
+    expect(refined.rgba != coarse.rgba && second->presentedTerrainTile(detail->id, detail.get()),
+           "The surviving canvas did not refine after shared GPU pressure subsided");
+    pressure.reset();
+    auto planar = secondView;
+    planar.relief.mode = ReliefPresentation::standard;
+    expect(snapshot(*second, planar).rgba != refined.rgba && second->visibilityReport().visibleDraftRelief == 0,
+           "Leaving relief after pressure must clear the presented terrain");
+    expect(snapshot(*second, secondView).rgba == refined.rgba,
+           "Re-entering relief must restore the same terrain after pressure");
+
+    SDL_SetWindowSize(otherWindow.get(), width + 64, height + 40);
+    second->resize();
+    secondView.rotation += 16;
+    secondView.tilt -= 4;
+    const auto resized = settledTerrain(*second, secondView);
+    expect(resized.width == width + 64 && resized.height == height + 40 &&
+           second->visibilityReport().visibleDraftRelief > 0,
+           "The surviving canvas lost coverage while enlarging its drawable");
+    second.reset();
+    expect(resources->snapshot().gpuBytes == 0, "Canvas destruction leaked a managed Vulkan allocation");
+}
+
 void testExactNauticalCoverageOnTerrain(SDL_Window* window) {
     using namespace chart;
     Renderer renderer(window, {.samples = 1});
@@ -2881,6 +2945,7 @@ int main(int argc, char** argv) {
         testCoordinatedTerrainAdmission(window.get(), false);
         testVisibleTerrainUploadPriority(window.get());
         testExactNauticalCoverageOnTerrain(window.get());
+        testSimultaneousRenderers(window.get());
         testDepthAttachmentUnderGpuPressure(window.get());
         testMultisamplingPreservesChartHeadroom(window.get());
         testTerrainReplacementAllocationFailure(window.get());
