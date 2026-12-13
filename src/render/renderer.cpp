@@ -575,6 +575,8 @@ struct Frame {
     std::uint64_t serial{};
     std::vector<TerrainTileId> profiledTerrainUploads;
     terrain_trace::TimePoint terrainSubmitted{};
+    std::uint64_t profiledTerrainFrame{};
+    bool gpuTimePending{};
 };
 
 std::optional<std::uint32_t> overlayVertexStart(const Frame& frame, const OverlayDraw& draw) {
@@ -606,13 +608,20 @@ double millis(Clock::duration duration) { return std::chrono::duration<double, s
 
 struct Profile {
     std::size_t frames{}, draws{}, gpuFrames{}, reliefUploads{}, terrainTriangles{};
-    double cpu{}, wait{}, tiles{}, record{}, present{}, gpu{}, slowest{}, reliefUpload{};
+    std::size_t stalls{};
+    double cpu{}, wait{}, tiles{}, record{}, present{}, gpu{}, slowest{}, slowestGpu{}, reliefUpload{};
     VkDeviceSize geometry{}, basemapGeometry{}, staging{}, multisample{}, reliefUploadBytes{};
     VkDeviceSize vectorUploadBytes{};
     double annotationLayout{};
     std::vector<double> frameTimes{};
     std::vector<double> gpuTimes{};
 };
+
+void sampleFrameTime(std::vector<double>& samples, double duration, std::size_t frame) {
+    constexpr std::size_t capacity = 16'384;
+    if (samples.size() < capacity) samples.push_back(duration);
+    else samples[frame % capacity] = duration;
+}
 
 // The value below which the given fraction of the samples fall.
 double percentile(std::vector<double> values, double fraction) {
@@ -1342,6 +1351,7 @@ private:
     std::vector<TerrainDraw> terrainCoverage_;
     std::size_t terrainCornerGroupCount_{};
     std::vector<TerrainDraw> visibleTerrain_;
+    std::optional<std::tuple<View, int, int>> settledTerrainView_;
     std::vector<PresentedTerrainTile> presentedTerrainTiles_;
     // GPU cache entries can outlive their CPU source. Pin only the surfaces
     // used by the last presented frame so a replacement can retain both.
@@ -2503,7 +2513,11 @@ std::unique_ptr<Texture> Renderer::Impl::createWritableTexture(VkExtent2D extent
         writes[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         writes[1].pBufferInfo = &palette;
     }
-    vkUpdateDescriptorSets(device_, symbols ? 2U : 1U, writes.data(), 0, nullptr);
+    {
+        std::optional<terrain_trace::Scope> descriptorUpdate;
+        if (terrainId) descriptorUpdate.emplace("gpu_descriptor_update", terrainId);
+        vkUpdateDescriptorSets(device_, symbols ? 2U : 1U, writes.data(), 0, nullptr);
+    }
 
     allocation.reset();
     std::optional<terrain_trace::Scope> staging;
@@ -3236,7 +3250,7 @@ std::vector<TerrainTileId> Renderer::Impl::terrainReplacementBatch(std::size_t u
 }
 
 std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
-    visibleTerrain_.clear();
+    const terrain_trace::Scope preparation("terrain_draw_preparation");
     terrainUploadPending_ = false;
     terrainTransitionPending_ = false;
     blockedReliefHeadroom_.reset();
@@ -3263,6 +3277,8 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
         terrainReplacementStart_.reset();
     }
     if (!drawTerrain) {
+        visibleTerrain_.clear();
+        settledTerrainView_.reset();
         terrainCoverageDirty_ |= previousAdmission.has_value();
         return 0;
     }
@@ -3271,6 +3287,12 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
     // Leave the freed space available for chart retries before uploading more.
     const bool chartLimited = chartGeometryLimit_ != ChartGeometryLimit::none ||
         visibilityReport_.resourceLimitedRasterPages != 0;
+    const auto frameView = std::tuple{view, width, height};
+    // The settled draw list retains geometry pointers. Uploads, evictions
+    // and new wanted generations invalidate it through the coverage flag.
+    if (!chartLimited && !terrainCoverageDirty_ && settledTerrainView_ == frameView) return 0;
+    settledTerrainView_.reset();
+    visibleTerrain_.clear();
     constexpr std::size_t maxUploads = 8;
     // Initial coarse presentation may already have a prepared hierarchy
     // waiting behind it. These small fixed-size textures share one submit.
@@ -3331,6 +3353,7 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
     const auto viewport = viewportBounds(view, expanded);
     using TerrainRequest = decltype(wantedTerrain_)::value_type;
     std::vector<const TerrainRequest*> pending;
+    bool deferredReplacement = false;
     for (const auto& request : wantedTerrain_) {
         const auto& [id, tile] = request;
         if (chartLimited || terrainStartup_ == TerrainStartup::blending ||
@@ -3344,7 +3367,10 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
         }
         // Never restart admission against the parent. A visible replacement
         // waits until it can transition alongside its affected neighbors.
-        if (previous && resident->second.lastDraw != 0 && resident->second.lastDraw == lastTerrainDraw_) continue;
+        if (previous && resident->second.lastDraw != 0 && resident->second.lastDraw == lastTerrainDraw_) {
+            deferredReplacement = true;
+            continue;
+        }
         pending.push_back(&request);
     }
 
@@ -3434,6 +3460,7 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
         (previousAdmission && now >= *previousAdmission)) {
         buildTerrainCoverage(view, height, viewport, now);
     }
+    const terrain_trace::Scope drawList("terrain_draw_list");
     const auto basis = viewBasis(view);
     const Point forward{-basis.horizontal.y, basis.horizontal.x};
     const auto projection = ReliefProjection(view, height);
@@ -3555,6 +3582,10 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
         }
         draw.parentGrid = terrainUsesParentGrid(draw, eye);
     }
+    if (!chartLimited && !deferredReplacement && limited == 0 && !terrainTransitionPending_ &&
+        terrainStartup_ == TerrainStartup::complete) {
+        settledTerrainView_ = frameView;
+    }
     return limited;
 }
 
@@ -3595,6 +3626,7 @@ std::size_t Renderer::Impl::recordTerrain(VkCommandBuffer commands, View view, V
                                          int width, int height) const {
     if (visibleTerrain_.empty() || view.relief.opacity <= 0.0F ||
         (!view.relief.showLand && !view.relief.showWater)) return 0;
+    const terrain_trace::Scope recording("terrain_draw_record");
     const auto projection = ReliefProjection(view, height);
     const auto eye = terrainLodCamera(view);
     const float right = static_cast<float>(basis.horizontal.x);
@@ -3665,6 +3697,7 @@ std::size_t Renderer::Impl::recordTerrain(VkCommandBuffer commands, View view, V
         vkCmdDrawIndexed(commands, terrainIndexCount(draw), 1, offset + quadrant * stride, 0, 0);
         ++recorded;
     }
+    terrain_trace::instant("terrain_draw_calls", {}, recorded);
     return recorded;
 }
 
@@ -5425,15 +5458,21 @@ void Renderer::Impl::completeSnapshot(const Frame& frame, View view, int width, 
 
 void Renderer::Impl::readGpuTime(std::size_t index) {
     auto& frame = frames_[index];
-    if (!timestamps_ || !frame.serial) return;
+    if (!frame.gpuTimePending) return;
     std::array<std::uint64_t, 2> values{};
     if (vkGetQueryPoolResults(device_, timestamps_, static_cast<std::uint32_t>(2 * index), 2,
                               sizeof(values), values.data(), sizeof(values[0]), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
         const auto mask = std::numeric_limits<std::uint64_t>::max() >> (64 - timestampBits_);
         const auto gpu = ((values[1] - values[0]) & mask) * deviceProperties_.limits.timestampPeriod / 1.0e6;
+        frame.gpuTimePending = false;
         profile_.gpu += gpu;
-        profile_.gpuTimes.push_back(gpu);
+        profile_.slowestGpu = std::max(profile_.slowestGpu, gpu);
+        sampleFrameTime(profile_.gpuTimes, gpu, profile_.gpuFrames);
         ++profile_.gpuFrames;
+        if (frame.profiledTerrainFrame != 0) {
+            terrain_trace::record("terrain_gpu_render_us", Clock::now(), {}, {},
+                                  std::lround(gpu * 1000.0), frame.profiledTerrainFrame);
+        }
     }
 }
 
@@ -5447,12 +5486,12 @@ void Renderer::Impl::printProfile(double idleTime) {
               << " present_ms=" << p.present / frames << " cpu_p50_ms=" << percentile(p.frameTimes, 0.5)
               << " cpu_p95_ms=" << percentile(p.frameTimes, 0.95)
               << " cpu_p99_ms=" << percentile(p.frameTimes, 0.99)
-              << " stalls_over_50ms=" << std::ranges::count_if(p.frameTimes, [](double t) { return t > 50; });
+              << " stalls_over_50ms=" << p.stalls << " cpu_timing_samples=" << p.frameTimes.size();
     if (p.gpuFrames) {
         std::clog << " gpu_render_ms=" << p.gpu / p.gpuFrames << " gpu_p50_ms=" << percentile(p.gpuTimes, 0.5)
                   << " gpu_p95_ms=" << percentile(p.gpuTimes, 0.95)
                   << " gpu_p99_ms=" << percentile(p.gpuTimes, 0.99)
-                  << " gpu_max_ms=" << percentile(p.gpuTimes, 1.0);
+                  << " gpu_max_ms=" << p.slowestGpu << " gpu_timing_samples=" << p.gpuTimes.size();
     }
     std::clog << " avg_terrain_triangles=" << p.terrainTriangles / frames
               << " relief_uploads=" << p.reliefUploads << " relief_upload_mib="
@@ -5570,6 +5609,7 @@ bool Renderer::Impl::draw(View view) {
     }
     visibilityReport_.resourceLimitedOverlays = limitedOverlays_.size();
     visibilityReport_.rejectedOverlayUpdates = overlays_.rejectedUpdates();
+    terrain_trace::instant("terrain_submitted_triangles", {}, visibilityReport_.submittedTerrainTriangles);
     const auto geometryAt = Clock::now();
     check(vkResetCommandBuffer(frame.commands, 0), "Vulkan command buffer reset");
     auto begin = vkInfo<VkCommandBufferBeginInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO);
@@ -5608,6 +5648,7 @@ bool Renderer::Impl::draw(View view) {
     const auto& image = images_[index];
     const auto firstQuery = static_cast<std::uint32_t>(2 * frameIndex_);
     if (timestamps_) {
+        frame.profiledTerrainFrame = terrain_trace::currentFrame;
         vkCmdResetQueryPool(frame.commands, timestamps_, firstQuery, 2);
         vkCmdWriteTimestamp(frame.commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, timestamps_, firstQuery);
     }
@@ -5632,6 +5673,7 @@ bool Renderer::Impl::draw(View view) {
         check(vkQueueSubmit(graphicsQueue_, 1, &submit, frame.ready), "Vulkan chart submission");
     }
     frame.serial = serial_;
+    frame.gpuTimePending = timestamps_ != VK_NULL_HANDLE;
     if (!frame.profiledTerrainUploads.empty()) {
         frame.terrainSubmitted = terrain_trace::now();
         for (const auto id : frame.profiledTerrainUploads) {
@@ -5659,9 +5701,11 @@ bool Renderer::Impl::draw(View view) {
         profile_.tiles += millis(geometryAt - acquiredAt);
         profile_.record += millis(submittedAt - geometryAt);
         profile_.present += millis(presentedAt - submittedAt);
-        profile_.cpu += millis(presentedAt - start);
-        profile_.slowest = std::max(profile_.slowest, millis(presentedAt - start));
-        profile_.frameTimes.push_back(millis(presentedAt - start));
+        const auto cpu = millis(presentedAt - start);
+        profile_.cpu += cpu;
+        profile_.slowest = std::max(profile_.slowest, cpu);
+        profile_.stalls += cpu > 50.0;
+        sampleFrameTime(profile_.frameTimes, cpu, profile_.frames - 1);
         profile_.geometry = std::max(profile_.geometry, cachedBytes_);
         profile_.basemapGeometry = std::max(profile_.basemapGeometry, cachedBasemapBytes_);
         profile_.staging = std::max(profile_.staging, frames_[0].staging.capacity + frames_[1].staging.capacity);

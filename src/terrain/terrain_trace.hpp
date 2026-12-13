@@ -28,9 +28,12 @@ inline bool enabled() noexcept {
 
 inline TimePoint now() noexcept { return enabled() ? Clock::now() : TimePoint{}; }
 
+// The main thread associates selection, draw and presentation with one iteration.
+inline thread_local std::uint64_t currentFrame{};
+
 // Stage names are static string literals. Values are counts or bytes as named by the stage.
 void record(const char* stage, TimePoint begin, TimePoint end, std::optional<TerrainTileId> tile,
-            std::int64_t value) noexcept;
+            std::int64_t value, std::uint64_t frame = currentFrame) noexcept;
 
 inline void instant(const char* stage, std::optional<TerrainTileId> tile = {}, std::int64_t value = 0) noexcept {
     if (const auto time = now(); time != TimePoint{}) record(stage, time, {}, tile, value);
@@ -54,9 +57,6 @@ private:
     const char* stage_;
     std::optional<TerrainTileId> tile_;
 };
-
-// The main thread associates selection, draw and presentation with one iteration.
-inline thread_local std::uint64_t currentFrame{};
 
 class Frame {
 public:

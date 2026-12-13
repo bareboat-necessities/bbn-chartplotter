@@ -2662,6 +2662,19 @@ void testPreparedTerrainStartup(SDL_Window* window) {
     expect(!renderer.presentedTerrainTile(levelOne->id, levelOne.get()) &&
            !renderer.presentedTerrainTile(levelTwo->id, levelTwo.get()),
            "Intermediate ancestors should remain supporting surfaces in the fully covered viewport");
+    const auto uploads = renderer.geometryActivity().reliefUploads;
+    const auto repeated = snapshot(renderer, view);
+    expect(repeated.rgba == finished.rgba && picked(nativePoint) &&
+           renderer.presentedTerrainTile(detailId, detail.get()),
+           "A reused settled draw list must preserve the detailed surface and its overlay");
+    auto planar = view;
+    planar.relief.mode = ReliefPresentation::standard;
+    const auto flat = snapshot(renderer, planar);
+    expect(flat.rgba != finished.rgba && !renderer.presentedTerrainTile(detailId, detail.get()),
+           "Switching to standard presentation must discard the visible terrain draw list");
+    expect(snapshot(renderer, view).rgba == finished.rgba && picked(nativePoint) &&
+           renderer.geometryActivity().reliefUploads == uploads,
+           "Returning to the unchanged camera must reuse the resident textures and restore its overlay");
     renderer.resize();
     expect(renderer.prepareDrawable() && snapshot(renderer, view).rgba == finished.rgba,
            "Refreshing the drawable must preserve resident terrain and its settled overlay");

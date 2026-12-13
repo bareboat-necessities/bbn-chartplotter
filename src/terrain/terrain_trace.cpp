@@ -97,12 +97,12 @@ private:
 } // namespace
 
 void record(const char* stage, TimePoint begin, TimePoint end, std::optional<TerrainTileId> tile,
-            std::int64_t value) noexcept {
+            std::int64_t value, std::uint64_t frame) noexcept {
     try {
         static Trace trace;
         static std::atomic<unsigned> nextThread{1};
         thread_local const unsigned thread = nextThread.fetch_add(1, std::memory_order_relaxed);
-        trace.append({stage, begin, end, tile, value, currentFrame, thread});
+        trace.append({stage, begin, end, tile, value, frame, thread});
     } catch (...) {
         // Trace creation is best effort, including during an out-of-memory condition.
     }
