@@ -38,6 +38,7 @@
 
 #include <SDL.h>
 #include <SDL_vulkan.h>
+#include <gdal.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -2889,6 +2890,18 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                     case chart::VisibilityCause::annotationBudget: std::clog << "optional annotation budget"; break;
                     }
                     std::clog << '\n';
+                }
+                if (options.rendering.profile) {
+                    const auto counts = renderer.resourceCounts();
+                    std::clog << "Terrain runtime | active=" << static_cast<int>(reliefActive)
+                              << " draws=" << report.visibleDraftRelief
+                              << " triangles=" << report.submittedTerrainTriangles
+                              << " textures=" << counts.textures
+                              << " texture_descriptor_sets=" << counts.textureDescriptorSets
+                              << " terrain_textures=" << counts.terrainTextures
+                              << " previous_terrain_textures=" << counts.previousTerrainTextures
+                              << " retired_textures=" << counts.retiredTextures
+                              << " gdal_cache_bytes=" << GDALGetCacheUsed64() << std::endl;
                 }
             }
             dirty = confirmedBatchFrame || basemapTransitioned || basemapDegraded || cursorChanged || limitsChanged ||

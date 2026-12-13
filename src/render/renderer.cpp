@@ -1158,6 +1158,7 @@ public:
         selectedView_.reset();
     }
     [[nodiscard]] VisibilityReport visibilityReport() const { return visibilityReport_; }
+    [[nodiscard]] RenderResourceCounts resourceCounts() const;
     [[nodiscard]] bool presentedTerrainTile(TerrainTileId id, const HeightTile* source, bool includeTransition) const;
     [[nodiscard]] std::span<const VisibilityFinding> visibilityFindings() const { return visibilityFindings_; }
     [[nodiscard]] bool reliefUploadMayRetry();
@@ -5855,6 +5856,34 @@ std::span<const OverlayId> Renderer::unavailableOverlays() const { return impl_-
 void Renderer::setLayoutObstacles(std::span<const Bounds> pixels) { impl_->setLayoutObstacles(pixels); }
 
 VisibilityReport Renderer::visibilityReport() const { return impl_->visibilityReport(); }
+
+RenderResourceCounts Renderer::resourceCounts() const { return impl_->resourceCounts(); }
+
+RenderResourceCounts Renderer::Impl::resourceCounts() const {
+    RenderResourceCounts result{
+        .terrainTextures = terrain_.size(),
+        .retiredTextures = retiredTextures_.size(),
+    };
+    const auto count = [&result](const auto& texture) {
+        if (!texture) return;
+        ++result.textures;
+        if (texture->descriptor) ++result.textureDescriptorSets;
+    };
+    for (const auto* texture : {&basemapTexture_, &symbolTexture_, &pendingRaster_, &activeRaster_}) {
+        count(*texture);
+    }
+    for (const auto& [key, texture] : chartRasterTextures_) count(texture);
+    for (const auto& [key, texture] : overlayTextures_) count(texture);
+    for (const auto& texture : retiredTextures_) count(texture);
+    for (const auto& [key, geometry] : terrain_) {
+        count(geometry.texture);
+        if (geometry.previous) {
+            count(geometry.previous->texture);
+            ++result.previousTerrainTextures;
+        }
+    }
+    return result;
+}
 
 bool Renderer::Impl::presentedTerrainTile(TerrainTileId id, const HeightTile* source, bool includeTransition) const {
     return source && std::ranges::any_of(presentedTerrainTiles_, [&](const auto& draw) {

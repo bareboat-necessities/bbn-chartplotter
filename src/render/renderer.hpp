@@ -93,6 +93,14 @@ struct GeometryActivity {
     double overlayProjectionMilliseconds{};
 };
 
+struct RenderResourceCounts {
+    std::size_t textures{};
+    std::size_t textureDescriptorSets{};
+    std::size_t terrainTextures{};
+    std::size_t previousTerrainTextures{};
+    std::size_t retiredTextures{};
+};
+
 struct SoundingPick {
     GeoPoint position;
     std::optional<double> encodedDepth;
@@ -162,6 +170,8 @@ public:
     [[nodiscard]] PresentedPick pick(Point pixel, double logicalTolerance = 4,
                                      PixelSpace space = PixelSpace::logical) const;
     [[nodiscard]] GeometryActivity geometryActivity() const;
+    // Collect on demand on the render thread, including textures awaiting a fence.
+    [[nodiscard]] RenderResourceCounts resourceCounts() const;
     // CPU/GPU admission failures in the last successfully presented frame.
     // UI owners use these IDs to suspend controls whose artwork is unavailable.
     [[nodiscard]] std::span<const OverlayId> unavailableOverlays() const;
