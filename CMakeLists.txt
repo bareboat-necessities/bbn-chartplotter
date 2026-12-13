@@ -329,7 +329,8 @@ if(BUILD_TESTING)
             add_executable(native-world-raster-tests tests/native_world_raster_tests.cpp)
             target_link_libraries(native-world-raster-tests PRIVATE chart-data PkgConfig::CHART_DATA
                 PkgConfig::TERRAIN_HDF5 PkgConfig::TERRAIN_NETCDF)
-            target_link_options(native-world-raster-tests PRIVATE "LINKER:--wrap=GDALOpenEx")
+            target_link_options(native-world-raster-tests PRIVATE "LINKER:--wrap=GDALOpenEx"
+                "LINKER:--wrap=pread" "LINKER:--wrap=posix_fadvise")
             add_test(NAME native-world-raster-tests COMMAND native-world-raster-tests)
             set_tests_properties(native-world-raster-tests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
         endif()

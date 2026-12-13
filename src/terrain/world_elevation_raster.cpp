@@ -89,14 +89,18 @@ bool matchesAxis(const std::array<double, 2>& coordinates, double first, double 
     return std::abs(coordinates[0] - first) <= tolerance && std::abs(coordinates[1] - last) <= tolerance;
 }
 
-void preadAll(int fd, std::span<std::byte> output, off_t offset) {
-    while (!output.empty()) {
+bool preadAll(int fd, std::span<std::byte> output, off_t offset, const std::stop_token& stop) {
+    do {
         const auto count = ::pread(fd, output.data(), output.size(), offset);
-        if (count < 0 && errno == EINTR) continue;
-        if (count <= 0) throw std::runtime_error("Cannot read contiguous native world elevations");
-        output = output.subspan(static_cast<std::size_t>(count));
-        offset += count;
-    }
+        if (count > 0) {
+            output = output.subspan(static_cast<std::size_t>(count));
+            if (output.empty()) return true;
+            offset += count;
+        } else if (count == 0 || errno != EINTR) {
+            throw std::runtime_error("Cannot read contiguous native world elevations");
+        }
+    } while (!stop.stop_requested());
+    return false;
 }
 
 #endif
@@ -187,21 +191,22 @@ struct WorldElevationRaster::NativeRows {
         const auto sampleBytes = static_cast<off_t>(sizeof(std::int16_t));
         const auto stride = (southFirst ? -columns : columns) * sampleBytes;
         const auto fileRow = southFirst ? rows - 1 - y : y;
-        auto position = offset + (static_cast<off_t>(fileRow) * columns + x) * sampleBytes;
-        for (int line = 0; line < height; ++line, position += stride) {
+        const auto first = offset + (static_cast<off_t>(fileRow) * columns + x) * sampleBytes;
+        const auto rowPosition = [first, stride](int line) { return first + line * stride; };
+        for (int line = 0; line < height; ++line) {
             if (stop.stop_requested()) return false;
             using Clock = std::chrono::steady_clock;
             const bool probe = narrowWindow && line % rowsPerBatch == 0 && height - line > 3;
             const auto before = probe ? Clock::now() : Clock::time_point{};
-            preadAll(fd, bytes, position);
+            if (!preadAll(fd, bytes, rowPosition(line), stop)) return false;
             if (probe && Clock::now() - before > coldRead) {
                 // Queue just the needed row ranges after a slow read. At most
                 // one bounded batch of lookahead is outstanding for this window.
                 const auto count = std::min(height - line, rowsPerBatch);
-                auto next = position + stride;
-                for (int ahead = 1; ahead < count; ++ahead, next += stride) {
+                for (int ahead = 1; ahead < count; ++ahead) {
                     if (stop.stop_requested()) return false;
-                    (void)::posix_fadvise(fd, next, static_cast<off_t>(bytes.size()), POSIX_FADV_WILLNEED);
+                    (void)::posix_fadvise(fd, rowPosition(line + ahead), static_cast<off_t>(bytes.size()),
+                                         POSIX_FADV_WILLNEED);
                 }
             }
             auto* begin = output + static_cast<std::size_t>(line) * pitch;

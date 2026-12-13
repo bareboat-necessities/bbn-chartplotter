@@ -9,13 +9,17 @@
 
 #include <array>
 #include <atomic>
+#include <cerrno>
+#include <chrono>
 #include <cstdlib>
+#include <fcntl.h>
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -154,7 +158,46 @@ struct Replacement {
 
 Replacement* replaceAfterOpen{};
 
+struct ReadFault {
+    enum class Trigger { shortRead, interrupt, lookahead };
+
+    Trigger trigger;
+    std::stop_source stop;
+    int reads{};
+    int advice{};
+};
+
+ReadFault* readFault{};
+
 } // namespace
+
+extern "C" ssize_t __real_pread(int fd, void* buffer, std::size_t size, off_t offset);
+extern "C" ssize_t __wrap_pread(int fd, void* buffer, std::size_t size, off_t offset) {
+    if (auto* fault = readFault; fault && ++fault->reads == 1) {
+        if (fault->trigger == ReadFault::Trigger::lookahead) {
+            // Simulate a cold first row independently of filesystem caching.
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        } else {
+            fault->stop.request_stop();
+            if (fault->trigger == ReadFault::Trigger::interrupt) {
+                errno = EINTR;
+                return -1;
+            }
+            size = 2;
+        }
+    }
+    return __real_pread(fd, buffer, size, offset);
+}
+
+extern "C" int __real_posix_fadvise(int fd, off_t offset, off_t size, int advice);
+extern "C" int __wrap_posix_fadvise(int fd, off_t offset, off_t size, int advice) {
+    if (auto* fault = readFault; fault && advice == POSIX_FADV_WILLNEED) {
+        ++fault->advice;
+        fault->stop.request_stop();
+        return 0;
+    }
+    return __real_posix_fadvise(fd, offset, size, advice);
+}
 
 extern "C" GDALDatasetH __real_GDALOpenEx(const char*, unsigned, const char* const*,
                                           const char* const*, const char* const*);
@@ -211,6 +254,22 @@ void checkWindow(const WorldElevationRaster& raster) {
             "Wrapped window used the wrong source row, sample order or output pitch");
 }
 
+void checkCancellation(const WorldElevationRaster& raster) {
+    using Trigger = ReadFault::Trigger;
+    for (const auto trigger : {Trigger::shortRead, Trigger::interrupt, Trigger::lookahead}) {
+        ReadFault fault{.trigger = trigger};
+        std::array<float, 8> values;
+        values.fill(42);
+        readFault = &fault;
+        const bool completed = raster.read(0, 0, 2, 4, values.data(), 2, fault.stop.get_token());
+        readFault = nullptr;
+        require(!completed && fault.reads == 1, "Canceled native read retried or continued to another row");
+        require(fault.advice == (trigger == Trigger::lookahead ? 1 : 0), "Canceled lookahead advised extra rows");
+        require(values == std::array<float, 8>{42, 42, 42, 42, 42, 42, 42, 42},
+                "Canceled native read wrote output before completing the row");
+    }
+}
+
 void checkLayouts(const fs::path& directory) {
     const auto path = directory / "layout.nc";
     writeRaster(path, -2814, {.endianness = NC_ENDIAN_BIG});
@@ -225,6 +284,7 @@ void checkLayouts(const fs::path& directory) {
         const WorldElevationRaster raster(path);
         require(raster.canReadConcurrently(), "North-first contiguous fixture did not select positional reads");
         checkWindow(raster);
+        checkCancellation(raster);
     }
     writeRaster(path, -355, {.chunked = true});
     // Exercise the layout check even for chunked files large enough to be
