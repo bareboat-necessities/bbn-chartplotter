@@ -93,8 +93,13 @@ CASES = (
 MORE_CASES = (
     Case("world-overview", -30, 0, 1),
     Case("atlantic-basin", -37, 19, 2),
+    Case("south-atlantic", -23, -33, 2),
     Case("pacific-basin", -170, 12, 2),
+    Case("south-pacific", -142, -33, 2),
     Case("north-america", -100, 40, 3),
+    Case("pacific-abyssal", -147.41875, 5.01875, 11),
+    Case("atlantic-abyssal", -51.0, -43.0, 11),
+    Case("pacific-seamount", -147.6854166, 6.4854166, 11),
     Case("east-pacific-rise", -110, -15, 6),
     Case("andes-peru-chile", -73, -22, 6),
     Case("andes", -68.7, -24, 7),
