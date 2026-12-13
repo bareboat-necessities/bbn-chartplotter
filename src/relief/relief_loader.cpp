@@ -1508,8 +1508,8 @@ public:
         readsSources_ = enabledSources_;
         if (!cacheOnly_ && readsSources_[sourceIndex(Source::gebco)]) readsSources_[sourceIndex(Source::etopo)] = true;
         if (prewarmHeightfields_) {
-            world_ = std::make_unique<WorldTerrainSource>(cache_, fs::path{}, resources_);
-            store_ = std::make_unique<RegionalTerrainStore>(cache_, resources_);
+            world_ = std::make_shared<WorldTerrainSource>(cache_, fs::path{}, resources_);
+            store_ = std::make_shared<RegionalTerrainStore>(cache_, resources_);
         }
         for (std::size_t index = 0; index < sources.size(); ++index) {
             if (readsSources_[index]) downloaders_[index] = std::jthread([this, index](std::stop_token stop) { load(index, stop); });
@@ -1642,6 +1642,8 @@ public:
         bool normalized{};
         bool skipped{};
         std::string status;
+        bool reused{};
+        bool limited{};
     };
 
     void wait() {
@@ -1674,13 +1676,28 @@ public:
                 else inputs.push_back({id, {}, false});
             }
         }
-        return preparation_.submit(Priority::coarseTerrain, [this, inputs = std::move(inputs)] {
-            std::vector<Prepared> result;
-            result.reserve(inputs.size());
-            const auto stop = prewarmStop_.get_token();
-            for (const auto& input : inputs) result.push_back(prepareInput(input, stop));
-            return result;
-        }).get();
+        std::vector<Prepared> results(inputs.size());
+        const auto stop = prewarmStop_.get_token();
+        const auto submit = [&](RegionalReliefInputs input) {
+            return preparation_.submit(Priority::coarseTerrain,
+                [world = world_, store = store_, input = std::move(input), stop] {
+                    return prepareInput(*world, *store, input, stop);
+                });
+        };
+        std::vector<std::future<Prepared>> pending;
+        const auto concurrency = std::min<std::size_t>(preparation_.size(), inputs.size());
+        pending.reserve(concurrency);
+        for (std::size_t first = 0; first < inputs.size(); first += concurrency) {
+            const auto count = std::min(concurrency, inputs.size() - first);
+            for (std::size_t index = 0; index < count; ++index) pending.push_back(submit(inputs[first + index]));
+            for (std::size_t index = 0; index < count; ++index) results[first + index] = pending[index].get();
+            pending.clear();
+        }
+        // Concurrent raster reads can temporarily exhaust their working-memory budget.
+        for (std::size_t index = 0; index < results.size() && !stop.stop_requested(); ++index) {
+            if (results[index].limited) results[index] = submit(std::move(inputs[index])).get();
+        }
+        return results;
     }
 
     void cancel() {
@@ -1797,19 +1814,22 @@ private:
         return input;
     }
 
-    Prepared prepareInput(const RegionalReliefInputs& input, std::stop_token stop) {
+    static Prepared prepareInput(WorldTerrainSource& world, RegionalTerrainStore& store,
+                                 const RegionalReliefInputs& input, std::stop_token stop) {
         if (stop.stop_requested()) return {false, false, "cancelled"};
         if (input.rasters.empty()) return {false, false, "no readable cached source"};
         if (!regionalTerrainRaster(input)) return {false, true, "no eligible regional heightfield input"};
         try {
             const TerrainTileId id{input.tile.zoom, input.tile.x, input.tile.y};
-            const auto base = world_->load(id, stop);
+            const auto base = world.load(id, stop);
             if (!base) return {false, false, "world terrain fallback is unavailable"};
-            const auto result = store_->load(*base, input, stop);
+            const auto result = store.load(*base, input, stop);
             if (stop.stop_requested()) return {false, false, "cancelled"};
             if (!result.tile) return {false, true, "regional input does not cover the heightfield lattice"};
             if (!result.persisted) return {false, false, "cannot persist normalized regional terrain"};
-            return {true, false, result.cached ? "normalized terrain cached" : "normalized terrain prepared"};
+            return {true, false, result.cached ? "normalized terrain cached" : "normalized terrain prepared", result.cached};
+        } catch (const ResourcePressure& error) {
+            return {false, false, error.what(), false, true};
         } catch (const std::exception& error) {
             return {false, false, error.what()};
         }
@@ -2193,8 +2213,8 @@ private:
     bool avoidDuplicateGlobal_;
     bool prewarmHeightfields_;
     ReliefProviderSelection readsSources_{};
-    std::unique_ptr<WorldTerrainSource> world_;
-    std::unique_ptr<RegionalTerrainStore> store_;
+    std::shared_ptr<WorldTerrainSource> world_;
+    std::shared_ptr<RegionalTerrainStore> store_;
     std::stop_source prewarmStop_;
     std::mutex mutex_;
     std::condition_variable_any changed_;
@@ -2266,9 +2286,11 @@ ReliefPreparationResult prepareCachedRelief(WorkerPool& preparation, const fs::p
         const auto results = loader.prepare(batch);
         for (std::size_t index = 0; index < batch.size(); ++index) {
             const auto& result = results[index];
-            outcome.normalized += result.normalized;
             outcome.ready += result.normalized;
+            outcome.reused += result.reused;
+            outcome.built += result.normalized && !result.reused;
             outcome.skipped += result.skipped;
+            outcome.failed += !result.normalized && !result.skipped;
             if (progress) progress(first + index + 1, tiles.size(), reliefTileLabel(batch[index]) + ' ' + result.status);
         }
         checkStop();

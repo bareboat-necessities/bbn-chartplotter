@@ -3299,6 +3299,8 @@ void prepareCachedRelief(const Options& options, chart::WorkerPool& preparation)
     const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - started;
     std::cout << "Cached regional terrain ready: " << outcome.ready << '/'
               << outcome.total << " (" << elapsed.count() << " s)\n";
+    std::cout << "Regional terrain preparation | built " << outcome.built << " | reused " << outcome.reused
+              << " | skipped " << outcome.skipped << " | failed " << outcome.failed << '\n';
     if (outcome.skipped != 0) {
         std::cout << "Regional tiles left on worldwide terrain: " << outcome.skipped << '\n';
     }

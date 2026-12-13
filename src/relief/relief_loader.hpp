@@ -76,7 +76,9 @@ struct ReliefPreparationResult {
     std::size_t ready{}; // Successfully persisted or reopened regional heightfields.
     std::size_t total{}; // Distinct cached raw anchors.
     std::size_t skipped{}; // Valid but incomplete or unsupported visual inputs.
-    std::size_t normalized{}; // Kept with the regional preparation totals.
+    std::size_t built{};
+    std::size_t reused{};
+    std::size_t failed{};
 };
 
 [[nodiscard]] ReliefPreparationResult prepareCachedRelief(WorkerPool& preparation, const std::filesystem::path& cache,
