@@ -44,6 +44,10 @@ int modulo(std::int64_t value, int modulus) {
 
 #ifdef BBN_TERRAIN_HDF5
 
+constexpr int nativeColumns = 86400;
+constexpr int nativeRows = 43200;
+constexpr std::int64_t nativePayloadBytes = static_cast<std::int64_t>(nativeColumns) * nativeRows * sizeof(std::int16_t);
+
 class HdfHandle {
 public:
     HdfHandle(hid_t id, herr_t (*close)(hid_t)) : id_(id), close_(close) {}
@@ -105,19 +109,23 @@ struct WorldElevationRaster::NativeRows {
     NativeRows(const NativeRows&) = delete;
     NativeRows& operator=(const NativeRows&) = delete;
 
-    static std::shared_ptr<const NativeRows> open(const fs::path& path, int columns, int rows,
-                                                  const std::array<double, 6>& projection) {
-        hbool_t threadSafe{};
-        if (H5is_library_threadsafe(&threadSafe) < 0 || !threadSafe) return {};
+    static std::shared_ptr<NativeRows> pin(const fs::path& path) {
         auto result = std::make_shared<NativeRows>();
         result->fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
         struct stat status{};
         if (result->fd < 0 || ::fstat(result->fd, &status) != 0 || !S_ISREG(status.st_mode) ||
-            status.st_size < 0) return {};
+            status.st_size < nativePayloadBytes) return {};
+        result->fileSize = static_cast<hsize_t>(status.st_size);
+        return result;
+    }
 
+    [[nodiscard]] std::string filename() const { return "/proc/self/fd/" + std::to_string(fd); }
+
+    bool configure(const std::array<double, 6>& projection) {
+        hbool_t threadSafe{};
+        if (H5is_library_threadsafe(&threadSafe) < 0 || !threadSafe) return false;
+        const auto pinned = filename();
         const auto candidate = [&] {
-            // Keep the actual file open across atomic provider replacement.
-            const auto pinned = "/proc/self/fd/" + std::to_string(result->fd);
             const HdfHandle file(H5Fopen(pinned.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT), H5Fclose);
             if (file < 0 || !localLink(file, "elevation")) return false;
             const HdfHandle elevation(H5Dopen2(file, "elevation", H5P_DEFAULT), H5Dclose);
@@ -128,35 +136,40 @@ struct WorldElevationRaster::NativeRows {
             std::array<hsize_t, 2> dimensions{};
             if (space < 0 || type < 0 || creation < 0 || H5Sget_simple_extent_ndims(space) != 2 ||
                 H5Sget_simple_extent_dims(space, dimensions.data(), nullptr) != 2 ||
-                dimensions != std::array<hsize_t, 2>{static_cast<hsize_t>(rows), static_cast<hsize_t>(columns)} ||
+                dimensions != std::array<hsize_t, 2>{nativeRows, nativeColumns} ||
                 H5Pget_layout(creation) != H5D_CONTIGUOUS || H5Pget_external_count(creation) != 0 ||
                 H5Pget_nfilters(creation) != 0) return false;
+            // These attributes can cause GDAL to map raw values to NoData.
+            // Keep its interpretation for grids that declare them.
+            constexpr std::array specialValues{"valid_range", "valid_min", "valid_max", "missing_value"};
+            if (std::ranges::any_of(specialValues, [&](const char* name) {
+                return H5Aexists(elevation, name) != 0;
+            })) return false;
             const auto littleEndian = H5Tequal(type, H5T_STD_I16LE) > 0;
             if (!littleEndian && H5Tequal(type, H5T_STD_I16BE) <= 0) return false;
-            const auto offset = H5Dget_offset(elevation);
+            const auto dataOffset = H5Dget_offset(elevation);
             const auto size = H5Dget_storage_size(elevation);
-            const auto fileSize = static_cast<hsize_t>(status.st_size);
-            if (offset == HADDR_UNDEF || offset > fileSize || size > fileSize - offset ||
+            if (dataOffset == HADDR_UNDEF || dataOffset > fileSize || size > fileSize - dataOffset ||
                 size != dimensions[0] * dimensions[1] * sizeof(std::int16_t)) return false;
 
             const auto [west, dx, ry, north, rx, dy] = projection;
             const auto lon = axisEndpoints(file, "lon", dimensions[1]);
             const auto lat = axisEndpoints(file, "lat", dimensions[0]);
             const auto top = north + 0.5 * dy;
-            const auto bottom = north + (rows - 0.5) * dy;
-            if (!lon || !lat || !matchesAxis(*lon, west + 0.5 * dx, west + (columns - 0.5) * dx, dx)) return false;
-            const bool southFirst = matchesAxis(*lat, bottom, top, dy);
-            if (!southFirst && !matchesAxis(*lat, top, bottom, dy)) return false;
-            result->offset = static_cast<off_t>(offset);
-            result->southFirst = southFirst;
-            result->swapBytes = littleEndian != (std::endian::native == std::endian::little);
+            const auto bottom = north + (nativeRows - 0.5) * dy;
+            if (!lon || !lat || !matchesAxis(*lon, west + 0.5 * dx, west + (nativeColumns - 0.5) * dx, dx)) return false;
+            const bool reversed = matchesAxis(*lat, bottom, top, dy);
+            if (!reversed && !matchesAxis(*lat, top, bottom, dy)) return false;
+            offset = static_cast<off_t>(dataOffset);
+            southFirst = reversed;
+            swapBytes = littleEndian != (std::endian::native == std::endian::little);
             return true;
         };
         bool valid{};
         H5E_BEGIN_TRY {
             valid = candidate();
         } H5E_END_TRY;
-        return valid ? result : nullptr;
+        return valid;
     }
 
     bool read(int columns, int rows, int x, int y, int width, int height, float* output, int pitch,
@@ -179,6 +192,7 @@ struct WorldElevationRaster::NativeRows {
     }
 
     int fd{-1};
+    hsize_t fileSize{};
     off_t offset{};
     bool southFirst{}, swapBytes{};
 #endif
@@ -186,8 +200,15 @@ struct WorldElevationRaster::NativeRows {
 
 WorldElevationRaster::WorldElevationRaster(const fs::path& path) {
     constexpr unsigned flags = GDAL_OF_RASTER | GDAL_OF_READONLY;
+#ifdef BBN_TERRAIN_HDF5
+    struct stat status{};
+    if (::stat(path.c_str(), &status) != 0 || !S_ISREG(status.st_mode)) {
+        throw std::runtime_error("World relief grid is unavailable");
+    }
+#else
     std::error_code error;
     if (!fs::is_regular_file(path, error)) throw std::runtime_error("World relief grid is unavailable");
+#endif
     {
         const terrain_trace::Scope registration("gdal_registration_wait");
         registerGdalDrivers();
@@ -196,16 +217,32 @@ WorldElevationRaster::WorldElevationRaster(const fs::path& path) {
     const char* tiffDriver[] = {"GTiff", nullptr};
     const char* netcdfDriver[] = {"netCDF", nullptr};
     const bool tiff = GDALIdentifyDriverEx(path.c_str(), flags, tiffDriver, nullptr) != nullptr;
-    std::string name = path.string();
-    if (!tiff) {
-        // Installed grids use a .grid suffix. Supply the explicit driver
-        // name so GDAL treats NetCDF4's HDF5 container as NetCDF.
-        std::ostringstream source;
-        source << "NETCDF:" << std::quoted(name);
-        name = source.str();
+    const auto open = [&](const std::string& filename) {
+        std::string name = filename;
+        if (!tiff) {
+            // Installed grids use a .grid suffix. Supply the explicit driver
+            // name so GDAL treats NetCDF4's HDF5 container as NetCDF.
+            std::ostringstream source;
+            source << "NETCDF:" << std::quoted(filename);
+            name = source.str();
+        }
+        data.reset(static_cast<GDALDataset*>(GDALOpenEx(name.c_str(), flags, tiff ? tiffDriver : netcdfDriver,
+                     nullptr, nullptr)));
+    };
+#ifdef BBN_TERRAIN_HDF5
+    std::shared_ptr<NativeRows> pinned;
+    if (!tiff && status.st_size >= nativePayloadBytes) {
+        pinned = NativeRows::pin(path);
+        if (pinned) {
+            // The metadata, layout and positional samples must all refer to
+            // the same inode even if the provider is replaced during opening.
+            open(pinned->filename());
+            if (data) nativeFile_ = pinned;
+            else pinned.reset();
+        }
     }
-    data.reset(static_cast<GDALDataset*>(GDALOpenEx(name.c_str(), flags, tiff ? tiffDriver : netcdfDriver,
-                 nullptr, nullptr)));
+#endif
+    if (!data) open(path.string());
     if (data && !tiff) data->SetDescription(path.c_str());
     if (!data || data->GetRasterCount() != 1 || data->GetGeoTransform(projection.data()) != CE_None) {
         throw std::runtime_error("Expected a single-band geographic GeoTIFF or NetCDF world relief grid");
@@ -250,11 +287,11 @@ WorldElevationRaster::WorldElevationRaster(const fs::path& path) {
 #ifdef BBN_TERRAIN_HDF5
     const auto* doi = data->GetMetadataItem("NC_GLOBAL#identifier_product_doi");
     const auto* nameOfBand = elevation_->GetMetadataItem("NETCDF_VARNAME");
-    if (!tiff && !mask_ && columns == 86400 && rows == 43200 && elevation_->GetRasterDataType() == GDT_Int16 &&
-        nameOfBand && std::string_view(nameOfBand) == "elevation" &&
+    if (pinned && !mask_ && columns == nativeColumns && rows == nativeRows &&
+        elevation_->GetRasterDataType() == GDT_Int16 && nameOfBand && std::string_view(nameOfBand) == "elevation" &&
         doi && std::string_view(doi).find("4f68d5c7-45eb-f999-e063-7086abc036fa") != std::string_view::npos) {
         const terrain_trace::Scope nativeLayout("world_native_layout_probe");
-        native_ = NativeRows::open(path, columns, rows, projection);
+        positionalReads_ = pinned->configure(projection);
     }
 #endif
 }
@@ -280,9 +317,9 @@ bool WorldElevationRaster::read(int column, int row, int width, int height, floa
         const auto x = modulo(static_cast<std::int64_t>(column) + copied, columns);
         const auto count = std::min(columns - x, width - copied);
 #ifdef BBN_TERRAIN_HDF5
-        if (native_) {
+        if (positionalReads_) {
             const auto started = terrain_trace::now();
-            if (!native_->read(columns, rows, x, row, count, height, output + copied, pitch, stop)) return false;
+            if (!nativeFile_->read(columns, rows, x, row, count, height, output + copied, pitch, stop)) return false;
             terrain_trace::duration("world_native_positional_read", started, {},
                                     static_cast<std::int64_t>(count) * height * sizeof(std::int16_t));
             copied += count;

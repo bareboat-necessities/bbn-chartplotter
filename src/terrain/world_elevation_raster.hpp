@@ -16,6 +16,12 @@
 namespace chart::terrain {
 
 struct WorldElevationRaster {
+private:
+    struct NativeRows;
+    // Keep the pinned NetCDF path alive until GDAL closes its dataset.
+    std::shared_ptr<const NativeRows> nativeFile_;
+
+public:
     std::unique_ptr<GDALDataset, decltype(&GDALClose)> data{nullptr, GDALClose};
     std::array<double, 6> projection{};
     int columns{}, rows{};
@@ -25,7 +31,7 @@ struct WorldElevationRaster {
 
     [[nodiscard]] double column(double longitude) const;
     [[nodiscard]] double row(double latitude) const;
-    [[nodiscard]] bool canReadConcurrently() const noexcept { return static_cast<bool>(native_); }
+    [[nodiscard]] bool canReadConcurrently() const noexcept { return positionalReads_; }
     [[nodiscard]] bool read(int column, int row, int width, int height, float* output, int pitch,
                             const std::stop_token& stop) const;
     [[nodiscard]] bool valid(float value) const {
@@ -35,8 +41,7 @@ struct WorldElevationRaster {
     void verify(std::stop_token stop = {}) const;
 
 private:
-    struct NativeRows;
-    std::shared_ptr<const NativeRows> native_;
+    bool positionalReads_{};
     GDALRasterBand* elevation_{};
     GDALRasterBand* mask_{};
 };
