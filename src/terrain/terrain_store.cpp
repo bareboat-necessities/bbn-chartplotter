@@ -26,6 +26,8 @@ constexpr int maximumMetadataBytes = 1024;
 constexpr std::size_t sampleCount = HeightTile::side * HeightTile::side;
 constexpr std::uint8_t baseTile = 0;
 constexpr std::uint8_t regionalTile = 1;
+constexpr std::uint8_t regionalCopernicus30Tile = 2;
+constexpr std::uint8_t regionalCopernicus90Tile = 3;
 constexpr std::size_t basePayloadSize = 1 + sampleCount * 3;
 constexpr std::size_t regionalPayloadSize = basePayloadSize + sampleCount * 2;
 using Database = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
@@ -249,6 +251,8 @@ bool unpackMetadata(sqlite3_stmt* statement, HeightTile& tile) {
 
 void packSamples(const HeightTile& tile, std::span<std::uint8_t> bytes) {
     bytes.front() = tile.regionalElevations.empty() ? baseTile : regionalTile;
+    if (tile.landRefinement == TerrainLandRefinement::copernicus30) bytes.front() = regionalCopernicus30Tile;
+    if (tile.landRefinement == TerrainLandRefinement::copernicus90) bytes.front() = regionalCopernicus90Tile;
     for (std::size_t i = 0; i < sampleCount; ++i) {
         const auto classification = tile.classification[i];
         if (classification > TerrainSurface::drying) {
@@ -286,8 +290,8 @@ bool unpackSamples(sqlite3_stmt* statement, HeightTile& tile) {
         return false;
     }
     const auto kind = bytes.front();
-    if ((kind != baseTile && kind != regionalTile) ||
-        bytes.size() != (kind == regionalTile ? regionalPayloadSize : basePayloadSize)) return false;
+    if (kind > regionalCopernicus90Tile ||
+        bytes.size() != (kind == baseTile ? basePayloadSize : regionalPayloadSize)) return false;
     for (std::size_t i = 0; i < sampleCount; ++i) {
         const auto begin = 1 + 3 * i;
         const auto height = static_cast<std::uint16_t>(bytes[begin] | (bytes[begin + 1] << 8));
@@ -296,7 +300,7 @@ bool unpackSamples(sqlite3_stmt* statement, HeightTile& tile) {
         if (classification > TerrainSurface::drying) return false;
         tile.classification[i] = classification;
     }
-    if (kind == regionalTile) {
+    if (kind != baseTile) {
         tile.regionalElevations.resize(sampleCount);
         for (std::size_t i = 0; i < sampleCount; ++i) {
             const auto begin = basePayloadSize + 2 * i;
@@ -304,6 +308,8 @@ bool unpackSamples(sqlite3_stmt* statement, HeightTile& tile) {
             tile.regionalElevations[i] = std::bit_cast<std::int16_t>(height);
         }
     }
+    if (kind == regionalCopernicus30Tile) tile.landRefinement = TerrainLandRefinement::copernicus30;
+    if (kind == regionalCopernicus90Tile) tile.landRefinement = TerrainLandRefinement::copernicus90;
     return true;
 }
 
@@ -366,6 +372,10 @@ bool TerrainStore::write(std::string_view generation, const HeightTile& tile) {
     if (!validMetadata(tile)) throw std::invalid_argument("Invalid normalized terrain tile metadata");
     if (!tile.regionalElevations.empty() && tile.regionalElevations.size() != sampleCount) {
         throw std::invalid_argument("Invalid normalized regional sample count");
+    }
+    if (tile.landRefinement > TerrainLandRefinement::copernicus90 ||
+        (tile.landRefinement != TerrainLandRefinement::none && tile.regionalElevations.empty())) {
+        throw std::invalid_argument("Invalid normalized terrain land refinement");
     }
     std::array<std::uint8_t, regionalPayloadSize> bytes;
     auto payload = std::span(bytes).first(tile.regionalElevations.empty() ? basePayloadSize : regionalPayloadSize);

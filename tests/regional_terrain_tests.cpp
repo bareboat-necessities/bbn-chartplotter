@@ -22,6 +22,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -77,7 +78,7 @@ TerrainTileId fixtureTile(double longitude, double latitude) {
 
 RegionalReliefInputs rasterFixture(TerrainTileId id, const fs::path& path, float height,
                                    const SourceFixture& fixture, bool incomplete = false, const char* units = "m",
-                                   bool patternedGebco = false) {
+                                   bool patternedGebco = false, std::optional<float> westHeight = {}) {
     registerGdalDrivers();
     auto* manager = GetGDALDriverManager();
     auto* memory = manager->GetDriverByName("MEM");
@@ -116,6 +117,12 @@ RegionalReliefInputs rasterFixture(TerrainTileId id, const fs::path& path, float
     expect(band->Fill(height) == CE_None && band->SetUnitType(units) == CE_None &&
            source->SetMetadataItem("VERTICAL_DATUM", fixture.rasterDatum) == CE_None,
            "Could not populate regional fixture");
+    if (westHeight) {
+        const auto half = columns / 2;
+        std::vector<float> samples(static_cast<std::size_t>(half) * rows, *westHeight);
+        expect(band->RasterIO(GF_Write, 0, 0, half, rows, samples.data(), half, rows, GDT_Float32,
+                              0, 0, nullptr) == CE_None, "Could not write the fixture coastline");
+    }
     if (patternedGebco) {
         std::vector<std::int16_t> samples(static_cast<std::size_t>(columns) * rows);
         for (int y = 0; y < rows; ++y) {
@@ -146,15 +153,18 @@ RegionalReliefInputs rasterFixture(TerrainTileId id, const fs::path& path, float
     Dataset copy(output->CreateCopy(path.c_str(), source.get(), false, nullptr, nullptr, nullptr), GDALClose);
     expect(bool(copy), "Could not save regional fixture elevation raster");
     copy.reset();
-    auto attribution = etopo ? std::string{"ETOPO 2022"} : std::string(reliefProviderInfo(fixture.provider).name);
+    const auto& provider = reliefProviderInfo(fixture.provider);
+    auto attribution = etopo ? std::string{"ETOPO 2022"} : std::string(provider.name);
     if (gebco) attribution += " 2026";
     if (!etopo) {
         expect(relief_detail::verifyRawReliefRaster(path, fixture.provider), "The regional adapter rejected the fixture raster");
     }
     return {{id.zoom, id.x, id.y},
-            {{fixture.provider, {.path = path, .datum = fixture.datum, .source = std::move(attribution),
+            {{fixture.provider, {.path = path, .landOnly = provider.landOnly,
+              .kind = provider.landOnly ? ReliefRasterKind::landDem : ReliefRasterKind::regional,
+              .datum = fixture.datum, .source = std::move(attribution),
               .identity = rasterIdentity(path), .coverage = ReliefRasterCoverage::nonPositive,
-              .nativePreview = etopo ? ReliefNativePreview::none : ReliefNativePreview::combined}}},
+              .nativePreview = etopo || provider.landOnly ? ReliefNativePreview::none : ReliefNativePreview::combined}}},
             false};
 }
 
@@ -353,6 +363,91 @@ void sharedNativeGebcoBorders(const FixtureDirectory& fixture) {
     }
 }
 
+void copernicusRefinesOnlyGebcoLand(const FixtureDirectory& fixture) {
+    const SourceFixture gebco{ReliefProvider::gebco, VerticalDatum::regional("GEBCO:2026_NOMINAL_MSL"),
+                              "GEBCO 2026 nominal mean sea level"};
+    const SourceFixture glo30{ReliefProvider::copernicus30};
+    const SourceFixture glo90{ReliefProvider::copernicus90};
+    HeightTile world;
+    world.id = {11, 139, 910};
+    world.elevations.fill(-700);
+    world.classification.fill(TerrainSurface::water);
+    world.provenance = {"GEBCO", "2026", "Approximate mean sea level", 29'000.0F};
+    const auto primary = rasterFixture(world.id, fixture.path / "coastal-gebco.nc", 200, gebco, false, "m", false, -200);
+    const auto fine = rasterFixture(world.id, fixture.path / "copernicus-30.tif", 800, glo30);
+    const auto coarse = rasterFixture(world.id, fixture.path / "copernicus-90.tif", 600, glo90);
+    const auto noLand = rasterFixture(world.id, fixture.path / "copernicus-empty.tif", 0, glo30);
+    const auto unreadable = rasterFixture(world.id, fixture.path / "copernicus-unsupported-unit.tif", 800, glo30,
+                                          false, "fixture-unknown-unit");
+    expect(!regionalTerrainRaster(fine) && !composeRegionalTerrain(world, fine) &&
+           !regionalTerrainGeneration(world, fine), "Copernicus alone changed the worldwide surface");
+
+    const auto base = composeRegionalTerrain(world, primary);
+    expect(base && base->landRefinement == TerrainLandRefinement::none, "GEBCO-only fixture did not compose");
+    auto ordered = primary;
+    ordered.rasters.push_back(coarse.rasters.front());
+    ordered.rasters.push_back(fine.rasters.front());
+    expect(!sameRegionalTerrainRasters(primary, ordered) &&
+           regionalTerrainGeneration(world, primary) != regionalTerrainGeneration(world, ordered),
+           "A GEBCO land refinement did not invalidate the regional tile");
+    const auto refined = composeRegionalTerrain(world, ordered);
+    expect(refined && refined->landRefinement == TerrainLandRefinement::copernicus30 &&
+           refined->classification == base->classification && refined->provenance == base->provenance,
+           "GLO-30 priority or native GEBCO surface metadata changed");
+
+    constexpr auto last = HeightTile::intervals;
+    constexpr auto interior = HeightTile::sampleIndex(24, 16);
+    expect(refined->elevations[interior] == 800 && refined->regionalElevations[interior] == 800,
+           "GLO-30 did not refine both height grids inland");
+    bool shoreline{};
+    bool taper{};
+    for (int y = -1; y <= last + 1; ++y) {
+        for (int x = -1; x <= last + 1; ++x) {
+            const auto i = HeightTile::sampleIndex(x, y);
+            if (std::min({x, y, last - x, last - y}) <= 4 || base->classification[i] != TerrainSurface::land) {
+                expect(refined->elevations[i] == base->elevations[i] &&
+                       refined->regionalElevations[i] == base->regionalElevations[i],
+                       "Copernicus changed a water or preserved edge sample");
+            } else if (y == 16 && base->classification[HeightTile::sampleIndex(x - 1, y)] == TerrainSurface::water) {
+                expect(refined->elevations[i] == base->elevations[i], "Copernicus changed the shoreline knot");
+                shoreline = true;
+            } else if (y == 16 && refined->elevations[i] > base->elevations[i] && refined->elevations[i] < 800) {
+                taper = true;
+            }
+        }
+    }
+    expect(shoreline && taper, "The coastal fixture did not exercise the Copernicus transition");
+
+    RegionalTerrainStore store(fixture.path / "copernicus-cache", {});
+    const auto cold = store.load(world, ordered, {});
+    const auto warm = store.load(world, ordered, {});
+    expect(cold.tile && cold.persisted && !cold.cached && warm.tile && warm.cached && *warm.tile == *refined,
+           "The cached GLO-30 refinement changed on reload");
+    for (const auto* unavailable : {&noLand, &unreadable}) {
+        ordered.rasters.back() = unavailable->rasters.front();
+        const auto fallback = store.load(world, ordered, {});
+        expect(fallback.tile && !fallback.cached && fallback.tile->landRefinement == TerrainLandRefinement::copernicus90 &&
+               fallback.tile->elevations[interior] == 600 && fallback.tile->regionalElevations[interior] == 600,
+               "An unusable GLO-30 crop blocked GLO-90 land refinement");
+    }
+    ordered.charted = true;
+    expect(!composeRegionalTerrain(world, ordered) && !regionalTerrainGeneration(world, ordered),
+           "A charted anchor was eligible for Copernicus land refinement");
+
+    const auto etopo = rasterFixture(world.id, fixture.path / "non-gebco-land.tif", 200, {});
+    auto alternate = etopo;
+    alternate.rasters.push_back(fine.rasters.front());
+    const auto noRefinement = composeRegionalTerrain(world, alternate);
+    expect(noRefinement && noRefinement->landRefinement == TerrainLandRefinement::none &&
+           sameRegionalTerrainRasters(etopo, alternate) &&
+           regionalTerrainGeneration(world, etopo) == regionalTerrainGeneration(world, alternate),
+           "Copernicus changed the terrain or cache key of a non-GEBCO anchor");
+    alternate.rasters.push_back(primary.rasters.front());
+    const auto preferredEtopo = composeRegionalTerrain(world, alternate);
+    expect(preferredEtopo && *preferredEtopo == *noRefinement,
+           "Copernicus caused GEBCO to replace the selected regional donor");
+}
+
 } // namespace
 
 int main() {
@@ -380,6 +475,7 @@ int main() {
             "NOAA_CRM_PUERTO_RICO_MSL", fixtureTile(-66.05, 18.52),
         });
         sharedNativeGebcoBorders(fixture);
+        copernicusRefinesOnlyGebcoLand(fixture);
         testOfflineAcquisitionAndPreparation(fixture);
         std::cout << "Regional heightfield generations, fallback, and exact anchor edges passed\n";
     } catch (const std::exception& error) {

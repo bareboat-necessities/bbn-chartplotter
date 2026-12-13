@@ -55,7 +55,7 @@ struct VisibilityReport {
     std::size_t resourceLimitedTiles{};
     std::size_t resourceLimitedRelief{};
     std::size_t visibleDraftRelief{};
-    bool terrainTransitionPending{}; // Request another frame while a resident tile is morphing in.
+    bool terrainTransitionPending{}; // Request another frame for terrain morphs or updated overlay reservations.
     std::size_t resourceLimitedOverlays{};
     std::size_t rejectedOverlayUpdates{};
     std::size_t resourceLimitedRasterPages{};

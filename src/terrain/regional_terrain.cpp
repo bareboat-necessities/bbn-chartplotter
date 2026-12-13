@@ -36,7 +36,9 @@ using Dataset = std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
 constexpr int maxNetCdfDimension = 2048;
 constexpr int transitionIntervals = 4;
 constexpr std::string_view normalizationVersion = "regional-heightfield-v5";
+constexpr std::string_view landRefinementVersion = "copernicus-land-refinement-v1";
 constexpr std::string_view gebcoDoi = "10.5285/4f68d5c7-45eb-f999-e063-7086abc036fa";
+constexpr std::array copernicusSources{ReliefProvider::copernicus30, ReliefProvider::copernicus90};
 
 std::optional<std::array<double, 2>> axisRange(const char* metadata) {
     if (!metadata) return std::nullopt;
@@ -309,6 +311,26 @@ bool eligibleDonor(const RegionalReliefRaster& source) noexcept {
     return regionalTerrainProvider(source.raster) == source.provider;
 }
 
+bool eligibleLandModifier(const RegionalReliefRaster& source) noexcept {
+    const auto& raster = source.raster;
+    const std::string_view path = raster.path.native();
+    return std::ranges::find(copernicusSources, source.provider) != copernicusSources.end() &&
+           raster.kind == ReliefRasterKind::landDem && raster.landOnly && raster.footprint.empty() &&
+           !raster.identity.empty() && raster.datum.id == "EGM2008" &&
+           raster.source == reliefProviderInfo(source.provider).name &&
+           (path.ends_with(".tif") || path.ends_with(".tiff"));
+}
+
+int distanceToEdge(int x, int y) {
+    constexpr auto last = HeightTile::intervals;
+    return std::min({x, y, last - x, last - y});
+}
+
+float transitionWeight(int distance) {
+    const auto t = static_cast<float>(std::clamp(distance, 0, transitionIntervals)) / transitionIntervals;
+    return t * t * (3.0F - 2.0F * t);
+}
+
 } // namespace
 
 std::optional<ReliefProvider> regionalTerrainProvider(const ReliefRaster& raster) noexcept {
@@ -350,8 +372,14 @@ bool sameRegionalTerrainRasters(const RegionalReliefInputs& a, const RegionalRel
                left.raster.identity == right.raster.identity && left.raster.datum == right.raster.datum &&
                left.raster.source == right.raster.source;
     };
-    return std::ranges::equal(a.rasters | std::views::filter(eligibleDonor),
-                              b.rasters | std::views::filter(eligibleDonor), sameRaster);
+    auto aDonors = a.rasters | std::views::filter(eligibleDonor);
+    auto bDonors = b.rasters | std::views::filter(eligibleDonor);
+    if (!std::ranges::equal(aDonors, bDonors, sameRaster)) return false;
+    if (!std::ranges::any_of(aDonors, [](const auto& source) { return source.provider == ReliefProvider::gebco; })) {
+        return true;
+    }
+    return std::ranges::equal(a.rasters | std::views::filter(eligibleLandModifier),
+                              b.rasters | std::views::filter(eligibleLandModifier), sameRaster);
 }
 
 std::optional<std::string> regionalTerrainGeneration(const HeightTile& world, const RegionalReliefInputs& anchor) {
@@ -359,20 +387,34 @@ std::optional<std::string> regionalTerrainGeneration(const HeightTile& world, co
 
     Xxh64 hash;
     addText(hash, normalizationVersion);
-    std::uint64_t donors{};
-    for (const auto& source : anchor.rasters | std::views::filter(eligibleDonor)) {
+    const auto addRaster = [&](const RegionalReliefRaster& source) {
         const auto& raster = source.raster;
-        if (rawIdentity(raster) != raster.identity) continue;
-        ++donors;
         const auto& provider = reliefProviderInfo(source.provider);
         addText(hash, provider.key);
         addText(hash, provider.version);
         addText(hash, raster.path.native());
         addText(hash, raster.identity);
         addText(hash, raster.datum.id);
+    };
+    std::uint64_t donors{};
+    bool hasGebco{};
+    for (const auto& source : anchor.rasters | std::views::filter(eligibleDonor)) {
+        if (rawIdentity(source.raster) != source.raster.identity) continue;
+        ++donors;
+        hasGebco |= source.provider == ReliefProvider::gebco;
+        addRaster(source);
     }
     if (donors == 0) return {};
     hash.add(&donors, sizeof(donors));
+    std::uint64_t modifiers{};
+    if (hasGebco) {
+        for (const auto& source : anchor.rasters | std::views::filter(eligibleLandModifier)) {
+            if (rawIdentity(source.raster) != source.raster.identity) continue;
+            if (modifiers++ == 0) addText(hash, landRefinementVersion);
+            addRaster(source);
+        }
+    }
+    if (modifiers != 0) hash.add(&modifiers, sizeof(modifiers));
     addText(hash, world.provenance.source);
     addText(hash, world.provenance.version);
     addText(hash, world.provenance.datum);
@@ -387,8 +429,8 @@ std::optional<std::string> regionalTerrainGeneration(const HeightTile& world, co
 
 namespace {
 
-std::shared_ptr<const HeightTile> composeRegionalRaster(const HeightTile& world, const ReliefRaster& raster,
-                                                       ReliefProvider source, std::stop_token stop) {
+std::shared_ptr<HeightTile> composeRegionalRaster(const HeightTile& world, const ReliefRaster& raster,
+                                                  ReliefProvider source, std::stop_token stop) {
     const auto bounds = terrainTileBounds(world.id);
     const auto projection = spatialReference(3857);
     const auto& provider = reliefProviderInfo(source);
@@ -405,14 +447,13 @@ std::shared_ptr<const HeightTile> composeRegionalRaster(const HeightTile& world,
     // vertex shader differentiates those samples when lighting the edge.
     for (int y = 1; y < last; ++y) {
         for (int x = 1; x < last; ++x) {
-            const auto nearestEdge = std::min({x, y, last - x, last - y});
+            const auto nearestEdge = distanceToEdge(x, y);
             if (nearestEdge == 1) continue;
             const auto i = HeightTile::sampleIndex(x, y);
             if (!validElevation(heights[i]) || world.elevations[i] == HeightTile::noData) {
                 return {};
             }
-            const auto t = static_cast<float>(std::min(nearestEdge, transitionIntervals)) / transitionIntervals;
-            const auto weight = t * t * (3.0F - 2.0F * t);
+            const auto weight = transitionWeight(nearestEdge);
             const auto elevation = static_cast<std::int16_t>(std::lround(
                 std::lerp(static_cast<float>(world.elevations[i]), heights[i], weight)));
             changed |= elevation != world.elevations[i];
@@ -438,6 +479,69 @@ std::shared_ptr<const HeightTile> composeRegionalRaster(const HeightTile& world,
     return result;
 }
 
+bool applyLandModifier(HeightTile& tile, const ReliefRaster& raster, std::stop_token stop) {
+    if (rawIdentity(raster) != raster.identity) return false;
+    constexpr auto last = HeightTile::intervals;
+    constexpr auto halo = HeightTile::halo;
+    const auto heights = sampleReliefCrop(raster, terrainTileBounds(tile.id), spatialReference(3857),
+                                          last, halo, false, stop);
+    if (stop.stop_requested() || heights.size() != tile.elevations.size() || rawIdentity(raster) != raster.identity) {
+        return false;
+    }
+
+    std::array<bool, HeightTile::side * HeightTile::side> land{};
+    for (std::size_t i = 0; i < land.size(); ++i) {
+        land[i] = tile.classification[i] == TerrainSurface::land && tile.elevations[i] > 0 &&
+                  tile.regionalElevations[i] > 0 && validElevation(heights[i]) && heights[i] > 0;
+    }
+
+    bool changed{};
+    for (int y = transitionIntervals + 1; y < last - transitionIntervals; ++y) {
+        for (int x = transitionIntervals + 1; x < last - transitionIntervals; ++x) {
+            const auto i = HeightTile::sampleIndex(x, y);
+            if (!land[i]) continue;
+            // Leave the first land knot at the shoreline or a DEM gap intact,
+            // then fade in the detail across the next few interior knots.
+            int coastDistance = transitionIntervals + 1;
+            for (int dy = -transitionIntervals; dy <= transitionIntervals; ++dy) {
+                for (int dx = -transitionIntervals; dx <= transitionIntervals; ++dx) {
+                    if (!land[HeightTile::sampleIndex(x + dx, y + dy)]) {
+                        coastDistance = std::min(coastDistance, std::max(std::abs(dx), std::abs(dy)));
+                    }
+                }
+            }
+            const auto weight = transitionWeight(distanceToEdge(x, y) - transitionIntervals) *
+                                transitionWeight(coastDistance - 1);
+            const auto base = tile.regionalElevations[i];
+            const auto elevation = static_cast<std::int16_t>(std::lround(
+                std::lerp(static_cast<float>(base), heights[i], weight)));
+            if (elevation == base) continue;
+            changed = true;
+            tile.elevations[i] = elevation;
+            tile.regionalElevations[i] = elevation;
+        }
+    }
+    return changed;
+}
+
+void refineRegionalLand(HeightTile& tile, const RegionalReliefInputs& anchor, std::stop_token stop) {
+    if (std::ranges::none_of(tile.regionalElevations, [](auto height) { return height > 0; })) return;
+    for (const auto provider : copernicusSources) {
+        for (const auto& source : anchor.rasters | std::views::filter(eligibleLandModifier)) {
+            if (stop.stop_requested()) return;
+            if (source.provider != provider) continue;
+            try {
+                if (!applyLandModifier(tile, source.raster, stop)) continue;
+                tile.landRefinement = provider == ReliefProvider::copernicus30 ?
+                    TerrainLandRefinement::copernicus30 : TerrainLandRefinement::copernicus90;
+                return;
+            } catch (const std::runtime_error&) {
+                // An unavailable land raster leaves the base relief usable.
+            }
+        }
+    }
+}
+
 } // namespace
 
 std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world, const RegionalReliefInputs& anchor,
@@ -448,7 +552,11 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
         if (stop.stop_requested()) return {};
         if (rawIdentity(raster) != raster.identity) continue;
         try {
-            if (auto tile = composeRegionalRaster(world, raster, source, stop)) return tile;
+            if (auto tile = composeRegionalRaster(world, raster, source, stop)) {
+                if (source == ReliefProvider::gebco) refineRegionalLand(*tile, anchor, stop);
+                if (stop.stop_requested()) return {};
+                return tile;
+            }
         } catch (const std::runtime_error&) {
             if (!error) error = std::current_exception();
         }

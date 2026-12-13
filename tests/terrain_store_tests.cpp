@@ -98,11 +98,17 @@ void reopenAndRepair(const FixtureDirectory& fixture) {
     second.provenance.uncertaintyMetres = -1.0F;
     second.elevations[10] = -123;
     second.regionalElevations.assign(first.elevations.begin(), first.elevations.end());
+    auto glo30 = second;
+    glo30.landRefinement = TerrainLandRefinement::copernicus30;
+    auto glo90 = second;
+    glo90.landRefinement = TerrainLandRefinement::copernicus90;
     {
         TerrainStore store(file);
         expect(!store.read(first.id, "model:v1"), "Empty cache returned a tile");
         expect(store.write("model:v1", first), "Could not publish first normalized tile");
         expect(store.write("model:v2", second), "Could not publish replacement generation");
+        expect(store.write("model:glo30", glo30) && store.write("model:glo90", glo90),
+               "Could not publish refined regional generations");
         auto malformed = second;
         malformed.regionalElevations.pop_back();
         bool rejected{};
@@ -112,11 +118,22 @@ void reopenAndRepair(const FixtureDirectory& fixture) {
             rejected = true;
         }
         expect(rejected && !store.read(second.id, "malformed"), "The store accepted a partial regional sample grid");
+        malformed = first;
+        malformed.landRefinement = TerrainLandRefinement::copernicus30;
+        rejected = false;
+        try {
+            (void)store.write("malformed", malformed);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        expect(rejected && !store.read(first.id, "malformed"), "The store accepted a land refinement without a regional grid");
     }
     {
         TerrainStore store(file);
         expect(store.read(first.id, "model:v1") == first, "First normalized generation changed on reopen");
         expect(store.read(second.id, "model:v2") == second, "Second normalized generation changed on reopen");
+        expect(store.read(glo30.id, "model:glo30") == glo30 && store.read(glo90.id, "model:glo90") == glo90,
+               "Refined regional generations changed on reopen");
         expect(!store.read(first.id, "new-source"), "Old tile used for a different source generation");
     }
     // Flip the final byte of the checksummed Zstandard frame.

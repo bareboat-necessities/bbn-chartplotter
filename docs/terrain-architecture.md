@@ -140,14 +140,37 @@ transition. [GDAL warp sampling](https://gdal.org/en/stable/api/gdalwarp_cpp.htm
 
 An optional GEBCO type identifier companion stays available for source
 precedence where providers overlap. It leaves the visual heightfield unchanged.
+Copernicus GLO-30, or GLO-90 when GLO-30 cannot contribute, can add land detail
+inside a complete native GEBCO tile. The normalizer uses positive land samples
+and tapers the adjustment near shorelines, missing samples and the tile edge.
+GEBCO continues to supply the seabed, surface classifications and shared edge
+samples. The normalized tile records the contributing Copernicus product.
 Other regional rasters remain in the source cache until a compatible adapter
 can normalize them. Their views keep the worldwide heightfield. A fresh
 session can select a newly installed worldwide grid.
 
 The transition can still be visible at the boundary of native data in steep
 terrain. Regional providers need compatible shared samples to remove their
-internal tile transitions. Terrain-anchored embedding overlays sample the
-CPU fallback heights, which can differ from a joined edge in Vulkan.
+internal tile transitions.
+
+### Terrain-anchored overlays
+
+Use `OverlayDepth::terrain` to attach geographic vertices to the drawn surface.
+Placement follows resident CDLOD patches, including parent morphing and joined
+GEBCO edges. Long path segments use their supplied vertices. Densify them when
+they need to follow smaller terrain features. The exact nautical-chart surface
+uses sea level in nautical 3D.
+
+```cpp
+renderer.applyOverlayBatch({
+    .upsert = {{.id = 701,
+                .geometry = chart::OverlayPoint{{-155.60, 19.48}},
+                .policy = {.depth = chart::OverlayDepth::terrain}}},
+    .remove = {},
+});
+```
+
+![The magenta marker rises to a synthetic joined GEBCO edge. The cyan and gold controls stay in place.](terrain-overlay-shared-edge.png)
 
 Use the matched render and stress harness for repeatable software results.
 Use the Pi guard in the benchmark tool on physical Pi 4 and Pi 5 systems to

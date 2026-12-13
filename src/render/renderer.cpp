@@ -692,6 +692,17 @@ struct TerrainDraw {
     bool sourceContributes{};
 };
 
+struct OverlayTerrainPatch {
+    std::shared_ptr<const HeightTile> tile;
+    std::shared_ptr<const HeightTile> parent;
+    int quadrant;
+    std::uint32_t edgeModes, edgeAdmissions, regionalEdges, regionalCorners, cornerAdmissions;
+    float admissionMorph;
+    double shift;
+
+    bool operator==(const OverlayTerrainPatch&) const = default;
+};
+
 constexpr int wholeTerrainTile = 4;
 constexpr std::uint32_t terrainIndicesPerQuadrant = HeightTile::intervals * HeightTile::intervals * 6 / 4;
 constexpr std::uint32_t terrainNorthEdge = 1U << 0;
@@ -804,26 +815,143 @@ bool completeTerrainTile(const HeightTile& tile) {
     return true;
 }
 
-double sampleTerrainHeight(const HeightTile& tile, Bounds bounds, Point position) {
-    constexpr int intervals = HeightTile::intervals;
-    const double scale = intervals / (bounds.east - bounds.west);
-    const auto column = std::clamp((position.x - bounds.west) * scale, 0.0, double{intervals});
-    const auto row = std::clamp((bounds.north - position.y) * scale, 0.0, double{intervals});
-    const auto x = std::min(static_cast<int>(column), intervals - 1);
-    const auto y = std::min(static_cast<int>(row), intervals - 1);
-    const auto dx = column - x;
-    const auto dy = row - y;
-    const auto sample = [&](int xOffset, int yOffset) {
-        return tile.elevations[HeightTile::sampleIndex(x + xOffset, y + yOffset)];
+constexpr int terrainCorner(bool west, bool north) {
+    return north ? (west ? 0 : 1) : (west ? 3 : 2);
+}
+
+double terrainAdmission(std::uint32_t packed, int index) {
+    return static_cast<double>((packed >> (8 * index)) & 255U) / 255.0;
+}
+
+// Match the regional taper and the packed admission factors in terrain.vert.
+double joinedTerrainElevation(const OverlayTerrainPatch& patch, int x, int y, double fallback) {
+    constexpr auto intervals = HeightTile::intervals;
+    constexpr int transition = 4;
+    if (!patch.regionalEdges || patch.tile->regionalElevations.empty()) return fallback;
+    const bool west = x <= intervals / 2;
+    const bool north = y <= intervals / 2;
+    const auto dx = west ? x : intervals - x;
+    const auto dy = north ? y : intervals - y;
+    if (std::min(dx, dy) >= transition) return fallback;
+    const auto native = patch.tile->regionalElevations[HeightTile::sampleIndex(x, y)];
+    if (native == HeightTile::noData) return fallback;
+
+    const auto taper = [transition](int distance) {
+        const auto t = std::min(distance, transition) / static_cast<double>(transition);
+        return distance <= 1 ? 0.0 : t * t * (3.0 - 2.0 * t);
     };
-    const auto northeast = sample(1, 0);
-    const auto southwest = sample(0, 1);
-    // Use the same diagonal as the reusable Vulkan grid.
-    if (dx + dy <= 1.0) {
-        const auto northwest = sample(0, 0);
-        return northwest * (1.0 - dx - dy) + northeast * dx + southwest * dy;
+    const auto joined = [](std::uint32_t mask, std::uint32_t admissions, int index) {
+        return (mask & (1U << index)) ? 1.0 - terrainAdmission(admissions, index) : 0.0;
+    };
+    const auto baseX = taper(dx);
+    const auto baseY = taper(dy);
+    const auto base = std::min(baseX, baseY);
+    const auto target = std::min({std::lerp(baseX, 1.0, joined(patch.regionalEdges, patch.edgeAdmissions, west ? 3 : 1)),
+        std::lerp(baseY, 1.0, joined(patch.regionalEdges, patch.edgeAdmissions, north ? 0 : 2)),
+        std::lerp(std::max(baseX, baseY), 1.0,
+                  joined(patch.regionalCorners, patch.cornerAdmissions, terrainCorner(west, north)))});
+    return std::round(std::lerp(fallback, static_cast<double>(native), std::clamp((target - base) / (1.0 - base), 0.0, 1.0)));
+}
+
+double overlayTerrainMorph(const OverlayTerrainPatch& patch, const std::array<std::int32_t, 4>& grid,
+                           int x, int y, TerrainLodCamera camera, Point position) {
+    const auto zoom = patch.tile->id.zoom;
+    if (zoom == 0) return 0.0;
+    const auto distance = terrainLodMorphFactor(terrainLodDistance(camera, position), zoom);
+    if (patch.quadrant == wholeTerrainTile && (x == grid[0] || x == grid[2]) && (y == grid[1] || y == grid[3])) {
+        const auto corner = terrainCorner(x == grid[0], y == grid[1]);
+        if (patch.regionalCorners & (1U << corner)) {
+            return std::max(distance, terrainAdmission(patch.cornerAdmissions, corner));
+        }
     }
-    return sample(1, 1) * (dx + dy - 1.0) + northeast * (1.0 - dy) + southwest * (1.0 - dx);
+    const auto side = y == grid[1] ? 0 : x == grid[2] ? 1 : y == grid[3] ? 2 : x == grid[0] ? 3 : -1;
+    if (side < 0) return std::max(distance, static_cast<double>(patch.admissionMorph));
+    switch (static_cast<TerrainEdge>((patch.edgeModes >> (2 * side)) & 3U)) {
+        case TerrainEdge::collapse: return 1.0;
+        case TerrainEdge::pin: return 0.0;
+        default: return std::max(distance, terrainAdmission(patch.edgeAdmissions, side));
+    }
+}
+
+double terrainShoreline(TerrainSurface material, double elevation) {
+    if (material == TerrainSurface::land) return std::max(std::abs(elevation), 1.0);
+    if (material == TerrainSurface::water || material == TerrainSurface::drying) return -std::abs(elevation);
+    return elevation;
+}
+
+std::optional<double> sampleOverlayTerrain(const OverlayTerrainPatch& patch, Point position,
+                                           const ReliefProjection& projection, TerrainLodCamera camera,
+                                           const ReliefStyle& style) {
+    constexpr auto intervals = HeightTile::intervals;
+    const auto bounds = terrainTileBounds(patch.tile->id);
+    const auto step = (bounds.east - bounds.west) / intervals;
+    const Point origin{bounds.west + patch.shift, bounds.north};
+    const Point probe{(position.x - origin.x) / step, (origin.y - position.y) / step};
+    const auto grid = terrainGridBounds(patch.quadrant);
+    constexpr double epsilon = 1e-8;
+    if (probe.x < grid[0] - epsilon || probe.x > grid[2] + epsilon ||
+        probe.y < grid[1] - epsilon || probe.y > grid[3] + epsilon) return {};
+
+    struct Sample { Point grid; double height, shoreline; };
+    const auto vertex = [&](int x, int y) {
+        const auto index = HeightTile::sampleIndex(x, y);
+        const double fallback = patch.tile->elevations[index];
+        const auto elevation = joinedTerrainElevation(patch, x, y, fallback);
+        const auto material = elevation == fallback ? patch.tile->classification[index] : TerrainSurface::unknown;
+        const auto morph = overlayTerrainMorph(patch, grid, x, y, camera, {origin.x + x * step, origin.y - y * step});
+        Sample sample{{x - (x % 2) * morph, y - (y % 2) * morph},
+                      projection.height(elevation), terrainShoreline(material, elevation)};
+        if (morph > 0.0) {
+            const auto id = patch.tile->id;
+            const auto parentIndex = HeightTile::sampleIndex((id.x % 2) * (intervals / 2) + x / 2,
+                                                            (id.y % 2) * (intervals / 2) + y / 2);
+            const auto target = patch.parent->elevations[parentIndex];
+            sample.height = std::lerp(sample.height, projection.height(target), morph);
+            sample.shoreline = std::lerp(sample.shoreline, terrainShoreline(patch.parent->classification[parentIndex], target), morph);
+        }
+        return sample;
+    };
+
+    // Odd knots only move one interval west or north, so at most four
+    // nearby cells can contribute to the sample after the CDLOD morph.
+    const auto x = std::clamp(static_cast<int>(std::floor(probe.x)), grid[0], grid[2] - 1);
+    const auto y = std::clamp(static_cast<int>(std::floor(probe.y)), grid[1], grid[3] - 1);
+    const auto lastX = std::min(x + 1, grid[2] - 1);
+    const auto lastY = std::min(y + 1, grid[3] - 1);
+    std::array<std::array<Sample, 3>, 3> samples{};
+    for (int row = y; row <= lastY + 1; ++row) {
+        for (int column = x; column <= lastX + 1; ++column) {
+            samples[row - y][column - x] = vertex(column, row);
+        }
+    }
+    std::optional<double> highest;
+    const auto sampleTriangle = [&](const Sample& a, const Sample& b, const Sample& c) {
+        const auto determinant = [](Point u, Point v) { return u.x * v.y - u.y * v.x; };
+        const Point ab{b.grid.x - a.grid.x, b.grid.y - a.grid.y};
+        const Point ac{c.grid.x - a.grid.x, c.grid.y - a.grid.y};
+        const Point ap{probe.x - a.grid.x, probe.y - a.grid.y};
+        const auto area = determinant(ab, ac);
+        if (std::abs(area) < epsilon) return;
+        const auto v = determinant(ap, ac) / area;
+        const auto w = determinant(ab, ap) / area;
+        const auto u = 1.0 - v - w;
+        if (std::min({u, v, w}) < -epsilon) return;
+        const auto land = (a.shoreline * u + b.shoreline * v + c.shoreline * w) > 0.0;
+        if (!(land ? style.showLand : style.showWater)) return;
+        const auto height = a.height * u + b.height * v + c.height * w;
+        if (!highest || height > *highest) highest = height;
+    };
+    for (int row = 0; row <= lastY - y; ++row) {
+        for (int column = 0; column <= lastX - x; ++column) {
+            const auto& nw = samples[row][column];
+            const auto& ne = samples[row][column + 1];
+            const auto& sw = samples[row + 1][column];
+            const auto& se = samples[row + 1][column + 1];
+            sampleTriangle(nw, ne, sw);
+            sampleTriangle(ne, sw, se);
+        }
+    }
+    return highest;
 }
 
 [[nodiscard]] bool shadesChart(View view) {
@@ -1037,6 +1165,7 @@ private:
     void selectBasemap(View view, int width, int height);
     void prepareBasemap(Frame& frame, View view, int width, int height);
     void projectOverlays(View view, int width, int height, Point drawable);
+    bool updateOverlayTerrain(View view);
     void retireUnusedOverlayTextures();
     void prepareOverlays(Frame& frame);
     void uploadOverlayImages(const Frame& frame);
@@ -1196,6 +1325,7 @@ private:
     std::vector<Bounds> chartLayoutObstacles_;
     std::vector<Bounds> overlayObstacles_;
     OverlayScene overlays_;
+    std::vector<OverlayTerrainPatch> overlayTerrain_;
     std::optional<View> overlayView_;
     Point overlaySize_;
     Point overlayDrawable_;
@@ -2330,8 +2460,27 @@ void Renderer::Impl::setTerrainTiles(std::vector<std::shared_ptr<const HeightTil
     if (wantedTerrain_.empty() != requested.empty()) selectedView_.reset();
     wantedTerrain_ = std::move(requested);
     terrainCoverageDirty_ = true;
+}
+
+bool Renderer::Impl::updateOverlayTerrain(View view) {
+    std::vector<OverlayTerrainPatch> next;
+    if (!visibleTerrain_.empty() && !shadesChart(view) && view.tilt > 0.0 && view.relief.opacity > 0.0F &&
+        (view.relief.showLand || view.relief.showWater) && overlays_.hasTerrainOverlays()) {
+        next.reserve(visibleTerrain_.size());
+        for (const auto& draw : visibleTerrain_) {
+            auto tile = draw.geometry->source.lock();
+            auto parent = draw.parent->source.lock();
+            if (!tile || !parent) continue;
+            next.push_back({std::move(tile), std::move(parent), draw.quadrant, draw.edgeModes, draw.edgeAdmissions,
+                            draw.regionalEdges, draw.regionalCorners, draw.cornerAdmissions,
+                            draw.admissionMorph, draw.shift});
+        }
+    }
+    if (next == overlayTerrain_) return false;
+    overlayTerrain_ = std::move(next);
     ++overlayTerrainRevision_;
     overlayView_.reset();
+    return true;
 }
 
 void Renderer::Impl::projectOverlays(View view, int width, int height, Point drawable) {
@@ -2345,38 +2494,28 @@ void Renderer::Impl::projectOverlays(View view, int width, int height, Point dra
         overlayObstacles_.push_back({box.west + width * 0.5, height * 0.5 - box.north,
                                      box.east + width * 0.5, height * 0.5 - box.south});
     }
-    OverlayScene::ElevationSampler terrain;
-    if (showsRelief(view, width, height) && !shadesChart(view) && view.relief.opacity > 0.0F) {
+    OverlayScene::TerrainProjector terrain;
+    if (!overlayTerrain_.empty() && showsRelief(view, width, height) && !shadesChart(view) && view.relief.opacity > 0.0F) {
+        const ReliefProjection projection(view, height);
         const auto eye = terrainLodCamera(view);
         const bool protectChart = protectsNauticalCoverage(view);
-        terrain = [this, view, eye, protectChart](Point projected) {
+        terrain = [this, view, &coordinates, projection, eye, protectChart](Point projected) {
+            auto pixel = coordinates.screenAtProjected(projected);
             if (protectChart && std::ranges::any_of(active_, [&](const auto* entry) {
                     const auto& chart = *entry->chart;
                     if (chart.rasterPage) return false;
                     const auto point = nearestWorldCopy(projected, chart.bounds.center().x);
                     return chart.bounds.intersects({point.x, point.y, point.x, point.y}) &&
                         coverageContains(chart, projected);
-                })) return 0.0;
+                })) return pixel;
 
-            for (const auto& [id, tile] : wantedTerrain_ | std::views::reverse) {
-                const auto bounds = terrainTileBounds(id);
-                const auto point = nearestWorldCopy(projected, bounds.center().x);
-                if (!bounds.intersects({point.x, point.y, point.x, point.y})) continue;
-                const auto distance = terrainLodDistance(eye, projected);
-                if (id.zoom && distance >= terrainLodEnd(id.zoom)) continue;
-                auto elevation = sampleTerrainHeight(*tile, bounds, point);
-                if (id.zoom) {
-                    const auto morph = terrainLodMorphFactor(distance, id.zoom);
-                    const auto parent = wantedTerrain_.find(terrainParent(id));
-                    if (morph > 0 && parent != wantedTerrain_.end()) {
-                        const auto parentBounds = terrainTileBounds(parent->first);
-                        const auto parentPoint = nearestWorldCopy(projected, parentBounds.center().x);
-                        elevation = std::lerp(elevation, sampleTerrainHeight(*parent->second, parentBounds, parentPoint), morph);
-                    }
+            for (const auto& patch : overlayTerrain_) {
+                if (const auto height = sampleOverlayTerrain(patch, projected, projection, eye, view.relief)) {
+                    pixel.y -= *height * projection.sine / view.metersPerPixel;
+                    break;
                 }
-                return (elevation >= 0 ? view.relief.showLand : view.relief.showWater) ? elevation : 0.0;
             }
-            return 0.0;
+            return pixel;
         };
     }
     overlays_.project(coordinates, view, logical, overlayObstacles_, overlayTerrainRevision_, terrain);
@@ -4852,7 +4991,16 @@ bool Renderer::Impl::draw(View view) {
     prepareChartRasters(chartRasters);
     prepareBasemap(frame, view, width, height);
     visibilityReport_.resourceLimitedRelief = prepareTerrain(view, width, height);
-    visibilityReport_.terrainTransitionPending = terrainTransitionPending_;
+    bool reservationsChanged = false;
+    if (updateOverlayTerrain(view)) {
+        // The first projection reserves space for chart annotations and admits
+        // critical overlays before terrain. Now place terrain-anchored overlays
+        // against the surface that this frame will actually draw.
+        projectOverlays(view, width, height, drawable);
+        prepareOverlays(frame);
+        reservationsChanged = !selectedView_;
+    }
+    visibilityReport_.terrainTransitionPending = terrainTransitionPending_ || reservationsChanged;
     visibilityReport_.visibleDraftRelief = visibleTerrain_.size();
     visibilityReport_.resourceLimitedOverlays = limitedOverlays_.size();
     visibilityReport_.rejectedOverlayUpdates = overlays_.rejectedUpdates();

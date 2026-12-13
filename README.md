@@ -442,7 +442,7 @@ The packaged ice-surface grid is sampled every 64 native cells, about 30 km at t
 
 Workers normalize elevation into cached quadtree tiles. Continuous Distance-Dependent Level of Detail (CDLOD) displaces a shared grid on the GPU. Several detail levels can appear together. Resident parents cover each part of the view while their finer tiles load or upload. [Terrain architecture](docs/terrain-architecture.md)
 
-Chart-free views can refine from compatible GEBCO, ETOPO, AusBathyTopo and NOAA Coastal Relief Model crops. The source cache retains original provider data and metadata, including optional GEBCO Type Identifier files. A verified crop with complete elevation coverage can use the heightfield renderer. Areas without a compatible crop retain worldwide terrain. [Regional provider coverage and terms](docs/world-relief-providers.md)
+Chart-free views can refine from compatible GEBCO, ETOPO, AusBathyTopo and NOAA Coastal Relief Model crops. Copernicus GLO-30 or GLO-90 can refine inland terrain within a complete native GEBCO tile. The source cache retains original provider data and metadata, including optional GEBCO Type Identifier files. Areas without a compatible crop retain worldwide terrain. [Regional provider coverage and terms](docs/world-relief-providers.md)
 
 In the 3D nautical chart, exact active ENC coverage retains its ordinary chart colors, shorelines, small islands, drying areas and navigation features. Terrain heights are visual. Charted soundings, least depths, hazards and safety contours retain their own sources and datums. [Charted depth and terrain datums](docs/relief-datum-boundaries.md)
 

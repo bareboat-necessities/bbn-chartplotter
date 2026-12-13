@@ -80,7 +80,7 @@ struct OverlayPaint {
     const ChartCoordinates& coordinates;
     const OverlayStyle& style;
     const OverlayPolicy& policy;
-    const OverlayScene::ElevationSampler& sampleElevation;
+    const OverlayScene::TerrainProjector& projectTerrain;
     double worldShift;
     std::vector<Vertex>& vertices;
     ResourceReservation& charge;
@@ -90,8 +90,7 @@ struct OverlayPaint {
         switch (policy.depth) {
         case OverlayDepth::seaLevel: return coordinates.screenAtProjected(point);
         case OverlayDepth::terrain:
-            return sampleElevation ? coordinates.screenAtRelief(point, sampleElevation(point))
-                                   : coordinates.screenAtProjected(point);
+            return projectTerrain ? projectTerrain(point) : coordinates.screenAtProjected(point);
         case OverlayDepth::elevation: return coordinates.screenAtRelief(point, policy.elevationMetres);
         }
         return coordinates.screenAtProjected(point);
@@ -642,7 +641,7 @@ bool OverlayScene::containsImage(const OverlayImage* image) const {
 }
 
 void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, View view, Point size,
-                           const ElevationSampler& sampleElevation) {
+                           const TerrainProjector& projectTerrain) {
     const auto& item = entry.overlay;
     const auto& geometry = *entry.geometry;
     const bool screenPath = std::holds_alternative<OverlayScreenPath>(item.geometry);
@@ -660,7 +659,7 @@ void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, Vi
         if (!charge) return;
         mesh->charge = std::move(*charge);
     }
-    OverlayPaint paint{coordinates, item.style, item.policy, sampleElevation, shift, mesh->vertices, mesh->charge, {}};
+    OverlayPaint paint{coordinates, item.style, item.policy, projectTerrain, shift, mesh->vertices, mesh->charge, {}};
     try {
         const auto priority = item.policy.safetyCritical ? Priority::criticalOverlay : Priority::visibleChart;
         const auto pixelsPerLogical = coordinates.logicalToFramebuffer({1, 1});
@@ -734,9 +733,18 @@ void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, Vi
     entry.meshDirty = false;
 }
 
+bool OverlayScene::hasTerrainOverlays() const {
+    return std::ranges::any_of(entries_, [](const auto& item) {
+        const auto& overlay = item.second.overlay;
+        return overlay.policy.visible && overlay.style.opacity > 0 && overlay.policy.depth == OverlayDepth::terrain &&
+            !std::holds_alternative<OverlayAnnotation>(overlay.geometry) &&
+            !std::holds_alternative<OverlayScreenPath>(overlay.geometry);
+    });
+}
+
 void OverlayScene::project(const ChartCoordinates& coordinates, View view, Point size,
                            std::span<const Bounds> occupied, std::uint64_t terrainRevision,
-                           const ElevationSampler& sampleElevation) {
+                           const TerrainProjector& projectTerrain) {
     draws_.clear();
     presentationPending_ = true;
     drawnMeshes_.clear();
@@ -781,8 +789,9 @@ void OverlayScene::project(const ChartCoordinates& coordinates, View view, Point
         // component. Only one shared translation is possible per draw.
         const bool canTranslate = geographic && policy.depth == OverlayDepth::seaLevel &&
                                   entry.geometry->shapes.size() <= 1;
+        const bool reliefChanged = policy.depth == OverlayDepth::terrain && terrainRevision_ != terrainRevision;
         if (geographic && (canTranslate ? resetReference : view_ != view || size_ != size ||
-                           terrainRevision_ != terrainRevision)) {
+                           reliefChanged)) {
             entry.meshDirty = true;
         }
         if (!policy.visible || item.style.opacity == 0) {
@@ -807,7 +816,7 @@ void OverlayScene::project(const ChartCoordinates& coordinates, View view, Point
         }
         if (entry.meshDirty) {
             rebuild(entry, canTranslate ? reference : coordinates, canTranslate ? *referenceView_ : view,
-                    size, sampleElevation);
+                    size, projectTerrain);
             if (!entry.mesh) {
                 resourceLimited_.push_back(item.id);
                 projectionPending_ = true;

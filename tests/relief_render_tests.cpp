@@ -2384,6 +2384,92 @@ void testRegionalTerrainBorders(SDL_Window* window) {
            "Removing neighbors must restore the original regional-to-coarse boundary");
 }
 
+void testTerrainAnchoredOverlays(SDL_Window* window) {
+    using namespace chart;
+    Renderer renderer(window, {.samples = 1});
+    constexpr std::int16_t coarse = 30;
+    constexpr std::int16_t native = 230;
+    constexpr TerrainTileId westId{12, 2048, 2047};
+    constexpr TerrainTileId eastId{12, 2049, 2047};
+    const auto tile = [&](TerrainTileId id) {
+        auto result = uniformHeightTile(coarse, TerrainSurface::land);
+        result->id = id;
+        return result;
+    };
+    std::vector<std::shared_ptr<const HeightTile>> ancestors;
+    TerrainTileId parent = westId;
+    while (parent.zoom > 0) {
+        parent = {parent.zoom - 1, parent.x / 2, parent.y / 2};
+        ancestors.push_back(tile(parent));
+    }
+    const auto region = [&](TerrainTileId id) {
+        auto result = tile(id);
+        result->provenance = {.source = "GEBCO world / GEBCO regional", .version = "2026", .datum = "Visual MSL"};
+        result->regionalElevations.assign(result->elevations.size(), native);
+        for (int y = 2; y <= HeightTile::intervals - 2; ++y) {
+            for (int x = 2; x <= HeightTile::intervals - 2; ++x) {
+                const auto edge = std::min({x, y, HeightTile::intervals - x, HeightTile::intervals - y});
+                const double t = std::min(edge, 4) / 4.0;
+                result->elevations[HeightTile::sampleIndex(x, y)] =
+                    static_cast<std::int16_t>(std::lround(std::lerp(coarse, native, t * t * (3 - 2 * t))));
+            }
+        }
+        return result;
+    };
+    const auto west = region(westId);
+    const auto east = region(eastId);
+    auto isolated = ancestors;
+    isolated.push_back(west);
+    auto paired = isolated;
+    paired.push_back(east);
+
+    const auto seam = terrainTileSample(westId, HeightTile::intervals, HeightTile::intervals / 2);
+    const Point onSeaLevel{seam.x - 180, seam.y};
+    const Point atFixedHeight{seam.x + 180, seam.y};
+    View view{seam, 3, 0, 65};
+    view.relief.mode = ReliefPresentation::exploration;
+    const Point size{width, height};
+    const ChartCoordinates coordinates(view, size, size);
+    const OverlayStyle style{.stroke = color(220, 20, 100), .fill = color(220, 20, 100), .sizePixels = 16};
+    constexpr OverlayId draped = 6101, sea = 6102, fixed = 6103;
+    renderer.applyOverlayBatch({{
+        {draped, OverlayPoint{toGeographic(seam)}, style, {.depth = OverlayDepth::terrain}},
+        {sea, OverlayPoint{toGeographic(onSeaLevel)}, style, {}},
+        {fixed, OverlayPoint{toGeographic(atFixedHeight)}, style, {.depth = OverlayDepth::elevation, .elevationMetres = 90}}
+    }, {}});
+    const auto picked = [&](Point point, OverlayId id) {
+        const auto hits = renderer.pickOverlays(point);
+        return std::ranges::any_of(hits, [&](const auto& hit) { return hit.id == id; });
+    };
+    const auto coarsePoint = coordinates.screenAtRelief(seam, coarse);
+    const auto nativePoint = coordinates.screenAtRelief(seam, native);
+    const auto checkOtherDepths = [&] {
+        return picked(coordinates.screenAtProjected(onSeaLevel), sea) &&
+            picked(coordinates.screenAtRelief(atFixedHeight, 90), fixed);
+    };
+    renderer.setTerrainTiles(isolated);
+    settledTerrain(renderer, view);
+    expect(picked(coarsePoint, draped) && !picked(nativePoint, draped) && checkOtherDepths(),
+           "An isolated GEBCO edge must anchor its overlay to the coarse surface");
+
+    renderer.setTerrainTiles(paired);
+    snapshot(renderer, view);
+    expect(renderer.visibilityReport().terrainTransitionPending && picked(coarsePoint, draped),
+           "A terrain overlay must start on the old surface while an adjacent tile is admitted");
+    settledTerrain(renderer, view);
+    expect(picked(nativePoint, draped) && !picked(coarsePoint, draped) && checkOtherDepths(),
+           "The terrain overlay must follow the admitted native join while other depth modes stay fixed");
+    const auto resting = renderer.geometryActivity();
+    snapshot(renderer, view);
+    expect(renderer.geometryActivity().overlayRebuiltMeshes == resting.overlayRebuiltMeshes,
+           "A settled terrain overlay should reuse its projected mesh");
+
+    renderer.setTerrainTiles(isolated);
+    settledTerrain(renderer, view);
+    expect(picked(coarsePoint, draped) && !picked(nativePoint, draped) && checkOtherDepths(),
+           "Removing the neighboring tile must return the terrain overlay to the coarse ground");
+}
+
 void testExactNauticalCoverageOnTerrain(SDL_Window* window) {
     using namespace chart;
     Renderer renderer(window, {.samples = 1});
@@ -2466,6 +2552,7 @@ int main(int argc, char** argv) {
         testGpuHeightTiles(window.get());
         testTerrainDistanceMorph(window.get());
         testRegionalTerrainBorders(window.get());
+        testTerrainAnchoredOverlays(window.get());
         testExactNauticalCoverageOnTerrain(window.get());
         testTerrainReplacementAllocationFailure(window.get());
         testTerrainRetryAfterChartRetirement(window.get());

@@ -32,6 +32,7 @@ inline constexpr int maximumTerrainZoom = 24;
 }
 
 enum class TerrainSurface : std::uint8_t { unknown, land, water, drying };
+enum class TerrainLandRefinement : std::uint8_t { none, copernicus30, copernicus90 };
 
 // Approximate and unavailable samples are visual only. Native samples are
 // referenced to their identified source datum, transformed samples to the
@@ -62,11 +63,12 @@ struct HeightTile {
         return samples;
     }();
     std::array<TerrainSurface, side * side> classification{};
-    // Untapered samples on the same lattice, available for regional border
-    // joins. Empty for tiles without a joinable native grid.
+    // Samples on the same lattice with untapered regional borders. Empty for
+    // tiles without a joinable native grid.
     std::vector<std::int16_t> regionalElevations;
     float maximumError{}; // Maximum geometric approximation error, in metres.
     TerrainTileProvenance provenance;
+    TerrainLandRefinement landRefinement{TerrainLandRefinement::none};
 
     // Local coordinates put the upper-left interior sample at (0, 0).
     [[nodiscard]] static constexpr std::size_t sampleIndex(int column, int row) {

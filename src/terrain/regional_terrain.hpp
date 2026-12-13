@@ -22,7 +22,7 @@ struct ReliefRaster;
 // Identifies the first eligible visual donor in acquisition priority order.
 [[nodiscard]] const ReliefRaster* regionalTerrainRaster(const RegionalReliefInputs& anchor) noexcept;
 
-// Compares ordered eligible elevations independently of optional annotations.
+// Compares ordered eligible donors and any Copernicus refinements of GEBCO.
 [[nodiscard]] bool sameRegionalTerrainRasters(const RegionalReliefInputs& a, const RegionalReliefInputs& b);
 
 // The keys cover the canonical tile content and the ordered validated files.
@@ -31,7 +31,8 @@ struct ReliefRaster;
     const HeightTile& world, const RegionalReliefInputs& anchor);
 
 // Compose an anchor using the first usable donor with complete interior
-// coverage. Outer knots and halo retain the canonical worldwide samples.
+// coverage. Copernicus can refine GEBCO land inside its native border.
+// Outer knots and halo retain the canonical worldwide samples.
 [[nodiscard]] std::shared_ptr<const HeightTile> composeRegionalTerrain(
     const HeightTile& world, const RegionalReliefInputs& anchor, std::stop_token stop = {});
 
