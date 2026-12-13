@@ -91,6 +91,31 @@ python3 tools/benchmark_preparation.py cdlod-baseline/chartplotter candidate/cha
   --cache-dir ./identical-raw-inputs --mode relief --jobs 2 --runs 5
 ```
 
+## Boston Harbor ENC boundary
+
+![Matched NOAA ENC snapshots with and without regional terrain around the chart boundary](terrain-boston-enc-coverage.png)
+
+The matched 65° Vulkan capture used NOAA ENC US5BOSCD and real GEBCO 2026
+crops on Debian Trixie amd64 with Lavapipe. Both builds used the same chart,
+crops and camera. Regional detail reached both tiles that contain ENC
+coverage and uncovered terrain. In those tiles, 96,681 of 104,520 sampled
+pixels outside the ENC changed. All 23,256 sampled ENC interior pixels were
+identical. The measurement excludes a four-pixel buffer around the coverage
+boundary. Cold and warm normalized-cache images matched byte for byte, with
+zero Vulkan synchronization errors. [GEBCO 2026 attribution](../assets/GEBCO-NOTICE.md)
+
+```sh
+replay_cache=$(mktemp -d)
+chartplotter --cache-dir "$replay_cache" --portrayal native \
+  --cell US5BOSCD --prepare-only
+chartplotter --cache-dir "$replay_cache" --relief-providers gebco \
+  --download-relief-bbox=-71.024,42.326,-70.957,42.36
+chartplotter --cache-dir "$replay_cache" --offline --portrayal native \
+  --cell US5BOSCD --relief-providers gebco --prefetch-nm 0 \
+  --relief-mode 3d --view=-71.10,42.286,-70.872,42.415 \
+  --tilt 65 --size 640x400 --frames 20 --snapshot boston-enc-boundary.png
+```
+
 ## Early adaptive exaggeration measurements
 
 Matched frames used the same GEBCO input, 640 × 400 viewport, 65° tilt, palette, geographic center and scale. The fixed version applied the same stretch at every scale. The adaptive version increased the visual heights at overview scales. The table reports the fraction of corresponding pixels whose largest RGB-channel difference exceeded eight levels.
