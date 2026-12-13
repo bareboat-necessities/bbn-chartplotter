@@ -795,10 +795,15 @@ python3 tools/analyze_terrain_trace.py new-york-warm.json
 
 The milestone predicates are the same ones used by `--profile`. The upload
 completion span ends when the render thread observes a completed submission
-fence. It includes waiting for that observation. Read the frame's Vulkan
-timestamp separately for device execution time. The analyzer's stage sums
-can overlap across workers or include nested spans. Use the trace timeline
-to identify the critical path.
+fence and includes waiting for that observation. The analyzer reports
+presented frames before and after the first settled frame separately.
+Use an unchanged camera for steady-state measurements. For an interactive
+trace, `--frame-range FIRST LAST` selects the presented frames within a
+known motion interval. Each stage distribution sums its spans within
+each frame and reports how many frames contain that stage. Stage sums
+can overlap across workers or include nested spans. GPU render time comes
+from Vulkan timestamps and is attributed to the frame that submitted the
+work. Use the trace timeline to identify the critical path.
 
 In an instrumented New York replay before the admission change, the renderer
 had submitted the warm level-three through level-eight textures 208–262 ms

@@ -233,6 +233,8 @@ if(BUILD_TESTING)
     if(Python3_Interpreter_FOUND)
         add_test(NAME terrain-lod-benchmark-tests
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/terrain_lod_benchmark_tests.py")
+        add_test(NAME terrain-trace-analysis-tests
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/terrain_trace_analysis_tests.py")
     endif()
     add_executable(terrain-store-tests tests/terrain_store_tests.cpp)
     target_link_libraries(terrain-store-tests PRIVATE chart-data SQLite::SQLite3)
