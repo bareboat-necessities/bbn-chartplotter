@@ -37,6 +37,8 @@ using Clock = std::chrono::steady_clock;
 using Resolution = WorldReliefResolution;
 using DataSet = std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
 
+enum class ExistingGrid { reuse, verify, refresh };
+
 constexpr std::array resolutions{Resolution::coarse, Resolution::medium, Resolution::full};
 constexpr std::uint64_t threeGiB = 3ULL * 1024 * 1024 * 1024;
 constexpr std::uint64_t fullLimit = 8ULL * 1024 * 1024 * 1024;
@@ -232,9 +234,6 @@ void installNativeWorld(const fs::path& destination, bool refresh, const Downloa
     const auto rejected = rejectedNativeDownloadPath(destination);
     const auto part = downloadPart(incoming);
     const auto previousPart = downloadPart(destination);
-    if (regularFileBytes(previousPart) && !fs::exists(part) && !fs::exists(incoming)) {
-        commitChartDownload(previousPart, part);
-    }
     const auto validateBytes = [](const fs::path& candidate) {
         if (regularFileBytes(candidate) != gebcoNativeBytes) {
             throw std::runtime_error("Incomplete native GEBCO 2026 download");
@@ -243,10 +242,12 @@ void installNativeWorld(const fs::path& destination, bool refresh, const Downloa
     if (refresh) {
         discardChartDownload(incoming);
         discardChartDownload(rejected);
-    } else if (fs::exists(rejected) && !fs::exists(incoming)) {
-        throw std::runtime_error("Staged native GEBCO grid failed verification. Retry with --refresh");
     }
-    if (!fs::exists(incoming)) {
+    // Revalidate a previously rejected file in case the failure was temporary.
+    // Leave it marked as rejected until a complete scan succeeds.
+    const auto staged = !refresh && !fs::exists(incoming) && fs::exists(rejected) ? rejected : incoming;
+    if (!fs::exists(staged)) {
+        if (regularFileBytes(previousPart) && !fs::exists(part)) commitChartDownload(previousPart, part);
         const auto stored = regularFileBytes(part);
         if (stored == gebcoNativeBytes) {
             const auto checkpoint = readHttpValidator(httpValidatorFile(part));
@@ -280,21 +281,23 @@ void installNativeWorld(const fs::path& destination, bool refresh, const Downloa
         }
     }
     try {
-        openWorldDownload(incoming, gebcoNativeColumns, true).verify(stop);
+        openWorldDownload(staged, gebcoNativeColumns, true).verify(stop);
     } catch (const DownloadCanceled&) {
         throw;
-    } catch (const std::runtime_error&) {
+    } catch (const std::runtime_error& error) {
         if (stop.stop_requested()) throw DownloadCanceled();
-        // Keep the bad artifact separate from a resumable body or a staged
-        // download interrupted during verification. Refresh can remove it.
-        commitChartDownload(incoming, rejected);
-        throw;
+        commitChartDownload(staged, rejected);
+        throw std::runtime_error("Staged native GEBCO grid failed verification: " + std::string(error.what()) +
+                                 ". Retry without --refresh to verify the retained file, or add --refresh to replace it.");
     }
     if (stop.stop_requested()) throw DownloadCanceled();
-    commitChartDownload(incoming, destination);
+    commitChartDownload(staged, destination);
+    if (staged != rejected) discardChartDownload(rejected);
+    discardChartDownload(part);
+    discardChartDownload(previousPart);
 }
 
-void installLevel(const fs::path& cache, Resolution resolution, bool offline, bool refresh,
+void installLevel(const fs::path& cache, Resolution resolution, bool offline, ExistingGrid policy,
                   const WorldReliefProgress& progress, std::stop_token stop) {
     const auto destination = gridPath(cache, resolution);
     std::optional<CacheLock> lock;
@@ -302,10 +305,15 @@ void installLevel(const fs::path& cache, Resolution resolution, bool offline, bo
         fs::create_directories(destination.parent_path());
         lock.emplace(destination.string() + ".lock", stop);
     }
-    if (!refresh || offline) {
+    const bool pendingNative = resolution == Resolution::full && !offline &&
+        (fs::exists(nativeDownloadPath(destination)) || fs::exists(rejectedNativeDownloadPath(destination)));
+    if (policy != ExistingGrid::refresh && !pendingNative) {
         try {
-            Raster existing(destination);
+            const Raster existing(destination);
+            if (policy == ExistingGrid::verify) existing.verify(stop);
             return;
+        } catch (const DownloadCanceled&) {
+            throw;
         } catch (const std::runtime_error&) {
             if (offline) throw std::runtime_error("World relief " + std::string(worldReliefResolutionName(resolution)) +
                                                   " grid is missing or invalid in offline mode");
@@ -314,7 +322,7 @@ void installLevel(const fs::path& cache, Resolution resolution, bool offline, bo
     DownloadProgress report;
     if (progress) report = [&](std::uint64_t bytes, std::uint64_t total) { progress(resolution, bytes, total); };
     if (resolution == Resolution::full) {
-        installNativeWorld(destination, refresh, report, stop);
+        installNativeWorld(destination, policy == ExistingGrid::refresh, report, stop);
         return;
     }
     const auto stride = resolution == Resolution::coarse ? 64U : 16U;
@@ -515,9 +523,12 @@ void installWorldRelief(const fs::path& cache, Resolution resolution, bool offli
                         const WorldReliefProgress& progress, std::stop_token stop) {
     for (const auto level : resolutions) {
         if (stop.stop_requested()) throw DownloadCanceled();
-        // Reuse installed fallback levels when the selected native grid is
-        // being conditionally refreshed, including on a nearly full disk.
-        installLevel(cache, level, offline, refresh && (resolution != Resolution::full || level == resolution), progress, stop);
+        auto policy = ExistingGrid::reuse;
+        if (refresh && !offline) {
+            // Verified fallbacks need no replacement space during native refresh.
+            policy = resolution == Resolution::full && level != resolution ? ExistingGrid::verify : ExistingGrid::refresh;
+        }
+        installLevel(cache, level, offline, policy, progress, stop);
         if (level == resolution) return;
     }
 }

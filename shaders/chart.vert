@@ -32,6 +32,7 @@ layout(push_constant) uniform Transform {
     vec2 layoutOffset;
     float glyphScale;
 #ifdef PROTECTED_CHART_FILL
+    uint clipEnabled;
     vec2 clipMinimum;
     vec2 clipMaximum;
 #endif
@@ -81,7 +82,7 @@ void main() {
                        (offset + transform.layoutOffset) * transform.pixelToClip, depth, 1.0);
 #ifdef PROTECTED_CHART_FILL
     coverageClip = vec4(1.0);
-    if (transform.clipMinimum.x < transform.clipMaximum.x) {
+    if (transform.clipEnabled != 0u) {
         vec2 plane = projected + (offset + transform.layoutOffset) / transform.pixelsPerMeter;
         vec2 local = transform.oriented == 0u ? plane : transform.cameraRight * plane.x +
             transform.cameraUp * (plane.y / dot(transform.cameraUp, transform.cameraUp));

@@ -41,6 +41,7 @@ namespace {
 // remains active for validation and for every allocation outside the fault.
 VkResult injectedAllocationResult = VK_SUCCESS;
 unsigned injectedAllocationCalls = 0;
+bool holdQueriedFences = false;
 
 } // namespace
 
@@ -55,7 +56,17 @@ extern "C" VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkAllocateMemory(
     return __real_vkAllocateMemory(device, info, allocator, memory);
 }
 
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL __real_vkGetFenceStatus(VkDevice, VkFence);
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkGetFenceStatus(VkDevice device, VkFence fence) {
+    return holdQueriedFences ? VK_NOT_READY : __real_vkGetFenceStatus(device, fence);
+}
+
 namespace {
+
+struct HoldQueriedFences {
+    HoldQueriedFences() { holdQueriedFences = true; }
+    ~HoldQueriedFences() { holdQueriedFences = false; }
+};
 
 constexpr int width = 640;
 constexpr int height = 400;
@@ -193,6 +204,7 @@ void testDraftReliefComposition(chart::Renderer& renderer) {
     const std::array active{&chart};
     renderer.setActiveCharts(active);
     const auto incompatible = std::make_shared<ReliefMesh>(*detail);
+    incompatible->bounds.east = 250;
     incompatible->provenance.push_back({"test datum", "MLLW", DatumStatus::unavailable, 0, 1});
     renderer.setRelief({incompatible});
     const auto protectedArea = snapshot(renderer, steep);
@@ -242,6 +254,23 @@ void testEmptyDatumFillProtection(chart::Renderer& renderer) {
     const auto rotatedUnion = snapshot(renderer, rotated);
     expect(rotatedUnion.rgba == rotatedMask.rgba,
            "Projected protection must respect the union of intersecting masks when the chart rotates");
+
+    renderer.setReliefFillProtection({{100, -500, 100.000001, 500}});
+    const auto collapsed = snapshot(renderer, steep);
+    expect(collapsed.rgba == draft.rgba, "A protection rectangle that rounds to zero must not protect an entire fill");
+
+    const auto partial = surface({180, 100, 250, 500}, 0, ReliefMaterial::water);
+    partial->bounds.south = -500;
+    partial->provenance.push_back({"test datum", "MLLW", DatumStatus::partial, 1, 1});
+    renderer.setRelief({partial});
+    renderer.setReliefFillProtection({{-300, -500, 0, 500}});
+    const auto mixed = snapshot(renderer, steep);
+    constexpr int omitted = width / 2 + 215;
+    expect(pixel(mixed, west, row) == pixel(chartFill, west, row) &&
+               pixel(mixed, east, row) == pixel(draft, east, row) &&
+               pixel(mixed, omitted, row) == pixel(chartFill, omitted, row),
+           "Fully and partially omitted tiles must protect their fills without covering the draft between them");
+    renderer.setRelief({});
     renderer.setReliefFillProtection({});
     renderer.setReliefDraft({});
     renderer.removeChart(fixture);
@@ -299,6 +328,10 @@ void testReliefEdgeFeather(chart::Renderer& renderer) {
     const auto missingEdge = snapshot(renderer, steep);
     expect(pixel(missingEdge, rightEdge - 3, row) == pixel(feathered, rightEdge - 3, row),
            "A partial neighbor bounding box must not suppress the feather across its uncovered edge");
+    constexpr int coveredRow = row + 140;
+    expect(pixel(missingEdge, rightEdge - 3, coveredRow) == pixel(continued, rightEdge - 3, coveredRow) &&
+               pixel(continued, rightEdge - 3, coveredRow) != pixel(feathered, rightEdge - 3, coveredRow),
+           "The indexed part of a partial shared edge must remain opaque");
 
     const auto lower = surface({110, -900, 420, 0}, -10, ReliefMaterial::water);
     const auto upper = surface({110, 0, 420, 900}, -10, ReliefMaterial::water);
@@ -511,7 +544,7 @@ void testDraftYieldsToEncUnderGpuPressure() {
                          width, height, SDL_WINDOW_VULKAN), SDL_DestroyWindow);
     if (!window) throw std::runtime_error(SDL_GetError());
     ResourceBudgets budgets;
-    budgets.gpuBytes = 48 * mib;
+    budgets.gpuBytes = 96 * mib;
     const auto resources = std::make_shared<ResourceManager>(budgets);
     Renderer renderer(window.get(), {.samples = 1, .resources = resources});
     constexpr View view{{}, 1, 0, 70};
@@ -529,6 +562,13 @@ void testDraftYieldsToEncUnderGpuPressure() {
     const auto idle = resources->snapshot();
     addChart();
     const auto chartColor = paint(snapshot(renderer, view));
+    renderer.removeChart(official);
+    snapshot(renderer, view);
+    snapshot(renderer, view);
+    // Retiring the first page and uploading again takes the other frame slot.
+    // A discrete GPU can keep its transfer staging in both slots after this.
+    addChart();
+    expect(paint(snapshot(renderer, view)) == chartColor, "The second frame slot did not upload the ENC fixture");
     const auto chartResident = resources->snapshot();
     expect(chartColor != baselineColor && chartResident.gpuBytes > idle.gpuBytes + 16 * mib,
            "The pressure fixture must allocate a separately visible ENC page");
@@ -538,11 +578,23 @@ void testDraftYieldsToEncUnderGpuPressure() {
     const auto draft = surface({-1100, -1100, 1100, 1100}, 0, ReliefMaterial::land);
     draft->vertices.resize(100'000);
 
-    const auto compete = [&] {
+    const auto compete = [&](bool deferDraftFence) {
         const auto pressure = resources->tryReserve(ResourceKind::gpuOther,
             budgets.gpuBytes - chartResident.gpuBytes, Priority::criticalOverlay);
         expect(pressure.has_value(), "The fixture could not leave enough memory for exactly one ENC");
         addChart();
+        if (deferDraftFence) {
+            {
+                const HoldQueriedFences hold;
+                snapshot(renderer, view);
+                const auto report = renderer.visibilityReport();
+                expect(report.resourceLimitedTiles == 1 && report.visibleDraftRelief == 0 &&
+                           renderer.chartGeometryUploadPending() && !renderer.chartGeometryUploadMayRetry(),
+                       "A draft that blocked visible ENC must wait for its preceding fence without resubmitting");
+            }
+            expect(renderer.chartGeometryUploadMayRetry(),
+                   "The completed draft fence must wake the idle ENC retry");
+        }
         const auto result = snapshot(renderer, view);
         const auto report = renderer.visibilityReport();
         expect(paint(result) == chartColor && report.resourceLimitedTiles == 0 && report.visibleDraftRelief == 0,
@@ -550,12 +602,54 @@ void testDraftYieldsToEncUnderGpuPressure() {
         renderer.removeChart(official);
     };
     renderer.setReliefDraft({draft});
-    compete();
+    compete(false);
     snapshot(renderer, view);
     snapshot(renderer, view);
     expect(renderer.visibilityReport().visibleDraftRelief == 1,
            "The draft must become resident once chart pressure is relaxed");
-    compete();
+    compete(true);
+
+    constexpr View flat{{}, 1};
+    renderer.setReliefDraft({});
+    snapshot(renderer, flat);
+    snapshot(renderer, flat);
+    const auto addRaster = [&](const std::shared_ptr<Chart>& chart) {
+        renderer.addChart(chart);
+        renderer.setActiveCharts(std::array<const Chart*, 1>{chart.get()});
+    };
+    auto raster = std::make_shared<Chart>();
+    raster->inventoryId = "fixture:pending-draft-raster";
+    raster->bounds = {-250, -170, 250, 170};
+    auto page = std::make_shared<ChartRasterPage>();
+    constexpr auto rasterSide = 1024;
+    page->raster = {raster->bounds, rasterSide, rasterSide, std::vector<std::uint8_t>(rasterSide * rasterSide * 4, 255)};
+    page->metresPerPixel = 1;
+    raster->rasterPage = std::move(page);
+    addRaster(raster);
+    expect(paint(snapshot(renderer, flat)) == color(255, 255, 255),
+           "The raster pressure fixture did not render its chart page");
+    const auto rasterResident = resources->snapshot();
+    renderer.removeChart(*raster);
+    snapshot(renderer, flat);
+    snapshot(renderer, flat);
+    renderer.setReliefDraft({draft});
+    snapshot(renderer, view);
+    expect(renderer.visibilityReport().visibleDraftRelief == 1, "The raster pressure fixture has no resident draft");
+    const auto rasterPressure = resources->tryReserve(ResourceKind::gpuOther,
+        budgets.gpuBytes - rasterResident.gpuBytes, Priority::criticalOverlay);
+    expect(rasterPressure.has_value(), "The fixture could not leave enough memory for exactly one raster page");
+    {
+        const HoldQueriedFences hold;
+        renderer.setReliefDraft({});
+        addRaster(raster);
+        snapshot(renderer, flat);
+        expect(renderer.visibilityReport().resourceLimitedRasterPages == 1 && !renderer.chartRasterUploadMayRetry(),
+               "The raster should wait when the retired draft's fence has not been observed");
+    }
+    expect(renderer.chartRasterUploadMayRetry(), "The completed draft fence must wake the idle raster retry");
+    expect(paint(snapshot(renderer, flat)) == color(255, 255, 255) &&
+               renderer.visibilityReport().resourceLimitedRasterPages == 0,
+           "The idle raster retry must display the chart after reclaiming the finished draft");
 }
 
 void testScreenOverlayAntialiasing(chart::Renderer& renderer) {

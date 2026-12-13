@@ -38,6 +38,8 @@ struct HttpFetchOptions {
     // Give up when slower than 512 bytes/s for this long; 0 leaves only the timeout.
     long lowSpeedSeconds{30};
     const char* accept{};
+    // Request bounded byte ranges using libcurl's Range syntax. This is independent of resuming a file.
+    std::string range;
     // Append to the destination from this offset, if the server still has the version ifRange names.
     std::uint64_t resumeFrom{};
     std::string ifRange;
@@ -57,6 +59,8 @@ struct HttpFetchResult {
     long status{};
     HttpValidator validator;
     std::uint64_t bytes{};
+    std::string contentType;
+    std::int64_t contentLength{-1};
     // The response ignored or rejected the requested byte range.
     bool rangeRefused{};
 };

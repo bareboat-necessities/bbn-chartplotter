@@ -581,7 +581,7 @@ void testEstimatedCoastalPreview(const std::filesystem::path& cache) {
     if (!matches(optical, outside, -12) || !matches(optical, inside, -4) || !matches(surveyed, inside, -17) ||
         !matches(authoritative, inside, -12) || !matches(measured, inside, -22) || !matches(overlapping, inside, -12) ||
         !std::isnan(physicalAt(optical, inside)) || !std::isnan(physicalAt(overlapping, inside)) ||
-        std::abs(physicalAt(authoritative, inside) + 12) > 0.01F) {
+        !(std::abs(physicalAt(authoritative, inside) + 12) <= 0.01F)) {
         throw std::runtime_error("Modeled coastal relief must preserve the supported physical depth and source footprint");
     }
 }
@@ -623,6 +623,48 @@ void testNominalReliefIsVisual(const std::filesystem::path& cache) {
         std::isfinite(reopened->physicalOnTriangle({mesh.indices[0], mesh.indices[1], mesh.indices[2]},
                                                    {0.25, 0.25, 0.5}))) {
         throw std::runtime_error("Reopening nominal relief restored a physical depth");
+    }
+}
+
+void testStitchedVisualPhysicalDepth(const std::filesystem::path& cache) {
+    constexpr chart::Bounds visualBounds{0, 0, 2000, 2000};
+    constexpr chart::Bounds northBounds{0, 2000, 2000, 4000};
+    constexpr chart::Bounds westBounds{-2000, 0, 0, 2000};
+    constexpr int intervals = 40;
+    const auto nominalPath = cache / "visual-corner.tif";
+    const auto resolvedPath = cache / "resolved-corner.tif";
+    writeElevationFixture(nominalPath, visualBounds, [](double, double) { return -2600.0F; });
+    writeElevationFixture(resolvedPath, {-2000, 0, 2000, 4000}, [](double, double) { return -2400.0F; });
+    auto nominal = raster(nominalPath, chart::ReliefRasterKind::regional, false,
+                          chart::VerticalDatum::regional("GEBCO:nominal"));
+    nominal.nativePreview = chart::ReliefNativePreview::combined;
+    const std::array nominalSources{nominal}, resolvedSources{raster(resolvedPath)};
+    const auto prepare = [&](chart::Bounds bounds, std::span<const chart::ReliefRaster> sources, bool decimate = true) {
+        return std::make_shared<const chart::ReliefMesh>(
+            chart::prepareReliefMesh(bounds, chartFrame(), sources, intervals, {}, {}, {}, {}, {}, decimate));
+    };
+    const auto visual = prepare(visualBounds, nominalSources);
+    const auto dense = prepare(visualBounds, nominalSources, false);
+    const auto north = prepare(northBounds, resolvedSources);
+    const auto west = prepare(westBounds, resolvedSources);
+    if (!visual->offshoreGrid.visualOnly || dense->offshoreGrid.width) {
+        throw std::runtime_error("The visual stitching fixture needs both sparse and dense meshes");
+    }
+    for (const auto& input : {visual, dense}) {
+        const auto joined = chart::stitchReliefMeshes(std::array{input, north, west});
+        if (joined.tiles.size() != 3 || !joined.issues.empty()) {
+            throw std::runtime_error("The visual tile did not stitch to both resolved neighbors");
+        }
+        const auto& mesh = *joined.tiles.front().mesh;
+        // The first cell keeps its dense triangulation. Its northwest face
+        // touches both seams, but the other face still has an unresolved vertex.
+        const auto physical = [&](std::size_t first) {
+            return mesh.physicalOnTriangle({mesh.indices.at(first), mesh.indices.at(first + 1),
+                                            mesh.indices.at(first + 2)}, {0.25, 0.25, 0.5});
+        };
+        if (physical(0) != -2400 || !std::isnan(physical(3))) {
+            throw std::runtime_error("Picking a stitched visual tile lost its resolved corner depth or exposed a nominal depth");
+        }
     }
 }
 
@@ -770,8 +812,9 @@ void testSurveyNormalsAcrossTileEdge(const std::filesystem::path& cache) {
     if (!leftEdge || !rightEdge) throw std::runtime_error("The survey omitted a shared edge vertex");
     const auto& a = left.vertices[*leftEdge];
     const auto& b = right.vertices[*rightEdge];
-    if (a.elevation != -3200 || b.elevation != a.elevation || std::abs(b.nx) < 0.01F ||
-        std::abs(a.nx - b.nx) > 1e-6F || std::abs(a.ny - b.ny) > 1e-6F || std::abs(a.nz - b.nz) > 1e-6F) {
+    if (a.elevation != -3200 || b.elevation != a.elevation ||
+        !(std::abs(b.nx) >= 0.01F && std::abs(a.nx - b.nx) <= 1e-6F &&
+          std::abs(a.ny - b.ny) <= 1e-6F && std::abs(a.nz - b.nz) <= 1e-6F)) {
         throw std::runtime_error("A three-knot survey boundary changed the shared terrain normal");
     }
 }
@@ -2010,7 +2053,7 @@ void testOfflineCoarseReliefFromChildren(const std::filesystem::path& cache) {
     const auto awaySelection = chart::selectReliefTiles(away, nearView, nearbyNm);
     if (std::ranges::find(awaySelection.visible, *parent) != awaySelection.visible.end() ||
         std::ranges::find(awaySelection.nearby, *parent) == awaySelection.nearby.end()) {
-        throw std::runtime_error("The survey expiry fixture must keep the hidden parent in its prefetch set");
+        throw std::runtime_error("The survey reentry fixture must keep the hidden parent in its prefetch set");
     }
     const auto fixed = std::make_shared<const chart::VerticalDatumModel>();
     chart::ReliefLoader loader(pool, survey, true, false, nearbyNm, {}, {.fixed = fixed},
@@ -2022,10 +2065,9 @@ void testOfflineCoarseReliefFromChildren(const std::filesystem::path& cache) {
     };
     const auto before = read(home);
     if (!before || std::ranges::none_of(before->meshes, [&](const auto& pair) { return pair.first == *parent; })) {
-        throw std::runtime_error("The survey expiry fixture did not stage the parent fallback");
+        throw std::runtime_error("The survey reentry fixture did not stage the parent fallback");
     }
     (void)read(away);
-    std::filesystem::last_write_time(marker, std::filesystem::file_time_type::clock::now() - std::chrono::days(8));
     auto exact = marker;
     exact.replace_extension(".tif");
     writeElevationFixture(exact, bounds, [](double, double) { return -1110; });
@@ -2034,7 +2076,69 @@ void testOfflineCoarseReliefFromChildren(const std::filesystem::path& cache) {
     const auto mesh = std::ranges::find(after->meshes, *parent, [](const auto& entry) { return entry.first; });
     const auto replacedHeight = mesh == after->meshes.end() ? std::nullopt : surfaceAt(*mesh->second, westCenter);
     if (!replacedHeight || std::abs(*replacedHeight + 1110) > 0.01) {
-        throw std::runtime_error("Returning to an expired negative entry did not reopen its now-available exact crop");
+        throw std::runtime_error("Returning to a survey tile did not reopen its now-available exact crop");
+    }
+}
+
+void testGmrtNegativeCacheExpiry(const std::filesystem::path& cache) {
+    const chart::ReliefTile tile{fixtureZoom, 309, 378};
+    const chart::ReliefTile neighbor{fixtureZoom, tile.x + 1, tile.y};
+    const chart::ReliefTile parent{fixtureZoom - 1, tile.x / 2, tile.y / 2};
+    const auto bounds = chart::reliefTileBounds(tile);
+    const auto gmrt = cache / "relief-v1" / chart::reliefProviderCacheKey(chart::ReliefProvider::gmrt);
+    const auto path = [&](chart::ReliefTile id, std::string_view extension) {
+        return gmrt / std::to_string(id.zoom) / std::to_string(id.x) / (std::to_string(id.y) + std::string(extension));
+    };
+    const auto marker = path(tile, ".no-coverage");
+    const auto exact = path(tile, ".tif");
+    for (const auto& file : {marker, path(neighbor, ".no-coverage"), path(parent, ".tif")}) {
+        std::filesystem::create_directories(file.parent_path());
+    }
+    std::ofstream(marker, std::ios::binary).put('\1');
+    std::ofstream(path(neighbor, ".no-coverage"), std::ios::binary).put('\1');
+    writeElevationFixture(path(parent, ".tif"), chart::reliefTileBounds(parent), [](double, double) { return -900; });
+    const auto response = cache / "exact-response.tif";
+    writeElevationFixture(response, bounds, [](double, double) { return -1110; });
+
+    constexpr chart::Point viewport{40, 20};
+    constexpr unsigned prefetchNm = 200;
+    const chart::View home{bounds.center(), tileSize / 512, 0, 80};
+    const chart::View away{chart::reliefTileBounds(neighbor).center(), home.metersPerPixel, 0, home.tilt};
+    const auto awaySelection = chart::selectReliefTiles(away, viewport, prefetchNm);
+    if (chart::selectReliefTiles(home, viewport, prefetchNm).visible != std::vector{tile} ||
+        awaySelection.visible != std::vector{neighbor} ||
+        std::ranges::find(awaySelection.nearby, tile) == awaySelection.nearby.end()) {
+        throw std::runtime_error("The GMRT expiry fixture must retain the requested tile during the pan");
+    }
+    std::atomic_size_t requests{};
+    const auto transport = [&](std::string_view url, const std::filesystem::path& staged, std::stop_token) {
+        ++requests;
+        if (url.find("GridServer?layer=topo-mask") == std::string_view::npos || staged.filename() != exact.filename()) {
+            throw std::runtime_error("Unexpected terrain request in the GMRT expiry fixture");
+        }
+        std::filesystem::copy_file(response, staged);
+    };
+    chart::WorkerPool pool(2);
+    const auto fixed = std::make_shared<const chart::VerticalDatumModel>();
+    chart::ReliefLoader loader(pool, cache, false, false, prefetchNm, {}, {.fixed = fixed},
+                               {.download = transport, .providers = chart::parseReliefProviders("gmrt")});
+    const auto read = [&](chart::View view) {
+        loader.requestViewport(view, viewport, chart::Activity::background, true);
+        loader.wait();
+        return loader.take();
+    };
+    const auto depth = [&](const std::optional<chart::ReliefUpdate>& update) {
+        if (!update || !update->ready) return std::optional<float>{};
+        const auto mesh = std::ranges::find(update->meshes, tile, [](const auto& entry) { return entry.first; });
+        return mesh == update->meshes.end() ? std::optional<float>{} : surfaceAt(*mesh->second, bounds.center());
+    };
+    if (depth(read(home)) != -900.0F || requests != 0 || std::filesystem::exists(exact)) {
+        throw std::runtime_error("A fresh GMRT marker must suppress the request while its parent covers the tile");
+    }
+    (void)read(away);
+    std::filesystem::last_write_time(marker, std::filesystem::file_time_type::clock::now() - std::chrono::days(8));
+    if (depth(read(home)) != -1110.0F || requests != 1 || !std::filesystem::exists(exact)) {
+        throw std::runtime_error("An expired GMRT marker must permit an exact request on reentry");
     }
 }
 
@@ -2705,6 +2809,7 @@ int main(int argc, char** argv) {
             testEstimatedCoastalPreview(cache / "coastal-estimates");
             testCoastalCacheWithNoDrawableWater(cache / "shallow-coastal-cache");
             testNominalReliefIsVisual(cache);
+            testStitchedVisualPhysicalDepth(cache);
             testResolvedHeightsReplaceNominalPreview(cache / "nominal-and-resolved");
             testCopernicusFallbackCoverage(cache / "copernicus-fallback");
             testSurveyedWaterPreviewHalo(cache);
@@ -2730,6 +2835,7 @@ int main(int argc, char** argv) {
             testTileSelection();
             testHiddenReliefYields(cache / "hidden");
             testOfflineCoarseReliefFromChildren(cache / "coarse-offline");
+            testGmrtNegativeCacheExpiry(cache / "gmrt-expiry");
             testPacificReliefFootprint(cache);
             testCachedAustralianRelief(cache / "australia-offline");
             testOfflineOffshoreMosaic(cache / "offshore-mosaic");

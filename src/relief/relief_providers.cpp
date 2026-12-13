@@ -55,6 +55,10 @@ constexpr std::array<ReliefProviderInfo, reliefProviderCount> known{{
      "Directly observed Southern Ocean cells south of 50° S", "Nominal mean sea level; visual preview",
      "CC BY 4.0; credit the IBCSO team and Australian Antarctic Division COG distribution",
      "https://ibcso.org/ibcso-2025-annual-release/", 500, false, false, true},
+    {ReliefProvider::ibcao, "ibcao", "International Bathymetric Chart of the Arctic Ocean", "5.2 (2026)",
+     "Direct sounding coverage in the Arctic north of 64° N", "Nominal mean sea level; visual preview",
+     "Open Data Commons Attribution License; credit IBCAO, DOI 10.17043/ibcao-5.2",
+     "https://www.gebco.net/data-products/gridded-bathymetry-data/arctic-ocean", 100, false, false, true},
     {ReliefProvider::gmrt, "gmrt", "GMRT masked multibeam", "4.5.1",
      "Worldwide curated survey footprints", "Survey source reference; no common datum verified",
      "CC BY 4.0; cite GMRT and the identifiable contributing surveys",
@@ -229,6 +233,7 @@ std::string_view reliefProviderCacheKey(ReliefProvider provider) {
         case ReliefProvider::noaaCrm: return "noaa-crm-2023-2025";
         case ReliefProvider::pacificBathymetry: return "dep-sdb-0.0.1";
         case ReliefProvider::ibcso: return "ibcso-annual-2025-survey";
+        case ReliefProvider::ibcao: return "ibcao-5.2-survey";
         case ReliefProvider::gmrt: return "gmrt-survey";
         case ReliefProvider::bluetopo: return "bluetopo-survey-v1";
         case ReliefProvider::emodnet: return "emodnet-2024-survey";

@@ -1722,8 +1722,9 @@ double OffshoreElevationGrid::elevationAt(Point local, Bounds bounds) const {
 }
 
 double ReliefMesh::physicalOnTriangle(std::array<std::uint32_t, 3> face, std::array<double, 3> weights) const {
-    if (offshoreGrid.visualOnly) return std::numeric_limits<double>::quiet_NaN();
-    if (!offshoreGrid.width) {
+    if (!offshoreGrid.width || offshoreGrid.visualOnly) {
+        // Stitching can resolve the physical vertices of a perimeter triangle
+        // even when the offshore grid itself contains only display elevations.
         return weights[0] * physical[face[0]] + weights[1] * physical[face[1]] + weights[2] * physical[face[2]];
     }
     Point local{};

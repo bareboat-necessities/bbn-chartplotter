@@ -7,6 +7,7 @@
 #include "downloader/http_fetch.hpp"
 #include "relief/regional_relief_grid.hpp"
 #include "util/gdal_registration.hpp"
+#include "util/gdal_write.hpp"
 
 #include <cpl_error.h>
 #include <cpl_json.h>
@@ -31,7 +32,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -368,18 +368,6 @@ Dataset openEmodnetBand(const fs::path& path, std::string_view variable) {
     return dataset;
 }
 
-template<typename Operation>
-bool finishGdalWrite(Operation operation) {
-    CPLErrorReset();
-    // GDAL 3.6 reports flush and close errors through CPL only.
-    if constexpr (std::is_void_v<decltype(operation())>) {
-        operation();
-    } else if (operation() != CE_None) {
-        return false;
-    }
-    return CPLGetLastErrorType() < CE_Failure;
-}
-
 void writeCrop(const fs::path& destination, std::array<double, 6> transform, int width, int height,
                std::span<float> elevation, const char* datum, const char* source, int horizontalEpsg = 4326) {
     CPLStringList creation;
@@ -404,9 +392,7 @@ void writeCrop(const fs::path& destination, std::array<double, 6> transform, int
             CE_None) {
         throw std::runtime_error("Cannot store relief provider crop measurements");
     }
-    const bool flushed = finishGdalWrite([&] { return result->FlushCache(); });
-    const bool closed = finishGdalWrite([&] { return GDALClose(result.release()); });
-    if (!flushed || !closed) throw std::runtime_error("Cannot finalize relief provider crop");
+    if (!finalizeGdalWrite(result)) throw std::runtime_error("Cannot finalize relief provider crop");
 }
 
 std::string chsSubsetUrl(const regional_detail::ChsWindow& window, bool fine) {

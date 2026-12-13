@@ -5,6 +5,7 @@
 #include "relief/pacific_relief.hpp"
 
 #include "util/gdal_registration.hpp"
+#include "util/gdal_write.hpp"
 
 #include <cpl_string.h>
 #include <cpl_vsi.h>
@@ -224,8 +225,8 @@ void writeCrop(const std::filesystem::path& path, Crop crop, const OGRSpatialRef
     options.SetNameValue("COMPRESS", "DEFLATE");
     options.SetNameValue("PREDICTOR", "3");
     auto* driver = GetGDALDriverManager()->GetDriverByName("GTiff");
-    const Dataset target(driver ? driver->Create(path.c_str(), crop.width(), crop.height(), 1, GDT_Float32,
-                                                 options.List()) : nullptr, &GDALClose);
+    Dataset target(driver ? driver->Create(path.c_str(), crop.width(), crop.height(), 1, GDT_Float32,
+                                           options.List()) : nullptr, &GDALClose);
     std::array transform{static_cast<double>(crop.west), static_cast<double>(nativeSpacing), 0.,
                          static_cast<double>(crop.north), 0., -static_cast<double>(nativeSpacing)};
     if (!target || target->SetGeoTransform(transform.data()) != CE_None || target->SetSpatialRef(&reference) != CE_None ||
@@ -241,6 +242,7 @@ void writeCrop(const std::filesystem::path& path, Crop crop, const OGRSpatialRef
                        GDT_Float32, 0, 0, nullptr) != CE_None) {
         throw std::runtime_error("Cannot write Digital Earth Pacific relief elevations");
     }
+    if (!finalizeGdalWrite(target)) throw std::runtime_error("Cannot finalize Digital Earth Pacific relief crop");
 }
 
 } // namespace

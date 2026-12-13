@@ -174,6 +174,9 @@ public:
     [[nodiscard]] std::span<const VisibilityFinding> visibilityFindings() const;
     // Reclaim completed staging and check for more room after a relief upload was denied.
     [[nodiscard]] bool reliefUploadMayRetry();
+    // Retry denied visible chart geometry after its blocking draft frame completes.
+    [[nodiscard]] bool chartGeometryUploadPending() const;
+    [[nodiscard]] bool chartGeometryUploadMayRetry();
     // Poll completed upload fences and check for room to retry a denied chart raster upload.
     [[nodiscard]] bool chartRasterUploadMayRetry();
     [[nodiscard]] bool basemapUploadMayRetry();

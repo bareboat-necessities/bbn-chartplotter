@@ -133,7 +133,7 @@ add_library(chart-data STATIC
     src/relief/relief_mesh.cpp src/relief/relief_stitch.cpp src/relief/relief_profile.cpp src/relief/vdatum.cpp
     src/relief/vertical_datum.cpp src/relief/gebco_grid.cpp src/relief/world_relief.cpp
     src/relief/relief_providers.cpp src/relief/regional_relief.cpp src/relief/auxiliary_relief.cpp
-    src/relief/pacific_relief.cpp src/relief/noaa_crm_relief.cpp
+    src/relief/pacific_relief.cpp src/relief/noaa_crm_relief.cpp src/relief/ibcao_relief.cpp
     src/relief/relief_cache.cpp)
 target_include_directories(chart-data PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(chart-data PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto LibLZMA::LibLZMA SQLite::SQLite3
@@ -303,6 +303,10 @@ if(BUILD_TESTING)
     target_link_libraries(noaa-crm-relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
     add_test(NAME noaa-crm-relief-tests COMMAND noaa-crm-relief-tests)
 
+    add_executable(ibcao-relief-tests tests/ibcao_relief_tests.cpp)
+    target_link_libraries(ibcao-relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    add_test(NAME ibcao-relief-tests COMMAND ibcao-relief-tests)
+
     add_executable(relief-transfer-benchmark EXCLUDE_FROM_ALL tests/relief_transfer_benchmark.cpp)
     target_link_libraries(relief-transfer-benchmark PRIVATE chart-data PkgConfig::CHART_DATA)
 
@@ -323,7 +327,7 @@ if(BUILD_TESTING)
     add_executable(relief-render-tests tests/relief_render_tests.cpp)
     target_link_options(relief-render-tests PRIVATE "LINKER:--wrap=_Znwm")
     target_link_libraries(relief-render-tests PRIVATE chart-renderer)
-    target_link_options(relief-render-tests PRIVATE "LINKER:--wrap=vkAllocateMemory")
+    target_link_options(relief-render-tests PRIVATE "LINKER:--wrap=vkAllocateMemory" "LINKER:--wrap=vkGetFenceStatus")
     add_executable(screen-layout-tests tests/screen_layout_tests.cpp)
     target_link_libraries(screen-layout-tests PRIVATE chart-renderer)
     add_test(NAME screen-layout-tests COMMAND screen-layout-tests)

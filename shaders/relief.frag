@@ -7,6 +7,7 @@ layout(location = 3) flat in uint material;
 layout(location = 4) in float classificationElevation;
 layout(location = 7) in vec4 reliefEdgeDistance;
 layout(location = 8) flat in uint featherPass;
+layout(location = 9) in vec4 coverageClip;
 layout(location = 0) out vec4 color;
 
 layout(constant_id = 0) const bool srgbTarget = false;
@@ -60,6 +61,7 @@ vec3 offshoreNormal() {
 #endif
 
 void main() {
+    if (any(lessThan(coverageClip.xy, vec2(0.0))) || any(lessThanEqual(coverageClip.zw, vec2(0.0)))) discard;
     if (shoreline != 0u) {
         const vec3 ink = vec3(0.035, 0.10, 0.115);
         color = vec4(srgbTarget ? ink : linearToSrgb(ink), 0.78);

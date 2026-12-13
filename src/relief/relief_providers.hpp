@@ -21,7 +21,7 @@ namespace chart {
 // Low-to-high source precedence within each material. ENC depth and land/water
 // masks are assembled separately and retain precedence over regional rasters.
 enum class ReliefProvider {
-    mapzen, etopo, gebco, ausBathyTopo, noaaCrm, pacificBathymetry, ibcso, gmrt, emodnet, chsNonna, linzCoastal, bluetopo,
+    mapzen, etopo, gebco, ausBathyTopo, noaaCrm, pacificBathymetry, ibcso, ibcao, gmrt, emodnet, chsNonna, linzCoastal, bluetopo,
     srtm, nasadem, copernicus90, aw3d30, copernicus30, usgs, count
 };
 

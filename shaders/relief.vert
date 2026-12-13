@@ -11,6 +11,7 @@ layout(location = 3) flat out uint material;
 layout(location = 4) out float classificationElevation;
 layout(location = 7) out vec4 reliefEdgeDistance;
 layout(location = 8) flat out uint featherPass;
+layout(location = 9) out vec4 coverageClip;
 
 #ifdef OFFSHORE_NORMALS
 layout(location = 5) out vec2 normalUv;
@@ -35,6 +36,8 @@ layout(push_constant) uniform Transform {
     float inverseTileWidth;
     uint stitchedEdges;
     uint featherPass;
+    uint clipEnabled;
+    vec4 featherClip;
 } frame;
 
 void main() {
@@ -69,4 +72,6 @@ void main() {
     reliefEdgeDistance = mix(vec4(1.0), distanceToEdge * frame.inverseFeatherWidths,
                              greaterThan(frame.inverseFeatherWidths, vec4(0.0)));
     featherPass = frame.featherPass;
+    coverageClip = frame.clipEnabled != 0u
+        ? vec4(position.xy - frame.featherClip.xy, frame.featherClip.zw - position.xy) : vec4(1.0);
 }

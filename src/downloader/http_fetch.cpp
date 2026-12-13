@@ -118,6 +118,9 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     if (options.resumeFrom >= limit) {
         throw std::runtime_error("Partial download exceeds the size limit");
     }
+    if (options.resumeFrom > 0 && !options.range.empty()) {
+        throw std::invalid_argument("Cannot resume a download and request explicit byte ranges");
+    }
     const auto closeFile = [](std::FILE* handle) { std::fclose(handle); };
     std::unique_ptr<std::FILE, decltype(closeFile)> file(
         std::fopen(destination.c_str(), options.resumeFrom > 0 ? "ab" : "wb"), closeFile);
@@ -148,7 +151,7 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     if (options.receiveBufferBytes > 0) {
         curl_easy_setopt(transfer.get(), CURLOPT_BUFFERSIZE, options.receiveBufferBytes);
     }
-    const bool identity = options.identityEncoding || options.resumeFrom > 0;
+    const bool identity = options.identityEncoding || options.resumeFrom > 0 || !options.range.empty();
     curl_easy_setopt(transfer.get(), CURLOPT_ACCEPT_ENCODING, identity ? "identity" : "");
     if (identity) curl_easy_setopt(transfer.get(), CURLOPT_HTTP_CONTENT_DECODING, 0L);
     curl_easy_setopt(transfer.get(), CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(sink.limit));
@@ -156,6 +159,7 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     curl_easy_setopt(transfer.get(), CURLOPT_WRITEDATA, &sink);
     curl_easy_setopt(transfer.get(), CURLOPT_HEADERFUNCTION, readHeader);
     curl_easy_setopt(transfer.get(), CURLOPT_HEADERDATA, &outcome);
+    if (!options.range.empty()) curl_easy_setopt(transfer.get(), CURLOPT_RANGE, options.range.c_str());
     curl_slist* list = nullptr;
     const auto append = [&](const std::string& header) {
         if (auto* next = curl_slist_append(list, header.c_str())) list = next;
@@ -191,6 +195,14 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     const auto record = [&] {
         curl_easy_getinfo(transfer.get(), CURLINFO_RESPONSE_CODE, &outcome.status);
         outcome.bytes = sink.bytes;
+        if (!options.range.empty()) {
+            char* contentType = nullptr;
+            curl_off_t contentLength{-1};
+            curl_easy_getinfo(transfer.get(), CURLINFO_CONTENT_TYPE, &contentType);
+            curl_easy_getinfo(transfer.get(), CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &contentLength);
+            if (contentType) outcome.contentType = contentType;
+            outcome.contentLength = contentLength;
+        }
         if (std::fflush(file.get()) != 0 && !sink.error) sink.error = errno;
     };
     bool checkpointed = false;

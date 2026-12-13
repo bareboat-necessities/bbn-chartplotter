@@ -10,6 +10,7 @@
 #include "downloader/downloads.hpp"
 #include "relief/auxiliary_relief.hpp"
 #include "relief/gebco_grid.hpp"
+#include "relief/ibcao_relief.hpp"
 #include "relief/regional_relief.hpp"
 #include "relief/enc_relief.hpp"
 #include "relief/netcdf_extent.hpp"
@@ -461,6 +462,7 @@ ReliefTile sourceTile(Source source, ReliefTile tile) {
     switch (source) {
         case Source::gebco:
         case Source::ibcso: finestCrop = 10; break;
+        case Source::ibcao: finestCrop = 11; break;
         case Source::ausBathyTopo: finestCrop = 12; break;
         case Source::pacificBathymetry: finestCrop = 15; break;
         case Source::etopo:
@@ -491,6 +493,7 @@ int minimumSourceZoom(Source source) {
     switch (source) {
     case Source::usgs: return usgsDetailZoom;
     case Source::pacificBathymetry: return 14;
+    case Source::ibcao:
     case Source::aw3d30:
     case Source::copernicus30: return 11;
     case Source::linzCoastal: return 10;
@@ -524,6 +527,7 @@ bool mayCover(Source source, Bounds area) {
         case Source::noaaCrm: return noaaCrmMayCover(area);
         case Source::pacificBathymetry: return pacificBathymetryMayCover(area);
         case Source::ibcso: return area.south < -50;
+        case Source::ibcao: return ibcaoMayCover(area);
         case Source::chsNonna: return intersects({-145, 39, -42, 85.05113});
         case Source::linzCoastal: return intersects({166, -48, 179, -33});
         case Source::srtm: return area.north > -56 && area.south < 60;
@@ -1304,6 +1308,7 @@ std::size_t transferMemory(Source source) {
     case Source::ausBathyTopo:
     case Source::noaaCrm:
     case Source::pacificBathymetry:
+    case Source::ibcao:
     case Source::ibcso:
     case Source::aw3d30:
     case Source::bluetopo:
@@ -1406,6 +1411,11 @@ RawRaster fetchRaw(const fs::path& cache, Source source, ReliefTile tile, const 
         break;
     case Source::ibcso:
         if (!downloadIbcsoRelief(geographicBounds, pending, stop)) {
+            return rememberNoCoverage(cache, source, tile, stop);
+        }
+        break;
+    case Source::ibcao:
+        if (!downloadIbcaoRelief(geographicBounds, pending, stop)) {
             return rememberNoCoverage(cache, source, tile, stop);
         }
         break;
@@ -3021,6 +3031,7 @@ private:
                     }
                     if (source == Source::pacificBathymetry) datum = VerticalDatum::unknown("Digital Earth Pacific optical depth");
                     if (source == Source::ibcso) datum = VerticalDatum::regional("IBCSO:2025:NOMINAL_MSL");
+                    if (source == Source::ibcao) datum = VerticalDatum::regional("IBCAO:5.2:NOMINAL_MSL");
                     if (source == Source::gmrt) datum = VerticalDatum::unknown("GMRT survey datum not verified");
                     if (source == Source::emodnet) datum = VerticalDatum::regional("EMODNET:DTM2024_LAT");
                     if (source == Source::chsNonna) datum = VerticalDatum::unknown("CHS NONNA local chart datum");
@@ -3037,6 +3048,7 @@ private:
                         case Source::pacificBathymetry: preview = ReliefNativePreview::estimatedCoastalWater; break;
                         case Source::gmrt:
                         case Source::ibcso:
+                        case Source::ibcao:
                         case Source::emodnet: preview = ReliefNativePreview::surveyedWater; break;
                         case Source::chsNonna:
                         case Source::linzCoastal: preview = ReliefNativePreview::surveyedCoastalWater; break;

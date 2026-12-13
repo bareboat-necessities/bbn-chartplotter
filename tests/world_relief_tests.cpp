@@ -348,8 +348,25 @@ void checkInterruptedDownload(const fs::path& directory, const fs::path& input) 
             "A completed invalid download was classified as a resumable partial transfer");
     requireRejected([&] { installWorldRelief(cache, WorldReliefResolution::full, false, false); },
                     "An invalid completed download entered the world terrain cache");
-    require(!fs::exists(incoming) && std::ranges::any_of(worldReliefStatus(cache, true), invalid),
+    const auto rejected = cache / worldReliefCacheDirectory / "full.grid.download.invalid.nc";
+    require(!fs::exists(incoming) && fs::exists(rejected) && std::ranges::any_of(worldReliefStatus(cache, true), invalid),
             "A failed completed download was not retained separately for diagnosis");
+    // An existing installed grid must remain intact while a normal retry
+    // reads the retained body and rejects its invalid raster header.
+    importWorldRelief(cache, WorldReliefResolution::full, input);
+    constexpr std::uint64_t nativeBytes = 7'466'018'396;
+    fs::resize_file(rejected, nativeBytes);
+    bool checkedHeader = false;
+    try {
+        installWorldRelief(cache, WorldReliefResolution::full, false, false);
+    } catch (const std::runtime_error& error) {
+        checkedHeader = std::string_view(error.what()).find("Expected a single-band geographic") != std::string_view::npos;
+    }
+    require(checkedHeader && fs::file_size(rejected) == nativeBytes && !fs::exists(incoming),
+            "Retrying verification skipped the retained body or discarded it");
+    require(std::ranges::any_of(worldReliefStatus(cache, true), [](const auto& item) {
+        return item.resolution == WorldReliefResolution::full && !item.staged && item.valid;
+    }), "Retrying verification replaced a valid installed grid with the rejected body");
     WorldReliefLoader loader(cache);
     require(!awaitViewport(loader, {mercator(2, 3), 12000, 0, 72}).empty(),
             "Partial full download prevented the installed draft from rendering");

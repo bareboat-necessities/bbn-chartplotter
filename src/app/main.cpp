@@ -2109,10 +2109,12 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         SDL_Event event{};
         // The worker wakes this loop when a chart or progress update is ready.
         const bool visible = (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED) == 0;
+        const bool chartGeometryBlocked = visible && renderer.chartGeometryUploadPending();
         const bool rasterUploadBlocked = visible && renderer.visibilityReport().resourceLimitedRasterPages != 0;
         if (!dirty || !visible) {
             const bool basemapPending = !basemap.settled();
-            if (crosshair.waiting() || !finished || rasterPending || reliefLimited || rasterUploadBlocked ||
+            if (crosshair.waiting() || !finished || rasterPending || reliefLimited ||
+                chartGeometryBlocked || rasterUploadBlocked ||
                 basemapPending || (visible && ((basemapEnabled && !renderer.basemapViewReady()) || gpuLimitedRelief)) ||
                 (batchMode && relief && !reliefReady)) {
                 if (SDL_WaitEventTimeout(&event, crosshair.waiting() || basemapPending ? 40 : 250)) {
@@ -2420,6 +2422,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             dirty = true;
             crosshair.invalidate(renderer, inspector, false);
         }
+        if (!dirty && chartGeometryBlocked) dirty = renderer.chartGeometryUploadMayRetry();
         if (!dirty && rasterUploadBlocked) dirty = renderer.chartRasterUploadMayRetry();
         if (!dirty && basemapEnabled && !renderer.basemapViewReady()) dirty = renderer.basemapUploadMayRetry();
         dirty |= crosshair.waiting();
@@ -2923,7 +2926,8 @@ int runReliefCommand(const Options& options) {
                     if (level.valid) {
                         std::cout << "complete download awaiting installation\n";
                     } else {
-                        std::cout << "invalid staged download | rerun --download-relief-world --relief-resolution full --refresh\n";
+                        std::cout << "invalid staged download | rerun --download-relief-world --relief-resolution full"
+                                     " to retry verification, or add --refresh to replace it\n";
                         ++errors;
                     }
                 } else if (level.valid) {
