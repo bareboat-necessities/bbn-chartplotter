@@ -266,6 +266,40 @@ RSS declined. This first segment establishes managed residency stability and
 terrain continuity at the sampled checkpoints. A process-memory plateau
 and two-hour endurance remain to be verified.
 
+### Boston chart preparation across consecutive viewer lifetimes
+
+The integrated Release build (`c7eb4a159d12`) completed two consecutive
+15-minute sessions at 640 × 400 with the same cache. It used the real
+US5BOSCD and US5BOSCE archives, GEBCO terrain with regional Boston inputs,
+and the ETOPO replay cache. Each session opened a new viewer and terrain
+canvas. The 64 MiB managed CPU budget included a 24 MiB preparation
+partition. The managed GPU budget was also 64 MiB.
+
+| Session | Navigation (s) | Vulkan frames | Relief samples with terrain | Chart-visible samples with running or queued preparation | Middle-third home anonymous memory (MiB) | Final-third home anonymous memory (MiB) | Peak process RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cold chart cache | 901.8 | 29,940 | 252 / 252 | 168 | 121.32 | 121.05 | 302.05 |
+| Reopened chart cache | 903.1 | 28,133 | 252 / 252 | 168 | 111.33 | 109.98 | 294.60 |
+
+Both lifetimes peaked at 46.70 MiB managed CPU and 30.96 MiB managed GPU
+and released their managed reservations on shutdown. The detail camera
+presented one ENC cell with 127,598 chart triangles. At the distant
+checkpoints, the terrain fallback drew outside that chart's coverage.
+
+The first session recorded 17,638 aggregate reservation rejections and
+the second 16,718. Neither session reported a chart tile or relief tile
+unavailable in GPU memory at a sampled checkpoint. The logs showed repeated
+interruptions of the optional offscreen US5BOSCE preparation while another
+ENC remained active at the home camera. These runs measured the policy
+before adding a debounce to the optional cache warmer.
+
+```sh
+python3 tools/stress_terrain_memory.py build/chartplotter ./terrain-boston-lifetimes \
+  --cache-dir ./boston-terrain-test-cache --view boston-harbor \
+  --bounds=-71.04,42.34,-70.99,42.37 --cell US5BOSCD --cell US5BOSCE \
+  --size 640x400 --duration 900 --sessions 2 --sample-every 20 \
+  --cpu-mib 64 --gpu-mib 64 --prepare-mib 24
+```
+
 ### Multisample attachment pressure
 
 At 1920 × 1080 on Lavapipe, the color and depth attachments for requested
