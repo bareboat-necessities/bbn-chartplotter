@@ -160,6 +160,8 @@ Two windows from the same native 15 arc-second GEBCO 2026 open-Pacific subset te
 
 The strict target cuts the sampled abyssal floor's triangle count by 91% and keeps the seamount's error below two pixels with 42% fewer triangles than radial distance bands. This CPU model measures geometry error on source observations. Actual frame time, shading and moving-view transitions require Vulkan replay.
 
+A separate terminal-tile experiment used 617 complete deep-water tiles from the matched worldwide GEBCO cache. It compared projected child knots and shader gradient inputs with their parent-grid interpolants across five camera footprints. At the Pacific-basin camera, 13 level-nine pairs fell below 0.25 px of vertical screen displacement. None also met the conservative 0.004 gradient-difference cutoff. The other cameras had no position-only candidates. The production renderer keeps the terminal tiles and applies the exact projected comparison only when considering an intermediate admission animation.
+
 At equal 33 × 33 vertex density, the expanded baseline layout takes 59,424 bytes per patch for 32-byte vertices and tile-local 32-bit indices. A 35 × 35 RGBA8 elevation and classification upload takes 4,900 bytes including the halo. The approximately 12.1× reduction describes per-patch payload only. Shared topology and draw parameters are separate. Draw cost also varies with clipping, projected detail, shading and Vulkan driver behavior.
 
 ```sh
@@ -174,6 +176,29 @@ gdal_translate -q -of XYZ -srcwin 7627 19915 257 257 GEBCO_2026.nc pacific-seamo
 python3 tools/benchmark_terrain_lod.py pacific-abyssal.xyz pacific-seamount.xyz
 python3 -B tests/terrain_lod_benchmark_tests.py
 ```
+
+### GPU work experiments
+
+Scratch runs on llvmpipe measured the whole render pass at 640 × 400 using the final 24 timestamp samples of each launch. The shader and index variants used three fixed logical CPUs, two llvmpipe worker threads and five alternating runs per camera. Final camera output was byte-identical in the three variants. Hawaii submitted 67,072 triangles and New York submitted 42,496 throughout these measured frames.
+
+| Experiment | Hawaii GPU p50, baseline → variant | New York GPU p50, baseline → variant |
+| --- | ---: | ---: |
+| Constant vertex grid size | 12.20 → 12.60 ms | 8.81 → 8.92 ms |
+| Four-cell index strips | 12.11 → 11.95 ms | 9.58 → 9.15 ms |
+| Early fragment tests with all materials visible | 12.75 → 12.59 ms | 9.52 → 9.36 ms |
+| Diagnostic scissor at 4% of framebuffer area | 12.21 → 5.25 ms | 9.14 → 2.86 ms |
+
+The diagnostic scissor used three repetitions and retained the draw and triangle counts while removing most fragment and raster work. It identifies a large pixel-dependent cost on this software device. The other variants produced small or inconsistent timing changes. Inside-render-pass timestamps can split the graphics job on V3DV, so keep whole-pass timestamps for hardware comparison and use dedicated counter runs for stage attribution. [Khronos timestamp guidance](https://docs.vulkan.org/samples/latest/samples/api/timestamp_queries/README.html) · [Mesa V3DV timestamp implementation](https://chromium.googlesource.com/external/gitlab.freedesktop.org/mesa/mesa/+/69880047d830fb66c848f7ee3a4cf4b9b9ea8e65/src/broadcom/vulkan/v3dv_cmd_buffer.c)
+
+A conservative frustum prototype used the terrain draw bounds, wrapped world copy, rotated camera axes and the shader's vertical displacement limit. It skipped command recording only when the draw was fully outside the clip area with a guard for rounding. At 45° rotation and 78° tilt, all three final captures matched byte for byte across three alternating launches per camera. GPU timing covered the complete render pass. The reduced geometry cost was most evident in the submitted workload.
+
+| View | Terrain draws | Terrain triangles | GPU p50 | GPU p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Hawaii | 53 → 25 | 96,256 → 45,056 | 16.88 → 17.73 ms | 19.72 → 32.37 ms |
+| New York | 12 → 10 | 16,896 → 12,800 | 5.94 → 4.46 ms | 10.25 → 5.41 ms |
+| Antimeridian | 52 → 38 | 81,920 → 60,928 | 22.23 → 22.16 ms | 26.78 → 23.88 ms |
+
+These experiments were isolated from production. The frustum comparison kept coverage, edge balancing and morph timing active for the draws it skipped. Testing a production implementation would also need matched intermediate frames and physical V3DV measurements.
 
 ## Storage prototypes
 
@@ -241,16 +266,17 @@ The per-process counters cover chartplotter startup, rendering, PNG output and t
 
 For visual diagnosis, use `--stress --stress-frames --verify-hawaii` in X11 with `xdotool` and Pillow. The script records windows after active pan, zoom, rotation and tilt checkpoints and ten relief exit and re-entry cycles. It writes individual PNGs and a contact sheet. The Hawaii image check requires a visible island and varied water shading. Recording introduces extra waits and window reads, so use the replay without frame capture when profiling the interaction.
 
-### Three-revision cold and warm replay
+### Matched cold and warm replay
 
 Use the same compiler, optimization flags and Vulkan device for the pre-PR main
-`2df48d8`, the reviewed CDLOD revision `7bf67b5`, and the candidate. Configure
-and build the three trees independently. Import the same GEBCO data once into a
-source seed. For the regional replay, seed the same four ETOPO subsets per
-view and the native GEBCO crop near New York. A cold run starts with the
-original elevation and chart inputs. Its warm run reopens the same
-trial cache immediately. The operating system page cache remains active
-throughout the run.
+`2df48d8`, the earlier CDLOD revision `7bf67b5`, the reviewed revision
+`18540c6`, and the candidate. Build each tree independently. Import the same
+GEBCO data once into a source seed. For the regional replay, seed the same
+four ETOPO subsets per view and the native GEBCO crop near New York. A cold
+run starts with the original elevation and chart inputs. Its warm run reopens
+the same trial cache immediately. The operating system page cache remains
+active throughout the run. Use `--timing-only` to measure presentation
+without snapshot writing.
 
 ```sh
 candidate/chartplotter --offline --cache-dir ./terrain-inputs \
@@ -269,12 +295,14 @@ candidate/chartplotter --cache-dir ./terrain-inputs --relief-providers gebco \
   --download-relief-bbox=-74.15,40.53,-73.86,40.63
 
 python3 tools/benchmark_world_relief.py candidate/chartplotter ./regional-replay \
-  --baseline pre-pr-main/chartplotter --reviewed reviewed-cdlod/chartplotter \
+  --baseline pre-pr-main/chartplotter --reviewed earlier-cdlod/chartplotter \
+  --reference reviewed-cdlod/chartplotter --timing-only \
   --paired-source-dir ./terrain-inputs --runs 5 --frames 20 \
   --view new-york-regional --view hawaii --view open-pacific --view antimeridian --require-detail
 
 python3 tools/benchmark_world_relief.py candidate/chartplotter ./wide-replay \
-  --baseline pre-pr-main/chartplotter --reviewed reviewed-cdlod/chartplotter \
+  --baseline pre-pr-main/chartplotter --reviewed earlier-cdlod/chartplotter \
+  --reference reviewed-cdlod/chartplotter \
   --paired-source-dir ./terrain-inputs --runs 1 --frames 20 \
   --all-geographies --contact-sheet
 
@@ -301,6 +329,10 @@ traffic, including PNG writes. They do not measure bytes fetched from page
 cache. The preparation script compares elevation and provenance payloads
 across warm runs so SQLite activity updates can occur without triggering a
 false terrain rebuild finding.
+
+With a large native grid already installed, add `--link-world-inputs`.
+Trials then share the offline worldwide source files through symbolic links
+and build separate derived caches.
 
 ### Normalized SQLite cache microbenchmark
 
@@ -331,7 +363,7 @@ c++ -std=c++20 -O3 -DNDEBUG -I"$old/src" tools/benchmark_normalized_terrain.cpp 
   "$old/src/terrain/terrain_store.cpp" "$old/src/util/zstd_codec.cpp" \
   -lsqlite3 -lzstd -o "$runs/old"
 c++ -std=c++20 -O3 -DNDEBUG -DBBN_BENCHMARK_BATCH -Isrc tools/benchmark_normalized_terrain.cpp \
-  src/terrain/terrain_store.cpp src/util/zstd_codec.cpp -lsqlite3 -lzstd -o "$runs/current"
+  src/terrain/{terrain_store,terrain_trace}.cpp src/util/zstd_codec.cpp -lsqlite3 -lzstd -o "$runs/current"
 for run in 1 2 3 4 5 6 7; do
   "$runs/old" "$runs/old-$run.sqlite" 3000
   "$runs/current" "$runs/single-$run.sqlite" 3000
@@ -391,6 +423,83 @@ file was 151,552 bytes for the candidate and 143,360 bytes for the reviewed
 build. Access metadata caused SQLite writes during warm runs while the
 terrain payload fingerprint stayed unchanged.
 
+### Larger regional preparation workload
+
+The fixture generator takes a worldwide GEBCO 2026 NetCDF and extracts
+padded, grid-aligned windows without resampling or editing source samples.
+It distributes 100, 1,000 or 10,000 distinct level-seven targets across
+abyssal plains, ridges and trenches, coasts, islands, mountains and the
+antimeridian. Run it with the system Python that provides the GDAL bindings
+(the Debian package is `python3-gdal`). A single-resolution GEBCO source
+isolates regional raster and normalized-cache work. Use the matched regional
+seed above for overlapping provider and mixed-resolution comparisons.
+
+```sh
+/usr/bin/python3 tools/seed_benchmark_regional_relief.py gebco-medium.nc ./regional-1000 --tiles 1000
+python3 tools/benchmark_preparation.py reviewed/chartplotter candidate/chartplotter \
+  --cache-dir ./regional-1000 --mode relief --jobs 1 --jobs 2 --jobs 4 --jobs 8 \
+  --runs 5 --stage-profile
+```
+
+Five alternating cold/warm pairs on 100 targets measured the following
+medians in seconds on the same Debian Trixie amd64 host. Cold preparation
+improved at one, two and four workers and regressed slightly at eight.
+
+| Workers | Reviewed `18540c6` cold / warm | Batched preparation cold / warm |
+| ---: | ---: | ---: |
+| 1 | 1.407 / 0.227 | 1.120 / 0.229 |
+| 2 | 0.984 / 0.222 | 0.907 / 0.210 |
+| 4 | 0.918 / 0.186 | 0.826 / 0.154 |
+| 8 | 0.700 / 0.168 | 0.762 / 0.176 |
+
+The 1,000-target run used 4-arc-minute GEBCO 2026 on Debian Trixie amd64
+with an active OS page cache. Each entry is one cold/warm process pair on a
+shared host. The candidate pass followed the comparison builds.
+
+| Workers | 18540c6 cold/warm (s) | b61e2db cold/warm (s) | Batched preparation cold/warm (s) | Candidate cold tiles/s | Candidate cold active cores |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 15.15 / 1.35 | 16.71 / 1.20 | 12.85 / 0.93 | 77.85 | 1.05 |
+| 2 | 11.67 / 0.80 | 12.14 / 1.75 | 9.04 / 1.12 | 110.64 | 1.71 |
+| 4 | 11.55 / 1.08 | 9.14 / 1.18 | 7.34 / 1.03 | 136.30 | 2.52 |
+| 8 | 10.47 / 0.92 | 8.74 / 0.67 | 8.02 / 1.55 | 124.67 | 2.91 |
+
+Every cold pair built all 1,000 tiles. Warm preparation reused every tile
+with a matching checksum for the normalized payloads. At eight workers,
+peak RSS fell from 111.1 MiB to 106.2 MiB and device writes fell from
+51.0 MB to 28.8 MB from `b61e2db` to the candidate. The candidate achieved
+1.75× cold speedup from one to four workers and showed diminishing gains
+above four on this seed. Its eight-worker warm run slowed down while using
+4.7 MB of device reads. The corresponding comparison warm runs reported no
+device reads.
+
+The 10,000-target runs used eight workers. Each run built all regional
+records once and reused them on the warm pass with identical elevation and
+provenance payloads. Process I/O includes the SQLite database and WAL.
+Filesystem page cache residency differed between runs.
+
+| Build and cache | Wall (s) | Tiles/s | Mean active cores | Peak RSS (MiB) | Device read / write (MB) | Derived DB (MB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `18540c6` cold | 115.54 | 86.55 | 2.43 | 171.5 | 3.13 / 538.96 | 77.04 |
+| Batched preparation cold | 97.26 | 102.82 | 2.33 | 163.3 | 76.79 / 337.08 | 77.05 |
+| `18540c6` warm | 14.28 | 700.25 | 1.14 | 137.9 | 41.05 / 2.06 | 77.09 |
+| Batched preparation warm | 6.44 | 1,553.09 | 1.66 | 133.5 | 19.65 / 3.22 | 77.09 |
+
+The candidate used 37% fewer cold device write bytes. The warm run was
+2.22× faster and wrote 1.16 MB more to storage. These are single
+cold/warm pairs on a shared host.
+
+Two candidate processes also prepared the same 100 targets against one
+initially empty normalized cache. Each finished within 0.94 s and confirmed
+all targets. Two concurrent reopen processes reused every payload. SQLite
+quick check passed after both pairs and the normalized payload checksum
+matched before and after the warm pair. Concurrent cold processes can still
+duplicate raster and normalization work.
+
+A separate interruption test stopped the candidate process after 100 of
+1,000 preparations had reported progress. SQLite quick check passed on
+reopen. Restarting reused 112 previously committed tiles and built 888.
+The next warm run reused all 1,000 records with identical payloads.
+
 ### Matched wide-area Vulkan views
 
 ![Matched world, basin and bathymetry views in the pre-PR renderer and two CDLOD builds](terrain-matched-wide-replay.jpg)
@@ -432,6 +541,82 @@ used the same GEBCO 2026 medium grid.
 chartplotter --offline --cache-dir CACHE --basemap-only \
   --relief-mode exploration --relief-providers gebco --view=-18,49,33,77 \
   --rotation 345 --tilt 65 --size 960x600 --profile --snapshot norwegian-sea.png
+```
+
+### Matched geographic validation after coordinated admission
+
+Forty cameras were captured under Lavapipe with Vulkan synchronization
+validation at 640 × 400, 65° tilt, zero rotation and matched GEBCO and
+regional source files. The final build (binary SHA-256 prefix `5256e79e`)
+reproduced all 40 PNGs byte for byte against both `18540c6` and the earlier
+optimized capture. The cameras span ports and inland rivers,
+mountains and trenches, both ocean basins, the antimeridian, polar latitudes
+and the worldwide overview. The representative comparison also includes
+pre-PR main and `7bf67b5`.
+
+![Identical Vulkan cameras across four builds, from worldwide views to Hawaii and New York Harbor](terrain-four-way-vulkan.jpg)
+
+```sh
+python3 tools/benchmark_world_relief.py CANDIDATE ./wide-final \
+  --baseline PRE_PR_MAIN --reviewed CDLOD_7BF67B5 --reference CDLOD_18540C6 \
+  --paired-source-dir MATCHED_RAW_SOURCES --all-geographies --runs 1 \
+  --frames 8 --size 640x400 --tilt 65 --rotation 0 --contact-sheet
+```
+
+### Terrain under a constrained Vulkan budget
+
+At 1920 × 1080 with four-sample MSAA requested and a 40 MiB Vulkan budget,
+`18540c6` allocated multisampled color, then lost the depth attachment and
+failed to capture the Hawaii terrain. The renderer now releases multisampled
+color and tries single-sample depth when the multisampled depth allocation
+fails. The updated renderer captured Hawaii at 32 and 40 MiB with identical
+Vulkan PNGs. Both runs recorded one rejected reservation, a 31.64 MiB peak
+tracked Vulkan allocation, and zero Vulkan synchronization errors. The
+steady-state image used single-sample rendering. The peak includes the initial
+color allocation. The renderer test also exercises the fallback with a GPU
+reservation held by another resource.
+
+```sh
+chartplotter --offline --basemap-only --cache-dir CACHE \
+  --view=-157.4065217391,18.3130678873,-153.4934782609,20.6187320927 \
+  --size 1920x1080 --tilt 65 --msaa 4 --gpu-memory-mib 32 \
+  --managed-cpu-mib 32 --prepare-memory-mib 8 --prepare-jobs 2 \
+  --prefetch-nm 0 --profile --frames 1 --snapshot hawaii-32mib.png
+```
+
+The 1280 × 720 interactive replay panned, zoomed, rotated, tilted, toggled
+relief ten times, and made four round trips through three distant views.
+Across the five equal CPU and Vulkan budgets, all 642 relief-active frames
+included terrain draws and the traces dropped zero events. These runs used
+one sample per pixel and recorded zero Vulkan synchronization errors.
+
+| CPU and Vulkan cap (MiB each) | Relief frames | Managed CPU peak (MiB) | Managed Vulkan peak (MiB) | Process RSS peak (MiB) | Evictions |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | 135 | 1.69 | 8.12 | 236.3 | 14 |
+| 64 | 129 | 2.16 | 8.13 | 256.1 | 34 |
+| 96 | 122 | 2.42 | 8.13 | 250.2 | 36 |
+| 128 | 140 | 2.55 | 8.13 | 268.9 | 51 |
+| 256 | 116 | 2.42 | 8.13 | 241.3 | 27 |
+
+An extended 32 MiB pass made 100 tours in 43 seconds and drew terrain in all
+1,847 relief-active frames. At the last 20 returns to the home view, managed
+CPU memory held at 3.09 MiB and managed Vulkan memory stayed between 8.06 and
+8.07 MiB. Process RSS ranged from 272.1 to 280.4 MiB over those same returns
+and reached a 296.6 MiB overall peak. Managed residency stabilized during
+the replay. The process RSS continued to rise at the home checkpoints, so
+longer-term process memory stability remains open.
+
+At 640 × 400 with a 32 MiB cap, a separate capture read all 157 consecutive
+Vulkan frames through pans, zoom, rotation, tilt, relief exit and re-entry.
+All 121 relief-active frames drew terrain. The video plays the captured
+frames at 24 frames per second. [Consecutive navigation frames](terrain-navigation-vulkan.webm)
+
+```sh
+python3 tools/benchmark_world_relief.py CANDIDATE ./terrain-budget-replay \
+  --cache-dir CACHE --view hawaii --size 1280x720 --runs 1 --frames 4 \
+  --timing-only --stress --stress-tours 4 --stress-trace \
+  --stress-budget 32 --stress-budget 64 --stress-budget 96 \
+  --stress-budget 128 --stress-budget 256
 ```
 
 ### Regional presentation checkpoint
@@ -542,7 +727,7 @@ g++ -std=c++20 -O3 -DNDEBUG -Isrc \
     "-DBBN_BUILD_TERRAIN_GRID_PATH=\"$PWD/assets/gebco-2026-coarse.nc\"" \
     '-DBBN_PROJ_DATA_DIR="/usr/share/proj"' \
     $(pkg-config --cflags gdal libzstd sqlite3 libcrypto) \
-    "$bench_source" src/terrain/{terrain_source,world_elevation_raster,terrain_store}.cpp \
+    "$bench_source" src/terrain/{terrain_source,world_elevation_raster,terrain_store,terrain_trace}.cpp \
     src/scheduler/scheduler.cpp src/util/{gdal_registration,zstd_codec,cache_file}.cpp \
     $(pkg-config --libs gdal libzstd sqlite3 libcrypto) -pthread -o benchmark-world-source
 ```
@@ -562,3 +747,180 @@ ln -s "$medium_grid" "$cache/world-relief-v1/medium.grid"
 
 For the throughput workload, run both benchmark invocations with the same
 trailing worker count of `1`, `2`, `4` or `8`.
+
+## Terrain presentation tracing
+
+Set `BBN_TERRAIN_TRACE` to a fresh output path to record an interactive or
+headless process. The executable writes Chrome Trace Event JSON on exit.
+Spans carry canonical tile IDs where available and event loop frame numbers
+on the canvas and Vulkan thread. The recorder bounds its memory by recording
+the first 262,144 events and counting subsequent drops. Use a short session
+when measuring a particular transition. The disabled path does not read
+clocks, allocate a trace buffer, or write a file.
+
+```sh
+BBN_TERRAIN_TRACE="$PWD/new-york-warm.json" chartplotter --offline --basemap-only \
+  --cache-dir "$warm_cache" --view=-74.2484714674,40.4643931548,-73.7593410326,40.6965747047 \
+  --size 640x400 --tilt 65 --rotation 0 --prefetch-nm 0 --prepare-jobs 2 --profile --frames 30
+python3 tools/analyze_terrain_trace.py new-york-warm.json
+```
+
+The milestone predicates are the same ones used by `--profile`. The upload
+completion span ends when the render thread observes a completed submission
+fence. It includes waiting for that observation. Read the frame's Vulkan
+timestamp separately for device execution time. The analyzer's stage sums
+can overlap across workers or include nested spans. Use the trace timeline
+to identify the critical path.
+
+In an instrumented New York replay before the admission change, the renderer
+had submitted the warm level-three through level-eight textures 208–262 ms
+after entering relief. Those visible admission morphs started at 300, 341,
+384, 429, 487 and 529 ms. The first fully admitted regional frame was at
+631 ms. The 51 tile jobs took 73 ms in aggregate. SQLite lookup and decode
+took 9.1 ms in aggregate, and texture and staging allocation took 1.6 ms.
+Other builds were active during this trace. Use isolated untraced repetitions
+for comparisons of absolute presentation latency.
+
+### Final matched regional timing
+
+Five alternating cold/warm launches per build and view used GCC 14.2
+Release binaries, Debian Trixie amd64, Lavapipe with four rendering threads,
+and the same 640 × 400, 65° camera and original raster seeds. The runs
+presented 30 settled frames and kept the operating system page cache active.
+The timing pass used `--timing-only` and had no Vulkan validation layers.
+The final binary includes coordinated admission, native GEBCO access and
+parallel Vulkan drawable preparation. Its SHA-256 begins `5256e79e`.
+Other sanitizer work ran on the host during part of the pass. Values below
+are medians.
+
+| View and derived cache | Revision | Coarse (ms) | Contribution (ms) | Admitted detail (ms) | Settled (ms) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Hawaii cold | Pre-PR main `2df48d8` | 42 | — | 49 | — |
+| Hawaii cold | Earlier CDLOD `7bf67b5` | 56 | — | 410 | — |
+| Hawaii cold | Reviewed `18540c6` | 65 | 201 | 365 | 531 |
+| Hawaii cold | Final | 75 | 143 | 181 | 290 |
+| Hawaii warm | Pre-PR main `2df48d8` | 46 | — | 46 | — |
+| Hawaii warm | Earlier CDLOD `7bf67b5` | 53 | — | 419 | — |
+| Hawaii warm | Reviewed `18540c6` | 63 | 191 | 356 | 456 |
+| Hawaii warm | Final | 65 | 114 | 152 | 160 |
+| New York cold | Pre-PR main `2df48d8` | 40 | — | 77 | — |
+| New York cold | Earlier CDLOD `7bf67b5` | 67 | — | 542 | — |
+| New York cold | Reviewed `18540c6` | 100 | 361 | 513 | 644 |
+| New York cold | Final | 82 | 139 | 177 | 280 |
+| New York warm | Pre-PR main `2df48d8` | 46 | — | 46 | — |
+| New York warm | Earlier CDLOD `7bf67b5` | 67 | — | 539 | — |
+| New York warm | Reviewed `18540c6` | 60 | 310 | 431 | 565 |
+| New York warm | Final | 73 | 120 | 161 | 169 |
+
+Warm admitted detail spanned 142–164 ms in Hawaii and 144–189 ms in
+New York. Those medians exceed 150 ms by 2 and 11 ms, respectively.
+Warm settled ranges were 151–175 ms and 151–196 ms. Both warm coarse
+medians met 100 ms, while the regional contribution medians were 14 and
+20 ms above 100 ms. A separate earlier five-pair replay of the
+coordinated-only binary (SHA-256 beginning `e3927486`) reached warm
+admitted detail at 226 and 198 ms.
+
+| Warm view and revision | CPU p95 (ms) | GPU p95 (ms) | Peak RSS (MiB) | Managed Vulkan peak (MiB) | Upload (MiB) | Mean terrain triangles | Device writes (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hawaii, pre-PR main | 26.57 | 22.73 | 179.57 | 3.82 | 0.84 | — | 0.00 |
+| Hawaii, earlier CDLOD | 4.75 | 4.47 | 163.88 | 3.18 | 0.13 | — | 0.03 |
+| Hawaii, reviewed | 9.83 | 9.33 | 177.39 | 3.47 | 0.33 | 18,963 | 0.05 |
+| Hawaii, final | 15.10 | 14.55 | 183.68 | 3.48 | 0.33 | 48,107 | 0.05 |
+| New York, pre-PR main | 22.60 | 13.36 | 173.77 | 3.71 | 0.73 | — | 0.00 |
+| New York, earlier CDLOD | 3.16 | 2.89 | 170.56 | 3.13 | 0.09 | — | 0.03 |
+| New York, reviewed | 6.88 | 6.52 | 182.27 | 3.33 | 0.24 | 12,026 | 0.08 |
+| New York, final | 10.63 | 8.57 | 190.01 | 3.36 | 0.24 | 33,416 | 0.05 |
+
+The replay reported zero median device reads in these warm pairs. Both
+frame timing and average triangles include startup frames. The candidate
+starts drawing more detailed terrain earlier, so these averages also
+reflect time spent in each representation. The measured p95 regressions
+remain relevant to interactive startup. Warm upload volumes stayed the same
+as the reviewed revision.
+
+### Full native worldwide replay
+
+The CEDA download and streaming verification installed the official
+7,466,018,396-byte GEBCO 2026 grid in 8 min 4 s on this executor
+with `--download-relief-world --relief-resolution full`. The installed
+raster is 86,400 × 43,200 at 15 arc-seconds. A five-pair app replay with
+the same software Vulkan device, compiler and 640 × 400 drawable compared
+`18540c6` with the native-reader build (SHA-256 beginning `5256e79e`).
+The reference and candidate used the same raster files. The medium-only
+seed contains the same coarse and medium grids with the native grid
+absent. The New York view measures worldwide heightfields at a regional
+camera, with no regional crop installed.
+
+| Seed and view | Derived cache | Reviewed draft / settled (ms) | Native-reader draft / settled (ms) |
+| --- | --- | ---: | ---: |
+| Full, world overview | Cold | 90 / 256 | 95 / 198 |
+| Full, world overview | Warm | 75 / 236 | 95 / 180 |
+| Full, New York | Cold | 92 / 831 | 123 / 406 |
+| Full, New York | Warm | 69 / 608 | 87 / 265 |
+| Medium, world overview | Cold | 70 / 215 | 150 / 256 |
+| Medium, world overview | Warm | 62 / 210 | 69 / 159 |
+| Medium, New York | Cold | 89 / 497 | 88 / 178 |
+| Medium, New York | Warm | 54 / 439 | 93 / 165 |
+
+The native New York cold peak RSS fell from 281 to 204 MiB. The median
+device read volume was zero in these pairs with a warm page cache. The
+source benchmark measures reader-level bytes. Native overview cold draft
+ranged from 79 to 702 ms in the candidate, and the medium-only range
+was 90–418 ms. Both native and medium-only runs were affected by shared
+host latency. The warm native overview was 26 ms slower to draft than
+the candidate's medium-only view in this sample.
+
+A separate cold New York capture with the native grid passed Vulkan
+synchronization validation. Its trace records one native layout probe
+and 59 positional read spans requesting 1,009,046 source bytes in 19.3 ms
+of aggregate elapsed time.
+
+### Consecutive Vulkan frames
+
+`BBN_TERRAIN_FRAME_CAPTURE` writes each presented chart canvas frame as
+uncompressed RGBA8 from the Vulkan swapchain. Filenames encode consecutive
+sequence numbers and pixel dimensions. Use an empty directory. Set
+`BBN_TERRAIN_TRACE` as well to correlate each readback with its frame trace.
+Readback adds a fence wait and file output to each frame. Run it separately
+from timing measurements.
+
+```sh
+python3 tools/benchmark_terrain_transitions.py "$reference" "$candidate" replay \
+  --baseline-cache-dir "$reference_cache" --candidate-cache-dir "$coarse_cache" \
+  --view hawaii --install-world-grid "$medium_grid" --consecutive-vulkan
+```
+
+The candidate image replay records every frame, including intermediate frames
+between X11 checkpoints. The report compares adjacent frames at the stationary
+camera during source arrival and saves the pair with the largest measured
+pixel change. The same replay records pan, rotation, zoom, tilt and relief
+exit and re-entry. The separate timing replay uses the ordinary draw path.
+
+In the 640 × 400 Hawaii installation replay, the renderer captured 65
+consecutive Vulkan frames across the stationary source replacement. The
+largest adjacent change affected 2.05% of compared pixels by more than eight
+levels in at least one RGB channel. The earlier X11 checkpoints sampled a
+different set of frames. The captured sequence runs at 20 frames per second
+for inspection. [Source replacement sequence](terrain-source-replacement.webm)
+
+![Four actual Vulkan frames from the Hawaii source replacement](terrain-source-replacement.jpg)
+
+### Raspberry Pi timing
+
+The software Vulkan replay runs on Debian Trixie amd64. Physical Pi 4 and
+Pi 5 results remain pending. Run with Mesa V3DV in a desktop session on each
+board and repeat from caches on both SD and SSD where available. Put the raw
+provider inputs for the cold/warm pairs on the storage medium being tested.
+
+```sh
+for size in 1280x720 1920x1080; do
+  python3 tools/benchmark_world_relief.py /usr/bin/chartplotter "$storage/pi-$size" \
+    --expect-pi --paired-source-dir "$storage/terrain-sources" --size "$size" \
+    --view hawaii --view new-york-regional --runs 5 --frames 120 --timing-only --stress
+done
+```
+
+Keep the display mode, cooling configuration, and source files fixed across
+comparisons. The hardware guard requires a Pi 4 or 5 device tree, arm64,
+and native V3DV. Managed Vulkan bytes are tracked allocations. Use process
+RSS and the board's memory telemetry to account for the shared memory pool.

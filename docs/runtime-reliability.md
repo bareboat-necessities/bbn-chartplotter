@@ -63,6 +63,79 @@ The script copies the original inputs and prepares them offline. Set
 `BBN_LIVE_SANITIZER_OUTPUT` to a new directory to retain the per-case caches,
 Vulkan captures and logs.
 
+To check real raster charts with the same sanitizer and Vulkan settings, put
+`BSB_2235.rar` from DIHIDRONAV and the archived Brazilian sheet 1501 files
+(`1501.BSB` and `150101.KAP`) under `raster-fixtures/`, with the Brazilian
+files in `raster-fixtures/brazil-1501/`. The test installs both into separate
+temporary-purpose chart caches and renders each in all four display modes.
+It verifies raster uploads in standard and shaded modes and terrain
+presentation in the tilted modes. Keep these chart copies and renders
+private under the provider terms.
+
+```sh
+xvfb-run -a bash tests/real_raster_runtime.sh build-asan/chartplotter ./raster-fixtures ./raster-runtime-check
+```
+
+## CDLOD validation on Debian Trixie amd64
+
+The local ASan and UBSan replay of `e5de06e` used real NOAA Boston Harbor ENC,
+ELWIS ENC at Koblenz and Mainz, and USACE ENC at Pittsburgh and Cincinnati. It
+prepared each input offline from its provider archive and saved 25 Vulkan
+snapshots at 640 × 400 on Mesa Lavapipe. Each chart rendered as a standard
+overview, rotated standard detail, shaded relief, nautical 3D and exploration.
+All 25 captures matched the earlier CDLOD reference pixel for pixel. The replay
+and the Vulkan renderer fixture completed with Khronos synchronization validation
+and no sanitizer or Vulkan diagnostics. The local executor denied LeakSanitizer's
+thread attachment. The hosted address sanitizer workflow includes leak checking.
+
+The raster replay exercised the real Brazilian chart 1501 and Peruvian chart
+2235 under the same sanitizer and Vulkan settings. All eight mode captures
+matched the `b61e2db` reference images pixel for pixel.
+
+Run the focused CPU fixtures with the sanitizer environment specified above.
+`coordinate-tests` checks screen-aligned pan and tilt retention across all four
+presentation modes. `terrain-source-tests` checks that shaded-only canvases
+report CPU pressure and recover coarse coverage from a shared cache after chart
+memory is released. `terrain-store-tests` terminates a writer process after
+flushing an uncommitted update and checks that the next process reads the
+committed fallback and detail tiles and resumes publication.
+The four focused address and undefined behavior sanitizer fixtures passed.
+The terrain engine and terrain store fixtures each passed five focused TSan runs.
+
+```sh
+ctest --test-dir build-asan --output-on-failure \
+  -R '^(coordinate|terrain-(engine|source|store))-tests$'
+setarch "$(uname -m)" -R ctest --test-dir build-tsan --output-on-failure \
+  -R '^(scheduler|terrain-(engine|store))-tests$' --repeat until-fail:5
+```
+
+The optional HDF5 positional reader also passed ASan, UBSan and TSan while
+normalizing 100 tiles from the native 15-arcsecond GEBCO 2026 grid with eight
+workers. Each run recorded 102 native positional reads totaling 3,270,240 source
+bytes. The normalized tile keys, provenance, approximation metadata and
+compressed payloads matched the GDAL control and the optimized release reader
+across all 101 cached records, including the packaged root. For the 100-tile
+benchmark case, set `BBN_TERRAIN_TRACE` to a trace file and replace `-O3` with
+`-O1 -g1 -fsanitize=address,undefined -fno-omit-frame-pointer` for ASan and UBSan.
+Use `-fsanitize=thread` for TSan. [Native source benchmark](world-relief-benchmarks.md)
+
+A same-session rendered check used the real Puerto del Callao raster sheet.
+Use Shift+L to select Standard nautical chart after starting in 3D, then pan
+with the down arrow, a mouse drag and a one-finger drag. At 640 × 400, the three
+recorded chart displacements were `(0, -48)`, `(40, 50)` and `(-32, 40)` logical
+pixels. Returning through Shaded to Nautical 3D restored 65° tilt. The rendered
+terrain shifted `(8, 18)` pixels, consistent with the cumulative `(8, 42)`
+planar pan foreshortened by that tilt. The touch input used an injected SDL
+single-finger event sequence on the X11 test host.
+
+```sh
+mkdir -p raster-runtime-check/peru/providers/peru/packages
+cp raster-fixtures/BSB_2235.rar raster-runtime-check/peru/providers/peru/packages/2235.rar
+build/chartplotter --offline --no-basemap --cache-dir raster-runtime-check/peru \
+  --chart-provider peru --chart-cell peru:2235 --view=-77.173,-12.064,-77.123,-12.035 \
+  --size 640x400 --prepare-jobs 2 --relief-mode 3d --tilt 65
+```
+
 ## Thread ownership
 
 | Component | Ownership and handoff |

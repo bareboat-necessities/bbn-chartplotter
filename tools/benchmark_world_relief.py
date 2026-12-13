@@ -202,7 +202,7 @@ def seed_source_cache(source, target, *, link_world_inputs=False):
                 for tier in ("coarse", "medium", "full"):
                     grid = directory / f"{tier}.grid"
                     if grid.is_file():
-                        os.link(grid.resolve(), destination / grid.name)
+                        (destination / grid.name).symlink_to(grid.resolve())
             else:
                 copy_inputs(directory, destination)
 
@@ -221,7 +221,7 @@ def main():
     parser.add_argument("--paired-source-dir", type=Path,
                         help="seed fresh caches with these raw source directories for cold/warm pairs")
     parser.add_argument("--link-world-inputs", action="store_true",
-                        help="hardlink offline worldwide grids from a seed on the output filesystem")
+                        help="share offline worldwide grids through symbolic links")
     parser.add_argument("--view", choices=[case.name for case in CASES + MORE_CASES], action="append",
                         help="choose a benchmark viewpoint; repeat to select more")
     parser.add_argument("--all-geographies", action="store_true", help="use the extended geographic suite")
@@ -289,6 +289,7 @@ def main():
 
 def run_benchmark(args, model, paths, binaries, output, temporary):
     source = args.paired_source_dir.resolve() if args.paired_source_dir else None
+
     def seed_cache(original, target):
         seed_source_cache(original, target, link_world_inputs=args.link_world_inputs)
 
