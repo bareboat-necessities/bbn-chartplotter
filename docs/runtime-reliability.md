@@ -321,13 +321,23 @@ tours. All 84 sampled relief frames drew terrain before the viewer exited
 with SIGKILL. The executor's system-wide OOM-kill count rose from 42 to 44
 during the replay. The local two-hour run remains incomplete.
 
-Applying the `terrain-endurance` label to a pull request starts two hosted
-Debian Trixie runs at the exact head from the label event. The 1080p run
-uses the 96 MiB budgets for two hours and the 720p run uses the 64 MiB budgets
-for 30 minutes, both with 4× MSAA requested. The runner verifies the real
-GEBCO medium grid and NOAA ETOPO Hawaii crops before the offline replay.
-Artifacts retain input digests, provider provenance, raw checkpoints and
-viewer logs from both runs. [Terrain endurance workflow](../.github/workflows/terrain-endurance.yml)
+Apply `terrain-endurance` to run one isolated two-hour Trixie Release
+session on the PR head at 1920 × 1080. A separate seed cache verifies
+US5BOSCD and US5BOSCE. Only raw NOAA archives and portrayal assets are
+copied to the replay cache so the viewer itself prepares the charts.
+The replay uses Boston Harbor ETOPO, alternating GEBCO grids, 4× MSAA,
+96 MiB CPU including 24 MiB preparation, and 128 MiB GPU. In a short
+preflight, 96 MiB GPU left only the root drawable alongside the charts.
+At 128 MiB, the viewer uploaded detail while still experiencing evictions
+and reservation pressure. Use `terrain-endurance-720p` separately for a
+30-minute Hawaii terrain-only control with 64 MiB CPU and GPU budgets.
+
+Both runs retain provider digests, available host and cgroup OOM counters,
+raw checkpoints and viewer logs. A missing shutdown report, nonzero
+current managed KiB, pending reservations, workers still busy, queued jobs
+or unconsumed results fail the replay. The shutdown check excludes the
+on-disk cache and cumulative peak counters.
+[Terrain endurance workflow](../.github/workflows/terrain-endurance.yml)
 
 ### Boston chart preparation across consecutive viewer lifetimes
 

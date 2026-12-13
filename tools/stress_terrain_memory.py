@@ -133,14 +133,12 @@ def cache_sizes(cache):
     return sizes
 
 
-def parse_checkpoint(lines):
+def resource_counts(lines):
     managed = MANAGED.search(lines)
     reservations = RESERVATIONS.search(lines)
     preparation = PREPARATION.search(lines)
-    chart = CHART_VISIBILITY.search(lines)
-    runtime = re.search(r"^Terrain runtime \| (.*)$", lines, re.MULTILINE)
-    if not (managed and reservations and preparation and chart and runtime):
-        raise RuntimeError("Missing terrain runtime diagnostics from the viewer")
+    if not (managed and reservations and preparation):
+        raise RuntimeError("Missing resource diagnostics from the viewer")
     ledger = ("cpu_kib", "peak_cpu_kib", "preparation_kib", "peak_preparation_kib", "vulkan_kib",
               "peak_vulkan_kib", "observed_disk_kib", "peak_observed_disk_kib")
     resource = dict(zip(ledger, map(int, managed.groups()), strict=True))
@@ -149,8 +147,32 @@ def parse_checkpoint(lines):
     queued = list(map(int, preparation[5].split()))
     resource.update(workers_running=int(preparation[1]), workers_waiting=int(preparation[2]),
                     workers_limit=int(preparation[3]), workers_total=int(preparation[4]),
-                    jobs_queued=sum(queued), queue_by_priority=queued,
-                    chart_annotation_candidates=int(chart[1]))
+                    jobs_queued=sum(queued), queue_by_priority=queued)
+    return resource
+
+
+def shutdown_counts(log_text):
+    # F9 samples can show zero usage too. Only the report after the final
+    # renderer profile is emitted after the canvas and renderer are destroyed.
+    _, marker, final = log_text.rpartition("\nProfile: frames=")
+    if not marker:
+        raise RuntimeError("Missing viewer shutdown profile")
+    counts = resource_counts(final)
+    results = re.search(r"\| window results (\d+)/\d+ current/peak", final)
+    if not results:
+        raise RuntimeError("Missing outstanding result count at shutdown")
+    counts["queued_results"] = int(results[1])
+    return {key: counts[key] for key in ("cpu_kib", "preparation_kib", "vulkan_kib", "reservations_pending",
+                                         "workers_running", "workers_waiting", "jobs_queued", "queued_results")}
+
+
+def parse_checkpoint(lines):
+    chart = CHART_VISIBILITY.search(lines)
+    runtime = re.search(r"^Terrain runtime \| (.*)$", lines, re.MULTILINE)
+    if not (chart and runtime):
+        raise RuntimeError("Missing terrain runtime diagnostics from the viewer")
+    resource = resource_counts(lines)
+    resource["chart_annotation_candidates"] = int(chart[1])
     resource.update((key, int(value)) for key, value in re.findall(r"(\w+)=([0-9]+)", runtime[1]))
     return resource
 
@@ -344,7 +366,8 @@ def run_session(args, case, number, samples, run_start):
     if VALIDATION_ERROR.search(log_text) or "Profile: frames=" not in log_text:
         raise RuntimeError(f"Vulkan validation, sanitizer or viewer profile failed: {logfile}")
     return {**renderer_metrics(log_text), "process": usage, "navigation_seconds": closing - ready,
-            "close_seconds": close_seconds, "tours": tour, "home_samples": len(home),
+            "close_seconds": close_seconds, "shutdown": shutdown_counts(log_text),
+            "tours": tour, "home_samples": len(home),
             "home_trend": trend(home), "sampled_active_frames": sampled_active,
             "sampled_active_zero_draws": zero_draws, "source_replacements": replacements}
 
@@ -410,6 +433,8 @@ def main():
         for number in range(1, args.sessions + 1):
             report["sessions"].append(run_session(args, cases[args.view], number, samples, started))
     (args.output / "metrics.json").write_text(json.dumps(report, indent=2) + "\n")
+    if any(any(run["shutdown"].values()) for run in report["sessions"]):
+        parser.exit(1, "Outstanding managed resources or work at shutdown. See metrics.json.\n")
     if args.require_terrain_coverage and any(run["sampled_active_zero_draws"] for run in report["sessions"]):
         parser.exit(1, "At least one sampled relief-active frame drew no terrain. See metrics.json.\n")
 

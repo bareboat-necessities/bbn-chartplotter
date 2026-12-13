@@ -9,25 +9,13 @@ permissions:
 
 jobs:
   replay:
-    if: github.event.label.name == 'terrain-endurance'
-    name: Terrain replay ${{ matrix.size }}
+    if: github.event.label.name == 'terrain-endurance' || github.event.label.name == 'terrain-endurance-720p'
+    name: Release navigation with ${{ github.event.label.name == 'terrain-endurance' && 'Boston ENCs' || 'Hawaii terrain' }}
     runs-on: ubuntu-24.04
     container: debian:trixie
     timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - size: 1920x1080
-            seconds: 7200
-            budget_mib: 96
-            preparation_mib: 24
-            replay_timeout_minutes: 130
-          - size: 1280x720
-            seconds: 1800
-            budget_mib: 64
-            preparation_mib: 16
-            replay_timeout_minutes: 40
+    env:
+      REPLAY_SIZE: ${{ github.event.label.name == 'terrain-endurance' && '1920x1080' || '1280x720' }}
     defaults:
       run:
         shell: bash
@@ -71,7 +59,7 @@ jobs:
             'GEBCO 2026 ice surface elevation, bundled stride 64 and CEDA NCSS stride 16' \
             'https://www.gebco.net/data-products-gridded-bathymetry-data/gebco2026-grid' \
             'https://dap.ceda.ac.uk/thredds/ncss/grid/bodc/gebco/global/gebco_2026/ice_surface_elevation/netcdf/GEBCO_2026.nc?var=elevation&north=90.000000000&south=-90.000000000&west=-180.000000000&east=180.000000000&horizStride=16&accept=netcdf' \
-            'NOAA ETOPO 2022 Hawaii crops are recorded in regional-inputs.json.' > "$evidence/provider-sources.txt"
+            'NOAA ETOPO 2022 crops are recorded in regional-inputs.json.' > "$evidence/provider-sources.txt"
           build/chartplotter --offline --cache-dir "$cache" --relief-resolution coarse --import-relief-world "$coarse" \
             2>&1 | tee "$evidence/bundled-install.log"
           if ! build/chartplotter --cache-dir "$cache" --relief-resolution medium --download-relief-world \
@@ -85,21 +73,23 @@ jobs:
           PYTHONPATH=tools python3 - "$cache" "$evidence/regional-inputs.json" <<'PY'
           from concurrent.futures import ThreadPoolExecutor
           import json
+          import os
           from pathlib import Path
           import sys
 
           from benchmark_world_relief import file_sha256
-          from render_world_relief import CASES, ETOPO, fetch_tile, raw_tile
+          from render_world_relief import CASES, MORE_CASES, ETOPO, fetch_tile, raw_tile
 
           cache, report = map(Path, sys.argv[1:])
-          hawaii = next(case for case in CASES if case.name == "hawaii")
-          coordinates = tuple(hawaii.sample_tiles())
+          name = "boston-harbor" if os.environ["REPLAY_SIZE"] == "1920x1080" else "hawaii"
+          camera = next(case for case in CASES + MORE_CASES if case.name == name)
+          coordinates = tuple(camera.sample_tiles())
           assert coordinates, "Missing ETOPO fixture coordinates"
           with ThreadPoolExecutor(max_workers=3) as pool:
-              futures = [pool.submit(fetch_tile, hawaii, x, y, cache) for x, y in coordinates]
+              futures = [pool.submit(fetch_tile, camera, x, y, cache) for x, y in coordinates]
               crops = []
               for (x, y), result in zip(coordinates, futures, strict=True):
-                  path = raw_tile(hawaii, x, y, cache)
+                  path = raw_tile(camera, x, y, cache)
                   crops.append({**result.result(), "cache_path": str(path.relative_to(cache)),
                                 "sha256": file_sha256(path)})
           report.write_text(json.dumps({"source": ETOPO, "crops": crops}, indent=2) + "\n")
@@ -107,17 +97,45 @@ jobs:
           build/chartplotter --offline --cache-dir "$cache" --relief-cache-verify \
             2>&1 | tee "$evidence/cache-verify.log"
 
+      - name: Stage raw NOAA archives for cold preparation in the viewer
+        if: github.event.label.name == 'terrain-endurance'
+        run: |
+          evidence="$RUNNER_TEMP/terrain-endurance"
+          seed="$RUNNER_TEMP/enc-seed"
+          cache="$RUNNER_TEMP/terrain-cache"
+          build/chartplotter --cache-dir "$seed" --prepare-catalogue
+          build/chartplotter --cache-dir "$seed" --cell US5BOSCD --cell US5BOSCE --prepare-jobs 1 \
+            --no-relief --prepare-only 2>&1 | tee "$evidence/enc-verify.log"
+          grep -Eq 'Ready with 2 ENC cell\(s\), [1-9][0-9]* render batches' "$evidence/enc-verify.log"
+          cp -a "$seed/portrayal" "$cache/"
+          mkdir -p "$cache/noaa"
+          cp "$seed/noaa/"US5BOSC{D,E}.zip "$cache/noaa/"
+          sha256sum "$cache/noaa/"*.zip > "$evidence/enc-sha256.txt"
+
       - name: Run the Release memory replay on software Vulkan
-        timeout-minutes: ${{ matrix.replay_timeout_minutes }}
+        timeout-minutes: 135
         env:
           SDL_VIDEODRIVER: x11
           LP_NUM_THREADS: '2'
-          REPLAY_SIZE: ${{ matrix.size }}
-          REPLAY_SECONDS: ${{ matrix.seconds }}
-          REPLAY_BUDGET_MIB: ${{ matrix.budget_mib }}
-          PREPARATION_MIB: ${{ matrix.preparation_mib }}
         run: |
           evidence="$RUNNER_TEMP/terrain-endurance"
+          record_limits() {
+            date -u
+            ulimit -a
+            grep -E '^(MemAvailable:|SwapTotal:|Shmem:)' /proc/meminfo
+            grep '^oom_kill ' /proc/vmstat || true
+            for file in /sys/fs/cgroup/{cpu.max,memory.max,memory.peak,memory.events}; do
+              if [[ -r "$file" ]]; then echo "$file"; cat "$file"; fi
+            done
+          }
+          record_limits > "$evidence/limits-before.txt"
+          trap 'record_limits > "$evidence/limits-after.txt"' EXIT
+          if [[ "$REPLAY_SIZE" == 1920x1080 ]]; then
+            replay=(--duration 7200 --cpu-mib 96 --gpu-mib 128 --prepare-mib 24
+                    --view boston-harbor --bounds=-71.04,42.34,-70.99,42.37 --cell US5BOSCD --cell US5BOSCE)
+          else
+            replay=(--duration 1800 --cpu-mib 64 --gpu-mib 64 --prepare-mib 16)
+          fi
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/terrain-endurance-xdg"
           mkdir -m 700 "$XDG_RUNTIME_DIR"
           export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
@@ -125,9 +143,8 @@ jobs:
           cores=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
           xvfb-run -a -s "-screen 0 ${REPLAY_SIZE}x24 -noreset" \
             taskset -c "$cores" python3 tools/stress_terrain_memory.py build/chartplotter "$evidence/replay" \
-            --cache-dir "$RUNNER_TEMP/terrain-cache" --duration "$REPLAY_SECONDS" --size "$REPLAY_SIZE" \
-            --sample-every 20 --workers 2 --msaa 4 --cpu-mib "$REPLAY_BUDGET_MIB" \
-            --gpu-mib "$REPLAY_BUDGET_MIB" --prepare-mib "$PREPARATION_MIB" \
+            --cache-dir "$RUNNER_TEMP/terrain-cache" --size "$REPLAY_SIZE" "${replay[@]}" \
+            --sample-every 20 --workers 2 --msaa 4 \
             --replacement-grid "$PWD/assets/gebco-2026-coarse.nc" \
             --replacement-grid "$RUNNER_TEMP/gebco-medium.grid" \
             --refresh-every 300 --require-terrain-coverage 2>&1 | tee "$evidence/replay.log"
@@ -136,6 +153,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: terrain-endurance-${{ matrix.size }}
+          name: terrain-endurance-${{ env.REPLAY_SIZE }}
           path: ${{ runner.temp }}/terrain-endurance/
           if-no-files-found: warn
