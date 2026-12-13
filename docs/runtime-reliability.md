@@ -316,6 +316,19 @@ criterion remains open. An instrumented retry during the build workload
 recorded a viewer exit with SIGKILL. The updated sampler reports a process
 exit separately from an F9 timeout.
 
+A Release repeat without Vulkan validation reached 288.1 seconds and 79
+tours. All 84 sampled relief frames drew terrain before the viewer exited
+with SIGKILL. The executor's system-wide OOM-kill count rose from 42 to 44
+during the replay. The local two-hour run remains incomplete.
+
+Applying the `terrain-endurance` label to a pull request starts two hosted
+Debian Trixie runs at the exact head from the label event. The 1080p run
+uses the 96 MiB budgets for two hours and the 720p run uses the 64 MiB budgets
+for 30 minutes, both with 4× MSAA requested. The runner verifies the real
+GEBCO medium grid and NOAA ETOPO Hawaii crops before the offline replay.
+Artifacts retain input digests, provider provenance, raw checkpoints and
+viewer logs from both runs. [Terrain endurance workflow](../.github/workflows/terrain-endurance.yml)
+
 ### Boston chart preparation across consecutive viewer lifetimes
 
 The integrated Release build (`c7eb4a159d12`) completed two consecutive

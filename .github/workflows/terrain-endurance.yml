@@ -1,0 +1,141 @@
+name: Terrain endurance
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    if: github.event.label.name == 'terrain-endurance'
+    name: Terrain replay ${{ matrix.size }}
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - size: 1920x1080
+            seconds: 7200
+            budget_mib: 96
+            preparation_mib: 24
+            replay_timeout_minutes: 130
+          - size: 1280x720
+            seconds: 1800
+            budget_mib: 64
+            preparation_mib: 16
+            replay_timeout_minutes: 40
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Install build and replay dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get -o Acquire::Retries=3 update
+          apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            build-essential ca-certificates cmake curl fonts-dejavu-core git glslang-tools ninja-build pkg-config \
+            libarchive-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev libhdf5-dev liblua5.4-dev \
+            liblzma-dev libnetcdf-dev libpng-dev librsvg2-dev libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev \
+            libxml2-dev libzstd-dev mesa-vulkan-drivers python3 python3-pil util-linux xauth xdotool xvfb zlib1g-dev
+
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Build and record the PR head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          evidence="$RUNNER_TEMP/terrain-endurance"
+          mkdir -p "$evidence"
+          git rev-parse HEAD | tee "$evidence/head.txt"
+          test "$(cat "$evidence/head.txt")" = "$EXPECTED_HEAD"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            2>&1 | tee "$evidence/configure.log"
+          cmake --build build --parallel 4 --target chartplotter 2>&1 | tee "$evidence/build.log"
+
+      - name: Stage and verify real GEBCO and NOAA elevation inputs
+        run: |
+          evidence="$RUNNER_TEMP/terrain-endurance"
+          cache="$RUNNER_TEMP/terrain-cache"
+          coarse="$PWD/assets/gebco-2026-coarse.nc"
+          medium="$cache/world-relief-v1/medium.grid"
+          printf '%s\n' \
+            'GEBCO 2026 ice surface elevation, bundled stride 64 and CEDA NCSS stride 16' \
+            'https://www.gebco.net/data-products-gridded-bathymetry-data/gebco2026-grid' \
+            'https://dap.ceda.ac.uk/thredds/ncss/grid/bodc/gebco/global/gebco_2026/ice_surface_elevation/netcdf/GEBCO_2026.nc?var=elevation&north=90.000000000&south=-90.000000000&west=-180.000000000&east=180.000000000&horizStride=16&accept=netcdf' \
+            'NOAA ETOPO 2022 Hawaii crops are recorded in regional-inputs.json.' > "$evidence/provider-sources.txt"
+          build/chartplotter --offline --cache-dir "$cache" --relief-resolution coarse --import-relief-world "$coarse" \
+            2>&1 | tee "$evidence/bundled-install.log"
+          if ! build/chartplotter --cache-dir "$cache" --relief-resolution medium --download-relief-world \
+            2>&1 | tee "$evidence/medium-install.log"; then
+            build/chartplotter --cache-dir "$cache" --relief-resolution medium --download-relief-world \
+              2>&1 | tee -a "$evidence/medium-install.log"
+          fi
+          test -s "$medium"
+          cp -- "$medium" "$RUNNER_TEMP/gebco-medium.grid"
+          sha256sum "$coarse" "$RUNNER_TEMP/gebco-medium.grid" > "$evidence/world-input-sha256.txt"
+          PYTHONPATH=tools python3 - "$cache" "$evidence/regional-inputs.json" <<'PY'
+          from concurrent.futures import ThreadPoolExecutor
+          import json
+          from pathlib import Path
+          import sys
+
+          from benchmark_world_relief import file_sha256
+          from render_world_relief import CASES, ETOPO, fetch_tile, raw_tile
+
+          cache, report = map(Path, sys.argv[1:])
+          hawaii = next(case for case in CASES if case.name == "hawaii")
+          coordinates = tuple(hawaii.sample_tiles())
+          assert coordinates, "Missing ETOPO fixture coordinates"
+          with ThreadPoolExecutor(max_workers=3) as pool:
+              futures = [pool.submit(fetch_tile, hawaii, x, y, cache) for x, y in coordinates]
+              crops = []
+              for (x, y), result in zip(coordinates, futures, strict=True):
+                  path = raw_tile(hawaii, x, y, cache)
+                  crops.append({**result.result(), "cache_path": str(path.relative_to(cache)),
+                                "sha256": file_sha256(path)})
+          report.write_text(json.dumps({"source": ETOPO, "crops": crops}, indent=2) + "\n")
+          PY
+          build/chartplotter --offline --cache-dir "$cache" --relief-cache-verify \
+            2>&1 | tee "$evidence/cache-verify.log"
+
+      - name: Run the Release memory replay on software Vulkan
+        timeout-minutes: ${{ matrix.replay_timeout_minutes }}
+        env:
+          SDL_VIDEODRIVER: x11
+          LP_NUM_THREADS: '2'
+          REPLAY_SIZE: ${{ matrix.size }}
+          REPLAY_SECONDS: ${{ matrix.seconds }}
+          REPLAY_BUDGET_MIB: ${{ matrix.budget_mib }}
+          PREPARATION_MIB: ${{ matrix.preparation_mib }}
+        run: |
+          evidence="$RUNNER_TEMP/terrain-endurance"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/terrain-endurance-xdg"
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          test -r "$VK_DRIVER_FILES"
+          cores=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
+          xvfb-run -a -s "-screen 0 ${REPLAY_SIZE}x24 -noreset" \
+            taskset -c "$cores" python3 tools/stress_terrain_memory.py build/chartplotter "$evidence/replay" \
+            --cache-dir "$RUNNER_TEMP/terrain-cache" --duration "$REPLAY_SECONDS" --size "$REPLAY_SIZE" \
+            --sample-every 20 --workers 2 --msaa 4 --cpu-mib "$REPLAY_BUDGET_MIB" \
+            --gpu-mib "$REPLAY_BUDGET_MIB" --prepare-mib "$PREPARATION_MIB" \
+            --replacement-grid "$PWD/assets/gebco-2026-coarse.nc" \
+            --replacement-grid "$RUNNER_TEMP/gebco-medium.grid" \
+            --refresh-every 300 --require-terrain-coverage 2>&1 | tee "$evidence/replay.log"
+
+      - name: Retain release replay checkpoints and source provenance
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: terrain-endurance-${{ matrix.size }}
+          path: ${{ runner.temp }}/terrain-endurance/
+          if-no-files-found: warn
