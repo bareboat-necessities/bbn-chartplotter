@@ -609,6 +609,39 @@ void testChartAdmissionAfterTerrainRetirement(SDL_Window* window) {
            "Restored terrain must keep the higher-priority ENC coverage visible");
 }
 
+void testChartAdmissionAfterSharedGpuRelease(SDL_Window* window) {
+    using namespace chart;
+    const auto resources = std::make_shared<ResourceManager>(ResourceBudgets{.gpuBytes = 64U << 20});
+    Renderer renderer(window, {.samples = 1, .resources = resources});
+    auto official = testChart();
+    official.tiles.resize(1);
+    official.tiles.front().layer = ChartLayer::coverage;
+    official.tiles.front().vertices.resize(150'000);
+    constexpr View view{{}, 1};
+    renderer.addChart(official);
+    snapshot(renderer, view);
+    snapshot(renderer, view);
+    const auto usage = resources->snapshot();
+    expect(usage.budget.gpuBytes > usage.gpuBytes + 1024, "No free GPU memory for the shared reservation");
+    auto other = resources->tryReserve(ResourceKind::gpuOther, usage.budget.gpuBytes - usage.gpuBytes - 1024,
+                                      Priority::criticalOverlay);
+    expect(other.has_value(), "The fixture could not hold the available shared GPU memory");
+    const std::array<const Chart*, 1> active{&official};
+    renderer.setActiveCharts(active);
+    const auto limited = snapshot(renderer, view);
+    expect(renderer.visibilityReport().resourceLimitedTiles == 1 && renderer.chartGeometryUploadPending() &&
+           !renderer.chartGeometryUploadMayRetry() && pixel(limited, width / 2, height / 2) != areaColor,
+           "The stationary ENC must wait for shared memory without repeatedly attempting admission");
+
+    other.reset();
+    expect(renderer.chartGeometryUploadMayRetry(),
+           "Shared GPU memory released on another canvas did not wake the stationary ENC retry");
+    const auto recovered = snapshot(renderer, view);
+    expect(renderer.visibilityReport().resourceLimitedTiles == 0 && !renderer.chartGeometryUploadPending() &&
+           pixel(recovered, width / 2, height / 2) == areaColor,
+           "Released shared GPU memory must admit the ENC at the unchanged camera");
+}
+
 void testDecluttering(chart::Renderer& renderer, const chart::Chart& chart) {
     renderer.addChart(chart);
     const std::array active{&chart};
@@ -2951,6 +2984,7 @@ int main(int argc, char** argv) {
         testTerrainReplacementAllocationFailure(window.get());
         testTerrainRetryAfterChartRetirement(window.get());
         testChartAdmissionAfterTerrainRetirement(window.get());
+        testChartAdmissionAfterSharedGpuRelease(window.get());
         const auto fixture = testChart();
         const auto resources = std::make_shared<chart::ResourceManager>();
         chart::Renderer renderer(window.get(), {.samples = 1, .resources = resources});

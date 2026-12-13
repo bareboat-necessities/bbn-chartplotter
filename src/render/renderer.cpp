@@ -1172,7 +1172,9 @@ public:
     [[nodiscard]] bool reliefUploadMayRetry();
     [[nodiscard]] bool terrainHierarchyMayAdvance() const;
     [[nodiscard]] bool prepareDrawable();
-    [[nodiscard]] bool chartGeometryUploadPending() const { return blockedChartGeometryTerrain_.has_value(); }
+    [[nodiscard]] bool chartGeometryUploadPending() const {
+        return blockedChartGeometryTerrain_.has_value() || blockedChartGeometryHeadroom_.has_value();
+    }
     [[nodiscard]] bool chartGeometryUploadMayRetry();
     [[nodiscard]] bool chartRasterUploadMayRetry();
     [[nodiscard]] bool basemapUploadMayRetry();
@@ -1255,7 +1257,7 @@ private:
     void recordUploads(Frame& frame);
     void releaseCompletedTextures();
     bool pollCompletedFrames();
-    [[nodiscard]] std::size_t reliefUploadHeadroom() const;
+    [[nodiscard]] std::size_t gpuUploadHeadroom() const;
     bool waitForSubmittedFrame(std::uint64_t lastUse);
     bool waitForRetiredTextures();
     void uploadTexture(VkCommandBuffer commands, Texture& texture,
@@ -1267,7 +1269,6 @@ private:
     bool reclaimRasterTextureBudget(std::vector<RasterTextureKey>& inactive);
     void prepareChartRasters(ChartRasterSelection& selection);
     void uploadChartRasters(VkCommandBuffer commands);
-    [[nodiscard]] std::size_t chartRasterUploadHeadroom() const;
     std::size_t prepareTerrain(View view, int width, int height);
     void buildTerrainCoverage(View view, int height, Bounds viewport, Clock::time_point now);
     void advanceTerrainStartup(Clock::time_point now, Bounds viewport, bool canAdmitLateHierarchy);
@@ -1394,6 +1395,7 @@ private:
     RasterTextureCache chartRasterTextures_;
     std::vector<ChartRasterDraw> chartRasterDraws_;
     std::optional<std::size_t> blockedChartRasterHeadroom_;
+    std::optional<std::size_t> blockedChartGeometryHeadroom_;
     std::optional<std::uint64_t> blockedChartGeometryTerrain_;
     std::optional<std::uint64_t> blockedChartRasterTerrain_;
     ChartGeometryLimit chartGeometryLimit_{};
@@ -3343,7 +3345,7 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
     };
     const auto retryUpload = [&] {
         if (reclaimTerrain()) terrainUploadPending_ = true;
-        const auto headroom = reliefUploadHeadroom();
+        const auto headroom = gpuUploadHeadroom();
         blockedReliefHeadroom_ = std::min(headroom, blockedReliefHeadroom_.value_or(headroom));
         for (const auto& [cached, entry] : terrain_) {
             const auto use = entry.texture->lastUse;
@@ -3615,7 +3617,7 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
     return limited;
 }
 
-std::size_t Renderer::Impl::reliefUploadHeadroom() const {
+std::size_t Renderer::Impl::gpuUploadHeadroom() const {
     if (!options_.resources) return 0;
     const auto usage = options_.resources->snapshot();
     const auto available = [](std::size_t capacity, std::size_t used) { return capacity - std::min(capacity, used); };
@@ -3644,7 +3646,7 @@ bool Renderer::Impl::reliefUploadMayRetry() {
         releaseCompletedTextures();
         releaseEmptyPages();
     }
-    return reliefUploadHeadroom() > *blockedReliefHeadroom_ ||
+    return gpuUploadHeadroom() > *blockedReliefHeadroom_ ||
            (blockedReliefOffscreen_ && *blockedReliefOffscreen_ <= completedSerial_);
 }
 
@@ -4412,6 +4414,7 @@ void Renderer::Impl::prepareGeometry(Frame& frame, std::vector<RasterTextureKey>
     uploadBytes_ = 0;
     visibilityReport_.resourceLimitedTiles = 0;
     blockedChartGeometryTerrain_.reset();
+    blockedChartGeometryHeadroom_.reset();
     chartGeometryLimit_ = ChartGeometryLimit::none;
     // Mark existing pages first so trimming cannot remove one needed later this frame.
     for (auto& draw : visible_) {
@@ -4448,6 +4451,9 @@ void Renderer::Impl::prepareGeometry(Frame& frame, std::vector<RasterTextureKey>
         }
     }
     releaseUnusedPages();
+    if (options_.resources && chartGeometryLimit_ != ChartGeometryLimit::none) {
+        blockedChartGeometryHeadroom_ = gpuUploadHeadroom();
+    }
 }
 
 void Renderer::Impl::selectBasemap(View view, int width, int height) {
@@ -4488,7 +4494,7 @@ void Renderer::Impl::prepareBasemap(Frame& frame, View view, int width, int heig
             basemapReadyToPresent_ = false;
             visibilityReport_.basemapGpuBytes = cachedBasemapBytes_;
             visibilityReport_.resourceLimitedBasemapPages = basemapGroups_.size();
-            if (options_.resources) blockedBasemapUpload_ = {chartRasterUploadHeadroom(), completedSerial_, serial_};
+            if (options_.resources) blockedBasemapUpload_ = {gpuUploadHeadroom(), completedSerial_, serial_};
             return;
         }
     }
@@ -4566,7 +4572,7 @@ void Renderer::Impl::prepareBasemap(Frame& frame, View view, int width, int heig
     const bool palettePending = !basemapVisible_.empty() && basemapPalette_ != requestedBasemapPalette_;
     if (palettePending) basemapReadyToPresent_ = false;
     if (options_.resources && (visibilityReport_.resourceLimitedBasemapPages || palettePending)) {
-        blockedBasemapUpload_ = {chartRasterUploadHeadroom(), completedSerial_, serial_, reusableBytes};
+        blockedBasemapUpload_ = {gpuUploadHeadroom(), completedSerial_, serial_, reusableBytes};
     }
 }
 
@@ -5148,30 +5154,26 @@ void Renderer::Impl::prepareChartRasters(ChartRasterSelection& selection) {
         }
     }
     if (options_.resources && visibilityReport_.resourceLimitedRasterPages) {
-        blockedChartRasterHeadroom_ = chartRasterUploadHeadroom();
+        blockedChartRasterHeadroom_ = gpuUploadHeadroom();
     }
     std::ranges::reverse(chartRasterDraws_);
     if (!chartRasterDraws_.empty() && !rasterPipeline_) createDrawPipeline(format_, DrawPass::raster, rasterPipeline_);
 }
 
-std::size_t Renderer::Impl::chartRasterUploadHeadroom() const {
-    const auto usage = options_.resources->snapshot();
-    const auto available = [](std::size_t limit, std::size_t used) { return limit - std::min(limit, used); };
-    const auto gpuFree = available(usage.budget.gpuBytes, usage.gpuBytes);
-    if (usage.budget.sharedBytes == 0) return gpuFree;
-    return std::min(gpuFree, available(available(usage.budget.sharedBytes, usage.cpuBytes), usage.gpuBytes));
-}
-
 bool Renderer::Impl::chartGeometryUploadMayRetry() {
-    if (!blockedChartGeometryTerrain_) return false;
-    if (pollCompletedFrames()) releaseCompletedTextures();
-    return *blockedChartGeometryTerrain_ <= completedSerial_;
+    if (!chartGeometryUploadPending()) return false;
+    if (pollCompletedFrames()) {
+        releaseCompletedTextures();
+        releaseEmptyPages();
+    }
+    return (blockedChartGeometryHeadroom_ && gpuUploadHeadroom() > *blockedChartGeometryHeadroom_) ||
+           (blockedChartGeometryTerrain_ && *blockedChartGeometryTerrain_ <= completedSerial_);
 }
 
 bool Renderer::Impl::chartRasterUploadMayRetry() {
     if (!blockedChartRasterHeadroom_) return false;
     if (pollCompletedFrames()) releaseCompletedTextures();
-    return chartRasterUploadHeadroom() > *blockedChartRasterHeadroom_ ||
+    return gpuUploadHeadroom() > *blockedChartRasterHeadroom_ ||
            (blockedChartRasterTerrain_ && *blockedChartRasterTerrain_ <= completedSerial_);
 }
 
@@ -5190,7 +5192,7 @@ bool Renderer::Impl::basemapUploadMayRetry() {
         releaseEmptyPages();
     }
     const auto [headroom, completed, frame, reusableBytes] = *blockedBasemapUpload_;
-    return chartRasterUploadHeadroom() > headroom ||
+    return gpuUploadHeadroom() > headroom ||
         std::ranges::any_of(pages_, [&](const auto& page) {
             return page->basemap && page->geometry.capacity >= reusableBytes && page->lastUse > completed &&
                 page->lastUse <= completedSerial_ && page->lastUse < frame;

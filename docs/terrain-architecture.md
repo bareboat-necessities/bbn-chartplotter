@@ -275,6 +275,10 @@ coarse surface during pressure, and checks refinement after the first
 window's renderer releases its allocations. It also checks relief re-entry,
 drawable growth, and the release of all tracked GPU memory.
 
+Visible vector ENC geometry also retries when free space grows in the shared
+GPU budget. A stationary canvas can recover after another canvas releases
+its allocation, even when the waiting canvas has no terrain fence to retire.
+
 The canvas uses active coverage polygons for chart portrayal. Views with partial
 coverage, chart holes and uncovered land retain normalized terrain. A proof of
 full active ENC coverage can defer network acquisition for an obscured crop.

@@ -192,7 +192,7 @@ public:
     [[nodiscard]] bool terrainHierarchyMayAdvance() const;
     // Returns true when a visible dirty drawable was refreshed.
     [[nodiscard]] bool prepareDrawable();
-    // Retry denied visible chart geometry after its blocking draft frame completes.
+    // Retry denied visible chart geometry after its blocking draft frame completes or GPU headroom grows.
     [[nodiscard]] bool chartGeometryUploadPending() const;
     [[nodiscard]] bool chartGeometryUploadMayRetry();
     // Poll completed upload fences and check for room to retry a denied chart raster upload.
