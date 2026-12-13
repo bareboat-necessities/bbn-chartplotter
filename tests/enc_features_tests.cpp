@@ -781,7 +781,7 @@ void testIdlePreparesCachedEnc(const std::filesystem::path& base, chart::Bounds 
         };
         while (std::chrono::steady_clock::now() < deadline) {
             takeCharts();
-            if (rendered && idle()) {
+            if (const bool settled = idle(); rendered && settled) {
                 takeCharts(); // Catch any final handoff staged before the worker became idle.
                 return;
             }
@@ -792,10 +792,24 @@ void testIdlePreparesCachedEnc(const std::filesystem::path& base, chart::Bounds 
     };
     {
         BackgroundLoader loader(workers, sources, true, false, 16);
-        loader.requestViewport(noaaViewport({bounds.center(), 5}, {800, 600}));
+        const auto request = [&](int offset) {
+            auto center = bounds.center();
+            center.x += offset * 30;
+            loader.requestViewport(noaaViewport({center, 5}, {800, 600}));
+            return std::chrono::steady_clock::now();
+        };
+        int movement = 0;
+        auto lastMove = request(movement);
         await(loader, "US5NEAR1", [&] {
-            return loader.activity() == Activity::idle && !preparedMesh("US5DIST1").empty() &&
-                !preparedMesh("US5CACH1").empty();
+            const auto elapsed = std::chrono::steady_clock::now() - lastMove;
+            const bool distantReady = !preparedMesh("US5DIST1").empty();
+            const bool uncataloguedReady = !preparedMesh("US5CACH1").empty();
+            if (movement < 4 || elapsed < std::chrono::milliseconds(650)) {
+                require(!distantReady && !uncataloguedReady, "A single worker warmed offscreen meshes during navigation");
+                if (movement < 4 && elapsed >= std::chrono::milliseconds(180)) lastMove = request(++movement);
+                return false;
+            }
+            return distantReady && uncataloguedReady && loader.activity() == Activity::idle;
         }, "Idle loading did not persist both distant and uncatalogued cached NOAA meshes");
     }
     const auto distantMesh = preparedMesh("US5DIST1");
