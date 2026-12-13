@@ -65,7 +65,26 @@ At 2 m in height and 2 m per sampled interval in first difference, the stencil o
 
 All four real crops retained their original land–water sign and exact perimeter. The affine check took 1.1–1.3 ms per crop in NumPy on the same amd64 host. The stencil reconstructed all 16,384 omitted samples of an exact tilted plane with zero error. Its horizontal-only check left that plane dense. An exact synthetic shelf retained the entire elevation step.
 
-Dense Zstandard produced the smallest compressed payload on these real crops. Expanding the same regular lattice before Vulkan upload preserves the CDLOD triangle count.
+An additional comparison packs the omitted centers into a bitmap and keeps the other heights in original raster order. It stores the plane implicitly because the decoder can recompute it from unchanged neighbors. The checkerboard variant uses four cardinal neighbors to fit the plane and tests all nine samples and their differences. It considers half the interior positions because every cardinal neighbor of a candidate stays exact. The eight-neighbor stencil considers one quarter of interior positions. All variants use Zstandard level three. Decode times include decompression and reconstruction, with medians over ten measured Python runs on this host.
+
+| Crop at 2 m height and first-difference bounds | Dense Zstd | Eight-neighbor Zstd | Checkerboard Zstd | Checkerboard omitted |
+| --- | ---: | ---: | ---: | ---: |
+| Pacific abyssal floor | 62,667 B | 56,920 B (−9.17%) | 47,834 B (−23.67%) | 27,330 (41.4%) |
+| Pacific seamount | 74,244 B | 71,189 B (−4.11%) | 66,180 B (−10.86%) | 16,391 (24.8%) |
+| Hawaii coastline | 113,762 B | 113,874 B (+0.10%) | 114,015 B (+0.22%) | 325 (0.5%) |
+| Mauna Loa | 110,940 B | 111,099 B (+0.14%) | 111,241 B (+0.27%) | 291 (0.4%) |
+
+On the abyssal and seamount crops, dense decode took about 0.18 ms, the eight-neighbor decode took 0.37–0.45 ms, and checkerboard decode took 0.93–0.94 ms in Python.
+
+The same experiment on actual 35 × 35 cache payloads used the current elevation and classification records, checksummed Zstandard settings, and original provenance metadata. It kept the halo, shared edges, and the adjacent samples used to calculate edge normals. It required uniform classification and sample source within each candidate stencil and chose the smaller compressed payload independently for each tile.
+
+| Cache rows at a 2 m bound | Rows | Eight-neighbor savings | Checkerboard savings |
+| --- | ---: | ---: | ---: |
+| Native Pacific detail | 134 | 3.68% | 9.61% |
+| Pacific view including ancestors | 203 | 2.23% | 5.83% |
+| Eight broader cameras | 1,759 | 0.11% | 0.34% |
+
+In an optimized C++ test of the 128 Pacific rows where the eight-neighbor encoding was smaller, median warm decoding took 7.21 µs per tile for the dense payload and 8.17 µs with reconstruction. These figures exclude SQLite and GPU uploads. Compressed payload savings do not directly translate into SQLite file size or less raster input to normalize. Reconstructing the same regular lattice before upload preserves the CDLOD triangle count. The engine continues to store exact normalized elevations.
 
 ## Vulkan experiment with omitted center vertices
 
@@ -94,5 +113,8 @@ gdal_translate -q -of XYZ -srcwin 5811 16699 257 257 GEBCO_2026.nc hawaii-coast.
 gdal_translate -q -of XYZ -srcwin 5763 16763 257 257 GEBCO_2026.nc mauna-loa.xyz
 c++ -std=c++20 -O3 -DBBN_PLANAR_COMPARE_ZSTD tools/benchmark_planar_elevation.cpp -lzstd -o /tmp/benchmark-planar-elevation
 /tmp/benchmark-planar-elevation pacific-abyssal.xyz pacific-seamount.xyz hawaii-coast.xyz mauna-loa.xyz
-python3 tools/benchmark_planar_stencil.py pacific-abyssal.xyz pacific-seamount.xyz hawaii-coast.xyz mauna-loa.xyz
+python3 tools/benchmark_planar_stencil.py --compare-zstd \
+  pacific-abyssal.xyz pacific-seamount.xyz hawaii-coast.xyz mauna-loa.xyz
+python3 tools/benchmark_planar_stencil.py --compare-zstd --checkerboard \
+  pacific-abyssal.xyz pacific-seamount.xyz hawaii-coast.xyz mauna-loa.xyz
 ```
