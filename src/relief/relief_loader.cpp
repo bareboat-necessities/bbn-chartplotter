@@ -1733,7 +1733,7 @@ std::optional<std::string> ReliefMeshInputs::cacheKey(ReliefTile tile, int gridI
             key << ":native-preview-v3:" << static_cast<int>(raster.nativePreview);
         }
         if (isSurveyPreview(raster.nativePreview)) key << ":survey-halo-3-distance-3";
-        if (raster.nativePreview == ReliefNativePreview::estimatedCoastalWater) key << ":estimated-coastal-halo-3";
+        if (raster.nativePreview == ReliefNativePreview::estimatedCoastalWater) key << ":estimated-coastal-halo-3-v2";
         if (raster.gebcoTypes) {
             key << ":gebco-tid-v1:" << raster.gebcoTypes->path.string() << ':' << raster.gebcoTypes->identity;
         }

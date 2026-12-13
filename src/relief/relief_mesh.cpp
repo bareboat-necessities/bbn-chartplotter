@@ -47,6 +47,8 @@ using Dataset = std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
 constexpr int maxGridIntervals = 128;
 constexpr int maxNetCdfDimension = 2048;
 constexpr std::uint8_t surveyFeatherDistance = 3;
+constexpr std::uint8_t selectedDirectSource = 1;
+constexpr std::uint8_t directWaterCoverage = 2;
 constexpr float maxElevation = 12'000.0F;
 constexpr float missing = std::numeric_limits<float>::quiet_NaN();
 constexpr double degree = 3.14159265358979323846 / 180.0;
@@ -613,12 +615,15 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
                 if ((!survey && !estimated) || waterPreview) {
                     auto& draft = estimated ? nativeEstimate : survey ? nativeSurvey : nativeRegional;
                     if (draft.empty()) draft.assign(count, missing);
+                    if (!survey && !estimated && !direct.empty() && direct[i]) {
+                        if (nativeRegionalDirect.empty()) nativeRegionalDirect.assign(count, 0);
+                        // Survey coverage still protects against optical estimates when a
+                        // higher-priority regional model already supplied the visual baseline.
+                        if (sourceOriginal[i] < 0) nativeRegionalDirect[i] |= directWaterCoverage;
+                        if (!std::isfinite(draft[i])) nativeRegionalDirect[i] |= selectedDirectSource;
+                    }
                     if (!std::isfinite(draft[i])) {
                         draft[i] = sourceOriginal[i];
-                        if (!survey && !estimated && !direct.empty() && direct[i]) {
-                            if (nativeRegionalDirect.empty()) nativeRegionalDirect.assign(count, 0);
-                            nativeRegionalDirect[i] = 1;
-                        }
                         if (coastal) {
                             if (nativeCoastal.empty()) nativeCoastal.assign(count, 0);
                             nativeCoastal[i] = 1;
@@ -721,15 +726,15 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
                     height = classification = draft;
                     physical = missing;
                 }
-                const bool measuredDraft = !nativeRegionalDirect.empty() && nativeRegionalDirect[i];
+                const auto direct = nativeRegionalDirect.empty() ? 0 : nativeRegionalDirect[i];
                 const auto baseline = height;
-                if (!std::isfinite(physical) && !measuredDraft && !(baseline >= -2.0F)) {
+                if (!std::isfinite(physical) && !(direct & directWaterCoverage) && !(baseline >= -2.0F)) {
                     const auto estimated = marinePreview(nativeEstimate, estimateDistance, i, baseline, false);
                     if (std::isfinite(estimated)) height = classification = estimated;
                 }
                 const float surveyCutoff = !nativeCoastal.empty() && nativeCoastal[i] ? -2.0F : -20.0F;
                 const auto surveyed = baseline >= surveyCutoff ? height :
-                    marinePreview(nativeSurvey, surveyDistance, i, height, measuredDraft);
+                    marinePreview(nativeSurvey, surveyDistance, i, height, (direct & selectedDirectSource) != 0);
                 if (std::isfinite(surveyed) && surveyed != height) {
                     // Only the display uses heights from an incompatible survey.
                     height = classification = surveyed;

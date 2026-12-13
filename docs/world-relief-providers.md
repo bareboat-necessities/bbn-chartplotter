@@ -79,3 +79,13 @@ The public AusBathyTopo COG produced a 59 × 57 native Sydney Harbour crop in 6.
 | NOAA Coastal Relief Models around Honolulu | Four source crops in 66.01 seconds while the primary NOAA endpoint stalled, 333 kB cached. Individual DAP2 probes in Hawaii, Puerto Rico, San Francisco, and the Strait of Juan de Fuca returned 48–85 kB in 2.48–2.65 seconds. Forced retries recovered via the tiled archives in 10.55 seconds in Honolulu and 4.74 seconds in Puerto Rico. | Four prepared meshes in 56 ms, 408 kB on disk. |
 
 These are individual wall-clock samples on an amd64 test host. Network timing depends on provider latency and cache state. All three CLI caches passed verification after an offline preparation run. A coarse GEBCO grid can misclassify a coastline at this scale. A better local baseline or an ENC shoreline remains important for coastal views.
+
+### Honolulu Harbour
+
+The same 65° view was captured in three offline runs at 640 × 400 with Vulkan validation and Lavapipe. The worldwide draft showed in 72 ms. The native GEBCO run showed terrain in 113 ms. With NOAA’s prepared meshes already on disk, the first detail appeared at 84 ms. At this scale the 30 km draft cannot resolve the harbour, and the finer global grid adds enough relief to make the regional detail visible in context. These are separate launches with different cached data, so the elapsed times are individual observations.
+
+| GEBCO draft (30 km) | Native GEBCO (15″) | NOAA Coastal Relief Model (1″) over GEBCO |
+| --- | --- | --- |
+| ![The draft shows the general ocean surface at the harbour location](world-relief-honolulu-draft.png) | ![The native global terrain shows the approximate Honolulu coastline](world-relief-honolulu-global.png) | ![The NOAA regional mesh shows channels and smaller land features](world-relief-honolulu-crm.png) |
+
+Sources are the GEBCO Compilation Group’s [GEBCO 2026 grid](https://doi.org/10.5285/4f68d5c7-45eb-f999-e063-7086abc036fa) and NOAA NCEI [Coastal Relief Model](https://doi.org/10.25921/5ZN5-KN44), Hawaii 2023. The captures show relief without nautical charts loaded and do not provide navigation depths.

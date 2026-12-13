@@ -550,6 +550,11 @@ void testEstimatedCoastalPreview(const std::filesystem::path& cache) {
     const auto estimatePath = cache / "optical.tif";
     const auto surveyPath = cache / "measured.tif";
     const auto baselinePath = cache / "baseline.tif";
+    const auto gebcoPath = cache / "gebco.nc";
+    const auto tidPath = chart::gebcoTypeIdentifierPath(gebcoPath);
+    const std::array transform{-0.5, 0.1, 0.0, 0.5, 0.0, -0.1};
+    writeGebcoFixture(gebcoPath, "elevation", GDT_Int16, transform, 10, [](int, int) { return -22; });
+    writeGebcoFixture(tidPath, "tid", GDT_Byte, transform, 10, [](int, int) { return 11; });
     writeElevationFixture(estimatePath, bounds, [](double x, double) { return x >= 0 ? -4.0F : noElevation; });
     writeElevationFixture(surveyPath, bounds, [](double, double) { return -17.0F; });
     writeElevationFixture(baselinePath, bounds, [](double, double) { return -12.0F; });
@@ -559,17 +564,23 @@ void testEstimatedCoastalPreview(const std::filesystem::path& cache) {
     survey.nativePreview = chart::ReliefNativePreview::surveyedCoastalWater;
     auto draft = raster(baselinePath, chart::ReliefRasterKind::regional, false, chart::VerticalDatum::regional("nominal MSL"));
     draft.nativePreview = chart::ReliefNativePreview::combined;
+    auto direct = raster(gebcoPath, chart::ReliefRasterKind::regional, false, chart::VerticalDatum::regional("GEBCO:nominal"));
+    direct.nativePreview = chart::ReliefNativePreview::combined;
+    direct.gebcoTypes = {tidPath, chart::gebcoTypeIdentifierIdentity(tidPath)};
     const auto resolved = raster(baselinePath);
     constexpr chart::Point outside{-60, 0}, inside{60, 0};
     const auto optical = chart::prepareReliefMesh(bounds, chartFrame(), std::array{estimate, draft}, 40);
     const auto surveyed = chart::prepareReliefMesh(bounds, chartFrame(), std::array{estimate, survey, draft}, 40);
     const auto authoritative = chart::prepareReliefMesh(bounds, chartFrame(), std::array{estimate, resolved}, 40);
+    const auto measured = chart::prepareReliefMesh(bounds, chartFrame(), std::array{estimate, direct}, 40);
+    const auto overlapping = chart::prepareReliefMesh(bounds, chartFrame(), std::array{estimate, draft, direct}, 40);
     const auto matches = [](const chart::ReliefMesh& mesh, chart::Point point, float expected) {
         const auto z = surfaceAt(mesh, point);
         return z && std::abs(*z - expected) < 0.01F;
     };
     if (!matches(optical, outside, -12) || !matches(optical, inside, -4) || !matches(surveyed, inside, -17) ||
-        !matches(authoritative, inside, -12) || !std::isnan(physicalAt(optical, inside)) ||
+        !matches(authoritative, inside, -12) || !matches(measured, inside, -22) || !matches(overlapping, inside, -12) ||
+        !std::isnan(physicalAt(optical, inside)) || !std::isnan(physicalAt(overlapping, inside)) ||
         std::abs(physicalAt(authoritative, inside) + 12) > 0.01F) {
         throw std::runtime_error("Modeled coastal relief must preserve the supported physical depth and source footprint");
     }

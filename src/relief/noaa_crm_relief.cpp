@@ -10,6 +10,7 @@
 
 #include <cpl_error.h>
 #include <cpl_string.h>
+#include <cpl_vsi.h>
 #include <gdal_priv.h>
 #include <gdal_version.h>
 
@@ -242,6 +243,7 @@ std::vector<float> readTiledArchive(const Part& part, ArchiveWindow window, std:
     const char* allowed[]{"GTiff", nullptr};
     const Dataset raster(static_cast<GDALDataset*>(GDALOpenEx(url.c_str(), GDAL_OF_RASTER, allowed, nullptr, nullptr)),
                          &GDALClose);
+    if (!raster) VSICurlPartialClearCache(url.c_str());
     if (stop.stop_requested()) return {};
     if (!raster) throw RetryableDownloadError("Cannot open the NOAA CRM tiled archive");
     const auto& bounds = part.volume->bounds;
@@ -280,6 +282,7 @@ std::vector<float> readTiledArchive(const Part& part, ArchiveWindow window, std:
     io.pProgressData = &stop;
     const auto read = band->RasterIO(GF_Read, window.x, window.y, window.width, window.height,
                                      native.data(), window.width, window.height, GDT_Float32, 0, 0, &io);
+    if (read != CE_None) VSICurlPartialClearCache(url.c_str());
     if (stop.stop_requested()) return {};
     if (read != CE_None) throw RetryableDownloadError("Cannot read the bounded NOAA CRM archive tile window");
     std::vector<float> cells(static_cast<std::size_t>(part.x.size()) * part.y.size(), missing);
