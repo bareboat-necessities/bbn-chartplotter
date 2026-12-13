@@ -229,10 +229,18 @@ presented root and keeps the target fixed as later textures arrive. Root-only
 coverage remains available when the camera moves outside the target. Cuts
 with previously presented detail use CDLOD's incremental parent admission,
 including projected equivalence checks for intermediate grids.
-The current root restriction gives the handoff a single exact origin
-surface. Extending it to a detailed cut would require matching the origin
-and target edge contractions, corner phases and source transitions across
-multiple patches. [Temporal geomorphs](https://hhoppe.com/proj/svdlod/)
+The root gives the handoff a single exact origin surface. Consider an
+already displayed level-two patch whose edge collapses to its level-one
+neighbor. The adjoining level-two tile arrives with matching fine samples.
+Both fine patches now warrant a natural edge. If only the new patch
+interpolates from its coarse ancestor, the existing patch reveals its fine
+edge immediately and the new patch still samples the coarse edge. In the
+Vulkan regression fixture that gap would displace the shared odd knot by
+33.3 pixels. The incremental path coordinates both sides and the anchored
+overlay follows the common edge. Extending the multi-level handoff to
+detailed cuts also requires preserving the old distance contractions,
+corner phases and source transitions during camera motion.
+[Temporal geomorphs](https://hhoppe.com/proj/svdlod/)
 
 A settled camera reuses its visible draw list, clipping decisions and
 shared-edge state. Camera, drawable and resident-generation changes

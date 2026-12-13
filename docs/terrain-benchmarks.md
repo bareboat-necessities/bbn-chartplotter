@@ -1500,3 +1500,39 @@ python3 tools/benchmark_world_relief.py candidate/chartplotter native-geography 
   --view new-york --view mariana-trench --view arctic --size 640x400 --tilt 65 \
   --runs 1 --frames 8 --contact-sheet
 ```
+
+### Late delivery after presenting only the root
+
+This renderer replay presents the root twice before supplying a complete
+eight-level refinement chain in one call. It places the camera at the center
+of the target tile near Hawaii or New York. Both runs use a 640 × 400 drawable,
+70 projected m/px, 25° rotation, 65° tilt and one MSAA sample. The target
+tile must have full native GEBCO provenance. All source loads occur before
+timing begins.
+
+The replay measures the time from supplying the batch to the first contribution
+from any descendant, the first contribution from the target tile, the target's
+full admission and the first frame with no pending terrain transition. The
+presentation predicates match the renderer's visibility reports. These times
+isolate admission from application startup, tile preparation and request
+scheduling. Each replay discards one warmup and reports five runs.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target terrain-admission-benchmark
+export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json LP_NUM_THREADS=4
+xvfb-run -a taskset -c 4-8 build/terrain-admission-benchmark "$native_cache" hawaii
+xvfb-run -a taskset -c 4-8 build/terrain-admission-benchmark "$native_cache" new-york
+xvfb-run -a taskset -c 4-8 build/terrain-admission-benchmark "$native_cache" hawaii hawaii-frames
+ffmpeg -f image2 -pixel_format rgba -video_size 640x400 -framerate 24 \
+  -c:v rawvideo -i 'hawaii-frames/%d.rgba' -pix_fmt yuv420p hawaii-admission.mp4
+```
+
+The capture command runs separately from the timing replays. It writes
+consecutive Vulkan frames after delivery. The video plays them at a fixed
+24 fps.
+
+The Debian Trixie amd64 pull request job uploads the replay executable
+as `terrain-admission-replay-trixie-amd64` when a runtime reliability
+label is present. Extract the contained archive to run it against a local
+GEBCO cache without rebuilding the chartplotter.

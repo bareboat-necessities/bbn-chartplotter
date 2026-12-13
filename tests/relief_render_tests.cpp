@@ -2779,6 +2779,56 @@ void testCoordinatedTerrainAdmission(SDL_Window* window, bool pendingAtStartup) 
            "Refreshing the drawable must preserve resident terrain and its settled overlay");
 }
 
+void testLateAdmissionBesideSettledFineTerrain(SDL_Window* window) {
+    using namespace chart;
+    Renderer renderer(window, {.samples = 1});
+    const auto tile = [](TerrainTileId id) {
+        auto result = uniformHeightTile(0, TerrainSurface::land);
+        result->id = id;
+        return result;
+    };
+    const auto west = tile({2, 1, 2});
+    const auto east = tile({2, 2, 2});
+    for (const auto& fine : {west, east}) {
+        // Both fine tiles have matching edge and halo samples. The old
+        // coarse edge cannot represent the peaks at the odd knots.
+        for (int y = -HeightTile::halo; y <= HeightTile::intervals + HeightTile::halo; y += 2) {
+            for (int x = -HeightTile::halo; x <= HeightTile::intervals + HeightTile::halo; ++x) {
+                fine->elevations[HeightTile::sampleIndex(x, y)] = 1000;
+            }
+        }
+    }
+    const auto seam = terrainTileSample(east->id, 0, 15);
+    View view{seam, 70, 25, 65};
+    view.relief.mode = ReliefPresentation::exploration;
+    const Point size{width, height};
+    const ChartCoordinates coordinates(view, size, size);
+    const auto coarsePoint = coordinates.screenAtRelief(seam, 0);
+    const auto finePoint = coordinates.screenAtRelief(seam, 1000);
+    expect(std::hypot(finePoint.x - coarsePoint.x, finePoint.y - coarsePoint.y) > 30.0,
+           "The mixed-cut fixture must expose a visible displacement at an odd edge knot");
+    constexpr OverlayId marker = 6202;
+    const OverlayStyle style{.stroke = color(220, 20, 100), .fill = color(220, 20, 100), .sizePixels = 12};
+    renderer.applyOverlayBatch({{{marker, OverlayPoint{toGeographic(seam)}, style, {.depth = OverlayDepth::terrain}}}, {}});
+    const auto picked = [&](Point point) {
+        return std::ranges::any_of(renderer.pickOverlays(point), [&](const auto& hit) { return hit.id == marker; });
+    };
+    std::vector<std::shared_ptr<const HeightTile>> initial{tile({}), tile({1, 0, 1}), tile({1, 1, 1}), east};
+    renderer.setTerrainTiles(initial);
+    settledTerrain(renderer, view);
+    expect(renderer.presentedTerrainTile(east->id, east.get()) && picked(coarsePoint) && !picked(finePoint),
+           "A settled fine neighbor must remain collapsed to the existing coarse edge");
+
+    initial.push_back(west);
+    renderer.setTerrainTiles(initial);
+    snapshot(renderer, view);
+    expect(!renderer.presentedTerrainTile(west->id, west.get(), true) && picked(coarsePoint) && !picked(finePoint),
+           "Late admission must coordinate the shared phase with the settled fine neighbor");
+    settledTerrain(renderer, view);
+    expect(renderer.presentedTerrainTile(west->id, west.get()) && picked(finePoint) && !picked(coarsePoint),
+           "Both edge surfaces must settle on the common fine lattice");
+}
+
 void testVisibleTerrainUploadPriority(SDL_Window* window) {
     using namespace chart;
     Renderer renderer(window, {.samples = 1});
@@ -2976,6 +3026,7 @@ int main(int argc, char** argv) {
         testTerrainAnchoredOverlays(window.get());
         testCoordinatedTerrainAdmission(window.get(), true);
         testCoordinatedTerrainAdmission(window.get(), false);
+        testLateAdmissionBesideSettledFineTerrain(window.get());
         testVisibleTerrainUploadPriority(window.get());
         testExactNauticalCoverageOnTerrain(window.get());
         testSimultaneousRenderers(window.get());
