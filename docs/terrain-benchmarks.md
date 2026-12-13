@@ -1267,6 +1267,20 @@ Keep the display mode, cooling configuration, and source files fixed across
 comparisons. The hardware guard requires a Pi 4 or 5 device tree, arm64,
 and native V3DV. Managed Vulkan bytes are tracked allocations. Use process
 RSS and the board's memory telemetry to account for the shared memory pool.
+Run the harness in the background and record its PID in `benchmark_pid` to
+sample temperature, frequency and firmware throttling counters throughout a
+physical-board run. The temperature sensor reports millidegrees Celsius.
+
+```sh
+while kill -0 "$benchmark_pid" 2>/dev/null; do
+  date -Is
+  cat /sys/class/thermal/thermal_zone0/temp
+  cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq
+  if command -v vcgencmd >/dev/null; then vcgencmd get_throttled; fi
+  sleep 10
+done > "$storage/thermal-and-frequency.log"
+wait "$benchmark_pid"
+```
 
 ## Integrated renderer replay
 
@@ -1289,12 +1303,28 @@ predicates.
 
 Warm detail ranged from 172.8 to 222.5 ms in Hawaii, and 187.6 to 354.5 ms
 in New York after the changes. Both warm coarse medians met 100 ms. The
-100 ms contribution and roughly 150 ms detail goals remain open. On a
-separate five-pair startup run with the full native grid installed,
-world overview cold coarse presentation moved from 176.2 to 156.7 ms.
-Cold coarse New York moved from 155.4 to 179.7 ms. These cases varied
-substantially with shared executor activity. The verified packaged root
-is available while optional source discovery runs.
+100 ms contribution and roughly 150 ms detail goals remain open. The
+verified packaged root is available while optional source discovery runs.
+
+A separate startup replay used five alternating pairs per seed without
+regional inputs. It kept the same Vulkan device, resolution, tilt, worker
+count and processor affinity. The values are coarse and settled medians
+in milliseconds.
+
+| Installed seed | Camera | Fresh derived cache | Warm derived cache |
+| --- | --- | ---: | ---: |
+| Bundled package | Worldwide | 86.7 / 236.9 → 80.8 / 204.2 | 98.9 / 200.2 → 83.8 / 185.0 |
+| Bundled package | New York | 102.9 / 220.7 → 91.7 / 181.8 | 90.9 / 152.9 → 95.8 / 162.7 |
+| Medium | Worldwide | 88.8 / 195.6 → 94.3 / 201.5 | 72.0 / 166.6 → 89.4 / 186.5 |
+| Medium | New York | 110.2 / 183.3 → 94.9 / 190.1 | 76.3 / 149.9 → 88.8 / 161.7 |
+| Native 15 arc-second | Worldwide | 101.0 / 222.6 → 104.0 / 236.5 | 99.7 / 217.4 → 93.6 / 199.9 |
+| Native 15 arc-second | New York | 119.5 / 305.2 → 96.6 / 266.4 | 85.8 / 212.0 → 88.8 / 242.5 |
+
+The native-grid candidate's fresh worldwide coarse times ranged from
+82.5 to 166.3 ms. Its fresh New York coarse times ranged from 81.6 to
+141.6 ms. The source startup change removes the dependency on completing
+optional discovery before supplying a root. Whole-application cold
+latency remains variable on the shared executor.
 
 The following warm samples each use 60 post-settlement frames. CPU measures
 the entire renderer frame, including presentation waits. GPU measures the
