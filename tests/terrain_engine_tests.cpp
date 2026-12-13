@@ -187,6 +187,103 @@ void testProjectedErrorIncludesEdgesAndPreservesSurfaceTransitions() {
     }
 }
 
+std::shared_ptr<HeightTile> deepWater(TerrainTileId id, std::string generation = "ocean") {
+    auto result = tile(id);
+    result->elevations.fill(-5000);
+    result->classification.fill(TerrainSurface::water);
+    result->contributions.push_back({.source = "ocean", .generation = std::move(generation), .datum = "test"});
+    return result;
+}
+
+void testWaterApproximationBoundsActualDisplacement() {
+    constexpr TerrainTileId child{11, 200, 20};
+    constexpr TerrainTileId parent{10, 100, 10};
+    const auto fine = deepWater(child);
+    const auto coarse = deepWater(parent);
+    for (int y = -1; y <= HeightTile::intervals + 1; ++y) {
+        for (int x = -1; x <= HeightTile::intervals + 1; ++x) {
+            fine->elevations[HeightTile::sampleIndex(x, y)] =
+                static_cast<std::int16_t>(-5000 + 7 * x + 3 * y + x * y % 13);
+            coarse->elevations[HeightTile::sampleIndex(x, y)] =
+                static_cast<std::int16_t>(-5000 + 14 * x + 6 * y + x * y % 13);
+        }
+    }
+    const auto measured = terrainWaterApproximation(*fine, *coarse);
+    expect(measured && measured->maximumError > 0 && measured->rmsError > 0 &&
+           measured->rmsError <= measured->maximumError,
+           "Actual parent triangles have a measured peak and RMS reconstruction residual");
+    const auto bounds = terrainTileBounds(child);
+    const auto step = (bounds.east - bounds.west) / HeightTile::intervals;
+    for (const auto tilt : {0.0, 30.0, 65.0, 78.0}) {
+        for (const auto scale : {25.0, 200.0, 2'000.0, 17'000.0, 160'000.0}) {
+            const View view{.center = bounds.center(), .metersPerPixel = scale, .rotation = 42.0, .tilt = tilt};
+            const ReliefProjection projection(view, screen.y);
+            const auto projected = terrainProjectedApproximation(child, *measured, projection);
+            for (int y = 0; y <= HeightTile::intervals; ++y) {
+                for (int x = 0; x <= HeightTile::intervals; ++x) {
+                    const auto exact = terrainProjectedKnotError(*fine, *coarse, x, y, bounds.north, step, projection);
+                    expect(exact <= projected.heightError + 1e-8,
+                           "Projected error bounds every knot after latitude scaling and nonlinear compression");
+                    const auto gradient = [&](const HeightTile& surface, std::size_t index, double spacing) {
+                        const auto sampleColumn = static_cast<int>(index % HeightTile::side) - HeightTile::halo;
+                        const auto sampleRow = static_cast<int>(index / HeightTile::side) - HeightTile::halo;
+                        const auto northing = terrainTileSample(surface.id, sampleColumn, sampleRow).y;
+                        const auto displaced = [&](int dx, int dy) {
+                            const auto sample = HeightTile::sampleIndex(sampleColumn + dx, sampleRow + dy);
+                            return projection.height(surface.elevations[sample], northing - dy * spacing);
+                        };
+                        return Point{(displaced(1, 0) - displaced(-1, 0)) / (2 * spacing),
+                                     (displaced(0, 1) - displaced(0, -1)) / (2 * spacing)};
+                    };
+                    const auto actual = gradient(*fine, HeightTile::sampleIndex(x, y), step);
+                    const auto [a, b] = terrainParentKnotEdge(child, x, y);
+                    const auto first = gradient(*coarse, a, 2 * step);
+                    const auto second = gradient(*coarse, b, 2 * step);
+                    const auto residual = std::hypot(actual.x - std::midpoint(first.x, second.x),
+                                                     actual.y - std::midpoint(first.y, second.y));
+                    expect(residual <= projected.gradientError + 1e-8, "Gradient bounds include displaced halo samples");
+                }
+            }
+        }
+    }
+    fine->classification[HeightTile::sampleIndex(-1, 1)] = TerrainSurface::drying;
+    expect(!terrainWaterApproximation(*fine, *coarse), "A halo classification change preserves coastline shading");
+    fine->classification[HeightTile::sampleIndex(-1, 1)] = TerrainSurface::water;
+    fine->elevations[HeightTile::sampleIndex(-1, 1)] = HeightTile::noData;
+    expect(!terrainWaterApproximation(*fine, *coarse), "An unknown halo prevents a finite bound");
+    expect(!terrainWaterApproximation(*deepWater(child, "new ocean"), *coarse),
+           "Unavailable same-generation detail cannot suppress a new source");
+}
+
+void testProjectedErrorCoarsensVerifiedSubtrees() {
+    WorkerPool workers(2, {}, WorkerPool::CountPolicy::headless);
+    Wake wake;
+    const TerrainTileId sample{9, 256, 256};
+    const View view{.center = terrainTileBounds(sample).center(), .metersPerPixel = 100, .tilt = 65};
+    std::atomic<std::size_t> requests{};
+    TerrainEngine engine(workers, {
+        .load = [&](TerrainTileId id, std::stop_token) {
+            ++requests;
+            auto product = deepWater(id);
+            // Do not collapse the worldwide overview, which uses its own
+            // terrain generation regardless of the finer available source.
+            if (!id.zoom) product->contributions.front().generation = "coarse";
+            return product;
+        },
+        .wake = [&] { wake.signal(); }, .resources = {}, .maxZoom = 9,
+        .availableWorldResolution = [] { return 50.0; }, .projectedErrorPixels = 0.5,
+    });
+    const auto settled = wake.until(engine, view, [](const auto& frame) { return has(frame, root) && !frame.pending; });
+    expect(requests >= 10 && settled.tiles.size() < requests / 2 && settled.tiles.size() > 1,
+           "Complete, smooth ocean subtrees can use their verified parents");
+    const auto repeated = engine.frame(view, screen, true);
+    expect(!repeated.changed && repeated.tiles == settled.tiles,
+           "A settled view reuses its projected hierarchy cut");
+    engine.setDetailDomains(std::array{sample});
+    const auto survey = wake.until(engine, view, [&](const auto& frame) { return has(frame, sample) && !frame.pending; });
+    expect(survey.tiles.size() > settled.tiles.size(), "Known regional-source detail is never hidden by an ocean bound");
+}
+
 void testCdlodSelectsChildQuadrantsIndependently() {
     WorkerPool workers(1);
     Wake wake;
@@ -570,6 +667,8 @@ int main() {
         testCdlodBandsAndWrap();
         testProjectedErrorUsesDisplacedParentTriangles();
         testProjectedErrorIncludesEdgesAndPreservesSurfaceTransitions();
+        testWaterApproximationBoundsActualDisplacement();
+        testProjectedErrorCoarsensVerifiedSubtrees();
         testCdlodSelectsChildQuadrantsIndependently();
         testIncrementalAndWrappedCoverage();
         testHysteresisAndPresentationReuse();

@@ -14,14 +14,28 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <condition_variable>
+#include <cstdlib>
 #include <future>
 #include <map>
 #include <mutex>
+#include <string_view>
 #include <utility>
 
 namespace chart {
 namespace {
+
+double projectedErrorPixels() {
+    constexpr double defaultPixels = 0.0;
+    const auto* value = std::getenv("BBN_TERRAIN_PROJECTED_ERROR_PIXELS");
+    if (!value) return defaultPixels;
+    const std::string_view text(value);
+    const auto end = text.data() + text.size();
+    double pixels{};
+    const auto parsed = std::from_chars(text.data(), end, pixels);
+    return parsed.ec == std::errc{} && parsed.ptr == end && pixels >= 0 && pixels <= 2 ? pixels : defaultPixels;
+}
 
 class CanvasTerrainSource {
 public:
@@ -109,6 +123,7 @@ public:
                 // The pending limit still bounds speculative jobs and resource use.
                 .maxPending = std::min<std::size_t>(4 * preparation_.size(), 16),
                 .availableWorldResolution = [source = source_] { return source->availableWorldResolution(); },
+                .projectedErrorPixels = projectedErrorPixels(),
             });
         }
     }

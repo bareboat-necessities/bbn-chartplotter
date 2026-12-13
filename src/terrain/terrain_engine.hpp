@@ -32,6 +32,9 @@ struct TerrainEngineOptions {
     std::chrono::milliseconds retryDelay{std::chrono::seconds(30)};
     // Finest installed worldwide tier, published independently of tile I/O.
     std::function<double()> availableWorldResolution{};
+    // Maximum geometric approximation in drawable pixels. Zero uses the
+    // distance and source-spacing cut without projected-error simplification.
+    double projectedErrorPixels{};
 };
 
 struct TerrainFrame {

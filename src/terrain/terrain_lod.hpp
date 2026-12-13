@@ -8,10 +8,12 @@
 #include "terrain/height_tile.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <numbers>
 #include <numeric>
+#include <optional>
 
 namespace chart {
 
@@ -67,16 +69,21 @@ static_assert(terrainLodRetainScale + std::numbers::sqrt2 / terrainLodRangeScale
 
 // Every child knot coincides with a parent knot or an edge midpoint, including
 // the NE-SW diagonal. Interpolate the displaced endpoints as the GPU does.
+[[nodiscard]] inline std::array<std::size_t, 2> terrainParentKnotEdge(TerrainTileId child, int column, int row) {
+    const int coarseX = (child.x % 2) * (HeightTile::intervals / 2) + column / 2;
+    const int coarseY = (child.y % 2) * (HeightTile::intervals / 2) + row / 2;
+    const bool oddX = column % 2 != 0;
+    const bool oddY = row % 2 != 0;
+    return {HeightTile::sampleIndex(coarseX + (oddX && oddY), coarseY),
+            HeightTile::sampleIndex(coarseX + (oddX && !oddY), coarseY + oddY)};
+}
+
 [[nodiscard]] inline double terrainProjectedKnotError(const HeightTile& child, const HeightTile& parent,
                                                       int column, int row, double tileNorth, double step,
                                                       const ReliefProjection& projection) {
     const auto fine = HeightTile::sampleIndex(column, row);
-    const int coarseX = (child.id.x % 2) * (HeightTile::intervals / 2) + column / 2;
-    const int coarseY = (child.id.y % 2) * (HeightTile::intervals / 2) + row / 2;
-    const bool oddX = column % 2 != 0;
+    const auto [a, b] = terrainParentKnotEdge(child.id, column, row);
     const bool oddY = row % 2 != 0;
-    const auto a = HeightTile::sampleIndex(coarseX + (oddX && oddY), coarseY);
-    const auto b = HeightTile::sampleIndex(coarseX + (oddX && !oddY), coarseY + oddY);
     if (child.elevations[fine] == HeightTile::noData || parent.elevations[a] == HeightTile::noData ||
         parent.elevations[b] == HeightTile::noData || child.classification[fine] != parent.classification[a] ||
         child.classification[fine] != parent.classification[b]) {
@@ -90,6 +97,142 @@ static_assert(terrainLodRetainScale + std::numbers::sqrt2 / terrainLodRangeScale
     if (a == b) return std::abs(detail - first);
     const auto second = projection.height(parent.elevations[b], north - 2 * oddY * step);
     return std::abs(detail - std::midpoint(first, second));
+}
+
+// Measurements of an actual normalized child and the triangles of its
+// parent quadrant. The halo participates in the slope bound used for lighting.
+struct TerrainWaterApproximation {
+    double maximumError{};
+    double rmsError{};
+    double maximumParentSpan{};
+    double shallowest{std::numeric_limits<double>::infinity()};
+    double deepest{};
+    double maximumSlope{};
+    double maximumSlopeError{};
+};
+
+[[nodiscard]] inline std::optional<TerrainWaterApproximation>
+terrainWaterApproximation(const HeightTile& fine, const HeightTile& coarse) {
+    if (!validTerrainTileId(fine.id) || !validTerrainTileId(coarse.id) || fine.id.zoom != coarse.id.zoom + 1 ||
+        fine.id.x / 2 != coarse.id.x || fine.id.y / 2 != coarse.id.y ||
+        fine.contributions.size() != 1 || coarse.contributions.size() != 1 ||
+        fine.contributions.front().generation.empty() ||
+        fine.contributions.front().generation != coarse.contributions.front().generation ||
+        fine.contributions.front().source != coarse.contributions.front().source) return {};
+
+    TerrainWaterApproximation result;
+    constexpr int last = HeightTile::intervals;
+    const double step = std::ldexp(worldWidth / last, -fine.id.zoom);
+    const auto measureSurface = [&](const HeightTile& tile, int x0, int y0, int count, double spacing) {
+        const auto elevation = [&](int x, int y) { return tile.elevations[HeightTile::sampleIndex(x, y)]; };
+        for (int y = y0 - 1; y <= y0 + count + 1; ++y) {
+            for (int x = x0 - 1; x <= x0 + count + 1; ++x) {
+                const auto i = HeightTile::sampleIndex(x, y);
+                const double sample = tile.elevations[i];
+                // Deep water has constant albedo in the terrain shader.
+                if (tile.classification[i] != TerrainSurface::water || sample > -80 || sample == HeightTile::noData) {
+                    return false;
+                }
+                result.shallowest = std::min(result.shallowest, -sample);
+                result.deepest = std::max(result.deepest, -sample);
+                if (x > x0 - 1) {
+                    result.maximumSlope = std::max(result.maximumSlope, std::abs(sample - elevation(x - 1, y)) / spacing);
+                }
+                if (y > y0 - 1) {
+                    result.maximumSlope = std::max(result.maximumSlope, std::abs(sample - elevation(x, y - 1)) / spacing);
+                }
+            }
+        }
+        return true;
+    };
+    if (!measureSurface(fine, 0, 0, last, step) ||
+        !measureSurface(coarse, fine.id.x % 2 * (last / 2), fine.id.y % 2 * (last / 2), last / 2, 2 * step)) return {};
+    const auto difference = [](const HeightTile& tile, std::size_t i, std::size_t offset) {
+        return tile.elevations[i + offset] - tile.elevations[i - offset];
+    };
+    double squares{}, maximumSlopeSquare{};
+    for (int y = 0; y <= last; ++y) {
+        for (int x = 0; x <= last; ++x) {
+            const auto [a, b] = terrainParentKnotEdge(fine.id, x, y);
+            const double z0 = coarse.elevations[a];
+            const double z1 = coarse.elevations[b];
+            const auto residual = fine.elevations[HeightTile::sampleIndex(x, y)] - std::midpoint(z0, z1);
+            result.maximumError = std::max(result.maximumError, std::abs(residual));
+            result.maximumParentSpan = std::max(result.maximumParentSpan, std::abs(z0 - z1));
+            const auto index = HeightTile::sampleIndex(x, y);
+            const auto slopeError = [&](std::size_t offset) {
+                return (0.5 * difference(fine, index, offset) -
+                        0.125 * (difference(coarse, a, offset) + difference(coarse, b, offset))) / step;
+            };
+            const auto dx = slopeError(1);
+            const auto dy = slopeError(HeightTile::side);
+            maximumSlopeSquare = std::max(maximumSlopeSquare, dx * dx + dy * dy);
+            squares += residual * residual;
+        }
+    }
+    result.rmsError = std::sqrt(squares) / (last + 1);
+    result.maximumSlopeError = std::sqrt(maximumSlopeSquare);
+    return result;
+}
+
+struct TerrainProjectedApproximation {
+    double heightError;
+    double gradientError;
+};
+
+[[nodiscard]] inline TerrainProjectedApproximation
+terrainProjectedApproximation(TerrainTileId child, const TerrainWaterApproximation& error,
+                              const ReliefProjection& projection) {
+    const auto bounds = terrainTileBounds(child);
+    const auto step = (bounds.east - bounds.west) / HeightTile::intervals;
+    constexpr auto inverseRadius = (2 * std::numbers::pi) / worldWidth;
+    const auto south = bounds.south - 2 * step;
+    const auto north = bounds.north + 2 * step;
+    const auto nearest = std::max({0.0, bounds.south - 2 * step, -bounds.north - 2 * step});
+    const auto farthest = std::min(worldWidth / 2, std::max(-bounds.south, bounds.north) + 2 * step);
+    const auto minimumScale = std::lerp(1.0, std::cosh(nearest * inverseRadius), projection.latitudeWeight);
+    const auto maximumScale = std::lerp(1.0, std::cosh(farthest * inverseRadius), projection.latitudeWeight);
+    const auto scaleDerivative = projection.latitudeWeight * inverseRadius * std::sinh(farthest * inverseRadius);
+    const auto scaleCurvature = projection.latitudeWeight * inverseRadius * inverseRadius * std::cosh(farthest * inverseRadius);
+    const auto exaggeration = std::abs(projection.depthExaggeration);
+    const auto halfLimit = projection.heightLimit * 0.5;
+    const auto compressionDerivative = std::exp(-std::max(0.0, error.shallowest * exaggeration * minimumScale / halfLimit - 1));
+    const auto minimumDerivative = std::exp(-std::max(0.0, error.deepest * exaggeration * maximumScale / halfLimit - 1));
+    const auto compressionCurvature = error.deepest * exaggeration * maximumScale > halfLimit ?
+        compressionDerivative / halfLimit : 0.0;
+
+    // For the midpoint of a parent edge, |f(mid) - mean(f(ends))| is
+    // bounded by max |f''| / 8 on the unit interval. The edge height and
+    // northing are both affine before Mercator scaling and compression.
+    // All geometric (non-halo) endpoints are inside the Mercator clamp.
+    const auto northSpan = 2 * step;
+    const auto first = exaggeration * (error.maximumParentSpan * maximumScale + error.deepest * scaleDerivative * northSpan);
+    const auto second = exaggeration * (2 * error.maximumParentSpan * scaleDerivative * northSpan +
+                                         error.deepest * scaleCurvature * northSpan * northSpan);
+    const auto curvature = compressionDerivative * second + compressionCurvature * first * first;
+    const auto heightScale = exaggeration * compressionDerivative * maximumScale;
+    const auto heightScaleRange = heightScale - exaggeration * minimumDerivative * minimumScale;
+    const auto geographicDerivative = [&](double y) {
+        return projection.latitudeWeight * inverseRadius *
+            std::sinh(std::clamp(y * inverseRadius, -std::numbers::pi, std::numbers::pi));
+    };
+    const auto lower = south < -worldWidth / 2 || north > worldWidth / 2 ? std::min(0.0, geographicDerivative(south)) :
+                                                                         geographicDerivative(south);
+    const auto upper = south < -worldWidth / 2 || north > worldWidth / 2 ? std::max(0.0, geographicDerivative(north)) :
+                                                                         geographicDerivative(north);
+    const auto nearDepth = exaggeration * minimumDerivative * error.shallowest;
+    const auto farDepth = exaggeration * compressionDerivative * error.deepest;
+    const auto latitudeScaleRange = std::max(upper * nearDepth, upper * farDepth) -
+                                    std::min(lower * nearDepth, lower * farDepth);
+    // A centered shader difference integrates the height and latitude
+    // derivatives along the segment between two halo samples. Separate
+    // common derivative coefficients from their maximum variation over
+    // the pair. Interpolation of the parent's gradients is affine.
+    return {
+        heightScale * error.maximumError + curvature / 8,
+        heightScale * error.maximumSlopeError +
+        std::hypot(heightScaleRange * error.maximumSlope, heightScaleRange * error.maximumSlope + latitudeScaleRange),
+    };
 }
 
 } // namespace chart

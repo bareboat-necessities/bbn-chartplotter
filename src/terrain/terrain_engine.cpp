@@ -14,6 +14,7 @@
 #include <array>
 #include <cmath>
 #include <condition_variable>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <queue>
@@ -96,7 +97,26 @@ struct Resident {
     std::uint64_t generation{};
     std::uint64_t lastUse{};
     bool mixedSurface{};
+    std::weak_ptr<const HeightTile> measuredParent;
+    std::optional<TerrainWaterApproximation> approximation;
 };
+
+struct ApproximationProjection {
+    double centerNorthing, metresPerPixel, tilt, logicalHeight, drawableHeight;
+    float landExaggeration, depthExaggeration;
+    bool operator==(const ApproximationProjection&) const = default;
+};
+
+bool bordersCoarsenedRegion(TerrainTileId region, TerrainTileId tile) {
+    const int shift = tile.zoom - region.zoom;
+    if (shift <= 0) return false;
+    const int span = 1 << shift;
+    const int north = region.y * span;
+    if (tile.y < north - 1 || tile.y > north + span) return false;
+    const int columns = 1 << tile.zoom;
+    const int offset = (tile.x - region.x * span + columns) % columns;
+    return offset <= span || offset == columns - 1;
+}
 
 bool mixedSurface(const HeightTile& tile) {
     bool land{}, water{};
@@ -169,6 +189,9 @@ public:
         options_.maxPending = std::clamp<std::size_t>(options_.maxPending, 1, options_.maxVisibleTiles);
         options_.retryDelay = std::clamp(options_.retryDelay, std::chrono::milliseconds(10),
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::minutes(30)));
+        if (!std::isfinite(options_.projectedErrorPixels) || options_.projectedErrorPixels < 0) {
+            options_.projectedErrorPixels = 0;
+        }
         work_->completed.reserve(options_.maxPending);
         collected_.reserve(options_.maxPending);
     }
@@ -201,6 +224,12 @@ public:
         }
         branches_ = std::move(branches);
         prune(required, view);
+        if (active && options_.projectedErrorPixels > 0) {
+            simplify(view, screen, drawable, required, result);
+        } else {
+            simplified_.clear();
+            approximationProjection_.reset();
+        }
         std::ranges::sort(result.tiles, {}, [](const auto& tile) { return tile->id; });
         result.pending += jobs_.size();
         result.changed = result.tiles != lastFrame_;
@@ -212,6 +241,8 @@ public:
         generation_ = ++generationSequence_;
         tileGenerations_.clear();
         retries_.clear();
+        simplified_.clear();
+        approximationProjection_.reset();
         for (auto job = jobs_.begin(); job != jobs_.end();) {
             if (cancel(job->second)) job = jobs_.erase(job);
             else ++job;
@@ -231,6 +262,8 @@ public:
             if (affected(id)) tileGenerations_.insert_or_assign(id, generation);
         }
         std::erase_if(retries_, [&](const auto& entry) { return affected(entry.first); });
+        std::erase_if(simplified_, affected);
+        approximationProjection_.reset();
         for (auto job = jobs_.begin(); job != jobs_.end();) {
             if (affected(job->first)) {
                 tileGenerations_.insert_or_assign(job->first, generation);
@@ -246,6 +279,7 @@ public:
     void setDetailDomains(std::span<const TerrainTileId> tiles) {
         detailDomains_.clear();
         detailPaths_.clear();
+        approximationProjection_.reset();
         for (auto id : tiles) {
             if (!validTerrainTileId(id)) continue;
             while (static_cast<unsigned>(id.zoom) > options_.maxZoom) id = parent(id);
@@ -274,6 +308,97 @@ private:
         limit = std::min(limit, terrainCpu / (sizeof(HeightTile) * 2));
         if (resources.pressured()) limit = std::min(limit, static_cast<std::size_t>(displayCapacity) / 2);
         return std::max<std::size_t>(1, limit);
+    }
+
+    TerrainProjectedApproximation approximation(TerrainTileId id, const ReliefProjection& projection) {
+        constexpr auto unknown = std::numeric_limits<double>::infinity();
+        const auto fine = resident_.find(id);
+        const auto coarseId = parent(id);
+        const auto coarse = resident_.find(coarseId);
+        if (fine == resident_.end() || coarse == resident_.end() || fine->second.generation != generation(id) ||
+            coarse->second.generation != generation(coarseId) || detailPaths_.contains(id) ||
+            std::ranges::any_of(detailDomains_, [&](const auto domain) { return tileContains(domain, id); })) {
+            return {unknown, unknown};
+        }
+        auto& entry = fine->second;
+        if (entry.measuredParent.lock() != coarse->second.tile) {
+            entry.measuredParent = coarse->second.tile;
+            entry.approximation = terrainWaterApproximation(*entry.tile, *coarse->second.tile);
+        }
+        if (!entry.approximation) return {unknown, unknown};
+        return terrainProjectedApproximation(id, *entry.approximation, projection);
+    }
+
+    void simplify(View view, Point logical, Point drawable, const std::set<TerrainTileId>& required,
+                  TerrainFrame& result) {
+        const terrain_trace::Scope selection("terrain_projected_error_selection");
+        const ApproximationProjection key{view.center.y, view.metersPerPixel, view.tilt,
+            logical.y, drawable.y, view.relief.landExaggeration, view.relief.depthExaggeration};
+        if (approximationProjection_ == key && approximationRequired_ == required) {
+            std::erase_if(result.tiles, [&](const auto& tile) { return simplified_.contains(tile->id); });
+            return;
+        }
+        approximationProjection_ = key;
+        approximationRequired_ = required;
+        const ReliefProjection projection(view, logical.y);
+        const auto pixelScale = std::max(0.3, std::abs(projection.sine)) *
+            (validScreen(drawable) ? drawable.y / logical.y : 1.0) / view.metersPerPixel;
+
+        std::map<TerrainTileId, TerrainProjectedApproximation> subtreeError;
+        std::map<TerrainTileId, double> candidates;
+        for (auto item = required.rbegin(); item != required.rend() && item->zoom; ++item) {
+            // The sum bounds error through successive parent lattices. An
+            // unknown, mixed, refreshing or unavailable child blocks its path.
+            const auto local = approximation(*item, projection);
+            const auto below = subtreeError[*item];
+            const auto heightError = local.heightError + below.heightError;
+            const auto gradientError = local.gradientError + below.gradientError;
+            auto& accumulated = subtreeError[parent(*item)];
+            accumulated.heightError = std::max(accumulated.heightError, heightError);
+            accumulated.gradientError = std::max(accumulated.gradientError, gradientError);
+            const auto hysteresis = simplified_.contains(*item) ? 1.0 : 0.75;
+            constexpr double maximumGradientError = 0.008;
+            if (heightError * pixelScale <= options_.projectedErrorPixels * hysteresis &&
+                gradientError <= maximumGradientError * hysteresis) {
+                candidates.emplace(*item, heightError * pixelScale);
+            }
+        }
+
+        // First propose the coarsest cut that meets the error bound. If a
+        // finer neighbor would lose balance, restore the entire affected
+        // branch. Repeat because restoring a branch can expose new neighbors.
+        const auto coveredBy = [](const std::set<TerrainTileId>& cut, TerrainTileId id) {
+            for (; id.zoom > 0; id = parent(id)) {
+                if (cut.contains(id)) return true;
+            }
+            return false;
+        };
+        std::set<TerrainTileId> cut;
+        for (const auto& [id, error] : candidates) {
+            if (!coveredBy(cut, id)) cut.insert(id);
+        }
+        bool restored;
+        do {
+            restored = std::erase_if(cut, [&](const auto id) {
+                return std::ranges::any_of(required, [&](const auto neighbor) {
+                    return bordersCoarsenedRegion(id, neighbor) && !coveredBy(cut, neighbor);
+                });
+            }) > 0;
+        } while (restored);
+        simplified_.clear();
+        if (cut.empty()) return;
+        std::erase_if(result.tiles, [&](const auto& tile) {
+            if (!coveredBy(cut, tile->id)) return false;
+            simplified_.insert(tile->id);
+            return true;
+        });
+        terrain_trace::instant("terrain_projected_error_omitted", {}, static_cast<std::int64_t>(simplified_.size()));
+        if (terrain_trace::enabled()) {
+            double maximumPixels{};
+            for (const auto id : cut) maximumPixels = std::max(maximumPixels, candidates.at(id));
+            terrain_trace::instant("terrain_projected_error_bound_millipixels", {},
+                                   static_cast<std::int64_t>(std::ceil(1'000 * maximumPixels)));
+        }
     }
 
     void select(View view, Point screen, std::size_t budget, bool refine, TerrainFrame& result,
@@ -418,8 +543,9 @@ private:
             jobs_.erase(entry.id);
             if (entry.generation != generation(entry.id) || entry.status == LoadStatus::cancelled) continue;
             if (entry.tile) {
+                approximationProjection_.reset();
                 const bool mixed = mixedSurface(*entry.tile);
-                resident_.insert_or_assign(entry.id, Resident{std::move(entry.tile), entry.generation, sequence_, mixed});
+                resident_.insert_or_assign(entry.id, Resident{std::move(entry.tile), entry.generation, sequence_, mixed, {}, {}});
                 terrain_trace::instant("cpu_tile_resident", entry.id, static_cast<std::int64_t>(sequence_));
                 retries_.erase(entry.id);
             } else {
@@ -499,6 +625,9 @@ private:
     std::set<TerrainTileId> detailDomains_;
     std::set<TerrainTileId> detailPaths_;
     std::set<TerrainTileId> branches_;
+    std::set<TerrainTileId> simplified_;
+    std::optional<ApproximationProjection> approximationProjection_;
+    std::set<TerrainTileId> approximationRequired_;
     std::vector<std::shared_ptr<const HeightTile>> lastFrame_;
     std::uint64_t generation_{1};
     std::uint64_t generationSequence_{1};
