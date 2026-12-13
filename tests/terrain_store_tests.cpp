@@ -5,9 +5,12 @@
 #include "terrain/terrain_store.hpp"
 
 #include <sqlite3.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <barrier>
+#include <cerrno>
 #include <cstdlib>
 #include <filesystem>
 #include <future>
@@ -241,6 +244,50 @@ void parallelBatches(const FixtureDirectory& fixture) {
            "Concurrent publication lost retention metadata");
 }
 
+void recoverInterruptedPublication(const FixtureDirectory& fixture) {
+    const auto file = fixture.file("interrupted.sqlite");
+    const auto root = tile({});
+    const auto detail = tile({8, 2, 3});
+    {
+        TerrainStore store(file);
+        expect(store.write("prepared", root, {.protectFallback = true}), "Could not prepare the recovery fallback");
+    }
+
+    const auto writer = ::fork();
+    expect(writer >= 0, "Could not start the recovery writer process");
+    if (writer == 0) {
+        try {
+            TerrainStore store(file);
+            expect(store.write("prepared", detail, {.prepared = true}), "Could not commit the recovery detail tile");
+            sqlite3* interrupted{};
+            expect(sqlite3_open_v2(file.c_str(), &interrupted, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK &&
+                   sqlite3_exec(interrupted, "BEGIN IMMEDIATE; UPDATE terrain_tiles SET samples = X'00'",
+                                nullptr, nullptr, nullptr) == SQLITE_OK &&
+                   sqlite3_db_cacheflush(interrupted) == SQLITE_OK,
+                   "Could not leave an unfinished write in the terrain cache");
+            // Simulate abrupt process exit without SQLite rollback or checkpoint.
+            ::_exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << error.what() << '\n';
+            ::_exit(1);
+        }
+    }
+
+    int status{};
+    pid_t waited;
+    do {
+        waited = ::waitpid(writer, &status, 0);
+    } while (waited == -1 && errno == EINTR);
+    expect(waited == writer && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+           "The interrupted recovery writer did not reach its uncommitted update");
+    TerrainStore recovered(file);
+    expect(recovered.read(root.id, "prepared") == root && recovered.read(detail.id, "prepared") == detail,
+           "Reopening the cache exposed uncommitted data or dropped a committed tile");
+    const auto next = tile({8, 3, 3});
+    expect(recovered.write("prepared", next) && recovered.read(next.id, "prepared") == next,
+           "Terrain preparation could not resume after interrupted publication");
+}
+
 void boundedWal(const FixtureDirectory& fixture) {
     const auto file = fixture.file("wal.sqlite");
     const auto value = tile({8, 2, 3});
@@ -343,6 +390,7 @@ int main() {
         reopenAndRepair(fixture);
         boundedStore(fixture);
         parallelBatches(fixture);
+        recoverInterruptedPublication(fixture);
         boundedWal(fixture);
         inspectStore(fixture);
         pruneStore(fixture);

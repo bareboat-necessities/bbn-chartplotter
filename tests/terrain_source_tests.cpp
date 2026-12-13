@@ -16,11 +16,13 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <future>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 
 namespace {
 
@@ -118,6 +120,53 @@ void testCancelledCanvas() {
             frame.surface.tiles.empty() && wakes == 0, "A canceled canvas must not restart terrain streaming");
     require(!canvas.confirmPresentation([](TerrainTileId, const HeightTile*) { return true; }),
             "A canceled canvas must not report a terrain presentation");
+}
+
+void testShadedCanvasRecoversFromChartPressure() {
+    using namespace std::chrono_literals;
+    TemporaryDirectory directory;
+    const ResourceBudgets limits{.cpuBytes = 64U << 20, .temporaryBytes = 16U << 20};
+    const auto resources = std::make_shared<ResourceManager>(limits);
+    auto chart = resources->tryReserve(ResourceKind::decodedChart, limits.cpuBytes - limits.temporaryBytes,
+                                       Priority::visibleChart);
+    require(chart.has_value(), "Could not occupy the retained chart budget");
+    WorkerPool workers(2, resources, WorkerPool::CountPolicy::headless);
+    const TerrainCanvasOptions options{.cacheDirectory = directory.path, .resources = resources, .wake = {},
+                                       .offline = true, .viewportOnly = true};
+    TerrainCanvas first(workers, options);
+    TerrainCanvas second(workers, options);
+    constexpr View view{.center = {}, .metersPerPixel = 60'000, .relief = {.mode = ReliefPresentation::shaded}};
+    const auto update = [&](TerrainCanvas& canvas) {
+        return canvas.update(view, {640, 400}, Activity::idle, true, false, false);
+    };
+    const auto until = [&](auto ready) {
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        do {
+            auto left = update(first);
+            auto right = update(second);
+            if (ready(left) && ready(right)) return std::pair{std::move(left), std::move(right)};
+            std::this_thread::sleep_for(5ms);
+        } while (std::chrono::steady_clock::now() < deadline);
+        throw std::runtime_error("Timed out waiting for shaded terrain canvases");
+    };
+
+    const auto limited = until([](const auto& frame) { return frame.surface.resourceLimited && !frame.surface.pending; });
+    for (const auto* frame : {&limited.first, &limited.second}) {
+        require(frame->resourceLimited == frame->surface.resourceLimited && frame->regionalReady,
+                "A shaded-only canvas hid terrain resource pressure from the caller");
+        require(frame->surface.tiles.empty(), "Terrain consumed memory reserved for the chart");
+    }
+
+    chart.reset();
+    const auto ready = until([](const auto& frame) { return !frame.resourceLimited && !frame.surface.tiles.empty(); });
+    const auto& firstRoot = ready.first.surface.tiles.front();
+    const auto& secondRoot = ready.second.surface.tiles.front();
+    require(firstRoot->id == TerrainTileId{} && *firstRoot == *secondRoot,
+            "Canvases sharing a cache did not recover matching coarse terrain");
+    first.cancel();
+    const auto retained = update(second);
+    require(!retained.surface.tiles.empty() && retained.surface.tiles.front() == secondRoot,
+            "Canceling one canvas invalidated another canvas's presented fallback");
 }
 
 void test(const fs::path& asset) {
@@ -284,6 +333,7 @@ int main(int argc, char** argv) {
         testSparseComposition();
         testAntialias();
         testCancelledCanvas();
+        testShadedCanvasRecoversFromChartPressure();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

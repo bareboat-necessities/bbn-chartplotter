@@ -50,15 +50,40 @@ void testCamera() {
         expect(close(projected.x, legacy.x) && close(projected.y, legacy.y),
                "The input and coordinate service used different view transforms");
     }
+}
 
-    Navigation planar;
-    planar.restore(View{{0, 0}, 150, 0, 65}, logicalSize);
-    planar.setReliefStyle(ReliefStyle{.mode = ReliefPresentation::shaded});
-    const auto before = planar.worldAt({400, 200});
-    planar.pan({0, 100});
-    const auto after = planar.worldAt({400, 300});
-    expect(close(before.x, after.x) && close(before.y, after.y),
-           "A top-down drag used the underlying tilted camera");
+void testPanAcrossTerrainModes() {
+    using namespace chart;
+    constexpr Point viewport{800, 600};
+    constexpr Point anchor{310, 250};
+    constexpr double tilt = 72;
+    // Mouse and one-finger drags use two-axis logical-pixel deltas. Arrow keys
+    // use 12% of the shorter viewport dimension along one axis.
+    constexpr std::array offsets{Point{37, 100}, Point{-80, -48}, Point{72, 0}, Point{0, -72}};
+    const auto panFromAnchor = [&](Navigation& navigation) {
+        for (const auto offset : offsets) {
+            const auto before = navigation.worldAt(anchor);
+            navigation.pan(offset);
+            const auto after = navigation.worldAt({anchor.x + offset.x, anchor.y + offset.y});
+            expect(close(before.x, after.x) && close(before.y, after.y),
+                   "A pan did not keep the chart point under the moved screen position");
+        }
+    };
+
+    Navigation navigation;
+    navigation.restore(View{{1000, 2000}, 150, 31, tilt}, viewport);
+    for (const auto tilted : {ReliefPresentation::nautical3d, ReliefPresentation::exploration}) {
+        navigation.setReliefStyle(ReliefStyle{.mode = tilted});
+        expect(navigation.view().tilt == tilt, "Switching 3D presentation changed the stored tilt");
+        panFromAnchor(navigation);
+        for (const auto planar : {ReliefPresentation::standard, ReliefPresentation::shaded}) {
+            navigation.setReliefStyle(ReliefStyle{.mode = planar});
+            expect(navigation.view().tilt == 0, "A planar terrain mode retained a tilted camera");
+            panFromAnchor(navigation);
+            navigation.setReliefStyle(ReliefStyle{.mode = tilted});
+            expect(navigation.view().tilt == tilt, "The 3D view did not restore its tilt after a planar pan");
+        }
+    }
 }
 
 void testGeodesics() {
@@ -175,6 +200,7 @@ void testVisualReliefProjection() {
 int main() {
     try {
         testCamera();
+        testPanAcrossTerrainModes();
         testGeodesics();
         testOverviewStretch();
         testPortrayalScale();
