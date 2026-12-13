@@ -195,20 +195,22 @@ std::shared_ptr<HeightTile> deepWater(TerrainTileId id, std::string generation =
     return result;
 }
 
-void testWaterApproximationBoundsActualDisplacement() {
+void testSurfaceApproximationBoundsActualDisplacement(TerrainSurface surface, int base, int slope) {
     constexpr TerrainTileId child{11, 200, 20};
     constexpr TerrainTileId parent{10, 100, 10};
     const auto fine = deepWater(child);
     const auto coarse = deepWater(parent);
+    fine->classification.fill(surface);
+    coarse->classification.fill(surface);
     for (int y = -1; y <= HeightTile::intervals + 1; ++y) {
         for (int x = -1; x <= HeightTile::intervals + 1; ++x) {
             fine->elevations[HeightTile::sampleIndex(x, y)] =
-                static_cast<std::int16_t>(-5000 + 7 * x + 3 * y + x * y % 13);
+                static_cast<std::int16_t>(base + slope * (7 * x + 3 * y) + x * y % 13);
             coarse->elevations[HeightTile::sampleIndex(x, y)] =
-                static_cast<std::int16_t>(-5000 + 14 * x + 6 * y + x * y % 13);
+                static_cast<std::int16_t>(base + 2 * slope * (7 * x + 3 * y) + x * y % 13);
         }
     }
-    const auto measured = terrainWaterApproximation(*fine, *coarse);
+    const auto measured = terrainSurfaceApproximation(*fine, *coarse);
     expect(measured && measured->maximumError > 0 && measured->rmsError > 0 &&
            measured->rmsError <= measured->maximumError,
            "Actual parent triangles have a measured peak and RMS reconstruction residual");
@@ -237,6 +239,16 @@ void testWaterApproximationBoundsActualDisplacement() {
                     };
                     const auto actual = gradient(*fine, HeightTile::sampleIndex(x, y), step);
                     const auto [a, b] = terrainParentKnotEdge(child, x, y);
+                    const auto palette = [=](double elevation) {
+                        if (surface == TerrainSurface::land) {
+                            return std::lerp(0.40, 0.82, std::clamp(elevation / 5000.0, 0.0, 1.0));
+                        }
+                        return std::lerp(0.58, 0.36, std::sqrt(std::clamp(-elevation / 80.0, 0.0, 1.0)));
+                    };
+                    const auto fineAlbedo = palette(fine->elevations[HeightTile::sampleIndex(x, y)]);
+                    const auto coarseAlbedo = palette(std::midpoint<double>(coarse->elevations[a], coarse->elevations[b]));
+                    expect(std::abs(fineAlbedo - coarseAlbedo) <= projected.albedoError + 1e-9,
+                           "The albedo bound contains the strongest-changing shader channel");
                     const auto first = gradient(*coarse, a, 2 * step);
                     const auto second = gradient(*coarse, b, 2 * step);
                     const auto residual = std::hypot(actual.x - std::midpoint(first.x, second.x),
@@ -247,15 +259,54 @@ void testWaterApproximationBoundsActualDisplacement() {
         }
     }
     fine->classification[HeightTile::sampleIndex(-1, 1)] = TerrainSurface::drying;
-    expect(!terrainWaterApproximation(*fine, *coarse), "A halo classification change preserves coastline shading");
-    fine->classification[HeightTile::sampleIndex(-1, 1)] = TerrainSurface::water;
+    expect(!terrainSurfaceApproximation(*fine, *coarse), "A halo classification change preserves coastline shading");
+    fine->classification[HeightTile::sampleIndex(-1, 1)] = surface;
+    fine->contributions.front().datum = "different datum";
+    expect(!terrainSurfaceApproximation(*fine, *coarse), "Different vertical datums prevent approximation");
+    fine->contributions.front().datum = coarse->contributions.front().datum;
     fine->elevations[HeightTile::sampleIndex(-1, 1)] = HeightTile::noData;
-    expect(!terrainWaterApproximation(*fine, *coarse), "An unknown halo prevents a finite bound");
-    expect(!terrainWaterApproximation(*deepWater(child, "new ocean"), *coarse),
+    expect(!terrainSurfaceApproximation(*fine, *coarse), "An unknown halo prevents a finite bound");
+    expect(!terrainSurfaceApproximation(*deepWater(child, "new ocean"), *coarse),
            "Unavailable same-generation detail cannot suppress a new source");
 }
 
-void testProjectedErrorCoarsensVerifiedSubtrees() {
+void testTiltedPlanarLandPreservesFeatures() {
+    constexpr TerrainTileId child{12, 200, 20};
+    constexpr TerrainTileId parent{11, 100, 10};
+    const auto coarse = deepWater(parent);
+    const auto fine = deepWater(child);
+    for (const auto& surface : {coarse, fine}) {
+        surface->classification.fill(TerrainSurface::land);
+        const auto spacing = surface == coarse ? 2 : 1;
+        for (int y = -1; y <= HeightTile::intervals + 1; ++y) {
+            for (int x = -1; x <= HeightTile::intervals + 1; ++x) {
+                surface->elevations[HeightTile::sampleIndex(x, y)] =
+                    static_cast<std::int16_t>(800 + spacing * (10 * x + 5 * y));
+            }
+        }
+    }
+    const auto planar = terrainSurfaceApproximation(*fine, *coarse);
+    expect(planar && planar->maximumParentSpan >= 20 && planar->maximumSlope > 0 &&
+           planar->maximumError == 0 && planar->maximumSlopeError == 0,
+           "A tilted plane has no geometric residual even when the parent edge elevation changes");
+    const auto sample = HeightTile::sampleIndex(15, 15);
+    auto& elevation = fine->elevations[sample];
+    const auto originalElevation = elevation;
+    for (const auto feature : {-160, 120}) {
+        elevation = static_cast<std::int16_t>(originalElevation + feature);
+        const auto measured = terrainSurfaceApproximation(*fine, *coarse);
+        expect(measured && measured->maximumError == std::abs(feature) && measured->maximumSlopeError > 0,
+               "A narrow depression or an isolated peak contributes its full residual to the bound");
+    }
+    elevation = originalElevation;
+    fine->classification[sample] = TerrainSurface::water;
+    expect(!terrainSurfaceApproximation(*fine, *coarse), "A class boundary cannot be hidden by a planar fit");
+    fine->classification[sample] = TerrainSurface::land;
+    elevation = -1;
+    expect(!terrainSurfaceApproximation(*fine, *coarse), "The bound cannot cross the land and seabed height curves");
+}
+
+void testProjectedErrorCoarsensVerifiedSubtrees(TerrainSurface surface) {
     WorkerPool workers(2, {}, WorkerPool::CountPolicy::headless);
     Wake wake;
     const TerrainTileId sample{9, 256, 256};
@@ -265,6 +316,10 @@ void testProjectedErrorCoarsensVerifiedSubtrees() {
         .load = [&](TerrainTileId id, std::stop_token) {
             ++requests;
             auto product = deepWater(id);
+            if (surface == TerrainSurface::land) {
+                product->elevations.fill(100);
+                product->classification.fill(surface);
+            }
             // Do not collapse the worldwide overview, which uses its own
             // terrain generation regardless of the finer available source.
             if (!id.zoom) product->contributions.front().generation = "coarse";
@@ -275,13 +330,13 @@ void testProjectedErrorCoarsensVerifiedSubtrees() {
     });
     const auto settled = wake.until(engine, view, [](const auto& frame) { return has(frame, root) && !frame.pending; });
     expect(requests >= 10 && settled.tiles.size() < requests / 2 && settled.tiles.size() > 1,
-           "Complete, smooth ocean subtrees can use their verified parents");
+           "Complete, smooth subtrees can use their verified parents");
     const auto repeated = engine.frame(view, screen, true);
     expect(!repeated.changed && repeated.tiles == settled.tiles,
            "A settled view reuses its projected hierarchy cut");
     engine.setDetailDomains(std::array{sample});
     const auto survey = wake.until(engine, view, [&](const auto& frame) { return has(frame, sample) && !frame.pending; });
-    expect(survey.tiles.size() > settled.tiles.size(), "Known regional-source detail is never hidden by an ocean bound");
+    expect(survey.tiles.size() > settled.tiles.size(), "Known regional-source detail is never hidden by a surface bound");
 }
 
 void testCdlodSelectsChildQuadrantsIndependently() {
@@ -667,8 +722,12 @@ int main() {
         testCdlodBandsAndWrap();
         testProjectedErrorUsesDisplacedParentTriangles();
         testProjectedErrorIncludesEdgesAndPreservesSurfaceTransitions();
-        testWaterApproximationBoundsActualDisplacement();
-        testProjectedErrorCoarsensVerifiedSubtrees();
+        testSurfaceApproximationBoundsActualDisplacement(TerrainSurface::water, -5000, 1);
+        testSurfaceApproximationBoundsActualDisplacement(TerrainSurface::land, 800, 1);
+        testSurfaceApproximationBoundsActualDisplacement(TerrainSurface::water, -65, 0);
+        testTiltedPlanarLandPreservesFeatures();
+        testProjectedErrorCoarsensVerifiedSubtrees(TerrainSurface::water);
+        testProjectedErrorCoarsensVerifiedSubtrees(TerrainSurface::land);
         testCdlodSelectsChildQuadrantsIndependently();
         testIncrementalAndWrappedCoverage();
         testHysteresisAndPresentationReuse();

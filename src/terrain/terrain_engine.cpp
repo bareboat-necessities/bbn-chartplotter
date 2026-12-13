@@ -98,7 +98,7 @@ struct Resident {
     std::uint64_t lastUse{};
     bool mixedSurface{};
     std::weak_ptr<const HeightTile> measuredParent;
-    std::optional<TerrainWaterApproximation> approximation;
+    std::optional<TerrainSurfaceApproximation> approximation;
 };
 
 struct ApproximationProjection {
@@ -142,7 +142,7 @@ struct Completion {
     LoadStatus status{};
     std::shared_ptr<const HeightTile> tile;
     std::weak_ptr<const HeightTile> measuredParent;
-    std::optional<TerrainWaterApproximation> approximation;
+    std::optional<TerrainSurfaceApproximation> approximation;
 };
 
 struct SharedWork {
@@ -320,15 +320,15 @@ private:
         if (fine == resident_.end() || coarse == resident_.end() || fine->second.generation != generation(id) ||
             coarse->second.generation != generation(coarseId) || detailPaths_.contains(id) ||
             std::ranges::any_of(detailDomains_, [&](const auto domain) { return tileContains(domain, id); })) {
-            return {unknown, unknown};
+            return {unknown, unknown, unknown};
         }
         auto& entry = fine->second;
         if (entry.measuredParent.lock() != coarse->second.tile) {
             const terrain_trace::Scope measurement("terrain_projected_error_measurement", id);
             entry.measuredParent = coarse->second.tile;
-            entry.approximation = terrainWaterApproximation(*entry.tile, *coarse->second.tile);
+            entry.approximation = terrainSurfaceApproximation(*entry.tile, *coarse->second.tile);
         }
-        if (!entry.approximation) return {unknown, unknown};
+        if (!entry.approximation) return {unknown, unknown, unknown};
         return terrainProjectedApproximation(id, *entry.approximation, projection);
     }
 
@@ -356,13 +356,17 @@ private:
             const auto below = subtreeError[*item];
             const auto heightError = local.heightError + below.heightError;
             const auto gradientError = local.gradientError + below.gradientError;
+            const auto albedoError = local.albedoError + below.albedoError;
             auto& accumulated = subtreeError[parent(*item)];
             accumulated.heightError = std::max(accumulated.heightError, heightError);
             accumulated.gradientError = std::max(accumulated.gradientError, gradientError);
+            accumulated.albedoError = std::max(accumulated.albedoError, albedoError);
             const auto hysteresis = simplified_.contains(*item) ? 1.0 : 0.75;
             constexpr double maximumGradientError = 0.008;
+            constexpr double maximumAlbedoError = 0.002;
             if (heightError * pixelScale <= options_.projectedErrorPixels * hysteresis &&
-                gradientError <= maximumGradientError * hysteresis) {
+                gradientError <= maximumGradientError * hysteresis &&
+                albedoError <= maximumAlbedoError * hysteresis) {
                 candidates.emplace(*item, heightError * pixelScale);
             }
         }
@@ -497,7 +501,7 @@ private:
                         if (measureAgainst && !token.stop_requested()) {
                             const terrain_trace::Scope measurement("terrain_projected_error_measurement", id);
                             result.measuredParent = measureAgainst;
-                            result.approximation = terrainWaterApproximation(*tile, *measureAgainst);
+                            result.approximation = terrainSurfaceApproximation(*tile, *measureAgainst);
                         }
                         if (reservation) {
                             auto dynamicBytes = tile->sampleSources.capacity() +
