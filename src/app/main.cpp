@@ -45,6 +45,7 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -1782,6 +1783,14 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     }
     SDL_SetWindowMinimumSize(window.get(), 160, 160);
     const bool batchMode = options.frames != 0 || !options.snapshot.empty();
+    std::filesystem::path frameCaptureDirectory;
+    if (const auto* output = std::getenv("BBN_TERRAIN_FRAME_CAPTURE"); output && *output) {
+        frameCaptureDirectory = output;
+        std::filesystem::create_directories(frameCaptureDirectory);
+        if (!std::filesystem::is_empty(frameCaptureDirectory)) {
+            throw std::invalid_argument("BBN_TERRAIN_FRAME_CAPTURE requires an empty output directory");
+        }
+    }
     const bool coastlineSnapshot = batchMode && options.display.layers == chart::layerBit(chart::ChartLayer::coastline);
     const bool nativeSession = !batchMode && !options.basemapOnly && options.sources.localInputs.empty() &&
                                options.portrayal != Portrayal::noaa;
@@ -2286,7 +2295,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         }
     };
 
-    std::uint64_t terrainTraceFrame{};
+    std::uint64_t terrainTraceFrame{}, capturedFrames{};
     while (running) {
         const chart::terrain_trace::Frame traceFrame(terrainTraceFrame);
         SDL_Event event{};
@@ -2716,12 +2725,26 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 !display.inspecting()) {
                 throw std::runtime_error("Official NOAA portrayal is unavailable for the requested snapshot");
             }
-            renderer.requestSnapshot();
         }
+        const bool recordFrame = !frameCaptureDirectory.empty();
+        if (capturing || recordFrame) renderer.requestSnapshot();
         const auto terrainDrawStart = reliefActive ? chart::terrain_trace::now() : chart::terrain_trace::TimePoint{};
         const bool drew = renderer.draw(view);
         chart::terrain_trace::duration("terrain_canvas_draw", terrainDrawStart);
         if (drew) {
+            const auto snapshot = capturing || recordFrame ? renderer.takeSnapshot() : std::nullopt;
+            if (recordFrame) {
+                if (!snapshot) throw std::runtime_error("Vulkan did not return the requested frame readback");
+                chart::terrain_trace::instant("terrain_frame_capture", {}, ++capturedFrames);
+                std::ostringstream name;
+                name << std::setw(8) << std::setfill('0') << capturedFrames << '.'
+                     << snapshot->width << 'x' << snapshot->height << ".rgba";
+                std::ofstream output(frameCaptureDirectory / name.str(), std::ios::binary);
+                output.exceptions(std::ios::failbit | std::ios::badbit);
+                output.write(reinterpret_cast<const char*>(snapshot->rgba.data()),
+                             static_cast<std::streamsize>(snapshot->rgba.size()));
+                output.close();
+            }
             const bool basemapTransitioned = basemap.confirmPresentation(renderer.basemapViewReady(),
                                                                           renderer.supersededBasemapPages());
             const bool cursorChanged = crosshair.presented(renderer, inspector);
@@ -2733,7 +2756,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 });
             const bool terrainTransitionChanged =
                 std::exchange(terrainTransitionPending, report.terrainTransitionPending) != report.terrainTransitionPending;
-            if (reliefActive) chart::terrain_trace::instant("terrain_frame_presented");
+            if (reliefActive) chart::terrain_trace::instant("terrain_frame_presented", {}, report.visibleDraftRelief);
             if (reliefEntered) {
                 const std::chrono::duration<double> since = std::chrono::steady_clock::now() - *reliefEntered;
                 if (report.visibleDraftRelief && !firstDraftFrameLogged) {
@@ -2774,7 +2797,6 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                     throw std::runtime_error("Degraded basemap coverage under the configured GPU memory budget");
                 }
             }
-            if (capturing && !confirmedBatchFrame) (void)renderer.takeSnapshot();
             if (confirmedBatchFrame && (!plan.resourceLimited.empty() || limitedCharts)) {
                 throw std::runtime_error("Degraded chart coverage under the configured memory budgets");
             }
@@ -2864,7 +2886,6 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                     terrainTransitionPending || terrainTransitionChanged;
             if (confirmedBatchFrame && ++presented == targetFrames) {
                 if (capturing) {
-                    auto snapshot = renderer.takeSnapshot();
                     if (!snapshot) {
                         throw std::runtime_error("Vulkan did not return the requested snapshot");
                     }

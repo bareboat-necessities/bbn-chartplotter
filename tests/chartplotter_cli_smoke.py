@@ -1,6 +1,7 @@
 """Exercise chartplotter's CLI with temporary files, no live data services, and bounded frames."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -220,10 +221,25 @@ def run_suite(args, work):
     relief_view = [*world_cache, *offline, "--basemap-only", "--view=-10,-8,10,8",
                    "--size", "320x200", "--frames", "2", "--profile"]
     relief = work / "relief.png"
+    terrain_trace, terrain_frames = work / "terrain-trace.json", work / "terrain-frames"
     cli("tilted world relief frame", *relief_view, "--relief-auto-download", "--tilt", "50",
         "--relief-tilt-threshold", "40", "--relief-land-exaggeration", "3", "--relief-depth-exaggeration", "8",
-        "--snapshot", relief, expect="Presented 2 frame(s)", headless=False)
+        "--snapshot", relief, expect="Presented 2 frame(s)", headless=False,
+        extra_env={"BBN_TERRAIN_TRACE": str(terrain_trace), "BBN_TERRAIN_FRAME_CAPTURE": str(terrain_frames)})
     png(relief)
+    trace = json.loads(terrain_trace.read_text(encoding="utf-8"))
+    stage_names = {event["name"] for event in trace["traceEvents"]}
+    expected_stages = {"terrain_presentation_started", "first_coarse_terrain_frame", "first_settled_terrain_frame",
+                       "required_tile_selection", "gpu_upload_submission", "gpu_upload_completion_observed"}
+    if trace["droppedEvents"] or expected_stages - stage_names:
+        raise AssertionError(f"Incomplete terrain trace: {expected_stages - stage_names}")
+    frames = sorted(terrain_frames.glob("*.rgba"))
+    captured = [event["args"]["value"] for event in trace["traceEvents"] if event["name"] == "terrain_frame_capture"]
+    if len(frames) < 2 or captured != list(range(1, len(frames) + 1)):
+        raise AssertionError("Missing consecutive terrain frame captures")
+    for index, frame in enumerate(frames, 1):
+        if frame.name != f"{index:08d}.320x200.rgba" or frame.stat().st_size != 320 * 200 * 4:
+            raise AssertionError(f"Incomplete Vulkan readback in {frame}")
     shaded = work / "shaded.png"
     standard = work / "standard.png"
     cli("standard portrayal", *view, "--relief-mode", "standard", "--snapshot", standard,

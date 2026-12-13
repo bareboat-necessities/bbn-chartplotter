@@ -22,6 +22,7 @@ TILT = 65
 EARTH_RADIUS = 6_378_137.0
 VISIBILITY_MARKER = "\nNative visibility at "
 PROFILE = re.compile(r"^Profile: (.*)$", re.MULTILINE)
+VULKAN_FRAME = re.compile(r"^(\d+)\.(\d+)x(\d+)\.rgba$")
 
 
 @dataclass(frozen=True)
@@ -80,7 +81,40 @@ def window_region(window):
     return x, y, x + width, y + height
 
 
-def record(binary, cache, case, sweep, output, capture, replacement=None):
+def vulkan_frames(directory):
+    return sorted((int(match[1]), int(match[2]), int(match[3]), path)
+                  for path in directory.glob("*.rgba") if (match := VULKAN_FRAME.fullmatch(path.name)))
+
+
+def consecutive_changes(directory, trace, frame_range, output):
+    from PIL import Image
+
+    by_frame = {event["args"]["value"]: event["ts"] for event in trace["traceEvents"]
+                if event["name"] == "terrain_frame_capture"}
+    first, last = frame_range
+    previous = None
+    changes = []
+    largest = -1.0
+    captured = vulkan_frames(directory)
+    if [number for number, *_ in captured] != list(range(1, len(captured) + 1)) or len(captured) < last:
+        raise RuntimeError(f"Missing consecutive Vulkan frames in {directory}")
+    for number, width, height, path in captured[first - 1:last]:
+        if (width, height) != (WIDTH, HEIGHT):
+            raise RuntimeError(f"Unexpected capture dimensions in {path}")
+        current = Image.frombytes("RGBA", (width, height), path.read_bytes()).convert("RGB")
+        if previous is not None:
+            change = aligned_change(previous, current, 0)
+            changes.append({"frame": number, "since_previous_ms": (by_frame[number] - by_frame[number - 1]) / 1000,
+                            **change})
+            if change["pixels_changed_over_8"] > largest:
+                previous.save(output / "vulkan-largest-change-before.png")
+                current.save(output / "vulkan-largest-change-after.png")
+                largest = change["pixels_changed_over_8"]
+        previous = current
+    return changes
+
+
+def record(binary, cache, case, sweep, output, capture, replacement=None, consecutive=False):
     from PIL import ImageGrab
 
     output.mkdir(parents=True)
@@ -88,9 +122,13 @@ def record(binary, cache, case, sweep, output, capture, replacement=None):
     command = command_for(binary, case, cache, sweep.metres_per_pixel)
     frames = []
     replacement_frames = []
+    replacement_range = None
+    dump = output / "vulkan-frames"
+    terrain_trace = output / "terrain-trace.json"
+    env = dict(os.environ, BBN_TERRAIN_FRAME_CAPTURE=str(dump), BBN_TERRAIN_TRACE=str(terrain_trace)) if consecutive else None
     with logfile.open("w", encoding="utf-8") as log:
         print(shlex.join(map(str, command)), file=log, flush=True)
-        process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
+        process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env)
 
         def trace():
             return logfile.read_text(encoding="utf-8", errors="replace")
@@ -136,6 +174,7 @@ def record(binary, cache, case, sweep, output, capture, replacement=None):
                 install_log = replacement_dir / "install.log"
                 install = [binary, "--offline", "--cache-dir", cache, "--relief-resolution", "medium",
                            "--import-relief-world", replacement]
+                first_frame = max(1, len(vulkan_frames(dump))) if consecutive else None
                 with install_log.open("w", encoding="utf-8") as source_log:
                     print(shlex.join(map(str, install)), file=source_log, flush=True)
                     with subprocess.Popen(install, stdout=source_log, stderr=subprocess.STDOUT) as installer:
@@ -164,6 +203,8 @@ def record(binary, cache, case, sweep, output, capture, replacement=None):
                         finally:
                             if installer.poll() is None:
                                 installer.kill()
+                if consecutive:
+                    replacement_range = first_frame, len(vulkan_frames(dump))
                 previous.save(output / "000.png")
 
             start_x = 64 if sweep.direction == "right" else WIDTH - 64
@@ -183,6 +224,12 @@ def record(binary, cache, case, sweep, output, capture, replacement=None):
                 previous, previous_x = current, position_x
             xdotool("mouseup", 1)
             dragging = False
+            if consecutive:
+                for keys in (("equal",), ("q",), ("w",), ("s", "s", "s"), ("w", "w")):
+                    before = trace().count(VISIBILITY_MARKER)
+                    xdotool("key", "--delay", "0", *keys)
+                    frame(before)
+                    time.sleep(0.15)
             xdotool("key", "--delay", "0", "Escape")
             if process.wait(timeout=15) != 0:
                 raise RuntimeError(f"Chartplotter failed to close: {logfile}")
@@ -197,7 +244,12 @@ def record(binary, cache, case, sweep, output, capture, replacement=None):
     if not matches or VALIDATION_ERROR.search(final):
         raise RuntimeError(f"Invalid benchmark runtime log: {logfile}")
     profile = {name: float(value) for name, value in re.findall(r"(\w+)=([\d.e+-]+)", matches[-1])}
-    return {"profile": profile, "image_steps": frames, "source_refresh": replacement_frames}
+    consecutive_refresh = []
+    if replacement_range:
+        consecutive_refresh = consecutive_changes(dump, json.loads(terrain_trace.read_text(encoding="utf-8")),
+                                                  replacement_range, replacement_dir)
+    return {"profile": profile, "image_steps": frames, "source_refresh": replacement_frames,
+            "consecutive_source_refresh": consecutive_refresh}
 
 
 def summary(results):
@@ -224,6 +276,12 @@ def summary(results):
         for name, build, frames in refresh:
             largest = max(frame["pixels_changed_over_8"] for frame in frames) * 100
             lines.append(f"| {name} | {build} | {len(frames)} | {largest:.2f}% |")
+    for name, builds in results.items():
+        frames = builds["candidate"]["images"]["consecutive_source_refresh"]
+        if frames:
+            largest = max(frame["pixels_changed_over_8"] for frame in frames) * 100
+            lines.extend(["", f"{name} source replacement recorded {len(frames) + 1} consecutive Vulkan frames. "
+                               f"The largest adjacent change affected {largest:.2f}% of compared pixels."])
     return "\n".join(lines) + "\n"
 
 
@@ -241,6 +299,8 @@ def main():
     parser.add_argument("--direction", choices=["left", "right"], default="right",
                         help="initial direction of the mouse drag")
     parser.add_argument("--install-world-grid", type=Path, help="capture an in-session medium world grid installation")
+    parser.add_argument("--consecutive-vulkan", action="store_true",
+                        help="save every presented candidate frame during the separate image replay")
     parser.add_argument("--settle-seconds", type=float, default=1.25,
                         help="wait after the first draft frame before starting the sweep")
     args = parser.parse_args()
@@ -271,14 +331,15 @@ def main():
             target = output / case.name / name
             print(f"{case.name} {name}", flush=True)
             timing = record(binary, cache, case, sweep, target / "timing", False)
+            consecutive = args.consecutive_vulkan and name == "candidate"
             if args.install_world_grid:
                 replacement = args.install_world_grid.resolve(strict=True)
                 with tempfile.TemporaryDirectory(dir=output, prefix="refresh-") as temporary:
                     trial = Path(temporary) / "cache"
                     seed_source_cache(cache, trial)
-                    images = record(binary, trial, case, sweep, target / "images", True, replacement)
+                    images = record(binary, trial, case, sweep, target / "images", True, replacement, consecutive)
             else:
-                images = record(binary, cache, case, sweep, target / "images", True)
+                images = record(binary, cache, case, sweep, target / "images", True, consecutive=consecutive)
             results[case.name][name] = {"timing": timing, "images": images}
     report = {"metres_per_pixel": args.metres_per_pixel, "tilt": TILT, "steps_per_direction": args.steps,
               "pixels_per_step": args.pixel_step, "initial_drag": args.direction,
