@@ -278,6 +278,99 @@ traffic well beyond the 484 MB of user-space read syscalls for the
 eight-worker run. The workloads keep the original elevation file in place
 and persist about 28 MB of bounded normalized data.
 
+#### Verified cold source pages
+
+A separate Debian Trixie amd64 diagnostic ran the same source at zoom 9
+on an ext4 workspace and compared traversal and Linux read advice. It
+used eight workers confined to five CPU cores. `POSIX_FADV_DONTNEED` and
+`mincore` confirmed zero resident pages of the native file before each
+process opened it. The derived cache was fresh. The counters begin
+after catalog and root setup. `/proc/self/io` reports storage reads
+separately from bytes returned to user space, which also include
+normalized-cache database traffic. Other renderer processes ran during
+part of this diagnostic, so the single-run times describe this host and
+workload.
+
+| 10,000 tiles | File advice | Elapsed | Storage read | Syscall read | Storage / syscall | Peak RSS |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Worldwide Morton | Normal | 20.56 s | 9.818 GB | 487.6 MB | 20.14× | 77.6 MiB |
+| Worldwide scanline | Normal | 22.47 s | 5.881 GB | 575.2 MB | 10.22× | 79.5 MiB |
+| Worldwide Morton | Random | 25.98 s | 3.310 GB | 492.2 MB | 6.72× | 77.8 MiB |
+| Worldwide scanline | Random | 22.82 s | 3.310 GB | 566.2 MB | 5.85× | 83.0 MiB |
+| Pacific scanline | Normal | 5.53 s | 2.130 GB | 789.2 MB | 2.70× | 85.4 MiB |
+| Pacific shuffled | Normal | 5.97 s | 1.061 GB | 759.6 MB | 1.40× | 85.8 MiB |
+| Pacific scanline | Random | 9.74 s | 0.533 GB | 811.7 MB | 0.66× | 81.8 MiB |
+
+Scanline order reduced physical reads by 40% with the existing reader.
+Random advice reduced them by 66% for the Morton workload and increased
+its elapsed time by 26%. For the Pacific rows it reduced physical reads
+by 75% and increased elapsed time by 76%. Kernel read-ahead traded extra
+bytes for throughput on this disk. A ratio below one is possible when
+many sample requests reuse the same source pages. The worldwide variants
+persisted identical tile keys, payloads and provenance. The Pacific
+variants also matched within their own tile set.
+
+The native worldwide workload requests 327.4 MB of elevation samples, but
+those spans intersect 3.310 GB of distinct 4 KiB source pages. This is the
+cold read floor for that sparse set on the existing file layout. A
+contiguous set of 10,000 Pacific tiles requests 574.0 MB and intersects
+0.533 GB of distinct source pages. Reordering or read advice alone cannot
+bring scattered cold worldwide accesses down to 2–3× amplification on
+global scanlines. Spatially blocked storage would need to repay its first
+read and write costs across later reuse. The normalized derived cache
+already avoids further source reads for repeated prepared tiles.
+
+#### Bounded native scanline lookahead
+
+The native reader advises random access on its validated positional
+handle. If the first read of a narrow window batch takes more than
+70 µs, it asks Linux for the exact byte ranges of the remaining rows in
+that batch. A batch includes at most 72 rows. Tiles still read the
+original signed samples through `pread`, and cancellation between rows
+also stops lookahead. The advisory path needs no user-space block cache
+or second copy of the elevation grid. Full-width verification stays on
+ordinary positional reads. Four advised-cold 600-row verification runs
+had identical sample sums and medians of 271 ms before and 244 ms with
+random advice.
+
+The following results compare the pinned native reader with the same
+reader plus bounded lookahead. Each run used eight workers confined to
+four cores and the same files on the same Trixie amd64 executor. The
+100- and 1,000-tile cases show medians with both observed times as a
+range. The 10,000-tile cases are one run per configuration. Source
+pages were confirmed cold before each launch, and all prepared tile
+keys, payloads and provenance agreed within each workload.
+
+| Cold source and derived cache | Before elapsed | Lookahead elapsed | Before storage reads | Lookahead storage reads |
+| --- | ---: | ---: | ---: | ---: |
+| 100 worldwide | 244 ms (242–247) | 108 ms (97–119) | 39.36 MB | 39.36 MB |
+| 1,000 worldwide | 3.02 s (2.57–3.48) | 0.99 s (0.90–1.09) | 395.41 MB | 393.30 MB |
+| 10,000 worldwide | 18.21 s | 9.66 s | 9.577 GB | 3.317 GB |
+| 100 Pacific | 187 ms (155–218) | 130 ms (116–143) | 8.24 MB | 7.48 MB |
+| 1,000 Pacific | 1.01 s (0.97–1.04) | 0.66 s (0.62–0.70) | 84.95 MB | 51.85 MB |
+| 10,000 Pacific | 5.18 s | 6.39 s | 2.130 GB | 0.533 GB |
+
+The 10,000-tile worldwide pass improved from 549 to 1,035 tiles per
+second. It reduced physical storage reads by 65% and brought storage
+reads per syscall byte from 19.61× to 6.89×. Syscalls read 488.4 MB
+before and 481.4 MB with lookahead. Storage writes were 127.9 MB and
+133.4 MB, and peak RSS was 78.3 MiB and 77.6 MiB. The equivalent dense
+Pacific pass saved 75% of storage reads and took 23% longer. Syscalls
+read 790.3 MB and 812.6 MB. Both workloads approached their distinct
+native source page floor. Repeat the measurements on Pi SD and SSD
+storage to establish the device-specific balance.
+
+The repeated warm cases below incurred no physical reads during these
+measured preparation phases. `Resident source` uses a fresh derived
+cache. `Warm derived` reopens the rows already published for the workload.
+
+| Workload | Resident source before / lookahead | Warm derived before / lookahead |
+| --- | ---: | ---: |
+| 100 worldwide | 15.3 / 23.6 ms | 6.9 / 7.0 ms |
+| 1,000 worldwide | 175 / 152 ms | 21.3 / 17.6 ms |
+| 100 Pacific | 21.4 / 27.0 ms | 7.6 / 6.6 ms |
+| 1,000 Pacific | 164 / 185 ms | 17.0 / 15.3 ms |
+
 Build the source harness with the same options as the Trixie build.
 Build a control without `-DBBN_TERRAIN_HDF5` to measure the GDAL raster
 reader with the same preparation pipeline.
@@ -296,12 +389,25 @@ c++ -std=c++20 -O3 -DNDEBUG -Isrc -DBBN_TERRAIN_HDF5 \
 cache=$(mktemp -d)
 mkdir -p "$cache/world-relief-v1"
 ln -s "$native_cache"/world-relief-v1/{coarse,medium,full}.grid "$cache/world-relief-v1/"
-/tmp/benchmark-world-source "$cache" 8 100 9 spatial
+/tmp/benchmark-world-source "$cache" 8 100 9 spatial --cold-native
 /tmp/benchmark-world-source "$cache" 8 100 9 spatial
 ```
 
-Use a fresh derived cache for each worker count. The harness allows
-100, 1,000 or 10,000 windows and either spatial or random access.
+Use a fresh derived cache for each worker count, tile count and order.
+Repeat with 100, 1,000 and 10,000 tiles. `spatial` is worldwide Morton
+order, `rows` groups the same IDs by latitude and longitude, and `random`
+shuffles the same IDs. `regional` and `regional-random` do the same local
+North Pacific workload in scanline and shuffled order. Place the fresh
+cache on the storage medium being measured. Separate resident source
+pages from a warm derived cache by running another fresh cache with the
+same source links, without `--cold-native`. Use symlinks so changing
+link counts does not invalidate the source generation.
+
+`--cold-native` only advises eviction of the file linked as `full.grid`
+and checks its page residency. Omit it to leave OS cache state intact.
+The Linux random-advice control adds
+`posix_fadvise(fd, 0, 0, POSIX_FADV_RANDOM)` after native layout validation
+in the standalone reader build.
 Set `BBN_TERRAIN_TRACE` for profiling runs. The
 `world_native_positional_read` spans count requested native bytes.
 Leave tracing disabled for timing comparisons. To regenerate the
