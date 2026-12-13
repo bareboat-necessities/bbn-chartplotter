@@ -206,6 +206,15 @@ def run_session(args, case, number, samples, run_start):
             xdotool("key", "--delay", "12", "Home", "w", "w")
             # A first F9 confirms the event loop and Vulkan drawable are live.
             initial = checkpoint(reader, process)
+            if args.cell:
+                # Start the navigation clock after the explicitly requested chart
+                # fixture is active. Otherwise the first move can cancel its load.
+                chart_deadline = time.monotonic() + 60
+                while not re.search(r"^Ready with [1-9]\d* ENC cell\(s\)",
+                                    logfile.read_text(errors="replace"), re.MULTILINE):
+                    if process.poll() is not None or time.monotonic() >= chart_deadline:
+                        raise RuntimeError(f"Requested NOAA cells did not activate at the home camera: {logfile}")
+                    time.sleep(0.10)
             if args.require_terrain_coverage:
                 terrain_deadline = time.monotonic() + 20
                 while not initial["active"] or not initial["draws"]:
