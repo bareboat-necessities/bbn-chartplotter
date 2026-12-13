@@ -228,6 +228,89 @@ The combined renderer changes also ran against `1bc5833` in five alternating col
 
 The startup results varied by view. Both warm detail medians remained above 150 ms. Separate cold and warm captures with the combined renderer at 45° rotation and 78° tilt matched all eight reference PNGs byte for byte across Hawaii, New York, the antimeridian, and North America. Vulkan synchronization validation reported no errors. Physical V3DV measurements remain outstanding.
 
+### Projected-error cut
+
+The live selector compares complete same-source deep-water subtrees to
+their actual normalized parent surfaces. It bounds the error of the
+displaced geometry and the lighting gradient separately. In a first native
+GEBCO 2026 sweep, 0.25, 0.5, 1 and 2 drawable-pixel thresholds omitted the
+same number of tiles at seven matched cameras. The 0.25 px threshold is the
+default. The larger thresholds retain the same classification, slope and
+balance guards. [Selection policy](terrain-architecture.md#selection-and-rendering)
+
+| Camera | Centre | Case zoom | Omitted tiles at all four thresholds |
+| --- | --- | ---: | ---: |
+| Pacific abyssal | −147.41875°, 5.01875° | 11 | 39 |
+| Pacific abyssal | −147.41875°, 5.01875° | 9 | 2 |
+| Pacific seamount | −147.6854166°, 6.4854166° | 11 | 5 |
+| Pacific seamount | −147.6854166°, 6.4854166° | 9 | 0 |
+| Open Pacific | −144.75°, −20.5° | 8 | 0 |
+| Hawaii | −155.45°, 19.47° | 7 | 0 |
+| Mariana Trench | 142.2°, 11.6° | 8 | 0 |
+
+The follow-up comparison alternated zero and 0.25 px over five launches
+per camera using the same release binary, warmed derived cache, two
+preparation workers, and llvmpipe LLVM 19.1.7 with two rendering threads.
+The drawable was 640 × 400 at 65° tilt and zero rotation. Each launch
+ran 48 settled frames and the percentiles come from the final 24 timed
+frames. The table reports the median of the five per-launch percentiles.
+CPU is the renderer frame scope and GPU is the Vulkan render-pass
+timestamp. Other repository workloads shared the executor.
+
+| Camera | Draws | Triangles | CPU p50/p95/p99 (ms) | GPU p50/p95/p99 (ms) | Upper bound (px) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Pacific abyssal close | 24 → 1 | 49,152 → 2,048 | 16.69/30.80/40.39 → 4.06/13.04/15.85 | 16.43/30.45/37.36 → 3.67/9.73/13.74 | 0.001 |
+| Pacific abyssal regional | 48 → 48 | 78,336 → 75,264 | 18.22/25.29/27.23 → 17.05/28.50/33.84 | 17.05/24.47/26.45 → 16.83/28.13/32.71 | 0.012 |
+| Pacific seamount regional | 42 → 42 | 81,408 → 81,408 | 19.30/30.16/38.61 → 23.51/37.39/51.76 | 19.00/29.92/36.64 → 22.80/35.40/40.95 | — |
+| Hawaii | 38 → 38 | 60,928 → 60,928 | 31.41/60.04/87.50 → 34.08/58.80/90.50 | 30.68/55.12/86.18 → 32.24/44.79/87.72 | — |
+
+Close Pacific abyssal CPU p95 ranged from 24.34 to 33.49 ms with the
+distance cut and 8.04 to 20.46 ms with the error cut. GPU p95 ranged from
+22.99 to 32.89 ms and 7.82 to 16.34 ms, respectively. Regional abyssal
+CPU p95 ranged from 22.94 to 28.15 ms and 22.01 to 38.19 ms. Regional
+GPU p95 ranged from 22.34 to 26.20 ms and 21.78 to 36.19 ms. The median
+selection scope took 14–18 µs in the settled views with the error cut.
+The four matched screenshots were byte-identical. At the close abyssal
+camera the existing depth compressor already produces solid color.
+Geometry decreased 24× in that case. The textured abyssal view decreased
+by 3.9%, with timing ranges that overlap. [Matched Vulkan frames](terrain-projected-error-comparison.jpg)
+
+A synchronization-validation replay recorded 142 consecutive reference
+frames and 133 consecutive candidate frames at the close abyssal camera.
+Each did a 208-pixel out-and-back pan followed by zoom, rotation, tilt and
+relief mode changes. No validation errors were reported. All 52 aligned
+pan steps per build had a zero RGB delta across the compared region.
+The recordings use swapchain readback and are separate from timing runs.
+[Candidate consecutive frames at 20 FPS](terrain-projected-error-navigation.webm)
+
+Regional source controls used cached ETOPO surveys and ran matching
+Hawaii and New York Vulkan snapshots with synchronization validation.
+Both control pairs were byte-identical and both presented regional
+contribution. A separate 192-pixel out-and-back pan measured the added
+selection scope. In Hawaii, 108 samples measured 12 µs p50 and 77 µs p95.
+In New York, 112 samples measured 12 µs p50 and 78 µs p95. The pan sessions
+measured 66 and 59 tile pairs on workers. Five and six unavailable-parent
+cases completed their pair checks on the canvas thread, all below the
+trace's 1 µs resolution. Neither control dropped terrain tiles.
+
+To reproduce the exact close abyssal camera, install the native worldwide
+grid and use a warmed cache. Set the error threshold to zero for the
+distance and source-spacing reference. Record a trace for each launch
+and use the frame IDs to join `renderer_frame`, `terrain_gpu_render_us`,
+`terrain_draw_calls`, and `terrain_submitted_triangles` in the last
+24 rendered frames.
+
+```sh
+for threshold in 0 0.25 0.5 1 2; do
+  BBN_TERRAIN_PROJECTED_ERROR_PIXELS="$threshold" \
+  BBN_TERRAIN_TRACE="abyssal-$threshold.json" LP_NUM_THREADS=2 \
+  chartplotter --offline --basemap-only --cache-dir "$cache" \
+    --view=-147.5410326087,4.9426119600,-147.2964673913,5.0948791558 \
+    --size 640x400 --tilt 65 --rotation 0 --prefetch-nm 0 \
+    --prepare-jobs 2 --profile --frames 48
+done
+```
+
 ## Storage prototypes
 
 The table gives medians of three Linux ext4 runs over 14,112 windows on the medium GEBCO 2026 grid. Every reader returned the same 35 × 35 signed Int16 samples. The readers reopen once per pass. Random order uses a fixed seed. GDAL and SQLite each get a 4 MiB user-space cache. Warm measurements follow sequential and random priming passes. Advised-cold measurements call `fsync` and `POSIX_FADV_DONTNEED` on the relevant files outside the timer. The advisory hint can leave metadata, host and storage-controller caches warm. Other builds were active during these runs.

@@ -27,7 +27,7 @@ namespace chart {
 namespace {
 
 double projectedErrorPixels() {
-    constexpr double defaultPixels = 0.0;
+    constexpr double defaultPixels = 0.25;
     const auto* value = std::getenv("BBN_TERRAIN_PROJECTED_ERROR_PIXELS");
     if (!value) return defaultPixels;
     const std::string_view text(value);

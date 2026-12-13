@@ -111,6 +111,36 @@ selection. Visible tiles and covering ancestors remain eligible for
 presentation while distant residency is reclaimed. The renderer uses reusable
 indexes and RGBA8 sampled images.
 
+The projected-error cut compares the settled child with its actual parent's
+normalized triangles. It measures the maximum and RMS elevation residual,
+the largest parent-edge height span, and the largest gradient deviation.
+The comparison includes boundary knots and the samples used for halo
+gradients. The match is cached for the two immutable tile instances and
+computed by the preparation worker when its parent is already available.
+An out-of-order parent can complete the comparison during selection. The
+match is invalidated on either instance's replacement.
+
+The camera converts the measured error to a conservative drawable-pixel
+bound. Derivative bounds include the latitude scale and adaptive land and
+seabed projection. The midpoint term also accounts for nonlinear
+compression before interpolation of the parent endpoints. Child-to-parent
+bounds add along each path. The largest path error controls the whole
+subtree. A subtree can enter the coarser cut at 75% of the 0.25 px threshold
+and stay there until it reaches the full threshold. Displaced gradient
+deviation has a separate 0.008 limit and the same hysteresis. Selection
+restores branches whose removal would unbalance a finer edge or corner,
+including across the antimeridian.
+
+This cut applies to verified, single-generation, complete deep water with
+constant shader albedo. Known regional detail paths, incomplete samples and
+unknown or changing sources keep the ordinary distance and source-spacing
+selection. The current implementation still requests the candidate
+normalized tiles, so an unobserved descendant cannot be mistaken for a
+smooth region. Coarsening retires geometry within the bounded approximation.
+Re-admission uses the existing CDLOD parent morph and shared-edge rules.
+The frame reuses its classification when the projection, requested tile
+set, and resident generations agree. [Measured views and tradeoffs](terrain-benchmarks.md#projected-error-cut)
+
 The view's ground metres per pixel drive separate continuous land and seabed
 exaggeration curves. Each vertex uses its latitude's Web Mercator scale and
 the viewport height compressor. The latitude scaling varies continuously with the

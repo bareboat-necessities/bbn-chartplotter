@@ -141,6 +141,8 @@ struct Completion {
     std::uint64_t generation{};
     LoadStatus status{};
     std::shared_ptr<const HeightTile> tile;
+    std::weak_ptr<const HeightTile> measuredParent;
+    std::optional<TerrainWaterApproximation> approximation;
 };
 
 struct SharedWork {
@@ -322,6 +324,7 @@ private:
         }
         auto& entry = fine->second;
         if (entry.measuredParent.lock() != coarse->second.tile) {
+            const terrain_trace::Scope measurement("terrain_projected_error_measurement", id);
             entry.measuredParent = coarse->second.tile;
             entry.approximation = terrainWaterApproximation(*entry.tile, *coarse->second.tile);
         }
@@ -474,11 +477,15 @@ private:
         const terrain_trace::Scope submission("scheduler_submission", id);
         const auto entry = jobs_.try_emplace(id).first;
         const auto token = entry->second.stop.get_token();
+        const auto coarse = options_.projectedErrorPixels > 0 && id.zoom ? resident_.find(parent(id)) : resident_.end();
+        auto measureAgainst = coarse != resident_.end() && coarse->second.generation == generation(coarse->first) ?
+            coarse->second.tile : nullptr;
         auto run = [id, stamp = generation(id), token, queued = terrain_trace::now(), load = options_.load, wake = options_.wake,
-                    resources = options_.resources, active = std::make_shared<ActiveJob>(work_)] {
+                    resources = options_.resources, active = std::make_shared<ActiveJob>(work_),
+                    measureAgainst = std::move(measureAgainst)] {
             terrain_trace::duration("worker_queue_wait", queued, id);
             const terrain_trace::Scope worker("tile_worker", id);
-            Completion result{id, stamp, LoadStatus::missing, {}};
+            Completion result{id, stamp, LoadStatus::missing, {}, {}, {}};
             try {
                 std::optional<ResourceReservation> reservation;
                 if (resources && !token.stop_requested()) {
@@ -487,6 +494,11 @@ private:
                 }
                 if (result.status != LoadStatus::limited && !token.stop_requested()) {
                     if (auto tile = load(id, token); tile && tile->id == id) {
+                        if (measureAgainst && !token.stop_requested()) {
+                            const terrain_trace::Scope measurement("terrain_projected_error_measurement", id);
+                            result.measuredParent = measureAgainst;
+                            result.approximation = terrainWaterApproximation(*tile, *measureAgainst);
+                        }
                         if (reservation) {
                             auto dynamicBytes = tile->sampleSources.capacity() +
                                 tile->contributions.capacity() * sizeof(TerrainSourceContribution) +
@@ -545,7 +557,8 @@ private:
             if (entry.tile) {
                 approximationProjection_.reset();
                 const bool mixed = mixedSurface(*entry.tile);
-                resident_.insert_or_assign(entry.id, Resident{std::move(entry.tile), entry.generation, sequence_, mixed, {}, {}});
+                resident_.insert_or_assign(entry.id, Resident{std::move(entry.tile), entry.generation, sequence_, mixed,
+                    std::move(entry.measuredParent), std::move(entry.approximation)});
                 terrain_trace::instant("cpu_tile_resident", entry.id, static_cast<std::int64_t>(sequence_));
                 retries_.erase(entry.id);
             } else {
