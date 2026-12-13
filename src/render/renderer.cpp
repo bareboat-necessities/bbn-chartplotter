@@ -712,6 +712,7 @@ struct TerrainDraw {
     float admissionMorph{};
     std::uint32_t replacementPhase{65535};
     bool startupBlend{};
+    bool parentGrid{};
     double shift{};
     bool sourceContributes{};
     bool sourceAdmitted{};
@@ -739,6 +740,8 @@ struct OverlayTerrainPatch {
 
 constexpr int wholeTerrainTile = 4;
 constexpr std::uint32_t terrainIndicesPerQuadrant = HeightTile::intervals * HeightTile::intervals * 6 / 4;
+constexpr std::uint32_t parentIndicesPerQuadrant = terrainIndicesPerQuadrant / 4;
+static_assert(HeightTile::intervals % 4 == 0);
 enum class TerrainEdge : std::uint32_t { natural, collapse, pin };
 enum class TerrainReclaim { inactive, detail, fallback };
 enum class TerrainStartup { awaitingRoot, staging, blending, complete };
@@ -763,6 +766,27 @@ TerrainTileId terrainParent(TerrainTileId id) {
 
 TerrainTileId terrainRegion(const TerrainDraw& draw) {
     return draw.quadrant == wholeTerrainTile ? draw.id : terrainChild(draw.id, draw.quadrant);
+}
+
+std::uint32_t terrainIndexCount(const TerrainDraw& draw) {
+    const auto quadrant = draw.parentGrid ? parentIndicesPerQuadrant : terrainIndicesPerQuadrant;
+    return (draw.quadrant == wholeTerrainTile ? 4 : 1) * quadrant;
+}
+
+bool terrainUsesParentGrid(const TerrainDraw& draw, TerrainLodCamera eye) {
+    if (draw.id.zoom == 0 || draw.sourceContributes || draw.startupBlend || draw.pinnedCorners != 0) return false;
+    bool admissionUsesParent = draw.admissionMorph == 1.0F &&
+        draw.cornerAdmissions == std::numeric_limits<std::uint32_t>::max();
+    for (unsigned side = 0; side < 4; ++side) {
+        const auto mode = static_cast<TerrainEdge>((draw.edgeModes >> (2 * side)) & 3U);
+        if (mode == TerrainEdge::pin) return false;
+        admissionUsesParent &= mode == TerrainEdge::collapse || ((draw.edgeAdmissions >> (8 * side)) & 255U) == 255U;
+    }
+    // Leave a margin for the single-precision shader's lattice and distance
+    // arithmetic. Every knot must have reached the same parent surface.
+    constexpr double distanceGuard = 1.0001;
+    return admissionUsesParent || terrainLodDistance(eye, terrainTileBounds(terrainRegion(draw))) >=
+        distanceGuard * terrainLodEnd(draw.id.zoom);
 }
 
 // Compare the canonical overlap, including one sample on either side of
@@ -3107,16 +3131,20 @@ std::unique_ptr<Texture> Renderer::Impl::createTerrainTexture(const HeightTile& 
     }
     auto texture = createWritableTexture({HeightTile::side, HeightTile::side}, nullptr, priority, terrainDescriptors_, tile.id);
     if (!terrainIndices_.buffer) {
-        auto indices = std::array<std::uint16_t, terrainIndicesPerQuadrant * 4>{};
+        auto indices = std::array<std::uint16_t, (terrainIndicesPerQuadrant + parentIndicesPerQuadrant) * 4>{};
         auto next = indices.begin();
         constexpr auto side = HeightTile::intervals + 1;
-        for (int quadrant = 0; quadrant < 4; ++quadrant) {
-            const auto [x0, y0, x1, y1] = terrainGridBounds(quadrant);
-            for (int y = y0; y < y1; ++y) {
-                for (int x = x0; x < x1; ++x) {
-                    const auto nw = y * side + x;
-                    for (int vertex : {nw, nw + 1, nw + side, nw + 1, nw + side + 1, nw + side}) {
-                        *next++ = static_cast<std::uint16_t>(vertex);
+        for (const int stride : {1, 2}) {
+            for (int quadrant = 0; quadrant < 4; ++quadrant) {
+                const auto [x0, y0, x1, y1] = terrainGridBounds(quadrant);
+                for (int y = y0; y < y1; y += stride) {
+                    for (int x = x0; x < x1; x += stride) {
+                        const auto nw = y * side + x;
+                        const auto ne = nw + stride;
+                        const auto sw = nw + stride * side;
+                        for (int vertex : {nw, ne, sw, ne, sw + stride, sw}) {
+                            *next++ = static_cast<std::uint16_t>(vertex);
+                        }
                     }
                 }
             }
@@ -3484,6 +3512,7 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
             const auto admission = static_cast<std::uint32_t>(std::lround(255.0F * edgeAdmissions[draw.edgeGroups[side]]));
             draw.edgeAdmissions |= admission << (8 * side);
         }
+        draw.parentGrid = terrainUsesParentGrid(draw, eye);
     }
     return limited;
 }
@@ -3586,11 +3615,10 @@ std::size_t Renderer::Impl::recordTerrain(VkCommandBuffer commands, View view, V
                                          previousDescriptor(*draw.geometry), previousDescriptor(*draw.parent)};
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, terrainLayout_, 0,
                                 descriptors.size(), descriptors.data(), 0, nullptr);
-        if (draw.quadrant == wholeTerrainTile) {
-            vkCmdDrawIndexed(commands, 4 * terrainIndicesPerQuadrant, 1, 0, 0, 0);
-        } else {
-            vkCmdDrawIndexed(commands, terrainIndicesPerQuadrant, 1, draw.quadrant * terrainIndicesPerQuadrant, 0, 0);
-        }
+        const auto stride = draw.parentGrid ? parentIndicesPerQuadrant : terrainIndicesPerQuadrant;
+        const auto offset = draw.parentGrid ? 4 * terrainIndicesPerQuadrant : 0;
+        const auto quadrant = draw.quadrant == wholeTerrainTile ? 0 : draw.quadrant;
+        vkCmdDrawIndexed(commands, terrainIndexCount(draw), 1, offset + quadrant * stride, 0, 0);
     }
     return visibleTerrain_.size();
 }
@@ -5482,6 +5510,18 @@ bool Renderer::Impl::draw(View view) {
     visibilityReport_.terrainTransitionPending = terrainTransitionPending_ || reservationsChanged;
     visibilityReport_.terrainAwaitingHierarchy = terrainStartup_ == TerrainStartup::staging;
     visibilityReport_.visibleDraftRelief = visibleTerrain_.size();
+    visibilityReport_.submittedTerrainTriangles = 0;
+    if (view.relief.opacity > 0.0F && (view.relief.showLand || view.relief.showWater)) {
+        std::size_t degenerateTrianglesSkipped{};
+        for (const auto& draw : visibleTerrain_) {
+            const auto triangles = terrainIndexCount(draw) / 3;
+            visibilityReport_.submittedTerrainTriangles += triangles;
+            if (draw.parentGrid) degenerateTrianglesSkipped += 3 * triangles;
+        }
+        if (degenerateTrianglesSkipped != 0) {
+            terrain_trace::instant("terrain_degenerate_triangles_skipped", {}, degenerateTrianglesSkipped);
+        }
+    }
     visibilityReport_.resourceLimitedOverlays = limitedOverlays_.size();
     visibilityReport_.rejectedOverlayUpdates = overlays_.rejectedUpdates();
     const auto geometryAt = Clock::now();
@@ -5568,11 +5608,7 @@ bool Renderer::Impl::draw(View view) {
     if (options_.profile) {
         ++profile_.frames;
         profile_.draws += draws;
-        if (view.relief.opacity > 0.0F && (view.relief.showLand || view.relief.showWater)) {
-            for (const auto& draw : visibleTerrain_) {
-                profile_.terrainTriangles += (draw.quadrant == wholeTerrainTile ? 4 : 1) * terrainIndicesPerQuadrant / 3;
-            }
-        }
+        profile_.terrainTriangles += visibilityReport_.submittedTerrainTriangles;
         profile_.wait += millis(acquiredAt - start);
         profile_.tiles += millis(geometryAt - acquiredAt);
         profile_.record += millis(submittedAt - geometryAt);

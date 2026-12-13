@@ -2327,13 +2327,18 @@ void testTerrainDistanceMorph(SDL_Window* window) {
     const auto near = settledTerrain(renderer, view);
     expect(renderer.presentedTerrainTile(child->id, child.get()), "Finished terrain must report its presented identity");
     const auto uploads = renderer.geometryActivity().reliefUploads;
+    const auto detailTriangles = renderer.visibilityReport().submittedTerrainTriangles;
 
     setDistance(0.90);
     const auto middle = snapshot(renderer, view);
+    expect(renderer.visibilityReport().submittedTerrainTriangles == detailTriangles,
+           "A partially morphed draw must retain all fine-grid triangles");
     setDistance(1.05);
     const auto far = snapshot(renderer, view);
     expect(!renderer.presentedTerrainTile(child->id, child.get()),
            "A child fully morphed to its parent cannot replace an independent terrain source");
+    expect(detailTriangles > 0 && renderer.visibilityReport().submittedTerrainTriangles * 4 == detailTriangles,
+           "A fully morphed draw must submit only the nondegenerate parent triangles");
     const auto nearLand = landPixels(near);
     const auto middleLand = landPixels(middle);
     const auto farLand = landPixels(far);

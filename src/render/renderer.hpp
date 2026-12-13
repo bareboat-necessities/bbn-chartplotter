@@ -55,6 +55,7 @@ struct VisibilityReport {
     std::size_t resourceLimitedTiles{};
     std::size_t resourceLimitedRelief{};
     std::size_t visibleDraftRelief{};
+    std::size_t submittedTerrainTriangles{};
     bool terrainTransitionPending{}; // Request another frame for terrain morphs or updated overlay reservations.
     bool terrainAwaitingHierarchy{}; // Coarse terrain is shown while staged descendants are being decoded.
     std::size_t resourceLimitedOverlays{};
