@@ -192,9 +192,17 @@ ordinary animation cadence. A visible replacement keeps the previous
 texture through the final blended presentation and until its Vulkan fence
 allows retirement. Additional source generations queue behind the visible
 transition and use the last presented generation as their starting surface.
-The coordinated multi-level path applies to the initial root handoff.
-Subsequent tile arrivals use CDLOD's incremental parent admission, including
-projected equivalence checks for intermediate grids.
+The coordinated multi-level path also runs after startup if the last
+presented cut consists entirely of the worldwide root and one upload batch
+makes a visible child and grandchild ready. It interpolates from the same
+presented root and keeps the target fixed as later textures arrive. Root-only
+coverage remains available when the camera moves outside the target. Cuts
+with previously presented detail use CDLOD's incremental parent admission,
+including projected equivalence checks for intermediate grids.
+The current root restriction gives the handoff a single exact origin
+surface. Extending it to a detailed cut would require matching the origin
+and target edge contractions, corner phases and source transitions across
+multiple patches. [Temporal geomorphs](https://hhoppe.com/proj/svdlod/)
 
 A settled camera reuses its visible draw list, clipping decisions and
 shared-edge state. Camera, drawable and resident-generation changes

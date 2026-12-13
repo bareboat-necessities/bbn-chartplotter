@@ -779,6 +779,14 @@ TerrainTileId terrainRegion(const TerrainDraw& draw) {
     return draw.quadrant == wholeTerrainTile ? draw.id : terrainChild(draw.id, draw.quadrant);
 }
 
+bool terrainIntersectsViewport(TerrainTileId id, Bounds viewport) {
+    auto bounds = terrainTileBounds(id);
+    const auto shift = std::round((viewport.center().x - bounds.center().x) / worldWidth) * worldWidth;
+    bounds.west += shift;
+    bounds.east += shift;
+    return bounds.intersects(viewport);
+}
+
 std::uint32_t terrainIndexCount(const TerrainDraw& draw) {
     const auto quadrant = draw.parentGrid ? parentIndicesPerQuadrant : terrainIndicesPerQuadrant;
     return (draw.quadrant == wholeTerrainTile ? 4 : 1) * quadrant;
@@ -1262,7 +1270,7 @@ private:
     [[nodiscard]] std::size_t chartRasterUploadHeadroom() const;
     std::size_t prepareTerrain(View view, int width, int height);
     void buildTerrainCoverage(View view, int height, Bounds viewport, Clock::time_point now);
-    void advanceTerrainStartup(Clock::time_point now);
+    void advanceTerrainStartup(Clock::time_point now, Bounds viewport, bool canAdmitLateHierarchy);
     void finishTerrainStartup(Clock::time_point now);
     bool reclaimTerrain(TerrainReclaim scope = TerrainReclaim::inactive);
     void retireTerrainTexture(std::unique_ptr<Texture> texture);
@@ -1357,6 +1365,7 @@ private:
     // GPU cache entries can outlive their CPU source. Pin only the surfaces
     // used by the last presented frame so a replacement can retain both.
     std::vector<std::shared_ptr<const HeightTile>> presentedTerrainSources_;
+    bool presentedTerrainRootOnly_{};
     std::uint64_t lastTerrainDraw_{};
     std::optional<Clock::time_point> terrainReplacementStart_;
     std::uint32_t terrainReplacementPhase_{};
@@ -3105,13 +3114,26 @@ void Renderer::Impl::finishTerrainStartup(Clock::time_point now) {
     terrainCoverageDirty_ = true;
 }
 
-void Renderer::Impl::advanceTerrainStartup(Clock::time_point now) {
+void Renderer::Impl::advanceTerrainStartup(Clock::time_point now, Bounds viewport, bool canAdmitLateHierarchy) {
     if (terrainStartup_ == TerrainStartup::awaitingRoot && terrain_.contains(TerrainTileId{})) {
         const bool hasHierarchy = terrainHierarchyPending_ && wantedTerrain_.rbegin()->first.zoom >= 2;
         terrainStartup_ = terrainHierarchyPending_.value_or(false) || hasHierarchy ?
             TerrainStartup::staging : TerrainStartup::complete;
     }
-    if (!terrain_.contains(TerrainTileId{}) || !terrainHierarchyMayAdvance()) return;
+    if (!terrain_.contains(TerrainTileId{})) return;
+
+    // A new batch may arrive after staging timed out, or after navigation
+    // returned to a coarse-only cut. Reuse the coordinated transition when
+    // the last presentation had no other surface to preserve and a visible
+    // child and grandchild are both ready to replace the root.
+    const bool late = terrainStartup_ == TerrainStartup::complete && canAdmitLateHierarchy &&
+        presentedTerrainRootOnly_ && std::ranges::any_of(terrain_, [&](const auto& item) {
+            const auto id = item.first;
+            if (id.zoom != 2 || !wantedTerrain_.contains(id)) return false;
+            const auto parent = terrainParent(id);
+            return wantedTerrain_.contains(parent) && terrain_.contains(parent) && terrainIntersectsViewport(id, viewport);
+        });
+    if (!late && !terrainHierarchyMayAdvance()) return;
 
     // Freeze the prepared cut for this short transition. Later arrivals
     // remain queued while the cut morphs from the already presented root.
@@ -3127,8 +3149,10 @@ void Renderer::Impl::advanceTerrainStartup(Clock::time_point now) {
     } else {
         terrainStartup_ = TerrainStartup::blending;
         terrainStartupTime_ = now;
+        terrainStartupPhase_ = 0;
+        terrainStartupPresentedPhase_ = 0;
         terrainCoverageDirty_ = true;
-        terrain_trace::instant("startup_hierarchy_morph_started", {}, deepest);
+        terrain_trace::instant(late ? "late_hierarchy_morph_started" : "startup_hierarchy_morph_started", {}, deepest);
     }
 }
 
@@ -3386,11 +3410,7 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
     if (!staging && terrain_.contains(TerrainTileId{}) && uploaded < uploadLimit &&
         pending.size() > uploadLimit - uploaded) {
         std::stable_partition(pending.begin(), pending.end(), [&](const auto* request) {
-            auto bounds = terrainTileBounds(request->first);
-            const auto shift = std::round((viewport.center().x - bounds.center().x) / worldWidth) * worldWidth;
-            bounds.west += shift;
-            bounds.east += shift;
-            return bounds.intersects(viewport);
+            return terrainIntersectsViewport(request->first, viewport);
         });
     }
     for (const auto* request : pending) {
@@ -3430,7 +3450,7 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
     }
 
     const auto now = Clock::now();
-    advanceTerrainStartup(now);
+    advanceTerrainStartup(now, viewport, uploaded > 0 && !startTransition && !terrainReplacementStart_);
     const bool blendingStartup = terrainStartup_ == TerrainStartup::blending;
     if (terrainStartup_ == TerrainStartup::staging || blendingStartup) terrainTransitionPending_ = true;
     std::uint32_t startupPhase = 65535;
@@ -5798,6 +5818,8 @@ bool Renderer::Impl::draw(View view) {
     if (terrainStartup_ == TerrainStartup::blending) terrainStartupPresentedPhase_ = terrainStartupPhase_;
     if (terrainReplacementStart_) terrainReplacementPresentedPhase_ = terrainReplacementPhase_;
     presentedTerrainSources_.swap(surfaced);
+    presentedTerrainRootOnly_ = !presentedTerrainTiles_.empty() && terrainCoverage_.size() == 1 &&
+        terrainCoverage_.front().id.zoom == 0;
     lastTerrainDraw_ = serial_;
     overlays_.present();
     presentedView_.limitedOverlays = limitedOverlays_;

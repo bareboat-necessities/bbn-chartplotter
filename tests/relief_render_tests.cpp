@@ -2638,7 +2638,7 @@ void testTerrainAnchoredOverlays(SDL_Window* window) {
            "Returning to the coarse source must also return its anchored overlay");
 }
 
-void testPreparedTerrainStartup(SDL_Window* window) {
+void testCoordinatedTerrainAdmission(SDL_Window* window, bool pendingAtStartup) {
     using namespace chart;
     Renderer renderer(window, {.samples = 1});
     expect(renderer.prepareDrawable() && !renderer.prepareDrawable(),
@@ -2673,10 +2673,11 @@ void testPreparedTerrainStartup(SDL_Window* window) {
     const auto picked = [&](Point point) {
         return std::ranges::any_of(renderer.pickOverlays(point), [&](const auto& hit) { return hit.id == marker; });
     };
-    renderer.setTerrainTiles({root}, true);
+    renderer.setTerrainTiles({root}, pendingAtStartup);
     const auto coarse = snapshot(renderer, view);
-    expect(renderer.visibilityReport().terrainAwaitingHierarchy && renderer.presentedTerrainTile({}, root.get()),
-           "Staging a prepared hierarchy must present the coarse root first");
+    expect(renderer.visibilityReport().terrainAwaitingHierarchy == pendingAtStartup &&
+           renderer.presentedTerrainTile({}, root.get()),
+           "Coordinated terrain admission must present the coarse root first");
 
     renderer.setTerrainTiles({root, levelOne, levelTwo, detail});
     const auto entering = snapshot(renderer, view);
@@ -2691,7 +2692,7 @@ void testPreparedTerrainStartup(SDL_Window* window) {
             std::abs(int(coarse.rgba[i + 2]) - int(entering.rgba[i + 2])) > 2) ++changed;
     }
     expect(changed < static_cast<std::size_t>(width * height / 1000),
-           "The nested startup grid must reproduce the already drawn root at phase zero");
+           "The nested grid must reproduce the already drawn root at phase zero");
     expect(picked(oldPoint) && !picked(nativePoint),
            "The terrain overlay must begin the prepared transition at its displayed coarse height");
 
@@ -2703,9 +2704,21 @@ void testPreparedTerrainStartup(SDL_Window* window) {
     expect(intermediate.rgba != entering.rgba && renderer.presentedTerrainTile(detailId, detail.get(), true) &&
            !renderer.presentedTerrainTile(detailId, detail.get()),
            "An intermediate draw must contribute detail without counting it as fully admitted");
+    const Point blendedPoint{(oldPoint.x + nativePoint.x) / 2, (oldPoint.y + nativePoint.y) / 2};
+    expect(picked(blendedPoint), "The terrain overlay must follow the surface during the coordinated blend");
     expect(renderer.geometryActivity().reliefUploads == uploadsBeforeLate + 1 &&
            !renderer.presentedTerrainTile(late->id, late.get(), true),
            "A late descendant must upload without changing the frozen transition target");
+
+    if (!pendingAtStartup) {
+        auto distant = view;
+        distant.center.x += worldWidth / 3;
+        distant.rotation += 20.0;
+        snapshot(renderer, distant);
+        expect(renderer.presentedTerrainTile({}, root.get()) &&
+               !renderer.presentedTerrainTile(detailId, detail.get(), true),
+               "Motion away from a frozen late admission must preserve the coarse fallback");
+    }
 
     const auto finished = settledTerrain(renderer, view);
     expect(renderer.presentedTerrainTile(detailId, detail.get()) && finished.rgba != coarse.rgba,
@@ -2864,7 +2877,8 @@ int main(int argc, char** argv) {
         testDiagonalTerrainBalance(window.get());
         testRotatedTerrainClip(window.get());
         testTerrainAnchoredOverlays(window.get());
-        testPreparedTerrainStartup(window.get());
+        testCoordinatedTerrainAdmission(window.get(), true);
+        testCoordinatedTerrainAdmission(window.get(), false);
         testVisibleTerrainUploadPriority(window.get());
         testExactNauticalCoverageOnTerrain(window.get());
         testDepthAttachmentUnderGpuPressure(window.get());
