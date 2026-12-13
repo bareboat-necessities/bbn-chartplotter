@@ -63,10 +63,10 @@ public:
             auto [item, inserted] = entries_.try_emplace(id);
             auto& entry = item->second;
             entry.lastSeen = stamp;
-            if (inserted || !sameElevationSource(*raster, entry.input.rasters.front().raster)) {
+            const auto* previous = inserted ? nullptr : regionalTerrainRaster(entry.input);
+            if (!previous || !sameElevationSource(*raster, *previous)) {
                 entry.input = input;
                 entry.payload.reset();
-                entry.admitted = false;
                 entry.failed = false;
                 entry.revision = stamp;
                 changed.push_back(id);
@@ -86,7 +86,9 @@ public:
         const std::lock_guard lock(mutex_);
         std::vector<TerrainTileId> ids;
         ids.reserve(entries_.size());
-        for (const auto& [id, entry] : entries_) ids.push_back(id);
+        for (const auto& [id, entry] : entries_) {
+            if (!entry.failed) ids.push_back(id);
+        }
         return ids;
     }
 
@@ -117,37 +119,17 @@ public:
         return base;
     }
 
-    RegionalTerrainState rasterOnlyState(ReliefTile tile, std::span<const ReliefRaster> rasters) const {
-        const auto id = terrainId(tile);
-        if (!validTerrainTileId(id) || id.zoom == 0 || rasters.size() != 1 || !regionalTerrainProvider(rasters.front())) {
-            return RegionalTerrainState::unsupported;
-        }
-        const std::lock_guard lock(mutex_);
-        const auto it = entries_.find(id);
-        if (it == entries_.end() || !sameElevationSource(rasters.front(), it->second.input.rasters.front().raster)) {
-            return RegionalTerrainState::pending;
-        }
-        if (it->second.failed) return RegionalTerrainState::unsupported;
-        return it->second.admitted && !it->second.payload.expired()
-            ? RegionalTerrainState::presented : RegionalTerrainState::pending;
-    }
-
     bool takeFailure() {
         const std::lock_guard lock(mutex_);
         return std::exchange(failed_, false);
     }
 
-    std::pair<bool, bool> presented(const std::function<bool(TerrainTileId, const HeightTile*)>& test) {
-        bool visible{};
-        bool changed{};
+    bool presented(const std::function<bool(TerrainTileId, const HeightTile*)>& test) const {
         const std::lock_guard lock(mutex_);
-        for (auto& [id, entry] : entries_) {
-            const auto current = entry.payload.lock();
-            if (!current || !test(id, current.get())) continue;
-            visible = true;
-            changed |= !std::exchange(entry.admitted, true);
-        }
-        return {visible, changed};
+        return std::ranges::any_of(entries_, [&](const auto& item) {
+            const auto current = item.second.payload.lock();
+            return current && test(item.first, current.get());
+        });
     }
 
 private:
@@ -156,7 +138,6 @@ private:
         std::weak_ptr<const HeightTile> payload;
         std::uint64_t revision{};
         std::uint64_t lastSeen{};
-        bool admitted{};
         bool failed{};
     };
     struct Candidate {
@@ -187,7 +168,7 @@ class TerrainCanvas::Impl {
 public:
     Impl(WorkerPool& preparation, TerrainCanvasOptions options)
         : preparation_(preparation), options_(std::move(options)) {
-        if (options_.providers[static_cast<std::size_t>(ReliefProvider::gebco)]) {
+        if (std::ranges::any_of(options_.providers, [](bool enabled) { return enabled; })) {
             source_ = std::make_shared<CanvasTerrainSource>(options_);
             engine_ = std::make_unique<TerrainEngine>(preparation_, TerrainEngineOptions{
                 .load = [source = source_](TerrainTileId id, std::stop_token stop) { return source->load(id, stop); },
@@ -199,34 +180,23 @@ public:
         }
     }
 
-    void addChart(const Chart& chart) { enc_.add(chart); }
+    void setCharts(std::span<const Chart* const> charts) { enc_.assign(charts); }
 
     TerrainCanvasFrame update(View view, Point size, Activity charts, bool active, bool approaching, bool regional) {
         TerrainCanvasFrame frame;
-        const bool detailEnabled = regional && (active || approaching);
+        const bool detailEnabled = source_ && regional && (active || approaching);
         if (detailEnabled && !regional_) {
-            ReliefRasterSource rasters{.providers = options_.providers, .publishTerrainInputs = bool(source_)};
-            if (source_) {
-                rasters.useTerrainHeightfield = [source = source_](ReliefTile tile, std::span<const ReliefRaster> files) {
-                    return source->rasterOnlyState(tile, files);
-                };
-            }
             regional_ = std::make_unique<ReliefLoader>(preparation_, options_.cacheDirectory, options_.offline,
-                options_.viewportOnly, options_.prefetchNm, options_.wake, options_.datums, std::move(rasters),
-                options_.resources);
+                options_.viewportOnly, options_.prefetchNm, options_.wake,
+                ReliefRasterSource{.providers = options_.providers}, options_.resources);
         }
-        if (source_ && regional_ && source_->takeFailure()) regional_->terrainPresentationChanged();
         if (regional_ && regional_->requestViewport(view, size, charts, detailEnabled, enc_)) regionalReady_ = false;
-        if (source_ && regional_) {
-            if (const auto inputs = regional_->takeTerrainInputs()) {
-                const auto changed = source_->update(*inputs);
-                if (!changed.empty()) {
-                    const auto anchors = source_->anchors();
-                    engine_->setDetailAnchors(anchors);
-                    engine_->invalidateTiles(changed);
-                    regional_->terrainPresentationChanged();
-                }
-            }
+        if (regional_) {
+            const auto inputs = regional_->takeTerrainInputs();
+            const auto changed = inputs ? source_->update(*inputs) : std::vector<TerrainTileId>{};
+            const bool failed = source_->takeFailure();
+            if (!changed.empty() || failed) engine_->setDetailAnchors(source_->anchors());
+            if (!changed.empty()) engine_->invalidateTiles(changed);
         }
         if (engine_) frame.surface = engine_->frame(view, size, active || approaching, !options_.viewportOnly);
         frame.resourceLimited = frame.surface.resourceLimited;
@@ -239,40 +209,15 @@ public:
             frame.regionalReadyChanged = update->ready && !regionalReady_;
             regionalReady_ = update->ready;
             limited_ = update->resourceLimited;
-            datum_ = std::move(update->datum);
-            std::vector<std::shared_ptr<const ReliefMesh>> meshes;
-            meshes.reserve(update->meshes.size());
-            for (auto& [id, mesh] : update->meshes) meshes.push_back(std::move(mesh));
-            if (meshes != meshes_) {
-                meshes_ = std::move(meshes);
-                dirtyRegional_ = true;
-            }
-            std::vector<Bounds> protectedAreas;
-            protectedAreas.reserve(update->unmeshedDatumTiles.size());
-            for (const auto tile : update->unmeshedDatumTiles) protectedAreas.push_back(reliefTileBounds(tile));
-            if (protectedAreas != protected_) {
-                protected_ = std::move(protectedAreas);
-                dirtyRegional_ = true;
-            }
         }
         const bool drawDetail = active && regional;
-        if (dirtyRegional_ && drawDetail) {
-            frame.constrained = meshes_;
-            frame.protectedNauticalAreas = protected_;
-            dirtyRegional_ = false;
-        }
         if (detailEnabled) frame.resourceLimited += limited_;
-        frame.regionalAvailable = drawDetail && !meshes_.empty();
         frame.regionalReady = !drawDetail || regionalReady_;
-        if (drawDetail) frame.datum = datum_;
         return frame;
     }
 
     bool confirmPresentation(const std::function<bool(TerrainTileId, const HeightTile*)>& test) {
-        if (!source_ || !regional_) return false;
-        const auto [visible, changed] = source_->presented(test);
-        if (changed) regional_->terrainPresentationChanged();
-        return visible;
+        return source_ && source_->presented(test);
     }
 
     void cancel() {
@@ -287,18 +232,14 @@ private:
     std::unique_ptr<TerrainEngine> engine_;
     EncReliefSources enc_;
     std::unique_ptr<ReliefLoader> regional_;
-    ReliefDatumSummary datum_;
-    std::vector<std::shared_ptr<const ReliefMesh>> meshes_;
-    std::vector<Bounds> protected_;
     std::size_t limited_{};
     bool regionalReady_{};
-    bool dirtyRegional_{};
 };
 
 TerrainCanvas::TerrainCanvas(WorkerPool& preparation, TerrainCanvasOptions options)
     : impl_(std::make_unique<Impl>(preparation, std::move(options))) {}
 TerrainCanvas::~TerrainCanvas() = default;
-void TerrainCanvas::addChart(const Chart& chart) { impl_->addChart(chart); }
+void TerrainCanvas::setCharts(std::span<const Chart* const> charts) { impl_->setCharts(charts); }
 TerrainCanvasFrame TerrainCanvas::update(View view, Point logicalSize, Activity charts,
                                          bool active, bool approaching, bool regional) {
     return impl_->update(view, logicalSize, charts, active, approaching, regional);

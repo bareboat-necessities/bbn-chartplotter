@@ -3,7 +3,6 @@
 */
 
 #include "core/coordinates.hpp"
-#include "relief/relief_mesh.hpp"
 
 #include <array>
 #include <cmath>
@@ -86,18 +85,21 @@ void testGeodesics() {
 void testOverviewStretch() {
     using namespace chart;
     constexpr double viewportHeight = 800;
-    const View harbor{{0, 0}, 120, 0, 65};
+    const View harbor{{0, 0}, 20, 0, 65};
     auto view = harbor;
     view.relief.landExaggeration = 3;
     view.relief.depthExaggeration = 8;
     const ReliefProjection near(view, viewportHeight);
-    expect(close(near.landExaggeration, 3) && close(near.depthExaggeration, 8),
-           "The configured exaggeration changed at close chart scales");
+    expect(std::abs(near.landExaggeration - 3) < 0.001 && std::abs(near.depthExaggeration - 8) < 0.001,
+           "The near-scale exaggeration moved away from its configured strength");
 
+    view.metersPerPixel = 120;
+    const ReliefProjection coastal(view, viewportHeight);
     view.metersPerPixel = 120.1;
-    const ReliefProjection onset(view, viewportHeight);
-    expect(std::abs(onset.landExaggeration - near.landExaggeration) < 0.001,
-           "Vertical exaggeration jumped at the overview threshold");
+    const ReliefProjection next(view, viewportHeight);
+    expect(coastal.landExaggeration > near.landExaggeration && coastal.depthExaggeration > near.depthExaggeration &&
+           next.landExaggeration > coastal.landExaggeration && next.landExaggeration - coastal.landExaggeration < 0.001,
+           "Vertical exaggeration did not increase continuously at coastal scales");
 
     view.metersPerPixel = 1000;
     const ReliefProjection regional(view, viewportHeight);
@@ -133,56 +135,16 @@ void testPortrayalScale() {
     }
 }
 
-chart::ReliefMesh terrain(chart::Point origin, float elevation) {
-    chart::ReliefMesh mesh;
-    mesh.origin = origin;
-    mesh.bounds = {origin.x - 400, origin.y - 400, origin.x + 400, origin.y + 400};
-    mesh.minimumElevation = mesh.maximumElevation = elevation;
-    mesh.vertices = {{-400, -400, elevation, 0, 0, 1}, {400, -400, elevation, 0, 0, 1},
-                     {0, 400, elevation, 0, 0, 1}};
-    mesh.indices = {0, 1, 2};
-    return mesh;
-}
-
-void testTerrainRay() {
+void testVisualReliefProjection() {
     using namespace chart;
-    const Point origin{-worldWidth * 0.5 + 75, 0};
-    const Point displayed{origin.x + worldWidth, origin.y};
     const View view{{worldWidth * 0.5 - 20, 0}, 2.0, 32, 74};
+    const auto point = nearestWorldCopy({-worldWidth * 0.5 + 75, 0}, view.center.x);
     const ChartCoordinates coordinates(view, {640, 480}, {1280, 960});
-    auto front = terrain(origin, 12);
-    const auto back = terrain(origin, 0);
-    front.physical = {8, 8, 8};
-    front.frame = "fixture-datum";
-    const std::array meshes{&back, static_cast<const ReliefMesh*>(&front)};
-    const auto pixel = coordinates.screenAtRelief(displayed, 12, PixelSpace::framebuffer);
-    const auto plane = coordinates.projectedAtScreen(pixel, PixelSpace::framebuffer);
-    expect(std::hypot(plane.x - displayed.x, plane.y - displayed.y) > 50,
-           "Plane picking accidentally used displayed terrain elevation");
-    const auto hit = coordinates.terrainAtScreen(pixel, meshes, PixelSpace::framebuffer);
-    expect(hit && close(hit->projected.x, displayed.x) && close(hit->projected.y, displayed.y),
-           "The nearest terrain triangle in the displayed world copy was missed");
-    expect(hit->physicalElevationMetres && close(*hit->physicalElevationMetres, 8) &&
-           hit->verticalDatum == "fixture-datum" && hit->geo.longitude < -179,
-           "Terrain picking returned an exaggerated elevation or lost its datum");
-    // A visual triangle spans the original 2x2 bathymetry grid. Its center
-    // retains a measured height which the visual vertices cannot represent.
-    front.offshoreGrid.width = 5;
-    front.offshoreGrid.elevations.assign(25, -4000);
-    front.offshoreGrid.elevations[12] = -4030;
-    front.physical.assign(3, -4000);
-    const auto gridded = coordinates.terrainAtScreen(pixel, meshes, PixelSpace::framebuffer);
-    expect(gridded && gridded->physicalElevationMetres && close(*gridded->physicalElevationMetres, -4030),
-           "Simplified offshore triangles lost the original bathymetry under the cursor");
-    front.offshoreGrid.stitched = true;
-    front.physical[0] += 8;
-    const auto stitched = coordinates.terrainAtScreen(pixel, meshes, PixelSpace::framebuffer);
-    expect(stitched && stitched->physicalElevationMetres && close(*stitched->physicalElevationMetres, -4028),
-           "A shared-edge adjustment erased the original interior bathymetry");
-    front.physical.clear();
-    const auto unknown = coordinates.terrainAtScreen(pixel, meshes, PixelSpace::framebuffer);
-    expect(unknown && !unknown->physicalElevationMetres, "Missing terrain elevations were inferred for navigation");
-    expect(!coordinates.terrainAtScreen({0, 0}, meshes), "An uncovered screen ray found terrain");
+    const auto plane = coordinates.screenAtProjected(point, PixelSpace::framebuffer);
+    const auto raised = coordinates.screenAtRelief(point, 12, PixelSpace::framebuffer);
+    const auto lowered = coordinates.screenAtRelief(point, -12, PixelSpace::framebuffer);
+    expect(close(raised.x, plane.x) && close(lowered.x, plane.x) && raised.y < plane.y && lowered.y > plane.y,
+           "Visual heights did not project along the camera's vertical axis at the antimeridian");
 }
 
 } // namespace
@@ -193,7 +155,7 @@ int main() {
         testGeodesics();
         testOverviewStretch();
         testPortrayalScale();
-        testTerrainRay();
+        testVisualReliefProjection();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

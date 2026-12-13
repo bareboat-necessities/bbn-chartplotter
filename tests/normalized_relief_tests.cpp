@@ -6,11 +6,8 @@
 #include "charts/feature_store.hpp"
 #include "charts/inventory_store.hpp"
 #include "relief/enc_relief.hpp"
-#include "relief/relief_loader.hpp"
 #include "relief/relief_profile.hpp"
-#include "relief_fixtures.hpp"
 #include "scheduler/resource_manager.hpp"
-#include "scheduler/worker_pool.hpp"
 #include "terrain/terrain.hpp"
 #include "util/cache_file.hpp"
 
@@ -23,7 +20,6 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
-#include <future>
 #include <iostream>
 #include <stdexcept>
 #include <sys/resource.h>
@@ -361,145 +357,6 @@ void testCacheAndVersions(const fs::path& path, EncStandard standard, bool bench
     }
 }
 
-void testLoader(const fs::path& path) {
-    const InstalledFixture fixture(path, EncStandard::s57);
-    WorkerPool pool(2);
-    ReliefLoader loader(pool, path, true, true, 0);
-    const auto area = partition();
-    const std::array inputs{EncReliefCell{"TEST", area, {}, 20000, 5, fixture.pin(fixture.version)}};
-    const View view{mercator(.0003, .0001), 2, 0, 80};
-    constexpr Point size{100, 100};
-    loader.requestViewport(view, size, Activity::idle, true, inputs);
-    loader.wait();
-    const auto update = loader.take();
-    require(update && update->ready && !update->meshes.empty(), "viewport did not use the persistent source");
-    require(std::ranges::any_of(update->meshes, [](const auto& tile) {
-        return tile.second->frame == "S57:12" && !tile.second->indices.empty();
-    }), "normalized ENC relief did not reach the mesh");
-
-    // The warm ENC partitions fit the memory budget, but a tile mesh cannot be prepared within it.
-    const auto resources = std::make_shared<ResourceManager>(
-        ResourceBudgets{.cpuBytes = 32U << 20, .temporaryBytes = 1U << 20});
-    ReliefLoader constrained(pool, path, true, true, 0, {}, {}, {}, resources);
-    relief_profile::reset();
-    constrained.requestViewport(view, size, Activity::idle, true, inputs);
-    constrained.wait();
-    const auto blocked = constrained.take();
-    constexpr auto meshPrepare = static_cast<std::size_t>(relief_profile::Stage::meshPrepare);
-    const auto preparations = relief_profile::snapshot().calls[meshPrepare];
-    require(blocked && blocked->ready && blocked->resourceLimited > 0 && blocked->meshes.empty() && preparations > 0,
-            "fixture did not hit the relief tile mesh memory limit");
-
-    constrained.requestViewport(view, size, Activity::idle, true);
-    constrained.wait();
-    const auto retired = constrained.take();
-    require(retired && retired->ready && retired->visible == blocked->visible && retired->resourceLimited == 0 &&
-                retired->meshes.empty() && relief_profile::snapshot().calls[meshPrepare] == preparations,
-            "removing ENC input did not clear the tile memory limit without scheduling another mesh");
-}
-
-void testOfflineLandRelief(const fs::path& path) {
-    const InstalledFixture fixture(path, EncStandard::s57);
-    const std::array cells{EncReliefCell{"TEST", partition(), {}, 20000, 5, fixture.pin(fixture.version)}};
-    const View view{mercator(0, 0), 1, 0, 70};
-    constexpr Point size{640, 360};
-    const auto tiles = selectReliefTiles(view, size, 0).visible;
-    for (auto tile : tiles) {
-        relief_fixtures::writeReliefTile(path, tile, false, 400);
-    }
-
-    WorkerPool pool(2);
-    // Exercise cache reuse through the constrained mesh loader used below.
-    const auto prepared = prepareCachedRelief(pool, path, cells, {}, {}, {}, {}, false);
-    require(!tiles.empty() && prepared.ready == tiles.size(), "could not prepare cached relief offline");
-
-    relief_profile::reset();
-    ReliefLoader loader(pool, path, true, false, 0);
-    loader.requestViewport(view, size, Activity::idle, true, cells);
-    loader.wait();
-    const auto update = loader.take();
-    require(update && update->ready, "could not reopen prepared relief offline");
-    require(relief_profile::snapshot().counters[static_cast<std::size_t>(relief_profile::Counter::meshCacheHits)] ==
-                tiles.size(), "the offline viewer did not reuse the prepared relief tiles");
-
-    bool landDrawn = false;
-    bool soundingPreserved = false;
-    const auto sounding = mercator(.002, -.001);
-    for (const auto& [id, mesh] : update->meshes) {
-        if (mesh->frame != VerticalDatum::mllw().id) continue;
-        for (auto index : mesh->indices) {
-            const auto& vertex = mesh->vertices[index];
-            if (vertex.material == ReliefMaterial::land && vertex.elevation > 100) {
-                require(std::isnan(mesh->physical[index]), "native DEM land was published as a physical ENC height");
-                landDrawn = true;
-            }
-            if (vertex.material == ReliefMaterial::water) {
-                require(vertex.elevation < 2, "native DEM land raised charted water");
-            }
-        }
-        if (const auto index = relief_fixtures::vertexAt(*mesh, sounding)) {
-            soundingPreserved |= mesh->physical[*index] == -8 && mesh->vertices[*index].elevation == -8;
-        }
-    }
-    require(landDrawn, "cached DEM land was flat when no vertical datum model was available");
-    require(soundingPreserved, "land relief changed the charted sounding or its datum");
-}
-
-void testPanWithAdditionalEnc(const fs::path& path) {
-    const InstalledFixture installed(path, EncStandard::s57);
-    auto addedVersion = installed.version;
-    addedVersion.source = (path / "additional.000").string();
-    addedVersion.fingerprint.assign(64, 'b');
-    auto added = fixture(EncStandard::s57);
-    added.metadata.cell = "ADDED";
-    installed.install(addedVersion, added);
-    const auto area = partition();
-    const std::array cells{EncReliefCell{"TEST", area, {}, 20000, 5, installed.pin(installed.version)},
-                           EncReliefCell{"ADDED", area, {}, 10000, 5, installed.pin(addedVersion)}};
-    View view{mercator(-.001, .001), 1, 0, 70};
-    constexpr Point size{100, 20};
-    WorkerPool pool(1);
-    ReliefLoader loader(pool, path, true, false, 0);
-    loader.requestViewport(view, size, Activity::idle, true, std::span(cells).first(1));
-    loader.wait();
-    const auto original = loader.take();
-    require(original && original->ready && original->meshes.size() == 1, "could not prepare the initial pan mesh");
-    const auto oldMesh = original->meshes.front();
-
-    // Run the new ENC partition job, then hold the only worker before it
-    // can build a replacement mesh from both sources.
-    std::promise<void> startEnc, resumeMesh;
-    auto beforeEnc = pool.submit(Priority::shownRelief, [gate = startEnc.get_future().share()] { gate.wait(); });
-    loader.requestViewport(view, size, Activity::idle, true, cells);
-    const auto entered = std::make_shared<std::promise<void>>();
-    const auto started = entered->get_future();
-    auto afterEnc = pool.submit(Priority::shownRelief, [gate = resumeMesh.get_future().share(), entered] {
-        entered->set_value();
-        gate.wait();
-    });
-    constexpr auto encPrepared = static_cast<std::size_t>(relief_profile::Counter::encPrepared);
-    const auto before = relief_profile::snapshot().counters[encPrepared];
-    startEnc.set_value();
-    require(started.wait_for(std::chrono::seconds(5)) == std::future_status::ready &&
-                relief_profile::snapshot().counters[encPrepared] == before + 1,
-            "could not pause relief after preparing the additional ENC source");
-
-    view.center.x += 100;
-    const auto panned = loader.requestViewport(view, size, Activity::idle, true, cells);
-    const auto refining = loader.take();
-    require(panned && refining && !refining->ready && std::ranges::find(refining->meshes, oldMesh) != refining->meshes.end(),
-            "panning withdrew terrain while an additional ENC refined the same datum");
-
-    loader.requestViewport(view, size, Activity::idle, true, std::span(cells).last(1));
-    const auto retired = loader.take();
-    require(retired && std::ranges::find(retired->meshes, oldMesh) == retired->meshes.end(),
-            "relief kept an obsolete mesh after its ENC source was removed");
-    resumeMesh.set_value();
-    beforeEnc.get();
-    afterEnc.get();
-    loader.wait();
-}
-
 void testEmptyPartitionCache(const fs::path& path) {
     const InstalledFixture installed(path, EncStandard::s57);
     const auto generation = installed.pin(installed.version);
@@ -686,9 +543,6 @@ int main(int argc, char** argv) {
         testSmallSpatialQuery(root.path / "small-spatial.sqlite");
         testCacheAndVersions(root.path / "s57", EncStandard::s57, benchmark);
         testCacheAndVersions(root.path / "s101", EncStandard::s101, benchmark);
-        testLoader(root.path / "loader");
-        testOfflineLandRelief(root.path / "offline-land");
-        testPanWithAdditionalEnc(root.path / "pan-additional-enc");
         testEmptyPartitionCache(root.path / "empty");
         testExactDatumRegions(root.path / "mixed-s57", EncStandard::s57, benchmark);
         testExactDatumRegions(root.path / "mixed-s101", EncStandard::s101, benchmark);

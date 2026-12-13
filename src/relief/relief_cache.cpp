@@ -4,7 +4,7 @@
 
 #include "relief/relief_cache.hpp"
 
-#include "relief/relief_mesh.hpp"
+#include "relief/gebco_grid.hpp"
 
 #include <charconv>
 #include <functional>
@@ -94,45 +94,6 @@ ReliefCacheStatus reliefCacheStatus(const fs::path& cache, bool verify) {
             ++result.sourceTiles[static_cast<std::size_t>(provider.id)];
             if (verify && !relief_detail::verifyRawReliefRaster(path, provider.id)) invalid(path);
         }, scanError);
-    }
-    visitCacheFiles(cache / reliefMeshCacheDirectory, [&](const fs::path& path) {
-        if (path.extension() != ".mesh") return;
-        ++result.meshes;
-        result.meshBytes += bytes(path);
-        if (verify && !readReliefMesh(path, false)) invalid(path);
-    }, scanError);
-    return result;
-}
-
-CachePruneResult pruneReliefMeshes(const fs::path& cache, std::uintmax_t limit) {
-    struct Entry {
-        fs::file_time_type used;
-        fs::path path;
-        std::uintmax_t size;
-    };
-    std::vector<Entry> entries;
-    std::uintmax_t total{};
-    visitCacheFiles(cache / reliefMeshCacheDirectory, [&](const fs::path& path) {
-        if (path.extension() != ".mesh") return;
-        std::error_code error;
-        const auto used = fs::last_write_time(path, error);
-        if (error) return;
-        const auto size = bytes(path);
-        total += size;
-        entries.push_back({used, path, size});
-    });
-    std::ranges::sort(entries, {}, &Entry::used);
-    const auto unused = fs::file_time_type::clock::now() - std::chrono::days(30);
-    CachePruneResult result;
-    for (const auto& entry : entries) {
-        if (entry.used >= unused && total <= limit) break;
-        std::error_code error;
-        if (fs::last_write_time(entry.path, error) != entry.used || error) continue;
-        if (fs::remove(entry.path, error)) {
-            ++result.entries;
-            result.bytes += entry.size;
-            total -= entry.size;
-        }
     }
     return result;
 }

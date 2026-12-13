@@ -6,14 +6,9 @@
 
 #include "core/navigation.hpp"
 
-#include <optional>
-#include <span>
-#include <string>
 #include <vector>
 
 namespace chart {
-
-struct ReliefMesh;
 
 // WGS84 longitude and latitude, in decimal degrees.
 struct GeoPoint {
@@ -44,17 +39,7 @@ struct Geodesic {
 
 enum class PixelSpace { logical, framebuffer };
 
-struct TerrainHit {
-    GeoPoint geo;
-    Point projected; // In the displayed world copy.
-    // Interpolated from the datum-referenced source samples where available.
-    // Charted shoreline display conventions and exaggeration never enter this value.
-    std::optional<double> physicalElevationMetres;
-    std::string verticalDatum;
-};
-
-// The CPU equivalent of the elevation projection in relief.vert, shared by
-// terrain picking and the renderer's culling and shader setup.
+// CPU equivalent of the elevation projection in the terrain shader.
 struct ReliefProjection {
     static constexpr double heightLimitFraction = 0.35;
 
@@ -83,13 +68,9 @@ public:
     [[nodiscard]] Point screenAtProjected(Point projected, PixelSpace space = PixelSpace::logical) const;
     [[nodiscard]] GeoPoint geoAtScreen(Point pixel, PixelSpace space = PixelSpace::logical) const;
     [[nodiscard]] Point screenAtGeo(GeoPoint geo, PixelSpace space = PixelSpace::logical) const;
-    // Visual projection of the mesh's signed, unexaggerated surface elevation.
+    // Visual projection of a signed, unexaggerated surface elevation.
     [[nodiscard]] Point screenAtRelief(Point projected, double surfaceElevationMetres,
                                       PixelSpace space = PixelSpace::logical) const;
-    // Closest displayed terrain triangle at the pixel. Supply the meshes for
-    // the visible relief pass. Empty where relief is disabled or lacks coverage.
-    [[nodiscard]] std::optional<TerrainHit> terrainAtScreen(Point pixel,
-        std::span<const ReliefMesh* const> meshes, PixelSpace space = PixelSpace::logical) const;
 
 private:
     View view_;

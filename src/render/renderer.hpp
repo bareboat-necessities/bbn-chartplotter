@@ -16,7 +16,6 @@ struct SDL_Window;
 
 namespace chart {
 
-struct ReliefMesh;
 struct HeightTile;
 struct TerrainTileId;
 struct BasemapRenderSet;
@@ -56,7 +55,6 @@ struct VisibilityReport {
     std::size_t resourceLimitedTiles{};
     std::size_t resourceLimitedRelief{};
     std::size_t visibleDraftRelief{};
-    std::size_t visibleDetailedRelief{};
     bool terrainTransitionPending{}; // Request another frame while a resident tile is morphing in.
     std::size_t resourceLimitedOverlays{};
     std::size_t rejectedOverlayUpdates{};
@@ -109,7 +107,6 @@ struct ChartFeaturePick {
 
 struct PresentedPick {
     std::optional<GeoPoint> chartPlane;
-    std::optional<TerrainHit> terrain;
     std::vector<OverlayHit> overlays;
     std::vector<ChartFeaturePick> chartFeatures;
     bool truncated{};
@@ -141,15 +138,9 @@ public:
     void setBasemapPalette(ChartPalette palette);
     // Change visible overlays and sounding numerals without replacing charts.
     void setChartDisplay(ChartDisplay display);
-    void setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes);
-    // Keep an independent surface for areas where prepared detail cannot draw yet.
-    // Draft elevations are used for shading and are excluded from terrain picking.
-    void setReliefDraft(std::vector<std::shared_ptr<const ReliefMesh>> meshes);
     // Submit a terrain hierarchy from coarse to fine. An uploaded ancestor
     // covers each quadrant until its replacement can be drawn.
     void setTerrainTiles(std::vector<std::shared_ptr<const HeightTile>> tiles);
-    // Keep overlapping ENC fill visible above draft where an unmapped datum left an empty detail tile.
-    void setReliefFillProtection(std::vector<Bounds> emptyDatumTiles);
     // Show charts with this atlas's symbols, palette and background. The first
     // chart with an atlas sets one if none is set. Chart vertices hold palette
     // tokens, so this changes the palette without re-uploading chart geometry.

@@ -4,9 +4,7 @@ Relief data shapes the 3D presentation. The chart's soundings, depth limits, saf
 
 The provider catalogue printed by `chartplotter --list-relief-providers` identifies the datasets with built-in access and provides attribution for each one. Attribution applies to screenshots and derived terrain when the supplier's terms require it. Dataset versions and service details were checked in December 2026.
 
-Select additional data using provider IDs such as `chs-nonna`, `linz-coastal`, `ibcao`, `ibcso`, `ausbathytopo`, `noaa-crm`, `dep-bathymetry`, `mapzen`, `nasadem`, `srtm`, and `aw3d30`. Include the chosen IDs when reopening the viewer. The default avoids duplicate worldwide and land model acquisitions. A mixed or unverified vertical reference contributes visual terrain only until a supported transformation is available for independently identified datums.
-
-CHS and LINZ crops preserve their shallow observations on disk. Without a suitable datum transformation, the coastal preview leaves values shallower than two metres out of the visual surface. Offline preparation reports coastal tiles that have no drawable coverage in the current datum while keeping the source raster for future use.
+Select acquisition sources using provider IDs such as `chs-nonna`, `linz-coastal`, `ibcao`, `ibcso`, `ausbathytopo`, `noaa-crm`, `dep-bathymetry`, `mapzen`, `nasadem`, `srtm`, and `aw3d30`. The default avoids duplicate acquisitions. CDLOD accepts compatible GEBCO, ETOPO, AusBathyTopo and NOAA Coastal Relief Model crops outside chart coverage. Other provider data stays in the raw cache. The renderer uses the worldwide heightfield until it has a compatible crop. Rendered regional heights are approximate and retain their provenance.
 
 ## Worldwide land and ocean
 

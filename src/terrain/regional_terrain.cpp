@@ -33,7 +33,7 @@ using Dataset = std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
 
 constexpr int maxNetCdfDimension = 2048;
 constexpr int transitionIntervals = 4;
-constexpr std::string_view normalizationVersion = "regional-heightfield-v1";
+constexpr std::string_view normalizationVersion = "regional-heightfield-v2";
 constexpr std::string_view gebcoDoi = "10.5285/4f68d5c7-45eb-f999-e063-7086abc036fa";
 
 std::optional<std::array<double, 2>> axisRange(const char* metadata) {
@@ -129,7 +129,7 @@ std::string fileIdentity(const fs::path& path) {
 }
 
 // A converted grid. When the download's directory cannot be written, the
-// conversion is a temporary file kept only while one mesh samples it.
+// conversion is a temporary file held by the regional sampler.
 class ConvertedGrid {
 public:
     ConvertedGrid() = default;
@@ -186,7 +186,7 @@ ConvertedGrid netCdfAsGeoTiff(const ReliefRaster& raster, double targetLongitude
     output += "." + identity + suffix;
     std::error_code error;
     if (fs::is_regular_file(output, error)) return {output, false};
-    // A read-only cache converts into the system temporary directory for each mesh.
+    // A read-only cache converts into the system temporary directory for sampling.
     const auto directory = source.has_parent_path() ? source.parent_path() : fs::path{"."};
     const bool shared = ::access(directory.c_str(), W_OK) == 0;
     const auto unique = ".partial-" + std::to_string(::getpid()) + "-" +
@@ -280,11 +280,11 @@ void addText(Xxh64& hash, std::string_view text) {
 
 std::vector<float> sampleReliefCrop(const ReliefRaster& source, Bounds bounds,
                                     const OGRSpatialReference& target, int intervals, int halo,
-                                    std::optional<float> coverageValue, bool verifyNativeGebco, std::stop_token stop) {
+                                    bool verifyNativeGebco, std::stop_token stop) {
     if (stop.stop_requested()) return {};
     std::optional<ConvertedGrid> converted;
     if (source.path.extension() == ".nc") {
-        const relief_profile::Scope timer(relief_profile::Stage::meshNetcdf);
+        const relief_profile::Scope timer(relief_profile::Stage::regionalNetcdf);
         converted.emplace(netCdfAsGeoTiff(source, bounds.center().x / metersPerDegree, verifyNativeGebco, stop));
     }
     if (stop.stop_requested()) return {};
@@ -292,18 +292,12 @@ std::vector<float> sampleReliefCrop(const ReliefRaster& source, Bounds bounds,
     if (path.empty()) return {};
     const auto step = (bounds.east - bounds.west) / intervals;
     const auto width = intervals + 1 + halo * 2;
-    const std::array input{harbor::ElevationRaster{path, 0.0, coverageValue, source.identity}};
+    const std::array input{path};
     return harbor::sampleElevationRasters(input, target, bounds.west - halo * step,
         -(bounds.north + halo * step), step, width, width, stop);
 }
 
 } // namespace
-
-std::vector<float> sampleRegionalElevation(const ReliefRaster& source, Bounds bounds,
-                                           const OGRSpatialReference& target, int intervals, int halo,
-                                           std::optional<float> coverageValue, std::stop_token stop) {
-    return sampleReliefCrop(source, bounds, target, intervals, halo, coverageValue, false, stop);
-}
 
 std::optional<ReliefProvider> regionalTerrainProvider(const ReliefRaster& raster) noexcept {
     if (raster.kind != ReliefRasterKind::regional || raster.landOnly || !raster.footprint.empty() ||
@@ -332,9 +326,11 @@ std::optional<ReliefProvider> regionalTerrainProvider(const ReliefRaster& raster
 }
 
 const ReliefRaster* regionalTerrainRaster(const RegionalReliefInputs& anchor) noexcept {
-    if (anchor.charted || anchor.rasters.size() != 1) return nullptr;
-    const auto& candidate = anchor.rasters.front();
-    return regionalTerrainProvider(candidate.raster) == candidate.provider ? &candidate.raster : nullptr;
+    if (anchor.charted) return nullptr;
+    const auto candidate = std::ranges::find_if(anchor.rasters, [](const auto& source) {
+        return regionalTerrainProvider(source.raster) == source.provider;
+    });
+    return candidate != anchor.rasters.end() ? &candidate->raster : nullptr;
 }
 
 std::optional<std::string> regionalTerrainGeneration(const HeightTile& world, const RegionalReliefInputs& anchor) {
@@ -346,7 +342,7 @@ std::optional<std::string> regionalTerrainGeneration(const HeightTile& world, co
     addText(hash, raster->path.native());
     addText(hash, raster->identity);
     addText(hash, raster->datum.id);
-    const auto& provider = reliefProviderInfo(anchor.rasters.front().provider);
+    const auto& provider = reliefProviderInfo(*regionalTerrainProvider(*raster));
     if (provider.id != ReliefProvider::etopo) {
         addText(hash, provider.key);
         addText(hash, provider.version);
@@ -372,9 +368,9 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
 
     const auto bounds = terrainTileBounds(world.id);
     const auto projection = spatialReference(3857);
-    const auto& provider = reliefProviderInfo(anchor.rasters.front().provider);
+    const auto& provider = reliefProviderInfo(*regionalTerrainProvider(*raster));
     constexpr auto last = HeightTile::intervals;
-    const auto heights = sampleReliefCrop(*raster, bounds, projection, last, HeightTile::halo, {},
+    const auto heights = sampleReliefCrop(*raster, bounds, projection, last, HeightTile::halo,
                                          provider.id == ReliefProvider::gebco, stop);
     if (stop.stop_requested() || heights.size() != world.elevations.size() || rawIdentity(*raster) != raster->identity) {
         return {};
@@ -382,15 +378,16 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
 
     auto result = std::make_shared<HeightTile>(world);
     bool changed = false;
-    // One source crop covers one explicit anchor. Keep its shared edge and
-    // halo canonical, including when its neighboring anchor is unavailable.
+    // Keep the shared edge and the samples on either side canonical. The
+    // vertex shader differentiates those samples when lighting the edge.
     for (int y = 1; y < last; ++y) {
         for (int x = 1; x < last; ++x) {
+            const auto nearestEdge = std::min({x, y, last - x, last - y});
+            if (nearestEdge == 1) continue;
             const auto i = HeightTile::sampleIndex(x, y);
             if (!std::isfinite(heights[i]) || std::abs(heights[i]) > 12'000 || world.elevations[i] == HeightTile::noData) {
                 return {};
             }
-            const auto nearestEdge = std::min({x, y, last - x, last - y});
             const auto t = static_cast<float>(std::min(nearestEdge, transitionIntervals)) / transitionIntervals;
             const auto weight = t * t * (3.0F - 2.0F * t);
             const auto elevation = static_cast<std::int16_t>(std::lround(

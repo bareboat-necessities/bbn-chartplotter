@@ -1,5 +1,8 @@
 # Worldwide relief benchmarks
 
+These measurements describe historical revisions that used CPU relief meshes.
+Use the terrain benchmark report for the current CDLOD implementation. [Current benchmarks](terrain-benchmarks.md)
+
 ## Test method
 
 The baseline is `da5a8e8` on Debian Trixie amd64, GCC 14 Release, GDAL 3.10.3 and an AMD EPYC 9V74 VM. Visual captures use Vulkan via Mesa Lavapipe on Xvfb. The tests cover CPU preparation, cache reopening and software-rendered frames. Raspberry Pi hardware results and interactive frame rates with a hardware Vulkan driver remain unmeasured.

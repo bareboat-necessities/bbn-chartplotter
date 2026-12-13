@@ -4,8 +4,8 @@ The terrain surface uses Continuous Distance-Dependent Level of Detail
 (CDLOD) over signed elevation tiles. The Debian package supplies the GEBCO
 2026 draft and its attribution. Switching terrain on can use the package
 with an empty chart and relief cache. The regional adapter also supplies
-compatible GEBCO, ETOPO, AusBathyTopo and NOAA coastal relief rasters. Exact ENC
-constraints use the constrained-surface path and regional datum models.
+compatible GEBCO, ETOPO, AusBathyTopo and NOAA coastal relief rasters.
+The renderer draws CDLOD behind the exact active ENC fill in nautical mode.
 
 ```mermaid
 flowchart TD
@@ -14,8 +14,7 @@ flowchart TD
   store --> select["Terrain engine"]
   select --> vram["Vulkan residency and coverage"]
   raster["Compatible regional rasters"] --> normalize
-  regional["ENC and other regional sources"] --> patches["Constrained surfaces"]
-  patches --> vram
+  enc["Exact ENC coverage and vector features"] --> canvas["Nautical chart canvas"]
   vram --> canvas["Nautical chart canvas"]
 ```
 
@@ -43,9 +42,9 @@ and chart safety settings reuse the same records.
 Worldwide heights model a visual surface. A normalized tile records an
 approximate or unverified source datum. Physical depths, drying heights,
 least depths and hazard information come from the nautical feature model.
-The regional terrain adapter preserves existing datum validation and exact
-shoreline constraints through the prepared feature store. Online datum
-responses can refine that overlay while worldwide coverage is resident.
+The regional terrain adapter preserves source attribution and datum metadata.
+The chart renderer uses exact active coverage and chart features for
+authoritative nautical portrayal.
 [Regional datum handling](relief-datum-boundaries.md) · [Source policy and licensing](world-relief-providers.md) · [Packaged data notice](../assets/GEBCO-NOTICE.md)
 
 ## Selection and rendering
@@ -74,16 +73,19 @@ ordinary RGBA8 sampled images. Height halos supply gradients, and Vulkan
 resources retire after their submissions finish. Neither a special graphics
 stage nor a provider-specific shader is required.
 
-Land and seabed have separate close-view exaggeration settings. Above 120
-ground metres per pixel, the projection smoothly increases both with
-separate curves. The same projection supplies the renderer, culling and
-terrain picking, and bounds extreme displacements by the viewport height.
+Land and seabed have separate exaggeration strengths. Both use a continuous
+curve driven by ground metres per pixel. The curve changes slowly at harbor
+scales and brings out terrain structure at broader scales. The renderer and
+its culling calculations use the same
+projection and bound extreme displacements by the viewport height.
 Source elevations and CDLOD distances retain their own references.
 
 Standard and shaded modes use a top-down view. Shaded relief
 modulates nautical colors. Three-dimensional nautical portrayal retains
-selected chart features and authoritative coverage. Exploration offers a
-terrain-focused view. Mode and terrain controls are accessible via Layers.
+selected chart features and authoritative coverage. If an active coverage
+page is waiting for GPU resources, terrain yields to the chart coverage.
+Exploration offers a terrain-focused view. Mode and terrain controls are
+accessible via Layers.
 
 ## Algorithm and format tradeoffs
 
@@ -106,17 +108,18 @@ formats. [Cloud Optimized GeoTIFF](https://www.ogc.org/standards/ogc-cloud-optim
 ## Embedding and current scope
 
 `TerrainCanvas` is the native application entry point for viewport updates,
-chart registration, coverage and datum diagnostics, and cancellation. The
+chart registration, coverage diagnostics, and cancellation. The
 host supplies the shared worker pool, resource manager, data policy, and a
 wake callback. Call `update` from the canvas thread and pass the resulting
-surfaces to the renderer. The renderer consumes only height tiles,
-constrained geometry, and protected chart areas. The worker pool must
+height tiles to the renderer. The application supplies charts independently.
+The worker pool must
 outlive the canvas. `prepareWorldTerrain` prewarms the same normalized
 store for a headless view.
 
 Chart-free GEBCO, ETOPO, AusBathyTopo and NOAA coastal relief crops with complete
 interior coverage can refine the worldwide surface at explicit quadtree
-anchors. A fixed transition preserves the worldwide edge and halo samples.
+anchors. A fixed transition preserves the worldwide edge, its halo and the
+first interior samples used to compute the shared edge normals.
 The blend carries approximate visual provenance. The currently
 presented fallback remains usable while a regional tile decodes or uploads.
 Offline `--prepare-cached-relief` and `--prepare-relief --view` reuse the viewer's
@@ -125,9 +128,9 @@ their source generation.
 The GEBCO path keeps its native NetCDF grid registration. An optional type
 identifier companion stays available for source precedence where providers
 overlap. It leaves an existing single-source visual heightfield unchanged.
-Other regional sources and exact ENC constraints still use the existing
-preparation path. Broader provider normalization and in-session worldwide
-source changes remain open. A fresh session can select a newly installed grid.
+Other regional rasters remain in the source cache until a compatible adapter
+can normalize them. Their views keep the worldwide heightfield. A fresh
+session can select a newly installed worldwide grid.
 
 Use the matched render and stress harness for repeatable software results.
 Use the Pi guard in the benchmark tool on physical Pi 4 and Pi 5 systems to

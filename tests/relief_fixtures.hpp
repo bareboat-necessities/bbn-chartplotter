@@ -4,10 +4,9 @@
 
 #pragma once
 
-// Small synthetic rasters, polygons and mesh probes shared by the relief tests.
+// Small synthetic rasters, polygons and datum grids shared by the terrain tests.
 
 #include "relief/relief_loader.hpp"
-#include "relief/relief_mesh.hpp"
 
 #include <gdal_priv.h>
 #include <ogr_geometry.h>
@@ -105,8 +104,7 @@ inline void writeReliefTile(const std::filesystem::path& cache, chart::ReliefTil
 }
 
 
-// A Web Mercator GeoTIFF whose pixel centres fall on the nodes of a 40-interval
-// mesh over the tile, with a few nodes of padding.
+// A padded Web Mercator GeoTIFF with 40 intervals across the tile.
 template<class Sample>
 void writeElevationFixture(const std::filesystem::path& path, chart::Bounds tile, Sample sample) {
     constexpr int intervals = 40;
@@ -138,56 +136,6 @@ void writeElevationFixture(const std::filesystem::path& path, chart::Bounds tile
     }
 }
 
-inline std::optional<std::size_t> vertexAt(const chart::ReliefMesh& mesh, chart::Point point) {
-    const auto vertex = std::ranges::find_if(mesh.vertices, [&](const chart::ReliefVertex& item) {
-        return std::abs(mesh.origin.x + item.x - point.x) < 0.01 &&
-               std::abs(mesh.origin.y + item.y - point.y) < 0.01;
-    });
-    if (vertex == mesh.vertices.end()) return std::nullopt;
-    return static_cast<std::size_t>(vertex - mesh.vertices.begin());
-}
-
-// The drawn elevation of the mesh vertex at a global position.
-inline float heightAt(const chart::ReliefMesh& mesh, chart::Point point) {
-    const auto index = vertexAt(mesh, point);
-    if (!index || !std::isfinite(mesh.vertices[*index].elevation)) {
-        throw std::runtime_error("The mesh is missing a required geographic height");
-    }
-    return mesh.vertices[*index].elevation;
-}
-
-// The physical elevation of the mesh vertex at a global position.
-inline float physicalAt(const chart::ReliefMesh& mesh, chart::Point point) {
-    const auto index = vertexAt(mesh, point);
-    if (!index || mesh.physical.size() != mesh.vertices.size()) {
-        throw std::runtime_error("The mesh is missing a required physical elevation");
-    }
-    return mesh.physical[*index];
-}
-
-// Interpolated drawn elevation of every face that covers a position; nullopt
-// where no face does.
-inline std::optional<float> surfaceAt(const chart::ReliefMesh& mesh, chart::Point position) {
-    const chart::Point point{position.x - mesh.origin.x, position.y - mesh.origin.y};
-    const auto cross = [](chart::Point a, chart::Point b) { return a.x * b.y - a.y * b.x; };
-    for (std::size_t face = 0; face < mesh.indices.size(); face += 3) {
-        const auto& a = mesh.vertices.at(mesh.indices.at(face));
-        const auto& b = mesh.vertices.at(mesh.indices.at(face + 1));
-        const auto& c = mesh.vertices.at(mesh.indices.at(face + 2));
-        const chart::Point ab{static_cast<double>(b.x) - a.x, static_cast<double>(b.y) - a.y};
-        const chart::Point ac{static_cast<double>(c.x) - a.x, static_cast<double>(c.y) - a.y};
-        const chart::Point ap{point.x - a.x, point.y - a.y};
-        const double area = cross(ab, ac);
-        if (std::abs(area) < 1e-10) continue;
-        const double wb = cross(ap, ac) / area;
-        const double wc = cross(ab, ap) / area;
-        const double wa = 1 - wb - wc;
-        if (std::min({wa, wb, wc}) < -0.00001) continue;
-        return static_cast<float>(wa * a.elevation + wb * b.elevation + wc * c.elevation);
-    }
-    return std::nullopt;
-}
-
 inline OGRPolygon polygon(std::span<const chart::Point> points) {
     OGRLinearRing ring;
     for (const auto point : points) ring.addPoint(point.x, point.y);
@@ -203,40 +151,6 @@ inline std::vector<unsigned char> encodePolygon(const OGRGeometry& area) {
         throw std::runtime_error("Cannot encode the coastal fixture polygon");
     }
     return bytes;
-}
-
-// Every face covering the position must have the material (if given) and an
-// interpolated drawn elevation within [lower, upper].
-inline void expectSurface(const chart::ReliefMesh& mesh, chart::Point position,
-                          std::optional<chart::ReliefMaterial> material, float lower, float upper) {
-    const chart::Point point{position.x - mesh.origin.x, position.y - mesh.origin.y};
-    const auto cross = [](chart::Point a, chart::Point b) { return a.x * b.y - a.y * b.x; };
-    bool found = false;
-    for (std::size_t face = 0; face < mesh.indices.size(); face += 3) {
-        const auto& a = mesh.vertices.at(mesh.indices.at(face));
-        const auto& b = mesh.vertices.at(mesh.indices.at(face + 1));
-        const auto& c = mesh.vertices.at(mesh.indices.at(face + 2));
-        const chart::Point ab{static_cast<double>(b.x) - a.x, static_cast<double>(b.y) - a.y};
-        const chart::Point ac{static_cast<double>(c.x) - a.x, static_cast<double>(c.y) - a.y};
-        const chart::Point ap{point.x - a.x, point.y - a.y};
-        const double area = cross(ab, ac);
-        if (std::abs(area) < 1e-10) continue;
-        const double wb = cross(ap, ac) / area;
-        const double wc = cross(ab, ap) / area;
-        const double wa = 1 - wb - wc;
-        if (std::min({wa, wb, wc}) < -0.00001) continue;
-        const double height = wa * a.elevation + wb * b.elevation + wc * c.elevation;
-        if ((material && (a.material != *material || b.material != *material || c.material != *material)) ||
-            !(height >= lower && height <= upper)) {
-            throw std::runtime_error("Wrong coastal surface at (" + std::to_string(position.x) + ", " +
-                std::to_string(position.y) + "), elevation " + std::to_string(height));
-        }
-        found = true;
-    }
-    if (!found) {
-        throw std::runtime_error("Missing coastal surface at (" + std::to_string(position.x) + ", " +
-                                 std::to_string(position.y) + ")");
-    }
 }
 
 // A separation grid with a NAVD88 pivot and a surface for each datum id.

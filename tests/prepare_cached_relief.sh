@@ -27,11 +27,16 @@ prepare_relief() {
         --relief-providers etopo --cache-dir "$cache"
 }
 
+fingerprint() {
+    stat -c '%i %s %y' "$1"
+    sha256sum "$1"
+}
+
 check_completed() {
-    local log=$1
-    grep -Fq 'Cached relief meshes ready: 3/3' "$log"
+    local log=$1 outcome=$2
+    grep -Fq 'Cached regional terrain ready: 3/3' "$log"
     for tile in 8/41/99 10/309/378 10/310/378; do
-        test "$(grep -Ec "^\[[1-3]/3\] relief $tile([[:space:]]|$)" "$log")" -eq 1
+        test "$(grep -Ec "^\[[1-3]/3\] relief $tile normalized terrain $outcome$" "$log")" -eq 1
     done
     if grep -Eq '^Preprocessing |Presented [0-9]+ frame' "$log"; then
         printf '%s\n' 'Relief-only preparation built or displayed a 2D chart.' >&2
@@ -41,57 +46,32 @@ check_completed() {
     test ! -e "$cache/features.sqlite"
     test ! -e "$cache/meshes"
     test ! -e "$cache/portrayal"
+    test -z "$(find "$cache" -type f -name '*.mesh' -print -quit)"
 }
 
 "$fixture" --write-cached-relief "$cache"
 find "$cache/relief-v1" -type f -print0 | sort -z | xargs -0 sha256sum > "$work/raw.sha256"
 prepare_relief > "$work/cold.log" 2>&1
-check_completed "$work/cold.log"
-mapfile -d '' -t meshes < <(find "$cache/relief-mesh-v7" -type f -name '*.mesh' -print0)
-test "${#meshes[@]}" -eq 3
-mkdir "$work/prepared"
-for mesh in "${meshes[@]}"; do
-    test -s "$mesh"
-    ln "$mesh" "$work/prepared/$(basename "$mesh")"
-done
+check_completed "$work/cold.log" prepared
+database="$cache/normalized-terrain-v1/world.sqlite3"
+test -s "$database"
+fingerprint "$database" > "$work/prepared.before"
 
-# The area-free offline relief command follows the same batch path.
+# The area-free offline relief command reopens the same normalized tiles.
 headless_offline "$plotter" --prepare-relief --offline --prepare-jobs 2 --relief-providers etopo --cache-dir "$cache" \
     > "$work/warm.log" 2>&1
-check_completed "$work/warm.log"
-headless_offline "$fixture" --check-cached-relief "$cache" > "$work/view-cache.log" 2>&1
-test "$(find "$cache/relief-mesh-v7" -type f -name '*.mesh' | wc -l)" -eq 3
-for mesh in "${meshes[@]}"; do
-    test "$mesh" -ef "$work/prepared/$(basename "$mesh")"
-done
+check_completed "$work/warm.log" cached
+fingerprint "$database" | cmp "$work/prepared.before"
 sha256sum --check --status "$work/raw.sha256"
-
-# Prewarm an isolated ETOPO crop through the viewer's normalized store.
-heightfields="$work/heightfields"
-mkdir -p "$heightfields/relief-v1/etopo/10/310"
-cp "$cache/relief-v1/etopo/10/310/378.nc" "$heightfields/relief-v1/etopo/10/310/378.nc"
-headless_offline "$plotter" --prepare-cached-relief --offline --prepare-jobs 2 --cache-dir "$heightfields" \
-    > "$work/heightfield-cold.log" 2>&1
-grep -Fq 'relief 10/310/378 normalized heightfield' "$work/heightfield-cold.log"
-grep -Fq 'Cached regional heightfields ready: 1' "$work/heightfield-cold.log"
-test -z "$(find "$heightfields" -name '*.mesh' -print -quit)"
-sha256sum "$heightfields/normalized-terrain-v1/world.sqlite3" > "$work/heightfield.sha256"
-headless_offline "$plotter" --prepare-relief --offline --prepare-jobs 2 --cache-dir "$heightfields" \
-    > "$work/heightfield-warm.log" 2>&1
-grep -Fq 'relief 10/310/378 cached heightfield' "$work/heightfield-warm.log"
-sha256sum --check --status "$work/heightfield.sha256"
 
 # A scoped offline pass can use cached terrain alone, with or without an ENC catalogue.
 scoped=(--prepare-relief --offline --size 640x400 --view=-71.41,42.31,-70.95,42.53 --prepare-jobs 2)
-headless_offline "$plotter" "${scoped[@]}" --cache-dir "$heightfields" > "$work/heightfield-scoped.log" 2>&1
-grep -Fq '| normalized heightfields 1' "$work/heightfield-scoped.log"
-test -z "$(find "$heightfields" -name '*.mesh' -print -quit)"
 headless_offline "$plotter" "${scoped[@]}" --cache-dir "$cache" > "$work/scoped.log" 2>&1
-grep -Fq 'Prepared 2 relief tile(s)' "$work/scoped.log"
+grep -Eq 'Prepared [1-9][0-9]* relief tile\(s\) \| normalized heightfields [1-9][0-9]*' "$work/scoped.log"
 mkdir -p "$cache/noaa"
 printf 'NOAA-ENC-COVERAGE-1 1\nUS4GAPAA 2 2 4 4\n' > "$cache/noaa/catalog-v1.txt"
 headless_offline "$plotter" "${scoped[@]}" --chart-provider noaa --cache-dir "$cache" > "$work/catalogue.log" 2>&1
-grep -Fq 'Prepared 2 relief tile(s)' "$work/catalogue.log"
+grep -Eq 'Prepared [1-9][0-9]* relief tile\(s\) \| normalized heightfields [1-9][0-9]*' "$work/catalogue.log"
 if headless_offline "$plotter" "${scoped[@]}" --cell US4GAPAA --cache-dir "$cache" > "$work/missing-cell.log" 2>&1; then
     printf '%s\n' 'Scoped relief accepted an unavailable explicitly requested ENC.' >&2
     exit 1
@@ -109,10 +89,10 @@ headless_offline "$plotter" "${scoped[@]}" --cache-dir "$empty_cache" > "$work/p
 grep -Fq 'World draft relief available' "$work/packaged-terrain.log"
 normalized="$empty_cache/normalized-terrain-v1/world.sqlite3"
 test -s "$normalized"
-sha256sum "$normalized" > "$work/normalized.sha256"
+fingerprint "$normalized" > "$work/normalized.before"
 headless_offline "$plotter" "${scoped[@]}" --cache-dir "$empty_cache" > "$work/reopen-terrain.log" 2>&1
 grep -Fq 'World draft relief available' "$work/reopen-terrain.log"
-sha256sum --check --status "$work/normalized.sha256"
+fingerprint "$normalized" | cmp "$work/normalized.before"
 if headless_offline "$plotter" "${scoped[@]}" --relief-providers none --cache-dir "$work/no-sources" \
         > "$work/missing-terrain.log" 2>&1; then
     printf '%s\n' 'Scoped relief accepted an area without enabled terrain or charts.' >&2
@@ -120,7 +100,7 @@ if headless_offline "$plotter" "${scoped[@]}" --relief-providers none --cache-di
 fi
 grep -Fq 'Relief unavailable for the preparation area' "$work/missing-terrain.log"
 headless_offline "$plotter" --prepare-cached-relief --cache-dir "$empty_cache" > "$work/empty.log" 2>&1
-grep -Fq 'Cached relief meshes ready: 0/0' "$work/empty.log"
+grep -Fq 'Cached regional terrain ready: 0/0' "$work/empty.log"
 
 headless_offline "$plotter" --prepare-cached --offline --prepare-jobs 8 --profile --cache-dir "$empty_cache" \
     > "$work/explicit-workers.log" 2>&1
@@ -144,13 +124,14 @@ else
     chmod 700 "$denied"
 fi
 
+fingerprint "$database" > "$work/before-failure"
 printf '%s\n' 'Corrupt cached relief raster' > "$cache/relief-v1/etopo/10/309/379.tif"
 if prepare_relief > "$work/failure.log" 2>&1; then
     printf '%s\n' 'Relief preparation accepted a corrupt cached raster.' >&2
     exit 1
 fi
-grep -Eq '^\[[1-4]/4\] relief 10/309/379 failed' "$work/failure.log"
-grep -Fq 'Cached relief meshes ready: 3/4' "$work/failure.log"
-for mesh in "${meshes[@]}"; do
-    test "$mesh" -ef "$work/prepared/$(basename "$mesh")"
-done
+grep -Eq '^\[[1-4]/4\] relief 10/309/379 no readable cached source$' "$work/failure.log"
+grep -Fq 'Cached regional terrain ready: 3/4' "$work/failure.log"
+fingerprint "$database" | cmp "$work/before-failure"
+test -z "$(find "$cache" -type f -name '*.mesh' -print -quit)"
+sha256sum --check --status "$work/raw.sha256"

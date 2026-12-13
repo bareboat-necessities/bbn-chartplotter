@@ -23,10 +23,20 @@ struct TerrainStoreStatus {
     std::uint64_t bytes{};
 };
 
+struct TerrainPruneResult {
+    std::uint64_t rows{};
+    std::uint64_t bytes{};
+};
+
 // Counts every stored row, including invalid rows identified during verification.
 // Bytes include the database and any WAL. Missing stores return an empty status.
 // An unreadable database or unsupported schema throws.
 [[nodiscard]] TerrainStoreStatus normalizedTerrainStatus(const std::filesystem::path& cacheDirectory, bool verify);
+
+// Explicit maintenance on derived terrain. Reclaims fine tiles first and
+// compacts the store. Original worldwide and regional rasters are untouched.
+[[nodiscard]] TerrainPruneResult pruneNormalizedTerrain(const std::filesystem::path& cacheDirectory,
+                                                         std::uint64_t maximumBytes);
 
 // Persistent normalized tiles, indexed by canonical ID and input generation.
 // Give each worker its own connection. Database I/O belongs off the UI thread.

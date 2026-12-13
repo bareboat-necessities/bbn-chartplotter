@@ -14,7 +14,6 @@ struct TerrainCanvasOptions {
     std::shared_ptr<ResourceManager> resources;
     std::function<void()> wake;
     ReliefProviderSelection providers{defaultReliefProviders()};
-    ReliefDatumSource datums;
     unsigned prefetchNm{};
     bool offline{};
     bool viewportOnly{};
@@ -22,24 +21,18 @@ struct TerrainCanvasOptions {
 
 struct TerrainCanvasFrame {
     TerrainFrame surface;
-    std::optional<std::vector<std::shared_ptr<const ReliefMesh>>> constrained;
-    std::optional<std::vector<Bounds>> protectedNauticalAreas;
-    ReliefDatumSummary datum;
     std::size_t resourceLimited{};
-    bool regionalAvailable{};
     bool regionalReady{};
     bool regionalReadyChanged{};
 };
 
-// One canvas-side control point for relief. The heightfield supplies visual
-// coverage. The regional adapter still supplies detailed, datum-aware chart
-// surfaces during the migration to normalized terrain tiles.
+// Streams normalized world and regional heights for one chart canvas.
 class TerrainCanvas {
 public:
     TerrainCanvas(WorkerPool& preparation, TerrainCanvasOptions options);
     ~TerrainCanvas();
 
-    void addChart(const Chart& chart);
+    void setCharts(std::span<const Chart* const> charts);
     [[nodiscard]] TerrainCanvasFrame update(View view, Point logicalSize, Activity charts,
                                              bool active, bool approaching, bool regional);
     // On the canvas thread after a submission. Returns true when a

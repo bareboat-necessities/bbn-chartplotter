@@ -177,20 +177,18 @@ SelectionInspector::SelectionInspector(double tolerance, std::shared_ptr<Resourc
 #endif
 }
 
-void SelectionInspector::select(Renderer& renderer, Point logical, bool terrainProbe) {
+void SelectionInspector::select(Renderer& renderer, Point logical) {
     auto selected = renderer.pick(logical, tolerance_);
     const auto count = selected.overlays.size() + selected.chartFeatures.size();
-    const bool terrain = terrain_ || terrainProbe;
     const bool samePlace = previousPosition_ &&
         std::hypot(logical.x - previousPosition_->x, logical.y - previousPosition_->y) <= 5;
-    const bool repeat = !terrain && !terrainSelected_ && count && samePlace &&
+    const bool repeat = count && samePlace &&
         std::ranges::equal(selection_.overlays, selected.overlays, {}, &OverlayHit::id, &OverlayHit::id) &&
         std::ranges::equal(selection_.chartFeatures, selected.chartFeatures, [](const auto& a, const auto& b) {
             return a.generation == b.generation && a.ordinal == b.ordinal && a.sounding == b.sounding;
         });
     index_ = repeat ? (index_ + 1) % count : 0;
     selection_ = std::move(selected);
-    terrainSelected_ = terrain;
     previousPosition_ = logical;
     describe(renderer);
 }
@@ -205,7 +203,6 @@ bool SelectionInspector::track(Renderer& renderer, Point logical) {
     const bool locationChanged = selection_.chartPlane != selected.chartPlane;
     selection_ = std::move(selected);
     previousPosition_ = logical;
-    terrainSelected_ = false;
     if (!same) index_ = 0;
     if (same && (count() || !locationChanged)) return false;
     describe(renderer, false);
@@ -215,7 +212,7 @@ bool SelectionInspector::track(Renderer& renderer, Point logical) {
 void SelectionInspector::inspect(Renderer& renderer) { describe(renderer); }
 
 void SelectionInspector::next(Renderer& renderer, bool full) {
-    if (terrainSelected_ || !count()) return;
+    if (!count()) return;
     index_ = (index_ + 1) % count();
     describe(renderer, full);
 }
@@ -229,16 +226,10 @@ void SelectionInspector::clear(Renderer& renderer) {
     renderer.applyOverlayBatch({{}, {highlightId}});
 }
 
-void SelectionInspector::toggleTerrain(Renderer& renderer) {
-    terrain_ = !terrain_;
-    clear(renderer);
-    label_ = terrain_ ? "Terrain picking" : "Chart-plane picking";
-}
-
-void SelectionInspector::highlight(Renderer& renderer, OverlayGeometry geometry, OverlayDepth placement) {
+void SelectionInspector::highlight(Renderer& renderer, OverlayGeometry geometry) {
     const auto admission = renderer.applyOverlayBatch({{{highlightId, std::move(geometry),
         {color(216, 29, 143), 0, 3, 15},
-        {.pickable = false, .zOrder = 50, .depth = placement}}}, {}});
+        {.pickable = false, .zOrder = 50, .depth = OverlayDepth::seaLevel}}}, {}});
     if (std::ranges::find(admission.rejected, highlightId) != admission.rejected.end()) {
         label_ += " | Highlight unavailable under memory pressure";
     }
@@ -345,21 +336,6 @@ void SelectionInspector::describe(Renderer& renderer, bool full) {
     renderer.applyOverlayBatch({{}, {highlightId}});
     label_.clear();
     if (!selection_.chartPlane) return;
-    if (terrainSelected_) {
-        if (!selection_.terrain) {
-            label_ = "Terrain surface unavailable at cursor";
-            return;
-        }
-        const auto& hit = *selection_.terrain;
-        label_ = "Terrain surface " + location(hit.geo);
-        if (hit.physicalElevationMetres) {
-            label_ += " | " + std::to_string(*hit.physicalElevationMetres) + " m | Datum " + known(hit.verticalDatum);
-        } else {
-            label_ += " | Physical elevation unavailable";
-        }
-        highlight(renderer, OverlayPoint{hit.geo}, OverlayDepth::terrain);
-        return;
-    }
     const auto count = selection_.overlays.size() + selection_.chartFeatures.size();
     if (!count) {
         if (selection_.rasterChart && selection_.rasterChart->rasterPage) {

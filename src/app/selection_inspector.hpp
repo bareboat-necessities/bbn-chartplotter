@@ -21,11 +21,10 @@ public:
     SelectionInspector(double tolerance, std::shared_ptr<ResourceManager> resources, WorkerPool* workers = nullptr,
         std::function<void()> wake = {}, bool profile = false);
 
-    void select(Renderer& renderer, Point logical, bool terrainProbe = false);
+    void select(Renderer& renderer, Point logical);
     bool track(Renderer& renderer, Point logical);
     void inspect(Renderer& renderer);
     void next(Renderer& renderer, bool full = true);
-    void toggleTerrain(Renderer& renderer);
     void clear(Renderer& renderer);
     bool moreAssociations();
     [[nodiscard]] bool hasMoreAssociations() const;
@@ -38,14 +37,12 @@ private:
     void describe(Renderer& renderer, bool full = true);
     void refreshDetails();
     void cancelInspection();
-    void highlight(Renderer& renderer, OverlayGeometry geometry, OverlayDepth placement = OverlayDepth::seaLevel);
+    void highlight(Renderer& renderer, OverlayGeometry geometry);
 
     double tolerance_;
     PresentedPick selection_;
     std::optional<Point> previousPosition_;
     std::size_t index_{};
-    bool terrain_{};
-    bool terrainSelected_{};
     std::string label_;
     std::string details_;
 #ifdef BBN_HAS_FEATURE_DATABASE

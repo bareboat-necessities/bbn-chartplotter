@@ -193,6 +193,28 @@ void inspectStore(const FixtureDirectory& fixture) {
     expect(rejected, "Inspector accepted an unsupported normalized terrain schema");
 }
 
+void pruneStore(const FixtureDirectory& fixture) {
+    const auto cache = fixture.file("pruning");
+    const auto database = cache / terrainStoreCacheDirectory / normalizedTerrainDatabaseName;
+    const auto coarse = tile({0, 0, 0});
+    {
+        TerrainStore store(database);
+        expect(store.write("generation", coarse), "Could not cache fallback terrain");
+        for (int x = 0; x < 80; ++x) {
+            expect(store.write("generation", tile({8, x, 1})), "Could not create fine terrain fixture");
+        }
+    }
+    constexpr auto quota = 64U << 10;
+    const auto before = normalizedTerrainStatus(cache, false);
+    const auto pruned = pruneNormalizedTerrain(cache, quota);
+    const auto after = normalizedTerrainStatus(cache, true);
+    expect(pruned.rows > 0 && before.rows - after.rows == pruned.rows &&
+           before.bytes - after.bytes == pruned.bytes && after.bytes <= quota && after.invalid == 0,
+           "Pruning failed to reclaim normalized terrain within the quota");
+    TerrainStore store(database);
+    expect(store.read(coarse.id, "generation") == coarse, "Pruning evicted coarse terrain before fine terrain");
+}
+
 } // namespace
 
 int main() {
@@ -202,6 +224,7 @@ int main() {
         reopenAndRepair(fixture);
         boundedStore(fixture);
         inspectStore(fixture);
+        pruneStore(fixture);
         std::cout << "Normalized terrain store, sample lattice and cache limits passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

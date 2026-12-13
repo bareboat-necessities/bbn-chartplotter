@@ -33,7 +33,7 @@ inline constexpr auto resourceKindCount = static_cast<std::size_t>(ResourceKind:
 
 inline constexpr std::array<std::string_view, resourceKindCount> resourceKindNames{
     "decoded charts", "decoded features", "symbol atlases", "feature index caches", "downloads", "decompression",
-    "preparation", "completed results", "relief meshes", "elevation rasters", "datum models",
+    "preparation", "completed results", "terrain height tiles", "elevation rasters", "datum models",
     "GPU geometry", "GPU textures", "GPU staging", "GPU attachments", "disk reservations",
     "overlay geometry", "overlay rasters", "query working memory", "topology", "decoded basemaps", "basemap indexes",
     "basemap read buffers"

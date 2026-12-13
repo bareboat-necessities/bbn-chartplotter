@@ -89,7 +89,7 @@ python3 tools/benchmark_preparation.py before/chartplotter after/chartplotter \
   --cache-dir ./identical-raw-inputs --mode relief --jobs 2 --runs 5
 ```
 
-## Automatic overview exaggeration
+## Early adaptive exaggeration measurements
 
 Matched frames used the same GEBCO input, 640 × 400 viewport, 65° tilt, palette, geographic center and scale. The fixed version applied the same stretch at every scale. The adaptive version increased the visual heights at overview scales. The table reports the fraction of corresponding pixels whose largest RGB-channel difference exceeded eight levels.
 
@@ -102,7 +102,7 @@ Matched frames used the same GEBCO input, 640 × 400 viewport, 65° tilt, palett
 
 At the Himalaya camera, a 4 km height difference projects to about 0.76 px under fixed stretch and 18.01 px under adaptive stretch in the renderer's linear height range. At the Mid-Atlantic camera, a 1.5 km seabed difference projects to about 1.65 px and 9.51 px, respectively. These are projection examples. The matching captures passed Vulkan synchronization validation and produced the same 236 persisted normalized tiles, with identical elevation payloads and provenance fields. A close New York view at approximately 32 ground m/px produced byte-identical fixed and adaptive PNGs.
 
-The adaptive build completed 26 synchronization-validation captures beginning from an empty offline cache, with first drafts from 47.16 to 174.00 ms. A separate cold New York Harbor run used two real NOAA ENC cells and cached GEBCO and ETOPO data. It presented the draft at 62.25 ms and detailed relief at 1.61 s while reporting unavailable datum conversions and incomplete terrain edges. The 30-frame capture had zero Vulkan validation errors.
+That early adaptive build completed 26 synchronization-validation captures beginning from an empty offline cache, with first drafts from 47.16 to 174.00 ms. A separate cold New York Harbor run used two real NOAA ENC cells and cached GEBCO and ETOPO data. It presented the draft at 62.25 ms and detailed relief at 1.61 s while reporting unavailable datum conversions and incomplete terrain edges. The 30-frame capture had zero Vulkan validation errors. The current exaggeration curve applies across all zoom levels.
 
 ## Geometry prototypes
 

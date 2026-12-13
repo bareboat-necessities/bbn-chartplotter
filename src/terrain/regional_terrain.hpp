@@ -9,9 +9,6 @@
 #include <memory>
 #include <optional>
 #include <stop_token>
-#include <vector>
-
-class OGRSpatialReference;
 
 namespace chart {
 
@@ -19,17 +16,10 @@ enum class ReliefProvider;
 struct RegionalReliefInputs;
 struct ReliefRaster;
 
-// Source conversion and sampling are shared with constrained relief while
-// the regional raster-only surfaces migrate to the terrain heightfield.
-[[nodiscard]] std::vector<float> sampleRegionalElevation(
-    const ReliefRaster& source, Bounds bounds, const OGRSpatialReference& target, int intervals, int halo,
-    std::optional<float> coverageValue, std::stop_token stop);
-
-// Identify a validated combined land and water raster supported by the
-// chart-free heightfield path. This metadata check does no I/O.
+// Selects a provider for the chart-free heightfield path from validated raster metadata.
 [[nodiscard]] std::optional<ReliefProvider> regionalTerrainProvider(const ReliefRaster& raster) noexcept;
 
-// Selects the sole eligible source for a chart-free anchor.
+// Selects the first supported visual donor in acquisition priority order.
 [[nodiscard]] const ReliefRaster* regionalTerrainRaster(const RegionalReliefInputs& anchor) noexcept;
 
 // The keys cover the canonical tile content and the validated regional file.

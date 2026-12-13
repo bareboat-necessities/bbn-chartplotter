@@ -82,17 +82,17 @@ def capture(view, viewer, output):
     image_path = output / "relief" / f"{view.name}.png"
     log_path = output / "logs" / f"{view.name}-vulkan.log"
     log = run([*viewer, "--portrayal", "native", "--size", f"{SIZE[0]}x{SIZE[1]}",
-               "--snapshot", raw, *view.arguments()], log_path)
+               "--snapshot", raw, "--profile", *view.arguments()], log_path)
     cells = re.search(r"^Ready with (\d+) ENC cell\(s\)", log, flags=re.MULTILINE)
     if cells is None or int(cells.group(1)) == 0 or "Saved Vulkan snapshot" not in log:
         raise RuntimeError(f"Expected ENC cells and a Vulkan snapshot in {log_path}")
     if re.search(r"Validation Error|VUID-[^ ]+|SYNC-HAZARD", log):
         raise RuntimeError(f"Vulkan validation reported a problem in {log_path}")
-    if errors := re.findall(r"^(?:Relief mesh|ENC relief [^:]+): .*$", log, flags=re.MULTILINE):
-        raise RuntimeError(f"{view.title} relief preparation failed: {errors[0]}")
+    if "Relief draft first frame after" not in log:
+        raise RuntimeError(f"{view.title} did not present terrain in {log_path}")
     # Elevation services can be briefly unavailable. The relief then falls back to
     # coarser sources, so record the gap rather than fail the view.
-    unavailable = sorted(set(re.findall(r"^Relief (\w+): ", log, flags=re.MULTILINE)))
+    unavailable = sorted(set(re.findall(r"^Relief ([a-z][a-z0-9-]*): ", log, flags=re.MULTILINE)) - {"counters", "memory"})
 
     metadata = PngImagePlugin.PngInfo()
     metadata.add_text("Title", view.title)
@@ -134,7 +134,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("viewer", type=Path, help="Built chartplotter executable")
     parser.add_argument("output", type=Path, help="Empty directory for the relief views and logs")
-    parser.add_argument("--cache-dir", type=Path, help="Working ENC, elevation and mesh cache")
+    parser.add_argument("--cache-dir", type=Path, help="Working chart and terrain cache")
     parser.add_argument("--catalogue", type=Path, help="Local copy of the pinned S-101 portrayal catalogue")
     parser.add_argument("--revision", default=os.environ.get("GITHUB_SHA", "Unspecified"))
     args = parser.parse_args()

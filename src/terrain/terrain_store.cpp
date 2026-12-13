@@ -413,4 +413,47 @@ TerrainStoreStatus normalizedTerrainStatus(const std::filesystem::path& cacheDir
     return status;
 }
 
+TerrainPruneResult pruneNormalizedTerrain(const std::filesystem::path& cacheDirectory, std::uint64_t maximumBytes) {
+    if (cacheDirectory.empty()) return {};
+    const auto path = cacheDirectory / terrainStoreCacheDirectory / normalizedTerrainDatabaseName;
+    const auto bytes = storedBytes(path);
+    if (!bytes) return {};
+    const auto wal = path.string() + "-wal";
+    const auto before = *bytes + storedBytes(wal).value_or(0);
+    if (before <= maximumBytes) return {};
+
+    const auto connection = openDatabase(path.c_str(), SQLITE_OPEN_READWRITE);
+    auto* const db = connection.get();
+    validateSchema(db);
+    check(db, sqlite3_wal_checkpoint_v2(db, nullptr, SQLITE_CHECKPOINT_TRUNCATE, nullptr, nullptr));
+    const auto pageSize = static_cast<std::uint64_t>(integerQuery(db, "PRAGMA page_size"));
+    const auto usedPages = [db] {
+        return static_cast<std::uint64_t>(integerQuery(db, "PRAGMA page_count") -
+                                          integerQuery(db, "PRAGMA freelist_count"));
+    };
+    const auto targetPages = std::max<std::uint64_t>(3, maximumBytes / pageSize);
+    TerrainPruneResult result;
+    execute(db, "BEGIN IMMEDIATE");
+    while (usedPages() > targetPages) {
+        execute(db, "DELETE FROM terrain_tiles WHERE rowid IN ("
+                    "SELECT rowid FROM terrain_tiles WHERE zoom > 0 ORDER BY zoom DESC, rowid LIMIT 32)");
+        auto removed = sqlite3_changes(db);
+        if (!removed) {
+            // Keep the most recently written root even for very small quotas.
+            execute(db, "DELETE FROM terrain_tiles WHERE rowid IN ("
+                        "SELECT rowid FROM terrain_tiles WHERE zoom = 0 AND rowid < "
+                        "(SELECT max(rowid) FROM terrain_tiles WHERE zoom = 0) ORDER BY rowid LIMIT 32)");
+            removed = sqlite3_changes(db);
+        }
+        if (!removed) break;
+        result.rows += static_cast<std::uint64_t>(removed);
+    }
+    execute(db, "COMMIT");
+    execute(db, "VACUUM");
+    check(db, sqlite3_wal_checkpoint_v2(db, nullptr, SQLITE_CHECKPOINT_TRUNCATE, nullptr, nullptr));
+    const auto after = storedBytes(path).value_or(0) + storedBytes(wal).value_or(0);
+    if (before > after) result.bytes = before - after;
+    return result;
+}
+
 } // namespace chart

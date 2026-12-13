@@ -5,7 +5,7 @@
 #include "charts/spatial_partition.hpp"
 #include "core/coordinates.hpp"
 #include "relief/enc_relief_constraints.hpp"
-#include "relief/relief_mesh.hpp"
+#include "relief/terrain_constraints.hpp"
 
 #include <ogr_geometry.h>
 

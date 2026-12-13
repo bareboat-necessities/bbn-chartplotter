@@ -6,6 +6,7 @@
 #include "relief/raster_sidecars.hpp"
 #include "relief/relief_cache.hpp"
 #include "relief/relief_loader.hpp"
+#include "scheduler/worker_pool.hpp"
 #include "terrain/regional_terrain.hpp"
 #include "util/gdal_registration.hpp"
 
@@ -16,6 +17,7 @@
 #include <array>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -77,6 +79,7 @@ RegionalReliefInputs rasterFixture(TerrainTileId id, const fs::path& path, float
     auto* memory = manager->GetDriverByName("MEM");
     expect(memory, "Missing GDAL fixture memory driver");
     const bool gebco = fixture.provider == ReliefProvider::gebco;
+    const bool etopo = fixture.provider == ReliefProvider::etopo;
     const Dataset source(memory->Create("", 64, 64, 1, gebco ? GDT_Int16 : GDT_Float32, nullptr), GDALClose);
     expect(bool(source), "Could not create fixture elevation raster");
     const auto bounds = terrainTileBounds(id);
@@ -96,6 +99,11 @@ RegionalReliefInputs rasterFixture(TerrainTileId id, const fs::path& path, float
     expect(band->Fill(height) == CE_None && band->SetUnitType(units) == CE_None &&
            source->SetMetadataItem("VERTICAL_DATUM", fixture.rasterDatum) == CE_None,
            "Could not populate regional fixture");
+    if (etopo) {
+        expect(source->SetMetadataItem("NC_GLOBAL#summary", "ETOPO 2022 regional test") == CE_None &&
+               source->SetMetadataItem("NC_GLOBAL#description", "EGM2008 height") == CE_None,
+               "Could not identify the cached ETOPO fixture");
+    }
     if (gebco) {
         expect(band->SetMetadataItem("NETCDF_VARNAME", "elevation") == CE_None &&
                band->SetMetadataItem("units", units) == CE_None && band->SetNoDataValue(-32767) == CE_None &&
@@ -108,7 +116,6 @@ RegionalReliefInputs rasterFixture(TerrainTileId id, const fs::path& path, float
     Dataset copy(output->CreateCopy(path.c_str(), source.get(), false, nullptr, nullptr, nullptr), GDALClose);
     expect(bool(copy), "Could not save regional fixture elevation raster");
     copy.reset();
-    const bool etopo = fixture.provider == ReliefProvider::etopo;
     auto attribution = etopo ? std::string{"ETOPO 2022"} : std::string(reliefProviderInfo(fixture.provider).name);
     if (gebco) attribution += " 2026";
     if (!etopo) {
@@ -118,7 +125,46 @@ RegionalReliefInputs rasterFixture(TerrainTileId id, const fs::path& path, float
             {{fixture.provider, {.path = path, .datum = fixture.datum, .source = std::move(attribution),
               .identity = rasterIdentity(path), .coverage = ReliefRasterCoverage::nonPositive,
               .nativePreview = etopo ? ReliefNativePreview::none : ReliefNativePreview::combined}}},
-            fixture.datum, {}, false};
+            false};
+}
+
+void testOfflineAcquisitionAndPreparation(const FixtureDirectory& fixture) {
+    const SourceFixture source;
+    const auto cache = fixture.path / "acquisition";
+    const auto& id = source.id;
+    const auto path = cache / "relief-v1" / reliefProviderCacheKey(source.provider) /
+        std::to_string(id.zoom) / std::to_string(id.x) / (std::to_string(id.y) + ".nc");
+    fs::create_directories(path.parent_path());
+    (void)rasterFixture(id, path, -3100, source);
+    const auto providers = parseReliefProviders("etopo");
+    WorkerPool workers(2);
+    ReliefLoader loader(workers, cache, true, true, 0, {}, {.providers = providers});
+    const auto bounds = terrainTileBounds(id);
+    const View view{bounds.center(), (bounds.east - bounds.west) / 512.0, 0, 65};
+    constexpr Point size{192, 96};
+    loader.requestViewport(view, size, Activity::idle, true);
+    loader.wait();
+    const auto raw = loader.takeTerrainInputs();
+    expect(raw && raw->size() == 1 && !raw->front().charted && regionalTerrainRaster(raw->front()),
+           "Offline acquisition did not publish a verified regional heightfield input");
+    const std::array<EncReliefCell, 1> enc{{{"ENC fixture", bounds, {}}}};
+    loader.requestViewport(view, size, Activity::idle, true, enc);
+    const auto charted = loader.takeTerrainInputs();
+    expect(charted && charted->size() == 1 && charted->front().charted && !regionalTerrainRaster(charted->front()),
+           "Available ENC coverage must suppress the unconstrained visual surface");
+    const auto warm = prepareCachedRelief(workers, cache, {}, {}, {}, {}, providers);
+    expect(warm.total == 1 && warm.ready == 1 && warm.normalized == 1 && warm.skipped == 0,
+           "Offline preparation did not persist the acquired heightfield");
+    const auto protectedArea = prepareCachedRelief(workers, cache, enc, {}, {}, {}, providers);
+    expect(protectedArea.total == 1 && protectedArea.skipped == 1 && protectedArea.ready == 0,
+           "Charted raw sources must be skipped during heightfield preparation");
+    const auto corrupt = cache / "relief-v1" / reliefProviderCacheKey(source.provider) /
+        std::to_string(id.zoom + 1) / std::to_string(id.x * 2) / (std::to_string(id.y * 2) + ".nc");
+    fs::create_directories(corrupt.parent_path());
+    std::ofstream(corrupt, std::ios::binary) << "invalid NetCDF";
+    const auto cached = prepareCachedRelief(workers, cache, {}, {}, {}, {}, providers);
+    expect(cached.total == 2 && cached.ready == 1 && cached.skipped == 0,
+           "A valid ancestor must not hide corrupt raw files from offline preparation diagnostics");
 }
 
 void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filename, const SourceFixture& source = {}) {
@@ -130,11 +176,11 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
     const auto path = fixture.path / filename;
     auto inputs = rasterFixture(world.id, path, -3000, source);
     expect(regionalTerrainProvider(inputs.rasters.front().raster) == source.provider,
-           "Verified sole regional raster did not pass admission");
+           "Verified regional raster did not pass admission");
     auto additional = inputs;
-    additional.rasters.push_back({ReliefProvider::bluetopo, inputs.rasters.front().raster});
-    expect(!regionalTerrainRaster(additional) && !composeRegionalTerrain(world, additional),
-           "A single raster displaced a multi-provider regional surface");
+    additional.rasters.insert(additional.rasters.begin(), {ReliefProvider::bluetopo, inputs.rasters.front().raster});
+    expect(regionalTerrainRaster(additional) == &additional.rasters.back().raster,
+           "An unsupported overlapping raster displaced the available visual donor");
     auto misidentified = inputs;
     misidentified.rasters.front().raster.source = "Other regional provider";
     expect(!regionalTerrainProvider(misidentified.rasters.front().raster) && !regionalTerrainRaster(misidentified),
@@ -151,11 +197,14 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
     const auto composed = composeRegionalTerrain(world, inputs);
     expect(bool(composed) && composed->provenance.datumStatus == TerrainDatumStatus::approximate,
            "Regional composition did not publish a visual-only tile");
+    const auto overlapped = composeRegionalTerrain(world, additional);
+    expect(overlapped && *overlapped == *composed && regionalTerrainGeneration(world, additional) == key,
+           "An unsupported source changed the selected heightfield or its key");
     const auto& provider = reliefProviderInfo(source.provider);
     expect(composed->provenance.source.ends_with(provider.name) && composed->provenance.version == provider.version &&
            composed->provenance.datum.ends_with(source.datum.id), "The composite lost its provider and datum provenance");
     expect(composed->elevations[HeightTile::sampleIndex(16, 16)] == -3000 &&
-           composed->elevations[HeightTile::sampleIndex(1, 16)] == -1313,
+           composed->elevations[HeightTile::sampleIndex(2, 16)] == -2000,
            "Regional height or transition is incorrect");
     if (source.provider == ReliefProvider::gebco) {
         auto annotated = inputs;
@@ -170,10 +219,11 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
     constexpr auto last = HeightTile::intervals;
     for (int y = -1; y <= last + 1; ++y) {
         for (int x = -1; x <= last + 1; ++x) {
-            if (x > 0 && x < last && y > 0 && y < last) continue;
+            if (x > 1 && x < last - 1 && y > 1 && y < last - 1) continue;
             const auto i = HeightTile::sampleIndex(x, y);
             expect(composed->elevations[i] == world.elevations[i] &&
-                   composed->classification[i] == world.classification[i], "An anchor changed its common edge or halo");
+                   composed->classification[i] == world.classification[i],
+                   "An anchor changed a shared edge or a sample used by its normal");
         }
     }
     auto newWorld = world;
@@ -190,6 +240,17 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
     const auto incomplete = rasterFixture(world.id, fixture.path /
         (source.provider == ReliefProvider::gebco ? "incomplete.nc" : "incomplete.tif"), -3000, source, true);
     expect(!composeRegionalTerrain(world, incomplete), "A regional footprint with missing samples replaced its fallback");
+    if (source.provider == ReliefProvider::ausBathyTopo) {
+        const auto lower = rasterFixture(world.id, fixture.path / "lower-etopo.nc", -1600, {});
+        auto ordered = replacement;
+        ordered.rasters.push_back(lower.rasters.front());
+        const auto preferred = composeRegionalTerrain(world, ordered);
+        expect(preferred && preferred->elevations[HeightTile::sampleIndex(16, 16)] == -2800 &&
+               preferred->provenance.source.ends_with(provider.name),
+               "The first supported donor must follow acquisition priority");
+        ordered.rasters.front() = incomplete.rasters.front();
+        expect(!composeRegionalTerrain(world, ordered), "An incomplete donor must retain the canonical fallback");
+    }
     auto child = world;
     child.id = {world.id.zoom + 1, world.id.x * 2, world.id.y * 2};
     expect(!composeRegionalTerrain(child, replacement), "Anchor crop was repurposed as a child with different edges");
@@ -224,6 +285,7 @@ int main() {
             ReliefProvider::noaaCrm, VerticalDatum::regional("NOAA:CRM:PUERTO_RICO_MSL"),
             "NOAA_CRM_PUERTO_RICO_MSL", fixtureTile(-66.05, 18.52),
         });
+        testOfflineAcquisitionAndPreparation(fixture);
         std::cout << "Regional heightfield generations, fallback, and exact anchor edges passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

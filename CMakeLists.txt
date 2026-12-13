@@ -55,26 +55,15 @@ if(NOT BBN_SANITIZER STREQUAL "none")
 endif()
 
 set(SHADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
-foreach(SHADER chart.vert chart.frag chart_protected.vert chart_protected.frag
-               raster.vert raster.frag relief.vert relief.frag offshore.vert offshore.frag
-               terrain.vert terrain.frag)
+foreach(SHADER chart.vert chart.frag raster.vert raster.frag terrain.vert terrain.frag)
     string(REPLACE "." "_" SYMBOL "${SHADER}")
     set(SPV "${SHADER_DIR}/${SHADER}.spv")
     set(HEADER "${SHADER_DIR}/${SYMBOL}_spv.hpp")
-    set(SOURCE_SHADER "${SHADER}")
-    set(SHADER_FLAGS)
-    if(SHADER MATCHES "^offshore\\.")
-        string(REPLACE "offshore." "relief." SOURCE_SHADER "${SHADER}")
-        set(SHADER_FLAGS -DOFFSHORE_NORMALS=1)
-    elseif(SHADER MATCHES "^chart_protected\\.")
-        string(REPLACE "chart_protected." "chart." SOURCE_SHADER "${SHADER}")
-        set(SHADER_FLAGS -DPROTECTED_CHART_FILL=1)
-    endif()
-    set(INPUT "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SOURCE_SHADER}")
+    set(INPUT "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER}")
     add_custom_command(
         OUTPUT "${HEADER}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${SHADER_DIR}"
-        COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.0 ${SHADER_FLAGS} -o "${SPV}" "${INPUT}"
+        COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.0 -o "${SPV}" "${INPUT}"
         COMMAND "${CMAKE_COMMAND}" "-DINPUT=${SPV}" "-DOUTPUT=${HEADER}"
             "-DSYMBOL=${SYMBOL}_spv" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spirv.cmake"
         DEPENDS "${INPUT}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spirv.cmake"
@@ -99,7 +88,7 @@ set(PORTRAYAL_SOURCES
 set(TERRAIN_GRID_ASSET "${CMAKE_CURRENT_SOURCE_DIR}/assets/gebco-2026-coarse.nc")
 set(TERRAIN_DATA_DESTINATION "${CMAKE_INSTALL_DATADIR}/bbn-chartplotter")
 set(TERRAIN_SOURCES
-    src/terrain/elevation_raster.cpp src/terrain/enc_features.cpp src/terrain/terrain.cpp
+    src/terrain/elevation_raster.cpp src/terrain/terrain.cpp
     src/terrain/terrain_canvas.cpp src/terrain/terrain_engine.cpp src/terrain/terrain_source.cpp
     src/terrain/terrain_store.cpp src/terrain/world_elevation_raster.cpp src/terrain/regional_terrain.cpp
     src/terrain/regional_terrain_store.cpp)
@@ -140,8 +129,8 @@ add_library(chart-data STATIC
     src/charts/basemap_sources.cpp src/charts/basemap_mesh.cpp src/charts/basemap_runtime.cpp
     src/raster/bsb_chart.cpp src/raster/raster_generation.cpp src/raster/raster_tile_cache.cpp
     src/raster/brazil_chart_inputs.cpp
-    src/relief/enc_relief.cpp src/relief/enc_relief_constraints.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
-    src/relief/relief_mesh.cpp src/relief/relief_stitch.cpp src/relief/relief_profile.cpp src/relief/vdatum.cpp
+    src/relief/enc_relief.cpp src/relief/enc_relief_constraints.cpp src/relief/relief_loader.cpp
+    src/relief/relief_profile.cpp src/relief/vdatum.cpp
     src/relief/vertical_datum.cpp src/relief/gebco_grid.cpp src/relief/world_relief.cpp
     src/relief/relief_providers.cpp src/relief/regional_relief.cpp src/relief/auxiliary_relief.cpp
     src/relief/pacific_relief.cpp src/relief/noaa_crm_relief.cpp src/relief/ibcao_relief.cpp
@@ -169,9 +158,6 @@ endif()
 # Bump the mesh generation when the stored format, projection or portrayal changes.
 set(CACHE_VERSION "enc-pages-13")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
-# Bump the relief mesh generation when relief sampling or meshing changes.
-set(RELIEF_MESH_VERSION "relief-mesh-10")
-target_compile_definitions(chart-data PRIVATE "RELIEF_MESH_VERSION=\"${RELIEF_MESH_VERSION}\"")
 
 add_library(chart-renderer STATIC
     src/render/overlay_scene.cpp src/render/renderer.cpp src/render/screen_layout.cpp
@@ -342,9 +328,6 @@ if(BUILD_TESTING)
     target_link_libraries(ibcao-relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
     add_test(NAME ibcao-relief-tests COMMAND ibcao-relief-tests)
 
-    add_executable(relief-transfer-benchmark EXCLUDE_FROM_ALL tests/relief_transfer_benchmark.cpp)
-    target_link_libraries(relief-transfer-benchmark PRIVATE chart-data PkgConfig::CHART_DATA)
-
     add_executable(relief-tests tests/relief_tests.cpp)
     target_link_libraries(relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
     add_test(NAME relief-tests COMMAND relief-tests)
@@ -373,7 +356,6 @@ if(BUILD_TESTING)
     add_test(NAME relief-constraint-tests COMMAND relief-constraint-tests)
     set_tests_properties(relief-constraint-tests PROPERTIES TIMEOUT 5)
     add_executable(relief-render-tests tests/relief_render_tests.cpp)
-    target_link_options(relief-render-tests PRIVATE "LINKER:--wrap=_Znwm")
     target_link_libraries(relief-render-tests PRIVATE chart-renderer)
     target_link_options(relief-render-tests PRIVATE "LINKER:--wrap=vkAllocateMemory" "LINKER:--wrap=vkGetFenceStatus")
     add_executable(screen-layout-tests tests/screen_layout_tests.cpp)

@@ -161,15 +161,17 @@ def run_suite(args, work):
     cli("cached relief bounds", *world_cache, *offline, "--download-relief-bbox=-71.08,42.33,-71.01,42.37",
         "--relief-providers", "none")
     status = cli("relief cache status", *world_cache, "--relief-cache-status", expect="360x180")
+    if "Normalized terrain |" not in status or "mesh cache" in status:
+        raise AssertionError(f"Relief cache status must describe normalized terrain products\n{status}")
     if cli("relief coverage alias", *world_cache, "--relief-coverage", expect="360x180") != status:
         raise AssertionError("The relief status aliases returned different output")
     cli("verify relief cache", *world_cache, "--relief-cache-verify", expect="0 invalid relief entries")
     cli("prune relief cache", *world_cache, "--relief-cache-prune", "--disk-cache-mib", "64",
-        expect="prepared relief meshes")
+        expect="normalized terrain tiles")
     cli("prepare cached relief", *world_cache, *offline, "--prepare-cached-relief",
-        "--vdatum-jobs", "2", expect="World relief grids are installed and ready")
+        expect="Cached regional terrain ready: 0/0")
     cli("prepare relief headlessly", *world_cache, *offline, "--prepare-relief",
-        expect="Cached relief meshes ready")
+        expect="Cached regional terrain ready: 0/0")
     cli("prepare radius from world relief", *world_cache, *offline, *noaa,
         "--relief-radius=-71.04,42.35,3", expect="World draft relief available")
 
@@ -182,10 +184,8 @@ def run_suite(args, work):
     cli("reinstall cached OSM basemap", *empty, *offline, "--install-basemap", "crude",
         "--download-jobs", "2", expect="resolution crude | reused")
     cli("prepare cached basemap", *empty, *offline, "--prepare-basemap", expect="resolution crude | reused")
-    datum = work / "datum"
-    run("generate vertical datum grid fixture", assets / "relief-datum-tests", "--write-datum-fixture", datum)
-    prepared = cli("prepare cached charts with local datum manifest", *empty, *offline, "--prepare-cached",
-                   "--datum-grids", datum / "grids.json", "--prepare-jobs", "2", "--profile",
+    prepared = cli("prepare cached charts headlessly", *empty, *offline, "--prepare-cached",
+                   "--prepare-jobs", "2", "--profile",
                    expect="Cached ENC meshes ready: 0/0")
     if "Preparation workers: 2" not in prepared:
         raise AssertionError(f"Headless preparation did not use two workers: {prepared}")

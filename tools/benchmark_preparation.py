@@ -5,7 +5,7 @@ Example:
     python3 tools/benchmark_preparation.py ./old/chartplotter ./new/chartplotter \
         --cache-dir ~/.cache/chartplotter --mode both --install-enc --safety-reopen --stage-profile --jobs 8
 
-Cold means no prepared meshes, normalized terrain, feature database or relief observations for that run.
+Cold means no prepared chart meshes, normalized terrain, feature database or relief observations for that run.
 File copying is outside the timer. The OS filesystem cache is shared between runs.
 """
 import argparse
@@ -37,11 +37,12 @@ class Run:
     wall: float
     cpu_seconds: float
     peak_rss_kib: int
-    input_ops: int
-    output_ops: int
+    storage_read_bytes: int
+    storage_write_bytes: int
     targets: frozenset
     products: dict
     normalized: int
+    skipped: int
     cache_bytes: int
     scanned: int
     reportrayed: int
@@ -66,16 +67,29 @@ def run(binary, cache, kind, jobs, extra=()):
         wall = time.monotonic() - start
         log.seek(0)
         output = log.read()
-    summary = re.search(r"^Cached (?:ENC|relief) meshes ready: (\d+)/(\d+) ", output, re.M)
-    heightfields = re.search(r"^Cached regional heightfields ready: (\d+)$", output, re.M)
-    normalized = int(heightfields[1]) if heightfields else 0
-    entries = re.findall(r"^\[\d+/\d+\] (?:relief )?(\S+) ", output, re.M)
+    normalized = legacy_normalized = skipped = 0
+    if kind == "enc":
+        summary = re.search(r"^Cached ENC meshes ready: (\d+)/(\d+)\b", output, re.M)
+        patterns = ["dataset-generations/*/prepared/**/*.mesh"]
+    else:
+        summary = re.search(r"^Cached regional terrain ready: (\d+)/(\d+)\b", output, re.M)
+        patterns = ["normalized-terrain-*/*.sqlite3"]
+        if summary:
+            normalized = int(summary[1])
+            fallback = re.search(r"^Regional tiles left on worldwide terrain: (\d+)$", output, re.M)
+            skipped = int(fallback[1]) if fallback else 0
+        else:
+            # Historical binaries can still be used as the comparison baseline.
+            summary = re.search(r"^Cached relief meshes ready: (\d+)/(\d+)\b", output, re.M)
+            heightfields = re.search(r"^Cached regional heightfields ready: (\d+)$", output, re.M)
+            normalized = legacy_normalized = int(heightfields[1]) if heightfields else 0
+            patterns.append("relief-mesh-v*/*.mesh")
+    entries = re.findall(r"^\[\d+/\d+\] (?:relief |terrain )?(\S+) ", output, re.M)
     targets = frozenset(entries)
-    if (process.returncode or not summary or not entries or summary[1] != summary[2]
-            or int(summary[1]) + normalized != len(entries) or len(entries) != len(targets)):
+    if (process.returncode or not summary or not entries or int(summary[1]) + skipped != int(summary[2])
+            or int(summary[2]) + legacy_normalized != len(entries)
+            or len(entries) != len(targets)):
         raise RuntimeError(f"{binary} failed to prepare a complete nonempty {kind} batch\n{output}")
-    patterns = (["dataset-generations/*/prepared/**/*.mesh"] if kind == "enc" else
-                ["relief-mesh-v*/*.mesh", "normalized-terrain-*/*.sqlite3"])
     products = {}
     for pattern in patterns:
         for product in cache.glob(pattern):
@@ -87,9 +101,10 @@ def run(binary, cache, kind, jobs, extra=()):
         raise RuntimeError(f"No prepared {kind} products found")
     cache_bytes = sum(path.stat().st_size for path in cache.rglob("*") if path.is_file())
     diagnostics = [line for line in output.splitlines() if line.startswith((
-        "Preparation ", "Managed estimates,", "Relief profile (", "Relief counters:", "Relief memory:"))]
+        "Preparation ", "Managed estimates,", "Terrain ", "Relief profile (", "Relief counters:", "Relief memory:"))]
+    # Linux wait4 reports storage I/O in 512-byte accounting units.
     return Run(wall, usage.ru_utime + usage.ru_stime, usage.ru_maxrss,
-               usage.ru_inblock, usage.ru_oublock, targets, products, normalized, cache_bytes,
+               usage.ru_inblock * 512, usage.ru_oublock * 512, targets, products, normalized, skipped, cache_bytes,
                len(re.findall(r"^Preprocessing ", output, re.M)),
                len(re.findall(r"^Preparing safety portrayal for ", output, re.M)), diagnostics)
 
@@ -103,8 +118,9 @@ def report(repetition, label, kind, state, result, prior=None, diagnostics=False
           f"{result.wall:.3f} s, {len(result.targets) / result.wall:.2f} targets/s, "
           f"{result.cpu_seconds / result.wall:.2f} mean active CPU cores, "
           f"RSS {result.peak_rss_kib / 1024:.1f} MiB, "
-          f"filesystem input/output ops {result.input_ops}/{result.output_ops}, "
-          f"{changed}/{len(result.products)} derived files changed, {result.normalized} regional heightfields, "
+          f"storage read/write {result.storage_read_bytes:,}/{result.storage_write_bytes:,} bytes, "
+          f"{changed}/{len(result.products)} derived files changed, {result.normalized} normalized regional tiles, "
+          f"{result.skipped} tiles left on worldwide terrain, "
           f"{sum(size for size, _ in result.products.values()):,} derived bytes, "
           f"{result.cache_bytes:,} total cache bytes, "
           f"{result.scanned} source preprocesses, {result.reportrayed} safety portrayals", flush=True)

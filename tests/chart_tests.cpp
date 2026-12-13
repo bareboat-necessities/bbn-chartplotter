@@ -1395,8 +1395,8 @@ void testCachePruning(const fs::path& root) {
     touch(root / "portrayal" / "s101-0.0.0-atlas-v1-day.rgba", 400 * day);
     touch(root / "fingerprints" / "unused", 40 * day);
     touch(root / "fingerprints" / "used", hours(1));
-    touch(root / "relief-mesh-v1" / "unused.mesh", 40 * day);
-    touch(root / "relief-mesh-v1" / ".tile.mesh.partial-1-2", 3 * day);
+    touch(root / "normalized-terrain-v1" / "world.sqlite3", 40 * day);
+    touch(root / "world-relief-v1" / ".coarse.partial-1-2", 3 * day);
     touch(root / "relief-enc-v6" / "unused" / "observations", 40 * day);
     fs::last_write_time(root / "relief-enc-v6" / "unused", fs::file_time_type::clock::now() - 40 * day);
     touch(root / ".chart-cache-abcdef", 2 * day);
@@ -1413,7 +1413,7 @@ void testCachePruning(const fs::path& root) {
     expect(!fs::exists(meshes / ".staging-old") && fs::exists(meshes / ".staging-new"),
            "Staging leftovers were not pruned by age");
     expect(!fs::exists(root / ".chart-cache-abcdef") &&
-               !fs::exists(root / "relief-mesh-v1" / ".tile.mesh.partial-1-2"),
+               !fs::exists(root / "world-relief-v1" / ".coarse.partial-1-2"),
            "Staged cache files were left behind");
     expect(!fs::exists(root / "noaa" / "US5GONE.zip.lock") && fs::exists(root / "noaa" / "US5TEST.zip.lock") &&
                !fs::exists(meshes / "noaa-US5TEST-lock-target.mesh.lock"),
@@ -1434,11 +1434,12 @@ void testCachePruning(const fs::path& root) {
                fs::exists(root / "fingerprints" / "used"),
            "Entries used within the last 30 days of use were pruned");
     expect(!fs::exists(meshes / "archive-unused") && !fs::exists(root / "fingerprints" / "unused") &&
-               !fs::exists(root / "relief-mesh-v1" / "unused.mesh") && !fs::exists(root / "relief-enc-v6" / "unused") &&
+               !fs::exists(root / "relief-enc-v6" / "unused") &&
                !fs::exists(root / "portrayal" / "s101-0.0.0-atlas-v1-day.rgba"),
            "Unused cache entries were not pruned");
-    expect(fs::exists(root / "noaa" / "US5TEST.zip") && fs::exists(root / "portrayal" / "Signed101_PC_2.1.0.zip"),
-           "Downloads were pruned");
+    expect(fs::exists(root / "noaa" / "US5TEST.zip") && fs::exists(root / "portrayal" / "Signed101_PC_2.1.0.zip") &&
+               fs::exists(root / "normalized-terrain-v1" / "world.sqlite3"),
+           "Downloads or normalized terrain data were pruned");
     std::ifstream activity(root / ".cache-activity");
     std::size_t days = 0;
     for (std::string line; std::getline(activity, line);) ++days;
@@ -1513,7 +1514,7 @@ void testProtectedCacheQuota(const fs::path& root) {
     const std::array protectedFiles{
         root / "noaa" / "US5TEST.zip",
         root / "relief-v1" / "etopo" / "12" / "100" / "200.nc",
-        root / "relief-mesh-v7" / "terrain.mesh",
+        root / "normalized-terrain-v1" / "world.sqlite3",
         generation / "source" / "source.zip",
         generation / "prepared" / "profile" / "chart.mesh",
     };

@@ -393,8 +393,11 @@ def verify_refinement(case, captures):
 
 
 def prepared_terrain_files(cache):
-    paths = [*cache.glob("relief-mesh-v*/*.mesh"), *cache.glob("normalized-terrain-v*/world.sqlite3")]
-    return {path: (path.stat().st_mtime_ns, hashlib.sha256(path.read_bytes()).hexdigest()) for path in paths}
+    fingerprints = {}
+    for path in cache.glob("normalized-terrain-v*/world.sqlite3"):
+        with path.open("rb") as stream:
+            fingerprints[path] = (path.stat().st_mtime_ns, hashlib.file_digest(stream, "sha256").hexdigest())
+    return fingerprints
 
 
 def verify_hawaii_surface(path):

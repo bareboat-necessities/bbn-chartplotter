@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include "relief/relief_mesh.hpp"
+#include "relief/terrain_constraints.hpp"
 
 #include <filesystem>
 #include <limits>
@@ -77,10 +77,10 @@ public:
     EncReliefDatums datums;
     // The cell, for provenance.
     std::string name{};
-    // Names this prepared snapshot of the cell, so relief meshes built from
-    // it can be cached. Empty when the data has no stable source.
+    // Names this prepared snapshot of the cell. Empty when the data has no
+    // stable source.
     std::string cacheKey{};
-    // Held through mesh preparation and the lifetime of cached inputs.
+    // Held through preparation and the lifetime of cached inputs.
     std::shared_ptr<const DatasetGeneration> generation{};
 
 private:
@@ -93,16 +93,6 @@ private:
 std::optional<EncReliefData> prepareEncRelief(const std::filesystem::path& cacheDirectory,
     std::string_view cell, std::shared_ptr<const DatasetGeneration> generation, Bounds partition,
     std::stop_token stop = {}, std::shared_ptr<ResourceManager> resources = {});
-
-// Compatibility for builds with the feature database disabled and callers
-// that explicitly provide an unmanaged source.
-std::optional<EncReliefData> prepareEncRelief(const std::filesystem::path& cacheDirectory,
-                                              std::string_view cell, const EncSource& source,
-                                              std::stop_token stop = {},
-                                              std::shared_ptr<ResourceManager> resources = {});
-std::optional<EncReliefData> prepareEncRelief(const std::filesystem::path& cacheDirectory,
-                                              std::string_view cell, std::stop_token stop = {},
-                                              std::shared_ptr<ResourceManager> resources = {});
 
 // The sounding datums an opened S-57 cell declares (DSID and M_SDAT) and,
 // for each geographic position (x longitude, y latitude), the index into

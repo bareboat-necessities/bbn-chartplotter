@@ -91,17 +91,20 @@ def host_details(cache, output):
 
 def terrain_cache_sizes(status):
     worlds = re.findall(r"^World relief \| ([^|]+?) \| (\d+) B \| (.+)$", status, re.MULTILINE)
+    sources = re.search(r"^(\d+) B source cache(?: \||$)", status, re.MULTILINE)
+    # Older comparison binaries also report their separate regional products.
     regional = re.search(r"^(\d+) B source cache \| (\d+) prepared relief cache entries \| (\d+) B mesh cache$",
                          status, re.MULTILINE)
     normalized = re.search(r"^Normalized terrain \| (\d+) tiles \| (\d+) B$", status, re.MULTILINE)
-    return {
+    sizes = {
         "world_grids": [dict(tier=tier, bytes=int(size), status=description) for tier, size, description in worlds],
-        "regional_source_bytes": int(regional[1]) if regional else None,
-        "regional_meshes": int(regional[2]) if regional else None,
-        "regional_mesh_bytes": int(regional[3]) if regional else None,
+        "regional_source_bytes": int(sources[1]) if sources else None,
         "normalized_tiles": int(normalized[1]) if normalized else None,
         "normalized_bytes": int(normalized[2]) if normalized else None,
     }
+    if regional:
+        sizes.update(regional_meshes=int(regional[2]), regional_mesh_bytes=int(regional[3]))
+    return sizes
 
 
 def make_summary(results, model, title="Offline worldwide relief benchmark"):
