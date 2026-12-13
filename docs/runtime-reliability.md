@@ -76,6 +76,25 @@ private under the provider terms.
 xvfb-run -a bash tests/real_raster_runtime.sh build-asan/chartplotter ./raster-fixtures ./raster-runtime-check
 ```
 
+The same live-inland opt-in builds an ASan and UBSan viewer on Debian Trixie
+amd64 and uploads `chartplotter-trixie-amd64-asan-ubsan` from the exact PR head
+or manually selected revision. The artifact contains the viewer, source
+revision and checksum. To replay locally on Trixie, check out that revision
+and extract the downloaded tarball alongside the checkout. Link the packaged
+terrain files from the checkout and use the same sanitizer and Vulkan
+settings as for the local build.
+
+```sh
+mkdir -p ./trixie-raster-replay/share/bbn-chartplotter
+tar -xzf chartplotter-trixie-amd64-asan-ubsan.tar.gz -C ./trixie-raster-replay
+test "$(git rev-parse HEAD)" = "$(cat ./trixie-raster-replay/source-revision.txt)"
+(cd ./trixie-raster-replay && sha256sum -c SHA256SUMS)
+ln -s "$PWD/assets/gebco-2026-coarse.nc" "$PWD/assets/gebco-2026-bootstrap.sqlite3" \
+  ./trixie-raster-replay/share/bbn-chartplotter/
+xvfb-run -a bash tests/real_raster_runtime.sh ./trixie-raster-replay/bin/chartplotter \
+  ./raster-fixtures ./raster-runtime-check
+```
+
 ## CDLOD validation on Debian Trixie amd64
 
 The local ASan and UBSan replay of `e5de06e` used real NOAA Boston Harbor ENC,
