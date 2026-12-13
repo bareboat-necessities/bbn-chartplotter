@@ -896,6 +896,12 @@ camera during source arrival and saves the pair with the largest measured
 pixel change. The same replay records pan, rotation, zoom, tilt and relief
 exit and re-entry. The separate timing replay uses the ordinary draw path.
 
+The worldwide visual workflow checks settled frame equality and verifies
+that warm reopening preserves each previously prepared row, including its
+cache revision. Asynchronous acquisition can request more tile generations
+on the first restart. If that happens, the workflow records the added keys
+and requires the entire cache and screenshot to match on a second restart.
+
 In the 640 × 400 Hawaii installation replay, the renderer captured 65
 consecutive Vulkan frames across the stationary source replacement. The
 largest adjacent change affected 2.05% of compared pixels by more than eight

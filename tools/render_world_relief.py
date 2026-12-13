@@ -446,26 +446,41 @@ def verify_refinement(case, captures):
         raise RuntimeError(f"{case.name}: warm restart rendered different relief")
 
 
-def terrain_payload_fingerprint(path):
-    # Cache usage metadata, row IDs and WAL layout may change on reads.
-    columns = ("generation", "zoom", "x", "y", "error", "source", "version", "datum",
-               "resolution", "uncertainty", "datum_status", "effective_resolution")
-    digest = hashlib.sha256()
+def terrain_payload_rows(path, check_rewrites=False):
+    keys = ("generation", "zoom", "x", "y")
+    payload = ("error", "source", "version", "datum", "resolution", "uncertainty",
+               "datum_status", "effective_resolution")
+    if check_rewrites:
+        payload += ("id", "revision")
     with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as connection:
         available = {row[1] for row in connection.execute("PRAGMA table_info(terrain_tiles)")}
-        selected = ", ".join(column for column in columns if column in available)
+        columns = keys + tuple(column for column in payload if column in available)
+        selected = ", ".join(columns)
         rows = connection.execute(f"SELECT {selected}, samples FROM terrain_tiles ORDER BY generation, zoom, x, y")
-        for *metadata, samples in rows:
-            digest.update(json.dumps(metadata, separators=(",", ":")).encode("utf-8"))
-            digest.update(hashlib.sha256(samples).digest())
+        return {row[:len(keys)]: (row[len(keys):-1], hashlib.sha256(row[-1]).digest()) for row in rows}
+
+
+def terrain_payload_fingerprint(path):
+    # Cache usage metadata, row IDs and WAL layout may change across prepared caches.
+    digest = hashlib.sha256()
+    for key, (metadata, samples_digest) in terrain_payload_rows(path).items():
+        digest.update(json.dumps((*key, *metadata), separators=(",", ":")).encode("utf-8"))
+        digest.update(samples_digest)
     return digest.hexdigest()
 
 
-def prepared_terrain_fingerprint(cache):
+def prepared_terrain_rows(cache):
     stores = sorted(cache.glob("normalized-terrain-v*/world.sqlite3"))
-    if len(stores) != 1:
-        return None
-    return terrain_payload_fingerprint(stores[0])
+    return terrain_payload_rows(stores[0], check_rewrites=True) if len(stores) == 1 else {}
+
+
+def added_prepared_terrain(case, before, after):
+    if not before:
+        raise RuntimeError(f"{case.name}: refined render did not prepare any terrain tiles")
+    changed = sorted(key for key, row in before.items() if after.get(key) != row)
+    if changed:
+        raise RuntimeError(f"{case.name}: warm restart removed, changed, or rewrote prepared terrain: {changed}")
+    return sorted(after.keys() - before.keys())
 
 
 def verify_hawaii_surface(path):
@@ -532,11 +547,19 @@ def main():
                     for tile in workers.map(lambda coordinate: fetch_tile(case, *coordinate, cache, args.regional_cache), rest):
                         downloads.append(tile)
                 captures["refined"] = capture(binary, case, "refined", cache, output)
-                before = prepared_terrain_fingerprint(cache)
+                before = prepared_terrain_rows(cache)
                 captures["warm"] = capture(binary, case, "warm", cache, output)
-                after = prepared_terrain_fingerprint(cache)
-                if before is None or before != after:
-                    raise RuntimeError(f"{case.name}: warm restart changed the prepared terrain database")
+                after = prepared_terrain_rows(cache)
+                added = added_prepared_terrain(case, before, after)
+                if added:
+                    # Asynchronous source discovery can request extra tiles while a prepared view opens.
+                    # Verify those tiles are retained and the same view can reopen without further writes.
+                    print(f"{case.name}: warm restart encountered additional tile generations: {added}", flush=True)
+                    captures["warm-reuse"] = capture(binary, case, "warm-reuse", cache, output)
+                    if after != prepared_terrain_rows(cache):
+                        raise RuntimeError(f"{case.name}: prepared tiles changed on a second warm restart")
+                    if captures["warm-reuse"]["sha256"] != captures["warm"]["sha256"]:
+                        raise RuntimeError(f"{case.name}: a second warm restart rendered different relief")
                 if case.name == "hawaii":
                     broken = work / "corrupt-cache"
                     shutil.copytree(world, broken)
