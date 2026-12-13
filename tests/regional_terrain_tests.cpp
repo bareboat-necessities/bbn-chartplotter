@@ -12,6 +12,7 @@
 #include <gdal_priv.h>
 #include <ogr_spatialref.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <filesystem>
@@ -70,12 +71,13 @@ TerrainTileId fixtureTile(double longitude, double latitude) {
 }
 
 RegionalReliefInputs rasterFixture(TerrainTileId id, const fs::path& path, float height,
-                                   const SourceFixture& fixture, bool incomplete = false) {
+                                   const SourceFixture& fixture, bool incomplete = false, const char* units = "m") {
     registerGdalDrivers();
     auto* manager = GetGDALDriverManager();
     auto* memory = manager->GetDriverByName("MEM");
     expect(memory, "Missing GDAL fixture memory driver");
-    const Dataset source(memory->Create("", 64, 64, 1, GDT_Float32, nullptr), GDALClose);
+    const bool gebco = fixture.provider == ReliefProvider::gebco;
+    const Dataset source(memory->Create("", 64, 64, 1, gebco ? GDT_Int16 : GDT_Float32, nullptr), GDALClose);
     expect(bool(source), "Could not create fixture elevation raster");
     const auto bounds = terrainTileBounds(id);
     constexpr auto padding = 4;
@@ -85,14 +87,22 @@ RegionalReliefInputs rasterFixture(TerrainTileId id, const fs::path& path, float
     const auto south = toGeographic({0, bounds.south}).latitude;
     const auto width = (east - west) / (incomplete ? 124 : 64 - 2 * padding);
     const auto row = (north - south) / (64 - 2 * padding);
-    std::array transform{west - padding * width, width, 0.0, north + padding * row, 0.0, -row};
+    const auto left = gebco ? std::clamp(west - padding * width, -180.0, 180.0 - 64 * width) : west - padding * width;
+    std::array transform{left, width, 0.0, north + padding * row, 0.0, -row};
     OGRSpatialReference reference;
     expect(reference.importFromEPSG(4326) == OGRERR_NONE && source->SetSpatialRef(&reference) == CE_None &&
            source->SetGeoTransform(transform.data()) == CE_None, "Could not georeference regional fixture");
-    expect(source->GetRasterBand(1)->Fill(height) == CE_None &&
-           source->GetRasterBand(1)->SetUnitType("m") == CE_None &&
+    auto* band = source->GetRasterBand(1);
+    expect(band->Fill(height) == CE_None && band->SetUnitType(units) == CE_None &&
            source->SetMetadataItem("VERTICAL_DATUM", fixture.rasterDatum) == CE_None,
            "Could not populate regional fixture");
+    if (gebco) {
+        expect(band->SetMetadataItem("NETCDF_VARNAME", "elevation") == CE_None &&
+               band->SetMetadataItem("units", units) == CE_None && band->SetNoDataValue(-32767) == CE_None &&
+               source->SetMetadataItem("NC_GLOBAL#identifier_product_doi",
+                   "DOI: 10.5285/4f68d5c7-45eb-f999-e063-7086abc036fa") == CE_None,
+               "Could not identify the native GEBCO fixture");
+    }
     auto* output = manager->GetDriverByName(path.extension() == ".nc" ? "netCDF" : "GTiff");
     expect(output, "Missing regional fixture encoding driver");
     Dataset copy(output->CreateCopy(path.c_str(), source.get(), false, nullptr, nullptr, nullptr), GDALClose);
@@ -100,6 +110,7 @@ RegionalReliefInputs rasterFixture(TerrainTileId id, const fs::path& path, float
     copy.reset();
     const bool etopo = fixture.provider == ReliefProvider::etopo;
     auto attribution = etopo ? std::string{"ETOPO 2022"} : std::string(reliefProviderInfo(fixture.provider).name);
+    if (gebco) attribution += " 2026";
     if (!etopo) {
         expect(relief_detail::verifyRawReliefRaster(path, fixture.provider), "The regional adapter rejected the fixture raster");
     }
@@ -146,6 +157,16 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
     expect(composed->elevations[HeightTile::sampleIndex(16, 16)] == -3000 &&
            composed->elevations[HeightTile::sampleIndex(1, 16)] == -1313,
            "Regional height or transition is incorrect");
+    if (source.provider == ReliefProvider::gebco) {
+        auto annotated = inputs;
+        annotated.rasters.front().raster.gebcoTypes = GebcoTypeIdentifiers{gebcoTypeIdentifierPath(path), "late types"};
+        const auto withTypes = composeRegionalTerrain(world, annotated);
+        expect(regionalTerrainGeneration(world, annotated) == key && withTypes && *withTypes == *composed,
+               "TID provenance must not change the normalized elevations");
+        const auto nonMetre = rasterFixture(world.id, fixture.path / "gebco-fathoms.nc", -3000, source, false, "fathom");
+        expect(regionalTerrainRaster(nonMetre) && !composeRegionalTerrain(world, nonMetre),
+               "GEBCO elevation with unexpected native units replaced the terrain fallback");
+    }
     constexpr auto last = HeightTile::intervals;
     for (int y = -1; y <= last + 1; ++y) {
         for (int x = -1; x <= last + 1; ++x) {
@@ -166,7 +187,8 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
     expect(!regionalTerrainGeneration(world, inputs) && !composeRegionalTerrain(world, inputs) &&
            regionalTerrainGeneration(world, replacement) != key, "Replaced input was used under its old identity");
 
-    const auto incomplete = rasterFixture(world.id, fixture.path / "incomplete.tif", -3000, source, true);
+    const auto incomplete = rasterFixture(world.id, fixture.path /
+        (source.provider == ReliefProvider::gebco ? "incomplete.nc" : "incomplete.tif"), -3000, source, true);
     expect(!composeRegionalTerrain(world, incomplete), "A regional footprint with missing samples replaced its fallback");
     auto child = world;
     child.id = {world.id.zoom + 1, world.id.x * 2, world.id.y * 2};
@@ -183,6 +205,10 @@ int main() {
         const FixtureDirectory fixture;
         regionalTileIsContinuous(fixture, "etopo.tif");
         regionalTileIsContinuous(fixture, "etopo.nc");
+        regionalTileIsContinuous(fixture, "gebco.nc", {
+            ReliefProvider::gebco, VerticalDatum::regional("GEBCO:2026_NOMINAL_MSL"),
+            "GEBCO 2026 nominal mean sea level", fixtureTile(-179.98, -16.45),
+        });
         regionalTileIsContinuous(fixture, "ausbathytopo.tif", {
             ReliefProvider::ausBathyTopo, VerticalDatum::regional("AUSBATHYTOPO:2023_NOMINAL_MSL"),
             "AusBathyTopo 2023 nominal mean sea level", fixtureTile(151.32, -33.88),

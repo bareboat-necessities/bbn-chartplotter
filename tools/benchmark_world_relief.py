@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import platform
 import re
@@ -34,22 +35,72 @@ def board_model():
         return None
 
 
-def host_details(cache):
+def optional_command(*args):
+    try:
+        result = subprocess.run(args, capture_output=True, text=True, timeout=5)
+        return result.stdout.strip() if result.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def graphics_details():
+    screen = re.search(r"^Screen \d+:.* current (\d+) x (\d+)", optional_command("xrandr", "--current"), re.MULTILINE)
+    display = {"width": int(screen[1]), "height": int(screen[2]), "source": "xrandr"} if screen else None
+    drivers = {}
+    summary = optional_command("vulkaninfo", "--summary")
+    for section in re.split(r"^GPU\d+:\s*$", summary, flags=re.MULTILINE)[1:]:
+        fields = dict(re.findall(r"^\s*(deviceName|apiVersion|driverVersion|driverID|driverName|driverInfo)\s*=\s*(.+)$",
+                                 section, re.MULTILINE))
+        name = fields.pop("deviceName", None)
+        if name:
+            drivers[name] = fields
+    return display, drivers
+
+
+def host_details(cache, output):
     def read_fields(path, pattern):
         try:
             return re.findall(pattern, Path(path).read_text(encoding="utf-8"), re.MULTILINE)
         except OSError:
             return []
 
-    try:
-        mount = subprocess.run(["findmnt", "--target", cache, "--noheadings", "--output", "SOURCE,FSTYPE"],
-                               capture_output=True, text=True, timeout=5).stdout.strip()
-    except (OSError, subprocess.TimeoutExpired):
-        mount = ""
+    def mount_for(path):
+        return optional_command("findmnt", "--target", path, "--noheadings", "--output", "SOURCE,FSTYPE") or None
+
+    policies = []
+    for policy in sorted(Path("/sys/devices/system/cpu/cpufreq").glob("policy*")):
+        try:
+            policies.append({
+                "cpus": (policy / "affected_cpus").read_text(encoding="utf-8").split(),
+                "governor": (policy / "scaling_governor").read_text(encoding="utf-8").strip(),
+                "maximum_khz": int((policy / "scaling_max_freq").read_text(encoding="utf-8")),
+            })
+        except (OSError, ValueError):
+            continue
     return {
         "cpu": next(iter(read_fields("/proc/cpuinfo", r"^(?:model name|Hardware)\s*:\s*(.+)$")), None),
-        "memory_kib": next(iter(read_fields("/proc/meminfo", r"^MemTotal:\s+(\d+) kB$")), None),
-        "cache_mount": mount or None,
+        "logical_cpus": os.cpu_count(),
+        "available_cpus": len(os.sched_getaffinity(0)),
+        "cpu_frequency_policies": policies,
+        "memory_kib": next(map(int, read_fields("/proc/meminfo", r"^MemTotal:\s+(\d+) kB$")), None),
+        "cache_mount": mount_for(cache),
+        "output_mount": mount_for(output),
+        "task_storage_accounting_reported": bool(read_fields("/proc/self/io", r"^read_bytes:\s+(\d+)$")),
+    }
+
+
+def terrain_cache_sizes(status):
+    worlds = re.findall(r"^World relief \| ([^|]+?) \| (\d+) B \| (.+)$", status, re.MULTILINE)
+    regional = re.search(r"^(\d+) B source cache \| (\d+) prepared relief cache entries \| (\d+) B mesh cache$",
+                         status, re.MULTILINE)
+    normalized = re.search(r"^Normalized terrain \| (\d+) tiles \| (\d+) B$", status, re.MULTILINE)
+    return {
+        "world_grids": [dict(tier=tier, bytes=int(size), status=description) for tier, size, description in worlds],
+        "regional_source_bytes": int(regional[1]) if regional else None,
+        "regional_meshes": int(regional[2]) if regional else None,
+        "regional_mesh_bytes": int(regional[3]) if regional else None,
+        "normalized_tiles": int(normalized[1]) if normalized else None,
+        "normalized_bytes": int(normalized[2]) if normalized else None,
     }
 
 
@@ -57,6 +108,11 @@ def make_summary(results, model, title="Offline worldwide relief benchmark"):
     rows = ["| View | Process wall (s) | First draft (ms) | First detail (ms) | CPU p50 (ms) | CPU p95 (ms) | "
             "CPU p99 (ms) | GPU mean (ms) | GPU p95 (ms) | Mean draws | Peak geometry (MiB) | Relief uploads (MiB) |",
             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    usage_rows = ["| View | Active CPU cores | Peak RSS (MiB) | Managed Vulkan peak (MiB) | Storage read (MiB) | Storage written (MiB) |",
+                  "| --- | ---: | ---: | ---: | ---: | ---: |"]
+    process_metrics = (("process", "cpu_active_cores", 1), ("process", "peak_rss_kib", 1024),
+                       ("managed_memory", "vulkan_peak_kib", 1024),
+                       ("process", "storage_read_bytes", 1 << 20), ("process", "storage_write_bytes", 1 << 20))
     for view, samples in results.items():
         wall = median(sample["wall_seconds"] for sample in samples)
         draft = median(sample["relief_events_seconds"]["draft first frame"] * 1000 for sample in samples)
@@ -68,12 +124,17 @@ def make_summary(results, model, title="Offline worldwide relief benchmark"):
             values = [float(sample["renderer"][metric]) for sample in samples if metric in sample["renderer"]]
             profiles.append(f"{median(values):.2f}" if values else "—")
         rows.append(f"| {view} | {wall:.3f} | {draft:.2f} | {detail} | " + " | ".join(profiles) + " |")
+        process_values = []
+        for category, metric, divisor in process_metrics:
+            values = [sample[category][metric] / divisor for sample in samples if metric in sample[category]]
+            process_values.append(f"{median(values):.2f}" if values else "—")
+        usage_rows.append(f"| {view} | " + " | ".join(process_values) + " |")
     return (
         f"# {title}\n\n"
         f"Device {model or platform.machine()}. Entries are medians of individual runs. "
         "Frame percentiles are calculated per run before taking their median. "
         "Process wall time includes application startup, snapshot writing and teardown.\n\n"
-        + "\n".join(rows) + "\n"
+        + "\n".join(rows) + "\n\n" + "\n".join(usage_rows) + "\n"
     )
 
 
@@ -116,11 +177,17 @@ def main():
     output.mkdir(parents=True, exist_ok=False)
     for directory in ("images", "logs"):
         (output / directory).mkdir()
-    statuses = {}
-    for build, (program, directory) in builds.items():
+    def cache_status(build, phase):
+        program, directory = builds[build]
         status, _ = run([program, "--offline", "--cache-dir", directory, "--relief-cache-status"],
-                        output / f"logs/{build}-cache-status.log")
-        statuses[build] = status.splitlines()
+                        output / f"logs/{build}-cache-status-{phase}.log")
+        return status
+
+    def check_device(sample):
+        if args.expect_pi and not re.match(r"^(?:Broadcom )?V3D", sample["vulkan_device"] or "", re.I):
+            raise RuntimeError("The renderer did not use the Pi's native V3DV hardware device.")
+
+    statuses = {build: cache_status(build, "before") for build in builds}
     selected = set(args.view or ())
     if selected:
         cases = tuple(case for case in CASES + MORE_CASES if case.name in selected)
@@ -134,34 +201,52 @@ def main():
         for case in cases if repetition % 2 == 0 else reversed(cases):
             for build, (program, directory) in ordered:
                 sample = capture(program, case, f"{build}-benchmark-{repetition + 1}", directory, output,
-                                 frames=args.frames)
+                                 frames=args.frames, measure_resources=True)
                 if "draft first frame" not in sample["relief_events_seconds"]:
                     raise RuntimeError(f"{build} presented no draft terrain for {case.name}")
                 if args.verify_hawaii and case.name == "hawaii":
                     verify_hawaii_surface(output / sample["image"])
-                if args.expect_pi and not re.match(r"^(?:Broadcom )?V3D", sample["vulkan_device"] or "", re.I):
-                    raise RuntimeError("The renderer did not use the Pi's native V3DV hardware device.")
+                check_device(sample)
                 results[build][case.name].append(sample)
+    stress = {}
     if args.stress:
         for build, (program, directory) in builds.items():
             frames = output / f"{build}-replay" if args.stress_frames else None
-            stress_viewport(program, cases[0], directory, output / f"logs/{build}-viewport-stress.log", frames)
+            stress[build] = stress_viewport(program, cases[0], directory, output / f"logs/{build}-viewport-stress.log",
+                                           frames, measure_resources=True)
+            check_device(stress[build])
             if frames is not None:
                 replay_contact_sheet(frames)
+    sizes = {build: {"before": terrain_cache_sizes(statuses[build]),
+                     "after": terrain_cache_sizes(cache_status(build, "after"))} for build in builds}
+    display, drivers = graphics_details()
+    for scenarios in results.values():
+        for samples in scenarios.values():
+            for sample in samples:
+                sample["vulkan_driver"] = drivers.get(sample["vulkan_device"])
+    for sample in stress.values():
+        sample["vulkan_driver"] = drivers.get(sample["vulkan_device"])
     report = {
         "model": model,
         "kernel": platform.release(),
         "architecture": platform.machine(),
         "os": platform.freedesktop_os_release().get("PRETTY_NAME"),
-        "host": {build: host_details(directory) for build, (_, directory) in builds.items()},
+        "host": {build: host_details(directory, output) for build, (_, directory) in builds.items()},
+        "display": display,
         "window": {"width": WIDTH, "height": HEIGHT, "tilt_degrees": TILT},
         "settled_frames_per_run": args.frames,
-        "cache_status": statuses["candidate"],
+        "cache_status": statuses["candidate"].splitlines(),
+        "terrain_cache_sizes": sizes["candidate"],
         "view_bounds": {case.name: case.view() for case in cases},
         "scenarios": results["candidate"],
     }
+    if args.stress:
+        report["viewport_stress"] = stress["candidate"]
     if args.baseline:
-        report["baseline"] = {"cache_status": statuses["baseline"], "scenarios": results["baseline"]}
+        report["baseline"] = {"cache_status": statuses["baseline"].splitlines(),
+                              "terrain_cache_sizes": sizes["baseline"], "scenarios": results["baseline"]}
+        if args.stress:
+            report["baseline"]["viewport_stress"] = stress["baseline"]
     (output / "metrics.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     summary = make_summary(results["candidate"], model)
     if args.baseline:

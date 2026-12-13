@@ -18,6 +18,7 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <numbers>
 #include <string_view>
 #include <sys/stat.h>
 #include <thread>
@@ -33,6 +34,7 @@ using Dataset = std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
 constexpr int maxNetCdfDimension = 2048;
 constexpr int transitionIntervals = 4;
 constexpr std::string_view normalizationVersion = "regional-heightfield-v1";
+constexpr std::string_view gebcoDoi = "10.5285/4f68d5c7-45eb-f999-e063-7086abc036fa";
 
 std::optional<std::array<double, 2>> axisRange(const char* metadata) {
     if (!metadata) return std::nullopt;
@@ -56,7 +58,7 @@ std::optional<std::array<double, 2>> axisRange(const char* metadata) {
     return result[0] < result[1] ? std::optional{result} : std::nullopt;
 }
 
-void alignEtopoGrid(GDALDataset& input, std::array<double, 6>& transform, double targetLongitude) {
+void restoreEtopoCellCenters(GDALDataset& input, std::array<double, 6>& transform) {
     const int width = input.GetRasterXSize();
     const int height = input.GetRasterYSize();
     const auto longitude = axisRange(input.GetMetadataItem("longitude#actual_range"));
@@ -68,9 +70,40 @@ void alignEtopoGrid(GDALDataset& input, std::array<double, 6>& transform, double
         const auto stepY = ((*latitude)[1] - (*latitude)[0]) / (height - 1);
         transform = {(*longitude)[0] - stepX * 0.5, stepX, 0.0, (*latitude)[1] + stepY * 0.5, 0.0, -stepY};
     }
-    // ERDDAP reports 0..360 longitudes. Use the world copy nearest the target tile.
+}
+
+void alignLongitude(std::array<double, 6>& transform, int width, double targetLongitude) {
+    // Use the world copy nearest the target tile for geographic rasters.
     const auto center = transform[0] + transform[1] * width * 0.5;
     transform[0] -= std::round((center - targetLongitude) / 360.0) * 360.0;
+}
+
+bool nativeGebcoGrid(GDALDataset& dataset, const std::array<double, 6>& transform) {
+    const auto* projection = dataset.GetSpatialRef();
+    if (!projection || !projection->IsGeographic() || projection->IsCompound() ||
+        std::abs(projection->GetSemiMajor() - 6378137.0) > 0.01 ||
+        std::abs(projection->GetInvFlattening() - 298.257223563) > 1e-6 ||
+        std::abs(projection->GetPrimeMeridian()) > 1e-10 ||
+        std::abs(projection->GetAngularUnits() - std::numbers::pi / 180.0) > 1e-10) return false;
+
+    const auto* doi = dataset.GetMetadataItem("NC_GLOBAL#identifier_product_doi");
+    auto* band = dataset.GetRasterBand(1);
+    const auto* variable = band->GetMetadataItem("NETCDF_VARNAME");
+    const auto* units = band->GetUnitType();
+    int hasNoData = false;
+    const auto noData = band->GetNoDataValue(&hasNoData);
+    if (!doi || !std::string_view(doi).ends_with(gebcoDoi) || !variable || std::string_view(variable) != "elevation" ||
+        band->GetRasterDataType() != GDT_Int16 || !units || std::string_view(units) != "m" ||
+        band->GetScale() != 1.0 || band->GetOffset() != 0.0 || !hasNoData || noData != -32767.0) return false;
+
+    const auto [west, xStep, xRotation, north, yRotation, yStep] = transform;
+    const double east = west + xStep * dataset.GetRasterXSize();
+    const double south = north + yStep * dataset.GetRasterYSize();
+    constexpr double epsilon = 1e-7;
+    return dataset.GetRasterXSize() > 1 && dataset.GetRasterYSize() > 1 &&
+        std::ranges::all_of(transform, [](double value) { return std::isfinite(value); }) &&
+        xStep > 0.0 && yStep < 0.0 && xRotation == 0.0 && yRotation == 0.0 &&
+        west >= -180.0 - epsilon && east <= 180.0 + epsilon && south >= -90.0 - epsilon && north <= 90.0 + epsilon;
 }
 
 // Not cached in thread_local storage: GDAL's per-thread PROJ context is
@@ -121,8 +154,11 @@ private:
 // The copy is kept beside the download, named by the download's size,
 // modification and change times and any sidecar identity. Reuse the copy
 // until the download or its companions change.
-ConvertedGrid netCdfAsGeoTiff(const fs::path& source, double targetLongitude, std::stop_token stop) {
+ConvertedGrid netCdfAsGeoTiff(const ReliefRaster& raster, double targetLongitude,
+                              bool verifyNativeGebco, std::stop_token stop) {
     registerGdalDrivers();
+    const auto& source = raster.path;
+    const bool gebco = raster.source == "GEBCO 2026";
     const auto identity = fileIdentity(source);
     constexpr std::array<const char*, 2> drivers{"netCDF", nullptr};
     Dataset input(static_cast<GDALDataset*>(GDALOpenEx(source.c_str(), GDAL_OF_RASTER,
@@ -132,13 +168,20 @@ ConvertedGrid netCdfAsGeoTiff(const fs::path& source, double targetLongitude, st
     if (!input || !tiff || input->GetRasterCount() != 1 ||
         input->GetRasterXSize() > maxNetCdfDimension || input->GetRasterYSize() > maxNetCdfDimension ||
         input->GetGeoTransform(transform.data()) != CE_None) {
+        if (verifyNativeGebco) return {};
         throw std::runtime_error("Invalid NetCDF relief grid " + source.string());
     }
+    if (verifyNativeGebco && !nativeGebcoGrid(*input, transform)) return {};
     const bool geographic = !input->GetSpatialRef() || input->GetSpatialRef()->IsGeographic();
-    if (geographic) alignEtopoGrid(*input, transform, targetLongitude);
+    if (geographic) {
+        // CEDA supplies GEBCO cell edges directly. Only the ERDDAP style
+        // NetCDF inputs need the coordinate-center correction above.
+        if (!gebco) restoreEtopoCellCenters(*input, transform);
+        alignLongitude(transform, input->GetRasterXSize(), targetLongitude);
+    }
 
     // The world copy chosen for the target also selects the converted file.
-    const auto suffix = ".x" + std::to_string(std::llround(transform[0] * 1e6)) + ".tif";
+    const auto suffix = (gebco ? ".gebco.x" : ".x") + std::to_string(std::llround(transform[0] * 1e6)) + ".tif";
     auto output = source;
     output += "." + identity + suffix;
     std::error_code error;
@@ -235,24 +278,31 @@ void addText(Xxh64& hash, std::string_view text) {
     if (!text.empty()) hash.add(text.data(), text.size());
 }
 
-} // namespace
-
-std::vector<float> sampleRegionalElevation(const ReliefRaster& source, Bounds bounds,
-                                           const OGRSpatialReference& target, int intervals, int halo,
-                                           std::optional<float> coverageValue, std::stop_token stop) {
+std::vector<float> sampleReliefCrop(const ReliefRaster& source, Bounds bounds,
+                                    const OGRSpatialReference& target, int intervals, int halo,
+                                    std::optional<float> coverageValue, bool verifyNativeGebco, std::stop_token stop) {
     if (stop.stop_requested()) return {};
     std::optional<ConvertedGrid> converted;
     if (source.path.extension() == ".nc") {
         const relief_profile::Scope timer(relief_profile::Stage::meshNetcdf);
-        converted.emplace(netCdfAsGeoTiff(source.path, bounds.center().x / metersPerDegree, stop));
+        converted.emplace(netCdfAsGeoTiff(source, bounds.center().x / metersPerDegree, verifyNativeGebco, stop));
     }
     if (stop.stop_requested()) return {};
     const auto& path = converted ? converted->path() : source.path;
+    if (path.empty()) return {};
     const auto step = (bounds.east - bounds.west) / intervals;
     const auto width = intervals + 1 + halo * 2;
     const std::array input{harbor::ElevationRaster{path, 0.0, coverageValue, source.identity}};
     return harbor::sampleElevationRasters(input, target, bounds.west - halo * step,
         -(bounds.north + halo * step), step, width, width, stop);
+}
+
+} // namespace
+
+std::vector<float> sampleRegionalElevation(const ReliefRaster& source, Bounds bounds,
+                                           const OGRSpatialReference& target, int intervals, int halo,
+                                           std::optional<float> coverageValue, std::stop_token stop) {
+    return sampleReliefCrop(source, bounds, target, intervals, halo, coverageValue, false, stop);
 }
 
 std::optional<ReliefProvider> regionalTerrainProvider(const ReliefRaster& raster) noexcept {
@@ -263,6 +313,10 @@ std::optional<ReliefProvider> regionalTerrainProvider(const ReliefRaster& raster
         raster.coverage != ReliefRasterCoverage::unchecked;
     if (raster.source == "ETOPO 2022" && raster.datum.id == "EGM2008" && (path.ends_with(".nc") || denseTiff)) {
         return ReliefProvider::etopo;
+    }
+    if (raster.source == "GEBCO 2026" && raster.datum.id == "regional:GEBCO:2026_NOMINAL_MSL" &&
+        raster.nativePreview == ReliefNativePreview::combined && path.ends_with(".nc")) {
+        return ReliefProvider::gebco;
     }
     if (!denseTiff || raster.nativePreview != ReliefNativePreview::combined) return {};
     if (raster.source == reliefProviderInfo(ReliefProvider::ausBathyTopo).name &&
@@ -318,8 +372,10 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
 
     const auto bounds = terrainTileBounds(world.id);
     const auto projection = spatialReference(3857);
+    const auto& provider = reliefProviderInfo(anchor.rasters.front().provider);
     constexpr auto last = HeightTile::intervals;
-    const auto heights = sampleRegionalElevation(*raster, bounds, projection, last, HeightTile::halo, {}, stop);
+    const auto heights = sampleReliefCrop(*raster, bounds, projection, last, HeightTile::halo, {},
+                                         provider.id == ReliefProvider::gebco, stop);
     if (stop.stop_requested() || heights.size() != world.elevations.size() || rawIdentity(*raster) != raster->identity) {
         return {};
     }
@@ -346,7 +402,6 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
     }
     if (!changed) return {};
 
-    const auto& provider = reliefProviderInfo(anchor.rasters.front().provider);
     result->provenance = {
         .source = world.provenance.source + " / " + std::string(provider.name),
         .version = std::string(provider.version),

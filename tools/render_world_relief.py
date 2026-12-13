@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import re
+import selectors
 import shlex
 import shutil
 import struct
@@ -23,6 +24,11 @@ TILE_PIXELS = 460
 ETOPO = "https://oceanwatch.pifsc.noaa.gov/erddap/griddap/ETOPO_2022_v1_15s.nc?z"
 VALIDATION_ERROR = re.compile(r"Validation Error|VUID-[^ ]+|SYNC-HAZARD|ERROR: (Address|Leak|Thread)Sanitizer|runtime error:")
 RELIEF_EVENT = re.compile(r"^Relief (.+?) after ([\d.e+-]+) s", re.MULTILINE)
+MANAGED_PEAKS = re.compile(
+    r"^Managed estimates, current/peak KiB CPU \d+/(?P<cpu_peak_kib>\d+), "
+    r"preparation \d+/(?P<preparation_peak_kib>\d+), Vulkan \d+/(?P<vulkan_peak_kib>\d+)"
+    r"(?: \| shared limit (?P<shared_limit_kib>\d+) KiB)?", re.MULTILINE,
+)
 
 
 def longitude(tile_x, side):
@@ -153,7 +159,46 @@ def fetch_tile(case, x, y, cache, fixture_cache=None):
     return {"tile": [case.zoom, x, y], "bytes": target.stat().st_size, "seconds": time.monotonic() - begin}
 
 
-def run(command, log_path, timeout=120, attempts=1):
+def wait_with_usage(process, started, timeout):
+    """Reap a Linux child with final process-level resource counters."""
+    try:
+        descriptor = os.pidfd_open(process.pid)
+    except (AttributeError, OSError):
+        # Kernels lacking pidfds can still report the same wait4 counters.
+        deadline = time.monotonic() + timeout
+        while True:
+            pid, status, usage = os.wait4(process.pid, os.WNOHANG)
+            if pid:
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(process.args, timeout)
+            time.sleep(min(0.005, remaining))
+    else:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(descriptor, selectors.EVENT_READ)
+                if not selector.select(timeout):
+                    raise subprocess.TimeoutExpired(process.args, timeout)
+            _, status, usage = os.wait4(process.pid, 0)
+        finally:
+            os.close(descriptor)
+    elapsed = time.monotonic() - started
+    process.returncode = os.waitstatus_to_exitcode(status)
+    return {
+        "wall_seconds": elapsed,
+        "cpu_user_seconds": usage.ru_utime,
+        "cpu_system_seconds": usage.ru_stime,
+        "cpu_active_cores": (usage.ru_utime + usage.ru_stime) / elapsed,
+        "peak_rss_kib": usage.ru_maxrss,
+        # Linux accounts these in 512-byte units. They are storage-layer
+        # counters and include writes that may still be pending writeback.
+        "storage_read_bytes": usage.ru_inblock * 512,
+        "storage_write_bytes": usage.ru_oublock * 512,
+    }
+
+
+def run(command, log_path, timeout=120, attempts=1, process_usage=None):
     with log_path.open("w", encoding="utf-8") as log:
         print(shlex.join(map(str, command)), file=log, flush=True)
         start = time.monotonic()
@@ -161,25 +206,50 @@ def run(command, log_path, timeout=120, attempts=1):
             if attempt:
                 print(f"Retrying source download after attempt {attempt}", file=log, flush=True)
                 time.sleep(2 ** (attempt - 1))
-            result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=timeout)
-            if result.returncode == 0:
+            if process_usage is None:
+                code = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=timeout).returncode
+            else:
+                started = time.monotonic()
+                with subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT) as process:
+                    try:
+                        process_usage.update(wait_with_usage(process, started, timeout))
+                    finally:
+                        if process.returncode is None:
+                            process.kill()
+                    code = process.returncode
+            if code == 0:
                 break
         elapsed = time.monotonic() - start
     output = log_path.read_text(encoding="utf-8", errors="replace")
-    if result.returncode or VALIDATION_ERROR.search(output):
+    if code or VALIDATION_ERROR.search(output):
         raise RuntimeError(f"Command failed in {log_path}\n{output}")
     return output, elapsed
 
 
-def capture(binary, case, phase, cache, output, frames=12):
+def renderer_metrics(text):
+    profiles = re.findall(r"^Profile: (.*)$", text, re.MULTILINE)
+    profile = dict(re.findall(r"(\w+)=([\d.e+-]+)", profiles[-1])) if profiles else {}
+    device = re.search(r"^Vulkan device (.*)$", text, re.MULTILINE)
+    peaks = list(MANAGED_PEAKS.finditer(text))
+    managed = {name: int(value) for name, value in peaks[-1].groupdict().items() if value is not None} if peaks else {}
+    return {
+        "relief_events_seconds": {label: float(elapsed) for label, elapsed in RELIEF_EVENT.findall(text)},
+        "renderer": profile,
+        "vulkan_device": device[1] if device else None,
+        "managed_memory": managed,
+    }
+
+
+def capture(binary, case, phase, cache, output, frames=12, measure_resources=False):
     tag = f"{case.name}-{phase}"
     log = output / "logs" / f"{tag}.log"
     image = output / "images" / f"{tag}.png"
+    process_usage = {} if measure_resources else None
     text, time_seconds = run(
         [binary, "--offline", "--basemap-only",
          "--cache-dir", cache, case.view_argument(), "--size", f"{WIDTH}x{HEIGHT}",
          "--tilt", str(TILT), "--prefetch-nm", "0", "--prepare-jobs", "2", "--profile",
-         "--frames", str(frames), "--snapshot", image], log,
+         "--frames", str(frames), "--snapshot", image], log, process_usage=process_usage,
     )
     with image.open("rb") as stream:
         header = stream.read(24)
@@ -190,16 +260,15 @@ def capture(binary, case, phase, cache, output, frames=12):
         raise RuntimeError(f"Invalid Vulkan screenshot {image}")
     if "Saved Vulkan snapshot" not in text:
         raise RuntimeError(f"Capture did not present a frame: {log}")
-    profiles = re.findall(r"^Profile: (.*)$", text, re.MULTILINE)
-    profile = dict(re.findall(r"(\w+)=([\d.e+-]+)", profiles[-1])) if profiles else {}
-    device = re.search(r"^Vulkan device (.*)$", text, re.MULTILINE)
-    events = {label: float(elapsed) for label, elapsed in RELIEF_EVENT.findall(text)}
-    print(tag, f"{time_seconds:.3f} s", events, flush=True)
-    return {"image": str(image.relative_to(output)), "sha256": digest, "wall_seconds": time_seconds,
-            "relief_events_seconds": events, "renderer": profile, "vulkan_device": device[1] if device else None}
+    report = renderer_metrics(text)
+    report.update(image=str(image.relative_to(output)), sha256=digest, wall_seconds=time_seconds)
+    if measure_resources:
+        report["process"] = process_usage
+    print(tag, f"{time_seconds:.3f} s", report["relief_events_seconds"], flush=True)
+    return report
 
 
-def stress_viewport(binary, case, cache, log_path, frame_dir=None):
+def stress_viewport(binary, case, cache, log_path, frame_dir=None, measure_resources=False):
     command = [binary, "--offline", "--basemap-only", "--cache-dir", cache, case.view_argument(),
                "--size", f"{WIDTH}x{HEIGHT}", "--tilt", "55", "--profile", "--prefetch-nm", "50",
                "--prepare-jobs", "2", "--managed-cpu-mib", "96", "--gpu-memory-mib", "64",
@@ -220,6 +289,7 @@ def stress_viewport(binary, case, cache, log_path, frame_dir=None):
         frame_dir.mkdir(parents=True, exist_ok=False)
     with log_path.open("w", encoding="utf-8") as log:
         print(shlex.join(map(str, command)), file=log, flush=True)
+        started = time.monotonic()
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
 
         def trace():
@@ -276,7 +346,8 @@ def stress_viewport(binary, case, cache, log_path, frame_dir=None):
                 xdotool("key", "--delay", "0", "Left", "Down", "minus", "minus", "e", "w", "w")
                 checkpoint(65, True, f"cycle {cycle} relief re-entry")
             xdotool("key", "--delay", "0", "Right", "equal", "Escape")
-            if process.wait(timeout=15) != 0:
+            usage = wait_with_usage(process, started, 15) if measure_resources else None
+            if (process.returncode if measure_resources else process.wait(timeout=15)) != 0:
                 raise RuntimeError(f"Chartplotter failed to shut down during terrain stress: {log_path}")
         finally:
             if process.poll() is None:
@@ -285,6 +356,8 @@ def stress_viewport(binary, case, cache, log_path, frame_dir=None):
     trace = log_path.read_text(encoding="utf-8")
     if VALIDATION_ERROR.search(trace) or "Profile: frames=" not in trace:
         raise RuntimeError(f"Interactive viewport stress failed: {log_path}\n{trace}")
+    if measure_resources:
+        return {**renderer_metrics(trace), "process": usage}
 
 
 def replay_contact_sheet(directory):

@@ -26,6 +26,13 @@ bool overlappingAnchors(TerrainTileId a, TerrainTileId b) {
     return a.x == (b.x >> difference) && a.y == (b.y >> difference);
 }
 
+bool sameElevationSource(const ReliefRaster& a, const ReliefRaster& b) {
+    // The visual heightfield uses a single eligible raster. GEBCO's optional
+    // type identifiers inform survey overlays but leave this surface unchanged.
+    return a.path.native() == b.path.native() && a.identity == b.identity &&
+           a.datum == b.datum && a.source == b.source;
+}
+
 class CanvasTerrainSource {
 public:
     explicit CanvasTerrainSource(const TerrainCanvasOptions& options)
@@ -56,9 +63,8 @@ public:
             auto [item, inserted] = entries_.try_emplace(id);
             auto& entry = item->second;
             entry.lastSeen = stamp;
-            if (inserted || *raster != entry.raster) {
+            if (inserted || !sameElevationSource(*raster, entry.input.rasters.front().raster)) {
                 entry.input = input;
-                entry.raster = *raster;
                 entry.payload.reset();
                 entry.admitted = false;
                 entry.failed = false;
@@ -118,7 +124,9 @@ public:
         }
         const std::lock_guard lock(mutex_);
         const auto it = entries_.find(id);
-        if (it == entries_.end() || rasters.front() != it->second.raster) return RegionalTerrainState::pending;
+        if (it == entries_.end() || !sameElevationSource(rasters.front(), it->second.input.rasters.front().raster)) {
+            return RegionalTerrainState::pending;
+        }
         if (it->second.failed) return RegionalTerrainState::unsupported;
         return it->second.admitted && !it->second.payload.expired()
             ? RegionalTerrainState::presented : RegionalTerrainState::pending;
@@ -145,7 +153,6 @@ public:
 private:
     struct Entry {
         RegionalReliefInputs input;
-        ReliefRaster raster;
         std::weak_ptr<const HeightTile> payload;
         std::uint64_t revision{};
         std::uint64_t lastSeen{};
