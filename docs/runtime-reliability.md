@@ -172,8 +172,10 @@ python3 tools/stress_terrain_memory.py build/chartplotter ./terrain-30min \
   --cpu-mib 32 --gpu-mib 32 --require-terrain-coverage
 
 python3 tools/stress_terrain_memory.py build/chartplotter ./terrain-2h \
-  --cache-dir ./terrain-test-cache --duration 7200 --size 1920x1080 \
-  --cpu-mib 96 --gpu-mib 96 --require-terrain-coverage
+  --cache-dir ./terrain-test-cache --duration 7200 --size 1920x1080 --sample-every 20 \
+  --workers 2 --msaa 4 --cpu-mib 96 --gpu-mib 96 --prepare-mib 24 \
+  --replacement-grid "$terrain_packaged_grid" --replacement-grid "$terrain_medium_grid" \
+  --refresh-every 300 --require-terrain-coverage
 ```
 
 Repeat on identical cache fixtures at 32, 64, 96, 128 and 256 MiB to compare
@@ -287,9 +289,13 @@ home camera under the repeated import of its corresponding input grid.
 
 Anonymous PSS shows the same reversal. The decline in shared RSS accounts
 for most of the large reduction in total RSS. The last row is a partial
-window. The uninterrupted two-hour criterion remains open. An instrumented
-retry during the build workload recorded a viewer exit with SIGKILL. The
-updated sampler reports a process exit separately from an F9 timeout.
+window. Within the 14 individual replacement intervals, the largest
+late-minus-early anonymous PSS increase was 8.5 MiB and the largest
+decrease was 13.1 MiB. The same camera was revisited throughout each
+interval after a 30-second source refresh guard. The uninterrupted two-hour
+criterion remains open. An instrumented retry during the build workload
+recorded a viewer exit with SIGKILL. The updated sampler reports a process
+exit separately from an F9 timeout.
 
 ### Boston chart preparation across consecutive viewer lifetimes
 
