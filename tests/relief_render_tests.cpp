@@ -2648,11 +2648,17 @@ void testPreparedTerrainStartup(SDL_Window* window) {
     expect(picked(oldPoint) && !picked(nativePoint),
            "The terrain overlay must begin the prepared transition at its displayed coarse height");
 
+    const auto late = tile({4, 6, 6}, 4200);
+    const auto uploadsBeforeLate = renderer.geometryActivity().reliefUploads;
+    renderer.setTerrainTiles({root, levelOne, levelTwo, detail, late});
     SDL_Delay(45);
     const auto intermediate = snapshot(renderer, view);
     expect(intermediate.rgba != entering.rgba && renderer.presentedTerrainTile(detailId, detail.get(), true) &&
            !renderer.presentedTerrainTile(detailId, detail.get()),
            "An intermediate draw must contribute detail without counting it as fully admitted");
+    expect(renderer.geometryActivity().reliefUploads == uploadsBeforeLate + 1 &&
+           !renderer.presentedTerrainTile(late->id, late.get(), true),
+           "A late descendant must upload without changing the frozen transition target");
 
     const auto finished = settledTerrain(renderer, view);
     expect(renderer.presentedTerrainTile(detailId, detail.get()) && finished.rgba != coarse.rgba,

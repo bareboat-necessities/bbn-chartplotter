@@ -3305,7 +3305,9 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
     const auto recordUpload = [&](Clock::time_point started, std::size_t count) {
         uploaded += count;
         geometryActivity_.reliefUploads += count;
-        terrainCoverageDirty_ = true;
+        // The coordinated cut remains fixed until its final presentation.
+        // Newly uploaded descendants can be used immediately after it.
+        terrainCoverageDirty_ |= terrainStartup_ != TerrainStartup::blending;
         if (options_.profile) {
             profile_.reliefUploads += count;
             profile_.reliefUploadBytes += count * HeightTile::side * HeightTile::side * 4;
@@ -3357,8 +3359,8 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
     bool deferredReplacement = false;
     for (const auto& request : wantedTerrain_) {
         const auto& [id, tile] = request;
-        if (chartLimited || terrainStartup_ == TerrainStartup::blending ||
-            (id.zoom && !terrain_.contains(TerrainTileId{}) && pending.empty())) break;
+        if (chartLimited || (id.zoom && !terrain_.contains(TerrainTileId{}) && pending.empty())) break;
+        if (terrainStartup_ == TerrainStartup::blending && terrainStartupTiles_.contains(id)) continue;
         const auto resident = terrain_.find(id);
         const auto previous = resident == terrain_.end() ? nullptr : resident->second.source.lock();
         if (previous && (previous == tile || (previous->elevations == tile->elevations &&
