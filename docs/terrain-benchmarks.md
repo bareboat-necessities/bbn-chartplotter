@@ -230,6 +230,8 @@ The startup results varied by view. Both warm detail medians remained above 150 
 
 ### Projected-error cut
 
+The subsequent native GEBCO land and shelf evaluation covers 13 additional or matched views, a finer pixel-threshold sweep, and a numerical audit of 8-, 16- and 32-interval grids. [Projected land and shelf detail](terrain-surface-benchmarks.md)
+
 The live selector compares complete same-source deep-water subtrees to
 their actual normalized parent surfaces. It bounds the error of the
 displaced geometry and the lighting gradient separately. In a first native
