@@ -61,6 +61,11 @@ public:
     }
     std::uint64_t worldRevision() const { return world_.revision(); }
     double availableWorldResolution() const { return world_.availableResolutionMetres(); }
+    std::shared_ptr<const TerrainErrorCertificates> errorCertificates() const { return world_.errorCertificates(); }
+    bool certificateEligible(TerrainTileId id) const { return !inventory_.mayContribute(id); }
+    void recordErrorCertificate(const HeightTile& tile, const TerrainSurfaceApproximation& error) {
+        world_.recordErrorCertificate(tile, error);
+    }
     std::shared_ptr<const HeightTile> packagedRoot() const { return packagedRoot_.load(); }
     void releasePackagedRoot() { packagedRoot_.store({}); }
 
@@ -130,6 +135,11 @@ public:
                 .maxPending = std::min<std::size_t>(4 * preparation_.size(), 16),
                 .availableWorldResolution = [source = source_] { return source->availableWorldResolution(); },
                 .projectedErrorPixels = projectedErrorPixels(),
+                .errorCertificates = [source = source_] { return source->errorCertificates(); },
+                .certificateEligible = [source = source_](TerrainTileId id) { return source->certificateEligible(id); },
+                .recordErrorCertificate = [source = source_](const auto& tile, const auto& error) {
+                    source->recordErrorCertificate(tile, error);
+                },
             });
         }
     }
@@ -304,6 +314,19 @@ std::size_t prepareWorldTerrain(WorkerPool& workers, const std::filesystem::path
     for (;;) {
         auto frame = engine.frame(view, logicalSize, true);
         if (!frame.pending) {
+            for (const auto& tile : frame.tiles) {
+                if (tile->id.zoom == 0) continue;
+                const auto [zoom, x, y] = tile->id;
+                const TerrainTileId parent{zoom - 1, x / 2, y / 2};
+                const auto coarse = std::ranges::lower_bound(frame.tiles, parent, {}, [](const auto& candidate) {
+                    return candidate->id;
+                });
+                if (coarse != frame.tiles.end() && (*coarse)->id == parent) {
+                    if (const auto error = terrainSurfaceApproximation(*tile, **coarse)) {
+                        source->recordErrorCertificate(*tile, *error);
+                    }
+                }
+            }
             source->flushPrepared();
             return frame.tiles.size();
         }

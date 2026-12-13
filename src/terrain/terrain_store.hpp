@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include "terrain/height_tile.hpp"
+#include "terrain/terrain_lod.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -41,6 +41,12 @@ struct TerrainCacheEntry {
     std::string_view generation;
     const HeightTile& tile;
     TerrainCacheWrite retention;
+};
+
+struct TerrainCertificateEntry {
+    std::string generation;
+    TerrainTileId id;
+    TerrainSurfaceApproximation error;
 };
 
 // Counts every stored row, including invalid rows identified during verification.
@@ -81,6 +87,11 @@ public:
     // An optional flag for each entry records which writes committed.
     [[nodiscard]] std::size_t writeBatch(std::span<const TerrainCacheEntry> entries,
                                          std::span<std::uint8_t> admitted = {});
+
+    // Metadata is independent of heightfield cache eviction. Only the
+    // caller's current preferred source generation can contribute an edge.
+    void readCertificates(TerrainErrorCertificates& certificates);
+    [[nodiscard]] bool writeCertificates(std::span<const TerrainCertificateEntry> entries);
 
 private:
     struct Impl;

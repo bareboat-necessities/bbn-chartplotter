@@ -34,6 +34,7 @@ public:
     // Load new metadata and flush registrations. Run on a preparation worker.
     [[nodiscard]] std::vector<TerrainTileId> refresh(std::stop_token stop = {});
     [[nodiscard]] RegionalReliefInputs sources(TerrainTileId id) const;
+    [[nodiscard]] bool mayContribute(TerrainTileId id) const;
     [[nodiscard]] std::vector<TerrainTileId> detailDomains(Bounds footprint = {}) const;
 
 private:

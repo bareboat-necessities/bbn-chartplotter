@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <charconv>
 #include <cmath>
@@ -550,7 +551,7 @@ void invalidateDomain(std::set<TerrainTileId>& changed, TerrainTileId domain) {
 
 struct RegionalTerrainInventory::Impl {
     std::vector<TerrainTileId> matchingDomains(Bounds footprint, bool sourcePadding,
-                                                int maxZoom = maximumTerrainZoom) const {
+                                                int maxZoom = maximumTerrainZoom, bool firstOnly = false) const {
         std::set<TerrainTileId> result;
         auto west = footprint.west / worldWidth + 0.5;
         auto east = footprint.east / worldWidth + 0.5;
@@ -567,6 +568,7 @@ struct RegionalTerrainInventory::Impl {
         for (int zoom = 1; zoom <= maxZoom; ++zoom) {
             const auto count = 1 << zoom;
             const auto& level = levels[zoom];
+            if (level.empty()) continue;
             const auto padding = sourcePadding ? 0.25 / count : 0.0;
             const auto [firstY, lastY] = indexRange(north - padding, south + padding, count);
             for (const int wrap : {-1, 0, 1}) {
@@ -575,11 +577,18 @@ struct RegionalTerrainInventory::Impl {
                 for (auto entry = level.lower_bound({zoom, firstX, firstY});
                      entry != level.end() && entry->first.x <= lastX; ++entry) {
                     const auto id = entry->first;
-                    if (id.y >= firstY && id.y <= lastY) result.insert(id);
+                    if (id.y < firstY || id.y > lastY) continue;
+                    if (firstOnly) return {id};
+                    result.insert(id);
                 }
             }
         }
         return {result.begin(), result.end()};
+    }
+
+    std::vector<TerrainTileId> matchingSourceDomains(TerrainTileId id, bool firstOnly = false) const {
+        return matchingDomains(paddedDomain(id, 1.0 / HeightTile::intervals), true,
+                               std::min(id.zoom + 3, maximumTerrainZoom), firstOnly);
     }
 
     bool registerSource(TerrainTileId domain, const RegionalReliefRaster& source) {
@@ -587,6 +596,7 @@ struct RegionalTerrainInventory::Impl {
         auto [prior, inserted] = entry.try_emplace(source.raster.path, source);
         if (!inserted && sameRaster(prior->second, source)) return false;
         if (!inserted) prior->second = source;
+        hasRegisteredSources.store(true);
         return true;
     }
 
@@ -596,6 +606,7 @@ struct RegionalTerrainInventory::Impl {
     };
     using Sources = std::map<fs::path, RegionalReliefRaster>;
     std::array<std::map<TerrainTileId, Sources>, maximumTerrainZoom + 1> levels;
+    std::atomic<bool> hasRegisteredSources{};
     mutable std::shared_mutex mutex;
     fs::path cache;
     ReliefProviderSelection providers;
@@ -751,8 +762,7 @@ RegionalReliefInputs RegionalTerrainInventory::sources(TerrainTileId id) const {
     RegionalReliefInputs result{{id.zoom, id.x, id.y}, {}};
     if (id.zoom < 1 || !validTerrainTileId(id)) return result;
     const std::shared_lock lock(impl_->mutex);
-    auto domains = impl_->matchingDomains(paddedDomain(id, 1.0 / HeightTile::intervals), true,
-                                         std::min(id.zoom + 3, maximumTerrainZoom));
+    auto domains = impl_->matchingSourceDomains(id);
     // Favor domains at or above the target scale. A tiny piece of the
     // lattice should not crowd out spatially broad lower-resolution donors.
     std::ranges::sort(domains, [id](TerrainTileId a, TerrainTileId b) {
@@ -769,6 +779,12 @@ RegionalReliefInputs RegionalTerrainInventory::sources(TerrainTileId id) const {
         }
     }
     return result;
+}
+
+bool RegionalTerrainInventory::mayContribute(TerrainTileId id) const {
+    if (!impl_->hasRegisteredSources.load() || id.zoom < 1 || !validTerrainTileId(id)) return false;
+    const std::shared_lock lock(impl_->mutex);
+    return !impl_->matchingSourceDomains(id, true).empty();
 }
 
 std::vector<TerrainTileId> RegionalTerrainInventory::detailDomains(Bounds footprint) const {

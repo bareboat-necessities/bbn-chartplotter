@@ -30,6 +30,9 @@ constexpr int maximumMetadataBytes = 1024;
 constexpr std::uint64_t walLimit = 2ULL << 20;
 constexpr std::size_t maximumBatch = 16;
 constexpr std::size_t maximumTouches = 64;
+constexpr int maximumCertificates = 8192;
+constexpr std::size_t certificateFixedPayloadSize =
+    1 + 7 * sizeof(std::uint64_t) + 3 * sizeof(std::uint32_t) + sizeof(std::uint16_t);
 constexpr std::size_t sampleCount = HeightTile::side * HeightTile::side;
 constexpr std::size_t basePayloadSize = 3 + sampleCount * 3;
 constexpr std::size_t maximumPayloadSize = basePayloadSize + sampleCount +
@@ -380,9 +383,9 @@ public:
     template<class Unsigned>
     bool read(Unsigned& value) {
         if (bytes_.size() < sizeof(value)) return false;
-        std::uint32_t bits{};
+        std::uint64_t bits{};
         for (std::size_t i = 0; i < sizeof(value); ++i) {
-            bits |= static_cast<std::uint32_t>(bytes_[i]) << (8 * i);
+            bits |= static_cast<std::uint64_t>(bytes_[i]) << (8 * i);
         }
         bytes_ = bytes_.subspan(sizeof(value));
         value = static_cast<Unsigned>(bits);
@@ -393,6 +396,13 @@ public:
         std::uint32_t bits{};
         if (!read(bits)) return false;
         value = std::bit_cast<float>(bits);
+        return true;
+    }
+
+    bool read(double& value) {
+        std::uint64_t bits{};
+        if (!read(bits)) return false;
+        value = std::bit_cast<double>(bits);
         return true;
     }
 
@@ -489,6 +499,55 @@ bool unpackSamples(sqlite3_stmt* statement, HeightTile& tile) {
 
 bool unpackTile(sqlite3_stmt* statement, HeightTile& tile) {
     return unpackMetadata(statement, tile) && unpackSamples(statement, tile);
+}
+
+constexpr std::array certificateMeasures{
+    &TerrainSurfaceApproximation::maximumError, &TerrainSurfaceApproximation::rmsError,
+    &TerrainSurfaceApproximation::maximumParentSpan, &TerrainSurfaceApproximation::minimumMagnitude,
+    &TerrainSurfaceApproximation::maximumMagnitude, &TerrainSurfaceApproximation::maximumSlope,
+    &TerrainSurfaceApproximation::maximumSlopeError,
+};
+
+bool validCertificate(const TerrainSurfaceApproximation& error) {
+    return (error.surface == TerrainSurface::land || error.surface == TerrainSurface::water) &&
+        std::ranges::all_of(certificateMeasures, [&](const auto field) {
+            const auto value = error.*field;
+            return std::isfinite(value) && value >= 0;
+        }) &&
+        error.minimumMagnitude <= error.maximumMagnitude && error.maximumMagnitude <= 32767 &&
+        error.maximumError <= error.maximumMagnitude - error.minimumMagnitude &&
+        error.maximumParentSpan <= error.maximumMagnitude - error.minimumMagnitude &&
+        (error.surface != TerrainSurface::water || error.minimumMagnitude >= 5);
+}
+
+std::optional<TerrainSurfaceApproximation> unpackCertificate(sqlite3_stmt* statement, int column,
+                                                              TerrainTileId id, std::string_view generation) {
+    if (sqlite3_column_type(statement, column) != SQLITE_BLOB) return {};
+    const auto count = sqlite3_column_bytes(statement, column);
+    const auto* data = static_cast<const std::uint8_t*>(sqlite3_column_blob(statement, column));
+    const auto payloadSize = certificateFixedPayloadSize + generation.size();
+    if (!data || count <= 4 || static_cast<std::size_t>(count) > ZSTD_compressBound(payloadSize) ||
+        (data[4] & (1 << 2)) == 0) return {};
+    std::vector<std::uint8_t> bytes;
+    try {
+        bytes = zstdDecompress(std::span(data, static_cast<std::size_t>(count)), payloadSize);
+    } catch (const std::runtime_error&) {
+        return {};
+    }
+    PayloadReader reader(bytes);
+    std::uint32_t zoom{}, x{}, y{};
+    std::string payloadGeneration;
+    if (!reader.read(zoom) || !reader.read(x) || !reader.read(y) || !reader.read(payloadGeneration) ||
+        zoom != static_cast<std::uint32_t>(id.zoom) || x != static_cast<std::uint32_t>(id.x) ||
+        y != static_cast<std::uint32_t>(id.y) || payloadGeneration != generation) return {};
+    std::uint8_t surface{};
+    TerrainSurfaceApproximation error;
+    if (!reader.read(surface)) return {};
+    error.surface = static_cast<TerrainSurface>(surface);
+    for (const auto field : certificateMeasures) {
+        if (!reader.read(error.*field)) return {};
+    }
+    return reader.remaining().empty() && validCertificate(error) ? std::optional{error} : std::nullopt;
 }
 
 } // namespace
@@ -823,6 +882,73 @@ std::size_t TerrainStore::writeBatch(std::span<const TerrainCacheEntry> entries,
     return written;
 }
 
+void TerrainStore::readCertificates(TerrainErrorCertificates& certificates) {
+    certificates.edges.clear();
+    const auto db = impl_->db.get();
+    if (integerQuery(db, "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'terrain_certificates_v1'") != 1) {
+        return;
+    }
+    const auto query = prepare(db, "SELECT generation, zoom, x, y, bounds FROM terrain_certificates_v1"
+                                   " ORDER BY id DESC LIMIT ?1");
+    const StatementUse use(query.get());
+    use.bind(1, maximumCertificates);
+    int result;
+    while ((result = use.step()) == SQLITE_ROW) {
+        TerrainTileId id;
+        std::string generation;
+        if (!readInt(query.get(), 1, id.zoom) || !readInt(query.get(), 2, id.x) || !readInt(query.get(), 3, id.y) ||
+            !readText(query.get(), 0, generation) || !validKey(id, generation) || id.zoom == 0 ||
+            certificates.generations[id.zoom] != generation) continue;
+        if (const auto error = unpackCertificate(query.get(), 4, id, generation)) {
+            certificates.edges.insert_or_assign(id, *error);
+        }
+    }
+    if (result != SQLITE_DONE) databaseError(db);
+}
+
+bool TerrainStore::writeCertificates(std::span<const TerrainCertificateEntry> entries) {
+    if (entries.empty()) return true;
+    if (!impl_->writable || !impl_->ensureWalSpace()) return false;
+    const auto db = impl_->db.get();
+    const Transaction transaction(db, true);
+    if (!transaction || !impl_->walHasSpace()) return false;
+    execute(db, "CREATE TABLE IF NOT EXISTS terrain_certificates_v1 ("
+                " id INTEGER PRIMARY KEY, generation TEXT NOT NULL, zoom INTEGER NOT NULL,"
+                " x INTEGER NOT NULL, y INTEGER NOT NULL, bounds BLOB NOT NULL,"
+                " UNIQUE(generation, zoom, x, y)) STRICT");
+    const auto insert = prepare(db, "INSERT OR REPLACE INTO terrain_certificates_v1"
+                                    " (generation, zoom, x, y, bounds) VALUES (?1, ?2, ?3, ?4, ?5)");
+    for (const auto& entry : entries) {
+        if (!validKey(entry.id, entry.generation) || entry.id.zoom == 0 || !validCertificate(entry.error)) continue;
+        std::vector<std::uint8_t> payload;
+        payload.reserve(certificateFixedPayloadSize + entry.generation.size());
+        append(payload, static_cast<std::uint32_t>(entry.id.zoom));
+        append(payload, static_cast<std::uint32_t>(entry.id.x));
+        append(payload, static_cast<std::uint32_t>(entry.id.y));
+        appendText(payload, entry.generation);
+        append(payload, static_cast<std::uint8_t>(entry.error.surface));
+        for (const auto field : certificateMeasures) append(payload, std::bit_cast<std::uint64_t>(entry.error.*field));
+        std::vector<std::uint8_t> encoded(ZSTD_compressBound(payload.size()));
+        const auto size = ZSTD_compress2(impl_->compressor.get(), encoded.data(), encoded.size(), payload.data(), payload.size());
+        if (ZSTD_isError(size)) return false;
+        const StatementUse use(insert.get());
+        bindKey(use, entry.id, entry.generation);
+        use.bind(5, std::span(encoded).first(size));
+        const auto result = use.step();
+        if (result == SQLITE_FULL) return false;
+        if (result != SQLITE_DONE) databaseError(db);
+    }
+    const auto trim = prepare(db, "DELETE FROM terrain_certificates_v1 WHERE id <= "
+                                  "(SELECT id FROM terrain_certificates_v1 ORDER BY id DESC LIMIT 1 OFFSET ?1)");
+    const StatementUse use(trim.get());
+    use.bind(1, maximumCertificates);
+    const auto result = use.step();
+    if (result == SQLITE_FULL) return false;
+    if (result != SQLITE_DONE) databaseError(db);
+    transaction.commit();
+    return true;
+}
+
 std::vector<HeightTile> readPackagedTerrain(const std::filesystem::path& path, std::string_view generation) {
     const terrain_trace::Scope decode("packaged_terrain_decode");
     const auto db = openDatabase(immutableSqliteUri(path).c_str(), SQLITE_OPEN_READONLY | SQLITE_OPEN_URI);
@@ -905,6 +1031,7 @@ TerrainPruneResult pruneNormalizedTerrain(const std::filesystem::path& cacheDire
     };
     const auto targetPages = maximumBytes / pageSize;
     TerrainPruneResult result;
+    if (usedPages() > targetPages) execute(db, "DROP TABLE IF EXISTS terrain_certificates_v1");
     const auto evict = "DELETE FROM terrain_tiles WHERE id IN (" + evictionOrder(false) + ")";
     while (usedPages() > targetPages) {
         const Transaction transaction(db);

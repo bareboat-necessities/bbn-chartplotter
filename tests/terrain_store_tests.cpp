@@ -381,6 +381,49 @@ void pruneStore(const FixtureDirectory& fixture) {
     expect(store.read(coarse.id, "generation") == coarse, "Pruning evicted coarse terrain before fine terrain");
 }
 
+void verifyErrorCertificates(const FixtureDirectory& fixture) {
+    const auto file = fixture.file("error-certificates.db");
+    constexpr TerrainTileId id{9, 276, 220};
+    const TerrainCertificateEntry entry{
+        .generation = "world-generation-1",
+        .id = id,
+        .error = {.surface = TerrainSurface::water, .maximumError = 3.5, .rmsError = 0.15,
+                  .maximumParentSpan = 7, .minimumMagnitude = 2000, .maximumMagnitude = 2300,
+                  .maximumSlope = 0.005, .maximumSlopeError = 0.002},
+    };
+    {
+        TerrainStore store(file);
+        expect(store.writeCertificates(std::array{entry}), "Could not persist terrain certificate");
+    }
+    {
+        TerrainStore store(file);
+        TerrainErrorCertificates snapshot;
+        snapshot.generations[id.zoom] = "world-generation-2";
+        store.readCertificates(snapshot);
+        expect(snapshot.edges.empty(), "The certificate must match the current source generation");
+        snapshot.generations[id.zoom] = entry.generation;
+        store.readCertificates(snapshot);
+        expect(snapshot.edges.size() == 1 && snapshot.edges.at(id).maximumError == 3.5 &&
+               snapshot.edges.at(id).maximumSlopeError == 0.002,
+               "The certificate must preserve exact bounds without a cached heightfield");
+    }
+    mutate(file, "UPDATE terrain_certificates_v1 SET x = x + 1");
+    {
+        TerrainStore store(file);
+        TerrainErrorCertificates snapshot;
+        snapshot.generations[id.zoom] = entry.generation;
+        store.readCertificates(snapshot);
+        expect(snapshot.edges.empty(), "A damaged key cannot retarget a valid certificate to a different tile");
+    }
+    mutate(file, "UPDATE terrain_certificates_v1 SET x = x - 1");
+    mutate(file, "UPDATE terrain_certificates_v1 SET bounds = zeroblob(length(bounds))");
+    TerrainStore store(file);
+    TerrainErrorCertificates snapshot;
+    snapshot.generations[id.zoom] = entry.generation;
+    store.readCertificates(snapshot);
+    expect(snapshot.edges.empty(), "Treat a corrupt certificate as unavailable");
+}
+
 } // namespace
 
 int main() {
@@ -394,6 +437,7 @@ int main() {
         boundedWal(fixture);
         inspectStore(fixture);
         pruneStore(fixture);
+        verifyErrorCertificates(fixture);
         std::cout << "Normalized terrain store, sample lattice and cache limits passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

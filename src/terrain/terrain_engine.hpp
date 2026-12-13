@@ -17,6 +17,8 @@ namespace chart {
 
 class ResourceManager;
 class WorkerPool;
+struct TerrainErrorCertificates;
+struct TerrainSurfaceApproximation;
 
 using TerrainLoadTile = std::function<std::shared_ptr<const HeightTile>(TerrainTileId, std::stop_token)>;
 
@@ -35,6 +37,10 @@ struct TerrainEngineOptions {
     // Maximum geometric approximation in drawable pixels. Zero uses the
     // distance and source-spacing cut without projected-error simplification.
     double projectedErrorPixels{};
+    std::function<std::shared_ptr<const TerrainErrorCertificates>()> errorCertificates{};
+    std::function<bool(TerrainTileId)> certificateEligible{};
+    // Worker callback for a verified child/parent measurement.
+    std::function<void(const HeightTile&, const TerrainSurfaceApproximation&)> recordErrorCertificate{};
 };
 
 struct TerrainFrame {

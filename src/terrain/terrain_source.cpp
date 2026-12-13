@@ -24,6 +24,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <numbers>
 #include <sstream>
@@ -602,6 +603,12 @@ struct WorldTerrainSource::Impl {
     struct Inventory {
         std::uint64_t revision{};
         SourceSet sources;
+        std::array<std::string, maximumTerrainZoom + 1> certificateGenerations;
+    };
+
+    struct PublishedCertificates {
+        std::shared_ptr<const Inventory> catalog;
+        std::shared_ptr<const TerrainErrorCertificates> metadata;
     };
 
     static constexpr auto probeInterval = std::chrono::seconds(2);
@@ -700,7 +707,22 @@ struct WorldTerrainSource::Impl {
         auto updated = std::make_shared<Inventory>(Inventory{
             .revision = previous ? previous->revision + 1 : 1,
             .sources = std::move(sources),
+            .certificateGenerations = {},
         });
+        const Source* parentSource{};
+        for (int zoom = 0; zoom <= maximumTerrainZoom; ++zoom) {
+            const Source* preferred{};
+            for (const auto& source : updated->sources) {
+                if (source && source->fits(zoom) &&
+                    (!preferred || source->attribution.resolutionMetres < preferred->attribution.resolutionMetres)) {
+                    preferred = source.get();
+                }
+            }
+            // Never skip a level when the independently normalized child
+            // can use a different, higher-priority source than its parent.
+            if (preferred && preferred == parentSource) updated->certificateGenerations[zoom] = preferred->generation;
+            parentSource = preferred;
+        }
         float best = -1.0F;
         for (const auto& source : updated->sources) {
             if (source && (best < 0 || source->attribution.resolutionMetres < best)) {
@@ -728,6 +750,65 @@ struct WorldTerrainSource::Impl {
             }
             return {};
         }
+    }
+
+    std::shared_ptr<const TerrainErrorCertificates> errorCertificates() const {
+        const auto catalog = inventory.load();
+        const auto snapshot = certificates.load();
+        if (!snapshot || snapshot->catalog != catalog || snapshot->metadata->edges.empty()) return {};
+        if (std::ranges::any_of(catalog->sources, [](const auto& source) {
+            return source && source->retryAfter.load() != Clock::time_point{};
+        })) return {};
+        return snapshot->metadata;
+    }
+
+    void recordErrorCertificate(const HeightTile& child, const TerrainSurfaceApproximation& error) {
+        if (cache.empty() || !validTerrainTileId(child.id) || child.id.zoom == 0 || child.contributions.size() != 1) return;
+        const auto catalog = inventory.load();
+        const auto& contributor = child.contributions.front();
+        if (!catalog || contributor.generation != catalog->certificateGenerations[child.id.zoom]) return;
+        const auto published = certificates.load();
+        if (published && published->catalog == catalog && published->metadata->edges.contains(child.id)) return;
+        const std::lock_guard lock(certificateMutex);
+        if (pendingCertificates.size() >= 1024) return;
+        pendingCertificates.try_emplace(child.id, TerrainCertificateEntry{contributor.generation, child.id, error});
+    }
+
+    void refreshCertificates(const std::shared_ptr<const Inventory>& catalog, std::stop_token stop) {
+        if (cache.empty() || !catalog || stop.stop_requested()) return;
+        std::vector<TerrainCertificateEntry> entries;
+        {
+            const std::lock_guard lock(certificateMutex);
+            for (auto& [id, entry] : pendingCertificates) {
+                if (entry.generation == catalog->certificateGenerations[id.zoom]) entries.push_back(std::move(entry));
+            }
+            pendingCertificates.clear();
+        }
+        const auto published = certificates.load();
+        if (entries.empty() && published && published->catalog == catalog) return;
+        if (entries.empty()) {
+            std::error_code error;
+            const auto path = cache / terrainStoreCacheDirectory / normalizedTerrainDatabaseName;
+            if (!fs::is_regular_file(path, error)) return;
+        }
+        auto store = takeStore();
+        if (!store) return;
+        try {
+            const terrain_trace::Scope trace("terrain_certificate_cache_refresh");
+            if (store->writeCertificates(entries) && !stop.stop_requested()) {
+                auto snapshot = std::make_shared<TerrainErrorCertificates>();
+                snapshot->generations = catalog->certificateGenerations;
+                store->readCertificates(*snapshot);
+                if (inventory.load() == catalog && !stop.stop_requested()) {
+                    certificates.store(std::make_shared<PublishedCertificates>(PublishedCertificates{
+                        catalog, std::move(snapshot),
+                    }));
+                }
+            }
+        } catch (const std::exception& error) {
+            std::clog << "Terrain error certificates: " << error.what() << '\n';
+        }
+        stores.give(std::move(store));
     }
 
     struct CacheWrite {
@@ -956,9 +1037,12 @@ struct WorldTerrainSource::Impl {
     std::array<std::string, std::tuple_size_v<SourceSet>> failedIdentity;
     std::atomic<Clock::time_point> nextProbe{}, nextStoreRetry{};
     std::atomic<std::shared_ptr<const Inventory>> inventory;
+    std::atomic<std::shared_ptr<const PublishedCertificates>> certificates;
     std::atomic<std::uint64_t> publishedRevision{};
     std::atomic<float> availableResolution{-1.0F};
     IdleConnections<TerrainStore, 4> stores;
+    std::mutex certificateMutex;
+    std::map<TerrainTileId, TerrainCertificateEntry> pendingCertificates;
     std::mutex writeMutex;
     std::condition_variable_any writeChanged;
     std::vector<CacheWrite> pendingWrites;
@@ -980,7 +1064,10 @@ float WorldTerrainSource::availableResolutionMetres() const noexcept {
 }
 
 std::uint64_t WorldTerrainSource::refresh(std::stop_token stop) {
-    if (const auto catalog = impl_->refresh(true, stop)) return catalog->revision;
+    if (const auto catalog = impl_->refresh(true, stop)) {
+        impl_->refreshCertificates(catalog, stop);
+        return catalog->revision;
+    }
     return 0;
 }
 
@@ -992,8 +1079,17 @@ std::shared_ptr<const HeightTile> WorldTerrainSource::load(TerrainTileId id, std
     return impl_->load(id, stop, prepared);
 }
 
+std::shared_ptr<const TerrainErrorCertificates> WorldTerrainSource::errorCertificates() const {
+    return impl_->errorCertificates();
+}
+
+void WorldTerrainSource::recordErrorCertificate(const HeightTile& child, const TerrainSurfaceApproximation& error) {
+    impl_->recordErrorCertificate(child, error);
+}
+
 void WorldTerrainSource::flushPrepared(std::stop_token stop) {
     impl_->flushPrepared(stop);
+    impl_->refreshCertificates(impl_->inventory.load(), stop);
 }
 
 } // namespace chart

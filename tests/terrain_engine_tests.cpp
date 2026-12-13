@@ -339,6 +339,61 @@ void testProjectedErrorCoarsensVerifiedSubtrees(TerrainSurface surface) {
     expect(survey.tiles.size() > settled.tiles.size(), "Known regional-source detail is never hidden by a surface bound");
 }
 
+void testPersistentCertificatesPreventUnnecessaryLoads() {
+    constexpr TerrainTileId detail{10, 510, 509};
+    constexpr TerrainTileId intermediate{9, detail.x / 2, detail.y / 2};
+    constexpr TerrainTileId coarse{8, intermediate.x / 2, intermediate.y / 2};
+    const View view{.center = terrainTileBounds(detail).center(), .metersPerPixel = 15, .tilt = 65};
+    const auto reference = deepWater(root);
+    auto snapshot = std::make_shared<TerrainErrorCertificates>();
+    snapshot->generations[intermediate.zoom] = reference->contributions.front().generation;
+    snapshot->generations[detail.zoom] = snapshot->generations[intermediate.zoom];
+    snapshot->edges.emplace(intermediate, *terrainSurfaceApproximation(*deepWater(intermediate), *deepWater(coarse)));
+    snapshot->edges.emplace(detail, *terrainSurfaceApproximation(*deepWater(detail), *deepWater(intermediate)));
+    const auto run = [&](const std::shared_ptr<TerrainErrorCertificates>& certificates, bool expectedIntermediateRequest,
+                         bool expectedDetailRequest, bool changeGeneration, bool overlappingSource = false) {
+        WorkerPool workers(2, {}, WorkerPool::CountPolicy::headless);
+        Wake wake;
+        std::atomic<unsigned> detailRequests{};
+        std::atomic<unsigned> intermediateRequests{};
+        TerrainEngine engine(workers, {
+            .load = [&](TerrainTileId id, std::stop_token) {
+                if (id == detail) ++detailRequests;
+                if (id == intermediate) ++intermediateRequests;
+                auto height = deepWater(id);
+                if (changeGeneration) height->contributions.front().generation = "replacement";
+                return height;
+            },
+            .wake = [&] { wake.signal(); }, .resources = {}, .maxZoom = 10,
+            .availableWorldResolution = [] { return 50.0; }, .projectedErrorPixels = 0.25,
+            .errorCertificates = [&] { return certificates; },
+            .certificateEligible = [&](TerrainTileId id) { return !overlappingSource || id != detail; },
+        });
+        const auto settled = wake.until(engine, view, [](const auto& frame) { return has(frame, root) && !frame.pending; });
+        expect(static_cast<bool>(detailRequests.load()) == expectedDetailRequest,
+               "Only a complete, generation-compatible subtree can skip the detail load");
+        expect(static_cast<bool>(intermediateRequests.load()) == expectedIntermediateRequest,
+               "A complete certificate also skips the nonresident intermediate level");
+        expect(has(settled, root), "The verified parent retains terrain coverage");
+    };
+    run(snapshot, false, false, false);
+    run(snapshot, true, true, true);
+    run(snapshot, true, true, false, true);
+    auto cumulative = std::make_shared<TerrainErrorCertificates>(*snapshot);
+    const ReliefProjection projection(view, screen.y);
+    for (auto& [id, error] : cumulative->edges) {
+        const auto base = terrainProjectedApproximation(id, error, projection).gradientError;
+        error.maximumSlopeError = 1;
+        const auto coefficient = terrainProjectedApproximation(id, error, projection).gradientError - base;
+        error.maximumSlopeError = (0.0045 - base) / coefficient;
+    }
+    // Each individual edge is within the 0.006 entry bound. The combined
+    // path exceeds even the 0.008 retaining bound.
+    run(cumulative, true, false, false);
+    snapshot->edges.erase(detail);
+    run(snapshot, true, true, false);
+}
+
 void testCdlodSelectsChildQuadrantsIndependently() {
     WorkerPool workers(1);
     Wake wake;
@@ -728,6 +783,7 @@ int main() {
         testTiltedPlanarLandPreservesFeatures();
         testProjectedErrorCoarsensVerifiedSubtrees(TerrainSurface::water);
         testProjectedErrorCoarsensVerifiedSubtrees(TerrainSurface::land);
+        testPersistentCertificatesPreventUnnecessaryLoads();
         testCdlodSelectsChildQuadrantsIndependently();
         testIncrementalAndWrappedCoverage();
         testHysteresisAndPresentationReuse();

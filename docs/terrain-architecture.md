@@ -131,15 +131,45 @@ deviation has a separate 0.008 limit and the same hysteresis. Selection
 restores branches whose removal would unbalance a finer edge or corner,
 including across the antimeridian.
 
-This cut applies to verified, single-generation, complete deep water with
-constant shader albedo. Known regional detail paths, incomplete samples and
-unknown or changing sources keep the ordinary distance and source-spacing
-selection. The current implementation still requests the candidate
-normalized tiles, so an unobserved descendant cannot be mistaken for a
-smooth region. Coarsening retires geometry within the bounded approximation.
-Re-admission uses the existing CDLOD parent morph and shared-edge rules.
-The frame reuses its classification when the projection, requested tile
-set, and resident generations agree. [Measured views and tradeoffs](terrain-benchmarks.md#projected-error-cut)
+This cut applies to verified single-generation land and water surfaces.
+An additional linear albedo bound protects the terrain color ramp where
+the shader responds to sample depth or elevation. Mixed surface classes,
+incomplete samples, drying areas, and known regional detail retain the
+ordinary distance and source-spacing selection. Coarsening and re-admission
+use the existing CDLOD parent morph and shared-edge rules.
+
+### Persistent hierarchical error certificates
+
+A bounded table in the normalized cache stores child-to-parent residuals
+independently of the compressed heightfields. It records raw maximum and
+RMS residuals, parent-edge height spans, elevation bounds, class, and
+gradient bounds. Each record covers the measured same-source pair,
+including its halos. Interactive preparation publishes records from
+existing worker comparisons. Headless preparation also compares complete
+resident pairs after the requested hierarchy finishes. Neither path
+requires a separate global precomputation pass.
+
+An asynchronous source refresh loads an immutable certificate snapshot for
+the frame thread. A record is eligible when its source remains the
+preferred source for both grid levels. When a finer tier overtakes a
+coarser tier, the cross-source edge has no certificate. The selector
+checks the current live ancestor and adds the projected pair bounds from
+every needed path, including planned descendants whose data have not been
+loaded. Missing edges, a budget-truncated traversal, and stale residents
+keep the affected path on normal refinement. The balance check still
+applies to the proposed cut. Verified omissions happen before tile
+submission, so they can avoid cache lookups, source reads, and uploads.
+The numerical bounds compare the fixed nested parent and child surfaces.
+The renderer's distance morph still governs intermediate geometry and normals.
+
+The table retains up to 8,192 checksum-validated edges. Certificates
+survive heightfield eviction and can be reclaimed by explicit cache
+pruning. Regional composition retains resident comparisons. For a
+worldwide certificate, the selector also checks the regional catalog
+using the same halo-padded coverage query as the tile loader.
+The frame reuses its decision while the projection, planned tile set,
+source snapshot, and resident generations agree.
+[Measured views and tradeoffs](terrain-benchmarks.md#projected-error-cut)
 
 The view's ground metres per pixel drive separate continuous land and seabed
 exaggeration curves. Each vertex uses its latitude's Web Mercator scale and

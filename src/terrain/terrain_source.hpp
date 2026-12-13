@@ -14,6 +14,8 @@
 namespace chart {
 
 class ResourceManager;
+struct TerrainErrorCertificates;
+struct TerrainSurfaceApproximation;
 
 // Installed data take precedence over the build-tree copy. Resolve on a worker.
 [[nodiscard]] std::filesystem::path packagedTerrainGrid();
@@ -40,6 +42,10 @@ public:
     [[nodiscard]] std::shared_ptr<const HeightTile> loadPackagedRoot(std::stop_token stop = {});
     [[nodiscard]] std::shared_ptr<const HeightTile> load(TerrainTileId id, std::stop_token stop = {},
                                                          bool prepared = false);
+    // The frame thread only acquires an immutable snapshot. SQLite publication
+    // is handled by refresh or headless preparation.
+    [[nodiscard]] std::shared_ptr<const TerrainErrorCertificates> errorCertificates() const;
+    void recordErrorCertificate(const HeightTile& child, const TerrainSurfaceApproximation& error);
     // Headless callers flush the last partial publication batch after tile jobs complete.
     void flushPrepared(std::stop_token stop = {});
 

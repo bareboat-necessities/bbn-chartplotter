@@ -313,6 +313,60 @@ for threshold in 0 0.25 0.5 1 2; do
 done
 ```
 
+#### Persisted certificates at the close Pacific camera
+
+Headless preparation at the camera above published 43 certificates for 48
+normalized tiles. A matched software Vulkan test used two preparation
+workers, two Lavapipe workers, four pinned logical CPUs, and five
+alternating launches per configuration. The reviewed terrain code and
+renderer came from `1657525`, whose terrain code matches `290ace73`. The
+focused candidate changed the terrain data and selection path only. For
+the empty-heightfield runs, each disposable copy retained the certificate
+table and dropped derived heightfields before launch. The runs reused
+the same native GEBCO file without dropping its filesystem page cache.
+
+| Metric | Reviewed empty | Certificates empty | Reviewed warm | Certificates warm |
+| --- | ---: | ---: | ---: | ---: |
+| Tile worker jobs and normalized cache lookups | 48 | 41 | 48 | 41 |
+| Elevation normalizations | 48 | 41 | 0 | 0 |
+| Native positional window bytes | 600,698 | 592,394 | 0 | 0 |
+| GPU upload records | 40 | 33 | 40 | 33 |
+| Settled draws / triangles | 1 / 2,048 | 1 / 2,048 | 1 / 2,048 | 1 / 2,048 |
+| CPU frame p50 / p95 / p99 (ms) | 2.14 / 2.38 / 3.38 | 2.68 / 3.16 / 4.93 | 2.29 / 2.94 / 4.32 | 1.94 / 2.35 / 3.09 |
+| GPU pass p50 / p95 / p99 (ms) | 1.86 / 1.98 / 2.09 | 2.31 / 2.75 / 4.03 | 2.11 / 2.75 / 2.81 | 1.78 / 2.19 / 2.67 |
+
+The seven skipped requests were all level 12. Cache and native byte
+counts were stable over five repetitions. An isolation run using the
+candidate binary with the certificate table dropped also made 48
+requests. Native bytes are requested windows, including filesystem cache
+hits. Retaining metadata avoids reads in those windows. The test did
+not measure physical disk traffic.
+
+The CPU p95 ranges in the empty runs overlapped at 2.20–2.74 ms for the
+reviewed build and 2.15–4.90 ms for certificates. GPU p95 ranged from
+1.94–2.38 ms and 1.87–4.64 ms, respectively. The certificate lookup
+took 0.41–0.65 ms in a background worker. Settled selection p95
+increased from 5 to 14 µs with an empty heightfield cache and held
+at 7 µs warm. The empty-heightfield render pass was slower in the median
+run even with identical settled geometry. These runs establish reduced
+pipeline work, with frame timing varying across launches.
+
+A separate consecutive swapchain readback recorded 31 control frames
+and 49 candidate frames, including startup. The final 640 × 400 RGBA
+frames were byte-identical. The candidate readback still submitted 41
+tile jobs compared with 48 in the control.
+
+To prepare a seed cache, run the same camera command with `--prepare-relief`
+and omit `--basemap-only` and `--frames`. Clone only its normalized
+SQLite database with SQLite backup, and symlink the installed raw grids
+into each disposable cache. To isolate certificate effects, run the
+same binary with `terrain_certificates_v1` present and absent. Delete
+`terrain_activity` and `terrain_tiles` rows in the disposable caches
+for the empty-heightfield comparison. Count `tile_worker`,
+`normalized_cache_lookup`, `world_elevation_normalization`, and
+`gpu_upload_record` records. Sum the values on
+`world_native_positional_read` to reproduce the native window byte count.
+
 #### Close seabed height compression
 
 An isolated Vulkan comparison used the same native GEBCO cameras with the
