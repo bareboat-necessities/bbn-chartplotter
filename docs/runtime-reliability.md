@@ -208,6 +208,37 @@ memory plateau. The terrain coverage check applies to sampled presented
 frames. Use it for terrain-only replays and run the consecutive Vulkan
 capture separately to check the full sequence during transitions.
 
+### 30-minute retention checkpoint
+
+The `5b491af` renderer with F9 resource reporting completed 1,803 seconds of
+navigation at 1280 × 720 on Debian Trixie amd64 with Lavapipe. Both managed
+CPU and GPU budgets were 32 MiB. The test used cached ETOPO inputs, packaged
+GEBCO and five live worldwide imports alternating the medium grid and
+packaged grid at five-minute intervals. It completed 472 tours and 43,163
+Vulkan frames. All 480 sampled relief-active frames drew terrain. Viewer
+shutdown took about 95 ms and released all managed CPU and Vulkan
+reservations.
+
+| Home view metric | Middle third median | Final third median |
+| --- | ---: | ---: |
+| Process RSS (MiB) | 183.0 | 163.2 |
+| Proportional set size (MiB) | 169.2 | 137.9 |
+| Anonymous memory (MiB) | 105.0 | 100.8 |
+| Managed CPU (MiB) | 3.35 | 3.35 |
+| Managed Vulkan (MiB) | 8.06 | 8.06 |
+| Texture descriptor sets | 385 | 385 |
+| Fence-retired textures | 0 | 0 |
+| Open file descriptors | 17 | 17 |
+| Cache database sizes (MiB) | 15.9 | 23.6 |
+
+Peak process RSS was 267.2 MiB. The median home GDAL block cache alternated
+between about 3.6 MiB and 26–27 MiB with the installed source. After the
+first import, five-minute median anonymous memory stayed between 100.9 and
+105.0 MiB while shared resident mappings varied with executor load. The
+cache database continued to acquire normalized tiles from successive source
+generations. The final home WAL samples held at 636 KiB. This checkpoint
+measures software Vulkan and local file cache behavior on the executor.
+
 ### Multisample attachment pressure
 
 At 1920 × 1080 on Lavapipe, the color and depth attachments for requested
