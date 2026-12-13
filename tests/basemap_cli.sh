@@ -26,7 +26,15 @@ if ((install_result != 1)) || ! grep -Fxq "$missing_message" "$work/missing.log"
 fi
 
 "$fixture" --write-fixture "$work/shapefiles"
-"$plotter" --offline --import-basemap "$work/shapefiles" --cache-dir "$cache" --prepare-jobs 2 >"$work/cold.log" 2>&1
+PROJ_DATA="$work/missing-proj-data" \
+    "$plotter" --offline --import-basemap "$work/shapefiles" --cache-dir "$cache" --prepare-jobs 2 >"$work/cold.log" 2>&1 || {
+    cat "$work/cold.log" >&2
+    exit 1
+}
+if grep -Eiq 'cannot find proj\.db|unable to open database file' "$work/cold.log"; then
+    cat "$work/cold.log" >&2
+    exit 1
+fi
 grep -F 'crude | preparing meshes' "$work/cold.log"
 grep -F 'crude | syncing and publishing mesh database' "$work/cold.log"
 grep -F 'resolution crude | built' "$work/cold.log"

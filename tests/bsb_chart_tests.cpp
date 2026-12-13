@@ -675,7 +675,13 @@ void testBrazilSnapshotInput() {
 
 } // namespace
 
-int main() try {
+int main(int argc, char** argv) try {
+    if (argc == 3 && std::string_view(argv[1]) == "--write-brazil-fixture") {
+        writeBrazilSheet(argv[2], {});
+        return 0;
+    }
+    require(argc == 1, "Usage: bsb-chart-tests [--write-brazil-fixture DIRECTORY]");
+
     testBsbWindow();
     testBsbReaderReuse();
     testRasterTileDiskCache();

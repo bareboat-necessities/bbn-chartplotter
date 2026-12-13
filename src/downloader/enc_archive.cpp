@@ -6,6 +6,7 @@
 
 #include <archive.h>
 #include <archive_entry.h>
+#include <langinfo.h>
 #include <locale.h>
 
 #include <algorithm>
@@ -235,16 +236,25 @@ Entry safeEntry(struct archive_entry* entry) {
 class ArchiveFilenameLocale {
 public:
     ArchiveFilenameLocale() {
-        utf8_ = newlocale(LC_CTYPE_MASK, "C.UTF-8", nullptr);
-        if (utf8_) previous_ = uselocale(utf8_);
-        if (!previous_) {
-            if (utf8_) freelocale(utf8_);
-            throw std::runtime_error("Cannot select UTF-8 encoding for chart archive filenames");
+        if (std::string_view(nl_langinfo(CODESET)) == "UTF-8") return;
+        for (const char* name : {"C.UTF-8", "C.utf8", "", "en_US.UTF-8"}) {
+            const auto candidate = newlocale(LC_CTYPE_MASK, name, nullptr);
+            if (!candidate) continue;
+            if (std::string_view(nl_langinfo_l(CODESET, candidate)) == "UTF-8") {
+                previous_ = uselocale(candidate);
+                if (previous_) {
+                    utf8_ = candidate;
+                    return;
+                }
+            }
+            freelocale(candidate);
         }
     }
     ~ArchiveFilenameLocale() {
-        uselocale(previous_);
-        freelocale(utf8_);
+        if (utf8_) {
+            uselocale(previous_);
+            freelocale(utf8_);
+        }
     }
     ArchiveFilenameLocale(const ArchiveFilenameLocale&) = delete;
     ArchiveFilenameLocale& operator=(const ArchiveFilenameLocale&) = delete;
@@ -268,7 +278,15 @@ void visitEntries(const fs::path& package, std::stop_token stop, ResourceReserva
         checkStop(stop);
         const auto status = archive_read_next_header(input.reader.get(), &entry);
         if (status == ARCHIVE_EOF) break;
-        if (status != ARCHIVE_OK) throw archiveError(input.reader.get(), "Cannot read chart archive entries");
+        if (status != ARCHIVE_OK) {
+            const auto* reason = archive_error_string(input.reader.get());
+            if (reason && std::string_view(reason).starts_with("Pathname cannot be converted") &&
+                std::string_view(nl_langinfo(CODESET)) != "UTF-8") {
+                throw std::runtime_error(std::string(reason) +
+                    " Restore the C.UTF-8 locale from Debian's libc-bin package to read chart archive filenames.");
+            }
+            throw archiveError(input.reader.get(), "Cannot read chart archive entries");
+        }
         if (++count > maxChartArchiveEntries) throw std::runtime_error("Chart archive contains too many entries");
         visit(safeEntry(entry), input.reader.get());
     }

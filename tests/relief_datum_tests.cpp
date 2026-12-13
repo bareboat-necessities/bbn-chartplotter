@@ -875,7 +875,7 @@ struct FakeVdatum {
     }
 };
 
-void testLocalDatumGrids(const std::filesystem::path& directory) {
+std::filesystem::path writeLocalDatumGridFixture(const std::filesystem::path& directory) {
     std::filesystem::create_directories(directory);
     auto* driver = GetGDALDriverManager()->GetDriverByName("GTiff");
     require(driver, "GeoTIFF driver is required for local datum grids");
@@ -900,7 +900,13 @@ void testLocalDatumGrids(const std::filesystem::path& directory) {
         output << R"({"grids":[{"name":"fixture","provider":"test","version":"1","epoch":"2020.0",
             "pivot":"NAVD88","units":"m","positive":"up","surfaces":[
             {"datum":"S57:12","file":"zeros.tif","uncertainty_m":0.12}]}]})";
+        require(static_cast<bool>(output), "Could not write the local datum grid manifest");
     }
+    return manifest;
+}
+
+void testLocalDatumGrids(const std::filesystem::path& directory) {
+    const auto manifest = writeLocalDatumGridFixture(directory);
     auto resources = std::make_shared<chart::ResourceManager>(chart::ResourceBudgets{64 * 1024, 16 * 1024});
     auto model = chart::loadLocalDatumGrids(manifest, resources);
     const auto shift = model->separation(VerticalDatum::navd88(), mllw(), -74.35, 40.65);
@@ -918,6 +924,8 @@ void testLocalDatumGrids(const std::filesystem::path& directory) {
     require(resources->snapshot().cpuBytes == 0, "Destroying a datum model must release its sample charge");
 
     {
+        auto* driver = GetGDALDriverManager()->GetDriverByName("GTiff");
+        const auto rasterPath = directory / "zeros.tif";
         const std::unique_ptr<GDALDataset, decltype(&GDALClose)> dataset(
             driver->Create(rasterPath.c_str(), 128, 128, 1, GDT_Float32, nullptr), GDALClose);
         OGRSpatialReference reference;
@@ -2469,11 +2477,22 @@ int main(int argc, char** argv) {
     int result = 0;
     try {
         GDALAllRegister();
+        if (argc == 3 && std::string_view(argv[1]) == "--write-enc-fixture") {
+            writeCoastlineCell(argv[2], chart::mercator(-71.05, 42.35), chart::mercator(-71.03, 42.35));
+            return 0;
+        }
+        if (argc == 3 && std::string_view(argv[1]) == "--write-datum-fixture") {
+            writeLocalDatumGridFixture(argv[2]);
+            return 0;
+        }
         auto temporary = (std::filesystem::temp_directory_path() / "chart-relief-datum-test-XXXXXX").string();
         if (!mkdtemp(temporary.data())) throw std::runtime_error("Cannot create the relief datum test cache");
         cache = temporary;
         const bool benchmark = argc == 2 && std::string_view(argv[1]) == "--progressive-benchmark";
-        if (argc != 1 && !benchmark) throw std::invalid_argument("Usage: relief-datum-tests [--progressive-benchmark]");
+        if (argc != 1 && !benchmark) {
+            throw std::invalid_argument("Usage: relief-datum-tests [--progressive-benchmark | "
+                                        "--write-enc-fixture FILE.000 | --write-datum-fixture DIRECTORY]");
+        }
         const std::array<std::pair<const char*, std::function<void()>>, 37> tests{{
             {"identity and sign", testIdentityAndSign},
             {"separation grids", testGridModel},

@@ -1,0 +1,272 @@
+"""Exercise chartplotter's CLI with temporary files, no live data services, and bounded frames."""
+
+import argparse
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import tempfile
+from zipfile import ZIP_DEFLATED, ZipFile
+
+
+RUNTIME_ERROR = re.compile(
+    r"Can(?:not|'t) select UTF-8 encoding|Cannot find proj\.db|"
+    r"unable to open database file|Validation Error|VUID-[^ ]+|SYNC-HAZARD",
+    re.IGNORECASE,
+)
+
+
+def run_suite(args, work):
+    assets = args.fixtures
+    env = dict(os.environ, LC_ALL="C", LANG="C", SDL_VIDEODRIVER="x11", PROJ_NETWORK="OFF")
+    for name in ("HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR"):
+        directory = work / name.lower()
+        directory.mkdir(mode=0o700)
+        env[name] = str(directory)
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        env[name] = env[name.lower()] = "http://127.0.0.1:1"
+    env["NO_PROXY"] = env["no_proxy"] = ""
+    if "VK_DRIVER_FILES" not in env and "VK_ICD_FILENAMES" not in env:
+        drivers = sorted(Path("/usr/share/vulkan/icd.d").glob("lvp_icd*.json"))
+        if drivers:
+            env["VK_DRIVER_FILES"] = str(drivers[0])
+
+    exercised = set()
+
+    def run(label, executable, *arguments, expect="", status=0, headless=True, extra_env=None):
+        argv = [str(executable), *(str(arg) for arg in arguments)]
+        command_env = env.copy()
+        if headless:
+            command_env.pop("DISPLAY", None)
+            command_env.pop("WAYLAND_DISPLAY", None)
+            command_env["SDL_VIDEODRIVER"] = "unavailable"
+        if extra_env:
+            command_env.update(extra_env)
+        try:
+            result = subprocess.run(
+                argv, cwd=work, env=command_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                encoding="utf-8", errors="replace", timeout=30, check=False,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise AssertionError(f"{label} timed out: {argv}\n{error.output}") from error
+        if result.returncode != status or expect not in result.stdout or RUNTIME_ERROR.search(result.stdout):
+            raise AssertionError(
+                f"{label}: expected status {status} and {expect!r}, got {result.returncode}\n"
+                f"{argv}\n{result.stdout}"
+            )
+        print(f"ok {label}", flush=True)
+        return result.stdout
+
+    def cli(label, *arguments, **checks):
+        for argument in map(str, arguments):
+            if argument.startswith("-"):
+                option = argument.split("=", 1)[0]
+                if re.fullmatch(r"--[a-z][a-z-]+|-h|--", option):
+                    exercised.add(option)
+                if option == "--":
+                    break
+        return run(label, args.plotter, *arguments, **checks)
+
+    def png(path, width=320, height=200):
+        with path.open("rb") as file:
+            header = file.read(24)
+        if header[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" or header[16:] != struct.pack(">II", width, height):
+            raise AssertionError(f"Unexpected PNG header or dimensions in {path}")
+
+    help_text = cli("long help", "--help", expect="\nUsage\n")
+    if cli("short help", "-h", expect="\nUsage\n") != help_text:
+        raise AssertionError("The help aliases returned different text")
+
+    cache = ["--cache-dir", work / "cache"]
+    empty = ["--cache-dir", work / "empty-cache"]
+    world_cache = ["--cache-dir", work / "world-cache"]
+    noaa = ["--chart-provider", "noaa"]
+    offline = ["--offline"]
+    providers = cli("chart provider selection", "--list-chart-providers", *noaa,
+                    "--chart-provider", "usace", "--refresh", *cache, expect="noaa")
+    if not all(re.search(rf"(?m)^{provider}\s+.*\benabled\b", providers) for provider in ("noaa", "usace")):
+        raise AssertionError(f"Explicit providers did not both report enabled\n{providers}")
+
+    run("generate ENC fixture", assets / "relief-datum-tests", "--write-enc-fixture", work / "US5TESTA.000")
+    cell = work / "US5TESTA.000"
+    archive = work / "-chart.zip"
+    with ZipFile(archive, "w", compression=ZIP_DEFLATED) as package:
+        package.write(cell, "Küstenkanal/ENC_ROOT/US5TESTA/US5TESTA.000")
+    features = work / "missing" / "nested" / "features.sqlite"
+    ready = "Ready with 1 ENC cell(s)"
+    cli("UTF-8 ENC exchange set and nested feature index", *cache, *offline, "--prepare-only",
+        "--prepare-jobs", "2", "--feature-db", features, "--", archive.name, expect=ready)
+    if features.read_bytes()[:16] != b"SQLite format 3\x00":
+        raise AssertionError(f"No SQLite chart feature database at {features}")
+
+    remote_cache = work / "remote-cache"
+    noaa_cache = remote_cache / "noaa"
+    noaa_cache.mkdir(parents=True)
+    (noaa_cache / "US5TESTA.zip").write_bytes(archive.read_bytes())
+    coverage = "NOAA-ENC-COVERAGE-1 1\nUS5TESTA -71.10 42.30 -70.90 42.45\n"
+    (noaa_cache / "catalog-v1.txt").write_text(coverage)
+    remote = ["--cache-dir", remote_cache, *noaa, *offline]
+    cli("cached radius download", *remote, "--download-radius=-71.04,42.35,1",
+        "--download-jobs", "2", "--no-relief", expect="Cached sources checked")
+    cli("explicit NOAA cell", *remote, "--cell", "US5TESTA", "--prepare-only",
+        "--cell-max-age", "24", expect=ready)
+    cli("NOAA area selection", *remote, "--area=-71.08,42.33,-71.01,42.37", "--prepare-only",
+        "--catalogue-max-age", "24", expect=ready)
+    cli("explicit NOAA portrayal looks for a raster", *cache, *offline, "--portrayal", "noaa",
+        "--prepare-only", "--view=-71.08,42.33,-71.01,42.37", cell,
+        status=1, expect="Official NOAA portrayal is unavailable for the initial view")
+    cli("missing offline portrayal catalogue", *empty, *offline, "--prepare-catalogue",
+        status=1, expect="catalogue")
+    missing_catalogue = work / "missing-iho.zip"
+    cli("explicit local portrayal catalogue", *empty, *offline, "--prepare-catalogue",
+        "--catalogue", missing_catalogue, status=1, expect=missing_catalogue.name)
+
+    charts = work / "brazil"
+    run("generate Brazil KAP fixture", assets / "bsb-chart-tests", "--write-brazil-fixture", charts)
+    cli("import Brazil KAP files", *cache, *offline, "--import-brazil-raster", charts, expect="installed 1")
+    cli("select imported Brazil chart", *cache, *offline, "--chart-provider", "brasil",
+        "--chart-cell", "brasil:1501", "--prepare-only", expect="Ready with 1 raster chart(s)")
+    cli("Brazil snapshot requires network", *offline, "--download-brazil-raster-snapshot",
+        status=1, expect="requires online access")
+    brazil_download = cli("Brazil snapshot reports download failure", *cache, "--download-brazil-raster-snapshot",
+                         status=1, expect="Cannot download https://")
+    if not re.search(r"OpenCPN Brazil raster snapshot \d{4}-\d\d-\d\d", brazil_download):
+        raise AssertionError(f"No published snapshot date: {brazil_download}")
+
+    world = work / "world.tif"
+    run("generate WGS84 relief fixture", assets / "world-relief-tests", "--write-fixture", world)
+    cli("missing cached world relief", *world_cache, *offline, "--download-relief-world",
+        status=1, expect="offline")
+    cli("import world relief", *world_cache, "--import-relief-world", world,
+        "--relief-resolution", "coarse", expect="Imported coarse world relief",
+        extra_env={"PROJ_DATA": str(work / "nonexistent-proj-data")})
+    cli("refresh cached world relief attempts an update", *world_cache, "--refresh", "--download-relief-world",
+        status=1, expect="Cannot download https://")
+    cli("reopen cached world relief", *world_cache, *offline, "--download-relief-world",
+        expect="World relief available through coarse resolution")
+    cli("list relief providers", "--list-relief-providers", "--relief-providers", "none",
+        expect="disabled")
+    cli("describe GEBCO", "--relief-provider-info", "gebco", expect="Vertical reference")
+    cli("cached relief radius", *world_cache, *offline, "--download-relief-radius=-71.04,42.35,1",
+        "--relief-providers", "none")
+    cli("cached relief bounds", *world_cache, *offline, "--download-relief-bbox=-71.08,42.33,-71.01,42.37",
+        "--relief-providers", "none")
+    status = cli("relief cache status", *world_cache, "--relief-cache-status", expect="360x180")
+    if cli("relief coverage alias", *world_cache, "--relief-coverage", expect="360x180") != status:
+        raise AssertionError("The relief status aliases returned different output")
+    cli("verify relief cache", *world_cache, "--relief-cache-verify", expect="0 invalid relief entries")
+    cli("prune relief cache", *world_cache, "--relief-cache-prune", "--disk-cache-mib", "64",
+        expect="prepared relief meshes")
+    cli("prepare cached relief", *world_cache, *offline, "--prepare-cached-relief",
+        "--vdatum-jobs", "2", expect="World relief grids are installed and ready")
+    cli("prepare relief headlessly", *world_cache, *offline, "--prepare-relief",
+        expect="Cached relief meshes ready")
+    cli("prepare radius from world relief", *world_cache, *offline, *noaa,
+        "--relief-radius=-71.04,42.35,3", expect="World draft relief available")
+
+    shapes = work / "shapefiles"
+    run("generate OSM shapefile fixture", assets / "basemap-mesh-tests", "--write-fixture", shapes)
+    cli("import OSM shapefiles", *empty, "--import-basemap", shapes, "--wrap-basemap-antimeridian",
+        "--prepare-jobs", "2", expect="resolution crude | built",
+        extra_env={"PROJ_DATA": str(work / "nonexistent-proj-data")})
+    cli("installed basemap status", *empty, "--basemap-status", expect="crude | source local-")
+    cli("reinstall cached OSM basemap", *empty, *offline, "--install-basemap", "crude",
+        "--download-jobs", "2", expect="resolution crude | reused")
+    cli("prepare cached basemap", *empty, *offline, "--prepare-basemap", expect="resolution crude | reused")
+    datum = work / "datum"
+    run("generate vertical datum grid fixture", assets / "relief-datum-tests", "--write-datum-fixture", datum)
+    prepared = cli("prepare cached charts with local datum manifest", *empty, *offline, "--prepare-cached",
+                   "--datum-grids", datum / "grids.json", "--prepare-jobs", "2", "--profile",
+                   expect="Cached ENC meshes ready: 0/0")
+    if "Preparation workers: 2" not in prepared:
+        raise AssertionError(f"Headless preparation did not use two workers: {prepared}")
+    cli("prune unused chart cache", *empty, "--prune-cache", expect="unused cache entries")
+
+    picture = work / "chart.png"
+    view = [*empty, *offline, "--basemap-only", "--view=-10,-8,10,8",
+            "--size", "320x200", "--frames", "2", "--profile"]
+    render = cli(
+        "native options and Vulkan frame", *view, "--snapshot", picture, "--portrayal", "native", "--palette", "dusk",
+        "--safety-depth", "12", "--safety-contour", "12", "--shallow-contour", "4", "--deep-contour", "40",
+        "--depth-shades", "4", "--shallow-pattern", "on", "--contour-labels", "off",
+        "--symbols", "simplified", "--boundaries", "plain", "--data-quality", "on",
+        "--shallow-water-dangers", "on", "--date-range", "2025-01-01,2027-01-01",
+        "--label-scale", "75", "--declutter", "overview", "--symbol-density", "75",
+        "--sounding-density", "75", "--soundings", "off", "--sounding-units", "feet", "--layer", "basemap-land",
+        "--msaa", "1", "--present", "mailbox", "--gpu-cache-mib", "16", "--chart-cache-mib", "32",
+        "--prepare-memory-mib", "24", "--managed-cpu-mib", "128", "--gpu-memory-mib", "96",
+        "--prefetch-nm", "10", "--touch-crosshair", "--pick-tolerance", "9",
+        "--rotation", "15", "--tilt", "15", "--no-relief-auto-download",
+        expect="Presented 2 frame(s)", headless=False,
+    )
+    if "Profile: frames=" not in render or "msaa_peak_mib=0 " not in render:
+        raise AssertionError(f"Vulkan profile did not report one sample: {render}")
+    png(picture)
+    natural = work / "coastline.png"
+    cli("Natural Earth fallback", *view, "--no-basemap", "--no-relief", "--snapshot", natural,
+        expect="Basemap runtime | resolution natural-earth", headless=False)
+    png(natural)
+
+    relief_view = [*world_cache, *offline, "--basemap-only", "--view=-10,-8,10,8",
+                   "--size", "320x200", "--frames", "2", "--profile"]
+    relief = work / "relief.png"
+    cli("tilted world relief frame", *relief_view, "--relief-auto-download", "--tilt", "50",
+        "--relief-tilt-threshold", "40", "--relief-land-exaggeration", "3", "--relief-depth-exaggeration", "8",
+        "--snapshot", relief, expect="Presented 2 frame(s)", headless=False)
+    png(relief)
+    demo = work / "demo.png"
+    cli("simulated overlay frame", *empty, "--overlay-demo", "--size", "320x200", "--frames", "1",
+        "--snapshot", demo, expect="Presented 1 overlay demo frame(s)", headless=False)
+    png(demo)
+    cli("bounded overlay benchmark", *empty, "--overlay-benchmark", "--size", "320x200", "--frames", "1",
+        expect="Overlay phase=pan", headless=False)
+
+    cli("unknown option", "--not-a-chartplotter-option", status=1, expect="Unknown option")
+    cli("missing option value", "--cache-dir", status=1, expect="Missing value for --cache-dir")
+    cli("empty inline value", "--view=", status=1, expect="Missing value for --view")
+    cli("value on a flag", "--offline=true", status=1, expect="--offline does not take a value")
+    cli("conflicting network modes", "--refresh", "--offline", status=1, expect="Choose one of --refresh and --offline")
+    cli("conflicting cache preparation commands", "--prepare-cached", "--prepare-only",
+        status=1, expect="--prepare-cached")
+    cli("conflicting provider and cache commands", "--list-chart-providers", "--prune-cache",
+        status=1, expect="--list-chart-providers")
+    cli("incompatible native settings", "--portrayal", "noaa", "--soundings", "off",
+        status=1, expect="Native portrayal settings")
+    for option, bad_value in (
+        ("--tilt", "81"), ("--msaa", "3"), ("--prefetch-nm", "501"), ("--frames", "0"),
+        ("--date-range", "2025-02-30,2025-12-31"), ("--soundings", "false"), ("--download-radius", "0,0,0"),
+        ("--download-relief-bbox", "bad"),
+    ):
+        cli(f"reject invalid {option}", option, bad_value, status=1, expect=option)
+
+    parser_options = set(re.findall(r'\bargument == "(-{1,2}[^"]+)"', args.main.read_text()))
+    help_options = set(re.findall(r"(?m)^\s+(--[a-z][a-z-]+|-h)\b", help_text))
+    if re.search(r"(?m)^\s+-h,\s+--help\b", help_text):
+        help_options.add("--help")
+    if re.search(r"(?m)^\s+--help,?\s+-h\b", help_text):
+        help_options.add("-h")
+    missing_cases = parser_options - exercised
+    missing_help = (parser_options - {"--"}) - help_options
+    stale_help = help_options - parser_options
+    if missing_cases or missing_help or stale_help:
+        raise AssertionError(
+            f"Untested options: {sorted(missing_cases)}\n"
+            f"Options missing from help: {sorted(missing_help)}\n"
+            f"Help options absent from parser: {sorted(stale_help)}"
+        )
+    print(f"Exercised {len(parser_options - {'--'})} CLI options and the positional separator.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("plotter", type=lambda value: Path(value).resolve(strict=True))
+    parser.add_argument("fixtures", type=lambda value: Path(value).resolve(strict=True))
+    parser.add_argument("main", type=lambda value: Path(value).resolve(strict=True))
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="bbn-cli-") as directory:
+        run_suite(args, Path(directory))
+
+
+if __name__ == "__main__":
+    main()

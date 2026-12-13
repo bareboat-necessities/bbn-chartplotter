@@ -32,6 +32,22 @@ void require(bool condition, std::string_view message) {
     if (!condition) throw std::runtime_error(std::string(message));
 }
 
+void testNewDatabaseDirectory(const std::filesystem::path& path) {
+    bool missing = false;
+    try {
+        const chart::FeatureStore reader(path, chart::FeatureStore::Mode::readOnly);
+    } catch (const std::runtime_error& error) {
+        missing = std::string_view(error.what()).find(path.string()) != std::string_view::npos;
+    }
+    require(missing && !std::filesystem::exists(path.parent_path()),
+            "opening a missing read-only feature database should report its path without creating directories");
+
+    const chart::FeatureStore writer(path);
+    require(std::filesystem::is_regular_file(path), "opening a new writable feature database should create its parent");
+    const chart::FeatureStore reader(path, chart::FeatureStore::Mode::readOnly);
+    require(reader.search({}).empty(), "a newly created feature database should be readable");
+}
+
 chart::ChartFeature feature(std::string id, std::string name, const OGRGeometry* geometry) {
     chart::ChartFeature result;
     result.sourceId = std::move(id);
@@ -1043,6 +1059,7 @@ int main() {
     int code = 0;
     try {
         const std::filesystem::path root(directory);
+        testNewDatabaseDirectory(root / "new" / "nested" / "features.sqlite");
         run(root / "features.sqlite");
         testRoundTrip(root / "roundtrip.sqlite");
         testSemanticReads(root / "semantic.sqlite");

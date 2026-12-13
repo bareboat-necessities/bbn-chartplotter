@@ -787,14 +787,14 @@ NoaaViewSelection nearestCells(Point center, std::span<const std::span<const Rec
 
 } // namespace
 
-NoaaArea parseNoaaArea(std::string_view coordinates) {
+NoaaArea parseNoaaArea(std::string_view coordinates, std::string_view option) {
     NoaaArea area{};
     for (auto* field : {&area.west, &area.south, &area.east, &area.north}) {
         const auto comma = coordinates.find(',');
         auto part = coordinates.substr(0, comma);
         const auto value = readNumber(part);
         if (!value || !trim(part).empty() || (field == &area.north) != (comma == std::string_view::npos)) {
-            throw std::invalid_argument("--area requires four decimal coordinates in west,south,east,north order");
+            throw std::invalid_argument(std::string(option) + " requires WEST,SOUTH,EAST,NORTH in decimal degrees");
         }
         *field = *value;
         if (comma != std::string_view::npos) {
@@ -802,7 +802,8 @@ NoaaArea parseNoaaArea(std::string_view coordinates) {
         }
     }
     if (!validArea(area)) {
-        throw std::invalid_argument("--area requires longitude in [-180,180], latitude in [-90,90], and a nonempty area");
+        throw std::invalid_argument(std::string(option) +
+                                    " requires longitude in [-180,180], latitude in [-90,90], and a nonempty area");
     }
     return area;
 }

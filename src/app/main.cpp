@@ -203,133 +203,176 @@ constexpr std::array basemapLayers{
     std::pair{chart::ChartLayer::basemapLand, std::string_view{"basemap-land"}},
 };
 
-constexpr std::string_view usage =
-    "BBN Chartplotter\n"
-    "Usage: chartplotter [--area WEST,SOUTH,EAST,NORTH] [--cell CELL]...\n"
-    "                    [--cache-dir DIR] [--refresh | --offline] [--portrayal noaa|native]\n"
-    "                    [--chart-cell PROVIDER:CELL] [--view WEST,SOUTH,EAST,NORTH]\n"
-    "                    [--rotation DEGREES] [--tilt DEGREES] [--no-relief]\n"
-    "                    [--catalogue FILE] [--prepare-catalogue] [--prune-cache]\n"
-    "                    [--prepare-only] [--size WIDTHxHEIGHT] [--frames N] [--snapshot FILE.png]\n"
-    "                    [INPUT.000 | INPUT.zip | DIRECTORY]...\n"
-    "       chartplotter --download-brazil-raster-snapshot [--cache-dir DIR]\n"
-    "       chartplotter --import-brazil-raster DIR [--cache-dir DIR]\n"
-    "       chartplotter --install-basemap crude|low|medium|high|full|all [--refresh | --offline]\n"
-    "                                    [--download-jobs COUNT] [--prepare-jobs COUNT] [--cache-dir DIR]\n"
-    "       chartplotter --import-basemap DIR [--cache-dir DIR]\n"
-    "       chartplotter --prepare-basemap [--offline] [--cache-dir DIR] [--prepare-jobs COUNT]\n"
-    "       chartplotter --basemap-status [--cache-dir DIR]\n"
-    "       chartplotter --prepare-cached [--cache-dir DIR] [--offline] [--prepare-jobs COUNT]\n"
-    "                                   [--safety-depth M] [--safety-contour M] [--depth-shades 2|4]\n"
-    "                                   [--shallow-contour M] [--deep-contour M]\n"
-    "       chartplotter --prepare-cached-relief [--cache-dir DIR] [--offline] [--prepare-jobs COUNT]\n"
-    "       chartplotter --download-relief-world [--relief-resolution coarse|medium|full]\n"
-    "       chartplotter --import-relief-world FILE [--relief-resolution coarse|medium|full]\n"
-    "       chartplotter --download-relief-radius LON,LAT,NM | --download-relief-bbox WEST,SOUTH,EAST,NORTH\n"
-    "       chartplotter --list-relief-providers | --relief-provider-info ID\n"
-    "       chartplotter --relief-cache-status | --relief-cache-verify | --relief-cache-prune\n"
-    "       chartplotter --download-radius LON,LAT,NM [--cache-dir DIR] [--no-relief]\n"
-    "\n"
-    "An interactive launch without chart inputs reopens the last chart view, if saved.\n"
-    "The initial default cell is US5NYCBG (New York Lower Bay).\n"
-    "--area selects overlapping enabled charts from longitude/latitude bounds in degrees.\n"
-    "--chart-provider noaa|usace|elwis|brasil|peru selects a chart provider. Repeat to enable several.\n"
-    "By default NOAA, ELWIS, Brazil and Peru charts follow the native viewport.\n"
-    "Explicit --chart-provider options replace that default set.\n"
-    "--chart-cell selects an explicit cell from an enabled provider, for example peru:2235.\n"
-    "--list-chart-providers prints product and access status without network access.\n"
-    "--view frames longitude/latitude bounds without adding a margin or selecting cells.\n"
-    "Charts are downloaded and prepared in the background, then shown as they become ready.\n"
-    "Repeat --cell to select multiple NOAA cells. --refresh downloads their latest ZIPs.\n"
-    "--cell-max-age HOURS and --catalogue-max-age HOURS enable conditional refresh on use.\n"
-    "A value of zero (default) disables age-based refresh. --refresh checks encountered chart sources once.\n"
-    "Vulkan draws prepared ENC vectors by default.\n"
-    "--portrayal noaa enables downloads of rendered NOAA ENC Viewer images.\n"
-    "--portrayal native requires the IHO catalogue for vector portrayal.\n"
-    "--catalogue uses a local copy of the pinned IHO portrayal ZIP.\n"
-    "--feature-db FILE indexes loaded chart objects for chart-query.\n"
-    "--prepare-catalogue downloads the IHO catalogue if needed, compiles its rules and\n"
-    "  builds every palette's symbol atlas, then exits. Later runs need no network for portrayal.\n"
-    "--prune-cache removes cached data unused in the last 30 days of use, then exits.\n"
-    "--download-brazil-raster-snapshot installs the dated OpenCPN Brazil BSB/KAP archive and exits.\n"
-    "--import-brazil-raster DIR installs local Brazil BSB/KAP charts (including OpenCPN folders) and exits.\n"
-    "--offline uses downloaded charts and local inputs without network access.\n"
-    "--prepare-only builds the cache without opening a window.\n"
-    "--prepare-cached builds or verifies cached ENC and OSM basemap meshes without a window.\n"
-    "--install-basemap installs and prepares every OpenCPN OSM resolution up to the selected level.\n"
-    "--import-basemap copies and prepares local OpenCPN shapefile families.\n"
-    "  --wrap-basemap-antimeridian imports custom rings whose edges take the short path across 180°.\n"
-    "--prepare-basemap prepares installed shapefiles offline. --basemap-status reports installed and prepared data.\n"
-    "--basemap-only shows the basemap without selecting nautical charts. --no-basemap uses Natural Earth.\n"
-    "OSM basemap data © OpenStreetMap contributors, ODbL. https://www.openstreetmap.org/copyright\n"
-    "  Pass the same native portrayal options you plan to use in the viewer.\n"
-    "--prepare-cached-relief builds or verifies 3D meshes for every cached elevation tile offline.\n"
-    "--download-radius caches chart packages and relief rasters within a geographic radius (up to 500 NM).\n"
-    "  It selects providers by coverage and exits without opening a window or preparing charts or relief.\n"
-    "--prepare-relief also prepares relief for the supplied --view, --area or local charts.\n"
-    "  With --offline and no chart or view selection, it prepares the cached relief tiles only.\n"
-    "--relief-radius LON,LAT,NM prepares the bounding area of a geographic radius.\n"
-    "--datum-grids FILE prefers local vertical datum grids from a manifest.\n"
-    "--snapshot writes a PNG of the rendered Vulkan frame after chart preparation and exits.\n"
-    "--overlay-demo shows simulated vessels, a route and range rings over the bundled coastline.\n"
-    "--overlay-benchmark runs deterministic ownship, AIS, raster and pan workloads in the overlay demo.\n"
-    "Drag to pan, scroll or pinch to zoom, Home to fit, F11 for fullscreen and Esc to exit.\n"
-    "F9 reports chart visibility and basemap paging, and inspects hidden objects around the pointer.\n"
-    "--touch-crosshair enables a fixed center cursor, touch buttons and paged object details.\n"
-    "C toggles the center cursor; Enter inspects it, Tab selects the next object.\n"
-    "Click or tap to inspect a displayed object. Tab or repeated taps cycle overlapping objects.\n"
-    "A loads more associations. Delete clears the selection.\n"
-    "T toggles terrain picking. Shift-click or hold a finger still for a single terrain probe.\n"
-    "--pick-tolerance PIXELS sets the logical screen tolerance (0–32, default 5).\n"
-    "Q/E rotate, W/S tilt, and R returns to a level north-up view. P cycles the day, dusk and night palettes.\n"
-    "Right-drag or drag three fingers horizontally to rotate and vertically to tilt.\n"
-    "--rotation sets clockwise rotation. --tilt sets the angle from overhead (0 to 80 degrees).\n"
-    "Above 60 degrees, the relief view shows selected place names and nonoverlapping buoys at close zoom.\n"
-    "--no-relief limits tilt to the relief threshold and disables relief downloads and preparation.\n"
-    "\nNative portrayal options\n"
-    "  --palette day|dusk|night  Initial palette (default day)\n"
-    "  --safety-depth M --safety-contour M --shallow-contour M --deep-contour M\n"
-    "  In the native viewer, F7 edits safety contour and F8 edits safety depth (metres).\n"
-    "  --depth-shades 2|4 --shallow-pattern on|off --contour-labels on|off\n"
-    "  --symbols traditional|simplified (default traditional)\n"
-    "  --boundaries symbolized|plain\n"
-    "  --data-quality on|off --shallow-water-dangers on|off\n"
-    "  --date-range YYYY-MM-DD,YYYY-MM-DD\n"
-    "  --label-scale PERCENT    Limit text visibility to closer zooms (0–100, default 100)\n"
-    "  --declutter standard|overview|full (default standard). D cycles these modes.\n"
-    "  --symbol-density PERCENT   Optional symbol density (25–200, default 100)\n"
-    "  --sounding-density PERCENT Optional sounding density (25–200, default 100)\n"
-    "  --soundings on|off       Show depth soundings (default on)\n"
-    "  --sounding-units meters|feet|fathoms for vector chart depths. U cycles the units.\n"
-    "  --layer all|areas|contours|symbols|soundings|coverage|coastline\n"
-    "          |basemap-water|basemap-land\n"
-    "  1–6 isolate those layers, Shift+1–6 toggle them, and 0 restores the normal view.\n"
-    "\nPerformance options\n"
-    "  --profile                 Report preparation workers and Vulkan timings and allocations\n"
-    "  --msaa 1|2|4              Maximum sample count (automatic defaults to 4 for charts, 1 for relief)\n"
-    "  --gpu-cache-mib MIB       GPU geometry cache target (default 128)\n"
-    "  --chart-cache-mib MIB     Decoded chart memory budget for viewport loading (default automatic)\n"
-    "  --prepare-memory-mib MIB  Temporary chart preparation budget (default automatic)\n"
-    "  --managed-cpu-mib MIB     Total managed CPU memory (default automatic)\n"
-    "  --gpu-memory-mib MIB      Total managed Vulkan allocations (default automatic)\n"
-    "  --disk-cache-mib MIB      Budget for disposable chart meshes and raster tiles (default 2048)\n"
-    "  --present fifo|mailbox    Queue frames in order (default) or show the newest at each refresh\n"
-    "  --download-jobs COUNT     Concurrent chart or basemap downloads (1–8, default 4)\n"
-    "  --vdatum-jobs COUNT       Concurrent NOAA VDatum requests for relief datums (1–8, default 8)\n"
-    "  --relief-providers LIST   Comma-separated relief provider IDs, or none\n"
-    "  --no-relief-auto-download Display and prepare locally cached terrain without relief network requests\n"
-    "  --relief-tilt-threshold DEGREES Enter relief beyond this tilt, 60 by default\n"
-    "  --relief-land-exaggeration FACTOR Scale land elevation visually, default 2\n"
-    "  --relief-depth-exaggeration FACTOR Scale seabed elevation visually, default 12\n"
-    "  --prepare-jobs COUNT      Limit viewer workers or set headless preparation workers (1-64)\n"
-    "  --prefetch-nm RADIUS      Nearby chart and relief download radius (0–500, default 200)\n";
+constexpr std::string_view usage = R"(BBN Chartplotter
+
+Usage
+  chartplotter [options] [INPUT.000 | INPUT.zip | DIRECTORY]...
+  chartplotter HEADLESS-COMMAND [options]
+
+Examples
+  chartplotter --cell US5NYCBG
+  chartplotter --offline --view=-74.1,40.5,-73.9,40.8
+  chartplotter --download-radius=-74.006,40.713,100
+  chartplotter --offline --prepare-cached --prepare-jobs 8
+  chartplotter --offline --prepare-relief --prepare-jobs 8
+
+Chart selection and access
+  --area WEST,SOUTH,EAST,NORTH    Select charts intersecting a box in degrees.
+  --cell CELL                     Select a NOAA ENC cell. Repeat for more cells.
+  --chart-cell PROVIDER:CELL      Select a cell from an enabled non-NOAA source.
+  --chart-provider ID             Enable noaa, usace, elwis, brasil or peru.
+                                  Repeat to enable multiple. Replaces defaults.
+                                  Default providers are NOAA, ELWIS, Brazil, Peru.
+  --list-chart-providers          List providers and cached access status.
+  --cache-dir DIR                 Store charts, terrain and settings in DIR.
+                                  Default is $XDG_CACHE_HOME/chartplotter or
+                                  ~/.cache/chartplotter.
+  --offline                       Use local inputs and cached data only.
+  --refresh                       Check encountered sources for newer editions.
+  --cell-max-age HOURS            Check for newer charts after 0-8760 hours.
+  --catalogue-max-age HOURS       Check for newer catalogues after 0-8760 hours.
+                                  Both default to 0 (disabled).
+  --                               Treat remaining arguments as local inputs.
+
+Headless chart and cache commands
+  --download-radius LON,LAT,NM    Cache chart packages and terrain by coverage.
+                                  Downloads only. Radius must be 0 < NM <= 500.
+                                  Add --no-relief to download charts only.
+  --prepare-only                  Prepare the selected charts without a window.
+  --prepare-cached                Build or verify cached ENC and basemap meshes.
+                                  Use the same portrayal options as the viewer.
+  --prepare-catalogue             Compile IHO rules and build palette atlases.
+  --prune-cache                   Prune cache data unused across 30 active days.
+  --download-brazil-raster-snapshot
+                                  Install the OpenCPN Brazil BSB/KAP snapshot.
+  --import-brazil-raster DIR      Install local Brazil BSB/KAP charts.
+
+Basemap
+  --install-basemap LEVEL         Download and prepare OSM levels through LEVEL.
+                                  Choose crude, low, medium, high, full or all.
+  --import-basemap DIR            Import and prepare local OpenCPN shapefiles.
+  --wrap-basemap-antimeridian     Unwrap rings across 180° on basemap import.
+  --prepare-basemap               Prepare installed shapefiles offline.
+  --basemap-status                List installed sources and prepared meshes.
+  --basemap-only                  Open the viewer with no nautical charts.
+  --no-basemap                    Use the bundled Natural Earth coastline.
+
+Headless terrain commands
+  --list-relief-providers         List terrain sources and their enabled status.
+  --relief-provider-info ID       Show source coverage, datum and terms.
+  --download-relief-world         Install the worldwide GEBCO terrain grid.
+  --import-relief-world FILE      Install a local worldwide GEBCO terrain grid.
+  --relief-resolution LEVEL       Choose coarse (default), medium or full.
+  --download-relief-radius LON,LAT,NM
+                                  Download source rasters within a radius.
+  --download-relief-bbox WEST,SOUTH,EAST,NORTH
+                                  Download source rasters in a box in degrees.
+  --prepare-relief                Prepare terrain for the selected area or view.
+                                  With --offline and no selection, prepare all
+                                  cached terrain tiles.
+  --relief-radius LON,LAT,NM      Prepare terrain in a radius up to 500 NM.
+  --prepare-cached-relief         Build or verify meshes for cached terrain.
+  --relief-cache-status           Report world grids, source tiles and meshes.
+  --relief-coverage               Alias for --relief-cache-status.
+  --relief-cache-verify           Verify the cache. Exit 1 on invalid entries.
+  --relief-cache-prune            Trim terrain meshes to the disk quota.
+
+Terrain settings
+  --relief-providers LIST         Use comma-separated provider IDs, or none.
+  --relief-auto-download          Allow background terrain downloads (default).
+  --no-relief-auto-download       Keep terrain viewing and preparation offline.
+  --no-relief                     Disable terrain and cap tilt at the threshold.
+  --relief-tilt-threshold DEG     Enter terrain mode above DEG (default 60).
+  --relief-land-exaggeration X    Multiply land heights by X (default 2).
+  --relief-depth-exaggeration X   Multiply seabed depths by X (default 12).
+  --datum-grids FILE              Prefer the local datum grids listed in FILE.
+  --vdatum-jobs COUNT             Concurrent VDatum requests (1-8, default 8).
+
+Portrayal and inspection
+  --portrayal MODE                Use native (IHO rules) or noaa (NOAA imagery).
+                                  Default is native vectors with basic fallback.
+                                  Native settings require the IHO catalogue.
+  --catalogue FILE                Use a local IHO portrayal catalogue ZIP.
+  --feature-db FILE               Index chart objects in SQLite for chart-query.
+  --palette day|dusk|night        Set the initial palette (default day).
+  --safety-depth M                Highlight soundings at or below this depth.
+  --safety-contour M              Set the safety contour threshold.
+  --shallow-contour M             Set the shallow water shade boundary.
+  --deep-contour M                Set the deep water shade boundary.
+  --depth-shades 2|4              Choose two or four water depth shades.
+  --shallow-pattern on|off        Toggle the shallow-water pattern.
+  --contour-labels on|off         Toggle depth contour labels.
+  --symbols traditional|simplified
+                                  Choose point symbols (default traditional).
+  --boundaries symbolized|plain   Choose the style for area boundaries.
+  --data-quality on|off           Toggle data quality indicators.
+  --shallow-water-dangers on|off
+                                  Toggle isolated dangers in shallow water.
+  --date-range YYYY-MM-DD,YYYY-MM-DD
+                                  Display date-dependent objects in this period.
+  --label-scale PERCENT           Set label scale (0-100, default 100).
+  --declutter standard|overview|full
+                                  Choose visibility rules (default standard).
+  --symbol-density PERCENT        Set symbol density (25-200, default 100).
+  --sounding-density PERCENT      Set sounding density (25-200, default 100).
+  --soundings on|off              Toggle depth soundings (default on).
+  --sounding-units UNIT           Use meters, feet or fathoms for vector depths.
+  --layer NAME                    Isolate areas, contours, symbols, soundings,
+                                  coverage, coastline, basemap-water or
+                                  basemap-land. Use all to show all layers.
+
+Viewer and diagnostics
+  --view WEST,SOUTH,EAST,NORTH    Frame bounds in degrees without a margin.
+  --rotation DEG                  Set clockwise rotation from north.
+  --tilt DEG                      Set tilt from overhead (0-80 degrees).
+  --size WIDTHxHEIGHT             Set the window size (default 1280x800).
+  --frames COUNT                  Exit after presenting COUNT frames.
+  --snapshot FILE.png             Save a PNG after chart preparation and exit.
+  --touch-crosshair               Enable the center cursor and touch controls.
+  --pick-tolerance PX             Pick radius (0-32 logical pixels, default 5).
+  --overlay-demo                  Show simulated traffic, route and range rings.
+  --overlay-benchmark             Time traffic, raster and pan updates.
+  --help, -h                      Show this help and exit.
+
+Performance and memory
+  --prepare-jobs COUNT            Set headless workers (1-64). Viewer requests
+                                  leave one logical CPU free when possible.
+  --download-jobs COUNT           Parallel downloads (1-8, default 4).
+  --prefetch-nm NM                Nearby download radius (0-500, default 200).
+  --profile                       Report timing, worker usage and memory.
+  --msaa 1|2|4                    Limit multisampling (automatic by default).
+  --present fifo|mailbox          Choose Vulkan presentation (default fifo).
+  --gpu-cache-mib MIB             GPU geometry cache target (default 128).
+  --chart-cache-mib MIB           Decoded chart budget (default automatic).
+  --prepare-memory-mib MIB        Limit preparation memory (default automatic).
+  --managed-cpu-mib MIB           Total managed CPU memory (default automatic).
+  --gpu-memory-mib MIB            Limit managed GPU memory (default automatic).
+  --disk-cache-mib MIB            Disposable cache quota (default 2048).
+
+Viewer controls
+  Pan with drag or arrow keys. Zoom with scroll, pinch, + or -.
+  Rotate with Q/E and tilt with W/S, right drag or three-finger drag.
+  R resets orientation. Home restores the starting view. F11 toggles fullscreen.
+  Click or tap to inspect. Tab cycles picks, A loads more, Delete clears.
+  C toggles the center cursor. Enter inspects at the cursor.
+  T toggles terrain picking. Shift-click or long press takes one reading.
+  F7/F8 edit safety contour/depth. P cycles palettes, D decluttering, U units.
+  1-6 isolate chart layers. Shift+1-6 toggle layers. 0 restores the normal view.
+  F9 reports chart visibility and cache usage. Esc exits.
+
+Without inputs, the viewer reopens the last view or starts at US5NYCBG.
+OSM basemap © OpenStreetMap contributors, ODbL.
+  https://www.openstreetmap.org/copyright
+)";
 
 int integer(std::string_view input, std::string_view option, int minimum, int maximum) {
     int result{};
     const auto parsed = std::from_chars(input.data(), input.data() + input.size(), result);
     if (parsed.ec != std::errc{} || parsed.ptr != input.data() + input.size() ||
         result < minimum || result > maximum) {
-        throw std::invalid_argument("Invalid value for " + std::string(option));
+        throw std::invalid_argument("Invalid value for " + std::string(option) +
+                                    ". Expected an integer from " + std::to_string(minimum) +
+                                    " to " + std::to_string(maximum));
     }
     return result;
 }
@@ -488,10 +531,12 @@ Options parse(int argc, char** argv) {
                 }
                 return value;
             }
-            if (i + 1 == argc || std::string_view(argv[i + 1]).starts_with("--")) {
+            const std::string_view value = i + 1 < argc ? argv[i + 1] : "";
+            if (value.empty() || value.starts_with("--") || value == "-h") {
                 throw std::invalid_argument("Missing value for " + std::string(argument));
             }
-            return argv[++i];
+            ++i;
+            return value;
         };
         auto nativeValue = [&] {
             nativeOptions = true;
@@ -527,12 +572,7 @@ Options parse(int argc, char** argv) {
         } else if (argument == "--area") {
             options.sources.area = chart::parseNoaaArea(next());
         } else if (argument == "--view") {
-            const auto extent = next();
-            try {
-                options.view = chart::parseNoaaArea(extent);
-            } catch (const std::invalid_argument&) {
-                throw std::invalid_argument("--view requires valid WEST,SOUTH,EAST,NORTH bounds in degrees");
-            }
+            options.view = chart::parseNoaaArea(next(), argument);
         } else if (argument == "--rotation") {
             options.rotation = std::remainder(angle(next(), argument), 360.0);
         } else if (argument == "--tilt") {
@@ -710,7 +750,7 @@ Options parse(int argc, char** argv) {
             options.reliefDownloadRadius = radiusSelection(next(), argument);
         } else if (argument == "--download-relief-bbox") {
             chooseReliefCommand(ReliefCommand::bbox);
-            const auto area = chart::parseNoaaArea(next());
+            const auto area = chart::parseNoaaArea(next(), argument);
             options.reliefDownloadBbox = chart::Bounds{area.west, area.south, area.east, area.north};
         } else if (argument == "--relief-cache-status" || argument == "--relief-coverage") {
             chooseReliefCommand(ReliefCommand::status);
@@ -764,12 +804,14 @@ Options parse(int argc, char** argv) {
             options.height = integer(value.substr(separator + 1), argument, 160, 16384);
             options.explicitSize = true;
         } else {
-            throw std::invalid_argument("Unknown option " + std::string(argument));
+            throw std::invalid_argument("Unknown option " + std::string(argument) + ". See --help.");
         }
         if (separator != std::string_view::npos && !usedInlineValue) {
             throw std::invalid_argument(std::string(argument) + " does not take a value");
         }
     }
+
+    if (options.help) return options;
 
     if (options.reliefRadiusArea) {
         if (options.view || options.sources.area) {
@@ -858,7 +900,7 @@ Options parse(int argc, char** argv) {
         options.rotation || options.explicitSize || options.frames || !options.snapshot.empty())) {
         throw std::invalid_argument("--prepare-cached-relief is a headless offline command for cached relief without chart or view selections");
     }
-    if (options.prepareCached && (hasSources(options.sources) || options.view || options.prepareRelief ||
+    if (options.prepareCached && (hasSources(options.sources) || options.view || options.prepareOnly ||
         options.portrayal == Portrayal::noaa || options.sources.refresh || options.prepareCatalogue ||
         options.pruneCache || options.listChartProviders || options.overlayDemo || options.frames ||
         !options.snapshot.empty() || options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty())) {
@@ -872,6 +914,10 @@ Options parse(int argc, char** argv) {
          options.pruneCache || options.listChartProviders || options.sources.refresh ||
          options.overlayDemo || options.frames || !options.snapshot.empty())) {
         throw std::invalid_argument("Brazil raster installation is a separate headless command");
+    }
+    if (options.listChartProviders && (options.prepareCatalogue || options.prepareOnly || options.pruneCache ||
+                                       options.overlayDemo)) {
+        throw std::invalid_argument("--list-chart-providers is a separate command");
     }
     if (options.prepareCatalogue &&
         (hasSources(options.sources) || options.prepareOnly || !options.snapshot.empty() || options.sources.refresh)) {
@@ -912,7 +958,7 @@ Options parse(int argc, char** argv) {
         options.display.layers &= ~chart::layerBit(chart::ChartLayer::soundings);
     }
     options.sources.allowBasicPortrayal = options.portrayal != Portrayal::native;
-    if (!options.help && options.sources.cacheDirectory.empty()) {
+    if (options.sources.cacheDirectory.empty()) {
         options.sources.cacheDirectory = chart::defaultCacheDirectory();
     }
     return options;

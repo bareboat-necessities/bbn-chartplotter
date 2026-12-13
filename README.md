@@ -138,6 +138,16 @@ The default cell is `US5NYCBG` in New York Lower Bay. Run the plotter from an X1
 
 All sources are in this repository, so the build needs no network access. See [Source layout](#source-layout).
 
+The optional CLI smoke test runs every `chartplotter` option against offline fixtures, including short Vulkan renders. Install `python3`, `xauth`, and `xvfb` before enabling it.
+
+```sh
+cmake -S . -B build -G Ninja -DBBN_CLI_SMOKE_TESTS=ON
+cmake --build build
+ctest --test-dir build -R '^chartplotter-cli-smoke$' --output-on-failure
+```
+
+Enable `cli_smoke` when manually running the **Debian Trixie** GitHub Actions workflow to test the installed amd64 and arm64 packages.
+
 To run the optional cache-reader robustness checks, build the separate target and provide a case count and seed.
 
 ```sh
