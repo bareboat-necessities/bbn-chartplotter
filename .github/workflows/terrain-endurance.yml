@@ -55,7 +55,7 @@ jobs:
         run: |
           evidence="$RUNNER_TEMP/terrain-endurance"
           mkdir -p "$evidence"
-          git rev-parse HEAD | tee "$evidence/head.txt"
+          git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD | tee "$evidence/head.txt"
           test "$(cat "$evidence/head.txt")" = "$EXPECTED_HEAD"
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
             2>&1 | tee "$evidence/configure.log"
