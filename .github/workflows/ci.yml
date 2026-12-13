@@ -81,6 +81,10 @@ jobs:
             build/relief-render-tests 2>&1 | tee "$work_dir/vulkan.log"
           timeout 90s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' \
             bash tests/basemap_cli.sh build/chartplotter build/basemap-mesh-tests visual 2>&1 | tee -a "$work_dir/vulkan.log"
+          timeout 20s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' \
+            build/layer-menu-tests --visual 2>&1 | tee -a "$work_dir/vulkan.log"
+          timeout 45s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' \
+            bash tests/layer_menu_cli.sh build/chartplotter 2>&1 | tee -a "$work_dir/vulkan.log"
           # The CLI must clamp an initially steep view while keeping the touch
           # controls visible. The demo has no downloads and deterministic frames.
           for tilt in 60 75; do

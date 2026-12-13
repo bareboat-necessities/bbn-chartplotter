@@ -4,6 +4,7 @@
 
 #include "app/background_loader.hpp"
 #include "app/cached_coverage_overlay.hpp"
+#include "app/layer_menu.hpp"
 #include "downloader/peru_raster_catalog.hpp"
 #include "charts/chart_plan.hpp"
 #include "app/noaa_view_loader.hpp"
@@ -189,18 +190,25 @@ void reportResources(const chart::ResourceManager& resources, const chart::Worke
     }
 }
 
-constexpr std::array inspectionLayers{
-    std::pair{chart::ChartLayer::areas, std::string_view{"areas"}},
-    std::pair{chart::ChartLayer::contours, std::string_view{"contours"}},
-    std::pair{chart::ChartLayer::symbols, std::string_view{"symbols"}},
-    std::pair{chart::ChartLayer::soundings, std::string_view{"soundings"}},
-    std::pair{chart::ChartLayer::coverage, std::string_view{"coverage"}},
-    std::pair{chart::ChartLayer::coastline, std::string_view{"coastline"}},
+struct BuiltInLayer {
+    chart::ChartLayer layer;
+    std::string_view option;
+    std::string_view label;
+
+    [[nodiscard]] constexpr std::uint64_t id() const { return static_cast<std::uint64_t>(layer); }
 };
 
-constexpr std::array basemapLayers{
-    std::pair{chart::ChartLayer::basemapWater, std::string_view{"basemap-water"}},
-    std::pair{chart::ChartLayer::basemapLand, std::string_view{"basemap-land"}},
+constexpr std::array builtInLayers{
+    BuiltInLayer{chart::ChartLayer::areas, "areas", "Chart areas"},
+    BuiltInLayer{chart::ChartLayer::contours, "contours", "Contours"},
+    BuiltInLayer{chart::ChartLayer::symbols, "symbols", "Chart symbols"},
+    BuiltInLayer{chart::ChartLayer::soundings, "soundings", "Depth soundings"},
+    BuiltInLayer{chart::ChartLayer::coverage, "coverage", "Chart coverage"},
+    BuiltInLayer{chart::ChartLayer::coastline, "coastline", "Bundled coastline"},
+    BuiltInLayer{chart::ChartLayer::basemapWater, "basemap-water", "Basemap water"},
+    BuiltInLayer{chart::ChartLayer::basemapLand, "basemap-land", "Basemap land"},
+    BuiltInLayer{chart::ChartLayer::basemapInlandWater, "basemap-inland-water", "Inland water"},
+    BuiltInLayer{chart::ChartLayer::basemapCoastline, "basemap-coastline", "Basemap coastline"},
 };
 
 constexpr std::string_view usage = R"(BBN Chartplotter
@@ -318,8 +326,9 @@ Portrayal and inspection
   --soundings on|off              Toggle depth soundings (default on).
   --sounding-units UNIT           Use meters, feet or fathoms for vector depths.
   --layer NAME                    Isolate areas, contours, symbols, soundings,
-                                  coverage, coastline, basemap-water or
-                                  basemap-land. Use all to show all layers.
+                                  coverage, coastline, basemap-water,
+                                  basemap-land, basemap-inland-water or
+                                  basemap-coastline. Use all to show every layer.
 
 Viewer and diagnostics
   --view WEST,SOUTH,EAST,NORTH    Frame bounds in degrees without a margin.
@@ -357,8 +366,8 @@ Viewer controls
   C toggles the center cursor. Enter inspects at the cursor.
   T toggles terrain picking. Shift-click or long press takes one reading.
   F7/F8 edit safety contour/depth. P cycles palettes, D decluttering, U units.
-  1-6 isolate chart layers. Shift+1-6 toggle layers. 0 restores the normal view.
-  F9 reports chart visibility and cache usage. Esc exits.
+  Shift+L opens the Layers panel. Select layers and choose Apply.
+  F9 reports chart visibility and cache usage. Esc closes the panel or viewer.
 
 Without inputs, the viewer reopens the last view or starts at US5NYCBG.
 OSM basemap © OpenStreetMap contributors, ODbL.
@@ -487,12 +496,8 @@ std::string_view declutterLabel(chart::DeclutterMode mode) {
 
 unsigned inspectionMask(std::string_view name) {
     if (name == "all") return chart::allChartLayers;
-    for (const auto& [layer, label] : inspectionLayers) {
-        if (name == label) return chart::layerBit(layer);
-    }
-    for (const auto& [layer, label] : basemapLayers) {
-        if (name == label) return chart::layerBit(layer);
-    }
+    if (const auto layer = std::ranges::find(builtInLayers, name, &BuiltInLayer::option);
+        layer != builtInLayers.end()) return chart::layerBit(layer->layer);
     throw std::invalid_argument("Unrecognized --layer value: " + std::string(name));
 }
 
@@ -1222,7 +1227,7 @@ private:
         const double step = std::min(viewport.x, viewport.y) * 0.12;
         switch (pressed) {
         case SDLK_ESCAPE:
-            return Action::quit;
+            return repeat ? Action::none : Action::quit;
         case SDLK_F11:
             if (repeat) {
                 return Action::none;
@@ -1779,7 +1784,19 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             SDL_PushEvent(&event);
         }, options.rendering.profile);
     chart::TouchCrosshair crosshair(options.touchCrosshair);
+    chart::LayerMenu layerMenu;
     auto display = options.display;
+    const auto refreshLayerMenu = [&] {
+        std::vector<chart::LayerMenuEntry> entries;
+        entries.reserve(builtInLayers.size());
+        for (const auto& entry : builtInLayers) {
+            const chart::ChartDisplay withoutLayer{.layers = chart::allChartLayers & ~chart::layerBit(entry.layer)};
+            entries.push_back({entry.id(), std::string(entry.label), display.shows(entry.layer),
+                               withoutLayer.inspecting()});
+        }
+        layerMenu.setEntries(entries);
+    };
+    refreshLayerMenu();
     renderer.setChartDisplay(display);
     const auto reportBasemap = [&] {
         const auto report = renderer.visibilityReport();
@@ -2004,13 +2021,6 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             constexpr std::array next{chart::DeclutterMode::overview, chart::DeclutterMode::full,
                                       chart::DeclutterMode::standard};
             display.visibility.mode = next[static_cast<std::size_t>(display.visibility.mode)];
-        } else if (key == SDLK_0) {
-            display.layers = chart::allChartLayers;
-            if (!options.showSoundings) display.layers &= ~chart::layerBit(chart::ChartLayer::soundings);
-        } else if (key >= SDLK_1 && key <= SDLK_6) {
-            const auto bit = chart::layerBit(inspectionLayers[static_cast<std::size_t>(key - SDLK_1)].first);
-            if (event.key.keysym.mod & KMOD_SHIFT) display.layers ^= bit;
-            else display.layers = bit;
         } else {
             return false;
         }
@@ -2081,8 +2091,31 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     };
     bool inspectingVisibility = false;
     auto handle = [&](const SDL_Event& event) {
-        if (handleSafetyInput(event)) return;
-        crosshair.setViewport(windowSize(window.get()));
+        const auto menuWasOpen = layerMenu.open();
+        if (!menuWasOpen && handleSafetyInput(event)) return;
+        const auto size = windowSize(window.get());
+        layerMenu.setViewport(size);
+        if (layerMenu.handle(event)) {
+            interaction.cancelGesture();
+            if (!menuWasOpen && layerMenu.open()) crosshair.cancelGesture();
+            const auto previous = display.layers;
+            for (const auto& change : layerMenu.takeChanges()) {
+                const auto layer = std::ranges::find(builtInLayers, change.id, &BuiltInLayer::id);
+                if (layer == builtInLayers.end()) continue;
+                const auto bit = chart::layerBit(layer->layer);
+                if (change.visible) display.layers |= bit;
+                else display.layers &= ~bit;
+            }
+            if (display.layers != previous) {
+                refreshLayerMenu();
+                renderer.setChartDisplay(display);
+                if (crosshair.enabled()) crosshair.invalidate(renderer, inspector, true);
+                else inspector.clear(renderer);
+            }
+            dirty = true;
+            return;
+        }
+        crosshair.setViewport(size);
         if (crosshair.handle(event, renderer, inspector)) {
             interaction.cancelGesture();
             dirty = true;
@@ -2091,7 +2124,6 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_F9 && !event.key.repeat) {
             int x{}, y{};
             SDL_GetMouseState(&x, &y);
-            const auto size = windowSize(window.get());
             renderer.inspectVisibility({x - size.x * 0.5, size.y * 0.5 - y});
             inspectingVisibility = true;
             dirty = true;
@@ -2477,6 +2509,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         }
         crosshair.setViewport(logical);
         crosshair.draw(renderer, inspector);
+        layerMenu.setViewport(logical);
+        layerMenu.draw(renderer, !batchMode);
         const double groundMeters = chart::groundMetresPerPixel(view);
         std::ostringstream label;
         label << "BBN Chartplotter | " << std::setprecision(3) << groundMeters << " m/px";
@@ -2484,19 +2518,16 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         if (display.visibility.mode != chart::DeclutterMode::standard) {
             label << " | " << declutterLabel(display.visibility.mode);
         }
-        if (display.inspecting()) {
+        if (layerMenu.open()) label << " | Layers menu";
+        if (display.layers != chart::allChartLayers) {
             label << " | Layers ";
-            auto separator = "";
-            const auto appendLayers = [&](const auto& layers) {
-                for (const auto& [layer, name] : layers) {
-                    if (!(display.layers & chart::layerBit(layer))) continue;
-                    label << separator << name;
-                    separator = ", ";
-                }
-            };
-            appendLayers(inspectionLayers);
-            appendLayers(basemapLayers);
-            if (display.layers == 0) label << "hidden";
+            std::string_view separator;
+            for (const auto& entry : builtInLayers) {
+                if (!display.shows(entry.layer)) continue;
+                label << separator << entry.option;
+                separator = ", ";
+            }
+            if (separator.empty()) label << "hidden";
         }
         if (!worldOverview && !reliefActive && !official &&
             (display.shows(chart::ChartLayer::soundings) || display.shows(chart::ChartLayer::symbols)) &&
@@ -2627,6 +2658,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             const bool basemapTransitioned = basemap.confirmPresentation(renderer.basemapViewReady(),
                                                                           renderer.supersededBasemapPages());
             const bool cursorChanged = crosshair.presented(renderer, inspector);
+            layerMenu.presented(renderer);
             const auto report = renderer.visibilityReport();
             if (reliefEntered) {
                 const std::chrono::duration<double> since = std::chrono::steady_clock::now() - *reliefEntered;

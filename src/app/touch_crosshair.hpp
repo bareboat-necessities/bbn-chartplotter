@@ -75,6 +75,7 @@ public:
     [[nodiscard]] bool controlsReady() const { return enabled_ && controlsReady_; }
     [[nodiscard]] bool waiting() const { return enabled_ && (pending_ || !controlsReady_); }
     void setViewport(Point size);
+    void cancelGesture() { pointer_.reset(); deferred_ = CrosshairButton::none; }
     // Called for a new chart view or streamed content. A gesture closes old details.
     void invalidate(Renderer& renderer, SelectionInspector& inspector, bool moved);
     // UI events consume their complete pointer sequence before chart navigation sees it.

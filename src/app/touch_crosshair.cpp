@@ -176,16 +176,14 @@ void TouchCrosshair::activate(CrosshairButton button, Renderer& renderer, Select
 
 bool TouchCrosshair::handle(const SDL_Event& event, Renderer& renderer, SelectionInspector& inspector) {
     if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
-        pointer_.reset();
-        deferred_ = CrosshairButton::none;
+        cancelGesture();
         return false;
     }
     if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_c && !event.key.repeat) {
         enabled_ = !enabled_;
         detailsOpen_ = false;
         page_ = 0;
-        pointer_.reset();
-        deferred_ = CrosshairButton::none;
+        cancelGesture();
         inspector.clear(renderer);
         havePresented_ = false;
         controlsReady_ = false;
@@ -413,8 +411,7 @@ void TouchCrosshair::draw(Renderer& renderer, const SelectionInspector& inspecto
         // Never leave invisible touch actions active after partial admission.
         renderer.applyOverlayBatch({{}, std::move(overlays_)});
         overlays_.clear();
-        pointer_.reset();
-        deferred_ = CrosshairButton::none;
+        cancelGesture();
         havePresented_ = false;
         enabled_ = pending_ = detailsOpen_ = false;
         std::cerr << "Center cursor UI unavailable under memory pressure; using direct pointer controls\n";
