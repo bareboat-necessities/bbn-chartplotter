@@ -92,6 +92,12 @@ The raster replay exercised the real Brazilian chart 1501 and Peruvian chart
 2235 under the same sanitizer and Vulkan settings. All eight mode captures
 matched the `b61e2db` reference images pixel for pixel.
 
+The integrated release build (binary SHA-256 prefix `c7eb4a159d12`) replayed
+the same NOAA, ELWIS, USACE, Brazilian and Peruvian cases on Lavapipe with
+Khronos synchronization validation. All 25 vector and eight raster captures
+were byte-identical to their corresponding earlier provider captures. All
+preparation and rendering steps completed without Vulkan diagnostics.
+
 Run the focused CPU fixtures with the sanitizer environment specified above.
 `coordinate-tests` checks screen-aligned pan and tilt retention across all four
 presentation modes. `terrain-source-tests` checks that shaded-only canvases
@@ -199,8 +205,8 @@ allocation budget so terrain retains depth testing when MSAA falls back.
 The following matched smoke tours used GEBCO and cached ETOPO inputs with
 Khronos synchronization validation. The chart pressure column counts
 checkpoints where the window reported a chart tile unavailable in GPU memory
-in a basemap-only run. A separate Vulkan fixture exercises actual ENC
-coverage and terrain at a budget calibrated to the device's attachment
+in a basemap-only run. A separate Vulkan fixture exercises chart coverage
+geometry and terrain at a budget calibrated to the device's attachment
 requirements.
 
 | 64 MiB GPU budget | Chart pressure checkpoints | Median terrain draws at active checkpoints | Rejected reservations | Peak managed Vulkan (MiB) |
