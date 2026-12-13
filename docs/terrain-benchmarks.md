@@ -1364,6 +1364,26 @@ remain slower in the Hawaii replay. The reduced draw workload over the
 close Pacific abyssal floor comes from the whole-patch projected-error
 cut described above.
 
+Three additional paired launches used the full native GEBCO installation
+with no regional sources and the last 40 settled frames per warm launch.
+The original and candidate used the same llvmpipe device, thread counts
+and fixed logical CPUs. Draw counts include chart background work.
+
+| Resolution | Camera | CPU p95 (ms) | GPU p95 (ms) | Draws | Terrain triangles |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1280 × 720 | Close Pacific abyssal plain | 23.21 → 10.36 | 22.72 → 9.75 | 25 → 1 | 51,200 → 2,048 |
+| 1280 × 720 | Hawaii | 50.89 → 54.20 | 50.28 → 52.93 | 76 → 76 | 124,416 → 124,416 |
+| 1280 × 720 | New York | 42.10 → 47.80 | 40.32 → 47.39 | 56 → 56 | 103,424 → 103,424 |
+| 1920 × 1080 | Close Pacific abyssal plain | 45.01 → 22.80 | 44.54 → 20.90 | 26 → 1 | 53,248 → 2,048 |
+| 1920 × 1080 | Hawaii | 100.85 → 118.02 | 100.41 → 117.46 | 109 → 109 | 187,392 → 187,392 |
+| 1920 × 1080 | New York | 82.72 → 84.96 | 81.34 → 84.38 | 91 → 91 | 161,280 → 161,280 |
+
+At 1920 × 1080, the abyssal GPU p95 ranged from 42.37 to 63.22 ms in
+the reference and from 20.69 to 23.48 ms in the candidate. The coastal GPU
+p95 ranges overlapped at both resolutions. The coastal medians were higher
+in the candidate with identical submitted geometry. These software results
+leave sustained VideoCore frame rates to hardware testing.
+
 Use the same seed in each build, time without snapshots and collect
 traces in separate launches to attribute startup and settled work.
 
