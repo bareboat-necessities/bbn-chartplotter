@@ -13,6 +13,7 @@
 #include "relief/relief_mesh.hpp"
 #include "render/renderer.hpp"
 #include "scheduler/resource_manager.hpp"
+#include "terrain/height_tile.hpp"
 
 #include <SDL.h>
 #include <SDL_vulkan.h>
@@ -2604,6 +2605,103 @@ extern "C" void* __wrap__Znwm(std::size_t size) {
 }
 
 
+namespace {
+
+std::shared_ptr<chart::HeightTile> syntheticHeightTile(chart::TerrainTileId id) {
+    auto tile = std::make_shared<chart::HeightTile>();
+    tile->id = id;
+    for (int y = -tile->halo; y <= tile->intervals + tile->halo; ++y) {
+        for (int x = -tile->halo; x <= tile->intervals + tile->halo; ++x) {
+            const auto position = chart::terrainTileSample(id, x, y);
+            const double phase = 2 * std::numbers::pi * position.x / chart::worldWidth;
+            const double north = 2 * std::numbers::pi * position.y / chart::worldWidth;
+            const auto index = tile->sampleIndex(x, y);
+            tile->elevations[index] = static_cast<std::int16_t>(-9000 + std::lround(8000 * std::sin(phase + north)));
+            tile->classification[index] = chart::TerrainSurface::water;
+        }
+    }
+    return tile;
+}
+
+void testGpuHeightTiles(SDL_Window* window) {
+    using namespace chart;
+    const auto resources = std::make_shared<ResourceManager>();
+    Renderer renderer(window, {.samples = 1, .resources = resources});
+    View view{{worldWidth / 2, worldWidth / 8}, worldWidth / width / 12, 11, 68};
+    view.relief.mode = ReliefPresentation::nautical3d;
+    auto standard = view;
+    standard.relief.mode = ReliefPresentation::standard;
+    const auto flat = snapshot(renderer, standard);
+    const auto root = syntheticHeightTile({});
+    renderer.setTerrainTiles({root});
+    const auto draft = snapshot(renderer, view);
+    const auto initialDraws = renderer.visibilityReport().visibleDraftRelief;
+    expect(initialDraws >= 2 && draft.rgba != flat.rgba, "Root terrain must span both copies of the antimeridian");
+    const auto uploads = renderer.geometryActivity().reliefUploads;
+
+    const auto missing = syntheticHeightTile({1, 1, 0});
+    missing->elevations[missing->sampleIndex(10, 10)] = HeightTile::noData;
+    renderer.setTerrainTiles({root, missing});
+    expect(snapshot(renderer, view).rgba == draft.rgba && renderer.geometryActivity().reliefUploads == uploads,
+           "A child with missing height data must keep the parent visible");
+
+    const auto child = syntheticHeightTile({1, 1, 0});
+    renderer.setTerrainTiles({root, child});
+    const auto usage = resources->snapshot();
+    auto pressure = resources->tryReserve(ResourceKind::gpuOther, usage.budget.gpuBytes - usage.gpuBytes - 1024);
+    expect(pressure.has_value(), "Could not reserve GPU memory for terrain pressure test");
+    expect(snapshot(renderer, view).rgba == draft.rgba && renderer.visibilityReport().resourceLimitedRelief > 0,
+           "A denied child upload must leave its resident parent in the presented frame");
+    pressure.reset();
+    expect(renderer.reliefUploadMayRetry(), "Released GPU memory must allow the visible refinement to retry");
+    const auto refined = snapshot(renderer, view);
+    expect(renderer.geometryActivity().reliefUploads == uploads + 1 && refined.rgba != draft.rgba,
+           "A GPU-resident child must improve the independently drawn parent quadrant");
+    // A narrow center band straddles the seam between the refined tile and
+    // its coarse neighbor across the antimeridian. The terrain must cover it.
+    for (unsigned y = height / 2 - 24; y < height / 2 + 24; ++y) {
+        for (unsigned x = width / 2 - 8; x < width / 2 + 8; ++x) {
+            expect(pixel(refined, x, y) != pixel(flat, x, y), "Mixed LOD exposed a gap at the antimeridian");
+        }
+    }
+
+    auto shaded = view;
+    shaded.tilt = 0;
+    shaded.relief.mode = ReliefPresentation::shaded;
+    shaded.relief.depthExaggeration = 50;
+    shaded.relief.lightAzimuth = 225;
+    auto unshaded = shaded;
+    unshaded.relief.mode = ReliefPresentation::standard;
+    expect(snapshot(renderer, shaded).rgba != snapshot(renderer, unshaded).rgba,
+           "Overhead shaded relief must modify the nautical background");
+    expect(snapshot(renderer, view).rgba == refined.rgba && renderer.geometryActivity().reliefUploads == uploads + 1,
+           "Switching mode or tilt must preserve resident height tiles");
+
+    std::vector<std::shared_ptr<const HeightTile>> narrow;
+    TerrainTileId tile{6, 4, 28};
+    auto finest = syntheticHeightTile(tile);
+    for (int y = 4; y < finest->intervals - 4; ++y) {
+        for (int x = 4; x < finest->intervals - 4; ++x) {
+            finest->elevations[finest->sampleIndex(x, y)] = 600;
+            finest->classification[finest->sampleIndex(x, y)] = TerrainSurface::land;
+        }
+    }
+    narrow.push_back(finest);
+    while (tile.zoom > 1) {
+        tile = {tile.zoom - 1, tile.x / 2, tile.y / 2};
+        narrow.push_back(syntheticHeightTile(tile));
+    }
+    narrow.push_back(root);
+    renderer.setTerrainTiles(std::move(narrow));
+    view.center = terrainTileBounds(finest->id).center();
+    view.metersPerPixel = 120;
+    const auto image = snapshot(renderer, view);
+    const auto index = (static_cast<std::size_t>(height / 2) * image.width + width / 2) * 4;
+    expect(image.rgba[index] > image.rgba[index + 2], "Offscreen fallback edges must not hold back fine visible terrain");
+}
+
+} // namespace
+
 int main(int argc, char** argv) {
     try {
         if (argc == 2) testBostonMetadata(argv[1]);
@@ -2613,6 +2711,7 @@ int main(int argc, char** argv) {
             SDL_CreateWindow("Relief rendering test", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
                              width, height, SDL_WINDOW_VULKAN), SDL_DestroyWindow);
         if (!window) throw std::runtime_error(SDL_GetError());
+        testGpuHeightTiles(window.get());
         const auto fixture = testChart();
         const auto resources = std::make_shared<chart::ResourceManager>();
         chart::Renderer renderer(window.get(), {.samples = 1, .resources = resources});

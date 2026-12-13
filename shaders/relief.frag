@@ -6,15 +6,15 @@ layout(location = 2) flat in uint shoreline;
 layout(location = 3) flat in uint material;
 layout(location = 4) in float classificationElevation;
 layout(location = 7) in vec4 reliefEdgeDistance;
-layout(location = 8) flat in uint featherPass;
+layout(location = 8) flat in uint reliefStyle;
 layout(location = 9) in vec4 coverageClip;
+layout(location = 10) flat in vec3 sunDirection;
 layout(location = 0) out vec4 color;
 
 layout(constant_id = 0) const bool srgbTarget = false;
 
 // Directional sunlight and land/sea-floor albedos from Experiment 1,
 // with normals using east, north and up axes.
-const vec3 sunDirection = normalize(vec3(-0.86, -0.38, 0.34));
 const vec3 landAlbedo = vec3(0.79, 0.66, 0.20);
 const uint inferredMaterial = 0u;
 const uint landMaterial = 1u;
@@ -62,27 +62,35 @@ vec3 offshoreNormal() {
 
 void main() {
     if (any(lessThan(coverageClip.xy, vec2(0.0))) || any(lessThanEqual(coverageClip.zw, vec2(0.0)))) discard;
+    vec4 parameters = unpackUnorm4x8(reliefStyle);
     if (shoreline != 0u) {
-        const vec3 ink = vec3(0.035, 0.10, 0.115);
+        vec3 ink = vec3(0.035, 0.10, 0.115) * parameters.w;
         color = vec4(srgbTarget ? ink : linearToSrgb(ink), 0.78);
         return;
     }
+    bool land = material == landMaterial || (material == inferredMaterial && classificationElevation > 0.0);
+    uint materialFlag = land ? 16u : 32u;
+    if ((reliefStyle & materialFlag) == 0u || parameters.z == 0.0) discard;
     float nearestEdge = min(min(reliefEdgeDistance.x, reliefEdgeDistance.y),
                             min(reliefEdgeDistance.z, reliefEdgeDistance.w));
     float opacity = smoothstep(0.0, 1.0, nearestEdge);
+    uint featherPass = (reliefStyle >> 2u) & 3u;
     if ((featherPass == 1u && opacity < 1.0) || (featherPass == 2u && (opacity <= 0.0 || opacity >= 1.0))) {
         discard;
     }
     float depth = sqrt(clamp(-elevation / 40.0, 0.0, 1.0));
     vec3 seabed = mix(vec3(0.38, 0.58, 0.51), vec3(0.23, 0.36, 0.46), depth);
-    bool land = material == landMaterial || (material == inferredMaterial && classificationElevation > 0.0);
     vec3 albedo = land ? landAlbedo : seabed;
+    if ((reliefStyle & 64u) != 0u && land) {
+        albedo = mix(vec3(0.40, 0.58, 0.24), vec3(0.82, 0.75, 0.65), clamp(elevation / 5000.0, 0.0, 1.0));
+    }
 #ifdef OFFSHORE_NORMALS
     vec3 normal = offshoreNormal();
 #else
     vec3 normal = reliefNormal;
 #endif
     float direct = max(0.0, dot(normalize(normal), sunDirection));
-    vec3 shaded = clamp(albedo * (0.14 + 1.45 * direct), 0.0, 1.0);
-    color = vec4(srgbTarget ? shaded : linearToSrgb(shaded), opacity);
+    float lighting = mix(1.0, 0.14 + 1.45 * direct, 2.0 * parameters.y);
+    vec3 shaded = clamp(albedo * lighting * parameters.w, 0.0, 1.0);
+    color = vec4(srgbTarget ? shaded : linearToSrgb(shaded), opacity * parameters.z);
 }

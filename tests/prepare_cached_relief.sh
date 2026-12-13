@@ -86,8 +86,17 @@ grep -Fq 'Cannot read the cached NOAA ENC catalog' "$work/catalogue-error.log"
 rm "$cache/noaa/catalog-v1.txt"
 
 empty_cache="$work/empty-cache"
-if headless_offline "$plotter" "${scoped[@]}" --cache-dir "$empty_cache" > "$work/missing-terrain.log" 2>&1; then
-    printf '%s\n' 'Scoped relief accepted an area without terrain or charts.' >&2
+headless_offline "$plotter" "${scoped[@]}" --cache-dir "$empty_cache" > "$work/packaged-terrain.log" 2>&1
+grep -Fq 'World draft relief available' "$work/packaged-terrain.log"
+normalized="$empty_cache/normalized-terrain-v1/world.sqlite3"
+test -s "$normalized"
+sha256sum "$normalized" > "$work/normalized.sha256"
+headless_offline "$plotter" "${scoped[@]}" --cache-dir "$empty_cache" > "$work/reopen-terrain.log" 2>&1
+grep -Fq 'World draft relief available' "$work/reopen-terrain.log"
+sha256sum --check --status "$work/normalized.sha256"
+if headless_offline "$plotter" "${scoped[@]}" --relief-providers none --cache-dir "$work/no-sources" \
+        > "$work/missing-terrain.log" 2>&1; then
+    printf '%s\n' 'Scoped relief accepted an area without enabled terrain or charts.' >&2
     exit 1
 fi
 grep -Fq 'Relief unavailable for the preparation area' "$work/missing-terrain.log"

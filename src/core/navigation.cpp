@@ -112,10 +112,17 @@ double screenDistance(View view, Bounds bounds) {
 
 void Navigation::setReliefEnabled(bool enabled) {
     reliefEnabled_ = enabled;
+    if (!enabled) view_.relief.mode = ReliefPresentation::automatic;
     constrain();
 }
 
 void Navigation::setReliefStyle(ReliefStyle style) {
+    if (style.mode != view_.relief.mode && (style.mode == ReliefPresentation::nautical3d ||
+                                             style.mode == ReliefPresentation::exploration) &&
+        view_.tilt <= style.tiltThreshold) {
+        view_.tilt = std::min(65.0, maximumViewTilt);
+    }
+    if (!reliefEnabled_) style.mode = ReliefPresentation::automatic;
     view_.relief = style;
     view_.retainRelief = false;
     constrain();
@@ -134,7 +141,7 @@ void Navigation::fit(Bounds bounds, Point viewport, double viewportFraction, dou
     setViewport(viewport);
     const double usableWidth = std::max(1.0, viewport_.x * viewportFraction);
     const double usableHeight = std::max(1.0, viewport_.y * viewportFraction);
-    const auto basis = viewBasis(view_);
+    const auto basis = viewBasis(view());
     const double width = bounds.east - bounds.west;
     const double height = bounds.north - bounds.south;
     const auto projectedSize = [&](Point row) { return std::abs(row.x) * width + std::abs(row.y) * height; };
@@ -152,7 +159,8 @@ void Navigation::restore(View view, Point viewport) {
 }
 
 Point Navigation::worldAt(Point screen) const {
-    return projectedAtLogicalPixel(view_, viewBasis(view_), viewport_, screen);
+    const auto camera = view();
+    return projectedAtLogicalPixel(camera, viewBasis(camera), viewport_, screen);
 }
 
 void Navigation::pan(Point pixels) {
@@ -179,7 +187,7 @@ void Navigation::transform(double factor, Point from, Point to, double rotationD
     view_.rotation += std::remainder(rotationDelta, 360.0);
     view_.tilt += tiltDelta;
     constrain();
-    const auto offset = screenOffset(viewBasis(view_), view_.metersPerPixel, {to.x - viewport_.x * 0.5, to.y - viewport_.y * 0.5});
+    const auto offset = screenOffset(viewBasis(view()), view_.metersPerPixel, {to.x - viewport_.x * 0.5, to.y - viewport_.y * 0.5});
     view_.center = {anchor.x - offset.x, anchor.y - offset.y};
     constrain();
 }
@@ -189,7 +197,7 @@ void Navigation::constrain() {
     const double tiltLimit = reliefEnabled_ ? maximumViewTilt : view_.relief.tiltThreshold;
     view_.tilt = std::isfinite(view_.tilt) ? std::clamp(view_.tilt, 0.0, tiltLimit) : 0.0;
     view_.retainRelief = reliefEnabled_ && usesRelief(view_);
-    const auto footprint = worldExtents(viewBasis(view_), viewport_);
+    const auto footprint = worldExtents(viewBasis(view()), viewport_);
     const double maxMetersPerPixel = worldWidth / std::max(footprint.x, footprint.y);
     view_.metersPerPixel = std::clamp(view_.metersPerPixel, minimumViewMetresPerPixel, maxMetersPerPixel);
     view_.center.x = std::remainder(view_.center.x, worldWidth);

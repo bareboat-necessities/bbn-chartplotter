@@ -1,0 +1,87 @@
+# Terrain redesign benchmarks
+
+## Current-main baseline
+
+The baseline is commit `2df48d80a5ac8e8265a2129f8173e3b7b6d2dddc` on Debian 13 amd64, GCC 14.2 and GDAL 3.10.3. The executor reports an AMD EPYC 9V74 and roughly 9.7 GiB of RAM. Vulkan captures use Mesa llvmpipe with LLVM 19.1.7 through Xvfb. Physical Raspberry Pi 4 and 5 measurements remain pending.
+
+A fresh offline cache in New York at a 65° tilt rendered 12 flat chart frames and uploaded zero terrain meshes. Importing the 1,843,780-byte GEBCO 2026 raster enabled a first draft frame. The table gives medians from three independent launches with 60 settled frames each at 640 × 400 pixels. The Hawaii outlier reached 172.76 ms on the first launch. These timings include executor scheduling variability.
+
+| View | First draft | CPU frame p50 | CPU frame p95 | CPU frame p99 | Mean software GPU time | Terrain uploaded |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hawaii | 38.17 ms | 3.31 ms | 5.93 ms | 25.30 ms | 3.31 ms | 0.34 MiB |
+| Open Pacific | 29.34 ms | 3.10 ms | 6.34 ms | 15.47 ms | 3.60 ms | 0.34 MiB |
+| Antimeridian | 38.91 ms | 3.20 ms | 6.10 ms | 25.82 ms | 3.46 ms | 0.34 MiB |
+| New York Harbor | 35.03 ms | 3.19 ms | 5.72 ms | 23.97 ms | 3.25 ms | 0.51 MiB |
+
+The Hawaii viewport replay with a 96 MiB managed CPU and 64 MiB GPU budget passed all ten relief exit and re-entry checkpoints. It issued 154 relief uploads totaling 8.73 MiB in 74 frames. CPU frame p95 was 9.96 ms and p99 was 127.57 ms. A checkpoint observes a rendered frame after a known input sequence. Continuous geometric coverage needs separate assertions or frame capture.
+
+Offline preparation of 16 real ETOPO rasters used two workers and produced 1,252,985 bytes of derived meshes. Six fresh/warm pairs took a median 447 ms to build and 228 ms to reopen. Every warm run reused all 16 files. The caches contained Hawaii, Open Pacific, the antimeridian and New York rasters and exercised the raster path without ENC inputs. A separate 20-run in-process transfer benchmark measured 0.029 ms median to cancel the obsolete request, 10.713 ms to request the replacement, 23.422 ms to observe its cached coarse CPU mesh, and 10.320 ms from release of the simulated response to the refined CPU mesh. CPU publication and presentation time describe different stages.
+
+In a separate synchronization-validation capture, real NOAA cells `US5NYCCF` and `US5NYCCG` in New York plus the cached GEBCO and ETOPO rasters produced a draft frame at 64.08 ms and a detailed frame at 1.49 s. This cold chart run included S-101 portrayal preparation and four regional relief tiles. Two tiles reported unavailable vertical datum conversions. The 30-frame capture log contained zero Vulkan validation errors.
+
+## Geometry prototypes
+
+The repeatable CPU model uses 33 × 33 knots, a fixed triangle diagonal and a 257 × 257 signed height crop. It compares full-density grids, square and radial distance bands, projected geometric error, and a highest-error-first selection capped at 65,536 triangles. The square and radial bands are proxies for the distance criterion used by clipmaps and CDLOD. Actual clipmap update patterns, morphing, and GPU behavior need separate implementations and measurements.
+
+The model projects the vertical displacement of a 65° orthographic view at 1,000 metres per pixel with 2× land and 12× underwater exaggeration. The selection relaxes the two-pixel target away from its focal point. Error is relative to source samples and excludes geographic transformations, provider boundaries and edge stitching. The GEBCO 2026 medium raster dimensions are 5,400 × 2,700.
+
+| Crop | Distance bands triangles | Distance bands peak error | Projected error triangles | Projected error peak | Budgeted triangles | Budgeted peak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Alps | 88,064 | 13.42 px | 57,344 | 3.18 px | 57,344 | 3.18 px |
+| Hawaii | 88,064 | 21.57 px | 131,072 | 0.00 px | 63,488 | 22.13 px |
+| New York | 88,064 | 15.53 px | 57,344 | 5.19 px | 57,344 | 5.19 px |
+| Open Pacific | 88,064 | 26.44 px | 131,072 | 0.00 px | 63,488 | 26.44 px |
+| South Atlantic | 88,064 | 13.75 px | 118,784 | 3.09 px | 63,488 | 13.75 px |
+
+The rough Pacific crop required full source sampling at this scale and exaggeration. The triangle cap trades some local accuracy for a bounded workload. Preparing the prototype interpolation error index took 58–85 ms per crop. Selection traverses the existing index. Precomputed error and bounded refinement are important when coverage includes both flat terrain and rough seabed.
+
+At equal 33 × 33 vertex density, the expanded baseline layout takes 59,424 bytes per patch for 32-byte vertices and tile-local 32-bit indices. A 35 × 35 RGBA8 elevation and classification upload takes 4,900 bytes including the halo. The approximately 12.1× reduction describes per-patch payload only. Shared topology and draw parameters are separate. Draw cost also varies with clipping, projected detail, shading and Vulkan driver behavior.
+
+```sh
+gdal_translate -q -of XYZ -srcwin 2728 519 257 257 gebco-medium.nc alps.xyz
+gdal_translate -q -of XYZ -srcwin 240 920 257 257 gebco-medium.nc hawaii.xyz
+gdal_translate -q -of XYZ -srcwin 1462 610 257 257 gebco-medium.nc new-york.xyz
+gdal_translate -q -of XYZ -srcwin 400 1525 257 257 gebco-medium.nc open-pacific.xyz
+gdal_translate -q -of XYZ -srcwin 2062 1896 257 257 gebco-medium.nc south-atlantic.xyz
+python3 tools/benchmark_terrain_lod.py alps.xyz hawaii.xyz new-york.xyz open-pacific.xyz south-atlantic.xyz
+```
+
+## Storage prototypes
+
+The table gives medians of three Linux ext4 runs over 14,112 windows on the medium GEBCO 2026 grid. Every reader returned the same 35 × 35 signed Int16 samples. The readers reopen once per pass. Random order uses a fixed seed. GDAL and SQLite each get a 4 MiB user-space cache. Warm measurements follow sequential and random priming passes. Advised-cold measurements call `fsync` and `POSIX_FADV_DONTNEED` on the relevant files outside the timer. The advisory hint can leave metadata, host and storage-controller caches warm. Other builds were active during these runs.
+
+| Layout | Stored / allocated MB | Files | Write | Warm sequential | Warm random | Advised-cold sequential | Advised-cold random |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Source NetCDF | 29.23 / 29.23 | 1 | — | 58.55 ms | 3,216.59 ms | 257.50 ms | 3,927.77 ms |
+| Tiled GeoTIFF, 32 px raw blocks | 29.51 / 29.52 | 1 | 119.95 ms | 36.83 ms | 140.19 ms | 83.37 ms | 428.73 ms |
+| COG, 128 px Zstd blocks | 21.44 / 21.44 | 1 | 1,182.88 ms | 77.54 ms | 1,150.94 ms | 49.98 ms | 964.22 ms |
+| Fixed blocks, pread | 34.57 / 34.58 | 1 | 183.24 ms | 17.68 ms | 33.65 ms | 14.95 ms | 778.53 ms |
+| Fixed blocks, mmap | 34.57 / 34.58 | 1 | 183.24 ms | 11.17 ms | 15.21 ms | 63.07 ms | 68.27 ms |
+| External Zstd tiles | 25.21 / 58.13 | 14,112 | 1,138.31 ms | 277.38 ms | 385.79 ms | 2,609.83 ms | 2,820.97 ms |
+| SQLite Zstd tiles | 30.75 / 30.75 | 1 | 1,292.38 ms | 432.14 ms | 513.22 ms | 304.57 ms | 1,328.47 ms |
+
+The fixed layouts store a dense rectilinear grid, and `mmap` gives the shortest warm random read pass. This works well for immutable packs with a predictable offset table. Tiled GeoTIFF also performs well for dense rasters. COG's larger compression blocks and random read amplification explain the higher elapsed time for small normalized windows. COG remains valuable for acquiring selected ranges from providers that support it. The normalized store must accept sparse incremental tiles with transactional source metadata. SQLite keeps the tile set in one file and limits the allocation overhead of individual files. Its extra read and decode cost makes decoded residency and reuse important.
+
+The benchmark compares storage access and construction. The GeoTIFF inputs retain their raster grid, while each custom record contains its own duplicated boundary samples. The test SQLite transaction uses its default durability, while the flat-file write figures include closing each output and leave file flushing to the advised-cold setup. Production tiles also carry classification, provenance and source metadata. The provider range-access experiment and larger warm raster windows are described in [the existing worldwide benchmark](world-relief-benchmarks.md). Repeat these tests on each Pi storage medium and compare cold and warm runs locally before drawing SD-card or SSD conclusions.
+
+```sh
+c++ -std=c++20 -O3 tools/benchmark_terrain_storage.cpp \
+  $(pkg-config --cflags --libs gdal sqlite3 libzstd) -o /tmp/benchmark-terrain-storage
+/tmp/benchmark-terrain-storage gebco-medium.nc ./terrain-storage-run --drop-file-cache
+```
+
+## Matched captures and hardware runs
+
+Use separate caches with identical raw source files to compare a baseline and a candidate. Explicitly import the same coarse raster in both caches for a matched-input run. Test a newly installed package with an empty cache separately to exercise its default offline data.
+
+```sh
+baseline/chartplotter --offline --cache-dir before-cache --import-relief-world gebco-coarse.nc
+candidate/chartplotter --offline --cache-dir after-cache --import-relief-world gebco-coarse.nc
+python3 tools/benchmark_world_relief.py candidate/chartplotter ./terrain-comparison \
+  --cache-dir after-cache --baseline baseline/chartplotter --baseline-cache-dir before-cache \
+  --runs 5 --frames 120 --all-geographies --stress
+```
+
+Add `--expect-pi` when running directly on a Raspberry Pi 4 or 5 with a V3DV desktop session. The guard verifies the board, arm64 userspace and the Vulkan device. Retain the JSON, screenshots, and logs together with board RAM, storage medium and configuration. Keep validation captures separate from timing runs. Run `tools/benchmark_preparation.py` on original source caches for baseline preparation and cache reuse tests. The stock preparation benchmark expects the legacy mesh format.
+
+For visual diagnosis, use `--stress --stress-frames --verify-hawaii` in X11 with `xdotool` and Pillow. The script records windows after active pan, zoom, rotation and tilt checkpoints and ten relief exit and re-entry cycles. It writes individual PNGs and a contact sheet. The Hawaii image check requires a visible island and varied water shading. Recording introduces extra waits and window reads, so use the replay without frame capture when profiling the interaction.

@@ -1,0 +1,380 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "scheduler/resource_manager.hpp"
+#include "scheduler/worker_pool.hpp"
+#include "terrain/terrain_engine.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <iostream>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
+#include <utility>
+
+namespace {
+
+using namespace chart;
+using namespace std::chrono_literals;
+
+constexpr Point screen{640, 360};
+constexpr TerrainTileId root{};
+
+void expect(bool condition, const char* reason) {
+    if (!condition) throw std::runtime_error(reason);
+}
+
+class Wake {
+public:
+    void signal() {
+        const std::lock_guard lock(mutex_);
+        ++sequence_;
+        changed_.notify_all();
+    }
+
+    template <class Predicate>
+    TerrainFrame until(TerrainEngine& engine, View view, Predicate ready,
+                       bool enabled = true, bool warmFallback = false) {
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        for (;;) {
+            std::unique_lock lock(mutex_);
+            const auto initial = sequence_;
+            lock.unlock();
+            auto snapshot = engine.frame(view, screen, enabled, warmFallback);
+            if (ready(snapshot)) return snapshot;
+            lock.lock();
+            if (!changed_.wait_until(lock, deadline, [&] { return sequence_ != initial; })) {
+                throw std::runtime_error("Timed out waiting for terrain publication");
+            }
+        }
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    unsigned sequence_{};
+};
+
+class Gate {
+public:
+    bool wait(std::stop_token stop) {
+        std::unique_lock lock(mutex_);
+        started_ = true;
+        changed_.notify_all();
+        return changed_.wait_for(lock, stop, 5s, [&] { return open_; });
+    }
+
+    void expectStarted() {
+        std::unique_lock lock(mutex_);
+        expect(changed_.wait_for(lock, 5s, [&] { return started_; }), "Expected terrain load to start");
+    }
+
+    void open() {
+        const std::lock_guard lock(mutex_);
+        open_ = true;
+        changed_.notify_all();
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable_any changed_;
+    bool started_{};
+    bool open_{};
+};
+
+std::shared_ptr<HeightTile> tile(TerrainTileId id) {
+    auto result = std::make_shared<HeightTile>();
+    result->id = id;
+    result->elevations.fill(-100);
+    return result;
+}
+
+bool has(const TerrainFrame& frame, TerrainTileId id) {
+    return std::ranges::any_of(frame.tiles, [&](const auto& entry) { return entry->id == id; });
+}
+
+void testIncrementalAndWrappedCoverage() {
+    auto resources = std::make_shared<ResourceManager>();
+    WorkerPool workers(4, resources, WorkerPool::CountPolicy::headless);
+    Gate east;
+    Wake wake;
+    TerrainEngine engine(workers, {
+        .load = [&](TerrainTileId id, std::stop_token stop) -> std::shared_ptr<const HeightTile> {
+            if (id.zoom == 1 && id.x == 1 && !east.wait(stop)) return {};
+            return tile(id);
+        },
+        .wake = [&] { wake.signal(); }, .resources = resources, .maxZoom = 1,
+    });
+    const View view{.center = {worldWidth * 0.5 - 10.0, 10.0}, .metersPerPixel = 8000.0, .tilt = 65.0};
+    const auto partial = wake.until(engine, view, [](const auto& frame) { return has(frame, {1, 0, 0}); });
+    east.expectStarted();
+    expect(has(partial, root), "A partially refined world must retain its parent");
+    expect(!has(partial, {1, 1, 0}), "A slow neighbor cannot hold back a ready child");
+    east.open();
+    const auto complete = wake.until(engine, view, [](const auto& frame) {
+        return has(frame, {1, 1, 0}) && frame.pending == 0;
+    });
+    expect(has(complete, {1, 0, 0}) && has(complete, root), "The date line needs both canonical tile columns and fallback");
+    expect(resources->snapshot().bytes[static_cast<std::size_t>(ResourceKind::relief)] >=
+               complete.tiles.size() * sizeof(HeightTile), "Retained height tiles must be charged to the shared budget");
+}
+
+void testHysteresisAndPresentationReuse() {
+    WorkerPool workers(4, {}, WorkerPool::CountPolicy::headless);
+    Wake wake;
+    std::atomic<unsigned> loaded{};
+    TerrainEngine engine(workers, {
+        .load = [&](TerrainTileId id, std::stop_token) { ++loaded; return tile(id); },
+        .wake = [&] { wake.signal(); }, .resources = {}, .maxZoom = 1,
+    });
+    View view{.center = {}, .metersPerPixel = 150000.0};
+    wake.until(engine, view, [](const auto& frame) { return frame.tiles.size() == 5 && !frame.pending; });
+    view.metersPerPixel = 200000.0;
+    expect(engine.frame(view, screen, true).tiles.size() == 5, "LOD should stay refined inside the hysteresis band");
+    const auto calls = loaded.load();
+    view.relief.landExaggeration = 4.0F;
+    view.relief.depthExaggeration = 1.0F;
+    view.relief.opacity = 0.4F;
+    expect(!engine.frame(view, screen, true).changed && calls == loaded.load(), "Presentation changes should reuse tiles");
+    view.metersPerPixel = 310000.0;
+    expect(engine.frame(view, screen, true).tiles.size() == 1, "Distant coverage should use the coarse tile");
+    view.metersPerPixel = 200000.0;
+    expect(engine.frame(view, screen, true).tiles.size() == 1, "LOD should stay coarse inside the hysteresis band");
+    view.metersPerPixel = 150000.0;
+    expect(engine.frame(view, screen, true).tiles.size() == 5 && calls == loaded.load(), "Returning detail should be reusable");
+}
+
+void testReplacementAndShutdown() {
+    WorkerPool workers(1);
+    Wake wake;
+    Gate replacement;
+    Gate onShutdown;
+    std::atomic<unsigned> version{};
+    std::atomic<bool> cancelled{};
+    const View view{.center = {5000, 5000}, .metersPerPixel = 25.0};
+    {
+        TerrainEngine engine(workers, {
+            .load = [&](TerrainTileId id, std::stop_token stop) -> std::shared_ptr<const HeightTile> {
+                const auto current = ++version;
+                if (current == 2 && !replacement.wait(stop)) return {};
+                if (current == 3 && !onShutdown.wait(stop)) {
+                    cancelled = true;
+                    return {};
+                }
+                auto loaded = tile(id);
+                loaded->elevations.fill(static_cast<std::int16_t>(current));
+                return loaded;
+            },
+            .wake = [&] { wake.signal(); }, .resources = {}, .maxZoom = 0,
+        });
+        wake.until(engine, view, [](const auto& frame) { return has(frame, root) && !frame.pending; });
+        engine.invalidate();
+        const auto old = engine.frame(view, screen, true);
+        expect(old.tiles.size() == 1 && old.tiles.front()->elevations[0] == 1, "Keep existing coverage during replacement");
+        replacement.expectStarted();
+        replacement.open();
+        wake.until(engine, view, [](const auto& frame) { return frame.changed && !frame.pending; });
+        expect(engine.frame(view, screen, true).tiles.front()->elevations[0] == 2, "Publish replacement on completion");
+        engine.invalidate();
+        expect(engine.frame(view, screen, true).pending == 1, "Final replacement should start");
+        onShutdown.expectStarted();
+    }
+    expect(cancelled, "Shutdown must cancel and join active work");
+}
+
+void testStaleResultDoesNotPublish() {
+    WorkerPool workers(1);
+    Wake wake;
+    Gate stale;
+    std::atomic<unsigned> version{};
+    TerrainEngine engine(workers, {
+        .load = [&](TerrainTileId id, std::stop_token stop) {
+            const auto current = ++version;
+            if (current == 2) stale.wait(stop);
+            // A source can return usable data after noticing cancellation.
+            auto loaded = tile(id);
+            loaded->elevations.fill(static_cast<std::int16_t>(current));
+            return loaded;
+        },
+        .wake = [&] { wake.signal(); }, .resources = {}, .maxZoom = 0,
+    });
+    const View view{.center = {}};
+    wake.until(engine, view, [](const auto& frame) { return has(frame, root) && !frame.pending; });
+    engine.invalidate();
+    expect(engine.frame(view, screen, true).pending == 1, "Expected the second source generation to load");
+    stale.expectStarted();
+    engine.invalidate();
+    wake.until(engine, view, [](const auto& frame) {
+        expect(has(frame, root), "A stale completion cannot remove the visible parent");
+        const auto version = frame.tiles.front()->elevations[0];
+        expect(version != 2, "A completion from the invalidated generation cannot become visible");
+        return version == 3 && !frame.pending;
+    });
+}
+
+void testFastPanCancelsObsoleteWork() {
+    WorkerPool workers(1);
+    Wake wake;
+    Gate oldViewport;
+    std::atomic<bool> cancelled{};
+    const TerrainTileId from{1, 0, 0};
+    const TerrainTileId to{1, 1, 1};
+    TerrainEngine engine(workers, {
+        .load = [&](TerrainTileId id, std::stop_token stop) -> std::shared_ptr<const HeightTile> {
+            if (id == from && !oldViewport.wait(stop)) {
+                cancelled = stop.stop_requested();
+                return {};
+            }
+            return tile(id);
+        },
+        .wake = [&] { wake.signal(); }, .resources = {}, .maxZoom = 1, .maxPending = 1,
+    });
+    const View a{.center = terrainTileBounds(from).center(), .metersPerPixel = 1000.0};
+    const View b{.center = terrainTileBounds(to).center(), .metersPerPixel = 1000.0};
+    wake.until(engine, a, [](const auto& frame) { return has(frame, root) && frame.pending; });
+    oldViewport.expectStarted();
+    const auto visible = wake.until(engine, b, [&](const auto& frame) {
+        expect(has(frame, root), "A viewport jump must retain coarse coverage");
+        return has(frame, to) && !frame.pending;
+    });
+    expect(cancelled && !has(visible, from), "A distant viewport should cancel old work and refine its own surface");
+}
+
+void testResolutionAndUnavailableSource() {
+    WorkerPool workers(2, {}, WorkerPool::CountPolicy::headless);
+    Wake wake;
+    const View view{.center = {}, .metersPerPixel = 10.0};
+    TerrainEngine coarse(workers, {
+        .load = [](TerrainTileId id, std::stop_token) {
+            auto coarseTile = tile(id);
+            coarseTile->provenance.resolutionMetres = 2'000'000.0F;
+            return coarseTile;
+        },
+        .wake = [&] { wake.signal(); }, .resources = {},
+    });
+    const auto draft = wake.until(coarse, view, [](const auto& frame) { return has(frame, root) && !frame.pending; });
+    expect(draft.tiles.size() == 1, "Do not subdivide below the source's sample spacing");
+    TerrainEngine failed(workers, {
+        .load = [](TerrainTileId id, std::stop_token) -> std::shared_ptr<const HeightTile> {
+            if (id == root) return tile(id);
+            throw std::runtime_error("Simulated source read error");
+        },
+        .wake = [&] { wake.signal(); }, .resources = {}, .maxZoom = 1,
+    });
+    const auto fallback = wake.until(failed, view, [](const auto& frame) { return frame.missing && !frame.pending; });
+    expect(fallback.tiles.size() == 1 && has(fallback, root), "A source failure must leave fallback coverage available");
+}
+
+void testFlatOceanUsesCoarserCoverage() {
+    WorkerPool workers(2, {}, WorkerPool::CountPolicy::headless);
+    Wake wake;
+    const View view{.center = {}, .metersPerPixel = 2000.0, .tilt = 65.0};
+    const auto load = [](TerrainTileId id, float error) {
+        auto result = tile(id);
+        result->provenance.resolutionMetres = 1000.0F;
+        result->classification.fill(TerrainSurface::water);
+        if (id.zoom < 4) result->classification[HeightTile::sampleIndex(0, 0)] = TerrainSurface::land;
+        result->maximumError = error;
+        return result;
+    };
+    TerrainEngine flat(workers, {
+        .load = [&](TerrainTileId id, std::stop_token) { return load(id, 0); },
+        .wake = [&] { wake.signal(); }, .resources = {}, .maxZoom = 5,
+    });
+    TerrainEngine rough(workers, {
+        .load = [&](TerrainTileId id, std::stop_token) { return load(id, 5000); },
+        .wake = [&] { wake.signal(); }, .resources = {}, .maxZoom = 5,
+    });
+    const auto ready = [](const auto& frame) { return has(frame, root) && !frame.pending; };
+    const auto coarse = wake.until(flat, view, ready);
+    const auto detailed = wake.until(rough, view, ready);
+    expect(std::ranges::none_of(coarse.tiles, [](const auto& value) { return value->id.zoom == 5; }) &&
+           std::ranges::any_of(detailed.tiles, [](const auto& value) { return value->id.zoom == 5; }),
+           "Roughness must influence the LOD at a fixed camera scale");
+}
+
+void testDeferredAdmission() {
+    WorkerPool workers(1);
+    Gate busy;
+    auto occupied = workers.submit(Priority::visibleChart, [&] { busy.wait({}); });
+    busy.expectStarted();
+    for (unsigned job = 0; job < 20; ++job) workers.post(Priority::visibleChart, [] {});
+    TerrainEngine engine(workers, {
+        .load = [](TerrainTileId id, std::stop_token) { return tile(id); }, .wake = {}, .resources = {}, .maxZoom = 0,
+    });
+    const auto deferred = engine.frame(View{.center = {}}, screen, true);
+    busy.open();
+    occupied.get();
+    expect(deferred.tiles.empty() && deferred.pending == 1, "A full chart queue must report deferred terrain work");
+}
+
+void testSharedResourceRetry() {
+    ResourceBudgets limits;
+    limits.cpuBytes = 16 * 1024;
+    limits.temporaryBytes = 0;
+    auto resources = std::make_shared<ResourceManager>(limits);
+    auto chart = resources->tryReserve(ResourceKind::decodedChart, limits.cpuBytes, Priority::visibleChart);
+    expect(chart.has_value(), "Expected chart to occupy the shared CPU budget");
+    WorkerPool workers(2, resources, WorkerPool::CountPolicy::headless);
+    Wake wake;
+    TerrainEngine engine(workers, {
+        .load = [](TerrainTileId id, std::stop_token) { return tile(id); },
+        .wake = [&] { wake.signal(); }, .resources = resources, .maxZoom = 0, .retryDelay = 50ms,
+    });
+    const View view{.center = {}};
+    wake.until(engine, view, [](const auto& frame) { return frame.resourceLimited == 1 && !frame.pending; });
+    chart.reset();
+    std::this_thread::sleep_for(55ms);
+    const auto ready = wake.until(engine, view, [](const auto& frame) { return has(frame, root) && !frame.pending; });
+    expect(!ready.resourceLimited, "Releasing memory should make a new admission possible");
+}
+
+void testWarmFallbackOnlyLoadsRoot() {
+    WorkerPool workers(1);
+    Wake wake;
+    std::atomic<unsigned> roots{};
+    std::atomic<Priority> rootPriority{};
+    TerrainEngine engine(workers, {
+        .load = [&](TerrainTileId id, std::stop_token) {
+            if (id == root) {
+                ++roots;
+                rootPriority = currentJobPriority();
+            }
+            return tile(id);
+        },
+        .wake = [&] { wake.signal(); }, .resources = {}, .maxZoom = 1, .maxPending = 1,
+    });
+    const View view{.center = {}, .metersPerPixel = 8000.0};
+    expect(!engine.frame(view, screen, false).pending, "An inactive canvas starts no work without warmup");
+    const auto warm = wake.until(engine, view, [](const auto& frame) { return has(frame, root) && !frame.pending; },
+                                 false, true);
+    expect(warm.tiles.size() == 1 && roots == 1 && rootPriority == Priority::nearbyChart,
+           "Warmup admits only coarse coverage at background priority");
+    const auto active = engine.frame(view, screen, true);
+    expect(active.tiles == warm.tiles && active.pending > 0 && roots == 1,
+           "Activation can draw the warmed coverage while it starts refinement");
+}
+
+} // namespace
+
+int main() {
+    try {
+        testIncrementalAndWrappedCoverage();
+        testHysteresisAndPresentationReuse();
+        testReplacementAndShutdown();
+        testStaleResultDoesNotPublish();
+        testFastPanCancelsObsoleteWork();
+        testResolutionAndUnavailableSource();
+        testFlatOceanUsesCoarserCoverage();
+        testDeferredAdmission();
+        testSharedResourceRetry();
+        testWarmFallbackOnlyLoadsRoot();
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

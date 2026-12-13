@@ -10,8 +10,9 @@ layout(location = 2) flat out uint shoreline;
 layout(location = 3) flat out uint material;
 layout(location = 4) out float classificationElevation;
 layout(location = 7) out vec4 reliefEdgeDistance;
-layout(location = 8) flat out uint featherPass;
+layout(location = 8) flat out uint reliefStyle;
 layout(location = 9) out vec4 coverageClip;
+layout(location = 10) flat out vec3 sunDirection;
 
 #ifdef OFFSHORE_NORMALS
 layout(location = 5) out vec2 normalUv;
@@ -33,10 +34,8 @@ layout(push_constant) uniform Transform {
     float shorelineDepthBias;
     vec4 edgeBounds;
     vec4 inverseFeatherWidths;
-    float inverseTileWidth;
-    uint stitchedEdges;
-    uint featherPass;
-    uint clipEnabled;
+    vec3 light;
+    uint style;
     vec4 featherClip;
 } frame;
 
@@ -60,8 +59,9 @@ void main() {
     // Clip-space depth can reach the near plane after biasing a shoreline.
     gl_Position = vec4(projected * frame.worldToClip, max(0.0, depth - frame.shorelineDepthBias), 1.0);
 #ifdef OFFSHORE_NORMALS
-    normalUv = position.xy * vec2(frame.inverseTileWidth, -frame.inverseTileWidth) + vec2(0.5);
-    normalSettings = vec2(1.0 / heightScale, float(frame.stitchedEdges));
+    float inverseWidth = 1.0 / (frame.edgeBounds.z - frame.edgeBounds.x);
+    normalUv = position.xy * vec2(inverseWidth, -inverseWidth) + vec2(0.5);
+    normalSettings = vec2(1.0 / heightScale, float(frame.style & 1u));
 #endif
     reliefNormal = vec3(normal.xy, normal.z / heightScale);
     elevation = position.z;
@@ -71,7 +71,8 @@ void main() {
     vec4 distanceToEdge = vec4(position.xy - frame.edgeBounds.xy, frame.edgeBounds.zw - position.xy);
     reliefEdgeDistance = mix(vec4(1.0), distanceToEdge * frame.inverseFeatherWidths,
                              greaterThan(frame.inverseFeatherWidths, vec4(0.0)));
-    featherPass = frame.featherPass;
-    coverageClip = frame.clipEnabled != 0u
+    reliefStyle = frame.style;
+    sunDirection = frame.light;
+    coverageClip = (frame.style & 2u) != 0u
         ? vec4(position.xy - frame.featherClip.xy, frame.featherClip.zw - position.xy) : vec4(1.0);
 }

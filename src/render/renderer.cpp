@@ -12,6 +12,7 @@
 #include "core/navigation.hpp"
 #include "portrayal/palette.hpp"
 #include "relief/relief_mesh.hpp"
+#include "terrain/height_tile.hpp"
 #include "render/screen_layout.hpp"
 #include "scheduler/resource_manager.hpp"
 
@@ -25,6 +26,8 @@
 #include "offshore_vert_spv.hpp"
 #include "relief_frag_spv.hpp"
 #include "relief_vert_spv.hpp"
+#include "terrain_frag_spv.hpp"
+#include "terrain_vert_spv.hpp"
 
 #include <SDL.h>
 #include <SDL_vulkan.h>
@@ -82,6 +85,23 @@ std::array<std::uint32_t, 4> basemapColors(ChartPalette palette) {
         return {color(147, 181, 204), color(224, 210, 173), color(151, 189, 213), color(137, 120, 91)};
     }
     return {};
+}
+
+float reliefPaletteLight(ChartPalette palette) {
+    switch (palette) {
+    case ChartPalette::night: return 0.18F;
+    case ChartPalette::dusk: return 0.45F;
+    case ChartPalette::day: return 1.0F;
+    }
+    return 1.0F;
+}
+
+std::array<float, 3> reliefSunDirection(const ReliefStyle& style) {
+    constexpr float radians = std::numbers::pi_v<float> / 180.0F;
+    const float azimuth = style.lightAzimuth * radians;
+    const float altitude = style.lightElevation * radians;
+    const float horizontal = std::cos(altitude);
+    return {std::sin(azimuth) * horizontal, std::cos(azimuth) * horizontal, std::sin(altitude)};
 }
 
 void check(VkResult result, const char* operation) {
@@ -602,6 +622,7 @@ struct PipelineSet {
     VkFormat depth{VK_FORMAT_UNDEFINED};
     VkRenderPass renderPass{};
     VkPipeline chart{}, raster{}, relief{}, reliefLine{}, reliefFill{}, offshore{}, reliefChartFill{};
+    VkPipeline terrain{}, terrainShade{};
 };
 
 struct ChartTransform {
@@ -642,12 +663,82 @@ struct ReliefTransform {
     float shorelineDepthBias;
     std::array<float, 4> edgeBounds;
     std::array<float, 4> inverseFeatherWidths;
-    float inverseTileWidth;
-    std::uint32_t stitchedEdges;
-    std::uint32_t featherPass;
-    std::uint32_t clipEnabled{};
+    std::array<float, 3> sunDirection;
+    std::uint32_t style;
     alignas(16) std::array<float, 4> featherClip{};
 };
+
+struct TerrainTransform {
+    std::array<float, 2> origin;
+    std::array<float, 2> right;
+    std::array<float, 2> forward;
+    std::array<float, 2> worldToClip;
+    float step{};
+    float cosine;
+    float sine;
+    float depthScale;
+    float groundToMercator;
+    float heightLimit;
+    float landExaggeration;
+    float depthExaggeration;
+    std::array<float, 3> sunDirection;
+    float shading;
+    float opacity;
+    float paletteLight;
+    std::uint32_t flags;
+    std::uint32_t intervals;
+    std::array<std::uint32_t, 4> edgeSteps{};
+    std::array<std::int32_t, 4> gridBounds{};
+};
+
+struct TerrainGeometry {
+    std::weak_ptr<const HeightTile> source;
+    std::unique_ptr<Texture> texture;
+};
+
+struct TerrainDraw {
+    TerrainTileId id;
+    Texture* texture;
+    int quadrant;
+    std::array<std::uint32_t, 4> edgeSteps{1, 1, 1, 1};
+    double shift{};
+};
+
+constexpr int wholeTerrainTile = 4;
+constexpr std::uint32_t terrainIndicesPerQuadrant = HeightTile::intervals * HeightTile::intervals * 6 / 4;
+
+std::array<std::int32_t, 4> terrainGridBounds(int quadrant) {
+    const auto intervals = HeightTile::intervals;
+    if (quadrant == wholeTerrainTile) return {0, 0, intervals, intervals};
+    const auto half = intervals / 2;
+    const auto west = (quadrant % 2) * half;
+    const auto north = (quadrant / 2) * half;
+    return {west, north, west + half, north + half};
+}
+
+TerrainTileId terrainChild(TerrainTileId id, int quadrant) {
+    return {id.zoom + 1, id.x * 2 + quadrant % 2, id.y * 2 + quadrant / 2};
+}
+
+TerrainTileId terrainParent(TerrainTileId id) {
+    return {id.zoom - 1, id.x / 2, id.y / 2};
+}
+
+TerrainTileId terrainRegion(const TerrainDraw& draw) {
+    return draw.quadrant == wholeTerrainTile ? draw.id : terrainChild(draw.id, draw.quadrant);
+}
+
+bool completeTerrainTile(const HeightTile& tile) {
+    for (int row = 0; row <= HeightTile::intervals; ++row) {
+        const auto line = std::span(tile.elevations).subspan(HeightTile::sampleIndex(0, row), HeightTile::intervals + 1);
+        if (std::ranges::find(line, HeightTile::noData) != line.end()) return false;
+    }
+    return true;
+}
+
+[[nodiscard]] bool shadesChart(View view) {
+    return view.relief.mode == ReliefPresentation::shaded;
+}
 
 class ReliefHeightIndex {
 public:
@@ -792,13 +883,40 @@ struct VisibleRelief {
 
 enum class ReliefFeatherPass : std::uint32_t { whole, opaque, translucent };
 
-enum class DrawPass { chart, raster, relief, reliefLine, reliefFill, offshore, reliefChartFill };
+constexpr std::uint32_t reliefStitched = 1U;
+constexpr std::uint32_t reliefClipped = 1U << 1;
+constexpr std::uint32_t reliefFeatherShift = 2;
+constexpr std::uint32_t reliefLand = 1U << 4;
+constexpr std::uint32_t reliefWater = 1U << 5;
+constexpr std::uint32_t reliefExploration = 1U << 6;
+
+// The low byte holds draw flags. The others store shading, opacity and
+// palette brightness within Vulkan's minimum 128-byte push constant limit.
+std::uint32_t reliefStyle(const ReliefStyle& style, ChartPalette palette) {
+    const auto byte = [](float channel) {
+        return static_cast<std::uint32_t>(std::lround(std::clamp(channel, 0.0F, 1.0F) * 255.0F));
+    };
+    const auto shade = byte(style.shadeStrength * 0.5F);
+    const auto opacity = byte(style.opacity);
+    const auto paletteLight = byte(reliefPaletteLight(palette));
+    const auto land = style.showLand ? reliefLand : 0U;
+    const auto water = style.showWater ? reliefWater : 0U;
+    const auto exploration = style.mode == ReliefPresentation::exploration ? reliefExploration : 0U;
+    return land | water | exploration | (shade << 8) | (opacity << 16) | (paletteLight << 24);
+}
+
+enum class DrawPass { chart, raster, relief, reliefLine, reliefFill, offshore, reliefChartFill, terrain, terrainShade };
 
 static_assert(sizeof(ChartTransform) == 88);
 static_assert(offsetof(ChartTransform, clipMinimum) == 72);
 static_assert(sizeof(RasterTransform) == 48);
 static_assert(sizeof(ReliefTransform) == 128);
+static_assert(sizeof(TerrainTransform) == 128);
+static_assert(offsetof(TerrainTransform, sunDirection) == 64);
+static_assert(offsetof(TerrainTransform, edgeSteps) == 96);
+static_assert(offsetof(TerrainTransform, gridBounds) == 112);
 static_assert(offsetof(ReliefTransform, edgeBounds) == 64);
+static_assert(offsetof(ReliefTransform, sunDirection) == 96);
 static_assert(offsetof(ReliefTransform, featherClip) == 112);
 static_assert(sizeof(ReliefVertex) == 32);
 static_assert(static_cast<std::uint32_t>(ReliefMaterial::inferred) == 0);
@@ -945,6 +1063,7 @@ public:
         overlayView_.reset();
     }
     void setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes, bool draft = false);
+    void setTerrainTiles(std::vector<std::shared_ptr<const HeightTile>> tiles);
     void setReliefFillProtection(std::vector<Bounds> emptyDatumTiles);
     void setAtlas(const SymbolAtlas& atlas);
     void setRaster(const Raster& raster);
@@ -1000,7 +1119,7 @@ private:
     }
     [[nodiscard]] bool showsRelief(View view, int width, int height) const {
         return !display_.inspecting() && usesRelief(view) &&
-            (!showsWorldOverview(view, width, height) || !draftRelief_.empty());
+            (!showsWorldOverview(view, width, height) || !draftRelief_.empty() || !wantedTerrain_.empty());
     }
     void createInstance();
     void selectDevice();
@@ -1021,7 +1140,6 @@ private:
     void createFramebuffers();
     void destroyFramebuffers();
     void chooseAttachments();
-    void rebuildAttachments();
     void createBuffer(Buffer& buffer, VkDeviceSize capacity, BufferPurpose purpose,
                       Priority priority = currentJobPriority()) const;
     [[nodiscard]] std::unique_ptr<Texture> createWritableTexture(VkExtent2D extent, const SymbolAtlas* symbols,
@@ -1033,7 +1151,7 @@ private:
                                                           VkMemoryPropertyFlags flags) const;
     void selectTiles(View view, int width, int height);
     void selectChartAnnotations(const ViewFootprint& footprint, ViewBasis basis, Bounds screen, bool relief,
-                                bool world);
+                                bool world, bool showNautical, bool showLabels);
     [[nodiscard]] bool coveredByHigherChart(std::size_t chartIndex, Point anchor, Bounds viewport) const;
     void inspectAnnotation(const Chart& chart, LayoutKind kind, Bounds bounds, VisibilityCause cause,
                            double scaleLimit = 0);
@@ -1061,7 +1179,8 @@ private:
     [[nodiscard]] std::size_t reliefUploadHeadroom() const;
     bool waitForSubmittedFrame(std::uint64_t lastUse);
     bool waitForRetiredTextures();
-    void uploadTexture(VkCommandBuffer commands, Texture& texture) const;
+    void uploadTexture(VkCommandBuffer commands, Texture& texture,
+                       VkPipelineStageFlags sampling = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT) const;
     void uploadRaster(VkCommandBuffer commands);
     [[nodiscard]] std::optional<Bounds> chartRasterClip(View view) const;
     ChartRasterSelection selectChartRasters(View view, int width, int height);
@@ -1071,6 +1190,10 @@ private:
     void uploadChartRasters(VkCommandBuffer commands);
     [[nodiscard]] std::size_t chartRasterUploadHeadroom() const;
     std::size_t prepareRelief(View view, int width, int height, bool draftPass);
+    std::size_t prepareTerrain(View view, int width, int height);
+    void buildTerrainCoverage(Bounds viewport);
+    bool reclaimTerrain();
+    std::size_t recordTerrain(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height) const;
     void featherRelief(View view);
     std::size_t recordRelief(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
                              std::span<const VisibleTile> coastline, std::span<const VisibleTile> fills) const;
@@ -1148,8 +1271,19 @@ private:
     VkPipeline reliefLinePipeline_{};
     VkPipeline reliefFillPipeline_{};
     VkPipeline reliefChartFillPipeline_{};
+    VkPipelineLayout terrainLayout_{};
+    VkPipeline terrainPipeline_{};
+    VkPipeline terrainShadePipeline_{};
+    Buffer terrainIndices_;
+    std::map<TerrainTileId, std::shared_ptr<const HeightTile>> wantedTerrain_;
+    std::map<TerrainTileId, TerrainGeometry> terrain_;
+    std::vector<TerrainDraw> terrainCoverage_;
+    std::vector<TerrainDraw> visibleTerrain_;
+    Bounds terrainCoverageViewport_;
+    bool terrainCoverageDirty_{true};
+    bool terrainUploadPending_{};
+    double terrainDepthHalfSpan_{1};
     VkFormat depthFormat_{VK_FORMAT_UNDEFINED};
-    bool reliefEnabled_{};
     std::vector<std::unique_ptr<ReliefGeometry>> reliefGeometry_;
     std::vector<std::unique_ptr<ReliefGeometry>> draftRelief_;
     std::vector<std::unique_ptr<ReliefGeometry>> retiredRelief_;
@@ -1178,7 +1312,6 @@ private:
     AttachmentImage multisampleColor_;
     AttachmentImage depth_;
     bool swapchainDirty_{true};
-    bool attachmentsDirty_{};
     bool mailboxReported_{};
     // Attachment configuration of the active pipelines, and inactive sets kept for reuse.
     VkFormat pipelineFormat_{VK_FORMAT_UNDEFINED};
@@ -1235,12 +1368,14 @@ Renderer::Impl::~Impl() {
         vkDestroyQueryPool(device_, timestamps_, nullptr);
         destroyImages();
         PipelineSet active{{}, {}, {}, renderPass_, pipeline_, rasterPipeline_, reliefPipeline_,
-                           reliefLinePipeline_, reliefFillPipeline_, offshorePipeline_, reliefChartFillPipeline_};
+                           reliefLinePipeline_, reliefFillPipeline_, offshorePipeline_, reliefChartFillPipeline_,
+                           terrainPipeline_, terrainShadePipeline_};
         destroyPipelines(active);
         for (auto& set : pipelineSets_) destroyPipelines(set);
         vkDestroyPipelineLayout(device_, pipelineLayout_, nullptr);
         vkDestroyPipelineLayout(device_, rasterLayout_, nullptr);
         vkDestroyPipelineLayout(device_, reliefLayout_, nullptr);
+        vkDestroyPipelineLayout(device_, terrainLayout_, nullptr);
         symbolTexture_.reset();
         basemapTexture_.reset();
         pendingRaster_.reset();
@@ -1251,6 +1386,8 @@ Renderer::Impl::~Impl() {
         reliefGeometry_.clear();
         draftRelief_.clear();
         retiredRelief_.clear();
+        terrain_.clear();
+        terrainIndices_.reset();
         vkDestroyDescriptorSetLayout(device_, textureDescriptors_, nullptr);
         vkDestroyDescriptorSetLayout(device_, symbolDescriptors_, nullptr);
         vkDestroySampler(device_, textureSampler_, nullptr);
@@ -1547,7 +1684,7 @@ void Renderer::Impl::createTextureResources() {
     check(vkCreateSampler(device_, &sampler, nullptr, &textureSampler_), "Vulkan chart texture sampler creation");
 
     const VkDescriptorSetLayoutBinding textureBinding{
-        0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     auto descriptors = vkInfo<VkDescriptorSetLayoutCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
     descriptors.bindingCount = 1;
     descriptors.pBindings = &textureBinding;
@@ -1575,6 +1712,9 @@ void Renderer::Impl::createTextureResources() {
     // Only the offshore relief shader samples a texture.
     check(vkCreatePipelineLayout(device_, &layout, nullptr, &reliefLayout_),
           "Vulkan relief pipeline layout creation");
+    pushConstants = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(TerrainTransform)};
+    check(vkCreatePipelineLayout(device_, &layout, nullptr, &terrainLayout_),
+          "Vulkan terrain pipeline layout creation");
 
     // Without an atlas, palette tokens map to themselves.
     SymbolAtlas blank;
@@ -1586,7 +1726,8 @@ void Renderer::Impl::createTextureResources() {
 }
 
 VkSampleCountFlagBits Renderer::Impl::sampleCount(VkFormat format, VkExtent2D extent) const {
-    const unsigned limit = options_.samples ? options_.samples : reliefEnabled_ ? 1U : 4U;
+    const unsigned limit = options_.samples ? options_.samples :
+        deviceProperties_.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 4U : 1U;
     if (limit == 1) return VK_SAMPLE_COUNT_1_BIT;
     VkImageFormatProperties properties{};
     const auto result = vkGetPhysicalDeviceImageFormatProperties(
@@ -1622,7 +1763,7 @@ VkFormat Renderer::Impl::depthFormat(VkSampleCountFlagBits samples, VkExtent2D e
 
 void Renderer::Impl::destroyPipelines(PipelineSet& set) const {
     for (auto pipeline : {set.chart, set.raster, set.relief, set.reliefLine, set.reliefFill, set.offshore,
-                          set.reliefChartFill}) {
+                          set.reliefChartFill, set.terrain, set.terrainShade}) {
         vkDestroyPipeline(device_, pipeline, nullptr);
     }
     vkDestroyRenderPass(device_, set.renderPass, nullptr);
@@ -1630,12 +1771,11 @@ void Renderer::Impl::destroyPipelines(PipelineSet& set) const {
 }
 
 void Renderer::Impl::createPipeline(VkFormat format) {
-    // Callers have waited for the device. Keep the outgoing set: tilting back
-    // and forth across the relief threshold alternates between two sets.
+    // Swapchain changes can alter the supported attachment configuration.
     if (renderPass_) {
         pipelineSets_.push_back({pipelineFormat_, pipelineSamples_, pipelineDepth_, renderPass_, pipeline_,
                                  rasterPipeline_, reliefPipeline_, reliefLinePipeline_, reliefFillPipeline_,
-                                 offshorePipeline_, reliefChartFillPipeline_});
+                                 offshorePipeline_, reliefChartFillPipeline_, terrainPipeline_, terrainShadePipeline_});
     }
     pipeline_ = {};
     rasterPipeline_ = {};
@@ -1644,6 +1784,8 @@ void Renderer::Impl::createPipeline(VkFormat format) {
     reliefLinePipeline_ = {};
     reliefFillPipeline_ = {};
     reliefChartFillPipeline_ = {};
+    terrainPipeline_ = {};
+    terrainShadePipeline_ = {};
     renderPass_ = {};
     pipelineFormat_ = format;
     pipelineSamples_ = samples_;
@@ -1660,6 +1802,8 @@ void Renderer::Impl::createPipeline(VkFormat format) {
         reliefLinePipeline_ = cached->reliefLine;
         reliefFillPipeline_ = cached->reliefFill;
         reliefChartFillPipeline_ = cached->reliefChartFill;
+        terrainPipeline_ = cached->terrain;
+        terrainShadePipeline_ = cached->terrainShade;
         pipelineSets_.erase(cached);
         if ((pendingRaster_ || activeRaster_) && !rasterPipeline_) {
             createDrawPipeline(format, DrawPass::raster, rasterPipeline_);
@@ -1738,6 +1882,8 @@ void Renderer::Impl::createPipeline(VkFormat format) {
         createDrawPipeline(format, DrawPass::reliefLine, reliefLinePipeline_);
         createDrawPipeline(format, DrawPass::reliefFill, reliefFillPipeline_);
         createDrawPipeline(format, DrawPass::reliefChartFill, reliefChartFillPipeline_);
+        createDrawPipeline(format, DrawPass::terrain, terrainPipeline_);
+        createDrawPipeline(format, DrawPass::terrainShade, terrainShadePipeline_);
     }
 }
 
@@ -1748,11 +1894,13 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
     const bool reliefChartFill = pass == DrawPass::reliefChartFill;
     const bool reliefFill = pass == DrawPass::reliefFill || reliefChartFill;
     const bool offshore = pass == DrawPass::offshore;
-    const bool relief = pass == DrawPass::relief || reliefLine || offshore;
-    const Shader vertex(device_, offshore ? Words(offshore_vert_spv) : relief ? Words(relief_vert_spv)
+    const bool terrainShade = pass == DrawPass::terrainShade;
+    const bool terrain = pass == DrawPass::terrain || terrainShade;
+    const bool relief = pass == DrawPass::relief || reliefLine || offshore || terrain;
+    const Shader vertex(device_, terrain ? Words(terrain_vert_spv) : offshore ? Words(offshore_vert_spv) : relief ? Words(relief_vert_spv)
                                         : rasterOverlay ? Words(raster_vert_spv)
                                         : reliefChartFill ? Words(chart_protected_vert_spv) : Words(chart_vert_spv));
-    const Shader fragment(device_, offshore ? Words(offshore_frag_spv) : relief ? Words(relief_frag_spv)
+    const Shader fragment(device_, terrain ? Words(terrain_frag_spv) : offshore ? Words(offshore_frag_spv) : relief ? Words(relief_frag_spv)
                                           : rasterOverlay ? Words(raster_frag_spv)
                                           : reliefChartFill ? Words(chart_protected_frag_spv) : Words(chart_frag_spv));
     const VkBool32 srgbTarget = srgbFormat(format);
@@ -1790,7 +1938,7 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
     }};
     auto vertexInput = vkInfo<VkPipelineVertexInputStateCreateInfo>(
         VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO);
-    if (!rasterOverlay) {
+    if (!rasterOverlay && !terrain) {
         vertexInput.vertexBindingDescriptionCount = 1;
         vertexInput.pVertexBindingDescriptions = relief ? &reliefBinding : &binding;
         vertexInput.vertexAttributeDescriptionCount = relief ? reliefAttributes.size() : attributes.size();
@@ -1821,6 +1969,12 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
     attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
     attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    if (terrainShade) {
+        attachment.srcColorBlendFactor = VK_BLEND_FACTOR_DST_COLOR;
+        attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+        attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    }
     attachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                                 VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
     auto blend = vkInfo<VkPipelineColorBlendStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO);
@@ -1841,7 +1995,7 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
     pipeline.pDepthStencilState = depthFormat_ != VK_FORMAT_UNDEFINED ? &depth : nullptr;
     pipeline.pColorBlendState = &blend;
     pipeline.pDynamicState = &dynamic;
-    pipeline.layout = relief ? reliefLayout_ : rasterOverlay ? rasterLayout_ : pipelineLayout_;
+    pipeline.layout = terrain ? terrainLayout_ : relief ? reliefLayout_ : rasterOverlay ? rasterLayout_ : pipelineLayout_;
     pipeline.renderPass = renderPass_;
     check(vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pipeline, nullptr, &output),
           "Vulkan chart pipeline creation");
@@ -1943,14 +2097,13 @@ bool Renderer::Impl::recreateSwapchain(int width, int height) {
     createImages();
     createFramebuffers();
     swapchainDirty_ = false;
-    attachmentsDirty_ = false;
     return true;
 }
 
 void Renderer::Impl::chooseAttachments() {
     auto samples = sampleCount(format_, extent_);
-    auto depth = reliefEnabled_ ? depthFormat(samples, extent_) : VK_FORMAT_UNDEFINED;
-    if (reliefEnabled_ && depth == VK_FORMAT_UNDEFINED) {
+    auto depth = depthFormat(samples, extent_);
+    if (depth == VK_FORMAT_UNDEFINED && samples != VK_SAMPLE_COUNT_1_BIT) {
         depth = depthFormat(VK_SAMPLE_COUNT_1_BIT, extent_);
         if (depth != VK_FORMAT_UNDEFINED) samples = VK_SAMPLE_COUNT_1_BIT;
     }
@@ -1959,18 +2112,6 @@ void Renderer::Impl::chooseAttachments() {
         depthFormat_ = depth;
         createPipeline(format_);
     }
-}
-
-void Renderer::Impl::rebuildAttachments() {
-    // Entering or leaving relief changes multisampling and depth. The
-    // swapchain images and their views stay; only attachments, framebuffers
-    // and the active pipelines change.
-    check(vkDeviceWaitIdle(device_), "Vulkan attachment retirement");
-    completedSerial_ = serial_;
-    destroyFramebuffers();
-    chooseAttachments();
-    createFramebuffers();
-    attachmentsDirty_ = false;
 }
 
 bool Renderer::Impl::createAttachment(AttachmentImage& attachment, VkFormat format, VkImageUsageFlags usage,
@@ -2335,6 +2476,20 @@ void Renderer::Impl::retireUnusedOverlayTextures() {
     }
 }
 
+void Renderer::Impl::setTerrainTiles(std::vector<std::shared_ptr<const HeightTile>> tiles) {
+    decltype(wantedTerrain_) requested;
+    for (auto& tile : tiles) {
+        if (tile && validTerrainTileId(tile->id) && completeTerrainTile(*tile)) {
+            const auto id = tile->id;
+            requested.insert_or_assign(id, std::move(tile));
+        }
+    }
+    if (requested == wantedTerrain_) return;
+    if (wantedTerrain_.empty() != requested.empty()) selectedView_.reset();
+    wantedTerrain_ = std::move(requested);
+    terrainCoverageDirty_ = true;
+}
+
 void Renderer::Impl::setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes, bool draft) {
     using Geometry = std::unique_ptr<ReliefGeometry>;
     auto& current = draft ? draftRelief_ : reliefGeometry_;
@@ -2622,6 +2777,216 @@ void Renderer::Impl::uploadOverlayImages(const Frame& frame) {
     }
 }
 
+bool Renderer::Impl::reclaimTerrain() {
+    auto oldest = terrain_.end();
+    for (auto item = terrain_.begin(); item != terrain_.end(); ++item) {
+        if (item->first.zoom == 0 || wantedTerrain_.contains(item->first) ||
+            item->second.texture->lastUse > completedSerial_) continue;
+        if (oldest == terrain_.end() || item->second.texture->lastUse < oldest->second.texture->lastUse) oldest = item;
+    }
+    if (oldest == terrain_.end()) return false;
+    terrain_.erase(oldest);
+    terrainCoverageDirty_ = true;
+    if (options_.resources) options_.resources->recordEvictions(1);
+    return true;
+}
+
+void Renderer::Impl::buildTerrainCoverage(Bounds viewport) {
+    terrainCoverageDirty_ = false;
+    terrainCoverageViewport_ = viewport;
+    std::set<TerrainTileId> blocked;
+    using Coverage = std::map<TerrainTileId, int>;
+
+    // A draw region can use a whole tile or one of its quadrants. The region
+    // index records both spatial coverage and the resolution of the actual grid.
+    const auto assemble = [&](auto&& traverse, TerrainTileId id, Coverage& levels) -> void {
+        const auto found = terrain_.find(id);
+        if (found == terrain_.end() || blocked.contains(id) || (id.zoom && !wantedTerrain_.contains(id))) return;
+        const auto add = [&](int quadrant) {
+            const TerrainDraw draw{id, found->second.texture.get(), quadrant};
+            terrainCoverage_.push_back(draw);
+            levels.emplace(terrainRegion(draw), id.zoom);
+        };
+        std::array<bool, 4> children{};
+        if (id.zoom < maximumTerrainZoom) {
+            for (int quadrant = 0; quadrant < 4; ++quadrant) {
+                const auto child = terrainChild(id, quadrant);
+                children[quadrant] = wantedTerrain_.contains(child) && terrain_.contains(child) && !blocked.contains(child);
+            }
+        }
+        if (std::ranges::none_of(children, std::identity{})) {
+            add(wholeTerrainTile);
+            return;
+        }
+        for (int quadrant = 0; quadrant < 4; ++quadrant) {
+            if (children[quadrant]) traverse(traverse, terrainChild(id, quadrant), levels);
+            else add(quadrant);
+        }
+    };
+    const auto neighborLevel = [](const Coverage& levels, TerrainTileId region, int dx, int dy) {
+        const int count = 1 << region.zoom;
+        region.x = (region.x + dx + count) % count;
+        region.y += dy;
+        if (region.y < 0 || region.y >= count) return region.zoom;
+        // An exact region or a larger grid region may be on this side.
+        // A missing entry after ascending means the neighbor is subdivided.
+        for (; region.zoom >= 0; region = terrainParent(region)) {
+            const auto hit = levels.find(region);
+            if (hit != levels.end()) return hit->second;
+        }
+        return maximumTerrainZoom;
+    };
+    const auto edgeMayAppear = [&](TerrainTileId region, std::size_t side) {
+        auto edge = terrainTileBounds(region);
+        switch (side) {
+        case 0: edge.south = edge.north; break;
+        case 1: edge.west = edge.east; break;
+        case 2: edge.north = edge.south; break;
+        default: edge.east = edge.west; break;
+        }
+        const auto shift = std::round((viewport.center().x - edge.center().x) / worldWidth) * worldWidth;
+        edge.west += shift;
+        edge.east += shift;
+        return edge.intersects(viewport);
+    };
+
+    constexpr std::array offsets{std::array{0, -1}, std::array{1, 0}, std::array{0, 1}, std::array{-1, 0}};
+    for (;;) {
+        terrainCoverage_.clear();
+        Coverage levels;
+        assemble(assemble, {}, levels);
+        bool balanced = true;
+        for (auto& draw : terrainCoverage_) {
+            const auto region = terrainRegion(draw);
+            for (std::size_t i = 0; i < offsets.size(); ++i) {
+                const int neighbor = neighborLevel(levels, region, offsets[i][0], offsets[i][1]);
+                const auto difference = draw.id.zoom - neighbor;
+                if (difference == 1) draw.edgeSteps[i] = 2;
+                // A coarse branch outside the rendered footprint must not
+                // hold back a narrow, potentially many-level visible view.
+                if (difference <= 1 || !edgeMayAppear(region, i)) continue;
+                // Hold deeper leaves until a coarse neighbor can refine as well.
+                auto child = draw.id;
+                while (child.zoom > neighbor + 2) child = terrainParent(child);
+                blocked.insert(child);
+                balanced = false;
+            }
+        }
+        if (balanced) break;
+    }
+}
+
+std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
+    visibleTerrain_.clear();
+    terrainUploadPending_ = false;
+    if ((!terrainPipeline_ || !showsRelief(view, width, height)) || wantedTerrain_.empty()) return 0;
+
+    constexpr std::size_t maxUploads = 8;
+    constexpr std::size_t maxCachedTiles = 384;
+    std::size_t uploaded{}, limited{};
+    for (const auto& [id, tile] : wantedTerrain_) {
+        const auto resident = terrain_.find(id);
+        if (resident != terrain_.end()) {
+            const auto source = resident->second.source.lock();
+            if (source == tile) continue;
+            if (source && *source == *tile) {
+                resident->second.source = tile;
+                continue;
+            }
+        }
+        if (uploaded == maxUploads) {
+            terrainUploadPending_ = true;
+            ++limited;
+            continue;
+        }
+        if (terrain_.size() >= maxCachedTiles && resident == terrain_.end() && !reclaimTerrain()) {
+            ++limited;
+            continue;
+        }
+        const auto started = Clock::now();
+        try {
+            if (!terrainIndices_.buffer) {
+                auto indices = std::array<std::uint16_t, terrainIndicesPerQuadrant * 4>{};
+                auto next = indices.begin();
+                constexpr auto side = HeightTile::intervals + 1;
+                for (int quadrant = 0; quadrant < 4; ++quadrant) {
+                    const auto [x0, y0, x1, y1] = terrainGridBounds(quadrant);
+                    for (int y = y0; y < y1; ++y) {
+                        for (int x = x0; x < x1; ++x) {
+                            const auto nw = y * side + x;
+                            for (int vertex : {nw, nw + 1, nw + side, nw + 1, nw + side + 1, nw + side}) {
+                                *next++ = static_cast<std::uint16_t>(vertex);
+                            }
+                        }
+                    }
+                }
+                createBuffer(terrainIndices_, sizeof(indices), BufferPurpose::relief, Priority::coarseTerrain);
+                std::memcpy(terrainIndices_.mapped, indices.data(), sizeof(indices));
+            }
+            constexpr auto side = HeightTile::side;
+            const auto priority = id.zoom == 0 ? Priority::coarseTerrain : Priority::shownRelief;
+            auto texture = createWritableTexture({side, side}, nullptr, priority);
+            auto* next = texture->staging.mapped;
+            for (std::size_t i = 0; i < tile->elevations.size(); ++i) {
+                const auto code = static_cast<std::uint16_t>(static_cast<int>(tile->elevations[i]) + 32768);
+                *next++ = static_cast<std::byte>(code & 255);
+                *next++ = static_cast<std::byte>(code >> 8);
+                *next++ = static_cast<std::byte>(tile->classification[i]);
+                *next++ = std::byte{255};
+            }
+            if (resident != terrain_.end() && resident->second.texture->lastUse > completedSerial_) {
+                retiredTextures_.push_back(std::move(resident->second.texture));
+            }
+            terrain_.insert_or_assign(id, TerrainGeometry{tile, std::move(texture)});
+        } catch (const GpuBudgetExceeded&) {
+            if (reclaimTerrain()) terrainUploadPending_ = true;
+            const auto headroom = reliefUploadHeadroom();
+            blockedReliefHeadroom_ = std::min(headroom, blockedReliefHeadroom_.value_or(headroom));
+            for (const auto& [cached, entry] : terrain_) {
+                const auto use = entry.texture->lastUse;
+                if (cached.zoom && !wantedTerrain_.contains(cached) && use > completedSerial_) {
+                    blockedReliefOffscreen_ = std::min(use, blockedReliefOffscreen_.value_or(use));
+                }
+            }
+            ++limited;
+            continue;
+        }
+        ++uploaded;
+        ++geometryActivity_.reliefUploads;
+        terrainCoverageDirty_ = true;
+        if (options_.profile) {
+            ++profile_.reliefUploads;
+            profile_.reliefUploadBytes += HeightTile::side * HeightTile::side * 4;
+            profile_.reliefUpload += millis(Clock::now() - started);
+        }
+    }
+
+    const Point size{static_cast<double>(width), static_cast<double>(height)};
+    const auto viewport = viewportBounds(view, shadesChart(view) ? size : displayedSize(view, size));
+    if (terrainCoverageDirty_ || terrainCoverageViewport_ != viewport) buildTerrainCoverage(viewport);
+    const auto basis = viewBasis(view);
+    const Point forward{-basis.horizontal.y, basis.horizontal.x};
+    const auto projection = ReliefProjection(view, height);
+    terrainDepthHalfSpan_ = 1.0;
+    for (auto draw : terrainCoverage_) {
+        auto box = terrainTileBounds(terrainRegion(draw));
+        const auto nearest = std::round((view.center.x - box.center().x) / worldWidth);
+        for (int copy = -1; copy <= 1; ++copy) {
+            draw.shift = (nearest + copy) * worldWidth;
+            const Bounds shown{box.west + draw.shift, box.south, box.east + draw.shift, box.north};
+            if (!shown.intersects(viewport)) continue;
+            const auto center = shown.center();
+            const Point half{(shown.east - shown.west) / 2, (shown.north - shown.south) / 2};
+            const auto along = std::abs(dot({center.x - view.center.x, center.y - view.center.y}, forward));
+            const auto halfForward = std::abs(forward.x) * half.x + std::abs(forward.y) * half.y;
+            const auto depth = (along + halfForward) * projection.sine + projection.heightLimit * projection.cosine;
+            terrainDepthHalfSpan_ = std::max(terrainDepthHalfSpan_, depth);
+            visibleTerrain_.push_back(draw);
+        }
+    }
+    return limited;
+}
+
 std::size_t Renderer::Impl::prepareRelief(View view, int width, int height, bool draftPass) {
     if (draftPass) {
         std::erase_if(visibleRelief_, [](VisibleRelief draw) { return draw.geometry->draft; });
@@ -2635,7 +3000,7 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height, bool
         blockedReliefOffscreen_.reset();
         depthHalfSpan_ = draftDepthHalfSpan_ = 1.0;
     }
-    if (!showsRelief(view, width, height) || !reliefPipeline_) return 0;
+    if (!showsRelief(view, width, height) || shadesChart(view) || !reliefPipeline_) return 0;
 
     struct ReliefCandidate {
         ReliefGeometry* geometry;
@@ -2690,7 +3055,7 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height, bool
             offscreen.push_back({item.get(), x * x + y * y});
         }
     };
-    if (!draftPass) std::ranges::for_each(reliefGeometry_, collect);
+    if (!draftPass && !showsWorldOverview(view, width, height)) std::ranges::for_each(reliefGeometry_, collect);
     std::ranges::for_each(draftRelief_, collect);
 
     const auto reclaim = [&] {
@@ -2790,7 +3155,8 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height, bool
 }
 
 void Renderer::Impl::featherRelief(View view) {
-    if (!std::ranges::any_of(visibleRelief_, [](VisibleRelief draw) { return draw.geometry->completeDraft; })) {
+    if (visibleTerrain_.empty() &&
+        !std::ranges::any_of(visibleRelief_, [](VisibleRelief draw) { return draw.geometry->completeDraft; })) {
         return;
     }
     // Feather the portrayal over the available draft. The geometry, source
@@ -2832,7 +3198,14 @@ void Renderer::Impl::featherRelief(View view) {
                 case 2: band.west -= feather; break;
                 case 3: band.south -= feather; break;
             }
-            const bool hasUnderlay = std::ranges::any_of(visibleRelief_, [&](VisibleRelief candidate) {
+            const bool hasUnderlay = std::ranges::any_of(visibleTerrain_, [&](const TerrainDraw& candidate) {
+                auto draft = terrainTileBounds(terrainRegion(candidate));
+                draft.west += candidate.shift - edgeTolerance;
+                draft.east += candidate.shift + edgeTolerance;
+                draft.south -= edgeTolerance;
+                draft.north += edgeTolerance;
+                return draft.contains(band);
+            }) || std::ranges::any_of(visibleRelief_, [&](VisibleRelief candidate) {
                 if (!candidate.geometry->completeDraft) return false;
                 auto draft = reliefBounds(candidate);
                 draft.west -= edgeTolerance;
@@ -2966,6 +3339,7 @@ bool Renderer::Impl::pollCompletedFrames() {
 }
 
 bool Renderer::Impl::reliefUploadMayRetry() {
+    if (terrainUploadPending_) return true;
     if (!blockedReliefHeadroom_) return false;
     if (pollCompletedFrames()) {
         releaseCompletedTextures();
@@ -2976,6 +3350,49 @@ bool Renderer::Impl::reliefUploadMayRetry() {
            (blockedReliefOffscreen_ && *blockedReliefOffscreen_ <= completedSerial_);
 }
 
+std::size_t Renderer::Impl::recordTerrain(VkCommandBuffer commands, View view, ViewBasis basis,
+                                         int width, int height) const {
+    if (visibleTerrain_.empty() || view.relief.opacity <= 0.0F ||
+        (!view.relief.showLand && !view.relief.showWater)) return 0;
+    const auto projection = ReliefProjection(view, height);
+    const float right = static_cast<float>(basis.horizontal.x);
+    const float forward = static_cast<float>(basis.horizontal.y);
+    const std::uint32_t flags = static_cast<unsigned>(view.relief.showLand) |
+        (static_cast<unsigned>(view.relief.showWater) << 1) |
+        (static_cast<unsigned>(shadesChart(view)) << 2) |
+        (static_cast<unsigned>(view.relief.mode == ReliefPresentation::exploration) << 3);
+    TerrainTransform transform{
+        {}, {right, forward}, {-forward, right},
+        {static_cast<float>(2.0 / (width * view.metersPerPixel)),
+         static_cast<float>(-2.0 / (height * view.metersPerPixel))},
+        0, static_cast<float>(projection.cosine), static_cast<float>(projection.sine),
+        static_cast<float>(0.49 / terrainDepthHalfSpan_), static_cast<float>(projection.groundToMercator),
+        static_cast<float>(projection.heightLimit), projection.landExaggeration, projection.depthExaggeration,
+        reliefSunDirection(view.relief), view.relief.shadeStrength, view.relief.opacity,
+        reliefPaletteLight(requestedBasemapPalette_), flags, HeightTile::intervals};
+    const auto pipeline = shadesChart(view) ? terrainShadePipeline_ : terrainPipeline_;
+    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    vkCmdBindIndexBuffer(commands, terrainIndices_.buffer, 0, VK_INDEX_TYPE_UINT16);
+    for (const auto& draw : visibleTerrain_) {
+        const auto tile = terrainTileBounds(draw.id);
+        transform.origin = {static_cast<float>(tile.west + draw.shift - view.center.x),
+                            static_cast<float>(tile.north - view.center.y)};
+        transform.step = static_cast<float>((tile.east - tile.west) / HeightTile::intervals);
+        transform.edgeSteps = draw.edgeSteps;
+        transform.gridBounds = terrainGridBounds(draw.quadrant);
+        vkCmdPushConstants(commands, terrainLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0, sizeof(transform), &transform);
+        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, terrainLayout_, 0, 1,
+                                &draw.texture->descriptor, 0, nullptr);
+        if (draw.quadrant == wholeTerrainTile) {
+            vkCmdDrawIndexed(commands, 4 * terrainIndicesPerQuadrant, 1, 0, 0, 0);
+        } else {
+            vkCmdDrawIndexed(commands, terrainIndicesPerQuadrant, 1, draw.quadrant * terrainIndicesPerQuadrant, 0, 0);
+        }
+    }
+    return visibleTerrain_.size();
+}
+
 std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, ViewBasis basis,
                                         int width, int height, std::span<const VisibleTile> coastline,
                                         std::span<const VisibleTile> fills) const {
@@ -2983,10 +3400,11 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
         const auto backgroundDraws = recordBackground(commands, view, basis, width, height, coastline, true);
         return backgroundDraws + recordNative(commands, view, basis, width, height, fills, false, true);
     };
-    if (visibleRelief_.empty()) return fillBackground();
+    if (visibleRelief_.empty() && visibleTerrain_.empty()) return fillBackground();
     const auto& projection = *reliefProjection_;
     const auto right = static_cast<float>(basis.horizontal.x);
     const auto forward = static_cast<float>(basis.horizontal.y);
+    const auto style = reliefStyle(view.relief, requestedBasemapPalette_);
     ReliefTransform transform{
         {}, {right, forward}, {-forward, right},
         {static_cast<float>(2.0 / (width * view.metersPerPixel)),
@@ -2994,7 +3412,7 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
         static_cast<float>(projection.cosine), static_cast<float>(projection.sine),
         static_cast<float>(0.49 / depthHalfSpan_), static_cast<float>(projection.groundToMercator),
         static_cast<float>(projection.heightLimit), projection.landExaggeration,
-        projection.depthExaggeration, 0, {}, {}, 0, 0, 0};
+        projection.depthExaggeration, 0, {}, {}, reliefSunDirection(view.relief), style};
     // A one-pixel line can be sampled slightly above or below its center. Convert
     // a pixel's vertical span at sea level to depth to keep coplanar lines visible.
     const auto shorelineDepthBias = 0.00004F + transform.depthScale *
@@ -3009,9 +3427,10 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
             static_cast<float>(mesh.bounds.west - mesh.origin.x), static_cast<float>(mesh.bounds.south - mesh.origin.y),
             static_cast<float>(mesh.bounds.east - mesh.origin.x), static_cast<float>(mesh.bounds.north - mesh.origin.y)};
         transform.inverseFeatherWidths = shoreline ? std::array<float, 4>{} : draw.inverseFeatherWidths;
-        transform.featherPass = static_cast<std::uint32_t>(pass);
-        transform.clipEnabled = draw.featherClip.valid() && !shoreline;
-        if (transform.clipEnabled) {
+        transform.style = style | (static_cast<std::uint32_t>(pass) << reliefFeatherShift);
+        if (mesh.offshoreGrid.stitched) transform.style |= reliefStitched;
+        if (draw.featherClip.valid() && !shoreline) {
+            transform.style |= reliefClipped;
             constexpr auto infinity = std::numeric_limits<float>::infinity();
             const auto localX = [&](double x) { return static_cast<float>(x - draw.shift - mesh.origin.x); };
             const auto localY = [&](double y) { return static_cast<float>(y - mesh.origin.y); };
@@ -3024,10 +3443,6 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
                 clip.south == tile.south ? std::nextafter(transform.edgeBounds[1], -infinity) : localY(clip.south),
                 clip.east == tile.east ? std::nextafter(transform.edgeBounds[2], infinity) : localX(clip.east),
                 clip.north == tile.north ? std::nextafter(transform.edgeBounds[3], infinity) : localY(clip.north)};
-        }
-        if (draw.geometry->normalTexture) {
-            transform.inverseTileWidth = static_cast<float>(1.0 / (mesh.bounds.east - mesh.bounds.west));
-            transform.stitchedEdges = mesh.offshoreGrid.stitched;
         }
         vkCmdPushConstants(commands, reliefLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), &transform);
     };
@@ -3064,8 +3479,14 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
         vkCmdSetViewport(commands, 0, 1, &viewport);
     };
     constexpr float chartDepth = 0.5F;
-    const bool hasDraft = std::ranges::any_of(visibleRelief_, [](VisibleRelief draw) { return draw.geometry->draft; });
+    const bool hasDraft = !visibleTerrain_.empty() ||
+        std::ranges::any_of(visibleRelief_, [](VisibleRelief draw) { return draw.geometry->draft; });
     const bool hasFeather = !featheredRelief_.empty();
+    std::size_t opacityBase{};
+    if (view.relief.opacity < 1.0F) {
+        opacityBase = recordBackground(commands, view, basis, width, height, coastline, false) +
+                      recordNative(commands, view, basis, width, height, fills);
+    }
     if (!hasFeather) {
         if (hasDraft) depthRange(0, chartDepth);
         terrain(visibleRelief_, false);
@@ -3088,15 +3509,18 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
         }
         // A chart area can have been intentionally left flat because its
         // authoritative datum could not be related to the elevation source.
-        if (!protectedTiles.empty()) {
+        const bool protectNauticalCoverage = !visibleTerrain_.empty() &&
+            (view.relief.mode != ReliefPresentation::exploration || view.relief.showNautical);
+        if (protectNauticalCoverage || !protectedTiles.empty()) {
             depthRange(chartDepth, chartDepth);
             protectedFills = recordNative(commands, view, basis, width, height, fills, false, true, nullptr, true,
-                                          protectedTiles);
+                                          protectNauticalCoverage ? std::span<const Bounds>{} : protectedTiles);
         }
         // Draw the preview only into samples left open by the authoritative
         // terrain. Elevation differences cannot put rough terrain over detail.
         depthRange(chartDepth, 1);
         terrain(visibleRelief_, true);
+        terrainDraws += recordTerrain(commands, view, basis, width, height);
         depthRange(0, 1);
     }
 
@@ -3127,7 +3551,7 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
         ++shorelineDraws;
     }
     if (hasDraft) depthRange(0, 1);
-    return terrainDraws + fillDraws + shorelineDraws + protectedFills;
+    return terrainDraws + fillDraws + shorelineDraws + protectedFills + opacityBase;
 }
 
 bool Renderer::Impl::coveredByHigherChart(std::size_t chartIndex, Point anchor, Bounds viewport) const {
@@ -3154,7 +3578,7 @@ void Renderer::Impl::inspectAnnotation(const Chart& chart, LayoutKind kind, Boun
 }
 
 void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, ViewBasis basis, Bounds screen,
-                                             bool relief, bool world) {
+                                             bool relief, bool world, bool showNautical, bool showLabels) {
     const auto start = Clock::now();
     const auto view = footprint.view();
     const double groundMpp = groundMetresPerPixel(view);
@@ -3279,6 +3703,9 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         const auto& chart = *active_[chartIndex]->chart;
         const auto& tile = *draw.tile;
         auto feature = range.visibility;
+        const bool geographical = feature.category == VisibilityClass::geographic ||
+                                  feature.category == VisibilityClass::majorGeographic;
+        if (!feature.mandatory && (geographical ? !showLabels : !showNautical)) return;
         // The catalogue emits unit-specific digits on the symbols layer.
         // Keep the hazard body and its depth readout as separate footprints,
         // including for meshes prepared before this layout was introduced.
@@ -3418,6 +3845,16 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         for (const auto& range : tile.reliefRanges) {
             if (range.kind == ReliefKind::area) visible_.push_back(makeDraw(range.firstVertex, range.vertexCount));
         }
+        if (tile.layer == ChartLayer::contours && showNautical) {
+            // Explicit chart contours, including derived ENC safety contours,
+            // stay in the nautical overlay even when the relief supplies the fill.
+            const VisibilityMetadata feature{.category = VisibilityClass::routing};
+            if (tile.layoutRanges.empty() && !tile.vertices.empty()) {
+                const auto count = static_cast<std::uint32_t>(tile.vertices.size());
+                collect({0, 0, count, 0, LayoutKind::geometry, false, feature}, makeDraw(0, count), true);
+                return;
+            }
+        }
         if (tile.layoutRanges.empty()) {
             // Charts built without the catalogue can still supply legacy relief tags.
             for (const auto& range : tile.reliefRanges) {
@@ -3442,7 +3879,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
                 return tag.kind == ReliefKind::geographicLabel ||
                     (tag.kind == ReliefKind::buoy && groundMpp <= reliefBuoyGroundLimit);
             };
-            if (range.visibility.mandatory) {
+            if (range.visibility.mandatory || (tile.layer == ChartLayer::contours && showNautical)) {
                 collect(range, makeDraw(range.firstVertex, range.vertexCount));
                 continue;
             }
@@ -3764,8 +4201,11 @@ void Renderer::Impl::selectTiles(View view, int width, int height) {
         visibilityReport_.categoryFeatures += chart->chart->rejected.category;
     }
     const Bounds screen{-width * 0.5, -height * 0.5, width * 0.5, height * 0.5};
-    selectChartAnnotations(footprint, viewBasis(view), screen, showsRelief(view, width, height),
-                           showsWorldOverview(view, width, height) && display_.visibility.mode != DeclutterMode::full);
+    const bool terrainView = showsRelief(view, width, height);
+    selectChartAnnotations(footprint, viewBasis(view), screen, terrainView && !shadesChart(view),
+                           showsWorldOverview(view, width, height) && display_.visibility.mode != DeclutterMode::full,
+                           view.relief.mode != ReliefPresentation::exploration || view.relief.showNautical,
+                           !terrainView || view.relief.showLabels);
     visibilityProbe_.reset();
 }
 
@@ -4179,6 +4619,21 @@ bool Renderer::Impl::reclaimBasemapGeometry() {
 }
 
 bool Renderer::Impl::reclaimDraftRelief() {
+    if (reclaimTerrain()) return true;
+    const auto couldRelease = [&](const auto& geometry) {
+        return geometry->buffer.buffer && geometry->lastUse <= completedSerial_ && geometry->lastUse < serial_;
+    };
+    if (!reliefGeometry_.empty()) {
+        auto oldest = std::ranges::min_element(reliefGeometry_, {}, [&](const auto& geometry) {
+            return couldRelease(geometry) ? geometry->lastUse : std::numeric_limits<std::uint64_t>::max();
+        });
+        if (couldRelease(*oldest)) {
+            (*oldest)->normalTexture.reset();
+            (*oldest)->buffer.reset();
+            if (options_.resources) options_.resources->recordEvictions(1);
+            return true;
+        }
+    }
     if (draftRelief_.empty() && retiredRelief_.empty()) return false;
     if (pollCompletedFrames()) releaseCompletedTextures();
     const auto retired = retiredRelief_.size();
@@ -4291,6 +4746,10 @@ void Renderer::Impl::releaseCompletedTextures() {
     for (const auto& [chart, texture] : chartRasterTextures_) {
         if (texture->uploadSerial != 0 && texture->uploadSerial <= completedSerial_) texture->staging.reset();
     }
+    for (const auto& [id, entry] : terrain_) {
+        const auto& texture = entry.texture;
+        if (texture->uploadSerial != 0 && texture->uploadSerial <= completedSerial_) texture->staging.reset();
+    }
 }
 
 void Renderer::Impl::releaseRetiredRelief() {
@@ -4318,7 +4777,7 @@ bool Renderer::Impl::waitForRetiredTextures() {
     return waitForSubmittedFrame(lastUse);
 }
 
-void Renderer::Impl::uploadTexture(VkCommandBuffer commands, Texture& texture) const {
+void Renderer::Impl::uploadTexture(VkCommandBuffer commands, Texture& texture, VkPipelineStageFlags sampling) const {
     auto barrier = vkInfo<VkImageMemoryBarrier>(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER);
     barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -4338,7 +4797,7 @@ void Renderer::Impl::uploadTexture(VkCommandBuffer commands, Texture& texture) c
     barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
     barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+    vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, sampling,
                          0, 0, nullptr, 0, nullptr, 1, &barrier);
 
     texture.uploadSerial = serial_;
@@ -4369,7 +4828,7 @@ ChartRasterSelection Renderer::Impl::selectChartRasters(View view, int width, in
     chartRasterDraws_.clear();
     ChartRasterSelection selection;
     std::unordered_set<RasterTextureKey> visible;
-    const bool showRasters = !display_.inspecting() && !showsRelief(view, width, height) &&
+    const bool showRasters = !display_.inspecting() && (shadesChart(view) || !showsRelief(view, width, height)) &&
         !showsWorldOverview(view, width, height);
     if (showRasters) {
         const ViewFootprint footprint(view, {static_cast<double>(width), static_cast<double>(height)});
@@ -4708,7 +5167,8 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
     const auto native = std::span<const VisibleTile>{visible_};
     const auto coastline = native.first(coastlineTileCount_);
     std::size_t draws{};
-    if (showsRelief(view, width, height)) {
+    const bool shaded = shadesChart(view) && showsRelief(view, width, height) && !visibleTerrain_.empty();
+    if (showsRelief(view, width, height) && !shadesChart(view)) {
         draws += recordRelief(commands, view, basis, width, height, coastline,
                               native.subspan(coastlineTileCount_, reliefAreaCount_ - coastlineTileCount_));
         draws += recordNative(commands, view, basis, width, height, native.subspan(reliefAreaCount_), true);
@@ -4725,10 +5185,15 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
                 draws += recordRaster(commands, *draw.texture, draw.bounds(), view, basis, width, height, clip);
             }
         }
-        draws += recordNative(commands, view, basis, width, height, chartTiles);
+        const auto nativeFills = shaded ? reliefAreaCount_ - (native.size() - chartTiles.size()) : chartTiles.size();
+        draws += recordNative(commands, view, basis, width, height, chartTiles.first(nativeFills));
         if (activeRaster_ && !display_.inspecting() && !showsWorldOverview(view, width, height)) {
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, rasterPipeline_);
-            recordRaster(commands, *activeRaster_, activeRaster_->bounds, view, basis, width, height);
+            draws += recordRaster(commands, *activeRaster_, activeRaster_->bounds, view, basis, width, height);
+        }
+        if (shaded) {
+            draws += recordTerrain(commands, view, basis, width, height);
+            if (!activeRaster_) draws += recordNative(commands, view, basis, width, height, chartTiles.subspan(nativeFills));
         }
     }
     const auto overlayDraws = recordOverlays(frame, width, height);
@@ -4954,17 +5419,9 @@ bool Renderer::Impl::draw(View view) {
         (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED)) {
         return false;
     }
-    const bool needRelief = showsRelief(view, width, height);
-    if (needRelief != reliefEnabled_ && (needRelief || options_.samples == 0)) {
-        reliefEnabled_ = needRelief;
-        attachmentsDirty_ = true;
-    } else if (swapchainDirty_) {
-        reliefEnabled_ = needRelief;
-    }
+    const bool needRelief = showsRelief(view, width, height) && !shadesChart(view);
     if (swapchainDirty_) {
         if (!recreateSwapchain(drawableWidth, drawableHeight)) return false;
-    } else if (attachmentsDirty_) {
-        rebuildAttachments();
     }
     const bool capture = snapshotRequested_;
     if (capture) {
@@ -5021,16 +5478,18 @@ bool Renderer::Impl::draw(View view) {
         featherRelief(view);
         projectOverlays(view, width, height, drawable);
     }
+    prepareOverlays(frame);
+    prepareChartRasters(chartRasters);
+    prepareBasemap(frame, view, width, height);
+    limitedRelief += prepareTerrain(view, width, height);
+    if (needRelief && draftRelief_.empty() && !visibleTerrain_.empty()) featherRelief(view);
     visibilityReport_.resourceLimitedRelief = limitedRelief;
-    visibilityReport_.visibleDraftRelief = std::ranges::count_if(visibleRelief_, [](VisibleRelief draw) {
+    visibilityReport_.visibleDraftRelief = visibleTerrain_.size() + std::ranges::count_if(visibleRelief_, [](VisibleRelief draw) {
         return draw.geometry->draft && hasReliefSurface(*draw.geometry->mesh);
     });
     visibilityReport_.visibleDetailedRelief = std::ranges::count_if(visibleRelief_, [](VisibleRelief draw) {
         return !draw.geometry->draft && hasReliefSurface(*draw.geometry->mesh);
     });
-    prepareOverlays(frame);
-    prepareChartRasters(chartRasters);
-    prepareBasemap(frame, view, width, height);
     visibilityReport_.resourceLimitedOverlays = limitedOverlays_.size();
     visibilityReport_.rejectedOverlayUpdates = overlays_.rejectedUpdates();
     const auto geometryAt = Clock::now();
@@ -5057,6 +5516,12 @@ bool Renderer::Impl::draw(View view) {
             uploadTexture(frame.commands, *texture);
         }
     }
+    for (const auto& [id, entry] : terrain_) {
+        if (entry.texture->uploadSerial != 0) continue;
+        uploadTexture(frame.commands, *entry.texture, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT);
+        entry.texture->lastUse = serial_;
+    }
+    for (const auto& draw : visibleTerrain_) draw.texture->lastUse = serial_;
     uploadOverlayImages(frame);
     const auto& image = images_[index];
     const auto firstQuery = static_cast<std::uint32_t>(2 * frameIndex_);
@@ -5202,6 +5667,10 @@ void Renderer::setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes) 
 
 void Renderer::setReliefDraft(std::vector<std::shared_ptr<const ReliefMesh>> meshes) {
     impl_->setRelief(std::move(meshes), true);
+}
+
+void Renderer::setTerrainTiles(std::vector<std::shared_ptr<const HeightTile>> tiles) {
+    impl_->setTerrainTiles(std::move(tiles));
 }
 
 void Renderer::setReliefFillProtection(std::vector<Bounds> emptyDatumTiles) {

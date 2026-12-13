@@ -16,15 +16,26 @@ inline constexpr double minimumViewMetresPerPixel = 0.025;
 inline constexpr double chartSymbolMarginPixels = 96.0;
 
 [[nodiscard]] constexpr bool usesRelief(View view) {
+    switch (view.relief.mode) {
+    case ReliefPresentation::standard: return false;
+    case ReliefPresentation::shaded:
+    case ReliefPresentation::nautical3d:
+    case ReliefPresentation::exploration: return true;
+    case ReliefPresentation::automatic: break;
+    }
     const auto threshold = view.relief.tiltThreshold;
     return view.tilt > (view.retainRelief ? std::max(0.0, threshold - 2.0) : threshold);
+}
+
+[[nodiscard]] constexpr bool reliefIsPlanar(ReliefPresentation mode) {
+    return mode == ReliefPresentation::standard || mode == ReliefPresentation::shaded;
 }
 
 // A screen size whose flat footprint holds all that can appear on screen.
 // Relief can lift terrain from beyond each vertical edge into view, up to the
 // renderer's maximum elevation displacement.
 [[nodiscard]] constexpr Point displayedSize(View view, Point viewport) {
-    if (usesRelief(view)) viewport.y *= 1.7;
+    if (usesRelief(view) && !reliefIsPlanar(view.relief.mode)) viewport.y *= 1.7;
     return viewport;
 }
 
@@ -73,7 +84,11 @@ public:
     void orient(double rotationDelta, double tiltDelta, Point anchor);
     void transform(double factor, Point from, Point to, double rotationDelta = 0.0, double tiltDelta = 0.0);
 
-    [[nodiscard]] View view() const { return view_; }
+    [[nodiscard]] View view() const {
+        auto result = view_;
+        if (reliefIsPlanar(result.relief.mode)) result.tilt = 0;
+        return result;
+    }
     [[nodiscard]] Point viewport() const { return viewport_; }
     [[nodiscard]] Point worldAt(Point screen) const;
 

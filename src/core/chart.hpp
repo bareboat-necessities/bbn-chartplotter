@@ -340,10 +340,22 @@ struct Chart {
     [[nodiscard]] const std::string& id() const { return inventoryId.empty() ? name : inventoryId; }
 };
 
+enum class ReliefPresentation { automatic, standard, shaded, nautical3d, exploration };
+
 struct ReliefStyle {
     double tiltThreshold{60.0};
     float landExaggeration{2.0F};
     float depthExaggeration{12.0F};
+    ReliefPresentation mode{ReliefPresentation::automatic};
+    float shadeStrength{1.0F};
+    float lightAzimuth{246.0F};
+    float lightElevation{20.0F};
+    float opacity{1.0F};
+    float lodErrorPixels{6.0F};
+    bool showLand{true};
+    bool showWater{true};
+    bool showNautical{true};
+    bool showLabels{true};
 
     bool operator==(const ReliefStyle&) const = default;
 };

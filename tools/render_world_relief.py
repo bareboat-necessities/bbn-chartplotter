@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 import shlex
@@ -82,6 +83,9 @@ CASES = (
 )
 
 MORE_CASES = (
+    Case("world-overview", -30, 0, 1),
+    Case("chesapeake-bay", -76.15, 37.15, 9),
+    Case("massachusetts-bay", -70.47, 42.32, 10),
     Case("san-francisco", -122.46, 37.79, 10),
     Case("vancouver", -123.15, 49.29, 10),
     Case("helsinki", 24.96, 60.12, 9),
@@ -191,7 +195,7 @@ def capture(binary, case, phase, cache, output, frames=12):
             "relief_events_seconds": events, "renderer": profile, "vulkan_device": device[1] if device else None}
 
 
-def stress_viewport(binary, case, cache, log_path):
+def stress_viewport(binary, case, cache, log_path, frame_dir=None):
     command = [binary, "--offline", "--basemap-only", "--cache-dir", cache, case.view_argument(),
                "--size", f"{WIDTH}x{HEIGHT}", "--tilt", "55", "--profile", "--prefetch-nm", "50",
                "--prepare-jobs", "2", "--managed-cpu-mib", "96", "--gpu-memory-mib", "64",
@@ -200,6 +204,16 @@ def stress_viewport(binary, case, cache, log_path):
     def xdotool(*arguments):
         return subprocess.run(["xdotool", *arguments], capture_output=True, text=True, check=True, timeout=12).stdout
 
+    def capture_window(window, frame, phase):
+        from PIL import ImageGrab
+
+        fields = dict(line.split("=", 1) for line in xdotool("getwindowgeometry", "--shell", window).splitlines())
+        x, y, width, height = (int(fields[name]) for name in ("X", "Y", "WIDTH", "HEIGHT"))
+        filename = f"{frame:02d}-{phase.replace(' ', '-')}.png"
+        ImageGrab.grab((x, y, x + width, y + height), xdisplay=os.environ["DISPLAY"]).save(frame_dir / filename)
+
+    if frame_dir is not None:
+        frame_dir.mkdir(parents=True, exist_ok=False)
     with log_path.open("w", encoding="utf-8") as log:
         print(shlex.join(map(str, command)), file=log, flush=True)
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
@@ -218,8 +232,11 @@ def stress_viewport(binary, case, cache, log_path):
             window = xdotool("search", "--sync", "--limit", "1", "--onlyvisible", "--all",
                              "--pid", str(process.pid), "--name", "^BBN Chartplotter").strip()
             xdotool("windowfocus", "--sync", window)
+            captured = 0
 
             def checkpoint(tilt, relief, phase):
+                nonlocal captured
+
                 def at_expected_view():
                     title = xdotool("getwindowname", window).strip().split(" | ")
                     active = "Worldwide draft relief" in title or "Shaded relief" in title
@@ -233,11 +250,21 @@ def stress_viewport(binary, case, cache, log_path):
                 xdotool("key", "--delay", "0", "F9")
                 wait_for(lambda: trace().count(marker) > previous_frames, f"a rendered frame at {tilt}°")
                 print(f"Viewport stress presented {phase} at {tilt}°", flush=True)
+                if frame_dir is not None:
+                    capture_window(window, captured, phase)
+                    captured += 1
 
             checkpoint(55, False, "initial flat view")
             xdotool("key", "--delay", "0", "w", "w")
             checkpoint(65, True, "initial relief view")
             wait_for(lambda: "Relief draft first frame after" in trace(), "a presented draft terrain frame")
+            if frame_dir is not None:
+                for phase, keys in (("active pan", ("Right", "Right", "Up")),
+                                    ("active zoom and rotation", ("equal", "q")),
+                                    ("active tilt", ("w", "w")),
+                                    ("active return", ("s", "s", "minus", "e", "Left", "Left", "Down"))):
+                    xdotool("key", "--delay", "0", *keys)
+                    checkpoint(75 if phase == "active tilt" else 65, True, phase)
             for cycle in range(1, 11):
                 xdotool("key", "--delay", "0", "Right", "Right", "Up", "equal", "equal", "q",
                         "w", "w", "s", "s", "s", "s")
@@ -256,6 +283,23 @@ def stress_viewport(binary, case, cache, log_path):
         raise RuntimeError(f"Interactive viewport stress failed: {log_path}\n{trace}")
 
 
+def replay_contact_sheet(directory):
+    from PIL import Image, ImageDraw
+
+    frames = sorted(directory.glob("[0-9][0-9]-*.png"))
+    width, height, columns = 320, 224, 4
+    rows = (len(frames) + columns - 1) // columns
+    sheet = Image.new("RGB", (width * columns, height * rows), (20, 24, 28))
+    labels = ImageDraw.Draw(sheet)
+    for index, frame in enumerate(frames):
+        x, y = index % columns * width, index // columns * height
+        with Image.open(frame) as source:
+            source.thumbnail((width, height - 24), Image.Resampling.LANCZOS)
+            sheet.paste(source, (x, y))
+        labels.text((x + 7, y + height - 18), frame.stem.replace("-", " "), fill="white")
+    sheet.save(directory / "contact-sheet.png")
+
+
 def verify_refinement(case, captures):
     draft = captures["draft"]
     if "draft first frame" not in draft["relief_events_seconds"]:
@@ -271,13 +315,31 @@ def verify_refinement(case, captures):
         raise RuntimeError(f"{case.name}: warm restart rendered different relief")
 
 
+def verify_hawaii_surface(path):
+    from PIL import Image
+
+    with Image.open(path) as image:
+        rgb = image.convert("RGB")
+    island = 0
+    water_shades = set()
+    for red, green, blue in rgb.getdata():
+        if red >= blue + 25 and green >= blue + 10:
+            island += 1
+        elif blue >= red + 12:
+            water_shades.add((red + green + blue) // 3)
+    # This fixed day-palette camera contains the Big Island and adjacent
+    # shaded bathymetry. A draw reported as visible can still be a flat tile.
+    if island < WIDTH * HEIGHT * 0.015 or len(water_shades) < 24:
+        raise RuntimeError(f"Hawaii draft did not show both island terrain and shaded water in {path}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plotter", type=Path)
     parser.add_argument("output", type=Path, help="new output directory")
     parser.add_argument("--baseline", type=Path, help="optional pre-world-relief chartplotter binary")
     parser.add_argument("--world-grid", type=Path, help="optional previously downloaded GEBCO NetCDF")
-    parser.add_argument("--all-geographies", action="store_true", help="also render draft relief in 19 more places")
+    parser.add_argument("--all-geographies", action="store_true", help="also render the extended draft views")
     parser.add_argument("--stress", action="store_true", help="exercise live viewport changes using X11 and xdotool")
     args = parser.parse_args()
     binary = args.plotter.resolve(strict=True)
@@ -305,6 +367,8 @@ def main():
             if baseline and case in CASES:
                 captures["baseline"] = capture(baseline, case, "baseline", work / "baseline", output)
             captures["draft"] = capture(binary, case, "draft", cache, output)
+            if case.name == "hawaii":
+                verify_hawaii_surface(output / captures["draft"]["image"])
             downloads = []
             if case in CASES:
                 first_tile, *rest = case.sample_tiles()
@@ -331,7 +395,9 @@ def main():
                         raise RuntimeError("An invalid local elevation tile changed the draft fallback")
                     captures["corrupt-cache"] = recovery
                     if args.stress:
-                        stress_viewport(binary, case, cache, output / "logs/hawaii-viewport-stress.log")
+                        frames = output / "replay"
+                        stress_viewport(binary, case, cache, output / "logs/hawaii-viewport-stress.log", frames)
+                        replay_contact_sheet(frames)
             verify_refinement(case, captures)
             samples[case.name] = {"view_wgs84": case.view(), "downloads": downloads, "captures": captures}
     manifest = {"size": [WIDTH, HEIGHT], "tilt": TILT, "world_install_seconds": elapsed,
@@ -347,7 +413,9 @@ def main():
         "## Worldwide relief visual comparisons\n\n"
         "The offline captures use the same Vulkan camera. Partial adds one cached ETOPO subset. "
         "Refined adds three adjacent subsets. Restart reopens the resulting cache.\n\n"
-        + "\n".join(rows) + "\n", encoding="utf-8",
+        + "\n".join(rows) + "\n"
+        + ("\n[Hawaii viewport replay contact sheet](replay/contact-sheet.png)\n" if args.stress else ""),
+        encoding="utf-8",
     )
 
 

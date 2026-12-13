@@ -32,6 +32,8 @@
 #include "render/renderer.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "scheduler/resource_manager.hpp"
+#include "terrain/terrain_canvas.hpp"
+#include "terrain/terrain_store.hpp"
 #include "util/png_snapshot.hpp"
 
 #include <SDL.h>
@@ -211,6 +213,57 @@ constexpr std::array builtInLayers{
     BuiltInLayer{chart::ChartLayer::basemapCoastline, "basemap-coastline", "Basemap coastline"},
 };
 
+struct TerrainPresentationOption {
+    chart::ReliefPresentation mode;
+    std::string_view option;
+    std::string_view label;
+};
+
+constexpr std::array terrainModes{
+    TerrainPresentationOption{chart::ReliefPresentation::automatic, "auto", "Terrain follows tilt"},
+    TerrainPresentationOption{chart::ReliefPresentation::standard, "standard", "Standard nautical chart"},
+    TerrainPresentationOption{chart::ReliefPresentation::shaded, "shaded", "2D shaded relief"},
+    TerrainPresentationOption{chart::ReliefPresentation::nautical3d, "3d", "3D nautical chart"},
+    TerrainPresentationOption{chart::ReliefPresentation::exploration, "exploration", "Terrain exploration"},
+};
+
+struct TerrainLayerOption {
+    bool chart::ReliefStyle::*enabled;
+    std::string_view option;
+    std::string_view label;
+};
+
+constexpr std::array terrainLayers{
+    TerrainLayerOption{&chart::ReliefStyle::showLand, "--relief-land", "Land relief"},
+    TerrainLayerOption{&chart::ReliefStyle::showWater, "--relief-water", "Seabed relief"},
+    TerrainLayerOption{&chart::ReliefStyle::showNautical, "--relief-nautical", "Nautical overlays"},
+    TerrainLayerOption{&chart::ReliefStyle::showLabels, "--relief-labels", "Geographic labels"},
+};
+
+constexpr std::uint64_t terrainModeStart = std::uint64_t{1} << 48;
+constexpr std::uint64_t terrainLayerStart = terrainModeStart + terrainModes.size();
+constexpr std::uint64_t terrainSettingStart = terrainLayerStart + terrainLayers.size();
+
+struct TerrainSettingOption {
+    float chart::ReliefStyle::*value;
+    std::string_view label;
+    float minimum;
+    float maximum;
+    float step;
+    unsigned precision;
+    std::string_view unit;
+};
+
+constexpr std::array terrainSettings{
+    TerrainSettingOption{&chart::ReliefStyle::landExaggeration, "Land exaggeration", 0.1F, 50, 0.5F, 1, "×"},
+    TerrainSettingOption{&chart::ReliefStyle::depthExaggeration, "Seabed exaggeration", 0.1F, 50, 1, 1, "×"},
+    TerrainSettingOption{&chart::ReliefStyle::shadeStrength, "Shading strength", 0, 2, 0.1F, 1, ""},
+    TerrainSettingOption{&chart::ReliefStyle::lightAzimuth, "Light azimuth", 0, 360, 15, 0, "°"},
+    TerrainSettingOption{&chart::ReliefStyle::lightElevation, "Light elevation", 0, 90, 5, 0, "°"},
+    TerrainSettingOption{&chart::ReliefStyle::opacity, "Terrain opacity", 0, 1, 0.1F, 1, ""},
+    TerrainSettingOption{&chart::ReliefStyle::lodErrorPixels, "Terrain detail tolerance", 1, 24, 1, 0, " px"},
+};
+
 constexpr std::string_view usage = R"(BBN Chartplotter
 
 Usage
@@ -268,7 +321,7 @@ Basemap
 Headless terrain commands
   --list-relief-providers         List terrain sources and their enabled status.
   --relief-provider-info ID       Show source coverage, datum and terms.
-  --download-relief-world         Install the worldwide GEBCO terrain grid.
+  --download-relief-world         Install an optional worldwide GEBCO grid.
   --import-relief-world FILE      Install a local worldwide GEBCO terrain grid.
   --relief-resolution LEVEL       Choose coarse (default), medium or full.
   --download-relief-radius LON,LAT,NM
@@ -279,13 +332,14 @@ Headless terrain commands
                                   With --offline and no selection, prepare all
                                   cached terrain tiles.
   --relief-radius LON,LAT,NM      Prepare terrain in a radius up to 500 NM.
-  --prepare-cached-relief         Build or verify meshes for cached terrain.
-  --relief-cache-status           Report world grids, source tiles and meshes.
+  --prepare-cached-relief         Prewarm worldwide and downloaded terrain.
+  --relief-cache-status           Report world grids, source and derived tiles.
   --relief-coverage               Alias for --relief-cache-status.
   --relief-cache-verify           Verify the cache. Exit 1 on invalid entries.
   --relief-cache-prune            Trim terrain meshes to the disk quota.
 
 Terrain settings
+  --relief-mode MODE             Select auto, standard, shaded, 3d or exploration.
   --relief-providers LIST         Use comma-separated provider IDs, or none.
   --relief-auto-download          Allow background terrain downloads (default).
   --no-relief-auto-download       Keep terrain viewing and preparation offline.
@@ -293,6 +347,15 @@ Terrain settings
   --relief-tilt-threshold DEG     Enter terrain mode above DEG (default 60).
   --relief-land-exaggeration X    Multiply land heights by X (default 2).
   --relief-depth-exaggeration X   Multiply seabed depths by X (default 12).
+  --relief-shading X             Set shading strength from 0 to 2 (default 1).
+  --relief-light-azimuth DEG     Set light bearing clockwise from north.
+  --relief-light-elevation DEG   Set light elevation above the horizon (0–90).
+  --relief-opacity X             Set terrain opacity from 0 to 1 (default 1).
+  --relief-lod-error PX          Set terrain error tolerance (1–24 pixels).
+  --relief-land on|off           Toggle land relief.
+  --relief-water on|off          Toggle seabed relief.
+  --relief-nautical on|off       Toggle nautical overlays in exploration mode.
+  --relief-labels on|off         Toggle geographic labels over terrain.
   --datum-grids FILE              Prefer the local datum grids listed in FILE.
   --vdatum-jobs COUNT             Concurrent VDatum requests (1-8, default 8).
 
@@ -401,6 +464,17 @@ double angle(std::string_view input, std::string_view option) {
     const auto parsed = std::from_chars(input.data(), input.data() + input.size(), result);
     if (parsed.ec != std::errc{} || parsed.ptr != input.data() + input.size() || !std::isfinite(result)) {
         throw std::invalid_argument(std::string(option) + " requires a finite angle in degrees");
+    }
+    return result;
+}
+
+float terrainSetting(std::string_view input, std::string_view option, float minimum, float maximum) {
+    float result{};
+    const auto parsed = std::from_chars(input.data(), input.data() + input.size(), result);
+    if (parsed.ec != std::errc{} || parsed.ptr != input.data() + input.size() ||
+        !std::isfinite(result) || result < minimum || result > maximum) {
+        throw std::invalid_argument("Invalid value for " + std::string(option) + ". Expected a number from " +
+                                    std::to_string(minimum) + " to " + std::to_string(maximum));
     }
     return result;
 }
@@ -588,6 +662,12 @@ Options parse(int argc, char** argv) {
             options.tilt = tilt;
         } else if (argument == "--no-relief") {
             options.reliefEnabled = false;
+        } else if (argument == "--relief-mode") {
+            const auto mode = std::ranges::find(terrainModes, next(), &TerrainPresentationOption::option);
+            if (mode == terrainModes.end()) {
+                throw std::invalid_argument("--relief-mode requires auto, standard, shaded, 3d or exploration");
+            }
+            options.reliefStyle.mode = mode->mode;
         } else if (argument == "--relief-tilt-threshold") {
             const auto threshold = angle(next(), argument);
             if (threshold < 0 || threshold >= chart::maximumViewTilt) {
@@ -595,15 +675,27 @@ Options parse(int argc, char** argv) {
             }
             options.reliefStyle.tiltThreshold = threshold;
         } else if (argument == "--relief-land-exaggeration" || argument == "--relief-depth-exaggeration") {
-            const auto value = next();
-            float factor{};
-            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), factor);
-            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() ||
-                !std::isfinite(factor) || factor < 0.1F || factor > 50.0F) {
-                throw std::invalid_argument(std::string(argument) + " requires a factor between 0.1 and 50");
-            }
             (argument == "--relief-land-exaggeration" ? options.reliefStyle.landExaggeration :
-                options.reliefStyle.depthExaggeration) = factor;
+                options.reliefStyle.depthExaggeration) = terrainSetting(next(), argument, 0.1F, 50.0F);
+        } else if (argument == "--relief-shading") {
+            options.reliefStyle.shadeStrength = terrainSetting(next(), argument, 0, 2);
+        } else if (argument == "--relief-light-azimuth") {
+            const auto degrees = std::fmod(angle(next(), argument), 360.0);
+            options.reliefStyle.lightAzimuth = static_cast<float>(degrees < 0 ? degrees + 360.0 : degrees);
+        } else if (argument == "--relief-light-elevation") {
+            options.reliefStyle.lightElevation = terrainSetting(next(), argument, 0, 90);
+        } else if (argument == "--relief-opacity") {
+            options.reliefStyle.opacity = terrainSetting(next(), argument, 0, 1);
+        } else if (argument == "--relief-lod-error") {
+            options.reliefStyle.lodErrorPixels = terrainSetting(next(), argument, 1, 24);
+        } else if (argument == "--relief-land" || argument == "--relief-water" ||
+                   argument == "--relief-nautical" || argument == "--relief-labels") {
+            const auto option = std::ranges::find(terrainLayers, argument, &TerrainLayerOption::option);
+            const auto value = next();
+            if (value != "on" && value != "off") {
+                throw std::invalid_argument(std::string(argument) + " requires on or off");
+            }
+            options.reliefStyle.*(option->enabled) = value == "on";
         } else if (argument == "--portrayal") {
             const auto value = next();
             if (value == "noaa") {
@@ -944,6 +1036,9 @@ Options parse(int argc, char** argv) {
     if (!options.reliefEnabled && options.prepareRelief) {
         throw std::invalid_argument("--no-relief cannot be combined with --prepare-relief or --relief-radius");
     }
+    if (!options.reliefEnabled && options.reliefStyle.mode != chart::ReliefPresentation::automatic) {
+        throw std::invalid_argument("Choose one of --no-relief and --relief-mode");
+    }
     if (!options.reliefEnabled && options.tilt) {
         *options.tilt = std::min(*options.tilt, options.reliefStyle.tiltThreshold);
     }
@@ -952,6 +1047,10 @@ Options parse(int argc, char** argv) {
     }
     if (options.prepareRelief && !options.tilt) {
         options.tilt = std::clamp(options.reliefStyle.tiltThreshold + 10.0, 70.0, chart::maximumViewTilt);
+    }
+    if (!options.tilt && (options.reliefStyle.mode == chart::ReliefPresentation::nautical3d ||
+                          options.reliefStyle.mode == chart::ReliefPresentation::exploration)) {
+        options.tilt = 65.0;
     }
     if (nativeOptions) {
         if (options.portrayal == Portrayal::noaa) {
@@ -1169,6 +1268,10 @@ public:
     }
 
     chart::View view() const { return navigation_.view(); }
+    void setReliefStyle(chart::ReliefStyle style) {
+        if (savedHome_) savedHome_->relief = style;
+        navigation_.setReliefStyle(style);
+    }
     Point pickPosition() const { return pickPosition_; }
     void cancelGesture() {
         dragButton_ = 0;
@@ -1742,7 +1845,6 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     startupSources.optionalAreaCoverage = optionalNauticalCoverage;
     // A batch view given up front stays put, so its elevation can download
     // while the charts load.
-    const bool reliefWithCharts = batchMode && requestedView.has_value();
     auto savedHome = saved ? std::optional{saved->view} : std::nullopt;
     if (savedHome) {
         savedHome->rotation = options.rotation.value_or(savedHome->rotation);
@@ -1757,7 +1859,6 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     std::list<std::shared_ptr<const chart::Chart>> charts;
     chart::ChartActivation activation;
     activation.activatePortrayal(options.sources.portrayalRevision);
-    chart::EncReliefSources reliefSources;
     std::vector<chart::Bounds> bounds;
     chart::Renderer renderer(window.get(), options.rendering);
     const bool basemapEnabled = options.basemapEnabled && !coastlineSnapshot;
@@ -1786,13 +1887,31 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     chart::TouchCrosshair crosshair(options.touchCrosshair);
     chart::LayerMenu layerMenu;
     auto display = options.display;
+    auto reliefStyle = options.reliefStyle;
     const auto refreshLayerMenu = [&] {
         std::vector<chart::LayerMenuEntry> entries;
-        entries.reserve(builtInLayers.size());
+        entries.reserve(builtInLayers.size() + terrainModes.size() + terrainLayers.size() + terrainSettings.size());
         for (const auto& entry : builtInLayers) {
             const chart::ChartDisplay withoutLayer{.layers = chart::allChartLayers & ~chart::layerBit(entry.layer)};
             entries.push_back({entry.id(), std::string(entry.label), display.shows(entry.layer),
                                withoutLayer.inspecting()});
+        }
+        if (options.reliefEnabled) {
+            for (std::size_t i = 0; i < terrainModes.size(); ++i) {
+                const auto& mode = terrainModes[i];
+                entries.push_back({terrainModeStart + i, std::string(mode.label),
+                                   reliefStyle.mode == mode.mode, false, terrainModeStart});
+            }
+            for (std::size_t i = 0; i < terrainLayers.size(); ++i) {
+                const auto& layer = terrainLayers[i];
+                entries.push_back({terrainLayerStart + i, std::string(layer.label), reliefStyle.*(layer.enabled)});
+            }
+            for (std::size_t i = 0; i < terrainSettings.size(); ++i) {
+                const auto& setting = terrainSettings[i];
+                entries.push_back({.id = terrainSettingStart + i, .label = std::string(setting.label),
+                    .number = chart::LayerMenuNumber{reliefStyle.*(setting.value), setting.minimum, setting.maximum,
+                                                    setting.step, setting.precision, std::string(setting.unit)}});
+            }
         }
         layerMenu.setEntries(entries);
     };
@@ -1855,21 +1974,19 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             SDL_PushEvent(&event);
         };
     };
-    std::optional<chart::WorldReliefLoader> worldRelief;
-    if (options.reliefEnabled && options.reliefProviders[static_cast<std::size_t>(chart::ReliefProvider::gebco)]) {
-        worldRelief.emplace(options.sources.cacheDirectory, reliefWake(),
-                           options.reliefAutoDownload && !options.sources.offline);
+    std::optional<chart::TerrainCanvas> terrain;
+    if (options.reliefEnabled) {
+        terrain.emplace(preparation, chart::TerrainCanvasOptions{
+            .cacheDirectory = options.sources.cacheDirectory,
+            .resources = options.sources.resources,
+            .wake = reliefWake(),
+            .providers = options.reliefProviders,
+            .datums = options.reliefDatums,
+            .prefetchNm = options.sources.prefetchNm,
+            .offline = options.sources.offline || !options.reliefAutoDownload,
+            .viewportOnly = batchMode,
+        });
     }
-    std::optional<chart::ReliefLoader> relief;
-    const auto startReliefLoader = [&] {
-        relief.emplace(preparation, options.sources.cacheDirectory,
-                       options.sources.offline || !options.reliefAutoDownload, batchMode,
-                       options.sources.prefetchNm, reliefWake(),
-                       options.reliefDatums, chart::ReliefRasterSource{.providers = options.reliefProviders},
-                       options.sources.resources);
-    };
-    if (options.reliefEnabled &&
-        (!batchMode || (!display.inspecting() && chart::usesRelief(interaction.view())))) startReliefLoader();
     std::optional<chart::NoaaViewLoader> noaa;
     if (options.portrayal == Portrayal::noaa) {
         const auto event = SDL_RegisterEvents(1);
@@ -1887,12 +2004,11 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     bool rasterPending = false;
     bool official = false;
     bool reportedRasterError = false;
-    bool reliefReady = false;
+    bool reliefReady = true;
     std::size_t reliefLimited{};
-    bool reliefWasActive = false;
     bool detailResident = false;
     bool draftAvailable = false;
-    bool draftSettled = false;
+    bool draftSettled = true;
     bool firstDraftFrameLogged = false;
     bool firstDetailFrameLogged = false;
     std::optional<std::chrono::steady_clock::time_point> reliefEntered;
@@ -1900,7 +2016,6 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     std::string reportedDatum;
     // Without desired charts every resident chart is drawn, so the initial plan is current.
     bool planStale = false;
-    std::vector<std::shared_ptr<const chart::ReliefMesh>> reliefMeshes;
     std::optional<std::uint64_t> reportedGeneration;
     bool activeChartsChanged = false;
     chart::LoadProgress progress;
@@ -2099,16 +2214,31 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             interaction.cancelGesture();
             if (!menuWasOpen && layerMenu.open()) crosshair.cancelGesture();
             const auto previous = display.layers;
+            const auto previousReliefStyle = reliefStyle;
             for (const auto& change : layerMenu.takeChanges()) {
+                if (change.number && change.id >= terrainSettingStart &&
+                    change.id < terrainSettingStart + terrainSettings.size()) {
+                    reliefStyle.*(terrainSettings[change.id - terrainSettingStart].value) = *change.number;
+                    continue;
+                }
+                if (change.id >= terrainLayerStart && change.id < terrainSettingStart) {
+                    reliefStyle.*(terrainLayers[change.id - terrainLayerStart].enabled) = change.visible;
+                    continue;
+                }
+                if (change.id >= terrainModeStart && change.id < terrainLayerStart) {
+                    if (change.visible) reliefStyle.mode = terrainModes[change.id - terrainModeStart].mode;
+                    continue;
+                }
                 const auto layer = std::ranges::find(builtInLayers, change.id, &BuiltInLayer::id);
                 if (layer == builtInLayers.end()) continue;
                 const auto bit = chart::layerBit(layer->layer);
                 if (change.visible) display.layers |= bit;
                 else display.layers &= ~bit;
             }
-            if (display.layers != previous) {
+            if (display.layers != previous || reliefStyle != previousReliefStyle) {
                 refreshLayerMenu();
                 renderer.setChartDisplay(display);
+                interaction.setReliefStyle(reliefStyle);
                 if (crosshair.enabled()) crosshair.invalidate(renderer, inspector, true);
                 else inspector.clear(renderer);
             }
@@ -2191,10 +2321,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         const bool rasterUploadBlocked = visible && renderer.visibilityReport().resourceLimitedRasterPages != 0;
         if (!dirty || !visible) {
             const bool basemapPending = !basemap.settled();
-            if (crosshair.waiting() || !finished || rasterPending || reliefLimited ||
+            if (crosshair.waiting() || !finished || rasterPending || reliefLimited || !draftSettled ||
                 chartGeometryBlocked || rasterUploadBlocked ||
                 basemapPending || (visible && ((basemapEnabled && !renderer.basemapViewReady()) || gpuLimitedRelief)) ||
-                (batchMode && relief && !reliefReady)) {
+                (batchMode && (!reliefReady || !draftSettled))) {
                 if (SDL_WaitEventTimeout(&event, crosshair.waiting() || basemapPending ? 40 : 250)) {
                     handle(event);
                 }
@@ -2253,7 +2383,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 const auto& added = charts.emplace_back(std::make_shared<const chart::Chart>(std::move(entry)));
                 renderer.addChart(added);
                 activation.addResident(*added);
-                if (options.reliefEnabled) reliefSources.add(*added);
+                if (terrain) terrain->addChart(*added);
                 planStale = true;
             }
             if (update->desired) {
@@ -2365,36 +2495,18 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         dirty |= cacheCoverage.update(renderer, view, logical, !options.basemapOnly && !display.inspecting());
         const bool worldOverview = !display.inspecting() && chart::usesWorldOverview(view, logical);
         const bool reliefAllowed = options.reliefEnabled && !display.inspecting();
-        const bool reliefTilted = reliefAllowed && chart::usesRelief(view);
-        const bool reliefSoon = reliefAllowed && view.tilt > std::max(0.0, view.relief.tiltThreshold - 15.0);
-        const bool detailedReliefActive = reliefTilted && !worldOverview;
-        if (options.rendering.profile && reliefTilted && !reliefEntered) {
+        const bool reliefActive = reliefAllowed && chart::usesRelief(view);
+        const bool reliefSoon = reliefAllowed && view.relief.mode == chart::ReliefPresentation::automatic &&
+            view.tilt > std::max(0.0, view.relief.tiltThreshold - 15.0);
+        const bool planarRelief = view.relief.mode == chart::ReliefPresentation::shaded;
+        const bool detailedReliefActive = reliefActive && !worldOverview && !planarRelief;
+        if (options.rendering.profile && reliefActive && !reliefEntered) {
             reliefEntered = std::chrono::steady_clock::now();
         }
-        if (worldRelief) {
-            const bool loadDraft = reliefTilted || (reliefSoon && worldRelief->installed());
-            if (worldRelief->requestViewport(view, logical, loadDraft)) draftSettled = !loadDraft;
-            if (auto draft = worldRelief->take()) {
-                draftSettled = true;
-                if (!draft->empty()) {
-                    if (options.rendering.profile) {
-                        std::size_t triangles{};
-                        for (const auto& mesh : *draft) triangles += mesh->indices.size() / 3;
-                        std::clog << "World relief draft | " << draft->size() << " tiles | "
-                                  << triangles << " triangles\n";
-                    }
-                    renderer.setReliefDraft(std::move(*draft));
-                    draftAvailable = true;
-                }
-                dirty |= reliefTilted;
-            }
-        }
-        const bool reliefActive = reliefTilted && (!worldOverview || draftAvailable);
-        if (detailedReliefActive && !relief) startReliefLoader();
         if (followViewport && (initialReady || moved)) {
             loader.requestViewport(chartViewport(window.get(), view, logical));
         }
-        if (noaa && (worldOverview || reliefActive || display.inspecting())) {
+        if (noaa && (worldOverview || (reliefActive && !planarRelief) || display.inspecting())) {
             noaa->suspend();
             if (official) {
                 renderer.clearRaster();
@@ -2436,65 +2548,46 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 }
             }
         }
-        if (relief && (initialReady || reliefWithCharts || detailedReliefActive || reliefWasActive)) {
-            bool meshesChanged = detailedReliefActive != reliefWasActive;
-            // ENC relief takes a while to prepare, so start it as the view
-            // tilts toward the relief threshold rather than once it crosses.
-            const bool enabled = !worldOverview && (reliefSoon || detailedReliefActive);
+        if (terrain) {
             const auto chartActivity = rasterPending ? chart::Activity::visible : loader.activity();
-            const bool tilesChanged = enabled
-                ? relief->requestViewport(view, logical, chartActivity, enabled, reliefSources)
-                : relief->requestViewport(view, logical, chartActivity, enabled);
-            if (tilesChanged) reliefReady = false;
-            if (auto update = relief->take()) {
-                if (reliefEntered && detailedReliefActive) {
-                    const std::chrono::duration<double> since = std::chrono::steady_clock::now() - *reliefEntered;
-                    if (update->ready && !reliefReady) {
-                        std::clog << "Relief ready after " << since.count() << " s ("
-                                  << update->meshes.size() << " tile(s))\n"
-                                  << chart::relief_profile::report(chart::relief_profile::snapshot()) << '\n';
-                    }
-                }
-                if (update->datum != reliefDatum) {
-                    reliefDatum = update->datum;
-                    // Report the sources whose physical elevations could not be converted.
-                    if (reliefDatum.omitted > 0 && reliefDatum.text() != reportedDatum) {
-                        reportedDatum = reliefDatum.text();
-                        std::cerr << reportedDatum;
-                        for (std::size_t i = 0; i < reliefDatum.unavailable.size(); ++i) {
-                            std::cerr << (i ? ", " : " | affected sources ") << reliefDatum.unavailable[i];
-                        }
-                        std::cerr << '\n';
-                    }
-                }
-                std::vector<std::shared_ptr<const chart::ReliefMesh>> meshes;
-                meshes.reserve(update->meshes.size());
-                for (auto& entry : update->meshes) meshes.push_back(std::move(entry.second));
-                meshesChanged |= reliefMeshes != meshes;
-                reliefMeshes = std::move(meshes);
-                if (enabled) {
-                    std::vector<chart::Bounds> protection;
-                    protection.reserve(update->unmeshedDatumTiles.size());
-                    for (const auto tile : update->unmeshedDatumTiles) {
-                        protection.push_back(chart::reliefTileBounds(tile));
-                    }
-                    renderer.setReliefFillProtection(std::move(protection));
-                }
-                reliefReady = update->ready;
-                reliefLimited = update->resourceLimited;
-                dirty |= detailedReliefActive;
+            auto frame = terrain->update(view, logical, chartActivity, reliefActive, reliefSoon,
+                                         !worldOverview && !planarRelief);
+            draftSettled = frame.surface.pending == 0;
+            reliefReady = frame.regionalReady;
+            reliefLimited = frame.resourceLimited;
+            detailResident = frame.regionalAvailable;
+            if (frame.surface.changed) {
+                draftAvailable = !frame.surface.tiles.empty();
+                renderer.setTerrainTiles(std::move(frame.surface.tiles));
+                dirty |= reliefActive;
             }
-            if (!enabled) renderer.setReliefFillProtection({});
-            if (meshesChanged && detailedReliefActive) {
-                renderer.setRelief(reliefMeshes);
-                detailResident = !reliefMeshes.empty();
-                crosshair.invalidate(renderer, inspector, false);
-            } else if (!enabled && detailResident) {
-                renderer.setRelief({});
-                detailResident = false;
+            if (frame.protectedNauticalAreas) {
+                renderer.setReliefFillProtection(std::move(*frame.protectedNauticalAreas));
+                dirty = true;
+            }
+            if (frame.constrained) {
+                renderer.setRelief(std::move(*frame.constrained));
+                dirty = true;
                 crosshair.invalidate(renderer, inspector, false);
             }
-            reliefWasActive = detailedReliefActive;
+            if (frame.regionalReadyChanged && reliefEntered && detailedReliefActive) {
+                const std::chrono::duration<double> since = std::chrono::steady_clock::now() - *reliefEntered;
+                std::clog << "Relief ready after " << since.count() << " s\n"
+                          << chart::relief_profile::report(chart::relief_profile::snapshot()) << '\n';
+                dirty = true;
+            }
+            if (reliefDatum != frame.datum) {
+                reliefDatum = std::move(frame.datum);
+                if (reliefDatum.omitted > 0 && reliefDatum.text() != reportedDatum) {
+                    reportedDatum = reliefDatum.text();
+                    std::cerr << reportedDatum;
+                    for (std::size_t i = 0; i < reliefDatum.unavailable.size(); ++i) {
+                        std::cerr << (i ? ", " : " | affected sources ") << reliefDatum.unavailable[i];
+                    }
+                    std::cerr << '\n';
+                }
+                dirty |= reliefActive;
+            }
         }
         if (!dirty && reliefActive && gpuLimitedRelief && renderer.reliefUploadMayRetry()) {
             dirty = true;
@@ -2550,7 +2643,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             label << " | NOAA S-52";
         }
         if (reliefActive) {
-            if (!reliefMeshes.empty()) {
+            if (detailResident) {
                 label << " | Shaded relief";
                 if (const auto datum = reliefDatum.text(); !datum.empty()) label << " | " << datum;
             }
@@ -2645,7 +2738,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             SDL_SetWindowTitle(window.get(), title.c_str());
         }
         const bool batchFrame = finished && !rasterPending && batchMode && basemap.settled() && cacheCoverage.ready() &&
-                                (!detailedReliefActive || reliefReady) && (!worldRelief || !reliefTilted || draftSettled);
+                                (!detailedReliefActive || reliefReady) && (!reliefActive || draftSettled);
         const bool capturing = batchFrame && presented + 1 == targetFrames && !options.snapshot.empty();
         if (capturing) {
             if (options.portrayal == Portrayal::noaa && !worldOverview && !reliefActive && !official &&
@@ -2801,7 +2894,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     }
     SDL_HideWindow(window.get());
     loader.cancel();
-    if (relief) relief->cancel();
+    if (terrain) terrain->cancel();
     if (noaa) noaa->cancel();
     rememberView(true);
     if (options.rendering.profile) reportBasemap();
@@ -2864,12 +2957,11 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
                 }
                 std::cout << '\n';
             } else {
-                chart::WorldReliefLoader world(options.sources.cacheDirectory);
-                world.requestViewport(view, size, true);
-                world.wait();
-                if (const auto draft = world.take(); draft && !draft->empty()) {
-                    std::cout << "World draft relief available for " << draft->size()
-                              << " tile(s) in the preparation area\n";
+                const bool worldwide = options.reliefProviders[static_cast<std::size_t>(chart::ReliefProvider::gebco)];
+                const auto tiles = worldwide ? chart::prepareWorldTerrain(preparation, options.sources.cacheDirectory,
+                                                                          options.sources.resources, view, size) : 0;
+                if (tiles != 0) {
+                    std::cout << "World draft relief available for " << tiles << " tile(s) in the preparation area\n";
                 } else if (options.prepareRelief) {
                     throw std::runtime_error("Relief unavailable for the preparation area");
                 } else {
@@ -2992,9 +3084,21 @@ int runReliefCommand(const Options& options) {
         case ReliefCommand::verify: {
             const bool verify = options.reliefCommand == ReliefCommand::verify;
             const auto world = chart::worldReliefStatus(cache, verify);
+            const auto bundled = chart::packagedWorldReliefStatus(verify);
+            const auto normalized = chart::normalizedTerrainStatus(cache, verify);
             const auto local = chart::reliefCacheStatus(cache, verify);
-            std::size_t errors = local.invalid;
-            if (world.empty()) std::cout << "World relief | no installed grid\n";
+            auto errors = local.invalid + normalized.invalid;
+            if (bundled) {
+                std::cout << "World relief | packaged coarse | " << bundled->bytes << " B | ";
+                if (bundled->valid) {
+                    std::cout << bundled->columns << 'x' << bundled->rows << " | offline worldwide\n";
+                } else {
+                    std::cout << "invalid\n";
+                    ++errors;
+                }
+            } else if (world.empty()) {
+                std::cout << "World relief | no installed grid\n";
+            }
             for (const auto& level : world) {
                 std::cout << "World relief | " << chart::worldReliefResolutionName(level.resolution) << " | "
                           << level.bytes << " B | ";
@@ -3021,7 +3125,8 @@ int runReliefCommand(const Options& options) {
                           << " cached raster tiles | " << provider.coverage << '\n';
             }
             std::cout << local.sourceBytes << " B source cache | " << local.meshes << " prepared relief cache entries | "
-                      << local.meshBytes << " B mesh cache\n";
+                      << local.meshBytes << " B mesh cache\n"
+                      << "Normalized terrain | " << normalized.rows << " tiles | " << normalized.bytes << " B\n";
             if (verify) std::cout << errors << " invalid relief entries\n";
             return errors == 0 ? 0 : 1;
         }
@@ -3241,11 +3346,14 @@ void prepareCachedRelief(const Options& options, chart::WorkerPool& preparation)
     if (outcome.skipped != 0) {
         std::cout << outcome.skipped << " coastal tile(s) have no drawable coverage in the current datum\n";
     }
-    if (options.reliefProviders[static_cast<std::size_t>(chart::ReliefProvider::gebco)] &&
-        std::ranges::any_of(chart::worldReliefStatus(sources.cacheDirectory), [](const auto& level) {
-            return level.valid && !level.staged && !level.partial;
-        })) {
-        std::cout << "World relief grids are installed and ready for on-demand rendering\n";
+    if (options.reliefProviders[static_cast<std::size_t>(chart::ReliefProvider::gebco)]) {
+        const chart::View world{.center = {}, .metersPerPixel = chart::worldWidth / 640.0};
+        const auto tiles = chart::prepareWorldTerrain(preparation, sources.cacheDirectory,
+                                                     sources.resources, world, {640, 400});
+        if (tiles) {
+            std::cout << "World relief grids are installed and ready for on-demand rendering | "
+                      << tiles << " normalized terrain tiles ready\n";
+        }
     }
     if (options.rendering.profile) {
         std::clog << chart::relief_profile::report(chart::relief_profile::snapshot()) << '\n';

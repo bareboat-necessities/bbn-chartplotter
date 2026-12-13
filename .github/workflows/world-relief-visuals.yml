@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       baseline_ref:
-        description: Pre-world-relief revision for matched camera comparisons
+        description: Baseline revision for matched camera comparisons
         type: string
-        default: da5a8e808b2fbf5253046c99f9afdb5101131dcd
+        default: 2df48d80a5ac8e8265a2129f8173e3b7b6d2dddc
       all_geographies:
         description: Render the extended set of worldwide viewpoints
         type: boolean
@@ -17,6 +17,9 @@ on:
       - 'src/app/main.cpp'
       - 'src/relief/**'
       - 'src/render/**'
+      - 'src/terrain/**'
+      - 'shaders/terrain.*'
+      - 'assets/gebco-2026-coarse.nc'
       - 'tools/render_world_relief.py'
 
 permissions:
@@ -42,7 +45,7 @@ jobs:
             build-essential ca-certificates cmake curl fonts-dejavu-core git glslang-tools ninja-build pkg-config \
             libarchive-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev liblua5.4-dev liblzma-dev libpng-dev \
             librsvg2-dev libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev libzstd-dev mesa-vulkan-drivers \
-            python3 vulkan-validationlayers xauth xdotool xvfb zlib1g-dev
+            python3 python3-pil vulkan-validationlayers xauth xdotool xvfb zlib1g-dev
 
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:

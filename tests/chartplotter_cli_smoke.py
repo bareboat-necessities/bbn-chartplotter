@@ -223,6 +223,21 @@ def run_suite(args, work):
         "--relief-tilt-threshold", "40", "--relief-land-exaggeration", "3", "--relief-depth-exaggeration", "8",
         "--snapshot", relief, expect="Presented 2 frame(s)", headless=False)
     png(relief)
+    shaded = work / "shaded.png"
+    standard = work / "standard.png"
+    cli("standard portrayal", *view, "--relief-mode", "standard", "--snapshot", standard,
+        expect="Presented 2 frame(s)", headless=False)
+    cli("packaged terrain with a top-down shaded chart", *view, "--relief-mode", "shaded",
+        "--relief-shading", "1.25", "--relief-light-azimuth", "290", "--relief-light-elevation", "30",
+        "--relief-opacity", "0.75", "--relief-lod-error", "8", "--relief-land", "on", "--relief-water", "on",
+        "--relief-labels", "off", "--snapshot", shaded, expect="Relief draft first frame after", headless=False)
+    png(shaded)
+    if shaded.read_bytes() == standard.read_bytes():
+        raise AssertionError("Packaged 2D shaded terrain did not change the chart frame")
+    cli("terrain exploration", *view, "--relief-mode", "exploration", "--relief-nautical", "off",
+        "--relief-land", "off", "--relief-water", "on", expect="Relief draft first frame after", headless=False)
+    cli("3D nautical portrayal", *view, "--relief-mode", "3d",
+        expect="Relief draft first frame after", headless=False)
     demo = work / "demo.png"
     cli("simulated overlay frame", *empty, "--overlay-demo", "--size", "320x200", "--frames", "1",
         "--snapshot", demo, expect="Presented 1 overlay demo frame(s)", headless=False)
@@ -245,6 +260,11 @@ def run_suite(args, work):
         ("--tilt", "81"), ("--msaa", "3"), ("--prefetch-nm", "501"), ("--frames", "0"),
         ("--date-range", "2025-02-30,2025-12-31"), ("--soundings", "false"), ("--download-radius", "0,0,0"),
         ("--download-relief-bbox", "bad"),
+        ("--relief-mode", "terrain"),
+        ("--relief-shading", "3"), ("--relief-light-azimuth", "nan"), ("--relief-light-elevation", "-1"),
+        ("--relief-opacity", "1.1"), ("--relief-lod-error", "0"),
+        ("--relief-land", "true"), ("--relief-water", "false"),
+        ("--relief-labels", "yes"), ("--relief-nautical", "no"),
     ):
         cli(f"reject invalid {option}", option, bad_value, status=1, expect=option)
 

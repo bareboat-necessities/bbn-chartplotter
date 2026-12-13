@@ -119,6 +119,34 @@ jobs:
           test -x /usr/bin/chartplotter
           test -x /usr/bin/chart-pdf
           test -x /usr/bin/chart-query
+          test -r /usr/share/bbn-chartplotter/gebco-2026-coarse.nc
+          test -r /usr/share/doc/bbn-chartplotter/GEBCO-NOTICE.md
+
+      - name: Open packaged worldwide terrain with an empty offline cache
+        env:
+          SDL_VIDEODRIVER: x11
+          VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
+          VK_LAYER_ENABLES: VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+          HTTPS_PROXY: http://127.0.0.1:1
+          ALL_PROXY: http://127.0.0.1:1
+        run: |
+          set -o pipefail
+          work_dir=$(mktemp -d)
+          asset=assets/gebco-2026-coarse.nc
+          trap 'mv "$work_dir/bundled-source.nc" "$asset"; rm -rf -- "$work_dir"' EXIT
+          mv "$asset" "$work_dir/bundled-source.nc"
+          export XDG_RUNTIME_DIR="$work_dir/runtime"
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          test -r "$VK_DRIVER_FILES"
+          timeout 30s xvfb-run -a /usr/bin/chartplotter --offline --basemap-only \
+            --view=178,-20,-178,-16 --relief-mode shaded --size 640x400 --profile --frames 2 \
+            --cache-dir "$work_dir/cache" --snapshot "$work_dir/offline-relief.png" 2>&1 | tee "$work_dir/vulkan.log"
+          grep -Fq 'Relief draft first frame after' "$work_dir/vulkan.log"
+          test -s "$work_dir/offline-relief.png"
+          if grep -Eq 'Validation Error|VUID-[^ ]+|SYNC-HAZARD' "$work_dir/vulkan.log"; then
+            exit 1
+          fi
 
       - name: Smoke-test installed chartplotter CLI options
         if: >-

@@ -56,7 +56,8 @@ endif()
 
 set(SHADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 foreach(SHADER chart.vert chart.frag chart_protected.vert chart_protected.frag
-               raster.vert raster.frag relief.vert relief.frag offshore.vert offshore.frag)
+               raster.vert raster.frag relief.vert relief.frag offshore.vert offshore.frag
+               terrain.vert terrain.frag)
     string(REPLACE "." "_" SYMBOL "${SHADER}")
     set(SPV "${SHADER_DIR}/${SHADER}.spv")
     set(HEADER "${SHADER_DIR}/${SYMBOL}_spv.hpp")
@@ -95,8 +96,12 @@ set(PORTRAYAL_SOURCES
     src/portrayal/feature_info.cpp src/portrayal/palette.cpp src/portrayal/point_portrayal.cpp
     src/portrayal/portrayal.cpp src/portrayal/portrayal_dates.cpp src/portrayal/safety_edges.cpp)
 # Terrain sampling: elevation rasters and ENC soundings, contours and land areas.
+set(TERRAIN_GRID_ASSET "${CMAKE_CURRENT_SOURCE_DIR}/assets/gebco-2026-coarse.nc")
+set(TERRAIN_DATA_DESTINATION "${CMAKE_INSTALL_DATADIR}/bbn-chartplotter")
 set(TERRAIN_SOURCES
-    src/terrain/elevation_raster.cpp src/terrain/enc_features.cpp src/terrain/terrain.cpp)
+    src/terrain/elevation_raster.cpp src/terrain/enc_features.cpp src/terrain/terrain.cpp
+    src/terrain/terrain_canvas.cpp src/terrain/terrain_engine.cpp src/terrain/terrain_source.cpp
+    src/terrain/terrain_store.cpp src/terrain/world_elevation_raster.cpp)
 
 add_library(chart-scheduler STATIC src/scheduler/scheduler.cpp)
 target_include_directories(chart-scheduler PUBLIC src)
@@ -142,6 +147,9 @@ add_library(chart-data STATIC
     src/relief/relief_cache.cpp)
 target_include_directories(chart-data PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(chart-data PRIVATE "BBN_PROJ_DATA_DIR=\"${PROJ_DATA_DIR}\"")
+target_compile_definitions(chart-data PRIVATE
+    "BBN_TERRAIN_GRID_PATH=\"${CMAKE_INSTALL_FULL_DATADIR}/bbn-chartplotter/gebco-2026-coarse.nc\""
+    "BBN_BUILD_TERRAIN_GRID_PATH=\"${TERRAIN_GRID_ASSET}\"")
 target_link_libraries(chart-data PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto LibLZMA::LibLZMA SQLite::SQLite3
     Threads::Threads)
 
@@ -212,6 +220,8 @@ target_compile_definitions(chart-pdf PRIVATE "CHART_SCENE_VERSION=\"${SCENE_VERS
 
 install(TARGETS chartplotter chart-pdf RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(FILES COPYING COPYING.LESSER DESTINATION "${CMAKE_INSTALL_DOCDIR}")
+install(FILES "${TERRAIN_GRID_ASSET}" DESTINATION "${TERRAIN_DATA_DESTINATION}")
+install(FILES assets/GEBCO-NOTICE.md DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 install(FILES src/third_party/mapbox/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.mapbox-earcut)
 
 set(CPACK_GENERATOR DEB)
@@ -226,6 +236,19 @@ set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "mesa-vulkan-drivers")
 include(CPack)
 
 if(BUILD_TESTING)
+    add_executable(terrain-store-tests tests/terrain_store_tests.cpp)
+    target_link_libraries(terrain-store-tests PRIVATE chart-data SQLite::SQLite3)
+    add_test(NAME terrain-store-tests COMMAND terrain-store-tests)
+    set_tests_properties(terrain-store-tests PROPERTIES TIMEOUT 15)
+    add_executable(terrain-engine-tests tests/terrain_engine_tests.cpp)
+    target_link_libraries(terrain-engine-tests PRIVATE chart-data)
+    add_test(NAME terrain-engine-tests COMMAND terrain-engine-tests)
+    set_tests_properties(terrain-engine-tests PROPERTIES TIMEOUT 15)
+    add_executable(terrain-source-tests tests/terrain_source_tests.cpp)
+    target_link_libraries(terrain-source-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    add_test(NAME terrain-source-tests COMMAND terrain-source-tests "${TERRAIN_GRID_ASSET}")
+    set_tests_properties(terrain-source-tests PROPERTIES TIMEOUT 15)
+
     foreach(suite sources mesh runtime)
         add_executable(basemap-${suite}-tests tests/basemap_${suite}_tests.cpp)
         target_link_libraries(basemap-${suite}-tests PRIVATE chart-data chart-scheduler

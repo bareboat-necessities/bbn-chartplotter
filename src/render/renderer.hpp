@@ -17,6 +17,7 @@ struct SDL_Window;
 namespace chart {
 
 struct ReliefMesh;
+struct HeightTile;
 struct BasemapRenderSet;
 enum class ChartPalette;
 class ResourceManager;
@@ -65,7 +66,7 @@ struct VisibilityReport {
 };
 
 struct RendererOptions {
-    // Zero uses the automatic sample count for the current view.
+    // Zero chooses the default sample count when creating the swapchain.
     unsigned samples{};
     unsigned cacheMiB{128};
     // Present the newest finished frame at each refresh when the surface
@@ -142,6 +143,9 @@ public:
     // Keep an independent surface for areas where prepared detail cannot draw yet.
     // Draft elevations are used for shading and are excluded from terrain picking.
     void setReliefDraft(std::vector<std::shared_ptr<const ReliefMesh>> meshes);
+    // Submit a terrain hierarchy from coarse to fine. An uploaded ancestor
+    // covers each quadrant until its replacement can be drawn.
+    void setTerrainTiles(std::vector<std::shared_ptr<const HeightTile>> tiles);
     // Keep overlapping ENC fill visible above draft where an unmapped datum left an empty detail tile.
     void setReliefFillProtection(std::vector<Bounds> emptyDatumTiles);
     // Show charts with this atlas's symbols, palette and background. The first
