@@ -25,6 +25,7 @@ RESERVATIONS = re.compile(
     r"Reservations (\d+) pending, (\d+) rejected, (\d+) cancelled \| eviction (\d+) completed"
 )
 PREPARATION = re.compile(r"Preparation (\d+) running, (\d+) waiting for capacity, .*? \| queued( [0-9 ]+)")
+CHART_VISIBILITY = re.compile(r"\| annotation ranges (\d+)")
 REPLAY = (
     ("pan-zoom-rotate-tilt", ("Right", "Right", "Up", "equal", "equal", "q", "w", "w"), True),
     ("relief-exit", ("s", "s", "s", "s"), False),
@@ -118,8 +119,9 @@ def parse_checkpoint(lines):
     managed = MANAGED.search(lines)
     reservations = RESERVATIONS.search(lines)
     preparation = PREPARATION.search(lines)
+    chart = CHART_VISIBILITY.search(lines)
     runtime = re.search(r"^Terrain runtime \| (.*)$", lines, re.MULTILINE)
-    if not (managed and reservations and preparation and runtime):
+    if not (managed and reservations and preparation and chart and runtime):
         raise RuntimeError("Missing terrain runtime diagnostics from the viewer")
     ledger = ("cpu_kib", "peak_cpu_kib", "preparation_kib", "peak_preparation_kib", "vulkan_kib",
               "peak_vulkan_kib", "observed_disk_kib", "peak_observed_disk_kib")
@@ -127,7 +129,8 @@ def parse_checkpoint(lines):
     resource.update(zip(("reservations_pending", "reservations_rejected", "reservations_cancelled", "evictions"),
                         map(int, reservations.groups()), strict=True))
     resource.update(workers_running=int(preparation[1]), workers_waiting=int(preparation[2]),
-                    queue_by_priority=list(map(int, preparation[3].split())))
+                    queue_by_priority=list(map(int, preparation[3].split())),
+                    chart_annotation_candidates=int(chart[1]))
     resource.update((key, int(value)) for key, value in re.findall(r"(\w+)=([0-9]+)", runtime[1]))
     return resource
 
@@ -176,7 +179,8 @@ def trend(samples):
 
 def run_session(args, case, number, samples, run_start):
     logfile = args.output / f"viewer-{number:02}.log"
-    command = [args.plotter, "--offline", "--cache-dir", args.cache_dir, case.view_argument(),
+    view = f"--view={args.bounds}" if args.bounds else case.view_argument()
+    command = [args.plotter, "--offline", "--cache-dir", args.cache_dir, view,
                "--size", f"{args.size[0]}x{args.size[1]}", "--tilt", "55", "--profile",
                "--msaa", str(args.msaa), "--prefetch-nm", "50", "--prepare-jobs", str(args.workers),
                "--managed-cpu-mib", str(args.cpu_mib), "--gpu-memory-mib", str(args.gpu_mib),
@@ -203,18 +207,23 @@ def run_session(args, case, number, samples, run_start):
             window = xdotool("search", "--sync", "--limit", "1", "--onlyvisible", "--all",
                              "--pid", str(process.pid), "--name", "^BBN Chartplotter")
             xdotool("windowfocus", "--sync", window)
-            xdotool("key", "--delay", "12", "Home", "w", "w")
-            # A first F9 confirms the event loop and Vulkan drawable are live.
-            initial = checkpoint(reader, process)
             if args.cell:
                 # Start the navigation clock after the explicitly requested chart
-                # fixture is active. Otherwise the first move can cancel its load.
+                # fixture is active at the standard home camera. Otherwise the
+                # first move can cancel its load.
+                chart = checkpoint(reader, process)
                 chart_deadline = time.monotonic() + 60
-                while not re.search(r"^Ready with [1-9]\d* ENC cell\(s\)",
-                                    logfile.read_text(errors="replace"), re.MULTILINE):
+                while chart["chart_annotation_candidates"] == 0:
+                    if re.search(r"^Ready with [1-9]\d* ENC cell\(s\)",
+                                 logfile.read_text(errors="replace"), re.MULTILINE):
+                        break
                     if process.poll() is not None or time.monotonic() >= chart_deadline:
                         raise RuntimeError(f"Requested NOAA cells did not activate at the home camera: {logfile}")
-                    time.sleep(0.10)
+                    time.sleep(0.25)
+                    chart = checkpoint(reader, process)
+            xdotool("key", "--delay", "12", "Home", "w", "w")
+            # F9 confirms the event loop and Vulkan drawable are live.
+            initial = checkpoint(reader, process)
             if args.require_terrain_coverage:
                 terrain_deadline = time.monotonic() + 20
                 while not initial["active"] or not initial["draws"]:
@@ -302,6 +311,7 @@ def main():
     parser.add_argument("--cache-dir", required=True, type=Path, help="writable, dedicated cache")
     cases = {case.name: case for case in CASES + MORE_CASES}
     parser.add_argument("--view", choices=cases, default="hawaii")
+    parser.add_argument("--bounds", help="override the home camera with WEST,SOUTH,EAST,NORTH")
     parser.add_argument("--size", type=parse_size, default=(1280, 720))
     parser.add_argument("--duration", type=int, default=1800, help="navigation seconds per session")
     parser.add_argument("--sessions", type=int, default=1, help="number of consecutive viewer lifetimes")
@@ -342,6 +352,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=False)
     started = time.monotonic()
     report = {"size": args.size, "view": args.view, "duration_seconds": args.duration,
+              "bounds": args.bounds or cases[args.view].view(),
               "budget_cpu_mib": args.cpu_mib, "budget_gpu_mib": args.gpu_mib, "budget_disk_mib": args.disk_mib,
               "budget_preparation_mib": args.prepare_mib,
               "workers": args.workers, "msaa": args.msaa, "sample_every_seconds": args.sample_every,
