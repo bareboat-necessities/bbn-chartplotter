@@ -934,6 +934,21 @@ struct WorldTerrainSource::Impl {
         return tile;
     }
 
+    std::shared_ptr<const HeightTile> loadPackagedRoot(std::stop_token stop) {
+        if (!package.empty() || stop.stop_requested()) return {};
+        Source packaged;
+        packaged.path = packagedTerrainGrid();
+        packaged.fileIdentity = rasterGeneration(packaged.path);
+        if (packaged.fileIdentity.empty()) return {};
+        if (!readSourceHeader(packaged, std::tuple_size_v<SourceSet> - 1)) {
+            packaged.generation = packagedGeneration(packaged.path);
+        }
+        if (packaged.generation.empty() || !loadPackagedTiles(packaged) ||
+            stop.stop_requested() || rasterGeneration(packaged.path) != packaged.fileIdentity) return {};
+        const auto root = std::ranges::find(packaged.packagedTiles, TerrainTileId{}, &HeightTile::id);
+        return root == packaged.packagedTiles.end() ? nullptr : *root;
+    }
+
     fs::path cache;
     fs::path package;
     std::shared_ptr<const ResourceManager> resources;
@@ -967,6 +982,10 @@ float WorldTerrainSource::availableResolutionMetres() const noexcept {
 std::uint64_t WorldTerrainSource::refresh(std::stop_token stop) {
     if (const auto catalog = impl_->refresh(true, stop)) return catalog->revision;
     return 0;
+}
+
+std::shared_ptr<const HeightTile> WorldTerrainSource::loadPackagedRoot(std::stop_token stop) {
+    return impl_->loadPackagedRoot(stop);
 }
 
 std::shared_ptr<const HeightTile> WorldTerrainSource::load(TerrainTileId id, std::stop_token stop, bool prepared) {

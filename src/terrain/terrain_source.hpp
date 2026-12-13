@@ -36,6 +36,8 @@ public:
     [[nodiscard]] float availableResolutionMetres() const noexcept;
     [[nodiscard]] std::uint64_t refresh(std::stop_token stop = {});
 
+    // Read the bundled draft while optional source discovery is in flight.
+    [[nodiscard]] std::shared_ptr<const HeightTile> loadPackagedRoot(std::stop_token stop = {});
     [[nodiscard]] std::shared_ptr<const HeightTile> load(TerrainTileId id, std::stop_token stop = {},
                                                          bool prepared = false);
     // Headless callers flush the last partial publication batch after tile jobs complete.

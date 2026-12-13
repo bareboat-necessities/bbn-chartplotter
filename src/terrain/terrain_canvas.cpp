@@ -13,10 +13,12 @@
 #include "terrain/terrain_trace.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <future>
 #include <map>
 #include <mutex>
+#include <utility>
 
 namespace chart {
 namespace {
@@ -26,7 +28,7 @@ public:
     explicit CanvasTerrainSource(const TerrainCanvasOptions& options)
         : world_(options.cacheDirectory, {}, options.resources),
           inventory_(options.cacheDirectory, readableReliefProviders(options.providers)),
-          regional_(options.cacheDirectory, options.resources) {}
+          regional_(options.cacheDirectory, options.resources), wake_(options.wake) {}
 
     std::vector<TerrainTileId> registerSources(const RegionalReliefCoverage& coverage) {
         const terrain_trace::Scope trace("regional_source_registration");
@@ -45,9 +47,21 @@ public:
     }
     std::uint64_t worldRevision() const { return world_.revision(); }
     double availableWorldResolution() const { return world_.availableResolutionMetres(); }
+    std::shared_ptr<const HeightTile> packagedRoot() const { return packagedRoot_.load(); }
+    void releasePackagedRoot() { packagedRoot_.store({}); }
 
     std::shared_ptr<const HeightTile> load(TerrainTileId id, std::stop_token stop) {
         const terrain_trace::Scope trace("canvas_tile_load", id);
+        if (id.zoom == 0 && world_.revision() == 0 && !packagedRoot_.load()) {
+            try {
+                if (auto root = world_.loadPackagedRoot(stop)) {
+                    packagedRoot_.store(std::move(root));
+                    if (wake_) wake_();
+                }
+            } catch (const std::exception&) {
+                // Optional early presentation. Normal source discovery can still load the root.
+            }
+        }
         const auto input = inventory_.sources(id);
         auto base = world_.load(id, stop);
         if (!base || input.rasters.empty() || stop.stop_requested()) return base;
@@ -72,6 +86,8 @@ private:
     WorldTerrainSource world_;
     RegionalTerrainInventory inventory_;
     RegionalTerrainStore regional_;
+    std::function<void()> wake_;
+    std::atomic<std::shared_ptr<const HeightTile>> packagedRoot_;
     mutable std::mutex presentationMutex_;
     std::map<TerrainTileId, std::weak_ptr<const HeightTile>> regionalTiles_;
 };
@@ -138,6 +154,18 @@ public:
                 refreshStop_.request_stop();
             }
             frame.surface = engine_->frame(view, size, active || approaching, !options_.viewportOnly, drawable);
+            const bool normalRoot = !frame.surface.tiles.empty() && frame.surface.tiles.front()->id.zoom == 0;
+            bool usingPackagedRoot = false;
+            if (normalRoot) {
+                source_->releasePackagedRoot();
+            } else if ((active || approaching) &&
+                       (frame.surface.pending || frame.surface.resourceLimited || frame.surface.missing)) {
+                if (auto fallback = source_->packagedRoot()) {
+                    frame.surface.tiles.insert(frame.surface.tiles.begin(), std::move(fallback));
+                    usingPackagedRoot = true;
+                }
+            }
+            frame.surface.changed |= std::exchange(packagedRootShown_, usingPackagedRoot) != usingPackagedRoot;
         }
         frame.resourceLimited = frame.surface.resourceLimited;
         if (!regional_) {
@@ -213,6 +241,7 @@ private:
     std::uint64_t worldRevision_{};
     std::size_t limited_{};
     bool regionalReady_{};
+    bool packagedRootShown_{};
 };
 
 TerrainCanvas::TerrainCanvas(WorkerPool& preparation, TerrainCanvasOptions options)

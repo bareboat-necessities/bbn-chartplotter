@@ -326,6 +326,9 @@ void testPackagedBootstrap(const fs::path& asset) {
     TemporaryDirectory packaged, rebuilt;
     WorldTerrainSource ready(packaged.path);
     WorldTerrainSource raw(rebuilt.path, asset);
+    const auto early = ready.loadPackagedRoot();
+    require(early && ready.revision() == 0 && ready.availableResolutionMetres() < 0,
+            "Packaged startup coverage must be available before worldwide source discovery");
     constexpr std::array ids{
         TerrainTileId{}, TerrainTileId{1, 0, 0}, TerrainTileId{1, 1, 0},
         TerrainTileId{1, 0, 1}, TerrainTileId{1, 1, 1},
@@ -338,6 +341,11 @@ void testPackagedBootstrap(const fs::path& asset) {
                 bootstrap->provenance == normalized->provenance &&
                 bootstrap->maximumError == normalized->maximumError,
                 "Packaged canonical tiles must match raw normalization");
+        if (id.zoom == 0) {
+            require(early->elevations == bootstrap->elevations && early->classification == bootstrap->classification &&
+                    early->provenance == bootstrap->provenance,
+                    "Provisional coverage must use the same validated packaged root as the catalog");
+        }
     }
     require(normalizedTerrainStatus(packaged.path, false).rows == 0 &&
             normalizedTerrainStatus(rebuilt.path, false).rows == ids.size(),
