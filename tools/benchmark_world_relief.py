@@ -117,7 +117,7 @@ def terrain_cache_sizes(status):
     return sizes
 
 
-def make_summary(results, model, title="Offline worldwide relief benchmark"):
+def make_summary(results, model, title="Offline worldwide relief benchmark", *, snapshots=True):
     rows = ["| View | Process wall (s) | First draft (ms) | First contribution (ms) | First detail (ms) | "
             "First settled (ms) | CPU p50 (ms) | CPU p95 (ms) | "
             "CPU p99 (ms) | GPU mean (ms) | GPU p50 (ms) | GPU p95 (ms) | GPU p99 (ms) | Mean draws | Mean terrain triangles | Peak geometry (MiB) | Relief uploads (MiB) |",
@@ -145,11 +145,12 @@ def make_summary(results, model, title="Offline worldwide relief benchmark"):
             values = [sample[category][metric] / divisor for sample in samples if metric in sample[category]]
             process_values.append(f"{median(values):.2f}" if values else "—")
         usage_rows.append(f"| {view} | " + " | ".join(process_values) + " |")
+    included = "startup, rendering, snapshot writing and teardown" if snapshots else "startup, rendering and teardown"
     return (
         f"# {title}\n\n"
         f"Device {model or platform.machine()}. Entries are medians of individual runs. "
         "Frame percentiles are calculated per run before taking their median. "
-        "Process wall time includes application startup, snapshot writing and teardown.\n\n"
+        f"Process wall time includes {included}.\n\n"
         + "\n".join(rows) + "\n\n" + "\n".join(usage_rows) + "\n"
     )
 
@@ -157,12 +158,14 @@ def make_summary(results, model, title="Offline worldwide relief benchmark"):
 def matched_contact_sheet(output, results, builds):
     from PIL import Image, ImageDraw
 
-    order = tuple(build for build in ("baseline", "reviewed", "candidate") if build in builds)
+    order = tuple(build for build in ("baseline", "reviewed", "reference", "candidate") if build in builds)
     scenarios = [name for name in results["candidate"] if not name.endswith("/cold")]
     tile_width, tile_height = 384, 256
     image = Image.new("RGB", (len(order) * tile_width, len(scenarios) * tile_height + 26), (20, 24, 28))
     draw = ImageDraw.Draw(image)
-    labels = {"baseline": "Pre-PR main", "reviewed": "Reviewed CDLOD", "candidate": "Candidate"}
+    earlier_label = "Earlier CDLOD" if "reference" in builds else "Reviewed CDLOD"
+    labels = {"baseline": "Pre-PR main", "reviewed": earlier_label, "reference": "Reviewed CDLOD",
+              "candidate": "Candidate"}
     for column, build in enumerate(order):
         x = column * tile_width
         draw.text((x + 8, 6), labels[build], fill="white")
@@ -188,12 +191,20 @@ def file_sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def seed_source_cache(source, target):
+def seed_source_cache(source, target, *, link_world_inputs=False):
     target.mkdir()
     for name in SOURCE_DIRECTORIES:
         directory = source / name
         if directory.is_dir():
-            copy_inputs(directory, target / name)
+            destination = target / name
+            if link_world_inputs and name == "world-relief-v1":
+                destination.mkdir()
+                for tier in ("coarse", "medium", "full"):
+                    grid = directory / f"{tier}.grid"
+                    if grid.is_file():
+                        os.link(grid.resolve(), destination / grid.name)
+            else:
+                copy_inputs(directory, destination)
 
 
 def main():
@@ -205,8 +216,12 @@ def main():
     parser.add_argument("--baseline-cache-dir", type=Path, help="existing pre-PR cache")
     parser.add_argument("--reviewed", type=Path, help="reviewed CDLOD binary for matched comparison")
     parser.add_argument("--reviewed-cache-dir", type=Path, help="existing reviewed CDLOD cache")
+    parser.add_argument("--reference", type=Path, help="additional CDLOD binary for matched comparison")
+    parser.add_argument("--reference-cache-dir", type=Path, help="existing additional CDLOD cache")
     parser.add_argument("--paired-source-dir", type=Path,
                         help="seed fresh caches with these raw source directories for cold/warm pairs")
+    parser.add_argument("--link-world-inputs", action="store_true",
+                        help="hardlink offline worldwide grids from a seed on the output filesystem")
     parser.add_argument("--view", choices=[case.name for case in CASES + MORE_CASES], action="append",
                         help="choose a benchmark viewpoint; repeat to select more")
     parser.add_argument("--all-geographies", action="store_true", help="use the extended geographic suite")
@@ -220,7 +235,14 @@ def main():
     parser.add_argument("--expect-pi", action="store_true", help="require a physical Raspberry Pi 4 or 5 and V3DV")
     parser.add_argument("--stress", action="store_true", help="also replay an interactive pan, zoom, rotation and tilt burst")
     parser.add_argument("--stress-frames", action="store_true", help="save X11 replay frames and a contact sheet with Pillow")
+    parser.add_argument("--stress-budget", type=int, action="append", default=[], metavar="MIB",
+                        help="also replay at this CPU and Vulkan budget; repeat to test multiple budgets")
+    parser.add_argument("--stress-tours", type=int, default=0, metavar="COUNT",
+                        help="make distant round trips in the same process and sample resource retention")
+    parser.add_argument("--stress-trace", action="store_true",
+                        help="collect per-frame terrain draw coverage from the interactive trace")
     parser.add_argument("--contact-sheet", action="store_true", help="save matched Vulkan frames in a contact sheet with Pillow")
+    parser.add_argument("--timing-only", action="store_true", help="measure presentation without writing snapshots")
     parser.add_argument("--verify-hawaii", action="store_true", help="verify island and seabed pixels with Pillow")
     parser.add_argument("--require-detail", action="store_true", help="fail if a static replay never presents regional terrain")
     args = parser.parse_args()
@@ -229,7 +251,8 @@ def main():
     if not 0 <= args.tilt <= 85 or not -360 <= args.rotation <= 360:
         parser.error("choose 0–85 degrees tilt and -360–360 degrees rotation")
     comparison_paths = {"baseline": (args.baseline, args.baseline_cache_dir),
-                        "reviewed": (args.reviewed, args.reviewed_cache_dir)}
+                        "reviewed": (args.reviewed, args.reviewed_cache_dir),
+                        "reference": (args.reference, args.reference_cache_dir)}
     cache_paths = [args.cache_dir, *(cache for _, cache in comparison_paths.values())]
     if args.paired_source_dir:
         if any(cache_paths):
@@ -238,8 +261,16 @@ def main():
             parser.error("--paired-source-dir must be an existing directory")
     elif not args.cache_dir or any(bool(binary) != bool(cache) for binary, cache in comparison_paths.values()):
         parser.error("supply --cache-dir and one distinct cache per comparison binary")
+    if args.link_world_inputs and not args.paired_source_dir:
+        parser.error("--link-world-inputs requires --paired-source-dir")
     if args.stress_frames and not args.stress:
         parser.error("--stress-frames requires --stress")
+    if (args.stress_budget or args.stress_tours or args.stress_trace) and not args.stress:
+        parser.error("stress budgets, tours and traces require --stress")
+    if not 0 <= args.stress_tours <= 100 or any(not 32 <= budget <= 3072 for budget in args.stress_budget):
+        parser.error("choose 0–100 stress tours and budgets between 32 and 3072 MiB")
+    if args.timing_only and (args.contact_sheet or args.verify_hawaii or args.stress_frames):
+        parser.error("snapshot and frame capture options require a separate run from --timing-only")
     if args.verify_hawaii and args.tilt != TILT:
         parser.error("--verify-hawaii uses the default Hawaii camera tilt")
     model = board_model()
@@ -258,9 +289,12 @@ def main():
 
 def run_benchmark(args, model, paths, binaries, output, temporary):
     source = args.paired_source_dir.resolve() if args.paired_source_dir else None
+    def seed_cache(original, target):
+        seed_source_cache(original, target, link_world_inputs=args.link_world_inputs)
+
     if source:
         seed = temporary / "seed"
-        seed_source_cache(source, seed)
+        seed_cache(source, seed)
         trial_cache = temporary / "cache"
         builds = {label: (binary, trial_cache) for label, binary in binaries.items()}
     else:
@@ -290,14 +324,14 @@ def run_benchmark(args, model, paths, binaries, output, temporary):
     scenarios = [f"{case.name}/{state}" if source else case.name for case in cases for state in states]
     results = {build: {scenario: [] for scenario in scenarios} for build in builds}
     if source:
-        seed_source_cache(seed, trial_cache)
+        seed_cache(seed, trial_cache)
     statuses = {build: cache_status(build, "before") for build in builds}
     if source:
         shutil.rmtree(trial_cache)
     last_statuses = {}
     for repetition in range(args.runs):
         # Rotate the order as well as reversing it so all builds have a turn
-        # in every position in the three-way comparison.
+        # in every position in the comparison.
         items = tuple(builds.items())
         offset = repetition % len(items)
         ordered = items[offset:] + items[:offset]
@@ -306,12 +340,13 @@ def run_benchmark(args, model, paths, binaries, output, temporary):
         for case in cases if repetition % 2 == 0 else reversed(cases):
             for build, (program, directory) in ordered:
                 if source:
-                    seed_source_cache(seed, directory)
+                    seed_cache(seed, directory)
                 for state in states:
                     phase = f"{build}-{state}-{repetition + 1}"
                     sample = capture(program, case, phase, directory, output, frames=args.frames,
                                      measure_resources=True, size=args.size, tilt=args.tilt,
-                                     rotation=args.rotation, cells=args.cell, providers=args.relief_providers)
+                                     rotation=args.rotation, cells=args.cell, providers=args.relief_providers,
+                                     snapshot=not args.timing_only)
                     events = sample["relief_events_seconds"]
                     if "draft first frame" not in events:
                         raise RuntimeError(f"{build} presented no draft terrain for {case.name}")
@@ -328,18 +363,39 @@ def run_benchmark(args, model, paths, binaries, output, temporary):
                     last_statuses[build] = after
                     shutil.rmtree(directory)
     stress = {}
+    budget_stress = {}
     if args.stress:
         for build, (program, directory) in builds.items():
             if source:
-                seed_source_cache(seed, directory)
+                seed_cache(seed, directory)
             frames = output / f"{build}-replay" if args.stress_frames else None
-            stress[build] = stress_viewport(program, cases[0], directory, output / f"logs/{build}-viewport-stress.log",
-                                           frames, measure_resources=True)
+            prefix = f"{build}-viewport-stress"
+            trace_path = output / f"logs/{prefix}.json" if args.stress_trace else None
+            stress[build] = stress_viewport(program, cases[0], directory, output / f"logs/{prefix}.log", frames,
+                                           measure_resources=True, tours=args.stress_tours, size=args.size,
+                                           trace_path=trace_path)
             check_device(stress[build])
             if frames is not None:
                 replay_contact_sheet(frames)
             if source:
                 shutil.rmtree(directory)
+            if args.stress_budget:
+                budget_stress[build] = {}
+                for budget in sorted(set(args.stress_budget)):
+                    if source:
+                        seed_source_cache(seed, directory)
+                    prefix = f"{build}-viewport-{budget}mib"
+                    frames = output / f"{prefix}-replay" if args.stress_frames else None
+                    trace_path = output / f"logs/{prefix}.json" if args.stress_trace else None
+                    sample = stress_viewport(program, cases[0], directory, output / f"logs/{prefix}.log", frames,
+                                             measure_resources=True, budget=(budget, budget), tours=args.stress_tours,
+                                             size=args.size, trace_path=trace_path)
+                    check_device(sample)
+                    budget_stress[build][budget] = sample
+                    if frames is not None:
+                        replay_contact_sheet(frames)
+                    if source:
+                        shutil.rmtree(directory)
     if not source:
         last_statuses = {build: cache_status(build, "after") for build in builds}
     sizes = {build: {"before": terrain_cache_sizes(statuses[build]),
@@ -351,6 +407,9 @@ def run_benchmark(args, model, paths, binaries, output, temporary):
                 sample["vulkan_driver"] = drivers.get(sample["vulkan_device"])
     for sample in stress.values():
         sample["vulkan_driver"] = drivers.get(sample["vulkan_device"])
+    for budgets in budget_stress.values():
+        for sample in budgets.values():
+            sample["vulkan_driver"] = drivers.get(sample["vulkan_device"])
     report = {
         "model": model,
         "kernel": platform.release(),
@@ -364,10 +423,12 @@ def run_benchmark(args, model, paths, binaries, output, temporary):
         "window": {"width": args.size[0], "height": args.size[1], "tilt_degrees": args.tilt,
                    "rotation_degrees": args.rotation},
         "settled_frames_per_run": args.frames,
+        "snapshots": not args.timing_only,
         "view_bounds": {case.name: case.view() for case in cases},
         "noaa_cells": args.cell,
         "relief_providers": args.relief_providers,
         "paired_source_dir": str(source) if source else None,
+        "linked_world_inputs": args.link_world_inputs,
     }
     if source:
         report["source_files"] = {str(path.relative_to(seed)): path.stat().st_size
@@ -377,13 +438,18 @@ def run_benchmark(args, model, paths, binaries, output, temporary):
                         "terrain_cache_sizes": sizes[build], "scenarios": results[build]}
         if args.stress:
             build_report["viewport_stress"] = stress[build]
+        if build in budget_stress:
+            build_report["viewport_budget_stress"] = budget_stress[build]
         if build == "candidate":
             report.update(build_report)
         else:
             report[build] = build_report
     (output / "metrics.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    titles = {"candidate": "Offline terrain benchmark", "baseline": "Pre-PR baseline", "reviewed": "Reviewed CDLOD"}
-    summary = "\n".join(make_summary(results[build], model, titles[build]) for build in builds)
+    earlier_title = "Earlier CDLOD" if "reference" in builds else "Reviewed CDLOD"
+    titles = {"candidate": "Offline terrain benchmark", "baseline": "Pre-PR baseline", "reviewed": earlier_title,
+              "reference": "Reviewed CDLOD"}
+    summary = "\n".join(make_summary(results[build], model, titles[build], snapshots=not args.timing_only)
+                        for build in builds)
     if args.contact_sheet:
         matched_contact_sheet(output, results, builds)
         summary += "\n[Matched Vulkan frames](matched-replays.jpg)\n"

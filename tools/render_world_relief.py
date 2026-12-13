@@ -97,6 +97,7 @@ MORE_CASES = (
     Case("north-america", -100, 40, 3),
     Case("east-pacific-rise", -110, -15, 6),
     Case("andes-peru-chile", -73, -22, 6),
+    Case("andes", -68.7, -24, 7),
     Case("himalayas-tibet", 86.5, 30, 6),
     Case("alps", 11, 46.5, 8),
     Case("puerto-rico-trench", -65.75, 19.8, 8),
@@ -111,6 +112,7 @@ MORE_CASES = (
     Case("helsinki", 24.96, 60.12, 9),
     Case("amsterdam", 4.50, 52.41, 9),
     Case("norwegian-fjords", 6.67, 61.2, 9),
+    Case("norwegian-sea", 8.0, 67.5, 4),
     Case("mediterranean", 17.95, 38.83, 6),
     Case("rio-de-janeiro", -43.14, -22.97, 9),
     Case("peru", -77.4, -12.6, 8),
@@ -242,45 +244,55 @@ def renderer_metrics(text):
 
 
 def capture(binary, case, phase, cache, output, frames=12, measure_resources=False, *,
-            size=(WIDTH, HEIGHT), tilt=TILT, rotation=0, cells=(), providers=None):
+            size=(WIDTH, HEIGHT), tilt=TILT, rotation=0, cells=(), providers=None, snapshot=True):
     width, height = size
     chart_args = [item for cell in cells for item in ("--cell", cell)] if cells else ["--basemap-only"]
     provider_args = [] if providers is None else ["--relief-providers", providers]
     tag = f"{case.name}-{phase}"
     log = output / "logs" / f"{tag}.log"
     image = output / "images" / f"{tag}.png"
+    image_args = ["--snapshot", image] if snapshot else []
     process_usage = {} if measure_resources else None
     text, time_seconds = run(
         [binary, "--offline", *chart_args, *provider_args,
          "--cache-dir", cache, case.view_argument(), "--size", f"{width}x{height}",
          "--tilt", str(tilt), "--rotation", str(rotation), "--prefetch-nm", "0",
-         "--prepare-jobs", "2", "--profile", "--frames", str(frames), "--snapshot", image],
+         "--prepare-jobs", "2", "--profile", "--frames", str(frames), *image_args],
         log, process_usage=process_usage,
     )
-    with image.open("rb") as stream:
-        header = stream.read(24)
-        stream.seek(0)
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    if (header[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR" or
-            struct.unpack(">II", header[16:]) != size):
-        raise RuntimeError(f"Invalid Vulkan screenshot {image}")
     if cells and not re.search(r"^Ready with [1-9][0-9]* ENC cell\(s\)", text, re.MULTILINE):
         raise RuntimeError(f"Capture did not load an ENC cell: {log}")
-    if "Saved Vulkan snapshot" not in text:
-        raise RuntimeError(f"Capture did not present a frame: {log}")
+    if f"Presented {frames} frame(s)" not in text:
+        raise RuntimeError(f"Capture did not present {frames} frames: {log}")
     report = renderer_metrics(text)
-    report.update(image=str(image.relative_to(output)), sha256=digest, wall_seconds=time_seconds)
+    report["wall_seconds"] = time_seconds
+    if snapshot:
+        if "Saved Vulkan snapshot" not in text:
+            raise RuntimeError(f"Capture did not save a snapshot: {log}")
+        with image.open("rb") as stream:
+            header = stream.read(24)
+            stream.seek(0)
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if (header[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR" or
+                struct.unpack(">II", header[16:]) != size):
+            raise RuntimeError(f"Invalid Vulkan screenshot {image}")
+        report.update(image=str(image.relative_to(output)), sha256=digest)
     if measure_resources:
         report["process"] = process_usage
     print(tag, f"{time_seconds:.3f} s", report["relief_events_seconds"], flush=True)
     return report
 
 
-def stress_viewport(binary, case, cache, log_path, frame_dir=None, measure_resources=False):
+def stress_viewport(binary, case, cache, log_path, frame_dir=None, measure_resources=False, *,
+                    budget=None, tours=0, size=(WIDTH, HEIGHT), trace_path=None):
+    cpu, gpu = budget if budget is not None else (96, 64)
     command = [binary, "--offline", "--basemap-only", "--cache-dir", cache, case.view_argument(),
-               "--size", f"{WIDTH}x{HEIGHT}", "--tilt", "55", "--profile", "--prefetch-nm", "50",
-               "--prepare-jobs", "2", "--managed-cpu-mib", "96", "--gpu-memory-mib", "64",
+               "--size", f"{size[0]}x{size[1]}", "--tilt", "55", "--profile", "--prefetch-nm", "50",
+               "--prepare-jobs", "2", "--managed-cpu-mib", str(cpu), "--gpu-memory-mib", str(gpu),
                "--chart-cache-mib", "16", "--gpu-cache-mib", "16"]
+    if budget is not None:
+        command += ["--prepare-memory-mib", str(min(32, cpu // 4)), "--msaa", "1"]
+    samples = []
 
     def xdotool(*arguments):
         return subprocess.run(["xdotool", *arguments], capture_output=True, text=True, check=True, timeout=12).stdout
@@ -298,7 +310,8 @@ def stress_viewport(binary, case, cache, log_path, frame_dir=None, measure_resou
     with log_path.open("w", encoding="utf-8") as log:
         print(shlex.join(map(str, command)), file=log, flush=True)
         started = time.monotonic()
-        process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
+        environment = dict(os.environ, BBN_TERRAIN_TRACE=str(trace_path)) if trace_path else None
+        process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=environment)
 
         def trace():
             return log_path.read_text(encoding="utf-8", errors="replace")
@@ -331,6 +344,18 @@ def stress_viewport(binary, case, cache, log_path, frame_dir=None, measure_resou
                 previous_frames = trace().count(marker)
                 xdotool("key", "--delay", "0", "F9")
                 wait_for(lambda: trace().count(marker) > previous_frames, f"a rendered frame at {tilt}°")
+                if measure_resources and tours:
+                    def resource_sample():
+                        block = trace().rsplit(marker, 1)[-1]
+                        return re.search(r"CPU (\d+)/\d+, preparation (\d+)/\d+, Vulkan (\d+)/\d+.*?"
+                                         r"\| process RSS (\d+) KiB.*?\nReservations (\d+) pending, "
+                                         r"(\d+) rejected, (\d+) cancelled \| eviction (\d+) completed", block)
+
+                    wait_for(resource_sample, f"resource statistics at {phase}")
+                    sample = resource_sample()
+                    fields = ("cpu_kib", "temporary_kib", "vulkan_kib", "rss_kib", "pending", "rejected",
+                              "cancelled", "evictions")
+                    samples.append({"phase": phase, **dict(zip(fields, map(int, sample.groups())))})
                 print(f"Viewport stress presented {phase} at {tilt}°", flush=True)
                 if frame_dir is not None:
                     capture_window(window, captured, phase)
@@ -353,6 +378,15 @@ def stress_viewport(binary, case, cache, log_path, frame_dir=None, measure_resou
                 checkpoint(55, False, f"cycle {cycle} relief exit")
                 xdotool("key", "--delay", "0", "Left", "Down", "minus", "minus", "e", "w", "w")
                 checkpoint(65, True, f"cycle {cycle} relief re-entry")
+            for tour in range(1, tours + 1):
+                for name, horizontal, vertical in (("west", ("Left",) * 9, ("Up",)),
+                                                    ("east", ("Right",) * 9, ("Up",)),
+                                                    ("southwest", ("Left",) * 5, ("Down",) * 2)):
+                    xdotool("key", "--delay", "0", "Home", "w", "w", *("minus",) * 10,
+                            *horizontal, *vertical, *("equal",) * 10)
+                    checkpoint(65, True, f"tour {tour} {name} regional view")
+                xdotool("key", "--delay", "0", "Home", "w", "w")
+                checkpoint(65, True, f"tour {tour} home regional view")
             closing = time.monotonic()
             xdotool("key", "--delay", "0", "Right", "equal", "Escape")
             usage = wait_with_usage(process, started, 15) if measure_resources else None
@@ -366,13 +400,24 @@ def stress_viewport(binary, case, cache, log_path, frame_dir=None, measure_resou
     if VALIDATION_ERROR.search(trace) or "Profile: frames=" not in trace:
         raise RuntimeError(f"Interactive viewport stress failed: {log_path}\n{trace}")
     if measure_resources:
-        return {**renderer_metrics(trace), "process": usage, "close_seconds": time.monotonic() - closing}
+        report = {**renderer_metrics(trace), "process": usage, "close_seconds": time.monotonic() - closing}
+        if tours:
+            report.update(tours=tours, resource_samples=samples)
+        if trace_path and trace_path.is_file():
+            trace_data = json.loads(trace_path.read_text(encoding="utf-8"))
+            draws = [event["args"]["value"] for event in trace_data["traceEvents"]
+                     if event["name"] == "terrain_frame_presented"]
+            first = next((index for index, count in enumerate(draws) if count), len(draws))
+            report["frame_coverage"] = {"active_frames": len(draws), "frames_before_first_terrain": first,
+                                        "empty_after_first_terrain": draws[first:].count(0),
+                                        "trace_events_dropped": trace_data["droppedEvents"]}
+        return report
 
 
 def replay_contact_sheet(directory):
     from PIL import Image, ImageDraw
 
-    frames = sorted(directory.glob("[0-9][0-9]-*.png"))
+    frames = sorted(directory.glob("[0-9]*-*.png"), key=lambda path: int(path.name.split("-", 1)[0]))
     width, height, columns = 320, 224, 4
     rows = (len(frames) + columns - 1) // columns
     sheet = Image.new("RGB", (width * columns, height * rows), (20, 24, 28))
