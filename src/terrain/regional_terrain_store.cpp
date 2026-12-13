@@ -51,6 +51,9 @@ RegionalTerrainTile RegionalTerrainStore::load(const HeightTile& base, const Reg
     }
     auto tile = composeRegionalTerrain(base, inputs, stop);
     if (!tile || stop.stop_requested()) return {};
+    // A download may be replaced while the normalizer is trying its donors.
+    // Recheck the full input set before publishing or persisting the result.
+    if (regionalTerrainGeneration(base, inputs) != key) return {};
     bool persisted = false;
     try {
         if (store_) persisted = store_->write(*key, *tile);

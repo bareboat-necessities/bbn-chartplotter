@@ -692,6 +692,8 @@ constexpr int wholeTerrainTile = 4;
 constexpr std::uint32_t terrainIndicesPerQuadrant = HeightTile::intervals * HeightTile::intervals * 6 / 4;
 
 enum class TerrainEdge : std::uint32_t { natural, collapse, pin };
+enum class TerrainReclaim { inactive, detail, fallback };
+enum class ChartGeometryLimit { none, other, coverage };
 
 std::array<std::int32_t, 4> terrainGridBounds(int quadrant) {
     const auto intervals = HeightTile::intervals;
@@ -985,7 +987,7 @@ private:
     [[nodiscard]] std::size_t chartRasterUploadHeadroom() const;
     std::size_t prepareTerrain(View view, int width, int height);
     void buildTerrainCoverage(Bounds viewport, Clock::time_point now);
-    bool reclaimTerrain(bool forChart = false);
+    bool reclaimTerrain(TerrainReclaim scope = TerrainReclaim::inactive);
     std::size_t recordTerrain(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height) const;
     std::size_t recordRelief(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
                              std::span<const VisibleTile> coastline, std::span<const VisibleTile> fills) const;
@@ -1063,6 +1065,7 @@ private:
     VkPipeline terrainPipeline_{};
     VkPipeline terrainShadePipeline_{};
     Buffer terrainIndices_;
+    std::uint64_t terrainIndicesLastUse_{};
     std::map<TerrainTileId, std::shared_ptr<const HeightTile>> wantedTerrain_;
     std::map<TerrainTileId, TerrainGeometry> terrain_;
     std::vector<TerrainDraw> terrainCoverage_;
@@ -1087,7 +1090,7 @@ private:
     std::optional<std::size_t> blockedChartRasterHeadroom_;
     std::optional<std::uint64_t> blockedChartGeometryTerrain_;
     std::optional<std::uint64_t> blockedChartRasterTerrain_;
-    bool coverageGeometryLimited_{};
+    ChartGeometryLimit chartGeometryLimit_{};
     std::optional<ChartRasterViewport> chartRasterViewport_;
     std::vector<std::unique_ptr<Texture>> retiredTextures_;
     std::vector<SwapImage> images_;
@@ -2446,14 +2449,26 @@ void Renderer::Impl::uploadOverlayImages(const Frame& frame) {
     }
 }
 
-bool Renderer::Impl::reclaimTerrain(bool forChart) {
+bool Renderer::Impl::reclaimTerrain(TerrainReclaim scope) {
     auto oldest = terrain_.end();
     for (auto item = terrain_.begin(); item != terrain_.end(); ++item) {
-        if (item->first.zoom == 0 || (!forChart && wantedTerrain_.contains(item->first)) ||
+        if ((item->first.zoom == 0 && scope != TerrainReclaim::fallback) ||
+            (scope == TerrainReclaim::inactive && wantedTerrain_.contains(item->first)) ||
             item->second.texture->lastUse > completedSerial_) continue;
-        if (oldest == terrain_.end() || item->second.texture->lastUse < oldest->second.texture->lastUse) oldest = item;
+        // The map visits the root first. Reclaim finer tiles before removing
+        // the last available terrain surface to make room for a chart.
+        if (oldest == terrain_.end() || oldest->first.zoom == 0 ||
+            item->second.texture->lastUse < oldest->second.texture->lastUse) oldest = item;
     }
-    if (oldest == terrain_.end()) return false;
+    if (oldest == terrain_.end()) {
+        if (scope != TerrainReclaim::fallback || !terrain_.empty() || !terrainIndices_.buffer ||
+            terrainIndicesLastUse_ > completedSerial_) {
+            return false;
+        }
+        terrainIndices_.reset();
+        terrainIndicesLastUse_ = 0;
+        return true;
+    }
     terrain_.erase(oldest);
     terrainCoverageDirty_ = true;
     if (options_.resources) options_.resources->recordEvictions(1);
@@ -2462,9 +2477,10 @@ bool Renderer::Impl::reclaimTerrain(bool forChart) {
 
 std::optional<std::uint64_t> Renderer::Impl::pendingTerrainFence() const {
     std::optional<std::uint64_t> pending;
+    if (terrainIndicesLastUse_ > completedSerial_) pending = terrainIndicesLastUse_;
     for (const auto& [id, geometry] : terrain_) {
         const auto lastUse = geometry.texture->lastUse;
-        if (id.zoom && lastUse > completedSerial_) pending = std::min(pending.value_or(lastUse), lastUse);
+        if (lastUse > completedSerial_) pending = std::min(pending.value_or(lastUse), lastUse);
     }
     return pending;
 }
@@ -2617,17 +2633,29 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
     visibleTerrain_.clear();
     terrainUploadPending_ = false;
     terrainTransitionPending_ = false;
+    blockedReliefHeadroom_.reset();
+    blockedReliefOffscreen_.reset();
     const auto previousAdmission = std::exchange(nextTerrainAdmission_, std::nullopt);
-    const bool missingCoverage = !shadesChart(view) && protectsNauticalCoverage(view) && coverageGeometryLimited_;
-    if (!terrainPipeline_ || !showsRelief(view, width, height) || wantedTerrain_.empty() || missingCoverage) {
+    // Stop resubmitting terrain while chart uploads need its allocations.
+    // The pending terrain fences can then retire and make the chart retryable.
+    const bool chartWaiting = blockedChartGeometryTerrain_ || blockedChartRasterTerrain_;
+    const bool missingCoverage = !shadesChart(view) && protectsNauticalCoverage(view) &&
+        chartGeometryLimit_ == ChartGeometryLimit::coverage;
+    if (!terrainPipeline_ || !showsRelief(view, width, height) || wantedTerrain_.empty() ||
+        chartWaiting || missingCoverage) {
         terrainCoverageDirty_ |= previousAdmission.has_value();
         return 0;
     }
 
+    // Existing textures can still draw if some chart geometry failed to fit.
+    // Leave the freed space available for chart retries before uploading more.
+    const bool chartLimited = chartGeometryLimit_ != ChartGeometryLimit::none ||
+        visibilityReport_.resourceLimitedRasterPages != 0;
     constexpr std::size_t maxUploads = 8;
     constexpr std::size_t maxCachedTiles = 384;
     std::size_t uploaded{}, limited{};
     for (const auto& [id, tile] : wantedTerrain_) {
+        if (chartLimited || (id.zoom && !terrain_.contains(TerrainTileId{}))) break;
         const auto resident = terrain_.find(id);
         const auto previous = resident == terrain_.end() ? nullptr : resident->second.source.lock();
         if (previous) {
@@ -2648,6 +2676,9 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
         }
         const auto started = Clock::now();
         try {
+            constexpr auto side = HeightTile::side;
+            const auto priority = id.zoom == 0 ? Priority::coarseTerrain : Priority::shownRelief;
+            auto texture = createWritableTexture({side, side}, nullptr, priority);
             if (!terrainIndices_.buffer) {
                 auto indices = std::array<std::uint16_t, terrainIndicesPerQuadrant * 4>{};
                 auto next = indices.begin();
@@ -2666,9 +2697,6 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
                 createBuffer(terrainIndices_, sizeof(indices), BufferPurpose::terrainIndex, Priority::coarseTerrain);
                 std::memcpy(terrainIndices_.mapped, indices.data(), sizeof(indices));
             }
-            constexpr auto side = HeightTile::side;
-            const auto priority = id.zoom == 0 ? Priority::coarseTerrain : Priority::shownRelief;
-            auto texture = createWritableTexture({side, side}, nullptr, priority);
             auto* next = texture->staging.mapped;
             for (std::size_t i = 0; i < tile->elevations.size(); ++i) {
                 const auto code = static_cast<std::uint16_t>(static_cast<int>(tile->elevations[i]) + 32768);
@@ -3558,7 +3586,7 @@ void Renderer::Impl::prepareGeometry(Frame& frame, std::vector<RasterTextureKey>
     uploadBytes_ = 0;
     visibilityReport_.resourceLimitedTiles = 0;
     blockedChartGeometryTerrain_.reset();
-    coverageGeometryLimited_ = false;
+    chartGeometryLimit_ = ChartGeometryLimit::none;
     // Mark existing pages first so trimming cannot remove one needed later this frame.
     for (auto& draw : visible_) {
         const bool hadGeometry = draw.geometry.page != nullptr;
@@ -3578,11 +3606,16 @@ void Renderer::Impl::prepareGeometry(Frame& frame, std::vector<RasterTextureKey>
                 draw.geometry = existing == resident_.end() ? uploadTile(*draw.tile, frame) : existing->second;
                 presentedGeometryDirty_ = true;
             } catch (const GpuBudgetExceeded&) {
-                if (draw.chartIndex && reclaimTerrain(true)) continue;
+                if (draw.chartIndex && reclaimTerrain(TerrainReclaim::detail)) continue;
                 if (reclaimRasterTextureBudget(inactiveRasters)) continue;
                 if (draw.chartIndex && reclaimBasemapGeometry()) continue;
+                if (draw.chartIndex && reclaimTerrain(TerrainReclaim::fallback)) continue;
                 if (draw.chartIndex && !blockedChartGeometryTerrain_) blockedChartGeometryTerrain_ = pendingTerrainFence();
-                coverageGeometryLimited_ |= draw.chartIndex && draw.tile->layer == ChartLayer::coverage;
+                if (draw.chartIndex) {
+                    const auto limit = draw.tile->layer == ChartLayer::coverage ? ChartGeometryLimit::coverage :
+                        ChartGeometryLimit::other;
+                    chartGeometryLimit_ = std::max(chartGeometryLimit_, limit);
+                }
                 ++visibilityReport_.resourceLimitedTiles;
                 break;
             }
@@ -4248,9 +4281,10 @@ void Renderer::Impl::prepareChartRasters(ChartRasterSelection& selection) {
                 }
                 return chartRasterTextures_.emplace(key, std::move(texture)).first->second.get();
             } catch (const GpuBudgetExceeded&) {
-                if (reclaimTerrain(true)) continue;
+                if (reclaimTerrain(TerrainReclaim::detail)) continue;
                 if (reclaimRasterTextureBudget(selection.inactive)) continue;
                 if (reclaimBasemapGeometry()) continue;
+                if (reclaimTerrain(TerrainReclaim::fallback)) continue;
                 if (!blockedChartRasterTerrain_) blockedChartRasterTerrain_ = pendingTerrainFence();
                 ++visibilityReport_.resourceLimitedRasterPages;
                 return nullptr;
@@ -4752,6 +4786,7 @@ bool Renderer::Impl::draw(View view) {
         draw.geometry->texture->lastUse = serial_;
         draw.parent->texture->lastUse = serial_;
     }
+    if (!visibleTerrain_.empty()) terrainIndicesLastUse_ = serial_;
     uploadOverlayImages(frame);
     const auto& image = images_[index];
     const auto firstQuery = static_cast<std::uint32_t>(2 * frameIndex_);

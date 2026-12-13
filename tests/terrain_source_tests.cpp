@@ -4,6 +4,8 @@
 
 #include "relief/world_relief.hpp"
 #include "scheduler/resource_manager.hpp"
+#include "scheduler/worker_pool.hpp"
+#include "terrain/terrain_canvas.hpp"
 #include "terrain/terrain_source.hpp"
 #include "terrain/terrain_store.hpp"
 #include "util/gdal_registration.hpp"
@@ -13,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -65,6 +68,28 @@ void writeStandingWaterFixture(const fs::path& path, int height = -831) {
     require(srs.importFromEPSG(4326) == OGRERR_NONE && dataset->SetSpatialRef(&srs) == CE_None &&
             dataset->SetGeoTransform(geotransform.data()) == CE_None &&
             dataset->GetRasterBand(1)->Fill(height) == CE_None, "Could not initialize world-grid fixture");
+}
+
+void testCancelledCanvas() {
+    TemporaryDirectory directory;
+    WorkerPool workers(1);
+    std::atomic<unsigned> wakes{};
+    TerrainCanvas canvas(workers, {
+        .cacheDirectory = directory.path,
+        .resources = {},
+        .wake = [&] { ++wakes; },
+        .offline = true,
+        .viewportOnly = true,
+    });
+    canvas.cancel();
+    canvas.cancel();
+    canvas.setCharts({});
+    const View view{.center = {}, .metersPerPixel = 30, .tilt = 65};
+    const auto frame = canvas.update(view, {640, 400}, Activity::idle, true, false, true);
+    require(frame.regionalReady && !frame.regionalReadyChanged && frame.surface.pending == 0 &&
+            frame.surface.tiles.empty() && wakes == 0, "A canceled canvas must not restart terrain streaming");
+    require(!canvas.confirmPresentation([](TerrainTileId, const HeightTile*) { return true; }),
+            "A canceled canvas must not report a terrain presentation");
 }
 
 void test(const fs::path& asset) {
@@ -160,6 +185,7 @@ int main(int argc, char** argv) {
         const auto asset = argc == 2 ? fs::path{argv[1]} : chart::packagedTerrainGrid();
         require(!asset.empty(), "Supply the packaged GEBCO asset path");
         test(asset);
+        testCancelledCanvas();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

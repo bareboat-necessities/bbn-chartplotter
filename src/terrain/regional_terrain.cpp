@@ -18,7 +18,9 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <exception>
 #include <numbers>
+#include <ranges>
 #include <string_view>
 #include <sys/stat.h>
 #include <thread>
@@ -33,7 +35,7 @@ using Dataset = std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
 
 constexpr int maxNetCdfDimension = 2048;
 constexpr int transitionIntervals = 4;
-constexpr std::string_view normalizationVersion = "regional-heightfield-v2";
+constexpr std::string_view normalizationVersion = "regional-heightfield-v3";
 constexpr std::string_view gebcoDoi = "10.5285/4f68d5c7-45eb-f999-e063-7086abc036fa";
 
 std::optional<std::array<double, 2>> axisRange(const char* metadata) {
@@ -297,6 +299,10 @@ std::vector<float> sampleReliefCrop(const ReliefRaster& source, Bounds bounds,
         -(bounds.north + halo * step), step, width, width, stop);
 }
 
+bool eligibleDonor(const RegionalReliefRaster& source) noexcept {
+    return regionalTerrainProvider(source.raster) == source.provider;
+}
+
 } // namespace
 
 std::optional<ReliefProvider> regionalTerrainProvider(const ReliefRaster& raster) noexcept {
@@ -327,25 +333,50 @@ std::optional<ReliefProvider> regionalTerrainProvider(const ReliefRaster& raster
 
 const ReliefRaster* regionalTerrainRaster(const RegionalReliefInputs& anchor) noexcept {
     if (anchor.charted) return nullptr;
-    const auto candidate = std::ranges::find_if(anchor.rasters, [](const auto& source) {
-        return regionalTerrainProvider(source.raster) == source.provider;
-    });
+    const auto candidate = std::ranges::find_if(anchor.rasters, eligibleDonor);
     return candidate != anchor.rasters.end() ? &candidate->raster : nullptr;
 }
 
-std::optional<std::string> regionalTerrainGeneration(const HeightTile& world, const RegionalReliefInputs& anchor) {
-    const auto* raster = regionalTerrainRaster(anchor);
-    if (!raster || !matchesAnchor(world, anchor) || rawIdentity(*raster) != raster->identity) return {};
+bool sameRegionalTerrainRasters(const RegionalReliefInputs& a, const RegionalReliefInputs& b) {
+    const auto sameRaster = [](const RegionalReliefRaster& left, const RegionalReliefRaster& right) {
+        // Survey annotations such as GEBCO type identifiers do not change its elevations.
+        return left.provider == right.provider && left.raster.path.native() == right.raster.path.native() &&
+               left.raster.identity == right.raster.identity && left.raster.datum == right.raster.datum &&
+               left.raster.source == right.raster.source;
+    };
+    return std::ranges::equal(a.rasters | std::views::filter(eligibleDonor),
+                              b.rasters | std::views::filter(eligibleDonor), sameRaster);
+}
 
+std::optional<std::string> regionalTerrainGeneration(const HeightTile& world, const RegionalReliefInputs& anchor) {
+    if (anchor.charted || !matchesAnchor(world, anchor)) return {};
+
+    std::vector<const RegionalReliefRaster*> donors;
+    donors.reserve(anchor.rasters.size());
+    for (const auto& source : anchor.rasters | std::views::filter(eligibleDonor)) {
+        if (rawIdentity(source.raster) == source.raster.identity) donors.push_back(&source);
+    }
+    if (donors.empty()) return {};
+    // A single combined source still produces the same tile as v2. Reuse
+    // those rows when updating an existing cache.
+    const bool singleDonor = donors.size() == 1;
+    const auto version = singleDonor ? std::string_view{"regional-heightfield-v2"} : normalizationVersion;
     Xxh64 hash;
-    addText(hash, normalizationVersion);
-    addText(hash, raster->path.native());
-    addText(hash, raster->identity);
-    addText(hash, raster->datum.id);
-    const auto& provider = reliefProviderInfo(*regionalTerrainProvider(*raster));
-    if (provider.id != ReliefProvider::etopo) {
-        addText(hash, provider.key);
-        addText(hash, provider.version);
+    addText(hash, version);
+    for (const auto* donor : donors) {
+        const auto& [source, raster] = *donor;
+        const auto& provider = reliefProviderInfo(source);
+        addText(hash, raster.path.native());
+        addText(hash, raster.identity);
+        addText(hash, raster.datum.id);
+        if (!singleDonor || source != ReliefProvider::etopo) {
+            addText(hash, provider.key);
+            addText(hash, provider.version);
+        }
+    }
+    if (!singleDonor) {
+        const auto count = static_cast<std::uint64_t>(donors.size());
+        hash.add(&count, sizeof(count));
     }
     addText(hash, world.provenance.source);
     addText(hash, world.provenance.version);
@@ -356,23 +387,20 @@ std::optional<std::string> regionalTerrainGeneration(const HeightTile& world, co
     hash.add(world.classification.data(), sizeof(world.classification));
     const std::array accuracy{world.maximumError, world.provenance.resolutionMetres, world.provenance.uncertaintyMetres};
     hash.add(accuracy.data(), sizeof(accuracy));
-    return std::string(normalizationVersion) + ':' + std::to_string(hash.value());
+    return std::string(version) + ':' + std::to_string(hash.value());
 }
 
-std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world, const RegionalReliefInputs& anchor,
-                                                         std::stop_token stop) {
-    const auto* raster = regionalTerrainRaster(anchor);
-    if (stop.stop_requested() || !raster || !matchesAnchor(world, anchor) || rawIdentity(*raster) != raster->identity) {
-        return {};
-    }
+namespace {
 
+std::shared_ptr<const HeightTile> composeRegionalRaster(const HeightTile& world, const ReliefRaster& raster,
+                                                       ReliefProvider source, std::stop_token stop) {
     const auto bounds = terrainTileBounds(world.id);
     const auto projection = spatialReference(3857);
-    const auto& provider = reliefProviderInfo(*regionalTerrainProvider(*raster));
+    const auto& provider = reliefProviderInfo(source);
     constexpr auto last = HeightTile::intervals;
-    const auto heights = sampleReliefCrop(*raster, bounds, projection, last, HeightTile::halo,
+    const auto heights = sampleReliefCrop(raster, bounds, projection, last, HeightTile::halo,
                                          provider.id == ReliefProvider::gebco, stop);
-    if (stop.stop_requested() || heights.size() != world.elevations.size() || rawIdentity(*raster) != raster->identity) {
+    if (stop.stop_requested() || heights.size() != world.elevations.size() || rawIdentity(raster) != raster.identity) {
         return {};
     }
 
@@ -402,10 +430,29 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
     result->provenance = {
         .source = world.provenance.source + " / " + std::string(provider.name),
         .version = std::string(provider.version),
-        .datum = "Visual blend of " + world.provenance.datum + " and " + raster->datum.id,
+        .datum = "Visual blend of " + world.provenance.datum + " and " + raster.datum.id,
         .datumStatus = TerrainDatumStatus::approximate,
     };
     return result;
+}
+
+} // namespace
+
+std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world, const RegionalReliefInputs& anchor,
+                                                        std::stop_token stop) {
+    if (anchor.charted || !matchesAnchor(world, anchor)) return {};
+    std::exception_ptr error;
+    for (const auto& [source, raster] : anchor.rasters | std::views::filter(eligibleDonor)) {
+        if (stop.stop_requested()) return {};
+        if (rawIdentity(raster) != raster.identity) continue;
+        try {
+            if (auto tile = composeRegionalRaster(world, raster, source, stop)) return tile;
+        } catch (const std::runtime_error&) {
+            if (!error) error = std::current_exception();
+        }
+    }
+    if (error && !stop.stop_requested()) std::rethrow_exception(error);
+    return {};
 }
 
 } // namespace chart

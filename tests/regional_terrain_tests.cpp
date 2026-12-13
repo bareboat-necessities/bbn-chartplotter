@@ -8,6 +8,7 @@
 #include "relief/relief_loader.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "terrain/regional_terrain.hpp"
+#include "terrain/regional_terrain_store.hpp"
 #include "util/gdal_registration.hpp"
 
 #include <gdal_priv.h>
@@ -193,7 +194,7 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
                                                                                           : ReliefProvider::etopo;
     expect(!regionalTerrainRaster(mismatchedProvider), "Mismatched regional provider metadata passed admission");
     auto key = regionalTerrainGeneration(world, inputs);
-    expect(key.has_value(), "Verified source could not generate a normalized regional key");
+    expect(key && key->starts_with("regional-heightfield-v2:"), "Single combined donors must reuse existing terrain rows");
     const auto composed = composeRegionalTerrain(world, inputs);
     expect(bool(composed) && composed->provenance.datumStatus == TerrainDatumStatus::approximate,
            "Regional composition did not publish a visual-only tile");
@@ -210,7 +211,8 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
         auto annotated = inputs;
         annotated.rasters.front().raster.gebcoTypes = GebcoTypeIdentifiers{gebcoTypeIdentifierPath(path), "late types"};
         const auto withTypes = composeRegionalTerrain(world, annotated);
-        expect(regionalTerrainGeneration(world, annotated) == key && withTypes && *withTypes == *composed,
+        expect(sameRegionalTerrainRasters(inputs, annotated) && regionalTerrainGeneration(world, annotated) == key &&
+               withTypes && *withTypes == *composed,
                "TID provenance must not change the normalized elevations");
         const auto nonMetre = rasterFixture(world.id, fixture.path / "gebco-fathoms.nc", -3000, source, false, "fathom");
         expect(regionalTerrainRaster(nonMetre) && !composeRegionalTerrain(world, nonMetre),
@@ -249,7 +251,30 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
                preferred->provenance.source.ends_with(provider.name),
                "The first supported donor must follow acquisition priority");
         ordered.rasters.front() = incomplete.rasters.front();
-        expect(!composeRegionalTerrain(world, ordered), "An incomplete donor must retain the canonical fallback");
+        expect(!sameRegionalTerrainRasters(incomplete, ordered) &&
+               regionalTerrainGeneration(world, incomplete) != regionalTerrainGeneration(world, ordered),
+               "A newly available fallback must invalidate the known set of donors");
+        const auto alternate = composeRegionalTerrain(world, ordered);
+        expect(alternate && alternate->elevations[HeightTile::sampleIndex(16, 16)] == -1600 &&
+               alternate->provenance.source.ends_with(reliefProviderInfo(ReliefProvider::etopo).name),
+               "An incomplete higher priority donor blocked a complete lower priority donor");
+
+        RegionalTerrainStore store(fixture.path / "alternate-cache", {});
+        const auto cold = store.load(world, ordered, {});
+        const auto warm = store.load(world, ordered, {});
+        expect(cold.tile && cold.persisted && !cold.cached && warm.tile && warm.cached && *warm.tile == *alternate,
+               "Offline and viewer normalization cannot reuse the cached lower priority donor");
+
+        const auto next = rasterFixture(world.id, fixture.path / "lower-etopo.nc", -1800, {});
+        ordered.rasters.back() = next.rasters.front();
+        const auto changedFallback = store.load(world, ordered, {});
+        expect(changedFallback.tile && !changedFallback.cached &&
+               changedFallback.tile->elevations[HeightTile::sampleIndex(16, 16)] == -1800,
+               "A lower priority donor replacement reused a stale cached tile");
+        ordered.rasters.front() = replacement.rasters.front();
+        const auto changedPreferred = store.load(world, ordered, {});
+        expect(changedPreferred.tile && !changedPreferred.cached && *changedPreferred.tile == *preferred,
+               "A now-complete preferred donor reused the lower priority cached tile");
     }
     auto child = world;
     child.id = {world.id.zoom + 1, world.id.x * 2, world.id.y * 2};

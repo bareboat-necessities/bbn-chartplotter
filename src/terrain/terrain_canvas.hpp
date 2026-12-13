@@ -38,6 +38,7 @@ public:
     // On the canvas thread after a submission. Returns true when a
     // normalized regional surface was included in the presentation.
     bool confirmPresentation(const std::function<bool(TerrainTileId, const HeightTile*)>& presented);
+    // On the canvas thread. Stops streaming and leaves subsequent updates empty.
     void cancel();
 
 private:

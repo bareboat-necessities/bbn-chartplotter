@@ -26,13 +26,6 @@ bool overlappingAnchors(TerrainTileId a, TerrainTileId b) {
     return a.x == (b.x >> difference) && a.y == (b.y >> difference);
 }
 
-bool sameElevationSource(const ReliefRaster& a, const ReliefRaster& b) {
-    // The visual heightfield uses a single eligible raster. GEBCO's optional
-    // type identifiers inform survey overlays but leave this surface unchanged.
-    return a.path.native() == b.path.native() && a.identity == b.identity &&
-           a.datum == b.datum && a.source == b.source;
-}
-
 class CanvasTerrainSource {
 public:
     explicit CanvasTerrainSource(const TerrainCanvasOptions& options)
@@ -46,8 +39,7 @@ public:
         for (const auto& input : coverage) {
             const auto id = terrainId(input.tile);
             if (!validTerrainTileId(id) || id.zoom == 0) continue;
-            const auto* raster = regionalTerrainRaster(input);
-            if (!raster) {
+            if (!regionalTerrainRaster(input)) {
                 std::erase_if(entries_, [&](const auto& entry) {
                     if (entry.first != id && (!input.charted || !overlappingAnchors(entry.first, id))) return false;
                     changed.push_back(entry.first);
@@ -63,8 +55,7 @@ public:
             auto [item, inserted] = entries_.try_emplace(id);
             auto& entry = item->second;
             entry.lastSeen = stamp;
-            const auto* previous = inserted ? nullptr : regionalTerrainRaster(entry.input);
-            if (!previous || !sameElevationSource(*raster, *previous)) {
+            if (inserted || !sameRegionalTerrainRasters(input, entry.input)) {
                 entry.input = input;
                 entry.payload.reset();
                 entry.failed = false;
@@ -220,11 +211,6 @@ public:
         return source_ && source_->presented(test);
     }
 
-    void cancel() {
-        if (regional_) regional_->cancel();
-        engine_.reset();
-    }
-
 private:
     WorkerPool& preparation_;
     TerrainCanvasOptions options_;
@@ -239,15 +225,18 @@ private:
 TerrainCanvas::TerrainCanvas(WorkerPool& preparation, TerrainCanvasOptions options)
     : impl_(std::make_unique<Impl>(preparation, std::move(options))) {}
 TerrainCanvas::~TerrainCanvas() = default;
-void TerrainCanvas::setCharts(std::span<const Chart* const> charts) { impl_->setCharts(charts); }
+void TerrainCanvas::setCharts(std::span<const Chart* const> charts) {
+    if (impl_) impl_->setCharts(charts);
+}
 TerrainCanvasFrame TerrainCanvas::update(View view, Point logicalSize, Activity charts,
                                          bool active, bool approaching, bool regional) {
+    if (!impl_) return {.surface = {}, .regionalReady = true};
     return impl_->update(view, logicalSize, charts, active, approaching, regional);
 }
 bool TerrainCanvas::confirmPresentation(const std::function<bool(TerrainTileId, const HeightTile*)>& presented) {
-    return impl_->confirmPresentation(presented);
+    return impl_ && impl_->confirmPresentation(presented);
 }
-void TerrainCanvas::cancel() { impl_->cancel(); }
+void TerrainCanvas::cancel() { impl_.reset(); }
 
 std::size_t prepareWorldTerrain(WorkerPool& workers, const std::filesystem::path& cache,
                                 const std::shared_ptr<ResourceManager>& resources, View view, Point logicalSize) {

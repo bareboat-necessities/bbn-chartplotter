@@ -112,14 +112,17 @@ chart registration, coverage diagnostics, and cancellation. The
 host supplies the shared worker pool, resource manager, data policy, and a
 wake callback. Call `update` from the canvas thread and pass the resulting
 height tiles to the renderer. The application supplies charts independently.
-The worker pool must
-outlive the canvas. `prepareWorldTerrain` prewarms the same normalized
-store for a headless view.
+The worker pool must outlive the canvas. Calling `cancel` ends streaming for
+that canvas. `prepareWorldTerrain` prewarms the same normalized store for a
+headless view.
 
 Chart-free GEBCO, ETOPO, AusBathyTopo and NOAA coastal relief crops with complete
 interior coverage can refine the worldwide surface at explicit quadtree
-anchors. A fixed transition preserves the worldwide edge, its halo and the
-first interior samples used to compute the shared edge normals.
+anchors. When the preferred crop cannot cover an anchor, the normalizer
+tries the other available crops in priority order. The persistent key tracks
+the ordered source identities. Existing single-source rows remain reusable.
+A fixed transition preserves the worldwide edge, its halo and the first
+interior samples used to compute the shared edge normals.
 The blend carries approximate visual provenance. The currently
 presented fallback remains usable while a regional tile decodes or uploads.
 Offline `--prepare-cached-relief` and `--prepare-relief --view` reuse the viewer's
@@ -131,6 +134,11 @@ overlap. It leaves an existing single-source visual heightfield unchanged.
 Other regional rasters remain in the source cache until a compatible adapter
 can normalize them. Their views keep the worldwide heightfield. A fresh
 session can select a newly installed worldwide grid.
+
+At close scales over steep terrain, the worldwide collar can show where adjacent
+regional crops return to the coarse elevations. The Mauna Loa view at 65° tilt
+shows this with native GEBCO crops. Adjacent crops need a shared regional edge
+before finer land models can reliably refine these views.
 
 Use the matched render and stress harness for repeatable software results.
 Use the Pi guard in the benchmark tool on physical Pi 4 and Pi 5 systems to

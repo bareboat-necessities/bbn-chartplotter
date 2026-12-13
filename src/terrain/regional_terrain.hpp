@@ -19,17 +19,19 @@ struct ReliefRaster;
 // Selects a provider for the chart-free heightfield path from validated raster metadata.
 [[nodiscard]] std::optional<ReliefProvider> regionalTerrainProvider(const ReliefRaster& raster) noexcept;
 
-// Selects the first supported visual donor in acquisition priority order.
+// Identifies the first eligible visual donor in acquisition priority order.
 [[nodiscard]] const ReliefRaster* regionalTerrainRaster(const RegionalReliefInputs& anchor) noexcept;
 
-// The keys cover the canonical tile content and the validated regional file.
-// Calls inspect the raw file identity and belong on a preparation worker.
+// Compares ordered eligible elevations independently of optional annotations.
+[[nodiscard]] bool sameRegionalTerrainRasters(const RegionalReliefInputs& a, const RegionalReliefInputs& b);
+
+// The keys cover the canonical tile content and the ordered validated files.
+// Calls inspect raw file identities and belong on a preparation worker.
 [[nodiscard]] std::optional<std::string> regionalTerrainGeneration(
     const HeightTile& world, const RegionalReliefInputs& anchor);
 
-// Compose one exact anchor. Its outer knots and halo stay byte-for-byte
-// canonical. A tile without complete interior regional samples keeps its
-// existing world terrain. The result is an approximate visual surface.
+// Compose an anchor using the first usable donor with complete interior
+// coverage. Outer knots and halo retain the canonical worldwide samples.
 [[nodiscard]] std::shared_ptr<const HeightTile> composeRegionalTerrain(
     const HeightTile& world, const RegionalReliefInputs& anchor, std::stop_token stop = {});
 

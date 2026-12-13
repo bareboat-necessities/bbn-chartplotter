@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-plotter=$(realpath "${1:?usage: native_orientation.sh PLOTTER SEED_CACHE RELIEF_TESTS}")
+plotter=$(realpath "${1:?usage: native_orientation.sh PLOTTER SEED_CACHE}")
 seed=$(realpath "${2:?pass a cache with US5BOSCD.zip and the IHO catalogue}")
-relief_fixture=$(realpath "${3:?pass the relief-tests executable to generate a DEM fixture}")
 work=$(mktemp -d)
 cache="$work/cache"
 plotter_pid=
@@ -14,7 +13,9 @@ cleanup() {
         wait "$plotter_pid" 2>/dev/null || true
     fi
     if (( status != 0 )); then
-        cat "$work/"*.log >&2
+        for log in "$work/"*.log; do
+            [[ ! -f "$log" ]] || cat "$log" >&2
+        done
     fi
     rm -rf -- "$work"
 }
@@ -31,7 +32,7 @@ EOF
 snapshot() {
     local name=$1
     shift
-    "$plotter" --offline --cell US5BOSCD --cache-dir "$cache" --size 640x400 --frames 2 \
+    "$plotter" --offline --portrayal native --cell US5BOSCD --cache-dir "$cache" --size 640x400 --frames 2 --profile \
         --view=-71.016,42.326,-70.973,42.350 --snapshot "$work/$name.png" "$@" \
         > "$work/$name.log" 2>&1
     grep -Fq 'Ready with 1 ENC cell(s)' "$work/$name.log"
@@ -48,14 +49,17 @@ if cmp -s "$work/default.png" "$work/rotated.png" || cmp -s "$work/default.png" 
     exit 1
 fi
 
-snapshot without_dem_at_60 --tilt 60
-snapshot without_dem_at_80 --tilt 80
-"$relief_fixture" --write-boston-dem "$cache"
-snapshot with_dem_at_60 --tilt 60
-snapshot with_dem_at_80 --tilt 80
-cmp "$work/without_dem_at_60.png" "$work/with_dem_at_60.png"
-if cmp -s "$work/without_dem_at_80.png" "$work/with_dem_at_80.png"; then
-    printf '%s\n' 'A cached elevation model did not affect Vulkan output at 80 degrees.' >&2
+# Raising the transition threshold keeps the same tilted camera in chart mode.
+snapshot at_default_threshold --tilt 60
+snapshot at_raised_threshold --tilt 65 --relief-tilt-threshold 65
+snapshot above_default_threshold --tilt 65
+if grep -Fq 'Relief draft first frame after' "$work/at_default_threshold.log" "$work/at_raised_threshold.log"; then
+    printf '%s\n' 'Terrain appeared at the configured tilt threshold.' >&2
+    exit 1
+fi
+grep -Fq 'Relief draft first frame after' "$work/above_default_threshold.log"
+if cmp -s "$work/at_raised_threshold.png" "$work/above_default_threshold.png"; then
+    printf '%s\n' 'Crossing the terrain tilt threshold did not change the rendered Boston view.' >&2
     exit 1
 fi
 
@@ -127,6 +131,7 @@ xdotool mousemove --sync --window "$window" 364 160 mouseup 3
 wait_for 'the rotated and tilted mouse view' title_matches ' \| Rotation 24° \| Tilt 18°$'
 xdotool key --repeat 20 w
 wait_for 'keyboard tilt clamped at 80 degrees' title_matches ' \| Rotation 24° \| Tilt 80°'
+wait_for 'available worldwide terrain' title_matches ' \| Worldwide draft relief'
 close_plotter
 if ! awk 'NR == 2 { saved = ($4 >= 23.5 && $4 < 24.5 && $5 == 80) } END { exit !saved }' "$cache/last-noaa-view"; then
     printf '%s\n' 'Chartplotter did not persist the rotated 80-degree view when closing.' >&2

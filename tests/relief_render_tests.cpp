@@ -462,6 +462,75 @@ void testTerrainRetryAfterChartRetirement(SDL_Window* window) {
            "Released ENC geometry memory must admit stationary terrain");
 }
 
+void testChartAdmissionAfterTerrainRetirement(SDL_Window* window) {
+    using namespace chart;
+    const auto resources = std::make_shared<ResourceManager>();
+    Renderer renderer(window, {.samples = 1, .resources = resources});
+    constexpr View view{{}, 1, 0, 70};
+    constexpr auto geometry = static_cast<std::size_t>(ResourceKind::gpuGeometry);
+    auto official = testChart();
+    official.tiles.resize(1);
+    official.tiles.front().layer = ChartLayer::coverage;
+    official.tiles.front().vertices.resize(150'000);
+    const std::array<const Chart*, 1> active{&official};
+
+    renderer.addChart(official);
+    snapshot(renderer, view);
+    snapshot(renderer, view);
+    const auto idleGeometry = resources->snapshot().bytes[geometry];
+    std::size_t chartBytes{};
+    // Warm staging buffers in both frame slots on discrete GPUs, retiring
+    // the chart page before each subsequent admission.
+    for (int i = 0; i < 2; ++i) {
+        renderer.setActiveCharts(active);
+        const auto image = snapshot(renderer, view);
+        expect(pixel(image, width / 2, height / 2) == areaColor, "The fixture did not display ENC coverage");
+        chartBytes = resources->snapshot().bytes[geometry] - idleGeometry;
+        renderer.removeChart(official);
+        snapshot(renderer, view);
+        snapshot(renderer, view);
+        renderer.addChart(official);
+    }
+    const auto idle = resources->snapshot();
+    expect(chartBytes > 0 && idle.bytes[geometry] == idleGeometry,
+           "The fixture did not isolate the ENC geometry allocation");
+
+    const auto terrain = uniformHeightTile(0, TerrainSurface::land);
+    renderer.setTerrainTiles({terrain});
+    for (int i = 0; i < 3; ++i) snapshot(renderer, view);
+    const auto occupied = resources->snapshot();
+    expect(renderer.presentedTerrainTile(terrain->id, terrain.get()) && occupied.bytes[geometry] > idleGeometry &&
+           occupied.gpuBytes > idle.gpuBytes && occupied.gpuBytes < idle.gpuBytes + chartBytes,
+           "The fixture did not present the terrain root and index buffer");
+    auto pressure = resources->tryReserve(ResourceKind::gpuOther, idle.budget.gpuBytes - idle.gpuBytes - chartBytes,
+                                          Priority::criticalOverlay);
+    expect(pressure.has_value(), "The fixture could not limit GPU memory to the ENC page or terrain");
+    const auto uploads = renderer.geometryActivity().reliefUploads;
+    renderer.setActiveCharts(active);
+    {
+        const HoldQueriedFences hold;
+        snapshot(renderer, view);
+        expect(renderer.visibilityReport().resourceLimitedTiles == 1 && renderer.chartGeometryUploadPending() &&
+               !renderer.chartGeometryUploadMayRetry(), "The ENC retry must wait for the terrain fence");
+    }
+    expect(renderer.chartGeometryUploadMayRetry(), "The completed terrain fence must wake the stationary ENC retry");
+    for (int i = 0; i < 3; ++i) {
+        const auto image = snapshot(renderer, view);
+        expect(pixel(image, width / 2, height / 2) == areaColor &&
+               renderer.visibilityReport().resourceLimitedTiles == 0 &&
+               resources->snapshot().bytes[geometry] == idleGeometry + chartBytes &&
+               renderer.geometryActivity().reliefUploads == uploads,
+               "The ENC must reclaim the terrain index buffer and retain its coverage without upload churn");
+    }
+    pressure.reset();
+    expect(renderer.reliefUploadMayRetry(), "Restored GPU headroom did not wake the stationary terrain retry");
+    const auto restored = snapshot(renderer, view);
+    expect(pixel(restored, width / 2, height / 2) == areaColor &&
+           renderer.presentedTerrainTile(terrain->id, terrain.get()) &&
+           renderer.geometryActivity().reliefUploads == uploads + 1,
+           "Restored terrain must keep the higher-priority ENC coverage visible");
+}
+
 void testDecluttering(chart::Renderer& renderer, const chart::Chart& chart) {
     renderer.addChart(chart);
     const std::array active{&chart};
@@ -2293,6 +2362,7 @@ int main(int argc, char** argv) {
         testExactNauticalCoverageOnTerrain(window.get());
         testTerrainReplacementAllocationFailure(window.get());
         testTerrainRetryAfterChartRetirement(window.get());
+        testChartAdmissionAfterTerrainRetirement(window.get());
         const auto fixture = testChart();
         const auto resources = std::make_shared<chart::ResourceManager>();
         chart::Renderer renderer(window.get(), {.samples = 1, .resources = resources});
