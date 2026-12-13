@@ -345,6 +345,31 @@ python3 tools/stress_terrain_memory.py build/chartplotter ./terrain-msaa-pressur
 | SQLite feature store | Each store serializes access to its SQLite connection and statements with the store mutex. Long-lived readers hold a generation reference while using immutable source records. |
 | Scheduler and resource accounting | Pool jobs own cancellation tokens and hold admission through reservations. GPU reservations remain with the allocation through fence retirement. Release or cancellation changes available capacity before waiting jobs are notified. |
 
+### Optional ENC preparation while navigating
+
+The single-worker loader waits for a one-second viewport pause before
+starting optional offscreen mesh warming and maintenance of pinned cells.
+The visible batch publishes completion before the optional maintenance
+wait. New viewport requests interrupt that wait. With multiple workers,
+the independent cache-warming lane retains its existing schedule.
+
+In matched 60-second Boston Harbor replays, the original loader started
+the offscreen cell US5BOSCE 121 times. Deferring only the mesh sweep
+reduced the count to 86. Deferring both optional paths reduced it to
+zero. The visible cell US5BOSCD prepared once in each run. All three
+replays completed 17 tours and drew terrain at all 54 relief-active
+checkpoints. The final replay reported chart annotation candidates at
+eight of nine home checkpoints. The original reported them at nine
+of nine. CPU/GPU p95 changed from 19.77/17.58 to 20.80/18.70 ms in
+the single matched pair. This measures eliminated repeated preparation
+under this navigation sequence. Interactive frame times and chart
+presentation timing can still vary.
+
+The regression fixtures exercise idle warming and pinned-cell
+maintenance separately, including eventual offscreen preparation once
+navigation stops. The stress reader requests a fresh diagnostic sample
+if a background log write interrupts its first sample.
+
 ## Integrated validation
 
 The Debian Trixie amd64 and arm64 jobs passed component tests, Vulkan
