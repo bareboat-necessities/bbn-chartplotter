@@ -849,7 +849,7 @@ void testRawGridMemo(const std::filesystem::path& cache) {
         return std::string(std::istreambuf_iterator<char>(input), {});
     };
     chart::WorkerPool pool(1);
-    const auto prepare = [&] { return chart::prepareCachedRelief(pool, cache, {}, {}, {}); };
+    const auto prepare = [&] { return chart::prepareCachedRelief(pool, cache, {}, {}, {}, {}, {}, false); };
     const auto cold = prepare();
     const auto verified = memoText();
     if (cold.ready != 1 || cold.total != 1 || !verified.ends_with("\nEGM2008")) {
@@ -900,7 +900,9 @@ void testRawGridMemo(const std::filesystem::path& cache) {
     writeReliefTile(auxiliaryCache, tile, false, 0, {}, false);
     auto pam = tiff;
     pam += ".aux.xml";
-    const auto prepareAuxiliary = [&] { return chart::prepareCachedRelief(pool, auxiliaryCache, {}, {}, {}); };
+    const auto prepareAuxiliary = [&] {
+        return chart::prepareCachedRelief(pool, auxiliaryCache, {}, {}, {}, {}, {}, false);
+    };
     const auto writePam = [&](double scale) {
         std::ofstream(pam, std::ios::trunc)
             << "<PAMDataset><Metadata><MDI key='source'>ETOPO 2022</MDI>"
@@ -1318,6 +1320,53 @@ void testCoastalClaimHole() {
         coast.materialAt({160, 40}) != Material::water ||
         std::abs(coast.shorelineDistance({0, 0}, 20) - 8) > 1e-9) {
         throw std::runtime_error("ENC coastal claim pruning changed a shoreline or hid its coverage hole");
+    }
+}
+
+void testEncCoverageBlocksCoarserMaterial(const std::filesystem::path& cache) {
+    using chart::Point;
+    using Material = chart::ReliefMaterial;
+    constexpr chart::Bounds tile{-200, -200, 200, 200};
+    const auto box = [](double west, double south, double east, double north) {
+        return polygon(std::array{Point{west, south}, Point{east, south}, Point{east, north}, Point{west, north}});
+    };
+    auto coverage = box(-120, -120, 120, 120);
+    const auto noData = box(-8, -12, 8, 12);
+    if (coverage.addRing(noData.getExteriorRing()) != OGRERR_NONE || !coverage.IsValid()) {
+        throw std::runtime_error("Cannot prepare fine ENC coverage with a no-data area");
+    }
+    const auto exactCoverage = encodePolygon(coverage);
+    // This island fits within one grid square and contains no terrain knot.
+    const auto island = encodePolygon(box(-33, 22, -28, 27));
+    const auto dryingWater = encodePolygon(box(30, -80, 70, -20));
+    const auto coarseLand = encodePolygon(box(-180, -180, 180, 180));
+    const std::array masks{
+        chart::ReliefSurfaceMask{{}, {}, exactCoverage, 0},
+        chart::ReliefSurfaceMask{island, dryingWater, {}, 0},
+        chart::ReliefSurfaceMask{coarseLand, {}, {}, 1}
+    };
+    const chart::ReliefCoast coast(tile, masks, {});
+    if (coast.materialAt({100, 100}) != Material::inferred ||
+        coast.materialAt({0, 0}) != Material::land ||
+        coast.materialAt({150, 0}) != Material::land ||
+        coast.materialAt({-30, 24}) != Material::land ||
+        coast.materialAt({43, -43}) != Material::water ||
+        !coast.cutCells(8)[3 * 8 + 3]) {
+        throw std::runtime_error("Fine coverage, a no-data hole, an island, or charted water lost its precedence");
+    }
+
+    const auto sea = cache / "enc-coverage-regional.tif";
+    writeElevationFixture(sea, tile, [](double, double) { return -20.0F; });
+    const std::array rasters{raster(sea)};
+    const std::array observations{
+        chart::ReliefControl{{43, -43}, 0.5F, chart::ReliefControlKind::depth},
+        chart::ReliefControl{{50, -60}, -2.0F, chart::ReliefControlKind::depthLimit}
+    };
+    const auto mesh = chart::prepareReliefMesh(tile, chartFrame(), rasters, 16, {}, observations, {}, masks);
+    const auto leastDepth = physicalAt(mesh, observations[1].position);
+    if (physicalAt(mesh, observations[0].position) != observations[0].elevation ||
+        !std::isfinite(leastDepth) || leastDepth < observations[1].elevation) {
+        throw std::runtime_error("Exact coverage precedence changed a drying height or least depth");
     }
 }
 
@@ -2917,6 +2966,7 @@ int main(int argc, char** argv) {
             testChartedLandPriority(cache);
             testChartPrecedence();
             testCoastalClaimHole();
+            testEncCoverageBlocksCoarserMaterial(cache);
             testEncCoverageUnion();
             testDenseCoastalClipping();
             testShorelineIndex();

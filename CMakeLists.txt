@@ -101,7 +101,8 @@ set(TERRAIN_DATA_DESTINATION "${CMAKE_INSTALL_DATADIR}/bbn-chartplotter")
 set(TERRAIN_SOURCES
     src/terrain/elevation_raster.cpp src/terrain/enc_features.cpp src/terrain/terrain.cpp
     src/terrain/terrain_canvas.cpp src/terrain/terrain_engine.cpp src/terrain/terrain_source.cpp
-    src/terrain/terrain_store.cpp src/terrain/world_elevation_raster.cpp src/terrain/regional_terrain.cpp)
+    src/terrain/terrain_store.cpp src/terrain/world_elevation_raster.cpp src/terrain/regional_terrain.cpp
+    src/terrain/regional_terrain_store.cpp)
 
 add_library(chart-scheduler STATIC src/scheduler/scheduler.cpp)
 target_include_directories(chart-scheduler PUBLIC src)
@@ -169,7 +170,7 @@ endif()
 set(CACHE_VERSION "enc-pages-13")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
 # Bump the relief mesh generation when relief sampling or meshing changes.
-set(RELIEF_MESH_VERSION "relief-mesh-9")
+set(RELIEF_MESH_VERSION "relief-mesh-10")
 target_compile_definitions(chart-data PRIVATE "RELIEF_MESH_VERSION=\"${RELIEF_MESH_VERSION}\"")
 
 add_library(chart-renderer STATIC

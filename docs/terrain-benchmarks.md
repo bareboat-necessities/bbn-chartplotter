@@ -76,6 +76,17 @@ With `--view antimeridian --direction left --steps 12`, the camera center crosse
 
 The offline regional capture suite exercised Hawaii, Open Pacific, the antimeridian and New York without ENC data. A coarse frame preceded each ETOPO refinement. The refined runs first displayed regional tiles at 415, 447, 475 and 621 ms, respectively, in a single synchronization-validation run on llvmpipe. Warm restarts reproduced the refined images and reused the normalized store. The suite also exercised corrupted-cache recovery and 26 interactive Hawaii checkpoints.
 
+Two additional offline captures exercised the chart-free heightfield handoff with real AusBathyTopo data near Sydney and NOAA coastal relief data near Hawaii. Regional detail appeared at approximately 670 and 694 ms respectively under Vulkan synchronization validation. Both left zero legacy meshes in their caches.
+
+Five alternating cold and warm preparation pairs used the same 16 ETOPO crops and two workers. Median cold wall time was 243 ms in each build. Median warm time fell from 148 to 120 ms. The previous run wrote 1,252,985 bytes of regional meshes and a 32,768-byte worldwide store. The new run wrote a 139,264-byte store with 16 regional and 21 worldwide tiles. Warm runs reused the derived files and row contents. Those storage totals cover terrain products and exclude original rasters and their decoding intermediates.
+
+A New York capture reopened that prepared cache and read four of the already stored regional rows without building meshes. Detail appeared after 679 ms and the viewer preserved all 16 previously prepared regional rows. The renderer added 16 world-only rows selected by the camera.
+
+```sh
+python3 tools/benchmark_preparation.py before/chartplotter after/chartplotter \
+  --cache-dir ./identical-raw-inputs --mode relief --jobs 2 --runs 5
+```
+
 ## Automatic overview exaggeration
 
 Matched frames used the same GEBCO input, 640 × 400 viewport, 65° tilt, palette, geographic center and scale. The fixed version applied the same stretch at every scale. The adaptive version increased the visual heights at overview scales. The table reports the fraction of corresponding pixels whose largest RGB-channel difference exceeded eight levels.
@@ -154,6 +165,6 @@ python3 tools/benchmark_world_relief.py candidate/chartplotter ./terrain-compari
   --runs 5 --frames 120 --all-geographies --stress
 ```
 
-Add `--expect-pi` when running directly on a Raspberry Pi 4 or 5 with a V3DV desktop session. The guard verifies the board, arm64 userspace and the Vulkan device. Retain the JSON, screenshots, and logs together with board RAM, storage medium and configuration. Keep validation captures separate from timing runs. Run `tools/benchmark_preparation.py` on original source caches for baseline preparation and cache reuse tests. The stock preparation benchmark expects the legacy mesh format.
+Add `--expect-pi` when running directly on a Raspberry Pi 4 or 5 with a V3DV desktop session. The guard verifies the board, arm64 userspace and the Vulkan device. Retain the JSON, screenshots, and logs together with board RAM, storage medium and configuration. Keep validation captures separate from timing runs. Run `tools/benchmark_preparation.py` on original source caches for baseline preparation and cache reuse tests.
 
 For visual diagnosis, use `--stress --stress-frames --verify-hawaii` in X11 with `xdotool` and Pillow. The script records windows after active pan, zoom, rotation and tilt checkpoints and ten relief exit and re-entry cycles. It writes individual PNGs and a contact sheet. The Hawaii image check requires a visible island and varied water shading. Recording introduces extra waits and window reads, so use the replay without frame capture when profiling the interaction.

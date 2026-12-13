@@ -8,6 +8,7 @@
 #include "relief/gebco_grid.hpp"
 #include "relief/vertical_datum.hpp"
 
+#include <cstddef>
 #include <filesystem>
 #include <limits>
 #include <optional>
@@ -173,6 +174,11 @@ struct ReliefContourSegment {
 struct ReliefSurfaceMask {
     std::span<const unsigned char> landWkb;
     std::span<const unsigned char> waterWkb;
+    // Exact chart coverage with no-data areas subtracted.
+    // It blocks material from later resolution groups, even where this chart
+    // asserts neither land nor water. Groups are passed finest first.
+    std::span<const unsigned char> coverageWkb{};
+    std::size_t resolutionGroup{};
 };
 
 // Charted depth samples hold their encoded elevations. Between samples,

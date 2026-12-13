@@ -255,20 +255,32 @@ std::vector<float> sampleRegionalElevation(const ReliefRaster& source, Bounds bo
         -(bounds.north + halo * step), step, width, width, stop);
 }
 
-bool eligibleRegionalEtopoRaster(const ReliefRaster& raster) noexcept {
+std::optional<ReliefProvider> regionalTerrainProvider(const ReliefRaster& raster) noexcept {
+    if (raster.kind != ReliefRasterKind::regional || raster.landOnly || !raster.footprint.empty() ||
+        raster.identity.empty()) return {};
     const std::string_view path = raster.path.native();
     const bool denseTiff = (path.ends_with(".tif") || path.ends_with(".tiff")) &&
         raster.coverage != ReliefRasterCoverage::unchecked;
-    return raster.source == "ETOPO 2022" && raster.datum.id == "EGM2008" &&
-        raster.kind == ReliefRasterKind::regional && !raster.landOnly && raster.footprint.empty() &&
-        !raster.identity.empty() && (path.ends_with(".nc") || denseTiff);
+    if (raster.source == "ETOPO 2022" && raster.datum.id == "EGM2008" && (path.ends_with(".nc") || denseTiff)) {
+        return ReliefProvider::etopo;
+    }
+    if (!denseTiff || raster.nativePreview != ReliefNativePreview::combined) return {};
+    if (raster.source == reliefProviderInfo(ReliefProvider::ausBathyTopo).name &&
+        raster.datum.id == "regional:AUSBATHYTOPO:2023_NOMINAL_MSL") {
+        return ReliefProvider::ausBathyTopo;
+    }
+    if (raster.source == reliefProviderInfo(ReliefProvider::noaaCrm).name &&
+        (raster.datum.id == "EGM2008" || raster.datum.id == "regional:NOAA:CRM:HAWAII_MSL" ||
+         raster.datum.id == "regional:NOAA:CRM:PUERTO_RICO_MSL")) {
+        return ReliefProvider::noaaCrm;
+    }
+    return {};
 }
 
 const ReliefRaster* regionalTerrainRaster(const RegionalReliefInputs& anchor) noexcept {
     if (anchor.charted || anchor.rasters.size() != 1) return nullptr;
     const auto& candidate = anchor.rasters.front();
-    return candidate.provider == ReliefProvider::etopo && eligibleRegionalEtopoRaster(candidate.raster)
-        ? &candidate.raster : nullptr;
+    return regionalTerrainProvider(candidate.raster) == candidate.provider ? &candidate.raster : nullptr;
 }
 
 std::optional<std::string> regionalTerrainGeneration(const HeightTile& world, const RegionalReliefInputs& anchor) {
@@ -280,6 +292,11 @@ std::optional<std::string> regionalTerrainGeneration(const HeightTile& world, co
     addText(hash, raster->path.native());
     addText(hash, raster->identity);
     addText(hash, raster->datum.id);
+    const auto& provider = reliefProviderInfo(anchor.rasters.front().provider);
+    if (provider.id != ReliefProvider::etopo) {
+        addText(hash, provider.key);
+        addText(hash, provider.version);
+    }
     addText(hash, world.provenance.source);
     addText(hash, world.provenance.version);
     addText(hash, world.provenance.datum);
@@ -329,7 +346,7 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
     }
     if (!changed) return {};
 
-    const auto& provider = reliefProviderInfo(ReliefProvider::etopo);
+    const auto& provider = reliefProviderInfo(anchor.rasters.front().provider);
     result->provenance = {
         .source = world.provenance.source + " / " + std::string(provider.name),
         .version = std::string(provider.version),

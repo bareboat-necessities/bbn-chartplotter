@@ -6,8 +6,8 @@
 
 #include "scheduler/resource_manager.hpp"
 #include "terrain/regional_terrain.hpp"
+#include "terrain/regional_terrain_store.hpp"
 #include "terrain/terrain_source.hpp"
-#include "terrain/terrain_store.hpp"
 
 #include <algorithm>
 #include <condition_variable>
@@ -30,8 +30,7 @@ class CanvasTerrainSource {
 public:
     explicit CanvasTerrainSource(const TerrainCanvasOptions& options)
         : world_(options.cacheDirectory, {}, options.resources),
-          storePath_(options.cacheDirectory.empty() ? std::filesystem::path{} :
-                     options.cacheDirectory / terrainStoreCacheDirectory / normalizedTerrainDatabaseName) {}
+          regional_(options.cacheDirectory, options.resources) {}
 
     std::vector<TerrainTileId> update(const RegionalReliefCoverage& coverage) {
         const std::lock_guard lock(mutex_);
@@ -92,7 +91,7 @@ public:
 
         std::shared_ptr<const HeightTile> tile;
         try {
-            if (base) tile = loadRegional(*base, candidate->input, stop);
+            if (base) tile = regional_.load(*base, candidate->input, stop).tile;
         } catch (const ResourcePressure&) {
             throw;
         } catch (const std::exception& error) {
@@ -114,7 +113,7 @@ public:
 
     RegionalTerrainState rasterOnlyState(ReliefTile tile, std::span<const ReliefRaster> rasters) const {
         const auto id = terrainId(tile);
-        if (!validTerrainTileId(id) || id.zoom == 0 || rasters.size() != 1 || !eligibleRegionalEtopoRaster(rasters.front())) {
+        if (!validTerrainTileId(id) || id.zoom == 0 || rasters.size() != 1 || !regionalTerrainProvider(rasters.front())) {
             return RegionalTerrainState::unsupported;
         }
         const std::lock_guard lock(mutex_);
@@ -167,42 +166,8 @@ private:
         return {};
     }
 
-    std::shared_ptr<const HeightTile> loadRegional(const HeightTile& base, const RegionalReliefInputs& inputs,
-                                                    std::stop_token stop) {
-        const auto key = regionalTerrainGeneration(base, inputs);
-        if (!key) return {};
-        if (!storeAttempted_ && !storePath_.empty()) {
-            storeAttempted_ = true;
-            try {
-                store_ = std::make_unique<TerrainStore>(storePath_);
-            } catch (const std::exception& error) {
-                std::clog << "Regional terrain store: " << error.what() << '\n';
-            }
-        }
-        try {
-            if (store_) {
-                if (auto cached = store_->read(base.id, *key)) return std::make_shared<HeightTile>(std::move(*cached));
-            }
-        } catch (const std::exception& error) {
-            std::clog << "Regional terrain cache: " << error.what() << '\n';
-            store_.reset();
-        }
-        auto tile = composeRegionalTerrain(base, inputs, stop);
-        if (!tile || stop.stop_requested()) return {};
-        try {
-            if (store_) (void)store_->write(*key, *tile);
-        } catch (const std::exception& error) {
-            std::clog << "Regional terrain cache: " << error.what() << '\n';
-            store_.reset();
-        }
-        return tile;
-    }
-
     WorldTerrainSource world_;
-    std::filesystem::path storePath_;
-    // The engine admits one source load at a time. No canvas code uses the store.
-    std::unique_ptr<TerrainStore> store_;
-    bool storeAttempted_{};
+    RegionalTerrainStore regional_;
     mutable std::mutex mutex_;
     std::map<TerrainTileId, Entry> entries_;
     std::uint64_t sequence_{};

@@ -15,6 +15,7 @@ class OGRSpatialReference;
 
 namespace chart {
 
+enum class ReliefProvider;
 struct RegionalReliefInputs;
 struct ReliefRaster;
 
@@ -24,8 +25,9 @@ struct ReliefRaster;
     const ReliefRaster& source, Bounds bounds, const OGRSpatialReference& target, int intervals, int halo,
     std::optional<float> coverageValue, std::stop_token stop);
 
-// Metadata check for the validated ETOPO raster used by the relief loader.
-[[nodiscard]] bool eligibleRegionalEtopoRaster(const ReliefRaster& raster) noexcept;
+// Identify a validated combined land and water raster supported by the
+// chart-free heightfield path. This metadata check does no I/O.
+[[nodiscard]] std::optional<ReliefProvider> regionalTerrainProvider(const ReliefRaster& raster) noexcept;
 
 // Selects the sole eligible source for a chart-free anchor.
 [[nodiscard]] const ReliefRaster* regionalTerrainRaster(const RegionalReliefInputs& anchor) noexcept;

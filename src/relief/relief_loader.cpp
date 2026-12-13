@@ -22,6 +22,9 @@
 #include "scheduler/worker_pool.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "terrain/elevation_raster.hpp"
+#include "terrain/regional_terrain.hpp"
+#include "terrain/regional_terrain_store.hpp"
+#include "terrain/terrain_source.hpp"
 #include "util/cache_file.hpp"
 #include "util/gdal_registration.hpp"
 
@@ -1796,6 +1799,8 @@ public:
           avoidDuplicateGlobal_(rasters.providers == defaultReliefProviders()),
           publishTerrainInputs_(rasters.publishTerrainInputs || rasters.useTerrainHeightfield),
           useTerrainHeightfield_(std::move(rasters.useTerrainHeightfield)),
+          cachedWorld_(rasters.prewarmHeightfields ? std::make_unique<WorldTerrainSource>(cache_, fs::path{}, resources_) : nullptr),
+          cachedTerrain_(cache_, resources_),
           separations_(cache_ / "vdatum-v2", datums.vdatumRequests, std::move(datums.vdatum),
                        std::move(datums.vdatumPolicy), resources_),
           inventory_(std::make_shared<ReliefInventory>(preparation_, cache_)), preparationJobs_(preparation_.size()) {
@@ -2032,6 +2037,7 @@ public:
         bool limited{};
         std::string status;
         bool skipped{};
+        bool normalized{};
     };
 
     CachedResult cachedResult(ReliefTile id) {
@@ -2642,6 +2648,7 @@ private:
         for (const auto id : visible_) {
             auto& tile = *tiles_.at(id);
             const auto& input = inputs(tile);
+            if (tile.cachedResult.normalized && tile.prepared == input) ++next.normalized;
             next.resourceLimited += tile.resourceBlock || std::ranges::any_of(enc_, [&](const auto& part) {
                 return part->resourceBlock && intersects(part->cell.bounds, id);
             });
@@ -3521,6 +3528,7 @@ private:
         unavailableWkb.reserve(input.enc.size());
         datumMasks.reserve(input.enc.size());
         std::size_t finerCount = 0;
+        std::size_t resolutionGroup = 0;
         std::optional<relief_profile::Scope> timer(std::in_place, relief_profile::Stage::meshSelect);
         for (std::size_t cell = 0; cell < input.enc.size(); ++cell) {
             if (stop.stop_requested()) return {};
@@ -3532,20 +3540,22 @@ private:
                 observationSources.push_back({datum, prepared->name + " " + prepared->datums.edition +
                                                      (datums.size() > 1 ? " (" + datum.name() + ")" : "")});
             }
-            if (cell == 0 || resolution != input.enc[cell - 1].resolution) finerCount = coverage.size();
-            const auto finer = std::span(coverage).first(finerCount);
-            if (!data.landWkb.empty() || !data.waterWkb.empty()) {
-                surfaceMasks.push_back({data.landWkb, data.waterWkb});
+            if (cell != 0 && resolution != input.enc[cell - 1].resolution) {
+                finerCount = coverage.size();
+                ++resolutionGroup;
             }
+            const auto finer = std::span(coverage).first(finerCount);
             const auto& unavailable = unavailableWkb.emplace_back(unsupportedWater(*prepared, limit, input,
                                                                                    datumIssues, work, stop));
             // Earlier chart coverage hides coarser datum conflicts at the
             // same position. No-data holes in the finer chart retain the
             // interpretation of the next applicable chart.
             datumMasks.push_back({unavailable, data.coverageWkb});
-            // This chart cannot contribute a control or a shoreline inside the
-            // tile or its interpolation halo if one finer chart covers it all.
+            // One finer chart covers the tile and its interpolation halo.
             if (std::ranges::any_of(finer, &ChartCoverage::coversTile)) continue;
+            if (!data.landWkb.empty() || !data.waterWkb.empty() || !data.coverageWkb.empty()) {
+                surfaceMasks.push_back({data.landWkb, data.waterWkb, data.coverageWkb, resolutionGroup});
+            }
             relief_profile::count(relief_profile::Counter::controlsConsidered, data.controls.size());
             relief_profile::count(relief_profile::Counter::shorelineSegments, data.shorelines.size());
             for (auto point : data.controls) {
@@ -3792,8 +3802,9 @@ private:
             // Collect the newest inputs as the task starts. A fast-arriving
             // second raster can refine the mesh without building it twice.
             auto input = inputs(tile);
+            const auto charted = cachedWorld_ && hasApplicableEnc(tile.id);
             lock.unlock();
-            std::optional<relief_profile::Scope> timer(std::in_place, relief_profile::Stage::meshPrepare);
+            std::optional<relief_profile::Scope> timer;
             std::shared_ptr<const ReliefMesh> mesh;
             ReliefDatumSummary summary;
             std::string error;
@@ -3801,11 +3812,25 @@ private:
             std::string cachedStatus;
             bool skipped = false;
             bool limited = false;
+            bool normalized = false;
             bool fallback = false;
             bool fullSurface = false;
             std::size_t residencyWorkingSet = 0;
             try {
-                if (!input.rasters.empty() || !input.enc.empty()) {
+                if (cachedWorld_ && !charted && input.enc.empty() && input.rasters.size() == 1) {
+                    const auto& raster = input.rasters.front();
+                    if (const auto provider = regionalTerrainProvider(raster)) {
+                        const TerrainTileId id{tile.id.zoom, tile.id.x, tile.id.y};
+                        if (const auto base = cachedWorld_->load(id, token)) {
+                            const auto detail = cachedTerrain_.load(*base, {tile.id, {{*provider, raster}},
+                                input.frame, input.model, false}, token);
+                            normalized = detail.persisted;
+                            if (normalized) cachedStatus = detail.cached ? "cached heightfield" : "normalized heightfield";
+                        }
+                    }
+                }
+                if (!normalized && !token.stop_requested() && (!input.rasters.empty() || !input.enc.empty())) {
+                    timer.emplace(relief_profile::Stage::meshPrepare);
                     // Grid work includes warped raster buffers, normals and
                     // cell masks. ENC refinement is estimated separately.
                     ResourceReservation rasterWork, topologyWork;
@@ -3896,9 +3921,9 @@ private:
                 if (latest || (mesh && !fallback && compatiblePreview(input, current) &&
                                (!tile.mesh || !compatiblePreview(tile, current)))) {
                     const bool failed = !error.empty();
-                    if (cacheOnly_) {
+                    if (cacheOnly_ || cachedWorld_) {
                         tile.cachedResult = {!cachedStatus.empty() && !skipped, limited,
-                                             failed ? std::move(error) : std::move(cachedStatus), skipped};
+                                             failed ? std::move(error) : std::move(cachedStatus), skipped, normalized};
                     }
                     if (limited) {
                         rememberResourceBlock(tile.resourceBlock, residencyWorkingSet);
@@ -3917,7 +3942,7 @@ private:
                         tile.rejected.reset();
                         tile.resourceBlock.reset();
                     }
-                    if (!cacheOnly_) relief_profile::count(relief_profile::Counter::meshesPublished);
+                    if (!cacheOnly_ && !normalized) relief_profile::count(relief_profile::Counter::meshesPublished);
                     publish();
                 } else {
                     relief_profile::count(relief_profile::Counter::meshesDiscarded);
@@ -3947,6 +3972,8 @@ private:
     const bool avoidDuplicateGlobal_;
     const bool publishTerrainInputs_;
     decltype(ReliefRasterSource::useTerrainHeightfield) useTerrainHeightfield_;
+    std::unique_ptr<WorldTerrainSource> cachedWorld_;
+    RegionalTerrainStore cachedTerrain_;
     ReliefProviderSelection readsSources_{};
     VdatumSeparations separations_;
     std::shared_ptr<ReliefInventory> inventory_;
@@ -4051,7 +4078,7 @@ void ReliefLoader::cancel() { impl_->cancel(); }
 
 ReliefPreparationResult prepareCachedRelief(WorkerPool& preparation, const fs::path& cache,
     std::span<const EncReliefCell> cells, ReliefDatumSource datums, std::shared_ptr<ResourceManager> resources,
-    const ReliefDownloadProgress& progress, std::stop_token stop) {
+    const ReliefDownloadProgress& progress, std::stop_token stop, bool normalize) {
     const auto cached = cachedReliefTiles(cache, stop);
     const auto checkStop = [&] {
         if (stop.stop_requested()) throw std::runtime_error("Cached relief preparation canceled");
@@ -4059,8 +4086,8 @@ ReliefPreparationResult prepareCachedRelief(WorkerPool& preparation, const fs::p
     checkStop();
     if (cached.empty()) return {};
     const std::vector<ReliefTile> tiles(cached.begin(), cached.end());
-    ReliefLoader::Impl loader(preparation, cache, true, true, 0, {}, std::move(datums), {},
-                              std::move(resources), true);
+    ReliefLoader::Impl loader(preparation, cache, true, true, 0, {}, std::move(datums),
+                              ReliefRasterSource{.prewarmHeightfields = normalize}, std::move(resources), true);
     const std::stop_callback cancel(stop, [&loader] { loader.cancel(); });
     const auto batchSize = std::min<std::size_t>(preparation.size(), maxVisible);
     ReliefPreparationResult outcome{.total = tiles.size()};
@@ -4088,6 +4115,7 @@ ReliefPreparationResult prepareCachedRelief(WorkerPool& preparation, const fs::p
             }
             outcome.ready += result.ready;
             outcome.skipped += result.skipped;
+            outcome.normalized += result.normalized;
             if (progress) {
                 const auto label = reliefTileLabel(tile) +
                     (result.ready || result.skipped ? " " : " failed. ") + result.status;

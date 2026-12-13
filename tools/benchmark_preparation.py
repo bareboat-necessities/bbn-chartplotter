@@ -5,7 +5,7 @@ Example:
     python3 tools/benchmark_preparation.py ./old/chartplotter ./new/chartplotter \
         --cache-dir ~/.cache/chartplotter --mode both --install-enc --safety-reopen --stage-profile --jobs 8
 
-Cold means no prepared meshes, feature database or relief observations for that run.
+Cold means no prepared meshes, normalized terrain, feature database or relief observations for that run.
 File copying is outside the timer. The OS filesystem cache is shared between runs.
 """
 import argparse
@@ -41,6 +41,7 @@ class Run:
     output_ops: int
     targets: frozenset
     products: dict
+    normalized: int
     cache_bytes: int
     scanned: int
     reportrayed: int
@@ -66,25 +67,29 @@ def run(binary, cache, kind, jobs, extra=()):
         log.seek(0)
         output = log.read()
     summary = re.search(r"^Cached (?:ENC|relief) meshes ready: (\d+)/(\d+) ", output, re.M)
+    heightfields = re.search(r"^Cached regional heightfields ready: (\d+)$", output, re.M)
+    normalized = int(heightfields[1]) if heightfields else 0
     entries = re.findall(r"^\[\d+/\d+\] (?:relief )?(\S+) ", output, re.M)
     targets = frozenset(entries)
-    if (process.returncode or not summary or int(summary[1]) == 0 or summary[1] != summary[2]
-            or int(summary[1]) != len(entries) or len(entries) != len(targets)):
+    if (process.returncode or not summary or not entries or summary[1] != summary[2]
+            or int(summary[1]) + normalized != len(entries) or len(entries) != len(targets)):
         raise RuntimeError(f"{binary} failed to prepare a complete nonempty {kind} batch\n{output}")
-    pattern = "dataset-generations/*/prepared/**/*.mesh" if kind == "enc" else "relief-mesh-v*/*.mesh"
+    patterns = (["dataset-generations/*/prepared/**/*.mesh"] if kind == "enc" else
+                ["relief-mesh-v*/*.mesh", "normalized-terrain-*/*.sqlite3"])
     products = {}
-    for mesh in cache.glob(pattern):
-        stat = mesh.stat()
-        if not stat.st_size:
-            raise RuntimeError(f"Empty mesh {mesh}")
-        products[mesh.relative_to(cache)] = (stat.st_size, stat.st_mtime_ns)
+    for pattern in patterns:
+        for product in cache.glob(pattern):
+            stat = product.stat()
+            if not stat.st_size:
+                raise RuntimeError(f"Empty preparation product {product}")
+            products[product.relative_to(cache)] = (stat.st_size, stat.st_mtime_ns)
     if not products:
-        raise RuntimeError(f"No prepared {kind} meshes found")
+        raise RuntimeError(f"No prepared {kind} products found")
     cache_bytes = sum(path.stat().st_size for path in cache.rglob("*") if path.is_file())
     diagnostics = [line for line in output.splitlines() if line.startswith((
         "Preparation ", "Managed estimates,", "Relief profile (", "Relief counters:", "Relief memory:"))]
     return Run(wall, usage.ru_utime + usage.ru_stime, usage.ru_maxrss,
-               usage.ru_inblock, usage.ru_oublock, targets, products, cache_bytes,
+               usage.ru_inblock, usage.ru_oublock, targets, products, normalized, cache_bytes,
                len(re.findall(r"^Preprocessing ", output, re.M)),
                len(re.findall(r"^Preparing safety portrayal for ", output, re.M)), diagnostics)
 
@@ -99,8 +104,8 @@ def report(repetition, label, kind, state, result, prior=None, diagnostics=False
           f"{result.cpu_seconds / result.wall:.2f} mean active CPU cores, "
           f"RSS {result.peak_rss_kib / 1024:.1f} MiB, "
           f"filesystem input/output ops {result.input_ops}/{result.output_ops}, "
-          f"{changed}/{len(result.products)} mesh files changed, "
-          f"{sum(size for size, _ in result.products.values()):,} mesh bytes, "
+          f"{changed}/{len(result.products)} derived files changed, {result.normalized} regional heightfields, "
+          f"{sum(size for size, _ in result.products.values()):,} derived bytes, "
           f"{result.cache_bytes:,} total cache bytes, "
           f"{result.scanned} source preprocesses, {result.reportrayed} safety portrayals", flush=True)
     if diagnostics:
@@ -113,7 +118,7 @@ def benchmark(args, root):
     raw.mkdir()
     directories = ["noaa", "providers", "portrayal"]
     if args.mode != "enc":
-        directories += ["relief-v1", "vdatum-v2"]
+        directories += ["relief-v1", "vdatum-v2", "world-relief-v1"]
     for name in directories:
         path = args.cache_dir / name
         if path.is_dir():
@@ -147,7 +152,7 @@ def benchmark(args, root):
                 finally:
                     shutil.rmtree(cache)
                 if cold.products != warm.products:
-                    raise RuntimeError(f"{binary} warm {kind} run rewrote meshes")
+                    raise RuntimeError(f"{binary} warm {kind} run rewrote preparation products")
                 for state, result, prior in phases:
                     compare_targets(kind, result.targets)
                     times[kind, state, label].append(result.wall)

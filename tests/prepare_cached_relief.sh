@@ -23,7 +23,8 @@ headless_offline() {
 }
 
 prepare_relief() {
-    headless_offline "$plotter" --prepare-cached-relief --offline --prepare-jobs 2 --cache-dir "$cache"
+    headless_offline "$plotter" --prepare-cached-relief --offline --prepare-jobs 2 \
+        --relief-providers etopo --cache-dir "$cache"
 }
 
 check_completed() {
@@ -55,7 +56,7 @@ for mesh in "${meshes[@]}"; do
 done
 
 # The area-free offline relief command follows the same batch path.
-headless_offline "$plotter" --prepare-relief --offline --prepare-jobs 2 --cache-dir "$cache" \
+headless_offline "$plotter" --prepare-relief --offline --prepare-jobs 2 --relief-providers etopo --cache-dir "$cache" \
     > "$work/warm.log" 2>&1
 check_completed "$work/warm.log"
 headless_offline "$fixture" --check-cached-relief "$cache" > "$work/view-cache.log" 2>&1
@@ -65,8 +66,26 @@ for mesh in "${meshes[@]}"; do
 done
 sha256sum --check --status "$work/raw.sha256"
 
+# Prewarm an isolated ETOPO crop through the viewer's normalized store.
+heightfields="$work/heightfields"
+mkdir -p "$heightfields/relief-v1/etopo/10/310"
+cp "$cache/relief-v1/etopo/10/310/378.nc" "$heightfields/relief-v1/etopo/10/310/378.nc"
+headless_offline "$plotter" --prepare-cached-relief --offline --prepare-jobs 2 --cache-dir "$heightfields" \
+    > "$work/heightfield-cold.log" 2>&1
+grep -Fq 'relief 10/310/378 normalized heightfield' "$work/heightfield-cold.log"
+grep -Fq 'Cached regional heightfields ready: 1' "$work/heightfield-cold.log"
+test -z "$(find "$heightfields" -name '*.mesh' -print -quit)"
+sha256sum "$heightfields/normalized-terrain-v1/world.sqlite3" > "$work/heightfield.sha256"
+headless_offline "$plotter" --prepare-relief --offline --prepare-jobs 2 --cache-dir "$heightfields" \
+    > "$work/heightfield-warm.log" 2>&1
+grep -Fq 'relief 10/310/378 cached heightfield' "$work/heightfield-warm.log"
+sha256sum --check --status "$work/heightfield.sha256"
+
 # A scoped offline pass can use cached terrain alone, with or without an ENC catalogue.
 scoped=(--prepare-relief --offline --size 640x400 --view=-71.41,42.31,-70.95,42.53 --prepare-jobs 2)
+headless_offline "$plotter" "${scoped[@]}" --cache-dir "$heightfields" > "$work/heightfield-scoped.log" 2>&1
+grep -Fq '| normalized heightfields 1' "$work/heightfield-scoped.log"
+test -z "$(find "$heightfields" -name '*.mesh' -print -quit)"
 headless_offline "$plotter" "${scoped[@]}" --cache-dir "$cache" > "$work/scoped.log" 2>&1
 grep -Fq 'Prepared 2 relief tile(s)' "$work/scoped.log"
 mkdir -p "$cache/noaa"

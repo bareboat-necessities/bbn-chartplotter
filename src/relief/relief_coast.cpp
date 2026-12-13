@@ -243,13 +243,25 @@ public:
         const Bounds clipBounds{-halfWidth * padding, -halfHeight * padding,
                                 halfWidth * padding, halfHeight * padding};
         const auto clip = polygon(corners(clipBounds));
-        // Resolve the finer charts first, and prefer explicit land when a
-        // single chart encodes overlapping land and water polygons. A chart
-        // keeps only what no earlier chart's land or water claimed. Retain
-        // only the exposed part of each claim for subsequent overlays.
+        // Resolve finer charts first. Their exact coverage blocks coarse
+        // classification even where the fine chart leaves material unspecified.
+        // At the same scale, only earlier land and water claims take precedence.
         std::vector<SurfaceClaim> claims;
+        std::vector<Area> groupCoverage;
+        auto group = masks.front().resolutionGroup;
         for (const auto& mask : masks) {
             if (stop.stop_requested()) return;
+            if (mask.resolutionGroup != group) {
+                for (auto& coverage : groupCoverage) {
+                    claims.push_back({std::move(coverage), ReliefMaterial::inferred});
+                }
+                groupCoverage.clear();
+                group = mask.resolutionGroup;
+            }
+            if (group != masks.back().resolutionGroup && !mask.coverageWkb.empty()) {
+                auto coverage = prepare(decode(mask.coverageWkb, origin, clipBounds, clip.get()));
+                if (coverage.geometry) groupCoverage.push_back(std::move(coverage));
+            }
             auto dry = bounded(decode(mask.landWkb, origin, clipBounds, clip.get()));
             auto wet = bounded(decode(mask.waterWkb, origin, clipBounds, clip.get()));
             if (!dry.geometry && !wet.geometry) continue;
@@ -262,6 +274,7 @@ public:
         }
         std::vector<Geometry> land, water;
         for (auto& [area, type] : claims) {
+            if (type == ReliefMaterial::inferred) continue;
             area.prepared.reset();
             auto& material = type == ReliefMaterial::land ? land : water;
             material.push_back(std::move(area.geometry));

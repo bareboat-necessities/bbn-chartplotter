@@ -4,8 +4,8 @@ The terrain surface uses Continuous Distance-Dependent Level of Detail
 (CDLOD) over signed elevation tiles. The Debian package supplies the GEBCO
 2026 draft and its attribution. Switching terrain on can use the package
 with an empty chart and relief cache. The regional adapter also supplies
-compatible ETOPO raster tiles. Exact ENC constraints use the existing
-constrained-surface path and regional datum models.
+compatible ETOPO, AusBathyTopo and NOAA coastal relief rasters. Exact ENC
+constraints use the constrained-surface path and regional datum models.
 
 ```mermaid
 flowchart TD
@@ -114,10 +114,14 @@ constrained geometry, and protected chart areas. The worker pool must
 outlive the canvas. `prepareWorldTerrain` prewarms the same normalized
 store for a headless view.
 
-Chart-free covered ETOPO crops can refine the worldwide surface at explicit
-quadtree anchors. A fixed transition preserves the worldwide edge and halo
-samples. The blend carries approximate visual provenance. The currently
+Chart-free ETOPO, AusBathyTopo and NOAA coastal relief crops with complete
+interior coverage can refine the worldwide surface at explicit quadtree
+anchors. A fixed transition preserves the worldwide edge and halo samples.
+The blend carries approximate visual provenance. The currently
 presented fallback remains usable while a regional tile decodes or uploads.
+Offline `--prepare-cached-relief` and `--prepare-relief --view` reuse the viewer's
+regional normalizer and store. A warm run opens the persisted heightfields by
+their source generation.
 Other regional sources and exact ENC constraints still use the existing
 preparation path. Broader provider normalization and in-session worldwide
 source changes remain open. A fresh session can select a newly installed grid.

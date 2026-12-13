@@ -409,7 +409,8 @@ void testOfflineLandRelief(const fs::path& path) {
     }
 
     WorkerPool pool(2);
-    const auto prepared = prepareCachedRelief(pool, path, cells, {}, {});
+    // Exercise cache reuse through the constrained mesh loader used below.
+    const auto prepared = prepareCachedRelief(pool, path, cells, {}, {}, {}, {}, false);
     require(!tiles.empty() && prepared.ready == tiles.size(), "could not prepare cached relief offline");
 
     relief_profile::reset();

@@ -2956,22 +2956,24 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
         if (steep) {
             const auto started = std::chrono::steady_clock::now();
             chart::relief_profile::reset();
+            const bool worldwide = options.reliefProviders[static_cast<std::size_t>(chart::ReliefProvider::gebco)];
             chart::ReliefLoader relief(preparation, options.sources.cacheDirectory,
                                       options.sources.offline || !options.reliefAutoDownload, true, 0,
-                                      {}, options.reliefDatums, chart::ReliefRasterSource{.providers = options.reliefProviders},
+                                      {}, options.reliefDatums, chart::ReliefRasterSource{
+                                          .providers = options.reliefProviders, .prewarmHeightfields = worldwide},
                                       options.sources.resources);
             relief.requestViewport(view, size, chart::Activity::idle, true, reliefSources);
             relief.wait();
             const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - started;
-            if (auto update = relief.take(); update && !update->meshes.empty()) {
-                std::cout << "Prepared " << update->meshes.size() << " relief tile(s)";
+            if (auto update = relief.take(); update && (update->normalized || !update->meshes.empty())) {
+                std::cout << "Prepared " << update->normalized + update->meshes.size() << " relief tile(s)";
+                if (update->normalized) std::cout << " | normalized heightfields " << update->normalized;
                 if (const auto datum = update->datum.text(); !datum.empty()) std::cout << " | " << datum;
                 for (std::size_t i = 0; i < update->datum.unavailable.size(); ++i) {
                     std::cout << (i ? ", " : " | affected sources ") << update->datum.unavailable[i];
                 }
                 std::cout << '\n';
             } else {
-                const bool worldwide = options.reliefProviders[static_cast<std::size_t>(chart::ReliefProvider::gebco)];
                 const auto tiles = worldwide ? chart::prepareWorldTerrain(preparation, options.sources.cacheDirectory,
                                                                           options.sources.resources, view, size) : 0;
                 if (tiles != 0) {
@@ -3349,18 +3351,21 @@ void prepareCachedRelief(const Options& options, chart::WorkerPool& preparation)
     auto sources = options.sources;
     sources.offline = true;
     const auto cells = chart::cachedEncReliefCells(sources);
+    const bool worldwide = options.reliefProviders[static_cast<std::size_t>(chart::ReliefProvider::gebco)];
     const auto outcome = chart::prepareCachedRelief(preparation, sources.cacheDirectory, cells,
         options.reliefDatums, sources.resources,
         [&](std::size_t completed, std::size_t count, std::string_view label) {
             std::osyncstream line(std::clog);
             line << '[' << completed << '/' << count << "] relief " << label << std::endl;
-        });
+        }, {}, worldwide);
     const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - started;
-    std::cout << "Cached relief meshes ready: " << outcome.ready << '/' << outcome.total << " (" << elapsed.count() << " s)\n";
+    if (outcome.normalized) std::cout << "Cached regional heightfields ready: " << outcome.normalized << '\n';
+    std::cout << "Cached relief meshes ready: " << outcome.ready - outcome.normalized << '/'
+              << outcome.total - outcome.normalized << " (" << elapsed.count() << " s)\n";
     if (outcome.skipped != 0) {
         std::cout << outcome.skipped << " coastal tile(s) have no drawable coverage in the current datum\n";
     }
-    if (options.reliefProviders[static_cast<std::size_t>(chart::ReliefProvider::gebco)]) {
+    if (worldwide) {
         const chart::View world{.center = {}, .metersPerPixel = chart::worldWidth / 640.0};
         const auto tiles = chart::prepareWorldTerrain(preparation, sources.cacheDirectory,
                                                      sources.resources, world, {640, 400});

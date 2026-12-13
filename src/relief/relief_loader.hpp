@@ -67,6 +67,7 @@ struct ReliefUpdate {
     ReliefDatumSummary datum;
     // Charted tiles with datum omissions and no drawable terrain surface.
     std::vector<ReliefTile> unmeshedDatumTiles;
+    std::size_t normalized{}; // Regional heightfields persisted in headless preparation.
 };
 
 class EncReliefData;
@@ -173,13 +174,14 @@ struct ReliefPreparationResult {
     std::size_t ready{};
     std::size_t total{};
     std::size_t skipped{};
+    std::size_t normalized{};
 };
 
-// Prepare or reopen a mesh for every distinct cached raw relief tile. Only
-// cached rasters, cached datum models and the supplied ENC sources are used.
+// Prepare or reopen terrain for every distinct cached raw relief tile. Only
+// local rasters, cached datum models and the supplied ENC sources are used.
 [[nodiscard]] ReliefPreparationResult prepareCachedRelief(WorkerPool& preparation, const std::filesystem::path& cache,
     std::span<const EncReliefCell> cells, ReliefDatumSource datums, std::shared_ptr<ResourceManager> resources,
-    const ReliefDownloadProgress& progress = {}, std::stop_token stop = {});
+    const ReliefDownloadProgress& progress = {}, std::stop_token stop = {}, bool normalize = true);
 
 struct RegionalReliefRaster {
     ReliefProvider provider;
@@ -216,6 +218,7 @@ struct ReliefRasterSource {
     // been presented. This runs under the loader lock and must be cheap,
     // nonthrowing, and must not call back into the loader.
     std::function<RegionalTerrainState(ReliefTile, std::span<const ReliefRaster>)> useTerrainHeightfield{};
+    bool prewarmHeightfields{}; // Headless preparation has no renderer to acknowledge a tile.
 };
 
 class ReliefLoader {
@@ -247,7 +250,7 @@ public:
 private:
     friend ReliefPreparationResult prepareCachedRelief(WorkerPool&, const std::filesystem::path&,
         std::span<const EncReliefCell>, ReliefDatumSource, std::shared_ptr<ResourceManager>,
-        const ReliefDownloadProgress&, std::stop_token);
+        const ReliefDownloadProgress&, std::stop_token, bool);
     class Impl;
     std::unique_ptr<Impl> impl_;
 };
