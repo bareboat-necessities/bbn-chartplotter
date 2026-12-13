@@ -38,6 +38,8 @@ public:
 
     [[nodiscard]] std::shared_ptr<const HeightTile> load(TerrainTileId id, std::stop_token stop = {},
                                                          bool prepared = false);
+    // Headless callers flush the last partial publication batch after tile jobs complete.
+    void flushPrepared(std::stop_token stop = {});
 
 private:
     struct Impl;

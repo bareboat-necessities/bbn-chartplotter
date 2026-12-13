@@ -23,9 +23,39 @@ RegionalTerrainStore::RegionalTerrainStore(const std::filesystem::path& cacheDir
       resources_(std::move(resources)) {}
 
 void RegionalTerrainStore::retry(const std::exception& error) {
-    std::clog << "Regional terrain cache: " << error.what() << '\n';
-    store_.reset();
-    retryOpenAt_ = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    const auto now = std::chrono::steady_clock::now();
+    if (retryOpenAt_.exchange(now + std::chrono::seconds(2)) <= now) {
+        std::clog << "Regional terrain cache: " << error.what() << '\n';
+    }
+}
+
+std::unique_ptr<TerrainStore> RegionalTerrainStore::takeConnection() {
+    if (path_.empty()) return {};
+    {
+        const auto waiting = terrain_trace::now();
+        const std::lock_guard lock(connectionsMutex_);
+        terrain_trace::duration("regional_cache_connection_pool_wait", waiting);
+        for (auto& connection : idleConnections_) {
+            if (connection) return std::move(connection);
+        }
+    }
+    if (std::chrono::steady_clock::now() < retryOpenAt_.load()) return {};
+    try {
+        return std::make_unique<TerrainStore>(path_);
+    } catch (const std::exception& error) {
+        retry(error);
+        return {};
+    }
+}
+
+void RegionalTerrainStore::returnConnection(std::unique_ptr<TerrainStore> connection) {
+    if (!connection) return;
+    const std::lock_guard lock(connectionsMutex_);
+    for (auto& slot : idleConnections_) {
+        if (slot) continue;
+        slot = std::move(connection);
+        return;
+    }
 }
 
 RegionalTerrainTile RegionalTerrainStore::load(const HeightTile& base, const RegionalReliefInputs& inputs,
@@ -36,20 +66,14 @@ RegionalTerrainTile RegionalTerrainStore::load(const HeightTile& base, const Reg
     auto key = regionalTerrainGeneration(base, inputs, &replaced);
     if (replaced) throw std::runtime_error("Regional elevation input is awaiting verification of a replacement");
     if (!key) return {};
-    {
-        const auto waiting = terrain_trace::now();
-        const std::lock_guard lock(mutex_);
-        terrain_trace::duration("regional_cache_lock_wait", waiting, base.id);
+    if (auto connection = takeConnection()) {
         if (stop.stop_requested()) return {};
         try {
-            if (!store_ && !path_.empty() && Clock::now() >= retryOpenAt_) {
-                store_ = std::make_unique<TerrainStore>(path_);
-            }
-            if (store_) {
-                if (auto cached = store_->read(base.id, *key)) {
-                    return {.tile = std::make_shared<HeightTile>(std::move(*cached)), .persisted = true,
-                            .cached = true, .pendingGeneration = {}};
-                }
+            auto cached = connection->read(base.id, *key);
+            returnConnection(std::move(connection));
+            if (cached && !stop.stop_requested()) {
+                return {.tile = std::make_shared<HeightTile>(std::move(*cached)), .persisted = true,
+                        .cached = true, .pendingGeneration = {}};
             }
         } catch (const std::exception& error) {
             retry(error);
@@ -85,13 +109,15 @@ RegionalTerrainTile RegionalTerrainStore::load(const HeightTile& base, const Reg
         result.reconstructionMilliseconds = milliseconds;
         return result;
     }
-    const std::lock_guard lock(mutex_);
-    try {
-        if (store_ && !stop.stop_requested()) {
-            result.persisted = store_->write(*key, *result.tile, {.reconstructionMilliseconds = milliseconds});
+    if (auto connection = takeConnection()) {
+        try {
+            if (!stop.stop_requested()) {
+                result.persisted = connection->write(*key, *result.tile, {.reconstructionMilliseconds = milliseconds});
+            }
+            returnConnection(std::move(connection));
+        } catch (const std::exception& error) {
+            retry(error);
         }
-    } catch (const std::exception& error) {
-        retry(error);
     }
     return result;
 }
@@ -109,11 +135,13 @@ void RegionalTerrainStore::persistPrepared(std::span<RegionalTerrainTile* const>
     if (entries.empty()) return;
 
     std::vector<std::uint8_t> admitted(entries.size());
-    const std::lock_guard lock(mutex_);
-    try {
-        if (store_ && !stop.stop_requested()) (void)store_->writeBatch(entries, admitted);
-    } catch (const std::exception& error) {
-        retry(error);
+    if (auto connection = takeConnection()) {
+        try {
+            if (!stop.stop_requested()) (void)connection->writeBatch(entries, admitted);
+            returnConnection(std::move(connection));
+        } catch (const std::exception& error) {
+            retry(error);
+        }
     }
     for (std::size_t index = 0; index < pending.size(); ++index) {
         pending[index]->persisted = admitted[index] != 0;

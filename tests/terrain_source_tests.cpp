@@ -322,6 +322,41 @@ void testAntialias() {
 
 }
 
+void testPackagedBootstrap(const fs::path& asset) {
+    TemporaryDirectory packaged, rebuilt;
+    WorldTerrainSource ready(packaged.path);
+    WorldTerrainSource raw(rebuilt.path, asset);
+    constexpr std::array ids{
+        TerrainTileId{}, TerrainTileId{1, 0, 0}, TerrainTileId{1, 1, 0},
+        TerrainTileId{1, 0, 1}, TerrainTileId{1, 1, 1},
+    };
+    for (const auto id : ids) {
+        const auto bootstrap = ready.load(id);
+        const auto normalized = raw.load(id);
+        require(bootstrap && normalized && bootstrap->elevations == normalized->elevations &&
+                bootstrap->classification == normalized->classification &&
+                bootstrap->provenance == normalized->provenance &&
+                bootstrap->maximumError == normalized->maximumError,
+                "Packaged canonical tiles must match raw normalization");
+    }
+    require(normalizedTerrainStatus(packaged.path, false).rows == 0 &&
+            normalizedTerrainStatus(rebuilt.path, false).rows == ids.size(),
+            "The immutable package must not duplicate canonical tiles in the writable store");
+}
+
+void testPreparedTail(const fs::path& asset) {
+    TemporaryDirectory directory;
+    WorldTerrainSource source(directory.path, asset);
+    for (int x = 0; x < 17; ++x) {
+        require(static_cast<bool>(source.load({5, x, 14}, {}, true)),
+                "Headless preparation did not normalize an available tile");
+    }
+    source.flushPrepared();
+    const auto status = normalizedTerrainStatus(directory.path, true);
+    require(status.rows == 17 && status.invalid == 0,
+            "Headless preparation dropped the final partial persistence batch");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -332,6 +367,8 @@ int main(int argc, char** argv) {
         testInitiallyUnavailable();
         testSparseComposition();
         testAntialias();
+        testPackagedBootstrap(asset);
+        testPreparedTail(asset);
         testCancelledCanvas();
         testShadedCanvasRecoversFromChartPressure();
         return 0;

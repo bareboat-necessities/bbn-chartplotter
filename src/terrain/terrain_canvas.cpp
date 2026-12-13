@@ -250,7 +250,10 @@ std::size_t prepareWorldTerrain(WorkerPool& workers, const std::filesystem::path
     });
     for (;;) {
         auto frame = engine.frame(view, logicalSize, true);
-        if (!frame.pending) return frame.tiles.size();
+        if (!frame.pending) {
+            source->flushPrepared();
+            return frame.tiles.size();
+        }
         std::unique_lock lock(mutex);
         completion.wait_for(lock, std::chrono::milliseconds(250), [&] { return woke; });
         woke = false;

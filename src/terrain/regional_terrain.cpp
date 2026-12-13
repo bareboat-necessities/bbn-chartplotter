@@ -306,13 +306,12 @@ public:
         landOnly_ = source.raster.landOnly;
     }
 
-    Observation sample(Point position) {
+    Observation sample(Point position, GeoPoint geographic) {
         double x = position.x;
         double y = position.y;
         if (webMercator_) {
             x = nearestWorldCopy(position, centerX_).x;
         } else {
-            const auto geographic = toGeographic(position);
             x = geographic.longitude;
             y = geographic.latitude;
             if (toRaster_ && !toRaster_->Transform(1, &x, &y)) return {};
@@ -378,7 +377,7 @@ private:
 
     static GDALDataset* open(const RegionalReliefRaster& source, TerrainTileId id) {
         {
-            const terrain_trace::Scope registration("gdal_initialization", id);
+            const terrain_trace::Scope registration("gdal_registration_wait", id);
             registerGdalDrivers();
         }
         const terrain_trace::Scope opening("regional_raster_open", id);
@@ -391,9 +390,12 @@ private:
     float pixel(int x, int y) {
         const auto bx = x / blockSide * blockSide;
         const auto by = y / blockSide * blockSide;
-        auto block = std::ranges::find_if(blocks_, [bx, by](const Block& item) {
-            return item.x == bx && item.y == by;
-        });
+        auto* block = blocks_.data() + lastBlock_;
+        if (block->x != bx || block->y != by) {
+            block = std::ranges::find_if(blocks_, [bx, by](const Block& item) {
+                return item.x == bx && item.y == by;
+            });
+        }
         if (block == blocks_.end()) {
             block = std::ranges::min_element(blocks_, {}, &Block::lastUsed);
             const auto width = std::min(blockSide, width_ - bx);
@@ -413,6 +415,7 @@ private:
             block->y = by;
             block->width = width;
         }
+        lastBlock_ = static_cast<std::size_t>(block - blocks_.data());
         block->lastUsed = ++use_;
         const auto i = static_cast<std::size_t>((y - by) * block->width + x - bx);
         const auto raw = block->samples[i];
@@ -430,6 +433,7 @@ private:
     GDALRasterBand* elevation_{}, *mask_{}, *alpha_{};
     std::array<double, 6> affine_{}, inverse_{};
     std::array<Block, 8> blocks_;
+    std::size_t lastBlock_{};
     std::uint64_t use_{};
     int width_{}, height_{};
     double centerX_{}, geographicPeriod_{}, scale_{}, offset_{}, noData_{};
@@ -867,6 +871,13 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
     const auto latitude = toGeographic(box.center()).latitude;
     const auto projectedSpacing = (box.east - box.west) / HeightTile::intervals;
     const auto groundSpacing = projectedSpacing * std::cos(latitude * std::numbers::pi / 180.0);
+    std::array<Point, HeightTile::side> projectedLattice;
+    std::array<GeoPoint, HeightTile::side> geographicLattice;
+    for (int index = 0; index < HeightTile::side; ++index) {
+        const int knot = index - HeightTile::halo;
+        projectedLattice[index] = terrainTileSample(world.id, knot, knot);
+        geographicLattice[index] = toGeographic(projectedLattice[index]);
+    }
     std::exception_ptr error, invalid;
     for (auto& source : validatedCandidates(inputs)) {
         if (stop.stop_requested()) return {};
@@ -875,11 +886,12 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
             const terrain_trace::Scope sampling("regional_elevation_normalization", world.id);
             Candidate candidate{.source = std::move(source), .grid = {}, .resolution = reader.resolution,
                                 .scaleClass = static_cast<int>(std::lround(100 * std::log2(reader.resolution)))};
-            for (int y = -HeightTile::halo; y <= HeightTile::intervals + HeightTile::halo; ++y) {
+            for (int y = 0; y < HeightTile::side; ++y) {
                 if (stop.stop_requested()) return {};
-                for (int x = -HeightTile::halo; x <= HeightTile::intervals + HeightTile::halo; ++x) {
-                    auto& sample = candidate.grid[HeightTile::sampleIndex(x, y)];
-                    sample = reader.sample(terrainTileSample(world.id, x, y));
+                for (int x = 0; x < HeightTile::side; ++x) {
+                    candidate.grid[y * HeightTile::side + x] = reader.sample(
+                        {projectedLattice[x].x, projectedLattice[y].y},
+                        {geographicLattice[x].longitude, geographicLattice[y].latitude});
                 }
             }
             if (reader.resolution < groundSpacing) {
@@ -893,8 +905,8 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
                         const auto south = candidate.grid[HeightTile::sampleIndex(x, y + 1)];
                         if (east.weight < 1 || south.weight < 1 || material(east.height) != material(south.height)) continue;
                         const auto corner = terrainTileSample(world.id, x, y);
-                        const auto actual = reader.sample({corner.x + projectedSpacing * 0.5,
-                                                          corner.y - projectedSpacing * 0.5});
+                        const Point midpoint{corner.x + projectedSpacing * 0.5, corner.y - projectedSpacing * 0.5};
+                        const auto actual = reader.sample(midpoint, toGeographic(midpoint));
                         if (actual.weight < 1 || material(actual.height) != material(east.height)) continue;
                         candidate.subgridError = std::max(candidate.subgridError,
                             std::abs(actual.height - (east.height + south.height) * 0.5F));

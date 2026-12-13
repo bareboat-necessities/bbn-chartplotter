@@ -120,6 +120,7 @@ jobs:
           test -x /usr/bin/chart-pdf
           test -x /usr/bin/chart-query
           test -r /usr/share/bbn-chartplotter/gebco-2026-coarse.nc
+          test -r /usr/share/bbn-chartplotter/gebco-2026-bootstrap.sqlite3
           test -r /usr/share/doc/bbn-chartplotter/GEBCO-NOTICE.md
 
       - name: Open packaged worldwide terrain with an empty offline cache
@@ -139,10 +140,12 @@ jobs:
           mkdir -m 700 "$XDG_RUNTIME_DIR"
           export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
           test -r "$VK_DRIVER_FILES"
+          export BBN_TERRAIN_TRACE="$work_dir/terrain-trace.json"
           timeout 30s xvfb-run -a /usr/bin/chartplotter --offline --basemap-only \
             --view=178,-20,-178,-16 --relief-mode shaded --size 640x400 --profile --frames 2 \
             --cache-dir "$work_dir/cache" --snapshot "$work_dir/offline-relief.png" 2>&1 | tee "$work_dir/vulkan.log"
           grep -Fq 'Relief draft first frame after' "$work_dir/vulkan.log"
+          grep -Fq '"name":"packaged_terrain_decode"' "$work_dir/terrain-trace.json"
           test -s "$work_dir/offline-relief.png"
           if grep -Eq 'Validation Error|VUID-[^ ]+|SYNC-HAZARD' "$work_dir/vulkan.log"; then
             exit 1

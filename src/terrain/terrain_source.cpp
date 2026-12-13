@@ -19,6 +19,7 @@
 #include <chrono>
 #include <charconv>
 #include <cmath>
+#include <condition_variable>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -483,6 +484,7 @@ struct WorldTerrainSource::Impl {
         int columns{}, rows{};
         WorldDatum datum{WorldDatum::unverified};
         bool packaged{}, netCdf{};
+        std::vector<std::shared_ptr<const HeightTile>> packagedTiles;
         IdleConnections<WorldElevationRaster, 2> readers;
         std::mutex netCdfMutex;
         std::unique_ptr<WorldElevationRaster> netCdfReader;
@@ -522,6 +524,21 @@ struct WorldTerrainSource::Impl {
             checksum = (checksum ^ byte) * 1099511628211ULL;
         }
         return checksum;
+    }
+
+    static bool loadPackagedTiles(Source& source) {
+        const auto database = source.path.parent_path() / "gebco-2026-bootstrap.sqlite3";
+        std::error_code error;
+        if (!fs::is_regular_file(database, error)) return false;
+        try {
+            auto tiles = readPackagedTerrain(database, source.generation);
+            if (tiles.empty()) return false;
+            for (auto& tile : tiles) source.packagedTiles.push_back(std::make_shared<HeightTile>(std::move(tile)));
+            return true;
+        } catch (const std::exception&) {
+            source.packagedTiles.clear();
+            return false;
+        }
     }
 
     bool readSourceHeader(Source& source, std::size_t level) const {
@@ -631,28 +648,37 @@ struct WorldTerrainSource::Impl {
                 source->fileIdentity = identity;
                 if (!usePackagedDigest) source->generation = identity;
                 source->packaged = packaged;
-                if (!readSourceHeader(*source, i)) {
-                    if (usePackagedDigest) source->generation = packagedGeneration(path);
-                    if (source->generation.empty()) continue;
-                    const CPLErrorHandlerPusher quiet(CPLQuietErrorHandler);
-                    auto raster = std::make_unique<WorldElevationRaster>(path);
-                    if (rasterGeneration(path) != identity) {
-                        sources[i] = std::move(current);
-                        continue;
+                const bool cachedHeader = readSourceHeader(*source, i);
+                if (!cachedHeader && usePackagedDigest) source->generation = packagedGeneration(path);
+                if (source->generation.empty()) continue;
+                const bool bundled = usePackagedDigest && loadPackagedTiles(*source);
+                if (!cachedHeader) {
+                    if (bundled) {
+                        // The asset contains the canonical tiles of the 16′
+                        // GEBCO package with the matching raw file digest.
+                        source->columns = 1350;
+                        source->rows = 675;
+                        source->columnSpacing = source->rowSpacing = 360.0 / source->columns;
+                        source->datum = WorldDatum::gebco;
+                        source->netCdf = true;
+                    } else {
+                        const CPLErrorHandlerPusher quiet(CPLQuietErrorHandler);
+                        auto raster = std::make_unique<WorldElevationRaster>(path);
+                        source->columns = raster->columns;
+                        source->rows = raster->rows;
+                        source->columnSpacing = raster->projection[1];
+                        source->rowSpacing = -raster->projection[5];
+                        source->datum = referenceDatum(*raster, usePackagedDigest);
+                        source->netCdf = std::string_view(raster->data->GetDriverName()) == "netCDF";
+                        if (source->netCdf) source->netCdfReader = std::move(raster);
+                        else source->readers.give(std::move(raster));
                     }
-                    source->columns = raster->columns;
-                    source->rows = raster->rows;
-                    source->columnSpacing = raster->projection[1];
-                    source->rowSpacing = -raster->projection[5];
-                    source->datum = referenceDatum(*raster, packaged && package.empty());
-                    source->netCdf = std::string_view(raster->data->GetDriverName()) == "netCDF";
-                    if (source->netCdf) source->netCdfReader = std::move(raster);
-                    else source->readers.give(std::move(raster));
-                    writeSourceHeader(*source, i);
-                } else if (rasterGeneration(path) != identity) {
+                }
+                if (rasterGeneration(path) != identity) {
                     sources[i] = std::move(current);
                     continue;
                 }
+                if (!cachedHeader) writeSourceHeader(*source, i);
                 source->attribution = provenance(source->datum, std::max(source->columnSpacing, source->rowSpacing));
                 sources[i] = std::move(source);
                 failedIdentity[i].clear();
@@ -710,29 +736,66 @@ struct WorldTerrainSource::Impl {
     };
     static constexpr std::size_t maximumWriteBatch = 32;
 
-    void publishTile(TerrainStore& store, CacheWrite write) {
+    void publishTile(TerrainStore& store, CacheWrite write, std::stop_token stop) {
         {
-            const std::lock_guard lock(writeMutex);
-            if (pendingWrites.size() >= maximumWriteBatch) return;
+            std::unique_lock lock(writeMutex);
+            const auto space = [&] { return pendingWrites.size() < maximumWriteBatch; };
+            if (!space() && write.retention.prepared) {
+                const auto waiting = terrain_trace::now();
+                const auto available = writeChanged.wait(lock, stop, space);
+                terrain_trace::duration("world_cache_backpressure_wait", waiting, write.tile->id);
+                if (!available) return;
+            } else if (!space()) {
+                terrain_trace::instant("world_cache_interactive_write_skipped", write.tile->id);
+                return;
+            }
+            if (stop.stop_requested()) return;
+            const bool prepared = write.retention.prepared;
             pendingWrites.push_back(std::move(write));
-            if (writerActive) return;
+            if (writerActive || (prepared && pendingWrites.size() < 16)) return;
             writerActive = true;
         }
+        writePending(store);
+    }
+
+    void flushPrepared(std::stop_token stop) {
+        {
+            std::unique_lock lock(writeMutex);
+            if (!writeChanged.wait(lock, stop, [&] { return !writerActive; }) ||
+                stop.stop_requested() || pendingWrites.empty()) return;
+            writerActive = true;
+        }
+        if (auto store = takeStore()) {
+            writePending(*store);
+            stores.give(std::move(store));
+        } else {
+            const std::lock_guard lock(writeMutex);
+            writerActive = false;
+            writeChanged.notify_all();
+        }
+    }
+
+    void writePending(TerrainStore& store) {
         std::vector<CacheWrite> batch;
         for (;;) {
             {
                 const std::lock_guard lock(writeMutex);
                 if (pendingWrites.empty()) {
                     writerActive = false;
+                    writeChanged.notify_all();
                     return;
                 }
                 batch.swap(pendingWrites);
+                writeChanged.notify_all();
             }
             try {
                 std::vector<TerrainCacheEntry> entries;
                 entries.reserve(batch.size());
                 for (const auto& item : batch) entries.push_back({item.generation, *item.tile, item.retention});
-                (void)store.writeBatch(entries);
+                const auto admitted = store.writeBatch(entries);
+                if (admitted < entries.size()) {
+                    terrain_trace::instant("world_cache_publication_skipped", {}, entries.size() - admitted);
+                }
             } catch (const std::exception& error) {
                 std::clog << "Write normalized terrain: " << error.what() << '\n';
             }
@@ -740,8 +803,12 @@ struct WorldTerrainSource::Impl {
         }
     }
 
-    std::shared_ptr<const HeightTile> readTile(Source& source, TerrainStore* store, TerrainTileId id,
+    std::shared_ptr<const HeightTile> readTile(Source& source, std::unique_ptr<TerrainStore>& store, TerrainTileId id,
                                                std::stop_token stop, bool prepared) {
+        if (id.zoom <= 1 && !source.packagedTiles.empty()) {
+            return source.packagedTiles[id.zoom == 0 ? 0 : 1 + id.x + 2 * id.y];
+        }
+        if (!store) store = takeStore();
         if (store) {
             try {
                 if (auto cached = store->read(id, source.generation); cached && !stop.stop_requested()) {
@@ -796,7 +863,7 @@ struct WorldTerrainSource::Impl {
                         .prepared = prepared,
                         .protectFallback = source.packaged && id.zoom <= 1 && coversTile(*tile),
                     },
-                });
+                }, stop);
             } catch (const std::exception& error) {
                 std::clog << "Write normalized terrain: " << error.what() << '\n';
             }
@@ -804,7 +871,7 @@ struct WorldTerrainSource::Impl {
         return tile;
     }
 
-    std::shared_ptr<const HeightTile> compose(const SourceSet& sources, TerrainStore* store,
+    std::shared_ptr<const HeightTile> compose(const SourceSet& sources, std::unique_ptr<TerrainStore>& store,
                                               TerrainTileId id, std::stop_token stop, bool prepared) {
         std::array<Source*, std::tuple_size_v<SourceSet>> candidates{};
         auto end = candidates.begin();
@@ -858,9 +925,9 @@ struct WorldTerrainSource::Impl {
         if (!validTerrainTileId(id) || stop.stop_requested()) return {};
         const auto selected = refresh(false, stop);
         if (!selected || stop.stop_requested()) return {};
-        auto store = takeStore();
+        std::unique_ptr<TerrainStore> store;
         const terrain_trace::Scope composition("world_source_composition", id);
-        auto tile = compose(selected->sources, store.get(), id, stop, prepared);
+        auto tile = compose(selected->sources, store, id, stop, prepared);
         stores.give(std::move(store));
         if (stop.stop_requested() || inventory.load() != selected) return {};
         return tile;
@@ -877,6 +944,7 @@ struct WorldTerrainSource::Impl {
     std::atomic<float> availableResolution{-1.0F};
     IdleConnections<TerrainStore, 4> stores;
     std::mutex writeMutex;
+    std::condition_variable_any writeChanged;
     std::vector<CacheWrite> pendingWrites;
     bool writerActive{};
 };
@@ -902,6 +970,10 @@ std::uint64_t WorldTerrainSource::refresh(std::stop_token stop) {
 
 std::shared_ptr<const HeightTile> WorldTerrainSource::load(TerrainTileId id, std::stop_token stop, bool prepared) {
     return impl_->load(id, stop, prepared);
+}
+
+void WorldTerrainSource::flushPrepared(std::stop_token stop) {
+    impl_->flushPrepared(stop);
 }
 
 } // namespace chart

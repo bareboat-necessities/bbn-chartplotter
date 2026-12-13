@@ -252,8 +252,9 @@ public:
     }
 
     void bind(int position, std::span<const std::uint8_t> bytes) const {
+        // Encoded entries outlive this use, including the reset and clear.
         check(sqlite3_db_handle(statement_), sqlite3_bind_blob64(statement_, position, bytes.data(), bytes.size(),
-            SQLITE_TRANSIENT));
+            SQLITE_STATIC));
     }
 
     int step() const { return sqlite3_step(statement_); }
@@ -566,11 +567,11 @@ struct TerrainStore::Impl {
         return storedBytes(walPath).value_or(0) < walLimit;
     }
 
-    [[nodiscard]] bool ensureWalSpace() const {
+    [[nodiscard]] bool ensureWalSpace(bool prepared = false) const {
         if (walHasSpace()) return true;
         // An existing reader can keep old WAL frames alive. Skip cache writes
         // until that reader leaves instead of blocking or growing without limit.
-        check(db.get(), sqlite3_busy_timeout(db.get(), 0));
+        check(db.get(), sqlite3_busy_timeout(db.get(), prepared ? 100 : 0));
         const int result = sqlite3_wal_checkpoint_v2(db.get(), "main", SQLITE_CHECKPOINT_TRUNCATE, nullptr, nullptr);
         check(db.get(), sqlite3_busy_timeout(db.get(), 250));
         if (result == SQLITE_BUSY || result == SQLITE_LOCKED) return false;
@@ -701,7 +702,10 @@ struct TerrainStore::Impl {
 
     PublishResult publishBatch(std::span<const EncodedTile> entries, bool reclaim) {
         const terrain_trace::Scope publication("normalized_cache_transaction");
-        if (!ensureWalSpace()) return PublishResult::deferred;
+        const bool prepared = std::ranges::any_of(entries, [](const auto& entry) {
+            return entry.entry->retention.prepared;
+        });
+        if (!ensureWalSpace(prepared)) return PublishResult::deferred;
         const auto waiting = terrain_trace::now();
         const Transaction transaction(db.get(), true);
         terrain_trace::duration("normalized_cache_write_lock_wait", waiting);
@@ -817,6 +821,31 @@ std::size_t TerrainStore::writeBatch(std::span<const TerrainCacheEntry> entries,
         admitted = admitted.subspan(admittedCount);
     }
     return written;
+}
+
+std::vector<HeightTile> readPackagedTerrain(const std::filesystem::path& path, std::string_view generation) {
+    const terrain_trace::Scope decode("packaged_terrain_decode");
+    const auto db = openDatabase(immutableSqliteUri(path).c_str(), SQLITE_OPEN_READONLY | SQLITE_OPEN_URI);
+    validateSchema(db.get());
+    const auto sql = std::string("SELECT ") + tileFields + ", zoom, x, y, generation "
+        "FROM terrain_tiles WHERE generation = ?1 ORDER BY zoom, y, x LIMIT 6";
+    const auto query = prepare(db.get(), sql.c_str());
+    const StatementUse use(query.get());
+    use.bind(1, generation);
+    std::vector<HeightTile> tiles;
+    tiles.reserve(5);
+    int result{};
+    while ((result = use.step()) == SQLITE_ROW) {
+        HeightTile tile;
+        const auto index = static_cast<int>(tiles.size()) - 1;
+        const auto expected = index < 0 ? TerrainTileId{} : TerrainTileId{1, index % 2, index / 2};
+        if (index >= 4 || !unpackKey(query.get(), tile.id) || tile.id != expected || !unpackTile(query.get(), tile) ||
+            std::ranges::find(tile.elevations, HeightTile::noData) != tile.elevations.end()) return {};
+        tiles.push_back(std::move(tile));
+    }
+    if (result != SQLITE_DONE) databaseError(db.get());
+    if (tiles.size() != 5) return {};
+    return tiles;
 }
 
 TerrainStoreStatus normalizedTerrainStatus(const std::filesystem::path& cacheDirectory, bool verify) {

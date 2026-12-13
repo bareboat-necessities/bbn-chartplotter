@@ -12,6 +12,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <vector>
 
 namespace chart {
 
@@ -51,6 +52,11 @@ struct TerrainCacheEntry {
 // compacts the store. Original worldwide and regional rasters are untouched.
 [[nodiscard]] TerrainPruneResult pruneNormalizedTerrain(const std::filesystem::path& cacheDirectory,
                                                          std::uint64_t maximumBytes);
+
+// Read the five canonical coarse tiles shipped with the matching raw raster.
+// The asset is immutable and is never copied into the writable cache.
+[[nodiscard]] std::vector<HeightTile> readPackagedTerrain(const std::filesystem::path& path,
+                                                         std::string_view generation);
 
 // Persistent normalized tiles, indexed by canonical ID and input generation.
 // Give each worker its own connection. Database I/O belongs off the UI thread.

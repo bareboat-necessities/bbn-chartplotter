@@ -7,6 +7,8 @@
 #include "terrain/height_tile.hpp"
 #include "terrain/terrain_store.hpp"
 
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <exception>
 #include <mutex>
@@ -37,12 +39,14 @@ public:
     void persistPrepared(std::span<RegionalTerrainTile* const> prepared, std::stop_token stop);
 
 private:
+    std::unique_ptr<TerrainStore> takeConnection();
+    void returnConnection(std::unique_ptr<TerrainStore> connection);
     void retry(const std::exception& error);
     std::filesystem::path path_;
     std::shared_ptr<const ResourceManager> resources_;
-    std::mutex mutex_;
-    std::unique_ptr<TerrainStore> store_;
-    std::chrono::steady_clock::time_point retryOpenAt_;
+    std::mutex connectionsMutex_;
+    std::array<std::unique_ptr<TerrainStore>, 8> idleConnections_;
+    std::atomic<std::chrono::steady_clock::time_point> retryOpenAt_{};
 };
 
 } // namespace chart

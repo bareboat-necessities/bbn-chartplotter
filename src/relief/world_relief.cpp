@@ -232,8 +232,11 @@ void installWorldRelief(const fs::path& cache, Resolution resolution, bool offli
             policy = resolution == Resolution::full && level != resolution ? ExistingGrid::verify : ExistingGrid::refresh;
         }
         installLevel(cache, level, offline, policy, progress, stop);
-        if (level == resolution) return;
+        if (level == resolution) break;
     }
+    // Prepare the root and its source metadata while the files are warm.
+    // A later viewer can select a tier before initializing GDAL.
+    (void)WorldTerrainSource(cache).load({}, stop);
 }
 
 void importWorldRelief(const fs::path& cache, Resolution resolution, const fs::path& source) {
@@ -256,6 +259,7 @@ void importWorldRelief(const fs::path& cache, Resolution resolution, const fs::p
     staged.publish();
     std::error_code ignored;
     fs::remove(httpValidatorFile(destination), ignored);
+    (void)WorldTerrainSource(cache).load({});
 }
 
 std::vector<WorldReliefLevel> worldReliefStatus(const fs::path& cache, bool verify) {

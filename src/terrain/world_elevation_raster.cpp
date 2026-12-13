@@ -39,7 +39,7 @@ WorldElevationRaster::WorldElevationRaster(const fs::path& path) {
     std::error_code error;
     if (!fs::is_regular_file(path, error)) throw std::runtime_error("World relief grid is unavailable");
     {
-        const terrain_trace::Scope registration("gdal_initialization");
+        const terrain_trace::Scope registration("gdal_registration_wait");
         registerGdalDrivers();
     }
     const terrain_trace::Scope opening("world_raster_open_and_metadata");
@@ -95,6 +95,8 @@ WorldElevationRaster::WorldElevationRaster(const fs::path& path) {
         scaled || (marked && offset != 0)) {
         throw std::runtime_error("World relief grid must store signed elevations in metres");
     }
+    elevation_ = band;
+    if (!(band->GetMaskFlags() & (GMF_ALL_VALID | GMF_NODATA))) mask_ = band->GetMaskBand();
 }
 
 // Longitude sample indices are unwrapped so the same four samples are
@@ -108,20 +110,18 @@ double WorldElevationRaster::row(double latitude) const {
 }
 
 void WorldElevationRaster::read(int column, int row, int width, int height, float* output, int pitch) const {
-    auto* band = data->GetRasterBand(1);
-    auto* mask = (band->GetMaskFlags() & (GMF_ALL_VALID | GMF_NODATA)) ? nullptr : band->GetMaskBand();
     std::vector<std::uint8_t> validity;
     for (int copied = 0; copied < width;) {
         const auto x = modulo(column + copied, columns);
         const auto count = std::min(columns - x, width - copied);
-        if (band->RasterIO(GF_Read, x, row, count, height, output + copied, count, height, GDT_Float32,
-                           sizeof(float), static_cast<GSpacing>(pitch) * sizeof(float), nullptr) != CE_None) {
+        if (elevation_->RasterIO(GF_Read, x, row, count, height, output + copied, count, height, GDT_Float32,
+                                 sizeof(float), static_cast<GSpacing>(pitch) * sizeof(float), nullptr) != CE_None) {
             throw std::runtime_error("Cannot read a block of world relief elevations");
         }
-        if (mask) {
+        if (mask_) {
             validity.resize(static_cast<std::size_t>(count) * height);
-            if (mask->RasterIO(GF_Read, x, row, count, height, validity.data(), count, height,
-                               GDT_Byte, 0, 0, nullptr) != CE_None) {
+            if (mask_->RasterIO(GF_Read, x, row, count, height, validity.data(), count, height,
+                                 GDT_Byte, 0, 0, nullptr) != CE_None) {
                 throw std::runtime_error("Cannot read a block of world relief coverage");
             }
             for (int y = 0; y < height; ++y) {
@@ -134,11 +134,6 @@ void WorldElevationRaster::read(int column, int row, int width, int height, floa
         }
         copied += count;
     }
-}
-
-bool WorldElevationRaster::valid(float value) const {
-    return std::isfinite(value) && (!noData || value != static_cast<float>(*noData)) &&
-        value >= -12000 && value <= 10000;
 }
 
 void WorldElevationRaster::verify(std::stop_token stop) const {

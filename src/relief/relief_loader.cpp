@@ -1813,6 +1813,7 @@ public:
             results[index] = submit(std::move(inputs[index])).get();
             persist(std::span(results).subspan(index, 1));
         }
+        world_->flushPrepared(stop);
         return results;
     }
 

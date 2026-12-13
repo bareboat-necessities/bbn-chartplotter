@@ -6,6 +6,10 @@ elevation grid. It contains 1,350 × 675 signed metre samples at a spacing of
 the 15 arc-second source. The file contains topography and bathymetry. Heights
 are approximate and have no verified conversion to local chart datums.
 
+`gebco-2026-bootstrap.sqlite3` contains the root and four first-level
+heightfields derived from this copy on the chartplotter's global sample lattice.
+The same attribution and usage terms apply.
+
 **Do not use this grid for navigation or safety at sea.** Nautical soundings,
 contours and hazards come from the nautical chart. GEBCO, IHO and IOC do not
 endorse Chartplotter. The data are provided as-is and their accuracy,
