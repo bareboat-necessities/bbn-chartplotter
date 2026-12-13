@@ -2595,6 +2595,51 @@ void testPreparedTerrainStartup(SDL_Window* window) {
            "Refreshing the drawable must preserve resident terrain and its settled overlay");
 }
 
+void testVisibleTerrainUploadPriority(SDL_Window* window) {
+    using namespace chart;
+    Renderer renderer(window, {.samples = 1});
+    const auto tile = [](TerrainTileId id) {
+        auto result = uniformHeightTile(-100, TerrainSurface::water);
+        result->id = id;
+        return result;
+    };
+    constexpr TerrainTileId detailId{3, 6, 3};
+    View view{terrainTileBounds(detailId).center(), 250, 0, 65};
+    view.relief.mode = ReliefPresentation::exploration;
+    view.relief.shadeStrength = 0;
+    std::vector<std::shared_ptr<const HeightTile>> tiles{
+        tile({}), tile({1, 0, 0}), tile({1, 0, 1}), tile({1, 1, 0}), tile({1, 1, 1}), tile({2, 3, 1})};
+    renderer.setTerrainTiles(tiles);
+    const auto coarse = settledTerrain(renderer, view);
+
+    // Low-numbered guard-band requests would otherwise fill the first
+    // eight upload slots before the visible fine tile is reached.
+    for (int x = 0; x < 3; ++x) {
+        for (int y = 0; y < 4; ++y) tiles.push_back(tile({2, x, y}));
+    }
+    const auto detail = tile(detailId);
+    for (int y = 10; y <= 22; ++y) {
+        for (int x = 10; x <= 22; ++x) {
+            const auto i = HeightTile::sampleIndex(x, y);
+            detail->elevations[i] = 500;
+            detail->classification[i] = TerrainSurface::land;
+        }
+    }
+    tiles.push_back(detail);
+    renderer.setTerrainTiles(std::move(tiles));
+    snapshot(renderer, view);
+    expect(renderer.visibilityReport().visibleDraftRelief &&
+           !renderer.presentedTerrainTile(detailId, detail.get(), true),
+           "A prioritized tile must still start at its parent's surface");
+    SDL_Delay(10);
+    snapshot(renderer, view);
+    expect(renderer.presentedTerrainTile(detailId, detail.get(), true),
+           "Visible fine terrain must upload before the offscreen guard band");
+    expect(settledTerrain(renderer, view).rgba != coarse.rgba &&
+           renderer.presentedTerrainTile(detailId, detail.get()),
+           "A prioritized tile must finish admission and provide settled detail");
+}
+
 void testExactNauticalCoverageOnTerrain(SDL_Window* window) {
     using namespace chart;
     Renderer renderer(window, {.samples = 1});
@@ -2681,6 +2726,7 @@ int main(int argc, char** argv) {
         testDiagonalTerrainBalance(window.get());
         testTerrainAnchoredOverlays(window.get());
         testPreparedTerrainStartup(window.get());
+        testVisibleTerrainUploadPriority(window.get());
         testExactNauticalCoverageOnTerrain(window.get());
         testDepthAttachmentUnderGpuPressure(window.get());
         testTerrainReplacementAllocationFailure(window.get());

@@ -3324,9 +3324,15 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
         if (startTransition) recordUpload(started, batch.size());
     }
 
-    for (const auto& [id, tile] : wantedTerrain_) {
+    const Point size{static_cast<double>(width), static_cast<double>(height)};
+    const auto expanded = displayedSize(view, size);
+    const auto viewport = viewportBounds(view, expanded);
+    using TerrainRequest = decltype(wantedTerrain_)::value_type;
+    std::vector<const TerrainRequest*> pending;
+    for (const auto& request : wantedTerrain_) {
+        const auto& [id, tile] = request;
         if (chartLimited || terrainStartup_ == TerrainStartup::blending ||
-            (id.zoom && !terrain_.contains(TerrainTileId{}))) break;
+            (id.zoom && !terrain_.contains(TerrainTileId{}) && pending.empty())) break;
         const auto resident = terrain_.find(id);
         const auto previous = resident == terrain_.end() ? nullptr : resident->second.source.lock();
         if (previous && (previous == tile || (previous->elevations == tile->elevations &&
@@ -3337,6 +3343,26 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
         // Never restart admission against the parent. A visible replacement
         // waits until it can transition alongside its affected neighbors.
         if (previous && resident->second.lastDraw != 0 && resident->second.lastDraw == lastTerrainDraw_) continue;
+        pending.push_back(&request);
+    }
+
+    // The loader keeps a guard band around the visible extent. Give visible
+    // requests first use of a limited upload batch while preserving zoom
+    // order within each group.
+    if (!staging && terrain_.contains(TerrainTileId{}) && uploaded < uploadLimit &&
+        pending.size() > uploadLimit - uploaded) {
+        std::stable_partition(pending.begin(), pending.end(), [&](const auto* request) {
+            auto bounds = terrainTileBounds(request->first);
+            const auto shift = std::round((viewport.center().x - bounds.center().x) / worldWidth) * worldWidth;
+            bounds.west += shift;
+            bounds.east += shift;
+            return bounds.intersects(viewport);
+        });
+    }
+    for (const auto* request : pending) {
+        const auto& [id, tile] = *request;
+        if (id.zoom && !terrain_.contains(TerrainTileId{})) break;
+        const auto resident = terrain_.find(id);
         if (uploaded >= uploadLimit) {
             terrainUploadPending_ = true;
             ++limited;
@@ -3369,9 +3395,6 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
         recordUpload(started, 1);
     }
 
-    const Point size{static_cast<double>(width), static_cast<double>(height)};
-    const auto expanded = displayedSize(view, size);
-    const auto viewport = viewportBounds(view, expanded);
     const auto now = Clock::now();
     advanceTerrainStartup(now);
     const bool blendingStartup = terrainStartup_ == TerrainStartup::blending;
