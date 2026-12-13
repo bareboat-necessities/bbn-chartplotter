@@ -33,6 +33,7 @@
 #include "scheduler/resource_manager.hpp"
 #include "terrain/terrain_canvas.hpp"
 #include "terrain/terrain_store.hpp"
+#include "terrain/terrain_trace.hpp"
 #include "util/png_snapshot.hpp"
 
 #include <SDL.h>
@@ -2285,13 +2286,16 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         }
     };
 
+    std::uint64_t terrainTraceFrame{};
     while (running) {
+        const chart::terrain_trace::Frame traceFrame(terrainTraceFrame);
         SDL_Event event{};
         // The worker wakes this loop when a chart or progress update is ready.
         const bool visible = (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED) == 0;
         const bool chartGeometryBlocked = visible && renderer.chartGeometryUploadPending();
         const bool rasterUploadBlocked = visible && renderer.visibilityReport().resourceLimitedRasterPages != 0;
         if (!dirty || !visible) {
+            const chart::terrain_trace::Scope trace("canvas_event_wait");
             const bool basemapPending = !basemap.settled();
             if (crosshair.waiting() || !finished || rasterPending || reliefLimited || !draftSettled ||
                 terrainTransitionPending ||
@@ -2487,8 +2491,9 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             view.tilt > std::max(0.0, view.relief.tiltThreshold - 15.0);
         const bool planarRelief = view.relief.mode == chart::ReliefPresentation::shaded;
         const bool detailedReliefActive = reliefActive && !worldOverview;
-        if (options.rendering.profile && reliefActive && !reliefEntered) {
+        if (reliefActive && !reliefEntered && (options.rendering.profile || chart::terrain_trace::enabled())) {
             reliefEntered = std::chrono::steady_clock::now();
+            chart::terrain_trace::instant("terrain_presentation_started");
         }
         if (followViewport && (initialReady || moved)) {
             loader.requestViewport(chartViewport(window.get(), view, logical));
@@ -2713,7 +2718,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             }
             renderer.requestSnapshot();
         }
-        if (renderer.draw(view)) {
+        const auto terrainDrawStart = reliefActive ? chart::terrain_trace::now() : chart::terrain_trace::TimePoint{};
+        const bool drew = renderer.draw(view);
+        chart::terrain_trace::duration("terrain_canvas_draw", terrainDrawStart);
+        if (drew) {
             const bool basemapTransitioned = basemap.confirmPresentation(renderer.basemapViewReady(),
                                                                           renderer.supersededBasemapPages());
             const bool cursorChanged = crosshair.presented(renderer, inspector);
@@ -2725,9 +2733,11 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 });
             const bool terrainTransitionChanged =
                 std::exchange(terrainTransitionPending, report.terrainTransitionPending) != report.terrainTransitionPending;
+            if (reliefActive) chart::terrain_trace::instant("terrain_frame_presented");
             if (reliefEntered) {
                 const std::chrono::duration<double> since = std::chrono::steady_clock::now() - *reliefEntered;
                 if (report.visibleDraftRelief && !firstDraftFrameLogged) {
+                    chart::terrain_trace::instant("first_coarse_terrain_frame");
                     std::clog << "Relief draft first frame after " << since.count() << " s\n";
                     firstDraftFrameLogged = true;
                 }
@@ -2735,15 +2745,18 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                     terrain->confirmPresentation([&](chart::TerrainTileId id, const chart::HeightTile* source) {
                         return renderer.presentedTerrainTile(id, source, true);
                     })) {
+                    chart::terrain_trace::instant("first_regional_contribution_frame");
                     std::clog << "Relief regional contribution first frame after " << since.count() << " s\n";
                     firstRegionalContributionLogged = true;
                 }
                 if (!firstSettledFrameLogged && report.visibleDraftRelief && draftSettled &&
                     !terrainTransitionPending && (!detailedReliefActive || reliefReady)) {
+                    chart::terrain_trace::instant("first_settled_terrain_frame");
                     std::clog << "Relief settled first frame after " << since.count() << " s\n";
                     firstSettledFrameLogged = true;
                 }
                 if (normalizedRegionalResident && !firstDetailFrameLogged) {
+                    chart::terrain_trace::instant("first_admitted_regional_frame");
                     std::clog << "Relief detail first frame after " << since.count() << " s\n";
                     firstDetailFrameLogged = true;
                 }

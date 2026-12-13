@@ -4,6 +4,7 @@
 
 #include "terrain/terrain_store.hpp"
 
+#include "terrain/terrain_trace.hpp"
 #include "util/zstd_codec.hpp"
 
 #include <sqlite3.h>
@@ -527,6 +528,7 @@ std::string evictionOrder(bool useFocus) {
 struct TerrainStore::Impl {
     explicit Impl(const std::filesystem::path& path, std::uint64_t maximumBytes)
         : db(openStore(path)), walPath(path.string() + "-wal"), compressor(ZSTD_createCCtx(), ZSTD_freeCCtx) {
+        const terrain_trace::Scope setup("normalized_cache_setup");
         writable = configureStore(db.get(), maximumBytes);
         if (!compressor || ZSTD_isError(ZSTD_CCtx_setParameter(compressor.get(), ZSTD_c_checksumFlag, 1))) {
             throw std::runtime_error("Cannot allocate normalized terrain compressor");
@@ -632,6 +634,7 @@ struct TerrainStore::Impl {
 
     EncodedTile encode(const TerrainCacheEntry& entry) {
         const auto& tile = entry.tile;
+        const auto started = terrain_trace::now();
         if (!validKey(tile.id, entry.generation)) throw std::invalid_argument("Invalid normalized terrain tile key");
         if (!validMetadata(tile) || !validContributions(tile) ||
             tile.landRefinement > TerrainLandRefinement::copernicus90) {
@@ -643,6 +646,7 @@ struct TerrainStore::Impl {
             scratch.data(), scratch.size());
         if (ZSTD_isError(size)) throw std::runtime_error("Cannot compress normalized terrain tile");
         encoded.samples.resize(size);
+        terrain_trace::duration("normalized_cache_compression", started, tile.id, size);
         return encoded;
     }
 
@@ -696,8 +700,11 @@ struct TerrainStore::Impl {
     }
 
     PublishResult publishBatch(std::span<const EncodedTile> entries, bool reclaim) {
+        const terrain_trace::Scope publication("normalized_cache_transaction");
         if (!ensureWalSpace()) return PublishResult::deferred;
+        const auto waiting = terrain_trace::now();
         const Transaction transaction(db.get(), true);
+        terrain_trace::duration("normalized_cache_write_lock_wait", waiting);
         if (!transaction || !walHasSpace()) return PublishResult::deferred;
         const bool flush = reclaim || touches.size() == maximumTouches;
         if (flush) flushTouches();
@@ -768,11 +775,14 @@ std::optional<HeightTile> TerrainStore::read(TerrainTileId id, std::string_view 
         auto* const query = impl_->select.get();
         const StatementUse use(query);
         bindKey(use, id, generation);
+        const auto started = terrain_trace::now();
         const auto result = use.step();
+        terrain_trace::duration("normalized_cache_lookup", started, id, result == SQLITE_ROW);
         if (result == SQLITE_DONE) return std::nullopt;
         if (result != SQLITE_ROW) databaseError(impl_->db.get());
         row = sqlite3_column_int64(query, 9);
         revision = sqlite3_column_int64(query, 10);
+        const terrain_trace::Scope decoding("normalized_cache_decode", id);
         valid = unpackTile(query, tile);
     }
     if (!valid) {

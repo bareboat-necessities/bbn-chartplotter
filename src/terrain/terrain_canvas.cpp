@@ -10,6 +10,7 @@
 #include "terrain/regional_terrain_store.hpp"
 #include "terrain/terrain_source.hpp"
 #include "terrain/terrain_lod.hpp"
+#include "terrain/terrain_trace.hpp"
 
 #include <algorithm>
 #include <condition_variable>
@@ -28,14 +29,17 @@ public:
           regional_(options.cacheDirectory, options.resources) {}
 
     std::vector<TerrainTileId> registerSources(const RegionalReliefCoverage& coverage) {
+        const terrain_trace::Scope trace("regional_source_registration");
         return inventory_.registerSources(coverage);
     }
 
     std::vector<TerrainTileId> detailDomains(Bounds viewport) const {
+        const terrain_trace::Scope trace("viewport_source_inventory_query");
         return inventory_.detailDomains(viewport);
     }
 
     std::vector<TerrainTileId> refresh(std::stop_token stop) {
+        const terrain_trace::Scope trace("source_inventory_refresh");
         (void)world_.refresh(stop);
         return inventory_.refresh(stop);
     }
@@ -43,6 +47,7 @@ public:
     double availableWorldResolution() const { return world_.availableResolutionMetres(); }
 
     std::shared_ptr<const HeightTile> load(TerrainTileId id, std::stop_token stop) {
+        const terrain_trace::Scope trace("canvas_tile_load", id);
         const auto input = inventory_.sources(id);
         auto base = world_.load(id, stop);
         if (!base || input.rasters.empty() || stop.stop_requested()) return base;
@@ -103,6 +108,7 @@ public:
 
     TerrainCanvasFrame update(View view, Point size, Activity charts, bool active, bool approaching, bool regional,
                               Point drawable) {
+        const terrain_trace::Scope trace("terrain_viewport_update");
         TerrainCanvasFrame frame;
         const bool detailEnabled = source_ && regional && (active || approaching);
         if (detailEnabled && !regional_) {
@@ -175,12 +181,15 @@ private:
         refreshStop_ = std::stop_source{};
         auto work = std::make_shared<std::packaged_task<std::vector<TerrainTileId>()>>(
             [source = source_, token = refreshStop_.get_token()] { return source->refresh(token); });
+        const auto queued = terrain_trace::now();
         auto job = preparation_.tryPostTracked(Priority::nearbyChart,
-            [work, stop = refreshStop_.get_token(), wake = options_.wake, gate = refreshWakeGate_] {
+            [work, stop = refreshStop_.get_token(), wake = options_.wake, gate = refreshWakeGate_, queued] {
+                terrain_trace::duration("source_refresh_queue_wait", queued);
                 (*work)();
                 const std::lock_guard lock(*gate);
                 if (wake && !stop.stop_requested()) wake();
             });
+        terrain_trace::duration("source_refresh_scheduler_submission", queued);
         if (!job) return;
         refreshJob_ = *job;
         sourceRefresh_ = work->get_future();

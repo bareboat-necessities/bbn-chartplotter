@@ -3,6 +3,7 @@
 */
 
 #include "terrain/regional_terrain.hpp"
+#include "terrain/terrain_trace.hpp"
 
 #include "core/coordinates.hpp"
 #include "relief/raster_sidecars.hpp"
@@ -225,8 +226,9 @@ struct Observation {
 // adjacent knots without retaining a raster-sized buffer on each worker.
 class RegionalReader {
 public:
-    explicit RegionalReader(const RegionalReliefRaster& source)
-        : input_(open(source), GDALClose), toRaster_(nullptr, OGRCoordinateTransformation::DestroyCT) {
+    RegionalReader(const RegionalReliefRaster& source, TerrainTileId id)
+        : input_(open(source, id), GDALClose), toRaster_(nullptr, OGRCoordinateTransformation::DestroyCT), id_(id) {
+        const terrain_trace::Scope setup("regional_raster_metadata", id_);
         if (!input_) throw std::runtime_error("Cannot open regional elevation raster " + source.raster.path.string());
         const auto netcdf = source.raster.path.extension() == ".nc";
         const auto width = input_->GetRasterXSize();
@@ -374,8 +376,12 @@ private:
         std::array<std::uint8_t, blockSide * blockSide> alpha;
     };
 
-    static GDALDataset* open(const RegionalReliefRaster& source) {
-        registerGdalDrivers();
+    static GDALDataset* open(const RegionalReliefRaster& source, TerrainTileId id) {
+        {
+            const terrain_trace::Scope registration("gdal_initialization", id);
+            registerGdalDrivers();
+        }
+        const terrain_trace::Scope opening("regional_raster_open", id);
         const auto netcdf = source.raster.path.extension() == ".nc";
         const std::array drivers{netcdf ? "netCDF" : "GTiff", static_cast<const char*>(nullptr)};
         return static_cast<GDALDataset*>(GDALOpenEx(source.raster.path.c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY,
@@ -396,10 +402,13 @@ private:
                 return !band || band->RasterIO(GF_Read, bx, by, width, height, data,
                                                width, height, type, 0, 0, nullptr) == CE_None;
             };
+            const auto started = terrain_trace::now();
             if (!read(elevation_, block->samples.data(), GDT_Float32) ||
                 !read(mask_, block->mask.data(), GDT_Byte) || !read(alpha_, block->alpha.data(), GDT_Byte)) {
                 throw std::runtime_error("Cannot read regional elevation raster block");
             }
+            terrain_trace::duration("regional_raster_block_read", started, id_,
+                static_cast<std::int64_t>(width) * height * (sizeof(float) + (mask_ != nullptr) + (alpha_ != nullptr)));
             block->x = bx;
             block->y = by;
             block->width = width;
@@ -417,6 +426,7 @@ private:
 
     Dataset input_;
     Transform toRaster_;
+    TerrainTileId id_;
     GDALRasterBand* elevation_{}, *mask_{}, *alpha_{};
     std::array<double, 6> affine_{}, inverse_{};
     std::array<Block, 8> blocks_;
@@ -733,6 +743,7 @@ std::vector<TerrainTileId> RegionalTerrainInventory::refresh(std::stop_token sto
 }
 
 RegionalReliefInputs RegionalTerrainInventory::sources(TerrainTileId id) const {
+    const terrain_trace::Scope query("regional_source_inventory_query", id);
     RegionalReliefInputs result{{id.zoom, id.x, id.y}, {}};
     if (id.zoom < 1 || !validTerrainTileId(id)) return result;
     const std::shared_lock lock(impl_->mutex);
@@ -768,6 +779,7 @@ std::vector<TerrainTileId> RegionalTerrainInventory::detailDomains(Bounds footpr
 
 std::optional<std::string> regionalTerrainGeneration(const HeightTile& world, const RegionalReliefInputs& inputs,
                                                        bool* replaced) {
+    const terrain_trace::Scope generation("regional_source_generation", world.id);
     if (replaced) *replaced = false;
     if (world.id.zoom < 1 || !validTerrainTileId(world.id)) return {};
     const auto candidates = validatedCandidates(inputs, replaced);
@@ -859,7 +871,8 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
     for (auto& source : validatedCandidates(inputs)) {
         if (stop.stop_requested()) return {};
         try {
-            RegionalReader reader(source);
+            RegionalReader reader(source, world.id);
+            const terrain_trace::Scope sampling("regional_elevation_normalization", world.id);
             Candidate candidate{.source = std::move(source), .grid = {}, .resolution = reader.resolution,
                                 .scaleClass = static_cast<int>(std::lround(100 * std::log2(reader.resolution)))};
             for (int y = -HeightTile::halo; y <= HeightTile::intervals + HeightTile::halo; ++y) {
@@ -899,6 +912,7 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
         }
     }
     if (!stop.stop_requested() && candidates.empty() && invalid && !error) std::rethrow_exception(invalid);
+    const terrain_trace::Scope composition("regional_source_composition", world.id);
     std::ranges::sort(candidates, [](const Candidate& a, const Candidate& b) {
         const auto priorityA = std::pair{a.scaleClass, -static_cast<int>(a.source.provider)};
         const auto priorityB = std::pair{b.scaleClass, -static_cast<int>(b.source.provider)};

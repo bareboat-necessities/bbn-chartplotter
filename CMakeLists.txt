@@ -91,7 +91,7 @@ set(TERRAIN_SOURCES
     src/terrain/elevation_raster.cpp src/terrain/terrain.cpp
     src/terrain/terrain_canvas.cpp src/terrain/terrain_engine.cpp src/terrain/terrain_source.cpp
     src/terrain/terrain_store.cpp src/terrain/world_elevation_raster.cpp src/terrain/regional_terrain.cpp
-    src/terrain/regional_terrain_store.cpp)
+    src/terrain/regional_terrain_store.cpp src/terrain/terrain_trace.cpp)
 
 add_library(chart-scheduler STATIC src/scheduler/scheduler.cpp)
 target_include_directories(chart-scheduler PUBLIC src)

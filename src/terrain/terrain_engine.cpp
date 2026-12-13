@@ -8,6 +8,7 @@
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "terrain/terrain_lod.hpp"
+#include "terrain/terrain_trace.hpp"
 
 #include <algorithm>
 #include <array>
@@ -278,6 +279,7 @@ private:
     void select(View view, Point screen, std::size_t budget, bool refine, TerrainFrame& result,
                 std::set<TerrainTileId>& required,
                 std::set<TerrainTileId>& branches, std::vector<Candidate>& requests) {
+        const terrain_trace::Scope selection("required_tile_selection");
         // A guard band keeps adjacent grids available for edge balancing and
         // short pans. The tile limit also bounds this offscreen preparation.
         const auto footprint = viewportBounds(view, displayedSize(view, screen), terrainLodGuardPixels);
@@ -344,10 +346,13 @@ private:
     }
 
     bool requestTile(TerrainTileId id, bool active) {
+        const terrain_trace::Scope submission("scheduler_submission", id);
         const auto entry = jobs_.try_emplace(id).first;
         const auto token = entry->second.stop.get_token();
-        auto run = [id, stamp = generation(id), token, load = options_.load, wake = options_.wake,
+        auto run = [id, stamp = generation(id), token, queued = terrain_trace::now(), load = options_.load, wake = options_.wake,
                     resources = options_.resources, active = std::make_shared<ActiveJob>(work_)] {
+            terrain_trace::duration("worker_queue_wait", queued, id);
+            const terrain_trace::Scope worker("tile_worker", id);
             Completion result{id, stamp, LoadStatus::missing, {}};
             try {
                 std::optional<ResourceReservation> reservation;
@@ -385,6 +390,7 @@ private:
                 result.status = LoadStatus::cancelled;
             }
             {
+                const terrain_trace::Scope publication("cpu_tile_publication", id);
                 const std::lock_guard lock(active->work->mutex);
                 active->work->completed.push_back(std::move(result));
             }
@@ -414,6 +420,7 @@ private:
             if (entry.tile) {
                 const bool mixed = mixedSurface(*entry.tile);
                 resident_.insert_or_assign(entry.id, Resident{std::move(entry.tile), entry.generation, sequence_, mixed});
+                terrain_trace::instant("cpu_tile_resident", entry.id, static_cast<std::int64_t>(sequence_));
                 retries_.erase(entry.id);
             } else {
                 const auto previous = retries_.find(entry.id);

@@ -20,6 +20,7 @@
 #include "terrain/regional_terrain.hpp"
 #include "terrain/regional_terrain_store.hpp"
 #include "terrain/terrain_source.hpp"
+#include "terrain/terrain_trace.hpp"
 #include "util/cache_file.hpp"
 #include "util/gdal_registration.hpp"
 
@@ -1620,6 +1621,7 @@ public:
             const std::lock_guard lock(mutex_);
             if (cancelled_ || (!exactTiles && lastRequest_ == request)) return false;
         }
+        const terrain_trace::Scope trace("regional_acquisition_selection");
         auto selection = exactTiles ? ReliefSelection{{exactTiles->begin(), exactTiles->end()}, {}} :
             enabled ? selectReliefTiles(view, size, prefetchNm_) : ReliefSelection{};
         auto ids = selection.visible;
@@ -2174,6 +2176,8 @@ private:
             bool etopoVerified = false;
             bool failed = false;
             bool resourceLimited = false;
+            const terrain_trace::Scope trace(checking ? "regional_raw_cache_probe" : "regional_source_acquisition",
+                                             TerrainTileId{id.zoom, id.x, id.y});
             try {
                 if (checking) {
                     raster = cachedRaw(cache_, source, id, checks, token);
@@ -2264,6 +2268,8 @@ private:
             if ((!rasters.empty() || checking) && part.rasters != rasters) {
                 part.rasters = std::move(rasters);
                 terrainInputsDirty_ = true;
+                terrain_trace::instant("regional_raw_sources_published", TerrainTileId{id.zoom, id.x, id.y},
+                                       static_cast<std::int64_t>(part.rasters.size()));
             }
             const auto missingExact = !exactChecked || unverified;
             const bool mayFetchReplacement = !refreshing || (part.verifiedExact && part.rasters.empty());

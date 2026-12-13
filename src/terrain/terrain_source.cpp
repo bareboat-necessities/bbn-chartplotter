@@ -7,6 +7,7 @@
 #include "relief/world_relief.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "terrain/terrain_store.hpp"
+#include "terrain/terrain_trace.hpp"
 #include "terrain/world_elevation_raster.hpp"
 #include "util/cache_file.hpp"
 
@@ -169,6 +170,7 @@ FilteredRow filterRow(const WorldElevationRaster& raster, const float* line, con
 std::optional<SampleGrid> sampleTile(const WorldElevationRaster& raster, TerrainTileId id,
                                      const ResourceManager* resources, std::mutex* readMutex,
                                      std::stop_token stop) {
+    const terrain_trace::Scope sampling("world_elevation_sampling", id);
     const auto x = longitudeSamples(id, raster);
     const auto y = latitudeSamples(id, raster);
     const auto west = std::ranges::min(x, {}, &SampleWindow::first).first;
@@ -194,9 +196,16 @@ std::optional<SampleGrid> sampleTile(const WorldElevationRaster& raster, Terrain
     std::vector<float> values(wholeBlock ? samplesInBlock : static_cast<std::size_t>(width));
     const auto read = [&](int row, int lines) {
         std::unique_lock<std::mutex> lock;
-        if (readMutex) lock = std::unique_lock(*readMutex);
+        if (readMutex) {
+            const auto waiting = terrain_trace::now();
+            lock = std::unique_lock(*readMutex);
+            terrain_trace::duration("world_raster_lock_wait", waiting, id);
+        }
         if (stop.stop_requested()) return false;
+        const auto started = terrain_trace::now();
         raster.read(west, row, width, lines, values.data(), width);
+        terrain_trace::duration("world_raster_block_read", started, id,
+                                static_cast<std::int64_t>(width) * lines * sizeof(float));
         return true;
     };
     SampleGrid result{};
@@ -298,6 +307,7 @@ std::shared_ptr<const HeightTile> normalize(const WorldElevationRaster& raster, 
                                             std::stop_token stop) {
     const auto samples = sampleTile(raster, id, resources, readMutex, stop);
     if (!samples) return {};
+    const terrain_trace::Scope metadata("world_elevation_normalization", id);
     auto tile = std::make_shared<HeightTile>();
     tile->id = id;
     std::uint16_t validSamples = 0;
@@ -584,6 +594,7 @@ struct WorldTerrainSource::Impl {
         if (stop.stop_requested()) return previous;
         if (!force && previous && now < nextProbe.load()) return previous;
 
+        const terrain_trace::Scope discovery("world_source_discovery");
         std::unique_lock lock(refreshMutex, std::defer_lock);
         if (!previous) lock.lock();
         else if (!lock.try_lock()) return previous;
@@ -746,6 +757,7 @@ struct WorldTerrainSource::Impl {
         const auto open = [&]() -> std::unique_ptr<WorldElevationRaster> {
             if (stop.stop_requested() || rasterGeneration(source.path) != source.fileIdentity) return {};
             const CPLErrorHandlerPusher quiet(CPLQuietErrorHandler);
+            const terrain_trace::Scope opening("world_raster_open_for_tile", id);
             auto reader = std::make_unique<WorldElevationRaster>(source.path);
             if (rasterGeneration(source.path) != source.fileIdentity) return {};
             return reader;
@@ -755,7 +767,9 @@ struct WorldTerrainSource::Impl {
         if (source.netCdf) {
             // NetCDF/HDF5 already serialize dataset I/O. Share decoded GDAL
             // blocks and release the lock before the CPU filter runs.
+            const auto waiting = terrain_trace::now();
             const std::lock_guard lock(source.netCdfMutex);
+            terrain_trace::duration("world_raster_lock_wait", waiting, id);
             if (!source.netCdfReader) source.netCdfReader = open();
             raster = source.netCdfReader.get();
         } else {
@@ -845,6 +859,7 @@ struct WorldTerrainSource::Impl {
         const auto selected = refresh(false, stop);
         if (!selected || stop.stop_requested()) return {};
         auto store = takeStore();
+        const terrain_trace::Scope composition("world_source_composition", id);
         auto tile = compose(selected->sources, store.get(), id, stop, prepared);
         stores.give(std::move(store));
         if (stop.stop_requested() || inventory.load() != selected) return {};

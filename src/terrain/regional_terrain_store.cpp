@@ -7,6 +7,7 @@
 #include "relief/relief_loader.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "terrain/regional_terrain.hpp"
+#include "terrain/terrain_trace.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -36,7 +37,9 @@ RegionalTerrainTile RegionalTerrainStore::load(const HeightTile& base, const Reg
     if (replaced) throw std::runtime_error("Regional elevation input is awaiting verification of a replacement");
     if (!key) return {};
     {
+        const auto waiting = terrain_trace::now();
         const std::lock_guard lock(mutex_);
+        terrain_trace::duration("regional_cache_lock_wait", waiting, base.id);
         if (stop.stop_requested()) return {};
         try {
             if (!store_ && !path_.empty() && Clock::now() >= retryOpenAt_) {

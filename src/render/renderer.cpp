@@ -13,6 +13,7 @@
 #include "portrayal/palette.hpp"
 #include "terrain/height_tile.hpp"
 #include "terrain/terrain_lod.hpp"
+#include "terrain/terrain_trace.hpp"
 #include "render/screen_layout.hpp"
 #include "scheduler/resource_manager.hpp"
 
@@ -571,6 +572,8 @@ struct Frame {
     bool packedOverlays{};
     std::uint64_t overlayGeneration{};
     std::uint64_t serial{};
+    std::vector<TerrainTileId> profiledTerrainUploads;
+    terrain_trace::TimePoint terrainSubmitted{};
 };
 
 std::optional<std::uint32_t> overlayVertexStart(const Frame& frame, const OverlayDraw& draw) {
@@ -690,6 +693,7 @@ struct TerrainGeometry {
     std::optional<Clock::time_point> exposed{};
     std::optional<TerrainPreviousSurface> previous{};
     std::uint64_t lastDraw{};
+    bool admissionReported{};
 };
 
 struct TerrainDraw {
@@ -1162,7 +1166,8 @@ private:
                       Priority priority = currentJobPriority()) const;
     [[nodiscard]] std::unique_ptr<Texture> createWritableTexture(VkExtent2D extent, const SymbolAtlas* symbols,
                                                                  Priority priority,
-                                                                 std::shared_ptr<TextureDescriptorPool> sharedPool = {}) const;
+                                                                 std::shared_ptr<TextureDescriptorPool> sharedPool = {},
+                                                                 std::optional<TerrainTileId> terrainId = {}) const;
     [[nodiscard]] std::unique_ptr<Texture> createTexture(VkExtent2D extent, std::span<const std::uint8_t> rgba,
                                                         const SymbolAtlas* symbols = nullptr,
                                                         Priority priority = currentJobPriority()) const;
@@ -1380,7 +1385,10 @@ private:
 Renderer::Impl::~Impl() {
     if (device_) {
         const auto start = Clock::now();
-        vkDeviceWaitIdle(device_);
+        if (vkDeviceWaitIdle(device_) == VK_SUCCESS && terrain_trace::enabled()) {
+            completedSerial_ = serial_;
+            releaseCompletedTextures();
+        }
         if (options_.profile) printProfile(millis(Clock::now() - start));
         vkDestroyQueryPool(device_, timestamps_, nullptr);
         destroyImages();
@@ -2332,7 +2340,10 @@ std::unique_ptr<Texture> Renderer::Impl::createTexture(VkExtent2D extent, std::s
 
 std::unique_ptr<Texture> Renderer::Impl::createWritableTexture(VkExtent2D extent, const SymbolAtlas* symbols,
                                                                Priority priority,
-                                                               std::shared_ptr<TextureDescriptorPool> sharedPool) const {
+                                                               std::shared_ptr<TextureDescriptorPool> sharedPool,
+                                                               std::optional<TerrainTileId> terrainId) const {
+    std::optional<terrain_trace::Scope> allocation;
+    if (terrainId) allocation.emplace("texture_allocation", terrainId);
     const auto limit = deviceProperties_.limits.maxImageDimension2D;
     if (extent.width == 0 || extent.height == 0 || extent.width > limit || extent.height > limit ||
         static_cast<std::size_t>(extent.width) > std::numeric_limits<std::size_t>::max() / 4 / extent.height) {
@@ -2360,7 +2371,11 @@ std::unique_ptr<Texture> Renderer::Impl::createWritableTexture(VkExtent2D extent
     auto allocate = vkInfo<VkMemoryAllocateInfo>(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
     allocate.allocationSize = requirements.size;
     allocate.memoryTypeIndex = *type;
-    texture->reservation = reserveGpu(options_, ResourceKind::gpuTexture, requirements.size, priority);
+    {
+        std::optional<terrain_trace::Scope> reservation;
+        if (terrainId) reservation.emplace("gpu_resource_reservation", terrainId);
+        texture->reservation = reserveGpu(options_, ResourceKind::gpuTexture, requirements.size, priority);
+    }
     checkGpuAllocation(vkAllocateMemory(device_, &allocate, nullptr, &texture->memory), "Vulkan chart texture memory allocation");
     checkGpuAllocation(vkBindImageMemory(device_, texture->image, texture->memory, 0), "Vulkan chart texture memory binding");
 
@@ -2420,6 +2435,9 @@ std::unique_ptr<Texture> Renderer::Impl::createWritableTexture(VkExtent2D extent
     }
     vkUpdateDescriptorSets(device_, symbols ? 2U : 1U, writes.data(), 0, nullptr);
 
+    allocation.reset();
+    std::optional<terrain_trace::Scope> staging;
+    if (terrainId) staging.emplace("staging_allocation", terrainId);
     createBuffer(texture->staging, VkDeviceSize{extent.width} * extent.height * 4, BufferPurpose::upload, priority);
     return texture;
 }
@@ -2747,6 +2765,7 @@ std::optional<std::uint64_t> Renderer::Impl::pendingTerrainFence() const {
 }
 
 void Renderer::Impl::buildTerrainCoverage(View view, int height, Bounds viewport, Clock::time_point now) {
+    const terrain_trace::Scope admission("terrain_admission_selection");
     terrainCoverageDirty_ = false;
     terrainCoverageViewport_ = viewport;
     std::set<TerrainTileId> blocked;
@@ -2783,6 +2802,7 @@ void Renderer::Impl::buildTerrainCoverage(View view, int height, Bounds viewport
             if (source && coarse && visuallyEquivalentTerrain(*source, *coarse, viewport, projection,
                                                                view.metersPerPixel)) {
                 geometry.exposed = now - terrainRefinementDuration;
+                terrain_trace::instant("tile_admission_equivalent", id, static_cast<std::int64_t>(serial_));
             }
         }
         const bool exposed = !id.zoom || (geometry.exposed && now - *geometry.exposed >= terrainRefinementDuration);
@@ -2965,7 +2985,7 @@ std::unique_ptr<Texture> Renderer::Impl::createTerrainTexture(const HeightTile& 
                            "Vulkan terrain descriptor pool creation");
         terrainDescriptors_ = std::move(descriptors);
     }
-    auto texture = createWritableTexture({HeightTile::side, HeightTile::side}, nullptr, priority, terrainDescriptors_);
+    auto texture = createWritableTexture({HeightTile::side, HeightTile::side}, nullptr, priority, terrainDescriptors_, tile.id);
     if (!terrainIndices_.buffer) {
         auto indices = std::array<std::uint16_t, terrainIndicesPerQuadrant * 4>{};
         auto next = indices.begin();
@@ -3204,6 +3224,7 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
         const double phase = std::clamp(elapsed / duration, 0.0, 1.0);
         replacementPhase = static_cast<std::uint32_t>(std::lround(65535 * phase * phase * (3.0 - 2.0 * phase)));
         terrainTransitionPending_ = true;
+        terrain_trace::instant("source_replacement_morph", {}, replacementPhase);
     }
     if (terrainCoverageDirty_ || terrainCoverageViewport_ != viewport ||
         (previousAdmission && now >= *previousAdmission)) {
@@ -3226,7 +3247,10 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
             draw.sourceAdmitted = !draw.id.zoom;
             draw.replacementPhase = replacementPhase;
             if (draw.id.zoom) {
-                if (!draw.geometry->exposed) draw.geometry->exposed = now;
+                if (!draw.geometry->exposed) {
+                    draw.geometry->exposed = now;
+                    terrain_trace::instant("tile_admission_started", draw.id, static_cast<std::int64_t>(serial_));
+                }
                 const std::chrono::duration<float> elapsed = now - *draw.geometry->exposed;
                 const std::chrono::duration<float> duration = terrainRefinementDuration;
                 const auto phase = 1.0F - std::min(elapsed / duration, 1.0F);
@@ -3235,6 +3259,8 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
                 if (now < ready) {
                     terrainTransitionPending_ = true;
                     nextTerrainAdmission_ = std::min(ready, nextTerrainAdmission_.value_or(ready));
+                    terrain_trace::instant("parent_child_morph", draw.id,
+                                           static_cast<std::int64_t>(std::lround(65535.0F * phase)));
                 }
                 if (draw.admissionMorph < 1.0F) {
                     const Bounds visible{std::max(shown.west, viewport.west), std::max(shown.south, viewport.south),
@@ -4559,6 +4585,16 @@ void Renderer::Impl::recordUploads(Frame& frame) {
 }
 
 void Renderer::Impl::releaseCompletedTextures() {
+    if (terrain_trace::enabled()) {
+        for (auto& frame : frames_) {
+            if (frame.serial > completedSerial_) continue;
+            for (const auto id : frame.profiledTerrainUploads) {
+                terrain_trace::duration("gpu_upload_completion_observed", frame.terrainSubmitted, id,
+                                        static_cast<std::int64_t>(frame.serial));
+            }
+            frame.profiledTerrainUploads.clear();
+        }
+    }
     std::erase_if(retiredTextures_, [this](const auto& texture) { return texture->lastUse <= completedSerial_; });
     for (auto* texture : {symbolTexture_.get(), basemapTexture_.get(), activeRaster_.get()}) {
         if (texture && texture->uploadSerial != 0 && texture->uploadSerial <= completedSerial_) {
@@ -5206,6 +5242,7 @@ void Renderer::Impl::printProfile(double idleTime) {
 }
 
 bool Renderer::Impl::draw(View view) {
+    const terrain_trace::Scope frameScope("renderer_frame");
     const auto start = Clock::now();
     if (!std::isfinite(view.center.x) || !std::isfinite(view.center.y) ||
         !std::isfinite(view.metersPerPixel) || view.metersPerPixel <= 0 ||
@@ -5239,13 +5276,18 @@ bool Renderer::Impl::draw(View view) {
         }
     }
     auto& frame = frames_[frameIndex_];
-    check(vkWaitForFences(device_, 1, &frame.ready, VK_TRUE, waitForever), "Vulkan frame fence wait");
+    {
+        const terrain_trace::Scope fenceWait("vulkan_frame_fence_wait");
+        check(vkWaitForFences(device_, 1, &frame.ready, VK_TRUE, waitForever), "Vulkan frame fence wait");
+    }
     if (options_.profile) readGpuTime(frameIndex_);
     completedSerial_ = std::max(completedSerial_, frame.serial);
     releaseCompletedTextures();
     std::uint32_t index{};
+    const auto acquireStart = terrain_trace::now();
     const auto acquired = vkAcquireNextImageKHR(device_, swapchain_, waitForever, frame.imageAvailable,
                                                 VK_NULL_HANDLE, &index);
+    terrain_trace::duration("vulkan_image_acquire_wait", acquireStart);
     if (acquired == VK_ERROR_OUT_OF_DATE_KHR) {
         resize();
         return false;
@@ -5298,8 +5340,10 @@ bool Renderer::Impl::draw(View view) {
     uploadChartRasters(frame.commands);
     for (const auto& [id, entry] : terrain_) {
         if (entry.texture->uploadSerial != 0) continue;
+        const terrain_trace::Scope record("gpu_upload_record", id);
         uploadTexture(frame.commands, *entry.texture, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT);
         entry.texture->lastUse = serial_;
+        if (terrain_trace::enabled()) frame.profiledTerrainUploads.push_back(id);
     }
     for (const auto& draw : visibleTerrain_) {
         for (auto* geometry : {draw.geometry, draw.parent}) {
@@ -5331,8 +5375,17 @@ bool Renderer::Impl::draw(View view) {
     submit.pCommandBuffers = &frame.commands;
     submit.signalSemaphoreCount = 1;
     submit.pSignalSemaphores = &image.presentReady;
-    check(vkQueueSubmit(graphicsQueue_, 1, &submit, frame.ready), "Vulkan chart submission");
+    {
+        const terrain_trace::Scope submission("vulkan_queue_submit");
+        check(vkQueueSubmit(graphicsQueue_, 1, &submit, frame.ready), "Vulkan chart submission");
+    }
     frame.serial = serial_;
+    if (!frame.profiledTerrainUploads.empty()) {
+        frame.terrainSubmitted = terrain_trace::now();
+        for (const auto id : frame.profiledTerrainUploads) {
+            terrain_trace::instant("gpu_upload_submission", id, static_cast<std::int64_t>(serial_));
+        }
+    }
     frameIndex_ = (frameIndex_ + 1) % frames_.size();
     const auto submittedAt = Clock::now();
 
@@ -5342,7 +5395,9 @@ bool Renderer::Impl::draw(View view) {
     present.swapchainCount = 1;
     present.pSwapchains = &swapchain_;
     present.pImageIndices = &index;
+    const auto presentTraceStart = terrain_trace::now();
     const auto result = vkQueuePresentKHR(presentQueue_, &present);
+    terrain_trace::duration("vulkan_queue_present", presentTraceStart);
     const auto presentedAt = Clock::now();
     if (options_.profile) {
         ++profile_.frames;
@@ -5421,9 +5476,13 @@ bool Renderer::Impl::draw(View view) {
                 geometry->lastDraw = serial_;
             }
             if (visible.sourceContributes) {
-                const auto& geometry = *visible.geometry;
+                auto& geometry = *visible.geometry;
                 PresentedTerrainTile tile{visible.id, {}, {}};
                 if (visible.sourceAdmitted) {
+                    if (terrain_trace::enabled() && !geometry.admissionReported) {
+                        terrain_trace::instant("tile_admission_completed", visible.id, static_cast<std::int64_t>(serial_));
+                        geometry.admissionReported = true;
+                    }
                     tile.admitted = geometry.previous && visible.replacementPhase < 65535 ?
                         std::weak_ptr<const HeightTile>(geometry.previous->source) : geometry.source;
                 }

@@ -5,6 +5,7 @@
 #include "terrain/world_elevation_raster.hpp"
 
 #include "downloader/http_fetch.hpp"
+#include "terrain/terrain_trace.hpp"
 #include "util/gdal_registration.hpp"
 
 #include <ogr_spatialref.h>
@@ -37,7 +38,11 @@ WorldElevationRaster::WorldElevationRaster(const fs::path& path) {
     constexpr unsigned flags = GDAL_OF_RASTER | GDAL_OF_READONLY;
     std::error_code error;
     if (!fs::is_regular_file(path, error)) throw std::runtime_error("World relief grid is unavailable");
-    registerGdalDrivers();
+    {
+        const terrain_trace::Scope registration("gdal_initialization");
+        registerGdalDrivers();
+    }
+    const terrain_trace::Scope opening("world_raster_open_and_metadata");
     const char* tiffDriver[] = {"GTiff", nullptr};
     const char* netcdfDriver[] = {"netCDF", nullptr};
     const bool tiff = GDALIdentifyDriverEx(path.c_str(), flags, tiffDriver, nullptr) != nullptr;
