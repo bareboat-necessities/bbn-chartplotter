@@ -138,6 +138,16 @@ The default cell is `US5NYCBG` in New York Lower Bay. Run the plotter from an X1
 
 All sources are in this repository, so the build needs no network access. See [Source layout](#source-layout).
 
+The optional CLI smoke test runs every `chartplotter` option against offline fixtures, including short Vulkan renders. Install `python3`, `xauth`, and `xvfb` before enabling it.
+
+```sh
+cmake -S . -B build -G Ninja -DBBN_CLI_SMOKE_TESTS=ON
+cmake --build build
+ctest --test-dir build -R '^chartplotter-cli-smoke$' --output-on-failure
+```
+
+Enable `cli_smoke` when manually running the **Debian Trixie** GitHub Actions workflow to test the installed amd64 and arm64 packages. Add the `cli-smoke` label before a pull request build to include the same installed-package checks in that build.
+
 To run the optional cache-reader robustness checks, build the separate target and provide a case count and seed.
 
 ```sh
@@ -167,9 +177,12 @@ To install the plotter and `chart-pdf` locally, run `cmake --install build --pre
 | Arrow keys | Pan |
 | `+` / `-` | Zoom around the center of the view |
 | `Home` | Return to the starting view, including its orientation |
+| `Shift+L` | Open the Layers panel |
 | `F9` | Report visibility decisions and inspect hidden annotations near the pointer |
 | `F11` | Toggle fullscreen |
-| `Esc` | Exit |
+| `Esc` | Dismiss the Layers panel or exit the viewer |
+
+Press **Shift+L** to see which vector chart and basemap layers are enabled. Click or tap a row to change its check box, or use the arrow keys and **Space**. Choose **Apply** to update the chart, **Show all** then **Apply** to restore all layers, or **Esc** to discard pending selections. The chart shows a **Layers hidden** notice while a filter is active. Hiding a vector layer other than soundings also pauses raster charts and terrain so you can inspect the selected vector layers.
 
 Click or tap a displayed ENC object to highlight it immediately. Tab or another tap cycles overlapping objects, and Delete clears the selection. The viewer retrieves the exact displayed record on the shared worker pool and reports its edition, update, attributes, and metadata at the selection position. A sounding reports the stored point and original depth when its plotted anchor identifies one record coordinate, including when portrayal suppresses the depth. The viewer loads the first association page after initial inspection. Press A or tap More at the end of the touch details panel to advance. Supporting documents are read from the selected immutable generation on the worker, within each page's 8-document and 64 KiB limits. Center-cursor tracking requests only the feature label until you ask for details. Terrain picking reports the physical elevation and datum where the relief mesh supplies them. `--pick-tolerance` sets the tolerance in logical pixels. Use `chart-query` for analysis independent of the chart view.
 
@@ -579,7 +592,7 @@ It downloads the catalogue if needed, compiles its rules and builds the symbol a
 | `--sounding-density PERCENT` | Adjust the selection density of original vector soundings. Range 25–200, default 100. |
 | `--soundings on\|off` | Show depth soundings. Defaults to on. |
 | `--sounding-units meters\|feet\|fathoms` | Set the units for vector chart depth labels. Press `U` to cycle units while the chart is open. Safety thresholds remain in metres. |
-| `--layer all\|areas\|contours\|symbols\|soundings\|coverage\|coastline` | Start with the complete view or isolate one vector layer. |
+| `--layer NAME` | Start with one vector chart or basemap layer, or use `all`. Run `chartplotter --help` for layer names. |
 | `--boundaries symbolized\|plain` | Select the area boundary style. |
 | `--safety-depth M` and `--safety-contour M` | Set the sounding and contour thresholds. |
 | `--shallow-contour M`, `--deep-contour M` and `--depth-shades 2\|4` | Set the depth shading. |
@@ -593,7 +606,7 @@ For a local symbology fixture, open the IHO [corrected S-57 ECDIS Chart 1 archiv
 
 In the native viewer, press **F7** for the safety contour or **F8** for the safety depth. Enter a value in metres and press **Enter** to request it or **Esc** to dismiss the editor. The viewer stages replacement portrayals for the selected charts and activates them together. The title reports the requested settings, active generation, preparation progress or failure, and effective depth and contour values. Press **F9** to print the individual chart values and any preparation failures.
 
-Each cell selects the requested contour or its next deeper encoded contour, following [IHO S-52 §3.2.2](https://iho.int/uploads/user/pubs/standards/s-52/S-52%20Edition%206.1.1%20-%20June%202015.pdf#page=40) and [IHO S-98 §11.6.1](https://iho.int/uploads/user/pubs/standards/S-98/S-98%20Ed%203.0.0_FINAL.pdf#page=29). If neither contour is encoded, the cell reports its contour as unavailable and uses the requested threshold in the existing depth-area rules. Sounding emphasis uses the independently configured safety depth. The generation includes shallow and deep contours, depth shading and patterns, shallow-water dangers, and the other compile-time portrayal inputs. Palette, sounding display units, and layer toggles still use their immediate viewer controls.
+Each cell selects the requested contour or its next deeper encoded contour, following [IHO S-52 §3.2.2](https://iho.int/uploads/user/pubs/standards/s-52/S-52%20Edition%206.1.1%20-%20June%202015.pdf#page=40) and [IHO S-98 §11.6.1](https://iho.int/uploads/user/pubs/standards/S-98/S-98%20Ed%203.0.0_FINAL.pdf#page=29). If neither contour is encoded, the cell reports its contour as unavailable and uses the requested threshold in the existing depth-area rules. Sounding emphasis uses the independently configured safety depth. The generation includes shallow and deep contours, depth shading and patterns, shallow-water dangers, and the other compile-time portrayal inputs. Palette and sounding display units use their immediate viewer controls. Apply layer changes in the Layers panel.
 
 Preparation holds one finite viewport selection while the camera remains usable. Movement can temporarily leave part of the view waiting for coverage. After activation, newly visible cells load under the effective generation. A newer safety request cancels its predecessor. If a required cell fails validation or the old and new sets exceed the decoded chart budget, the previous generation stays active. Re-enter the requested value to retry a failed change. The `enc-pages-13` mesh cache stores the selected contour alongside the requested contour and sounding threshold. Cold preparations replay the existing normalized records and rebuild complete affected meshes because the current mesh format bakes conditional symbology into tiles. Subsequent visits to an already prepared profile can reopen its cached pages and reuse the existing feature generation and atlas.
 

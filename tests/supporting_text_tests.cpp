@@ -10,9 +10,11 @@
 #include <archive.h>
 #include <archive_entry.h>
 #include <gdal_priv.h>
+#include <locale.h>
 #include <ogrsf_frmts.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <clocale>
 #include <cstdlib>
 #include <fstream>
@@ -25,6 +27,9 @@ namespace {
 
 namespace fs = std::filesystem;
 using chart::SupportingTextStatus;
+
+enum class LocaleFailure { none, preferred, all };
+LocaleFailure localeFailure{};
 
 void require(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
@@ -71,6 +76,11 @@ void archiveManifest() {
     const auto package = scratch.path / "waterway.zip";
     zip(package, {{"IENC/UPPER.000", "UPPER"}, {"IENC/LOWER.000", "LOWER"},
                   {"IENC/UPPER.001", "UPDATE"}, {"IENC/details/note.TXT", "NOTE"}});
+    localeFailure = LocaleFailure::all;
+    const auto asciiManifest = chart::readChartArchiveManifest(package);
+    localeFailure = LocaleFailure::none;
+    require(asciiManifest.files.size() == 4 && asciiManifest.expandedBytes == 20,
+            "Missing UTF-8 locales prevented opening an ASCII chart archive");
     const chart::ResourceManager resources;
     {
         const auto manifest = chart::readChartArchiveManifest(package, {}, 1024, &resources);
@@ -106,10 +116,20 @@ void archiveManifest() {
         output << "<html>" << std::string(55 * 1024, ' ') << "</html>";
         require(static_cast<bool>(output), "Cannot append the archive fixture footer");
     }
+    localeFailure = LocaleFailure::preferred;
     const auto withFooter = chart::readChartArchiveManifest(appendedFooter);
+    localeFailure = LocaleFailure::none;
     require(withFooter.files.size() == 2 && withFooter.expandedBytes == 8 &&
             withFooter.files[0].path == "Küstenkanal/ENC_ROOT/CELL.000",
             "Server footer or non-ASCII names hid valid archive members");
+    bool localeDiagnostic{};
+    localeFailure = LocaleFailure::all;
+    try { static_cast<void>(chart::readChartArchiveManifest(appendedFooter)); }
+    catch (const std::runtime_error& error) {
+        localeDiagnostic = std::string_view(error.what()).find("libc-bin") != std::string_view::npos;
+    }
+    localeFailure = LocaleFailure::none;
+    require(localeDiagnostic, "A Unicode filename with no UTF-8 locale did not explain how to restore it");
     const auto duplicate = scratch.path / "duplicate.zip";
     zip(duplicate, {{"IENC/CELL.000", "first"}, {"IENC/./CELL.000", "second"}});
     require(rejected([&] { chart::validateNoaaCellArchive(duplicate, "CELL", {}); }),
@@ -328,6 +348,16 @@ void noaaSmoke(const fs::path& path) {
 }
 
 } // namespace
+
+extern "C" locale_t __real_newlocale(int categories, const char* name, locale_t base);
+extern "C" locale_t __wrap_newlocale(int categories, const char* name, locale_t base) {
+    if (localeFailure == LocaleFailure::all ||
+        (localeFailure == LocaleFailure::preferred && std::string_view(name) == "C.UTF-8")) {
+        errno = ENOENT;
+        return nullptr;
+    }
+    return __real_newlocale(categories, name, base);
+}
 
 int main(int argc, char** argv) {
     try {

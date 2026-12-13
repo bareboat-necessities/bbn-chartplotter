@@ -24,7 +24,7 @@ using NoaaViewport = ChartViewport;
 using NoaaViewSelection = ChartViewSelection;
 using NoaaMotion = ChartMotion;
 
-NoaaArea parseNoaaArea(std::string_view coordinates);
+NoaaArea parseNoaaArea(std::string_view coordinates, std::string_view option = "--area");
 std::vector<std::string> noaaCellsForArea(const NoaaArea& area, const std::filesystem::path& cacheDir,
                                          bool refresh, bool offline, std::stop_token stop = {});
 NoaaViewport noaaViewport(View view, Point logicalSize);

@@ -22,6 +22,7 @@
 #include <mutex>
 #include <numbers>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -471,8 +472,14 @@ void checkDownloadRetry(const fs::path& cache, const fs::path& fixture, bool sus
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        if (argc == 3 && std::string_view(argv[1]) == "--write-fixture") {
+            writeFixture(argv[2], Fixture::complete);
+            return 0;
+        }
+        require(argc == 1, "Usage: world-relief-tests [--write-fixture OUTPUT.tif]");
+
         TemporaryDirectory directory;
         const auto fixture = directory.path / "world.tif";
         const auto cache = directory.path / "world";

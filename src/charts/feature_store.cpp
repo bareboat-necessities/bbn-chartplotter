@@ -892,6 +892,9 @@ struct FeatureStore::Impl {
             if (!charge) throw ResourcePressure("Chart feature SQLite page cache");
             pageCache = std::move(*charge);
         }
+        if (mode == Mode::readWrite && path.has_parent_path()) {
+            std::filesystem::create_directories(path.parent_path());
+        }
         sqlite3* handle{};
         const int flags = mode == Mode::readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE;
         // Public operations serialize this connection with mutex. Record replays
@@ -899,7 +902,7 @@ struct FeatureStore::Impl {
         const auto opened = sqlite3_open_v2(path.c_str(), &handle, flags | SQLITE_OPEN_NOMUTEX, nullptr);
         database.reset(handle);
         if (!database) throw std::runtime_error("Could not allocate chart feature database");
-        if (opened != SQLITE_OK) databaseError(handle, "Open chart feature database");
+        if (opened != SQLITE_OK) databaseError(handle, "Open chart feature database " + path.string());
         sqlite3_busy_timeout(handle, 2000);
         version = initialize(handle, mode);
         execute(handle, ("PRAGMA cache_size = -" + std::to_string(options.pageCacheKiB)).c_str());
