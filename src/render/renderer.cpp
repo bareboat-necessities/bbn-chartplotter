@@ -1993,6 +1993,8 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
     const std::array<VkBool32, 2> fillConstants{srgbTarget, VK_TRUE};
     const std::array fillMap{map, VkSpecializationMapEntry{1, sizeof(VkBool32), sizeof(VkBool32)}};
     const VkSpecializationInfo fillSpecialization{2, fillMap.data(), sizeof(fillConstants), fillConstants.data()};
+    const std::array<VkBool32, 2> terrainConstants{srgbTarget, terrainShade ? VK_TRUE : VK_FALSE};
+    const VkSpecializationInfo terrainSpecialization{2, fillMap.data(), sizeof(terrainConstants), terrainConstants.data()};
     std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
     stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -2003,7 +2005,8 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     stages[1].module = fragment.module;
     stages[1].pName = "main";
-    stages[1].pSpecializationInfo = pass == DrawPass::reliefFill ? &fillSpecialization : &specialization;
+    stages[1].pSpecializationInfo = terrain ? &terrainSpecialization :
+        pass == DrawPass::reliefFill ? &fillSpecialization : &specialization;
 
     const VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
     const std::array<VkVertexInputAttributeDescription, 5> attributes{{

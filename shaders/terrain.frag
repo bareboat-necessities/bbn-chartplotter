@@ -1,6 +1,7 @@
 #version 450
 
 layout(constant_id = 0) const bool srgbTarget = false;
+layout(constant_id = 1) const bool shadeChart = false;
 
 layout(push_constant) uniform TerrainView {
     vec2 origin;
@@ -45,7 +46,7 @@ void main() {
     if ((land && (view.flags & 1u) == 0u) || (!land && (view.flags & 2u) == 0u)) discard;
 
     float sunlight = max(0.0, dot(normalize(slopeNormal), view.sunDirection));
-    if ((view.flags & 4u) != 0u) {
+    if (shadeChart) {
         // Leave flat areas and chart colors unchanged and darken shaded slopes.
         float shade = 1.0 - view.opacity * view.shading * 0.48 * max(view.sunDirection.z - sunlight, 0.0);
         color = vec4(vec3(clamp(shade, 0.0, 1.0)), 1.0);
