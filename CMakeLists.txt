@@ -174,7 +174,7 @@ target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::
 
 add_executable(chartplotter src/app/main.cpp src/app/background_loader.cpp src/app/cached_coverage_overlay.cpp src/app/noaa_view_loader.cpp
     src/app/layer_menu.cpp src/app/palette_loader.cpp src/app/selection_inspector.cpp src/app/touch_crosshair.cpp)
-target_link_libraries(chartplotter PRIVATE chart-renderer)
+target_link_libraries(chartplotter PRIVATE chart-renderer PkgConfig::CHART_DATA)
 if(TARGET chart-feature-store)
     target_sources(chart-data PRIVATE src/charts/feature_inspection.cpp)
     target_link_libraries(chartplotter PRIVATE chart-feature-store)
