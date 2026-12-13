@@ -825,6 +825,30 @@ void testIdlePreparesCachedEnc(const std::filesystem::path& base, chart::Bounds 
     }
     require(fs::equivalent(distantMesh, witness), "Reopening the distant view rebuilt its prepared mesh");
 
+    {
+        cacheNoaaFixture(remoteBase, noaa, "US5PINN1");
+        auto pinnedSources = sources;
+        pinnedSources.noaaCells = {"US5PINN1"};
+        std::optional<CacheLock> held(std::in_place, noaa / "US5PINN1.zip.lock", std::stop_token{});
+        BackgroundLoader loader(workers, pinnedSources, true, true, 16, /*warmCachedMeshes=*/false);
+        loader.requestViewport(noaaViewport({bounds.center(), 5}, {800, 600}));
+        await(loader, "US5NEAR1", [&] { return loader.activity() == Activity::background; },
+              "A blocked pinned ENC kept the visible chart from completing");
+        auto center = bounds.center();
+        center.x += 30;
+        loader.requestViewport(noaaViewport({center, 5}, {800, 600}));
+        held.reset();
+
+        const auto quiet = std::chrono::steady_clock::now() + std::chrono::milliseconds(650);
+        const auto deadline = quiet + std::chrono::seconds(4);
+        while (preparedMesh("US5PINN1").empty() && std::chrono::steady_clock::now() < deadline) {
+            SDL_Event event{};
+            SDL_WaitEventTimeout(&event, 10);
+        }
+        require(!preparedMesh("US5PINN1").empty(), "The pinned ENC did not prepare after the camera settled");
+        require(std::chrono::steady_clock::now() >= quiet, "The offscreen pinned ENC was prepared during navigation");
+    }
+
     WorkerPool concurrent(2, sources.resources);
     if (concurrent.size() < 2) return;
     cacheNoaaFixture(remoteBase, noaa, "US5AWAIT");

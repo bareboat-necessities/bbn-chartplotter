@@ -42,7 +42,7 @@ constexpr auto inventoryRetryDelay = std::chrono::milliseconds(250);
 constexpr auto quotaRetryDelay = std::chrono::milliseconds(250);
 constexpr auto quotaInterval = std::chrono::minutes(1);
 constexpr auto cachedMeshRescanDelay = std::chrono::minutes(2);
-constexpr auto cachedMeshSettle = std::chrono::seconds(1);
+constexpr auto optionalPreparationSettle = std::chrono::seconds(1);
 // After cells fail, the same view is selected again without them at most this
 // often, so other charts can cover their area.
 constexpr int maxReselections = 2;
@@ -956,7 +956,7 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             // A single worker cancels its optional mesh when the viewport moves.
             // Only resume once the camera has settled long enough to make progress.
             if (preparation.size() == 1 && viewport_) {
-                meshAt = std::max(meshAt, viewport_->requested + cachedMeshSettle);
+                meshAt = std::max(meshAt, viewport_->requested + optionalPreparationSettle);
             }
             const auto nearbyAt = nearbyToWarm.empty() ? Clock::time_point::max() : now;
             const auto trimAt = sources.resources && trimPending ? nextTrim : Clock::time_point::max();
@@ -1201,6 +1201,16 @@ void BackgroundLoader::load(WorkerPool& preparation, ChartSources sources, std::
             lock.unlock();
             finish(std::move(error), &view);
             if (!nearby.empty() || !maintenance.empty()) {
+                if (preparation.size() == 1 && !maintenance.empty()) {
+                    // Retrying a pinned offscreen cell shares the visible preparation worker.
+                    lock.lock();
+                    if (changed_.wait_until(lock, token, view.requested + optionalPreparationSettle,
+                            [&] { return viewportPending_; }) || token.stop_requested()) {
+                        activity_ = Activity::idle;
+                        continue;
+                    }
+                    lock.unlock();
+                }
                 try {
                     if (std::ranges::any_of(maintenance, unknownRegionalCell)) {
                         auto pending = sources;
