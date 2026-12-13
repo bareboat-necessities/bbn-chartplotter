@@ -8,7 +8,7 @@ layout(set = 3, binding = 0) uniform sampler2D previousParentHeights;
 layout(push_constant) uniform TerrainView {
     vec2 origin;
     vec2 right;
-    vec2 forward;
+    ivec2 startupOffset;
     vec2 worldToClip;
     float step;
     float cosine;
@@ -114,7 +114,8 @@ vec3 normalAt(sampler2D tile, ivec2 grid, float z, float step, float northing) {
     return vec3(vec2(west - east, south - north) / (2.0 * step), 1.0);
 }
 
-vec3 normalDuringMorph(vec3 fine, vec3 coarse, vec2 offset, ivec2 odd, float morph, float heightDifference) {
+vec3 normalDuringMorph(vec3 fine, vec3 coarse, vec2 offset, ivec2 odd, float morph,
+                       float heightDifference, float distanceWeight) {
     vec3 normal = mix(fine, coarse, morph);
     vec2 delta = offset - view.lodEyeOffset;
     delta.x -= roundEven(delta.x / lodWorldWidth) * lodWorldWidth;
@@ -122,11 +123,12 @@ vec3 normalDuringMorph(vec3 fine, vec3 coarse, vec2 offset, ivec2 odd, float mor
     float distance = length(vec3(scaledDelta, view.lodEyeHeight * view.inverseLodEnd));
     float band = 1.0 - lodMorphStart;
     float phase = (distance - lodMorphStart) / band;
-    if (phase <= 0.0 || phase >= 1.0 || phase * phase * (3.0 - 2.0 * phase) < morph - 1e-6) return normal;
+    if (phase <= 0.0 || phase >= 1.0 || distanceWeight * phase * phase * (3.0 - 2.0 * phase) < morph - 1e-6) return normal;
 
     // Admission is constant across the draw. In the distance band, account
     // for the varying blend weight and the horizontal collapse of odd knots.
-    vec2 phaseGradient = scaledDelta * ((6.0 * phase * (1.0 - phase)) * view.inverseLodEnd / (distance * band));
+    vec2 phaseGradient = scaledDelta * ((6.0 * distanceWeight * phase * (1.0 - phase)) *
+                                         view.inverseLodEnd / (distance * band));
     vec2 shift = vec2(-odd.x, odd.y) * view.step;
     vec2 gradient = -normal.xy + heightDifference * phaseGradient;
     gradient -= phaseGradient * (dot(shift, gradient) / (1.0 + dot(shift, phaseGradient)));
@@ -137,12 +139,12 @@ ivec2 quadrantOrigin(uint quadrant, int halfIntervals) {
     return ivec2(int(quadrant & 1u), int(quadrant >> 1u)) * halfIntervals;
 }
 
-float morphAmount(ivec2 grid, vec2 offset, int intervals) {
+float morphAmount(ivec2 grid, vec2 offset, int intervals, float distanceWeight) {
     if (view.inverseLodEnd == 0.0) return 0.0;
     vec2 delta = offset - view.lodEyeOffset;
     delta.x -= roundEven(delta.x / lodWorldWidth) * lodWorldWidth;
     float distance = length(vec3(delta, view.lodEyeHeight) * view.inverseLodEnd);
-    float morph = smoothstep(lodMorphStart, 1.0, distance);
+    float morph = distanceWeight * smoothstep(lodMorphStart, 1.0, distance);
 
     uint quadrant = (view.flags >> 4u) & 7u;
     bool whole = quadrant == 4u;
@@ -193,14 +195,41 @@ SurfaceKnot terrainKnot(sampler2D source, sampler2D previous, ivec2 grid, float 
     return SurfaceKnot(current, currentNormal);
 }
 
+SurfaceKnot startupKnot(ivec2 grid, int intervals, float morph, uint zoom) {
+    // Evaluate the already presented surface on the finer lattice. Its
+    // NW/NE/SW and NE/SW/SE triangles also determine colors and normals.
+    vec2 rootGrid = (vec2(view.startupOffset + grid) - vec2(grid % 2) * morph) * exp2(-float(zoom));
+    ivec2 cell = min(ivec2(floor(rootGrid)), ivec2(intervals - 1));
+    vec2 f = rootGrid - vec2(cell);
+    float step = lodWorldWidth / float(intervals);
+    float northing = 0.5 * lodWorldWidth - float(cell.y) * step;
+    SurfaceKnot ne = terrainKnot(previousHeights, previousHeights, cell + ivec2(1, 0), step, northing, 1.0, true);
+    SurfaceKnot sw = terrainKnot(previousHeights, previousHeights, cell + ivec2(0, 1), step, northing - step, 1.0, true);
+    bool southeast = f.x + f.y > 1.0;
+    int diagonal = southeast ? 1 : 0;
+    SurfaceKnot third = terrainKnot(previousHeights, previousHeights, cell + ivec2(diagonal), step,
+                                    northing - float(diagonal) * step, 1.0, true);
+    float a = southeast ? 1.0 - f.y : f.x;
+    float b = southeast ? 1.0 - f.x : f.y;
+    float c = 1.0 - a - b;
+    return SurfaceKnot(SurfaceSample(a * ne.sampleValue.projected + b * sw.sampleValue.projected + c * third.sampleValue.projected,
+                                     a * ne.sampleValue.elevation + b * sw.sampleValue.elevation + c * third.sampleValue.elevation,
+                                     a * ne.sampleValue.shoreline + b * sw.sampleValue.shoreline + c * third.sampleValue.shoreline),
+                       a * ne.normal + b * sw.normal + c * third.normal);
+}
+
 void main() {
     int knots = textureSize(heights, 0).x - 2;
     ivec2 grid = ivec2(gl_VertexIndex % knots, gl_VertexIndex / knots);
     ivec2 knot = view.latticeOrigin + ivec2(grid.x, -grid.y);
     vec2 offset = view.origin + vec2(knot) * view.step;
-    float morph = morphAmount(grid, offset, knots - 1);
-    float northing = view.centerNorthing + offset.y;
     float replacement = float((view.flags >> 9u) & 65535u) / 65535.0;
+    uint startupZoom = view.patchAdmission >> 24u;
+    float distanceWeight = startupZoom > 0u ? replacement : 1.0;
+    // At phase zero the nested triangles exactly reproduce the coarse
+    // surface. Distance collapse can then move interior knots gradually.
+    float morph = morphAmount(grid, offset, knots - 1, distanceWeight);
+    float northing = view.centerNorthing + offset.y;
     float detailReplacement = (view.flags & (1u << 25u)) != 0u ? replacement : 1.0;
     float parentReplacement = (view.flags & (1u << 26u)) != 0u ? replacement : 1.0;
     SurfaceKnot detail = terrainKnot(heights, previousHeights, grid, view.step, northing, detailReplacement,
@@ -215,12 +244,18 @@ void main() {
         SurfaceKnot target = terrainKnot(parentHeights, previousParentHeights, parentGrid, 2.0 * view.step,
                                          view.centerNorthing + parentOffset.y, parentReplacement, true);
         slopeNormal = morph == 1.0 ? target.normal : normalDuringMorph(slopeNormal, target.normal, offset, odd, morph,
-                                                                      target.sampleValue.projected - sampleValue.projected);
+                                                                      target.sampleValue.projected - sampleValue.projected,
+                                                                      distanceWeight);
         offset = morph == 1.0 ? parentOffset : mix(offset, parentOffset, morph);
         sampleValue = blendSurface(sampleValue, target.sampleValue, morph);
     }
+    if (startupZoom > 0u && replacement < 1.0) {
+        SurfaceKnot root = startupKnot(grid, knots - 1, morph, startupZoom);
+        sampleValue = blendSurface(root.sampleValue, sampleValue, replacement);
+        slopeNormal = mix(root.normal, slopeNormal, replacement);
+    }
     float height = (view.flags & 4u) != 0u ? 0.0 : sampleValue.projected;
-    float distance = dot(offset, view.forward);
+    float distance = dot(offset, vec2(-view.right.y, view.right.x));
     vec2 projected = vec2(dot(offset, view.right), distance * view.cosine + height * view.sine);
     float depth = 0.5 + (distance * view.sine - height * view.cosine) * view.depthScale;
     gl_Position = vec4(projected * view.worldToClip, depth, 1.0);

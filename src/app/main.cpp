@@ -2560,9 +2560,9 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             const bool detailChanged = std::exchange(reliefReady, frame.regionalReady) != frame.regionalReady;
             dirty |= batchMode && reliefActive && (draftChanged || detailChanged);
             reliefLimited = frame.resourceLimited;
-            if (frame.surface.changed) {
+            if (frame.surface.changed || draftChanged || detailChanged) {
                 draftAvailable = !frame.surface.tiles.empty();
-                renderer.setTerrainTiles(std::move(frame.surface.tiles));
+                renderer.setTerrainTiles(std::move(frame.surface.tiles), !nowSettled || (detailedReliefActive && !reliefReady));
                 dirty |= reliefActive;
             }
             if (frame.regionalReadyChanged && reliefEntered && detailedReliefActive) {
@@ -2575,6 +2575,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             dirty = true;
             crosshair.invalidate(renderer, inspector, false);
         }
+        if (!dirty && reliefActive && renderer.terrainHierarchyMayAdvance()) dirty = true;
         if (!dirty && chartGeometryBlocked) dirty = renderer.chartGeometryUploadMayRetry();
         if (!dirty && rasterUploadBlocked) dirty = renderer.chartRasterUploadMayRetry();
         if (!dirty && basemapEnabled && !renderer.basemapViewReady()) dirty = renderer.basemapUploadMayRetry();
@@ -2883,7 +2884,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 }
             }
             dirty = confirmedBatchFrame || basemapTransitioned || basemapDegraded || cursorChanged || limitsChanged ||
-                    terrainTransitionPending || terrainTransitionChanged;
+                    (terrainTransitionPending && !report.terrainAwaitingHierarchy) || terrainTransitionChanged;
             if (confirmedBatchFrame && ++presented == targetFrames) {
                 if (capturing) {
                     if (!snapshot) {

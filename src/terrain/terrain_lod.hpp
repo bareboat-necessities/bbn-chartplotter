@@ -4,12 +4,14 @@
 
 #pragma once
 
-#include "core/navigation.hpp"
+#include "core/coordinates.hpp"
 #include "terrain/height_tile.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
+#include <numeric>
 
 namespace chart {
 
@@ -61,6 +63,33 @@ static_assert(terrainLodRetainScale + std::numbers::sqrt2 / terrainLodRangeScale
     const auto start = terrainLodMorphStart * end;
     const auto phase = std::clamp((distance - start) / (end - start), 0.0, 1.0);
     return phase * phase * (3.0 - 2.0 * phase);
+}
+
+// Every child knot coincides with a parent knot or an edge midpoint, including
+// the NE-SW diagonal. Interpolate the displaced endpoints as the GPU does.
+[[nodiscard]] inline double terrainProjectedKnotError(const HeightTile& child, const HeightTile& parent,
+                                                      int column, int row, double tileNorth, double step,
+                                                      const ReliefProjection& projection) {
+    const auto fine = HeightTile::sampleIndex(column, row);
+    const int coarseX = (child.id.x % 2) * (HeightTile::intervals / 2) + column / 2;
+    const int coarseY = (child.id.y % 2) * (HeightTile::intervals / 2) + row / 2;
+    const bool oddX = column % 2 != 0;
+    const bool oddY = row % 2 != 0;
+    const auto a = HeightTile::sampleIndex(coarseX + (oddX && oddY), coarseY);
+    const auto b = HeightTile::sampleIndex(coarseX + (oddX && !oddY), coarseY + oddY);
+    if (child.elevations[fine] == HeightTile::noData || parent.elevations[a] == HeightTile::noData ||
+        parent.elevations[b] == HeightTile::noData || child.classification[fine] != parent.classification[a] ||
+        child.classification[fine] != parent.classification[b]) {
+        return std::numeric_limits<double>::infinity();
+    }
+    if (a == b && child.elevations[fine] == parent.elevations[a]) return 0.0;
+
+    const auto north = tileNorth - (row - row % 2) * step;
+    const auto first = projection.height(parent.elevations[a], north);
+    const auto detail = projection.height(child.elevations[fine], tileNorth - row * step);
+    if (a == b) return std::abs(detail - first);
+    const auto second = projection.height(parent.elevations[b], north - 2 * oddY * step);
+    return std::abs(detail - std::midpoint(first, second));
 }
 
 } // namespace chart

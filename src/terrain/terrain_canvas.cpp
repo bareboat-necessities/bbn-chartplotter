@@ -89,7 +89,9 @@ public:
                 .wake = options_.wake,
                 .resources = options_.resources,
                 .maxZoom = maximumTerrainZoom,
-                .maxPending = std::min<std::size_t>(preparation_.size(), 8),
+                // Keep workers fed while a frame consumes the preceding completions.
+                // The pending limit still bounds speculative jobs and resource use.
+                .maxPending = std::min<std::size_t>(4 * preparation_.size(), 16),
                 .availableWorldResolution = [source = source_] { return source->availableWorldResolution(); },
             });
         }

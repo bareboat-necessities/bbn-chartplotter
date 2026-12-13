@@ -655,7 +655,7 @@ struct RasterTransform {
 struct TerrainTransform {
     std::array<float, 2> origin;
     std::array<float, 2> right;
-    std::array<float, 2> forward;
+    std::array<std::int32_t, 2> startupOffset{};
     std::array<float, 2> worldToClip;
     float step{};
     float cosine;
@@ -681,6 +681,7 @@ struct TerrainTransform {
 
 constexpr auto terrainRefinementDuration = std::chrono::milliseconds(40);
 constexpr auto terrainSourceTransitionDuration = std::chrono::milliseconds(100);
+constexpr auto terrainStartupStagingDuration = std::chrono::milliseconds(48);
 
 struct TerrainPreviousSurface {
     std::shared_ptr<const HeightTile> source;
@@ -710,6 +711,7 @@ struct TerrainDraw {
     std::uint32_t pinnedCorners{};
     float admissionMorph{};
     std::uint32_t replacementPhase{65535};
+    bool startupBlend{};
     double shift{};
     bool sourceContributes{};
     bool sourceAdmitted{};
@@ -726,6 +728,7 @@ struct OverlayTerrainPatch {
     std::shared_ptr<const HeightTile> parent;
     std::shared_ptr<const HeightTile> previousTile;
     std::shared_ptr<const HeightTile> previousParent;
+    std::shared_ptr<const HeightTile> startupRoot;
     int quadrant;
     std::uint32_t edgeModes, edgeAdmissions, cornerAdmissions, pinnedCorners, replacementPhase;
     float admissionMorph;
@@ -738,6 +741,7 @@ constexpr int wholeTerrainTile = 4;
 constexpr std::uint32_t terrainIndicesPerQuadrant = HeightTile::intervals * HeightTile::intervals * 6 / 4;
 enum class TerrainEdge : std::uint32_t { natural, collapse, pin };
 enum class TerrainReclaim { inactive, detail, fallback };
+enum class TerrainStartup { awaitingRoot, staging, blending, complete };
 enum class ChartGeometryLimit { none, other, coverage };
 
 std::array<std::int32_t, 4> terrainGridBounds(int quadrant) {
@@ -809,31 +813,10 @@ bool visuallyEquivalentTerrain(const HeightTile& tile, const HeightTile& parent,
     const auto y1 = knot(std::ceil((shifted.north - viewport.south) / step));
     // Bound displacement in the visible projection and slope changes at the
     // finer grid spacing. A change in classification always keeps its morph.
-    const auto tolerance = std::min(0.25 * metresPerPixel / std::max(0.3, projection.sine), 0.01 * step);
-    const auto west = (tile.id.x % 2) * (last / 2);
-    const auto north = (tile.id.y % 2) * (last / 2);
+    const auto tolerance = std::min(0.25 * metresPerPixel / std::max(0.3, std::abs(projection.sine)), 0.01 * step);
     for (int y = y0; y <= y1; ++y) {
         for (int x = x0; x <= x1; ++x) {
-            const auto detail = HeightTile::sampleIndex(x, y);
-            const auto detailHeight = projection.height(tile.elevations[detail], shifted.north - y * step);
-            const int coarseX = west + x / 2;
-            const int coarseY = north + y / 2;
-            // A fine even knot already lies on a parent knot. Odd knots lie
-            // on a horizontal edge, vertical edge, or the NE-SW diagonal.
-            const bool oddX = x % 2;
-            const bool oddY = y % 2;
-            const int ax = coarseX + (oddX && oddY);
-            const int ay = coarseY;
-            const int bx = coarseX + (oddX && !oddY);
-            const int by = coarseY + oddY;
-            const auto a = HeightTile::sampleIndex(ax, ay);
-            const auto b = HeightTile::sampleIndex(bx, by);
-            if (tile.classification[detail] != parent.classification[a] ||
-                tile.classification[detail] != parent.classification[b]) return false;
-            const auto northing = shifted.north - (y - y % 2) * step;
-            const auto aHeight = projection.height(parent.elevations[a], northing);
-            const auto bHeight = projection.height(parent.elevations[b], northing - (by - ay) * 2 * step);
-            if (std::abs(detailHeight - std::midpoint(aHeight, bHeight)) > tolerance) return false;
+            if (terrainProjectedKnotError(tile, parent, x, y, shifted.north, step, projection) > tolerance) return false;
         }
     }
     return true;
@@ -860,7 +843,8 @@ double overlayTerrainMorph(const OverlayTerrainPatch& patch, const std::array<st
                            int x, int y, TerrainLodCamera camera, Point position) {
     const auto zoom = patch.tile->id.zoom;
     if (zoom == 0) return 0.0;
-    const auto distance = terrainLodMorphFactor(terrainLodDistance(camera, position), zoom);
+    const auto blend = patch.startupRoot ? static_cast<double>(patch.replacementPhase) / 65535.0 : 1.0;
+    const auto distance = terrainLodMorphFactor(terrainLodDistance(camera, position), zoom) * blend;
     const bool west = x == grid[0];
     const bool east = x == grid[2];
     const bool north = y == grid[1];
@@ -925,6 +909,32 @@ std::optional<double> sampleOverlayTerrain(const OverlayTerrainPatch& patch, Poi
                                                                 parentIndex, northing + (y % 2) * step);
             sample.height = std::lerp(sample.height, parentHeight, morph);
             sample.shoreline = std::lerp(sample.shoreline, parentShoreline, morph);
+        }
+        if (patch.startupRoot) {
+            const auto id = patch.tile->id;
+            const auto rootScale = std::ldexp(1.0, -id.zoom);
+            const Point rootGrid{(id.x * intervals + sample.grid.x) * rootScale,
+                                 (id.y * intervals + sample.grid.y) * rootScale};
+            const int rootX = std::min(intervals - 1, static_cast<int>(std::floor(rootGrid.x)));
+            const int rootY = std::min(intervals - 1, static_cast<int>(std::floor(rootGrid.y)));
+            const auto u = rootGrid.x - rootX;
+            const auto v = rootGrid.y - rootY;
+            const auto rootStep = worldWidth / intervals;
+            const auto oldSurface = [&](int column, int row) {
+                return surface(*patch.startupRoot, nullptr, HeightTile::sampleIndex(rootX + column, rootY + row),
+                               worldWidth * 0.5 - (rootY + row) * rootStep);
+            };
+            const auto [ne, neShoreline] = oldSurface(1, 0);
+            const auto [sw, swShoreline] = oldSurface(0, 1);
+            const bool southeast = u + v > 1.0;
+            const auto [opposite, oppositeShoreline] = oldSurface(southeast, southeast);
+            const auto a = southeast ? 1.0 - v : u;
+            const auto b = southeast ? 1.0 - u : v;
+            const auto c = 1.0 - a - b;
+            const auto phase = static_cast<double>(patch.replacementPhase) / 65535.0;
+            sample.height = std::lerp(a * ne + b * sw + c * opposite, sample.height, phase);
+            sample.shoreline = std::lerp(a * neShoreline + b * swShoreline + c * oppositeShoreline,
+                                         sample.shoreline, phase);
         }
         return sample;
     };
@@ -1083,7 +1093,7 @@ public:
         basemapSelectedView_.reset();
         overlayView_.reset();
     }
-    void setTerrainTiles(std::vector<std::shared_ptr<const HeightTile>> tiles);
+    void setTerrainTiles(std::vector<std::shared_ptr<const HeightTile>> tiles, std::optional<bool> hierarchyPending);
     void setAtlas(const SymbolAtlas& atlas);
     void setRaster(const Raster& raster);
     void clearRaster();
@@ -1116,6 +1126,7 @@ public:
     [[nodiscard]] bool presentedTerrainTile(TerrainTileId id, const HeightTile* source, bool includeTransition) const;
     [[nodiscard]] std::span<const VisibilityFinding> visibilityFindings() const { return visibilityFindings_; }
     [[nodiscard]] bool reliefUploadMayRetry();
+    [[nodiscard]] bool terrainHierarchyMayAdvance() const;
     [[nodiscard]] bool chartGeometryUploadPending() const { return blockedChartGeometryTerrain_.has_value(); }
     [[nodiscard]] bool chartGeometryUploadMayRetry();
     [[nodiscard]] bool chartRasterUploadMayRetry();
@@ -1214,6 +1225,8 @@ private:
     [[nodiscard]] std::size_t chartRasterUploadHeadroom() const;
     std::size_t prepareTerrain(View view, int width, int height);
     void buildTerrainCoverage(View view, int height, Bounds viewport, Clock::time_point now);
+    void advanceTerrainStartup(Clock::time_point now);
+    void finishTerrainStartup(Clock::time_point now);
     bool reclaimTerrain(TerrainReclaim scope = TerrainReclaim::inactive);
     void retireTerrainTexture(std::unique_ptr<Texture> texture);
     [[nodiscard]] std::unique_ptr<Texture> createTerrainTexture(const HeightTile& tile);
@@ -1308,6 +1321,15 @@ private:
     std::vector<std::shared_ptr<const HeightTile>> presentedTerrainSources_;
     std::uint64_t lastTerrainDraw_{};
     std::optional<Clock::time_point> terrainReplacementStart_;
+    std::uint32_t terrainReplacementPhase_{};
+    std::uint32_t terrainReplacementPresentedPhase_{};
+    TerrainStartup terrainStartup_{TerrainStartup::awaitingRoot};
+    std::optional<Clock::time_point> terrainStartupTime_;
+    std::map<TerrainTileId, std::shared_ptr<const HeightTile>> terrainStartupTiles_;
+    std::set<TerrainTileId> terrainStartupPresented_;
+    std::uint32_t terrainStartupPhase_{};
+    std::uint32_t terrainStartupPresentedPhase_{};
+    std::optional<bool> terrainHierarchyPending_;
     Bounds terrainCoverageViewport_;
     bool terrainCoverageDirty_{true};
     bool terrainTransitionPending_{};
@@ -2208,21 +2230,32 @@ void Renderer::Impl::createImages() {
 }
 
 void Renderer::Impl::createFramebuffers() {
-    if (samples_ != VK_SAMPLE_COUNT_1_BIT &&
-        !createAttachment(multisampleColor_, format_, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT)) {
+    const auto configuredSamples = samples_;
+    const auto configuredDepth = depthFormat_;
+    const auto useSingleSample = [&] {
         destroyAttachment(multisampleColor_);
         samples_ = VK_SAMPLE_COUNT_1_BIT;
         if (depthFormat_ != VK_FORMAT_UNDEFINED) depthFormat_ = depthFormat(samples_, extent_);
-        createPipeline(format_);
-    }
-    if (depthFormat_ != VK_FORMAT_UNDEFINED &&
-        !createAttachment(depth_, depthFormat_, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-                          VK_IMAGE_ASPECT_DEPTH_BIT)) {
+    };
+    const auto attachDepth = [&] {
+        if (createAttachment(depth_, depthFormat_, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                             VK_IMAGE_ASPECT_DEPTH_BIT)) return true;
         destroyAttachment(depth_);
-        depthFormat_ = VK_FORMAT_UNDEFINED;
-        createPipeline(format_);
-        std::clog << "Vulkan relief depth attachment unavailable\n";
+        return false;
+    };
+    if (samples_ != VK_SAMPLE_COUNT_1_BIT &&
+        !createAttachment(multisampleColor_, format_, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT)) {
+        useSingleSample();
     }
+    if (depthFormat_ != VK_FORMAT_UNDEFINED && !attachDepth()) {
+        const bool multisampled = samples_ != VK_SAMPLE_COUNT_1_BIT;
+        if (multisampled) useSingleSample();
+        if (!multisampled || depthFormat_ == VK_FORMAT_UNDEFINED || !attachDepth()) {
+            depthFormat_ = VK_FORMAT_UNDEFINED;
+            std::clog << "Vulkan relief depth attachment unavailable\n";
+        }
+    }
+    if (samples_ != configuredSamples || depthFormat_ != configuredDepth) createPipeline(format_);
     for (auto& entry : images_) {
         const bool multisampled = samples_ != VK_SAMPLE_COUNT_1_BIT;
         const bool hasDepth = depthFormat_ != VK_FORMAT_UNDEFINED;
@@ -2498,7 +2531,8 @@ void Renderer::Impl::retireUnusedOverlayTextures() {
     }
 }
 
-void Renderer::Impl::setTerrainTiles(std::vector<std::shared_ptr<const HeightTile>> tiles) {
+void Renderer::Impl::setTerrainTiles(std::vector<std::shared_ptr<const HeightTile>> tiles, std::optional<bool> hierarchyPending) {
+    terrainHierarchyPending_ = hierarchyPending;
     decltype(wantedTerrain_) requested;
     for (auto& tile : tiles) {
         if (tile && validTerrainTileId(tile->id) && completeTerrainTile(*tile)) {
@@ -2524,6 +2558,7 @@ bool Renderer::Impl::updateOverlayTerrain(View view) {
             next.push_back({std::move(tile), std::move(parent),
                             draw.geometry->previous ? draw.geometry->previous->source : nullptr,
                             draw.parent->previous ? draw.parent->previous->source : nullptr,
+                            draw.startupBlend ? terrain_.at(TerrainTileId{}).source.lock() : nullptr,
                             draw.quadrant, draw.edgeModes, draw.edgeAdmissions, draw.cornerAdmissions,
                             draw.pinnedCorners, draw.replacementPhase, draw.admissionMorph, draw.shift});
         }
@@ -2728,7 +2763,8 @@ bool Renderer::Impl::reclaimTerrain(TerrainReclaim scope) {
     auto oldest = terrain_.end();
     for (auto item = terrain_.begin(); item != terrain_.end(); ++item) {
         if ((item->first.zoom == 0 && scope != TerrainReclaim::fallback) ||
-            (scope == TerrainReclaim::inactive && wantedTerrain_.contains(item->first)) ||
+            (scope == TerrainReclaim::inactive &&
+             (wantedTerrain_.contains(item->first) || terrainStartupTiles_.contains(item->first))) ||
             item->second.texture->lastUse > completedSerial_) continue;
         // The map visits the root first. Reclaim finer tiles before removing
         // the last available terrain surface to make room for a chart.
@@ -2771,12 +2807,19 @@ void Renderer::Impl::buildTerrainCoverage(View view, int height, Bounds viewport
     std::set<TerrainTileId> blocked;
     using Coverage = std::map<TerrainTileId, std::size_t>;
     const ReliefProjection projection(view, height);
+    const bool blending = terrainStartup_ == TerrainStartup::blending && terrainStartupPhase_ != 0;
+    const bool coarseOnly = terrainStartup_ == TerrainStartup::staging ||
+        (terrainStartup_ == TerrainStartup::blending && !blending);
+    const auto wanted = [&](TerrainTileId id) {
+        if (blending) return terrainStartupTiles_.contains(id);
+        return !coarseOnly && wantedTerrain_.contains(id);
+    };
 
     // A draw region can use a whole tile or one of its quadrants. The region
     // index records both spatial coverage and the resolution of the actual grid.
     const auto assemble = [&](auto&& traverse, TerrainTileId id, Coverage& levels) -> void {
         const auto found = terrain_.find(id);
-        if (found == terrain_.end() || blocked.contains(id) || (id.zoom && !wantedTerrain_.contains(id))) return;
+        if (found == terrain_.end() || blocked.contains(id) || (id.zoom && !wanted(id))) return;
         auto& geometry = found->second;
         auto* parent = id.zoom ? &terrain_.at(terrainParent(id)) : &geometry;
         const auto add = [&](int quadrant) {
@@ -2788,24 +2831,25 @@ void Renderer::Impl::buildTerrainCoverage(View view, int height, Bounds viewport
         if (id.zoom < maximumTerrainZoom) {
             for (int quadrant = 0; quadrant < 4; ++quadrant) {
                 const auto child = terrainChild(id, quadrant);
-                children[quadrant] = wantedTerrain_.contains(child) && terrain_.contains(child) && !blocked.contains(child);
+                children[quadrant] = wanted(child) && terrain_.contains(child) && !blocked.contains(child);
             }
         }
         // Skip an intermediate animation if a prepared child can use it
         // and the finer surface is already equivalent inside this viewport.
         // A visibly changed intermediate still admits against its parent.
         const bool preparedChild = std::ranges::any_of(children, std::identity{});
-        if (id.zoom && preparedChild && !geometry.previous && !parent->previous &&
+        if (!blending && id.zoom && preparedChild && !geometry.previous && !parent->previous &&
             (!geometry.exposed || now - *geometry.exposed < terrainRefinementDuration)) {
             const auto source = geometry.source.lock();
             const auto coarse = parent->source.lock();
+            const auto drawableMetresPerPixel = view.metersPerPixel * height / extent_.height;
             if (source && coarse && visuallyEquivalentTerrain(*source, *coarse, viewport, projection,
-                                                               view.metersPerPixel)) {
+                                                               drawableMetresPerPixel)) {
                 geometry.exposed = now - terrainRefinementDuration;
                 terrain_trace::instant("tile_admission_equivalent", id, static_cast<std::int64_t>(serial_));
             }
         }
-        const bool exposed = !id.zoom || (geometry.exposed && now - *geometry.exposed >= terrainRefinementDuration);
+        const bool exposed = blending || !id.zoom || (geometry.exposed && now - *geometry.exposed >= terrainRefinementDuration);
         if (!preparedChild || !exposed) {
             add(wholeTerrainTile);
             return;
@@ -2852,6 +2896,21 @@ void Renderer::Impl::buildTerrainCoverage(View view, int height, Bounds viewport
         edge.east += shift;
         return edge.intersects(viewport);
     };
+    const auto compatible = [](const TerrainDraw& draw, const TerrainDraw& other, std::size_t side) {
+        // Fine boundary vertices collapse to their parent's lattice. If
+        // either source generation disagrees on that shared strip, retain
+        // the coarser cut until the ordinary admission can coordinate it.
+        if (draw.id.zoom < other.id.zoom || draw.id.zoom > other.id.zoom + 1) return true;
+        const auto lhs = draw.id.zoom == other.id.zoom ? draw.geometry->source.lock() : draw.parent->source.lock();
+        const auto rhs = other.geometry->source.lock();
+        if (!lhs || !rhs) return false;
+        if (lhs->id == rhs->id) return true;
+        constexpr std::array offsets{std::array{0, -1}, std::array{1, 0}, std::array{0, 1}, std::array{-1, 0}};
+        const auto [dx, dy] = offsets[side];
+        const int columns = 1 << lhs->id.zoom;
+        if (rhs->id.x != (lhs->id.x + dx + columns) % columns || rhs->id.y != lhs->id.y + dy) return false;
+        return terrainBoundaryMatches(*lhs, *rhs, dx, dy);
+    };
 
     Coverage levels;
     for (;;) {
@@ -2864,7 +2923,12 @@ void Renderer::Impl::buildTerrainCoverage(View view, int height, Bounds viewport
             for (std::size_t side = 0; side < 4; ++side) {
                 if (!edgeMayAppear(region, side)) continue;
                 visitNeighbors(levels, region, side, [&](std::size_t adjacent) {
-                    const int neighbor = terrainCoverage_[adjacent].id.zoom;
+                    const auto& other = terrainCoverage_[adjacent];
+                    const int neighbor = other.id.zoom;
+                    if (blending && draw.id.zoom > 0 && !compatible(draw, other, side)) {
+                        if (blocked.insert(draw.id).second) balanced = false;
+                        if (draw.id.zoom == neighbor && blocked.insert(other.id).second) balanced = false;
+                    }
                     if (draw.id.zoom <= neighbor + 1) return;
                     // Hold deeper leaves until a visible coarse neighbor
                     // can refine. Offscreen edges cannot constrain the view.
@@ -2966,6 +3030,51 @@ void Renderer::Impl::buildTerrainCoverage(View view, int height, Bounds viewport
         }
     }
     terrainCornerGroupCount_ = corners.size();
+}
+
+bool Renderer::Impl::terrainHierarchyMayAdvance() const {
+    return terrainStartup_ == TerrainStartup::staging && terrainStartupTime_ &&
+        ((!terrainHierarchyPending_.value_or(false) && !terrainUploadPending_) ||
+         Clock::now() - *terrainStartupTime_ >= terrainStartupStagingDuration);
+}
+
+void Renderer::Impl::finishTerrainStartup(Clock::time_point now) {
+    for (const auto id : terrainStartupPresented_) {
+        const auto resident = terrain_.find(id);
+        if (resident != terrain_.end()) resident->second.exposed = now - terrainRefinementDuration;
+    }
+    terrainStartupPresented_.clear();
+    terrainStartupTiles_.clear();
+    terrainStartupTime_.reset();
+    terrainStartup_ = TerrainStartup::complete;
+    terrainCoverageDirty_ = true;
+}
+
+void Renderer::Impl::advanceTerrainStartup(Clock::time_point now) {
+    if (terrainStartup_ == TerrainStartup::awaitingRoot && terrain_.contains(TerrainTileId{})) {
+        const bool hasHierarchy = terrainHierarchyPending_ && wantedTerrain_.rbegin()->first.zoom >= 2;
+        terrainStartup_ = terrainHierarchyPending_.value_or(false) || hasHierarchy ?
+            TerrainStartup::staging : TerrainStartup::complete;
+    }
+    if (!terrain_.contains(TerrainTileId{}) || !terrainHierarchyMayAdvance()) return;
+
+    // Freeze the prepared cut for this short transition. Later arrivals
+    // remain queued while the cut morphs from the already presented root.
+    int deepest = 0;
+    for (const auto& [id, geometry] : terrain_) {
+        if (wantedTerrain_.contains(id)) {
+            if (auto source = geometry.source.lock()) terrainStartupTiles_.try_emplace(id, std::move(source));
+            deepest = std::max(deepest, id.zoom);
+        }
+    }
+    if (deepest < 2) {
+        finishTerrainStartup(now);
+    } else {
+        terrainStartup_ = TerrainStartup::blending;
+        terrainStartupTime_ = now;
+        terrainCoverageDirty_ = true;
+        terrain_trace::instant("startup_hierarchy_morph_started", {}, deepest);
+    }
 }
 
 std::unique_ptr<Texture> Renderer::Impl::createTerrainTexture(const HeightTile& tile) {
@@ -3100,8 +3209,11 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
     const bool drawTerrain = terrainPipeline_ && showsRelief(view, width, height) && !wantedTerrain_.empty() &&
         !chartWaiting && !missingCoverage;
     const auto frameStarted = Clock::now();
-    if (terrainReplacementStart_ && (!drawTerrain ||
-            frameStarted - *terrainReplacementStart_ >= terrainSourceTransitionDuration)) {
+    if (terrainStartup_ == TerrainStartup::blending &&
+        (terrainStartupPresentedPhase_ == 65535 || !drawTerrain || !terrain_.contains(TerrainTileId{}))) {
+        finishTerrainStartup(frameStarted);
+    }
+    if (terrainReplacementStart_ && (!drawTerrain || terrainReplacementPresentedPhase_ == 65535)) {
         for (auto& [id, geometry] : terrain_) {
             if (!geometry.previous) continue;
             retireTerrainTexture(std::move(geometry.previous->texture));
@@ -3119,6 +3231,11 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
     const bool chartLimited = chartGeometryLimit_ != ChartGeometryLimit::none ||
         visibilityReport_.resourceLimitedRasterPages != 0;
     constexpr std::size_t maxUploads = 8;
+    // Initial coarse presentation may already have a prepared hierarchy
+    // waiting behind it. These small fixed-size textures share one submit.
+    const bool staging = terrainStartup_ == TerrainStartup::staging ||
+        (terrainStartup_ == TerrainStartup::awaitingRoot && terrainHierarchyPending_.has_value());
+    const auto uploadLimit = staging ? 24U : maxUploads;
     constexpr std::size_t maxCachedTiles = 384;
     std::size_t uploaded{}, limited{};
     const auto recordUpload = [&](Clock::time_point started, std::size_t count) {
@@ -3144,7 +3261,7 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
     };
 
     bool startTransition = false;
-    if (!terrainReplacementStart_ && !chartLimited) {
+    if (terrainStartup_ == TerrainStartup::complete && !terrainReplacementStart_ && !chartLimited) {
         auto batch = terrainReplacementBatch(maxUploads);
         std::vector<std::unique_ptr<Texture>> textures;
         textures.reserve(batch.size());
@@ -3169,7 +3286,8 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
     }
 
     for (const auto& [id, tile] : wantedTerrain_) {
-        if (chartLimited || (id.zoom && !terrain_.contains(TerrainTileId{}))) break;
+        if (chartLimited || terrainStartup_ == TerrainStartup::blending ||
+            (id.zoom && !terrain_.contains(TerrainTileId{}))) break;
         const auto resident = terrain_.find(id);
         const auto previous = resident == terrain_.end() ? nullptr : resident->second.source.lock();
         if (previous && (previous == tile || (previous->elevations == tile->elevations &&
@@ -3180,7 +3298,7 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
         // Never restart admission against the parent. A visible replacement
         // waits until it can transition alongside its affected neighbors.
         if (previous && resident->second.lastDraw != 0 && resident->second.lastDraw == lastTerrainDraw_) continue;
-        if (uploaded >= maxUploads) {
+        if (uploaded >= uploadLimit) {
             terrainUploadPending_ = true;
             ++limited;
             continue;
@@ -3216,13 +3334,35 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
     const auto expanded = displayedSize(view, size);
     const auto viewport = viewportBounds(view, expanded);
     const auto now = Clock::now();
-    if (startTransition) terrainReplacementStart_ = now;
+    advanceTerrainStartup(now);
+    const bool blendingStartup = terrainStartup_ == TerrainStartup::blending;
+    if (terrainStartup_ == TerrainStartup::staging || blendingStartup) terrainTransitionPending_ = true;
+    std::uint32_t startupPhase = 65535;
+    if (blendingStartup) {
+        const auto phase = std::clamp(std::chrono::duration<double>(now - *terrainStartupTime_) /
+                                     terrainRefinementDuration, 0.0, 1.0);
+        const auto nextPhase = static_cast<std::uint32_t>(std::lround(65535 * phase * phase * (3.0 - 2.0 * phase)));
+        // Keep an intermediate presentation even when one Vulkan frame
+        // used the entire time interval.
+        startupPhase = std::min(nextPhase, terrainStartupPresentedPhase_ + 32768);
+        terrainCoverageDirty_ |= (startupPhase == 0) != (terrainStartupPhase_ == 0);
+        terrainStartupPhase_ = startupPhase;
+        terrain_trace::instant("startup_hierarchy_morph", {}, startupPhase);
+    }
+    if (startTransition) {
+        terrainReplacementStart_ = now;
+        terrainReplacementPresentedPhase_ = 0;
+    }
     std::uint32_t replacementPhase = 65535;
     if (terrainReplacementStart_) {
         const std::chrono::duration<double> elapsed = now - *terrainReplacementStart_;
         const std::chrono::duration<double> duration = terrainSourceTransitionDuration;
         const double phase = std::clamp(elapsed / duration, 0.0, 1.0);
-        replacementPhase = static_cast<std::uint32_t>(std::lround(65535 * phase * phase * (3.0 - 2.0 * phase)));
+        const auto nextPhase = static_cast<std::uint32_t>(std::lround(65535 * phase * phase * (3.0 - 2.0 * phase)));
+        // Base the step on a successful presentation. A delayed frame
+        // cannot skip the transition or retire the source it still shows.
+        replacementPhase = std::min(nextPhase, terrainReplacementPresentedPhase_ + 21845);
+        terrainReplacementPhase_ = replacementPhase;
         terrainTransitionPending_ = true;
         terrain_trace::instant("source_replacement_morph", {}, replacementPhase);
     }
@@ -3246,7 +3386,15 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
             draw.sourceContributes = !draw.id.zoom;
             draw.sourceAdmitted = !draw.id.zoom;
             draw.replacementPhase = replacementPhase;
-            if (draw.id.zoom) {
+            if (draw.id.zoom && blendingStartup) {
+                draw.startupBlend = true;
+                draw.replacementPhase = startupPhase;
+                terrain_trace::instant("startup_tile_morph", draw.id, startupPhase);
+                const Bounds visible{std::max(shown.west, viewport.west), std::max(shown.south, viewport.south),
+                                     std::min(shown.east, viewport.east), std::min(shown.north, viewport.north)};
+                draw.sourceContributes = startupPhase > 0 && terrainLodDistance(eye, visible) < terrainLodEnd(draw.id.zoom);
+                draw.sourceAdmitted = startupPhase == 65535 && draw.sourceContributes;
+            } else if (draw.id.zoom) {
                 if (!draw.geometry->exposed) {
                     draw.geometry->exposed = now;
                     terrain_trace::instant("tile_admission_started", draw.id, static_cast<std::int64_t>(serial_));
@@ -3375,7 +3523,7 @@ std::size_t Renderer::Impl::recordTerrain(VkCommandBuffer commands, View view, V
         (static_cast<unsigned>(shadesChart(view)) << 2) |
         (static_cast<unsigned>(view.relief.mode == ReliefPresentation::exploration) << 3);
     TerrainTransform transform{
-        {}, {right, forward}, {-forward, right},
+        {}, {right, forward}, {},
         {static_cast<float>(2.0 / (width * view.metersPerPixel)),
          static_cast<float>(-2.0 / (height * view.metersPerPixel))},
         0, static_cast<float>(projection.cosine), static_cast<float>(projection.sine),
@@ -3404,6 +3552,9 @@ std::size_t Renderer::Impl::recordTerrain(VkCommandBuffer commands, View view, V
         transform.latticeOrigin = {
             static_cast<std::int32_t>(std::llround((tile.west + draw.shift - view.center.x - origin.x) / step)),
             static_cast<std::int32_t>(std::llround((tile.north - view.center.y - origin.y) / step))};
+        if (draw.startupBlend) {
+            transform.startupOffset = {draw.id.x * HeightTile::intervals, draw.id.y * HeightTile::intervals};
+        }
         const auto childPosition = static_cast<std::uint32_t>(draw.id.x % 2 + 2 * (draw.id.y % 2));
         transform.flags = flags | (static_cast<std::uint32_t>(draw.quadrant) << 4) | (childPosition << 7) |
             (draw.replacementPhase << 9) | (static_cast<std::uint32_t>(draw.geometry->previous.has_value()) << 25) |
@@ -3412,6 +3563,7 @@ std::size_t Renderer::Impl::recordTerrain(VkCommandBuffer commands, View view, V
         transform.inverseLodEnd = draw.id.zoom ? static_cast<float>(1.0 / terrainLodEnd(draw.id.zoom)) : 0.0F;
         transform.patchAdmission = (draw.cornerAdmissions & 255U) << 16 |
             static_cast<std::uint32_t>(std::lround(65535.0F * draw.admissionMorph));
+        if (draw.startupBlend) transform.patchAdmission |= static_cast<std::uint32_t>(draw.id.zoom) << 24;
         transform.edgeAdmissions = draw.edgeAdmissions;
         vkCmdPushConstants(commands, terrainLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(transform), &transform);
@@ -3419,7 +3571,8 @@ std::size_t Renderer::Impl::recordTerrain(VkCommandBuffer commands, View view, V
             return geometry.previous ? geometry.previous->texture->descriptor : geometry.texture->descriptor;
         };
         const std::array descriptors{draw.geometry->texture->descriptor, draw.parent->texture->descriptor,
-                                     previousDescriptor(*draw.geometry), previousDescriptor(*draw.parent)};
+                                     draw.startupBlend ? terrain_.at(TerrainTileId{}).texture->descriptor :
+                                         previousDescriptor(*draw.geometry), previousDescriptor(*draw.parent)};
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, terrainLayout_, 0,
                                 descriptors.size(), descriptors.data(), 0, nullptr);
         if (draw.quadrant == wholeTerrainTile) {
@@ -5316,6 +5469,7 @@ bool Renderer::Impl::draw(View view) {
         reservationsChanged = !selectedView_;
     }
     visibilityReport_.terrainTransitionPending = terrainTransitionPending_ || reservationsChanged;
+    visibilityReport_.terrainAwaitingHierarchy = terrainStartup_ == TerrainStartup::staging;
     visibilityReport_.visibleDraftRelief = visibleTerrain_.size();
     visibilityReport_.resourceLimitedOverlays = limitedOverlays_.size();
     visibilityReport_.rejectedOverlayUpdates = overlays_.rejectedUpdates();
@@ -5351,6 +5505,7 @@ bool Renderer::Impl::draw(View view) {
             if (geometry->previous) geometry->previous->texture->lastUse = serial_;
         }
     }
+    if (terrainStartup_ == TerrainStartup::blending) terrain_.at(TerrainTileId{}).texture->lastUse = serial_;
     if (!visibleTerrain_.empty()) terrainIndicesLastUse_ = serial_;
     uploadOverlayImages(frame);
     const auto& image = images_[index];
@@ -5470,6 +5625,9 @@ bool Renderer::Impl::draw(View view) {
     std::vector<std::shared_ptr<const HeightTile>> surfaced;
     if (view.relief.opacity > 0.0F && (view.relief.showLand || view.relief.showWater)) {
         for (const auto& visible : visibleTerrain_) {
+            if (visible.startupBlend) {
+                for (auto id = visible.id; id.zoom > 0; id = terrainParent(id)) terrainStartupPresented_.insert(id);
+            }
             for (auto* geometry : {visible.geometry, visible.parent}) {
                 if (geometry->lastDraw == serial_) continue;
                 if (auto source = geometry->source.lock()) surfaced.push_back(std::move(source));
@@ -5491,6 +5649,11 @@ bool Renderer::Impl::draw(View view) {
             }
         }
     }
+    if (!visibleTerrain_.empty() && terrainStartup_ == TerrainStartup::staging && !terrainStartupTime_) {
+        terrainStartupTime_ = Clock::now();
+    }
+    if (terrainStartup_ == TerrainStartup::blending) terrainStartupPresentedPhase_ = terrainStartupPhase_;
+    if (terrainReplacementStart_) terrainReplacementPresentedPhase_ = terrainReplacementPhase_;
     presentedTerrainSources_.swap(surfaced);
     lastTerrainDraw_ = serial_;
     overlays_.present();
@@ -5526,8 +5689,8 @@ void Renderer::setBasemapPalette(ChartPalette palette) { impl_->setBasemapPalett
 
 void Renderer::setChartDisplay(ChartDisplay display) { impl_->setChartDisplay(display); }
 
-void Renderer::setTerrainTiles(std::vector<std::shared_ptr<const HeightTile>> tiles) {
-    impl_->setTerrainTiles(std::move(tiles));
+void Renderer::setTerrainTiles(std::vector<std::shared_ptr<const HeightTile>> tiles, std::optional<bool> hierarchyPending) {
+    impl_->setTerrainTiles(std::move(tiles), hierarchyPending);
 }
 
 void Renderer::setAtlas(const SymbolAtlas& atlas) { impl_->setAtlas(atlas); }
@@ -5572,6 +5735,7 @@ void Renderer::inspectVisibility(Point pixel) { impl_->inspectVisibility(pixel);
 std::span<const VisibilityFinding> Renderer::visibilityFindings() const { return impl_->visibilityFindings(); }
 
 bool Renderer::reliefUploadMayRetry() { return impl_->reliefUploadMayRetry(); }
+bool Renderer::terrainHierarchyMayAdvance() const { return impl_->terrainHierarchyMayAdvance(); }
 bool Renderer::chartGeometryUploadPending() const { return impl_->chartGeometryUploadPending(); }
 bool Renderer::chartGeometryUploadMayRetry() { return impl_->chartGeometryUploadMayRetry(); }
 bool Renderer::chartRasterUploadMayRetry() { return impl_->chartRasterUploadMayRetry(); }

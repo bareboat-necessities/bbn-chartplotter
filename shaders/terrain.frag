@@ -5,7 +5,7 @@ layout(constant_id = 0) const bool srgbTarget = false;
 layout(push_constant) uniform TerrainView {
     vec2 origin;
     vec2 right;
-    vec2 forward;
+    ivec2 startupOffset;
     vec2 worldToClip;
     float step;
     float cosine;

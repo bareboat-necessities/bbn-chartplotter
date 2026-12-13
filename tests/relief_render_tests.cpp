@@ -403,6 +403,23 @@ void testReliefTiltContinuity(chart::Renderer& renderer) {
 
 chart::Raster settledTerrain(chart::Renderer& renderer, chart::View view);
 
+void testDepthAttachmentUnderGpuPressure(SDL_Window* window) {
+    using namespace chart;
+    constexpr std::size_t mib = 1024 * 1024;
+    constexpr std::size_t gpuBudget = 32 * mib;
+    auto resources = std::make_shared<ResourceManager>(ResourceBudgets{.gpuBytes = gpuBudget});
+    const auto pressure = resources->tryReserve(ResourceKind::gpuOther, gpuBudget - 6 * mib);
+    expect(pressure.has_value(), "Could not reserve GPU memory for the depth attachment test");
+    Renderer renderer(window, {.samples = 4, .resources = resources});
+    View view{{}, 100, 0, 65};
+    view.relief.mode = ReliefPresentation::exploration;
+    const auto root = uniformHeightTile(-600, TerrainSurface::water);
+    renderer.setTerrainTiles({root});
+    const auto image = settledTerrain(renderer, view);
+    expect(!image.rgba.empty() && renderer.presentedTerrainTile(root->id, root.get()),
+           "GPU pressure must reduce multisampling before removing the terrain depth attachment");
+}
+
 void testTerrainReplacementAllocationFailure(SDL_Window* window) {
     using namespace chart;
     Renderer renderer(window, {.samples = 1});
@@ -2377,6 +2394,10 @@ void testRegionalTerrainBorders(SDL_Window* window) {
     const auto entering = snapshot(renderer, view);
     expect(renderer.visibilityReport().terrainTransitionPending && entering.rgba == initial.rgba,
            "Detailed replacement must start at the previously presented surface");
+    SDL_Delay(115);
+    const auto afterStall = snapshot(renderer, view);
+    expect(renderer.visibilityReport().terrainTransitionPending && allLand(afterStall) && afterStall.rgba != entering.rgba,
+           "A delayed draw must present an intermediate replacement without exposing the coarse fallback");
     next(2400);
     for (int i = 0; i < 8; ++i) {
         SDL_Delay(12);
@@ -2493,6 +2514,77 @@ void testTerrainAnchoredOverlays(SDL_Window* window) {
            "Returning to the coarse source must also return its anchored overlay");
 }
 
+void testPreparedTerrainStartup(SDL_Window* window) {
+    using namespace chart;
+    Renderer renderer(window, {.samples = 1});
+    constexpr TerrainTileId detailId{3, 3, 3};
+    const auto tile = [](TerrainTileId id, std::int16_t elevation) {
+        auto result = uniformHeightTile(elevation, TerrainSurface::land);
+        result->id = id;
+        return result;
+    };
+    const auto root = tile({}, 30);
+    // This camera straddles coarse triangle edges. An interpolated height
+    // and normal field must give the same picture on the first fine draw.
+    for (int y = -HeightTile::halo; y <= HeightTile::intervals + HeightTile::halo; ++y) {
+        for (int x = -HeightTile::halo; x <= HeightTile::intervals + HeightTile::halo; ++x) {
+            root->elevations[HeightTile::sampleIndex(x, y)] = static_cast<std::int16_t>(30 + (x * y + x * x) % 70);
+        }
+    }
+    const auto levelOne = tile({1, 0, 0}, 1000);
+    const auto levelTwo = tile({2, 1, 1}, 1400);
+    const auto detail = tile(detailId, 4200);
+    const auto anchor = terrainTileSample(detailId, 16, 16);
+    View view{anchor, 1'800, 25, 65};
+    view.relief.mode = ReliefPresentation::exploration;
+    constexpr OverlayId marker = 6201;
+    const OverlayStyle style{.stroke = color(220, 20, 100), .fill = color(220, 20, 100), .sizePixels = 12};
+    renderer.applyOverlayBatch({{{marker, OverlayPoint{toGeographic(anchor)}, style, {.depth = OverlayDepth::terrain}}}, {}});
+    const Point size{width, height};
+    const ChartCoordinates coordinates(view, size, size);
+    const auto oldPoint = coordinates.screenAtRelief(anchor, root->elevations[HeightTile::sampleIndex(14, 14)]);
+    const auto nativePoint = coordinates.screenAtRelief(anchor, 4200);
+    const auto picked = [&](Point point) {
+        return std::ranges::any_of(renderer.pickOverlays(point), [&](const auto& hit) { return hit.id == marker; });
+    };
+    renderer.setTerrainTiles({root}, true);
+    const auto coarse = snapshot(renderer, view);
+    expect(renderer.visibilityReport().terrainAwaitingHierarchy && renderer.presentedTerrainTile({}, root.get()),
+           "Staging a prepared hierarchy must present the coarse root first");
+
+    renderer.setTerrainTiles({root, levelOne, levelTwo, detail});
+    const auto entering = snapshot(renderer, view);
+    expect(!renderer.visibilityReport().terrainAwaitingHierarchy && renderer.visibilityReport().terrainTransitionPending,
+           "A ready hierarchy must start its coordinated transition immediately");
+    expect(!renderer.presentedTerrainTile(detailId, detail.get(), true),
+           "The target hierarchy must contribute nothing at transition phase zero");
+    std::size_t changed{};
+    for (std::size_t i = 0; i < coarse.rgba.size(); i += 4) {
+        if (std::abs(int(coarse.rgba[i]) - int(entering.rgba[i])) > 2 ||
+            std::abs(int(coarse.rgba[i + 1]) - int(entering.rgba[i + 1])) > 2 ||
+            std::abs(int(coarse.rgba[i + 2]) - int(entering.rgba[i + 2])) > 2) ++changed;
+    }
+    expect(changed < static_cast<std::size_t>(width * height / 1000),
+           "The nested startup grid must reproduce the already drawn root at phase zero");
+    expect(picked(oldPoint) && !picked(nativePoint),
+           "The terrain overlay must begin the prepared transition at its displayed coarse height");
+
+    SDL_Delay(45);
+    const auto intermediate = snapshot(renderer, view);
+    expect(intermediate.rgba != entering.rgba && renderer.presentedTerrainTile(detailId, detail.get(), true) &&
+           !renderer.presentedTerrainTile(detailId, detail.get()),
+           "An intermediate draw must contribute detail without counting it as fully admitted");
+
+    const auto finished = settledTerrain(renderer, view);
+    expect(renderer.presentedTerrainTile(detailId, detail.get()) && finished.rgba != coarse.rgba,
+           "The coordinated cut must admit the prepared deep terrain and reach its final surface");
+    expect(picked(nativePoint) && !picked(oldPoint),
+           "The terrain overlay must settle at the admitted detail height");
+    expect(!renderer.presentedTerrainTile(levelOne->id, levelOne.get()) &&
+           !renderer.presentedTerrainTile(levelTwo->id, levelTwo.get()),
+           "Intermediate ancestors should remain supporting surfaces in the fully covered viewport");
+}
+
 void testExactNauticalCoverageOnTerrain(SDL_Window* window) {
     using namespace chart;
     Renderer renderer(window, {.samples = 1});
@@ -2578,7 +2670,9 @@ int main(int argc, char** argv) {
         testRegionalTerrainBorders(window.get());
         testDiagonalTerrainBalance(window.get());
         testTerrainAnchoredOverlays(window.get());
+        testPreparedTerrainStartup(window.get());
         testExactNauticalCoverageOnTerrain(window.get());
+        testDepthAttachmentUnderGpuPressure(window.get());
         testTerrainReplacementAllocationFailure(window.get());
         testTerrainRetryAfterChartRetirement(window.get());
         testChartAdmissionAfterTerrainRetirement(window.get());

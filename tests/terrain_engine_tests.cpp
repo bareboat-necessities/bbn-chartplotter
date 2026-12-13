@@ -132,6 +132,61 @@ void testCdlodBandsAndWrap() {
            "Both canonical coordinates on the date line need the same morph factor");
 }
 
+void testProjectedErrorUsesDisplacedParentTriangles() {
+    const auto fine = tile({6, 23, 7});
+    const auto coarse = tile({5, 11, 3});
+    fine->classification.fill(TerrainSurface::water);
+    coarse->classification.fill(TerrainSurface::water);
+    const auto northwest = terrainTileSample(fine->id, 0, 0);
+    const auto step = northwest.y - terrainTileSample(fine->id, 0, 1).y;
+    fine->elevations[HeightTile::sampleIndex(1, 1)] = -500;
+    coarse->elevations[HeightTile::sampleIndex(17, 16)] = -10;
+    coarse->elevations[HeightTile::sampleIndex(16, 17)] = -990;
+    const View view{.center = northwest, .metersPerPixel = 50.0, .rotation = 27.0, .tilt = 65.0};
+    const ReliefProjection projection(view, screen.y);
+    const Point drawable{screen.x * 2.0, screen.y * 2.0};
+    const ChartCoordinates coordinates(view, screen, drawable);
+    const auto screenY = [&](const HeightTile& surface, int x, int y) {
+        return coordinates.screenAtRelief(terrainTileSample(surface.id, x, y),
+            surface.elevations[HeightTile::sampleIndex(x, y)], PixelSpace::framebuffer).y;
+    };
+    const auto actual = screenY(*fine, 1, 1);
+    const auto predicted = std::midpoint(screenY(*coarse, 17, 16), screenY(*coarse, 16, 17));
+    const auto error = terrainProjectedKnotError(*fine, *coarse, 1, 1, northwest.y, step, projection);
+    expect(std::abs(actual - predicted) > 1.0 &&
+           std::abs(error * projection.sine / view.metersPerPixel * (drawable.y / screen.y) -
+                   std::abs(actual - predicted)) < 1e-6,
+           "A raw elevation midpoint can have a visible projected residual under height compression");
+}
+
+void testProjectedErrorIncludesEdgesAndPreservesSurfaceTransitions() {
+    constexpr int end = HeightTile::intervals;
+    const auto fine = tile({9, 511, 255});
+    const auto coarse = tile({8, 255, 127});
+    fine->classification.fill(TerrainSurface::water);
+    coarse->classification.fill(TerrainSurface::water);
+    const auto northwest = terrainTileSample(fine->id, 0, 0);
+    const auto step = northwest.y - terrainTileSample(fine->id, 0, 1).y;
+    const View view{.center = northwest, .metersPerPixel = 40.0, .tilt = 65.0};
+    const ReliefProjection projection(view, screen.y);
+    const auto error = [&](int x, int y) {
+        return terrainProjectedKnotError(*fine, *coarse, x, y, northwest.y, step, projection);
+    };
+
+    expect(error(end, end) < 1e-9, "The shared corner at the antimeridian uses the same parent knot");
+    for (const auto& [x, y] : {std::pair{end, 3}, std::pair{3, end}, std::pair{end, end}}) {
+        const auto sample = HeightTile::sampleIndex(x, y);
+        fine->elevations[sample] = -200;
+        expect(error(x, y) > 0, "Every final row, column and corner needs to include changed elevations");
+        fine->elevations[sample] = HeightTile::noData;
+        expect(std::isinf(error(x, y)), "Missing samples prevent a visually equivalent handoff");
+        fine->elevations[sample] = -100;
+        fine->classification[sample] = TerrainSurface::drying;
+        expect(std::isinf(error(x, y)), "A drying boundary must retain the ordinary morph");
+        fine->classification[sample] = TerrainSurface::water;
+    }
+}
+
 void testCdlodSelectsChildQuadrantsIndependently() {
     WorkerPool workers(1);
     Wake wake;
@@ -513,6 +568,8 @@ void testWarmFallbackOnlyLoadsRoot() {
 int main() {
     try {
         testCdlodBandsAndWrap();
+        testProjectedErrorUsesDisplacedParentTriangles();
+        testProjectedErrorIncludesEdgesAndPreservesSurfaceTransitions();
         testCdlodSelectsChildQuadrantsIndependently();
         testIncrementalAndWrappedCoverage();
         testHysteresisAndPresentationReuse();

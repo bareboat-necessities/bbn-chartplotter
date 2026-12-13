@@ -56,6 +56,7 @@ struct VisibilityReport {
     std::size_t resourceLimitedRelief{};
     std::size_t visibleDraftRelief{};
     bool terrainTransitionPending{}; // Request another frame for terrain morphs or updated overlay reservations.
+    bool terrainAwaitingHierarchy{}; // Coarse terrain is shown while staged descendants are being decoded.
     std::size_t resourceLimitedOverlays{};
     std::size_t rejectedOverlayUpdates{};
     std::size_t resourceLimitedRasterPages{};
@@ -140,7 +141,8 @@ public:
     void setChartDisplay(ChartDisplay display);
     // Submit a terrain hierarchy from coarse to fine. An uploaded ancestor
     // covers each quadrant until its replacement can be drawn.
-    void setTerrainTiles(std::vector<std::shared_ptr<const HeightTile>> tiles);
+    void setTerrainTiles(std::vector<std::shared_ptr<const HeightTile>> tiles,
+                         std::optional<bool> hierarchyPending = {});
     // Show charts with this atlas's symbols, palette and background. The first
     // chart with an atlas sets one if none is set. Chart vertices hold palette
     // tokens, so this changes the palette without re-uploading chart geometry.
@@ -176,6 +178,7 @@ public:
     [[nodiscard]] std::span<const VisibilityFinding> visibilityFindings() const;
     // Reclaim completed staging and check for more room after a relief upload was denied.
     [[nodiscard]] bool reliefUploadMayRetry();
+    [[nodiscard]] bool terrainHierarchyMayAdvance() const;
     // Retry denied visible chart geometry after its blocking draft frame completes.
     [[nodiscard]] bool chartGeometryUploadPending() const;
     [[nodiscard]] bool chartGeometryUploadMayRetry();
