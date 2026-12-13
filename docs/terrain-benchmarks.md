@@ -1267,3 +1267,130 @@ Keep the display mode, cooling configuration, and source files fixed across
 comparisons. The hardware guard requires a Pi 4 or 5 device tree, arm64,
 and native V3DV. Managed Vulkan bytes are tracked allocations. Use process
 RSS and the board's memory telemetry to account for the shared memory pool.
+
+## Integrated renderer replay
+
+Five alternating runs per build used the same regional ETOPO and GEBCO
+inputs, 640 × 400 Vulkan drawables, 65° tilt, two preparation workers,
+and two llvmpipe workers restricted to the same four logical CPUs.
+Both Release builds used GCC 14.2 on Debian Trixie amd64. The comparison
+was between the renderer at `46cec23` and the integrated build with
+projected-error selection, cached settled draws, early packaged root
+and late-descendant uploads. Source pages stayed warm. Cold indicates a
+fresh derived cache. Startup marks follow the existing presentation
+predicates.
+
+| Camera and derived cache | Coarse (ms) | First regional contribution (ms) | Admitted regional detail (ms) | Settled (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Hawaii cold | 90.8 → 103.7 | 151.7 → 174.2 | 193.8 → 210.4 | 352.9 → 375.0 |
+| Hawaii warm | 97.2 → 88.7 | 152.4 → 146.0 | 204.1 → 184.7 | 217.3 → 237.4 |
+| New York cold | 126.1 → 103.1 | 193.9 → 167.9 | 226.1 → 205.5 | 361.2 → 347.1 |
+| New York warm | 84.7 → 82.5 | 150.0 → 155.7 | 193.9 → 190.3 | 235.4 → 238.5 |
+
+Warm detail ranged from 172.8 to 222.5 ms in Hawaii, and 187.6 to 354.5 ms
+in New York after the changes. Both warm coarse medians met 100 ms. The
+100 ms contribution and roughly 150 ms detail goals remain open. On a
+separate five-pair startup run with the full native grid installed,
+world overview cold coarse presentation moved from 176.2 to 156.7 ms.
+Cold coarse New York moved from 155.4 to 179.7 ms. These cases varied
+substantially with shared executor activity. The verified packaged root
+is available while optional source discovery runs.
+
+The following warm samples each use 60 post-settlement frames. CPU measures
+the entire renderer frame, including presentation waits. GPU measures the
+chart render pass.
+
+| Camera | CPU p50 / p95 / p99 (ms) | GPU p50 / p95 / p99 (ms) | Terrain draws / triangles |
+| --- | ---: | ---: | ---: |
+| Hawaii | 11.80 / 15.52 / 20.77 → 11.78 / 16.24 / 35.04 | 11.36 / 15.07 / 20.41 → 11.38 / 15.15 / 33.90 | 38 / 67,072 |
+| New York | 9.72 / 12.11 / 15.99 → 9.99 / 13.09 / 21.05 | 8.97 / 11.79 / 14.68 → 9.56 / 12.72 / 19.55 | 29 / 42,496 |
+
+GPU p95 ranges overlap across the launches in both cameras. The integrated
+warm runs rebuilt zero draw lists during their settled sample. Draw
+preparation was below the one-microsecond trace resolution at p95.
+The projected-error pass took 17 µs p95 in Hawaii and 11 µs in New York.
+Recording terrain draws took 32 and 18 µs p95. The integrated warm GPU
+p95s are below the earlier matched `18540c6` medians of 21.41 and 16.11 ms.
+Those were measured in a separate run on the same software renderer.
+The integrated warm p99s were higher than the control.
+
+Three mode-separated launches per build used the same cameras after
+settlement. Each mode sends 24 X11 input steps. Input latency measures
+dispatch to return from the corresponding Vulkan present call.
+
+| Camera | Motion | CPU p95 (ms) | GPU p95 (ms) | Input to present p95 (ms) |
+| --- | --- | ---: | ---: | ---: |
+| Hawaii | Pan | 63.49 → 19.26 | 52.69 → 17.28 | 64.07 → 49.28 |
+| Hawaii | Zoom | 21.87 → 16.73 | 19.83 → 15.96 | 36.80 → 33.30 |
+| Hawaii | Rotation | 20.95 → 41.57 | 16.36 → 37.56 | 29.83 → 57.53 |
+| Hawaii | Tilt | 23.52 → 29.54 | 20.24 → 28.73 | 27.16 → 32.09 |
+| New York | Pan | 68.58 → 20.04 | 49.01 → 18.48 | 78.80 → 57.35 |
+| New York | Zoom | 23.62 → 21.35 | 20.44 → 18.66 | 37.16 → 33.75 |
+| New York | Rotation | 16.42 → 14.49 | 15.69 → 13.53 | 29.91 → 30.91 |
+| New York | Tilt | 65.59 → 25.49 | 58.74 → 22.82 | 79.54 → 38.52 |
+
+The motion tails vary with camera and host workload. Rotation and tilt
+remain slower in the Hawaii replay. The reduced draw workload over the
+close Pacific abyssal floor comes from the whole-patch projected-error
+cut described above.
+
+Use the same seed in each build, time without snapshots and collect
+traces in separate launches to attribute startup and settled work.
+
+```sh
+LP_NUM_THREADS=2 taskset -c 0-3 python3 tools/benchmark_world_relief.py candidate/chartplotter final-timing \
+  --reference before/chartplotter --paired-source-dir "$regional_seed" \
+  --view hawaii --view new-york-regional --size 640x400 --tilt 65 --runs 5 --frames 60 --timing-only
+BBN_TERRAIN_TRACE=hawaii.json candidate/chartplotter --offline --basemap-only --cache-dir "$warm_cache" \
+  --view=-157.4065217391,18.3130678873,-153.4934782609,20.6187320927 \
+  --size 640x400 --tilt 65 --prefetch-nm 0 --prepare-jobs 2 --profile --frames 60
+python3 tools/analyze_terrain_trace.py hawaii.json
+```
+
+### Matched native geographic renders
+
+The final integrated build and `46cec23` rendered 32 matched cameras from
+the same native GEBCO 2026 installation under Vulkan synchronization
+validation. The lossless PNGs were byte-identical across all pairs. The
+camera set includes both abyssal plains, the Pacific seamount, the
+Mid-Atlantic Ridge, East Pacific Rise, three trench views, coastal
+harbors, mountain ranges, fjords, southern and northern ocean basins,
+the Mediterranean, continental views, the antimeridian, the Arctic
+and the worldwide overview.
+
+![Matched actual GEBCO Vulkan renders of the Atlantic abyssal plain, Mid-Atlantic Ridge, Andes and Arctic](terrain-final-native-cameras.jpg)
+
+The table uses six settled timestamps per capture with validation enabled.
+These short samples show the workload at each camera. Use the repeated runs
+above for frame-time comparisons. The error column is the upper bound from
+the candidate trace when it chose a projected-error cut.
+
+| Camera | Terrain draws | Terrain triangles | CPU p50 (ms) | GPU p50 (ms) | Projected error bound (px) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Close Pacific abyssal plain | 24 → 1 | 49,152 → 2,048 | 9.93 → 2.53 | 8.85 → 1.98 | ≤0.001 |
+| Close Atlantic abyssal plain | 22 → 2 | 45,056 → 4,096 | 11.21 → 2.81 | 10.06 → 2.07 | ≤0.001 |
+| Pacific seamount | 26 → 26 | 47,104 → 47,104 | 11.72 → 9.50 | 10.41 → 8.26 | ≤0.001 |
+| Mid-Atlantic Ridge | 47 → 47 | 74,752 → 74,752 | 13.26 → 12.46 | 11.90 → 10.85 | — |
+| New York Harbor | 26 → 26 | 53,248 → 53,248 | 8.72 → 10.92 | 7.89 → 9.45 | — |
+| Mariana Trench | 43 → 43 | 80,384 → 80,384 | 13.36 → 14.80 | 11.85 → 12.59 | — |
+
+The live replay installed real GEBCO medium terrain over the coarse source
+while the Vulkan viewer remained open, followed by pan, zoom, rotation,
+tilt and relief exit and re-entry. The integrated replays captured 177
+consecutive Hawaii frames and 178 antimeridian frames. All 351 relief-active
+frames drew terrain after initial appearance, with zero exact framebuffer
+clear-color pixels. Both fixed-camera source endpoints were byte-identical
+to the control. The largest adjacent stationary change during replacement
+affected 3.19% of Hawaii pixels and 8.98% of antimeridian pixels by more
+than eight levels in one RGB channel. The control measured 3.22% and 9.00%.
+[Hawaii navigation recording](terrain-final-hawaii-navigation.mp4) ·
+[Antimeridian navigation recording](terrain-final-antimeridian-navigation.mp4) ·
+[GEBCO 2026 attribution](../assets/GEBCO-NOTICE.md)
+
+```sh
+python3 tools/benchmark_world_relief.py candidate/chartplotter native-geography \
+  --reference before/chartplotter --paired-source-dir "$native_cache" --link-world-inputs \
+  --view pacific-abyssal --view atlantic-abyssal --view mid-atlantic-ridge \
+  --view new-york --view mariana-trench --view arctic --size 640x400 --tilt 65 \
+  --runs 1 --frames 8 --contact-sheet
+```
