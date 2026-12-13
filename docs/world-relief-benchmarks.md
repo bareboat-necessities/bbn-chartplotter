@@ -258,6 +258,26 @@ stored in global scanlines, which scatters cold regional reads across
 many filesystem pages. These runs do not establish Raspberry Pi
 storage or frame rates.
 
+A single 10,000-tile traversal over the same actual native grid measured a
+larger storage-bound workload. The cold column starts with a fresh derived
+cache. Kernel page residency varied across the runs and warm reopens also
+performed about 23 MB of physical reads apiece. All 10,000 tiles persisted
+at every worker count.
+
+| Workers | Cold | Warm | Cold physical reads | Cold physical writes | Cold peak RSS |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 68.60 s | 225 ms | 7.44 GB | 115 MB | 45.7 MiB |
+| 2 | 40.90 s | 210 ms | 8.26 GB | 121 MB | 45.8 MiB |
+| 4 | 21.92 s | 148 ms | 7.90 GB | 124 MB | 47.6 MiB |
+| 8 | 16.93 s | 62 ms | 8.46 GB | 129 MB | 51.7 MiB |
+
+The eight-worker cold run reached 591 tiles per second, 4.05 times the
+one-worker rate. The source contains all rows in a single contiguous global
+array. Reading small windows across distant regions causes page and read-ahead
+traffic well beyond the 484 MB of user-space read syscalls for the
+eight-worker run. The workloads keep the original elevation file in place
+and persist about 28 MB of bounded normalized data.
+
 Build the source harness with the same options as the Trixie build.
 Build a control without `-DBBN_TERRAIN_HDF5` to measure the GDAL raster
 reader with the same preparation pipeline.
