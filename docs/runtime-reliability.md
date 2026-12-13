@@ -283,3 +283,20 @@ python3 tools/stress_terrain_memory.py build/chartplotter ./terrain-msaa-pressur
 | Raster tile cache | The cache synchronizes resident and pending tiles. Its writer thread drains pending disk work. A worker uses a leased GDAL raster dataset exclusively while decoding a window. |
 | SQLite feature store | Each store serializes access to its SQLite connection and statements with the store mutex. Long-lived readers hold a generation reference while using immutable source records. |
 | Scheduler and resource accounting | Pool jobs own cancellation tokens and hold admission through reservations. GPU reservations remain with the allocation through fence retirement. Release or cancellation changes available capacity before waiting jobs are notified. |
+
+## Integrated validation
+
+The Debian Trixie amd64 and arm64 jobs passed component tests, Vulkan
+fixtures, installation, empty-cache terrain startup, and all installed
+CLI smoke checks. The arm64 job used software Vulkan. The runtime workflow
+passed ASan, UBSan, LSan, TSan, Vulkan synchronization, and the live NOAA,
+ELWIS and USACE sanitizer replay. The worldwide visual regression passed.
+[Debian Trixie](https://github.com/bareboat-necessities/bbn-chartplotter/actions/runs/49169019515) ·
+[Runtime reliability](https://github.com/bareboat-necessities/bbn-chartplotter/actions/runs/49169019509) ·
+[Worldwide visual regression](https://github.com/bareboat-necessities/bbn-chartplotter/actions/runs/49169019492)
+
+The separate local provider replay exercised Brazil and Peru under ASan,
+UBSan and Vulkan synchronization validation. Its eight rendered screens
+matched their Release counterparts byte for byte. The six CodeRabbit
+inline threads were resolved when inspected on the pull request.
+[PR #105](https://github.com/bareboat-necessities/bbn-chartplotter/pull/105)
