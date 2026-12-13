@@ -311,6 +311,56 @@ for threshold in 0 0.25 0.5 1 2; do
 done
 ```
 
+### Exact shader variants
+
+Three exact shader experiments kept the existing terrain draws and used the
+`46cec23` Release renderer. One sampled only the parent when a vertex was fully
+morphed. One reused the wrapped distance in the morph normal calculation. The
+third stored elevations and classes in `R16G16_SINT` texels with a terrain-only
+nearest sampler. The signed texture kept four bytes per texel and removed 35
+static `Round` instructions from optimized SPIR-V. It passed the Vulkan render
+fixtures with synchronization validation and gave byte-identical images in
+Hawaii, New York, the antimeridian, and three Pacific views, including two using
+native GEBCO observations.
+
+The signed format had mixed timing at 640 × 400 and slower median and p95 GPU
+frames in both 1280 × 720 views. The renderer retains RGBA8. All times below
+are milliseconds. Each entry is the median percentile over six paired launches
+at 640 × 400 or four at 1280 × 720. The Vulkan measurement covers the chart
+render pass. The CPU measurement covers the full renderer frame.
+
+| Resolution | Camera | Terrain draws / triangles | GPU p50 / p95 / p99, RGBA8 → signed | CPU p95, RGBA8 → signed |
+| --- | --- | ---: | ---: | ---: |
+| 640 × 400 | Hawaii | 38 / 67,072 | 12.61 / 15.82 / 19.89 → 11.91 / 18.00 / 32.97 | 16.69 → 18.68 |
+| 640 × 400 | New York | 29 / 42,496 | 9.79 / 17.96 / 23.05 → 9.58 / 12.80 / 16.93 | 18.97 → 13.76 |
+| 640 × 400 | Native Pacific | 35 / 60,928 | 9.73 / 11.97 / 12.04 → 8.79 / 11.29 / 11.94 | 12.49 → 11.70 |
+| 1280 × 720 | Hawaii | 72 / 127,488 | 34.55 / 40.79 / 80.40 → 35.45 / 42.17 / 46.98 | 41.33 → 42.96 |
+| 1280 × 720 | Native Pacific | 45 / 87,552 | 23.43 / 28.82 / 31.78 → 24.92 / 33.43 / 40.54 | 29.97 → 33.88 |
+
+The 1280 × 720 Pacific GPU p95 ranged from 25.30 to 42.63 ms with RGBA8
+and from 29.55 to 41.34 ms with signed texels. The two shader-only variants
+also produced byte-identical 640 × 400 captures in Hawaii, New York, the
+antimeridian, and the Pacific. Both raised Hawaii and open-Pacific GPU p50.
+In Hawaii, GPU p50 was 15.29 ms with the control, 19.84 ms with parent-only
+sampling, and 16.95 ms with shared distance calculations. These experiments
+used software Vulkan on a shared executor. Physical Raspberry Pi timing
+remains unverified.
+
+Use the same warmed GEBCO and ETOPO cache for both builds. Alternate launch
+order, capture only in visual comparisons, and time the last 64 of 82 settled
+frames at 640 × 400 or the last 40 of 55 at 1280 × 720. The signed-format runs
+used llvmpipe with two workers, two preparation workers, and four fixed
+logical CPUs. The 640 × 400 native Pacific replay used
+`--view=-147.95208,4.48541,-146.88541,5.55208 --rotation 26`. The Hawaiian
+and New York replays used rotation zero with the bounds below. All cases
+used `--offline --basemap-only --tilt 65 --prefetch-nm 0 --prepare-jobs 2
+--profile`.
+
+| Camera | Bounds |
+| --- | --- |
+| Hawaii | `-157.4065217391,18.3130678873,-153.4934782609,20.6187320927` |
+| New York | `-74.2484714674,40.4643931548,-73.7593410326,40.6965747047` |
+
 ## Storage prototypes
 
 The table gives medians of three Linux ext4 runs over 14,112 windows on the medium GEBCO 2026 grid. Every reader returned the same 35 × 35 signed Int16 samples. The readers reopen once per pass. Random order uses a fixed seed. GDAL and SQLite each get a 4 MiB user-space cache. Warm measurements follow sequential and random priming passes. Advised-cold measurements call `fsync` and `POSIX_FADV_DONTNEED` on the relevant files outside the timer. The advisory hint can leave metadata, host and storage-controller caches warm. Other builds were active during these runs.
