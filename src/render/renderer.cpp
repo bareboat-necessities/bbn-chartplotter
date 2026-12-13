@@ -13,6 +13,7 @@
 #include "portrayal/palette.hpp"
 #include "relief/relief_mesh.hpp"
 #include "terrain/height_tile.hpp"
+#include "terrain/terrain_lod.hpp"
 #include "render/screen_layout.hpp"
 #include "scheduler/resource_manager.hpp"
 
@@ -686,26 +687,43 @@ struct TerrainTransform {
     float opacity;
     float paletteLight;
     std::uint32_t flags;
-    std::uint32_t intervals;
-    std::array<std::uint32_t, 4> edgeSteps{};
-    std::array<std::int32_t, 4> gridBounds{};
+    std::uint32_t edgeModes{};
+    std::array<float, 2> lodEyeOffset{};
+    float lodEyeHeight{};
+    float inverseLodEnd{};
+    float admissionMorph{};
+    std::uint32_t edgeAdmissions{};
+    float lodWorldWidth{static_cast<float>(worldWidth)};
+    float lodMorphStart{static_cast<float>(terrainLodMorphStart)};
 };
+
+constexpr auto terrainRefinementDuration = std::chrono::milliseconds(40);
+constexpr auto terrainSourceTransitionDuration = std::chrono::milliseconds(100);
 
 struct TerrainGeometry {
     std::weak_ptr<const HeightTile> source;
     std::unique_ptr<Texture> texture;
+    std::optional<Clock::time_point> exposed;
+    std::chrono::milliseconds admissionDuration{terrainRefinementDuration};
 };
 
 struct TerrainDraw {
     TerrainTileId id;
-    Texture* texture;
+    TerrainGeometry* geometry;
+    TerrainGeometry* parent;
     int quadrant;
-    std::array<std::uint32_t, 4> edgeSteps{1, 1, 1, 1};
+    std::array<std::size_t, 4> edgeGroups{};
+    std::uint32_t edgeModes{};
+    std::uint32_t edgeAdmissions{};
+    float admissionMorph{};
     double shift{};
+    bool sourceContributes{};
 };
 
 constexpr int wholeTerrainTile = 4;
 constexpr std::uint32_t terrainIndicesPerQuadrant = HeightTile::intervals * HeightTile::intervals * 6 / 4;
+
+enum class TerrainEdge : std::uint32_t { natural, collapse, pin };
 
 std::array<std::int32_t, 4> terrainGridBounds(int quadrant) {
     const auto intervals = HeightTile::intervals;
@@ -913,8 +931,8 @@ static_assert(sizeof(RasterTransform) == 48);
 static_assert(sizeof(ReliefTransform) == 128);
 static_assert(sizeof(TerrainTransform) == 128);
 static_assert(offsetof(TerrainTransform, sunDirection) == 64);
-static_assert(offsetof(TerrainTransform, edgeSteps) == 96);
-static_assert(offsetof(TerrainTransform, gridBounds) == 112);
+static_assert(offsetof(TerrainTransform, lodEyeOffset) == 96);
+static_assert(offsetof(TerrainTransform, admissionMorph) == 112);
 static_assert(offsetof(ReliefTransform, edgeBounds) == 64);
 static_assert(offsetof(ReliefTransform, sunDirection) == 96);
 static_assert(offsetof(ReliefTransform, featherClip) == 112);
@@ -1094,6 +1112,7 @@ public:
         selectedView_.reset();
     }
     [[nodiscard]] VisibilityReport visibilityReport() const { return visibilityReport_; }
+    [[nodiscard]] bool presentedTerrainTile(TerrainTileId id, const HeightTile* source) const;
     [[nodiscard]] std::span<const VisibilityFinding> visibilityFindings() const { return visibilityFindings_; }
     [[nodiscard]] bool reliefUploadMayRetry();
     [[nodiscard]] bool chartGeometryUploadPending() const { return blockedChartGeometryDraft_.has_value(); }
@@ -1191,7 +1210,7 @@ private:
     [[nodiscard]] std::size_t chartRasterUploadHeadroom() const;
     std::size_t prepareRelief(View view, int width, int height, bool draftPass);
     std::size_t prepareTerrain(View view, int width, int height);
-    void buildTerrainCoverage(Bounds viewport);
+    void buildTerrainCoverage(Bounds viewport, Clock::time_point now);
     bool reclaimTerrain();
     std::size_t recordTerrain(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height) const;
     void featherRelief(View view);
@@ -1279,8 +1298,11 @@ private:
     std::map<TerrainTileId, TerrainGeometry> terrain_;
     std::vector<TerrainDraw> terrainCoverage_;
     std::vector<TerrainDraw> visibleTerrain_;
+    std::vector<std::pair<TerrainTileId, std::weak_ptr<const HeightTile>>> presentedTerrainTiles_;
     Bounds terrainCoverageViewport_;
     bool terrainCoverageDirty_{true};
+    bool terrainTransitionPending_{};
+    std::optional<Clock::time_point> nextTerrainAdmission_;
     bool terrainUploadPending_{};
     double terrainDepthHalfSpan_{1};
     VkFormat depthFormat_{VK_FORMAT_UNDEFINED};
@@ -1713,6 +1735,9 @@ void Renderer::Impl::createTextureResources() {
     check(vkCreatePipelineLayout(device_, &layout, nullptr, &reliefLayout_),
           "Vulkan relief pipeline layout creation");
     pushConstants = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(TerrainTransform)};
+    const std::array terrainDescriptors{textureDescriptors_, textureDescriptors_};
+    layout.setLayoutCount = terrainDescriptors.size();
+    layout.pSetLayouts = terrainDescriptors.data();
     check(vkCreatePipelineLayout(device_, &layout, nullptr, &terrainLayout_),
           "Vulkan terrain pipeline layout creation");
 
@@ -2791,24 +2816,29 @@ bool Renderer::Impl::reclaimTerrain() {
     return true;
 }
 
-void Renderer::Impl::buildTerrainCoverage(Bounds viewport) {
+void Renderer::Impl::buildTerrainCoverage(Bounds viewport, Clock::time_point now) {
     terrainCoverageDirty_ = false;
     terrainCoverageViewport_ = viewport;
     std::set<TerrainTileId> blocked;
-    using Coverage = std::map<TerrainTileId, int>;
+    using Coverage = std::map<TerrainTileId, std::size_t>;
 
     // A draw region can use a whole tile or one of its quadrants. The region
     // index records both spatial coverage and the resolution of the actual grid.
     const auto assemble = [&](auto&& traverse, TerrainTileId id, Coverage& levels) -> void {
         const auto found = terrain_.find(id);
         if (found == terrain_.end() || blocked.contains(id) || (id.zoom && !wantedTerrain_.contains(id))) return;
+        auto& geometry = found->second;
+        auto* parent = id.zoom ? &terrain_.at(terrainParent(id)) : &geometry;
         const auto add = [&](int quadrant) {
-            const TerrainDraw draw{id, found->second.texture.get(), quadrant};
+            const TerrainDraw draw{id, &geometry, parent, quadrant};
+            levels.emplace(terrainRegion(draw), terrainCoverage_.size());
             terrainCoverage_.push_back(draw);
-            levels.emplace(terrainRegion(draw), id.zoom);
         };
         std::array<bool, 4> children{};
-        if (id.zoom < maximumTerrainZoom) {
+        // First expose this grid against its parent. A newly visible child
+        // must be able to start from an unmorphed copy of this surface.
+        const bool exposed = !id.zoom || (geometry.exposed && now - *geometry.exposed >= geometry.admissionDuration);
+        if (exposed && id.zoom < maximumTerrainZoom) {
             for (int quadrant = 0; quadrant < 4; ++quadrant) {
                 const auto child = terrainChild(id, quadrant);
                 children[quadrant] = wantedTerrain_.contains(child) && terrain_.contains(child) && !blocked.contains(child);
@@ -2823,18 +2853,29 @@ void Renderer::Impl::buildTerrainCoverage(Bounds viewport) {
             else add(quadrant);
         }
     };
-    const auto neighborLevel = [](const Coverage& levels, TerrainTileId region, int dx, int dy) {
+    const auto visitNeighbors = [](const Coverage& levels, TerrainTileId region, std::size_t side, auto action) {
+        constexpr std::array offsets{std::array{0, -1}, std::array{1, 0}, std::array{0, 1}, std::array{-1, 0}};
+        constexpr std::array boundaryChildren{std::array{2, 3}, std::array{0, 2}, std::array{0, 1}, std::array{1, 3}};
         const int count = 1 << region.zoom;
-        region.x = (region.x + dx + count) % count;
-        region.y += dy;
-        if (region.y < 0 || region.y >= count) return region.zoom;
-        // An exact region or a larger grid region may be on this side.
-        // A missing entry after ascending means the neighbor is subdivided.
-        for (; region.zoom >= 0; region = terrainParent(region)) {
-            const auto hit = levels.find(region);
-            if (hit != levels.end()) return hit->second;
+        region.x = (region.x + offsets[side][0] + count) % count;
+        region.y += offsets[side][1];
+        if (region.y < 0 || region.y >= count) return;
+        for (auto ancestor = region; ancestor.zoom >= 0; ancestor = terrainParent(ancestor)) {
+            if (const auto hit = levels.find(ancestor); hit != levels.end()) {
+                action(hit->second);
+                return;
+            }
         }
-        return maximumTerrainZoom;
+        // An adjacent region can contain both finer children and unrefined
+        // quadrants. Visit only the descendants along our shared edge.
+        const auto descend = [&](auto&& visit, TerrainTileId id) -> void {
+            if (const auto hit = levels.find(id); hit != levels.end()) {
+                action(hit->second);
+            } else if (id.zoom < maximumTerrainZoom) {
+                for (int quadrant : boundaryChildren[side]) visit(visit, terrainChild(id, quadrant));
+            }
+        };
+        descend(descend, region);
     };
     const auto edgeMayAppear = [&](TerrainTileId region, std::size_t side) {
         auto edge = terrainTileBounds(region);
@@ -2850,46 +2891,94 @@ void Renderer::Impl::buildTerrainCoverage(Bounds viewport) {
         return edge.intersects(viewport);
     };
 
-    constexpr std::array offsets{std::array{0, -1}, std::array{1, 0}, std::array{0, 1}, std::array{-1, 0}};
+    Coverage levels;
     for (;;) {
         terrainCoverage_.clear();
-        Coverage levels;
+        levels.clear();
         assemble(assemble, {}, levels);
         bool balanced = true;
-        for (auto& draw : terrainCoverage_) {
+        for (const auto& draw : terrainCoverage_) {
             const auto region = terrainRegion(draw);
-            for (std::size_t i = 0; i < offsets.size(); ++i) {
-                const int neighbor = neighborLevel(levels, region, offsets[i][0], offsets[i][1]);
-                const auto difference = draw.id.zoom - neighbor;
-                if (difference == 1) draw.edgeSteps[i] = 2;
-                // A coarse branch outside the rendered footprint must not
-                // hold back a narrow, potentially many-level visible view.
-                if (difference <= 1 || !edgeMayAppear(region, i)) continue;
-                // Hold deeper leaves until a coarse neighbor can refine as well.
-                auto child = draw.id;
-                while (child.zoom > neighbor + 2) child = terrainParent(child);
-                blocked.insert(child);
-                balanced = false;
+            for (std::size_t side = 0; side < 4; ++side) {
+                if (!edgeMayAppear(region, side)) continue;
+                visitNeighbors(levels, region, side, [&](std::size_t adjacent) {
+                    const int neighbor = terrainCoverage_[adjacent].id.zoom;
+                    if (draw.id.zoom <= neighbor + 1) return;
+                    // Hold deeper leaves until a visible coarse neighbor
+                    // can refine. Offscreen edges cannot constrain the view.
+                    auto child = draw.id;
+                    while (child.zoom > neighbor + 2) child = terrainParent(child);
+                    if (blocked.insert(child).second) balanced = false;
+                });
             }
         }
         if (balanced) break;
+    }
+
+    // Link equal-resolution edges so their admission replaces old coverage
+    // at the same rate. A pinned segment also pins equal-resolution edges
+    // that overlap it. Mixed resolutions use the actual coarse lattice.
+    const std::size_t edgeCount = 4 * terrainCoverage_.size();
+    std::vector<std::size_t> groups(edgeCount);
+    std::iota(groups.begin(), groups.end(), 0);
+    std::vector<TerrainEdge> modes(edgeCount);
+    const auto group = [&](std::size_t edge) {
+        while (groups[edge] != edge) {
+            groups[edge] = groups[groups[edge]];
+            edge = groups[edge];
+        }
+        return edge;
+    };
+    for (std::size_t i = 0; i < terrainCoverage_.size(); ++i) {
+        const auto& draw = terrainCoverage_[i];
+        const auto region = terrainRegion(draw);
+        for (std::size_t side = 0; side < 4; ++side) {
+            const auto edge = 4 * i + side;
+            visitNeighbors(levels, region, side, [&](std::size_t adjacent) {
+                const auto neighboringLevel = terrainCoverage_[adjacent].id.zoom;
+                if (draw.id.zoom == neighboringLevel) {
+                    groups[group(edge)] = group(4 * adjacent + (side + 2) % 4);
+                } else if (draw.id.zoom == neighboringLevel + 1) {
+                    modes[edge] = TerrainEdge::collapse;
+                } else if (draw.id.zoom + 1 == neighboringLevel) {
+                    modes[edge] = TerrainEdge::pin;
+                }
+            });
+        }
+    }
+    for (std::size_t edge = 0; edge < edgeCount; ++edge) {
+        auto& shared = modes[group(edge)];
+        shared = std::max(shared, modes[edge]);
+    }
+    for (std::size_t i = 0; i < terrainCoverage_.size(); ++i) {
+        auto& draw = terrainCoverage_[i];
+        for (std::size_t side = 0; side < 4; ++side) {
+            const auto edge = group(4 * i + side);
+            draw.edgeGroups[side] = edge;
+            draw.edgeModes |= static_cast<std::uint32_t>(modes[edge]) << (2 * side);
+        }
     }
 }
 
 std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
     visibleTerrain_.clear();
     terrainUploadPending_ = false;
-    if ((!terrainPipeline_ || !showsRelief(view, width, height)) || wantedTerrain_.empty()) return 0;
+    terrainTransitionPending_ = false;
+    const auto previousAdmission = std::exchange(nextTerrainAdmission_, std::nullopt);
+    if (!terrainPipeline_ || !showsRelief(view, width, height) || wantedTerrain_.empty()) {
+        terrainCoverageDirty_ |= previousAdmission.has_value();
+        return 0;
+    }
 
     constexpr std::size_t maxUploads = 8;
     constexpr std::size_t maxCachedTiles = 384;
     std::size_t uploaded{}, limited{};
     for (const auto& [id, tile] : wantedTerrain_) {
         const auto resident = terrain_.find(id);
-        if (resident != terrain_.end()) {
-            const auto source = resident->second.source.lock();
-            if (source == tile) continue;
-            if (source && *source == *tile) {
+        const auto previous = resident == terrain_.end() ? nullptr : resident->second.source.lock();
+        if (previous) {
+            if (previous == tile) continue;
+            if (*previous == *tile) {
                 resident->second.source = tile;
                 continue;
             }
@@ -2937,7 +3026,11 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
             if (resident != terrain_.end() && resident->second.texture->lastUse > completedSerial_) {
                 retiredTextures_.push_back(std::move(resident->second.texture));
             }
-            terrain_.insert_or_assign(id, TerrainGeometry{tile, std::move(texture)});
+            const bool sourceChanged = previous && previous->provenance != tile->provenance;
+            const auto exposed = resident == terrain_.end() || sourceChanged ? std::nullopt : resident->second.exposed;
+            const auto duration = sourceChanged ? terrainSourceTransitionDuration :
+                resident == terrain_.end() ? terrainRefinementDuration : resident->second.admissionDuration;
+            terrain_.insert_or_assign(id, TerrainGeometry{tile, std::move(texture), exposed, duration});
         } catch (const GpuBudgetExceeded&) {
             if (reclaimTerrain()) terrainUploadPending_ = true;
             const auto headroom = reliefUploadHeadroom();
@@ -2962,12 +3055,19 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
     }
 
     const Point size{static_cast<double>(width), static_cast<double>(height)};
-    const auto viewport = viewportBounds(view, shadesChart(view) ? size : displayedSize(view, size));
-    if (terrainCoverageDirty_ || terrainCoverageViewport_ != viewport) buildTerrainCoverage(viewport);
+    const auto expanded = displayedSize(view, size);
+    const auto viewport = viewportBounds(view, expanded);
+    const auto now = Clock::now();
+    if (terrainCoverageDirty_ || terrainCoverageViewport_ != viewport ||
+        (previousAdmission && now >= *previousAdmission)) {
+        buildTerrainCoverage(viewport, now);
+    }
     const auto basis = viewBasis(view);
     const Point forward{-basis.horizontal.y, basis.horizontal.x};
     const auto projection = ReliefProjection(view, height);
+    const auto eye = terrainLodCamera(view);
     terrainDepthHalfSpan_ = 1.0;
+    std::vector<float> edgeAdmissions(4 * terrainCoverage_.size());
     for (auto draw : terrainCoverage_) {
         auto box = terrainTileBounds(terrainRegion(draw));
         const auto nearest = std::round((view.center.x - box.center().x) / worldWidth);
@@ -2975,6 +3075,32 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
             draw.shift = (nearest + copy) * worldWidth;
             const Bounds shown{box.west + draw.shift, box.south, box.east + draw.shift, box.north};
             if (!shown.intersects(viewport)) continue;
+            draw.sourceContributes = !draw.id.zoom;
+            if (draw.id.zoom) {
+                if (!draw.geometry->exposed) {
+                    const auto source = draw.geometry->source.lock();
+                    const auto parent = draw.parent->source.lock();
+                    if (source && parent && source->provenance != parent->provenance) {
+                        draw.geometry->admissionDuration = terrainSourceTransitionDuration;
+                    }
+                    draw.geometry->exposed = now;
+                }
+                const std::chrono::duration<float> elapsed = now - *draw.geometry->exposed;
+                const std::chrono::duration<float> duration = draw.geometry->admissionDuration;
+                draw.admissionMorph = 1.0F - std::min(elapsed / duration, 1.0F);
+                const auto ready = *draw.geometry->exposed + draw.geometry->admissionDuration;
+                if (now < ready) {
+                    terrainTransitionPending_ = true;
+                    nextTerrainAdmission_ = std::min(ready, nextTerrainAdmission_.value_or(ready));
+                } else {
+                    const Bounds visible{std::max(shown.west, viewport.west), std::max(shown.south, viewport.south),
+                                         std::min(shown.east, viewport.east), std::min(shown.north, viewport.north)};
+                    draw.sourceContributes = terrainLodDistance(eye, visible) < terrainLodEnd(draw.id.zoom);
+                }
+                for (const auto group : draw.edgeGroups) {
+                    edgeAdmissions[group] = std::max(edgeAdmissions[group], draw.admissionMorph);
+                }
+            }
             const auto center = shown.center();
             const Point half{(shown.east - shown.west) / 2, (shown.north - shown.south) / 2};
             const auto along = std::abs(dot({center.x - view.center.x, center.y - view.center.y}, forward));
@@ -2982,6 +3108,12 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
             const auto depth = (along + halfForward) * projection.sine + projection.heightLimit * projection.cosine;
             terrainDepthHalfSpan_ = std::max(terrainDepthHalfSpan_, depth);
             visibleTerrain_.push_back(draw);
+        }
+    }
+    for (auto& draw : visibleTerrain_) {
+        for (std::size_t side = 0; side < draw.edgeGroups.size(); ++side) {
+            const auto admission = static_cast<std::uint32_t>(std::lround(255.0F * edgeAdmissions[draw.edgeGroups[side]]));
+            draw.edgeAdmissions |= admission << (8 * side);
         }
     }
     return limited;
@@ -3355,6 +3487,7 @@ std::size_t Renderer::Impl::recordTerrain(VkCommandBuffer commands, View view, V
     if (visibleTerrain_.empty() || view.relief.opacity <= 0.0F ||
         (!view.relief.showLand && !view.relief.showWater)) return 0;
     const auto projection = ReliefProjection(view, height);
+    const auto eye = terrainLodCamera(view);
     const float right = static_cast<float>(basis.horizontal.x);
     const float forward = static_cast<float>(basis.horizontal.y);
     const std::uint32_t flags = static_cast<unsigned>(view.relief.showLand) |
@@ -3369,7 +3502,11 @@ std::size_t Renderer::Impl::recordTerrain(VkCommandBuffer commands, View view, V
         static_cast<float>(0.49 / terrainDepthHalfSpan_), static_cast<float>(projection.groundToMercator),
         static_cast<float>(projection.heightLimit), projection.landExaggeration, projection.depthExaggeration,
         reliefSunDirection(view.relief), view.relief.shadeStrength, view.relief.opacity,
-        reliefPaletteLight(requestedBasemapPalette_), flags, HeightTile::intervals};
+        reliefPaletteLight(requestedBasemapPalette_), flags};
+    transform.lodEyeOffset = {
+        static_cast<float>(std::remainder(eye.observer.x - view.center.x, worldWidth)),
+        static_cast<float>(eye.observer.y - view.center.y)};
+    transform.lodEyeHeight = static_cast<float>(eye.height);
     const auto pipeline = shadesChart(view) ? terrainShadePipeline_ : terrainPipeline_;
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     vkCmdBindIndexBuffer(commands, terrainIndices_.buffer, 0, VK_INDEX_TYPE_UINT16);
@@ -3378,12 +3515,17 @@ std::size_t Renderer::Impl::recordTerrain(VkCommandBuffer commands, View view, V
         transform.origin = {static_cast<float>(tile.west + draw.shift - view.center.x),
                             static_cast<float>(tile.north - view.center.y)};
         transform.step = static_cast<float>((tile.east - tile.west) / HeightTile::intervals);
-        transform.edgeSteps = draw.edgeSteps;
-        transform.gridBounds = terrainGridBounds(draw.quadrant);
+        const auto childPosition = static_cast<std::uint32_t>(draw.id.x % 2 + 2 * (draw.id.y % 2));
+        transform.flags = flags | (static_cast<std::uint32_t>(draw.quadrant) << 4) | (childPosition << 7);
+        transform.edgeModes = draw.edgeModes;
+        transform.inverseLodEnd = draw.id.zoom ? static_cast<float>(1.0 / terrainLodEnd(draw.id.zoom)) : 0.0F;
+        transform.admissionMorph = draw.admissionMorph;
+        transform.edgeAdmissions = draw.edgeAdmissions;
         vkCmdPushConstants(commands, terrainLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(transform), &transform);
-        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, terrainLayout_, 0, 1,
-                                &draw.texture->descriptor, 0, nullptr);
+        const std::array descriptors{draw.geometry->texture->descriptor, draw.parent->texture->descriptor};
+        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, terrainLayout_, 0,
+                                descriptors.size(), descriptors.data(), 0, nullptr);
         if (draw.quadrant == wholeTerrainTile) {
             vkCmdDrawIndexed(commands, 4 * terrainIndicesPerQuadrant, 1, 0, 0, 0);
         } else {
@@ -5484,6 +5626,7 @@ bool Renderer::Impl::draw(View view) {
     limitedRelief += prepareTerrain(view, width, height);
     if (needRelief && draftRelief_.empty() && !visibleTerrain_.empty()) featherRelief(view);
     visibilityReport_.resourceLimitedRelief = limitedRelief;
+    visibilityReport_.terrainTransitionPending = terrainTransitionPending_;
     visibilityReport_.visibleDraftRelief = visibleTerrain_.size() + std::ranges::count_if(visibleRelief_, [](VisibleRelief draw) {
         return draw.geometry->draft && hasReliefSurface(*draw.geometry->mesh);
     });
@@ -5521,7 +5664,10 @@ bool Renderer::Impl::draw(View view) {
         uploadTexture(frame.commands, *entry.texture, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT);
         entry.texture->lastUse = serial_;
     }
-    for (const auto& draw : visibleTerrain_) draw.texture->lastUse = serial_;
+    for (const auto& draw : visibleTerrain_) {
+        draw.geometry->texture->lastUse = serial_;
+        draw.parent->texture->lastUse = serial_;
+    }
     uploadOverlayImages(frame);
     const auto& image = images_[index];
     const auto firstQuery = static_cast<std::uint32_t>(2 * frameIndex_);
@@ -5620,6 +5766,14 @@ bool Renderer::Impl::draw(View view) {
         }
         presentedGeometryDirty_ = false;
     }
+    presentedTerrainTiles_.clear();
+    if (view.relief.opacity > 0.0F && (view.relief.showLand || view.relief.showWater)) {
+        for (const auto& visible : visibleTerrain_) {
+            if (visible.sourceContributes) {
+                presentedTerrainTiles_.emplace_back(visible.id, visible.geometry->source);
+            }
+        }
+    }
     presentedView_.meshes.clear();
     for (const auto& visible : visibleRelief_) {
         if (visible.geometry->draft) continue;
@@ -5702,6 +5856,16 @@ std::span<const OverlayId> Renderer::unavailableOverlays() const { return impl_-
 void Renderer::setLayoutObstacles(std::span<const Bounds> pixels) { impl_->setLayoutObstacles(pixels); }
 
 VisibilityReport Renderer::visibilityReport() const { return impl_->visibilityReport(); }
+
+bool Renderer::Impl::presentedTerrainTile(TerrainTileId id, const HeightTile* source) const {
+    return source && std::ranges::any_of(presentedTerrainTiles_, [&](const auto& draw) {
+        return draw.first == id && draw.second.lock().get() == source;
+    });
+}
+
+bool Renderer::presentedTerrainTile(TerrainTileId id, const HeightTile* source) const {
+    return impl_->presentedTerrainTile(id, source);
+}
 
 void Renderer::inspectVisibility(Point pixel) { impl_->inspectVisibility(pixel); }
 

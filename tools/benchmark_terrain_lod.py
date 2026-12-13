@@ -50,8 +50,10 @@ def error(patch, heights, span):
             a, b = heights[start], heights[start + stride]
             c = heights[start + SIDE * stride]
             d = heights[start + (SIDE + 1) * stride]
-            for j in range(stride):
-                for i in range(stride):
+            # Shared endpoints belong to the next cell. Include the terminal
+            # crop edges, where there is no next cell, exactly once.
+            for j in range(stride + (y + stride == SIDE - 1)):
+                for i in range(stride + (x + stride == SIDE - 1)):
                     u, v = i / stride, j / stride
                     estimate = (a + (b - a) * u + (c - a) * v if i + j <= stride else
                                 d + (c - d) * (1 - u) + (b - d) * (1 - v))
@@ -118,7 +120,7 @@ def compare(heights, metres_per_pixel, target, triangle_budget):
         mesh_bytes = len(leaves) * ((INTERVALS + 1) ** 2 * 32 + INTERVALS ** 2 * 6 * 4)
         # Candidate uses RGBA8 with signed height in two channels and a material byte.
         height_bytes = len(leaves) * (INTERVALS + 3) ** 2 * 4
-        rms = sqrt(sum(squared for _, squared in errors) / (SIDE - 1) ** 2)
+        rms = sqrt(sum(squared for _, squared in errors) / SIDE ** 2)
         yield (name, len(leaves), triangles, mesh_bytes, height_bytes,
                max(maximum for maximum, _ in errors), rms, index_ms, elapsed)
 

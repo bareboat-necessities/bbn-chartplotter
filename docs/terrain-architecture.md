@@ -1,10 +1,11 @@
 # Chart canvas terrain
 
-The worldwide surface uses signed elevation tiles with GPU displacement. The
-Debian package supplies the GEBCO 2026 draft and its attribution. Switching
-terrain on can use the package with an empty chart and relief cache. The
-regional adapter continues to use the existing ENC-constrained meshes and
-regional datum models.
+The terrain surface uses Continuous Distance-Dependent Level of Detail
+(CDLOD) over signed elevation tiles. The Debian package supplies the GEBCO
+2026 draft and its attribution. Switching terrain on can use the package
+with an empty chart and relief cache. The regional adapter also supplies
+compatible ETOPO raster tiles. Exact ENC constraints use the existing
+constrained-surface path and regional datum models.
 
 ```mermaid
 flowchart TD
@@ -12,7 +13,8 @@ flowchart TD
   normalize --> store["Persistent tile store"]
   store --> select["Terrain engine"]
   select --> vram["Vulkan residency and coverage"]
-  regional["Regional providers and ENC"] --> patches["Constrained surfaces"]
+  raster["Compatible regional rasters"] --> normalize
+  regional["ENC and other regional sources"] --> patches["Constrained surfaces"]
   patches --> vram
   vram --> canvas["Nautical chart canvas"]
 ```
@@ -33,7 +35,8 @@ installed world cache. Derived blocks live in
 and quadtree coordinates. Each Zstandard block has a bounded decoded length
 and an integrity check. The database has a 128 MiB default capacity. Incomplete
 or corrupt rows can be regenerated from the source. A bounded set of workers
-performs source and store I/O. Source identity and the normalization version
+performs source and store I/O. Warm worldwide tiles reopen before the source
+adapter initializes GDAL. Source identity and the normalization version
 determine cache reuse. Pan, rotation, tilt, palettes, exaggeration, lighting,
 and chart safety settings reuse the same records.
 
@@ -47,26 +50,37 @@ responses can refine that overlay while worldwide coverage is resident.
 
 ## Selection and rendering
 
-Selection starts with a coarse world tile. It evaluates projected sampling
-and geometric error, screen distance, source resolution, shoreline
-classification and workload bounds. Hysteresis retains the current level
-near a threshold. The engine cancels obsolete jobs, retains reusable decoded
-tiles, and offers covering ancestors together with newly completed children.
-A shared priority admits missing coarse coverage before optional refinement.
+CDLOD starts with a coarse world tile. The quadtree selects a child if its
+visible bounds enter its distance band and the source supports finer sampling.
+Each finer band's outer radius halves. The virtual observer for the
+orthographic chart camera uses the view center, tilt, rotation, and target
+on-screen grid spacing. Selection measures distance above the chart reference
+plane so different datums and exaggeration settings share a consistent LOD
+function.
 
-The renderer instantiates a shared regular grid using an indexed draw and a
-sampled tile image. Signed metre values and classification are encoded in
-ordinary RGBA8 images. This path uses core graphics stages and sampled images.
-It builds coverage from resident images. A parent draws its remaining
-quadrants when individual children become ready. The selection limits
-neighbor transitions to one level and interpolates intermediate edge heights
-on the coarser grid. Height halos supply gradients for shading. GPU
-retirement follows submission fences and uses the shared memory budget.
-Regional detail retains its existing protected-fill and survey-edge passes.
+The vertex shader moves odd grid positions toward even parent-grid positions
+over the outer quarter of the band. It samples the resident parent elevation
+when morphing toward the coarser representation. At full morph, the redundant
+triangles degenerate and the grid coincides with the parent. Shared edge
+rules keep neighboring grids attached when only one side has a resident
+child. The renderer also morphs newly resident tiles into view starting
+from the coverage that was already available.
 
-The existing navigation camera is orthographic. Projected error and screen
-distance drive detail within this camera. Exaggeration and sunlight are view
-settings. Standard and shaded modes use a top-down view. Shaded relief
+Hysteresis retains a tile briefly past its outer radius so it can complete
+the distance morph before coarsening. An available ancestor fills every
+quadrant with a missing child. The engine cancels obsolete jobs and prioritizes
+coarse coverage ahead of refinement. The renderer uses reusable indexes and
+ordinary RGBA8 sampled images. Height halos supply gradients, and Vulkan
+resources retire after their submissions finish. Neither a special graphics
+stage nor a provider-specific shader is required.
+
+Land and seabed have separate close-view exaggeration settings. Above 120
+ground metres per pixel, the projection smoothly increases both with
+separate curves. The same projection supplies the renderer, culling and
+terrain picking, and bounds extreme displacements by the viewport height.
+Source elevations and CDLOD distances retain their own references.
+
+Standard and shaded modes use a top-down view. Shaded relief
 modulates nautical colors. Three-dimensional nautical portrayal retains
 selected chart features and authoritative coverage. Exploration offers a
 terrain-focused view. Mode and terrain controls are accessible via Layers.
@@ -74,9 +88,8 @@ terrain-focused view. Mode and terrain controls are accessible via Layers.
 ## Algorithm and format tradeoffs
 
 Geometry clipmaps have a predictable workload and regular streaming pattern.
-Sparse high-quality regional data and locally variable error favor a
-quadtree for this canvas. CDLOD motivated the use of reusable grids and
-coarser-edge transitions. Chunked LOD and adaptive triangulation remain
+The chart uses CDLOD distance ranges and the quadtree's independently
+streamed quadrants for sparse regional coverage. Chunked LOD and adaptive triangulation remain
 appropriate for coastlines and constrained observations where a regular
 heightfield would discard geometry. Per-tile CPU meshes incur unique vertex
 storage, transfer and processing costs on ordinary heightfields.
@@ -101,12 +114,13 @@ constrained geometry, and protected chart areas. The worker pool must
 outlive the canvas. `prepareWorldTerrain` prewarms the same normalized
 store for a headless view.
 
-The regional provider and ENC-constrained adapter still publishes legacy
-meshes. It retains its separate preparation and stitch dependencies. Full
-regional normalization, replacement of that mesh pipeline, temporal height
-morphing, and an atomic worldwide source upgrade during a running session
-remain open. A fresh session can select a newly installed world grid. The
-cache currently stores visual worldwide tiles and legacy regional geometry.
+Chart-free covered ETOPO crops can refine the worldwide surface at explicit
+quadtree anchors. A fixed transition preserves the worldwide edge and halo
+samples. The blend carries approximate visual provenance. The currently
+presented fallback remains usable while a regional tile decodes or uploads.
+Other regional sources and exact ENC constraints still use the existing
+preparation path. Broader provider normalization and in-session worldwide
+source changes remain open. A fresh session can select a newly installed grid.
 
 Use the matched render and stress harness for repeatable software results.
 Use the Pi guard in the benchmark tool on physical Pi 4 and Pi 5 systems to

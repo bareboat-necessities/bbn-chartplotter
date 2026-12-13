@@ -181,12 +181,41 @@ struct ReliefPreparationResult {
     std::span<const EncReliefCell> cells, ReliefDatumSource datums, std::shared_ptr<ResourceManager> resources,
     const ReliefDownloadProgress& progress = {}, std::stop_token stop = {});
 
+struct RegionalReliefRaster {
+    ReliefProvider provider;
+    ReliefRaster raster;
+
+    bool operator==(const RegionalReliefRaster&) const = default;
+};
+
+struct RegionalReliefInputs {
+    // The region for which the loader selected these sources. The raster's
+    // georeference and mask describe its actual coverage.
+    ReliefTile tile;
+    std::vector<RegionalReliefRaster> rasters; // Higher-priority sources first.
+    VerticalDatum frame;
+    std::shared_ptr<const VerticalDatumModel> model;
+    bool charted{}; // An applicable ENC source exists, including pending preparation.
+
+    bool operator==(const RegionalReliefInputs& other) const;
+};
+
+using RegionalReliefCoverage = std::vector<RegionalReliefInputs>;
+
+enum class RegionalTerrainState { unsupported, pending, presented };
+
 // How tile rasters are downloaded. An empty download asks the servers over HTTPS.
 struct ReliefRasterSource {
     ReliefDownload download{};
     // How long after a download fails to ask again for the tiles left without it.
     std::chrono::steady_clock::duration retry{std::chrono::seconds(30)};
     ReliefProviderSelection providers{defaultReliefProviders()};
+    bool publishTerrainInputs{};
+    // Defer mesh preparation while a heightfield for these exact inputs is
+    // pending. Retire an existing raster mesh only once its replacement has
+    // been presented. This runs under the loader lock and must be cheap,
+    // nonthrowing, and must not call back into the loader.
+    std::function<RegionalTerrainState(ReliefTile, std::span<const ReliefRaster>)> useTerrainHeightfield{};
 };
 
 class ReliefLoader {
@@ -207,6 +236,11 @@ public:
     bool requestViewport(View view, Point logicalSize, Activity charts, bool enabled,
                          const EncReliefSources& encSources);
     [[nodiscard]] std::optional<ReliefUpdate> take();
+    // Uses raster metadata already verified by the source workers. Null means
+    // no change. An empty snapshot clears coverage.
+    [[nodiscard]] std::shared_ptr<const RegionalReliefCoverage> takeTerrainInputs();
+    // Reevaluate the presentation policy after heightfields become visible or retire.
+    void terrainPresentationChanged();
     void wait();
     void cancel();
 

@@ -42,6 +42,9 @@ public:
     void addChart(const Chart& chart);
     [[nodiscard]] TerrainCanvasFrame update(View view, Point logicalSize, Activity charts,
                                              bool active, bool approaching, bool regional);
+    // On the canvas thread after a submission. Returns true when a
+    // normalized regional surface was included in the presentation.
+    bool confirmPresentation(const std::function<bool(TerrainTileId, const HeightTile*)>& presented);
     void cancel();
 
 private:

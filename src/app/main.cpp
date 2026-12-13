@@ -261,7 +261,7 @@ constexpr std::array terrainSettings{
     TerrainSettingOption{&chart::ReliefStyle::lightAzimuth, "Light azimuth", 0, 360, 15, 0, "°"},
     TerrainSettingOption{&chart::ReliefStyle::lightElevation, "Light elevation", 0, 90, 5, 0, "°"},
     TerrainSettingOption{&chart::ReliefStyle::opacity, "Terrain opacity", 0, 1, 0.1F, 1, ""},
-    TerrainSettingOption{&chart::ReliefStyle::lodErrorPixels, "Terrain detail tolerance", 1, 24, 1, 0, " px"},
+    TerrainSettingOption{&chart::ReliefStyle::lodErrorPixels, "Terrain grid spacing", 1, 24, 1, 0, " px"},
 };
 
 constexpr std::string_view usage = R"(BBN Chartplotter
@@ -345,13 +345,13 @@ Terrain settings
   --no-relief-auto-download       Keep terrain viewing and preparation offline.
   --no-relief                     Disable terrain and cap tilt at the threshold.
   --relief-tilt-threshold DEG     Enter terrain mode above DEG (default 60).
-  --relief-land-exaggeration X    Multiply land heights by X (default 2).
-  --relief-depth-exaggeration X   Multiply seabed depths by X (default 12).
+  --relief-land-exaggeration X    Set the close-view land stretch (default 2).
+  --relief-depth-exaggeration X   Set the close-view seabed stretch (default 12).
   --relief-shading X             Set shading strength from 0 to 2 (default 1).
   --relief-light-azimuth DEG     Set light bearing clockwise from north.
   --relief-light-elevation DEG   Set light elevation above the horizon (0–90).
   --relief-opacity X             Set terrain opacity from 0 to 1 (default 1).
-  --relief-lod-error PX          Set terrain error tolerance (1–24 pixels).
+  --relief-lod-error PX          Set the target terrain grid spacing (1–24 pixels).
   --relief-land on|off           Toggle land relief.
   --relief-water on|off          Toggle seabed relief.
   --relief-nautical on|off       Toggle nautical overlays in exploration mode.
@@ -2007,8 +2007,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     bool reliefReady = true;
     std::size_t reliefLimited{};
     bool detailResident = false;
+    bool normalizedRegionalResident = false;
     bool draftAvailable = false;
     bool draftSettled = true;
+    bool terrainTransitionPending = false;
     bool firstDraftFrameLogged = false;
     bool firstDetailFrameLogged = false;
     std::optional<std::chrono::steady_clock::time_point> reliefEntered;
@@ -2322,10 +2324,12 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         if (!dirty || !visible) {
             const bool basemapPending = !basemap.settled();
             if (crosshair.waiting() || !finished || rasterPending || reliefLimited || !draftSettled ||
+                terrainTransitionPending ||
                 chartGeometryBlocked || rasterUploadBlocked ||
                 basemapPending || (visible && ((basemapEnabled && !renderer.basemapViewReady()) || gpuLimitedRelief)) ||
                 (batchMode && (!reliefReady || !draftSettled))) {
-                if (SDL_WaitEventTimeout(&event, crosshair.waiting() || basemapPending ? 40 : 250)) {
+                const auto waitMs = terrainTransitionPending ? 16 : crosshair.waiting() || basemapPending ? 40 : 250;
+                if (SDL_WaitEventTimeout(&event, waitMs)) {
                     handle(event);
                 }
             } else if (basemapEnabled) {
@@ -2552,8 +2556,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             const auto chartActivity = rasterPending ? chart::Activity::visible : loader.activity();
             auto frame = terrain->update(view, logical, chartActivity, reliefActive, reliefSoon,
                                          !worldOverview && !planarRelief);
-            draftSettled = frame.surface.pending == 0;
-            reliefReady = frame.regionalReady;
+            const bool nowSettled = frame.surface.pending == 0;
+            const bool draftChanged = std::exchange(draftSettled, nowSettled) != nowSettled;
+            const bool detailChanged = std::exchange(reliefReady, frame.regionalReady) != frame.regionalReady;
+            dirty |= batchMode && reliefActive && (draftChanged || detailChanged);
             reliefLimited = frame.resourceLimited;
             detailResident = frame.regionalAvailable;
             if (frame.surface.changed) {
@@ -2643,7 +2649,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             label << " | NOAA S-52";
         }
         if (reliefActive) {
-            if (detailResident) {
+            if (detailResident || normalizedRegionalResident) {
                 label << " | Shaded relief";
                 if (const auto datum = reliefDatum.text(); !datum.empty()) label << " | " << datum;
             }
@@ -2738,10 +2744,11 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             SDL_SetWindowTitle(window.get(), title.c_str());
         }
         const bool batchFrame = finished && !rasterPending && batchMode && basemap.settled() && cacheCoverage.ready() &&
-                                (!detailedReliefActive || reliefReady) && (!reliefActive || draftSettled);
+                                (!detailedReliefActive || reliefReady) &&
+                                (!reliefActive || (draftSettled && !terrainTransitionPending));
         const bool capturing = batchFrame && presented + 1 == targetFrames && !options.snapshot.empty();
         if (capturing) {
-            if (options.portrayal == Portrayal::noaa && !worldOverview && !reliefActive && !official &&
+            if (options.portrayal == Portrayal::noaa && !worldOverview && (!reliefActive || planarRelief) && !official &&
                 !display.inspecting()) {
                 throw std::runtime_error("Official NOAA portrayal is unavailable for the requested snapshot");
             }
@@ -2753,13 +2760,19 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             const bool cursorChanged = crosshair.presented(renderer, inspector);
             layerMenu.presented(renderer);
             const auto report = renderer.visibilityReport();
+            normalizedRegionalResident = terrain && detailedReliefActive && terrain->confirmPresentation(
+                [&](chart::TerrainTileId id, const chart::HeightTile* source) {
+                    return renderer.presentedTerrainTile(id, source);
+                });
+            const bool terrainTransitionChanged =
+                std::exchange(terrainTransitionPending, report.terrainTransitionPending) != report.terrainTransitionPending;
             if (reliefEntered) {
                 const std::chrono::duration<double> since = std::chrono::steady_clock::now() - *reliefEntered;
                 if (report.visibleDraftRelief && !firstDraftFrameLogged) {
                     std::clog << "Relief draft first frame after " << since.count() << " s\n";
                     firstDraftFrameLogged = true;
                 }
-                if (report.visibleDetailedRelief && !firstDetailFrameLogged) {
+                if ((report.visibleDetailedRelief || normalizedRegionalResident) && !firstDetailFrameLogged) {
                     std::clog << "Relief detail first frame after " << since.count() << " s\n";
                     firstDetailFrameLogged = true;
                 }
@@ -2771,13 +2784,13 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             const bool basemapBlocked = report.resourceLimitedBasemapPages && !renderer.basemapViewReady();
             const bool basemapDegraded = basemapBlocked && !basemapTransitioned &&
                                          basemap.degradeForGpu(renderer.presentedBasemapPages());
-            const bool confirmedBatchFrame = batchFrame && !basemapBlocked;
+            const bool confirmedBatchFrame = batchFrame && !basemapBlocked && !terrainTransitionPending;
             if (batchFrame && basemapBlocked) {
                 if (!basemapTransitioned && !basemapDegraded) {
                     throw std::runtime_error("Degraded basemap coverage under the configured GPU memory budget");
                 }
-                if (capturing) (void)renderer.takeSnapshot();
             }
+            if (capturing && !confirmedBatchFrame) (void)renderer.takeSnapshot();
             if (confirmedBatchFrame && (!plan.resourceLimited.empty() || limitedCharts)) {
                 throw std::runtime_error("Degraded chart coverage under the configured memory budgets");
             }
@@ -2863,7 +2876,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                     std::clog << '\n';
                 }
             }
-            dirty = confirmedBatchFrame || basemapTransitioned || basemapDegraded || cursorChanged || limitsChanged;
+            dirty = confirmedBatchFrame || basemapTransitioned || basemapDegraded || cursorChanged || limitsChanged ||
+                    terrainTransitionPending || terrainTransitionChanged;
             if (confirmedBatchFrame && ++presented == targetFrames) {
                 if (capturing) {
                     auto snapshot = renderer.takeSnapshot();

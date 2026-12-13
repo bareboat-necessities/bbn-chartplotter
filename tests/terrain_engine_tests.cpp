@@ -5,10 +5,13 @@
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "terrain/terrain_engine.hpp"
+#include "terrain/terrain_lod.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <iostream>
 #include <mutex>
@@ -97,6 +100,47 @@ bool has(const TerrainFrame& frame, TerrainTileId id) {
     return std::ranges::any_of(frame.tiles, [&](const auto& entry) { return entry->id == id; });
 }
 
+double splitMetresPerPixel(int zoom) {
+    return terrainLodEnd(zoom) / (terrainLodRangeScale * HeightTile::intervals * ReliefStyle{}.lodErrorPixels);
+}
+
+void testCdlodBandsAndWrap() {
+    const int zoom = 7;
+    const auto end = terrainLodEnd(zoom);
+    expect(terrainLodEnd(zoom - 1) == 2 * end, "Adjacent CDLOD bands have a geometric ratio of two");
+    expect(terrainLodMorphFactor(terrainLodMorphStart * end, zoom) == 0, "Morph factor starts at zero");
+    expect(std::abs(terrainLodMorphFactor(0.875 * end, zoom) - 0.5) < 1e-12, "The middle of the morph band is continuous");
+    expect(terrainLodMorphFactor(end, zoom) == 1, "The outer range has morphed fully into the parent grid");
+    expect(terrainLodMorphFactor(terrainLodRetainScale * end, zoom) == 1, "A retained tile stays fully morphed");
+    expect(terrainLodMorphFactor(0.875 * terrainLodEnd(0), 0) == 0, "The root cannot morph to a missing parent");
+    const auto maximumVertexDistance = end * terrainLodRetainScale + std::hypot(1.0, 1.0) * end / terrainLodRangeScale;
+    expect(maximumVertexDistance < terrainLodEnd(zoom - 1) * terrainLodMorphStart,
+           "Even the far corner of a retained tile cannot reach the parent's morph band");
+
+    const View view{.center = {worldWidth * 0.5, 10}, .metersPerPixel = 0.875 * splitMetresPerPixel(zoom),
+                    .rotation = 41, .tilt = 65};
+    const auto camera = terrainLodCamera(view);
+    const auto east = terrainLodDistance(camera, Point{worldWidth / 2, 10});
+    const auto west = terrainLodDistance(camera, Point{-worldWidth / 2, 10});
+    expect(std::abs(east - west) < 1e-7, "Both canonical coordinates on the date line need the same distance");
+    expect(std::abs(terrainLodMorphFactor(east, zoom) - terrainLodMorphFactor(west, zoom)) < 1e-12,
+           "Both canonical coordinates on the date line need the same morph factor");
+}
+
+void testCdlodSelectsChildQuadrantsIndependently() {
+    WorkerPool workers(1);
+    Wake wake;
+    TerrainEngine engine(workers, {
+        .load = [](TerrainTileId id, std::stop_token) { return tile(id); },
+        .wake = [&] { wake.signal(); }, .resources = {}, .maxZoom = 1,
+    });
+    const auto offset = terrainLodEnd(1) * 0.08;
+    const View view{.center = {-offset, offset}, .metersPerPixel = splitMetresPerPixel(1) * 0.999};
+    const auto snapshot = wake.until(engine, view, [](const auto& frame) { return has(frame, root) && !frame.pending; });
+    expect(snapshot.tiles.size() == 2 && has(snapshot, {1, 0, 0}),
+           "The observer requests the near quadrant and leaves its siblings to the parent");
+}
+
 void testIncrementalAndWrappedCoverage() {
     auto resources = std::make_shared<ResourceManager>();
     WorkerPool workers(4, resources, WorkerPool::CountPolicy::headless);
@@ -131,20 +175,21 @@ void testHysteresisAndPresentationReuse() {
         .load = [&](TerrainTileId id, std::stop_token) { ++loaded; return tile(id); },
         .wake = [&] { wake.signal(); }, .resources = {}, .maxZoom = 1,
     });
-    View view{.center = {}, .metersPerPixel = 150000.0};
+    const auto split = splitMetresPerPixel(1);
+    View view{.center = {}, .metersPerPixel = split * 0.95};
     wake.until(engine, view, [](const auto& frame) { return frame.tiles.size() == 5 && !frame.pending; });
-    view.metersPerPixel = 200000.0;
+    view.metersPerPixel = split * 1.05;
     expect(engine.frame(view, screen, true).tiles.size() == 5, "LOD should stay refined inside the hysteresis band");
     const auto calls = loaded.load();
     view.relief.landExaggeration = 4.0F;
     view.relief.depthExaggeration = 1.0F;
     view.relief.opacity = 0.4F;
     expect(!engine.frame(view, screen, true).changed && calls == loaded.load(), "Presentation changes should reuse tiles");
-    view.metersPerPixel = 310000.0;
+    view.metersPerPixel = split * 1.12;
     expect(engine.frame(view, screen, true).tiles.size() == 1, "Distant coverage should use the coarse tile");
-    view.metersPerPixel = 200000.0;
+    view.metersPerPixel = split * 1.05;
     expect(engine.frame(view, screen, true).tiles.size() == 1, "LOD should stay coarse inside the hysteresis band");
-    view.metersPerPixel = 150000.0;
+    view.metersPerPixel = split * 0.95;
     expect(engine.frame(view, screen, true).tiles.size() == 5 && calls == loaded.load(), "Returning detail should be reusable");
 }
 
@@ -288,7 +333,7 @@ void testFlatOceanUsesCoarserCoverage() {
     const View view{.center = {}, .metersPerPixel = 2000.0, .tilt = 65.0};
     const auto load = [](TerrainTileId id, float error) {
         auto result = tile(id);
-        result->provenance.resolutionMetres = 1000.0F;
+        result->provenance.resolutionMetres = 60'000.0F;
         result->classification.fill(TerrainSurface::water);
         if (id.zoom < 4) result->classification[HeightTile::sampleIndex(0, 0)] = TerrainSurface::land;
         result->maximumError = error;
@@ -307,7 +352,67 @@ void testFlatOceanUsesCoarserCoverage() {
     const auto detailed = wake.until(rough, view, ready);
     expect(std::ranges::none_of(coarse.tiles, [](const auto& value) { return value->id.zoom == 5; }) &&
            std::ranges::any_of(detailed.tiles, [](const auto& value) { return value->id.zoom == 5; }),
-           "Roughness must influence the LOD at a fixed camera scale");
+           "The roughness-based source limit must retain more detail in steep terrain than in smooth water");
+}
+
+void testRegionalAnchorAndSelectiveInvalidation() {
+    WorkerPool workers(2, {}, WorkerPool::CountPolicy::headless);
+    Wake wake;
+    const TerrainTileId anchor{2, 1, 1};
+    const TerrainTileId ancestor{1, 0, 0};
+    std::array<std::atomic<unsigned>, 4> calls{};
+    TerrainEngine engine(workers, {
+        .load = [&](TerrainTileId id, std::stop_token) {
+            const auto count = ++calls.at(id.zoom);
+            auto product = tile(id);
+            product->elevations.fill(static_cast<std::int16_t>(count));
+            product->provenance.resolutionMetres = id == anchor ? -1.0F : 2'000'000.0F;
+            return product;
+        },
+        .wake = [&] { wake.signal(); }, .resources = {}, .maxZoom = 3,
+    });
+    const auto ready = [](const auto& frame) { return has(frame, root) && !frame.pending; };
+    View view{.center = terrainTileBounds(anchor).center(), .metersPerPixel = 1000.0};
+    expect(wake.until(engine, view, ready).tiles.size() == 1, "The global source caps ordinary zoom refinement");
+    const std::array anchors{anchor};
+    engine.setDetailAnchors(anchors);
+    view.metersPerPixel = splitMetresPerPixel(2) * 1.2;
+    const auto distant = wake.until(engine, view, ready);
+    expect(has(distant, ancestor) && !has(distant, anchor), "Availability cannot force detail beyond its CDLOD distance");
+    view.metersPerPixel = 1000.0;
+    const auto fine = wake.until(engine, view, ready);
+    expect(fine.tiles.size() == 3 && has(fine, anchor), "The regional anchor refines only through its own global ancestors");
+    expect(calls[3] == 0, "World-only descendants must not cover the exact regional source");
+    engine.invalidateTiles(anchors);
+    const auto refreshing = engine.frame(view, screen, true);
+    expect(refreshing.tiles == fine.tiles && refreshing.pending, "Refreshing a local generation retains its drawable fallback");
+    const auto updated = wake.until(engine, view, [&](const auto& frame) { return ready(frame) && frame.tiles != fine.tiles; });
+    expect(updated.tiles.front() == fine.tiles.front() && updated.tiles[1] == fine.tiles[1] &&
+           calls[0] == 1 && calls[1] == 1 && calls[2] == 2,
+           "A local generation change must refresh only its own terrain tile");
+}
+
+void testRegionalAnchorSupportsWrappedBoundary() {
+    WorkerPool workers(2, {}, WorkerPool::CountPolicy::headless);
+    Wake wake;
+    const TerrainTileId anchor{3, 0, 3};
+    TerrainEngine engine(workers, {
+        .load = [](TerrainTileId id, std::stop_token) {
+            auto product = tile(id);
+            product->provenance.resolutionMetres = 2'000'000.0F;
+            return product;
+        },
+        .wake = [&] { wake.signal(); }, .resources = {}, .maxZoom = 3,
+    });
+    const std::array anchors{anchor};
+    engine.setDetailAnchors(anchors);
+    const auto box = terrainTileBounds(anchor);
+    const View view{.center = {box.west, box.center().y}, .metersPerPixel = 1000.0};
+    const auto frame = wake.until(engine, view, [](const auto& frame) { return has(frame, root) && !frame.pending; });
+    expect(has(frame, anchor) && has(frame, {2, 3, 1}),
+           "An exact regional tile needs one-level-coarser support across the visible date line");
+    expect(std::ranges::count_if(frame.tiles, [](const auto& entry) { return entry->id.zoom == 3; }) == 1,
+           "Source guard tiles must not introduce extra depth beyond the required transition");
 }
 
 void testDeferredAdmission() {
@@ -376,6 +481,8 @@ void testWarmFallbackOnlyLoadsRoot() {
 
 int main() {
     try {
+        testCdlodBandsAndWrap();
+        testCdlodSelectsChildQuadrantsIndependently();
         testIncrementalAndWrappedCoverage();
         testHysteresisAndPresentationReuse();
         testReplacementAndShutdown();
@@ -383,6 +490,8 @@ int main() {
         testFastPanCancelsObsoleteWork();
         testResolutionAndUnavailableSource();
         testFlatOceanUsesCoarserCoverage();
+        testRegionalAnchorAndSelectiveInvalidation();
+        testRegionalAnchorSupportsWrappedBoundary();
         testDeferredAdmission();
         testSharedResourceRetry();
         testWarmFallbackOnlyLoadsRoot();

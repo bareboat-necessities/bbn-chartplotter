@@ -7,13 +7,14 @@
 #include "core/navigation.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
+#include "terrain/terrain_lod.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <condition_variable>
 #include <map>
 #include <mutex>
-#include <numbers>
 #include <queue>
 #include <set>
 #include <stdexcept>
@@ -35,11 +36,31 @@ TerrainTileId child(TerrainTileId id, int quadrant) {
     return {id.zoom + 1, id.x * 2 + quadrant % 2, id.y * 2 + quadrant / 2};
 }
 
+TerrainTileId parent(TerrainTileId id) {
+    return {id.zoom - 1, id.x / 2, id.y / 2};
+}
+
 bool intersectsView(Bounds bounds, Bounds footprint) {
     if (bounds.south > footprint.north || bounds.north < footprint.south) return false;
     const double westInView = bounds.west +
         std::round((footprint.center().x - bounds.center().x) / worldWidth) * worldWidth;
     return westInView <= footprint.east && westInView + bounds.east - bounds.west >= footprint.west;
+}
+
+// Provide one level of relief support around sparse survey coverage. The
+// recursively added parents preserve a 2:1 boundary without substituting
+// invented observations for the source raster.
+void addTransitionPath(std::set<TerrainTileId>& path, TerrainTileId id, Bounds footprint) {
+    if (id.zoom == 0 || !intersectsView(terrainTileBounds(id), footprint) || !path.insert(id).second) return;
+    addTransitionPath(path, parent(id), footprint);
+    const int count = 1 << id.zoom;
+    constexpr std::array offsets{std::array{0, -1}, std::array{1, 0}, std::array{0, 1}, std::array{-1, 0}};
+    for (const auto [dx, dy] : offsets) {
+        const int row = id.y + dy;
+        if (row < 0 || row >= count) continue;
+        const int column = (id.x + dx + count) % count;
+        addTransitionPath(path, parent({id.zoom, column, row}), footprint);
+    }
 }
 
 bool validView(View view, Point screen) {
@@ -131,9 +152,7 @@ class TerrainEngine::Impl {
 public:
     Impl(WorkerPool& workers, TerrainEngineOptions options)
         : workers_(workers), options_(std::move(options)) {
-        if (!options_.load || !std::isfinite(options_.targetPixels) || options_.targetPixels <= 0) {
-            throw std::invalid_argument("Terrain engine requires a source and a positive pixel error budget");
-        }
+        if (!options_.load) throw std::invalid_argument("Terrain engine requires a source");
         options_.maxZoom = std::min(options_.maxZoom, static_cast<unsigned>(maximumTerrainZoom));
         options_.maxVisibleTiles = std::clamp<std::size_t>(options_.maxVisibleTiles, 1, 1024);
         options_.maxResidentTiles = std::clamp<std::size_t>(options_.maxResidentTiles, options_.maxVisibleTiles, 4096);
@@ -180,7 +199,8 @@ public:
     }
 
     void invalidate() {
-        ++generation_;
+        generation_ = ++generationSequence_;
+        tileGenerations_.clear();
         retries_.clear();
         for (auto job = jobs_.begin(); job != jobs_.end();) {
             if (cancel(job->second)) job = jobs_.erase(job);
@@ -188,25 +208,56 @@ public:
         }
     }
 
+    void invalidateTiles(std::span<const TerrainTileId> tiles) {
+        const auto generation = ++generationSequence_;
+        for (const auto id : tiles) {
+            const auto job = jobs_.find(id);
+            const bool pending = job != jobs_.end();
+            if (pending || resident_.contains(id)) tileGenerations_.insert_or_assign(id, generation);
+            retries_.erase(id);
+            if (pending && cancel(job->second)) jobs_.erase(job);
+        }
+    }
+
+    void setDetailAnchors(std::span<const TerrainTileId> tiles) {
+        detailAnchors_.clear();
+        detailPaths_.clear();
+        for (auto id : tiles) {
+            if (!validTerrainTileId(id) || static_cast<unsigned>(id.zoom) > options_.maxZoom) continue;
+            detailAnchors_.insert(id);
+            for (; id.zoom > 0; id = parent(id)) detailPaths_.insert(id);
+        }
+    }
+
 private:
+    [[nodiscard]] std::uint64_t generation(TerrainTileId id) const {
+        const auto found = tileGenerations_.find(id);
+        return found != tileGenerations_.end() ? found->second : generation_;
+    }
+
     void select(View view, Point screen, bool refine, TerrainFrame& result, std::set<TerrainTileId>& required,
                 std::set<TerrainTileId>& branches, std::vector<Candidate>& requests) {
         // A guard band keeps adjacent grids available for edge balancing and
         // short pans. The tile limit also bounds this offscreen preparation.
-        const auto footprint = viewportBounds(view, displayedSize(view, screen), 24);
+        const auto footprint = viewportBounds(view, displayedSize(view, screen), terrainLodGuardPixels);
+        const auto camera = terrainLodCamera(view);
+        std::set<TerrainTileId> transitionPaths;
+        if (refine) {
+            for (const auto id : detailAnchors_) {
+                if (terrainLodDistance(camera, terrainTileBounds(id)) <= terrainLodEnd(id.zoom) * terrainLodRetainScale) {
+                    addTransitionPath(transitionPaths, id, footprint);
+                }
+            }
+        }
         std::priority_queue<Candidate, std::vector<Candidate>, EarlierCoverage> candidates;
         candidates.push({rootTile, 0});
         const auto now = Clock::now();
-        const auto configuredError = static_cast<double>(view.relief.lodErrorPixels);
-        const auto targetPixels = std::isfinite(configuredError) && configuredError > 0
-            ? options_.targetPixels * configuredError / ReliefStyle{}.lodErrorPixels
-            : options_.targetPixels;
         while (!candidates.empty() && required.size() < options_.maxVisibleTiles) {
             const auto next = candidates.top();
             candidates.pop();
             required.insert(next.id);
             const auto found = resident_.find(next.id);
-            if (found == resident_.end() || found->second.generation != generation_) {
+            if (found == resident_.end() || found->second.generation != generation(next.id)) {
                 const auto retry = retries_.find(next.id);
                 if (retry == retries_.end() || retry->second.after <= now) requests.push_back(next);
                 else if (retry->second.status == LoadStatus::limited) ++result.resourceLimited;
@@ -220,39 +271,34 @@ private:
 
             const auto bounds = terrainTileBounds(next.id);
             const auto size = bounds.east - bounds.west;
-            const auto distance = screenDistance(view, bounds) / std::max(screen.x, screen.y);
             const auto spacing = size / HeightTile::intervals;
             const auto nativeSpacing = static_cast<double>(live.tile->provenance.resolutionMetres);
             const auto roughness = std::max(0.0, static_cast<double>(live.tile->maximumError));
             // Reconstruction around a zero-height crossing or a strong
             // slope benefits from one extra octave of the same source
-            // interpolation. Keep the native spacing target elsewhere.
+            // interpolation. Smooth open water can stop one octave sooner.
             const bool refineInterpolation = live.mixedSurface || roughness >= std::max(1.0, nativeSpacing * 0.03);
-            const auto sourceSpacing = refineInterpolation ? nativeSpacing * 0.5 : nativeSpacing;
-            if (spacing <= sourceSpacing) continue;
-            const auto verticalProjection = std::abs(std::sin(view.tilt * std::numbers::pi / 180.0));
-            const auto groundScale = projectedToGroundScale(bounds.center().y);
-            // The existing chart camera is orthographic. Relax the error
-            // budget toward viewport edges without adding perspective to it.
-            // Risk of undersampling shorelines remains even on a shallow
-            // surface. In the interior, use the measured height error and
-            // retain a spacing floor for features below the sampled octave.
-            const bool needsFullSpacing = live.mixedSurface || nativeSpacing <= 0;
-            const auto spacingError = needsFullSpacing ? spacing : spacing / 8.0;
-            const auto heightError = std::min(spacing * 2.0, roughness * (1.0 + 4.0 * verticalProjection) / groundScale);
-            const auto error = std::max(spacingError, heightError);
-            const auto projectedError = error / (view.metersPerPixel * (1.0 + 4.0 * distance));
-            const auto threshold = targetPixels * (branches_.contains(next.id) ? 0.8 : 1.2);
-            if (projectedError <= threshold) continue;
+            const bool flat = !live.mixedSurface && roughness <= std::max(1.0, nativeSpacing * 0.005);
+            const auto sourceSpacing = refineInterpolation ? nativeSpacing * 0.5 : flat ? nativeSpacing * 2.0 : nativeSpacing;
+            const bool exact = detailAnchors_.contains(next.id);
+            const bool capped = exact || spacing <= sourceSpacing;
 
-            branches.insert(next.id);
             for (int quadrant = 0; quadrant < 4; ++quadrant) {
                 const auto id = child(next.id, quadrant);
+                // Ordinary world-only descendants cannot cover an exact
+                // regional surface with their lower fidelity elevations.
+                if (capped && !detailPaths_.contains(id) && (exact || !transitionPaths.contains(id))) {
+                    continue;
+                }
                 const auto childBounds = terrainTileBounds(id);
                 if (!intersectsView(childBounds, footprint)) continue;
-                const auto childDistance = screenDistance(view, childBounds) / std::max(screen.x, screen.y);
+                const auto distance = terrainLodDistance(camera, childBounds);
+                const auto range = terrainLodEnd(id.zoom);
+                const auto threshold = range * (branches_.contains(id) ? terrainLodRetainScale : 1.0);
+                if (distance > threshold) continue;
+                branches.insert(id);
                 // Coarser coverage wins over a dense chain near the center.
-                candidates.push({id, std::ldexp(1.0 / (1.0 + childDistance), -id.zoom)});
+                candidates.push({id, std::ldexp(1.0 / (1.0 + distance / range), -id.zoom)});
             }
         }
     }
@@ -260,10 +306,9 @@ private:
     bool requestTile(TerrainTileId id, bool active) {
         const auto entry = jobs_.try_emplace(id).first;
         const auto token = entry->second.stop.get_token();
-        const auto generation = generation_;
-        auto run = [id, generation, token, load = options_.load, wake = options_.wake,
+        auto run = [id, stamp = generation(id), token, load = options_.load, wake = options_.wake,
                     resources = options_.resources, active = std::make_shared<ActiveJob>(work_)] {
-            Completion result{id, generation, LoadStatus::missing, {}};
+            Completion result{id, stamp, LoadStatus::missing, {}};
             try {
                 std::optional<ResourceReservation> reservation;
                 if (resources && !token.stop_requested()) {
@@ -317,10 +362,10 @@ private:
         const auto now = Clock::now();
         for (auto& entry : collected_) {
             jobs_.erase(entry.id);
-            if (entry.generation != generation_ || entry.status == LoadStatus::cancelled) continue;
+            if (entry.generation != generation(entry.id) || entry.status == LoadStatus::cancelled) continue;
             if (entry.tile) {
                 const bool mixed = mixedSurface(*entry.tile);
-                resident_.insert_or_assign(entry.id, Resident{std::move(entry.tile), generation_, sequence_, mixed});
+                resident_.insert_or_assign(entry.id, Resident{std::move(entry.tile), entry.generation, sequence_, mixed});
                 retries_.erase(entry.id);
             } else {
                 auto delay = options_.retryDelay;
@@ -377,6 +422,9 @@ private:
             const auto earliest = std::ranges::min_element(retries_, {}, [](const auto& entry) { return entry.second.after; });
             retries_.erase(earliest);
         }
+        std::erase_if(tileGenerations_, [&](const auto& entry) {
+            return !resident_.contains(entry.first) && !jobs_.contains(entry.first);
+        });
     }
 
     WorkerPool& workers_;
@@ -386,9 +434,13 @@ private:
     std::map<TerrainTileId, Job> jobs_;
     std::map<TerrainTileId, Resident> resident_;
     std::map<TerrainTileId, Retry> retries_;
+    std::map<TerrainTileId, std::uint64_t> tileGenerations_;
+    std::set<TerrainTileId> detailAnchors_;
+    std::set<TerrainTileId> detailPaths_;
     std::set<TerrainTileId> branches_;
     std::vector<std::shared_ptr<const HeightTile>> lastFrame_;
     std::uint64_t generation_{1};
+    std::uint64_t generationSequence_{1};
     std::uint64_t sequence_{};
 };
 
@@ -402,5 +454,9 @@ TerrainFrame TerrainEngine::frame(View view, Point logicalSize, bool enabled, bo
 }
 
 void TerrainEngine::invalidate() { impl_->invalidate(); }
+
+void TerrainEngine::invalidateTiles(std::span<const TerrainTileId> tiles) { impl_->invalidateTiles(tiles); }
+
+void TerrainEngine::setDetailAnchors(std::span<const TerrainTileId> tiles) { impl_->setDetailAnchors(tiles); }
 
 } // namespace chart

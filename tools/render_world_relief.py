@@ -121,7 +121,13 @@ def raw_tile(case, x, y, cache):
     return cache / "relief-v1" / "etopo" / str(case.zoom) / str(x) / f"{y}.nc"
 
 
-def fetch_tile(case, x, y, cache):
+def fetch_tile(case, x, y, cache, fixture_cache=None):
+    target = raw_tile(case, x, y, cache)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if fixture_cache:
+        source = raw_tile(case, x, y, fixture_cache)
+        shutil.copy2(source, target)
+        return {"tile": [case.zoom, x, y], "bytes": target.stat().st_size, "source": "local cache"}
     # Match the loader's padded XYZ subsets and NOAA's 0–360 longitude axis.
     pad = 3 / (64 if case.zoom >= 10 else 48)
     west = max(-180, longitude(x - pad, case.side))
@@ -134,8 +140,6 @@ def fetch_tile(case, x, y, cache):
     else:
         west = max(0, west)
     url = ETOPO + sample_range(south, north, 90, 180, stride) + sample_range(west, east, 0, 360, stride)
-    target = raw_tile(case, x, y, cache)
-    target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_suffix(".part")
     begin = time.monotonic()
     subprocess.run(
@@ -315,6 +319,11 @@ def verify_refinement(case, captures):
         raise RuntimeError(f"{case.name}: warm restart rendered different relief")
 
 
+def prepared_terrain_files(cache):
+    paths = [*cache.glob("relief-mesh-v*/*.mesh"), *cache.glob("normalized-terrain-v*/world.sqlite3")]
+    return {path: (path.stat().st_mtime_ns, hashlib.sha256(path.read_bytes()).hexdigest()) for path in paths}
+
+
 def verify_hawaii_surface(path):
     from PIL import Image
 
@@ -339,6 +348,7 @@ def main():
     parser.add_argument("output", type=Path, help="new output directory")
     parser.add_argument("--baseline", type=Path, help="optional pre-world-relief chartplotter binary")
     parser.add_argument("--world-grid", type=Path, help="optional previously downloaded GEBCO NetCDF")
+    parser.add_argument("--regional-cache", type=Path, help="reuse existing ETOPO crops for matched offline captures")
     parser.add_argument("--all-geographies", action="store_true", help="also render the extended draft views")
     parser.add_argument("--stress", action="store_true", help="exercise live viewport changes using X11 and xdotool")
     args = parser.parse_args()
@@ -372,18 +382,17 @@ def main():
             downloads = []
             if case in CASES:
                 first_tile, *rest = case.sample_tiles()
-                downloads.append(fetch_tile(case, *first_tile, cache))
+                downloads.append(fetch_tile(case, *first_tile, cache, args.regional_cache))
                 captures["partial"] = capture(binary, case, "partial", cache, output)
                 with ThreadPoolExecutor(max_workers=3) as workers:
-                    for tile in workers.map(lambda coordinate: fetch_tile(case, *coordinate, cache), rest):
+                    for tile in workers.map(lambda coordinate: fetch_tile(case, *coordinate, cache, args.regional_cache), rest):
                         downloads.append(tile)
                 captures["refined"] = capture(binary, case, "refined", cache, output)
-                prepared = sorted(path for path in cache.glob("relief-mesh-v*/*.mesh"))
-                before = {path: path.stat().st_mtime_ns for path in prepared}
+                before = prepared_terrain_files(cache)
                 captures["warm"] = capture(binary, case, "warm", cache, output)
-                after = {path: path.stat().st_mtime_ns for path in cache.glob("relief-mesh-v*/*.mesh")}
+                after = prepared_terrain_files(cache)
                 if not before or before != after:
-                    raise RuntimeError(f"{case.name}: warm restart rewrote a prepared terrain mesh")
+                    raise RuntimeError(f"{case.name}: warm restart changed prepared terrain files")
                 if case.name == "hawaii":
                     broken = work / "corrupt-cache"
                     shutil.copytree(world, broken)

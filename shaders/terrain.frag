@@ -20,9 +20,14 @@ layout(push_constant) uniform TerrainView {
     float opacity;
     float paletteLight;
     uint flags;
-    uint intervals;
-    uvec4 edgeSteps;
-    ivec4 gridBounds;
+    uint edgeModes;
+    vec2 lodEyeOffset;
+    float lodEyeHeight;
+    float inverseLodEnd;
+    float admissionMorph;
+    uint edgeAdmissions;
+    float lodWorldWidth;
+    float lodMorphStart;
 } view;
 
 layout(location = 0) in vec3 slopeNormal;

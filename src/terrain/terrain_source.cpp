@@ -272,11 +272,12 @@ struct WorldTerrainSource::Impl {
         : cache(std::move(directory)), package(std::move(packagedGrid)), resources(std::move(budgets)) {}
 
     struct Source {
-        Source(fs::path path, bool packaged, std::string generation)
-            : raster(path), attribution(provenance(raster, packaged)), identity(std::move(generation)) {}
-        WorldElevationRaster raster;
+        fs::path path;
+        std::string fileIdentity;
+        std::string generation;
+        bool bundled{};
+        std::unique_ptr<WorldElevationRaster> raster;
         TerrainTileProvenance attribution;
-        std::string identity;
     };
 
     std::shared_ptr<const HeightTile> load(TerrainTileId id, std::stop_token stop) {
@@ -299,15 +300,19 @@ struct WorldTerrainSource::Impl {
             if (stop.stop_requested()) return {};
             if (path.empty()) continue;
             const bool bundled = i == choices.size() - 1 && package.empty();
-            const auto generation = bundled ? packagedGeneration(path) : rasterGeneration(path);
+            auto fileIdentity = rasterGeneration(path);
+            if (fileIdentity.empty()) continue;
+            auto generation = bundled ? packagedGeneration(path) : fileIdentity;
             if (generation.empty()) continue;
-            const CPLErrorHandlerPusher quiet(CPLQuietErrorHandler);
+
             try {
-                auto source = std::make_unique<Source>(path, bundled, generation);
-                // Choose one canonical source with root coverage. Changing
-                // rasters between descendants would make their seams differ.
-                if (auto root = readTile(*source, {}, stop)) {
-                    canonical = std::move(source);
+                Source source{.path = path, .fileIdentity = std::move(fileIdentity),
+                    .generation = std::move(generation), .bundled = bundled, .raster = {}, .attribution = {}};
+                // Choose one canonical source with root coverage. A cached
+                // root is proof of coverage for the same source generation.
+                if (auto root = readTile(source, {}, stop); root && !stop.stop_requested() &&
+                    rasterGeneration(path) == source.fileIdentity) {
+                    canonical = std::make_unique<Source>(std::move(source));
                     return id.zoom == 0 ? std::move(root) : readTile(*canonical, id, stop);
                 }
             } catch (const ResourcePressure&) {
@@ -332,21 +337,36 @@ struct WorldTerrainSource::Impl {
         }
     }
 
-    std::shared_ptr<const HeightTile> readTile(const Source& source, TerrainTileId id, std::stop_token stop) {
+    std::shared_ptr<const HeightTile> readTile(Source& source, TerrainTileId id, std::stop_token stop) {
         if (store) {
             try {
-                if (auto cached = store->read(id, source.identity); cached && coversTile(*cached)) {
+                if (auto cached = store->read(id, source.generation); cached && coversTile(*cached) &&
+                    !stop.stop_requested()) {
                     return std::make_shared<HeightTile>(std::move(*cached));
                 }
             } catch (const std::exception& error) {
                 disableStore(error);
             }
         }
-        auto tile = normalize(source.raster, id, source.attribution, resources.get(), stop);
-        if (!tile || !coversTile(*tile) || stop.stop_requested()) return {};
+
+        // A source can be replaced after its cached root was published but
+        // before a descendant requires its first raster read. Keep the
+        // cached generation available and refuse to mix in the replacement.
+        if (stop.stop_requested() || rasterGeneration(source.path) != source.fileIdentity) return {};
+        if (!source.raster) {
+            const CPLErrorHandlerPusher quiet(CPLQuietErrorHandler);
+            auto raster = std::make_unique<WorldElevationRaster>(source.path);
+            if (rasterGeneration(source.path) != source.fileIdentity) return {};
+            source.attribution = provenance(*raster, source.bundled);
+            source.raster = std::move(raster);
+        }
+
+        auto tile = normalize(*source.raster, id, source.attribution, resources.get(), stop);
+        if (!tile || !coversTile(*tile) || stop.stop_requested() ||
+            rasterGeneration(source.path) != source.fileIdentity) return {};
         if (store) {
             try {
-                (void)store->write(source.identity, *tile);
+                (void)store->write(source.generation, *tile);
             } catch (const std::exception& error) {
                 disableStore(error);
             }

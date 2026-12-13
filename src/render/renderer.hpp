@@ -18,6 +18,7 @@ namespace chart {
 
 struct ReliefMesh;
 struct HeightTile;
+struct TerrainTileId;
 struct BasemapRenderSet;
 enum class ChartPalette;
 class ResourceManager;
@@ -56,6 +57,7 @@ struct VisibilityReport {
     std::size_t resourceLimitedRelief{};
     std::size_t visibleDraftRelief{};
     std::size_t visibleDetailedRelief{};
+    bool terrainTransitionPending{}; // Request another frame while a resident tile is morphing in.
     std::size_t resourceLimitedOverlays{};
     std::size_t rejectedOverlayUpdates{};
     std::size_t resourceLimitedRasterPages{};
@@ -175,6 +177,9 @@ public:
     // Inspect suppressed annotations within a few logical pixels of the probe.
     void inspectVisibility(Point pixel);
     [[nodiscard]] VisibilityReport visibilityReport() const;
+    // The exact height payload contributed inside its distance band in the
+    // last presented frame, after admission. Call on the render thread.
+    [[nodiscard]] bool presentedTerrainTile(TerrainTileId id, const HeightTile* source) const;
     [[nodiscard]] std::span<const VisibilityFinding> visibilityFindings() const;
     // Reclaim completed staging and check for more room after a relief upload was denied.
     [[nodiscard]] bool reliefUploadMayRetry();

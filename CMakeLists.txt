@@ -101,7 +101,7 @@ set(TERRAIN_DATA_DESTINATION "${CMAKE_INSTALL_DATADIR}/bbn-chartplotter")
 set(TERRAIN_SOURCES
     src/terrain/elevation_raster.cpp src/terrain/enc_features.cpp src/terrain/terrain.cpp
     src/terrain/terrain_canvas.cpp src/terrain/terrain_engine.cpp src/terrain/terrain_source.cpp
-    src/terrain/terrain_store.cpp src/terrain/world_elevation_raster.cpp)
+    src/terrain/terrain_store.cpp src/terrain/world_elevation_raster.cpp src/terrain/regional_terrain.cpp)
 
 add_library(chart-scheduler STATIC src/scheduler/scheduler.cpp)
 target_include_directories(chart-scheduler PUBLIC src)
@@ -248,6 +248,10 @@ if(BUILD_TESTING)
     target_link_libraries(terrain-source-tests PRIVATE chart-data PkgConfig::CHART_DATA)
     add_test(NAME terrain-source-tests COMMAND terrain-source-tests "${TERRAIN_GRID_ASSET}")
     set_tests_properties(terrain-source-tests PROPERTIES TIMEOUT 15)
+    add_executable(regional-terrain-tests tests/regional_terrain_tests.cpp)
+    target_link_libraries(regional-terrain-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    add_test(NAME regional-terrain-tests COMMAND regional-terrain-tests)
+    set_tests_properties(regional-terrain-tests PROPERTIES TIMEOUT 15)
 
     foreach(suite sources mesh runtime)
         add_executable(basemap-${suite}-tests tests/basemap_${suite}_tests.cpp)

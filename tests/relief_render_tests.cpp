@@ -14,6 +14,7 @@
 #include "render/renderer.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "terrain/height_tile.hpp"
+#include "terrain/terrain_lod.hpp"
 
 #include <SDL.h>
 #include <SDL_vulkan.h>
@@ -1001,6 +1002,16 @@ void testSteepShoreline(chart::Renderer& renderer) {
             }
         }
         expect(coastPixels > 30, "The original shoreline should remain visible at water level in steep relief");
+        if (!withDem) {
+            auto translucent = steepView;
+            translucent.relief.opacity = 0.5F;
+            const auto muted = snapshot(renderer, translucent);
+            expect(muted.rgba != unmarked.rgba && muted.rgba != marked.rgba,
+                   "Reducing terrain opacity must also reduce the shoreline opacity");
+            translucent.relief.opacity = 0.0F;
+            expect(snapshot(renderer, translucent).rgba == unmarked.rgba,
+                   "Zero terrain opacity must hide the relief shoreline");
+        }
     }
 }
 
@@ -2623,6 +2634,15 @@ std::shared_ptr<chart::HeightTile> syntheticHeightTile(chart::TerrainTileId id) 
     return tile;
 }
 
+chart::Raster settledTerrain(chart::Renderer& renderer, chart::View view) {
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        auto image = snapshot(renderer, view);
+        if (!renderer.visibilityReport().terrainTransitionPending) return image;
+        SDL_Delay(16);
+    }
+    throw std::runtime_error("Resident terrain did not finish its CDLOD admission transition");
+}
+
 void testGpuHeightTiles(SDL_Window* window) {
     using namespace chart;
     const auto resources = std::make_shared<ResourceManager>();
@@ -2654,7 +2674,7 @@ void testGpuHeightTiles(SDL_Window* window) {
            "A denied child upload must leave its resident parent in the presented frame");
     pressure.reset();
     expect(renderer.reliefUploadMayRetry(), "Released GPU memory must allow the visible refinement to retry");
-    const auto refined = snapshot(renderer, view);
+    const auto refined = settledTerrain(renderer, view);
     expect(renderer.geometryActivity().reliefUploads == uploads + 1 && refined.rgba != draft.rgba,
            "A GPU-resident child must improve the independently drawn parent quadrant");
     // A narrow center band straddles the seam between the refined tile and
@@ -2664,6 +2684,16 @@ void testGpuHeightTiles(SDL_Window* window) {
             expect(pixel(refined, x, y) != pixel(flat, x, y), "Mixed LOD exposed a gap at the antimeridian");
         }
     }
+    for (int pixels : {-12, -6, 0, 6, 12}) {
+        auto moved = view;
+        moved.center.x = std::remainder(view.center.x + pixels * view.metersPerPixel, worldWidth);
+        const auto wrapped = snapshot(renderer, moved);
+        for (int x = width / 2 - 16; x < width / 2 + 16; ++x) {
+            expect(pixel(wrapped, x, height / 2) != pixel(flat, x, height / 2),
+                   "Panning across the antimeridian must preserve terrain coverage");
+        }
+    }
+    expect(renderer.geometryActivity().reliefUploads == uploads + 1, "Panning must reuse resident height tiles");
 
     auto shaded = view;
     shaded.tilt = 0;
@@ -2695,7 +2725,7 @@ void testGpuHeightTiles(SDL_Window* window) {
     renderer.setTerrainTiles(std::move(narrow));
     view.center = terrainTileBounds(finest->id).center();
     view.metersPerPixel = 120;
-    const auto image = snapshot(renderer, view);
+    const auto image = settledTerrain(renderer, view);
     const auto index = (static_cast<std::size_t>(height / 2) * image.width + width / 2) * 4;
     expect(image.rgba[index] > image.rgba[index + 2], "Offscreen fallback edges must not hold back fine visible terrain");
 
@@ -2735,6 +2765,67 @@ void testGpuHeightTiles(SDL_Window* window) {
            "Explicit drying and land material must take precedence over the sign of height");
 }
 
+void testTerrainDistanceMorph(SDL_Window* window) {
+    using namespace chart;
+    Renderer renderer(window, {.samples = 1});
+    const auto root = std::make_shared<HeightTile>();
+    root->elevations.fill(-100);
+    root->classification.fill(TerrainSurface::water);
+    auto child = std::make_shared<HeightTile>(*root);
+    child->id = {1, 1, 0};
+    for (int y = 12; y <= 20; ++y) {
+        for (int x = 12; x <= 20; ++x) {
+            const auto i = child->sampleIndex(x, y);
+            child->elevations[i] = 300;
+            child->classification[i] = TerrainSurface::land;
+        }
+    }
+
+    View view{terrainTileBounds(child->id).center(), worldWidth / width / 4, 0, 0};
+    view.relief.mode = ReliefPresentation::nautical3d;
+    view.relief.shadeStrength = 0;
+    const auto setDistance = [&](double fraction) {
+        const auto band = terrainLodEnd(child->id.zoom);
+        view.relief.lodErrorPixels = static_cast<float>(band * fraction /
+            (terrainLodRangeScale * HeightTile::intervals * view.metersPerPixel));
+    };
+    const auto landPixels = [](const Raster& image) {
+        std::size_t total{};
+        for (std::size_t i = 0; i < image.rgba.size(); i += 4) total += image.rgba[i] > image.rgba[i + 2];
+        return total;
+    };
+    setDistance(0.70);
+    renderer.setTerrainTiles({root});
+    const auto parent = snapshot(renderer, view);
+    renderer.setTerrainTiles({root, child});
+    const auto incoming = snapshot(renderer, view);
+    expect(renderer.visibilityReport().terrainTransitionPending &&
+           !renderer.presentedTerrainTile(child->id, child.get()) && landPixels(incoming) == landPixels(parent),
+           "A newly resident child must start from its actual parent's terrain");
+
+    const auto near = settledTerrain(renderer, view);
+    expect(renderer.presentedTerrainTile(child->id, child.get()), "Finished terrain must report its presented identity");
+    const auto uploads = renderer.geometryActivity().reliefUploads;
+
+    setDistance(0.92);
+    const auto middle = snapshot(renderer, view);
+    setDistance(1.05);
+    const auto far = snapshot(renderer, view);
+    expect(!renderer.presentedTerrainTile(child->id, child.get()),
+           "A child fully morphed to its parent cannot replace an independent terrain source");
+    const auto nearLand = landPixels(near);
+    const auto middleLand = landPixels(middle);
+    const auto farLand = landPixels(far);
+    const auto parentLand = landPixels(parent);
+    if (!(nearLand > middleLand && middleLand > farLand && farLand == parentLand)) {
+        std::cerr << "CDLOD land pixels: " << nearLand << " near, " << middleLand << " middle, "
+                  << farLand << " far, " << parentLand << " parent\n";
+    }
+    expect(nearLand > middleLand && middleLand > farLand && farLand == parentLand &&
+           renderer.geometryActivity().reliefUploads == uploads,
+           "The same resident child must continuously morph between detailed and parent surfaces by distance");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2747,6 +2838,7 @@ int main(int argc, char** argv) {
                              width, height, SDL_WINDOW_VULKAN), SDL_DestroyWindow);
         if (!window) throw std::runtime_error(SDL_GetError());
         testGpuHeightTiles(window.get());
+        testTerrainDistanceMorph(window.get());
         const auto fixture = testChart();
         const auto resources = std::make_shared<chart::ResourceManager>();
         chart::Renderer renderer(window.get(), {.samples = 1, .resources = resources});

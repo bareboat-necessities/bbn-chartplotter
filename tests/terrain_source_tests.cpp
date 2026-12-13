@@ -53,7 +53,7 @@ void compareNeighbors(const HeightTile& west, const HeightTile& east) {
     }
 }
 
-void writeStandingWaterFixture(const fs::path& path) {
+void writeStandingWaterFixture(const fs::path& path, int height = -831) {
     registerGdalDrivers();
     auto* driver = GetGDALDriverManager()->GetDriverByName("GTiff");
     require(driver != nullptr, "GeoTIFF driver is required for the import fixture");
@@ -64,7 +64,7 @@ void writeStandingWaterFixture(const fs::path& path) {
     OGRSpatialReference srs;
     require(srs.importFromEPSG(4326) == OGRERR_NONE && dataset->SetSpatialRef(&srs) == CE_None &&
             dataset->SetGeoTransform(geotransform.data()) == CE_None &&
-            dataset->GetRasterBand(1)->Fill(-831) == CE_None, "Could not initialize world-grid fixture");
+            dataset->GetRasterBand(1)->Fill(height) == CE_None, "Could not initialize world-grid fixture");
 }
 
 void test(const fs::path& asset) {
@@ -122,13 +122,35 @@ void test(const fs::path& asset) {
     require(bounded && *bounded == *baseline && budget->snapshot().temporaryBytes == 0 &&
             budget->snapshot().peakTemporaryBytes > 0, "Bounded row reads must agree and release their reservation");
 
-    writeStandingWaterFixture(raw / "medium.grid");
-    WorldTerrainSource imported(directory.path, asset);
-    const auto root = imported.load({});
-    require(root && root->provenance.source == "Imported worldwide grid" &&
-            root->provenance.datumStatus == TerrainDatumStatus::approximate && root->maximumError == 0 &&
-            std::ranges::all_of(root->elevations, [](auto height) { return height == -831; }),
-            "A valid installed world source must supersede the packaged source without claiming a physical datum");
+    const auto medium = raw / "medium.grid";
+    writeStandingWaterFixture(medium);
+    std::shared_ptr<const HeightTile> installed;
+    {
+        WorldTerrainSource imported(directory.path, asset);
+        installed = imported.load({});
+        require(installed && installed->provenance.source == "Imported worldwide grid" &&
+                installed->provenance.datumStatus == TerrainDatumStatus::approximate && installed->maximumError == 0 &&
+                std::ranges::all_of(installed->elevations, [](auto height) { return height == -831; }),
+                "A valid installed world source must supersede the packaged source without claiming a physical datum");
+    }
+
+    WorldTerrainSource cached(directory.path, asset);
+    const auto oldRoot = cached.load({});
+    require(oldRoot && *oldRoot == *installed, "The installed root must survive restart");
+
+    const auto replacement = raw / "updated.grid";
+    writeStandingWaterFixture(replacement, -1234);
+    fs::rename(replacement, medium);
+    require(!cached.load({2, 0, 0}), "A late read must not mix replacement data into the active generation");
+    const auto retained = cached.load({});
+    require(retained && *retained == *installed, "The active generation must retain cached root coverage");
+
+    WorldTerrainSource updated(directory.path, asset);
+    const auto updatedRoot = updated.load({});
+    const auto updatedChild = updated.load({2, 0, 0});
+    require(updatedRoot && updatedChild && elevation(*updatedRoot, 0, 0) == -1234 &&
+            elevation(*updatedChild, 0, 0) == -1234, "A new source must adopt the replacement generation");
+
 }
 
 } // namespace

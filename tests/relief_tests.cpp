@@ -1952,6 +1952,79 @@ void testHiddenReliefYields(const std::filesystem::path& cache) {
     throw std::runtime_error("Hidden relief did not resume after visible charts finished");
 }
 
+void testRegionalHeightfieldHandoff(const std::filesystem::path& cache) {
+    using chart::Activity;
+    using chart::RegionalTerrainState;
+    using chart::ReliefProvider;
+    constexpr chart::ReliefTile tile{fixtureZoom, 309, 378};
+    writeReliefTile(cache, tile);
+    const auto bounds = chart::reliefTileBounds(tile);
+    constexpr chart::Point viewport{40, 20};
+    const chart::View view{bounds.center(), tileSize / 512, 0, 75};
+    const auto datum = chart::VerticalDatum::egm2008();
+    chart::ReliefProviderSelection providers{};
+    providers[static_cast<std::size_t>(ReliefProvider::etopo)] = true;
+    std::atomic state{RegionalTerrainState::pending};
+    chart::WorkerPool pool(1);
+    chart::ReliefLoader loader(pool, cache, true, false, 0, {}, {}, {
+        .providers = providers,
+        .useTerrainHeightfield = [&](chart::ReliefTile id, std::span<const chart::ReliefRaster> rasters) {
+            return id == tile && rasters.size() == 1 && rasters.front().datum == datum && !rasters.front().identity.empty()
+                ? state.load() : RegionalTerrainState::unsupported;
+        },
+    });
+    loader.requestViewport(view, viewport, Activity::idle, true);
+    loader.wait();
+    const auto coverage = loader.takeTerrainInputs();
+    const auto pending = loader.take();
+    if (!coverage || coverage->size() != 1 || coverage->front().tile != tile || coverage->front().charted ||
+        coverage->front().rasters.size() != 1 || coverage->front().rasters.front().provider != ReliefProvider::etopo ||
+        !pending || !pending->ready || !pending->meshes.empty() || loader.takeTerrainInputs()) {
+        throw std::runtime_error("A pending regional heightfield did not publish verified raster inputs without a mesh");
+    }
+
+    state = RegionalTerrainState::unsupported;
+    loader.terrainPresentationChanged();
+    loader.wait();
+    const auto fallback = loader.take();
+    if (!fallback || !fallback->ready || fallback->meshes.size() != 1) {
+        throw std::runtime_error("An unavailable regional heightfield did not restore legacy fallback");
+    }
+    state = RegionalTerrainState::pending;
+    loader.terrainPresentationChanged();
+    const auto retained = loader.take();
+    if (!retained || retained->meshes != fallback->meshes) {
+        throw std::runtime_error("A pending regional heightfield removed a presented legacy mesh");
+    }
+    state = RegionalTerrainState::presented;
+    loader.terrainPresentationChanged();
+    if (const auto update = loader.take(); !update || !update->meshes.empty()) {
+        throw std::runtime_error("A presented regional heightfield did not retire its legacy mesh");
+    }
+
+    const std::array sources{chart::EncReliefCell{"US5TEST1", bounds, {cache / "absent.zip", {}}}};
+    loader.requestViewport(view, viewport, Activity::idle, true, sources);
+    const auto charted = loader.takeTerrainInputs();
+    loader.wait();
+    const auto guarded = loader.take();
+    if (!charted || charted->size() != 1 || !charted->front().charted || coverage->front().charted ||
+        !guarded || !guarded->ready || guarded->meshes.size() != 1) {
+        throw std::runtime_error("An applicable ENC source did not retain its separate relief preparation path");
+    }
+    const auto eastBounds = chart::reliefTileBounds({tile.zoom, tile.x + 1, tile.y});
+    auto eastView = view;
+    eastView.center = eastBounds.center();
+    const std::array eastSources{chart::EncReliefCell{"US5TEST2", eastBounds, {cache / "absent.zip", {}}}};
+    loader.requestViewport(eastView, viewport, Activity::idle, true, eastSources);
+    const auto excluded = loader.takeTerrainInputs();
+    if (!excluded || excluded->size() != 1 || !excluded->front().charted || !excluded->front().rasters.empty()) {
+        throw std::runtime_error("A chart exclusion arrived only after discovering a regional raster");
+    }
+    loader.requestViewport(eastView, viewport, Activity::idle, false);
+    const auto cleared = loader.takeTerrainInputs();
+    if (!cleared || !cleared->empty()) throw std::runtime_error("Disabling relief did not clear raster coverage");
+}
+
 void testOfflineCoarseReliefFromChildren(const std::filesystem::path& cache) {
     const chart::View view{chart::mercator(-74.0060, 40.7128), 500, 0, 70};
     const chart::View wideView{view.center, view.metersPerPixel * 2, view.rotation, view.tilt};
@@ -2855,6 +2928,7 @@ int main(int argc, char** argv) {
             testObliqueShoreline(cache);
             testTileSelection();
             testHiddenReliefYields(cache / "hidden");
+            testRegionalHeightfieldHandoff(cache / "heightfield-handoff");
             testOfflineCoarseReliefFromChildren(cache / "coarse-offline");
             testGmrtNegativeCacheExpiry(cache / "gmrt-expiry");
             testPacificReliefFootprint(cache);

@@ -141,8 +141,19 @@ Point ChartCoordinates::screenAtGeo(GeoPoint geo, PixelSpace space) const {
     return screenAtProjected(nearestWorldCopy(toProjected(geo), view_.center.x), space);
 }
 
-ReliefProjection::ReliefProjection(View view, double logicalHeight)
-    : landExaggeration(view.relief.landExaggeration), depthExaggeration(view.relief.depthExaggeration) {
+ReliefProjection::ReliefProjection(View view, double logicalHeight) {
+    // A fixed stretch flattens terrain as metres per pixel increase. Grow
+    // the stretch sublinearly so overview features remain legible while
+    // their projected heights still diminish when the camera zooms out.
+    constexpr double closeViewGroundResolution = 120.0;
+    const auto overviewResolution = std::max(0.0, groundMetresPerPixel(view) - closeViewGroundResolution);
+    const auto stretch = [overviewResolution](double base, double transitionResolution) {
+        const auto gain = std::pow(std::hypot(1.0, overviewResolution / transitionResolution), 0.8);
+        return static_cast<float>(base * std::min(200.0, gain));
+    };
+    landExaggeration = stretch(view.relief.landExaggeration, 180.0);
+    depthExaggeration = stretch(view.relief.depthExaggeration, 1100.0);
+
     const auto angle = view.tilt * radiansPerDegree;
     sine = std::sin(angle);
     cosine = std::cos(angle);

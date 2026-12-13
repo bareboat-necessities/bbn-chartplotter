@@ -9,6 +9,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <span>
 #include <stop_token>
 #include <vector>
 
@@ -28,7 +29,6 @@ struct TerrainEngineOptions {
     std::size_t maxVisibleTiles{96};
     std::size_t maxResidentTiles{256};
     std::size_t maxPending{12};
-    double targetPixels{6.0};
     std::chrono::milliseconds retryDelay{std::chrono::seconds(30)};
 };
 
@@ -60,6 +60,12 @@ public:
     // A source change makes loaded tiles eligible for refresh while their old
     // coverage stays available. Presentation changes do not call this method.
     void invalidate();
+    void invalidateTiles(std::span<const TerrainTileId> tiles);
+
+    // Permit the engine to reach locally finer sources through coarser
+    // ancestors. Every child on the path must still fit its CDLOD band.
+    // Exact anchors supersede any world-only descendants.
+    void setDetailAnchors(std::span<const TerrainTileId> tiles);
 
 private:
     class Impl;

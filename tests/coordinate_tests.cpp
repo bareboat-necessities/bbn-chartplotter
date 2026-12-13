@@ -31,7 +31,7 @@ void testCamera() {
     expect(close(toGeographic(unwrapped).longitude, geographic.longitude),
            "Inverse Mercator projection did not normalize at the antimeridian");
 
-    for (const auto view : {View{centre, 150, 0, 0}, View{centre, 150, 90, 0},
+    for (const auto& view : {View{centre, 150, 0, 0}, View{centre, 150, 90, 0},
                             View{centre, 150, -73, 46}, View{centre, 150, 125, 77}}) {
         const ChartCoordinates coordinates(view, logicalSize, framebufferSize);
         const auto pixel = coordinates.screenAtGeo(geographic);
@@ -51,6 +51,15 @@ void testCamera() {
         expect(close(projected.x, legacy.x) && close(projected.y, legacy.y),
                "The input and coordinate service used different view transforms");
     }
+
+    Navigation planar;
+    planar.restore(View{{0, 0}, 150, 0, 65}, logicalSize);
+    planar.setReliefStyle(ReliefStyle{.mode = ReliefPresentation::shaded});
+    const auto before = planar.worldAt({400, 200});
+    planar.pan({0, 100});
+    const auto after = planar.worldAt({400, 300});
+    expect(close(before.x, after.x) && close(before.y, after.y),
+           "A top-down drag used the underlying tilted camera");
 }
 
 void testGeodesics() {
@@ -74,6 +83,38 @@ void testGeodesics() {
     }
 }
 
+void testOverviewStretch() {
+    using namespace chart;
+    constexpr double viewportHeight = 800;
+    const View harbor{{0, 0}, 120, 0, 65};
+    auto view = harbor;
+    view.relief.landExaggeration = 3;
+    view.relief.depthExaggeration = 8;
+    const ReliefProjection near(view, viewportHeight);
+    expect(close(near.landExaggeration, 3) && close(near.depthExaggeration, 8),
+           "The configured exaggeration changed at close chart scales");
+
+    view.metersPerPixel = 120.1;
+    const ReliefProjection onset(view, viewportHeight);
+    expect(std::abs(onset.landExaggeration - near.landExaggeration) < 0.001,
+           "Vertical exaggeration jumped at the overview threshold");
+
+    view.metersPerPixel = 1000;
+    const ReliefProjection regional(view, viewportHeight);
+    view.metersPerPixel = 30'000;
+    const ReliefProjection ocean(view, viewportHeight);
+    expect(regional.landExaggeration > near.landExaggeration &&
+           ocean.landExaggeration > regional.landExaggeration &&
+           regional.depthExaggeration > near.depthExaggeration &&
+           ocean.depthExaggeration > regional.depthExaggeration,
+           "Overview exaggeration did not increase smoothly with ground scale");
+    expect(ocean.height(2000) / view.metersPerPixel > 10 &&
+           (ocean.height(-3000) - ocean.height(-5000)) / view.metersPerPixel > 6,
+           "The overview scale flattened mountains or seabed ridges");
+    expect(ocean.height(100'000) <= ocean.heightLimit && ocean.height(-100'000) >= -ocean.heightLimit,
+           "Overview exaggeration bypassed viewport height bounds");
+}
+
 void testPortrayalScale() {
     using namespace chart;
     constexpr std::array centers{GeoPoint{-80.2, 25.8}, GeoPoint{-74.0, 40.7},
@@ -83,7 +124,7 @@ void testPortrayalScale() {
     for (const auto center : centers) {
         const auto projected = toProjected(center);
         const double metresPerPixel = groundResolution / std::cos(center.latitude * std::numbers::pi / 180.0);
-        for (const auto view : {View{projected, metresPerPixel}, View{projected, metresPerPixel, 30, 74}}) {
+        for (const auto& view : {View{projected, metresPerPixel}, View{projected, metresPerPixel, 30, 74}}) {
             expect(close(groundMetresPerPixel(view), groundResolution), "Equivalent ground view changed with latitude or tilt");
             expect(close(displayedScale(view), scale), "ENC scale changed with latitude or tilt");
             expect(close(displayedScale(view, metresPerPixel / 2), scale / 2),
@@ -150,6 +191,7 @@ int main() {
     try {
         testCamera();
         testGeodesics();
+        testOverviewStretch();
         testPortrayalScale();
         testTerrainRay();
     } catch (const std::exception& error) {

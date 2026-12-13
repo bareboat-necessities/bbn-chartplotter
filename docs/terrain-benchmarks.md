@@ -19,11 +19,11 @@ Offline preparation of 16 real ETOPO rasters used two workers and produced 1,252
 
 In a separate synchronization-validation capture, real NOAA cells `US5NYCCF` and `US5NYCCG` in New York plus the cached GEBCO and ETOPO rasters produced a draft frame at 64.08 ms and a detailed frame at 1.49 s. This cold chart run included S-101 portrayal preparation and four regional relief tiles. Two tiles reported unavailable vertical datum conversions. The 30-frame capture log contained zero Vulkan validation errors.
 
-## Matched candidate measurements
+## Earlier screen-space heightfield measurements
 
 ![Identical Hawaii camera and GEBCO data on main (left) and the GPU heightfield (right)](terrain-hawaii-matched.png)
 
-Both binaries used identical GEBCO sources, cameras, and 60 settled frames per launch. The run alternated binaries across three repetitions and kept their derived caches separate. Upload totals include only terrain data sent to Vulkan during each launch.
+These measurements compare the legacy mesh pipeline with the earlier screen-space-selected heightfield. Both binaries used identical GEBCO sources, cameras, and 60 settled frames per launch. The run alternated binaries across three repetitions and kept their derived caches separate. Upload totals include only terrain data sent to Vulkan during each launch.
 
 | View | Baseline first draft | Candidate first draft | Baseline CPU p95 | Candidate CPU p95 | Baseline upload | Candidate upload |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -40,11 +40,62 @@ The packaged offline grid rendered in 26 synchronization-validation captures spa
 
 The matched candidate New York ENC run produced a draft in 83.92 ms and detailed relief in 1.58 s. It retained the two missing-conversion reports and presented 30 frames with zero Vulkan validation errors. The baseline and candidate are single observations with background executor work. The retained regional pipeline still dominates the detailed startup in this case.
 
+## CDLOD transition sweep
+
+The live transition benchmark pans a 65° orthographic camera in 8-pixel horizontal steps and reverses the same path. At the default scale of 1,450 projected metres per pixel, the virtual observer places the centre of the screen inside the level-7 distance morph band. Hawaii exercises mixed shoreline terrain. The antimeridian view also exercises wrapped world coordinates.
+
+Each study records separate timing and image passes. The image pass aligns successive frames by the exact horizontal pan, compares the common rectangle, and reports the median maximum-channel change and the changed-pixel fraction above eight sRGB levels. The comparison includes morphing, cache replacement, shading changes and any coverage discontinuities. An SSE-to-itself check produced byte-identical aligned regions with distinct unaligned images and identical first and last frames. Read the aligned differences alongside the captured frames. A gradual morph can produce small changes even when an abrupt switch yields many unchanged intermediate frames.
+
+```sh
+python3 tools/benchmark_terrain_transitions.py before/chartplotter after/chartplotter ./cdlod-sweeps \
+  --baseline-cache-dir before-cache --candidate-cache-dir after-cache \
+  --view hawaii --view antimeridian
+```
+
+Use X11 with `xdotool` and Pillow and seed both caches with the same source data. The report contains exact input paths, per-step PNGs and application profiles. The timing pass omits screen reads and PNG encoding. It still waits for each application draw acknowledgement before advancing the reproducible camera path.
+
+At 36 steps per direction with a 1.25 s wait after first draft, the settled comparison on Debian 13 amd64 with llvmpipe measured the following. Both builds used fixed visual exaggeration. Timing and upload totals cover the process, including startup. The RGB metric covers the pan frames only.
+
+| View | Screen-space CPU p95 | CDLOD CPU p95 | Screen-space upload | CDLOD upload | Screen-space largest aligned step | CDLOD largest aligned step |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hawaii | 3.77 ms | 9.61 ms | 0.098 MiB | 0.257 MiB | 4.90% | 0.01% |
+| Antimeridian | 8.05 ms | 9.76 ms | 0.187 MiB | 0.238 MiB | 0.31% | <0.01% |
+
+The settled CDLOD frames changed fewer aligned pixels at the largest step, at the cost of more uploads and CPU time in these two traces. An earlier CDLOD prototype used a 100 ms admission per level. With `--settle-seconds 0.25` that prototype's first step changed 7.52% in Hawaii and 21.24% at the antimeridian. The next steps changed 0.66% and 1.23%. Later steps were below 0.05% in both cases. The short interval samples the early nested admission sequence while navigation begins. The longer interval gives the initial admissions time to finish and still includes replacements triggered by the sweep.
+
+Three matched 60-frame static captures per view compared screen-space selection and CDLOD with fixed visual exaggeration and identical GEBCO sources and cameras. Values are medians. CDLOD ran additional admission frames before the settled capture, so the application wall time was longer even where the first draft arrived sooner.
+
+| View | Screen-space first draft | CDLOD first draft | Screen-space CPU p95 | CDLOD CPU p95 | Screen-space upload | CDLOD upload |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hawaii | 44.50 ms | 43.09 ms | 7.70 ms | 4.95 ms | 0.07 MiB | 0.13 MiB |
+| Open Pacific | 40.80 ms | 39.22 ms | 3.32 ms | 2.83 ms | 0.06 MiB | 0.06 MiB |
+| Antimeridian | 41.63 ms | 35.73 ms | 5.62 ms | 5.13 ms | 0.09 MiB | 0.09 MiB |
+| New York Harbor | 53.60 ms | 50.72 ms | 2.43 ms | 2.53 ms | 0.04 MiB | 0.04 MiB |
+
+With `--view antimeridian --direction left --steps 12`, the camera center crossed ±180° in both directions. The replay passed Vulkan synchronization validation. The fraction of aligned pixels exceeding the threshold was below 0.005% in every CDLOD step.
+
+The offline regional capture suite exercised Hawaii, Open Pacific, the antimeridian and New York without ENC data. A coarse frame preceded each ETOPO refinement. The refined runs first displayed regional tiles at 415, 447, 475 and 621 ms, respectively, in a single synchronization-validation run on llvmpipe. Warm restarts reproduced the refined images and reused the normalized store. The suite also exercised corrupted-cache recovery and 26 interactive Hawaii checkpoints.
+
+## Automatic overview exaggeration
+
+Matched frames used the same GEBCO input, 640 × 400 viewport, 65° tilt, palette, geographic center and scale. The fixed version applied the same stretch at every scale. The adaptive version increased the visual heights at overview scales. The table reports the fraction of corresponding pixels whose largest RGB-channel difference exceeded eight levels.
+
+| View | Ground scale | Pixels changed |
+| --- | ---: | ---: |
+| Himalayas | 9.59 km/px | 46.91% |
+| Andes | 10.02 km/px | 49.95% |
+| Mid-Atlantic Ridge | 9.89 km/px | 49.66% |
+| Mariana Trench | 10.67 km/px | 57.53% |
+
+At the Himalaya camera, a 4 km height difference projects to about 0.76 px under fixed stretch and 18.01 px under adaptive stretch in the renderer's linear height range. At the Mid-Atlantic camera, a 1.5 km seabed difference projects to about 1.65 px and 9.51 px, respectively. These are projection examples. The matching captures passed Vulkan synchronization validation and produced the same 236 persisted normalized tiles, with identical elevation payloads and provenance fields. A close New York view at approximately 32 ground m/px produced byte-identical fixed and adaptive PNGs.
+
+The adaptive build completed 26 synchronization-validation captures beginning from an empty offline cache, with first drafts from 47.16 to 174.00 ms. A separate cold New York Harbor run used two real NOAA ENC cells and cached GEBCO and ETOPO data. It presented the draft at 62.25 ms and detailed relief at 1.61 s while reporting unavailable datum conversions and incomplete terrain edges. The 30-frame capture had zero Vulkan validation errors.
+
 ## Geometry prototypes
 
-The repeatable CPU model uses 33 × 33 knots, a fixed triangle diagonal and a 257 × 257 signed height crop. It compares full-density grids, square and radial distance bands, projected geometric error, and a highest-error-first selection capped at 65,536 triangles. The square and radial bands are proxies for the distance criterion used by clipmaps and CDLOD. Actual clipmap update patterns, morphing, and GPU behavior need separate implementations and measurements.
+The repeatable CPU prototype uses 33 × 33 knots, a fixed triangle diagonal and a 257 × 257 signed height crop. It compares full-density grids, square and radial distance bands, projected geometric error, and a highest-error-first selection capped at 65,536 triangles. The square and radial bands approximate the distance criteria used by clipmaps and CDLOD. The live sweep above measures the behavior of the candidate's GPU path.
 
-The model projects the vertical displacement of a 65° orthographic view at 1,000 metres per pixel with 2× land and 12× underwater exaggeration. The selection relaxes the two-pixel target away from its focal point. Error is relative to source samples and excludes geographic transformations, provider boundaries and edge stitching. The GEBCO 2026 medium raster dimensions are 5,400 × 2,700.
+The model projects the vertical displacement of a 65° orthographic view at 1,000 metres per pixel with 2× land and 12× underwater exaggeration. The selection relaxes the two-pixel target away from its focal point. Error is relative to source samples and excludes geographic transformations, provider boundaries and edge stitching. The RMS calculation counts each crop sample once, including the final row and column. The GEBCO 2026 medium raster dimensions are 5,400 × 2,700.
 
 | Crop | Distance bands triangles | Distance bands peak error | Projected error triangles | Projected error peak | Budgeted triangles | Budgeted peak |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |

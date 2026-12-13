@@ -1,0 +1,342 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "terrain/regional_terrain.hpp"
+
+#include "relief/raster_sidecars.hpp"
+#include "relief/relief_loader.hpp"
+#include "relief/relief_profile.hpp"
+#include "terrain/elevation_raster.hpp"
+#include "util/gdal_registration.hpp"
+#include "util/xxhash64.hpp"
+
+#include <gdal_priv.h>
+#include <ogr_spatialref.h>
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <cmath>
+#include <string_view>
+#include <sys/stat.h>
+#include <thread>
+#include <unistd.h>
+#include <utility>
+
+namespace chart {
+namespace {
+
+namespace fs = std::filesystem;
+using Dataset = std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
+
+constexpr int maxNetCdfDimension = 2048;
+constexpr int transitionIntervals = 4;
+constexpr std::string_view normalizationVersion = "regional-heightfield-v1";
+
+std::optional<std::array<double, 2>> axisRange(const char* metadata) {
+    if (!metadata) return std::nullopt;
+    std::string_view range{metadata};
+    if (!range.starts_with('{') || !range.ends_with('}')) return std::nullopt;
+    range.remove_prefix(1);
+    range.remove_suffix(1);
+    const auto comma = range.find(',');
+    if (comma == std::string_view::npos) return std::nullopt;
+    std::array<double, 2> result{};
+    const std::array endpoints{range.substr(0, comma), range.substr(comma + 1)};
+    for (std::size_t i = 0; i < endpoints.size(); ++i) {
+        auto endpoint = endpoints[i];
+        const auto start = endpoint.find_first_not_of(' ');
+        if (start == std::string_view::npos) return std::nullopt;
+        endpoint.remove_prefix(start);
+        const auto end = endpoint.data() + endpoint.size();
+        const auto parsed = std::from_chars(endpoint.data(), end, result[i]);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(result[i])) return std::nullopt;
+    }
+    return result[0] < result[1] ? std::optional{result} : std::nullopt;
+}
+
+void alignEtopoGrid(GDALDataset& input, std::array<double, 6>& transform, double targetLongitude) {
+    const int width = input.GetRasterXSize();
+    const int height = input.GetRasterYSize();
+    const auto longitude = axisRange(input.GetMetadataItem("longitude#actual_range"));
+    const auto latitude = axisRange(input.GetMetadataItem("latitude#actual_range"));
+    if (longitude && latitude && width > 1 && height > 1) {
+        // Subset coordinate ranges describe the first and last sample centers.
+        // GDAL uses them as cell edges for this ERDDAP dataset's node_offset.
+        const auto stepX = ((*longitude)[1] - (*longitude)[0]) / (width - 1);
+        const auto stepY = ((*latitude)[1] - (*latitude)[0]) / (height - 1);
+        transform = {(*longitude)[0] - stepX * 0.5, stepX, 0.0, (*latitude)[1] + stepY * 0.5, 0.0, -stepY};
+    }
+    // ERDDAP reports 0..360 longitudes. Use the world copy nearest the target tile.
+    const auto center = transform[0] + transform[1] * width * 0.5;
+    transform[0] -= std::round((center - targetLongitude) / 360.0) * 360.0;
+}
+
+// Not cached in thread_local storage: GDAL's per-thread PROJ context is
+// destroyed before such objects at thread exit.
+OGRSpatialReference spatialReference(int epsg) {
+    OGRSpatialReference reference;
+    if (reference.importFromEPSG(epsg) != OGRERR_NONE) {
+        throw std::runtime_error("Cannot initialize EPSG:" + std::to_string(epsg));
+    }
+    return reference;
+}
+
+std::string fileIdentity(const fs::path& path) {
+    struct stat status{};
+    if (::stat(path.c_str(), &status) != 0) {
+        throw std::runtime_error("Cannot read NetCDF relief grid " + path.string());
+    }
+    // Copying or touching a file cannot set its change time, so a replaced
+    // download always has a new identity.
+    return std::to_string(status.st_size) + "-" + std::to_string(status.st_mtim.tv_sec) + "." +
+           std::to_string(status.st_mtim.tv_nsec) + "-" + std::to_string(status.st_ctim.tv_sec) + "." +
+           std::to_string(status.st_ctim.tv_nsec) + relief_detail::rasterSidecarIdentity(path, true);
+}
+
+// A converted grid. When the download's directory cannot be written, the
+// conversion is a temporary file kept only while one mesh samples it.
+class ConvertedGrid {
+public:
+    ConvertedGrid() = default;
+    ConvertedGrid(fs::path path, bool temporary) : path_(std::move(path)), temporary_(temporary) {}
+    ConvertedGrid(ConvertedGrid&& other) noexcept
+        : path_(std::move(other.path_)), temporary_(std::exchange(other.temporary_, false)) {}
+    ConvertedGrid& operator=(ConvertedGrid&&) = delete;
+    ~ConvertedGrid() {
+        if (!temporary_) return;
+        std::error_code ignored;
+        fs::remove(path_, ignored);
+    }
+    const fs::path& path() const { return path_; }
+
+private:
+    fs::path path_;
+    bool temporary_{};
+};
+
+// The elevation sampler reads GeoTIFF or HGT. ERDDAP serves signed NOAA
+// elevation samples in NetCDF, so copy the numeric band and georeference it.
+// The copy is kept beside the download, named by the download's size,
+// modification and change times and any sidecar identity. Reuse the copy
+// until the download or its companions change.
+ConvertedGrid netCdfAsGeoTiff(const fs::path& source, double targetLongitude, std::stop_token stop) {
+    registerGdalDrivers();
+    const auto identity = fileIdentity(source);
+    constexpr std::array<const char*, 2> drivers{"netCDF", nullptr};
+    Dataset input(static_cast<GDALDataset*>(GDALOpenEx(source.c_str(), GDAL_OF_RASTER,
+                  drivers.data(), nullptr, nullptr)), &GDALClose);
+    auto* tiff = GetGDALDriverManager()->GetDriverByName("GTiff");
+    std::array<double, 6> transform{};
+    if (!input || !tiff || input->GetRasterCount() != 1 ||
+        input->GetRasterXSize() > maxNetCdfDimension || input->GetRasterYSize() > maxNetCdfDimension ||
+        input->GetGeoTransform(transform.data()) != CE_None) {
+        throw std::runtime_error("Invalid NetCDF relief grid " + source.string());
+    }
+    const bool geographic = !input->GetSpatialRef() || input->GetSpatialRef()->IsGeographic();
+    if (geographic) alignEtopoGrid(*input, transform, targetLongitude);
+
+    // The world copy chosen for the target also selects the converted file.
+    const auto suffix = ".x" + std::to_string(std::llround(transform[0] * 1e6)) + ".tif";
+    auto output = source;
+    output += "." + identity + suffix;
+    std::error_code error;
+    if (fs::is_regular_file(output, error)) return {output, false};
+    // A read-only cache converts into the system temporary directory for each mesh.
+    const auto directory = source.has_parent_path() ? source.parent_path() : fs::path{"."};
+    const bool shared = ::access(directory.c_str(), W_OK) == 0;
+    const auto unique = ".partial-" + std::to_string(::getpid()) + "-" +
+                        std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id()));
+    auto partial = output;
+    partial += unique;
+    // Experiment 1 recognizes GeoTIFF rasters by their extension.
+    if (!shared) partial = fs::temp_directory_path() / (source.filename().string() + "." + identity + unique + suffix);
+    const auto discard = [&] { fs::remove(partial, error); };
+    const auto progress = [](double, const char*, void* token) {
+        return static_cast<int>(!static_cast<const std::stop_token*>(token)->stop_requested());
+    };
+    {
+        Dataset raster(tiff->CreateCopy(partial.c_str(), input.get(), false, nullptr, progress, &stop), &GDALClose);
+        if (stop.stop_requested()) {
+            raster.reset();
+            discard();
+            return {};
+        }
+        if (!raster) {
+            discard();
+            throw std::runtime_error("Cannot decode NetCDF relief grid " + source.string());
+        }
+        if (raster->SetGeoTransform(transform.data()) != CE_None) {
+            raster.reset();
+            discard();
+            throw std::runtime_error("Cannot position NetCDF relief grid " + source.string());
+        }
+        // ERDDAP's ETOPO grid longitude and latitude are WGS 84 even when
+        // the response omits a `grid_mapping` variable.
+        if (!raster->GetSpatialRef()) {
+            const auto geographic = spatialReference(4326);
+            if (raster->SetSpatialRef(&geographic) != CE_None) {
+                raster.reset();
+                discard();
+                throw std::runtime_error("Cannot georeference NetCDF relief grid " + source.string());
+            }
+        }
+        // GDAL reports write failures while it closes the dataset.
+        CPLErrorReset();
+        raster.reset();
+        if (CPLGetLastErrorType() >= CE_Failure) {
+            discard();
+            throw std::runtime_error("Cannot write the converted relief grid " + output.string());
+        }
+    }
+    if (fileIdentity(source) != identity) {
+        discard();
+        throw std::runtime_error("NetCDF relief grid changed while converting " + source.string());
+    }
+    if (!shared) return {partial, true};
+    fs::rename(partial, output, error);
+    if (error) {
+        discard();
+        throw std::runtime_error("Cannot store the converted relief grid " + output.string());
+    }
+    // Remove conversions of earlier downloads of this grid.
+    const auto prefix = source.filename().string() + ".";
+    for (const auto& entry : fs::directory_iterator(source.parent_path(), error)) {
+        const auto name = entry.path().filename().string();
+        if (name.starts_with(prefix) && name.ends_with(suffix) && entry.path() != output &&
+            name.find(".partial-") == std::string::npos) {
+            std::error_code ignored;
+            fs::remove(entry.path(), ignored);
+        }
+    }
+    return {output, false};
+}
+
+
+TerrainTileId anchorId(const RegionalReliefInputs& anchor) {
+    return {anchor.tile.zoom, anchor.tile.x, anchor.tile.y};
+}
+
+std::string rawIdentity(const ReliefRaster& source) {
+    if (source.path.extension() != ".nc") return relief_detail::rawTiffIdentity(source.path);
+    struct stat status{};
+    if (::lstat(source.path.c_str(), &status) != 0 || !S_ISREG(status.st_mode)) return {};
+    return relief_detail::fileIdentity(status) + relief_detail::rasterSidecarIdentity(source.path, true);
+}
+
+bool matchesAnchor(const HeightTile& world, const RegionalReliefInputs& anchor) {
+    return world.id.zoom > 0 && validTerrainTileId(world.id) && world.id == anchorId(anchor);
+}
+
+void addText(Xxh64& hash, std::string_view text) {
+    const auto count = static_cast<std::uint64_t>(text.size());
+    hash.add(&count, sizeof(count));
+    if (!text.empty()) hash.add(text.data(), text.size());
+}
+
+} // namespace
+
+std::vector<float> sampleRegionalElevation(const ReliefRaster& source, Bounds bounds,
+                                           const OGRSpatialReference& target, int intervals, int halo,
+                                           std::optional<float> coverageValue, std::stop_token stop) {
+    if (stop.stop_requested()) return {};
+    std::optional<ConvertedGrid> converted;
+    if (source.path.extension() == ".nc") {
+        const relief_profile::Scope timer(relief_profile::Stage::meshNetcdf);
+        converted.emplace(netCdfAsGeoTiff(source.path, bounds.center().x / metersPerDegree, stop));
+    }
+    if (stop.stop_requested()) return {};
+    const auto& path = converted ? converted->path() : source.path;
+    const auto step = (bounds.east - bounds.west) / intervals;
+    const auto width = intervals + 1 + halo * 2;
+    const std::array input{harbor::ElevationRaster{path, 0.0, coverageValue, source.identity}};
+    return harbor::sampleElevationRasters(input, target, bounds.west - halo * step,
+        -(bounds.north + halo * step), step, width, width, stop);
+}
+
+bool eligibleRegionalEtopoRaster(const ReliefRaster& raster) noexcept {
+    const std::string_view path = raster.path.native();
+    const bool denseTiff = (path.ends_with(".tif") || path.ends_with(".tiff")) &&
+        raster.coverage != ReliefRasterCoverage::unchecked;
+    return raster.source == "ETOPO 2022" && raster.datum.id == "EGM2008" &&
+        raster.kind == ReliefRasterKind::regional && !raster.landOnly && raster.footprint.empty() &&
+        !raster.identity.empty() && (path.ends_with(".nc") || denseTiff);
+}
+
+const ReliefRaster* regionalTerrainRaster(const RegionalReliefInputs& anchor) noexcept {
+    if (anchor.charted || anchor.rasters.size() != 1) return nullptr;
+    const auto& candidate = anchor.rasters.front();
+    return candidate.provider == ReliefProvider::etopo && eligibleRegionalEtopoRaster(candidate.raster)
+        ? &candidate.raster : nullptr;
+}
+
+std::optional<std::string> regionalTerrainGeneration(const HeightTile& world, const RegionalReliefInputs& anchor) {
+    const auto* raster = regionalTerrainRaster(anchor);
+    if (!raster || !matchesAnchor(world, anchor) || rawIdentity(*raster) != raster->identity) return {};
+
+    Xxh64 hash;
+    addText(hash, normalizationVersion);
+    addText(hash, raster->path.native());
+    addText(hash, raster->identity);
+    addText(hash, raster->datum.id);
+    addText(hash, world.provenance.source);
+    addText(hash, world.provenance.version);
+    addText(hash, world.provenance.datum);
+    const std::array coordinates{world.id.zoom, world.id.x, world.id.y};
+    hash.add(coordinates.data(), sizeof(coordinates));
+    hash.add(world.elevations.data(), sizeof(world.elevations));
+    hash.add(world.classification.data(), sizeof(world.classification));
+    const std::array accuracy{world.maximumError, world.provenance.resolutionMetres, world.provenance.uncertaintyMetres};
+    hash.add(accuracy.data(), sizeof(accuracy));
+    return std::string(normalizationVersion) + ':' + std::to_string(hash.value());
+}
+
+std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world, const RegionalReliefInputs& anchor,
+                                                         std::stop_token stop) {
+    const auto* raster = regionalTerrainRaster(anchor);
+    if (stop.stop_requested() || !raster || !matchesAnchor(world, anchor) || rawIdentity(*raster) != raster->identity) {
+        return {};
+    }
+
+    const auto bounds = terrainTileBounds(world.id);
+    const auto projection = spatialReference(3857);
+    constexpr auto last = HeightTile::intervals;
+    const auto heights = sampleRegionalElevation(*raster, bounds, projection, last, HeightTile::halo, {}, stop);
+    if (stop.stop_requested() || heights.size() != world.elevations.size() || rawIdentity(*raster) != raster->identity) {
+        return {};
+    }
+
+    auto result = std::make_shared<HeightTile>(world);
+    bool changed = false;
+    // One source crop covers one explicit anchor. Keep its shared edge and
+    // halo canonical, including when its neighboring anchor is unavailable.
+    for (int y = 1; y < last; ++y) {
+        for (int x = 1; x < last; ++x) {
+            const auto i = HeightTile::sampleIndex(x, y);
+            if (!std::isfinite(heights[i]) || std::abs(heights[i]) > 12'000 || world.elevations[i] == HeightTile::noData) {
+                return {};
+            }
+            const auto nearestEdge = std::min({x, y, last - x, last - y});
+            const auto t = static_cast<float>(std::min(nearestEdge, transitionIntervals)) / transitionIntervals;
+            const auto weight = t * t * (3.0F - 2.0F * t);
+            const auto elevation = static_cast<std::int16_t>(std::lround(
+                std::lerp(static_cast<float>(world.elevations[i]), heights[i], weight)));
+            changed |= elevation != world.elevations[i];
+            result->elevations[i] = elevation;
+            result->classification[i] = elevation > 0 ? TerrainSurface::land : TerrainSurface::water;
+        }
+    }
+    if (!changed) return {};
+
+    const auto& provider = reliefProviderInfo(ReliefProvider::etopo);
+    result->provenance = {
+        .source = world.provenance.source + " / " + std::string(provider.name),
+        .version = std::string(provider.version),
+        .datum = "Visual blend of " + world.provenance.datum + " and " + raster->datum.id,
+        .datumStatus = TerrainDatumStatus::approximate,
+    };
+    return result;
+}
+
+} // namespace chart

@@ -5,11 +5,9 @@
 #include "relief/relief_mesh.hpp"
 #include "core/coordinates.hpp"
 #include "relief/relief_coast.hpp"
-#include "relief/raster_sidecars.hpp"
 #include "relief/relief_profile.hpp"
-#include "terrain/elevation_raster.hpp"
+#include "terrain/regional_terrain.hpp"
 #include "util/cache_file.hpp"
-#include "util/gdal_registration.hpp"
 #include "util/xxhash64.hpp"
 #include "util/zstd_codec.hpp"
 
@@ -19,9 +17,7 @@
 #include <type_traits>
 #include <fstream>
 #include <cstring>
-#include <charconv>
 #include <cstdlib>
-#include <gdal_priv.h>
 #include <map>
 #include <set>
 #include <memory>
@@ -33,19 +29,14 @@
 #include <functional>
 #include <cmath>
 #include <ogr_spatialref.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#include <thread>
 #include <utility>
 
 namespace chart {
 namespace {
 
 namespace fs = std::filesystem;
-using Dataset = std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
 
 constexpr int maxGridIntervals = 128;
-constexpr int maxNetCdfDimension = 2048;
 constexpr std::uint8_t surveyFeatherDistance = 3;
 constexpr std::uint8_t selectedDirectSource = 1;
 constexpr std::uint8_t directWaterCoverage = 2;
@@ -162,185 +153,6 @@ private:
     int width_;
     std::map<std::string, Field> fields_;
 };
-
-std::optional<std::array<double, 2>> axisRange(const char* metadata) {
-    if (!metadata) return std::nullopt;
-    std::string_view range{metadata};
-    if (!range.starts_with('{') || !range.ends_with('}')) return std::nullopt;
-    range.remove_prefix(1);
-    range.remove_suffix(1);
-    const auto comma = range.find(',');
-    if (comma == std::string_view::npos) return std::nullopt;
-    std::array<double, 2> result{};
-    const std::array endpoints{range.substr(0, comma), range.substr(comma + 1)};
-    for (std::size_t i = 0; i < endpoints.size(); ++i) {
-        auto endpoint = endpoints[i];
-        const auto start = endpoint.find_first_not_of(' ');
-        if (start == std::string_view::npos) return std::nullopt;
-        endpoint.remove_prefix(start);
-        const auto end = endpoint.data() + endpoint.size();
-        const auto parsed = std::from_chars(endpoint.data(), end, result[i]);
-        if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(result[i])) return std::nullopt;
-    }
-    return result[0] < result[1] ? std::optional{result} : std::nullopt;
-}
-
-void alignEtopoGrid(GDALDataset& input, std::array<double, 6>& transform, double targetLongitude) {
-    const int width = input.GetRasterXSize();
-    const int height = input.GetRasterYSize();
-    const auto longitude = axisRange(input.GetMetadataItem("longitude#actual_range"));
-    const auto latitude = axisRange(input.GetMetadataItem("latitude#actual_range"));
-    if (longitude && latitude && width > 1 && height > 1) {
-        // Subset coordinate ranges describe the first and last sample centers.
-        // GDAL uses them as cell edges for this ERDDAP dataset's node_offset.
-        const auto stepX = ((*longitude)[1] - (*longitude)[0]) / (width - 1);
-        const auto stepY = ((*latitude)[1] - (*latitude)[0]) / (height - 1);
-        transform = {(*longitude)[0] - stepX * 0.5, stepX, 0.0, (*latitude)[1] + stepY * 0.5, 0.0, -stepY};
-    }
-    // ERDDAP reports 0..360 longitudes. Use the world copy nearest the target tile.
-    const auto center = transform[0] + transform[1] * width * 0.5;
-    transform[0] -= std::round((center - targetLongitude) / 360.0) * 360.0;
-}
-
-// Not cached in thread_local storage: GDAL's per-thread PROJ context is
-// destroyed before such objects at thread exit.
-OGRSpatialReference spatialReference(int epsg) {
-    OGRSpatialReference reference;
-    if (reference.importFromEPSG(epsg) != OGRERR_NONE) {
-        throw std::runtime_error("Cannot initialize EPSG:" + std::to_string(epsg));
-    }
-    return reference;
-}
-
-std::string fileIdentity(const fs::path& path) {
-    struct stat status{};
-    if (::stat(path.c_str(), &status) != 0) {
-        throw std::runtime_error("Cannot read NetCDF relief grid " + path.string());
-    }
-    // Copying or touching a file cannot set its change time, so a replaced
-    // download always has a new identity.
-    return std::to_string(status.st_size) + "-" + std::to_string(status.st_mtim.tv_sec) + "." +
-           std::to_string(status.st_mtim.tv_nsec) + "-" + std::to_string(status.st_ctim.tv_sec) + "." +
-           std::to_string(status.st_ctim.tv_nsec) + relief_detail::rasterSidecarIdentity(path, true);
-}
-
-// A converted grid. When the download's directory cannot be written, the
-// conversion is a temporary file kept only while one mesh samples it.
-class ConvertedGrid {
-public:
-    ConvertedGrid() = default;
-    ConvertedGrid(fs::path path, bool temporary) : path_(std::move(path)), temporary_(temporary) {}
-    ConvertedGrid(ConvertedGrid&& other) noexcept
-        : path_(std::move(other.path_)), temporary_(std::exchange(other.temporary_, false)) {}
-    ConvertedGrid& operator=(ConvertedGrid&&) = delete;
-    ~ConvertedGrid() {
-        if (!temporary_) return;
-        std::error_code ignored;
-        fs::remove(path_, ignored);
-    }
-    const fs::path& path() const { return path_; }
-
-private:
-    fs::path path_;
-    bool temporary_{};
-};
-
-// The elevation sampler reads GeoTIFF or HGT. ERDDAP serves signed NOAA
-// elevation samples in NetCDF, so copy the numeric band and georeference it.
-// The copy is kept beside the download, named by the download's size,
-// modification and change times and any sidecar identity. Reuse the copy
-// until the download or its companions change.
-ConvertedGrid netCdfAsGeoTiff(const fs::path& source, double targetLongitude, std::stop_token stop) {
-    registerGdalDrivers();
-    const auto identity = fileIdentity(source);
-    constexpr std::array<const char*, 2> drivers{"netCDF", nullptr};
-    Dataset input(static_cast<GDALDataset*>(GDALOpenEx(source.c_str(), GDAL_OF_RASTER,
-                  drivers.data(), nullptr, nullptr)), &GDALClose);
-    auto* tiff = GetGDALDriverManager()->GetDriverByName("GTiff");
-    std::array<double, 6> transform{};
-    if (!input || !tiff || input->GetRasterCount() != 1 ||
-        input->GetRasterXSize() > maxNetCdfDimension || input->GetRasterYSize() > maxNetCdfDimension ||
-        input->GetGeoTransform(transform.data()) != CE_None) {
-        throw std::runtime_error("Invalid NetCDF relief grid " + source.string());
-    }
-    const bool geographic = !input->GetSpatialRef() || input->GetSpatialRef()->IsGeographic();
-    if (geographic) alignEtopoGrid(*input, transform, targetLongitude);
-
-    // The world copy chosen for the target also selects the converted file.
-    const auto suffix = ".x" + std::to_string(std::llround(transform[0] * 1e6)) + ".tif";
-    auto output = source;
-    output += "." + identity + suffix;
-    std::error_code error;
-    if (fs::is_regular_file(output, error)) return {output, false};
-    // A read-only cache converts into the system temporary directory for each mesh.
-    const auto directory = source.has_parent_path() ? source.parent_path() : fs::path{"."};
-    const bool shared = ::access(directory.c_str(), W_OK) == 0;
-    const auto unique = ".partial-" + std::to_string(::getpid()) + "-" +
-                        std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id()));
-    auto partial = output;
-    partial += unique;
-    // Experiment 1 recognizes GeoTIFF rasters by their extension.
-    if (!shared) partial = fs::temp_directory_path() / (source.filename().string() + "." + identity + unique + suffix);
-    const auto discard = [&] { fs::remove(partial, error); };
-    const auto progress = [](double, const char*, void* token) {
-        return static_cast<int>(!static_cast<const std::stop_token*>(token)->stop_requested());
-    };
-    {
-        Dataset raster(tiff->CreateCopy(partial.c_str(), input.get(), false, nullptr, progress, &stop), &GDALClose);
-        if (stop.stop_requested()) {
-            raster.reset();
-            discard();
-            return {};
-        }
-        if (!raster) {
-            discard();
-            throw std::runtime_error("Cannot decode NetCDF relief grid " + source.string());
-        }
-        if (raster->SetGeoTransform(transform.data()) != CE_None) {
-            raster.reset();
-            discard();
-            throw std::runtime_error("Cannot position NetCDF relief grid " + source.string());
-        }
-        // ERDDAP's ETOPO grid longitude and latitude are WGS 84 even when
-        // the response omits a `grid_mapping` variable.
-        if (!raster->GetSpatialRef()) {
-            const auto geographic = spatialReference(4326);
-            if (raster->SetSpatialRef(&geographic) != CE_None) {
-                raster.reset();
-                discard();
-                throw std::runtime_error("Cannot georeference NetCDF relief grid " + source.string());
-            }
-        }
-        // GDAL reports write failures while it closes the dataset.
-        CPLErrorReset();
-        raster.reset();
-        if (CPLGetLastErrorType() >= CE_Failure) {
-            discard();
-            throw std::runtime_error("Cannot write the converted relief grid " + output.string());
-        }
-    }
-    if (fileIdentity(source) != identity) {
-        discard();
-        throw std::runtime_error("NetCDF relief grid changed while converting " + source.string());
-    }
-    if (!shared) return {partial, true};
-    fs::rename(partial, output, error);
-    if (error) {
-        discard();
-        throw std::runtime_error("Cannot store the converted relief grid " + output.string());
-    }
-    // Remove conversions of earlier downloads of this grid.
-    const auto prefix = source.filename().string() + ".";
-    for (const auto& entry : fs::directory_iterator(source.parent_path(), error)) {
-        const auto name = entry.path().filename().string();
-        if (name.starts_with(prefix) && name.ends_with(suffix) && entry.path() != output &&
-            name.find(".partial-") == std::string::npos) {
-            std::error_code ignored;
-            fs::remove(entry.path(), ignored);
-        }
-    }
-    return {output, false};
-}
 
 // Match the diagonal and area-weighted face normals in Experiment 1's Surface.
 // The halo gives each boundary vertex the same incident faces as the next tile.
@@ -533,7 +345,10 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
     std::size_t missingLand = count;
     std::size_t missingSurveyedLand = count;
     std::size_t missingCharted = count;
-    const auto webMercator = spatialReference(3857);
+    OGRSpatialReference webMercator;
+    if (webMercator.importFromEPSG(3857) != OGRERR_NONE) {
+        throw std::runtime_error("Cannot initialize relief Web Mercator");
+    }
     DatumNormalizer normalizer(frame, tile, step, halo, width);
     provenance.resize(rasters.size());
     for (std::size_t r = 0; r < rasters.size(); ++r) {
@@ -552,13 +367,6 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
         auto& remaining = encoded ? missingCharted : landDem ? missingSurveyedLand : landOnly ? missingLand : missingSurface;
         if (!encoded && missingCharted == 0 && (landOnly || !modulate)) continue;
         if (remaining == 0) continue;
-        std::optional<ConvertedGrid> converted;
-        if (source.path.extension() == ".nc") {
-            const relief_profile::Scope timer(relief_profile::Stage::meshNetcdf);
-            converted.emplace(netCdfAsGeoTiff(source.path, tile.center().x / metersPerDegree, stop));
-        }
-        const auto& path = converted ? converted->path() : source.path;
-        if (stop.stop_requested()) return {};
         // Without a datum transformation, a coverage-only warp can preserve
         // the valid footprint and seabed sign. Dry land preview needs the DEM heights.
         std::optional<float> coverageValue;
@@ -568,9 +376,7 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
             normalizer.unavailable(source.datum)) {
             coverageValue = source.coverage == ReliefRasterCoverage::positive ? 1.0F : 0.0F;
         }
-        const std::array input{harbor::ElevationRaster{path, 0.0, coverageValue, source.identity}};
-        auto elevations = harbor::sampleElevationRasters(input, webMercator, tile.west - halo * step,
-            -(tile.north + halo * step), step, width, width, stop);
+        auto elevations = sampleRegionalElevation(source, tile, webMercator, intervals, halo, coverageValue, stop);
         if (stop.stop_requested()) return {};
         const auto direct = source.gebcoTypes && featherMarine ?
             sampleGebcoDirectCells(source.path, *source.gebcoTypes,

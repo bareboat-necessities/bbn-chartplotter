@@ -63,14 +63,15 @@ vec3 offshoreNormal() {
 void main() {
     if (any(lessThan(coverageClip.xy, vec2(0.0))) || any(lessThanEqual(coverageClip.zw, vec2(0.0)))) discard;
     vec4 parameters = unpackUnorm4x8(reliefStyle);
+    if (parameters.z == 0.0) discard;
     if (shoreline != 0u) {
         vec3 ink = vec3(0.035, 0.10, 0.115) * parameters.w;
-        color = vec4(srgbTarget ? ink : linearToSrgb(ink), 0.78);
+        color = vec4(srgbTarget ? ink : linearToSrgb(ink), 0.78 * parameters.z);
         return;
     }
     bool land = material == landMaterial || (material == inferredMaterial && classificationElevation > 0.0);
     uint materialFlag = land ? 16u : 32u;
-    if ((reliefStyle & materialFlag) == 0u || parameters.z == 0.0) discard;
+    if ((reliefStyle & materialFlag) == 0u) discard;
     float nearestEdge = min(min(reliefEdgeDistance.x, reliefEdgeDistance.y),
                             min(reliefEdgeDistance.z, reliefEdgeDistance.w));
     float opacity = smoothstep(0.0, 1.0, nearestEdge);

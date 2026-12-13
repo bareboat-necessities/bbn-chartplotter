@@ -164,7 +164,8 @@ Point Navigation::worldAt(Point screen) const {
 }
 
 void Navigation::pan(Point pixels) {
-    const auto offset = screenOffset(viewBasis(view_), view_.metersPerPixel, pixels);
+    const auto camera = view();
+    const auto offset = screenOffset(viewBasis(camera), camera.metersPerPixel, pixels);
     view_.center.x -= offset.x;
     view_.center.y -= offset.y;
     constrain();

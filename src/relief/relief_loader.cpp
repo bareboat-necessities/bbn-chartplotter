@@ -63,6 +63,10 @@ namespace {
 
 namespace fs = std::filesystem;
 constexpr double radians = std::numbers::pi / 180.0;
+
+std::string_view datumModelIdentity(const std::shared_ptr<const VerticalDatumModel>& model) {
+    return model ? std::string_view(model->identity()) : "none";
+}
 constexpr auto meshCacheDirectory = "relief-mesh-v7";
 constexpr double earthRadius = 6371008.8;
 constexpr std::size_t maxVisible = 24;
@@ -1719,10 +1723,12 @@ bool ReliefMeshInputs::operator==(const ReliefMeshInputs& other) const {
 }
 
 bool ReliefMeshInputs::sameFrame(const ReliefMeshInputs& other) const {
-    const auto identity = [](const auto& model) -> std::string_view {
-        return model ? std::string_view(model->identity()) : "none";
-    };
-    return frame == other.frame && identity(model) == identity(other.model);
+    return frame == other.frame && datumModelIdentity(model) == datumModelIdentity(other.model);
+}
+
+bool RegionalReliefInputs::operator==(const RegionalReliefInputs& other) const {
+    return tile == other.tile && rasters == other.rasters && frame == other.frame && charted == other.charted &&
+        datumModelIdentity(model) == datumModelIdentity(other.model);
 }
 
 std::optional<std::string> ReliefMeshInputs::cacheKey(ReliefTile tile, int gridIntervals) const {
@@ -1788,6 +1794,8 @@ public:
           download_(std::move(rasters.download)),
           rasterRetry_(rasters.retry), enabledSources_(rasters.providers),
           avoidDuplicateGlobal_(rasters.providers == defaultReliefProviders()),
+          publishTerrainInputs_(rasters.publishTerrainInputs || rasters.useTerrainHeightfield),
+          useTerrainHeightfield_(std::move(rasters.useTerrainHeightfield)),
           separations_(cache_ / "vdatum-v2", datums.vdatumRequests, std::move(datums.vdatum),
                        std::move(datums.vdatumPolicy), resources_),
           inventory_(std::make_shared<ReliefInventory>(preparation_, cache_)), preparationJobs_(preparation_.size()) {
@@ -1885,6 +1893,7 @@ public:
             visible_ = std::move(visible);
             tiles_ = std::move(next);
             ordered_ = std::move(ordered);
+            terrainInputsChanged();
         }
         std::size_t evicted = 0;
         for (const auto& tile : ordered_) {
@@ -1999,6 +2008,7 @@ public:
                 tile->resourceBlock.reset();
             }
         }
+        if (!changedEnc.empty()) terrainInputsChanged();
         retryBlockedResources(resources);
         prioritizeVisibleTransfers();
         // Changes to source or tile priority alone do not change the displayed terrain.
@@ -2063,6 +2073,46 @@ public:
         return next;
     }
 
+    std::shared_ptr<const RegionalReliefCoverage> takeTerrainInputs() {
+        const std::lock_guard lock(mutex_);
+        if (cancelled_ || !terrainInputsDirty_) return {};
+        auto coverage = std::make_shared<RegionalReliefCoverage>();
+        coverage->reserve(tiles_.size());
+        for (const auto& [id, tile] : tiles_) {
+            RegionalReliefInputs entry{.tile = id, .rasters = {}, .frame = {}, .model = {},
+                                       .charted = hasApplicableEnc(id)};
+            for (std::size_t index = sources.size(); index > 0; --index) {
+                for (const auto& raster : tile->parts[index - 1].rasters) {
+                    entry.rasters.push_back({sources[index - 1], raster});
+                }
+            }
+            if (entry.rasters.empty() && !entry.charted) continue;
+            const auto& input = inputs(*tile);
+            entry.frame = input.frame;
+            entry.model = input.model;
+            coverage->push_back(std::move(entry));
+        }
+        terrainInputsDirty_ = false;
+        if ((terrainInputs_ && *terrainInputs_ == *coverage) || (!terrainInputs_ && coverage->empty())) return {};
+        terrainInputs_ = std::move(coverage);
+        return terrainInputs_;
+    }
+
+    void terrainPresentationChanged() {
+        const std::lock_guard lock(mutex_);
+        if (cancelled_ || !useTerrainHeightfield_) return;
+        for (const auto id : preparingTiles_) {
+            const auto found = tiles_.find(id);
+            if (found != tiles_.end() && terrainState(*found->second, inputs(*found->second)) !=
+                    RegionalTerrainState::unsupported) {
+                found->second->prepareStop.request_stop();
+            }
+        }
+        cancelQueuedPreparation(pendingWork(waiting_));
+        publish();
+        schedulePreparation();
+        changed_.notify_all();
+    }
     void wait() {
         {
             std::unique_lock lock(mutex_);
@@ -2415,6 +2465,10 @@ private:
         return source.partition ? tile == *source.partition : intersects(source.cell.bounds, tile);
     }
 
+    bool hasApplicableEnc(ReliefTile tile) const {
+        return std::ranges::any_of(enc_, [&](const auto& cell) { return appliesTo(*cell, tile); });
+    }
+
     const MeshInput& inputs(const Tile& tile) const {
         if (tile.input) return *tile.input;
         MeshInput result;
@@ -2437,9 +2491,17 @@ private:
         return tile.input.emplace(std::move(result));
     }
 
-    static bool needsMesh(const Tile& tile, const MeshInput& input) {
+    RegionalTerrainState terrainState(const Tile& tile, const MeshInput& input) const {
+        if (!useTerrainHeightfield_ || !input.enc.empty() || input.rasters.empty() || hasApplicableEnc(tile.id)) {
+            return RegionalTerrainState::unsupported;
+        }
+        return useTerrainHeightfield_(tile.id, input.rasters);
+    }
+
+    bool needsMesh(const Tile& tile, const MeshInput& input) const {
         return (!input.rasters.empty() || !input.enc.empty()) &&
-               tile.prepared != input && (!tile.rejected || *tile.rejected != input);
+               tile.prepared != input && (!tile.rejected || *tile.rejected != input) &&
+               terrainState(tile, input) == RegionalTerrainState::unsupported;
     }
 
     bool awaitingEnc(const Tile& tile) const {
@@ -2583,7 +2645,7 @@ private:
             next.resourceLimited += tile.resourceBlock || std::ranges::any_of(enc_, [&](const auto& part) {
                 return part->resourceBlock && intersects(part->cell.bounds, id);
             });
-            if (!compatiblePreview(tile, input)) {
+            if (terrainState(tile, input) == RegionalTerrainState::presented || !compatiblePreview(tile, input)) {
                 if (tile.mesh) {
                     holdMesh(tile, {});
                     tile.prepared = {};
@@ -2735,10 +2797,12 @@ private:
         // Resource-denied preparation may be settled without a replacement surface.
         if (levelPreview_ && (!next.ready || next.resourceLimited)) {
             const bool replacementCoversPreview = std::ranges::all_of(next.visible, [&](ReliefTile tile) {
+                const auto& current = *tiles_.at(tile);
+                if (terrainState(current, inputs(current)) == RegionalTerrainState::presented) return true;
                 const auto replacement = std::ranges::find(next.meshes, tile, [](const auto& entry) {
                     return entry.first;
                 });
-                const bool fullSurface = replacement != next.meshes.end() && tiles_.at(tile)->fullSurface;
+                const bool fullSurface = replacement != next.meshes.end() && current.fullSurface;
                 const bool protectsFill = std::ranges::find(next.unmeshedDatumTiles, tile) != next.unmeshedDatumTiles.end();
                 if (!fullSurface && !protectsFill && std::ranges::any_of(presented_->unmeshedDatumTiles,
                         [&](ReliefTile previous) { return overlaps(tile, previous); })) return false;
@@ -2801,14 +2865,19 @@ private:
 
     Priority reliefPriority() const { return shown_ ? Priority::shownRelief : Priority::visibleRelief; }
 
-    void cancelQueuedWork() {
-        admissionRetry_.reset();
+    void cancelQueuedPreparation(std::size_t keep) {
         for (auto& job : preparationJobs_) {
+            if (waiting_ <= keep) break;
             if (!job || !preparation_.cancelQueued(*job)) continue;
             job.reset();
             --preparing_;
             --waiting_;
         }
+    }
+
+    void cancelQueuedWork() {
+        admissionRetry_.reset();
+        cancelQueuedPreparation(0);
         if (stitchJob_ && preparation_.cancelQueued(*stitchJob_)) {
             stitchJob_.reset();
             stitching_ = false;
@@ -2819,6 +2888,12 @@ private:
         if (admissionRetry_) return;
         admissionRetry_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(25);
         changed_.notify_all();
+    }
+
+    void terrainInputsChanged() {
+        if (!publishTerrainInputs_ || terrainInputsDirty_) return;
+        terrainInputsDirty_ = true;
+        if (wake_) wake_();
     }
 
     // Reserve capacity against lower-priority work while visible relief
@@ -2963,6 +3038,7 @@ private:
                     if (prior != part.rasters.end() && prior->gebcoTypes != types) {
                         prior->gebcoTypes = std::move(types);
                         tile->input.reset();
+                        terrainInputsChanged();
                     }
                 }
                 if (tile->visible && ready()) publish();
@@ -3119,6 +3195,7 @@ private:
             if (!rasters.empty() && part.rasters != rasters) {
                 part.rasters = std::move(rasters);
                 tile->input.reset();
+                terrainInputsChanged();
             }
             const bool missing = available && !offline_ && checking && (!exactChecked || unverified);
             part.phase = missing ? Phase::missing : Phase::done;
@@ -3289,6 +3366,7 @@ private:
                     : std::make_shared<const VerticalDatumModel>(std::move(merged));
                 part.physical = common.value_or(part.frame);
                 tile->input.reset();
+                terrainInputsChanged();
             }
             const bool missing = available && !offline_ && checking && !complete;
             part.phase = missing ? Phase::missing : Phase::done;
@@ -3413,6 +3491,7 @@ private:
                         recheckDatum(*tile);
                     }
                 }
+                terrainInputsChanged();
             }
             cell->done = true;
             prioritizeVisibleTransfers();
@@ -3800,6 +3879,7 @@ private:
                     if (part.phase != Phase::checking && part.phase != Phase::loading) part.phase = Phase::unchecked;
                     tile.input.reset();
                     tile.cachedResult = {};
+                    terrainInputsChanged();
                 }
                 relief_profile::count(relief_profile::Counter::meshesDiscarded);
             } else if (!cancelled_ && !token.stop_requested() && active(tile) && tile.visible) {
@@ -3865,6 +3945,8 @@ private:
     std::chrono::steady_clock::duration rasterRetry_;
     ReliefProviderSelection enabledSources_;
     const bool avoidDuplicateGlobal_;
+    const bool publishTerrainInputs_;
+    decltype(ReliefRasterSource::useTerrainHeightfield) useTerrainHeightfield_;
     ReliefProviderSelection readsSources_{};
     VdatumSeparations separations_;
     std::shared_ptr<ReliefInventory> inventory_;
@@ -3896,6 +3978,8 @@ private:
     std::set<ReliefTile> preparingTiles_;
     std::set<EncReliefKey> preparingCells_;
     std::optional<ReliefUpdate> update_;
+    std::shared_ptr<const RegionalReliefCoverage> terrainInputs_;
+    bool terrainInputsDirty_{};
     std::optional<PresentedLevel> presented_;
     bool levelPreview_{};
     bool updateUsesLevelPreview_{};
@@ -3960,6 +4044,8 @@ bool ReliefLoader::requestViewport(View view, Point logicalSize, Activity charts
 }
 
 std::optional<ReliefUpdate> ReliefLoader::take() { return impl_->take(); }
+std::shared_ptr<const RegionalReliefCoverage> ReliefLoader::takeTerrainInputs() { return impl_->takeTerrainInputs(); }
+void ReliefLoader::terrainPresentationChanged() { impl_->terrainPresentationChanged(); }
 void ReliefLoader::wait() { impl_->wait(); }
 void ReliefLoader::cancel() { impl_->cancel(); }
 

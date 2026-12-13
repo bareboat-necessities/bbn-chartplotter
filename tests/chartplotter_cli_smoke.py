@@ -234,6 +234,10 @@ def run_suite(args, work):
     png(shaded)
     if shaded.read_bytes() == standard.read_bytes():
         raise AssertionError("Packaged 2D shaded terrain did not change the chart frame")
+    cli("shaded NOAA snapshot requires cached official portrayal", *cache, *offline, cell,
+        "--view=-71.08,42.33,-71.01,42.37", "--size", "320x200", "--portrayal", "noaa",
+        "--relief-mode", "shaded", "--snapshot", work / "missing-noaa.png",
+        status=1, expect="Official NOAA portrayal is unavailable for the requested snapshot", headless=False)
     cli("terrain exploration", *view, "--relief-mode", "exploration", "--relief-nautical", "off",
         "--relief-land", "off", "--relief-water", "on", expect="Relief draft first frame after", headless=False)
     cli("3D nautical portrayal", *view, "--relief-mode", "3d",
