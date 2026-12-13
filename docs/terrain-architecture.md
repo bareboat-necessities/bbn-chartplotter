@@ -161,7 +161,10 @@ accessible via Layers.
 The host can pass the preparation state with `Renderer::setTerrainTiles`.
 Initial presentation draws the worldwide root while tiles decode and upload
 independently. The application submits the root request before preparing the
-drawable and collects any completed root before drawing the first frame.
+drawable and collects any completed root before drawing the first frame. A
+validated packaged root can be presented while the optional worldwide source
+headers and readers are still opening. The normal catalog root takes over
+through the regular source replacement path.
 The terrain startup timings include Vulkan swapchain and pipeline preparation.
 Worker notifications and the view's preparation state can advance admission
 early. A 48 ms staging budget after coarse presentation
@@ -177,9 +180,10 @@ phase draws the root. During the handoff, child geometry starts from the
 root's existing projected triangles, then interpolates displaced height,
 classification and normal information toward the finer surface. Geographic
 positions and terrain-anchored overlays use the same grid and phase. A pan
-can reveal root coverage outside the staged cut. New arrivals can join the
-normal incremental path after the handoff, and a staged cut can be released
-when terrain is hidden or chart work reclaims its fallback.
+can reveal root coverage outside the staged cut. Late descendants can upload
+during the handoff and join the incremental path once it finishes. The
+active handoff retains the surfaces it started with. Hiding terrain or
+reclaiming its fallback for chart work releases a staged cut.
 
 The coordinated startup phase advances by up to one half per successful
 presentation. The source replacement phase advances by up to one third.
@@ -192,6 +196,11 @@ The coordinated multi-level path applies to the initial root handoff.
 Subsequent tile arrivals use CDLOD's incremental parent admission, including
 projected equivalence checks for intermediate grids.
 
+A settled camera reuses its visible draw list, clipping decisions and
+shared-edge state. Camera, drawable and resident-generation changes
+recompute the affected state. Chart uploads and retirement still take
+precedence under the shared budget.
+
 ## Algorithm and format tradeoffs
 
 Geometry clipmaps have a predictable workload and regular streaming pattern.
@@ -201,6 +210,24 @@ appropriate for coastlines and constrained observations where a regular
 heightfield would discard geometry. Per-tile CPU meshes incur unique vertex
 storage, transfer and processing costs on ordinary heightfields.
 [Geometry clipmaps](https://hhoppe.com/proj/geomclipmap/) · [CDLOD](https://doi.org/10.1080/2151237X.2009.10129287) · [Chunked LOD](https://tulrich.com/geekstuff/sig-notes.pdf) · [RTIN](https://github.com/mapbox/martini)
+
+The pixel error policy follows the use of projected bounds in adaptive
+quadtrees. SOAR motivates accumulating error to bound a whole subtree.
+Restricted quadtrees and their continuous transitions inform the balance
+checks at shared edges. RTIN and ROAM tie refinement to triangle-level errors
+and explain how an incremental topology can reduce work as the view moves.
+The chart retains the shared regular CDLOD grids and measures omission by
+whole patches. [Projected quadtree error](https://www.cs.princeton.edu/courses/archive/spring2001/cs598b/papers/lindstrom96.pdf) ·
+[SOAR](https://www.pascucci.org/pdf-papers/vis2001.pdf) ·
+[Continuous restricted quadtrees](https://vccimaging.org/Publications/Roettger1998RTG/Roettger1998RTG.pdf) ·
+[Right-triangulated irregular networks](https://www.cs.ubc.ca/~will/papers/rtin.pdf) ·
+[ROAM](https://www2.cs.sfu.ca/~haoz/teaching/cmpt464/references/97_Duchaineau_ROAM.pdf)
+
+GPU-driven culling and multi-draw need a draw-parameter and texture-binding
+strategy shared by the batch. The current implementation records the visible
+shared-grid draws on the CPU and can reuse their settled state. The Vulkan
+benchmark reports which work dominates on the tested device.
+[Khronos indirect drawing sample](https://docs.vulkan.org/samples/latest/samples/performance/multi_draw_indirect/README.html)
 
 The storage experiments compare tiled and cloud-optimized GeoTIFF, fixed
 blocks, mapping, indexed external blocks, and SQLite Zstandard blocks.
