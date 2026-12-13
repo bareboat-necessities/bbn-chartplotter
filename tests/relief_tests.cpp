@@ -1331,7 +1331,7 @@ void testEncCoverageBlocksCoarserMaterial(const std::filesystem::path& cache) {
         return polygon(std::array{Point{west, south}, Point{east, south}, Point{east, north}, Point{west, north}});
     };
     auto coverage = box(-120, -120, 120, 120);
-    const auto noData = box(-8, -12, 8, 12);
+    auto noData = box(-8, -12, 8, 12);
     if (coverage.addRing(noData.getExteriorRing()) != OGRERR_NONE || !coverage.IsValid()) {
         throw std::runtime_error("Cannot prepare fine ENC coverage with a no-data area");
     }
