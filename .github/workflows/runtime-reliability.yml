@@ -22,7 +22,7 @@ jobs:
       contains(github.event.pull_request.labels.*.name, 'runtime-reliability') ||
       contains(github.event.pull_request.labels.*.name, 'runtime-reliability-inland')
     name: ${{ matrix.suite }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -48,7 +48,7 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 update
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-            build-essential clang-18 libclang-rt-18-dev cmake fonts-dejavu-core glslang-tools ninja-build pkg-config \
+            build-essential clang-21 libclang-rt-21-dev cmake fonts-dejavu-core glslang-tools ninja-build pkg-config \
             libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev liblua5.4-dev \
             libpng-dev librsvg2-dev libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev \
             libzstd-dev mesa-vulkan-drivers vulkan-validationlayers xauth xvfb zlib1g-dev
@@ -59,7 +59,7 @@ jobs:
           BBN_SANITIZER: ${{ matrix.sanitizer }}
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DCMAKE_CXX_COMPILER=clang++-18 -DBBN_SANITIZER="$BBN_SANITIZER"
+            -DCMAKE_CXX_COMPILER=clang++-21 -DBBN_SANITIZER="$BBN_SANITIZER"
           if [[ "$BBN_SANITIZER" == thread ]]; then
             cmake --build build --parallel 4 --target scheduler-tests feature-store-tests \
               feature-inspection-tests chart-inventory-tests enc-features-tests normalized-relief-tests \
