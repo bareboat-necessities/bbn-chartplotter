@@ -270,7 +270,7 @@ void testOfflineAcquisitionAndPreparation(const FixtureDirectory& fixture) {
            "An ENC no-data hole inside the coverage tile bounds must retain the regional anchor");
 
     const auto warm = prepareCachedRelief(workers, cache, {}, {}, {}, providers);
-    expect(warm.total == 1 && warm.ready == 1 && warm.normalized == 1 && warm.skipped == 0,
+    expect(warm.total == 1 && warm.ready == 1 && warm.built + warm.reused == 1 && warm.skipped == 0,
            "Offline preparation did not persist the acquired heightfield");
     const auto corrupt = cache / "relief-v1" / reliefProviderCacheKey(source.provider) /
         std::to_string(id.zoom + 1) / std::to_string(id.x * 2) / (std::to_string(id.y * 2) + ".nc");
