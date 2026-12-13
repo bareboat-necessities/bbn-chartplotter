@@ -180,7 +180,7 @@ def run_session(args, case, number, samples, run_start):
                "--size", f"{args.size[0]}x{args.size[1]}", "--tilt", "55", "--profile",
                "--msaa", str(args.msaa), "--prefetch-nm", "50", "--prepare-jobs", str(args.workers),
                "--managed-cpu-mib", str(args.cpu_mib), "--gpu-memory-mib", str(args.gpu_mib),
-               "--prepare-memory-mib", str(min(32, args.cpu_mib // 4)),
+               "--prepare-memory-mib", str(args.prepare_mib),
                "--chart-cache-mib", "16", "--gpu-cache-mib", "16",
                "--disk-cache-mib", str(args.disk_mib)]
     command += [item for provider in args.chart_provider for item in ("--chart-provider", provider)]
@@ -300,6 +300,7 @@ def main():
     parser.add_argument("--step-seconds", type=float, default=0.25, help="pause after each input step")
     parser.add_argument("--cpu-mib", type=int, default=32)
     parser.add_argument("--gpu-mib", type=int, default=32)
+    parser.add_argument("--prepare-mib", type=int, help="preparation reservation within the managed CPU budget")
     parser.add_argument("--disk-mib", type=int, default=2048)
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--msaa", type=int, choices=(1, 2, 4, 8), default=1)
@@ -318,6 +319,10 @@ def main():
             or min(args.duration, args.sessions, args.sample_every, args.step_seconds, args.refresh_every, args.workers) <= 0
             or min(args.cpu_mib, args.gpu_mib) < 32 or args.disk_mib < 64):
         parser.error("times and counts must be positive, CPU/GPU budgets at least 32 MiB, and disk at least 64 MiB")
+    if args.prepare_mib is None:
+        args.prepare_mib = min(32, args.cpu_mib // 4)
+    if not 0 < args.prepare_mib < args.cpu_mib:
+        parser.error("the preparation allocation must fit inside the managed CPU budget with room for charts")
     if not args.plotter.is_file() or any(not path.is_file() for path in args.replacement_grid):
         parser.error("the executable and each replacement grid must exist")
     if os.environ.get("BBN_TERRAIN_TRACE") or os.environ.get("BBN_TERRAIN_FRAME_CAPTURE"):
@@ -329,6 +334,7 @@ def main():
     started = time.monotonic()
     report = {"size": args.size, "view": args.view, "duration_seconds": args.duration,
               "budget_cpu_mib": args.cpu_mib, "budget_gpu_mib": args.gpu_mib, "budget_disk_mib": args.disk_mib,
+              "budget_preparation_mib": args.prepare_mib,
               "workers": args.workers, "msaa": args.msaa, "sample_every_seconds": args.sample_every,
               "binary_sha256": file_sha256(args.plotter), "host": host_details(args.cache_dir, args.output),
               "sessions": []}
