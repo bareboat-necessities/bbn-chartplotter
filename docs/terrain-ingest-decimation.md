@@ -1,6 +1,8 @@
 # Local planar elevation bake
 
-Worldwide normalization already filters dense provider data onto canonical 33 × 33 CDLOD heightfields with a one-sample halo. It records geometric error for selection and keeps every normalized elevation sample in the Zstandard payload. Local plane omission is experimental.
+The published GEBCO 2026 elevation raster contains 3,732,480,000 cells on a regular 15-arc-second grid. The survey observations behind that grid are geographically sparse in places. GEBCO fills the published grid with a combination of measured and estimated elevations. [GEBCO grid and compilation methods](https://www.gebco.net/data-products-gridded-bathymetry-data/gebco2026-grid)
+
+Worldwide normalization filters dense provider data onto canonical 33 × 33 CDLOD heightfields with a one-sample halo. It records geometric error for selection and keeps every normalized elevation sample in the lossless Zstandard payload. The plane omission experiments start from the original published raster and preserve the source file.
 
 ## Published methods and the acceptance rule
 
@@ -63,7 +65,23 @@ At 2 m in height and 2 m per sampled interval in first difference, the stencil o
 
 All four real crops retained their original land–water sign and exact perimeter. The affine check took 1.1–1.3 ms per crop in NumPy on the same amd64 host. The stencil reconstructed all 16,384 omitted samples of an exact tilted plane with zero error. Its horizontal-only check left that plane dense. An exact synthetic shelf retained the entire elevation step.
 
-For this workload the direct block fit and exact certificate are the practical starting point if a compact planar representation is needed. Use per-block selection only where the encoded bytes and tested read cost justify it. Dense Zstandard won the compressed-size comparison on these real crops. Expanding the same regular lattice before Vulkan upload preserves the CDLOD triangle count. Frame rate would need a separate test with geometry that consumes the planar representation directly.
+Dense Zstandard produced the smallest compressed payload on these real crops. Expanding the same regular lattice before Vulkan upload preserves the CDLOD triangle count.
+
+## Vulkan experiment with omitted center vertices
+
+A separate scratch prototype removed only the center of each accepted 3 × 3 stencil. It kept all eight perimeter vertices and required a maximum raw height residual of 2 m, a first-difference error of at most 2 m per interval, valid deep-water samples through the halo, and a settled unmorphed patch. After projection and displacement it compared the old and new surfaces at all vertices of their overlapping triangles, including edge intersections. This follows the idea of comparing two piecewise-planar surfaces on their shared subdivision. Acceptance required at most 0.25 pixel of displacement and 0.004 change in the interpolated slope vector. Across eight views using the packaged and regional sources, 56,512 groups were submitted and none satisfied all these checks. With the native worldwide grid the two close cameras qualified 3,184 and 1,873 groups. The largest checked residuals in the five native cameras were 1.78 m, 0.00273 pixel and 0.00161 in slope-vector change. [Fast Polygonal Approximation of Terrains and Height Fields, §4.5](https://www.mgarland.org/files/papers/scape.pdf)
+
+Five alternating llvmpipe runs per variant measured the final 24 whole-pass GPU timestamps of 48 settled frames. The native GEBCO grid and 640 × 400 output were identical, with 65° tilt, 0° rotation and 460 pixels per quadtree tile. The floor was centered at −147.41875°, 5.01875° and the seamount at −147.6854166°, 6.4854166°.
+
+| Camera and zoom | Terrain triangles | GPU p50 | GPU p95 |
+| --- | ---: | ---: | ---: |
+| Floor 9 | 78,336 → 77,704 | 9.50 → 10.60 ms | 15.22 → 11.44 ms |
+| Floor 10 | 70,144 → 66,720 | 9.07 → 9.14 ms | 11.85 → 10.04 ms |
+| Floor 11 | 49,152 → 42,784 | 11.21 → 10.17 ms | 19.44 → 17.95 ms |
+| Seamount 10 | 83,968 → 81,792 | 11.94 → 11.41 ms | 14.99 → 16.46 ms |
+| Seamount 11 | 47,104 → 43,358 | 9.25 → 9.65 ms | 14.45 → 13.53 ms |
+
+The five paired Vulkan captures were byte-identical and synchronization validation reported no errors. At zoom 11 both reference views were already solid colored under the seabed displacement limit. The floor at zoom 9 had 178 colors and shed 0.8% of submitted triangles. On this host the view-dependent check took 0.29–0.44 ms per camera across 24–47 warm patches. The candidate retained an extra 183–205 kB of index buffers in the close shots. The image comparisons cover stationary cameras. View changes, visibility boundaries and terrain-anchored overlays need their own validation. The production renderer keeps its shared index grid for near-planar data.
 
 ## Reproduce
 

@@ -190,15 +190,43 @@ Scratch runs on llvmpipe measured the whole render pass at 640 × 400 using the 
 
 The diagnostic scissor used three repetitions and retained the draw and triangle counts while removing most fragment and raster work. It identifies a large pixel-dependent cost on this software device. The other variants produced small or inconsistent timing changes. Inside-render-pass timestamps can split the graphics job on V3DV, so keep whole-pass timestamps for hardware comparison and use dedicated counter runs for stage attribution. [Khronos timestamp guidance](https://docs.vulkan.org/samples/latest/samples/api/timestamp_queries/README.html) · [Mesa V3DV timestamp implementation](https://chromium.googlesource.com/external/gitlab.freedesktop.org/mesa/mesa/+/69880047d830fb66c848f7ee3a4cf4b9b9ea8e65/src/broadcom/vulkan/v3dv_cmd_buffer.c)
 
-A conservative frustum prototype used the terrain draw bounds, wrapped world copy, rotated camera axes and the shader's vertical displacement limit. It skipped command recording only when the draw was fully outside the clip area with a guard for rounding. At 45° rotation and 78° tilt, all three final captures matched byte for byte across three alternating launches per camera. GPU timing covered the complete render pass. The reduced geometry cost was most evident in the submitted workload.
+### Production terrain draw reductions
 
-| View | Terrain draws | Terrain triangles | GPU p50 | GPU p95 |
-| --- | ---: | ---: | ---: | ---: |
-| Hawaii | 53 → 25 | 96,256 → 45,056 | 16.88 → 17.73 ms | 19.72 → 32.37 ms |
-| New York | 12 → 10 | 16,896 → 12,800 | 5.94 → 4.46 ms | 10.25 → 5.41 ms |
-| Antimeridian | 52 → 38 | 81,920 → 60,928 | 22.23 → 22.16 ms | 26.78 → 23.88 ms |
+The renderer skips recording a patch when its wrapped, rotated bounds and the full shader height limit put it outside the clip rectangle. It keeps the patch resident and participating in neighbor morphing and overlay sampling. Vulkan fixtures confirm that panning can reveal the clipped tile without a second upload and that a tall patch can enter the tilted viewport from outside its flat footprint.
 
-These experiments were isolated from production. The frustum comparison kept coverage, edge balancing and morph timing active for the draws it skipped. Testing a production implementation would also need matched intermediate frames and physical V3DV measurements.
+Five alternating llvmpipe runs isolate clipping against `1bc5833` with two rendering threads pinned to a three-CPU set, 640 × 400 output and 48 settled frames per launch. GPU percentiles use the final 24 whole-pass timestamps. Four separate synchronization-validation snapshot pairs matched byte for byte. The rotated cases use 45° rotation and 78° tilt. Unrotated Hawaii uses 65° tilt.
+
+| View | Terrain draws | Terrain triangles | CPU p95 | GPU p50 | GPU p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rotated Hawaii | 53 → 25 | 96,256 → 45,056 | 25.27 → 18.50 ms | 16.48 → 13.93 ms | 18.82 → 16.38 ms |
+| Rotated New York | 12 → 10 | 16,896 → 12,800 | 9.16 → 7.77 ms | 3.96 → 4.03 ms | 5.95 → 4.65 ms |
+| Rotated antimeridian | 52 → 38 | 81,920 → 60,928 | 44.25 → 32.12 ms | 22.17 → 23.79 ms | 28.46 → 31.79 ms |
+| Unrotated Hawaii | 38 → 38 | 67,072 → 67,072 | 16.61 → 20.13 ms | 11.48 → 11.17 ms | 14.89 → 13.89 ms |
+
+The antimeridian submitted less geometry and had higher GPU p95 in this replay. The unrotated control shows the variability of frame time on the software device. Use the same warmed source inputs with both builds and run the snapshot comparison separately from timing.
+
+```sh
+LP_NUM_THREADS=2 taskset -c 0-2 python3 tools/benchmark_world_relief.py \
+  build/chartplotter /tmp/terrain-clip --cache-dir /path/to/warm-current-cache \
+  --reference /path/to/1bc5833/chartplotter --reference-cache-dir /path/to/warm-reference-cache \
+  --view hawaii --view new-york-regional --view antimeridian \
+  --size 640x400 --rotation 45 --tilt 78 --frames 48 --runs 5 --timing-only
+```
+
+Fully parent-morphed patches also use a shared index range that emits one quarter of the original triangles. The removed triangles already collapse to zero area in the shader. Five real settled comparisons for this change matched byte for byte. A three-tour 960 × 540 Hawaii navigation replay with 32 MiB managed budgets skipped 216,576 degenerate triangles across 50 frames, about 4.9% of the triangles that would have been submitted over the whole replay. The timing sample does not establish a frame-time improvement for this index change alone.
+
+Once the startup hierarchy is displayed, visible requests take priority over guard-band requests when they compete for the same capped upload batch. The regression observes fine detail contributing one rendered frame earlier in an overfilled batch. Five alternating 1,280 × 720 Hawaii six-tour runs with 32 MiB CPU and GPU budgets gave median GPU frame p95 of 31.82 → 30.17 ms. The p95 from CPU residency to upload was 704 → 589 ms, while residency to full admission was 1,443 → 1,582 ms. These spans include periods when the camera is elsewhere. The replay did not establish an overall admission improvement.
+
+The combined renderer changes also ran against `1bc5833` in five alternating cold/warm runs using the same regional rasters, 640 × 400 resolution, 65° tilt, 30 settled frames and four llvmpipe threads. The OS page cache stayed warm and validation ran separately. Values are medians in milliseconds.
+
+| View and derived cache | Coarse | First regional contribution | Admitted detail | Settled | CPU frame p95 | GPU frame p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hawaii cold | 76 → 81 | 133 → 143 | 172 → 185 | 286 → 288 | 10.56 → 10.29 | 10.24 → 9.95 |
+| Hawaii warm | 103 → 68 | 158 → 115 | 192 → 160 | 202 → 168 | 12.98 → 15.09 | 12.55 → 12.65 |
+| New York cold | 87 → 84 | 141 → 148 | 182 → 185 | 309 → 322 | 8.17 → 9.76 | 7.86 → 9.09 |
+| New York warm | 71 → 80 | 116 → 132 | 160 → 175 | 176 → 182 | 13.81 → 13.51 | 13.38 → 13.19 |
+
+The startup results varied by view. Both warm detail medians remained above 150 ms. Separate cold and warm captures with the combined renderer at 45° rotation and 78° tilt matched all eight reference PNGs byte for byte across Hawaii, New York, the antimeridian, and North America. Vulkan synchronization validation reported no errors. Physical V3DV measurements remain outstanding.
 
 ## Storage prototypes
 
