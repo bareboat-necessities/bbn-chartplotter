@@ -133,9 +133,9 @@ That early adaptive build completed 26 synchronization-validation captures begin
 
 ## Geometry prototypes
 
-The repeatable CPU prototype uses 33 × 33 knots, a fixed triangle diagonal and a 257 × 257 signed height crop. It compares full-density grids, square and radial distance bands, projected geometric error, and a highest-error-first selection capped at 65,536 triangles. The square and radial bands approximate the distance criteria used by clipmaps and CDLOD. The live sweep above measures the behavior of the candidate's GPU path.
+The repeatable CPU prototype uses 33 × 33 knots, a fixed triangle diagonal and a 257 × 257 signed height crop. It compares full-density grids, square and radial distance bands, weighted and strict projected geometric error, and a highest-error-first selection capped at 65,536 triangles. The square and radial bands approximate the distance criteria used by clipmaps and CDLOD. The live sweep above measures the behavior of the candidate's GPU path.
 
-The model projects the vertical displacement of a 65° orthographic view at 1,000 metres per pixel with 2× land and 12× underwater exaggeration. The selection relaxes the two-pixel target away from its focal point. Error is relative to source samples and excludes geographic transformations, provider boundaries and edge stitching. The RMS calculation counts each crop sample once, including the final row and column. The GEBCO 2026 medium raster dimensions are 5,400 × 2,700.
+The model projects the vertical displacement of a 65° orthographic view at 1,000 metres per pixel with 2× land and 12× underwater exaggeration. Weighted selection relaxes the two-pixel target away from its focal point. Strict selection uses two pixels throughout the crop. Error is relative to source samples and excludes geographic transformations, provider boundaries and edge stitching. Each patch's maximum covers its entire boundary. The RMS calculation counts each crop sample once, including the final row and column. The GEBCO 2026 medium raster dimensions are 5,400 × 2,700.
 
 | Crop | Distance bands triangles | Distance bands peak error | Projected error triangles | Projected error peak | Budgeted triangles | Budgeted peak |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -145,7 +145,20 @@ The model projects the vertical displacement of a 65° orthographic view at 1,00
 | Open Pacific | 88,064 | 26.44 px | 131,072 | 0.00 px | 63,488 | 26.44 px |
 | South Atlantic | 88,064 | 13.75 px | 118,784 | 3.09 px | 63,488 | 13.75 px |
 
-The rough Pacific crop required full source sampling at this scale and exaggeration. The triangle cap trades some local accuracy for a bounded workload. Preparing the prototype interpolation error index took 58–85 ms per crop. Selection traverses the existing index. Precomputed error and bounded refinement are important when coverage includes both flat terrain and rough seabed.
+The rough Pacific crop required full source sampling at this scale and exaggeration. The triangle cap trades some local accuracy for a bounded workload. The five-run median time to build the prototype interpolation error index ranged from 66 to 89 ms across the five crops above. Selection traverses the existing index. Precomputed error and bounded refinement are important when coverage includes both flat terrain and rough seabed.
+
+Two windows from the same native 15 arc-second GEBCO 2026 open-Pacific subset test the same selection methods on water of similar depth, with and without a seamount. The table reports five-run median CPU selection times, excluding the 80–81 ms median index build. Maximum and RMS error are in model pixels. The seamount rises from approximately 5,200 metres below sea level to 1,860 metres below sea level.
+
+| Native crop | Selection | Triangles | Maximum error | RMS error | CPU selection |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Abyssal floor | Radial distance | 88,064 | 0.190 | 0.007 | 60.0 µs |
+| Abyssal floor | Weighted projected error | 8,192 | 1.422 | 0.042 | 13.8 µs |
+| Abyssal floor | Strict projected error | 8,192 | 1.422 | 0.042 | 6.4 µs |
+| Seamount | Radial distance | 88,064 | 3.149 | 0.064 | 63.6 µs |
+| Seamount | Weighted projected error | 20,480 | 3.295 | 0.132 | 31.1 µs |
+| Seamount | Strict projected error | 51,200 | 1.544 | 0.079 | 36.4 µs |
+
+The strict target cuts the sampled abyssal floor's triangle count by 91% and keeps the seamount's error below two pixels with 42% fewer triangles than radial distance bands. This CPU model measures geometry error on source observations. Actual frame time, shading and moving-view transitions require Vulkan replay.
 
 At equal 33 × 33 vertex density, the expanded baseline layout takes 59,424 bytes per patch for 32-byte vertices and tile-local 32-bit indices. A 35 × 35 RGBA8 elevation and classification upload takes 4,900 bytes including the halo. The approximately 12.1× reduction describes per-patch payload only. Shared topology and draw parameters are separate. Draw cost also varies with clipping, projected detail, shading and Vulkan driver behavior.
 
@@ -156,6 +169,10 @@ gdal_translate -q -of XYZ -srcwin 1462 610 257 257 gebco-medium.nc new-york.xyz
 gdal_translate -q -of XYZ -srcwin 400 1525 257 257 gebco-medium.nc open-pacific.xyz
 gdal_translate -q -of XYZ -srcwin 2062 1896 257 257 gebco-medium.nc south-atlantic.xyz
 python3 tools/benchmark_terrain_lod.py alps.xyz hawaii.xyz new-york.xyz open-pacific.xyz south-atlantic.xyz
+gdal_translate -q -of XYZ -srcwin 7691 20267 257 257 GEBCO_2026.nc pacific-abyssal.xyz
+gdal_translate -q -of XYZ -srcwin 7627 19915 257 257 GEBCO_2026.nc pacific-seamount.xyz
+python3 tools/benchmark_terrain_lod.py pacific-abyssal.xyz pacific-seamount.xyz
+python3 -B tests/terrain_lod_benchmark_tests.py
 ```
 
 ## Storage prototypes

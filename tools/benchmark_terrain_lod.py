@@ -38,14 +38,28 @@ def crop(path):
     return values
 
 
+def edge_error(heights, origin, step, size, stride):
+    """Maximum error between knots along a horizontal or vertical patch edge."""
+    maximum = 0.0
+    for offset in range(origin, origin + size * step, stride * step):
+        start = heights[offset]
+        end = heights[offset + stride * step]
+        for i in range(1, stride):
+            estimate = start + (end - start) * (i / stride)
+            maximum = max(maximum, abs(heights[offset + i * step] - estimate))
+    return maximum
+
+
 def error(patch, heights, span):
-    """Maximum and sum-square error of linear interpolation on the grid triangles."""
+    """Maximum error on the closed patch and squared error on its owned samples."""
     stride = patch.size // INTERVALS
     if stride == 1:
         return 0.0, 0.0
+    right = patch.x + patch.size
+    bottom = patch.y + patch.size
     maximum = squared = 0.0
-    for y in range(patch.y, patch.y + patch.size, stride):
-        for x in range(patch.x, patch.x + patch.size, stride):
+    for y in range(patch.y, bottom, stride):
+        for x in range(patch.x, right, stride):
             start = y * SIDE + x
             a, b = heights[start], heights[start + stride]
             c = heights[start + SIDE * stride]
@@ -60,6 +74,12 @@ def error(patch, heights, span):
                     delta = abs(heights[start + j * SIDE + i] - estimate) * span
                     maximum = max(maximum, delta)
                     squared += delta * delta
+    # Adjacent patches own the interior right and bottom edges for RMS, but
+    # each patch's peak contributes to its own refinement decision.
+    if right < SIDE - 1:
+        maximum = max(maximum, edge_error(heights, patch.y * SIDE + right, SIDE, patch.size, stride) * span)
+    if bottom < SIDE - 1:
+        maximum = max(maximum, edge_error(heights, bottom * SIDE + patch.x, 1, patch.size, stride) * span)
     return maximum, squared
 
 
@@ -105,6 +125,7 @@ def compare(heights, metres_per_pixel, target, triangle_budget):
         "square-distance-bands": lambda: select(lambda patch: patch.distance(max) < 0.88 * patch.size),
         "radial-distance-bands": lambda: select(lambda patch: patch.distance(hypot) < 0.88 * patch.size),
         "projected-error": lambda: select(lambda patch: priority(patch) > target),
+        "strict-projected-error": lambda: select(lambda patch: approximations[patch][0] > target),
         "budgeted-projected-error": budgeted,
     }
     begin = perf_counter()

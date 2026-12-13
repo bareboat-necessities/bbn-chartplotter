@@ -223,6 +223,11 @@ set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "mesa-vulkan-drivers")
 include(CPack)
 
 if(BUILD_TESTING)
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME terrain-lod-benchmark-tests
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/terrain_lod_benchmark_tests.py")
+    endif()
     add_executable(terrain-store-tests tests/terrain_store_tests.cpp)
     target_link_libraries(terrain-store-tests PRIVATE chart-data SQLite::SQLite3)
     add_test(NAME terrain-store-tests COMMAND terrain-store-tests)
