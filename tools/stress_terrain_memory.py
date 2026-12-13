@@ -139,6 +139,7 @@ def checkpoint(log, process):
     xdotool("key", "F9")
     deadline = time.monotonic() + 12
     lines = []
+    retries = 0
     while process.poll() is None and time.monotonic() < deadline:
         position = log.tell()
         line = log.readline()
@@ -150,7 +151,16 @@ def checkpoint(log, process):
             lines = []
         lines.append(line)
         if line.startswith("Terrain runtime | "):
-            return parse_checkpoint("".join(lines))
+            try:
+                return parse_checkpoint("".join(lines))
+            except RuntimeError as error:
+                # A background log line may interrupt a diagnostic record.
+                # Request a new snapshot and retain the original log for validation.
+                if retries == 2:
+                    raise RuntimeError(f"Unreadable F9 diagnostics after three requests in {log.name}") from error
+                retries += 1
+                lines.clear()
+                xdotool("key", "F9")
     raise RuntimeError(f"Timed out waiting for F9 diagnostics in {log.name}")
 
 
