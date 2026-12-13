@@ -933,6 +933,39 @@ post-settlement. On older revisions without trace events, a diagnostic Vulkan
 loader interceptor read the same two renderer timestamp queries on completion
 and associated each result with its submitting frame.
 
+#### Interactive baseline
+
+The separate interactive runs opened the same warm caches, waited for the
+first settled frame, and then dispatched 24 X11 key presses per motion at
+55 ms intervals. Each sequence alternated direction around the initial
+camera. Tilt varied from 65° to 75° while relief stayed active. The replay
+used three alternating runs per build and camera with separate CPU affinity
+from the other pinned tests on the shared executor. Table values are medians
+of per-run p95. Dispatch latency begins before issuing the X11 key press
+and ends when the Vulkan present call returns for the frame that processed
+the SDL event. It includes X11 event delivery and excludes physical display
+scanout. The median run matched 23 or 24 of the 24 events in each phase.
+
+| Warm view | Input | CPU p95 (ms), `18540c6` → `46cec23` | GPU p95 (ms), `18540c6` → `46cec23` | Dispatch to present p95 (ms), `18540c6` → `46cec23` |
+| --- | --- | ---: | ---: | ---: |
+| Hawaii | Pan | 24.08 → 23.47 | 22.19 → 22.26 | 35.88 → 41.67 |
+| Hawaii | Zoom | 21.95 → 24.78 | 19.24 → 20.92 | 29.23 → 39.49 |
+| Hawaii | Rotation | 34.11 → 19.94 | 33.39 → 17.85 | 38.93 → 29.87 |
+| Hawaii | Tilt | 44.99 → 35.64 | 42.78 → 33.59 | 65.62 → 68.03 |
+| New York | Pan | 34.91 → 18.62 | 31.29 → 14.87 | 61.48 → 32.77 |
+| New York | Zoom | 24.07 → 24.66 | 21.30 → 20.45 | 37.42 → 29.54 |
+| New York | Rotation | 18.18 → 24.56 | 17.15 → 23.61 | 20.91 → 38.64 |
+| New York | Tilt | 30.75 → 23.46 | 18.60 → 22.01 | 34.98 → 42.92 |
+
+Performance varies with motion and camera. In Hawaii, the three individual
+GPU p95 values for rotation spanned 25.57–78.75 ms on `18540c6` and
+16.93–56.79 ms on `46cec23`. In New York, the combined CPU, GPU and dispatch
+results showed the clearest improvement for pan, and the highest remaining
+dispatch latency for tilt. Timing active motion separately exposes regressions
+such as New York rotation that would be hidden in a single combined number.
+Software Vulkan shares the host CPU with the renderer and does not reproduce
+the latency characteristics of V3DV.
+
 ### Final matched regional timing
 
 Five alternating cold/warm launches per build and view used GCC 14.2
