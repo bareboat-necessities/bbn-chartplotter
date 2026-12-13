@@ -265,9 +265,31 @@ Home medians held at 17 open file descriptors and zero fence-retired
 textures. The sampled managed Vulkan peak was 68.0 MiB. GDAL cache use
 alternated with the installed source. Median home anonymous memory was
 13.2 MiB higher in the final third than in the preceding third, even as
-RSS declined. This first segment establishes managed residency stability and
-terrain continuity at the sampled checkpoints. A process-memory plateau
-and two-hour endurance remain to be verified.
+RSS declined.
+
+The same process reached 4,233.7 seconds and 1,083 tours. All 1,158 sampled
+relief frames had terrain. The log ended before the shutdown profile, near
+the time a separate Boston replay's viewer exited. The endurance run's
+exit status is unavailable. Among the 193 home samples, 190 had 17 open
+file descriptors. The highest sampled RSS was 336.9 MiB. Managed CPU and
+Vulkan peaks were 4.89 and 68.0 MiB. The databases reached 65.6 MiB on disk
+with a 648 KiB WAL at the final checkpoint.
+
+Matching the home samples by the two observed GDAL working sets shows
+the early anonymous RSS increase reversing. Each group uses the same
+home camera under the repeated import of its corresponding input grid.
+
+| Elapsed minutes | Home anonymous RSS, medium grid (MiB) | Home anonymous RSS, coarse grid (MiB) | Home shared RSS, medium grid (MiB) | Home shared RSS, coarse grid (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| 5–30 | 107.3 | 114.0 | 218.6 | 189.6 |
+| 30–60 | 109.6 | 119.2 | 114.2 | 114.1 |
+| 60–70.6 | 105.9 | 114.8 | 113.6 | 111.3 |
+
+Anonymous PSS shows the same reversal. The decline in shared RSS accounts
+for most of the large reduction in total RSS. The last row is a partial
+window. The uninterrupted two-hour criterion remains open. An instrumented
+retry during the build workload recorded a viewer exit with SIGKILL. The
+updated sampler reports a process exit separately from an F9 timeout.
 
 ### Boston chart preparation across consecutive viewer lifetimes
 
@@ -335,6 +357,24 @@ python3 tools/stress_terrain_memory.py build/chartplotter ./terrain-msaa-pressur
   --cache-dir ./terrain-test-cache --duration 5 --size 1920x1080 \
   --sample-every 1 --step-seconds 0.15 --msaa 4 --cpu-mib 64 --gpu-mib 64 \
   --require-terrain-coverage
+```
+
+An X11 follow-up at 64 MiB used the same ETOPO coverage with four live
+alternating GEBCO imports. It completed 10 tours and 616 Vulkan frames,
+with 80 of 80 relief checkpoints drawing terrain. The ten enlargements
+to 1920 × 1080 fell back to single-sample attachments (7.91 MiB). The ten
+returns to 1280 × 720 admitted 4× MSAA again (28.13 MiB of attachments).
+Peak managed Vulkan usage was 36.33 MiB. The replay completed 42.3 seconds
+of navigation, released its managed reservations and passed Vulkan
+synchronization validation. The first attempt ended before the next F9
+sample after enlarging. A clean rerun collected every sample.
+
+```sh
+python3 tools/stress_terrain_memory.py build/chartplotter ./terrain-msaa-resize \
+  --cache-dir ./terrain-test-cache --duration 40 --size 1280x720 --resize-to 1920x1080 \
+  --sample-every 1 --step-seconds 0.15 --msaa 4 --cpu-mib 64 --gpu-mib 64 \
+  --replacement-grid "$terrain_packaged_grid" --replacement-grid "$terrain_medium_grid" \
+  --refresh-every 7 --require-terrain-coverage
 ```
 
 ## Thread ownership

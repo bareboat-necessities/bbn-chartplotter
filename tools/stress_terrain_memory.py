@@ -49,6 +49,14 @@ def xdotool(*arguments):
                           check=True, timeout=15).stdout.strip()
 
 
+def resize_window(window, size):
+    xdotool("windowsize", "--sync", window, *map(str, size))
+    geometry = dict(line.split("=", 1) for line in xdotool("getwindowgeometry", "--shell", window).splitlines())
+    actual = int(geometry["WIDTH"]), int(geometry["HEIGHT"])
+    if actual != size:
+        raise RuntimeError(f"X11 window resized to {actual}, expected {size}")
+
+
 def proc_values(path, keys):
     try:
         return {
@@ -148,11 +156,15 @@ def parse_checkpoint(lines):
 
 
 def checkpoint(log, process):
-    xdotool("key", "F9")
     deadline = time.monotonic() + 12
+    next_request = 0.0
+    requests = 0
     lines = []
-    retries = 0
     while process.poll() is None and time.monotonic() < deadline:
+        if requests < 3 and time.monotonic() >= next_request:
+            xdotool("key", "F9")
+            requests += 1
+            next_request = time.monotonic() + 3
         position = log.tell()
         line = log.readline()
         if not line.endswith("\n"):
@@ -164,15 +176,16 @@ def checkpoint(log, process):
         lines.append(line)
         if line.startswith("Terrain runtime | "):
             try:
-                return parse_checkpoint("".join(lines))
+                return {**parse_checkpoint("".join(lines)), "diagnostic_requests": requests}
             except RuntimeError as error:
-                # A background log line may interrupt a diagnostic record.
-                # Request a new snapshot and retain the original log for validation.
-                if retries == 2:
+                # Retry immediately if a background message interrupted the record.
+                # The timed retries above also recover an unanswered X11 request.
+                if requests == 3:
                     raise RuntimeError(f"Unreadable F9 diagnostics after three requests in {log.name}") from error
-                retries += 1
                 lines.clear()
-                xdotool("key", "F9")
+                next_request = 0.0
+    if (status := process.poll()) is not None:
+        raise RuntimeError(f"Viewer exited with status {status} while waiting for F9 diagnostics in {log.name}")
     raise RuntimeError(f"Timed out waiting for F9 diagnostics in {log.name}")
 
 
@@ -219,6 +232,9 @@ def run_session(args, case, number, samples, run_start):
     if args.relief_providers:
         command += ["--relief-providers", args.relief_providers]
 
+    resize_sizes = {"resize": args.resize_to, "restore-size": args.size} if args.resize_to else {}
+    resize_steps = tuple((phase, (), True) for phase in resize_sizes)
+    replay = (*REPLAY[:3], *resize_steps, *REPLAY[3:])
     # Keep a streamed log reader; its cursor never scans the entire growing file.
     home, zero_draws, replacements = [], [], []
     tour = 0
@@ -281,8 +297,11 @@ def run_session(args, case, number, samples, run_start):
                                          "log": str(replacement_log)})
                     replace_at = time.monotonic() + args.refresh_every
                 tour += 1
-                for phase, keys, active in REPLAY:
-                    xdotool("key", "--delay", "12", *keys)
+                for phase, keys, active in replay:
+                    if phase in resize_sizes:
+                        resize_window(window, resize_sizes[phase])
+                    else:
+                        xdotool("key", "--delay", "12", *keys)
                     time.sleep(args.step_seconds)
                     if not sample_tour:
                         continue
@@ -291,6 +310,7 @@ def run_session(args, case, number, samples, run_start):
                         raise RuntimeError(f"Unexpected relief mode during {phase} in {logfile}")
                     sample = {"session": number, "tour": tour, "phase": phase,
                               "seconds": time.monotonic() - run_start,
+                              "size": resize_sizes.get(phase, args.size),
                               "window_title": xdotool("getwindowname", window),
                               "managed": managed, "process": process_memory(process.pid),
                               "cache": cache_sizes(args.cache_dir)}
@@ -338,6 +358,7 @@ def main():
     parser.add_argument("--view", choices=cases, default="hawaii")
     parser.add_argument("--bounds", help="override the home camera with WEST,SOUTH,EAST,NORTH")
     parser.add_argument("--size", type=parse_size, default=(1280, 720))
+    parser.add_argument("--resize-to", type=parse_size, help="alternate X11 window size within every tour")
     parser.add_argument("--duration", type=int, default=1800, help="navigation seconds per session")
     parser.add_argument("--sessions", type=int, default=1, help="number of consecutive viewer lifetimes")
     parser.add_argument("--sample-every", type=float, default=15, help="seconds between instrumented tours")
@@ -347,7 +368,7 @@ def main():
     parser.add_argument("--prepare-mib", type=int, help="preparation reservation within the managed CPU budget")
     parser.add_argument("--disk-mib", type=int, default=2048)
     parser.add_argument("--workers", type=int, default=2)
-    parser.add_argument("--msaa", type=int, choices=(1, 2, 4, 8), default=1)
+    parser.add_argument("--msaa", type=int, choices=(1, 2, 4), default=1)
     parser.add_argument("--chart-provider", action="append", default=[])
     parser.add_argument("--cell", action="append", default=[], help="include this cached NOAA ENC cell")
     parser.add_argument("--relief-providers")
@@ -367,6 +388,8 @@ def main():
         args.prepare_mib = min(32, args.cpu_mib // 4)
     if not 0 < args.prepare_mib < args.cpu_mib:
         parser.error("the preparation allocation must fit inside the managed CPU budget with room for charts")
+    if args.resize_to == args.size:
+        parser.error("--resize-to must use a different size from --size")
     if not args.plotter.is_file() or any(not path.is_file() for path in args.replacement_grid):
         parser.error("the executable and each replacement grid must exist")
     if os.environ.get("BBN_TERRAIN_TRACE") or os.environ.get("BBN_TERRAIN_FRAME_CAPTURE"):
@@ -376,7 +399,7 @@ def main():
     args.cache_dir.mkdir(parents=True, exist_ok=True)
     args.output.mkdir(parents=True, exist_ok=False)
     started = time.monotonic()
-    report = {"size": args.size, "view": args.view, "duration_seconds": args.duration,
+    report = {"size": args.size, "resize_to": args.resize_to, "view": args.view, "duration_seconds": args.duration,
               "bounds": args.bounds or cases[args.view].view(),
               "budget_cpu_mib": args.cpu_mib, "budget_gpu_mib": args.gpu_mib, "budget_disk_mib": args.disk_mib,
               "budget_preparation_mib": args.prepare_mib,
