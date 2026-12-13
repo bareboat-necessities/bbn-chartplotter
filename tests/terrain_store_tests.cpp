@@ -6,12 +6,15 @@
 
 #include <sqlite3.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -65,6 +68,18 @@ void mutate(const fs::path& file, const char* command) {
     expect(sqlite3_exec(db.get(), command, nullptr, nullptr, nullptr) == SQLITE_OK, "Could not mutate SQLite fixture");
 }
 
+int count(const fs::path& file, const char* command) {
+    sqlite3* connection{};
+    const auto opened = sqlite3_open_v2(file.c_str(), &connection, SQLITE_OPEN_READONLY, nullptr);
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(connection, sqlite3_close);
+    expect(opened == SQLITE_OK, "Could not inspect SQLite fixture");
+    sqlite3_stmt* raw{};
+    const auto prepared = sqlite3_prepare_v2(db.get(), command, -1, &raw, nullptr);
+    const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> query(raw, sqlite3_finalize);
+    expect(prepared == SQLITE_OK && sqlite3_step(query.get()) == SQLITE_ROW, "Could not count SQLite fixture rows");
+    return sqlite3_column_int(query.get(), 0);
+}
+
 void sharedCoordinates() {
     constexpr int last = HeightTile::intervals;
     constexpr TerrainTileId first{5, 1, 2};
@@ -96,8 +111,15 @@ void reopenAndRepair(const FixtureDirectory& fixture) {
     second.provenance.datum = "EGM2008";
     second.provenance.datumStatus = TerrainDatumStatus::approximate;
     second.provenance.uncertaintyMetres = -1.0F;
+    second.provenance.effectiveResolutionMetres = 37.25F;
     second.elevations[10] = -123;
-    second.regionalElevations.assign(first.elevations.begin(), first.elevations.end());
+    second.contributions = {
+        {"fixture", "fixture-generation", "NAVD88", 10.0F, 1.25F, TerrainDatumStatus::native, 1},
+        {"world", "world-generation", "EGM2008", 50.0F, -1.0F, TerrainDatumStatus::approximate, 1}
+    };
+    second.sampleSources.assign(second.elevations.size(), HeightTile::unknownSource);
+    second.sampleSources[10] = 0;
+    second.sampleSources[11] = 1;
     auto glo30 = second;
     glo30.landRefinement = TerrainLandRefinement::copernicus30;
     auto glo90 = second;
@@ -110,23 +132,23 @@ void reopenAndRepair(const FixtureDirectory& fixture) {
         expect(store.write("model:glo30", glo30) && store.write("model:glo90", glo90),
                "Could not publish refined regional generations");
         auto malformed = second;
-        malformed.regionalElevations.pop_back();
+        malformed.sampleSources.pop_back();
         bool rejected{};
         try {
             (void)store.write("malformed", malformed);
         } catch (const std::invalid_argument&) {
             rejected = true;
         }
-        expect(rejected && !store.read(second.id, "malformed"), "The store accepted a partial regional sample grid");
-        malformed = first;
-        malformed.landRefinement = TerrainLandRefinement::copernicus30;
+        expect(rejected && !store.read(second.id, "malformed"), "The store accepted a partial source map");
+        malformed = second;
+        malformed.sampleSources[10] = 15;
         rejected = false;
         try {
             (void)store.write("malformed", malformed);
         } catch (const std::invalid_argument&) {
             rejected = true;
         }
-        expect(rejected && !store.read(first.id, "malformed"), "The store accepted a land refinement without a regional grid");
+        expect(rejected && !store.read(first.id, "malformed"), "The store accepted an invalid source reference");
     }
     {
         TerrainStore store(file);
@@ -143,6 +165,9 @@ void reopenAndRepair(const FixtureDirectory& fixture) {
     {
         TerrainStore store(file);
         expect(!store.read(second.id, "model:v2"), "Damage to normalized payload went undetected");
+        expect(count(file, "SELECT count(*) FROM terrain_activity") == 3 &&
+               count(file, "SELECT count(*) FROM terrain_tiles WHERE generation='model:v2'") == 0,
+               "A corrupt cache miss retained its record or activity");
         expect(store.read(first.id, "model:v1") == first, "A corrupt record hid the healthy generation");
         expect(store.write("model:v2", second), "Could not repair a corrupt normalized tile");
         expect(store.read(second.id, "model:v2") == second, "Repaired record could not be reopened");
@@ -159,18 +184,82 @@ void reopenAndRepair(const FixtureDirectory& fixture) {
 
 void boundedStore(const FixtureDirectory& fixture) {
     const auto file = fixture.file("bounded.sqlite");
-    constexpr auto cap = 64U << 10;
+    constexpr auto cap = 72U << 10;
+    const auto root = tile({0, 0, 0});
+    const auto hot = tile({8, 1, 0});
+    const auto cheap = tile({8, 2, 0});
     {
         TerrainStore writer(file, cap);
+        expect(writer.write("generation", root, {.protectFallback = true}) && writer.write("generation", hot) &&
+               writer.write("generation", cheap), "Could not publish retention fixtures");
+        {
+            TerrainStore repeated(file, cap);
+            for (int i = 0; i < 20; ++i) {
+                expect(repeated.read(hot.id, "generation") == hot, "Hot tile vanished");
+            }
+        }
         TerrainStore reader(file, cap);
         for (int i = 0; i < 80; ++i) {
             const auto value = tile({8, i, 1});
             expect(writer.write("generation", value), "Capped cache could not admit newly prepared tile");
             expect(reader.read(value.id, "generation") == value, "Published tile not visible from another connection");
         }
-        expect(!reader.read({8, 0, 1}, "generation"), "Capped cache did not reclaim oldest entries");
+        expect(!reader.read(cheap.id, "generation"), "Capped cache retained a cold entry under pressure");
+        expect(reader.read(root.id, "generation") == root, "Capped cache evicted its packaged fallback");
+        expect(reader.read(hot.id, "generation") == hot, "Capped cache evicted its frequently accessed tile");
     }
     expect(fs::file_size(file) <= cap, "Normalized store exceeded configured cap");
+}
+
+void parallelBatches(const FixtureDirectory& fixture) {
+    const auto file = fixture.file("parallel.sqlite");
+    constexpr int workerCount = 4;
+    constexpr int workerTiles = 24;
+    std::vector<std::future<void>> jobs;
+    for (int worker = 0; worker < workerCount; ++worker) {
+        jobs.push_back(std::async(std::launch::async, [&, worker] {
+            TerrainStore store(file);
+            std::vector<HeightTile> values;
+            values.reserve(workerTiles);
+            for (int i = 0; i < workerTiles; ++i) values.push_back(tile({6, i, worker}));
+            std::vector<TerrainCacheEntry> entries;
+            for (const auto& value : values) entries.push_back({"prepared", value, {.prepared = true}});
+            std::vector<std::uint8_t> admitted(entries.size());
+            expect(store.writeBatch(entries, admitted) == workerTiles &&
+                   std::ranges::all_of(admitted, [](auto value) { return value == 1; }),
+                   "Concurrent batched publication dropped tiles or misreported their status");
+            for (const auto& value : values) {
+                expect(store.read(value.id, "prepared") == value, "Concurrent batched publication corrupted a tile");
+            }
+        }));
+    }
+    for (auto& job : jobs) job.get();
+    expect(count(file, "SELECT count(*) FROM terrain_activity WHERE prepared = 1") == workerCount * workerTiles,
+           "Concurrent publication lost retention metadata");
+}
+
+void boundedWal(const FixtureDirectory& fixture) {
+    const auto file = fixture.file("wal.sqlite");
+    const auto value = tile({8, 2, 3});
+    TerrainStore writer(file);
+    expect(writer.write("generation", value), "Could not anchor WAL test");
+    {
+        sqlite3* connection{};
+        const auto opened = sqlite3_open_v2(file.c_str(), &connection, SQLITE_OPEN_READONLY, nullptr);
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(connection, sqlite3_close);
+        expect(opened == SQLITE_OK && sqlite3_exec(db.get(), "BEGIN; SELECT * FROM terrain_tiles", nullptr, nullptr,
+                   nullptr) == SQLITE_OK, "Could not pin the first WAL snapshot");
+        auto changed = value;
+        auto accepted = true;
+        for (int i = 0; i < 800 && accepted; ++i) {
+            changed.elevations[0] = static_cast<std::int16_t>(i);
+            accepted = writer.write("generation", changed);
+        }
+        expect(!accepted, "Pinned reader let the cache append unbounded WAL frames");
+        expect(fs::file_size(file.string() + "-wal") <= (2U << 20) + (64U << 10),
+               "Cache exceeded its pinned WAL allowance");
+    }
+    expect(writer.write("generation", value), "Cache did not recover after its pinned reader closed");
 }
 
 void inspectStore(const FixtureDirectory& fixture) {
@@ -226,7 +315,7 @@ void pruneStore(const FixtureDirectory& fixture) {
     const auto coarse = tile({0, 0, 0});
     {
         TerrainStore store(database);
-        expect(store.write("generation", coarse), "Could not cache fallback terrain");
+        expect(store.write("generation", coarse, {.protectFallback = true}), "Could not cache fallback terrain");
         for (int x = 0; x < 80; ++x) {
             expect(store.write("generation", tile({8, x, 1})), "Could not create fine terrain fixture");
         }
@@ -250,6 +339,8 @@ int main() {
         const FixtureDirectory fixture;
         reopenAndRepair(fixture);
         boundedStore(fixture);
+        parallelBatches(fixture);
+        boundedWal(fixture);
         inspectStore(fixture);
         pruneStore(fixture);
         std::cout << "Normalized terrain store, sample lattice and cache limits passed\n";

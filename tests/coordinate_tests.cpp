@@ -110,10 +110,10 @@ void testOverviewStretch() {
            regional.depthExaggeration > near.depthExaggeration &&
            ocean.depthExaggeration > regional.depthExaggeration,
            "Overview exaggeration did not increase smoothly with ground scale");
-    expect(ocean.height(2000) / view.metersPerPixel > 10 &&
-           (ocean.height(-3000) - ocean.height(-5000)) / view.metersPerPixel > 6,
+    expect(ocean.height(2000, 0) / view.metersPerPixel > 10 &&
+           (ocean.height(-3000, 0) - ocean.height(-5000, 0)) / view.metersPerPixel > 6,
            "The overview scale flattened mountains or seabed ridges");
-    expect(ocean.height(100'000) <= ocean.heightLimit && ocean.height(-100'000) >= -ocean.heightLimit,
+    expect(ocean.height(100'000, 0) <= ocean.heightLimit && ocean.height(-100'000, 0) >= -ocean.heightLimit,
            "Overview exaggeration bypassed viewport height bounds");
 }
 
@@ -145,6 +145,18 @@ void testVisualReliefProjection() {
     const auto lowered = coordinates.screenAtRelief(point, -12, PixelSpace::framebuffer);
     expect(close(raised.x, plane.x) && close(lowered.x, plane.x) && raised.y < plane.y && lowered.y > plane.y,
            "Visual heights did not project along the camera's vertical axis at the antimeridian");
+
+    const auto north = toProjected({180.03, 60});
+    const ReliefProjection relief(view, 480);
+    expect(close(relief.height(12, north.y), 2 * relief.height(12, 0)) &&
+           close(relief.height(-3, -north.y), 2 * relief.height(-3, 0)),
+           "Relief displacement must use the local Mercator scale on either side of the equator");
+    expect(close(relief.height(12, worldWidth), relief.height(12, worldWidth / 2)),
+           "A halo beyond the Mercator latitude limit must use the scale at the limit");
+    const auto northPlane = coordinates.screenAtProjected(north);
+    const auto northRelief = coordinates.screenAtRelief(north, 12);
+    expect(close(northPlane.y - northRelief.y, relief.height(12, north.y) * relief.sine / view.metersPerPixel),
+           "Terrain overlay coordinates must use the same local scale as geometry");
 }
 
 } // namespace

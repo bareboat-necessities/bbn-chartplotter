@@ -34,7 +34,7 @@ public:
 
     void setCharts(std::span<const std::shared_ptr<const Chart>> charts);
     [[nodiscard]] TerrainCanvasFrame update(View view, Point logicalSize, Activity charts,
-                                             bool active, bool approaching, bool regional);
+                                             bool active, bool approaching, bool regional, Point drawableSize = {});
     // On the canvas thread after a submission. Returns true when a
     // normalized regional surface was included in the presentation.
     bool confirmPresentation(const std::function<bool(TerrainTileId, const HeightTile*)>& presented);

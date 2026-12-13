@@ -11,7 +11,7 @@ layout(push_constant) uniform TerrainView {
     float cosine;
     float sine;
     float depthScale;
-    float groundToMercator;
+    float centerNorthing;
     float heightLimit;
     float landExaggeration;
     float depthExaggeration;
@@ -24,7 +24,7 @@ layout(push_constant) uniform TerrainView {
     vec2 lodEyeOffset;
     float lodEyeHeight;
     float inverseLodEnd;
-    float admissionMorph;
+    uint patchAdmission;
     uint edgeAdmissions;
     float lodWorldWidth;
     float lodMorphStart;

@@ -44,11 +44,10 @@ struct ReliefProjection {
     static constexpr double heightLimitFraction = 0.35;
 
     ReliefProjection(View view, double logicalHeight);
-    [[nodiscard]] double height(double surfaceElevationMetres) const;
+    [[nodiscard]] double height(double surfaceElevationMetres, double projectedNorthing) const;
 
     double cosine{};
     double sine{};
-    double groundToMercator{};
     double heightLimit{};
     float landExaggeration{};
     float depthExaggeration{};

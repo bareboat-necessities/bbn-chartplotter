@@ -28,8 +28,23 @@ prepare_relief() {
 }
 
 fingerprint() {
-    stat -c '%i %s %y' "$1"
-    sha256sum "$1"
+    python3 - "$1" <<'PY'
+import hashlib
+from pathlib import Path
+import sqlite3
+import sys
+
+uri = Path(sys.argv[1]).resolve().as_uri() + "?mode=ro"
+digest = hashlib.sha256()
+with sqlite3.connect(uri, uri=True) as database:
+    for row in database.execute("""
+        SELECT generation, zoom, x, y, error, source, version, datum, resolution, uncertainty,
+               datum_status, effective_resolution, samples
+        FROM terrain_tiles ORDER BY generation, zoom, x, y
+    """):
+        digest.update(repr(row).encode("utf-8"))
+print(digest.hexdigest())
+PY
 }
 
 check_completed() {
@@ -53,7 +68,7 @@ check_completed() {
 find "$cache/relief-v1" -type f -print0 | sort -z | xargs -0 sha256sum > "$work/raw.sha256"
 prepare_relief > "$work/cold.log" 2>&1
 check_completed "$work/cold.log" prepared
-database="$cache/normalized-terrain-v2/world.sqlite3"
+database="$cache/normalized-terrain-v3/world.sqlite3"
 test -s "$database"
 fingerprint "$database" > "$work/prepared.before"
 
@@ -87,7 +102,7 @@ rm "$cache/noaa/catalog-v1.txt"
 empty_cache="$work/empty-cache"
 headless_offline "$plotter" "${scoped[@]}" --cache-dir "$empty_cache" > "$work/packaged-terrain.log" 2>&1
 grep -Fq 'World draft relief available' "$work/packaged-terrain.log"
-normalized="$empty_cache/normalized-terrain-v2/world.sqlite3"
+normalized="$empty_cache/normalized-terrain-v3/world.sqlite3"
 test -s "$normalized"
 fingerprint "$normalized" > "$work/normalized.before"
 headless_offline "$plotter" "${scoped[@]}" --cache-dir "$empty_cache" > "$work/reopen-terrain.log" 2>&1

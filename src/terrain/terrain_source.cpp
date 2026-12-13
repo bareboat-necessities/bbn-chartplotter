@@ -8,15 +8,20 @@
 #include "scheduler/resource_manager.hpp"
 #include "terrain/terrain_store.hpp"
 #include "terrain/world_elevation_raster.hpp"
+#include "util/cache_file.hpp"
 
 #include <cpl_error.h>
 #include <openssl/evp.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <charconv>
 #include <cmath>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <numbers>
 #include <sstream>
@@ -39,116 +44,204 @@ int modulo(int value, int modulus) {
 constexpr int samplingIntervals = 2 * HeightTile::intervals;
 constexpr int samplingHalo = 2 * HeightTile::halo;
 constexpr int samplingSide = samplingIntervals + 1 + 2 * samplingHalo;
-constexpr std::string_view normalizationVersion = "world-heightfield-v2";
+constexpr std::string_view normalizationVersion = "world-heightfield-area-v3";
 
-struct Sample {
-    int knot;
-    double fraction;
+// Source pixels are centred at integer coordinates. Small footprints use
+// bilinear reconstruction. Larger footprints integrate the area of each
+// covered source pixel before decimation.
+struct SampleWindow {
+    int first, last, nearest;
+    double firstWeight, lastWeight;
+
+    double weight(int pixel) const {
+        if (pixel == first) return firstWeight;
+        if (pixel == last) return lastWeight;
+        return 1.0;
+    }
 };
 
-using Coordinates = std::array<Sample, samplingSide>;
+using SampleAxis = std::array<SampleWindow, samplingSide>;
 using SampleGrid = std::array<std::int16_t, samplingSide * samplingSide>;
 
-Sample sampleAt(double coordinate) {
-    const auto knot = static_cast<int>(std::floor(coordinate));
-    return {knot, coordinate - knot};
+SampleWindow sampleWindow(double center, double footprint) {
+    const auto nearest = static_cast<int>(std::floor(center + 0.5));
+    if (footprint <= 1.0) {
+        const auto first = static_cast<int>(std::floor(center));
+        const auto fraction = center - first;
+        return {first, first + (fraction > 0), nearest, 1 - fraction, fraction};
+    }
+    const double lower = center - footprint * 0.5;
+    const double upper = center + footprint * 0.5;
+    const auto first = static_cast<int>(std::floor(lower + 0.5));
+    const auto last = static_cast<int>(std::ceil(upper - 0.5));
+    return {first, last, nearest, first + 0.5 - lower, upper - (last - 0.5)};
 }
 
-Coordinates longitudeSamples(TerrainTileId id, const WorldElevationRaster& raster) {
+SampleAxis longitudeSamples(TerrainTileId id, const WorldElevationRaster& raster) {
     const int count = (1 << id.zoom) * samplingIntervals;
-    Coordinates result{};
+    const double footprint = 720.0 / (count * raster.projection[1]);
+    SampleAxis result{};
     for (int i = 0; i < samplingSide; ++i) {
         const int unwrapped = id.x * samplingIntervals + i - samplingHalo;
         const int canonical = modulo(unwrapped, count);
         const auto longitude = 360.0 * canonical / count - 180.0;
-        auto sample = sampleAt(raster.column(longitude));
-        // Keep the read window contiguous without changing the interpolation
-        // weights across the antimeridian.
-        sample.knot += ((unwrapped - canonical) / count) * raster.columns;
+        auto sample = sampleWindow(raster.column(longitude), footprint);
+        // Wrap only indices. The footprint and interpolation weights on the
+        // two tiles sharing the antimeridian are identical.
+        const int offset = ((unwrapped - canonical) / count) * raster.columns;
+        sample.first += offset;
+        sample.last += offset;
+        sample.nearest += offset;
         result[i] = sample;
     }
     return result;
 }
 
-Coordinates latitudeSamples(TerrainTileId id, const WorldElevationRaster& raster) {
+SampleAxis latitudeSamples(TerrainTileId id, const WorldElevationRaster& raster) {
     const int count = (1 << id.zoom) * samplingIntervals;
     constexpr double pi = std::numbers::pi;
-    Coordinates result{};
+    const auto rowAt = [&](int y) {
+        const auto mercator = pi * (1.0 - 2.0 * std::clamp(y, 0, count) / count);
+        return raster.row(std::atan(std::sinh(mercator)) * (180.0 / pi));
+    };
+    SampleAxis result{};
     for (int i = 0; i < samplingSide; ++i) {
         const int y = std::clamp(id.y * samplingIntervals + i - samplingHalo, 0, count);
-        const auto mercator = pi * (1.0 - 2.0 * y / count);
-        const auto latitude = std::atan(std::sinh(mercator)) * (180.0 / pi);
-        result[i] = sampleAt(raster.row(latitude));
+        const auto center = rowAt(y);
+        auto sample = sampleWindow(center, rowAt(y + 1) - rowAt(y - 1));
+        if (sample.first < 0) {
+            sample.firstWeight += -sample.first - 1 + sample.weight(0);
+            sample.first = 0;
+        }
+        if (sample.last >= raster.rows) {
+            const int end = raster.rows - 1;
+            sample.lastWeight += sample.last - raster.rows + sample.weight(end);
+            sample.last = end;
+        }
+        result[i] = sample;
     }
     return result;
 }
 
-std::int16_t interpolate(const WorldElevationRaster& raster, const float* top, const float* bottom,
-                         Sample x, Sample y) {
-    const std::array heights{top[x.knot], top[x.knot + 1], bottom[x.knot], bottom[x.knot + 1]};
-    const std::array weights{(1 - x.fraction) * (1 - y.fraction), x.fraction * (1 - y.fraction),
-                             (1 - x.fraction) * y.fraction, x.fraction * y.fraction};
-    double weightedHeight = 0;
-    double totalWeight = 0;
-    for (std::size_t i = 0; i < heights.size(); ++i) {
-        if (!raster.valid(heights[i])) continue;
-        weightedHeight += heights[i] * weights[i];
-        totalWeight += weights[i];
+struct FilteredHeight {
+    double heights[2]{};
+    double weights[2]{};
+    float nearest{};
+
+    void add(float elevation, double weight) {
+        const bool land = elevation > 0;
+        heights[land] += elevation * weight;
+        weights[land] += weight;
     }
-    if (totalWeight < 0.999999) return HeightTile::noData;
-    return static_cast<std::int16_t>(std::lround(weightedHeight / totalWeight));
+
+    void add(const FilteredHeight& row, double weight, bool center) {
+        if (center) nearest = row.nearest;
+        for (int kind = 0; kind < 2; ++kind) {
+            heights[kind] += row.heights[kind] * weight;
+            weights[kind] += row.weights[kind] * weight;
+        }
+    }
+
+    std::int16_t height(const WorldElevationRaster& raster) const {
+        if (!raster.valid(nearest)) return HeightTile::noData;
+        const bool land = nearest > 0;
+        const auto value = std::lround(weights[land] > 0 ? heights[land] / weights[land] : nearest);
+        return static_cast<std::int16_t>(land ? std::max(value, 1L) : value);
+    }
+};
+
+using FilteredRow = std::array<FilteredHeight, samplingSide>;
+using FilteredGrid = std::array<FilteredRow, samplingSide>;
+
+FilteredRow filterRow(const WorldElevationRaster& raster, const float* line, const SampleAxis& axis, int west) {
+    FilteredRow filtered{};
+    for (int i = 0; i < samplingSide; ++i) {
+        auto& output = filtered[i];
+        output.nearest = line[axis[i].nearest - west];
+        for (int column = axis[i].first; column <= axis[i].last; ++column) {
+            const float elevation = line[column - west];
+            if (raster.valid(elevation)) output.add(elevation, axis[i].weight(column));
+        }
+    }
+    return filtered;
 }
 
 std::optional<SampleGrid> sampleTile(const WorldElevationRaster& raster, TerrainTileId id,
-                                     const ResourceManager* resources, std::stop_token stop) {
+                                     const ResourceManager* resources, std::mutex* readMutex,
+                                     std::stop_token stop) {
     const auto x = longitudeSamples(id, raster);
     const auto y = latitudeSamples(id, raster);
-    const auto west = x.front().knot;
-    const auto width = x.back().knot - west + 2;
-    const auto north = y.front().knot;
-    const auto south = std::min(y.back().knot + 1, raster.rows - 1);
-    const auto height = south - north + 1;
+    const auto west = std::ranges::min(x, {}, &SampleWindow::first).first;
+    const auto width = std::ranges::max(x, {}, &SampleWindow::last).last - west + 1;
+    const auto north = std::ranges::min(y, {}, &SampleWindow::first).first;
+    const auto height = std::ranges::max(y, {}, &SampleWindow::last).last - north + 1;
     constexpr std::size_t maximumBlockSamples = 1'100'000;
     const auto samplesInBlock = static_cast<std::size_t>(width) * height;
     bool wholeBlock = samplesInBlock <= maximumBlockSamples;
     std::optional<ResourceReservation> reservation;
     if (resources) {
-        const auto reserve = [&](std::size_t samples) {
-            return resources->tryReserve(ResourceKind::elevation,
-                sizeof(SampleGrid) + samples * (sizeof(float) + sizeof(std::uint8_t)));
+        const auto reserve = [&](std::size_t samples, std::size_t filters) {
+            return resources->tryReserve(ResourceKind::elevation, sizeof(SampleGrid) + filters +
+                samples * (sizeof(float) + sizeof(std::uint8_t)));
         };
-        if (wholeBlock) reservation = reserve(samplesInBlock);
+        if (wholeBlock) reservation = reserve(samplesInBlock, sizeof(FilteredGrid) + sizeof(FilteredRow));
         if (!reservation) {
             wholeBlock = false;
-            reservation = reserve(static_cast<std::size_t>(width) * 2);
+            reservation = reserve(width, sizeof(FilteredRow) * 2);
         }
         if (!reservation) throw ResourcePressure("Terrain normalization working memory");
     }
-    std::vector<float> values(wholeBlock ? samplesInBlock : static_cast<std::size_t>(width) * 2);
-    if (wholeBlock) raster.read(west, north, width, height, values.data(), width);
-
+    std::vector<float> values(wholeBlock ? samplesInBlock : static_cast<std::size_t>(width));
+    const auto read = [&](int row, int lines) {
+        std::unique_lock<std::mutex> lock;
+        if (readMutex) lock = std::unique_lock(*readMutex);
+        if (stop.stop_requested()) return false;
+        raster.read(west, row, width, lines, values.data(), width);
+        return true;
+    };
     SampleGrid result{};
-    int lastRow = -1;
-    for (int j = 0; j < samplingSide; ++j) {
-        if (stop.stop_requested()) return {};
-        const auto row = y[j].knot;
-        const auto nextRow = std::min(row + 1, raster.rows - 1);
-        const float* top;
-        const float* bottom;
-        if (wholeBlock) {
-            top = values.data() + static_cast<std::size_t>(row - north) * width;
-            bottom = values.data() + static_cast<std::size_t>(nextRow - north) * width;
-        } else {
-            if (row != lastRow) {
-                raster.read(west, row, width, nextRow - row + 1, values.data(), width);
-                lastRow = row;
+    const auto writeRow = [&](const FilteredRow& filtered, int index) {
+        for (int i = 0; i < samplingSide; ++i) result[index * samplingSide + i] = filtered[i].height(raster);
+    };
+    const auto accumulate = [&](FilteredRow& destination, const FilteredRow& row, int pixel, int sample) {
+        const auto weight = y[sample].weight(pixel);
+        const bool center = pixel == y[sample].nearest;
+        for (int i = 0; i < samplingSide; ++i) destination[i].add(row[i], weight, center);
+    };
+
+    if (wholeBlock) {
+        if (!read(north, height)) return {};
+        const auto filtered = std::make_unique<FilteredGrid>();
+        // Reuse each horizontally filtered native row across the overlapping
+        // latitude footprints.
+        int first = 0;
+        for (int pixel = north; pixel < north + height; ++pixel) {
+            if (stop.stop_requested()) return {};
+            while (first < samplingSide && y[first].last < pixel) ++first;
+            if (first == samplingSide || y[first].first > pixel) continue;
+            const auto row = filterRow(raster, values.data() + static_cast<std::size_t>(pixel - north) * width, x, west);
+            for (int j = first; j < samplingSide && y[j].first <= pixel; ++j) {
+                if (pixel <= y[j].last) accumulate((*filtered)[j], row, pixel, j);
             }
-            top = values.data();
-            bottom = top + (nextRow - row) * width;
         }
-        for (int i = 0; i < samplingSide; ++i) {
-            result[j * samplingSide + i] = interpolate(raster, top, bottom, {x[i].knot - west, x[i].fraction}, y[j]);
+        for (int j = 0; j < samplingSide; ++j) writeRow((*filtered)[j], j);
+        return result;
+    }
+
+    int previous = -1;
+    FilteredRow row{};
+    for (int j = 0; j < samplingSide; ++j) {
+        FilteredRow filtered{};
+        for (int pixel = y[j].first; pixel <= y[j].last; ++pixel) {
+            if (stop.stop_requested()) return {};
+            if (pixel != previous) {
+                if (!read(pixel, 1)) return {};
+                row = filterRow(raster, values.data(), x, west);
+                previous = pixel;
+            }
+            accumulate(filtered, row, pixel, j);
         }
+        writeRow(filtered, j);
     }
     return result;
 }
@@ -176,25 +269,38 @@ float geometricError(const SampleGrid& samples) {
     return error;
 }
 
-TerrainTileProvenance provenance(const WorldElevationRaster& raster, bool packaged) {
+enum class WorldDatum { unverified, gebco, egm2008 };
+
+WorldDatum referenceDatum(const WorldElevationRaster& raster, bool bundled) {
     const auto* doi = raster.data->GetMetadataItem("NC_GLOBAL#identifier_product_doi");
-    const bool gebco = packaged || (doi && std::string_view(doi).find("4f68d5c7-45eb-f999-e063-7086abc036fa") != std::string_view::npos);
+    if (bundled || (doi && std::string_view(doi).find("4f68d5c7-45eb-f999-e063-7086abc036fa") != std::string_view::npos)) {
+        return WorldDatum::gebco;
+    }
+    const auto* verticalDatum = raster.data->GetMetadataItem("VERTICAL_DATUM");
+    return verticalDatum && std::string_view(verticalDatum) == "EGM2008" ? WorldDatum::egm2008 : WorldDatum::unverified;
+}
+
+TerrainTileProvenance provenance(WorldDatum datum, double nativeSpacing) {
+    const bool gebco = datum == WorldDatum::gebco;
     return TerrainTileProvenance{
         .source = gebco ? "GEBCO" : "Imported worldwide grid",
         .version = gebco ? "2026" : "",
-        .datum = gebco ? "Approximate mean sea level" : "Unverified source datum",
-        .resolutionMetres = static_cast<float>(std::max(raster.projection[1], -raster.projection[5]) * metersPerDegree),
-        .datumStatus = TerrainDatumStatus::approximate,
+        .datum = gebco ? "Approximate mean sea level" :
+                         (datum == WorldDatum::egm2008 ? "EGM2008" : "Unverified source datum"),
+        .resolutionMetres = static_cast<float>(nativeSpacing * metersPerDegree),
+        .datumStatus = datum == WorldDatum::egm2008 ? TerrainDatumStatus::native : TerrainDatumStatus::approximate,
     };
 }
 
 std::shared_ptr<const HeightTile> normalize(const WorldElevationRaster& raster, TerrainTileId id,
-                                            const TerrainTileProvenance& source, const ResourceManager* resources,
+                                            const TerrainTileProvenance& source, std::string_view generation,
+                                            const ResourceManager* resources, std::mutex* readMutex,
                                             std::stop_token stop) {
-    const auto samples = sampleTile(raster, id, resources, stop);
+    const auto samples = sampleTile(raster, id, resources, readMutex, stop);
     if (!samples) return {};
     auto tile = std::make_shared<HeightTile>();
     tile->id = id;
+    std::uint16_t validSamples = 0;
     for (int y = 0; y < HeightTile::side; ++y) {
         for (int x = 0; x < HeightTile::side; ++x) {
             const auto value = (*samples)[2 * y * samplingSide + 2 * x];
@@ -202,22 +308,107 @@ std::shared_ptr<const HeightTile> normalize(const WorldElevationRaster& raster, 
             tile->elevations[index] = value;
             if (value != HeightTile::noData) {
                 tile->classification[index] = value > 0 ? TerrainSurface::land : TerrainSurface::water;
+                ++validSamples;
             }
         }
     }
     tile->maximumError = geometricError(*samples);
     tile->provenance = source;
+    const double northing = terrainTileSample(id, 0, HeightTile::intervals / 2).y;
+    const double groundSample = worldWidth / ((1 << id.zoom) * HeightTile::intervals) /
+                                std::cosh(northing * (2 * std::numbers::pi / worldWidth));
+    tile->provenance.effectiveResolutionMetres = std::max(source.resolutionMetres, static_cast<float>(groundSample));
+    if (validSamples) {
+        tile->contributions.push_back({
+            .source = source.source, .generation = std::string(generation), .datum = source.datum,
+            .nativeResolutionMetres = source.resolutionMetres, .uncertaintyMetres = source.uncertaintyMetres,
+            .datumStatus = source.datumStatus, .sampleCount = validSamples,
+        });
+    }
     return tile;
 }
 
 bool coversTile(const HeightTile& tile) {
+    return std::ranges::none_of(tile.elevations, [](auto elevation) { return elevation == HeightTile::noData; });
+}
+
+bool compatibleDatum(const TerrainTileProvenance& high, const TerrainTileProvenance& low) {
+    if (high.datum != low.datum) return false;
+    // GEBCO layers are reduced or native representations of the same
+    // nominal reference. A generic import without identified datum cannot
+    // contribute samples to a surface from another file.
+    return (high.datumStatus == TerrainDatumStatus::native && low.datumStatus == TerrainDatumStatus::native) ||
+           (high.source == "GEBCO" && low.source == "GEBCO" && high.version == low.version);
+}
+
+void mergeSamples(HeightTile& tile, const HeightTile& donor) {
+    if (donor.contributions.empty()) return;
+    const auto sourceIndex = static_cast<std::uint8_t>(tile.contributions.size());
+    auto source = donor.contributions.front();
+    source.sampleCount = 0;
+    for (std::size_t index = 0; index < tile.elevations.size(); ++index) {
+        if (tile.elevations[index] != HeightTile::noData || donor.elevations[index] == HeightTile::noData) continue;
+        if (tile.sampleSources.empty()) {
+            tile.sampleSources.resize(tile.elevations.size());
+            for (std::size_t i = 0; i < tile.elevations.size(); ++i) {
+                tile.sampleSources[i] = tile.elevations[i] == HeightTile::noData ? HeightTile::unknownSource : 0;
+            }
+        }
+        tile.elevations[index] = donor.elevations[index];
+        tile.classification[index] = donor.classification[index];
+        tile.sampleSources[index] = sourceIndex;
+        ++source.sampleCount;
+    }
+    if (!source.sampleCount) return;
+    tile.contributions.push_back(std::move(source));
+    tile.maximumError = std::max(tile.maximumError, donor.maximumError);
+    tile.provenance.effectiveResolutionMetres =
+        std::max(tile.provenance.effectiveResolutionMetres, donor.provenance.effectiveResolutionMetres);
+}
+
+void includeCompositionError(HeightTile& tile) {
+    if (tile.contributions.size() < 2) return;
     for (int y = 0; y <= HeightTile::intervals; ++y) {
         for (int x = 0; x <= HeightTile::intervals; ++x) {
-            if (tile.elevations[HeightTile::sampleIndex(x, y)] == HeightTile::noData) return false;
+            const bool oddX = x % 2 != 0;
+            const bool oddY = y % 2 != 0;
+            if (!oddX && !oddY) continue;
+            const auto actual = tile.elevations[HeightTile::sampleIndex(x, y)];
+            const auto first = tile.elevations[HeightTile::sampleIndex(x + (oddY ? oddX : -1), y - oddY)];
+            const auto second = tile.elevations[HeightTile::sampleIndex(x + (oddY ? -oddX : 1), y + oddY)];
+            if (actual == HeightTile::noData || first == HeightTile::noData || second == HeightTile::noData) continue;
+            tile.maximumError = std::max(tile.maximumError, std::abs(actual - (first + second) * 0.5F));
         }
     }
-    return true;
 }
+
+template<class T, std::size_t Size>
+class IdleConnections {
+public:
+    std::unique_ptr<T> take() {
+        const std::lock_guard lock(mutex_);
+        for (auto& connection : connections_) {
+            if (connection) return std::move(connection);
+        }
+        return {};
+    }
+
+    void give(std::unique_ptr<T> connection) {
+        if (!connection) return;
+        const std::lock_guard lock(mutex_);
+        for (auto& slot : connections_) {
+            if (!slot) {
+                slot = std::move(connection);
+                return;
+            }
+        }
+    }
+
+private:
+    std::mutex mutex_;
+    std::array<std::unique_ptr<T>, Size> connections_;
+};
+
 
 std::string packagedGeneration(const fs::path& path) {
     std::ifstream file(path, std::ios::binary);
@@ -271,23 +462,133 @@ struct WorldTerrainSource::Impl {
     Impl(fs::path directory, fs::path packagedGrid, std::shared_ptr<const ResourceManager> budgets)
         : cache(std::move(directory)), package(std::move(packagedGrid)), resources(std::move(budgets)) {}
 
+    using Clock = std::chrono::steady_clock;
+
     struct Source {
         fs::path path;
         std::string fileIdentity;
         std::string generation;
-        bool bundled{};
-        std::unique_ptr<WorldElevationRaster> raster;
         TerrainTileProvenance attribution;
+        double columnSpacing{}, rowSpacing{};
+        int columns{}, rows{};
+        WorldDatum datum{WorldDatum::unverified};
+        bool packaged{}, netCdf{};
+        IdleConnections<WorldElevationRaster, 2> readers;
+        std::mutex netCdfMutex;
+        std::unique_ptr<WorldElevationRaster> netCdfReader;
+        std::atomic<Clock::time_point> retryAfter{};
+        std::atomic<unsigned> readFailures{};
+
+        // Bound the spatial footprint of a native read. Small standalone
+        // grids can also supply the overview. Large installations leave
+        // coarse nodes on the coarse level or the packaged fallback.
+        bool fits(int zoom) const {
+            constexpr double maximumPixelsPerInterval = 12.0;
+            const auto spacing = 360.0 / ((1 << zoom) * HeightTile::intervals);
+            return (columns <= 1400 && rows <= 700) ||
+                   spacing <= maximumPixelsPerInterval * std::min(columnSpacing, rowSpacing);
+        }
     };
 
-    std::shared_ptr<const HeightTile> load(TerrainTileId id, std::stop_token stop) {
-        if (!validTerrainTileId(id) || stop.stop_requested()) return {};
-        const std::lock_guard lock(mutex);
-        if (stop.stop_requested()) return {};
-        if (!storeAttempted) openStore();
-        if (canonical) return readTile(*canonical, id, stop);
-        if (sourceUnavailable) return {};
+    // Derived source headers let warm caches select a world tier before
+    // GDAL registers drivers or opens NetCDF/HDF5. There are at most four
+    // small records and a raw file identity change invalidates its record.
+    fs::path sourceHeaderPath(std::size_t level) const {
+        return cache / terrainStoreCacheDirectory / ("world-source-" + std::to_string(level) + ".meta");
+    }
 
+    static bool validPackagedGeneration(std::string_view generation) {
+        const auto prefix = std::string(normalizationVersion) + ":sha256:";
+        if (!generation.starts_with(prefix)) return false;
+        generation.remove_prefix(prefix.size());
+        return generation.size() == 64 && std::ranges::all_of(generation, [](char character) {
+            return (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f');
+        });
+    }
+
+    static std::uint64_t headerChecksum(std::string_view text) {
+        std::uint64_t checksum = 14695981039346656037ULL;
+        for (const unsigned char byte : text) {
+            checksum = (checksum ^ byte) * 1099511628211ULL;
+        }
+        return checksum;
+    }
+
+    bool readSourceHeader(Source& source, std::size_t level) const {
+        if (cache.empty()) return false;
+        try {
+            const auto bytes = readWholeFile(sourceHeaderPath(level), 512);
+            const std::string text(bytes.begin(), bytes.end());
+            const auto separator = text.find('\n');
+            if (separator == std::string::npos) return false;
+            const std::string_view payload(text.data(), separator);
+            const auto end = text.data() + text.size();
+            std::uint64_t checksum{};
+            const auto decoded = std::from_chars(text.data() + separator + 1, end, checksum);
+            if (decoded.ec != std::errc{} || decoded.ptr != end || checksum != headerChecksum(payload)) return false;
+            std::istringstream stream{std::string(payload)};
+            std::string identity, generation;
+            int columns{}, rows{}, datum{}, netCdf{};
+            double columnSpacing{}, rowSpacing{};
+            if (!(stream >> identity >> generation >> columns >> rows >> columnSpacing >> rowSpacing >> datum >> netCdf) ||
+                identity != source.fileIdentity ||
+                (!source.generation.empty() && generation != source.generation) ||
+                (source.generation.empty() && !validPackagedGeneration(generation)) ||
+                columns < 4 || columns > 172800 || rows < 2 || rows > 86400 ||
+                !std::isfinite(columnSpacing) || !std::isfinite(rowSpacing) ||
+                columnSpacing <= 0 || std::abs(columnSpacing * columns - 360) > columnSpacing * 0.01 ||
+                rowSpacing <= 0 || std::abs(rowSpacing * rows - 180) > rowSpacing * 2 ||
+                datum < 0 || datum > static_cast<int>(WorldDatum::egm2008) || netCdf < 0 || netCdf > 1) return false;
+            source.generation = std::move(generation);
+            source.columns = columns;
+            source.rows = rows;
+            source.columnSpacing = columnSpacing;
+            source.rowSpacing = rowSpacing;
+            source.datum = static_cast<WorldDatum>(datum);
+            source.netCdf = netCdf != 0;
+            return true;
+        } catch (const std::exception&) {
+            return false;
+        }
+    }
+
+    void writeSourceHeader(const Source& source, std::size_t level) const {
+        if (cache.empty()) return;
+        std::ostringstream stream;
+        stream << source.fileIdentity << ' ' << source.generation << ' ' << source.columns << ' ' << source.rows
+               << ' ' << std::setprecision(std::numeric_limits<double>::max_digits10)
+               << source.columnSpacing << ' ' << source.rowSpacing << ' ' << static_cast<int>(source.datum)
+               << ' ' << source.netCdf;
+        auto text = stream.str();
+        const auto checksum = headerChecksum(text);
+        text += '\n' + std::to_string(checksum);
+        const auto bytes = std::span(reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
+        try {
+            publishFile(sourceHeaderPath(level), {bytes});
+        } catch (const std::exception&) {
+            // Raw source discovery still works when metadata cannot be saved.
+        }
+    }
+
+    using SourceSet = std::array<std::shared_ptr<Source>, 4>;
+    struct Inventory {
+        std::uint64_t revision{};
+        SourceSet sources;
+    };
+
+    static constexpr auto probeInterval = std::chrono::seconds(2);
+
+    std::shared_ptr<const Inventory> refresh(bool force, std::stop_token stop) {
+        auto previous = inventory.load();
+        const auto now = Clock::now();
+        if (stop.stop_requested()) return previous;
+        if (!force && previous && now < nextProbe.load()) return previous;
+
+        std::unique_lock lock(refreshMutex, std::defer_lock);
+        if (!previous) lock.lock();
+        else if (!lock.try_lock()) return previous;
+        previous = inventory.load();
+        if (!force && previous && now < nextProbe.load()) return previous;
         const auto directory = cache / worldReliefCacheDirectory;
         const std::array choices{
             cache.empty() ? fs::path{} : directory / "full.grid",
@@ -295,98 +596,274 @@ struct WorldTerrainSource::Impl {
             cache.empty() ? fs::path{} : directory / "coarse.grid",
             package.empty() ? packagedTerrainGrid() : package,
         };
+        SourceSet sources;
+        bool retrying = false;
         for (std::size_t i = 0; i < choices.size(); ++i) {
+            if (stop.stop_requested()) return previous;
             const auto& path = choices[i];
-            if (stop.stop_requested()) return {};
             if (path.empty()) continue;
-            const bool bundled = i == choices.size() - 1 && package.empty();
-            auto fileIdentity = rasterGeneration(path);
-            if (fileIdentity.empty()) continue;
-            auto generation = bundled ? packagedGeneration(path) : fileIdentity;
-            if (generation.empty()) continue;
-
+            auto identity = rasterGeneration(path);
+            if (identity.empty()) continue;
+            auto current = previous ? previous->sources[i] : nullptr;
+            if (current && current->fileIdentity == identity && current->path == path) {
+                auto retry = current->retryAfter.load();
+                if (retry != Clock::time_point{} && now >= retry &&
+                    current->retryAfter.compare_exchange_strong(retry, Clock::time_point{})) retrying = true;
+                sources[i] = std::move(current);
+                continue;
+            }
             try {
-                Source source{.path = path, .fileIdentity = std::move(fileIdentity),
-                    .generation = std::move(generation), .bundled = bundled, .raster = {}, .attribution = {}};
-                // Choose one canonical source with root coverage. A cached
-                // root is proof of coverage for the same source generation.
-                if (auto root = readTile(source, {}, stop); root && !stop.stop_requested() &&
-                    rasterGeneration(path) == source.fileIdentity) {
-                    canonical = std::make_unique<Source>(std::move(source));
-                    return id.zoom == 0 ? std::move(root) : readTile(*canonical, id, stop);
+                const bool packaged = i + 1 == choices.size();
+                const bool usePackagedDigest = packaged && package.empty();
+                auto source = std::make_shared<Source>();
+                source->path = path;
+                source->fileIdentity = identity;
+                if (!usePackagedDigest) source->generation = identity;
+                source->packaged = packaged;
+                if (!readSourceHeader(*source, i)) {
+                    if (usePackagedDigest) source->generation = packagedGeneration(path);
+                    if (source->generation.empty()) continue;
+                    const CPLErrorHandlerPusher quiet(CPLQuietErrorHandler);
+                    auto raster = std::make_unique<WorldElevationRaster>(path);
+                    if (rasterGeneration(path) != identity) {
+                        sources[i] = std::move(current);
+                        continue;
+                    }
+                    source->columns = raster->columns;
+                    source->rows = raster->rows;
+                    source->columnSpacing = raster->projection[1];
+                    source->rowSpacing = -raster->projection[5];
+                    source->datum = referenceDatum(*raster, packaged && package.empty());
+                    source->netCdf = std::string_view(raster->data->GetDriverName()) == "netCDF";
+                    if (source->netCdf) source->netCdfReader = std::move(raster);
+                    else source->readers.give(std::move(raster));
+                    writeSourceHeader(*source, i);
+                } else if (rasterGeneration(path) != identity) {
+                    sources[i] = std::move(current);
+                    continue;
                 }
-            } catch (const ResourcePressure&) {
-                throw;
+                source->attribution = provenance(source->datum, std::max(source->columnSpacing, source->rowSpacing));
+                sources[i] = std::move(source);
+                failedIdentity[i].clear();
             } catch (const std::exception& error) {
-                std::clog << "Terrain grid " << path << ": " << error.what() << '\n';
+                if (failedIdentity[i] != identity) {
+                    std::clog << "Terrain grid " << path << ": " << error.what() << '\n';
+                    failedIdentity[i] = std::move(identity);
+                }
+                // A bad candidate cannot replace the last published catalog
+                // entry. Its already-normalized tiles remain usable and the
+                // candidate can be probed again after a transient failure.
+                sources[i] = std::move(current);
             }
         }
-        sourceUnavailable = !stop.stop_requested();
-        return {};
+        if (stop.stop_requested()) return previous;
+        nextProbe.store(now + probeInterval);
+        if (!retrying && previous && sources == previous->sources) return previous;
+        auto updated = std::make_shared<Inventory>(Inventory{
+            .revision = previous ? previous->revision + 1 : 1,
+            .sources = std::move(sources),
+        });
+        float best = -1.0F;
+        for (const auto& source : updated->sources) {
+            if (source && (best < 0 || source->attribution.resolutionMetres < best)) {
+                best = source->attribution.resolutionMetres;
+            }
+        }
+        inventory.store(updated);
+        availableResolution.store(best);
+        publishedRevision.store(updated->revision);
+        return updated;
     }
 
-    void openStore() {
-        storeAttempted = true;
-        if (cache.empty()) return;
+    std::unique_ptr<TerrainStore> takeStore() {
+        if (cache.empty()) return {};
+        if (auto store = stores.take()) return store;
+        if (Clock::now() < nextStoreRetry.load()) return {};
         try {
             const auto directory = cache / terrainStoreCacheDirectory;
             fs::create_directories(directory);
-            store = std::make_unique<TerrainStore>(directory / normalizedTerrainDatabaseName);
+            return std::make_unique<TerrainStore>(directory / normalizedTerrainDatabaseName);
         } catch (const std::exception& error) {
-            std::clog << "Terrain store: " << error.what() << '\n';
+            const auto retry = Clock::now() + probeInterval;
+            if (nextStoreRetry.exchange(retry) < retry - probeInterval) {
+                std::clog << "Terrain store: " << error.what() << '\n';
+            }
+            return {};
         }
     }
 
-    std::shared_ptr<const HeightTile> readTile(Source& source, TerrainTileId id, std::stop_token stop) {
+    struct CacheWrite {
+        std::string generation;
+        std::shared_ptr<const HeightTile> tile;
+        TerrainCacheWrite retention;
+    };
+    static constexpr std::size_t maximumWriteBatch = 32;
+
+    void publishTile(TerrainStore& store, CacheWrite write) {
+        {
+            const std::lock_guard lock(writeMutex);
+            if (pendingWrites.size() >= maximumWriteBatch) return;
+            pendingWrites.push_back(std::move(write));
+            if (writerActive) return;
+            writerActive = true;
+        }
+        std::vector<CacheWrite> batch;
+        for (;;) {
+            {
+                const std::lock_guard lock(writeMutex);
+                if (pendingWrites.empty()) {
+                    writerActive = false;
+                    return;
+                }
+                batch.swap(pendingWrites);
+            }
+            try {
+                std::vector<TerrainCacheEntry> entries;
+                entries.reserve(batch.size());
+                for (const auto& item : batch) entries.push_back({item.generation, *item.tile, item.retention});
+                (void)store.writeBatch(entries);
+            } catch (const std::exception& error) {
+                std::clog << "Write normalized terrain: " << error.what() << '\n';
+            }
+            batch.clear();
+        }
+    }
+
+    std::shared_ptr<const HeightTile> readTile(Source& source, TerrainStore* store, TerrainTileId id,
+                                               std::stop_token stop, bool prepared) {
         if (store) {
             try {
-                if (auto cached = store->read(id, source.generation); cached && coversTile(*cached) &&
-                    !stop.stop_requested()) {
+                if (auto cached = store->read(id, source.generation); cached && !stop.stop_requested()) {
                     return std::make_shared<HeightTile>(std::move(*cached));
                 }
             } catch (const std::exception& error) {
-                disableStore(error);
+                std::clog << "Read normalized terrain: " << error.what() << '\n';
             }
         }
-
-        // A source can be replaced after its cached root was published but
-        // before a descendant requires its first raster read. Keep the
-        // cached generation available and refuse to mix in the replacement.
-        if (stop.stop_requested() || rasterGeneration(source.path) != source.fileIdentity) return {};
-        if (!source.raster) {
-            const CPLErrorHandlerPusher quiet(CPLQuietErrorHandler);
-            auto raster = std::make_unique<WorldElevationRaster>(source.path);
-            if (rasterGeneration(source.path) != source.fileIdentity) return {};
-            source.attribution = provenance(*raster, source.bundled);
-            source.raster = std::move(raster);
-        }
-
-        auto tile = normalize(*source.raster, id, source.attribution, resources.get(), stop);
-        if (!tile || !coversTile(*tile) || stop.stop_requested() ||
+        if (stop.stop_requested() || Clock::now() < source.retryAfter.load() ||
             rasterGeneration(source.path) != source.fileIdentity) return {};
+        const auto started = Clock::now();
+        const auto open = [&]() -> std::unique_ptr<WorldElevationRaster> {
+            if (stop.stop_requested() || rasterGeneration(source.path) != source.fileIdentity) return {};
+            const CPLErrorHandlerPusher quiet(CPLQuietErrorHandler);
+            auto reader = std::make_unique<WorldElevationRaster>(source.path);
+            if (rasterGeneration(source.path) != source.fileIdentity) return {};
+            return reader;
+        };
+        std::unique_ptr<WorldElevationRaster> reader;
+        WorldElevationRaster* raster = nullptr;
+        if (source.netCdf) {
+            // NetCDF/HDF5 already serialize dataset I/O. Share decoded GDAL
+            // blocks and release the lock before the CPU filter runs.
+            const std::lock_guard lock(source.netCdfMutex);
+            if (!source.netCdfReader) source.netCdfReader = open();
+            raster = source.netCdfReader.get();
+        } else {
+            reader = source.readers.take();
+            if (!reader) reader = open();
+            raster = reader.get();
+        }
+        if (!raster) return {};
+        auto tile = normalize(*raster, id, source.attribution, source.generation, resources.get(),
+                              source.netCdf ? &source.netCdfMutex : nullptr, stop);
+        if (!tile || stop.stop_requested() || rasterGeneration(source.path) != source.fileIdentity) return {};
+        source.readFailures.store(0);
+        source.retryAfter.store(Clock::time_point{});
+        if (reader && (!resources || !resources->snapshot().pressured())) source.readers.give(std::move(reader));
         if (store) {
             try {
-                (void)store->write(source.generation, *tile);
+                const auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started);
+                publishTile(*store, {
+                    .generation = source.generation,
+                    .tile = tile,
+                    .retention = {
+                        .reconstructionMilliseconds = static_cast<std::uint32_t>(
+                            std::min(milliseconds.count(), std::int64_t{60'000})),
+                        .prepared = prepared,
+                        .protectFallback = source.packaged && id.zoom <= 1 && coversTile(*tile),
+                    },
+                });
             } catch (const std::exception& error) {
-                disableStore(error);
+                std::clog << "Write normalized terrain: " << error.what() << '\n';
             }
         }
         return tile;
     }
 
-    void disableStore(const std::exception& error) {
-        std::clog << "Terrain store: " << error.what() << '\n';
-        store.reset();
+    std::shared_ptr<const HeightTile> compose(const SourceSet& sources, TerrainStore* store,
+                                              TerrainTileId id, std::stop_token stop, bool prepared) {
+        std::array<Source*, std::tuple_size_v<SourceSet>> candidates{};
+        auto end = candidates.begin();
+        for (const auto& source : sources) {
+            if (source && source->fits(id.zoom)) *end++ = source.get();
+        }
+        // Stable ties keep the explicit installed-level precedence.
+        std::stable_sort(candidates.begin(), end, [](const auto* left, const auto* right) {
+            return left->attribution.resolutionMetres < right->attribution.resolutionMetres;
+        });
+
+        std::shared_ptr<HeightTile> composed;
+        std::shared_ptr<const HeightTile> completeFallback;
+        for (auto it = candidates.begin(); it != end && !stop.stop_requested(); ++it) {
+            auto& source = **it;
+            const bool compatible = composed && compatibleDatum(composed->provenance, source.attribution);
+            if (composed && !compatible && completeFallback) continue;
+            std::shared_ptr<const HeightTile> input;
+            try {
+                input = readTile(source, store, id, stop, prepared);
+            } catch (const ResourcePressure&) {
+                throw;
+            } catch (const std::exception& error) {
+                const auto failures = source.readFailures.fetch_add(1);
+                const auto delay = std::chrono::seconds(1U << std::min(failures, 5U));
+                source.retryAfter.store(Clock::now() + delay);
+                if (failures == 0) std::clog << "Read terrain grid " << source.path << ": " << error.what() << '\n';
+                continue;
+            }
+            if (!input || input->contributions.empty()) continue;
+            if (compatible) {
+                mergeSamples(*composed, *input);
+                if (coversTile(*composed)) {
+                    includeCompositionError(*composed);
+                    return composed;
+                }
+            } else if (coversTile(*input)) {
+                if (!composed) return input;
+                completeFallback = std::move(input);
+            } else if (!composed && (source.attribution.source == "GEBCO" ||
+                                     source.attribution.datumStatus == TerrainDatumStatus::native)) {
+                composed = std::make_shared<HeightTile>(*input);
+            }
+        }
+        if (completeFallback) return completeFallback;
+        if (composed) includeCompositionError(*composed);
+        return composed;
+    }
+
+    std::shared_ptr<const HeightTile> load(TerrainTileId id, std::stop_token stop, bool prepared) {
+        if (!validTerrainTileId(id) || stop.stop_requested()) return {};
+        const auto selected = refresh(false, stop);
+        if (!selected || stop.stop_requested()) return {};
+        auto store = takeStore();
+        auto tile = compose(selected->sources, store.get(), id, stop, prepared);
+        stores.give(std::move(store));
+        if (stop.stop_requested() || inventory.load() != selected) return {};
+        return tile;
     }
 
     fs::path cache;
     fs::path package;
     std::shared_ptr<const ResourceManager> resources;
-    std::mutex mutex;
-    bool storeAttempted{};
-    bool sourceUnavailable{};
-    std::unique_ptr<TerrainStore> store;
-    std::unique_ptr<Source> canonical;
+    std::mutex refreshMutex;
+    std::array<std::string, std::tuple_size_v<SourceSet>> failedIdentity;
+    std::atomic<Clock::time_point> nextProbe{}, nextStoreRetry{};
+    std::atomic<std::shared_ptr<const Inventory>> inventory;
+    std::atomic<std::uint64_t> publishedRevision{};
+    std::atomic<float> availableResolution{-1.0F};
+    IdleConnections<TerrainStore, 4> stores;
+    std::mutex writeMutex;
+    std::vector<CacheWrite> pendingWrites;
+    bool writerActive{};
 };
 
 WorldTerrainSource::WorldTerrainSource(fs::path cache, fs::path package,
@@ -395,8 +872,21 @@ WorldTerrainSource::WorldTerrainSource(fs::path cache, fs::path package,
 
 WorldTerrainSource::~WorldTerrainSource() = default;
 
-std::shared_ptr<const HeightTile> WorldTerrainSource::load(TerrainTileId id, std::stop_token stop) {
-    return impl_->load(id, stop);
+std::uint64_t WorldTerrainSource::revision() const noexcept {
+    return impl_->publishedRevision.load();
+}
+
+float WorldTerrainSource::availableResolutionMetres() const noexcept {
+    return impl_->availableResolution.load();
+}
+
+std::uint64_t WorldTerrainSource::refresh(std::stop_token stop) {
+    if (const auto catalog = impl_->refresh(true, stop)) return catalog->revision;
+    return 0;
+}
+
+std::shared_ptr<const HeightTile> WorldTerrainSource::load(TerrainTileId id, std::stop_token stop, bool prepared) {
+    return impl_->load(id, stop, prepared);
 }
 
 } // namespace chart

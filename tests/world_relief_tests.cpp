@@ -140,10 +140,9 @@ void checkNoData(const fs::path& directory, const fs::path& input) {
     WorldTerrainSource world(cache);
     const auto root = world.load({});
     const auto detail = world.load({2, 2, 2});
-    require(root && detail && root->provenance.resolutionMetres == detail->provenance.resolutionMetres &&
-            detail->provenance.resolutionMetres > 100000.0F &&
+    require(root && detail && root->provenance.source == "GEBCO" && detail->provenance.source == "GEBCO" &&
             std::ranges::none_of(detail->elevations, [](auto value) { return value == HeightTile::noData; }),
-            "A NoData boundary must keep the complete canonical fallback");
+            "A sparse import without an identified datum must keep complete worldwide fallback coverage");
 }
 
 void checkBadImports(const fs::path& directory, const fs::path& good) {

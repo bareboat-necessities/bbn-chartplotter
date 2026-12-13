@@ -10,11 +10,12 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 
 namespace chart {
 
-inline constexpr std::string_view terrainStoreCacheDirectory = "normalized-terrain-v2";
+inline constexpr std::string_view terrainStoreCacheDirectory = "normalized-terrain-v3";
 inline constexpr std::string_view normalizedTerrainDatabaseName = "world.sqlite3";
 
 struct TerrainStoreStatus {
@@ -28,12 +29,25 @@ struct TerrainPruneResult {
     std::uint64_t bytes{};
 };
 
+struct TerrainCacheWrite {
+    std::uint32_t reconstructionMilliseconds{};
+    bool prepared{};
+    // Reserved for the finest packaged fallback no deeper than level one.
+    bool protectFallback{};
+};
+
+struct TerrainCacheEntry {
+    std::string_view generation;
+    const HeightTile& tile;
+    TerrainCacheWrite retention;
+};
+
 // Counts every stored row, including invalid rows identified during verification.
 // Bytes include the database and any WAL. Missing stores return an empty status.
 // An unreadable database or unsupported schema throws.
 [[nodiscard]] TerrainStoreStatus normalizedTerrainStatus(const std::filesystem::path& cacheDirectory, bool verify);
 
-// Explicit maintenance on derived terrain. Reclaims fine tiles first and
+// Explicit maintenance on derived terrain. Reclaims low-retention tiles and
 // compacts the store. Original worldwide and regional rasters are untouched.
 [[nodiscard]] TerrainPruneResult pruneNormalizedTerrain(const std::filesystem::path& cacheDirectory,
                                                          std::uint64_t maximumBytes);
@@ -53,8 +67,14 @@ public:
 
     // The generation identifies the normalization algorithm, source versions,
     // constraints and datum model. Display and navigation settings never enter it.
-    // A false return means the write exceeded the configured database capacity.
-    [[nodiscard]] bool write(std::string_view generation, const HeightTile& tile);
+    // A false return means the cache could not admit the tile within its limits.
+    [[nodiscard]] bool write(std::string_view generation, const HeightTile& tile,
+                             TerrainCacheWrite retention = {});
+
+    // Persist prepared tiles in bounded transactions. Returns the number admitted.
+    // An optional flag for each entry records which writes committed.
+    [[nodiscard]] std::size_t writeBatch(std::span<const TerrainCacheEntry> entries,
+                                         std::span<std::uint8_t> admitted = {});
 
 private:
     struct Impl;

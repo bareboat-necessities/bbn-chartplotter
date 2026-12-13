@@ -5,153 +5,70 @@
 #include "terrain/terrain_canvas.hpp"
 
 #include "scheduler/resource_manager.hpp"
+#include "scheduler/worker_pool.hpp"
 #include "terrain/regional_terrain.hpp"
 #include "terrain/regional_terrain_store.hpp"
 #include "terrain/terrain_source.hpp"
+#include "terrain/terrain_lod.hpp"
 
 #include <algorithm>
 #include <condition_variable>
-#include <iostream>
+#include <future>
 #include <map>
 #include <mutex>
 
 namespace chart {
 namespace {
 
-TerrainTileId terrainId(ReliefTile id) { return {id.zoom, id.x, id.y}; }
-
-bool containsAnchor(TerrainTileId parent, TerrainTileId child) {
-    const auto difference = child.zoom - parent.zoom;
-    return difference >= 0 && parent.x == (child.x >> difference) && parent.y == (child.y >> difference);
-}
-
 class CanvasTerrainSource {
 public:
     explicit CanvasTerrainSource(const TerrainCanvasOptions& options)
         : world_(options.cacheDirectory, {}, options.resources),
+          inventory_(options.cacheDirectory, readableReliefProviders(options.providers)),
           regional_(options.cacheDirectory, options.resources) {}
 
-    std::vector<TerrainTileId> update(const RegionalReliefCoverage& coverage) {
-        const std::lock_guard lock(mutex_);
-        const auto stamp = ++sequence_;
-        std::vector<TerrainTileId> changed;
-        for (const auto& input : coverage) {
-            const auto id = terrainId(input.tile);
-            if (!validTerrainTileId(id) || id.zoom == 0) continue;
-            if (!regionalTerrainRaster(input)) {
-                std::erase_if(entries_, [&](const auto& entry) {
-                    if (entry.first != id && (!input.charted || !containsAnchor(id, entry.first))) return false;
-                    changed.push_back(entry.first);
-                    return true;
-                });
-                continue;
-            }
-            std::erase_if(entries_, [&](const auto& entry) {
-                if (entry.first == id || (!containsAnchor(id, entry.first) && !containsAnchor(entry.first, id))) {
-                    return false;
-                }
-                changed.push_back(entry.first);
-                return true;
-            });
-            auto [item, inserted] = entries_.try_emplace(id);
-            auto& entry = item->second;
-            entry.lastSeen = stamp;
-            if (inserted || !sameRegionalTerrainRasters(input, entry.input)) {
-                entry.input = input;
-                entry.payload.reset();
-                entry.failed = false;
-                entry.revision = stamp;
-                changed.push_back(id);
-            }
-        }
-        while (entries_.size() > maximumRegionalSources) {
-            const auto oldest = std::ranges::min_element(entries_, {}, [](const auto& entry) {
-                return entry.second.lastSeen;
-            });
-            changed.push_back(oldest->first);
-            entries_.erase(oldest);
-        }
-        return changed;
+    std::vector<TerrainTileId> registerSources(const RegionalReliefCoverage& coverage) {
+        return inventory_.registerSources(coverage);
     }
 
-    std::vector<TerrainTileId> anchors() const {
-        const std::lock_guard lock(mutex_);
-        std::vector<TerrainTileId> ids;
-        ids.reserve(entries_.size());
-        for (const auto& [id, entry] : entries_) {
-            if (!entry.failed) ids.push_back(id);
-        }
-        return ids;
+    std::vector<TerrainTileId> detailDomains(Bounds viewport) const {
+        return inventory_.detailDomains(viewport);
     }
+
+    std::vector<TerrainTileId> refresh(std::stop_token stop) {
+        (void)world_.refresh(stop);
+        return inventory_.refresh(stop);
+    }
+    std::uint64_t worldRevision() const { return world_.revision(); }
+    double availableWorldResolution() const { return world_.availableResolutionMetres(); }
 
     std::shared_ptr<const HeightTile> load(TerrainTileId id, std::stop_token stop) {
-        auto candidate = snapshot(id);
+        const auto input = inventory_.sources(id);
         auto base = world_.load(id, stop);
-        if (!candidate || stop.stop_requested()) return base;
+        if (!base || input.rasters.empty() || stop.stop_requested()) return base;
+        const auto composed = regional_.load(*base, input, stop).tile;
+        if (!composed || stop.stop_requested()) return base;
 
-        std::shared_ptr<const HeightTile> tile;
-        try {
-            if (base) tile = regional_.load(*base, candidate->input, stop).tile;
-        } catch (const ResourcePressure&) {
-            throw;
-        } catch (const std::exception& error) {
-            std::clog << "Regional terrain normalization: " << error.what() << '\n';
-        }
-        if (stop.stop_requested()) return {};
-        const std::lock_guard lock(mutex_);
-        const auto current = entries_.find(id);
-        if (current == entries_.end() || current->second.revision != candidate->revision) return {};
-        if (tile) {
-            current->second.payload = tile;
-            current->second.failed = false;
-            return tile;
-        }
-        current->second.failed = true;
-        failed_ = true;
-        return base;
-    }
-
-    bool takeFailure() {
-        const std::lock_guard lock(mutex_);
-        return std::exchange(failed_, false);
+        const std::lock_guard lock(presentationMutex_);
+        std::erase_if(regionalTiles_, [](const auto& entry) { return entry.second.expired(); });
+        regionalTiles_.insert_or_assign(id, composed);
+        return composed;
     }
 
     bool presented(const std::function<bool(TerrainTileId, const HeightTile*)>& test) const {
-        const std::lock_guard lock(mutex_);
-        return std::ranges::any_of(entries_, [&](const auto& item) {
-            const auto current = item.second.payload.lock();
+        const std::lock_guard lock(presentationMutex_);
+        return std::ranges::any_of(regionalTiles_, [&](const auto& item) {
+            const auto current = item.second.lock();
             return current && test(item.first, current.get());
         });
     }
 
 private:
-    struct Entry {
-        RegionalReliefInputs input;
-        std::weak_ptr<const HeightTile> payload;
-        std::uint64_t revision{};
-        std::uint64_t lastSeen{};
-        bool failed{};
-    };
-    struct Candidate {
-        RegionalReliefInputs input;
-        std::uint64_t revision{};
-    };
-    static constexpr std::size_t maximumRegionalSources = 96;
-
-    std::optional<Candidate> snapshot(TerrainTileId id) const {
-        const std::lock_guard lock(mutex_);
-        if (const auto found = entries_.find(id); found != entries_.end()) {
-            return Candidate{found->second.input, found->second.revision};
-        }
-        return {};
-    }
-
     WorldTerrainSource world_;
+    RegionalTerrainInventory inventory_;
     RegionalTerrainStore regional_;
-    mutable std::mutex mutex_;
-    std::map<TerrainTileId, Entry> entries_;
-    std::uint64_t sequence_{};
-    bool failed_{};
+    mutable std::mutex presentationMutex_;
+    std::map<TerrainTileId, std::weak_ptr<const HeightTile>> regionalTiles_;
 };
 
 } // namespace
@@ -167,9 +84,16 @@ public:
                 .wake = options_.wake,
                 .resources = options_.resources,
                 .maxZoom = maximumTerrainZoom,
-                .maxPending = 1,
+                .maxPending = std::min<std::size_t>(preparation_.size(), 8),
+                .availableWorldResolution = [source = source_] { return source->availableWorldResolution(); },
             });
         }
+    }
+
+    ~Impl() {
+        refreshStop_.request_stop();
+        if (sourceRefresh_) preparation_.cancelQueued(refreshJob_);
+        const std::lock_guard lock(*refreshWakeGate_);
     }
 
     void setCharts(std::span<const std::shared_ptr<const Chart>> charts) {
@@ -177,7 +101,8 @@ public:
         if (regional_) regional_->setCharts(charts_);
     }
 
-    TerrainCanvasFrame update(View view, Point size, Activity charts, bool active, bool approaching, bool regional) {
+    TerrainCanvasFrame update(View view, Point size, Activity charts, bool active, bool approaching, bool regional,
+                              Point drawable) {
         TerrainCanvasFrame frame;
         const bool detailEnabled = source_ && regional && (active || approaching);
         if (detailEnabled && !regional_) {
@@ -187,14 +112,25 @@ public:
             regional_->setCharts(charts_);
         }
         if (regional_ && regional_->requestViewport(view, size, charts, detailEnabled)) regionalReady_ = false;
-        if (regional_) {
-            const auto inputs = regional_->takeTerrainInputs();
-            const auto changed = inputs ? source_->update(*inputs) : std::vector<TerrainTileId>{};
-            const bool failed = source_->takeFailure();
-            if (!changed.empty() || failed) engine_->setDetailAnchors(source_->anchors());
-            if (!changed.empty()) engine_->invalidateTiles(changed);
+        if (engine_) {
+            if (regional_) {
+                if (const auto inputs = regional_->takeTerrainInputs()) {
+                    engine_->invalidateRegions(source_->registerSources(*inputs));
+                }
+            }
+            if (active || approaching) {
+                refreshSources();
+                const auto viewport = viewportBounds(view, displayedSize(view, size), terrainLodGuardPixels);
+                auto domains = viewport.valid() ? source_->detailDomains(viewport) : std::vector<TerrainTileId>{};
+                if (domains != detailDomains_) {
+                    engine_->setDetailDomains(domains);
+                    detailDomains_ = std::move(domains);
+                }
+            } else if (sourceRefresh_) {
+                refreshStop_.request_stop();
+            }
+            frame.surface = engine_->frame(view, size, active || approaching, !options_.viewportOnly, drawable);
         }
-        if (engine_) frame.surface = engine_->frame(view, size, active || approaching, !options_.viewportOnly);
         frame.resourceLimited = frame.surface.resourceLimited;
         if (!regional_) {
             frame.regionalReady = true;
@@ -217,12 +153,53 @@ public:
     }
 
 private:
+    void refreshSources() {
+        const auto revision = source_->worldRevision();
+        if (revision != 0) {
+            if (worldRevision_ != 0 && worldRevision_ != revision) engine_->invalidate();
+            worldRevision_ = revision;
+        }
+
+        const auto now = std::chrono::steady_clock::now();
+        if (sourceRefresh_) {
+            if (sourceRefresh_->wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+            try {
+                engine_->invalidateRegions(sourceRefresh_->get());
+            } catch (const std::exception&) {
+                // Existing source metadata remains usable after an unsuccessful refresh.
+            }
+            sourceRefresh_.reset();
+        }
+        if (now < nextRefresh_) return;
+
+        refreshStop_ = std::stop_source{};
+        auto work = std::make_shared<std::packaged_task<std::vector<TerrainTileId>()>>(
+            [source = source_, token = refreshStop_.get_token()] { return source->refresh(token); });
+        auto job = preparation_.tryPostTracked(Priority::nearbyChart,
+            [work, stop = refreshStop_.get_token(), wake = options_.wake, gate = refreshWakeGate_] {
+                (*work)();
+                const std::lock_guard lock(*gate);
+                if (wake && !stop.stop_requested()) wake();
+            });
+        if (!job) return;
+        refreshJob_ = *job;
+        sourceRefresh_ = work->get_future();
+        nextRefresh_ = now + std::chrono::seconds(2);
+    }
+
     WorkerPool& preparation_;
     TerrainCanvasOptions options_;
     std::shared_ptr<CanvasTerrainSource> source_;
     std::unique_ptr<TerrainEngine> engine_;
     std::vector<std::shared_ptr<const Chart>> charts_;
     std::unique_ptr<ReliefLoader> regional_;
+    std::optional<std::future<std::vector<TerrainTileId>>> sourceRefresh_;
+    std::stop_source refreshStop_;
+    std::shared_ptr<std::mutex> refreshWakeGate_{std::make_shared<std::mutex>()};
+    Scheduler::JobId refreshJob_{};
+    std::chrono::steady_clock::time_point nextRefresh_{};
+    std::vector<TerrainTileId> detailDomains_;
+    std::uint64_t worldRevision_{};
     std::size_t limited_{};
     bool regionalReady_{};
 };
@@ -234,9 +211,9 @@ void TerrainCanvas::setCharts(std::span<const std::shared_ptr<const Chart>> char
     if (impl_) impl_->setCharts(charts);
 }
 TerrainCanvasFrame TerrainCanvas::update(View view, Point logicalSize, Activity charts,
-                                         bool active, bool approaching, bool regional) {
+                                         bool active, bool approaching, bool regional, Point drawableSize) {
     if (!impl_) return {.surface = {}, .regionalReady = true};
-    return impl_->update(view, logicalSize, charts, active, approaching, regional);
+    return impl_->update(view, logicalSize, charts, active, approaching, regional, drawableSize);
 }
 bool TerrainCanvas::confirmPresentation(const std::function<bool(TerrainTileId, const HeightTile*)>& presented) {
     return impl_ && impl_->confirmPresentation(presented);
@@ -250,7 +227,7 @@ std::size_t prepareWorldTerrain(WorkerPool& workers, const std::filesystem::path
     std::condition_variable completion;
     bool woke{};
     TerrainEngine engine(workers, {
-        .load = [source](TerrainTileId id, std::stop_token stop) { return source->load(id, stop); },
+        .load = [source](TerrainTileId id, std::stop_token stop) { return source->load(id, stop, true); },
         .wake = [&] {
             {
                 const std::lock_guard lock(mutex);
@@ -259,7 +236,8 @@ std::size_t prepareWorldTerrain(WorkerPool& workers, const std::filesystem::path
             completion.notify_one();
         },
         .resources = resources,
-        .maxPending = 1,
+        .maxPending = workers.size(),
+        .availableWorldResolution = [source] { return source->availableResolutionMetres(); },
     });
     for (;;) {
         auto frame = engine.frame(view, logicalSize, true);

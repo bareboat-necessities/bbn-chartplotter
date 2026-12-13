@@ -18,6 +18,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <stdexcept>
 
@@ -56,18 +57,45 @@ void compareNeighbors(const HeightTile& west, const HeightTile& east) {
     }
 }
 
-void writeStandingWaterFixture(const fs::path& path, int height = -831) {
+void writeStandingWaterFixture(const fs::path& path, int height = -831, int columns = 1400,
+                               bool knownDatum = false, bool sparse = false, bool striped = false) {
     registerGdalDrivers();
     auto* driver = GetGDALDriverManager()->GetDriverByName("GTiff");
     require(driver != nullptr, "GeoTIFF driver is required for the import fixture");
+    CPLStringList options;
+    options.SetNameValue("TILED", "YES");
+    options.SetNameValue("COMPRESS", "DEFLATE");
+    const int rows = columns / 2;
     std::unique_ptr<GDALDataset, decltype(&GDALClose)> dataset(
-        driver->Create(path.c_str(), 8, 4, 1, GDT_Int16, nullptr), GDALClose);
+        driver->Create(path.c_str(), columns, rows, 1, GDT_Int16, options.List()), GDALClose);
     require(bool(dataset), "Could not create terrain import fixture");
-    std::array<double, 6> geotransform{-180, 45, 0, 90, 0, -45};
+    std::array<double, 6> geotransform{-180, 360.0 / columns, 0, 90, 0, -180.0 / rows};
     OGRSpatialReference srs;
     require(srs.importFromEPSG(4326) == OGRERR_NONE && dataset->SetSpatialRef(&srs) == CE_None &&
             dataset->SetGeoTransform(geotransform.data()) == CE_None &&
             dataset->GetRasterBand(1)->Fill(height) == CE_None, "Could not initialize world-grid fixture");
+    if (knownDatum) require(dataset->SetMetadataItem("VERTICAL_DATUM", "EGM2008") == CE_None,
+                            "Could not store fixture vertical datum");
+    auto* band = dataset->GetRasterBand(1);
+    if (sparse) {
+        constexpr std::int16_t noData = -32768;
+        require(band->SetNoDataValue(noData) == CE_None, "Could not store fixture NoData value");
+        const int width = columns / 12;
+        const int lines = rows / 6;
+        std::vector<std::int16_t> pixels(static_cast<std::size_t>(width) * lines, noData);
+        require(band->RasterIO(GF_Write, columns / 2 - width / 2, rows / 2 - lines / 2, width, lines,
+                               pixels.data(), width, lines, GDT_Int16, 0, 0, nullptr) == CE_None,
+                "Could not store fixture NoData region");
+    }
+    if (striped) {
+        std::vector<std::int16_t> pixels(columns);
+        for (int x = 0; x < columns; ++x) pixels[x] = static_cast<std::int16_t>(height + (x % 2 ? -200 : 200));
+        for (int row = 0; row < rows; ++row) {
+            require(band->RasterIO(GF_Write, 0, row, columns, 1,
+                                   pixels.data(), columns, 1, GDT_Int16, 0, 0, nullptr) == CE_None,
+                    "Could not store alternating elevations");
+        }
+    }
 }
 
 void testCancelledCanvas() {
@@ -121,23 +149,34 @@ void test(const fs::path& asset) {
         require(west && east, "The offline grid must cover both halves of the northern hemisphere");
         compareNeighbors(*west, *east);
         compareNeighbors(*east, *west);
+        const auto parent = world.load({6, 33, 13});
+        const auto child = world.load({7, 67, 26});
+        require(parent && child, "Fine offline tiles are available at the package's native spacing");
         for (int y = 0; y <= HeightTile::intervals; y += 2) {
             for (int x = 0; x <= HeightTile::intervals; x += 2) {
-                require(elevation(*east, x, y) == elevation(*baseline, x / 2 + 16, y / 2),
+                require(elevation(*child, x, y) == elevation(*parent, x / 2 + 16, y / 2),
                         "Parent and child samples must coincide at shared knots");
             }
         }
     }
 
-    const auto database = directory.path / terrainStoreCacheDirectory / "world.sqlite3";
+    const auto database = directory.path / terrainStoreCacheDirectory / normalizedTerrainDatabaseName;
     require(fs::is_regular_file(database), "Normalized tiles must be persisted");
-    const auto written = fs::last_write_time(database);
+    const auto written = normalizedTerrainStatus(directory.path, true);
+    const auto sourceHeader = database.parent_path() / "world-source-3.meta";
+    {
+        std::ofstream corrupt(sourceHeader, std::ios::trunc);
+        corrupt << "corrupted source header";
+    }
     {
         WorldTerrainSource reopened(directory.path, asset);
         const auto root = reopened.load({});
-        require(root && *root == *baseline, "Restart must reproduce normalized heights and metadata");
+        require(root && *root == *baseline && fs::file_size(sourceHeader) > 23,
+                "Restart must rebuild a corrupt source header and reuse the normalized terrain");
     }
-    require(fs::last_write_time(database) == written, "Restart must not rewrite unchanged terrain");
+    const auto reopened = normalizedTerrainStatus(directory.path, true);
+    require(reopened.rows == written.rows && reopened.invalid == 0,
+            "Restart must reuse the existing normalized tile generation");
 
     // Force streaming row pairs instead of permitting the larger block read.
     TemporaryDirectory constrained;
@@ -166,15 +205,69 @@ void test(const fs::path& asset) {
     const auto replacement = raw / "updated.grid";
     writeStandingWaterFixture(replacement, -1234);
     fs::rename(replacement, medium);
-    require(!cached.load({2, 0, 0}), "A late read must not mix replacement data into the active generation");
-    const auto retained = cached.load({});
-    require(retained && *retained == *installed, "The active generation must retain cached root coverage");
-
-    WorldTerrainSource updated(directory.path, asset);
-    const auto updatedRoot = updated.load({});
-    const auto updatedChild = updated.load({2, 0, 0});
+    const auto oldRevision = cached.revision();
+    require(cached.refresh() > oldRevision, "A replacement must publish a new live source revision");
+    const auto updatedRoot = cached.load({});
+    const auto updatedChild = cached.load({2, 0, 0});
     require(updatedRoot && updatedChild && elevation(*updatedRoot, 0, 0) == -1234 &&
-            elevation(*updatedChild, 0, 0) == -1234, "A new source must adopt the replacement generation");
+            elevation(*updatedChild, 0, 0) == -1234 && elevation(*oldRoot, 0, 0) == -831,
+            "Live replacement must preserve the old surface's lifetime and source identity");
+    const auto updatedRevision = cached.revision();
+    require(cached.refresh() == updatedRevision, "An unchanged raster must retain its source revision");
+
+    writeStandingWaterFixture(replacement, -3500, 8192);
+    fs::rename(replacement, full);
+    require(cached.refresh() > updatedRevision && cached.availableResolutionMetres() < 5'000,
+            "A newly available native level must be published within the active source");
+    const auto multiresolutionRoot = cached.load({});
+    const auto multiresolutionDetail = cached.load({5, 14, 14});
+    require(multiresolutionRoot && *multiresolutionRoot == *updatedRoot && multiresolutionDetail &&
+            elevation(*multiresolutionDetail, 0, 0) == -3500 &&
+            multiresolutionDetail->provenance.resolutionMetres < multiresolutionRoot->provenance.resolutionMetres,
+            "A fine installed raster must refine detail while preserving the current coarse level");
+}
+
+void testInitiallyUnavailable() {
+    TemporaryDirectory directory;
+    const auto raw = directory.path / worldReliefCacheDirectory;
+    fs::create_directories(raw);
+    WorldTerrainSource source(directory.path, directory.path / "unavailable.nc");
+    require(!source.load({}), "Missing world terrain must report unavailable coverage");
+    const auto before = source.revision();
+    writeStandingWaterFixture(raw / "coarse.grid");
+    require(source.refresh() > before && source.load({}),
+            "An initially empty source must recover after a worldwide grid is installed");
+}
+
+void testSparseComposition() {
+    TemporaryDirectory directory;
+    const auto raw = directory.path / worldReliefCacheDirectory;
+    fs::create_directories(raw);
+    writeStandingWaterFixture(raw / "coarse.grid", -800, 1360, true);
+    writeStandingWaterFixture(raw / "medium.grid", -600, 1400, true, true);
+    WorldTerrainSource source(directory.path);
+    auto east = std::async(std::launch::async, [&] { return source.load({3, 4, 4}); });
+    auto west = std::async(std::launch::async, [&] { return source.load({3, 3, 4}); });
+    const auto right = east.get();
+    const auto left = west.get();
+    require(left && right && left->contributions.size() == 2 && right->contributions.size() == 2 &&
+            std::ranges::count(left->elevations, -800) > 0 && std::ranges::count(left->elevations, -600) > 0 &&
+            std::ranges::none_of(left->elevations, [](auto value) { return value == HeightTile::noData; }),
+            "Compatible sparse layers must compose valid observations with sample provenance");
+    compareNeighbors(*left, *right);
+    const auto persisted = normalizedTerrainStatus(directory.path, true);
+    require(persisted.rows == 4 && persisted.invalid == 0,
+            "Parallel normalization must persist both source generations for each tile");
+}
+
+void testAntialias() {
+    TemporaryDirectory directory;
+    const auto raw = directory.path / worldReliefCacheDirectory;
+    fs::create_directories(raw);
+    writeStandingWaterFixture(raw / "coarse.grid", -800, 1400, false, false, true);
+    const auto tile = WorldTerrainSource(directory.path).load({});
+    require(tile && std::ranges::all_of(tile->elevations, [](auto height) { return std::abs(height + 800) <= 6; }),
+            "A coarse tile must average high-frequency source data before decimation");
 
 }
 
@@ -185,6 +278,9 @@ int main(int argc, char** argv) {
         const auto asset = argc == 2 ? fs::path{argv[1]} : chart::packagedTerrainGrid();
         require(!asset.empty(), "Supply the packaged GEBCO asset path");
         test(asset);
+        testInitiallyUnavailable();
+        testSparseComposition();
+        testAntialias();
         testCancelledCanvas();
         return 0;
     } catch (const std::exception& error) {

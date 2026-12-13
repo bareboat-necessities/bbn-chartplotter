@@ -111,6 +111,11 @@ void testCdlodBandsAndWrap() {
     expect(terrainLodMorphFactor(terrainLodMorphStart * end, zoom) == 0, "Morph factor starts at zero");
     expect(std::abs(terrainLodMorphFactor(0.875 * end, zoom) - 0.5) < 1e-12, "The middle of the morph band is continuous");
     expect(terrainLodMorphFactor(end, zoom) == 1, "The outer range has morphed fully into the parent grid");
+    const auto band = (1.0 - terrainLodMorphStart) * end;
+    const auto increment = band * 1e-4;
+    expect(terrainLodMorphFactor(terrainLodMorphStart * end + increment, zoom) < 4e-8 &&
+           1.0 - terrainLodMorphFactor(end - increment, zoom) < 4e-8,
+           "The distance morph must approach both steady surfaces with a zero first derivative");
     expect(terrainLodMorphFactor(terrainLodRetainScale * end, zoom) == 1, "A retained tile stays fully morphed");
     expect(terrainLodMorphFactor(0.875 * terrainLodEnd(0), 0) == 0, "The root cannot morph to a missing parent");
     const auto maximumVertexDistance = end * terrainLodRetainScale + std::hypot(1.0, 1.0) * end / terrainLodRangeScale;
@@ -355,7 +360,7 @@ void testFlatOceanUsesCoarserCoverage() {
            "The roughness-based source limit must retain more detail in steep terrain than in smooth water");
 }
 
-void testRegionalAnchorAndSelectiveInvalidation() {
+void testRegionalHierarchyAndSelectiveInvalidation() {
     WorkerPool workers(2, {}, WorkerPool::CountPolicy::headless);
     Wake wake;
     const TerrainTileId anchor{2, 1, 1};
@@ -375,24 +380,50 @@ void testRegionalAnchorAndSelectiveInvalidation() {
     View view{.center = terrainTileBounds(anchor).center(), .metersPerPixel = 1000.0};
     expect(wake.until(engine, view, ready).tiles.size() == 1, "The global source caps ordinary zoom refinement");
     const std::array anchors{anchor};
-    engine.setDetailAnchors(anchors);
+    engine.setDetailDomains(anchors);
     view.metersPerPixel = splitMetresPerPixel(2) * 1.2;
     const auto distant = wake.until(engine, view, ready);
     expect(has(distant, ancestor) && !has(distant, anchor), "Availability cannot force detail beyond its CDLOD distance");
     view.metersPerPixel = 1000.0;
     const auto fine = wake.until(engine, view, ready);
-    expect(fine.tiles.size() == 3 && has(fine, anchor), "The regional anchor refines only through its own global ancestors");
-    expect(calls[3] == 0, "World-only descendants must not cover the exact regional source");
-    engine.invalidateTiles(anchors);
+    expect(has(fine, ancestor) && has(fine, anchor) && calls[3] != 0,
+           "The region can render above and below the acquisition level");
+    const auto before = std::array{calls[0].load(), calls[1].load(), calls[2].load(), calls[3].load()};
+    engine.invalidateRegions(anchors);
     const auto refreshing = engine.frame(view, screen, true);
     expect(refreshing.tiles == fine.tiles && refreshing.pending, "Refreshing a local generation retains its drawable fallback");
     const auto updated = wake.until(engine, view, [&](const auto& frame) { return ready(frame) && frame.tiles != fine.tiles; });
-    expect(updated.tiles.front() == fine.tiles.front() && updated.tiles[1] == fine.tiles[1] &&
-           calls[0] == 1 && calls[1] == 1 && calls[2] == 2,
-           "A local generation change must refresh only its own terrain tile");
+    expect(calls[0] == before[0] && calls[1] == before[1] + 1 && calls[2] == before[2] + 1 &&
+           calls[3] == 2 * before[3] && updated.tiles.size() == fine.tiles.size(),
+           "Regional refresh updates the overlapping ancestors and descendants");
+
 }
 
-void testRegionalAnchorSupportsWrappedBoundary() {
+void testRegionalDetailDecodesWhileParentLoads() {
+    WorkerPool workers(3, {}, WorkerPool::CountPolicy::headless);
+    Wake wake;
+    Gate slowParent, detail;
+    const TerrainTileId anchor{2, 1, 1};
+    TerrainEngine engine(workers, {
+        .load = [&](TerrainTileId id, std::stop_token stop) -> std::shared_ptr<const HeightTile> {
+            if (id.zoom == 1 && !slowParent.wait(stop)) return {};
+            if (id == anchor && !detail.wait(stop)) return {};
+            return tile(id);
+        },
+        .wake = [&] { wake.signal(); }, .resources = {}, .maxZoom = 2,
+    });
+    engine.setDetailDomains(std::span(&anchor, 1));
+    const View view{.center = terrainTileBounds(anchor).center(), .metersPerPixel = 1000.0};
+    expect(engine.frame(view, screen, true).pending >= 3, "Submit the root, parent and known detail independently");
+    slowParent.expectStarted();
+    detail.expectStarted();
+    detail.open();
+    const auto frame = wake.until(engine, view, [&](const auto& current) { return has(current, anchor); });
+    expect(has(frame, root) && !has(frame, {1, 0, 0}), "Decoded detail and coarse fallback stay available while waiting for a parent");
+    slowParent.open();
+}
+
+void testRegionalDomainSupportsWrappedBoundary() {
     WorkerPool workers(2, {}, WorkerPool::CountPolicy::headless);
     Wake wake;
     const TerrainTileId anchor{3, 0, 3};
@@ -405,7 +436,7 @@ void testRegionalAnchorSupportsWrappedBoundary() {
         .wake = [&] { wake.signal(); }, .resources = {}, .maxZoom = 3,
     });
     const std::array anchors{anchor};
-    engine.setDetailAnchors(anchors);
+    engine.setDetailDomains(anchors);
     const auto box = terrainTileBounds(anchor);
     const View view{.center = {box.west, box.center().y}, .metersPerPixel = 1000.0};
     const auto frame = wake.until(engine, view, [](const auto& frame) { return has(frame, root) && !frame.pending; });
@@ -490,8 +521,9 @@ int main() {
         testFastPanCancelsObsoleteWork();
         testResolutionAndUnavailableSource();
         testFlatOceanUsesCoarserCoverage();
-        testRegionalAnchorAndSelectiveInvalidation();
-        testRegionalAnchorSupportsWrappedBoundary();
+        testRegionalHierarchyAndSelectiveInvalidation();
+        testRegionalDomainSupportsWrappedBoundary();
+        testRegionalDetailDecodesWhileParentLoads();
         testDeferredAdmission();
         testSharedResourceRetry();
         testWarmFallbackOnlyLoadsRoot();

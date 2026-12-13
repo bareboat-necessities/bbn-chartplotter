@@ -2300,8 +2300,9 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 if (SDL_WaitEventTimeout(&event, waitMs)) {
                     handle(event);
                 }
-            } else if (basemapEnabled) {
-                if (SDL_WaitEventTimeout(&event, 4000)) handle(event);
+            } else if (const bool refreshTerrain = visible && terrain && chart::usesRelief(interaction.view());
+                       basemapEnabled || refreshTerrain) {
+                if (SDL_WaitEventTimeout(&event, refreshTerrain ? 2000 : 4000)) handle(event);
             } else if (SDL_WaitEvent(&event)) {
                 handle(event);
             } else {
@@ -2534,7 +2535,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         }
         if (terrain) {
             const auto chartActivity = rasterPending ? chart::Activity::visible : loader.activity();
-            auto frame = terrain->update(view, logical, chartActivity, reliefActive, reliefSoon, !worldOverview);
+            int drawableWidth{}, drawableHeight{};
+            SDL_Vulkan_GetDrawableSize(window.get(), &drawableWidth, &drawableHeight);
+            auto frame = terrain->update(view, logical, chartActivity, reliefActive, reliefSoon, !worldOverview,
+                {static_cast<double>(drawableWidth), static_cast<double>(drawableHeight)});
             const bool nowSettled = frame.surface.pending == 0;
             const bool draftChanged = std::exchange(draftSettled, nowSettled) != nowSettled;
             const bool detailChanged = std::exchange(reliefReady, frame.regionalReady) != frame.regionalReady;

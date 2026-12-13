@@ -13,6 +13,7 @@ import re
 import selectors
 import shlex
 import shutil
+import sqlite3
 import struct
 import subprocess
 import tempfile
@@ -90,6 +91,18 @@ CASES = (
 
 MORE_CASES = (
     Case("world-overview", -30, 0, 1),
+    Case("atlantic-basin", -37, 19, 2),
+    Case("pacific-basin", -170, 12, 2),
+    Case("north-america", -100, 40, 3),
+    Case("east-pacific-rise", -110, -15, 6),
+    Case("andes-peru-chile", -73, -22, 6),
+    Case("himalayas-tibet", 86.5, 30, 6),
+    Case("alps", 11, 46.5, 8),
+    Case("puerto-rico-trench", -65.75, 19.8, 8),
+    Case("japan", 138, 36, 6),
+    Case("mauna-loa", -155.62, 19.46, 10),
+    Case("boston-harbor", -70.986, 42.3505, 11),
+    Case("new-york-regional", longitude(301.5, 1024), latitude(385.5, 1024), 10),
     Case("chesapeake-bay", -76.15, 37.15, 9),
     Case("massachusetts-bay", -70.47, 42.32, 10),
     Case("san-francisco", -122.46, 37.79, 10),
@@ -227,24 +240,31 @@ def renderer_metrics(text):
     }
 
 
-def capture(binary, case, phase, cache, output, frames=12, measure_resources=False):
+def capture(binary, case, phase, cache, output, frames=12, measure_resources=False, *,
+            size=(WIDTH, HEIGHT), tilt=TILT, rotation=0, cells=(), providers=None):
+    width, height = size
+    chart_args = [item for cell in cells for item in ("--cell", cell)] if cells else ["--basemap-only"]
+    provider_args = [] if providers is None else ["--relief-providers", providers]
     tag = f"{case.name}-{phase}"
     log = output / "logs" / f"{tag}.log"
     image = output / "images" / f"{tag}.png"
     process_usage = {} if measure_resources else None
     text, time_seconds = run(
-        [binary, "--offline", "--basemap-only",
-         "--cache-dir", cache, case.view_argument(), "--size", f"{WIDTH}x{HEIGHT}",
-         "--tilt", str(TILT), "--prefetch-nm", "0", "--prepare-jobs", "2", "--profile",
-         "--frames", str(frames), "--snapshot", image], log, process_usage=process_usage,
+        [binary, "--offline", *chart_args, *provider_args,
+         "--cache-dir", cache, case.view_argument(), "--size", f"{width}x{height}",
+         "--tilt", str(tilt), "--rotation", str(rotation), "--prefetch-nm", "0",
+         "--prepare-jobs", "2", "--profile", "--frames", str(frames), "--snapshot", image],
+        log, process_usage=process_usage,
     )
     with image.open("rb") as stream:
         header = stream.read(24)
         stream.seek(0)
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     if (header[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR" or
-            struct.unpack(">II", header[16:]) != (WIDTH, HEIGHT)):
+            struct.unpack(">II", header[16:]) != size):
         raise RuntimeError(f"Invalid Vulkan screenshot {image}")
+    if cells and not re.search(r"^Ready with [1-9][0-9]* ENC cell\(s\)", text, re.MULTILINE):
+        raise RuntimeError(f"Capture did not load an ENC cell: {log}")
     if "Saved Vulkan snapshot" not in text:
         raise RuntimeError(f"Capture did not present a frame: {log}")
     report = renderer_metrics(text)
@@ -332,6 +352,7 @@ def stress_viewport(binary, case, cache, log_path, frame_dir=None, measure_resou
                 checkpoint(55, False, f"cycle {cycle} relief exit")
                 xdotool("key", "--delay", "0", "Left", "Down", "minus", "minus", "e", "w", "w")
                 checkpoint(65, True, f"cycle {cycle} relief re-entry")
+            closing = time.monotonic()
             xdotool("key", "--delay", "0", "Right", "equal", "Escape")
             usage = wait_with_usage(process, started, 15) if measure_resources else None
             if (process.returncode if measure_resources else process.wait(timeout=15)) != 0:
@@ -344,7 +365,7 @@ def stress_viewport(binary, case, cache, log_path, frame_dir=None, measure_resou
     if VALIDATION_ERROR.search(trace) or "Profile: frames=" not in trace:
         raise RuntimeError(f"Interactive viewport stress failed: {log_path}\n{trace}")
     if measure_resources:
-        return {**renderer_metrics(trace), "process": usage}
+        return {**renderer_metrics(trace), "process": usage, "close_seconds": time.monotonic() - closing}
 
 
 def replay_contact_sheet(directory):
@@ -379,12 +400,26 @@ def verify_refinement(case, captures):
         raise RuntimeError(f"{case.name}: warm restart rendered different relief")
 
 
+def terrain_payload_fingerprint(path):
+    # Cache usage metadata, row IDs and WAL layout may change on reads.
+    columns = ("generation", "zoom", "x", "y", "error", "source", "version", "datum",
+               "resolution", "uncertainty", "datum_status", "effective_resolution")
+    digest = hashlib.sha256()
+    with sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True) as connection:
+        available = {row[1] for row in connection.execute("PRAGMA table_info(terrain_tiles)")}
+        selected = ", ".join(column for column in columns if column in available)
+        rows = connection.execute(f"SELECT {selected}, samples FROM terrain_tiles ORDER BY generation, zoom, x, y")
+        for *metadata, samples in rows:
+            digest.update(json.dumps(metadata, separators=(",", ":")).encode("utf-8"))
+            digest.update(hashlib.sha256(samples).digest())
+    return digest.hexdigest()
+
+
 def prepared_terrain_fingerprint(cache):
-    path = cache / "normalized-terrain-v2" / "world.sqlite3"
-    if path.is_file():
-        with path.open("rb") as stream:
-            return path.stat().st_mtime_ns, hashlib.file_digest(stream, "sha256").hexdigest()
-    return None
+    stores = sorted(cache.glob("normalized-terrain-v*/world.sqlite3"))
+    if len(stores) != 1:
+        return None
+    return terrain_payload_fingerprint(stores[0])
 
 
 def verify_hawaii_surface(path):
@@ -401,7 +436,7 @@ def verify_hawaii_surface(path):
             water_shades.add((red + green + blue) // 3)
     # This fixed day-palette camera contains the Big Island and adjacent
     # shaded bathymetry. A draw reported as visible can still be a flat tile.
-    if island < WIDTH * HEIGHT * 0.015 or len(water_shades) < 24:
+    if island < rgb.width * rgb.height * 0.015 or len(water_shades) < 24:
         raise RuntimeError(f"Hawaii draft did not show both island terrain and shaded water in {path}")
 
 

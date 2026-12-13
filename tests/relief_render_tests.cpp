@@ -401,6 +401,8 @@ void testReliefTiltContinuity(chart::Renderer& renderer) {
     renderer.setTerrainTiles({});
 }
 
+chart::Raster settledTerrain(chart::Renderer& renderer, chart::View view);
+
 void testTerrainReplacementAllocationFailure(SDL_Window* window) {
     using namespace chart;
     Renderer renderer(window, {.samples = 1});
@@ -424,7 +426,10 @@ void testTerrainReplacementAllocationFailure(SDL_Window* window) {
                renderer.geometryActivity().reliefUploads == uploads,
            "A failed heightfield replacement must retain the original presented terrain");
 
-    const auto recovered = snapshot(renderer, view);
+    const auto recoveryStart = snapshot(renderer, view);
+    expect(recoveryStart.rgba == initial.rgba && renderer.visibilityReport().terrainTransitionPending,
+           "A successful retry must start from the retained surface");
+    const auto recovered = settledTerrain(renderer, view);
     expect(recovered.rgba != initial.rgba && renderer.presentedTerrainTile(replacement->id, replacement.get()) &&
                renderer.visibilityReport().resourceLimitedRelief == 0 &&
                renderer.geometryActivity().reliefUploads == uploads + 1,
@@ -2209,7 +2214,7 @@ void testGpuHeightTiles(SDL_Window* window) {
         return raster.rgba[i] > raster.rgba[i + 2];
     };
     renderer.setTerrainTiles({coast});
-    const auto shoreline = snapshot(renderer, view);
+    const auto shoreline = settledTerrain(renderer, view);
     expect(!landAt(shoreline, width * 3 / 5) && landAt(shoreline, width * 9 / 10),
            "Coarse shorelines must cross the grid at the interpolated zero elevation");
 
@@ -2221,9 +2226,47 @@ void testGpuHeightTiles(SDL_Window* window) {
         }
     }
     renderer.setTerrainTiles({explicitMaterials});
-    const auto chartedShoreline = snapshot(renderer, view);
+    const auto chartedShoreline = settledTerrain(renderer, view);
     expect(!landAt(chartedShoreline, width * 3 / 5) && landAt(chartedShoreline, width * 9 / 10),
            "Explicit drying and land material must take precedence over the sign of height");
+}
+
+void testCompressedTerrainNormals(SDL_Window* window) {
+    using namespace chart;
+    Renderer renderer(window, {.samples = 1});
+    View view{{}, 15'000, 0, 65};
+    view.relief.mode = ReliefPresentation::nautical3d;
+    view.relief.landExaggeration = 50;
+    view.relief.lightAzimuth = 90;
+    view.relief.lightElevation = 35;
+
+    constexpr std::int16_t summit = 20'000;
+    const auto plateau = uniformHeightTile(summit, TerrainSurface::land);
+    auto slope = std::make_shared<HeightTile>(*plateau);
+    for (int y = -HeightTile::halo; y <= HeightTile::intervals + HeightTile::halo; ++y) {
+        for (int x = -HeightTile::halo; x <= HeightTile::intervals + HeightTile::halo; ++x) {
+            const auto raw = summit + (x - HeightTile::intervals / 2) * 4'000;
+            slope->elevations[HeightTile::sampleIndex(x, y)] = std::clamp(raw, 10'000, 30'000);
+        }
+    }
+
+    // The visible profile is almost flat because both fields are deep into
+    // the height compressor. Raw heights still contain a steep east slope.
+    const Point size{width, height};
+    const auto sample = ChartCoordinates(view, size, size).screenAtRelief(view.center, summit);
+    renderer.setTerrainTiles({plateau});
+    const auto flat = settledTerrain(renderer, view);
+    renderer.setTerrainTiles({slope});
+    const auto compressed = settledTerrain(renderer, view);
+    for (int y = 4; y < 12; ++y) {
+        const auto i = (static_cast<std::size_t>(sample.y + y) * flat.width +
+                        static_cast<std::size_t>(sample.x)) * 4;
+        expect(flat.rgba[i] > flat.rgba[i + 2], "The compressed land fixture was not visible");
+        for (int channel = 0; channel < 3; ++channel) {
+            expect(std::abs(flat.rgba[i + channel] - compressed.rgba[i + channel]) <= 3,
+                   "Terrain lighting still sees the raw slope suppressed by nonlinear displacement");
+        }
+    }
 }
 
 void testTerrainDistanceMorph(SDL_Window* window) {
@@ -2268,7 +2311,7 @@ void testTerrainDistanceMorph(SDL_Window* window) {
     expect(renderer.presentedTerrainTile(child->id, child.get()), "Finished terrain must report its presented identity");
     const auto uploads = renderer.geometryActivity().reliefUploads;
 
-    setDistance(0.92);
+    setDistance(0.90);
     const auto middle = snapshot(renderer, view);
     setDistance(1.05);
     const auto far = snapshot(renderer, view);
@@ -2290,98 +2333,59 @@ void testTerrainDistanceMorph(SDL_Window* window) {
 void testRegionalTerrainBorders(SDL_Window* window) {
     using namespace chart;
     Renderer renderer(window, {.samples = 1});
-    constexpr std::int16_t ocean = -900;
-    constexpr std::int16_t plateau = 900;
-    const auto root = uniformHeightTile(ocean, TerrainSurface::water);
-    const auto region = [&](int column, int row) {
-        auto tile = std::make_shared<HeightTile>(*root);
+    const auto root = uniformHeightTile(-900, TerrainSurface::water);
+    const auto region = [&](int column, int row, int elevation, std::string source) {
+        auto tile = uniformHeightTile(elevation, TerrainSurface::land);
         tile->id = {1, column, row};
-        tile->provenance = {.source = "GEBCO world / GEBCO regional", .version = "2026", .datum = "Visual MSL"};
-        tile->regionalElevations.assign(tile->elevations.size(), plateau);
-        for (int y = 2; y <= HeightTile::intervals - 2; ++y) {
-            for (int x = 2; x <= HeightTile::intervals - 2; ++x) {
-                const auto distance = std::min({x, y, HeightTile::intervals - x, HeightTile::intervals - y});
-                const float t = std::min(distance, 4) / 4.0F;
-                const auto height = std::lround(std::lerp(ocean, plateau, t * t * (3 - 2 * t)));
-                const auto i = HeightTile::sampleIndex(x, y);
-                tile->elevations[i] = static_cast<std::int16_t>(height);
-                if (height > 0) tile->classification[i] = TerrainSurface::land;
-            }
-        }
+        tile->provenance = {.source = std::move(source), .version = "2026", .datum = "Visual MSL"};
         return tile;
     };
-    const auto northwest = region(0, 0), northeast = region(1, 0);
-    const auto southwest = region(0, 1), southeast = region(1, 1);
-
     constexpr double spacing = worldWidth / (2 * HeightTile::intervals);
     View view{{}, spacing / 20, 0, 0};
     view.relief.mode = ReliefPresentation::exploration;
     view.relief.shadeStrength = 0;
-    const auto land = [](const Raster& image, int x, int y) {
-        const auto i = (static_cast<std::size_t>(height / 2 + y) * image.width + width / 2 + x) * 4;
-        return image.rgba[i] > image.rgba[i + 2];
-    };
-    constexpr int nearEdge = 5;
-    constexpr int interior = 120;
-    const auto northBorder = [&](const Raster& image, bool expected) {
-        return land(image, -nearEdge, -interior) == expected && land(image, nearEdge, -interior) == expected;
-    };
-    const auto westBorder = [&](const Raster& image, bool expected) {
-        return land(image, -interior, -nearEdge) == expected && land(image, -interior, nearEdge) == expected;
-    };
-    const auto corner = [&](const Raster& image, bool expected) {
-        for (const int y : {-nearEdge, nearEdge}) {
-            for (const int x : {-nearEdge, nearEdge}) {
-                if (land(image, x, y) != expected) return false;
+    const auto allLand = [](const Raster& image) {
+        for (int y = -8; y <= 8; ++y) {
+            for (int x = -8; x <= 8; ++x) {
+                const auto i = (static_cast<std::size_t>(height / 2 + y) * image.width + width / 2 + x) * 4;
+                if (image.rgba[i] <= image.rgba[i + 2]) return false;
             }
         }
         return true;
     };
-
-    renderer.setTerrainTiles({root, northwest});
-    const auto isolated = settledTerrain(renderer, view);
-    expect(land(isolated, -interior, -interior) && northBorder(isolated, false),
-           "An isolated regional tile must preserve the coarse surface at its open-ocean boundary");
-
-    renderer.setTerrainTiles({root, northwest, northeast});
-    const auto admitting = snapshot(renderer, view);
-    expect(renderer.visibilityReport().terrainTransitionPending && northBorder(admitting, false),
-           "A newly admitted neighbor must begin at the coarse shared edge");
-    const auto paired = settledTerrain(renderer, view);
-    expect(northBorder(paired, true) && corner(paired, false),
-           "A matching pair must restore native elevations along its shared side and preserve an unsupported corner");
+    const auto northwest = region(0, 0, 200, "GEBCO");
+    const auto northeast = region(1, 0, 200, "ETOPO");
+    const auto southwest = region(0, 1, 200, "GEBCO");
+    const auto southeast = region(1, 1, 200, "ETOPO");
+    renderer.setTerrainTiles({root, northwest, northeast, southwest, southeast});
+    const auto initial = settledTerrain(renderer, view);
+    expect(allLand(initial), "Matching elevations across four tiles must preserve land through their corner");
     auto wrapped = view;
     wrapped.center.x = worldWidth / 2;
-    expect(northBorder(settledTerrain(renderer, wrapped), true),
-           "Matching native edges must also join across the antimeridian");
+    expect(allLand(snapshot(renderer, wrapped)), "Matching elevation edges must join across the antimeridian");
+    snapshot(renderer, view);
 
-    renderer.setTerrainTiles({root, northwest, northeast, southwest});
-    const auto missingDiagonal = settledTerrain(renderer, view);
-    expect(northBorder(missingDiagonal, true) && westBorder(missingDiagonal, true) && corner(missingDiagonal, false),
-           "Three matching regional tiles must join their sides while the diagonal still uses the coarse corner");
-
-    renderer.setTerrainTiles({root, northwest, northeast, southwest, southeast});
-    expect(corner(snapshot(renderer, view), false),
-           "A newly admitted diagonal must begin with a shared coarse corner");
-    const auto complete = settledTerrain(renderer, view);
-    expect(northBorder(complete, true) && westBorder(complete, true) && corner(complete, true),
-           "Four compatible regional tiles must present native elevations continuously through their corner");
-
-    const auto mismatched = std::make_shared<HeightTile>(*southeast);
-    mismatched->regionalElevations[HeightTile::sampleIndex(-1, -1)] += 1;
-    renderer.setTerrainTiles({root, northwest, northeast, southwest, mismatched});
-    expect(corner(settledTerrain(renderer, view), false),
-           "A single mismatched native halo sample must close an otherwise eligible corner");
-
-    const auto differentSource = std::make_shared<HeightTile>(*northeast);
-    differentSource->provenance.version = "Other release";
-    renderer.setTerrainTiles({root, northwest, differentSource});
-    expect(northBorder(settledTerrain(renderer, view), false),
-           "Equal sample values from incompatible sources must retain the coarse boundary");
-
-    renderer.setTerrainTiles({root, northwest});
-    expect(settledTerrain(renderer, view).rgba == isolated.rgba,
-           "Removing neighbors must restore the original regional-to-coarse boundary");
+    const auto next = [&](int elevation) {
+        renderer.setTerrainTiles({root, region(0, 0, elevation, "ETOPO"), region(1, 0, elevation, "GEBCO"),
+                                  region(0, 1, elevation, "ETOPO"), region(1, 1, elevation, "GEBCO")});
+    };
+    renderer.setTerrainTiles({root, region(0, 0, 1200, "ETOPO"), northeast, southwest, southeast});
+    const auto partial = snapshot(renderer, view);
+    expect(partial.rgba == initial.rgba && !renderer.visibilityReport().terrainTransitionPending,
+           "A replacement with changed shared samples must wait for its neighboring generation");
+    next(1200);
+    const auto entering = snapshot(renderer, view);
+    expect(renderer.visibilityReport().terrainTransitionPending && entering.rgba == initial.rgba,
+           "Detailed replacement must start at the previously presented surface");
+    next(2400);
+    for (int i = 0; i < 8; ++i) {
+        SDL_Delay(12);
+        expect(allLand(snapshot(renderer, view)),
+               "Replacement and a queued generation must never expose coarse water at the shared corner");
+    }
+    const auto settled = settledTerrain(renderer, view);
+    expect(allLand(settled) && settled.rgba != initial.rgba,
+           "Repeated source replacement must converge to the current elevation generation");
 }
 
 void testTerrainAnchoredOverlays(SDL_Window* window) {
@@ -2405,23 +2409,15 @@ void testTerrainAnchoredOverlays(SDL_Window* window) {
     const auto region = [&](TerrainTileId id) {
         auto result = tile(id);
         result->provenance = {.source = "GEBCO world / GEBCO regional", .version = "2026", .datum = "Visual MSL"};
-        result->regionalElevations.assign(result->elevations.size(), native);
-        for (int y = 2; y <= HeightTile::intervals - 2; ++y) {
-            for (int x = 2; x <= HeightTile::intervals - 2; ++x) {
-                const auto edge = std::min({x, y, HeightTile::intervals - x, HeightTile::intervals - y});
-                const double t = std::min(edge, 4) / 4.0;
-                result->elevations[HeightTile::sampleIndex(x, y)] =
-                    static_cast<std::int16_t>(std::lround(std::lerp(coarse, native, t * t * (3 - 2 * t))));
-            }
-        }
+        result->elevations.fill(native);
         return result;
     };
-    const auto west = region(westId);
-    const auto east = region(eastId);
-    auto isolated = ancestors;
-    isolated.push_back(west);
-    auto paired = isolated;
-    paired.push_back(east);
+    auto initial = ancestors;
+    initial.push_back(tile(westId));
+    initial.push_back(tile(eastId));
+    auto replacement = ancestors;
+    replacement.push_back(region(westId));
+    replacement.push_back(region(eastId));
 
     const auto seam = terrainTileSample(westId, HeightTile::intervals, HeightTile::intervals / 2);
     const Point onSeaLevel{seam.x - 180, seam.y};
@@ -2447,27 +2443,27 @@ void testTerrainAnchoredOverlays(SDL_Window* window) {
         return picked(coordinates.screenAtProjected(onSeaLevel), sea) &&
             picked(coordinates.screenAtRelief(atFixedHeight, 90), fixed);
     };
-    renderer.setTerrainTiles(isolated);
+    renderer.setTerrainTiles(initial);
     settledTerrain(renderer, view);
     expect(picked(coarsePoint, draped) && !picked(nativePoint, draped) && checkOtherDepths(),
-           "An isolated GEBCO edge must anchor its overlay to the coarse surface");
+           "An overlay at a shared edge must begin on the coarse surface");
 
-    renderer.setTerrainTiles(paired);
+    renderer.setTerrainTiles(replacement);
     snapshot(renderer, view);
     expect(renderer.visibilityReport().terrainTransitionPending && picked(coarsePoint, draped),
-           "A terrain overlay must start on the old surface while an adjacent tile is admitted");
+           "An overlay at a shared edge must begin replacement on the prior terrain");
     settledTerrain(renderer, view);
     expect(picked(nativePoint, draped) && !picked(coarsePoint, draped) && checkOtherDepths(),
-           "The terrain overlay must follow the admitted native join while other depth modes stay fixed");
+           "A terrain overlay must follow the replacement while other depth modes stay fixed");
     const auto resting = renderer.geometryActivity();
     snapshot(renderer, view);
     expect(renderer.geometryActivity().overlayRebuiltMeshes == resting.overlayRebuiltMeshes,
            "A settled terrain overlay should reuse its projected mesh");
 
-    renderer.setTerrainTiles(isolated);
+    renderer.setTerrainTiles(initial);
     settledTerrain(renderer, view);
     expect(picked(coarsePoint, draped) && !picked(nativePoint, draped) && checkOtherDepths(),
-           "Removing the neighboring tile must return the terrain overlay to the coarse ground");
+           "Returning to the coarse source must also return its anchored overlay");
 }
 
 void testExactNauticalCoverageOnTerrain(SDL_Window* window) {
@@ -2550,6 +2546,7 @@ int main(int argc, char** argv) {
                              width, height, SDL_WINDOW_VULKAN), SDL_DestroyWindow);
         if (!window) throw std::runtime_error(SDL_GetError());
         testGpuHeightTiles(window.get());
+        testCompressedTerrainNormals(window.get());
         testTerrainDistanceMorph(window.get());
         testRegionalTerrainBorders(window.get());
         testTerrainAnchoredOverlays(window.get());

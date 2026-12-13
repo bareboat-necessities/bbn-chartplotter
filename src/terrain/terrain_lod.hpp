@@ -59,7 +59,8 @@ static_assert(terrainLodRetainScale + std::numbers::sqrt2 / terrainLodRangeScale
     if (zoom == 0) return 0.0;
     const auto end = terrainLodEnd(zoom);
     const auto start = terrainLodMorphStart * end;
-    return std::clamp((distance - start) / (end - start), 0.0, 1.0);
+    const auto phase = std::clamp((distance - start) / (end - start), 0.0, 1.0);
+    return phase * phase * (3.0 - 2.0 * phase);
 }
 
 } // namespace chart

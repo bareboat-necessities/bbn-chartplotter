@@ -7,6 +7,8 @@
 #include "terrain/height_tile.hpp"
 #include "terrain/terrain_store.hpp"
 
+#include <chrono>
+#include <exception>
 #include <mutex>
 #include <stop_token>
 
@@ -19,6 +21,8 @@ struct RegionalTerrainTile {
     std::shared_ptr<const HeightTile> tile;
     bool persisted{};
     bool cached{};
+    std::string pendingGeneration;
+    std::uint32_t reconstructionMilliseconds{};
 };
 
 // Shared by the interactive streamer and offline preparation. Opening the
@@ -29,14 +33,16 @@ public:
                          std::shared_ptr<const ResourceManager> resources);
 
     [[nodiscard]] RegionalTerrainTile load(const HeightTile& base, const RegionalReliefInputs& inputs,
-                                           std::stop_token stop);
+                                           std::stop_token stop, bool preparation = false);
+    void persistPrepared(std::span<RegionalTerrainTile* const> prepared, std::stop_token stop);
 
 private:
+    void retry(const std::exception& error);
     std::filesystem::path path_;
     std::shared_ptr<const ResourceManager> resources_;
     std::mutex mutex_;
     std::unique_ptr<TerrainStore> store_;
-    bool openAttempted_{};
+    std::chrono::steady_clock::time_point retryOpenAt_;
 };
 
 } // namespace chart

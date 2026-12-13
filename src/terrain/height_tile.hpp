@@ -45,7 +45,17 @@ struct TerrainTileProvenance {
     float resolutionMetres{-1.0F};
     float uncertaintyMetres{-1.0F};
     TerrainDatumStatus datumStatus{TerrainDatumStatus::approximate};
+    float effectiveResolutionMetres{-1.0F};
     bool operator==(const TerrainTileProvenance&) const = default;
+};
+
+struct TerrainSourceContribution {
+    std::string source, generation, datum;
+    float nativeResolutionMetres{-1.0F};
+    float uncertaintyMetres{-1.0F};
+    TerrainDatumStatus datumStatus{TerrainDatumStatus::approximate};
+    std::uint16_t sampleCount{};
+    bool operator==(const TerrainSourceContribution&) const = default;
 };
 
 struct HeightTile {
@@ -53,6 +63,8 @@ struct HeightTile {
     static constexpr int halo = 1;
     static constexpr int side = intervals + 1 + 2 * halo;
     static constexpr auto noData = std::numeric_limits<std::int16_t>::min();
+    static constexpr std::uint8_t unknownSource = std::numeric_limits<std::uint8_t>::max();
+    static constexpr std::size_t maximumContributors = 32;
 
     TerrainTileId id;
     // Signed metres, positive upward. Row-major from north to south,
@@ -63,9 +75,10 @@ struct HeightTile {
         return samples;
     }();
     std::array<TerrainSurface, side * side> classification{};
-    // Samples on the same lattice with untapered regional borders. Empty for
-    // tiles without a joinable native grid.
-    std::vector<std::int16_t> regionalElevations;
+    // Optional mapping from each observation to its primary contributing source.
+    // An unknown index has no source attribution.
+    std::vector<TerrainSourceContribution> contributions;
+    std::vector<std::uint8_t> sampleSources;
     float maximumError{}; // Maximum geometric approximation error, in metres.
     TerrainTileProvenance provenance;
     TerrainLandRefinement landRefinement{TerrainLandRefinement::none};

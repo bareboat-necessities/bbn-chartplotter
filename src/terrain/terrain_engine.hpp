@@ -26,10 +26,12 @@ struct TerrainEngineOptions {
     std::function<void()> wake;
     std::shared_ptr<ResourceManager> resources;
     unsigned maxZoom{14};
-    std::size_t maxVisibleTiles{96};
-    std::size_t maxResidentTiles{256};
+    std::size_t maxVisibleTiles{384};
+    std::size_t maxResidentTiles{768};
     std::size_t maxPending{12};
     std::chrono::milliseconds retryDelay{std::chrono::seconds(30)};
+    // Finest installed worldwide tier, published independently of tile I/O.
+    std::function<double()> availableWorldResolution{};
 };
 
 struct TerrainFrame {
@@ -55,17 +57,20 @@ public:
 
     // A host may warm the coarse draft while the canvas is still flat.
     // This performs only the root load at background priority.
-    [[nodiscard]] TerrainFrame frame(View view, Point logicalSize, bool enabled, bool warmFallback = false);
+    [[nodiscard]] TerrainFrame frame(View view, Point logicalSize, bool enabled,
+                                     bool warmFallback = false, Point drawableSize = {});
 
     // A source change makes loaded tiles eligible for refresh while their old
     // coverage stays available. Presentation changes do not call this method.
     void invalidate();
-    void invalidateTiles(std::span<const TerrainTileId> tiles);
+    // Refresh live tiles, active jobs and negative results intersecting these
+    // source domains. Regional sources can contribute to ancestors below the
+    // worldwide root and refine multiple descendant tiles.
+    void invalidateRegions(std::span<const TerrainTileId> domains);
 
-    // Permit the engine to reach locally finer sources through coarser
-    // ancestors. Every child on the path must still fit its CDLOD band.
-    // Exact anchors supersede any world-only descendants.
-    void setDetailAnchors(std::span<const TerrainTileId> tiles);
+    // Permit selection to reach finer sources through coarse ancestors.
+    // Once discovered, detail continues according to the source's resolution.
+    void setDetailDomains(std::span<const TerrainTileId> domains);
 
 private:
     class Impl;

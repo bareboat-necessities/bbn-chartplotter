@@ -11,8 +11,10 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -21,18 +23,23 @@ namespace chart {
 namespace {
 
 constexpr int applicationId = 0x42424e54; // BBNT
-constexpr int schemaVersion = 2;
+constexpr int schemaVersion = 3;
 constexpr int maximumMetadataBytes = 1024;
+constexpr std::uint64_t walLimit = 2ULL << 20;
+constexpr std::size_t maximumBatch = 16;
+constexpr std::size_t maximumTouches = 64;
 constexpr std::size_t sampleCount = HeightTile::side * HeightTile::side;
-constexpr std::uint8_t baseTile = 0;
-constexpr std::uint8_t regionalTile = 1;
-constexpr std::uint8_t regionalCopernicus30Tile = 2;
-constexpr std::uint8_t regionalCopernicus90Tile = 3;
-constexpr std::size_t basePayloadSize = 1 + sampleCount * 3;
-constexpr std::size_t regionalPayloadSize = basePayloadSize + sampleCount * 2;
+constexpr std::size_t basePayloadSize = 3 + sampleCount * 3;
+constexpr std::size_t maximumPayloadSize = basePayloadSize + sampleCount +
+    HeightTile::maximumContributors * (3 * (2 + maximumMetadataBytes) + 11);
 using Database = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
 using Statement = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
 using Compressor = std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)>;
+using Clock = std::chrono::system_clock;
+
+sqlite3_int64 nowSeconds() {
+    return std::chrono::duration_cast<std::chrono::seconds>(Clock::now().time_since_epoch()).count();
+}
 
 [[noreturn]] void databaseError(sqlite3* db) {
     throw std::runtime_error(std::string("Normalized terrain database: ") + sqlite3_errmsg(db));
@@ -45,6 +52,27 @@ void check(sqlite3* db, int result) {
 void execute(sqlite3* db, const char* sql) {
     check(db, sqlite3_exec(db, sql, nullptr, nullptr, nullptr));
 }
+
+class Transaction {
+public:
+    explicit Transaction(sqlite3* db, bool allowBusy = false) : db_(db) {
+        const auto result = sqlite3_exec(db_, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
+        if (allowBusy && (result == SQLITE_BUSY || result == SQLITE_LOCKED)) return;
+        check(db_, result);
+        started_ = true;
+    }
+    ~Transaction() {
+        if (started_ && !sqlite3_get_autocommit(db_)) sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
+    }
+    Transaction(const Transaction&) = delete;
+    Transaction& operator=(const Transaction&) = delete;
+    void commit() const { execute(db_, "COMMIT"); }
+    [[nodiscard]] explicit operator bool() const { return started_; }
+
+private:
+    sqlite3* db_;
+    bool started_{};
+};
 
 Statement prepare(sqlite3* db, const char* sql) {
     sqlite3_stmt* result{};
@@ -67,7 +95,7 @@ Database openDatabase(const char* filename, int flags) {
     if (!db) throw std::runtime_error("Cannot allocate normalized terrain database connection");
     check(db.get(), result);
     check(db.get(), sqlite3_busy_timeout(db.get(), 250));
-    sqlite3_limit(db.get(), SQLITE_LIMIT_LENGTH, 64 * 1024);
+    sqlite3_limit(db.get(), SQLITE_LIMIT_LENGTH, 128 * 1024);
     execute(db.get(), "PRAGMA trusted_schema = OFF");
     return db;
 }
@@ -89,24 +117,36 @@ void initializeSchema(sqlite3* db) {
         validateSchema(db);
         return;
     }
+    if (integerQuery(db, "PRAGMA application_id") == 0 &&
+        integerQuery(db, "SELECT count(*) FROM sqlite_schema") == 0) {
+        // SQLite requires this before the first write transaction.
+        execute(db, "PRAGMA auto_vacuum = INCREMENTAL");
+    }
     // Recheck under the write lock. Another process may initialize the store
     // while this process is opening it.
-    execute(db, "BEGIN IMMEDIATE");
+    const Transaction transaction(db);
     if (integerQuery(db, "PRAGMA user_version") == 0 &&
         integerQuery(db, "PRAGMA application_id") == 0 &&
         integerQuery(db, "SELECT count(*) FROM sqlite_schema") == 0) {
         execute(db,
             "CREATE TABLE terrain_tiles ("
+            " id INTEGER PRIMARY KEY AUTOINCREMENT, revision INTEGER NOT NULL DEFAULT 0,"
             " generation TEXT NOT NULL, zoom INTEGER NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL,"
             " error REAL NOT NULL, source TEXT NOT NULL, version TEXT NOT NULL, datum TEXT NOT NULL,"
             " resolution REAL NOT NULL, uncertainty REAL NOT NULL, datum_status INTEGER NOT NULL,"
+            " effective_resolution REAL NOT NULL,"
             " samples BLOB NOT NULL, UNIQUE(generation, zoom, x, y)"
+            ") STRICT;"
+            "CREATE TABLE terrain_activity ("
+            " id INTEGER PRIMARY KEY REFERENCES terrain_tiles(id) ON DELETE CASCADE,"
+            " last_access INTEGER NOT NULL, accesses INTEGER NOT NULL DEFAULT 1, cost_ms INTEGER NOT NULL,"
+            " prepared INTEGER NOT NULL, protected INTEGER NOT NULL"
             ") STRICT");
         execute(db, ("PRAGMA application_id = " + std::to_string(applicationId)).c_str());
         execute(db, ("PRAGMA user_version = " + std::to_string(schemaVersion)).c_str());
     }
     validateSchema(db);
-    execute(db, "COMMIT");
+    transaction.commit();
 }
 
 std::optional<std::uint64_t> storedBytes(const std::filesystem::path& path) {
@@ -162,6 +202,10 @@ public:
         check(sqlite3_db_handle(statement_), sqlite3_bind_int(statement_, position, value));
     }
 
+    void bind(int position, sqlite3_int64 value) const {
+        check(sqlite3_db_handle(statement_), sqlite3_bind_int64(statement_, position, value));
+    }
+
     void bind(int position, float value) const {
         check(sqlite3_db_handle(statement_), sqlite3_bind_double(statement_, position, value));
     }
@@ -191,18 +235,22 @@ void bindKey(const StatementUse& statement, TerrainTileId id, std::string_view g
     statement.bind(4, id.y);
 }
 
+bool validMeasure(float value) {
+    return value == -1.0F || (std::isfinite(value) && value >= 0.0F);
+}
+
+bool validDatum(TerrainDatumStatus status, std::string_view datum) {
+    const bool physical = status == TerrainDatumStatus::native || status == TerrainDatumStatus::transformed;
+    return status <= TerrainDatumStatus::unavailable && (!physical || !datum.empty());
+}
+
 bool validMetadata(const HeightTile& tile) {
     const auto& source = tile.provenance;
-    const auto validOptionalMeasure = [](float value) {
-        return value == -1.0F || (std::isfinite(value) && value >= 0.0F);
-    };
-    const bool physical = source.datumStatus == TerrainDatumStatus::native ||
-        source.datumStatus == TerrainDatumStatus::transformed;
     return std::isfinite(tile.maximumError) && tile.maximumError >= 0.0F &&
         !source.source.empty() && source.source.size() <= maximumMetadataBytes &&
         source.version.size() <= maximumMetadataBytes && source.datum.size() <= maximumMetadataBytes &&
-        validOptionalMeasure(source.resolutionMetres) && validOptionalMeasure(source.uncertaintyMetres) &&
-        source.datumStatus <= TerrainDatumStatus::unavailable && (!physical || !source.datum.empty());
+        validMeasure(source.resolutionMetres) && validMeasure(source.uncertaintyMetres) &&
+        validMeasure(source.effectiveResolutionMetres) && validDatum(source.datumStatus, source.datum);
 }
 
 bool readNumber(sqlite3_stmt* statement, int column, float& destination) {
@@ -233,8 +281,8 @@ bool readInt(sqlite3_stmt* statement, int column, int& destination) {
 
 bool unpackKey(sqlite3_stmt* statement, TerrainTileId& id) {
     std::string generation;
-    return readInt(statement, 8, id.zoom) && readInt(statement, 9, id.x) && readInt(statement, 10, id.y) &&
-        readText(statement, 11, generation) && validKey(id, generation);
+    return readInt(statement, 9, id.zoom) && readInt(statement, 10, id.x) && readInt(statement, 11, id.y) &&
+        readText(statement, 12, generation) && validKey(id, generation);
 }
 
 bool unpackMetadata(sqlite3_stmt* statement, HeightTile& tile) {
@@ -246,71 +294,155 @@ bool unpackMetadata(sqlite3_stmt* statement, HeightTile& tile) {
     return readNumber(statement, 0, tile.maximumError) && readText(statement, 1, source.source) &&
         readText(statement, 2, source.version) && readText(statement, 3, source.datum) &&
         readNumber(statement, 4, source.resolutionMetres) && readNumber(statement, 5, source.uncertaintyMetres) &&
+        readNumber(statement, 7, source.effectiveResolutionMetres) &&
         validMetadata(tile);
 }
 
-void packSamples(const HeightTile& tile, std::span<std::uint8_t> bytes) {
-    bytes.front() = tile.regionalElevations.empty() ? baseTile : regionalTile;
-    if (tile.landRefinement == TerrainLandRefinement::copernicus30) bytes.front() = regionalCopernicus30Tile;
-    if (tile.landRefinement == TerrainLandRefinement::copernicus90) bytes.front() = regionalCopernicus90Tile;
+bool validContributions(const HeightTile& tile) {
+    if (tile.contributions.size() > HeightTile::maximumContributors ||
+        (!tile.sampleSources.empty() && tile.sampleSources.size() != sampleCount)) return false;
+    std::array<std::uint16_t, HeightTile::maximumContributors> sampleCounts{};
+    for (const auto source : tile.sampleSources) {
+        if (source == HeightTile::unknownSource) continue;
+        if (source >= tile.contributions.size()) return false;
+        ++sampleCounts[source];
+    }
+    for (std::size_t index = 0; index < tile.contributions.size(); ++index) {
+        const auto& contribution = tile.contributions[index];
+        if (contribution.source.empty() || contribution.source.size() > maximumMetadataBytes ||
+            contribution.generation.empty() || contribution.generation.size() > maximumMetadataBytes ||
+            contribution.datum.size() > maximumMetadataBytes ||
+            !validMeasure(contribution.nativeResolutionMetres) || !validMeasure(contribution.uncertaintyMetres) ||
+            !validDatum(contribution.datumStatus, contribution.datum) || contribution.sampleCount > sampleCount ||
+            (!tile.sampleSources.empty() && sampleCounts[index] != contribution.sampleCount)) return false;
+    }
+    return true;
+}
+
+template<class Unsigned>
+void append(std::vector<std::uint8_t>& bytes, Unsigned value) {
+    for (std::size_t i = 0; i < sizeof(value); ++i) {
+        bytes.push_back(static_cast<std::uint8_t>(value >> (8 * i)));
+    }
+}
+
+void appendText(std::vector<std::uint8_t>& bytes, std::string_view value) {
+    append(bytes, static_cast<std::uint16_t>(value.size()));
+    bytes.insert(bytes.end(), value.begin(), value.end());
+}
+
+class PayloadReader {
+public:
+    explicit PayloadReader(std::span<const std::uint8_t> bytes) : bytes_(bytes) {}
+
+    template<class Unsigned>
+    bool read(Unsigned& value) {
+        if (bytes_.size() < sizeof(value)) return false;
+        std::uint32_t bits{};
+        for (std::size_t i = 0; i < sizeof(value); ++i) {
+            bits |= static_cast<std::uint32_t>(bytes_[i]) << (8 * i);
+        }
+        bytes_ = bytes_.subspan(sizeof(value));
+        value = static_cast<Unsigned>(bits);
+        return true;
+    }
+
+    bool read(float& value) {
+        std::uint32_t bits{};
+        if (!read(bits)) return false;
+        value = std::bit_cast<float>(bits);
+        return true;
+    }
+
+    bool read(std::string& value) {
+        std::uint16_t count{};
+        if (!read(count) || count > maximumMetadataBytes || bytes_.size() < count) return false;
+        value.assign(reinterpret_cast<const char*>(bytes_.data()), count);
+        bytes_ = bytes_.subspan(count);
+        return true;
+    }
+
+    [[nodiscard]] std::span<const std::uint8_t> remaining() const { return bytes_; }
+
+private:
+    std::span<const std::uint8_t> bytes_;
+};
+
+void packSamples(const HeightTile& tile, std::vector<std::uint8_t>& bytes) {
+    bytes.resize(basePayloadSize);
+    bytes.reserve(basePayloadSize + tile.sampleSources.size());
+    bytes[0] = static_cast<std::uint8_t>(tile.landRefinement);
+    bytes[1] = static_cast<std::uint8_t>(tile.contributions.size());
+    bytes[2] = !tile.sampleSources.empty();
     for (std::size_t i = 0; i < sampleCount; ++i) {
         const auto classification = tile.classification[i];
         if (classification > TerrainSurface::drying) {
             throw std::invalid_argument("Invalid normalized terrain surface classification");
         }
         const auto height = std::bit_cast<std::uint16_t>(tile.elevations[i]);
-        const auto begin = 1 + 3 * i;
+        const auto begin = 3 + 3 * i;
         bytes[begin] = static_cast<std::uint8_t>(height);
         bytes[begin + 1] = static_cast<std::uint8_t>(height >> 8);
         bytes[begin + 2] = static_cast<std::uint8_t>(classification);
     }
-    for (std::size_t i = 0; i < tile.regionalElevations.size(); ++i) {
-        const auto height = std::bit_cast<std::uint16_t>(tile.regionalElevations[i]);
-        bytes[basePayloadSize + 2 * i] = static_cast<std::uint8_t>(height);
-        bytes[basePayloadSize + 2 * i + 1] = static_cast<std::uint8_t>(height >> 8);
+    for (const auto& contribution : tile.contributions) {
+        appendText(bytes, contribution.source);
+        appendText(bytes, contribution.generation);
+        appendText(bytes, contribution.datum);
+        append(bytes, std::bit_cast<std::uint32_t>(contribution.nativeResolutionMetres));
+        append(bytes, std::bit_cast<std::uint32_t>(contribution.uncertaintyMetres));
+        append(bytes, static_cast<std::uint8_t>(contribution.datumStatus));
+        append(bytes, contribution.sampleCount);
     }
+    bytes.insert(bytes.end(), tile.sampleSources.begin(), tile.sampleSources.end());
 }
 
 bool unpackSamples(sqlite3_stmt* statement, HeightTile& tile) {
-    if (sqlite3_column_type(statement, 7) != SQLITE_BLOB) return false;
-    const auto count = sqlite3_column_bytes(statement, 7);
-    const auto* data = static_cast<const std::uint8_t*>(sqlite3_column_blob(statement, 7));
-    // The Zstandard frame header descriptor follows the four-byte magic
-    // number. Bit 2 is the content checksum flag (RFC 8878 section 3.1.1.1.3).
+    if (sqlite3_column_type(statement, 8) != SQLITE_BLOB) return false;
+    const auto count = sqlite3_column_bytes(statement, 8);
+    const auto* data = static_cast<const std::uint8_t*>(sqlite3_column_blob(statement, 8));
+    // The Zstandard frame header follows the four-byte magic. Bit 2 is its
+    // checksum flag (RFC 8878 section 3.1.1.1.3).
     constexpr std::uint8_t contentChecksum = 1 << 2;
-    if (!data || count <= 4 || static_cast<std::size_t>(count) > ZSTD_compressBound(regionalPayloadSize) ||
+    if (!data || count <= 4 || static_cast<std::size_t>(count) > ZSTD_compressBound(maximumPayloadSize) ||
         (data[4] & contentChecksum) == 0) return false;
     const auto encoded = std::span(data, static_cast<std::size_t>(count));
     const auto payloadSize = ZSTD_getFrameContentSize(encoded.data(), encoded.size());
-    if (payloadSize != basePayloadSize && payloadSize != regionalPayloadSize) return false;
+    if (payloadSize < basePayloadSize || payloadSize > maximumPayloadSize) return false;
     std::vector<std::uint8_t> bytes;
     try {
         bytes = zstdDecompress(encoded, static_cast<std::size_t>(payloadSize));
     } catch (const std::runtime_error&) {
         return false;
     }
-    const auto kind = bytes.front();
-    if (kind > regionalCopernicus90Tile ||
-        bytes.size() != (kind == baseTile ? basePayloadSize : regionalPayloadSize)) return false;
+    const auto refinement = static_cast<TerrainLandRefinement>(bytes[0]);
+    const auto contributors = bytes[1];
+    const auto mapped = bytes[2];
+    if (refinement > TerrainLandRefinement::copernicus90 || contributors > HeightTile::maximumContributors ||
+        mapped > 1) return false;
+    tile.landRefinement = refinement;
     for (std::size_t i = 0; i < sampleCount; ++i) {
-        const auto begin = 1 + 3 * i;
+        const auto begin = 3 + 3 * i;
         const auto height = static_cast<std::uint16_t>(bytes[begin] | (bytes[begin + 1] << 8));
-        tile.elevations[i] = std::bit_cast<std::int16_t>(height);
         const auto classification = static_cast<TerrainSurface>(bytes[begin + 2]);
         if (classification > TerrainSurface::drying) return false;
+        tile.elevations[i] = std::bit_cast<std::int16_t>(height);
         tile.classification[i] = classification;
     }
-    if (kind != baseTile) {
-        tile.regionalElevations.resize(sampleCount);
-        for (std::size_t i = 0; i < sampleCount; ++i) {
-            const auto begin = basePayloadSize + 2 * i;
-            const auto height = static_cast<std::uint16_t>(bytes[begin] | (bytes[begin + 1] << 8));
-            tile.regionalElevations[i] = std::bit_cast<std::int16_t>(height);
-        }
+    PayloadReader reader(std::span<const std::uint8_t>(bytes).subspan(basePayloadSize));
+    tile.contributions.resize(contributors);
+    for (auto& contribution : tile.contributions) {
+        std::uint8_t status{};
+        if (!reader.read(contribution.source) || !reader.read(contribution.generation) ||
+            !reader.read(contribution.datum) || !reader.read(contribution.nativeResolutionMetres) ||
+            !reader.read(contribution.uncertaintyMetres) || !reader.read(status) ||
+            !reader.read(contribution.sampleCount)) return false;
+        contribution.datumStatus = static_cast<TerrainDatumStatus>(status);
     }
-    if (kind == regionalCopernicus30Tile) tile.landRefinement = TerrainLandRefinement::copernicus30;
-    if (kind == regionalCopernicus90Tile) tile.landRefinement = TerrainLandRefinement::copernicus90;
-    return true;
+    const auto sources = reader.remaining();
+    if (sources.size() != (mapped ? sampleCount : 0)) return false;
+    tile.sampleSources.assign(sources.begin(), sources.end());
+    return validContributions(tile);
 }
 
 bool unpackTile(sqlite3_stmt* statement, HeightTile& tile) {
@@ -319,98 +451,326 @@ bool unpackTile(sqlite3_stmt* statement, HeightTile& tile) {
 
 } // namespace
 
+namespace {
+
+constexpr const char* tileFields =
+    "error, source, version, datum, resolution, uncertainty, datum_status, effective_resolution, samples";
+
+enum class PublishResult { written, full, deferred };
+
+struct EncodedTile {
+    const TerrainCacheEntry* entry{};
+    std::vector<std::uint8_t> samples;
+};
+
+std::string evictionOrder(bool useFocus) {
+    // Bounded bonuses keep valuable tiles longer while old activity ages out.
+    // Prefer the current write's neighborhood, treating the world as wrapped.
+    std::string sql = useFocus ?
+        "WITH positions AS (SELECT id, zoom, ((2*x+1) * 16) >> zoom AS column, "
+        "((2*y+1) * 16) >> zoom AS row FROM terrain_tiles) "
+        "SELECT t.id FROM positions AS t JOIN terrain_activity AS a ON a.id = t.id " :
+        "SELECT t.id FROM terrain_tiles AS t JOIN terrain_activity AS a ON a.id = t.id ";
+    sql +=
+        "WHERE a.protected = 0 ORDER BY a.last_access + "
+        "min(a.accesses, 16) * 900 + min(a.cost_ms, 1440) * 5 + a.prepared * 1800 + "
+        "CASE WHEN t.zoom = 0 THEN 28800 ELSE max(0, 5 - t.zoom) * 600 END ";
+    if (useFocus) {
+        sql += "+ "
+            "max(0, 900 - 150 * (min(abs(column - ?1), 32 - abs(column - ?1)) + abs(row - ?2))) ";
+    }
+    return sql + (useFocus ? ", t.id LIMIT ?3" : ", t.id LIMIT 1");
+}
+
+} // namespace
+
 struct TerrainStore::Impl {
     explicit Impl(const std::filesystem::path& path, std::uint64_t maximumBytes)
-        : db(openStore(path)), compressor(ZSTD_createCCtx(), ZSTD_freeCCtx) {
+        : db(openStore(path)), walPath(path.string() + "-wal"), compressor(ZSTD_createCCtx(), ZSTD_freeCCtx) {
         initializeSchema(db.get());
         execute(db.get(), "PRAGMA journal_mode = WAL");
-        execute(db.get(), "PRAGMA synchronous = NORMAL");
-        execute(db.get(), "PRAGMA wal_autocheckpoint = 128");
-        execute(db.get(), "PRAGMA journal_size_limit = 1048576");
+        execute(db.get(), "PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; "
+                          "PRAGMA wal_autocheckpoint = 128; PRAGMA journal_size_limit = 1048576");
         writable = configureCapacity(db.get(), maximumBytes);
         if (!compressor || ZSTD_isError(ZSTD_CCtx_setParameter(compressor.get(), ZSTD_c_checksumFlag, 1))) {
             throw std::runtime_error("Cannot allocate normalized terrain compressor");
         }
-        select = prepare(db.get(),
-            "SELECT error, source, version, datum, resolution, uncertainty, datum_status, samples "
-            "FROM terrain_tiles WHERE generation = ?1 AND zoom = ?2 AND x = ?3 AND y = ?4");
+        const auto selector = std::string("SELECT ") + tileFields + ", id, revision "
+            "FROM terrain_tiles WHERE generation = ?1 AND zoom = ?2 AND x = ?3 AND y = ?4";
+        select = prepare(db.get(), selector.c_str());
         publish = prepare(db.get(),
             "INSERT INTO terrain_tiles (generation, zoom, x, y, error, source, version, datum, resolution,"
-            " uncertainty, datum_status, samples) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+            " uncertainty, datum_status, effective_resolution, samples)"
+            " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
             " ON CONFLICT(generation, zoom, x, y) DO UPDATE SET error = excluded.error, source = excluded.source,"
             " version = excluded.version, datum = excluded.datum, resolution = excluded.resolution,"
-            " uncertainty = excluded.uncertainty, datum_status = excluded.datum_status, samples = excluded.samples");
+            " uncertainty = excluded.uncertainty, datum_status = excluded.datum_status,"
+            " effective_resolution = excluded.effective_resolution, samples = excluded.samples,"
+            " revision = revision + 1 RETURNING id");
+        activity = prepare(db.get(),
+            "INSERT INTO terrain_activity (id, last_access, cost_ms, prepared, protected) VALUES (?1, ?2, ?3, ?4, ?5)"
+            " ON CONFLICT(id) DO UPDATE SET last_access = max(last_access, excluded.last_access),"
+            " cost_ms = max(cost_ms, excluded.cost_ms), prepared = max(prepared, excluded.prepared),"
+            " protected = max(protected, excluded.protected)");
+        releaseFallback = prepare(db.get(),
+            "UPDATE terrain_activity SET protected = 0 WHERE protected = 1 AND id IN "
+            "(SELECT id FROM terrain_tiles WHERE id != ?1 AND zoom = ?2 AND x = ?3 AND y = ?4)");
+        markAccess = prepare(db.get(),
+            "UPDATE terrain_activity SET accesses = min(32, ?3 + "
+            " max(0, accesses - max(0, ?2 - last_access) / 21600)), last_access = max(last_access, ?2)"
+            " WHERE id = ?1");
+        removeCorrupt = prepare(db.get(), "DELETE FROM terrain_tiles WHERE id = ?1 AND revision = ?2");
+        const auto evictSql = "DELETE FROM terrain_tiles WHERE id IN (" + evictionOrder(true) + ")";
+        evict = prepare(db.get(), evictSql.c_str());
     }
 
+    [[nodiscard]] bool walHasSpace() const {
+        return storedBytes(walPath).value_or(0) < walLimit;
+    }
+
+    [[nodiscard]] bool ensureWalSpace() const {
+        if (walHasSpace()) return true;
+        // An existing reader can keep old WAL frames alive. Skip cache writes
+        // until that reader leaves instead of blocking or growing without limit.
+        check(db.get(), sqlite3_busy_timeout(db.get(), 0));
+        const int result = sqlite3_wal_checkpoint_v2(db.get(), "main", SQLITE_CHECKPOINT_TRUNCATE, nullptr, nullptr);
+        check(db.get(), sqlite3_busy_timeout(db.get(), 250));
+        if (result == SQLITE_BUSY || result == SQLITE_LOCKED) return false;
+        check(db.get(), result);
+        return true;
+    }
+
+    void flushTouches() {
+        for (const auto& [id, access] : touches) {
+            const StatementUse update(markAccess.get());
+            update.bind(1, id);
+            update.bind(2, access.when);
+            update.bind(3, access.count);
+            if (update.step() != SQLITE_DONE) databaseError(db.get());
+        }
+    }
+
+    void persistTouches() noexcept {
+        if (touches.empty()) return;
+        // Access tracking is opportunistic, including on worker shutdown.
+        // Never wait for another process to finish with this cache.
+        sqlite3_busy_timeout(db.get(), 0);
+        try {
+            if (walHasSpace()) {
+                const Transaction transaction(db.get());
+                if (walHasSpace()) {
+                    flushTouches();
+                    transaction.commit();
+                    touches.clear();
+                }
+            }
+        } catch (const std::exception&) {
+        }
+        sqlite3_busy_timeout(db.get(), 250);
+        nextTouchWrite = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    }
+
+    void touch(sqlite3_int64 id) {
+        const auto now = std::chrono::steady_clock::now();
+        if (touches.size() >= maximumTouches && now >= nextTouchWrite) persistTouches();
+        const auto found = touches.find(id);
+        if (found == touches.end() && touches.size() >= maximumTouches) return;
+        auto& access = touches[id];
+        access.when = nowSeconds();
+        access.count = std::min(32, access.count + 1);
+    }
+
+    void discard(sqlite3_int64 id, sqlite3_int64 revision) {
+        if (!ensureWalSpace()) return;
+        const Transaction transaction(db.get(), true);
+        if (!transaction || !walHasSpace()) return;
+        const StatementUse remove(removeCorrupt.get());
+        remove.bind(1, id);
+        remove.bind(2, revision);
+        const auto result = remove.step();
+        if (result == SQLITE_FULL) return;
+        if (result != SQLITE_DONE) databaseError(db.get());
+        transaction.commit();
+        touches.erase(id);
+    }
+
+    EncodedTile encode(const TerrainCacheEntry& entry) {
+        const auto& tile = entry.tile;
+        if (!validKey(tile.id, entry.generation)) throw std::invalid_argument("Invalid normalized terrain tile key");
+        if (!validMetadata(tile) || !validContributions(tile) ||
+            tile.landRefinement > TerrainLandRefinement::copernicus90) {
+            throw std::invalid_argument("Invalid normalized terrain tile metadata");
+        }
+        packSamples(tile, scratch);
+        EncodedTile encoded{&entry, std::vector<std::uint8_t>(ZSTD_compressBound(scratch.size()))};
+        const auto size = ZSTD_compress2(compressor.get(), encoded.samples.data(), encoded.samples.size(),
+            scratch.data(), scratch.size());
+        if (ZSTD_isError(size)) throw std::runtime_error("Cannot compress normalized terrain tile");
+        encoded.samples.resize(size);
+        return encoded;
+    }
+
+    bool writeTile(const EncodedTile& encoded, sqlite3_int64 now) {
+        const auto& [generation, tile, retention] = *encoded.entry;
+        sqlite3_int64 id{};
+        {
+            const StatementUse use(publish.get());
+            bindKey(use, tile.id, generation);
+            const auto& source = tile.provenance;
+            use.bind(5, tile.maximumError);
+            use.bind(6, source.source);
+            use.bind(7, source.version);
+            use.bind(8, source.datum);
+            use.bind(9, source.resolutionMetres);
+            use.bind(10, source.uncertaintyMetres);
+            use.bind(11, static_cast<int>(source.datumStatus));
+            use.bind(12, source.effectiveResolutionMetres);
+            use.bind(13, encoded.samples);
+            const auto result = use.step();
+            if (result == SQLITE_FULL) return false;
+            if (result != SQLITE_ROW) databaseError(db.get());
+            id = sqlite3_column_int64(publish.get(), 0);
+            const auto done = use.step();
+            if (done == SQLITE_FULL) return false;
+            if (done != SQLITE_DONE) databaseError(db.get());
+        }
+        const bool protect = retention.protectFallback && tile.id.zoom <= 1;
+        {
+            const StatementUse use(activity.get());
+            use.bind(1, id);
+            use.bind(2, now);
+            use.bind(3, static_cast<int>(std::min(1440U, retention.reconstructionMilliseconds)));
+            use.bind(4, static_cast<int>(retention.prepared));
+            use.bind(5, static_cast<int>(protect));
+            const auto result = use.step();
+            if (result == SQLITE_FULL) return false;
+            if (result != SQLITE_DONE) databaseError(db.get());
+        }
+        if (protect) {
+            const StatementUse use(releaseFallback.get());
+            use.bind(1, id);
+            use.bind(2, tile.id.zoom);
+            use.bind(3, tile.id.x);
+            use.bind(4, tile.id.y);
+            const auto result = use.step();
+            if (result == SQLITE_FULL) return false;
+            if (result != SQLITE_DONE) databaseError(db.get());
+        }
+        return true;
+    }
+
+    PublishResult publishBatch(std::span<const EncodedTile> entries, bool reclaim) {
+        if (!ensureWalSpace()) return PublishResult::deferred;
+        const Transaction transaction(db.get(), true);
+        if (!transaction || !walHasSpace()) return PublishResult::deferred;
+        const bool flush = reclaim || touches.size() == maximumTouches;
+        if (flush) flushTouches();
+        if (reclaim) {
+            const StatementUse use(evict.get());
+            const auto id = entries.back().entry->tile.id;
+            use.bind(1, ((2 * id.x + 1) * 16) >> id.zoom);
+            use.bind(2, ((2 * id.y + 1) * 16) >> id.zoom);
+            use.bind(3, static_cast<int>(2 * entries.size() + 1));
+            if (use.step() != SQLITE_DONE) databaseError(db.get());
+            if (!sqlite3_changes(db.get())) return PublishResult::full;
+        }
+        const auto now = nowSeconds();
+        for (const auto& entry : entries) {
+            if (!writeTile(entry, now)) return PublishResult::full;
+        }
+        transaction.commit();
+        if (flush) touches.clear();
+        return PublishResult::written;
+    }
+
+    std::size_t persist(std::span<const EncodedTile> entries, std::span<std::uint8_t> admitted) {
+        auto result = publishBatch(entries, false);
+        if (result == PublishResult::full) result = publishBatch(entries, true);
+        if (result == PublishResult::written) {
+            std::ranges::fill(admitted, 1);
+            return entries.size();
+        }
+        if (result == PublishResult::deferred || entries.size() == 1) return 0;
+        const auto split = entries.size() / 2;
+        const auto admittedSplit = admitted.empty() ? 0 : split;
+        const auto first = persist(entries.first(split), admitted.first(admittedSplit));
+        return first + persist(entries.subspan(split), admitted.subspan(admittedSplit));
+    }
+
+    struct Access {
+        sqlite3_int64 when{};
+        int count{};
+    };
+
     Database db;
+    std::filesystem::path walPath;
     Compressor compressor;
     Statement select{nullptr, sqlite3_finalize};
     Statement publish{nullptr, sqlite3_finalize};
+    Statement activity{nullptr, sqlite3_finalize};
+    Statement releaseFallback{nullptr, sqlite3_finalize};
+    Statement markAccess{nullptr, sqlite3_finalize};
+    Statement removeCorrupt{nullptr, sqlite3_finalize};
+    Statement evict{nullptr, sqlite3_finalize};
+    std::map<sqlite3_int64, Access> touches;
+    std::chrono::steady_clock::time_point nextTouchWrite{};
+    std::vector<std::uint8_t> scratch;
     bool writable{};
 };
 
 TerrainStore::TerrainStore(const std::filesystem::path& path, std::uint64_t maximumBytes)
     : impl_(std::make_unique<Impl>(path, maximumBytes)) {}
 
-TerrainStore::~TerrainStore() = default;
+TerrainStore::~TerrainStore() { impl_->persistTouches(); }
 
 std::optional<HeightTile> TerrainStore::read(TerrainTileId id, std::string_view generation) {
-    auto* const query = impl_->select.get();
-    const StatementUse use(query);
-    bindKey(use, id, generation);
-    const auto result = use.step();
-    if (result == SQLITE_DONE) return std::nullopt;
-    if (result != SQLITE_ROW) databaseError(impl_->db.get());
-
-    HeightTile resultTile;
-    resultTile.id = id;
-    if (!unpackTile(query, resultTile)) return std::nullopt;
-    return resultTile;
+    HeightTile tile;
+    tile.id = id;
+    sqlite3_int64 row{}, revision{};
+    bool valid{};
+    {
+        auto* const query = impl_->select.get();
+        const StatementUse use(query);
+        bindKey(use, id, generation);
+        const auto result = use.step();
+        if (result == SQLITE_DONE) return std::nullopt;
+        if (result != SQLITE_ROW) databaseError(impl_->db.get());
+        row = sqlite3_column_int64(query, 9);
+        revision = sqlite3_column_int64(query, 10);
+        valid = unpackTile(query, tile);
+    }
+    if (!valid) {
+        impl_->discard(row, revision);
+        return std::nullopt;
+    }
+    impl_->touch(row);
+    return tile;
 }
 
-bool TerrainStore::write(std::string_view generation, const HeightTile& tile) {
-    if (!validMetadata(tile)) throw std::invalid_argument("Invalid normalized terrain tile metadata");
-    if (!tile.regionalElevations.empty() && tile.regionalElevations.size() != sampleCount) {
-        throw std::invalid_argument("Invalid normalized regional sample count");
-    }
-    if (tile.landRefinement > TerrainLandRefinement::copernicus90 ||
-        (tile.landRefinement != TerrainLandRefinement::none && tile.regionalElevations.empty())) {
-        throw std::invalid_argument("Invalid normalized terrain land refinement");
-    }
-    std::array<std::uint8_t, regionalPayloadSize> bytes;
-    auto payload = std::span(bytes).first(tile.regionalElevations.empty() ? basePayloadSize : regionalPayloadSize);
-    packSamples(tile, payload);
-    std::vector<std::uint8_t> encoded(ZSTD_compressBound(payload.size()));
-    const auto size = ZSTD_compress2(impl_->compressor.get(), encoded.data(), encoded.size(),
-        payload.data(), payload.size());
-    if (ZSTD_isError(size)) throw std::runtime_error("Cannot compress normalized terrain tile");
-    encoded.resize(size);
+bool TerrainStore::write(std::string_view generation, const HeightTile& tile, TerrainCacheWrite retention) {
+    const TerrainCacheEntry entry{generation, tile, retention};
+    return writeBatch(std::span(&entry, 1)) != 0;
+}
 
-    const auto publish = [&] {
-        const StatementUse use(impl_->publish.get());
-        bindKey(use, tile.id, generation);
-        if (!impl_->writable) return SQLITE_FULL;
-        const auto& source = tile.provenance;
-        use.bind(5, tile.maximumError);
-        use.bind(6, source.source);
-        use.bind(7, source.version);
-        use.bind(8, source.datum);
-        use.bind(9, source.resolutionMetres);
-        use.bind(10, source.uncertaintyMetres);
-        use.bind(11, static_cast<int>(source.datumStatus));
-        use.bind(12, encoded);
-        const auto result = use.step();
-        if (result != SQLITE_DONE && result != SQLITE_FULL) databaseError(impl_->db.get());
-        return result;
-    };
-    if (publish() == SQLITE_DONE) return true;
-    if (!impl_->writable) return false;
-
-    // Drop a bounded batch of the oldest persisted tiles. Reads leave no access
-    // stamps, and samples already held by the streaming engine remain resident.
-    execute(impl_->db.get(),
-        "DELETE FROM terrain_tiles WHERE rowid IN (SELECT rowid FROM terrain_tiles ORDER BY rowid LIMIT 32)");
-    return sqlite3_changes(impl_->db.get()) > 0 && publish() == SQLITE_DONE;
+std::size_t TerrainStore::writeBatch(std::span<const TerrainCacheEntry> entries, std::span<std::uint8_t> admitted) {
+    if (!admitted.empty() && admitted.size() != entries.size()) {
+        throw std::invalid_argument("Normalized terrain batch admission count does not match the batch");
+    }
+    std::ranges::fill(admitted, 0);
+    if (!impl_->writable) return 0;
+    std::size_t written = 0;
+    std::vector<EncodedTile> encoded;
+    encoded.reserve(std::min(maximumBatch, entries.size()));
+    while (!entries.empty()) {
+        const auto count = std::min(maximumBatch, entries.size());
+        encoded.clear();
+        for (const auto& entry : entries.first(count)) encoded.push_back(impl_->encode(entry));
+        const auto admittedCount = admitted.empty() ? 0 : count;
+        written += impl_->persist(encoded, admitted.first(admittedCount));
+        entries = entries.subspan(count);
+        admitted = admitted.subspan(admittedCount);
+    }
+    return written;
 }
 
 TerrainStoreStatus normalizedTerrainStatus(const std::filesystem::path& cacheDirectory, bool verify) {
@@ -433,9 +793,8 @@ TerrainStoreStatus normalizedTerrainStatus(const std::filesystem::path& cacheDir
     validateSchema(db.get());
     TerrainStoreStatus status{.bytes = *databaseBytes + walBytes};
     if (verify) {
-        const auto query = prepare(db.get(),
-            "SELECT error, source, version, datum, resolution, uncertainty, datum_status, samples, "
-            "zoom, x, y, generation FROM terrain_tiles");
+        const auto sql = std::string("SELECT ") + tileFields + ", zoom, x, y, generation FROM terrain_tiles";
+        const auto query = prepare(db.get(), sql.c_str());
         int step;
         while ((step = sqlite3_step(query.get())) == SQLITE_ROW) {
             HeightTile tile;
@@ -462,31 +821,33 @@ TerrainPruneResult pruneNormalizedTerrain(const std::filesystem::path& cacheDire
     const auto connection = openDatabase(path.c_str(), SQLITE_OPEN_READWRITE);
     auto* const db = connection.get();
     validateSchema(db);
+    execute(db, "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; PRAGMA wal_autocheckpoint = 128");
     check(db, sqlite3_wal_checkpoint_v2(db, nullptr, SQLITE_CHECKPOINT_TRUNCATE, nullptr, nullptr));
     const auto pageSize = static_cast<std::uint64_t>(integerQuery(db, "PRAGMA page_size"));
     const auto usedPages = [db] {
         return static_cast<std::uint64_t>(integerQuery(db, "PRAGMA page_count") -
                                           integerQuery(db, "PRAGMA freelist_count"));
     };
-    const auto targetPages = std::max<std::uint64_t>(3, maximumBytes / pageSize);
+    const auto targetPages = maximumBytes / pageSize;
     TerrainPruneResult result;
-    execute(db, "BEGIN IMMEDIATE");
+    const auto evict = "DELETE FROM terrain_tiles WHERE id IN (" + evictionOrder(false) + ")";
     while (usedPages() > targetPages) {
-        execute(db, "DELETE FROM terrain_tiles WHERE rowid IN ("
-                    "SELECT rowid FROM terrain_tiles WHERE zoom > 0 ORDER BY zoom DESC, rowid LIMIT 32)");
-        auto removed = sqlite3_changes(db);
-        if (!removed) {
-            // Keep the most recently written root even for very small quotas.
-            execute(db, "DELETE FROM terrain_tiles WHERE rowid IN ("
-                        "SELECT rowid FROM terrain_tiles WHERE zoom = 0 AND rowid < "
-                        "(SELECT max(rowid) FROM terrain_tiles WHERE zoom = 0) ORDER BY rowid LIMIT 32)");
-            removed = sqlite3_changes(db);
-        }
+        const Transaction transaction(db);
+        execute(db, evict.c_str());
+        const auto removed = sqlite3_changes(db);
         if (!removed) break;
+        transaction.commit();
         result.rows += static_cast<std::uint64_t>(removed);
     }
-    execute(db, "COMMIT");
-    execute(db, "VACUUM");
+    // Compact in place in bounded transactions instead of copying the store
+    // into a temporary database with VACUUM.
+    auto freePages = integerQuery(db, "PRAGMA freelist_count");
+    while (freePages != 0) {
+        execute(db, "PRAGMA incremental_vacuum(128)");
+        const auto remaining = integerQuery(db, "PRAGMA freelist_count");
+        if (remaining >= freePages) break;
+        freePages = remaining;
+    }
     check(db, sqlite3_wal_checkpoint_v2(db, nullptr, SQLITE_CHECKPOINT_TRUNCATE, nullptr, nullptr));
     const auto after = storedBytes(path).value_or(0) + storedBytes(wal).value_or(0);
     if (before > after) result.bytes = before - after;

@@ -61,6 +61,8 @@ constexpr double radians = std::numbers::pi / 180.0;
 
 constexpr double earthRadius = 6371008.8;
 constexpr std::size_t maxVisible = 24;
+constexpr std::size_t terrainPrepareBatchSize = 16;
+constexpr auto sourceRefreshInterval = std::chrono::seconds(10);
 constexpr std::size_t maxUsgsDatumBytes = 64 * 1024;
 
 int rasterRequestIntervals(ReliefTile tile) {
@@ -1270,6 +1272,67 @@ ReliefSelection selectReliefTiles(View view, Point logicalSize, unsigned prefetc
 
 namespace {
 
+std::optional<ReliefRaster> describeReliefRaster(Source source, RawRaster raw, RawGridChecks& checks,
+                                                 std::stop_token token, std::optional<VerticalDatum> usgsDatum = {}) {
+    if (!raw.hasElevation() || token.stop_requested()) return {};
+    const auto& provider = reliefProviderInfo(source);
+    auto identity = (raw.path.extension() == ".tif" ? relief_detail::rawTiffIdentity(raw.grid.info) :
+        relief_detail::fileIdentity(raw.grid.info)) + raw.grid.sidecars;
+    VerticalDatum datum;
+    if (source == Source::etopo) {
+        datum = raw.grid.metadata.datum == GridDatum::egm2008 ? VerticalDatum::egm2008() :
+            VerticalDatum::unknown("ETOPO without EGM2008 metadata");
+    } else if (source == Source::usgs) {
+        datum = usgsDatum.value_or(VerticalDatum::unknown("3DEP vertical datum not verified"));
+    }
+    if (source == Source::copernicus30 || source == Source::copernicus90) datum = VerticalDatum::egm2008();
+    if (source == Source::bluetopo) datum = VerticalDatum::navd88();
+    if (source == Source::srtm || source == Source::nasadem || source == Source::aw3d30) {
+        datum = VerticalDatum::egm96();
+    }
+    if (source == Source::mapzen) datum = VerticalDatum::unknown("Mapzen mixed terrain references");
+    if (source == Source::gebco) datum = VerticalDatum::regional("GEBCO:2026_NOMINAL_MSL");
+    if (source == Source::ausBathyTopo) datum = VerticalDatum::regional("AUSBATHYTOPO:2023_NOMINAL_MSL");
+    if (source == Source::noaaCrm) {
+        switch (raw.grid.metadata.datum) {
+            case GridDatum::egm2008: datum = VerticalDatum::egm2008(); break;
+            case GridDatum::hawaiiMsl: datum = VerticalDatum::regional("NOAA:CRM:HAWAII_MSL"); break;
+            case GridDatum::puertoRicoMsl: datum = VerticalDatum::regional("NOAA:CRM:PUERTO_RICO_MSL"); break;
+            case GridDatum::unknown: return {};
+        }
+    }
+    if (source == Source::pacificBathymetry) datum = VerticalDatum::unknown("Digital Earth Pacific optical depth");
+    if (source == Source::ibcso) datum = VerticalDatum::regional("IBCSO:2025:NOMINAL_MSL");
+    if (source == Source::ibcao) datum = VerticalDatum::regional("IBCAO:5.2:NOMINAL_MSL");
+    if (source == Source::gmrt) datum = VerticalDatum::unknown("GMRT survey datum not verified");
+    if (source == Source::emodnet) datum = VerticalDatum::regional("EMODNET:DTM2024_LAT");
+    if (source == Source::chsNonna) datum = VerticalDatum::unknown("CHS NONNA local chart datum");
+    if (source == Source::linzCoastal) datum = VerticalDatum::regional("LINZ:NZVD2016");
+    const auto name = source == Source::etopo ? std::string{"ETOPO 2022"} :
+        globalSource(source) ? std::string(provider.name) + ' ' + std::string(provider.version) :
+        std::string(provider.name);
+    auto preview = ReliefNativePreview::none;
+    switch (source) {
+        case Source::gebco:
+        case Source::ausBathyTopo:
+        case Source::noaaCrm:
+        case Source::mapzen: preview = ReliefNativePreview::combined; break;
+        case Source::pacificBathymetry: preview = ReliefNativePreview::estimatedCoastalWater; break;
+        case Source::gmrt:
+        case Source::ibcso:
+        case Source::ibcao:
+        case Source::emodnet: preview = ReliefNativePreview::surveyedWater; break;
+        case Source::chsNonna:
+        case Source::linzCoastal: preview = ReliefNativePreview::surveyedCoastalWater; break;
+        default: break;
+    }
+    auto types = source == Source::gebco ? checks.gebcoTypes(raw.path, identity, token) : std::nullopt;
+    return ReliefRaster{std::move(raw.path), provider.landOnly,
+                        provider.landOnly ? ReliefRasterKind::landDem : ReliefRasterKind::regional,
+                        std::move(datum), name, std::move(identity), {}, raw.grid.metadata.coverage,
+                        preview, std::move(types)};
+}
+
 void downloadReliefRequests(const ReliefRequests& requests, const fs::path& cache, bool offline,
                             const ResourceManager* resources, const ReliefDownloadProgress& progress,
                             std::stop_token stop, const ReliefDownload& download, const ReliefDownload& metadata,
@@ -1291,6 +1354,7 @@ void downloadReliefRequests(const ReliefRequests& requests, const fs::path& cach
         std::clog << message << '\n';
     }
     const auto metadataTransport = metadata ? metadata : ReliefDownload(downloadReliefMetadata);
+    RegionalTerrainInventory inventory(cache, readableReliefProviders(providers));
     std::mutex results;
     std::size_t completed{};
     std::size_t failed{};
@@ -1306,14 +1370,19 @@ void downloadReliefRequests(const ReliefRequests& requests, const fs::path& cach
             bool failure = false;
             try {
                 auto raster = cachedRaw(cache, source, tile, checks, stop);
+                auto rasterSource = source;
                 if (!raster) {
                     raster = completeCachedGlo30(cache, source, tile, checks, providers, stop);
-                    if (raster) status = " covered by cached Copernicus GLO-30";
+                    if (raster) {
+                        rasterSource = Source::copernicus30;
+                        status = " covered by cached Copernicus GLO-30";
+                    }
                 }
                 if (!raster && source == Source::gebco && providers == defaultReliefProviders()) {
                     const auto etopo = cachedRaw(cache, Source::etopo, tile, checks, stop);
                     if (etopo && etopo.grid.metadata.datum == GridDatum::egm2008) {
                         raster = etopo;
+                        rasterSource = Source::etopo;
                         status = " covered by cached ETOPO 2022";
                     }
                 }
@@ -1331,6 +1400,7 @@ void downloadReliefRequests(const ReliefRequests& requests, const fs::path& cach
                     if (!raster) {
                         raster = fetchRaw(cache, source, tile, download, checks, copernicus.get(), providers, stop);
                         if (stop.stop_requested()) return;
+                        if (raster.substitutedGlo30) rasterSource = Source::copernicus30;
                         status = raster.substitutedGlo30 ? " covered by cached Copernicus GLO-30" :
                             !raster.hasElevation() ? " no coverage" : " downloaded";
                     }
@@ -1351,6 +1421,10 @@ void downloadReliefRequests(const ReliefRequests& requests, const fs::path& cach
                         if (stop.stop_requested()) return;
                         status += "; source types unavailable";
                     }
+                }
+                if (auto input = describeReliefRaster(rasterSource, std::move(raster), checks, stop)) {
+                    const RegionalReliefInputs discovered{tile, {{rasterSource, std::move(*input)}}};
+                    (void)inventory.registerSources(std::span(&discovered, 1));
                 }
             } catch (const std::exception& error) {
                 if (stop.stop_requested()) return;
@@ -1373,6 +1447,7 @@ void downloadReliefRequests(const ReliefRequests& requests, const fs::path& cach
     }
     for (auto& task : downloads) task.get();
     if (stop.stop_requested()) throw std::runtime_error("Relief download canceled");
+    (void)inventory.refresh(stop);
     if (failed != 0) {
         throw std::runtime_error(std::to_string(failed) + " of " + std::to_string(total) +
                                  " relief source requests incomplete. " + firstFailure);
@@ -1505,11 +1580,11 @@ public:
           wake_(std::move(wake)), download_(std::move(rasters.download)), rasterRetry_(rasters.retry),
           enabledSources_(rasters.providers), avoidDuplicateGlobal_(rasters.providers == defaultReliefProviders()),
           prewarmHeightfields_(rasters.prewarmHeightfields) {
-        readsSources_ = enabledSources_;
-        if (!cacheOnly_ && readsSources_[sourceIndex(Source::gebco)]) readsSources_[sourceIndex(Source::etopo)] = true;
+        readsSources_ = cacheOnly_ ? enabledSources_ : readableReliefProviders(enabledSources_);
         if (prewarmHeightfields_) {
             world_ = std::make_shared<WorldTerrainSource>(cache_, fs::path{}, resources_);
             store_ = std::make_shared<RegionalTerrainStore>(cache_, resources_);
+            prewarmInventory_ = std::make_unique<RegionalTerrainInventory>(cache_, readsSources_);
         }
         for (std::size_t index = 0; index < sources.size(); ++index) {
             if (readsSources_[index]) downloaders_[index] = std::jthread([this, index](std::stop_token stop) { load(index, stop); });
@@ -1644,6 +1719,7 @@ public:
         std::string status;
         bool reused{};
         bool limited{};
+        RegionalTerrainTile pending{};
     };
 
     void wait() {
@@ -1656,46 +1732,84 @@ public:
             lock.lock();
             applyCoverageProof();
         }
-        if (cancelled_ || !prewarmHeightfields_ || cacheOnly_) return;
+        if (cancelled_ || !prewarmHeightfields_) return;
         const auto visible = visible_;
+        RegionalReliefCoverage discovered;
+        discovered.reserve(ordered_.size());
+        for (const auto& tile : ordered_) discovered.push_back(inputFor(*tile));
         lock.unlock();
+        for (const auto& input : discovered) {
+            if (!input.rasters.empty()) prewarmIds_.insert(input.tile);
+        }
+        (void)prewarmInventory_->registerSources(discovered);
+        if (cacheOnly_) return;
+        flushInventory();
         const auto result = prepare(visible);
         lock.lock();
         normalized_ = std::ranges::count_if(result, &Prepared::normalized);
         publish();
     }
 
+    void flushInventory() {
+        try {
+            (void)preparation_.submit(Priority::coarseTerrain, [this] {
+                return prewarmInventory_->refresh(prewarmStop_.get_token());
+            }).get();
+        } catch (const std::exception& error) {
+            std::clog << "Regional source catalogue: " << error.what() << '\n';
+        }
+    }
+
     std::vector<Prepared> prepare(std::span<const ReliefTile> ids) {
         RegionalReliefCoverage inputs;
         inputs.reserve(ids.size());
-        {
-            const std::lock_guard lock(mutex_);
-            for (const auto id : ids) {
-                const auto tile = tiles_.find(id);
-                if (tile != tiles_.end()) inputs.push_back(inputFor(*tile->second));
-                else inputs.push_back({id, {}, false});
+        for (const auto id : ids) {
+            if (cacheOnly_ && !prewarmIds_.contains(id)) {
+                inputs.push_back({id, {}, false});
+            } else {
+                inputs.push_back(prewarmInventory_->sources({id.zoom, id.x, id.y}));
             }
         }
         std::vector<Prepared> results(inputs.size());
         const auto stop = prewarmStop_.get_token();
         const auto submit = [&](RegionalReliefInputs input) {
+            const auto hadRaw = prewarmIds_.contains(input.tile);
             return preparation_.submit(Priority::coarseTerrain,
-                [world = world_, store = store_, input = std::move(input), stop] {
-                    return prepareInput(*world, *store, input, stop);
+                [world = world_, store = store_, input = std::move(input), stop, hadRaw] {
+                    return prepareInput(*world, *store, input, hadRaw, stop);
                 });
         };
+        const auto persist = [&](std::span<Prepared> group) {
+            std::vector<RegionalTerrainTile*> tiles;
+            for (auto& result : group) {
+                if (!result.pending.pendingGeneration.empty()) tiles.push_back(&result.pending);
+            }
+            if (tiles.empty()) return;
+            preparation_.submit(Priority::coarseTerrain, [&, stop] {
+                store_->persistPrepared(tiles, stop);
+            }).get();
+            for (auto& result : group) {
+                if (!result.pending.tile) continue;
+                result.normalized = result.pending.persisted;
+                result.status = result.normalized ? "normalized terrain prepared" : "cannot persist normalized regional terrain";
+                result.pending = {};
+            }
+        };
         std::vector<std::future<Prepared>> pending;
-        const auto concurrency = std::min<std::size_t>(preparation_.size(), inputs.size());
-        pending.reserve(concurrency);
-        for (std::size_t first = 0; first < inputs.size(); first += concurrency) {
-            const auto count = std::min(concurrency, inputs.size() - first);
+        const auto batchSize = std::min(std::max<std::size_t>(terrainPrepareBatchSize, preparation_.size()), maxVisible);
+        pending.reserve(std::min(batchSize, inputs.size()));
+        for (std::size_t first = 0; first < inputs.size(); first += batchSize) {
+            const auto count = std::min(batchSize, inputs.size() - first);
             for (std::size_t index = 0; index < count; ++index) pending.push_back(submit(inputs[first + index]));
             for (std::size_t index = 0; index < count; ++index) results[first + index] = pending[index].get();
             pending.clear();
+            persist(std::span(results).subspan(first, count));
         }
         // Concurrent raster reads can temporarily exhaust their working-memory budget.
         for (std::size_t index = 0; index < results.size() && !stop.stop_requested(); ++index) {
-            if (results[index].limited) results[index] = submit(std::move(inputs[index])).get();
+            if (!results[index].limited) continue;
+            results[index] = submit(std::move(inputs[index])).get();
+            persist(std::span(results).subspan(index, 1));
         }
         return results;
     }
@@ -1751,10 +1865,12 @@ private:
         for (const auto id : covered) {
             if (auto found = tiles_.find(id); found != tiles_.end() && !std::exchange(found->second->charted, true)) {
                 terrainInputsDirty_ = true;
+                stopTransfers(*found->second);
             }
         }
         coverageResult_ = {};
         coverageJob_.reset();
+        publish();
     }
 
     void cancelCoverageProof() {
@@ -1787,6 +1903,7 @@ private:
         bool resourceLimited{};
         unsigned sourceTypeAttempts{};
         std::chrono::steady_clock::time_point asked{};
+        std::chrono::steady_clock::time_point nextCheck{};
         std::vector<ReliefRaster> rasters;
         std::stop_source stop;
     };
@@ -1815,23 +1932,25 @@ private:
     }
 
     static Prepared prepareInput(WorldTerrainSource& world, RegionalTerrainStore& store,
-                                 const RegionalReliefInputs& input, std::stop_token stop) {
-        if (stop.stop_requested()) return {false, false, "cancelled"};
-        if (input.rasters.empty()) return {false, false, "no readable cached source"};
-        if (!regionalTerrainRaster(input)) return {false, true, "no eligible regional heightfield input"};
+                                 const RegionalReliefInputs& input, bool hadRaw, std::stop_token stop) {
+        if (stop.stop_requested()) return {.status = "cancelled"};
+        if (!regionalTerrainRaster(input)) {
+            return {.skipped = hadRaw, .status = hadRaw ? "no eligible regional heightfield input" : "no readable cached source"};
+        }
         try {
             const TerrainTileId id{input.tile.zoom, input.tile.x, input.tile.y};
-            const auto base = world.load(id, stop);
-            if (!base) return {false, false, "world terrain fallback is unavailable"};
-            const auto result = store.load(*base, input, stop);
-            if (stop.stop_requested()) return {false, false, "cancelled"};
-            if (!result.tile) return {false, true, "regional input does not cover the heightfield lattice"};
-            if (!result.persisted) return {false, false, "cannot persist normalized regional terrain"};
-            return {true, false, result.cached ? "normalized terrain cached" : "normalized terrain prepared", result.cached};
+            const auto base = world.load(id, stop, true);
+            if (!base) return {.status = "world terrain fallback is unavailable"};
+            auto result = store.load(*base, input, stop, true);
+            if (stop.stop_requested()) return {.status = "cancelled"};
+            if (!result.tile) return {.skipped = true, .status = "no eligible observations on the heightfield lattice"};
+            if (result.cached) return {.normalized = true, .status = "normalized terrain cached", .reused = true};
+            if (result.pendingGeneration.empty()) return {.status = "cannot persist normalized regional terrain"};
+            return {.status = {}, .pending = std::move(result)};
         } catch (const ResourcePressure& error) {
-            return {false, false, error.what(), false, true};
+            return {.status = error.what(), .limited = true};
         } catch (const std::exception& error) {
-            return {false, false, error.what()};
+            return {.status = error.what()};
         }
     }
 
@@ -1842,7 +1961,10 @@ private:
 
     bool ready() const {
         return std::ranges::all_of(visible_, [&](ReliefTile id) {
-            return std::ranges::all_of(tiles_.at(id)->parts, [](const auto& part) { return part.phase == Phase::done; });
+            const auto& tile = *tiles_.at(id);
+            return std::ranges::all_of(tile.parts, [&](const auto& part) {
+                return part.phase == Phase::done || (tile.charted && part.phase == Phase::missing);
+            });
         });
     }
 
@@ -1861,7 +1983,7 @@ private:
     }
 
     bool mayTransfer(const Tile& tile) const {
-        return transferMayRun(tile.visible ? Activity::visible : Activity::background, charts_);
+        return !tile.charted && transferMayRun(tile.visible ? Activity::visible : Activity::background, charts_);
     }
 
     bool mayProbe(const Tile& tile) const { return (tile.visible && shown_) || mayTransfer(tile); }
@@ -1896,6 +2018,7 @@ private:
     // longest ago goes first, so one that keeps failing does not hold back
     // the others.
     std::shared_ptr<Tile> nextPart(std::size_t source, bool retrying) const {
+        if (!readsSources_[source]) return {};
         return nextTransfer(retrying, [source](const Tile& tile) -> const Part& { return tile.parts[source]; },
             [&](const Tile& tile) {
                 if (!avoidDuplicateGlobal_ || source != sourceIndex(Source::gebco) ||
@@ -1928,8 +2051,10 @@ private:
 
     template<class PartOf, class Eligible>
     std::shared_ptr<Tile> nextTransfer(bool retrying, PartOf partOf, Eligible eligible) const {
+        const auto now = std::chrono::steady_clock::now();
         for (const bool visible : {true, false}) {
             std::shared_ptr<Tile> next;
+            std::shared_ptr<Tile> refresh;
             for (const auto& tile : ordered_) {
                 if (tile->visible != visible || !mayProbe(*tile) || !eligible(*tile)) continue;
                 const auto& part = partOf(*tile);
@@ -1939,8 +2064,13 @@ private:
                     (!next || part.asked < partOf(*next).asked)) {
                     next = tile;
                 }
+                if (!cacheOnly_ && visible && shown_ && part.phase == Phase::done && !part.retry &&
+                    part.nextCheck <= now && (!refresh || part.nextCheck < partOf(*refresh).nextCheck)) {
+                    refresh = tile;
+                }
             }
             if (next) return next;
+            if (refresh) return refresh;
         }
         return {};
     }
@@ -1948,7 +2078,6 @@ private:
     void load(std::size_t index, std::stop_token shutdown) {
         using Clock = std::chrono::steady_clock;
         const Source source = sources[index];
-        const auto& provider = reliefProviderInfo(source);
         const bool cop = source == Source::copernicus30 || source == Source::copernicus90;
         auto copernicus = cop ? std::make_unique<CopernicusRelief>() : nullptr;
         RawGridChecks checks(true);
@@ -1980,12 +2109,15 @@ private:
             auto wakeAt = Clock::time_point::max();
             if (now < retryAfter) wakeAt = retryAfter;
             if (optionalTypes && now < typesRetryAfter) wakeAt = std::min(wakeAt, typesRetryAfter);
-            const bool picked = wakeAt != Clock::time_point::max() ? changed_.wait_until(lock, shutdown, wakeAt, pick)
-                                                                    : changed_.wait(lock, shutdown, pick);
+            if (!cacheOnly_ && shown_) wakeAt = std::min(wakeAt, now + sourceRefreshInterval);
+            const auto readyOrActive = [&] { return pick() || (!cacheOnly_ && shown_); };
+            if (wakeAt != Clock::time_point::max()) changed_.wait_until(lock, shutdown, wakeAt, pick);
+            else changed_.wait(lock, shutdown, readyOrActive);
             if (shutdown.stop_requested()) return;
-            if (!picked) continue;
+            if (!tile) continue;
             auto& part = tile->parts[index];
-            const bool checking = part.phase == Phase::unchecked;
+            const bool refreshing = part.phase == Phase::done && !part.retry && !fetchingTypes;
+            const bool checking = part.phase == Phase::unchecked || refreshing;
             part.phase = checking ? Phase::checking : Phase::loading;
             part.stop = std::stop_source{};
             const auto token = part.stop.get_token();
@@ -2082,68 +2214,18 @@ private:
                 }
                 const auto add = [&](RawRaster raw) {
                     if (!raw.hasElevation() || token.stop_requested()) return;
-                    auto identity = (raw.path.extension() == ".tif" ? relief_detail::rawTiffIdentity(raw.grid.info) :
-                        relief_detail::fileIdentity(raw.grid.info)) + raw.grid.sidecars;
-                    VerticalDatum datum;
-                    if (source == Source::etopo) {
-                        datum = raw.grid.metadata.datum == GridDatum::egm2008 ? VerticalDatum::egm2008() :
-                            VerticalDatum::unknown("ETOPO without EGM2008 metadata");
-                    } else if (source == Source::usgs) {
-                        datum = VerticalDatum::unknown("3DEP vertical datum not verified");
-                        const auto recorded = fetching ? fetchUsgsDatums(raw.path, requested, downloadReliefMetadata, token) :
-                                                        cachedUsgsDatum(raw.path);
-                        if (recorded) datum = *recorded;
-                        else if (fetching) {
+                    std::optional<VerticalDatum> datum;
+                    if (source == Source::usgs) {
+                        datum = fetching ? fetchUsgsDatums(raw.path, requested, downloadReliefMetadata, token) :
+                                           cachedUsgsDatum(raw.path);
+                        if (!datum && fetching) {
                             failed = true;
                             backoff();
-                        } else unverified = exact;
+                        } else if (!datum) unverified = exact;
                     }
-                    if (cop) datum = VerticalDatum::egm2008();
-                    if (source == Source::bluetopo) datum = VerticalDatum::navd88();
-                    if (source == Source::srtm || source == Source::nasadem || source == Source::aw3d30) {
-                        datum = VerticalDatum::egm96();
+                    if (auto input = describeReliefRaster(source, std::move(raw), checks, token, std::move(datum))) {
+                        rasters.push_back(std::move(*input));
                     }
-                    if (source == Source::mapzen) datum = VerticalDatum::unknown("Mapzen mixed terrain references");
-                    if (source == Source::gebco) datum = VerticalDatum::regional("GEBCO:2026_NOMINAL_MSL");
-                    if (source == Source::ausBathyTopo) datum = VerticalDatum::regional("AUSBATHYTOPO:2023_NOMINAL_MSL");
-                    if (source == Source::noaaCrm) {
-                        switch (raw.grid.metadata.datum) {
-                            case GridDatum::egm2008: datum = VerticalDatum::egm2008(); break;
-                            case GridDatum::hawaiiMsl: datum = VerticalDatum::regional("NOAA:CRM:HAWAII_MSL"); break;
-                            case GridDatum::puertoRicoMsl: datum = VerticalDatum::regional("NOAA:CRM:PUERTO_RICO_MSL"); break;
-                            case GridDatum::unknown: return;
-                        }
-                    }
-                    if (source == Source::pacificBathymetry) datum = VerticalDatum::unknown("Digital Earth Pacific optical depth");
-                    if (source == Source::ibcso) datum = VerticalDatum::regional("IBCSO:2025:NOMINAL_MSL");
-                    if (source == Source::ibcao) datum = VerticalDatum::regional("IBCAO:5.2:NOMINAL_MSL");
-                    if (source == Source::gmrt) datum = VerticalDatum::unknown("GMRT survey datum not verified");
-                    if (source == Source::emodnet) datum = VerticalDatum::regional("EMODNET:DTM2024_LAT");
-                    if (source == Source::chsNonna) datum = VerticalDatum::unknown("CHS NONNA local chart datum");
-                    if (source == Source::linzCoastal) datum = VerticalDatum::regional("LINZ:NZVD2016");
-                    const auto name = source == Source::etopo ? std::string{"ETOPO 2022"} :
-                        globalSource(source) ? std::string(provider.name) + ' ' + std::string(provider.version) :
-                        std::string(provider.name);
-                    auto preview = ReliefNativePreview::none;
-                    switch (source) {
-                        case Source::gebco:
-                        case Source::ausBathyTopo:
-                        case Source::noaaCrm:
-                        case Source::mapzen: preview = ReliefNativePreview::combined; break;
-                        case Source::pacificBathymetry: preview = ReliefNativePreview::estimatedCoastalWater; break;
-                        case Source::gmrt:
-                        case Source::ibcso:
-                        case Source::ibcao:
-                        case Source::emodnet: preview = ReliefNativePreview::surveyedWater; break;
-                        case Source::chsNonna:
-                        case Source::linzCoastal: preview = ReliefNativePreview::surveyedCoastalWater; break;
-                        default: break;
-                    }
-                    auto types = source == Source::gebco ? checks.gebcoTypes(raw.path, identity, token) : std::nullopt;
-                    rasters.push_back({std::move(raw.path), provider.landOnly,
-                                       provider.landOnly ? ReliefRasterKind::landDem : ReliefRasterKind::regional,
-                                       std::move(datum), name, std::move(identity), {}, raw.grid.metadata.coverage,
-                                       preview, std::move(types)});
                 };
                 if (!exact && (cachedNoCoverage || recheckingNoCoverage || (checking && offline_)) &&
                     !cacheOnly_ && onScreen && requested.zoom < 18) {
@@ -2170,6 +2252,7 @@ private:
             if (!active(*tile)) continue;
             if (token.stop_requested()) {
                 part.phase = checking ? Phase::unchecked : Phase::missing;
+                publish();
                 continue;
             }
             if ((cachedNoCoverage || (checking && offline_)) && !cacheOnly_ &&
@@ -2182,7 +2265,10 @@ private:
                 part.rasters = std::move(rasters);
                 terrainInputsDirty_ = true;
             }
-            const bool missing = available && !offline_ && checking && (!exactChecked || unverified);
+            const auto missingExact = !exactChecked || unverified;
+            const bool mayFetchReplacement = !refreshing || (part.verifiedExact && part.rasters.empty());
+            const bool missing = available && !offline_ && checking && missingExact && mayFetchReplacement;
+            part.nextCheck = Clock::now() + sourceRefreshInterval;
             part.phase = missing ? Phase::missing : Phase::done;
             part.retry = failed && !missing;
             part.cachedNoCoverage = cachedNoCoverage;
@@ -2215,6 +2301,8 @@ private:
     ReliefProviderSelection readsSources_{};
     std::shared_ptr<WorldTerrainSource> world_;
     std::shared_ptr<RegionalTerrainStore> store_;
+    std::unique_ptr<RegionalTerrainInventory> prewarmInventory_;
+    std::set<ReliefTile> prewarmIds_;
     std::stop_source prewarmStop_;
     std::mutex mutex_;
     std::condition_variable_any changed_;
@@ -2276,12 +2364,16 @@ ReliefPreparationResult prepareCachedRelief(WorkerPool& preparation, const fs::p
     ReliefLoader::Impl loader(preparation, cache, true, true, 0, {},
         {.providers = providers, .prewarmHeightfields = true}, resources, true);
     const std::stop_callback cancel(stop, [&loader] { loader.cancel(); });
-    const auto batchSize = std::min<std::size_t>(preparation.size(), maxVisible);
+    const auto batchSize = std::min(std::max<std::size_t>(terrainPrepareBatchSize, preparation.size()), maxVisible);
     ReliefPreparationResult outcome{.total = tiles.size()};
+    for (std::size_t first = 0; first < tiles.size(); first += batchSize) {
+        loader.requestCachedTiles(std::span(tiles).subspan(first, std::min(batchSize, tiles.size() - first)));
+        loader.wait();
+        checkStop();
+    }
+    loader.flushInventory();
     for (std::size_t first = 0; first < tiles.size();) {
         const auto batch = std::span(tiles).subspan(first, std::min(batchSize, tiles.size() - first));
-        loader.requestCachedTiles(batch);
-        loader.wait();
         checkStop();
         const auto results = loader.prepare(batch);
         for (std::size_t index = 0; index < batch.size(); ++index) {

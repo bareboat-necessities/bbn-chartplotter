@@ -103,6 +103,14 @@ struct RegionalReliefInputs {
 
 using RegionalReliefCoverage = std::vector<RegionalReliefInputs>;
 
+// GEBCO and previously downloaded ETOPO both supply the visual global fallback.
+[[nodiscard]] constexpr ReliefProviderSelection readableReliefProviders(ReliefProviderSelection providers) {
+    if (providers[static_cast<std::size_t>(ReliefProvider::gebco)]) {
+        providers[static_cast<std::size_t>(ReliefProvider::etopo)] = true;
+    }
+    return providers;
+}
+
 struct ReliefRasterSource {
     ReliefDownload download{};
     std::chrono::steady_clock::duration retry{std::chrono::seconds(30)};

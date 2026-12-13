@@ -6,6 +6,7 @@
 
 #include "terrain/height_tile.hpp"
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <stop_token>
@@ -17,10 +18,9 @@ class ResourceManager;
 // Installed data take precedence over the build-tree copy. Resolve on a worker.
 [[nodiscard]] std::filesystem::path packagedTerrainGrid();
 
-// Single canonical worldwide raster per source instance. Select and open on
-// demand, then reuse the raster and normalized cache. Concurrent load calls
-// are serialized because GDAL datasets and the persistent connection have
-// single-thread ownership. The constructor performs no disk or network I/O.
+// Immutable catalog of installed worldwide elevation levels and the
+// packaged offline fallback. Load and refresh perform I/O on workers.
+// Concurrent tile reads use independent GDAL handles and cache connections.
 class WorldTerrainSource {
 public:
     explicit WorldTerrainSource(std::filesystem::path cacheDirectory,
@@ -31,7 +31,13 @@ public:
     WorldTerrainSource(const WorldTerrainSource&) = delete;
     WorldTerrainSource& operator=(const WorldTerrainSource&) = delete;
 
-    [[nodiscard]] std::shared_ptr<const HeightTile> load(TerrainTileId id, std::stop_token stop = {});
+    // Safe to read on the frame thread. Zero means discovery has not run yet.
+    [[nodiscard]] std::uint64_t revision() const noexcept;
+    [[nodiscard]] float availableResolutionMetres() const noexcept;
+    [[nodiscard]] std::uint64_t refresh(std::stop_token stop = {});
+
+    [[nodiscard]] std::shared_ptr<const HeightTile> load(TerrainTileId id, std::stop_token stop = {},
+                                                         bool prepared = false);
 
 private:
     struct Impl;

@@ -237,8 +237,8 @@ void testOfflineAcquisitionAndPreparation(const FixtureDirectory& fixture) {
     loader.requestViewport(view, size, Activity::idle, true);
     loader.wait();
     const auto charted = loader.takeTerrainInputs();
-    expect(charted && charted->size() == 1 && charted->front().charted && !regionalTerrainRaster(charted->front()),
-           "The union of available ENC coverage must suppress a fully masked regional anchor");
+    expect(charted && charted->size() == 1 && charted->front().charted && regionalTerrainRaster(charted->front()),
+           "Exact ENC coverage should leave cached terrain sources available");
 
     auto exploration = view;
     exploration.relief.mode = ReliefPresentation::exploration;
@@ -309,62 +309,67 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
     auto key = regionalTerrainGeneration(world, inputs);
     expect(key.has_value(), "Verified source could not generate a normalized regional key");
     const auto composed = composeRegionalTerrain(world, inputs);
-    expect(bool(composed) && composed->provenance.datumStatus == TerrainDatumStatus::approximate,
-           "Regional composition did not publish a visual-only tile");
+    expect(bool(composed), "Regional composition did not publish a canonical tile");
     const auto overlapped = composeRegionalTerrain(world, additional);
     expect(overlapped && *overlapped == *composed && regionalTerrainGeneration(world, additional) == key,
            "An unsupported source changed the selected heightfield or its key");
     const auto& provider = reliefProviderInfo(source.provider);
-    expect(composed->provenance.source.ends_with(provider.name) && composed->provenance.version == provider.version &&
-           composed->provenance.datum.ends_with(source.datum.id), "The composite lost its provider and datum provenance");
+    expect(composed->provenance.source.ends_with(provider.name) &&
+           composed->provenance.resolutionMetres > 0 &&
+           composed->provenance.effectiveResolutionMetres >= composed->provenance.resolutionMetres &&
+           composed->provenance.uncertaintyMetres < 0 &&
+           composed->contributions.back().datum == source.datum.id &&
+           !composed->contributions.back().generation.empty(),
+           "The composite lost its source, generation, resolution, or vertical datum");
     expect(composed->elevations[HeightTile::sampleIndex(16, 16)] == -3000 &&
-           composed->elevations[HeightTile::sampleIndex(2, 16)] == -2000,
-           "Regional height or transition is incorrect");
+           composed->elevations[HeightTile::sampleIndex(4, 16)] == -3000,
+           "The regional crop was tapered to a synthetic tile border");
     if (source.provider == ReliefProvider::gebco) {
-        expect(composed->regionalElevations.size() == composed->elevations.size() &&
-               composed->regionalElevations[HeightTile::sampleIndex(16, 16)] == -3000,
-               "A verified GEBCO crop lost its untapered elevations");
         auto annotated = inputs;
         annotated.rasters.front().raster.gebcoTypes = GebcoTypeIdentifiers{gebcoTypeIdentifierPath(path), "late types"};
         const auto withTypes = composeRegionalTerrain(world, annotated);
-        expect(sameRegionalTerrainRasters(inputs, annotated) && regionalTerrainGeneration(world, annotated) == key &&
+        expect(regionalTerrainGeneration(world, annotated) == key &&
                withTypes && *withTypes == *composed,
                "TID provenance must not change the normalized elevations");
         const auto nonMetre = rasterFixture(world.id, fixture.path / "gebco-fathoms.nc", -3000, source,
                                            RasterFootprint::full, "fathom");
-        expect(regionalTerrainRaster(nonMetre) && !composeRegionalTerrain(world, nonMetre),
-               "GEBCO elevation with unexpected native units replaced the terrain fallback");
-    } else {
-        expect(composed->regionalElevations.empty(), "An unverified shared lattice was offered for border joins");
-    }
-    constexpr auto last = HeightTile::intervals;
-    for (int y = -1; y <= last + 1; ++y) {
-        for (int x = -1; x <= last + 1; ++x) {
-            if (x > 1 && x < last - 1 && y > 1 && y < last - 1) continue;
-            const auto i = HeightTile::sampleIndex(x, y);
-            expect(composed->elevations[i] == world.elevations[i] &&
-                   composed->classification[i] == world.classification[i],
-                   "An anchor changed a shared edge or a sample used by its normal");
+        bool rejected{};
+        try {
+            rejected = !composeRegionalTerrain(world, nonMetre);
+        } catch (const std::runtime_error&) {
+            rejected = true;
         }
+        expect(rejected, "GEBCO elevation with unexpected native units replaced the terrain fallback");
     }
     auto newWorld = world;
     --newWorld.elevations[0];
     expect(regionalTerrainGeneration(newWorld, inputs) != key, "Changed world generation reused an old regional tile");
     inputs.charted = true;
-    expect(!regionalTerrainRaster(inputs) && !composeRegionalTerrain(world, inputs),
-           "Unconstrained raster was accepted over an applicable ENC");
+    const auto charted = composeRegionalTerrain(world, inputs);
+    expect(regionalTerrainRaster(inputs) && charted && *charted == *composed &&
+           regionalTerrainGeneration(world, inputs) == key, "Chart coverage changed a normalized heightfield");
     inputs.charted = false;
     const auto replacement = rasterFixture(world.id, path, -2800, source);
-    expect(!regionalTerrainGeneration(world, inputs) && !composeRegionalTerrain(world, inputs) &&
+    bool replaced{};
+    expect(!regionalTerrainGeneration(world, inputs, &replaced) && replaced && !composeRegionalTerrain(world, inputs) &&
            regionalTerrainGeneration(world, replacement) != key, "Replaced input was used under its old identity");
+    RegionalTerrainStore staleStore({}, {});
+    bool postponed{};
+    try {
+        (void)staleStore.load(world, inputs, {});
+    } catch (const std::runtime_error&) {
+        postponed = true;
+    }
+    expect(postponed && staleStore.load(world, replacement, {}).tile,
+           "A stale input generation entered preparation instead of its verified replacement");
 
     const auto incomplete = rasterFixture(world.id, fixture.path /
         (source.provider == ReliefProvider::gebco ? "incomplete.nc" : "incomplete.tif"), -3000, source,
         RasterFootprint::west);
     const auto partial = composeRegionalTerrain(world, incomplete);
     expect(partial && partial->elevations[HeightTile::sampleIndex(8, 16)] == -3000 &&
-           partial->elevations[HeightTile::sampleIndex(24, 16)] == -1000 && partial->regionalElevations.empty(),
-           "Sparse terrain did not preserve its coarse fallback and non-joinable boundary");
+           partial->elevations[HeightTile::sampleIndex(24, 16)] == -1000,
+           "Sparse terrain did not preserve the fallback outside its actual support");
     if (source.provider == ReliefProvider::ausBathyTopo) {
         const auto lower = rasterFixture(world.id, fixture.path / "lower-etopo.nc", -1600, {});
         auto ordered = replacement;
@@ -374,11 +379,10 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
                preferred->provenance.source.ends_with(provider.name),
                "The first supported donor must follow acquisition priority");
         ordered.rasters.front() = incomplete.rasters.front();
-        expect(!sameRegionalTerrainRasters(incomplete, ordered) &&
-               regionalTerrainGeneration(world, incomplete) != regionalTerrainGeneration(world, ordered),
+        expect(regionalTerrainGeneration(world, incomplete) != regionalTerrainGeneration(world, ordered),
                "A newly available fallback must invalidate the known set of donors");
         const auto alternate = composeRegionalTerrain(world, ordered);
-        expect(alternate && alternate->elevations[HeightTile::sampleIndex(16, 16)] == -1600 &&
+        expect(alternate && alternate->elevations[HeightTile::sampleIndex(24, 16)] == -1600 &&
                alternate->provenance.source.ends_with(reliefProviderInfo(ReliefProvider::etopo).name),
                "An incomplete higher priority donor blocked a complete lower priority donor");
 
@@ -388,11 +392,24 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
         expect(cold.tile && cold.persisted && !cold.cached && warm.tile && warm.cached && *warm.tile == *alternate,
                "Offline and viewer normalization cannot reuse the cached lower priority donor");
 
+        const auto preparationCache = fixture.path / "prepared-cache";
+        RegionalTerrainStore preparation(preparationCache, {});
+        auto prepared = preparation.load(world, ordered, {}, true);
+        expect(prepared.tile && !prepared.persisted && !prepared.pendingGeneration.empty() &&
+               normalizedTerrainStatus(preparationCache, false).rows == 0,
+               "Headless normalization published a candidate before its batch");
+        const std::array batch{&prepared};
+        preparation.persistPrepared(batch, {});
+        const auto preparedHit = preparation.load(world, ordered, {}, true);
+        expect(prepared.persisted && prepared.pendingGeneration.empty() && preparedHit.cached &&
+               *preparedHit.tile == *alternate,
+               "Headless batch did not publish a reusable normalized heightfield");
+
         const auto next = rasterFixture(world.id, fixture.path / "lower-etopo.nc", -1800, {});
         ordered.rasters.back() = next.rasters.front();
         const auto changedFallback = store.load(world, ordered, {});
         expect(changedFallback.tile && !changedFallback.cached &&
-               changedFallback.tile->elevations[HeightTile::sampleIndex(16, 16)] == -1800,
+               changedFallback.tile->elevations[HeightTile::sampleIndex(24, 16)] == -1800,
                "A lower priority donor replacement reused a stale cached tile");
         ordered.rasters.front() = replacement.rasters.front();
         const auto changedPreferred = store.load(world, ordered, {});
@@ -401,7 +418,10 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
     }
     auto child = world;
     child.id = {world.id.zoom + 1, world.id.x * 2, world.id.y * 2};
-    expect(!composeRegionalTerrain(child, replacement), "Anchor crop was repurposed as a child with different edges");
+    const auto descendant = composeRegionalTerrain(child, replacement);
+    expect(descendant && descendant->id == child.id &&
+           descendant->elevations[HeightTile::sampleIndex(16, 16)] == -2800,
+           "A regional source was not reused for its descendant");
     std::stop_source stop;
     stop.request_stop();
     expect(!composeRegionalTerrain(world, replacement, stop.get_token()), "Cancelled regional work published a tile");
@@ -425,15 +445,16 @@ void sparseRegionalSources(const FixtureDirectory& fixture) {
     mosaic.rasters.push_back(adjacent.rasters.front());
     const auto joined = composeRegionalTerrain(world, mosaic);
     expect(joined && joined->elevations[west] == -3200 && joined->elevations[middle] == -3200 &&
-           joined->elevations[east] == -3200 && joined->elevations[edge] == -1000,
-           "Matching crops did not cover the full lattice while preserving the tile edge");
+           joined->elevations[east] == -3200 && joined->elevations[edge] == -3200,
+           "Matching crops did not cover the full lattice across the tile edge");
 
     const auto different = rasterFixture(world.id, fixture.path / "crm-other-east.tif", -1900, crm,
                                          RasterFootprint::east);
     mosaic.rasters.back() = different.rasters.front();
     const auto tapered = composeRegionalTerrain(world, mosaic);
+    const auto transitioning = HeightTile::sampleIndex(15, 16);
     expect(tapered && tapered->elevations[west] == -3200 && tapered->elevations[east] == -1900 &&
-           tapered->elevations[middle] > -1900,
+           tapered->elevations[transitioning] > -3200 && tapered->elevations[transitioning] < -1900,
            "Disagreeing same-source crops were joined without a transition");
 
     const auto compatible = rasterFixture(world.id, fixture.path / "sparse-base-etopo.tif", -1800, {});
@@ -443,7 +464,7 @@ void sparseRegionalSources(const FixtureDirectory& fixture) {
            refined->classification == world.classification &&
            refined->provenance.source.find("NOAA Coastal Relief Models") != std::string::npos &&
            refined->provenance.source.find("NOAA ETOPO") != std::string::npos &&
-           refined->provenance.datumStatus == TerrainDatumStatus::approximate,
+           refined->provenance.datum == "EGM2008",
            "Sparse regional data did not refine a same-datum complete fallback");
     RegionalTerrainStore store(fixture.path / "sparse-cache", {});
     const auto cold = store.load(world, mosaic, {});
@@ -457,9 +478,9 @@ void sparseRegionalSources(const FixtureDirectory& fixture) {
                                            RasterFootprint::east);
     mosaic.rasters.back() = incompatible.rasters.front();
     const auto separate = composeRegionalTerrain(world, mosaic);
-    expect(separate && separate->elevations[west] == -3200 && separate->elevations[east] == -1000 &&
-           separate->provenance.datum.ends_with("EGM2008"),
-           "An incompatible lower-priority sparse donor changed the mosaic datum");
+    expect(separate && separate->elevations[west] == -3200 && separate->elevations[east] == -1900 &&
+           separate->provenance.datumStatus == TerrainDatumStatus::approximate,
+           "Distinct datum domains were not attributed as approximate");
 
     const auto masked = rasterFixture(world.id, fixture.path / "crm-masked.tif", -3200, crm, RasterFootprint::masked);
     const auto valid = composeRegionalTerrain(world, masked);
@@ -467,56 +488,143 @@ void sparseRegionalSources(const FixtureDirectory& fixture) {
            valid->elevations[HeightTile::sampleIndex(28, 16)] == -1000,
            "A no-data sample or an explicit invalid mask replaced valid worldwide terrain");
 
-    for (int y = -1; y <= HeightTile::intervals + 1; ++y) {
-        for (int x = -1; x <= 7; ++x) {
-            const auto i = HeightTile::sampleIndex(x, y);
-            world.elevations[i] = 250;
-            world.classification[i] = TerrainSurface::land;
-        }
-    }
+    const auto drying = HeightTile::sampleIndex(7, 16);
+    world.elevations[drying] = 250;
+    world.classification[drying] = TerrainSurface::drying;
     const auto coast = composeRegionalTerrain(world, primary);
-    expect(coast && coast->classification == world.classification && coast->elevations[west] == -1000 &&
-           coast->elevations[HeightTile::sampleIndex(7, 16)] == 250 &&
-           coast->elevations[HeightTile::sampleIndex(12, 16)] < -1000,
-           "Sparse merging moved the coastline or failed to refine water away from it");
+    expect(coast && coast->classification[drying] == TerrainSurface::drying && coast->elevations[drying] == 250 &&
+           coast->elevations[HeightTile::sampleIndex(12, 16)] == -3200,
+           "Sparse merging lost an explicit drying sample or failed to refine water");
+
 }
 
 void sharedNativeGebcoBorders(const FixtureDirectory& fixture) {
     const SourceFixture gebco{ReliefProvider::gebco, VerticalDatum::regional("GEBCO:2026_NOMINAL_MSL"),
                               "GEBCO 2026 nominal mean sea level"};
     constexpr int last = HeightTile::intervals;
-    const auto crop = [&](int x, int y) {
+    RegionalTerrainInventory inventory({}, parseReliefProviders("gebco,noaa-crm"));
+    std::vector<RegionalReliefInputs> acquisitions;
+    const std::array ids{TerrainTileId{10, 68, 454}, TerrainTileId{10, 69, 454},
+                         TerrainTileId{10, 68, 455}, TerrainTileId{10, 69, 455}};
+    for (const auto id : ids) {
+        const auto path = fixture.path / ("pattern-" + std::to_string(id.x) + "-" + std::to_string(id.y) + ".nc");
+        acquisitions.push_back(rasterFixture(id, path, -3000, gebco, RasterFootprint::full, "m", true));
+    }
+    const auto changed = inventory.registerSources(acquisitions);
+    expect(changed.size() == 16 && inventory.detailDomains().size() == ids.size(),
+           "Regional inventory did not publish neighboring invalidation domains");
+    expect(inventory.registerSources(acquisitions).empty() && inventory.registerSources({}).empty(),
+           "Revisiting sources or leaving a viewport invalidated an unchanged inventory");
+    const auto crop = [&](TerrainTileId id) {
         HeightTile world;
-        world.id = {10, x, y};
+        world.id = id;
         world.elevations.fill(-700);
         world.classification.fill(TerrainSurface::water);
         world.provenance = {"GEBCO", "2026", "Approximate mean sea level", 29'000.0F};
-        const auto path = fixture.path / ("pattern-" + std::to_string(x) + "-" + std::to_string(y) + ".nc");
-        const auto inputs = rasterFixture(world.id, path, -3000, gebco, RasterFootprint::full, "m", true);
-        const auto result = composeRegionalTerrain(world, inputs);
-        expect(result && result->regionalElevations.size() == world.elevations.size(),
-               "Verified overlapping native crops failed to normalize");
+        const auto result = composeRegionalTerrain(world, inventory.sources(id));
+        if (!result) throw std::runtime_error("Regional source did not cover fixture " +
+            std::to_string(id.zoom) + '/' + std::to_string(id.x) + '/' + std::to_string(id.y));
         return result;
     };
-    const auto upperLeft = crop(68, 454);
-    const auto upperRight = crop(69, 454);
-    const auto lowerLeft = crop(68, 455);
+    const auto upperLeft = crop(ids[0]);
+    expect(upperLeft->maximumError > 0, "Patterned regional crop lost its geometric error");
+    const auto upperRight = crop(ids[1]);
+    const auto lowerLeft = crop(ids[2]);
+    const auto lowerRight = crop(ids[3]);
     for (int along = -1; along <= last + 1; ++along) {
         for (int offset = -1; offset <= 1; ++offset) {
-            const auto east = upperLeft->regionalElevations[HeightTile::sampleIndex(last + offset, along)];
-            const auto west = upperRight->regionalElevations[HeightTile::sampleIndex(offset, along)];
-            const auto south = upperLeft->regionalElevations[HeightTile::sampleIndex(along, last + offset)];
-            const auto north = lowerLeft->regionalElevations[HeightTile::sampleIndex(along, offset)];
+            const auto east = upperLeft->elevations[HeightTile::sampleIndex(last + offset, along)];
+            const auto west = upperRight->elevations[HeightTile::sampleIndex(offset, along)];
+            const auto south = upperLeft->elevations[HeightTile::sampleIndex(along, last + offset)];
+            const auto north = lowerLeft->elevations[HeightTile::sampleIndex(along, offset)];
             expect(east != HeightTile::noData && east == west && south != HeightTile::noData && south == north,
-                   "Adjacent GEBCO crops disagree on a shared edge or its normal halo");
-            expect(upperLeft->elevations[HeightTile::sampleIndex(last + offset, along)] == -700 &&
-                   upperLeft->elevations[HeightTile::sampleIndex(along, last + offset)] == -700,
-                   "An untapered native border modified the portable fallback surface");
+                   "Adjacent crops disagree on a shared edge or its normal halo");
         }
+    }
+    for (int dx = -1; dx <= 1; ++dx) {
+        for (int dy = -1; dy <= 1; ++dy) {
+            const auto i = HeightTile::sampleIndex(last + dx, last + dy);
+            const auto j = HeightTile::sampleIndex(dx, dy);
+            expect(upperLeft->elevations[i] == lowerRight->elevations[j] &&
+                   upperLeft->classification[i] == lowerRight->classification[j],
+                   "Four-way corner samples or material differ");
+        }
+    }
+    const auto child = crop({11, ids[0].x * 2 + 1, ids[0].y * 2 + 1});
+    for (int y = 0; y <= last; y += 2) {
+        for (int x = 0; x <= last; x += 2) {
+            expect(child->elevations[HeightTile::sampleIndex(x, y)] ==
+                   upperLeft->elevations[HeightTile::sampleIndex(last / 2 + x / 2, last / 2 + y / 2)],
+                   "Parent and child reconstructed a different elevation at the same position");
+        }
+    }
+    const auto fine = rasterFixture(child->id, fixture.path / "fine-crm.tif", -4444,
+                                    {ReliefProvider::noaaCrm});
+    expect(!inventory.registerSources(std::span(&fine, 1)).empty(), "Finer source was not registered incrementally");
+    const auto refined = crop(child->id);
+    expect(refined->elevations[HeightTile::sampleIndex(16, 16)] == -4444 &&
+           inventory.sources(child->id).rasters.size() >= 2 && inventory.detailDomains().size() == ids.size() + 1,
+           "An overlapping fine source eliminated its regional ancestors");
+    expect(crop(ids[3])->elevations[HeightTile::sampleIndex(16, 16)] ==
+           lowerRight->elevations[HeightTile::sampleIndex(16, 16)], "A regional insertion changed distant elevation");
+
+    const SourceFixture crm{ReliefProvider::noaaCrm};
+    const auto seamWest = rasterFixture({10, 1023, 454}, fixture.path / "seam-west.tif", -4400, crm);
+    const auto seamEast = rasterFixture({10, 0, 454}, fixture.path / "seam-east.tif", -4400, crm);
+    const std::array seam{seamWest, seamEast};
+    expect(!inventory.registerSources(seam).empty(), "Antimeridian sources were not registered");
+    HeightTile world;
+    world.elevations.fill(-1200);
+    world.classification.fill(TerrainSurface::water);
+    world.id = {10, 1023, 454};
+    const auto west = composeRegionalTerrain(world, inventory.sources(world.id));
+    world.id.x = 0;
+    const auto east = composeRegionalTerrain(world, inventory.sources(world.id));
+    expect(west && east, "Antimeridian source was not indexed");
+    for (int x = -1; x <= 1; ++x) {
+        expect(west->elevations[HeightTile::sampleIndex(last + x, 16)] == -4400 &&
+               west->elevations[HeightTile::sampleIndex(last + x, 16)] == east->elevations[HeightTile::sampleIndex(x, 16)],
+               "Antimeridian edge and normal halo did not reconstruct the same world surface");
     }
 }
 
-void copernicusRefinesOnlyGebcoLand(const FixtureDirectory& fixture) {
+void persistentRegionalInventory(const FixtureDirectory& fixture) {
+    const auto cache = fixture.path / "inventory";
+    fs::create_directories(cache);
+    const auto selection = parseReliefProviders("etopo,noaa-crm");
+    const SourceFixture etopo;
+    const SourceFixture crm{ReliefProvider::noaaCrm};
+    const auto path = cache / "etopo.tif";
+    auto coarse = rasterFixture(etopo.id, path, -1500, etopo);
+    const TerrainTileId child{etopo.id.zoom + 1, etopo.id.x * 2, etopo.id.y * 2};
+    const auto fine = rasterFixture(child, cache / "crm.tif", -3400, crm);
+    RegionalTerrainInventory writer(cache, selection);
+    const std::array acquired{coarse, fine};
+    expect(!writer.registerSources(acquired).empty() && writer.refresh().empty(), "Cannot persist raw source metadata");
+    RegionalTerrainInventory reader(cache, selection);
+    const auto restored = reader.refresh();
+    expect(!restored.empty() && reader.sources(child).rasters.size() == 2,
+           "A reopened inventory lost an overlapping source generation");
+
+    RegionalTerrainInventory disabled(cache, parseReliefProviders("noaa-crm"));
+    expect(!disabled.refresh().empty() && disabled.sources(child).rasters.size() == 1,
+           "A disabled provider remained eligible through the persistent inventory");
+    expect(reader.refresh().empty(), "An unchanged source catalog reported a new generation");
+    // Leave the unrelated preview field at its default while advancing the
+    // persisted revision through multiple independent database connections.
+    coarse = rasterFixture(etopo.id, path, -1650, etopo);
+    expect(!writer.registerSources(std::span(&coarse, 1)).empty() && writer.refresh().empty() &&
+           !reader.refresh().empty(), "The first replacement was skipped");
+    coarse = rasterFixture(etopo.id, path, -1800, etopo);
+    expect(!writer.registerSources(std::span(&coarse, 1)).empty() && writer.refresh().empty() &&
+           !reader.refresh().empty(), "A separately opened source inventory did not refresh a replacement");
+    const auto revised = reader.sources(child);
+    expect(std::ranges::any_of(revised.rasters, [&](const auto& source) {
+        return source.raster.identity == coarse.rasters.front().raster.identity;
+    }) && reader.refresh().empty(), "A refreshed source inventory published an obsolete generation");
+}
+
+void copernicusRefinesLandIndependently(const FixtureDirectory& fixture) {
     const SourceFixture gebco{ReliefProvider::gebco, VerticalDatum::regional("GEBCO:2026_NOMINAL_MSL"),
                               "GEBCO 2026 nominal mean sea level"};
     const SourceFixture glo30{ReliefProvider::copernicus30};
@@ -533,44 +641,31 @@ void copernicusRefinesOnlyGebcoLand(const FixtureDirectory& fixture) {
     const auto noLand = rasterFixture(world.id, fixture.path / "copernicus-empty.tif", 0, glo30);
     const auto unreadable = rasterFixture(world.id, fixture.path / "copernicus-unsupported-unit.tif", 800, glo30,
                                           RasterFootprint::full, "fixture-unknown-unit");
-    expect(!regionalTerrainRaster(fine) && !composeRegionalTerrain(world, fine) &&
-           !regionalTerrainGeneration(world, fine), "Copernicus alone changed the worldwide surface");
+    expect(regionalTerrainRaster(fine) && regionalTerrainGeneration(world, fine) &&
+           !composeRegionalTerrain(world, fine), "A land-only source changed confirmed marine elevation");
 
     const auto base = composeRegionalTerrain(world, primary);
     expect(base && base->landRefinement == TerrainLandRefinement::none, "GEBCO-only fixture did not compose");
     auto ordered = primary;
     ordered.rasters.push_back(coarse.rasters.front());
     ordered.rasters.push_back(fine.rasters.front());
-    expect(!sameRegionalTerrainRasters(primary, ordered) &&
-           regionalTerrainGeneration(world, primary) != regionalTerrainGeneration(world, ordered),
-           "A GEBCO land refinement did not invalidate the regional tile");
+    expect(regionalTerrainGeneration(world, primary) != regionalTerrainGeneration(world, ordered),
+           "A refinement did not invalidate the regional tile");
     const auto refined = composeRegionalTerrain(world, ordered);
     expect(refined && refined->landRefinement == TerrainLandRefinement::copernicus30 &&
-           refined->classification == base->classification && refined->provenance == base->provenance,
-           "GLO-30 priority or native GEBCO surface metadata changed");
+           refined->classification == base->classification && refined->provenance != base->provenance,
+           "GLO-30 priority, classification, or provenance is incorrect");
 
-    constexpr auto last = HeightTile::intervals;
     constexpr auto interior = HeightTile::sampleIndex(24, 16);
-    expect(refined->elevations[interior] == 800 && refined->regionalElevations[interior] == 800,
-           "GLO-30 did not refine both height grids inland");
-    bool shoreline{};
-    bool taper{};
-    for (int y = -1; y <= last + 1; ++y) {
-        for (int x = -1; x <= last + 1; ++x) {
-            const auto i = HeightTile::sampleIndex(x, y);
-            if (std::min({x, y, last - x, last - y}) <= 4 || base->classification[i] != TerrainSurface::land) {
-                expect(refined->elevations[i] == base->elevations[i] &&
-                       refined->regionalElevations[i] == base->regionalElevations[i],
-                       "Copernicus changed a water or preserved edge sample");
-            } else if (y == 16 && base->classification[HeightTile::sampleIndex(x - 1, y)] == TerrainSurface::water) {
-                expect(refined->elevations[i] == base->elevations[i], "Copernicus changed the shoreline knot");
-                shoreline = true;
-            } else if (y == 16 && refined->elevations[i] > base->elevations[i] && refined->elevations[i] < 800) {
-                taper = true;
-            }
+    const auto owner = refined->sampleSources[interior];
+    expect(refined->elevations[interior] == 800 && owner < refined->contributions.size() &&
+           refined->contributions[owner].source == reliefProviderInfo(ReliefProvider::copernicus30).name,
+           "GLO-30 did not refine and attribute the observed land");
+    for (std::size_t i = 0; i < base->classification.size(); ++i) {
+        if (base->classification[i] != TerrainSurface::land) {
+            expect(refined->elevations[i] == base->elevations[i], "Copernicus changed a bathymetric sample");
         }
     }
-    expect(shoreline && taper, "The coastal fixture did not exercise the Copernicus transition");
 
     RegionalTerrainStore store(fixture.path / "copernicus-cache", {});
     const auto cold = store.load(world, ordered, {});
@@ -581,35 +676,16 @@ void copernicusRefinesOnlyGebcoLand(const FixtureDirectory& fixture) {
         ordered.rasters.back() = unavailable->rasters.front();
         const auto fallback = store.load(world, ordered, {});
         expect(fallback.tile && !fallback.cached && fallback.tile->landRefinement == TerrainLandRefinement::copernicus90 &&
-               fallback.tile->elevations[interior] == 600 && fallback.tile->regionalElevations[interior] == 600,
-               "An unusable GLO-30 crop blocked GLO-90 land refinement");
+               fallback.tile->elevations[interior] == 600, "An unusable GLO-30 source blocked GLO-90");
     }
+    ordered = fine;
     ordered.charted = true;
-    expect(!composeRegionalTerrain(world, ordered) && !regionalTerrainGeneration(world, ordered),
-           "A charted anchor was eligible for Copernicus land refinement");
-
-    const auto etopo = rasterFixture(world.id, fixture.path / "non-gebco-land.tif", 200, {});
-    auto alternate = etopo;
-    alternate.rasters.push_back(fine.rasters.front());
-    const auto noRefinement = composeRegionalTerrain(world, alternate);
-    expect(noRefinement && noRefinement->landRefinement == TerrainLandRefinement::none &&
-           sameRegionalTerrainRasters(etopo, alternate) &&
-           regionalTerrainGeneration(world, etopo) == regionalTerrainGeneration(world, alternate),
-           "Copernicus changed the terrain or cache key of a non-GEBCO anchor");
-    alternate.rasters.push_back(primary.rasters.front());
-    const auto preferredEtopo = composeRegionalTerrain(world, alternate);
-    expect(preferredEtopo && *preferredEtopo == *noRefinement,
-           "Copernicus caused GEBCO to replace the selected regional donor");
-
     world.elevations.fill(200);
     world.classification.fill(TerrainSurface::land);
-    auto flat = rasterFixture(world.id, fixture.path / "flat-gebco.nc", 200, gebco);
-    expect(!composeRegionalTerrain(world, flat), "An unchanged GEBCO donor replaced the worldwide tile");
-    flat.rasters.push_back(fine.rasters.front());
-    const auto fromFlat = composeRegionalTerrain(world, flat);
-    expect(fromFlat && fromFlat->elevations[interior] == 800 &&
-           fromFlat->landRefinement == TerrainLandRefinement::copernicus30,
-           "Matching worldwide and native GEBCO elevations blocked Copernicus refinement");
+    const auto independent = composeRegionalTerrain(world, ordered);
+    expect(independent && independent->elevations[interior] == 800 &&
+           independent->landRefinement == TerrainLandRefinement::copernicus30,
+           "Land refinement depended on a GEBCO crop or absence of chart coverage");
 }
 
 } // namespace
@@ -639,10 +715,11 @@ int main() {
             "NOAA_CRM_PUERTO_RICO_MSL", fixtureTile(-66.05, 18.52),
         });
         sharedNativeGebcoBorders(fixture);
+        persistentRegionalInventory(fixture);
         sparseRegionalSources(fixture);
-        copernicusRefinesOnlyGebcoLand(fixture);
+        copernicusRefinesLandIndependently(fixture);
         testOfflineAcquisitionAndPreparation(fixture);
-        std::cout << "Regional heightfield generations, fallback, and exact anchor edges passed\n";
+        std::cout << "Regional source composition, attribution, and shared terrain sampling passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

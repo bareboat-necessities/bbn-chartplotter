@@ -111,13 +111,14 @@ ReliefProjection::ReliefProjection(View view, double logicalHeight) {
     const auto angle = view.tilt * radiansPerDegree;
     sine = std::sin(angle);
     cosine = std::cos(angle);
-    groundToMercator = std::cosh(view.center.y / mercatorRadius);
     heightLimit = sine > 0.0 ? std::max(1.0, heightLimitFraction * logicalHeight * view.metersPerPixel / sine)
                              : std::numeric_limits<double>::infinity();
 }
 
-double ReliefProjection::height(double elevation) const {
-    const auto raw = elevation * (elevation < 0.0 ? depthExaggeration : landExaggeration) * groundToMercator;
+double ReliefProjection::height(double elevation, double projectedNorthing) const {
+    const auto localScale = std::cosh(std::clamp(projectedNorthing / mercatorRadius,
+                                                -std::numbers::pi, std::numbers::pi));
+    const auto raw = elevation * (elevation < 0.0 ? depthExaggeration : landExaggeration) * localScale;
     const auto linearLimit = heightLimit * 0.5;
     if (std::abs(raw) <= linearLimit) return raw;
     const auto excess = std::abs(raw) - linearLimit;
@@ -127,7 +128,7 @@ double ReliefProjection::height(double elevation) const {
 Point ChartCoordinates::screenAtRelief(Point projected, double elevation, PixelSpace space) const {
     const Point relative{projected.x - view_.center.x, projected.y - view_.center.y};
     const Point forward{-basis_.horizontal.y, basis_.horizontal.x};
-    const auto along = dot(relative, forward) * relief_.cosine + relief_.height(elevation) * relief_.sine;
+    const auto along = dot(relative, forward) * relief_.cosine + relief_.height(elevation, projected.y) * relief_.sine;
     const Point pixel{logicalSize_.x * 0.5 + dot(relative, basis_.horizontal) / view_.metersPerPixel,
                       logicalSize_.y * 0.5 - along / view_.metersPerPixel};
     return space == PixelSpace::framebuffer ? logicalToFramebuffer(pixel) : pixel;
