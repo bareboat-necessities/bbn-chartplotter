@@ -38,6 +38,7 @@
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <numbers>
 #include <numeric>
@@ -716,6 +717,7 @@ struct TerrainDraw {
     double shift{};
     bool sourceContributes{};
     bool sourceAdmitted{};
+    bool outsideClip{};
 };
 
 struct PresentedTerrainTile {
@@ -3436,6 +3438,12 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
     const Point forward{-basis.horizontal.y, basis.horizontal.x};
     const auto projection = ReliefProjection(view, height);
     const auto eye = terrainLodCamera(view);
+    const Point clipHalf{width * view.metersPerPixel * 0.5, height * view.metersPerPixel * 0.5};
+    const auto sine = std::abs(projection.sine);
+    const auto cosine = std::abs(projection.cosine);
+    const double lift = sine > 0.0 && !shadesChart(view) ? sine * projection.heightLimit : 0.0;
+    constexpr double anchorSpan = worldWidth / HeightTile::intervals;
+    constexpr double projectionRoundoff = 8.0 * std::numeric_limits<float>::epsilon();
     terrainDepthHalfSpan_ = 1.0;
     std::vector<float> edgeAdmissions(4 * terrainCoverage_.size());
     for (auto draw : terrainCoverage_) {
@@ -3484,10 +3492,20 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
             }
             const auto center = shown.center();
             const Point half{(shown.east - shown.west) / 2, (shown.north - shown.south) / 2};
-            const auto along = std::abs(dot({center.x - view.center.x, center.y - view.center.y}, forward));
+            const Point offset{center.x - view.center.x, center.y - view.center.y};
+            const auto along = std::abs(dot(offset, forward));
             const auto halfForward = std::abs(forward.x) * half.x + std::abs(forward.y) * half.y;
             const auto depth = (along + halfForward) * projection.sine + projection.heightLimit * projection.cosine;
             terrainDepthHalfSpan_ = std::max(terrainDepthHalfSpan_, depth);
+            // The parent's collapsed knots stay inside each aligned patch. Use the full
+            // shader height limit for both source transitions and normal terrain.
+            // Guard against rounding in the shader's float lattice origin and projection.
+            const auto guard = 2.0 * view.metersPerPixel + projectionRoundoff *
+                (std::abs(offset.x) + std::abs(offset.y) + half.x + half.y + 2.0 * anchorSpan);
+            const auto halfRight = std::abs(basis.horizontal.x) * half.x + std::abs(basis.horizontal.y) * half.y;
+            draw.outsideClip = std::abs(dot(offset, basis.horizontal)) - halfRight > clipHalf.x + guard ||
+                (std::isfinite(lift) &&
+                 (along - halfForward) * cosine - lift > clipHalf.y + guard + projectionRoundoff * lift);
             visibleTerrain_.push_back(draw);
         }
     }
@@ -3606,7 +3624,10 @@ std::size_t Renderer::Impl::recordTerrain(VkCommandBuffer commands, View view, V
     const auto pipeline = shadesChart(view) ? terrainShadePipeline_ : terrainPipeline_;
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     vkCmdBindIndexBuffer(commands, terrainIndices_.buffer, 0, VK_INDEX_TYPE_UINT16);
+    std::size_t recorded{};
     for (const auto& draw : visibleTerrain_) {
+        // Keep these patches in the lattice and morph computations that adjacent draws share.
+        if (draw.outsideClip) continue;
         const auto tile = terrainTileBounds(draw.id);
         const auto step = std::ldexp(worldWidth / HeightTile::intervals, -draw.id.zoom);
         transform.step = static_cast<float>(step);
@@ -3642,8 +3663,9 @@ std::size_t Renderer::Impl::recordTerrain(VkCommandBuffer commands, View view, V
         const auto offset = draw.parentGrid ? 4 * terrainIndicesPerQuadrant : 0;
         const auto quadrant = draw.quadrant == wholeTerrainTile ? 0 : draw.quadrant;
         vkCmdDrawIndexed(commands, terrainIndexCount(draw), 1, offset + quadrant * stride, 0, 0);
+        ++recorded;
     }
-    return visibleTerrain_.size();
+    return recorded;
 }
 
 std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, ViewBasis basis,
@@ -5532,11 +5554,12 @@ bool Renderer::Impl::draw(View view) {
     }
     visibilityReport_.terrainTransitionPending = terrainTransitionPending_ || reservationsChanged;
     visibilityReport_.terrainAwaitingHierarchy = terrainStartup_ == TerrainStartup::staging;
-    visibilityReport_.visibleDraftRelief = visibleTerrain_.size();
+    visibilityReport_.visibleDraftRelief = std::ranges::count(visibleTerrain_, false, &TerrainDraw::outsideClip);
     visibilityReport_.submittedTerrainTriangles = 0;
     if (view.relief.opacity > 0.0F && (view.relief.showLand || view.relief.showWater)) {
         std::size_t degenerateTrianglesSkipped{};
         for (const auto& draw : visibleTerrain_) {
+            if (draw.outsideClip) continue;
             const auto triangles = terrainIndexCount(draw) / 3;
             visibilityReport_.submittedTerrainTriangles += triangles;
             if (draw.parentGrid) degenerateTrianglesSkipped += 3 * triangles;
@@ -5703,7 +5726,7 @@ bool Renderer::Impl::draw(View view) {
                 if (auto source = geometry->source.lock()) surfaced.push_back(std::move(source));
                 geometry->lastDraw = serial_;
             }
-            if (visible.sourceContributes) {
+            if (visible.sourceContributes && !visible.outsideClip) {
                 auto& geometry = *visible.geometry;
                 PresentedTerrainTile tile{visible.id, {}, {}};
                 if (visible.sourceAdmitted) {

@@ -2441,6 +2441,78 @@ void testDiagonalTerrainBalance(SDL_Window* window) {
            "Refining the diagonal must release the waiting detailed corner");
 }
 
+void testRotatedTerrainClip(SDL_Window* window) {
+    using namespace chart;
+    Renderer renderer(window, {.samples = 1});
+    const auto water = [](TerrainTileId id) {
+        auto tile = uniformHeightTile(-400, TerrainSurface::water);
+        tile->id = id;
+        return tile;
+    };
+    const auto raised = [&](TerrainTileId id, std::int16_t elevation) {
+        auto tile = water(id);
+        for (int y = 4; y < HeightTile::intervals - 4; ++y) {
+            for (int x = 4; x < HeightTile::intervals - 4; ++x) {
+                const auto index = HeightTile::sampleIndex(x, y);
+                tile->elevations[index] = elevation;
+                tile->classification[index] = TerrainSurface::land;
+            }
+        }
+        return tile;
+    };
+    const std::vector<std::shared_ptr<const HeightTile>> background{
+        water({}), water({1, 0, 0}), water({1, 1, 0}), water({1, 0, 1}), water({1, 1, 1})};
+    const auto corner = raised({2, 2, 0}, 1200);
+
+    View view{{}, worldWidth / width / 4, 45, 78};
+    view.relief.mode = ReliefPresentation::exploration;
+    const auto bounds = terrainTileBounds(corner->id);
+    expect(viewportBounds(view, displayedSize(view, {width, height})).intersects(bounds),
+           "The rotated test patch must be inside the broad terrain footprint");
+    renderer.setTerrainTiles(background);
+    const auto before = settledTerrain(renderer, view);
+
+    auto detailed = background;
+    detailed.push_back(corner);
+    const auto uploads = renderer.geometryActivity().reliefUploads;
+    renderer.setTerrainTiles(std::move(detailed));
+    const auto clipped = settledTerrain(renderer, view);
+    expect(renderer.geometryActivity().reliefUploads == uploads + 1,
+           "Clipped terrain must stay available in the resident hierarchy");
+    expect(clipped.rgba == before.rgba && !renderer.presentedTerrainTile(corner->id, corner.get()),
+           "A patch outside the rotated clip must not contribute to the presented view");
+
+    view.center = bounds.center();
+    const auto revealed = settledTerrain(renderer, view);
+    expect(renderer.presentedTerrainTile(corner->id, corner.get()) && revealed.rgba != clipped.rgba &&
+           renderer.geometryActivity().reliefUploads == uploads + 1,
+           "Panning into the rotated patch must reveal its detail without another upload");
+
+    const TerrainTileId liftedId{1, 1, 1};
+    constexpr std::int16_t highLand = 10'000;
+    const auto lifted = raised(liftedId, highLand);
+    const auto liftedBounds = terrainTileBounds(liftedId);
+    view.center = {liftedBounds.center().x, liftedBounds.north + 12'400'000};
+    view.rotation = 0;
+    view.metersPerPixel = 12'500;
+    view.relief.landExaggeration = 12;
+    const ChartCoordinates coordinates(view, {width, height}, {width, height});
+    expect(coordinates.screenAtProjected({view.center.x, liftedBounds.north}).y > height,
+           "The tilted test patch must be outside the viewport before displacement");
+    expect(coordinates.screenAtRelief(terrainTileSample(liftedId, HeightTile::intervals / 2, 4), highLand).y < height,
+           "The displaced test patch must reach the viewport");
+    renderer.setTerrainTiles(background);
+    const auto submerged = settledTerrain(renderer, view);
+    auto elevatedTerrain = background;
+    elevatedTerrain.back() = lifted;
+    renderer.setTerrainTiles(std::move(elevatedTerrain));
+    const auto elevated = settledTerrain(renderer, view);
+    expect(renderer.presentedTerrainTile(liftedId, lifted.get()),
+           "The detailed lifted patch must be admitted");
+    expect(elevated.rgba != submerged.rgba,
+           "The vertical clip must retain terrain displaced into the tilted viewport");
+}
+
 void testTerrainAnchoredOverlays(SDL_Window* window) {
     using namespace chart;
     Renderer renderer(window, {.samples = 1});
@@ -2724,6 +2796,7 @@ int main(int argc, char** argv) {
         testTerrainDistanceMorph(window.get());
         testRegionalTerrainBorders(window.get());
         testDiagonalTerrainBalance(window.get());
+        testRotatedTerrainClip(window.get());
         testTerrainAnchoredOverlays(window.get());
         testPreparedTerrainStartup(window.get());
         testVisibleTerrainUploadPriority(window.get());
