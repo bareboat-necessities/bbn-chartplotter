@@ -13,6 +13,8 @@
 #include "relief/regional_relief.hpp"
 #include "relief/enc_relief.hpp"
 #include "relief/netcdf_extent.hpp"
+#include "relief/noaa_crm_relief.hpp"
+#include "relief/pacific_relief.hpp"
 #include "relief/raster_sidecars.hpp"
 #include "relief/relief_cache.hpp"
 #include "relief/relief_profile.hpp"
@@ -165,7 +167,8 @@ bool offshoreRasterOnly(const ReliefMeshInputs& input) {
 bool coastalPreviewOnly(const ReliefMeshInputs& input) {
     return input.enc.empty() && !input.rasters.empty() &&
         std::ranges::all_of(input.rasters, [](const ReliefRaster& raster) {
-            return raster.nativePreview == ReliefNativePreview::surveyedCoastalWater;
+            return raster.nativePreview == ReliefNativePreview::surveyedCoastalWater ||
+                   raster.nativePreview == ReliefNativePreview::estimatedCoastalWater;
         });
 }
 
@@ -459,8 +462,11 @@ ReliefTile sourceTile(Source source, ReliefTile tile) {
         case Source::gebco:
         case Source::ibcso: finestCrop = 10; break;
         case Source::ausBathyTopo: finestCrop = 12; break;
+        case Source::pacificBathymetry: finestCrop = 15; break;
         case Source::etopo:
+        case Source::noaaCrm:
         case Source::aw3d30:
+        case Source::nasadem:
         case Source::srtm: finestCrop = 13; break;
         case Source::mapzen: finestCrop = 14; break;
         default: break;
@@ -484,15 +490,18 @@ constexpr int usgsDetailZoom = 9;
 int minimumSourceZoom(Source source) {
     switch (source) {
     case Source::usgs: return usgsDetailZoom;
+    case Source::pacificBathymetry: return 14;
     case Source::aw3d30:
     case Source::copernicus30: return 11;
     case Source::linzCoastal: return 10;
     case Source::ibcso: return 7;
     case Source::copernicus90:
     case Source::ausBathyTopo:
+    case Source::noaaCrm:
     case Source::gmrt:
     case Source::emodnet:
     case Source::chsNonna:
+    case Source::nasadem:
     case Source::srtm:
     case Source::bluetopo: return 9;
     default: return 1;
@@ -512,10 +521,13 @@ bool mayCover(Source source, Bounds area) {
         case Source::bluetopo: return intersects({-139, 16, -63, 61});
         case Source::emodnet: return intersects({-36, 15, 43, 90}) || intersects({-70.5, 11, -59.5, 19});
         case Source::ausBathyTopo: return intersects(ausBathyTopo2023Bounds);
+        case Source::noaaCrm: return noaaCrmMayCover(area);
+        case Source::pacificBathymetry: return pacificBathymetryMayCover(area);
         case Source::ibcso: return area.south < -50;
         case Source::chsNonna: return intersects({-145, 39, -42, 85.05113});
         case Source::linzCoastal: return intersects({166, -48, 179, -33});
         case Source::srtm: return area.north > -56 && area.south < 60;
+        case Source::nasadem: return area.north > -56 && area.south < 61;
         case Source::aw3d30: return area.north > -84 && area.south < 84;
         case Source::usgs: return std::ranges::any_of(usgsRanges, intersects);
         default: return true;
@@ -624,7 +636,16 @@ fs::path rawPath(const fs::path& cache, Source source, ReliefTile tile, std::str
            std::to_string(tile.x) / (std::to_string(tile.y) + std::string(suffix));
 }
 
-enum class GridDatum { unknown, egm2008 };
+enum class GridDatum { unknown, egm2008, hawaiiMsl, puertoRicoMsl };
+constexpr std::array<std::string_view, 4> rawDatumNames{
+    "unknown", "EGM2008", "NOAA_CRM_HAWAII_MSL", "NOAA_CRM_PUERTO_RICO_MSL"
+};
+
+std::optional<GridDatum> rawGridDatum(std::string_view value) {
+    const auto datum = std::ranges::find(rawDatumNames, value);
+    if (datum == rawDatumNames.end()) return {};
+    return static_cast<GridDatum>(datum - rawDatumNames.begin());
+}
 
 struct GridMetadata {
     GridDatum datum{};
@@ -727,7 +748,14 @@ std::optional<GridMetadata> readableRawGrid(const fs::path& path, Source source,
     if (dense) dense = CPLStringList(raster->GetFileList()).Count() == 1;
     if (dense) coverage = positive ? ReliefRasterCoverage::positive :
         nonPositive ? ReliefRasterCoverage::nonPositive : ReliefRasterCoverage::dense;
-    return GridMetadata{etopo && egm2008 ? GridDatum::egm2008 : GridDatum::unknown, coverage, !hasElevation};
+    auto datum = etopo && egm2008 ? GridDatum::egm2008 : GridDatum::unknown;
+    if (source == Source::noaaCrm) {
+        const auto* reference = raster->GetMetadataItem("VERTICAL_DATUM");
+        const auto declared = reference ? rawGridDatum(reference) : std::nullopt;
+        if (!declared || *declared == GridDatum::unknown) return {};
+        datum = *declared;
+    }
+    return GridMetadata{datum, coverage, !hasElevation};
 }
 
 struct RawGrid {
@@ -851,19 +879,18 @@ private:
             const std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
             const auto stamp = memoStamp(info, sidecars);
             if (text.starts_with(stamp)) {
-                auto body = text.substr(stamp.size());
+                const auto body = text.substr(stamp.size());
                 GridMetadata result;
-                if (body.starts_with("EGM2008")) {
-                    result.datum = GridDatum::egm2008;
-                    body.remove_prefix(7);
-                } else if (body.starts_with("unknown")) {
-                    body.remove_prefix(7);
-                } else return {};
-                if (body.empty()) return result;
-                if (body == "+empty") result.empty = true;
-                else if (body == "+dense") result.coverage = ReliefRasterCoverage::dense;
-                else if (body == "+positive") result.coverage = ReliefRasterCoverage::positive;
-                else if (body == "+nonpositive") result.coverage = ReliefRasterCoverage::nonPositive;
+                const auto separator = body.find('+');
+                const auto datum = rawGridDatum(body.substr(0, separator));
+                if (!datum) return {};
+                result.datum = *datum;
+                if (separator == body.npos) return result;
+                const auto qualifier = body.substr(separator);
+                if (qualifier == "+empty") result.empty = true;
+                else if (qualifier == "+dense") result.coverage = ReliefRasterCoverage::dense;
+                else if (qualifier == "+positive") result.coverage = ReliefRasterCoverage::positive;
+                else if (qualifier == "+nonpositive") result.coverage = ReliefRasterCoverage::nonPositive;
                 else return {};
                 return result;
             }
@@ -875,8 +902,8 @@ private:
 
     void storeMemo(const fs::path& memo, const RawGrid& grid) const {
         if (!useMemos_ || memo.empty()) return;
-        auto body = memoStamp(grid.info, grid.sidecars) +
-            (grid.metadata.datum == GridDatum::egm2008 ? "EGM2008" : "unknown");
+        auto body = memoStamp(grid.info, grid.sidecars);
+        body += rawDatumNames[static_cast<std::size_t>(grid.metadata.datum)];
         if (grid.metadata.empty) body += "+empty";
         switch (grid.metadata.coverage) {
         case ReliefRasterCoverage::unchecked: break;
@@ -1271,9 +1298,12 @@ std::string gmrtQuery(Bounds bounds, ReliefTile tile) {
 
 std::size_t transferMemory(Source source) {
     switch (source) {
-    case Source::srtm: return 32U << 20;
+    case Source::srtm:
+    case Source::nasadem: return 32U << 20;
     case Source::mapzen:
     case Source::ausBathyTopo:
+    case Source::noaaCrm:
+    case Source::pacificBathymetry:
     case Source::ibcso:
     case Source::aw3d30:
     case Source::bluetopo:
@@ -1330,6 +1360,11 @@ RawRaster fetchRaw(const fs::path& cache, Source source, ReliefTile tile, const 
             return rememberNoCoverage(cache, source, tile, stop);
         }
         break;
+    case Source::nasadem:
+        if (!downloadNasademRelief(geographicBounds, pending, stop, customTile)) {
+            return rememberNoCoverage(cache, source, tile, stop);
+        }
+        break;
     case Source::aw3d30:
         if (!downloadAw3d30Relief(geographicBounds, pending, stop, customTile)) {
             return rememberNoCoverage(cache, source, tile, stop);
@@ -1356,6 +1391,16 @@ RawRaster fetchRaw(const fs::path& cache, Source source, ReliefTile tile, const 
         break;
     case Source::ausBathyTopo:
         if (!downloadAusBathyTopoRelief(geographicBounds, pending, stop)) {
+            return rememberNoCoverage(cache, source, tile, stop);
+        }
+        break;
+    case Source::noaaCrm:
+        if (!downloadNoaaCrmRelief(geographicBounds, pending, stop)) {
+            return rememberNoCoverage(cache, source, tile, stop);
+        }
+        break;
+    case Source::pacificBathymetry:
+        if (!downloadPacificBathymetry(geographicBounds, pending, stop)) {
             return rememberNoCoverage(cache, source, tile, stop);
         }
         break;
@@ -1688,6 +1733,7 @@ std::optional<std::string> ReliefMeshInputs::cacheKey(ReliefTile tile, int gridI
             key << ":native-preview-v3:" << static_cast<int>(raster.nativePreview);
         }
         if (isSurveyPreview(raster.nativePreview)) key << ":survey-halo-3-distance-3";
+        if (raster.nativePreview == ReliefNativePreview::estimatedCoastalWater) key << ":estimated-coastal-halo-3";
         if (raster.gebcoTypes) {
             key << ":gebco-tid-v1:" << raster.gebcoTypes->path.string() << ':' << raster.gebcoTypes->identity;
         }
@@ -2769,12 +2815,12 @@ private:
             const auto& global = tile->parts[index];
             if (!tile->visible || !mayTransfer(*tile) || global.phase != Phase::done ||
                 !global.sourceTypesPending) continue;
-            const auto hasSurvey = std::ranges::any_of(tile->parts, [](const auto& part) {
+            const auto hasMarinePreview = std::ranges::any_of(tile->parts, [](const auto& part) {
                 return std::ranges::any_of(part.rasters, [](const auto& raster) {
-                    return isSurveyPreview(raster.nativePreview);
+                    return isMarinePreview(raster.nativePreview);
                 });
             });
-            if (hasSurvey) return tile;
+            if (hasMarinePreview) return tile;
         }
         return {};
     }
@@ -2959,10 +3005,21 @@ private:
                     }
                     if (cop) datum = VerticalDatum::egm2008();
                     if (source == Source::bluetopo) datum = VerticalDatum::navd88();
-                    if (source == Source::srtm || source == Source::aw3d30) datum = VerticalDatum::egm96();
+                    if (source == Source::srtm || source == Source::nasadem || source == Source::aw3d30) {
+                        datum = VerticalDatum::egm96();
+                    }
                     if (source == Source::mapzen) datum = VerticalDatum::unknown("Mapzen mixed terrain references");
                     if (source == Source::gebco) datum = VerticalDatum::regional("GEBCO:2026_NOMINAL_MSL");
                     if (source == Source::ausBathyTopo) datum = VerticalDatum::regional("AUSBATHYTOPO:2023_NOMINAL_MSL");
+                    if (source == Source::noaaCrm) {
+                        switch (raw.grid.metadata.datum) {
+                            case GridDatum::egm2008: datum = VerticalDatum::egm2008(); break;
+                            case GridDatum::hawaiiMsl: datum = VerticalDatum::regional("NOAA:CRM:HAWAII_MSL"); break;
+                            case GridDatum::puertoRicoMsl: datum = VerticalDatum::regional("NOAA:CRM:PUERTO_RICO_MSL"); break;
+                            case GridDatum::unknown: return;
+                        }
+                    }
+                    if (source == Source::pacificBathymetry) datum = VerticalDatum::unknown("Digital Earth Pacific optical depth");
                     if (source == Source::ibcso) datum = VerticalDatum::regional("IBCSO:2025:NOMINAL_MSL");
                     if (source == Source::gmrt) datum = VerticalDatum::unknown("GMRT survey datum not verified");
                     if (source == Source::emodnet) datum = VerticalDatum::regional("EMODNET:DTM2024_LAT");
@@ -2975,7 +3032,9 @@ private:
                     switch (source) {
                         case Source::gebco:
                         case Source::ausBathyTopo:
+                        case Source::noaaCrm:
                         case Source::mapzen: preview = ReliefNativePreview::combined; break;
+                        case Source::pacificBathymetry: preview = ReliefNativePreview::estimatedCoastalWater; break;
                         case Source::gmrt:
                         case Source::ibcso:
                         case Source::emodnet: preview = ReliefNativePreview::surveyedWater; break;
@@ -3614,12 +3673,15 @@ private:
                     // cell masks. ENC refinement is estimated separately.
                     ResourceReservation rasterWork, topologyWork;
                     if (resources_) {
-                        const bool survey = std::ranges::any_of(input.rasters, [](const auto& raster) {
-                            return isSurveyPreview(raster.nativePreview);
+                        const bool marine = std::ranges::any_of(input.rasters, [](const auto& raster) {
+                            return isMarinePreview(raster.nativePreview);
                         });
-                        const auto side = static_cast<std::size_t>(meshIntervals(tile.id)) + (survey ? 7 : 5);
+                        const bool estimated = std::ranges::any_of(input.rasters, [](const auto& raster) {
+                            return raster.nativePreview == ReliefNativePreview::estimatedCoastalWater;
+                        });
+                        const auto side = static_cast<std::size_t>(meshIntervals(tile.id)) + (marine ? 7 : 5);
                         auto raster = resources_->tryReserve(ResourceKind::elevation,
-                            512 * 1024 + side * side * (survey ? 153 : 152));
+                            512 * 1024 + side * side * (152 + (marine ? 1 : 0) + (estimated ? 5 : 0)));
                         if (!raster) throw ResourcePressure("Relief raster working memory");
                         rasterWork = std::move(*raster);
                         auto topology = resources_->tryReserve(ResourceKind::topology,

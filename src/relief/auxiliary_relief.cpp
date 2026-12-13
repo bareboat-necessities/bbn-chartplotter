@@ -9,10 +9,13 @@
 #include "util/gdal_registration.hpp"
 
 #include <cpl_conv.h>
+#include <cpl_error.h>
 #include <cpl_json.h>
 #include <cpl_string.h>
+#include <cpl_vsi.h>
 #include <gdal_priv.h>
 #include <gdal_utils.h>
+#include <gdal_version.h>
 #include <ogr_spatialref.h>
 
 #include <array>
@@ -33,11 +36,12 @@ constexpr int mapzenTileSize = 512;
 constexpr int cropLimit = 256;
 constexpr std::string_view mapzenHost = "https://s3.amazonaws.com/elevation-tiles-prod/geotiff/";
 constexpr std::string_view srtmHost = "https://oceania.generic-mapping-tools.org/server/earth/earth_relief/";
+constexpr std::string_view nasademHost = "https://opentopography.s3.sdsc.edu/raster/NASADEM/NASADEM_be/";
 constexpr std::string_view alosCollection = "JAXA.EORC_ALOS.PRISM_AW3D30.v3.2_global";
 constexpr std::string_view alosHost = "https://s3.ap-northeast-1.wasabisys.com/je-pds/cog/v1/"
     "JAXA.EORC_ALOS.PRISM_AW3D30.v3.2_global/2021-02/3/";
 
-enum class TerrainProduct { mapzen, srtm90, srtm30, aw3d30 };
+enum class TerrainProduct { mapzen, srtm90, srtm30, nasadem, aw3d30 };
 
 struct NativeTile {
     std::string url;
@@ -75,7 +79,8 @@ bool sameExtent(GDALDataset& raster, const NativeTile& tile, TerrainProduct prod
     const bool alos = product == TerrainProduct::aw3d30;
     const auto expectedY = mapzen ? mapzenTileSize : alos ? 3600 : product == TerrainProduct::srtm90 ? 1201 : 3601;
     const auto columns = raster.GetRasterXSize(), rows = raster.GetRasterYSize();
-    if (rows != expectedY || (columns != expectedY && (mapzen || alos || columns != (expectedY + 1) / 2))) return false;
+    const bool halfColumns = product == TerrainProduct::srtm90 || product == TerrainProduct::srtm30;
+    if (rows != expectedY || (columns != expectedY && (!halfColumns || columns != (expectedY + 1) / 2))) return false;
 
     const auto* reference = raster.GetSpatialRef();
     OGRSpatialReference expected;
@@ -89,7 +94,7 @@ bool sameExtent(GDALDataset& raster, const NativeTile& tile, TerrainProduct prod
     const auto [left, eastStep, yRotation, top, xRotation, southStep] = transform;
     if (!(eastStep > 0 && southStep < 0) || xRotation != 0 || yRotation != 0) return false;
 
-    // GMT SRTM tiles contain the boundary grid nodes. Their half-pixel
+    // SRTM and NASADEM tiles contain the boundary grid nodes. Their half-pixel
     // outer extents differ from the geographic degrees in the filenames.
     const auto offset = mapzen || alos ? 0.0 : 0.5;
     const auto match = [](double a, double b, double spacing) { return std::abs(a - b) <= spacing * 0.02; };
@@ -189,9 +194,22 @@ bool publishCrop(std::vector<GDALDatasetH>& sources, std::vector<GDALDatasetH> m
     const Point size{static_cast<double>(dimension((extent.east - extent.west) / spacing.x)),
                      static_cast<double>(dimension((extent.north - extent.south) / spacing.y))};
     const bool mapzen = product == TerrainProduct::mapzen;
-    const auto attribution = mapzen ? "Mapzen Terrain Tiles contributors; see https://github.com/tilezen/joerd/blob/master/docs/attribution.md" :
-        product == TerrainProduct::aw3d30 ? "AW3D30 v3.2 (JAXA), published by JAXA Earth API" :
-        "NASA JPL SRTM version 3, courtesy NASA and USGS; lossless JP2 from Generic Mapping Tools";
+    const char* attribution{};
+    switch (product) {
+        case TerrainProduct::mapzen:
+            attribution = "Mapzen Terrain Tiles contributors; see https://github.com/tilezen/joerd/blob/master/docs/attribution.md";
+            break;
+        case TerrainProduct::aw3d30:
+            attribution = "AW3D30 v3.2 (JAXA), published by JAXA Earth API";
+            break;
+        case TerrainProduct::nasadem:
+            attribution = "NASA JPL NASADEM HGT v001, NASA EOSDIS LP DAAC (doi:10.5067/MEaSUREs/NASADEM/NASADEM_HGT.001); "
+                          "distributed by OpenTopography (doi:10.5069/G93T9FD9)";
+            break;
+        default:
+            attribution = "NASA JPL SRTM version 3, courtesy NASA and USGS; lossless JP2 from Generic Mapping Tools";
+            break;
+    }
 
     StagedFile output(destination);
     auto result = warpInputs(sources, product, extent, size, output.path(), false, stop);
@@ -297,8 +315,8 @@ private:
     CPLStringList previous_;
 };
 
-NativeRaster openAlosCog(const NativeTile& tile, GDALDataType type, Point& spacing, const fs::path& destination,
-                         std::stop_token stop, const AuxiliaryReliefFetch& fetch) {
+NativeRaster openNativeCog(const NativeTile& tile, TerrainProduct product, GDALDataType type, Point& spacing,
+                            const fs::path& destination, std::stop_token stop, const AuxiliaryReliefFetch& fetch) {
     NativeRaster result;
     std::string path = "/vsicurl/" + tile.url;
     if (fetch) {
@@ -308,12 +326,37 @@ NativeRaster openAlosCog(const NativeTile& tile, GDALDataType type, Point& spaci
     }
     if (stop.stop_requested()) return {};
     constexpr std::array drivers{"GTiff", static_cast<const char*>(nullptr)};
-    result.data.reset(static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY,
-                                                          drivers.data(), nullptr, nullptr)));
+    const CPLErrorStateBackuper previousError;
+    const CPLErrorHandlerPusher quietErrors(CPLQuietErrorHandler);
+    CPLErrorReset();
+    result.data.reset(static_cast<GDALDataset*>(GDALOpenEx(path.c_str(),
+        GDAL_OF_RASTER | GDAL_OF_READONLY | GDAL_OF_VERBOSE_ERROR, drivers.data(), nullptr, nullptr)));
+    const bool nasadem = product == TerrainProduct::nasadem;
+    if (!result.data) {
+        const std::string_view error = CPLGetLastErrorMsg();
+        // NASADEM's public bucket uses 404 for missing land granules.
+        if (nasadem && !fetch && CPLGetLastErrorNo() == CPLE_HttpResponse &&
+            (error == "HTTP response code: 404" || error.starts_with("HTTP response code: 404 - "))) {
+            // Older GDAL releases cache absence without its HTTP status.
+            if (GDAL_VERSION_NUM < GDAL_COMPUTE_VERSION(3, 10, 0)) VSICurlPartialClearCache(path.c_str());
+            return {};
+        }
+        const auto message = "Cannot open elevation COG " + tile.url + ": " + std::string(error);
+        // /vsicurl/ also caches temporary HTTP failures. The next scheduled
+        // attempt must be able to contact the origin again.
+        if (!fetch) VSICurlPartialClearCache(path.c_str());
+        if (stop.stop_requested()) return {};
+        throw std::runtime_error(message);
+    }
     if (stop.stop_requested()) return {};
-    if (!result.data || result.data->GetRasterCount() != 1 || result.data->GetRasterBand(1)->GetRasterDataType() != type ||
-        !sameExtent(*result.data, tile, TerrainProduct::aw3d30, spacing.x, spacing.y)) {
-        throw std::runtime_error("Unexpected JAXA AW3D30 COG " + tile.url);
+    if (result.data->GetRasterCount() != 1 || result.data->GetRasterBand(1)->GetRasterDataType() != type ||
+        !sameExtent(*result.data, tile, product, spacing.x, spacing.y)) {
+        throw std::runtime_error("Unexpected elevation COG " + tile.url);
+    }
+    if (nasadem) {
+        int hasNoData{};
+        const auto noData = result.data->GetRasterBand(1)->GetNoDataValue(&hasNoData);
+        if (!hasNoData || noData != -32768) throw std::runtime_error("Unexpected NASADEM NoData value in " + tile.url);
     }
     return result;
 }
@@ -362,6 +405,36 @@ bool downloadSrtmRelief(Bounds bounds, int chartZoom, const fs::path& destinatio
     return writeCrop(tiles, product, bounds, destination, stop, fetch);
 }
 
+bool downloadNasademRelief(Bounds bounds, const fs::path& destination, std::stop_token stop,
+                           const AuxiliaryReliefFetch& fetch) {
+    validateRequest(bounds, 0);
+    if (stop.stop_requested() || bounds.south >= 61 || bounds.north <= -56) return false;
+    if (bounds.east - bounds.west > 2 || bounds.north - bounds.south > 2) {
+        throw std::invalid_argument("NASADEM crops are limited to two degrees per axis");
+    }
+    constexpr auto product = TerrainProduct::nasadem;
+    registerGdalDrivers();
+    const CogNetworkOptions network;
+    std::vector<NativeRaster> inputs;
+    std::vector<GDALDatasetH> heights;
+    Point spacing{};
+    for (int lat = std::max(-56, static_cast<int>(std::floor(bounds.south))); lat < std::min(61.0, bounds.north); ++lat) {
+        for (int lon = static_cast<int>(std::floor(bounds.west)); lon < bounds.east; ++lon) {
+            if (stop.stop_requested()) return false;
+            std::array<char, 48> name{};
+            std::snprintf(name.data(), name.size(), "NASADEM_HGT_%c%02d%c%03d.tif", lat < 0 ? 's' : 'n',
+                          std::abs(lat), lon < 0 ? 'w' : 'e', std::abs(lon));
+            const NativeTile tile{std::string(nasademHost) + name.data(),
+                                  {static_cast<double>(lon), static_cast<double>(lat), lon + 1.0, lat + 1.0}};
+            auto height = openNativeCog(tile, product, GDT_Int16, spacing, destination, stop, fetch);
+            if (!height.data) continue;
+            heights.push_back(height.data.get());
+            inputs.push_back(std::move(height));
+        }
+    }
+    return publishCrop(heights, {}, product, spacing, bounds, destination, stop);
+}
+
 bool downloadAw3d30Relief(Bounds bounds, const fs::path& destination, std::stop_token stop,
                          const AuxiliaryReliefFetch& fetch) {
     validateRequest(bounds, 0);
@@ -405,8 +478,10 @@ bool downloadAw3d30Relief(Bounds bounds, const fs::path& destination, std::stop_
                 throw std::runtime_error("Unexpected coverage or assets in JAXA AW3D30 granule metadata");
             }
 
-            auto height = openAlosCog({folder + heightName, tile}, GDT_Int16, spacing, destination, stop, fetch);
-            auto mask = openAlosCog({folder + maskName, tile}, GDT_Byte, spacing, destination, stop, fetch);
+            auto height = openNativeCog({folder + heightName, tile}, TerrainProduct::aw3d30, GDT_Int16,
+                                        spacing, destination, stop, fetch);
+            auto mask = openNativeCog({folder + maskName, tile}, TerrainProduct::aw3d30, GDT_Byte, spacing,
+                                      destination, stop, fetch);
             if (stop.stop_requested()) return false;
             if (!height.data || !mask.data) throw std::runtime_error("Missing raster in a published JAXA AW3D30 granule");
             heights.push_back(height.data.get());

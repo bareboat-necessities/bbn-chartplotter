@@ -42,6 +42,15 @@ constexpr std::array<ReliefProviderInfo, reliefProviderCount> known{{
      "Approximate mean sea level; mixed-source visual preview",
      "CC BY 4.0; credit Geoscience Australia and cite DOI 10.26186/148758",
      "https://knowledge.dea.ga.gov.au/data/external-data/ga-ausbathytopo-250m/", 250, false, false, false},
+    {ReliefProvider::noaaCrm, "noaa-crm", "NOAA Coastal Relief Models", "2023 and 2025",
+     "Coastal model footprints in Hawaii, Puerto Rico, California and the Pacific Northwest",
+     "EGM2008 for mainland volumes and dataset-specific mean sea level for Hawaii and Puerto Rico",
+     "NOAA public data; cite NOAA NCEI and DOI 10.25921/5ZN5-KN44",
+     "https://www.ncei.noaa.gov/products/coastal-relief-model", 30, false, false, false},
+    {ReliefProvider::pacificBathymetry, "dep-bathymetry", "Digital Earth Pacific satellite-derived bathymetry", "0.0.1",
+     "Optically visible shallow water in published Pacific Island COG footprints", "Unspecified; visual estimates",
+     "CC BY 4.0; credit Digital Earth Pacific and ESA Sentinel-2",
+     "https://registry.opendata.aws/dep-satellite-derived-bathymetry/", 10, false, false, false},
     {ReliefProvider::ibcso, "ibcso", "International Bathymetric Chart of the Southern Ocean", "2025 annual release",
      "Directly observed Southern Ocean cells south of 50° S", "Nominal mean sea level; visual preview",
      "CC BY 4.0; credit the IBCSO team and Australian Antarctic Division COG distribution",
@@ -71,6 +80,10 @@ constexpr std::array<ReliefProviderInfo, reliefProviderCount> known{{
      "Published land tiles from about 56° S to 60° N", "EGM96",
      "NASA and USGS public data; credit the SRTM mission and GMT distribution",
      "https://www.generic-mapping-tools.org/remote-datasets/earth-relief.html", 0, false, true, false},
+    {ReliefProvider::nasadem, "nasadem", "NASA NASADEM HGT", "v001 (OpenTopography COG)",
+     "Published SRTM-derived land granules between about 56° S and 61° N", "EGM96",
+     "NASA public data; credit JPL, LP DAAC and OpenTopography; cite DOI 10.5069/G93T9FD9",
+     "https://portal.opentopography.org/datasetMetadata?otCollectionID=OT.032021.4326.2", 30, false, true, false},
     {ReliefProvider::copernicus90, "copernicus-90", "Copernicus GLO-90", "2021 (AWS COG)",
      "Worldwide land granules in the published inventory", "EGM2008",
      "Copernicus DEM licence; modified-product source notice required",
@@ -213,6 +226,8 @@ std::string_view reliefProviderCacheKey(ReliefProvider provider) {
         case ReliefProvider::mapzen: return "mapzen-geotiff-v1";
         case ReliefProvider::gebco: return "gebco-2026";
         case ReliefProvider::ausBathyTopo: return "ausbathytopo-2023-dea";
+        case ReliefProvider::noaaCrm: return "noaa-crm-2023-2025";
+        case ReliefProvider::pacificBathymetry: return "dep-sdb-0.0.1";
         case ReliefProvider::ibcso: return "ibcso-annual-2025-survey";
         case ReliefProvider::gmrt: return "gmrt-survey";
         case ReliefProvider::bluetopo: return "bluetopo-survey-v1";
@@ -220,6 +235,7 @@ std::string_view reliefProviderCacheKey(ReliefProvider provider) {
         case ReliefProvider::chsNonna: return "chs-nonna-wcs-v1";
         case ReliefProvider::linzCoastal: return "linz-coastal-nzvd2016-v1";
         case ReliefProvider::srtm: return "srtm-v3-gmt";
+        case ReliefProvider::nasadem: return "nasadem-v001-opentopography";
         case ReliefProvider::aw3d30: return "jaxa-aw3d30-v3.2";
         case ReliefProvider::copernicus30: return "copernicus-30-2021";
         case ReliefProvider::copernicus90: return "copernicus-90-2021";

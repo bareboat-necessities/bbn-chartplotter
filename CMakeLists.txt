@@ -133,6 +133,7 @@ add_library(chart-data STATIC
     src/relief/relief_mesh.cpp src/relief/relief_stitch.cpp src/relief/relief_profile.cpp src/relief/vdatum.cpp
     src/relief/vertical_datum.cpp src/relief/gebco_grid.cpp src/relief/world_relief.cpp
     src/relief/relief_providers.cpp src/relief/regional_relief.cpp src/relief/auxiliary_relief.cpp
+    src/relief/pacific_relief.cpp src/relief/noaa_crm_relief.cpp
     src/relief/relief_cache.cpp)
 target_include_directories(chart-data PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(chart-data PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto LibLZMA::LibLZMA SQLite::SQLite3
@@ -297,6 +298,10 @@ if(BUILD_TESTING)
     add_executable(regional-relief-grid-tests tests/regional_relief_grid_tests.cpp)
     target_include_directories(regional-relief-grid-tests PRIVATE src)
     add_test(NAME regional-relief-grid-tests COMMAND regional-relief-grid-tests)
+
+    add_executable(noaa-crm-relief-tests tests/noaa_crm_relief_tests.cpp)
+    target_link_libraries(noaa-crm-relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    add_test(NAME noaa-crm-relief-tests COMMAND noaa-crm-relief-tests)
 
     add_executable(relief-transfer-benchmark EXCLUDE_FROM_ALL tests/relief_transfer_benchmark.cpp)
     target_link_libraries(relief-transfer-benchmark PRIVATE chart-data PkgConfig::CHART_DATA)

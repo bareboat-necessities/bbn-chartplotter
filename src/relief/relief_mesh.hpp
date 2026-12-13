@@ -97,10 +97,14 @@ enum class ReliefRasterKind { regional, encDepth, landDem };
 
 // Regional sources with a nominal or survey-specific vertical reference may
 // provide visual terrain where chart masks do not classify the surface.
-enum class ReliefNativePreview { none, combined, surveyedWater, surveyedCoastalWater };
+enum class ReliefNativePreview { none, combined, surveyedWater, surveyedCoastalWater, estimatedCoastalWater };
 
 constexpr bool isSurveyPreview(ReliefNativePreview preview) {
     return preview == ReliefNativePreview::surveyedWater || preview == ReliefNativePreview::surveyedCoastalWater;
+}
+
+constexpr bool isMarinePreview(ReliefNativePreview preview) {
+    return isSurveyPreview(preview) || preview == ReliefNativePreview::estimatedCoastalWater;
 }
 
 // Certified by a full scan of an unmasked, unscaled, finite Float32 grid.

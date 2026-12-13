@@ -438,6 +438,14 @@ chartplotter --offline --prepare-cached-relief --prepare-jobs 8
 chartplotter --relief-cache-status
 ```
 
+For shallow coastal relief in Fiji, install the worldwide draft, then download Digital Earth Pacific’s optical estimates for the area. Keep both providers selected when opening the view offline.
+
+```sh
+chartplotter --download-relief-bbox=177.376,-17.666,177.391,-17.652 --relief-providers dep-bathymetry
+chartplotter --offline --prepare-cached-relief --relief-providers dep-bathymetry
+chartplotter --offline --view=177.376,-17.666,177.391,-17.652 --tilt 65 --relief-providers gebco,dep-bathymetry
+```
+
 Bounding boxes are west, south, east, north in degrees. West greater than east crosses the antimeridian. Radii use longitude, latitude, and nautical miles. Requests are bounded to a useful overview and eligible detail for the requested area. `--relief-cache-verify` checks installed grids, downloaded numeric crops and prepared meshes. `--relief-cache-prune` trims prepared meshes based on age and `--disk-cache-mib`, while installed grids and downloaded sources stay available for offline preparation. `--import-relief-world FILE` accepts a regular WGS 84 GeoTIFF or NetCDF with worldwide coverage and signed elevations in metres. The coarse tier accepts grids up to 3,600 × 1,800 samples so world-overview reads stay bounded. Keep the source attribution. The provider registry, documented datums, and remaining adapters are listed in the [world relief provider notes](docs/world-relief-providers.md).
 
 Tilt past 60° to see three-dimensional shaded relief. Set `--relief-tilt-threshold` to a value from 0° to below 80° to change the entry angle. Lower the tilt to 2° below the threshold, or to horizontal, to return to soundings, navigation lines, lights, and the full chart symbology. The relief view keeps selected names of places such as islands, harbors, and channels. At 4 ground metres per pixel or closer, it shows buoys that fit around other buoys and the selected names. `--relief-land-exaggeration` and `--relief-depth-exaggeration` accept factors from 0.1 to 50 and default to 2 and 12. They change only the projected surface and shading, so existing elevation and mesh caches remain reusable.

@@ -7,6 +7,7 @@
 #include "downloader/enc_archive.hpp"
 #include "relief/enc_relief.hpp"
 #include "relief/enc_polygon_union.hpp"
+#include "relief/pacific_relief.hpp"
 #include "relief/relief_coast.hpp"
 #include "relief/relief_cache.hpp"
 #include "relief/relief_loader.hpp"
@@ -440,6 +441,24 @@ void testReliefCacheVerification(const std::filesystem::path& cache) {
     if (access == std::errc::permission_denied && inspected.invalid != 2) {
         throw std::runtime_error("An inaccessible crop directory must fail cache verification");
     }
+
+    const auto noaa = root / chart::reliefProviderCacheKey(chart::ReliefProvider::noaaCrm) / "10" / "309" / "378.tif";
+    std::filesystem::create_directories(noaa.parent_path());
+    writeElevationFixture(noaa, tile, [](double, double) { return -50.0F; });
+    if (chart::reliefCacheStatus(cache, true).invalid != 2) {
+        throw std::runtime_error("NOAA CRM cache verification accepted a crop without its vertical datum");
+    }
+    {
+        const std::unique_ptr<GDALDataset, decltype(&GDALClose)> raster(
+            static_cast<GDALDataset*>(GDALOpenEx(noaa.c_str(), GDAL_OF_RASTER | GDAL_OF_UPDATE,
+                                                 nullptr, nullptr, nullptr)), GDALClose);
+        if (!raster || raster->SetMetadataItem("VERTICAL_DATUM", "EGM2008") != CE_None) {
+            throw std::runtime_error("Could not store a NOAA CRM fixture datum");
+        }
+    }
+    if (chart::reliefCacheStatus(cache, true).invalid != 1) {
+        throw std::runtime_error("NOAA CRM cache verification rejected a crop with a verified vertical datum");
+    }
 }
 
 void testGebcoTypeQualityFeather(const std::filesystem::path& cache) {
@@ -522,6 +541,37 @@ void testCoastalSurveyPreview(const std::filesystem::path& cache) {
         std::ranges::any_of(mesh.vertices, [](const auto& vertex) { return vertex.elevation != -8; }) ||
         std::ranges::any_of(mesh.physical, [](float height) { return std::isfinite(height); })) {
         throw std::runtime_error("Shallow coastal survey should render outside charts without returning physical depths");
+    }
+}
+
+void testEstimatedCoastalPreview(const std::filesystem::path& cache) {
+    std::filesystem::create_directories(cache);
+    const chart::Bounds bounds{-100, -100, 100, 100};
+    const auto estimatePath = cache / "optical.tif";
+    const auto surveyPath = cache / "measured.tif";
+    const auto baselinePath = cache / "baseline.tif";
+    writeElevationFixture(estimatePath, bounds, [](double x, double) { return x >= 0 ? -4.0F : noElevation; });
+    writeElevationFixture(surveyPath, bounds, [](double, double) { return -17.0F; });
+    writeElevationFixture(baselinePath, bounds, [](double, double) { return -12.0F; });
+    auto estimate = raster(estimatePath, chart::ReliefRasterKind::regional, false, chart::VerticalDatum::unknown("optical depth"));
+    estimate.nativePreview = chart::ReliefNativePreview::estimatedCoastalWater;
+    auto survey = raster(surveyPath, chart::ReliefRasterKind::regional, false, chart::VerticalDatum::unknown("measured depth"));
+    survey.nativePreview = chart::ReliefNativePreview::surveyedCoastalWater;
+    auto draft = raster(baselinePath, chart::ReliefRasterKind::regional, false, chart::VerticalDatum::regional("nominal MSL"));
+    draft.nativePreview = chart::ReliefNativePreview::combined;
+    const auto resolved = raster(baselinePath);
+    constexpr chart::Point outside{-60, 0}, inside{60, 0};
+    const auto optical = chart::prepareReliefMesh(bounds, chartFrame(), std::array{estimate, draft}, 40);
+    const auto surveyed = chart::prepareReliefMesh(bounds, chartFrame(), std::array{estimate, survey, draft}, 40);
+    const auto authoritative = chart::prepareReliefMesh(bounds, chartFrame(), std::array{estimate, resolved}, 40);
+    const auto matches = [](const chart::ReliefMesh& mesh, chart::Point point, float expected) {
+        const auto z = surfaceAt(mesh, point);
+        return z && std::abs(*z - expected) < 0.01F;
+    };
+    if (!matches(optical, outside, -12) || !matches(optical, inside, -4) || !matches(surveyed, inside, -17) ||
+        !matches(authoritative, inside, -12) || !std::isnan(physicalAt(optical, inside)) ||
+        std::abs(physicalAt(authoritative, inside) + 12) > 0.01F) {
+        throw std::runtime_error("Modeled coastal relief must preserve the supported physical depth and source footprint");
     }
 }
 
@@ -1977,6 +2027,31 @@ void testOfflineCoarseReliefFromChildren(const std::filesystem::path& cache) {
     }
 }
 
+void testPacificReliefFootprint(const std::filesystem::path& cache) {
+    constexpr chart::Bounds fiji{177.376, -17.666, 177.391, -17.652};
+    constexpr chart::Bounds catalogueHole{132.8, 3.0, 132.81, 3.01};
+    if (!chart::pacificBathymetryMayCover(fiji) || chart::pacificBathymetryMayCover(catalogueHole) ||
+        !chart::pacificBathymetryMayCover({179.98, -17, -179.98, -16.98}) ||
+        !chart::pacificBathymetryMayCover({179.98, -17, 180.02, -16.98}) ||
+        chart::pacificBathymetryMayCover({-75, 10, -70, 15})) {
+        throw std::runtime_error("Digital Earth Pacific admission must use published tiles on both sides of the date line");
+    }
+
+    const auto output = cache / "pacific-crop.tif";
+    std::stop_source cancel;
+    cancel.request_stop();
+    if (chart::downloadPacificBathymetry(fiji, output, cancel.get_token()) ||
+        chart::downloadPacificBathymetry(catalogueHole, output, {}) || std::filesystem::exists(output)) {
+        throw std::runtime_error("Uncovered or cancelled Pacific requests must leave the cache untouched");
+    }
+    try {
+        (void)chart::downloadPacificBathymetry({177, -18, 179, -17}, output, {});
+    } catch (const std::invalid_argument&) {
+        return;
+    }
+    throw std::runtime_error("A broad Pacific request must be rejected before opening any remote raster");
+}
+
 void testCachedAustralianRelief(const std::filesystem::path& cache) {
     const auto provider = chart::ReliefProvider::ausBathyTopo;
     const auto options = chart::parseReliefProviders("ausbathytopo");
@@ -2616,6 +2691,7 @@ int main(int argc, char** argv) {
             testReliefCacheVerification(cache / "verify-cache");
             testGebcoTypeQualityFeather(cache / "gebco-feather");
             testCoastalSurveyPreview(cache / "coastal-survey");
+            testEstimatedCoastalPreview(cache / "coastal-estimates");
             testCoastalCacheWithNoDrawableWater(cache / "shallow-coastal-cache");
             testNominalReliefIsVisual(cache);
             testResolvedHeightsReplaceNominalPreview(cache / "nominal-and-resolved");
@@ -2643,6 +2719,7 @@ int main(int argc, char** argv) {
             testTileSelection();
             testHiddenReliefYields(cache / "hidden");
             testOfflineCoarseReliefFromChildren(cache / "coarse-offline");
+            testPacificReliefFootprint(cache);
             testCachedAustralianRelief(cache / "australia-offline");
             testOfflineOffshoreMosaic(cache / "offshore-mosaic");
             testOffscreenReliefReclaim(cache / "offscreen-reclaim");

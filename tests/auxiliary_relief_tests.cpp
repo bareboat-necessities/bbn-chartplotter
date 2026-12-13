@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -189,6 +190,83 @@ void testSrtm(const fs::path& output, const fs::path& absent) {
           "The absent 1 arc-second granule published a file");
 }
 
+void writeNasadem(const fs::path& path, bool displaced) {
+    constexpr int side = 3601;
+    constexpr double step = 1.0 / (side - 1);
+    auto* tiff = GetGDALDriverManager()->GetDriverByName("GTiff");
+    CPLStringList options;
+    options.AddString("TILED=YES");
+    options.AddString("SPARSE_OK=YES");
+    Dataset data(tiff->Create(path.c_str(), side, side, 1, GDT_Int16, options.List()), GDALClose);
+    check(data != nullptr, "Cannot create a NASADEM fixture raster");
+    double affine[] = {-75 - step / 2 + (displaced ? step : 0), step, 0, 41 + step / 2, 0, -step};
+    georeference(*data, 4326, affine);
+    check(data->SetMetadataItem("AREA_OR_POINT", "Point") == CE_None, "Cannot mark the NASADEM grid registration");
+    auto* band = data->GetRasterBand(1);
+    check(band->SetNoDataValue(-32768) == CE_None, "Cannot mark the NASADEM NoData sentinel");
+    constexpr int width = 100, height = 36;
+    std::vector<short> strip(width * height);
+    std::ranges::fill(std::span(strip).last(width * height / 2), -12);
+    check(band->RasterIO(GF_Write, 3500, 1782, width, height, strip.data(), width, height, GDT_Int16, 0, 0, nullptr) ==
+          CE_None, "Cannot write signed NASADEM fixture heights");
+}
+
+void testNasadem(const fs::path& output, const fs::path& absent) {
+    constexpr std::string_view root = "https://opentopography.s3.sdsc.edu/raster/NASADEM/NASADEM_be/";
+    constexpr Bounds crop{-74.035, 40.495, -73.978, 40.505};
+    unsigned requests = 0;
+    bool displaced = false;
+    const auto fetch = [&](std::string_view url, const fs::path& path, std::stop_token) {
+        ++requests;
+        check(url.starts_with(root), "Expected the OpenTopography NASADEM public bucket");
+        const auto name = url.substr(root.size());
+        if (name == "NASADEM_HGT_n40w074.tif") return false;
+        check(name == "NASADEM_HGT_n40w075.tif", "NASADEM requested a nonintersecting COG");
+        writeNasadem(path, displaced);
+        return true;
+    };
+    check(downloadNasademRelief(crop, output, {}, fetch) && requests == 2,
+          "Expected a bounded NASADEM crop spanning two granules");
+    auto data = readOutput(output);
+    const auto* datum = data->GetMetadataItem("RELIEF_VERTICAL_DATUM");
+    const auto* attribution = data->GetMetadataItem("RELIEF_ATTRIBUTION");
+    check(datum && std::string_view(datum) == "EGM96" && attribution &&
+          std::string_view(attribution).find("OpenTopography (doi:10.5069/G93T9FD9)") != std::string_view::npos,
+          "NASADEM crop lost source attribution or its vertical reference");
+    const auto samples = values(*data);
+    const auto width = data->GetRasterXSize();
+    check(width <= (crop.east - crop.west) * 3600 && data->GetRasterYSize() <= (crop.north - crop.south) * 3600 + 1e-7,
+          "NASADEM crop exceeds its native resolution");
+    for (int row = 0; row < data->GetRasterYSize(); ++row) {
+        check(std::isnan(samples[row * width]) && std::isnan(samples[(row + 1) * width - 1]),
+              "NASADEM crop filled a NoData sample or an absent neighbour");
+    }
+    check(std::ranges::find(samples, 0.0F) != samples.end() && std::ranges::find(samples, -12.0F) != samples.end(),
+          "NASADEM discarded valid zero or negative elevations");
+    data.reset();
+
+    requests = 0;
+    check(!downloadNasademRelief({0, 61, 1, 62}, absent, {}, fetch) && requests == 0 && !fs::exists(absent),
+          "NASADEM requested a granule outside its latitude coverage");
+    std::stop_source stop;
+    const auto cancel = [&](std::string_view, const fs::path&, std::stop_token) {
+        ++requests;
+        stop.request_stop();
+        return false;
+    };
+    check(!downloadNasademRelief(crop, absent, stop.get_token(), cancel) && requests == 1 && !fs::exists(absent),
+          "Cancellation published an incomplete NASADEM crop or attempted another request");
+
+    displaced = true;
+    bool rejected = false;
+    try {
+        static_cast<void>(downloadNasademRelief(crop, output, {}, fetch));
+    } catch (const std::runtime_error&) {
+        rejected = true;
+    }
+    check(rejected && readOutput(output) != nullptr, "A misregistered NASADEM crop replaced a valid cache entry");
+}
+
 void writeAw3d30Raster(const fs::path& path, bool mask) {
     constexpr int edge = 3600;
     constexpr double spacing = 1.0 / edge;
@@ -256,6 +334,7 @@ int main() {
         testMapzen(workspace.path / "mapzen.tif");
         testMapzenFallback(workspace.path / "coarse.tif", workspace.path / "cancelled.tif");
         testSrtm(workspace.path / "srtm.tif", workspace.path / "absent.tif");
+        testNasadem(workspace.path / "nasadem.tif", workspace.path / "absent-nasadem.tif");
         testAw3d30(workspace.path / "aw3d30.tif", workspace.path / "absent-aw3d30.tif");
         std::cout << "Auxiliary relief tests passed\n";
         return 0;
