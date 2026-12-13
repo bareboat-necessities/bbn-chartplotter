@@ -184,7 +184,8 @@ def run_session(args, case, number, samples, run_start):
                "--chart-cache-mib", "16", "--gpu-cache-mib", "16",
                "--disk-cache-mib", str(args.disk_mib)]
     command += [item for provider in args.chart_provider for item in ("--chart-provider", provider)]
-    if not args.chart_provider:
+    command += [item for cell in args.cell for item in ("--cell", cell)]
+    if not args.chart_provider and not args.cell:
         command += ["--basemap-only"]
     if args.relief_providers:
         command += ["--relief-providers", args.relief_providers]
@@ -303,6 +304,7 @@ def main():
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--msaa", type=int, choices=(1, 2, 4, 8), default=1)
     parser.add_argument("--chart-provider", action="append", default=[])
+    parser.add_argument("--cell", action="append", default=[], help="include this cached NOAA ENC cell")
     parser.add_argument("--relief-providers")
     parser.add_argument("--replacement-grid", type=Path, action="append", default=[])
     parser.add_argument("--replacement-tier", choices=("medium", "full"), default="medium")

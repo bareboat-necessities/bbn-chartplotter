@@ -180,7 +180,7 @@ Repeat on identical cache fixtures at 32, 64, 96, 128 and 256 MiB to compare
 budgets, or set different CPU and Vulkan limits to isolate each. Seed a
 dedicated writable cache with the raw data used in the comparisons. Supply
 `--relief-providers` for a fixed provider mix and repeat `--chart-provider`
-for local chart providers to exercise chart preparation during navigation.
+for local chart providers or `--cell` for explicitly cached NOAA ENCs.
 Use `--replacement-grid` twice with different local GEBCO inputs to alternate
 source generations through the normal atomic import command. Use a small
 validated worldwide fixture for rapid repetitions and set `--refresh-every`
