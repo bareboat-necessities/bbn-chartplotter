@@ -185,7 +185,7 @@ jobs:
         env:
           SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+          test "$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD)" = "$SOURCE_REVISION"
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DCMAKE_CXX_COMPILER=clang++-19 -DBUILD_TESTING=OFF -DBBN_SANITIZER=address-undefined
           cmake --build build --parallel 2 --target chartplotter
