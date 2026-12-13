@@ -17,7 +17,7 @@ The earlier Hawaii replay showed a large rotation tail and a smaller tilt increa
 
 Table entries are medians of per-launch p95. Hawaii rotation GPU p95 ranged from 19.78 to 45.17 ms on the reviewed build and from 17.42 to 22.88 ms on the tip. Tilt ranged from 18.14 to 46.37 ms and from 17.13 to 42.36 ms. In the previous three-pair capture of the rotation regression, aggregating all traced Hawaii rotation frames gave median GPU pass times of 12.49 ms for `46cec23` and 12.29 ms for the integrated implementation, with the same 70,144 median triangles. The integrated trace spent 0.20 ms median in terrain admission selection when it ran, 0.29 ms in terrain viewport update and 12.52 ms inside Vulkan presentation. Nine terrain uploads were recorded across 117 rotation frames. For tilt the corresponding medians were 0.20, 0.31 and 13.06 ms, with six uploads in 93 frames. A single isolated tail is sensitive to shared executor load. The Hawaii zoom result merits tracking in further matched navigation replays.
 
-`BBN_TERRAIN_TRACE` now records the terrain footprint, neighbor topology, edge and corner state, overlay surface, and overlay projection separately. Vulkan graphics-pipeline timing identifies the draw pass, in enum order from zero: chart, raster, relief fill, protected chart fill, terrain and shaded terrain. Use `tools/analyze_terrain_trace.py` to separate startup and settled frames. Use the [historical replay procedure](terrain-benchmarks.md#interactive-baseline) to segment each motion.
+`BBN_TERRAIN_TRACE` now records the terrain footprint, neighbor topology, edge and corner state, overlay surface, and overlay projection separately. The Vulkan graphics-pipeline timing stage identifies the draw pass by its enum value. The order starts at zero and follows the chart, raster, relief fill, protected chart fill, terrain and shaded terrain passes. Use `tools/analyze_terrain_trace.py` to separate startup and settled frames. Use the [historical replay procedure](terrain-benchmarks.md#interactive-baseline) to segment each motion.
 
 ## On-demand terrain pipeline creation
 
@@ -40,4 +40,28 @@ LP_NUM_THREADS=2 xvfb-run -a taskset -c 0-2 \
   python3 tools/benchmark_world_relief.py candidate/chartplotter packaged-pipeline-replay \
   --reference baseline/chartplotter --paired-source-dir packaged-inputs \
   --view new-york --view world-overview --size 640x400 --tilt 65 --runs 5 --frames 20 --timing-only
+```
+
+## Reproducing worker scaling and hardware acceptance
+
+Pass the same provider seed to every build. A paired benchmark creates independent derived caches and repeats each camera with the derived cache warmed. Record verified source-page residency separately when testing cold physical I/O. `metrics.json` includes the requested and effective worker counts. Viewport operation can admit fewer workers when it reserves CPU capacity for rendering.
+
+```sh
+for workers in 1 2 4 8
+do
+  LP_NUM_THREADS=2 xvfb-run -a python3 tools/benchmark_world_relief.py \
+    candidate/chartplotter "regional-640-workers-$workers" \
+    --reference reviewed/chartplotter --paired-source-dir "$regional_seed" --link-world-inputs \
+    --view hawaii --view new-york-regional --runs 5 --frames 60 --size 640x400 \
+    --prepare-jobs "$workers" --require-detail --timing-only
+done
+```
+
+On a Raspberry Pi 4 or 5 running Debian Trixie arm64, use the installed binary from the tested package and the system Vulkan driver. `--expect-pi` checks the board and V3DV reported by the renderer. Run timing and synchronization-validation captures separately, at the device's configured drawable size.
+
+```sh
+python3 tools/benchmark_world_relief.py /usr/bin/chartplotter pi-hardware-720p \
+  --expect-pi --paired-source-dir "$regional_seed" --link-world-inputs \
+  --view hawaii --view new-york-regional --view world-overview \
+  --size 1280x720 --runs 5 --frames 80 --prepare-jobs 4 --timing-only
 ```

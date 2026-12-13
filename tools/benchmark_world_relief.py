@@ -227,6 +227,7 @@ def main():
     parser.add_argument("--all-geographies", action="store_true", help="use the extended geographic suite")
     parser.add_argument("--runs", type=int, default=5, help="repetitions per viewpoint, build and cache state")
     parser.add_argument("--frames", type=int, default=120, help="number of settled frames to present per launch")
+    parser.add_argument("--prepare-jobs", type=int, default=2, help="requested chart and terrain preparation workers")
     parser.add_argument("--size", type=parse_size, default=(WIDTH, HEIGHT), help="Vulkan drawable WIDTHxHEIGHT")
     parser.add_argument("--tilt", type=float, default=TILT, help="static capture tilt in degrees")
     parser.add_argument("--rotation", type=float, default=0, help="static capture rotation in degrees")
@@ -248,6 +249,8 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.runs <= 30 or not 1 <= args.frames <= 600:
         parser.error("choose 1–30 runs and 1–600 frames")
+    if not 1 <= args.prepare_jobs <= 2_147_483_647:
+        parser.error("--prepare-jobs must be a positive signed 32-bit integer")
     if not 0 <= args.tilt <= 85 or not -360 <= args.rotation <= 360:
         parser.error("choose 0–85 degrees tilt and -360–360 degrees rotation")
     comparison_paths = {"baseline": (args.baseline, args.baseline_cache_dir),
@@ -347,7 +350,7 @@ def run_benchmark(args, model, paths, binaries, output, temporary):
                     sample = capture(program, case, phase, directory, output, frames=args.frames,
                                      measure_resources=True, size=args.size, tilt=args.tilt,
                                      rotation=args.rotation, cells=args.cell, providers=args.relief_providers,
-                                     snapshot=not args.timing_only)
+                                     snapshot=not args.timing_only, prepare_jobs=args.prepare_jobs)
                     events = sample["relief_events_seconds"]
                     if "draft first frame" not in events:
                         raise RuntimeError(f"{build} presented no draft terrain for {case.name}")
@@ -374,7 +377,7 @@ def run_benchmark(args, model, paths, binaries, output, temporary):
             trace_path = output / f"logs/{prefix}.json" if args.stress_trace else None
             stress[build] = stress_viewport(program, cases[0], directory, output / f"logs/{prefix}.log", frames,
                                            measure_resources=True, tours=args.stress_tours, size=args.size,
-                                           trace_path=trace_path)
+                                           trace_path=trace_path, prepare_jobs=args.prepare_jobs)
             check_device(stress[build])
             if frames is not None:
                 replay_contact_sheet(frames)
@@ -390,7 +393,7 @@ def run_benchmark(args, model, paths, binaries, output, temporary):
                     trace_path = output / f"logs/{prefix}.json" if args.stress_trace else None
                     sample = stress_viewport(program, cases[0], directory, output / f"logs/{prefix}.log", frames,
                                              measure_resources=True, budget=(budget, budget), tours=args.stress_tours,
-                                             size=args.size, trace_path=trace_path)
+                                             size=args.size, trace_path=trace_path, prepare_jobs=args.prepare_jobs)
                     check_device(sample)
                     budget_stress[build][budget] = sample
                     if frames is not None:
@@ -424,6 +427,7 @@ def run_benchmark(args, model, paths, binaries, output, temporary):
         "window": {"width": args.size[0], "height": args.size[1], "tilt_degrees": args.tilt,
                    "rotation_degrees": args.rotation},
         "settled_frames_per_run": args.frames,
+        "preparation_workers_requested": args.prepare_jobs,
         "snapshots": not args.timing_only,
         "view_bounds": {case.name: case.view() for case in cases},
         "noaa_cells": args.cell,

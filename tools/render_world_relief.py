@@ -242,18 +242,20 @@ def renderer_metrics(text):
     profiles = re.findall(r"^Profile: (.*)$", text, re.MULTILINE)
     profile = dict(re.findall(r"(\w+)=([\d.e+-]+)", profiles[-1])) if profiles else {}
     device = re.search(r"^Vulkan device (.*)$", text, re.MULTILINE)
+    workers = re.search(r"^Preparation workers: (\d+)$", text, re.MULTILINE)
     peaks = list(MANAGED_PEAKS.finditer(text))
     managed = {name: int(value) for name, value in peaks[-1].groupdict().items() if value is not None} if peaks else {}
     return {
         "relief_events_seconds": {label: float(elapsed) for label, elapsed in RELIEF_EVENT.findall(text)},
         "renderer": profile,
         "vulkan_device": device[1] if device else None,
+        "preparation_workers_effective": int(workers[1]) if workers else None,
         "managed_memory": managed,
     }
 
 
 def capture(binary, case, phase, cache, output, frames=12, measure_resources=False, *,
-            size=(WIDTH, HEIGHT), tilt=TILT, rotation=0, cells=(), providers=None, snapshot=True):
+            size=(WIDTH, HEIGHT), tilt=TILT, rotation=0, cells=(), providers=None, snapshot=True, prepare_jobs=2):
     width, height = size
     chart_args = [item for cell in cells for item in ("--cell", cell)] if cells else ["--basemap-only"]
     provider_args = [] if providers is None else ["--relief-providers", providers]
@@ -266,7 +268,7 @@ def capture(binary, case, phase, cache, output, frames=12, measure_resources=Fal
         [binary, "--offline", *chart_args, *provider_args,
          "--cache-dir", cache, case.view_argument(), "--size", f"{width}x{height}",
          "--tilt", str(tilt), "--rotation", str(rotation), "--prefetch-nm", "0",
-         "--prepare-jobs", "2", "--profile", "--frames", str(frames), *image_args],
+         "--prepare-jobs", str(prepare_jobs), "--profile", "--frames", str(frames), *image_args],
         log, process_usage=process_usage,
     )
     if cells and not re.search(r"^Ready with [1-9][0-9]* ENC cell\(s\)", text, re.MULTILINE):
@@ -293,11 +295,11 @@ def capture(binary, case, phase, cache, output, frames=12, measure_resources=Fal
 
 
 def stress_viewport(binary, case, cache, log_path, frame_dir=None, measure_resources=False, *,
-                    budget=None, tours=0, size=(WIDTH, HEIGHT), trace_path=None):
+                    budget=None, tours=0, size=(WIDTH, HEIGHT), trace_path=None, prepare_jobs=2):
     cpu, gpu = budget if budget is not None else (96, 64)
     command = [binary, "--offline", "--basemap-only", "--cache-dir", cache, case.view_argument(),
                "--size", f"{size[0]}x{size[1]}", "--tilt", "55", "--profile", "--prefetch-nm", "50",
-               "--prepare-jobs", "2", "--managed-cpu-mib", str(cpu), "--gpu-memory-mib", str(gpu),
+               "--prepare-jobs", str(prepare_jobs), "--managed-cpu-mib", str(cpu), "--gpu-memory-mib", str(gpu),
                "--chart-cache-mib", "16", "--gpu-cache-mib", "16"]
     if budget is not None:
         command += ["--prepare-memory-mib", str(min(32, cpu // 4)), "--msaa", "1"]
