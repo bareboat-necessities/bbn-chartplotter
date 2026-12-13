@@ -1536,3 +1536,46 @@ The Debian Trixie amd64 pull request job uploads the replay executable
 as `terrain-admission-replay-trixie-amd64` when a runtime reliability
 label is present. Extract the contained archive to run it against a local
 GEBCO cache without rebuilding the chartplotter.
+
+The Debian Trixie amd64 Release comparison used `290ace73` and `3300bfd`,
+Lavapipe with four workers, and CPU affinity 5–8. Each camera has ten
+timed trials per build, with two alternating five-trial batches. The
+table reports milliseconds as p50 / p95 / p99. With ten samples, the tail
+percentiles are interpolated near the largest observation.
+
+| Camera | Presentation milestone | `290ace73` (ms) | `3300bfd` (ms) |
+| --- | --- | ---: | ---: |
+| Hawaii | First descendant contribution | 7.43 / 13.89 / 16.02 | 8.00 / 9.69 / 9.91 |
+| Hawaii | First target contribution | 216.79 / 223.71 / 225.04 | 8.00 / 9.69 / 9.91 |
+| Hawaii | Fully admitted target | 255.77 / 282.39 / 295.94 | 45.27 / 47.60 / 48.13 |
+| Hawaii | Settled terrain | 255.77 / 282.39 / 295.94 | 49.96 / 52.45 / 53.10 |
+| New York | First descendant contribution | 7.22 / 29.86 / 42.36 | 8.29 / 11.35 / 12.34 |
+| New York | First target contribution | 304.94 / 315.76 / 318.29 | 8.29 / 11.35 / 12.34 |
+| New York | Fully admitted target | 340.75 / 353.70 / 358.84 | 45.34 / 49.22 / 50.07 |
+| New York | Settled terrain | 340.75 / 353.70 / 358.84 | 49.59 / 76.96 / 90.56 |
+
+The first visible non-root contribution took 0.57 ms and 1.07 ms longer
+at the median. Coordinating the cut made that contribution come from
+the final target. The slowest candidate settled frame took 53.26 ms in
+Hawaii and 93.96 ms in New York. These measurements cover batches delivered
+after root-only presentation. Application startup and arrivals into a
+previously detailed cut still have separate costs.
+[Individual timing samples](terrain-admission-samples.csv)
+
+![Identical settled Vulkan output for the Hawaii and New York admission cameras](terrain-admission-settled.png)
+
+The matched captures contained 34 reviewed and 5 coordinated Hawaii
+frames, plus 61 reviewed and 10 coordinated New York frames. Vulkan
+synchronization validation reported no errors and both settled framebuffers
+matched byte for byte. At these stationary cameras, the largest adjacent
+frame change over eight levels in any 8-bit RGB channel affected 56.3% →
+72.2% of Hawaii pixels and 94.0% → 99.7% of New York pixels. The direct
+transition moves from the root to the target surface within one blend,
+so it can change more pixels in a frame than separate per-level blends.
+The regression fixtures also check that a terrain-anchored overlay follows
+the blend and that a camera can pan away during admission while retaining
+coarse coverage. The recordings show the reviewed build on the left and
+the coordinated build on the right. The right panel holds its final frame
+once it settles.
+[Hawaii Vulkan recording](terrain-admission-hawaii.webm) ·
+[New York Vulkan recording](terrain-admission-new-york.webm)
