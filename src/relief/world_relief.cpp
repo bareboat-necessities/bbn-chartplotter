@@ -20,10 +20,12 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <iomanip>
 #include <iostream>
 #include <list>
 #include <mutex>
 #include <numbers>
+#include <sstream>
 #include <thread>
 #include <utility>
 
@@ -87,10 +89,14 @@ struct Raster {
         registerGdalDrivers();
         data.reset(static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), flags, allowed, nullptr, nullptr)));
         if (!data) {
-            // GDAL's HDF5-backed netCDF driver must be the sole candidate
-            // when the installed grid or its staging file has no .nc suffix.
+            // Older GDAL versions require the explicit NetCDF prefix to
+            // recognize HDF5-backed data under a cache filename.
             const char* netcdf[] = {"netCDF", nullptr};
-            data.reset(static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), flags, netcdf, nullptr, nullptr)));
+            std::ostringstream source;
+            source << "NETCDF:" << std::quoted(path.string());
+            const auto name = source.str();
+            data.reset(static_cast<GDALDataset*>(GDALOpenEx(name.c_str(), flags, netcdf, nullptr, nullptr)));
+            if (data) data->SetDescription(path.c_str());
         }
         if (!data || data->GetRasterCount() != 1 || data->GetGeoTransform(projection.data()) != CE_None) {
             throw std::runtime_error("Expected a single-band geographic GeoTIFF or NetCDF world relief grid");

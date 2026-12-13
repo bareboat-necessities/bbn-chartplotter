@@ -348,7 +348,7 @@ void checkNetcdf4Cache(const fs::path& directory, const fs::path& input) {
             driver->CreateCopy(path.c_str(), raster.get(), true, options.List(), nullptr, nullptr), GDALClose);
         require(netcdf != nullptr, "Cannot create a NetCDF4 world relief fixture");
     }
-    const auto cache = directory / "netcdf4";
+    const auto cache = directory / "netcdf4: cache";
     importWorldRelief(cache, coarse, path);
     const auto levels = worldReliefStatus(cache, true);
     require(levels.size() == 1 && levels[0].valid && levels[0].columns == 360,
