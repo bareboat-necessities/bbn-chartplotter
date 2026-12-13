@@ -323,8 +323,8 @@ def run_session(args, case, number, samples, run_start):
                         home.append(sample)
                         print(f"Session {number}, tour {tour}, {sample['seconds']:.1f} s, "
                               f"home RSS {sample['process']['rss_kib'] / 1024:.1f} MiB", flush=True)
-                if process.poll() is not None:
-                    raise RuntimeError(f"Viewer exited during navigation: {logfile}")
+                if (status := process.poll()) is not None:
+                    raise RuntimeError(f"Viewer exited with status {status} during navigation: {logfile}")
             if installer is not None:
                 if installer.wait(timeout=120) != 0:
                     raise RuntimeError(f"Worldwide replacement failed in {replacements[-1]['log']}")
@@ -334,7 +334,7 @@ def run_session(args, case, number, samples, run_start):
             usage = wait_with_usage(process, started, 15)
             close_seconds = time.monotonic() - closing
             if process.returncode != 0:
-                raise RuntimeError(f"Viewer did not shut down cleanly: {logfile}")
+                raise RuntimeError(f"Viewer exited with status {process.returncode} at shutdown: {logfile}")
         finally:
             for child in (installer, process):
                 if child is not None and child.poll() is None:
