@@ -378,6 +378,8 @@ terrain payload fingerprint stayed unchanged.
 
 ![Matched world, basin and bathymetry views in the pre-PR renderer and two CDLOD builds](terrain-matched-wide-replay.jpg)
 
+[Matched coastal, inland and regional Vulkan views](terrain-matched-regional-views.jpg)
+
 The wide replay used an identical 640 × 400 camera at 65° tilt and 0° rotation
 for each revision at each location. It used the same installed GEBCO coarse
 and medium files. The comparison uses Vulkan snapshots of the elevation
