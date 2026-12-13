@@ -50,14 +50,19 @@ if(NOT BBN_SANITIZER STREQUAL "none")
 endif()
 
 set(SHADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
-foreach(SHADER chart.vert chart.frag raster.vert raster.frag relief.vert relief.frag offshore.vert offshore.frag)
+foreach(SHADER chart.vert chart.frag chart_protected.vert chart_protected.frag
+               raster.vert raster.frag relief.vert relief.frag offshore.vert offshore.frag)
     string(REPLACE "." "_" SYMBOL "${SHADER}")
     set(SPV "${SHADER_DIR}/${SHADER}.spv")
     set(HEADER "${SHADER_DIR}/${SYMBOL}_spv.hpp")
-    string(REPLACE "offshore." "relief." SOURCE_SHADER "${SHADER}")
+    set(SOURCE_SHADER "${SHADER}")
     set(SHADER_FLAGS)
-    if(NOT SHADER STREQUAL SOURCE_SHADER)
+    if(SHADER MATCHES "^offshore\\.")
+        string(REPLACE "offshore." "relief." SOURCE_SHADER "${SHADER}")
         set(SHADER_FLAGS -DOFFSHORE_NORMALS=1)
+    elseif(SHADER MATCHES "^chart_protected\\.")
+        string(REPLACE "chart_protected." "chart." SOURCE_SHADER "${SHADER}")
+        set(SHADER_FLAGS -DPROTECTED_CHART_FILL=1)
     endif()
     set(INPUT "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SOURCE_SHADER}")
     add_custom_command(
@@ -126,7 +131,10 @@ add_library(chart-data STATIC
     src/raster/brazil_chart_inputs.cpp
     src/relief/enc_relief.cpp src/relief/enc_relief_constraints.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
     src/relief/relief_mesh.cpp src/relief/relief_stitch.cpp src/relief/relief_profile.cpp src/relief/vdatum.cpp
-    src/relief/vertical_datum.cpp)
+    src/relief/vertical_datum.cpp src/relief/gebco_grid.cpp src/relief/world_relief.cpp
+    src/relief/relief_providers.cpp src/relief/regional_relief.cpp src/relief/auxiliary_relief.cpp
+    src/relief/pacific_relief.cpp src/relief/noaa_crm_relief.cpp src/relief/ibcao_relief.cpp
+    src/relief/relief_cache.cpp)
 target_include_directories(chart-data PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(chart-data PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto LibLZMA::LibLZMA SQLite::SQLite3
     Threads::Threads)
@@ -277,6 +285,31 @@ if(BUILD_TESTING)
     add_executable(enc-features-tests tests/enc_features_tests.cpp src/app/background_loader.cpp)
     target_link_libraries(enc-features-tests PRIVATE chart-data PkgConfig::CHART_DATA PkgConfig::SDL)
     add_test(NAME enc-features-tests COMMAND enc-features-tests)
+    add_executable(world-relief-tests tests/world_relief_tests.cpp)
+    target_link_libraries(world-relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    add_test(NAME world-relief-tests COMMAND world-relief-tests)
+    set_tests_properties(world-relief-tests PROPERTIES TIMEOUT 20)
+
+    add_executable(auxiliary-relief-tests tests/auxiliary_relief_tests.cpp)
+    target_link_libraries(auxiliary-relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    add_test(NAME auxiliary-relief-tests COMMAND auxiliary-relief-tests)
+    set_tests_properties(auxiliary-relief-tests PROPERTIES TIMEOUT 20)
+
+    add_executable(regional-relief-grid-tests tests/regional_relief_grid_tests.cpp)
+    target_include_directories(regional-relief-grid-tests PRIVATE src)
+    add_test(NAME regional-relief-grid-tests COMMAND regional-relief-grid-tests)
+
+    add_executable(noaa-crm-relief-tests tests/noaa_crm_relief_tests.cpp)
+    target_link_libraries(noaa-crm-relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    add_test(NAME noaa-crm-relief-tests COMMAND noaa-crm-relief-tests)
+
+    add_executable(ibcao-relief-tests tests/ibcao_relief_tests.cpp)
+    target_link_libraries(ibcao-relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    add_test(NAME ibcao-relief-tests COMMAND ibcao-relief-tests)
+
+    add_executable(relief-transfer-benchmark EXCLUDE_FROM_ALL tests/relief_transfer_benchmark.cpp)
+    target_link_libraries(relief-transfer-benchmark PRIVATE chart-data PkgConfig::CHART_DATA)
+
     add_executable(relief-tests tests/relief_tests.cpp)
     target_link_libraries(relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
     add_test(NAME relief-tests COMMAND relief-tests)
@@ -294,7 +327,7 @@ if(BUILD_TESTING)
     add_executable(relief-render-tests tests/relief_render_tests.cpp)
     target_link_options(relief-render-tests PRIVATE "LINKER:--wrap=_Znwm")
     target_link_libraries(relief-render-tests PRIVATE chart-renderer)
-    target_link_options(relief-render-tests PRIVATE "LINKER:--wrap=vkAllocateMemory")
+    target_link_options(relief-render-tests PRIVATE "LINKER:--wrap=vkAllocateMemory" "LINKER:--wrap=vkGetFenceStatus")
     add_executable(screen-layout-tests tests/screen_layout_tests.cpp)
     target_link_libraries(screen-layout-tests PRIVATE chart-renderer)
     add_test(NAME screen-layout-tests COMMAND screen-layout-tests)

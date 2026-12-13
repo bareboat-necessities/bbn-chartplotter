@@ -10,14 +10,14 @@
 
 namespace chart {
 
-inline constexpr double reliefTiltThreshold = 60.0;
-inline constexpr double reliefExitTiltThreshold = 58.0;
+inline constexpr double reliefTiltThreshold = ReliefStyle{}.tiltThreshold;
 inline constexpr double maximumViewTilt = 80.0;
 inline constexpr double minimumViewMetresPerPixel = 0.025;
 inline constexpr double chartSymbolMarginPixels = 96.0;
 
 [[nodiscard]] constexpr bool usesRelief(View view) {
-    return view.tilt > (view.retainRelief ? reliefExitTiltThreshold : reliefTiltThreshold);
+    const auto threshold = view.relief.tiltThreshold;
+    return view.tilt > (view.retainRelief ? std::max(0.0, threshold - 2.0) : threshold);
 }
 
 // A screen size whose flat footprint holds all that can appear on screen.
@@ -60,9 +60,10 @@ struct ViewBasis {
 
 class Navigation {
 public:
-    // Disabling relief keeps the chart camera within 0–60 degrees. Apply the
+    // Disabling relief keeps the chart camera below its relief threshold. Apply the
     // same limit to every gesture, fitted view and restored session.
     void setReliefEnabled(bool enabled);
+    void setReliefStyle(ReliefStyle style);
     void fit(Bounds bounds, Point viewport, double viewportFraction = 0.88,
              double rotation = 0.0, double tilt = 0.0);
     void restore(View view, Point viewport);

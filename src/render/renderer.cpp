@@ -16,6 +16,8 @@
 #include "scheduler/resource_manager.hpp"
 
 #include "chart_frag_spv.hpp"
+#include "chart_protected_frag_spv.hpp"
+#include "chart_protected_vert_spv.hpp"
 #include "chart_vert_spv.hpp"
 #include "raster_frag_spv.hpp"
 #include "raster_vert_spv.hpp"
@@ -30,6 +32,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <compare>
@@ -598,7 +601,7 @@ struct PipelineSet {
     VkSampleCountFlagBits samples{VK_SAMPLE_COUNT_1_BIT};
     VkFormat depth{VK_FORMAT_UNDEFINED};
     VkRenderPass renderPass{};
-    VkPipeline chart{}, raster{}, relief{}, reliefLine{}, reliefFill{}, offshore{};
+    VkPipeline chart{}, raster{}, relief{}, reliefLine{}, reliefFill{}, offshore{}, reliefChartFill{};
 };
 
 struct ChartTransform {
@@ -613,6 +616,9 @@ struct ChartTransform {
     std::uint32_t reliefFill;
     std::array<float, 2> layoutOffset;
     float glyphScale{1};
+    std::uint32_t clipEnabled{};
+    alignas(8) std::array<float, 2> clipMinimum{};
+    std::array<float, 2> clipMaximum{};
 };
 
 struct RasterTransform {
@@ -634,8 +640,13 @@ struct ReliefTransform {
     float landExaggeration;
     float depthExaggeration;
     float shorelineDepthBias;
+    std::array<float, 4> edgeBounds;
+    std::array<float, 4> inverseFeatherWidths;
     float inverseTileWidth;
     std::uint32_t stitchedEdges;
+    std::uint32_t featherPass;
+    std::uint32_t clipEnabled{};
+    alignas(16) std::array<float, 4> featherClip{};
 };
 
 class ReliefHeightIndex {
@@ -691,23 +702,104 @@ private:
 };
 
 struct ReliefGeometry {
+    using Interval = std::pair<double, double>;
+    using Edges = std::array<std::vector<Interval>, 4>;
+
     std::shared_ptr<const ReliefMesh> mesh;
     Buffer buffer;
     std::uint64_t lastUse{};
     std::unique_ptr<ReliefHeightIndex> overlayHeightIndex;
     std::unique_ptr<Texture> normalTexture;
+    std::optional<Edges> indexedEdges;
+    bool draft{};
+    bool completeDraft{};
 };
+
+ReliefGeometry::Edges reliefIndexedEdges(const ReliefMesh& mesh) {
+    const auto [west, south, east, north] = mesh.bounds;
+    const std::array line{west - mesh.origin.x, south - mesh.origin.y,
+                          east - mesh.origin.x, north - mesh.origin.y};
+    const auto tolerance = std::max(1e-6, std::max(east - west, north - south) *
+                                              std::numeric_limits<float>::epsilon());
+    const auto sides = [&](const ReliefVertex& vertex) {
+        return (std::abs(vertex.x - line[0]) <= tolerance ? 1U : 0U) |
+               (std::abs(vertex.y - line[1]) <= tolerance ? 2U : 0U) |
+               (std::abs(vertex.x - line[2]) <= tolerance ? 4U : 0U) |
+               (std::abs(vertex.y - line[3]) <= tolerance ? 8U : 0U);
+    };
+    const auto snap = [&](double value, bool vertical) {
+        const auto low = line[vertical ? 1 : 0];
+        const auto high = line[vertical ? 3 : 2];
+        if (std::abs(value - low) <= tolerance) return low;
+        if (std::abs(value - high) <= tolerance) return high;
+        return value;
+    };
+    constexpr std::size_t maxSegmentsPerSide = 512;
+    ReliefGeometry::Edges covered;
+    std::array<bool, 4> exhausted{};
+    for (std::size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+        const std::array indices{mesh.indices[i], mesh.indices[i + 1], mesh.indices[i + 2]};
+        if (std::ranges::any_of(indices, [&](auto index) { return index >= mesh.vertices.size(); })) continue;
+        const std::array vertices{&mesh.vertices[indices[0]], &mesh.vertices[indices[1]], &mesh.vertices[indices[2]]};
+        const std::array tagged{sides(*vertices[0]), sides(*vertices[1]), sides(*vertices[2])};
+        for (std::size_t corner = 0; corner < vertices.size(); ++corner) {
+            const auto next = (corner + 1) % vertices.size();
+            auto shared = tagged[corner] & tagged[next];
+            while (shared) {
+                const auto side = std::countr_zero(shared);
+                shared &= shared - 1;
+                if (exhausted[side]) continue;
+                const bool vertical = side % 2 == 0;
+                const auto& a = *vertices[corner];
+                const auto& b = *vertices[next];
+                const auto first = snap(vertical ? a.y : a.x, vertical);
+                const auto last = snap(vertical ? b.y : b.x, vertical);
+                if (std::abs(first - last) <= tolerance || (tagged[(corner + 2) % vertices.size()] & (1U << side))) {
+                    continue;
+                }
+                if (covered[side].size() == maxSegmentsPerSide) {
+                    exhausted[side] = true;
+                    covered[side].clear();
+                    continue;
+                }
+                covered[side].emplace_back(std::min(first, last), std::max(first, last));
+            }
+        }
+    }
+    for (auto& edge : covered) {
+        std::ranges::sort(edge);
+        std::size_t count = 0;
+        for (const auto& interval : edge) {
+            if (count && interval.first <= edge[count - 1].second + tolerance) {
+                edge[count - 1].second = std::max(edge[count - 1].second, interval.second);
+            } else {
+                edge[count++] = interval;
+            }
+        }
+        edge.resize(count);
+    }
+    return covered;
+}
 
 struct VisibleRelief {
     ReliefGeometry* geometry;
     double shift;
+    double cameraDepth{};
+    std::array<float, 4> inverseFeatherWidths{};
+    Bounds featherClip{};
+    bool segmentedFeather{};
 };
 
-enum class DrawPass { chart, raster, relief, reliefLine, reliefFill, offshore };
+enum class ReliefFeatherPass : std::uint32_t { whole, opaque, translucent };
 
-static_assert(sizeof(ChartTransform) == 68);
+enum class DrawPass { chart, raster, relief, reliefLine, reliefFill, offshore, reliefChartFill };
+
+static_assert(sizeof(ChartTransform) == 88);
+static_assert(offsetof(ChartTransform, clipMinimum) == 72);
 static_assert(sizeof(RasterTransform) == 48);
-static_assert(sizeof(ReliefTransform) == 72);
+static_assert(sizeof(ReliefTransform) == 128);
+static_assert(offsetof(ReliefTransform, edgeBounds) == 64);
+static_assert(offsetof(ReliefTransform, featherClip) == 112);
 static_assert(sizeof(ReliefVertex) == 32);
 static_assert(static_cast<std::uint32_t>(ReliefMaterial::inferred) == 0);
 static_assert(static_cast<std::uint32_t>(ReliefMaterial::land) == 1);
@@ -719,6 +811,13 @@ double dot(Point a, Point b) {
 
 bool hasReliefSurface(const ReliefMesh& mesh) {
     return !mesh.vertices.empty() && !mesh.indices.empty();
+}
+
+Bounds reliefBounds(VisibleRelief draw) {
+    auto bounds = draw.geometry->mesh->bounds;
+    bounds.west += draw.shift;
+    bounds.east += draw.shift;
+    return bounds;
 }
 
 // Sum the gradients of the six regular faces incident on each knot. The
@@ -845,7 +944,8 @@ public:
         basemapSelectedView_.reset();
         overlayView_.reset();
     }
-    void setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes);
+    void setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes, bool draft = false);
+    void setReliefFillProtection(std::vector<Bounds> emptyDatumTiles);
     void setAtlas(const SymbolAtlas& atlas);
     void setRaster(const Raster& raster);
     void clearRaster();
@@ -877,6 +977,8 @@ public:
     [[nodiscard]] VisibilityReport visibilityReport() const { return visibilityReport_; }
     [[nodiscard]] std::span<const VisibilityFinding> visibilityFindings() const { return visibilityFindings_; }
     [[nodiscard]] bool reliefUploadMayRetry();
+    [[nodiscard]] bool chartGeometryUploadPending() const { return blockedChartGeometryDraft_.has_value(); }
+    [[nodiscard]] bool chartGeometryUploadMayRetry();
     [[nodiscard]] bool chartRasterUploadMayRetry();
     [[nodiscard]] bool basemapUploadMayRetry();
     [[nodiscard]] bool basemapViewReady() const { return basemapViewReady_; }
@@ -897,7 +999,8 @@ private:
             view, {static_cast<double>(width), static_cast<double>(height)});
     }
     [[nodiscard]] bool showsRelief(View view, int width, int height) const {
-        return !display_.inspecting() && usesRelief(view) && !showsWorldOverview(view, width, height);
+        return !display_.inspecting() && usesRelief(view) &&
+            (!showsWorldOverview(view, width, height) || !draftRelief_.empty());
     }
     void createInstance();
     void selectDevice();
@@ -944,6 +1047,8 @@ private:
     ResidentTile uploadTile(const Tile& tile, Frame& frame, bool basemap = false);
     Page* recyclePage(VkDeviceSize size, bool atLimit, bool basemap);
     bool reclaimBasemapGeometry();
+    bool reclaimDraftRelief();
+    [[nodiscard]] std::optional<std::uint64_t> pendingDraftFence() const;
     void forgetTile(const Tile& tile);
     void freePage(const Page& page);
     [[nodiscard]] VkDeviceSize basemapBufferLimit() const;
@@ -952,6 +1057,7 @@ private:
     void recordUploads(Frame& frame);
     void releaseCompletedTextures();
     void releaseRetiredRelief();
+    bool pollCompletedFrames();
     [[nodiscard]] std::size_t reliefUploadHeadroom() const;
     bool waitForSubmittedFrame(std::uint64_t lastUse);
     bool waitForRetiredTextures();
@@ -964,14 +1070,16 @@ private:
     void prepareChartRasters(ChartRasterSelection& selection);
     void uploadChartRasters(VkCommandBuffer commands);
     [[nodiscard]] std::size_t chartRasterUploadHeadroom() const;
-    std::size_t prepareRelief(View view, int width, int height);
+    std::size_t prepareRelief(View view, int width, int height, bool draftPass);
+    void featherRelief(View view);
     std::size_t recordRelief(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
                              std::span<const VisibleTile> coastline, std::span<const VisibleTile> fills) const;
     std::size_t recordRaster(VkCommandBuffer commands, const Texture& texture, Bounds bounds, View view, ViewBasis basis,
                              int width, int height, std::optional<Bounds> clip = {}) const;
     std::size_t recordNative(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
                              std::span<const VisibleTile> draws, bool uprightOffsets = false,
-                             bool reliefFill = false, const Texture* palette = nullptr) const;
+                             bool reliefFill = false, const Texture* palette = nullptr,
+                             bool protectDepth = false, std::span<const Bounds> protectedTiles = {}) const;
     std::size_t recordBackground(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
                                   std::span<const VisibleTile> coastline, bool reliefFill) const;
     std::size_t recordOverlays(const Frame& frame, int width, int height) const;
@@ -1039,13 +1147,20 @@ private:
     VkPipeline offshorePipeline_{};
     VkPipeline reliefLinePipeline_{};
     VkPipeline reliefFillPipeline_{};
+    VkPipeline reliefChartFillPipeline_{};
     VkFormat depthFormat_{VK_FORMAT_UNDEFINED};
     bool reliefEnabled_{};
     std::vector<std::unique_ptr<ReliefGeometry>> reliefGeometry_;
+    std::vector<std::unique_ptr<ReliefGeometry>> draftRelief_;
     std::vector<std::unique_ptr<ReliefGeometry>> retiredRelief_;
     std::vector<VisibleRelief> visibleRelief_;
+    std::vector<VisibleRelief> segmentedRelief_;
+    std::vector<VisibleRelief> featheredRelief_;
+    std::vector<Bounds> emptyReliefDatumTiles_;
     std::optional<std::size_t> blockedReliefHeadroom_;
+    std::optional<std::uint64_t> blockedReliefOffscreen_;
     double depthHalfSpan_{};
+    double draftDepthHalfSpan_{};
     std::optional<ReliefProjection> reliefProjection_;
     std::unique_ptr<Texture> symbolTexture_;
     bool symbolAtlasLoaded_{};
@@ -1055,6 +1170,8 @@ private:
     RasterTextureCache chartRasterTextures_;
     std::vector<ChartRasterDraw> chartRasterDraws_;
     std::optional<std::size_t> blockedChartRasterHeadroom_;
+    std::optional<std::uint64_t> blockedChartGeometryDraft_;
+    std::optional<std::uint64_t> blockedChartRasterDraft_;
     std::optional<ChartRasterViewport> chartRasterViewport_;
     std::vector<std::unique_ptr<Texture>> retiredTextures_;
     std::vector<SwapImage> images_;
@@ -1118,7 +1235,7 @@ Renderer::Impl::~Impl() {
         vkDestroyQueryPool(device_, timestamps_, nullptr);
         destroyImages();
         PipelineSet active{{}, {}, {}, renderPass_, pipeline_, rasterPipeline_, reliefPipeline_,
-                           reliefLinePipeline_, reliefFillPipeline_, offshorePipeline_};
+                           reliefLinePipeline_, reliefFillPipeline_, offshorePipeline_, reliefChartFillPipeline_};
         destroyPipelines(active);
         for (auto& set : pipelineSets_) destroyPipelines(set);
         vkDestroyPipelineLayout(device_, pipelineLayout_, nullptr);
@@ -1132,6 +1249,7 @@ Renderer::Impl::~Impl() {
         overlayTextures_.clear();
         retiredTextures_.clear();
         reliefGeometry_.clear();
+        draftRelief_.clear();
         retiredRelief_.clear();
         vkDestroyDescriptorSetLayout(device_, textureDescriptors_, nullptr);
         vkDestroyDescriptorSetLayout(device_, symbolDescriptors_, nullptr);
@@ -1503,7 +1621,8 @@ VkFormat Renderer::Impl::depthFormat(VkSampleCountFlagBits samples, VkExtent2D e
 }
 
 void Renderer::Impl::destroyPipelines(PipelineSet& set) const {
-    for (auto pipeline : {set.chart, set.raster, set.relief, set.reliefLine, set.reliefFill, set.offshore}) {
+    for (auto pipeline : {set.chart, set.raster, set.relief, set.reliefLine, set.reliefFill, set.offshore,
+                          set.reliefChartFill}) {
         vkDestroyPipeline(device_, pipeline, nullptr);
     }
     vkDestroyRenderPass(device_, set.renderPass, nullptr);
@@ -1515,7 +1634,8 @@ void Renderer::Impl::createPipeline(VkFormat format) {
     // and forth across the relief threshold alternates between two sets.
     if (renderPass_) {
         pipelineSets_.push_back({pipelineFormat_, pipelineSamples_, pipelineDepth_, renderPass_, pipeline_,
-                                 rasterPipeline_, reliefPipeline_, reliefLinePipeline_, reliefFillPipeline_, offshorePipeline_});
+                                 rasterPipeline_, reliefPipeline_, reliefLinePipeline_, reliefFillPipeline_,
+                                 offshorePipeline_, reliefChartFillPipeline_});
     }
     pipeline_ = {};
     rasterPipeline_ = {};
@@ -1523,6 +1643,7 @@ void Renderer::Impl::createPipeline(VkFormat format) {
     offshorePipeline_ = {};
     reliefLinePipeline_ = {};
     reliefFillPipeline_ = {};
+    reliefChartFillPipeline_ = {};
     renderPass_ = {};
     pipelineFormat_ = format;
     pipelineSamples_ = samples_;
@@ -1538,6 +1659,7 @@ void Renderer::Impl::createPipeline(VkFormat format) {
         offshorePipeline_ = cached->offshore;
         reliefLinePipeline_ = cached->reliefLine;
         reliefFillPipeline_ = cached->reliefFill;
+        reliefChartFillPipeline_ = cached->reliefChartFill;
         pipelineSets_.erase(cached);
         if ((pendingRaster_ || activeRaster_) && !rasterPipeline_) {
             createDrawPipeline(format, DrawPass::raster, rasterPipeline_);
@@ -1615,6 +1737,7 @@ void Renderer::Impl::createPipeline(VkFormat format) {
         createDrawPipeline(format, DrawPass::relief, reliefPipeline_);
         createDrawPipeline(format, DrawPass::reliefLine, reliefLinePipeline_);
         createDrawPipeline(format, DrawPass::reliefFill, reliefFillPipeline_);
+        createDrawPipeline(format, DrawPass::reliefChartFill, reliefChartFillPipeline_);
     }
 }
 
@@ -1622,13 +1745,16 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
     using Words = std::span<const std::uint32_t>;
     const bool rasterOverlay = pass == DrawPass::raster;
     const bool reliefLine = pass == DrawPass::reliefLine;
-    const bool reliefFill = pass == DrawPass::reliefFill;
+    const bool reliefChartFill = pass == DrawPass::reliefChartFill;
+    const bool reliefFill = pass == DrawPass::reliefFill || reliefChartFill;
     const bool offshore = pass == DrawPass::offshore;
     const bool relief = pass == DrawPass::relief || reliefLine || offshore;
     const Shader vertex(device_, offshore ? Words(offshore_vert_spv) : relief ? Words(relief_vert_spv)
-                                        : rasterOverlay ? Words(raster_vert_spv) : Words(chart_vert_spv));
+                                        : rasterOverlay ? Words(raster_vert_spv)
+                                        : reliefChartFill ? Words(chart_protected_vert_spv) : Words(chart_vert_spv));
     const Shader fragment(device_, offshore ? Words(offshore_frag_spv) : relief ? Words(relief_frag_spv)
-                                          : rasterOverlay ? Words(raster_frag_spv) : Words(chart_frag_spv));
+                                          : rasterOverlay ? Words(raster_frag_spv)
+                                          : reliefChartFill ? Words(chart_protected_frag_spv) : Words(chart_frag_spv));
     const VkBool32 srgbTarget = srgbFormat(format);
     const VkSpecializationMapEntry map{0, 0, sizeof(srgbTarget)};
     const VkSpecializationInfo specialization{1, &map, sizeof(srgbTarget), &srgbTarget};
@@ -1686,11 +1812,11 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
     multisample.rasterizationSamples = samples_;
     auto depth = vkInfo<VkPipelineDepthStencilStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO);
     depth.depthTestEnable = relief || reliefFill;
-    depth.depthWriteEnable = relief && !reliefLine;
-    depth.depthCompareOp = reliefFill ? VK_COMPARE_OP_EQUAL :
+    depth.depthWriteEnable = (relief && !reliefLine) || reliefChartFill;
+    depth.depthCompareOp = reliefChartFill ? VK_COMPARE_OP_LESS_OR_EQUAL : reliefFill ? VK_COMPARE_OP_EQUAL :
                           reliefLine ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_LESS;
     VkPipelineColorBlendAttachmentState attachment{};
-    attachment.blendEnable = pass != DrawPass::relief && !offshore;
+    attachment.blendEnable = VK_TRUE;
     attachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
     attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
@@ -2209,8 +2335,9 @@ void Renderer::Impl::retireUnusedOverlayTextures() {
     }
 }
 
-void Renderer::Impl::setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes) {
+void Renderer::Impl::setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes, bool draft) {
     using Geometry = std::unique_ptr<ReliefGeometry>;
+    auto& current = draft ? draftRelief_ : reliefGeometry_;
     struct Reuse {
         std::size_t destination;
         Geometry* source;
@@ -2218,24 +2345,29 @@ void Renderer::Impl::setRelief(std::vector<std::shared_ptr<const ReliefMesh>> me
     const auto inFlight = [this](const Geometry& geometry) {
         return geometry && geometry->lastUse > completedSerial_;
     };
-    auto retiring = static_cast<std::size_t>(std::ranges::count_if(reliefGeometry_, inFlight));
+    auto retiring = static_cast<std::size_t>(std::ranges::count_if(current, inFlight));
     std::vector<Geometry> next;
     next.reserve(meshes.size());
     std::vector<Reuse> reused;
-    reused.reserve(std::min(meshes.size(), reliefGeometry_.size()));
+    reused.reserve(std::min(meshes.size(), current.size()));
     for (auto& mesh : meshes) {
         if (!mesh || !mesh->bounds.valid() || (!hasReliefSurface(*mesh) && mesh->shorelines.empty())) continue;
-        const auto existing = std::ranges::find_if(reliefGeometry_, [&](auto& geometry) {
+        const auto existing = std::ranges::find_if(current, [&](auto& geometry) {
             return geometry && geometry->mesh == mesh &&
                 std::ranges::find(reused, std::addressof(geometry), &Reuse::source) == reused.end();
         });
-        if (existing != reliefGeometry_.end()) {
+        if (existing != current.end()) {
             reused.push_back({next.size(), std::addressof(*existing)});
             next.emplace_back();
             if (inFlight(*existing)) --retiring;
         } else {
             auto geometry = std::make_unique<ReliefGeometry>();
             geometry->mesh = std::move(mesh);
+            geometry->draft = draft;
+            geometry->completeDraft = draft && hasReliefSurface(*geometry->mesh) &&
+                std::ranges::all_of(geometry->mesh->vertices, [](const ReliefVertex& vertex) {
+                    return std::isfinite(vertex.classificationElevation);
+                });
             next.push_back(std::move(geometry));
         }
     }
@@ -2243,11 +2375,68 @@ void Renderer::Impl::setRelief(std::vector<std::shared_ptr<const ReliefMesh>> me
     // owners. An exception during staging must leave submitted buffers alive.
     retiredRelief_.reserve(retiredRelief_.size() + retiring);
     for (const auto& [destination, source] : reused) next[destination] = std::move(*source);
-    for (auto& geometry : reliefGeometry_) {
+    for (auto& geometry : current) {
         if (inFlight(geometry)) retiredRelief_.push_back(std::move(geometry));
     }
-    reliefGeometry_ = std::move(next);
+    if (draft && current.empty() != next.empty()) selectedView_.reset();
+    current = std::move(next);
     overlayView_.reset();
+}
+
+static std::vector<Bounds> reliefFillUnion(std::span<const Bounds> tiles) {
+    constexpr double edge = worldWidth * 0.5;
+    std::vector<Bounds> wrapped;
+    for (const auto tile : tiles) {
+        if (!tile.valid() || tile.west == tile.east || tile.south == tile.north) continue;
+        const auto span = tile.east - tile.west;
+        if (span >= worldWidth) {
+            wrapped.push_back({-edge, tile.south, edge, tile.north});
+            continue;
+        }
+        auto west = std::remainder(tile.west, worldWidth);
+        if (west >= edge) west -= worldWidth;
+        const auto east = west + span;
+        wrapped.push_back({west, tile.south, std::min(east, edge), tile.north});
+        if (east > edge) wrapped.push_back({-edge, tile.south, east - worldWidth, tile.north});
+    }
+    // The loader normally provides disjoint tiles. For overlapping inputs,
+    // divide their union into horizontal bands so translucent fills paint once.
+    const auto overlaps = [](Bounds a, Bounds b) {
+        return a.west < b.east && a.east > b.west && a.south < b.north && a.north > b.south;
+    };
+    bool disjoint = true;
+    for (std::size_t i = 0; i < wrapped.size() && disjoint; ++i) {
+        disjoint = std::ranges::none_of(std::span(wrapped).subspan(i + 1),
+                                      [&](Bounds other) { return overlaps(wrapped[i], other); });
+    }
+    if (disjoint) return wrapped;
+    std::vector<double> levels;
+    levels.reserve(wrapped.size() * 2);
+    for (const auto tile : wrapped) {
+        levels.push_back(tile.south);
+        levels.push_back(tile.north);
+    }
+    std::ranges::sort(levels);
+    levels.erase(std::ranges::unique(levels).begin(), levels.end());
+    std::ranges::sort(wrapped, {}, &Bounds::west);
+    std::vector<Bounds> bands;
+    for (std::size_t i = 1; i < levels.size(); ++i) {
+        const auto south = levels[i - 1];
+        const auto north = levels[i];
+        for (const auto tile : wrapped) {
+            if (tile.south > south || tile.north < north) continue;
+            if (!bands.empty() && bands.back().south == south && bands.back().east >= tile.west) {
+                bands.back().east = std::max(bands.back().east, tile.east);
+            } else {
+                bands.push_back({tile.west, south, tile.east, north});
+            }
+        }
+    }
+    return bands;
+}
+
+void Renderer::Impl::setReliefFillProtection(std::vector<Bounds> tiles) {
+    emptyReliefDatumTiles_ = reliefFillUnion(tiles);
 }
 
 void Renderer::Impl::projectOverlays(View view, int width, int height, Point drawable) {
@@ -2433,10 +2622,19 @@ void Renderer::Impl::uploadOverlayImages(const Frame& frame) {
     }
 }
 
-std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
-    releaseRetiredRelief();
-    visibleRelief_.clear();
-    blockedReliefHeadroom_.reset();
+std::size_t Renderer::Impl::prepareRelief(View view, int width, int height, bool draftPass) {
+    if (draftPass) {
+        std::erase_if(visibleRelief_, [](VisibleRelief draw) { return draw.geometry->draft; });
+        draftDepthHalfSpan_ = 1.0;
+    } else {
+        releaseRetiredRelief();
+        visibleRelief_.clear();
+        segmentedRelief_.clear();
+        featheredRelief_.clear();
+        blockedReliefHeadroom_.reset();
+        blockedReliefOffscreen_.reset();
+        depthHalfSpan_ = draftDepthHalfSpan_ = 1.0;
+    }
     if (!showsRelief(view, width, height) || !reliefPipeline_) return 0;
 
     struct ReliefCandidate {
@@ -2456,8 +2654,7 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
     const Point forward{-basis.horizontal.y, basis.horizontal.x};
     const double halfWidth = width * view.metersPerPixel * 0.5;
     const double halfHeight = height * view.metersPerPixel * 0.5;
-    depthHalfSpan_ = 1.0;
-    for (auto& item : reliefGeometry_) {
+    const auto collect = [&](const auto& item) {
         const auto& mesh = *item->mesh;
         const auto center = mesh.bounds.center();
         const auto minimumHeight = projection.height(mesh.minimumElevation);
@@ -2482,21 +2679,29 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
             distance = std::min(distance, rightCenter * rightCenter + projectedCenter * projectedCenter);
             const double near = (forwardCenter - halfForward) * sine - maximumHeight * cosine;
             const double far = (forwardCenter + halfForward) * sine - minimumHeight * cosine;
-            projected.push_back({{item.get(), shift}, std::max(std::abs(near), std::abs(far))});
+            projected.push_back({{item.get(), shift, (near + far) * 0.5}, std::max(std::abs(near), std::abs(far))});
         }
         if (projected.size() != firstDraw) {
-            if (!item->buffer.buffer) pending.push_back({item.get(), distance});
+            if (!item->buffer.buffer && item->draft == draftPass) pending.push_back({item.get(), distance});
         } else if (item->buffer.buffer) {
             const Point delta{center.x + nearest * worldWidth - view.center.x, center.y - view.center.y};
             const auto x = dot(delta, basis.horizontal);
             const auto y = dot(delta, forward) * cosine + (minimumHeight + maximumHeight) * 0.5 * sine;
             offscreen.push_back({item.get(), x * x + y * y});
         }
-    }
+    };
+    if (!draftPass) std::ranges::for_each(reliefGeometry_, collect);
+    std::ranges::for_each(draftRelief_, collect);
 
     const auto reclaim = [&] {
-        // Reclaim the farthest completed offscreen buffer first. A submitted
-        // frame can be waited on only when earlier fences have not released enough memory.
+        // The next frame can reuse buffers still owned by the GPU. Leave the
+        // current surface visible while those frames finish on their own.
+        if (!offscreen.empty() || !retiredRelief_.empty()) {
+            if (pollCompletedFrames()) releaseCompletedTextures();
+            const auto retired = retiredRelief_.size();
+            releaseRetiredRelief();
+            if (retired != retiredRelief_.size()) return true;
+        }
         const auto victim = std::ranges::max_element(offscreen, {}, [&](const ReliefCandidate& item) {
             return item.geometry->lastUse <= completedSerial_ ? item.distance : -1.0;
         });
@@ -2506,13 +2711,7 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
             offscreen.erase(victim);
             return true;
         }
-        const auto retired = std::ranges::min_element(retiredRelief_, {}, &ReliefGeometry::lastUse);
-        const auto distant = std::ranges::max_element(offscreen, {}, &ReliefCandidate::distance);
-        const auto lastUse = retired != retiredRelief_.end() ? (*retired)->lastUse :
-            distant != offscreen.end() ? distant->geometry->lastUse : 0;
-        if (!waitForSubmittedFrame(lastUse)) return false;
-        releaseRetiredRelief();
-        return true;
+        return false;
     };
 
     std::ranges::stable_sort(pending, {}, &ReliefCandidate::distance);
@@ -2524,7 +2723,8 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
         const auto shorelines = mesh.shorelines.size() * sizeof(ReliefVertex);
         const auto& grid = mesh.offshoreGrid;
         // Public callers can also supply meshes assembled without a cache reader.
-        const bool mapped = grid.width >= 4 && grid.elevations.size() == VkDeviceSize{grid.width} * grid.width &&
+        const bool mapped = !item.draft && grid.width >= 4 &&
+            grid.elevations.size() == VkDeviceSize{grid.width} * grid.width &&
             mesh.bounds.east > mesh.bounds.west && mesh.bounds.north > mesh.bounds.south &&
             std::ranges::all_of(grid.elevations, [](float z) { return std::isfinite(z); });
         while (!item.buffer.buffer) {
@@ -2535,7 +2735,8 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
                     normals = createWritableTexture({side, side}, nullptr, Priority::visibleRelief);
                     writeOffshoreNormals(mesh, normals->staging.mapped);
                 }
-                createBuffer(item.buffer, offset + shorelines, BufferPurpose::relief);
+                const auto priority = item.draft ? Priority::shownRelief : Priority::visibleChart;
+                createBuffer(item.buffer, offset + shorelines, BufferPurpose::relief, priority);
                 item.normalTexture = std::move(normals);
             } catch (const GpuBudgetExceeded&) {
                 if (!reclaim()) {
@@ -2544,6 +2745,10 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
                     // Measure the available space after that work is released.
                     const auto headroom = reliefUploadHeadroom();
                     blockedReliefHeadroom_ = std::min(headroom, blockedReliefHeadroom_.value_or(headroom));
+                    for (const auto& waiting : offscreen) {
+                        const auto serial = waiting.geometry->lastUse;
+                        blockedReliefOffscreen_ = std::min(serial, blockedReliefOffscreen_.value_or(serial));
+                    }
                     break;
                 }
             }
@@ -2575,14 +2780,171 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
         if (item.normalTexture && !offshorePipeline_) {
             createDrawPipeline(format_, DrawPass::offshore, offshorePipeline_);
         }
-        depthHalfSpan_ = std::max(depthHalfSpan_, entry.depth);
-        item.lastUse = serial_;
+        auto& span = item.draft ? draftDepthHalfSpan_ : depthHalfSpan_;
+        span = std::max(span, entry.depth);
+        if (item.draft == draftPass) item.lastUse = serial_;
         visibleRelief_.push_back(entry.draw);
     }
+
     return resourceLimited;
 }
 
+void Renderer::Impl::featherRelief(View view) {
+    if (!std::ranges::any_of(visibleRelief_, [](VisibleRelief draw) { return draw.geometry->completeDraft; })) {
+        return;
+    }
+    // Feather the portrayal over the available draft. The geometry, source
+    // datum and physical elevations used for picking stay intact.
+    constexpr double featherPixels = 12;
+    constexpr double edgeTolerance = 1e-6;
+    const auto basis = viewBasis(view);
+    const auto pixelsToEdge = featherPixels * view.metersPerPixel / reliefProjection_->cosine;
+    const auto acrossEast = pixelsToEdge * std::hypot(basis.horizontal.y, basis.vertical.y);
+    const auto acrossNorth = pixelsToEdge * std::hypot(basis.horizontal.x, basis.vertical.x);
+    for (auto& draw : visibleRelief_) {
+        const auto& mesh = *draw.geometry->mesh;
+        if (draw.geometry->draft || !hasReliefSurface(mesh) || !mesh.shorelines.empty() ||
+            !mesh.boundaryPins.empty() || std::ranges::any_of(mesh.provenance,
+                [](const ReliefProvenance& source) { return source.omitted != 0; })) continue;
+        const auto bounds = reliefBounds(draw);
+        if (std::ranges::any_of(active_, [&](const ChartTiles* chart) {
+            auto surveyed = chart->chart->bounds;
+            if (!surveyed.valid()) return false;
+            const double shift = std::round((bounds.center().x - surveyed.center().x) / worldWidth) * worldWidth;
+            surveyed.west += shift;
+            surveyed.east += shift;
+            return surveyed.intersects(bounds);
+        })) continue;
+
+        const auto [west, south, east, north] = bounds;
+        const std::array edges{Bounds{west, south, west, north}, Bounds{west, south, east, south},
+                               Bounds{east, south, east, north}, Bounds{west, north, east, north}};
+        std::vector<VisibleRelief> regions;
+        for (std::size_t side = 0; side < edges.size(); ++side) {
+            const auto eastWest = side % 2 == 0;
+            const auto extent = eastWest ? east - west : north - south;
+            const auto feather = std::min(eastWest ? acrossEast : acrossNorth, extent * 0.25);
+            if (!(feather > 0)) continue;
+            auto band = edges[side];
+            switch (side) {
+                case 0: band.east += feather; break;
+                case 1: band.north += feather; break;
+                case 2: band.west -= feather; break;
+                case 3: band.south -= feather; break;
+            }
+            const bool hasUnderlay = std::ranges::any_of(visibleRelief_, [&](VisibleRelief candidate) {
+                if (!candidate.geometry->completeDraft) return false;
+                auto draft = reliefBounds(candidate);
+                draft.west -= edgeTolerance;
+                draft.south -= edgeTolerance;
+                draft.east += edgeTolerance;
+                draft.north += edgeTolerance;
+                return draft.contains(band);
+            });
+            if (!hasUnderlay) continue;
+            std::vector<ReliefGeometry::Interval> adjacentCoverage;
+            const double from = eastWest ? south : west;
+            const double to = eastWest ? north : east;
+            for (const auto& candidate : visibleRelief_) {
+                const auto& neighbor = *candidate.geometry->mesh;
+                if (candidate.geometry->draft || candidate.geometry == draw.geometry || mesh.frame.empty() ||
+                    mesh.frame != neighbor.frame || !hasReliefSurface(neighbor)) continue;
+                const auto adjacent = reliefBounds(candidate);
+                const std::array separation{adjacent.east - west, adjacent.north - south,
+                                            adjacent.west - east, adjacent.south - north};
+                const double low = eastWest ? adjacent.south : adjacent.west;
+                const double high = eastWest ? adjacent.north : adjacent.east;
+                if (std::abs(separation[side]) > edgeTolerance ||
+                    std::min(to, high) - std::max(from, low) <= edgeTolerance) continue;
+                if (!candidate.geometry->indexedEdges) {
+                    candidate.geometry->indexedEdges = reliefIndexedEdges(neighbor);
+                }
+                const auto origin = eastWest ? neighbor.origin.y : neighbor.origin.x + candidate.shift;
+                for (const auto& [start, end] : (*candidate.geometry->indexedEdges)[(side + 2) % 4]) {
+                    const auto lo = std::max(from, start + origin);
+                    const auto hi = std::min(to, end + origin);
+                    if (hi > lo + edgeTolerance) adjacentCoverage.emplace_back(lo, hi);
+                }
+            }
+            std::ranges::sort(adjacentCoverage);
+            auto coveredThrough = from;
+            std::vector<ReliefGeometry::Interval> exposed;
+            for (const auto& [start, end] : adjacentCoverage) {
+                if (start > coveredThrough + edgeTolerance) exposed.emplace_back(coveredThrough, start);
+                coveredThrough = std::max(coveredThrough, end);
+            }
+            if (coveredThrough < to - edgeTolerance) exposed.emplace_back(coveredThrough, to);
+            if (exposed.empty()) continue;
+            const auto inverse = static_cast<float>(1.0 / feather);
+            if (exposed.front() == ReliefGeometry::Interval{from, to}) {
+                draw.inverseFeatherWidths[side] = inverse;
+                for (auto& region : regions) region.inverseFeatherWidths[side] = inverse;
+                continue;
+            }
+
+            // Restrict subdivisions to the partially exposed side's feather
+            // band. The center and fully exposed sides can share larger draws.
+            if (regions.empty()) {
+                regions.push_back(draw);
+                regions.back().featherClip = bounds;
+            }
+            std::vector<VisibleRelief> split;
+            for (const auto& region : regions) {
+                const auto clip = region.featherClip;
+                const auto acrossLow = eastWest ? clip.west : clip.south;
+                const auto acrossHigh = eastWest ? clip.east : clip.north;
+                const auto bandLow = eastWest ? band.west : band.south;
+                const auto bandHigh = eastWest ? band.east : band.north;
+                const auto innerLow = std::max(acrossLow, bandLow);
+                const auto innerHigh = std::min(acrossHigh, bandHigh);
+                if (innerLow >= innerHigh) {
+                    split.push_back(region);
+                    continue;
+                }
+                const auto alongLow = eastWest ? clip.south : clip.west;
+                const auto alongHigh = eastWest ? clip.north : clip.east;
+                const auto add = [&](double acrossFrom, double acrossTo, double alongFrom, double alongTo, float fade) {
+                    if (acrossFrom >= acrossTo || alongFrom >= alongTo) return;
+                    auto& next = split.emplace_back(region);
+                    next.featherClip = eastWest ? Bounds{acrossFrom, alongFrom, acrossTo, alongTo}
+                                                : Bounds{alongFrom, acrossFrom, alongTo, acrossTo};
+                    next.inverseFeatherWidths[side] = fade;
+                };
+                add(acrossLow, innerLow, alongLow, alongHigh, 0);
+                add(innerHigh, acrossHigh, alongLow, alongHigh, 0);
+                auto cursor = alongLow;
+                for (const auto& [start, end] : exposed) {
+                    const auto low = std::max(alongLow, start);
+                    const auto high = std::min(alongHigh, end);
+                    if (low >= high) continue;
+                    add(innerLow, innerHigh, cursor, low, 0);
+                    add(innerLow, innerHigh, low, high, inverse);
+                    cursor = high;
+                }
+                add(innerLow, innerHigh, cursor, alongHigh, 0);
+            }
+            regions = std::move(split);
+        }
+        const auto fading = [](const VisibleRelief& region) {
+            return std::ranges::any_of(region.inverseFeatherWidths, [](float inverse) { return inverse > 0; });
+        };
+        if (regions.empty()) {
+            if (fading(draw)) featheredRelief_.push_back(draw);
+        } else {
+            draw.segmentedFeather = true;
+            segmentedRelief_.insert(segmentedRelief_.end(), regions.begin(), regions.end());
+            std::ranges::copy_if(regions, std::back_inserter(featheredRelief_), fading);
+        }
+    }
+    std::ranges::sort(featheredRelief_, {}, [](VisibleRelief draw) {
+        const auto bounds = reliefBounds(draw);
+        return std::tuple{-draw.cameraDepth, bounds.west, bounds.south, bounds.east, bounds.north,
+                         std::string_view(draw.geometry->mesh->frame)};
+    });
+}
+
 std::size_t Renderer::Impl::reliefUploadHeadroom() const {
+    if (!options_.resources) return 0;
     const auto usage = options_.resources->snapshot();
     const auto available = [](std::size_t capacity, std::size_t used) { return capacity - std::min(capacity, used); };
     const auto gpuFree = available(usage.budget.gpuBytes, usage.gpuBytes);
@@ -2591,8 +2953,7 @@ std::size_t Renderer::Impl::reliefUploadHeadroom() const {
     return std::min(gpuFree, sharedFree);
 }
 
-bool Renderer::Impl::reliefUploadMayRetry() {
-    if (!blockedReliefHeadroom_) return false;
+bool Renderer::Impl::pollCompletedFrames() {
     const auto previous = completedSerial_;
     for (const auto& frame : frames_) {
         if (frame.serial <= completedSerial_) continue;
@@ -2601,12 +2962,18 @@ bool Renderer::Impl::reliefUploadMayRetry() {
         check(status, "Vulkan relief retirement frame status");
         completedSerial_ = frame.serial;
     }
-    if (completedSerial_ != previous) {
+    return completedSerial_ != previous;
+}
+
+bool Renderer::Impl::reliefUploadMayRetry() {
+    if (!blockedReliefHeadroom_) return false;
+    if (pollCompletedFrames()) {
         releaseCompletedTextures();
-        releaseRetiredRelief();
         releaseEmptyPages();
     }
-    return reliefUploadHeadroom() > *blockedReliefHeadroom_;
+    releaseRetiredRelief();
+    return reliefUploadHeadroom() > *blockedReliefHeadroom_ ||
+           (blockedReliefOffscreen_ && *blockedReliefOffscreen_ <= completedSerial_);
 }
 
 std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, ViewBasis basis,
@@ -2626,17 +2993,38 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
          static_cast<float>(-2.0 / (height * view.metersPerPixel))},
         static_cast<float>(projection.cosine), static_cast<float>(projection.sine),
         static_cast<float>(0.49 / depthHalfSpan_), static_cast<float>(projection.groundToMercator),
-        static_cast<float>(projection.heightLimit), ReliefProjection::landExaggeration,
-        ReliefProjection::depthExaggeration, 0, 0, 0};
+        static_cast<float>(projection.heightLimit), projection.landExaggeration,
+        projection.depthExaggeration, 0, {}, {}, 0, 0, 0};
     // A one-pixel line can be sampled slightly above or below its center. Convert
     // a pixel's vertical span at sea level to depth to keep coplanar lines visible.
     const auto shorelineDepthBias = 0.00004F + transform.depthScale *
         static_cast<float>(view.metersPerPixel * projection.sine / projection.cosine);
-    const auto pushTransform = [&](VisibleRelief draw, bool shoreline) {
+    const auto pushTransform = [&](VisibleRelief draw, bool shoreline, ReliefFeatherPass pass) {
         const auto& mesh = *draw.geometry->mesh;
         transform.origin = {static_cast<float>(mesh.origin.x + draw.shift - view.center.x),
                             static_cast<float>(mesh.origin.y - view.center.y)};
+        transform.depthScale = static_cast<float>(0.49 / (draw.geometry->draft ? draftDepthHalfSpan_ : depthHalfSpan_));
         transform.shorelineDepthBias = shoreline ? shorelineDepthBias : 0.0F;
+        transform.edgeBounds = {
+            static_cast<float>(mesh.bounds.west - mesh.origin.x), static_cast<float>(mesh.bounds.south - mesh.origin.y),
+            static_cast<float>(mesh.bounds.east - mesh.origin.x), static_cast<float>(mesh.bounds.north - mesh.origin.y)};
+        transform.inverseFeatherWidths = shoreline ? std::array<float, 4>{} : draw.inverseFeatherWidths;
+        transform.featherPass = static_cast<std::uint32_t>(pass);
+        transform.clipEnabled = draw.featherClip.valid() && !shoreline;
+        if (transform.clipEnabled) {
+            constexpr auto infinity = std::numeric_limits<float>::infinity();
+            const auto localX = [&](double x) { return static_cast<float>(x - draw.shift - mesh.origin.x); };
+            const auto localY = [&](double y) { return static_cast<float>(y - mesh.origin.y); };
+            const auto tile = reliefBounds(draw);
+            const auto clip = draw.featherClip;
+            // Internal edges are half-open. Include both outer limits so a
+            // fragment on a tile edge follows the terrain's rasterization rule.
+            transform.featherClip = {
+                clip.west == tile.west ? std::nextafter(transform.edgeBounds[0], -infinity) : localX(clip.west),
+                clip.south == tile.south ? std::nextafter(transform.edgeBounds[1], -infinity) : localY(clip.south),
+                clip.east == tile.east ? std::nextafter(transform.edgeBounds[2], infinity) : localX(clip.east),
+                clip.north == tile.north ? std::nextafter(transform.edgeBounds[3], infinity) : localY(clip.north)};
+        }
         if (draw.geometry->normalTexture) {
             transform.inverseTileWidth = static_cast<float>(1.0 / (mesh.bounds.east - mesh.bounds.west));
             transform.stitchedEdges = mesh.offshoreGrid.stitched;
@@ -2645,46 +3033,101 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
     };
     constexpr VkDeviceSize bufferOffset{};
     std::size_t terrainDraws{};
-    VkPipeline bound{};
-    for (auto draw : visibleRelief_) {
-        const auto& geometry = *draw.geometry;
-        const auto& mesh = *geometry.mesh;
-        if (!hasReliefSurface(mesh)) continue;
-        const auto pipeline = geometry.normalTexture ? offshorePipeline_ : reliefPipeline_;
-        if (bound != pipeline) {
-            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-            bound = pipeline;
+    const auto terrain = [&](std::span<const VisibleRelief> visible, bool draft,
+                             ReliefFeatherPass pass = ReliefFeatherPass::whole) {
+        VkPipeline bound{};
+        for (auto draw : visible) {
+            const auto& geometry = *draw.geometry;
+            const auto& mesh = *geometry.mesh;
+            if (geometry.draft != draft || !hasReliefSurface(mesh) ||
+                (pass == ReliefFeatherPass::opaque && draw.segmentedFeather)) continue;
+            const auto pipeline = geometry.normalTexture ? offshorePipeline_ : reliefPipeline_;
+            if (bound != pipeline) {
+                vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+                bound = pipeline;
+            }
+            if (geometry.normalTexture) {
+                vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, reliefLayout_, 0, 1,
+                                        &geometry.normalTexture->descriptor, 0, nullptr);
+            }
+            pushTransform(draw, false, pass);
+            vkCmdBindVertexBuffers(commands, 0, 1, &geometry.buffer.buffer, &bufferOffset);
+            vkCmdBindIndexBuffer(commands, geometry.buffer.buffer, mesh.vertices.size() * sizeof(ReliefVertex),
+                                 VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(commands, static_cast<std::uint32_t>(mesh.indices.size()), 1, 0, 0, 0);
+            ++terrainDraws;
         }
-        if (geometry.normalTexture) {
-            vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, reliefLayout_, 0, 1,
-                                    &geometry.normalTexture->descriptor, 0, nullptr);
+    };
+    const auto depthRange = [&](float minimum, float maximum) {
+        const VkViewport viewport{0, 0, static_cast<float>(extent_.width), static_cast<float>(extent_.height),
+                                  minimum, maximum};
+        vkCmdSetViewport(commands, 0, 1, &viewport);
+    };
+    constexpr float chartDepth = 0.5F;
+    const bool hasDraft = std::ranges::any_of(visibleRelief_, [](VisibleRelief draw) { return draw.geometry->draft; });
+    const bool hasFeather = !featheredRelief_.empty();
+    if (!hasFeather) {
+        if (hasDraft) depthRange(0, chartDepth);
+        terrain(visibleRelief_, false);
+    }
+    std::size_t protectedFills{};
+    if (hasDraft) {
+        std::vector<Bounds> partial;
+        for (const auto& draw : visibleRelief_) {
+            const auto& mesh = *draw.geometry->mesh;
+            if (!draw.geometry->draft && hasReliefSurface(mesh) && std::ranges::any_of(mesh.provenance,
+                    [](const ReliefProvenance& source) { return source.omitted != 0; })) {
+                partial.push_back(mesh.bounds);
+            }
         }
-        pushTransform(draw, false);
-        vkCmdBindVertexBuffers(commands, 0, 1, &geometry.buffer.buffer, &bufferOffset);
-        vkCmdBindIndexBuffer(commands, geometry.buffer.buffer, mesh.vertices.size() * sizeof(ReliefVertex),
-                             VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(commands, static_cast<std::uint32_t>(mesh.indices.size()), 1, 0, 0, 0);
-        ++terrainDraws;
+        std::span<const Bounds> protectedTiles = emptyReliefDatumTiles_;
+        if (!partial.empty()) {
+            partial.insert(partial.end(), emptyReliefDatumTiles_.begin(), emptyReliefDatumTiles_.end());
+            partial = reliefFillUnion(partial);
+            protectedTiles = partial;
+        }
+        // A chart area can have been intentionally left flat because its
+        // authoritative datum could not be related to the elevation source.
+        if (!protectedTiles.empty()) {
+            depthRange(chartDepth, chartDepth);
+            protectedFills = recordNative(commands, view, basis, width, height, fills, false, true, nullptr, true,
+                                          protectedTiles);
+        }
+        // Draw the preview only into samples left open by the authoritative
+        // terrain. Elevation differences cannot put rough terrain over detail.
+        depthRange(chartDepth, 1);
+        terrain(visibleRelief_, true);
+        depthRange(0, 1);
     }
 
     // A fill at the cleared depth can shade only samples left uncovered by
     // terrain. Draw it before the translucent charted shoreline.
     const auto fillDraws = fillBackground();
+    if (hasFeather) {
+        // Establish opaque detail depth before blending the translucent edges,
+        // with distant edge tiles recorded before nearer ones.
+        depthRange(0, chartDepth);
+        terrain(visibleRelief_, false, ReliefFeatherPass::opaque);
+        terrain(segmentedRelief_, false, ReliefFeatherPass::opaque);
+        terrain(featheredRelief_, false, ReliefFeatherPass::translucent);
+    }
 
     // Give all terrain tiles a chance to occlude the charted shoreline before drawing it.
+    if (hasDraft) depthRange(0, chartDepth);
     std::size_t shorelineDraws{};
     for (auto draw : visibleRelief_) {
         const auto& geometry = *draw.geometry;
         const auto& mesh = *geometry.mesh;
-        if (mesh.shorelines.empty()) continue;
+        if (geometry.draft || mesh.shorelines.empty()) continue;
         if (shorelineDraws == 0) vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, reliefLinePipeline_);
-        pushTransform(draw, true);
+        pushTransform(draw, true, ReliefFeatherPass::whole);
         const auto offset = shorelineBufferOffset(mesh);
         vkCmdBindVertexBuffers(commands, 0, 1, &geometry.buffer.buffer, &offset);
         vkCmdDraw(commands, static_cast<std::uint32_t>(mesh.shorelines.size()), 1, 0, 0);
         ++shorelineDraws;
     }
-    return terrainDraws + fillDraws + shorelineDraws;
+    if (hasDraft) depthRange(0, 1);
+    return terrainDraws + fillDraws + shorelineDraws + protectedFills;
 }
 
 bool Renderer::Impl::coveredByHigherChart(std::size_t chartIndex, Point anchor, Bounds viewport) const {
@@ -3330,6 +3773,7 @@ void Renderer::Impl::prepareGeometry(Frame& frame, std::vector<RasterTextureKey>
     uploads_.clear();
     uploadBytes_ = 0;
     visibilityReport_.resourceLimitedTiles = 0;
+    blockedChartGeometryDraft_.reset();
     // Mark existing pages first so trimming cannot remove one needed later this frame.
     for (auto& draw : visible_) {
         const bool hadGeometry = draw.geometry.page != nullptr;
@@ -3349,8 +3793,10 @@ void Renderer::Impl::prepareGeometry(Frame& frame, std::vector<RasterTextureKey>
                 draw.geometry = existing == resident_.end() ? uploadTile(*draw.tile, frame) : existing->second;
                 presentedGeometryDirty_ = true;
             } catch (const GpuBudgetExceeded&) {
+                if (draw.chartIndex && reclaimDraftRelief()) continue;
                 if (reclaimRasterTextureBudget(inactiveRasters)) continue;
                 if (draw.chartIndex && reclaimBasemapGeometry()) continue;
+                if (draw.chartIndex && !blockedChartGeometryDraft_) blockedChartGeometryDraft_ = pendingDraftFence();
                 ++visibilityReport_.resourceLimitedTiles;
                 break;
             }
@@ -3732,6 +4178,37 @@ bool Renderer::Impl::reclaimBasemapGeometry() {
     return true;
 }
 
+bool Renderer::Impl::reclaimDraftRelief() {
+    if (draftRelief_.empty() && retiredRelief_.empty()) return false;
+    if (pollCompletedFrames()) releaseCompletedTextures();
+    const auto retired = retiredRelief_.size();
+    releaseRetiredRelief();
+    if (retiredRelief_.size() < retired) return true;
+    if (draftRelief_.empty()) return false;
+    const auto oldest = std::ranges::min_element(draftRelief_, {}, [this](const auto& geometry) {
+        return geometry->buffer.buffer && geometry->lastUse <= completedSerial_ ? geometry->lastUse :
+            std::numeric_limits<std::uint64_t>::max();
+    });
+    auto& geometry = **oldest;
+    if (!geometry.buffer.buffer || geometry.lastUse > completedSerial_) return false;
+    std::erase_if(visibleRelief_, [&](VisibleRelief draw) { return draw.geometry == &geometry; });
+    geometry.buffer.reset();
+    return true;
+}
+
+std::optional<std::uint64_t> Renderer::Impl::pendingDraftFence() const {
+    std::optional<std::uint64_t> pending;
+    const auto track = [&](const auto& geometry) {
+        const auto lastUse = geometry->lastUse;
+        if (geometry->draft && geometry->buffer.buffer && lastUse > completedSerial_) {
+            pending = std::min(pending.value_or(lastUse), lastUse);
+        }
+    };
+    std::ranges::for_each(draftRelief_, track);
+    std::ranges::for_each(retiredRelief_, track);
+    return pending;
+}
+
 void Renderer::Impl::freePage(const Page& page) {
     cachedBytes_ -= page.geometry.capacity;
     if (page.basemap) cachedBasemapBytes_ -= page.geometry.capacity;
@@ -4010,6 +4487,7 @@ void Renderer::Impl::prepareChartRasters(ChartRasterSelection& selection) {
     visibilityReport_.resourceLimitedRasterPages = 0;
     visibilityReport_.retainedRasterDraws = 0;
     blockedChartRasterHeadroom_.reset();
+    blockedChartRasterDraft_.reset();
 
     // Admit the raster pages higher in the plan first. Paint in the original order.
     const auto prepare = [&](const ChartRasterDraw& draw) -> Texture* {
@@ -4027,8 +4505,10 @@ void Renderer::Impl::prepareChartRasters(ChartRasterSelection& selection) {
                 }
                 return chartRasterTextures_.emplace(key, std::move(texture)).first->second.get();
             } catch (const GpuBudgetExceeded&) {
+                if (reclaimDraftRelief()) continue;
                 if (reclaimRasterTextureBudget(selection.inactive)) continue;
                 if (reclaimBasemapGeometry()) continue;
+                if (!blockedChartRasterDraft_) blockedChartRasterDraft_ = pendingDraftFence();
                 ++visibilityReport_.resourceLimitedRasterPages;
                 return nullptr;
             }
@@ -4066,18 +4546,19 @@ std::size_t Renderer::Impl::chartRasterUploadHeadroom() const {
     return std::min(gpuFree, available(available(usage.budget.sharedBytes, usage.cpuBytes), usage.gpuBytes));
 }
 
+bool Renderer::Impl::chartGeometryUploadMayRetry() {
+    if (!blockedChartGeometryDraft_) return false;
+    if (pollCompletedFrames()) releaseCompletedTextures();
+    releaseRetiredRelief();
+    return *blockedChartGeometryDraft_ <= completedSerial_;
+}
+
 bool Renderer::Impl::chartRasterUploadMayRetry() {
     if (!blockedChartRasterHeadroom_) return false;
-    const auto previous = completedSerial_;
-    for (const auto& frame : frames_) {
-        if (frame.serial <= completedSerial_) continue;
-        const auto status = vkGetFenceStatus(device_, frame.ready);
-        if (status == VK_NOT_READY) continue;
-        check(status, "Vulkan raster retirement frame status");
-        completedSerial_ = frame.serial;
-    }
-    if (completedSerial_ != previous) releaseCompletedTextures();
-    return chartRasterUploadHeadroom() > *blockedChartRasterHeadroom_;
+    if (pollCompletedFrames()) releaseCompletedTextures();
+    releaseRetiredRelief();
+    return chartRasterUploadHeadroom() > *blockedChartRasterHeadroom_ ||
+           (blockedChartRasterDraft_ && *blockedChartRasterDraft_ <= completedSerial_);
 }
 
 bool Renderer::Impl::basemapUploadMayRetry() {
@@ -4271,10 +4752,11 @@ std::size_t Renderer::Impl::recordBackground(VkCommandBuffer commands, View view
 
 std::size_t Renderer::Impl::recordNative(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
                                         std::span<const VisibleTile> draws, bool uprightOffsets, bool reliefFill,
-                                        const Texture* palette) const {
+                                        const Texture* palette, bool protectDepth,
+                                        std::span<const Bounds> protectedTiles) const {
     if (draws.empty()) return 0;
-    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                      reliefFill && reliefFillPipeline_ ? reliefFillPipeline_ : pipeline_);
+    const auto pipeline = protectDepth ? reliefChartFillPipeline_ : reliefFill ? reliefFillPipeline_ : pipeline_;
+    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline ? pipeline : pipeline_);
     vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_,
                             0, 1, &(palette ? palette : symbolTexture_.get())->descriptor, 0, nullptr);
     const double scaleX = 2.0 / (width * view.metersPerPixel);
@@ -4289,7 +4771,7 @@ std::size_t Renderer::Impl::recordNative(VkCommandBuffer commands, View view, Vi
         const auto firstVertex = draw.geometry.firstVertex + draw.firstVertex;
         auto count = draw.vertexCount;
         // Contiguous tiles with identical transforms can share a draw without changing paint order.
-        while (index < draws.size()) {
+        while (protectedTiles.empty() && index < draws.size()) {
             const auto& next = draws[index];
             if (next.geometry.page != draw.geometry.page || next.shift != draw.shift ||
                 next.tile->origin.x != draw.tile->origin.x || next.tile->origin.y != draw.tile->origin.y ||
@@ -4306,7 +4788,7 @@ std::size_t Renderer::Impl::recordNative(VkCommandBuffer commands, View view, Vi
         }
         const Point delta{draw.tile->origin.x + draw.shift - view.center.x,
                           draw.tile->origin.y - view.center.y};
-        const ChartTransform transform{{
+        ChartTransform transform{{
             static_cast<float>(dot(delta, basis.horizontal) * scaleX),
             static_cast<float>(dot(delta, basis.vertical) * scaleY)},
             {static_cast<float>(scaleX), static_cast<float>(scaleY)},
@@ -4316,9 +4798,33 @@ std::size_t Renderer::Impl::recordNative(VkCommandBuffer commands, View view, Vi
             static_cast<float>(1.0 / view.metersPerPixel), oriented, uprightOffsets ? 1U : 0U,
             reliefFill ? (palette ? 2U : 1U) : 0U,
             {static_cast<float>(draw.layoutOffset.x), static_cast<float>(draw.layoutOffset.y)}, draw.glyphScale};
-        vkCmdPushConstants(commands, pipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), &transform);
-        vkCmdDraw(commands, count, 1, firstVertex, 0);
-        ++drawCount;
+        const auto submit = [&] {
+            vkCmdPushConstants(commands, pipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), &transform);
+            vkCmdDraw(commands, count, 1, firstVertex, 0);
+            ++drawCount;
+        };
+        if (protectedTiles.empty()) {
+            submit();
+            continue;
+        }
+        transform.clipEnabled = 1;
+        const auto bounds = draw.tile->bounds;
+        const auto origin = draw.tile->origin;
+        for (const auto tile : protectedTiles) {
+            if (bounds.south >= tile.north || bounds.north <= tile.south) continue;
+            const auto nearest = std::round((bounds.center().x + draw.shift - tile.center().x) / worldWidth);
+            for (int copy = -1; copy <= 1; ++copy) {
+                const auto shift = (nearest + copy) * worldWidth - draw.shift;
+                if (bounds.west >= tile.east + shift || bounds.east <= tile.west + shift) continue;
+                transform.clipMinimum = {static_cast<float>(tile.west + shift - origin.x),
+                                         static_cast<float>(tile.south - origin.y)};
+                transform.clipMaximum = {static_cast<float>(tile.east + shift - origin.x),
+                                         static_cast<float>(tile.north - origin.y)};
+                if (transform.clipMinimum[0] >= transform.clipMaximum[0] ||
+                    transform.clipMinimum[1] >= transform.clipMaximum[1]) continue;
+                submit();
+            }
+        }
     }
     return drawCount;
 }
@@ -4491,12 +4997,37 @@ bool Renderer::Impl::draw(View view) {
     }
     ++serial_;
     const auto acquiredAt = Clock::now();
-    const auto limitedRelief = prepareRelief(view, width, height);
-    projectOverlays(view, width, height, {static_cast<double>(drawableWidth), static_cast<double>(drawableHeight)});
+    auto limitedRelief = prepareRelief(view, width, height, false);
+    const Point drawable{static_cast<double>(drawableWidth), static_cast<double>(drawableHeight)};
+    projectOverlays(view, width, height, drawable);
     selectTiles(view, width, height);
-    visibilityReport_.resourceLimitedRelief = limitedRelief;
     auto chartRasters = selectChartRasters(view, width, height);
     prepareGeometry(frame, chartRasters.inactive);
+    if (needRelief && !draftRelief_.empty()) {
+        const auto chartBlocked = std::ranges::any_of(visible_, [](const VisibleTile& draw) {
+            return draw.chartIndex && !draw.geometry.page;
+        });
+        if (!chartBlocked) {
+            limitedRelief += prepareRelief(view, width, height, true);
+        } else if (blockedChartGeometryDraft_) {
+            // Let the last frame that used this memory complete before the
+            // higher-priority chart retries. Resubmitting would move its fence.
+            std::erase_if(visibleRelief_, [](VisibleRelief draw) { return draw.geometry->draft; });
+        } else {
+            for (const auto& entry : visibleRelief_) {
+                if (entry.geometry->draft) entry.geometry->lastUse = serial_;
+            }
+        }
+        featherRelief(view);
+        projectOverlays(view, width, height, drawable);
+    }
+    visibilityReport_.resourceLimitedRelief = limitedRelief;
+    visibilityReport_.visibleDraftRelief = std::ranges::count_if(visibleRelief_, [](VisibleRelief draw) {
+        return draw.geometry->draft && hasReliefSurface(*draw.geometry->mesh);
+    });
+    visibilityReport_.visibleDetailedRelief = std::ranges::count_if(visibleRelief_, [](VisibleRelief draw) {
+        return !draw.geometry->draft && hasReliefSurface(*draw.geometry->mesh);
+    });
     prepareOverlays(frame);
     prepareChartRasters(chartRasters);
     prepareBasemap(frame, view, width, height);
@@ -4626,6 +5157,7 @@ bool Renderer::Impl::draw(View view) {
     }
     presentedView_.meshes.clear();
     for (const auto& visible : visibleRelief_) {
+        if (visible.geometry->draft) continue;
         const auto& mesh = visible.geometry->mesh;
         if (hasReliefSurface(*mesh) && (presentedView_.meshes.empty() || presentedView_.meshes.back() != mesh)) {
             presentedView_.meshes.push_back(mesh);
@@ -4668,6 +5200,14 @@ void Renderer::setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes) 
     impl_->setRelief(std::move(meshes));
 }
 
+void Renderer::setReliefDraft(std::vector<std::shared_ptr<const ReliefMesh>> meshes) {
+    impl_->setRelief(std::move(meshes), true);
+}
+
+void Renderer::setReliefFillProtection(std::vector<Bounds> emptyDatumTiles) {
+    impl_->setReliefFillProtection(std::move(emptyDatumTiles));
+}
+
 void Renderer::setAtlas(const SymbolAtlas& atlas) { impl_->setAtlas(atlas); }
 
 void Renderer::setRaster(const Raster& raster) { impl_->setRaster(raster); }
@@ -4699,6 +5239,8 @@ void Renderer::inspectVisibility(Point pixel) { impl_->inspectVisibility(pixel);
 std::span<const VisibilityFinding> Renderer::visibilityFindings() const { return impl_->visibilityFindings(); }
 
 bool Renderer::reliefUploadMayRetry() { return impl_->reliefUploadMayRetry(); }
+bool Renderer::chartGeometryUploadPending() const { return impl_->chartGeometryUploadPending(); }
+bool Renderer::chartGeometryUploadMayRetry() { return impl_->chartGeometryUploadMayRetry(); }
 bool Renderer::chartRasterUploadMayRetry() { return impl_->chartRasterUploadMayRetry(); }
 bool Renderer::basemapUploadMayRetry() { return impl_->basemapUploadMayRetry(); }
 bool Renderer::basemapViewReady() const { return impl_->basemapViewReady(); }

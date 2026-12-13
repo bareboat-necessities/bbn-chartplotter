@@ -46,6 +46,9 @@ using Dataset = std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
 
 constexpr int maxGridIntervals = 128;
 constexpr int maxNetCdfDimension = 2048;
+constexpr std::uint8_t surveyFeatherDistance = 3;
+constexpr std::uint8_t selectedDirectSource = 1;
+constexpr std::uint8_t directWaterCoverage = 2;
 constexpr float maxElevation = 12'000.0F;
 constexpr float missing = std::numeric_limits<float>::quiet_NaN();
 constexpr double degree = 3.14159265358979323846 / 180.0;
@@ -212,7 +215,7 @@ OGRSpatialReference spatialReference(int epsg) {
 std::string fileIdentity(const fs::path& path) {
     struct stat status{};
     if (::stat(path.c_str(), &status) != 0) {
-        throw std::runtime_error("Cannot read NOAA NetCDF relief grid " + path.string());
+        throw std::runtime_error("Cannot read NetCDF relief grid " + path.string());
     }
     // Copying or touching a file cannot set its change time, so a replaced
     // download always has a new identity.
@@ -258,7 +261,7 @@ ConvertedGrid netCdfAsGeoTiff(const fs::path& source, double targetLongitude, st
     if (!input || !tiff || input->GetRasterCount() != 1 ||
         input->GetRasterXSize() > maxNetCdfDimension || input->GetRasterYSize() > maxNetCdfDimension ||
         input->GetGeoTransform(transform.data()) != CE_None) {
-        throw std::runtime_error("Invalid NOAA NetCDF relief grid " + source.string());
+        throw std::runtime_error("Invalid NetCDF relief grid " + source.string());
     }
     const bool geographic = !input->GetSpatialRef() || input->GetSpatialRef()->IsGeographic();
     if (geographic) alignEtopoGrid(*input, transform, targetLongitude);
@@ -291,12 +294,12 @@ ConvertedGrid netCdfAsGeoTiff(const fs::path& source, double targetLongitude, st
         }
         if (!raster) {
             discard();
-            throw std::runtime_error("Cannot decode NOAA NetCDF relief grid " + source.string());
+            throw std::runtime_error("Cannot decode NetCDF relief grid " + source.string());
         }
         if (raster->SetGeoTransform(transform.data()) != CE_None) {
             raster.reset();
             discard();
-            throw std::runtime_error("Cannot position NOAA NetCDF relief grid " + source.string());
+            throw std::runtime_error("Cannot position NetCDF relief grid " + source.string());
         }
         // ERDDAP's ETOPO grid longitude and latitude are WGS 84 even when
         // the response omits a `grid_mapping` variable.
@@ -305,7 +308,7 @@ ConvertedGrid netCdfAsGeoTiff(const fs::path& source, double targetLongitude, st
             if (raster->SetSpatialRef(&geographic) != CE_None) {
                 raster.reset();
                 discard();
-                throw std::runtime_error("Cannot georeference NOAA NetCDF relief grid " + source.string());
+                throw std::runtime_error("Cannot georeference NetCDF relief grid " + source.string());
             }
         }
         // GDAL reports write failures while it closes the dataset.
@@ -318,7 +321,7 @@ ConvertedGrid netCdfAsGeoTiff(const fs::path& source, double targetLongitude, st
     }
     if (fileIdentity(source) != identity) {
         discard();
-        throw std::runtime_error("NOAA NetCDF relief grid changed while converting " + source.string());
+        throw std::runtime_error("NetCDF relief grid changed while converting " + source.string());
     }
     if (!shared) return {partial, true};
     fs::rename(partial, output, error);
@@ -434,6 +437,43 @@ float coastalHeight(float height, const ReliefCoast& coast, Point position, doub
     return static_cast<float>(height * weight);
 }
 
+std::vector<std::uint8_t> surveyCoverageDistance(std::span<const float> elevations, int width,
+                                                 std::stop_token stop) {
+    if (elevations.empty()) return {};
+    std::vector<std::uint8_t> distances(elevations.size());
+    bool hasMissingSamples = false;
+    std::ranges::transform(elevations, distances.begin(), [&](float height) -> std::uint8_t {
+        if (std::isfinite(height)) return surveyFeatherDistance;
+        hasMissingSamples = true;
+        return 0;
+    });
+    if (!hasMissingSamples) return distances;
+    const std::span grid(distances);
+    const auto pass = [&](int first, int end, int advance) {
+        for (int y = first; y != end; y += advance) {
+            if (stop.stop_requested()) return;
+            auto row = grid.subspan(static_cast<std::size_t>(y) * width, width);
+            const auto adjacent = y == first ? std::span<std::uint8_t>{} :
+                grid.subspan(static_cast<std::size_t>(y - advance) * width, width);
+            for (int x = first; x != end; x += advance) {
+                if (row[x] <= 1) continue;
+                auto best = x == first ? surveyFeatherDistance : row[x - advance];
+                if (!adjacent.empty()) {
+                    best = std::min(best, adjacent[x]);
+                    if (x > 0) best = std::min(best, adjacent[x - 1]);
+                    if (x + 1 < width) best = std::min(best, adjacent[x + 1]);
+                }
+                row[x] = std::min(row[x], static_cast<std::uint8_t>(best + 1));
+            }
+        }
+    };
+    // The capped chessboard distance needs two neighboring samples in each
+    // direction. This applies to the one-ring normal stencil as well.
+    pass(0, width, 1);
+    pass(width - 1, -1, -1);
+    return distances;
+}
+
 ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const ReliefRaster> rasters, int intervals,
                      std::stop_token stop, const ReliefCoast& coast, const std::vector<bool>& cut,
                      std::vector<ReliefProvenance>& provenance) {
@@ -443,9 +483,12 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
     }) && std::ranges::any_of(rasters, [](const ReliefRaster& source) {
         return source.kind == ReliefRasterKind::regional && !source.landOnly;
     });
-    // Modulate the normal-computation halo as well as the visible knots.
-    // An extra input ring makes this neighborhood identical across tiles.
-    const int halo = modulate ? 2 : 1;
+    const bool featherMarine = std::ranges::any_of(rasters, [](const ReliefRaster& source) {
+        return isMarinePreview(source.nativePreview);
+    });
+    // Normals use one ring beyond the visible tile. Its marine blend can
+    // depend on the next two rings, while chart curvature needs only one.
+    const int halo = featherMarine ? surveyFeatherDistance : modulate ? 2 : 1;
     const int width = intervals + 1 + halo * 2;
     const auto count = static_cast<std::size_t>(width) * width;
     std::vector<ReliefMaterial> material(count, ReliefMaterial::inferred);
@@ -477,6 +520,8 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
     std::vector<float> surveyedLand(count, missing);
     std::vector<float> charted(count, missing);
     std::vector<float> landPreview;
+    std::vector<float> nativeRegional, nativeSurvey, nativeEstimate;
+    std::vector<std::uint8_t> nativeRegionalDirect, nativeCoastal;
     std::vector<std::uint8_t> withheldSeabed(count, 0);
     // Source-space values keep the inferred shoreline independent of the
     // physical datum shift and interpolate through triangles.
@@ -500,7 +545,9 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
         const bool landDem = source.kind == ReliefRasterKind::landDem;
         const bool landOnly = !encoded && (landDem || source.landOnly);
         const bool knownDatum = source.datum.known();
-        const bool canPreview = !encoded && hasNonWaterSamples && (knownDatum || landDem) &&
+        const bool nativePreview = source.nativePreview != ReliefNativePreview::none;
+        const bool estimated = source.nativePreview == ReliefNativePreview::estimatedCoastalWater;
+        const bool canPreview = !encoded && !estimated && hasNonWaterSamples && (knownDatum || landDem) &&
             source.coverage != ReliefRasterCoverage::nonPositive;
         auto& remaining = encoded ? missingCharted : landDem ? missingSurveyedLand : landOnly ? missingLand : missingSurface;
         if (!encoded && missingCharted == 0 && (landOnly || !modulate)) continue;
@@ -517,13 +564,18 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
         std::optional<float> coverageValue;
         const bool knownSign = source.coverage == ReliefRasterCoverage::positive ||
                                source.coverage == ReliefRasterCoverage::nonPositive;
-        if (!encoded && !canPreview && source.coverage != ReliefRasterCoverage::unchecked && (landOnly || knownSign) &&
+        if (!encoded && !nativePreview && !canPreview && source.coverage != ReliefRasterCoverage::unchecked && (landOnly || knownSign) &&
             normalizer.unavailable(source.datum)) {
             coverageValue = source.coverage == ReliefRasterCoverage::positive ? 1.0F : 0.0F;
         }
         const std::array input{harbor::ElevationRaster{path, 0.0, coverageValue, source.identity}};
         auto elevations = harbor::sampleElevationRasters(input, webMercator, tile.west - halo * step,
             -(tile.north + halo * step), step, width, width, stop);
+        if (stop.stop_requested()) return {};
+        const auto direct = source.gebcoTypes && featherMarine ?
+            sampleGebcoDirectCells(source.path, *source.gebcoTypes,
+                {tile.west - halo * step, tile.north + halo * step}, step, width, stop) :
+            std::vector<std::uint8_t>{};
         if (stop.stop_requested()) return {};
         if (encoded && !source.footprint.empty()) {
             // Accept a warped value only in this source's exact geometry.
@@ -547,11 +599,38 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
         {
             const relief_profile::Scope timer(relief_profile::Stage::meshDatum);
             record = normalizer.normalize(elevations, source.datum, record.source, material, encoded,
-                                          landOnly ? nullptr : &withheldSeabed);
+                                          landOnly || estimated ? nullptr : &withheldSeabed);
         }
         auto& target = encoded ? charted : landDem ? surveyedLand : landOnly ? land : regional;
         for (std::size_t i = 0; i < count; ++i) {
-            const float value = elevations[i];
+            const float value = estimated ? missing : elevations[i];
+            if (nativePreview && !std::isfinite(value) && material[i] == ReliefMaterial::inferred &&
+                !std::isfinite(regional[i]) && std::abs(sourceOriginal[i]) <= maxElevation) {
+                const bool survey = isSurveyPreview(source.nativePreview);
+                const bool coastal = source.nativePreview == ReliefNativePreview::surveyedCoastalWater;
+                const float cutoff = coastal || estimated ? -2.0F : -20.0F;
+                // Keep native survey and optical footprints separate. Their
+                // overlapping water samples carry different source evidence.
+                const bool waterPreview = sourceOriginal[i] < cutoff && (!estimated || sourceOriginal[i] >= -30.0F);
+                if ((!survey && !estimated) || waterPreview) {
+                    auto& draft = estimated ? nativeEstimate : survey ? nativeSurvey : nativeRegional;
+                    if (draft.empty()) draft.assign(count, missing);
+                    if (!survey && !estimated && !direct.empty() && direct[i]) {
+                        if (nativeRegionalDirect.empty()) nativeRegionalDirect.assign(count, 0);
+                        // Survey coverage still protects against optical estimates when a
+                        // higher-priority regional model already supplied the visual baseline.
+                        if (sourceOriginal[i] < 0) nativeRegionalDirect[i] |= directWaterCoverage;
+                        if (!std::isfinite(draft[i])) nativeRegionalDirect[i] |= selectedDirectSource;
+                    }
+                    if (!std::isfinite(draft[i])) {
+                        draft[i] = sourceOriginal[i];
+                        if (coastal) {
+                            if (nativeCoastal.empty()) nativeCoastal.assign(count, 0);
+                            nativeCoastal[i] = 1;
+                        }
+                    }
+                }
+            }
             // Keep a dry visual surface when the model cannot transform the DEM.
             // An unverified land DEM can contribute only inside an ENC land mask.
             if (canPreview && !std::isfinite(value) && sourceOriginal[i] > 0 && sourceOriginal[i] <= maxElevation &&
@@ -604,6 +683,23 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
     grid.width = gridWidth;
     grid.step = step;
     const bool hasLandPreview = !landPreview.empty();
+    const auto surveyDistance = surveyCoverageDistance(nativeSurvey, width, stop);
+    const auto estimateDistance = surveyCoverageDistance(nativeEstimate, width, stop);
+    if (stop.stop_requested()) return {};
+    const auto marinePreview = [](std::span<const float> samples, std::span<const std::uint8_t> distance,
+                                  std::size_t i, float baseline, bool protectBaseline) {
+        if (samples.empty() || !std::isfinite(samples[i])) return baseline;
+        // Keep isolated or partial faces available to the world draft when
+        // the input rasters lack a continuous fallback beneath them.
+        if (!std::isfinite(baseline)) return distance[i] > 1 ? samples[i] : baseline;
+        const auto coverage = static_cast<float>(distance[i]) / surveyFeatherDistance;
+        auto weight = coverage * coverage * (3.0F - 2.0F * coverage);
+        // A direct GEBCO source carries more evidence than mixed or predicted
+        // cells at the edge of a regional survey. Source type never changes
+        // datum authority, and complete regional coverage still wins.
+        if (protectBaseline) weight *= weight;
+        return std::lerp(baseline, samples[i], weight);
+    };
     const auto gridSize = static_cast<std::size_t>(gridWidth) * gridWidth;
     grid.elevation.reserve(gridSize);
     grid.physical.reserve(gridSize);
@@ -623,18 +719,38 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
             const auto kind = material[i];
             float height = regional[i];
             auto classification = regionalOriginal[i];
+            float physical = height;
+            if (kind == ReliefMaterial::inferred) {
+                const auto draft = nativeRegional.empty() ? missing : nativeRegional[i];
+                if (!std::isfinite(height) && std::isfinite(draft)) {
+                    height = classification = draft;
+                    physical = missing;
+                }
+                const auto direct = nativeRegionalDirect.empty() ? 0 : nativeRegionalDirect[i];
+                const auto baseline = height;
+                if (!std::isfinite(physical) && !(direct & directWaterCoverage) && !(baseline >= -2.0F)) {
+                    const auto estimated = marinePreview(nativeEstimate, estimateDistance, i, baseline, false);
+                    if (std::isfinite(estimated)) height = classification = estimated;
+                }
+                const float surveyCutoff = !nativeCoastal.empty() && nativeCoastal[i] ? -2.0F : -20.0F;
+                const auto surveyed = baseline >= surveyCutoff ? height :
+                    marinePreview(nativeSurvey, surveyDistance, i, height, (direct & selectedDirectSource) != 0);
+                if (std::isfinite(surveyed) && surveyed != height) {
+                    // Only the display uses heights from an incompatible survey.
+                    height = classification = surveyed;
+                }
+            }
             const bool inferredLand = !std::isfinite(classification) || classification >= 0;
             if (std::isfinite(depth)) {
-                height = depth;
+                height = physical = depth;
                 classification = -std::abs(depth);
             } else if (std::isfinite(surveyedLand[i]) && (surveyedLand[i] > 0 || inferredLand)) {
-                height = surveyedLand[i];
+                height = physical = surveyedLand[i];
                 classification = std::abs(height);
             } else if (std::isfinite(land[i]) && inferredLand) {
-                height = land[i];
+                height = physical = land[i];
                 classification = std::abs(height);
             }
-            float physical = height;
             const auto preview = hasLandPreview ? landPreview[i] : missing;
             if (!std::isfinite(height) && std::isfinite(preview)) {
                 height = preview;
@@ -1606,7 +1722,9 @@ double OffshoreElevationGrid::elevationAt(Point local, Bounds bounds) const {
 }
 
 double ReliefMesh::physicalOnTriangle(std::array<std::uint32_t, 3> face, std::array<double, 3> weights) const {
-    if (!offshoreGrid.width) {
+    if (!offshoreGrid.width || offshoreGrid.visualOnly) {
+        // Stitching can resolve the physical vertices of a perimeter triangle
+        // even when the offshore grid itself contains only display elevations.
         return weights[0] * physical[face[0]] + weights[1] * physical[face[1]] + weights[2] * physical[face[2]];
     }
     Point local{};
@@ -1690,8 +1808,11 @@ ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<co
     // identically (drawn, classified and physical). The error check sees the
     // fused grid, including any change across overlapping rasters. Require
     // continuous deep water across the entire tile and its halo.
+    const bool visualOffshore = !rasters.empty() && std::ranges::all_of(rasters, [](const ReliefRaster& source) {
+        return source.nativePreview != ReliefNativePreview::none;
+    }) && std::ranges::none_of(grid.physical, [](float z) { return std::isfinite(z); });
     if (allowOffshoreDecimation && controls.empty() && shorelines.empty() && surfaceMasks.empty() &&
-        datumMasks.empty() && offshoreRasterInputs(rasters, frame.datum) &&
+        datumMasks.empty() && (visualOffshore || offshoreRasterInputs(rasters, frame.datum)) &&
         std::ranges::all_of(grid.elevation, [](float z) { return std::isfinite(z) && z < -200.0F; })) {
         if (triangulateOffshore(mesh, grid, addVertex, stop)) {
             // Keep conservative culling bounds even for extrema between kept knots.
@@ -1701,7 +1822,9 @@ ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<co
                 mesh.minimumElevation = std::min(mesh.minimumElevation, *lo);
                 mesh.maximumElevation = std::max(mesh.maximumElevation, *hi);
             }
-            mesh.offshoreGrid = {static_cast<std::uint32_t>(grid.width), std::move(grid.physical)};
+            mesh.offshoreGrid = {static_cast<std::uint32_t>(grid.width),
+                                 visualOffshore ? std::move(grid.elevation) : std::move(grid.physical),
+                                 false, visualOffshore};
             mesh.provenance = std::move(provenance);
             return mesh;
         }
@@ -1861,10 +1984,10 @@ std::optional<ReliefMesh> parseReliefMesh(std::span<const std::uint8_t> payload)
     }
     if (!input.done()) {
         auto& grid = mesh.offshoreGrid;
-        std::uint8_t stitched{};
+        std::uint8_t flags{};
         if (!input.read(&grid.width, sizeof(grid.width)) || grid.width < 4 || grid.width > maxGridIntervals + 3 ||
-            !input.values(grid.elevations, grid.width * grid.width) || !input.read(&stitched, sizeof(stitched)) ||
-            stitched > 1) {
+            !input.values(grid.elevations, grid.width * grid.width) || !input.read(&flags, sizeof(flags)) ||
+            flags > 3) {
             return std::nullopt;
         }
         std::uint32_t bits{};
@@ -1873,7 +1996,8 @@ std::optional<ReliefMesh> parseReliefMesh(std::span<const std::uint8_t> payload)
             z = std::bit_cast<float>(bits);
             if (!std::isfinite(z)) return std::nullopt;
         }
-        grid.stitched = stitched != 0;
+        grid.stitched = (flags & 1) != 0;
+        grid.visualOnly = (flags & 2) != 0;
     }
     if (!input.done() || mesh.frame.empty() || mesh.indices.size() % 3 != 0 ||
         std::ranges::any_of(mesh.indices, [&](std::uint32_t index) { return index >= mesh.vertices.size(); })) {
@@ -1884,7 +2008,7 @@ std::optional<ReliefMesh> parseReliefMesh(std::span<const std::uint8_t> payload)
 
 } // namespace
 
-std::optional<ReliefMesh> readReliefMesh(const fs::path& path) {
+std::optional<ReliefMesh> readReliefMesh(const fs::path& path, bool markUsed) {
     std::vector<std::uint8_t> bytes;
     try {
         bytes = readWholeFile(path, maxReliefMeshBytes);
@@ -1912,7 +2036,7 @@ std::optional<ReliefMesh> readReliefMesh(const fs::path& path) {
     } catch (const std::runtime_error&) {
         return std::nullopt;
     }
-    if (mesh) markCacheEntryUsed(path);
+    if (mesh && markUsed) markCacheEntryUsed(path);
     return mesh;
 }
 
@@ -1986,8 +2110,8 @@ void writeReliefMesh(const fs::path& path, const ReliefMesh& mesh) {
             next += sizeof(delta);
             previous = bits;
         }
-        const std::uint8_t stitched = grid.stitched;
-        append(&stitched, sizeof(stitched));
+        const std::uint8_t flags = (grid.stitched ? 1 : 0) | (grid.visualOnly ? 2 : 0);
+        append(&flags, sizeof(flags));
     }
     const std::uint64_t size = payload.size();
     const auto frame = zstdCompress(payload);

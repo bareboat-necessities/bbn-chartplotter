@@ -38,6 +38,8 @@ struct HttpFetchOptions {
     // Give up when slower than 512 bytes/s for this long; 0 leaves only the timeout.
     long lowSpeedSeconds{30};
     const char* accept{};
+    // Request bounded byte ranges using libcurl's Range syntax. This is independent of resuming a file.
+    std::string range;
     // Append to the destination from this offset, if the server still has the version ifRange names.
     std::uint64_t resumeFrom{};
     std::string ifRange;
@@ -48,12 +50,17 @@ struct HttpFetchOptions {
     const DownloadProgress* progress{};
     // Record the response version while a resumable body is being written.
     const std::filesystem::path* checkpointValidator{};
+    // Check the remaining transfer limit against available disk space just
+    // before the first body write. A bodyless 304 needs no download space.
+    bool checkPayloadSpace{};
 };
 
 struct HttpFetchResult {
     long status{};
     HttpValidator validator;
     std::uint64_t bytes{};
+    std::string contentType;
+    std::int64_t contentLength{-1};
     // The response ignored or rejected the requested byte range.
     bool rangeRefused{};
 };

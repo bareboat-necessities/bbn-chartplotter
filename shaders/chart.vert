@@ -8,6 +8,9 @@ layout(location = 4) in float offsetScale;
 layout(location = 0) out vec4 color;
 layout(location = 1) out vec2 texturePosition;
 layout(location = 2) flat out uint usesAtlas;
+#ifdef PROTECTED_CHART_FILL
+layout(location = 3) out vec4 coverageClip;
+#endif
 
 layout(constant_id = 0) const bool srgbTarget = false;
 
@@ -28,6 +31,11 @@ layout(push_constant) uniform Transform {
     uint reliefFill;
     vec2 layoutOffset;
     float glyphScale;
+#ifdef PROTECTED_CHART_FILL
+    uint clipEnabled;
+    vec2 clipMinimum;
+    vec2 clipMaximum;
+#endif
 } transform;
 
 vec3 toLinear(vec3 srgb) {
@@ -72,6 +80,15 @@ void main() {
     if (transform.reliefFill != 0u) depth = 1.0;
     gl_Position = vec4(transform.tileCenter + projected * transform.worldToClip +
                        (offset + transform.layoutOffset) * transform.pixelToClip, depth, 1.0);
+#ifdef PROTECTED_CHART_FILL
+    coverageClip = vec4(1.0);
+    if (transform.clipEnabled != 0u) {
+        vec2 plane = projected + (offset + transform.layoutOffset) / transform.pixelsPerMeter;
+        vec2 local = transform.oriented == 0u ? plane : transform.cameraRight * plane.x +
+            transform.cameraUp * (plane.y / dot(transform.cameraUp, transform.cameraUp));
+        coverageClip = vec4(local - transform.clipMinimum, transform.clipMaximum - local);
+    }
+#endif
     color = vec4(srgbTarget ? toLinear(ink) : ink, display.a);
     texturePosition = uv;
     usesAtlas = uv.x >= 0.0 ? 1u : 0u;

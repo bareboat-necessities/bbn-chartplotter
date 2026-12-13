@@ -7,6 +7,7 @@
 #include "charts/inventory_store.hpp"
 #include "portrayal/portrayal.hpp"
 #include "raster/raster_tile_cache.hpp"
+#include "relief/world_relief.hpp"
 #include "util/cache_file.hpp"
 
 #ifdef BBN_HAS_FEATURE_DATABASE
@@ -428,6 +429,7 @@ CachePruneResult pruneCache(const fs::path& cacheDirectory, Clock::time_point no
 
     Pruner pruner(now, unusedBefore);
     pruner.leftovers(cacheDirectory);
+    pruner.leftovers(cacheDirectory / worldReliefCacheDirectory);
     pruner.meshes(cacheDirectory / "meshes");
     for (const auto& entry : fs::directory_iterator(cacheDirectory, error)) {
         const auto name = entry.path().filename().string();

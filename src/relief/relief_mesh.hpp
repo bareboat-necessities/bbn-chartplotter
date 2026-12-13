@@ -5,10 +5,10 @@
 #pragma once
 
 #include "core/chart.hpp"
+#include "relief/gebco_grid.hpp"
 #include "relief/vertical_datum.hpp"
 
 #include <filesystem>
-#include <limits>
 #include <limits>
 #include <optional>
 #include <span>
@@ -64,6 +64,7 @@ struct OffshoreElevationGrid {
     std::uint32_t width{};
     std::vector<float> elevations{};
     bool stitched{};
+    bool visualOnly{};
     [[nodiscard]] double elevationAt(Point local, Bounds bounds) const;
 };
 
@@ -94,6 +95,18 @@ struct ReliefMesh {
 
 enum class ReliefRasterKind { regional, encDepth, landDem };
 
+// Regional sources with a nominal or survey-specific vertical reference may
+// provide visual terrain where chart masks do not classify the surface.
+enum class ReliefNativePreview { none, combined, surveyedWater, surveyedCoastalWater, estimatedCoastalWater };
+
+constexpr bool isSurveyPreview(ReliefNativePreview preview) {
+    return preview == ReliefNativePreview::surveyedWater || preview == ReliefNativePreview::surveyedCoastalWater;
+}
+
+constexpr bool isMarinePreview(ReliefNativePreview preview) {
+    return isSurveyPreview(preview) || preview == ReliefNativePreview::estimatedCoastalWater;
+}
+
 // Certified by a full scan of an unmasked, unscaled, finite Float32 grid.
 enum class ReliefRasterCoverage { unchecked, dense, positive, nonPositive };
 
@@ -113,6 +126,8 @@ struct ReliefRaster {
     std::filesystem::path footprint{};
 
     ReliefRasterCoverage coverage{};
+    ReliefNativePreview nativePreview{};
+    std::optional<GebcoTypeIdentifiers> gebcoTypes{};
     bool operator==(const ReliefRaster&) const = default;
 };
 
@@ -177,7 +192,7 @@ ReliefMesh prepareReliefMesh(Bounds tile, const ReliefFrame& frame, std::span<co
 
 // Relief meshes are stored by a key over all their inputs. A missing,
 // damaged or foreign file reads as nothing; writes are atomic.
-std::optional<ReliefMesh> readReliefMesh(const std::filesystem::path& path);
+std::optional<ReliefMesh> readReliefMesh(const std::filesystem::path& path, bool markUsed = true);
 void writeReliefMesh(const std::filesystem::path& path, const ReliefMesh& mesh);
 
 } // namespace chart

@@ -5,6 +5,9 @@ layout(location = 1) in float elevation;
 layout(location = 2) flat in uint shoreline;
 layout(location = 3) flat in uint material;
 layout(location = 4) in float classificationElevation;
+layout(location = 7) in vec4 reliefEdgeDistance;
+layout(location = 8) flat in uint featherPass;
+layout(location = 9) in vec4 coverageClip;
 layout(location = 0) out vec4 color;
 
 layout(constant_id = 0) const bool srgbTarget = false;
@@ -58,10 +61,17 @@ vec3 offshoreNormal() {
 #endif
 
 void main() {
+    if (any(lessThan(coverageClip.xy, vec2(0.0))) || any(lessThanEqual(coverageClip.zw, vec2(0.0)))) discard;
     if (shoreline != 0u) {
         const vec3 ink = vec3(0.035, 0.10, 0.115);
         color = vec4(srgbTarget ? ink : linearToSrgb(ink), 0.78);
         return;
+    }
+    float nearestEdge = min(min(reliefEdgeDistance.x, reliefEdgeDistance.y),
+                            min(reliefEdgeDistance.z, reliefEdgeDistance.w));
+    float opacity = smoothstep(0.0, 1.0, nearestEdge);
+    if ((featherPass == 1u && opacity < 1.0) || (featherPass == 2u && (opacity <= 0.0 || opacity >= 1.0))) {
+        discard;
     }
     float depth = sqrt(clamp(-elevation / 40.0, 0.0, 1.0));
     vec3 seabed = mix(vec3(0.38, 0.58, 0.51), vec3(0.23, 0.36, 0.46), depth);
@@ -74,5 +84,5 @@ void main() {
 #endif
     float direct = max(0.0, dot(normalize(normal), sunDirection));
     vec3 shaded = clamp(albedo * (0.14 + 1.45 * direct), 0.0, 1.0);
-    color = vec4(srgbTarget ? shaded : linearToSrgb(shaded), 1.0);
+    color = vec4(srgbTarget ? shaded : linearToSrgb(shaded), opacity);
 }

@@ -28,6 +28,8 @@ struct DownloadSink {
     std::uint64_t limit;
     std::uint64_t bytes{};
     int error{};
+    fs::path directory;
+    std::error_code spaceError;
 };
 
 std::size_t writeDownload(char* buffer, std::size_t size, std::size_t count, void* user) {
@@ -36,6 +38,12 @@ std::size_t writeDownload(char* buffer, std::size_t size, std::size_t count, voi
         return 0;
     }
     const auto requested = size * count;
+    if (requested && !sink.directory.empty()) {
+        const auto available = fs::space(sink.directory, sink.spaceError).available;
+        if (!sink.spaceError && available < sink.limit) sink.spaceError = std::make_error_code(std::errc::no_space_on_device);
+        sink.directory.clear();
+        if (sink.spaceError) return 0;
+    }
     const auto written = std::fwrite(buffer, 1, requested, sink.file);
     if (written != requested && std::ferror(sink.file)) sink.error = errno;
     sink.bytes += written;
@@ -110,6 +118,9 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     if (options.resumeFrom >= limit) {
         throw std::runtime_error("Partial download exceeds the size limit");
     }
+    if (options.resumeFrom > 0 && !options.range.empty()) {
+        throw std::invalid_argument("Cannot resume a download and request explicit byte ranges");
+    }
     const auto closeFile = [](std::FILE* handle) { std::fclose(handle); };
     std::unique_ptr<std::FILE, decltype(closeFile)> file(
         std::fopen(destination.c_str(), options.resumeFrom > 0 ? "ab" : "wb"), closeFile);
@@ -117,7 +128,11 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
         throw std::system_error(errno, std::generic_category(), "Open download file");
     }
     std::array<char, CURL_ERROR_SIZE> error{};
-    DownloadSink sink{file.get(), limit - options.resumeFrom};
+    DownloadSink sink{.file = file.get(), .limit = limit - options.resumeFrom, .directory = {}, .spaceError = {}};
+    if (options.checkPayloadSpace) {
+        sink.directory = destination.parent_path();
+        if (sink.directory.empty()) sink.directory = ".";
+    }
     curl_easy_setopt(transfer.get(), CURLOPT_URL, url.c_str());
     curl_easy_setopt(transfer.get(), CURLOPT_ERRORBUFFER, error.data());
     curl_easy_setopt(transfer.get(), CURLOPT_USERAGENT, "chart-experiment3/1.0");
@@ -136,7 +151,7 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     if (options.receiveBufferBytes > 0) {
         curl_easy_setopt(transfer.get(), CURLOPT_BUFFERSIZE, options.receiveBufferBytes);
     }
-    const bool identity = options.identityEncoding || options.resumeFrom > 0;
+    const bool identity = options.identityEncoding || options.resumeFrom > 0 || !options.range.empty();
     curl_easy_setopt(transfer.get(), CURLOPT_ACCEPT_ENCODING, identity ? "identity" : "");
     if (identity) curl_easy_setopt(transfer.get(), CURLOPT_HTTP_CONTENT_DECODING, 0L);
     curl_easy_setopt(transfer.get(), CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(sink.limit));
@@ -144,6 +159,7 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     curl_easy_setopt(transfer.get(), CURLOPT_WRITEDATA, &sink);
     curl_easy_setopt(transfer.get(), CURLOPT_HEADERFUNCTION, readHeader);
     curl_easy_setopt(transfer.get(), CURLOPT_HEADERDATA, &outcome);
+    if (!options.range.empty()) curl_easy_setopt(transfer.get(), CURLOPT_RANGE, options.range.c_str());
     curl_slist* list = nullptr;
     const auto append = [&](const std::string& header) {
         if (auto* next = curl_slist_append(list, header.c_str())) list = next;
@@ -179,6 +195,14 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     const auto record = [&] {
         curl_easy_getinfo(transfer.get(), CURLINFO_RESPONSE_CODE, &outcome.status);
         outcome.bytes = sink.bytes;
+        if (!options.range.empty()) {
+            char* contentType = nullptr;
+            curl_off_t contentLength{-1};
+            curl_easy_getinfo(transfer.get(), CURLINFO_CONTENT_TYPE, &contentType);
+            curl_easy_getinfo(transfer.get(), CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &contentLength);
+            if (contentType) outcome.contentType = contentType;
+            outcome.contentLength = contentLength;
+        }
         if (std::fflush(file.get()) != 0 && !sink.error) sink.error = errno;
     };
     bool checkpointed = false;
@@ -214,6 +238,7 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     }
     record();
     if (stop.stop_requested()) throw DownloadCanceled{};
+    if (sink.spaceError) throw std::system_error(sink.spaceError, "Insufficient disk space for download payload");
     if (sink.error) throw std::system_error(sink.error, std::generic_category(), "Write download file");
     if (polled != CURLM_OK) {
         throw std::runtime_error(std::string("Cannot poll download: ") + curl_multi_strerror(polled));

@@ -343,7 +343,7 @@ Launch without `--area`, `--cell`, `--view`, or a local input to restore the las
 
 Use `--rotation DEGREES` for the initial clockwise chart angle and `--tilt DEGREES` for the initial tilt from overhead (0–80°).
 
-Use `--no-relief` to limit tilt to 0–60° and disable relief downloads and preparation. The limit applies to keyboard, mouse, and touch controls, the initial `--tilt`, and restored views. For example, `--no-relief --tilt 75` starts at 60°. The option can be combined with `--prepare-only`; combining it with `--prepare-relief` or `--relief-radius` reports an argument error.
+Use `--no-relief` to limit tilt to the configured relief threshold and disable relief downloads and preparation. The limit applies to keyboard, mouse, and touch controls, the initial `--tilt`, and restored views. With the default threshold, `--no-relief --tilt 75` starts at 60°. The option works with `--prepare-only`. Combining it with `--prepare-relief` or `--relief-radius` reports an argument error.
 
 The bundled fallback coastline uses generalized land polygons and major islands. Active ENCs draw their own coastline within their coverage. The data is [Natural Earth 1:110m land, v5.1.2](https://github.com/nvkelso/natural-earth-vector/blob/v5.1.2/geojson/ne_110m_land.geojson), which Natural Earth releases into the [public domain](https://www.naturalearthdata.com/about/terms-of-use/).
 
@@ -414,7 +414,41 @@ The default read limit is eight references and 64 KiB of decoded text per object
 
 ## Shaded terrain and sea floor
 
-Tilt past 60° to see three-dimensional shaded relief. The relief view keeps selected names of places such as islands, harbors, and channels. At 4 ground metres per pixel or closer, it shows buoys that fit around other buoys and the selected names. Lower the tilt to 58° to return to soundings, navigation lines, lights, and the full chart symbology. The 2° difference keeps small tilt changes around 60° from switching modes repeatedly.
+Install the worldwide draft once to use 3D terrain offline, including where no chart cells are cached.
+
+```sh
+chartplotter --download-relief-world
+chartplotter --offline --view=-158.7,18.7,-154.3,22.3 --tilt 65
+```
+
+The default install is a 1.84 MB GEBCO 2026 ice-surface grid sampled every 64 native cells, about 30 km at the equator. The viewer uses this grid when GEBCO is enabled and can install it in the background on first entering relief. Use `--no-relief-auto-download` to keep relief cache-only while still allowing nautical chart downloads. Use `--offline` to stop network access throughout the viewer. Use `--relief-resolution medium` to install an additional roughly 7.4 km grid or `--relief-resolution full` for the native 15 arc-second grid. The 7.47 GB native worldwide download starts only with that explicit command. Run the same command to resume an interrupted native transfer. `--relief-cache-status` reports retained partial bytes and completed transfers awaiting installation. A completed native transfer that fails raster verification stays on disk and is reported as invalid. Add `--refresh` to replace that transfer. The source grids reach both poles. The existing Web Mercator view reaches approximately 85.05° north and south. [GEBCO Compilation Group, GEBCO 2026 Grid](https://doi.org/10.5285/4f68d5c7-45eb-f999-e063-7086abc036fa)
+
+The viewer reads intersecting grid windows and builds lightweight display tiles on a dedicated worker. The tile mesh reduces triangles on low-curvature deep seabed while retaining its boundary knots. Vulkan keeps the available draft visible during detail downloads, preparation and GPU uploads. Detailed tiles take precedence as they become ready, and exposed detail edges can fade into resident draft terrain. Charted shorelines, pinned depths and matching detail edges stay opaque. The fade changes displayed opacity and preserves geometry, datum references and terrain picking. Large height differences or internal coverage boundaries can still show a step. The draft supplies no physical heights to terrain queries or navigation. Datum-masked ENC areas retain chart fill when charted soundings and grid elevations cannot be reconciled. A fully masked tile without drawable terrain limits fill protection to its footprint.
+
+Visible ENC geometry gets GPU memory ahead of new draft tiles. A resident draft can stay visible while the renderer waits for enough memory to upload relief detail.
+
+The GEBCO Type Identifier grid records how each height was obtained. Local GEBCO crops can cache a matching TID subset. Directly measured GEBCO samples carry more weight where a regional survey fades into the surrounding seabed. Complete regional measurements and authoritative ENC constraints retain priority.
+
+```sh
+chartplotter --list-relief-providers
+chartplotter --relief-provider-info bluetopo
+chartplotter --download-relief-radius=-74.0060,40.7128,200
+chartplotter --download-relief-bbox=-74.1,40.5,-73.9,40.7 --relief-providers gebco,bluetopo,copernicus
+chartplotter --offline --prepare-cached-relief --prepare-jobs 8
+chartplotter --relief-cache-status
+```
+
+For shallow coastal relief in Fiji, install the worldwide draft, then download Digital Earth Pacific’s optical estimates for the area. Keep both providers selected when opening the view offline.
+
+```sh
+chartplotter --download-relief-bbox=177.376,-17.666,177.391,-17.652 --relief-providers dep-bathymetry
+chartplotter --offline --prepare-cached-relief --relief-providers dep-bathymetry
+chartplotter --offline --view=177.376,-17.666,177.391,-17.652 --tilt 65 --relief-providers gebco,dep-bathymetry
+```
+
+Bounding boxes are west, south, east, north in degrees. West greater than east crosses the antimeridian. Radii use longitude, latitude, and nautical miles. Requests are bounded to a useful overview and eligible detail for the requested area. `--relief-cache-verify` checks installed grids, downloaded numeric crops and prepared meshes. `--relief-cache-prune` trims prepared meshes based on age and `--disk-cache-mib`, while installed grids and downloaded sources stay available for offline preparation. `--import-relief-world FILE` accepts a regular WGS 84 GeoTIFF or NetCDF with worldwide coverage and signed elevations in metres. The coarse tier accepts grids up to 3,600 × 1,800 samples so world-overview reads stay bounded. Keep the source attribution. The provider registry, documented datums, and remaining adapters are listed in the [world relief provider notes](docs/world-relief-providers.md).
+
+Tilt past 60° to see three-dimensional shaded relief. Set `--relief-tilt-threshold` to a value from 0° to below 80° to change the entry angle. Lower the tilt to 2° below the threshold, or to horizontal, to return to soundings, navigation lines, lights, and the full chart symbology. The relief view keeps selected names of places such as islands, harbors, and channels. At 4 ground metres per pixel or closer, it shows buoys that fit around other buoys and the selected names. `--relief-land-exaggeration` and `--relief-depth-exaggeration` accept factors from 0.1 to 50 and default to 2 and 12. They change only the projected surface and shading, so existing elevation and mesh caches remain reusable.
 
 The relief mesh follows the finest loaded ENC land and water polygons, including small islands and enclosed water. The two surfaces meet at zero display elevation along their shared charted shoreline. Charted drying areas use the seabed colors at their charted heights. Where no chart classifies the surface, relief shades land and water using the interpolated elevation sign in the source raster's frame. Elevation rasters supply inland heights, with finer USGS 3DEP data where available. Land elevation is exaggerated 2× and depth 12×.
 
@@ -449,7 +483,7 @@ Recurring relief tiles use bounded sampled NOAA models for MLLW, MLW and locally
 
 Use scoped identifiers such as `regional:AUTHORITY:NAME` and `local:AUTHORITY:NAME` for independently documented datums. To integrate a regional model, implement the provider interface or supply the authoritative zero surfaces in a local manifest. Preserve the model's datum definitions, coverage and usage terms when converting grid formats. The PROJ grid catalogue provides WGS 84 ellipsoid-to-EGM96 and EGM2008 grids. Tidal reference surfaces require separate authoritative data for the region. UKHO's VORF, for example, publishes regional tidal separations with specific usage terms. [PROJ Datumgrid catalogue](https://cdn.proj.org/) · [UKHO VORF model notes](https://data.admiralty.co.uk/portal/sharing/rest/content/items/d7b4de45ac4b4a7ca9aaecab37a59194/data)
 
-`--prepare-relief` prepares the initial relief view and its cache without opening a window. Give it a chart selection and `--view`, or use `--area` to select NOAA charts by bounding box. `--relief-radius LON,LAT,NM` prepares the bounding view of a geographic radius. Reopen with the same view, window size and tilt under `--offline`. Leave local datum files in place if the relief was prepared with them.
+`--prepare-relief` prepares the initial relief view and its cache without opening a window. Give it a chart selection and `--view`, or use `--area` to select NOAA charts by bounding box. With `--offline --prepare-relief --view ...`, an installed worldwide grid can supply the requested view when the detailed cache has no terrain there. `--relief-radius LON,LAT,NM` prepares the bounding view of a geographic radius. Reopen with the same view, window size and tilt under `--offline`. Leave local datum files in place if the relief was prepared with them.
 
 Use `--prepare-cached-relief` to build or verify just the 3D relief meshes for all cached elevation tiles in one offline run.
 
@@ -486,6 +520,10 @@ In five alternating CPU-only runs on Debian Trixie amd64 against baseline `4a563
 The same CPU fixture with stitching enabled measured 0.18 ms (median of five runs) to reconcile 40 shared segments across the mixed-resolution island edge. Edge preparation reserved 135 KiB of peak managed CPU memory. In five alternating runs against `6158114`'s relief code, median cold preparation for two tiles was 29.94 ms at zoom 6 (29.94 ms before) and 33.09 ms at zoom 10 (30.19 ms before). Warm reopening was 2.00 ms at zoom 6 (1.45 ms before) and 2.93 ms at zoom 10 (2.61 ms before). The mocked progressive run used 0.68 MiB of peak relief mesh storage and 74,704 KiB median peak process RSS over three runs. These synthetic amd64 measurements are for two tiles.
 
 ### Relief views
+
+The [worldwide relief benchmarks](docs/world-relief-benchmarks.md) document matched offline captures, cache reopening and the interactive Vulkan replay. The [Worldwide relief visual regression workflow](https://github.com/bareboat-necessities/bbn-chartplotter/actions/workflows/world-relief-visuals.yml) publishes each capture and its profile.
+
+![Matched offline Hawaii views with the GEBCO draft and ETOPO refinement](docs/world-relief-hawaii.png)
 
 The [native portrayal comparison workflow](https://github.com/bareboat-necessities/bbn-chartplotter/actions/workflows/native-portrayal-comparison.yml) renders these views with `tools/render_relief_views.py` after each push to `main` and refreshes them here. They show the harbors from the [Chart Experiment 1](https://github.com/bareboat-necessities/chart-experiment1) screenshots. Each view loads the NOAA cells in its area with the default 2× land and 12× depth exaggeration. The [relief manifest](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/relief/manifest.json) records the code revision and any elevation source that was unavailable during the render.
 

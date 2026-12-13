@@ -1486,6 +1486,56 @@ void testLevelChangeKeepsRelief(const std::filesystem::path& cache) {
     }
 }
 
+void testLevelChangeKeepsUnmeshedDatumFill(const std::filesystem::path& cache) {
+    constexpr chart::ReliefTile original{10, 309, 378};
+    constexpr chart::ReliefTile target{9, 154, 189};
+    const auto bounds = chart::reliefTileBounds(original);
+    const auto coverage = chart::reliefTileBounds(target);
+    const auto center = bounds.center();
+    const auto scale = (bounds.east - bounds.west) / 512;
+    const chart::View initial{center, scale, 0, 70}, wider{center, scale * 2, 0, 70};
+    constexpr chart::Point viewport{40, 20};
+    require(chart::selectReliefTiles(initial, viewport, 0).visible == std::vector{original} &&
+                chart::selectReliefTiles(wider, viewport, 0).visible == std::vector{target},
+            "The unmeshed datum fixture did not select one tile per level");
+
+    writeReliefTile(cache, original, false, -400, {}, false);
+    writeReliefTile(cache, target, false, -400, {}, false);
+    const auto enc = cache / "OFFSHORE.000";
+    // The shoreline is outside both requested tiles. The tile has chart coverage but
+    // the regional grid's datum is unverified and no chart geometry can fill the mesh.
+    writeCoastlineCell(enc, {coverage.east + 10'000, center.y}, {coverage.east + 12'000, center.y});
+    const std::array cells{chart::EncReliefCell{"OFFSHORE", coverage,
+        {.path = enc, .archiveIndex = std::nullopt}, 14000, 5}};
+    chart::WorkerPool pool(1);
+    chart::ReliefLoader loader(pool, cache, true, false, 0);
+    loader.requestViewport(initial, viewport, chart::Activity::idle, true, cells);
+    loader.wait();
+    const auto first = loader.take();
+    require(first && first->ready && first->meshes.empty() && first->unmeshedDatumTiles == std::vector{original},
+            "An omitted chart tile lost its fill protection when no mesh was prepared");
+
+    std::promise<void> release, entered;
+    const auto started = entered.get_future();
+    auto worker = pool.submit(chart::Priority::visibleChart, [gate = release.get_future().share(), &entered] {
+        entered.set_value();
+        gate.wait();
+    });
+    const bool paused = started.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    const bool changed = loader.requestViewport(wider, viewport, chart::Activity::idle, true, cells);
+    const auto pending = loader.take();
+    release.set_value();
+    worker.get();
+    require(paused && changed && pending && !pending->ready && pending->meshes.empty() &&
+                pending->unmeshedDatumTiles == first->unmeshedDatumTiles,
+            "Changing levels dropped empty-tile fill protection before the replacement was ready");
+    loader.wait();
+    const auto settled = loader.take();
+    require(settled && settled->ready && settled->meshes.empty() &&
+                settled->unmeshedDatumTiles == std::vector{target},
+            "The settled replacement did not publish its own chart fill protection");
+}
+
 enum class PressureHandoff { recover, disable, supersede };
 
 void testLevelPressureKeepsRelief(const std::filesystem::path& cache, PressureHandoff handoff) {
@@ -1616,7 +1666,8 @@ void testReliefPreviewCoverage(const std::filesystem::path& cache, LocalReliefPr
     };
     chart::WorkerPool pool(1);
     std::counting_semaphore<1024> available{0};
-    chart::ReliefLoader loader(pool, cache, false, false, 0, [&] { available.release(); }, {}, {download});
+    chart::ReliefLoader loader(pool, cache, false, false, 0, [&] { available.release(); }, {},
+                              {.download = download, .providers = chart::parseReliefProviders("etopo")});
     loader.requestViewport(initial, viewport, chart::Activity::idle, true);
     loader.wait();
     const auto shown = loader.take();
@@ -1747,7 +1798,7 @@ void testVdatumLoader(const std::filesystem::path& cache) {
         FakeVdatum vdatum;
         std::counting_semaphore<1024> available{0};
         chart::ReliefLoader loader(pool, cache, false, true, 0, [&] { available.release(); },
-                                   {{}, vdatum.transport()});
+                                   {{}, vdatum.transport()}, {.providers = chart::parseReliefProviders("etopo,3dep")});
         const auto run = collect(loader, available);
         require(run.last.meshes.size() == 2 && run.last.datum.text() == "Relief datum EGM2008",
                 "Relief with VDatum on demand did not finish in its EGM2008 frame: " + run.last.datum.text());
@@ -1808,6 +1859,25 @@ void testVdatumLoader(const std::filesystem::path& cache) {
                 "An incomplete local grid failed to supply compatible elevations while offline");
     }
     {
+        const auto fresh = cache / "failed-offline-probe";
+        writeTiles(fresh);
+        std::atomic_size_t probes{};
+        chart::VdatumCachePolicy policy;
+        policy.now = [&] {
+            if (++probes <= 2) throw std::runtime_error("Simulated VDatum cache probe failure");
+            return std::chrono::system_clock::now();
+        };
+        FakeVdatum unused;
+        std::counting_semaphore<1024> available{0};
+        chart::ReliefLoader loader(pool, fresh, true, true, 0, [&] { available.release(); },
+                                   {.vdatum = unused.transport(), .vdatumRetry = std::chrono::milliseconds(5),
+                                    .vdatumPolicy = std::move(policy)});
+        const auto run = collect(loader, available);
+        require(run.last.meshes.size() == 2, "A failed offline VDatum probe must not block usable terrain");
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        require(probes == 2, "Offline relief retried a failed VDatum cache probe");
+    }
+    {
         // VDatum down at first: relief goes ahead without it, and every tile
         // asks again once the retry delay has passed.
         const auto outage = cache / "outage";
@@ -1816,7 +1886,8 @@ void testVdatumLoader(const std::filesystem::path& cache) {
         vdatum.unreachable = true;
         std::counting_semaphore<1024> available{0};
         chart::ReliefLoader loader(pool, outage, false, true, 0, [&] { available.release(); },
-                                   {{}, vdatum.transport(), 8, std::chrono::milliseconds(20)});
+                                   {{}, vdatum.transport(), 8, std::chrono::milliseconds(20)},
+                                   {.providers = chart::parseReliefProviders("etopo,3dep")});
         const auto run = collect(loader, available);
         require(run.last.datum.unavailable == std::vector<std::string>{"USGS 3DEP"},
                 "Relief did not go ahead without an unreachable VDatum: " + run.last.datum.text());
@@ -1839,7 +1910,8 @@ void testVdatumLoader(const std::filesystem::path& cache) {
         vdatum.unreachable = true;
         std::counting_semaphore<1024> available{0};
         chart::ReliefLoader loader(pool, stuck, false, true, 0, [&] { available.release(); },
-                                   {{}, vdatum.transport(), 8, std::chrono::milliseconds(20)});
+                                   {{}, vdatum.transport(), 8, std::chrono::milliseconds(20)},
+                                   {.providers = chart::parseReliefProviders("etopo,3dep")});
         const auto run = collect(loader, available, {}, 10);
         require(run.last.meshes.size() == 2 && run.last.datum.omitted == 2,
                 "Relief did not go ahead without an unreachable VDatum");
@@ -1902,7 +1974,8 @@ void testProgressiveLoader(const std::filesystem::path& cache, bool benchmark = 
     auto firstUsable = begun, refinedAt = begun;
     std::size_t updatedTiles = 0;
     {
-        chart::ReliefLoader loader(pool, cache, false, false, 0, [&] { available.release(); }, {{}, transport});
+        chart::ReliefLoader loader(pool, cache, false, false, 0, [&] { available.release(); }, {{}, transport},
+                                   {.providers = chart::parseReliefProviders("etopo,3dep")});
         loader.requestViewport(view, viewport, chart::Activity::idle, true);
         require(requested.try_acquire_until(deadline()), "Visible relief did not queue a datum transfer");
         const auto preview = receive(loader, [](const auto& update) { return update.meshes.size() == 2; });
@@ -2123,7 +2196,7 @@ void testRasterRetry(const std::filesystem::path& cache) {
     chart::WorkerPool pool(2);
     std::counting_semaphore<1024> available{0};
     chart::ReliefLoader loader(pool, cache, false, true, 0, [&] { available.release(); }, {model},
-                               {download, std::chrono::milliseconds(20)});
+                               {download, std::chrono::milliseconds(20), chart::parseReliefProviders("etopo,3dep")});
     const auto etopo = [](const chart::ReliefUpdate& update, int x) {
         return std::ranges::any_of(update.meshes, [&](const auto& entry) {
             return entry.first.x == x && std::ranges::any_of(entry.second->provenance, [](const auto& record) {
@@ -2401,7 +2474,7 @@ int main(int argc, char** argv) {
         cache = temporary;
         const bool benchmark = argc == 2 && std::string_view(argv[1]) == "--progressive-benchmark";
         if (argc != 1 && !benchmark) throw std::invalid_argument("Usage: relief-datum-tests [--progressive-benchmark]");
-        const std::array<std::pair<const char*, std::function<void()>>, 36> tests{{
+        const std::array<std::pair<const char*, std::function<void()>>, 37> tests{{
             {"identity and sign", testIdentityAndSign},
             {"separation grids", testGridModel},
             {"offline local datum grids", [&] { testLocalDatumGrids(cache / "grids"); }},
@@ -2424,6 +2497,7 @@ int main(int argc, char** argv) {
             {"cached native relief leaves incompatible heights out", [&] { testCachedNativeRelief(cache / "native-relief"); }},
             {"pan retains visible relief while stitching", [&] { testPanKeepsStitchedRelief(cache / "pan"); }},
             {"camera changes retain visible relief until replacement", [&] { testLevelChangeKeepsRelief(cache / "level-change"); }},
+            {"camera changes retain unmeshed datum protection", [&] { testLevelChangeKeepsUnmeshedDatumFill(cache / "datum-fill"); }},
             {"coastline previews retain visible terrain", [&] {
                 testReliefPreviewCoverage(cache / "coastline-preview", LocalReliefPreview::coastline);
             }},

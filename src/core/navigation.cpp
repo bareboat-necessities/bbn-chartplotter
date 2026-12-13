@@ -115,6 +115,12 @@ void Navigation::setReliefEnabled(bool enabled) {
     constrain();
 }
 
+void Navigation::setReliefStyle(ReliefStyle style) {
+    view_.relief = style;
+    view_.retainRelief = false;
+    constrain();
+}
+
 void Navigation::setViewport(Point viewport) {
     viewport_ = {std::max(1.0, viewport.x), std::max(1.0, viewport.y)};
     constrain();
@@ -180,7 +186,7 @@ void Navigation::transform(double factor, Point from, Point to, double rotationD
 
 void Navigation::constrain() {
     view_.rotation = std::isfinite(view_.rotation) ? std::remainder(view_.rotation, 360.0) : 0.0;
-    const double tiltLimit = reliefEnabled_ ? maximumViewTilt : reliefTiltThreshold;
+    const double tiltLimit = reliefEnabled_ ? maximumViewTilt : view_.relief.tiltThreshold;
     view_.tilt = std::isfinite(view_.tilt) ? std::clamp(view_.tilt, 0.0, tiltLimit) : 0.0;
     view_.retainRelief = reliefEnabled_ && usesRelief(view_);
     const auto footprint = worldExtents(viewBasis(view_), viewport_);
