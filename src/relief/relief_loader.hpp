@@ -65,6 +65,8 @@ struct ReliefUpdate {
     bool ready{};
     std::size_t resourceLimited{};
     ReliefDatumSummary datum;
+    // Charted tiles with datum omissions and no drawable terrain surface.
+    std::vector<ReliefTile> unmeshedDatumTiles;
 };
 
 class EncReliefData;

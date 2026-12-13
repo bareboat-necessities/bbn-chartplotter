@@ -251,7 +251,7 @@ bool CopernicusRelief::loadCoverage(ReliefProvider provider, const fs::path& cac
     return index.loaded = true;
 }
 
-bool CopernicusRelief::writeCrop(ReliefProvider provider, Bounds geographic, bool preferGlo30,
+bool CopernicusRelief::writeCrop(ReliefProvider provider, Bounds geographic,
                                const fs::path& cache, const fs::path& destination,
                                const ReliefFetch& transport, std::stop_token stop) {
     if ((provider != ReliefProvider::copernicus30 && provider != ReliefProvider::copernicus90) ||
@@ -259,34 +259,21 @@ bool CopernicusRelief::writeCrop(ReliefProvider provider, Bounds geographic, boo
         throw std::invalid_argument("Invalid Copernicus DEM crop");
     }
     if (!loadCoverage(provider, cache, destination.parent_path(), transport, stop)) return false;
-    if (preferGlo30) {
-        try {
-            preferGlo30 = loadCoverage(ReliefProvider::copernicus30, cache, destination.parent_path(), transport, stop);
-        } catch (const std::exception&) {
-            // A finer catalogue failure must not stop the coarse provider.
-            preferGlo30 = false;
-        }
-    }
     registerGdalDrivers();
     const ThreadConfig timeout("GDAL_HTTP_TIMEOUT", "12");
     const ThreadConfig connect("GDAL_HTTP_CONNECTTIMEOUT", "4");
     const ThreadConfig directory("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR");
     const auto& inventory = coverage(provider).cells;
-    const auto& finer = coverage(ReliefProvider::copernicus30).cells;
     std::vector<std::pair<int, int>> granules;
-    bool needsCoarse = false;
     for (int lat = static_cast<int>(std::floor(geographic.south)); lat < std::ceil(geographic.north); ++lat) {
         for (int lon = static_cast<int>(std::floor(geographic.west)); lon < std::ceil(geographic.east); ++lon) {
             if (stop.stop_requested()) return false;
             const auto cell = cellIndex(lon, lat);
             if (!inventory[cell]) continue;
             granules.emplace_back(lon, lat);
-            needsCoarse |= !preferGlo30 || !finer[cell];
         }
     }
-    if (!needsCoarse) return false;
-    // If only part of a crop needs GLO-90, keep that full GLO-90 crop
-    // reusable even when a later run enables only the coarse provider.
+    if (granules.empty()) return false;
     using Dataset = std::unique_ptr<GDALDataset, DatasetCloser>;
     std::vector<Dataset> datasets;
     for (const auto& [lon, lat] : granules) {

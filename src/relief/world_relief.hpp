@@ -6,6 +6,7 @@
 
 #include "relief/relief_mesh.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -45,12 +46,18 @@ void importWorldRelief(const std::filesystem::path& cache, WorldReliefResolution
 
 std::vector<WorldReliefLevel> worldReliefStatus(const std::filesystem::path& cache, bool verify = false);
 
+struct WorldReliefDownload {
+    std::function<void(const std::filesystem::path&, std::stop_token)> install;
+    std::chrono::steady_clock::duration retryDelay{std::chrono::minutes(2)};
+};
+
 // Bounded, asynchronous Web Mercator tiles derived from the installed
 // geographic grid. Their native, uncertain heights are for display only.
 class WorldReliefLoader {
 public:
     explicit WorldReliefLoader(std::filesystem::path cacheDirectory, std::function<void()> wake = {},
                                bool autoDownload = false);
+    WorldReliefLoader(std::filesystem::path cacheDirectory, std::function<void()> wake, WorldReliefDownload download);
     ~WorldReliefLoader();
 
     bool requestViewport(View view, Point logicalSize, bool enabled);

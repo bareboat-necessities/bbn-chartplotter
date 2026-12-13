@@ -204,6 +204,45 @@ void testDraftReliefComposition(chart::Renderer& renderer) {
     renderer.setRelief({});
 }
 
+void testEmptyDatumFillProtection(chart::Renderer& renderer) {
+    using namespace chart;
+    constexpr View steep{{}, 1, 0, 70};
+    constexpr int row = height / 2;
+    constexpr int west = width / 2 - 100, east = width / 2 + 100;
+    auto fixture = testChart();
+    fixture.tiles.clear();
+    for (const auto bounds : {Bounds{-300, -500, 0, 500}, Bounds{0, -500, 300, 500}}) {
+        auto& area = fixture.tiles.emplace_back();
+        area.bounds = bounds;
+        for (const auto point : triangles(bounds)) {
+            area.vertices.push_back({static_cast<float>(point.x), static_cast<float>(point.y), 0, 0, areaColor});
+        }
+        area.reliefRanges.push_back({ReliefKind::area, 0, 6});
+    }
+    renderer.addChart(fixture);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{&fixture});
+    renderer.setRelief({});
+    renderer.setReliefDraft({});
+    const auto chartFill = snapshot(renderer, steep);
+
+    const auto coarse = surface({-1100, -1100, 1100, 1100}, 8, ReliefMaterial::land);
+    renderer.setReliefDraft({coarse});
+    const auto draft = snapshot(renderer, steep);
+    expect(pixel(draft, west, row) != pixel(chartFill, west, row) &&
+               pixel(draft, east, row) != pixel(chartFill, east, row),
+           "The fixture should show draft over both uncovered ENC fills");
+
+    renderer.setReliefFillProtection({{-300, -500, 0, 500}});
+    const auto masked = snapshot(renderer, steep);
+    expect(pixel(masked, west, row) == pixel(chartFill, west, row) &&
+               pixel(masked, east, row) == pixel(draft, east, row) &&
+               renderer.visibilityReport().visibleDetailedRelief == 0,
+           "An empty datum-masked detail tile must protect its chart fill and leave the neighboring draft visible");
+    renderer.setReliefFillProtection({});
+    renderer.setReliefDraft({});
+    renderer.removeChart(fixture);
+}
+
 void testReliefEdgeFeather(chart::Renderer& renderer) {
     using namespace chart;
     constexpr View steep{{}, 1, 0, 70};
@@ -265,6 +304,34 @@ void testReliefEdgeFeather(chart::Renderer& renderer) {
     expect(pixel(charted, leftEdge + 4, row) == detailColor,
            "The displayed draft should leave charted relief edges opaque");
     renderer.removeChart(chart);
+    renderer.setRelief({});
+    renderer.setReliefDraft({});
+}
+
+void testReliefFeatherOcclusion(chart::Renderer& renderer) {
+    using namespace chart;
+    constexpr View steep{{}, 1, 0, 70};
+    const ChartCoordinates coordinates(steep, {width, height}, {width, height});
+    const auto draft = surface({-1100, -1100, 1100, 1100}, 0, ReliefMaterial::land);
+    const auto near = surface({-450, -550, 450, 0}, 50, ReliefMaterial::water);
+    near->frame = "NAVD88";
+    const auto far = surface({-450, 0, 450, 1000}, -10, ReliefMaterial::water);
+    far->frame = "EGM2008";
+    const auto sampleRow = static_cast<int>(std::round(coordinates.screenAtRelief({0, 0}, 50).y + 5));
+    renderer.setActiveCharts({});
+    renderer.setReliefDraft({draft});
+    renderer.setRelief({near});
+    const auto draftBehindEdge = snapshot(renderer, steep);
+    renderer.setRelief({far});
+    const auto farCore = snapshot(renderer, steep);
+    renderer.setRelief({near, far});
+    const auto nearFirst = snapshot(renderer, steep);
+    renderer.setRelief({far, near});
+    const auto farFirst = snapshot(renderer, steep);
+    const auto blended = pixel(nearFirst, width / 2, sampleRow);
+    expect(nearFirst.rgba == farFirst.rgba && blended != pixel(draftBehindEdge, width / 2, sampleRow) &&
+               blended != pixel(farCore, width / 2, sampleRow),
+           "An overlapping translucent edge must blend over the opaque detail core in either submission order");
     renderer.setRelief({});
     renderer.setReliefDraft({});
 }
@@ -2383,7 +2450,9 @@ int main(int argc, char** argv) {
         testReliefReplacementAllocationFailure(renderer, *resources);
         testReliefTiltContinuity(renderer);
         testDraftReliefComposition(renderer);
+        testEmptyDatumFillProtection(renderer);
         testReliefEdgeFeather(renderer);
+        testReliefFeatherOcclusion(renderer);
         testDecluttering(renderer, fixture);
         testExaggeration(renderer);
         testChartedMaterials(renderer);

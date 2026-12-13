@@ -13,10 +13,13 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <mutex>
 #include <numbers>
 #include <stdexcept>
 #include <utility>
@@ -25,6 +28,7 @@
 namespace {
 
 using namespace chart;
+using namespace std::chrono_literals;
 namespace fs = std::filesystem;
 
 constexpr auto coarse = WorldReliefResolution::coarse;
@@ -61,11 +65,12 @@ public:
     fs::path path;
 };
 
-enum class Fixture { complete, refined, flatOcean, noDataPatch, empty, invalidElevation, regional };
+enum class Fixture { complete, refined, refinedWithHole, flatOcean, noDataPatch, empty, invalidElevation, regional };
 
 void writeFixture(const fs::path& path, Fixture kind, double west = -180) {
     constexpr double radians = std::numbers::pi / 180.;
-    const auto spacing = kind == Fixture::refined ? 0.25 : 1.0;
+    const bool refined = kind == Fixture::refined || kind == Fixture::refinedWithHole;
+    const auto spacing = refined ? 0.25 : 1.0;
     const auto columns = static_cast<int>(360 / spacing);
     const auto rows = columns / 2;
 
@@ -93,9 +98,10 @@ void writeFixture(const fs::path& path, Fixture kind, double west = -180) {
             const auto lon = west + (x + 0.5) * spacing;
             auto& sample = samples[static_cast<std::size_t>(y) * columns + x];
             const auto base = 600 * std::sin(lon * radians) + 250 * std::sin(lat * radians);
-            sample = static_cast<short>(std::lround(base + (kind == Fixture::refined ? 2'000 : 0)));
+            sample = static_cast<short>(std::lround(base + (refined ? 2'000 : 0)));
             if (kind == Fixture::flatOcean) sample = -4200;
-            if (kind == Fixture::empty || (kind == Fixture::noDataPatch && std::abs(lat) < 14 && std::abs(lon) < 14)) {
+            const bool hole = kind == Fixture::noDataPatch || kind == Fixture::refinedWithHole;
+            if (kind == Fixture::empty || (hole && std::abs(lat) < 14 && std::abs(lon) < 14)) {
                 sample = noData;
             }
         }
@@ -272,7 +278,7 @@ void checkResolutionChanges(const fs::path& directory, const fs::path& input) {
 
     const auto masked = directory / "refined-masked.tif";
     const auto coverageCache = directory / "levels-with-holes";
-    writeFixture(masked, Fixture::noDataPatch);
+    writeFixture(masked, Fixture::refinedWithHole);
     importWorldRelief(coverageCache, coarse, input);
     importWorldRelief(coverageCache, WorldReliefResolution::medium, masked);
     WorldReliefLoader coverageLoader(coverageCache);
@@ -280,11 +286,15 @@ void checkResolutionChanges(const fs::path& directory, const fs::path& input) {
     const auto fullCoverage = awaitViewport(loader, overlap);
     const auto fallbackCoverage = awaitViewport(coverageLoader, overlap);
     require(fallbackCoverage.size() == fullCoverage.size(), "Higher-resolution NoData removed a coarse tile");
+    require(std::ranges::all_of(fullCoverage, usesRefinedHeights) && std::ranges::none_of(fallbackCoverage, usesRefinedHeights),
+            "Neighboring draft tiles used incompatible grid heights across a coverage boundary");
     for (const auto& mesh : fallbackCoverage) {
         require(std::ranges::all_of(mesh->vertices, [](const auto& vertex) {
             return std::isfinite(vertex.classificationElevation);
         }), "A partly covered fine tile punched a hole through the coarse surface");
     }
+    const auto clearCoverage = awaitViewport(coverageLoader, {mercator(30, 4), 1'500, 0, 72});
+    require(std::ranges::all_of(clearCoverage, usesRefinedHeights), "Selecting a complete fine area did not restore refinement");
 }
 
 void checkBadImports(const fs::path& directory, const fs::path& good) {
@@ -385,6 +395,44 @@ void checkViewportReplacement(const fs::path& cache) {
     }
 }
 
+void checkDownloadRetry(const fs::path& cache, const fs::path& fixture, bool suspend) {
+    std::mutex mutex;
+    std::condition_variable changed;
+    unsigned notices = 0;
+    std::atomic_uint attempts{};
+    const auto retryDelay = suspend ? 250ms : 20ms;
+    WorldReliefLoader loader(cache, [&] {
+        const std::lock_guard lock(mutex);
+        ++notices;
+        changed.notify_all();
+    }, WorldReliefDownload{[&](const fs::path& directory, std::stop_token stop) {
+        if (++attempts == 1) throw std::runtime_error("Simulated world relief transport failure");
+        require(!stop.stop_requested(), "World download retry started with a cancelled token");
+        importWorldRelief(directory, coarse, fixture);
+    }, retryDelay});
+
+    const View view{mercator(-68, -43), 2'000, 11, 76};
+    loader.requestViewport(view, viewport, true);
+    const auto waitFor = [&](unsigned count) {
+        std::unique_lock lock(mutex);
+        return changed.wait_for(lock, 3s, [&] { return notices >= count; });
+    };
+    require(waitFor(1), "The first failed download did not finish");
+    if (suspend) {
+        loader.requestViewport(view, viewport, false);
+        loader.wait();
+        {
+            std::unique_lock lock(mutex);
+            require(!changed.wait_for(lock, retryDelay * 2, [&] { return attempts > 1; }),
+                    "The world relief worker retried while the view was suspended");
+        }
+        loader.requestViewport(view, viewport, true);
+    }
+    require(waitFor(2), "The idle world relief worker did not wake at its retry deadline");
+    const auto result = loader.take();
+    require(attempts == 2 && result && !result->empty(), "The retry did not install and publish cached terrain");
+}
+
 } // namespace
 
 int main() {
@@ -405,6 +453,8 @@ int main() {
         checkInterruptedDownload(directory.path, fixture);
         checkNetcdf4Cache(directory.path, fixture);
         checkViewportReplacement(cache);
+        checkDownloadRetry(directory.path / "retry", fixture, false);
+        checkDownloadRetry(directory.path / "retry-suspended", fixture, true);
         std::cout << "World relief tests passed\n";
         return 0;
     } catch (const std::exception& error) {

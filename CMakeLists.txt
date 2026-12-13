@@ -289,6 +289,10 @@ if(BUILD_TESTING)
     add_test(NAME auxiliary-relief-tests COMMAND auxiliary-relief-tests)
     set_tests_properties(auxiliary-relief-tests PROPERTIES TIMEOUT 20)
 
+    add_executable(regional-relief-grid-tests tests/regional_relief_grid_tests.cpp)
+    target_include_directories(regional-relief-grid-tests PRIVATE src)
+    add_test(NAME regional-relief-grid-tests COMMAND regional-relief-grid-tests)
+
     add_executable(relief-tests tests/relief_tests.cpp)
     target_link_libraries(relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
     add_test(NAME relief-tests COMMAND relief-tests)

@@ -10,6 +10,7 @@ layout(location = 2) flat out uint shoreline;
 layout(location = 3) flat out uint material;
 layout(location = 4) out float classificationElevation;
 layout(location = 7) out vec4 reliefEdgeDistance;
+layout(location = 8) flat out uint featherPass;
 
 #ifdef OFFSHORE_NORMALS
 layout(location = 5) out vec2 normalUv;
@@ -31,10 +32,9 @@ layout(push_constant) uniform Transform {
     float shorelineDepthBias;
     vec4 edgeBounds;
     vec4 inverseFeatherWidths;
-#ifdef OFFSHORE_NORMALS
     float inverseTileWidth;
     uint stitchedEdges;
-#endif
+    uint featherPass;
 } frame;
 
 void main() {
@@ -68,4 +68,5 @@ void main() {
     vec4 distanceToEdge = vec4(position.xy - frame.edgeBounds.xy, frame.edgeBounds.zw - position.xy);
     reliefEdgeDistance = mix(vec4(1.0), distanceToEdge * frame.inverseFeatherWidths,
                              greaterThan(frame.inverseFeatherWidths, vec4(0.0)));
+    featherPass = frame.featherPass;
 }

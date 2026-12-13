@@ -45,6 +45,8 @@ A separate cold offline launch used NOAA ENC cells `US5NYCCF` and `US5NYCCG` alo
 
 Three alternating warm 60-frame runs used the same 640 × 400 Hawaii viewport at 65° tilt with one ETOPO tile over the GEBCO draft. In 37 rows with an exposed hard edge, the mean adjacent RGB-channel jump on the 0–255 scale fell from 59.3 to 3.9. The mean peak jump across the 12-pixel transition band fell from 60.1 to 17.8. Median run-average GPU render time on Lavapipe was 5.75 ms before feathering and 5.84 ms with feathering. CPU frame-time p50 was 6.05 and 6.36 ms. Geometry uploads occupied 0.466 MiB in both versions.
 
+The review update separates opaque cores from translucent edges to preserve overlapping terrain regardless of submission order. The revised Hawaii image matched the earlier feathered image byte for byte. During a second set of three alternating 60-frame runs with concurrent builds, median run-average Lavapipe GPU render time was 4.82 ms without feathering and 6.21 ms with the revised renderer. CPU frame-time p50 was 5.22 and 6.55 ms. A same-session timing comparison between the two feather implementations remains unavailable.
+
 ![Matched Hawaii detail edge before and after the opacity taper](world-relief-boundary.png)
 
 A live New York Harbor request cached one GEBCO elevation crop and its co-registered classification crop in 4.68 seconds. The TID file used 15,148 bytes. The cache verifier reported zero invalid entries.
@@ -58,7 +60,7 @@ xvfb-run -a python3 tools/render_world_relief.py ./build/chartplotter ./world-re
   --baseline /path/to/baseline/chartplotter --all-geographies --stress
 ```
 
-The interactive replay tilts past 60°, waits for draft geometry to be presented, then pans, zooms, rotates and repeatedly crosses the tilt threshold under constrained memory budgets before closing. Use the Vulkan validation layer to verify synchronization during the replay. Each snapshot tests the cache contents visible in a distinct launch. Measuring network-on refinement requires a separate live run.
+The interactive replay tilts past 60°, waits for draft geometry to be presented, then pans, zooms and rotates in rapid bursts under constrained memory budgets. It verifies a rendered frame on each of ten exits and re-entries before closing. Use the Vulkan validation layer to verify synchronization during the replay. Each snapshot tests the cache contents visible in a distinct launch. Measuring network-on refinement requires a separate live run.
 
 The extended viewpoints cover North America, Europe, Latin America, the Caribbean, Australia, New Zealand, the Mariana Trench, the Arctic and Antarctic, the Mid-Atlantic Ridge and the Rhine and Mississippi rivers. These additional captures exercise the offline world grid. Regional source coverage and ENC alignment require tests with the relevant local data. Run `tools/benchmark_preparation.py` with the same pair of builds and a representative local cache to compare preparation throughput with real regional data and ENC constraints.
 
@@ -70,7 +72,7 @@ An interrupted `--download-relief-world --relief-resolution full` run retained 1
 
 A subsequent transfer reached the exact published file length. The installation attempt exposed a GDAL driver selection issue for HDF5-backed NetCDF under the cache filename. An explicit NetCDF driver probe now opens the file under that name. Regression tests verify the import, cache inspection and offline rendering of a NetCDF4 grid. A completed HTTP body stays staged when raster validation fails so a retry can reuse those bytes.
 
-The repaired installer resumed from 670,179,328 bytes, transferred the remaining 6,795,839,068 bytes, and atomically published the 7,466,018,396-byte native grid in 420.1 seconds. The HTTP validator stayed unchanged. Full offline verification took 15.94 seconds and reported zero invalid entries. A separate offline reopen preserved the file's inode, size and modification time. Matched medium and native captures showed different terrain at Mauna Loa, the Fiji antimeridian, and the Antarctic Peninsula. First native frames appeared after 61, 78, and 117 ms respectively under Lavapipe with Vulkan validation.
+The repaired installer resumed from 670,179,328 bytes, transferred the remaining 6,795,839,068 bytes, and atomically published the 7,466,018,396-byte native grid in 420.1 seconds. The HTTP validator stayed unchanged. Full offline verification reported zero invalid entries in two separate runs of 15.94 and 30.41 seconds. A separate offline reopen preserved the file's inode, size and modification time. Matched medium and native captures showed different terrain at Mauna Loa, the Fiji antimeridian, and the Antarctic Peninsula. First native frames appeared after 61, 78, and 117 ms respectively under Lavapipe with Vulkan validation.
 
 GDAL opened the actual native header as a north-up WGS 84 grid with 86,400 × 43,200 signed Int16 elevations and 15 arc-second spacing. The HDF5 elevation array occupies a contiguous extent. Targeted byte ranges reproduced all 64 elevations in each of four windows from independently requested CEDA NetCDF subsets. The windows were in Hawaii, both sides of the antimeridian, and Antarctica. The diagnostic fixture used sparse storage for the unread portions and stayed outside the application cache.
 

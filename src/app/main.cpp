@@ -1793,10 +1793,9 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         };
     };
     std::optional<chart::WorldReliefLoader> worldRelief;
-    if (options.reliefEnabled) {
-        const auto gebcoEnabled = options.reliefProviders[static_cast<std::size_t>(chart::ReliefProvider::gebco)];
+    if (options.reliefEnabled && options.reliefProviders[static_cast<std::size_t>(chart::ReliefProvider::gebco)]) {
         worldRelief.emplace(options.sources.cacheDirectory, reliefWake(),
-                           gebcoEnabled && options.reliefAutoDownload && !options.sources.offline);
+                           options.reliefAutoDownload && !options.sources.offline);
     }
     std::optional<chart::ReliefLoader> relief;
     const auto startReliefLoader = [&] {
@@ -2393,10 +2392,19 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 for (auto& entry : update->meshes) meshes.push_back(std::move(entry.second));
                 meshesChanged |= reliefMeshes != meshes;
                 reliefMeshes = std::move(meshes);
+                if (enabled) {
+                    std::vector<chart::Bounds> protection;
+                    protection.reserve(update->unmeshedDatumTiles.size());
+                    for (const auto tile : update->unmeshedDatumTiles) {
+                        protection.push_back(chart::reliefTileBounds(tile));
+                    }
+                    renderer.setReliefFillProtection(std::move(protection));
+                }
                 reliefReady = update->ready;
                 reliefLimited = update->resourceLimited;
                 dirty |= detailedReliefActive;
             }
+            if (!enabled) renderer.setReliefFillProtection({});
             if (meshesChanged && detailedReliefActive) {
                 renderer.setRelief(reliefMeshes);
                 detailResident = !reliefMeshes.empty();
@@ -2557,7 +2565,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             SDL_SetWindowTitle(window.get(), title.c_str());
         }
         const bool batchFrame = finished && !rasterPending && batchMode && basemap.settled() && cacheCoverage.ready() &&
-                                (!detailedReliefActive || reliefReady) && (!reliefTilted || draftSettled);
+                                (!detailedReliefActive || reliefReady) && (!worldRelief || !reliefTilted || draftSettled);
         const bool capturing = batchFrame && presented + 1 == targetFrames && !options.snapshot.empty();
         if (capturing) {
             if (options.portrayal == Portrayal::noaa && !worldOverview && !reliefActive && !official &&
@@ -3144,7 +3152,8 @@ void prepareCachedRelief(const Options& options, chart::WorkerPool& preparation)
     if (outcome.skipped != 0) {
         std::cout << outcome.skipped << " coastal tile(s) have no drawable coverage in the current datum\n";
     }
-    if (std::ranges::any_of(chart::worldReliefStatus(sources.cacheDirectory), &chart::WorldReliefLevel::valid)) {
+    if (options.reliefProviders[static_cast<std::size_t>(chart::ReliefProvider::gebco)] &&
+        std::ranges::any_of(chart::worldReliefStatus(sources.cacheDirectory), &chart::WorldReliefLevel::valid)) {
         std::cout << "World relief grids are installed and ready for on-demand rendering\n";
     }
     if (options.rendering.profile) {

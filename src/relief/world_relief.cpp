@@ -262,7 +262,22 @@ void installNativeWorld(const fs::path& destination, bool refresh, const Downloa
             const auto current = refresh ? destination : fs::path{};
             constexpr auto timeoutSeconds = 4 * 60 * 60;
             if (downloadChartPackage(gebco2026GlobalUrl, incoming, gebcoNativeBytes, validateBytes,
-                                     stop, current, timeoutSeconds, nullptr, progress) == destination) return;
+                                     stop, current, timeoutSeconds, nullptr, progress) == destination) {
+                // An unchanged server resource says nothing about the bytes
+                // still readable at the installed path.
+                try {
+                    validateWorldDownload(destination, 86400, true, stop);
+                    return;
+                } catch (const DownloadCanceled&) {
+                    throw;
+                } catch (const std::runtime_error&) {
+                    if (stop.stop_requested()) throw DownloadCanceled();
+                    discardChartDownload(part);
+                    checkSpace(destination.parent_path(), gebcoNativeBytes);
+                    downloadChartPackage(gebco2026GlobalUrl, incoming, gebcoNativeBytes, validateBytes,
+                                         stop, {}, timeoutSeconds, nullptr, progress);
+                }
+            }
         }
     }
     // Keep the completed HTTP body if raster validation fails. The installed
@@ -553,8 +568,8 @@ std::vector<WorldReliefLevel> worldReliefStatus(const fs::path& cache, bool veri
 
 class WorldReliefLoader::Impl {
 public:
-    Impl(fs::path directory, std::function<void()> wake, bool autoDownload)
-        : directory_(std::move(directory)), wake_(std::move(wake)), autoDownload_(autoDownload),
+    Impl(fs::path directory, std::function<void()> wake, WorldReliefDownload download)
+        : directory_(std::move(directory)), wake_(std::move(wake)), download_(std::move(download)),
           worker_([this](std::stop_token stop) { run(stop); }) {}
 
     ~Impl() {
@@ -570,8 +585,7 @@ public:
         auto tiles = enabled ? selectReliefTiles(view, size, 0).visible : std::vector<ReliefTile>{};
         std::ranges::sort(tiles);
         const std::lock_guard lock(mutex_);
-        if (tiles == requested_ && (tiles.empty() || pending_ || busy_ ||
-                                   !retry_ || Clock::now() < *retry_)) return false;
+        if (tiles == requested_) return false;
         requested_ = std::move(tiles);
         ++generation_;
         pending_ = !requested_.empty();
@@ -600,7 +614,7 @@ private:
         ReliefTile tile;
         std::size_t resolution;
         std::shared_ptr<const ReliefMesh> mesh;
-        bool complete{};
+        std::size_t availableKnots{};
     };
 
     void openAvailable() {
@@ -618,35 +632,55 @@ private:
         }
     }
 
-    std::shared_ptr<const ReliefMesh> getTile(ReliefTile tile) {
-        std::shared_ptr<const ReliefMesh> partial;
-        for (std::size_t i = resolutions.size(); i-- > 0;) {
-            // Comparable grid and mesh spacing bounds the decoded window.
-            if (!rasters_[i] || rasters_[i]->columns / (1 << tile.zoom) > (i == 0 ? 2040 : intervals * 4)) continue;
-            const auto existing = std::ranges::find_if(resident_, [&](const auto& entry) {
-                return entry.tile == tile && entry.resolution == i;
-            });
-            if (existing != resident_.end()) {
-                resident_.splice(resident_.begin(), resident_, existing);
-            } else {
-                try {
-                    auto mesh = makeMesh(tile, *rasters_[i]);
-                    const auto complete = std::ranges::all_of(mesh->vertices, [](const auto& vertex) {
-                        return std::isfinite(vertex.classificationElevation);
-                    });
-                    resident_.push_front({tile, i, std::move(mesh), complete});
-                    if (resident_.size() > tileLimit) resident_.pop_back();
-                } catch (const std::exception& error) {
-                    std::clog << "World relief " << worldReliefResolutionName(resolutions[i]) << " tile "
-                              << tile.zoom << '/' << tile.x << '/' << tile.y << ": " << error.what() << '\n';
-                    continue;
-                }
+    const Resident& getTile(ReliefTile tile, std::size_t level) {
+        const auto current = std::ranges::find_if(resident_, [&](const auto& entry) {
+            return entry.tile == tile && entry.resolution == level;
+        });
+        if (current != resident_.end()) {
+            resident_.splice(resident_.begin(), resident_, current);
+        } else {
+            std::shared_ptr<const ReliefMesh> mesh;
+            try {
+                mesh = makeMesh(tile, *rasters_[level]);
+            } catch (const std::exception& error) {
+                std::clog << "World relief " << worldReliefResolutionName(resolutions[level]) << " tile "
+                          << tile.zoom << '/' << tile.x << '/' << tile.y << ": " << error.what() << '\n';
             }
-            const auto& ready = resident_.front();
-            if (ready.complete) return ready.mesh;
-            if (!partial && !ready.mesh->indices.empty()) partial = ready.mesh;
+            const auto available = mesh ? std::ranges::count_if(mesh->vertices, [](const auto& vertex) {
+                return std::isfinite(vertex.classificationElevation);
+            }) : 0;
+            resident_.push_front({tile, level, std::move(mesh), static_cast<std::size_t>(available)});
+            if (resident_.size() > tileLimit) resident_.pop_back();
         }
-        return partial;
+        return resident_.front();
+    }
+
+    WorldReliefMeshes prepare(std::span<const ReliefTile> requested, std::stop_token stop) {
+        if (requested.empty()) return {};
+        const auto tileZoom = requested.front().zoom;
+        WorldReliefMeshes best;
+        std::size_t bestCoverage{};
+        for (std::size_t i = resolutions.size(); i-- > 0;) {
+            // All adjacent draft tiles at this zoom must use the same grid
+            // to share edge heights. Prefer full coverage over dense samples
+            // from different vertical references at a NoData boundary.
+            if (!rasters_[i] || rasters_[i]->columns / (1 << tileZoom) > (i == 0 ? 2040 : intervals * 4)) continue;
+            WorldReliefMeshes candidate;
+            std::size_t coverage{};
+            for (const auto tile : requested) {
+                if (stop.stop_requested()) return {};
+                const auto& ready = getTile(tile, i);
+                if (!ready.mesh || ready.mesh->indices.empty()) continue;
+                candidate.push_back(ready.mesh);
+                coverage += ready.availableKnots;
+            }
+            if (coverage == requested.size() * knotCount * knotCount) return candidate;
+            if (coverage > bestCoverage) {
+                best = std::move(candidate);
+                bestCoverage = coverage;
+            }
+        }
+        return best;
     }
 
     void run(std::stop_token stop) {
@@ -663,7 +697,14 @@ private:
             bool canDownload;
             {
                 std::unique_lock lock(mutex_);
-                changed_.wait(lock, [&] { return stop.stop_requested() || pending_; });
+                while (!stop.stop_requested() && !pending_) {
+                    if (retry_ && !requested_.empty()) {
+                        if (Clock::now() >= *retry_) break;
+                        changed_.wait_until(lock, *retry_);
+                    } else {
+                        changed_.wait(lock);
+                    }
+                }
                 if (stop.stop_requested()) break;
                 pending_ = false;
                 busy_ = true;
@@ -671,24 +712,20 @@ private:
                 generation = generation_;
                 activeStop_ = std::stop_source{};
                 taskStop = activeStop_.get_token();
-                canDownload = autoDownload_ && (!retry_ || Clock::now() >= *retry_);
+                const bool retryDue = retry_ && Clock::now() >= *retry_;
+                canDownload = download_.install && (!retry_ || retryDue);
+                if (retryDue) retry_.reset();
             }
             WorldReliefMeshes meshes;
             bool attemptedDownload = false;
-            const auto prepare = [&] {
-                for (const auto tile : requested) {
-                    if (taskStop.stop_requested()) break;
-                    if (auto mesh = getTile(tile)) meshes.push_back(std::move(mesh));
-                }
-            };
             try {
                 openAvailable();
-                prepare();
+                meshes = prepare(requested, taskStop);
                 if (meshes.empty() && !rasters_[0] && !taskStop.stop_requested() && canDownload) {
                     attemptedDownload = true;
-                    installWorldRelief(directory_, Resolution::coarse, false, false, {}, taskStop);
+                    download_.install(directory_, taskStop);
                     openAvailable();
-                    prepare();
+                    meshes = prepare(requested, taskStop);
                 }
             } catch (const DownloadCanceled&) {
             } catch (const std::exception& error) {
@@ -698,7 +735,7 @@ private:
             {
                 const std::lock_guard lock(mutex_);
                 if (attemptedDownload) retry_ = !rasters_[0] && !taskStop.stop_requested() ?
-                    std::optional{Clock::now() + std::chrono::minutes(2)} : std::nullopt;
+                    std::optional{Clock::now() + download_.retryDelay} : std::nullopt;
                 busy_ = false;
                 publish = generation == generation_ && !taskStop.stop_requested();
                 if (publish) result_ = std::move(meshes);
@@ -710,7 +747,7 @@ private:
 
     fs::path directory_;
     std::function<void()> wake_;
-    bool autoDownload_{};
+    WorldReliefDownload download_;
     std::array<std::optional<Raster>, 3> rasters_;
     std::list<Resident> resident_;
     std::atomic_bool installed_{};
@@ -726,7 +763,15 @@ private:
 };
 
 WorldReliefLoader::WorldReliefLoader(fs::path cache, std::function<void()> wake, bool autoDownload)
-    : impl_(std::make_unique<Impl>(std::move(cache), std::move(wake), autoDownload)) {}
+    : WorldReliefLoader(std::move(cache), std::move(wake), [&] {
+        WorldReliefDownload download;
+        if (autoDownload) download.install = [](const fs::path& directory, std::stop_token stop) {
+            installWorldRelief(directory, Resolution::coarse, false, false, {}, stop);
+        };
+        return download;
+    }()) {}
+WorldReliefLoader::WorldReliefLoader(fs::path cache, std::function<void()> wake, WorldReliefDownload download)
+    : impl_(std::make_unique<Impl>(std::move(cache), std::move(wake), std::move(download))) {}
 WorldReliefLoader::~WorldReliefLoader() = default;
 
 bool WorldReliefLoader::requestViewport(View view, Point size, bool enabled) { return impl_->requestViewport(view, size, enabled); }

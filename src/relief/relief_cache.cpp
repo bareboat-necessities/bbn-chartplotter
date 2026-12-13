@@ -9,7 +9,9 @@
 
 #include <gdal_priv.h>
 
+#include <charconv>
 #include <iostream>
+#include <iterator>
 
 namespace chart {
 namespace {
@@ -31,6 +33,22 @@ std::uintmax_t bytes(const fs::path& path) {
     std::error_code error;
     const auto size = fs::file_size(path, error);
     return error ? 0 : size;
+}
+
+bool publishedTilePath(const fs::path& relative, std::string_view row) {
+    if (std::distance(relative.begin(), relative.end()) != 3) return false;
+    const auto index = [](std::string_view name) {
+        int value{};
+        const auto [end, error] = std::from_chars(name.data(), name.data() + name.size(), value);
+        return error == std::errc{} && end == name.data() + name.size() && value >= 0 &&
+            std::to_string(value) == name ? value : -1;
+    };
+    const auto zoom = index(relative.begin()->native());
+    if (zoom < 1 || zoom > 18) return false;
+    const auto x = index(relative.parent_path().filename().native());
+    const auto y = index(row);
+    const auto side = 1 << zoom;
+    return x >= 0 && x < side && y >= 0 && y < side;
 }
 
 bool readableRaster(const fs::path& path) {
@@ -62,15 +80,21 @@ ReliefCacheStatus reliefCacheStatus(const fs::path& cache, bool verify) {
         std::clog << "Invalid relief cache entry " << path.string() << '\n';
     };
     for (const auto& provider : reliefProviders()) {
-        visitCacheFiles(cache / "relief-v1" / reliefProviderCacheKey(provider.id), [&](const fs::path& path) {
+        const auto directory = cache / "relief-v1" / reliefProviderCacheKey(provider.id);
+        visitCacheFiles(directory, [&](const fs::path& path) {
             result.sourceBytes += bytes(path);
-            if (provider.id == ReliefProvider::gebco && path.filename().string().ends_with(".tid.nc")) {
-                auto elevation = path.stem();
-                elevation.replace_extension(".nc");
-                if (verify && !validGebcoTypeIdentifiers(path.parent_path() / elevation, path)) invalid(path);
+            const bool allowsNetcdf = provider.id == ReliefProvider::gebco || provider.id == ReliefProvider::etopo;
+            if (path.extension() != ".tif" && (!allowsNetcdf || path.extension() != ".nc")) return;
+            auto row = path.stem();
+            const bool identifiers = provider.id == ReliefProvider::gebco && path.extension() == ".nc" &&
+                row.extension() == ".tid";
+            if (identifiers) row.replace_extension();
+            if (!publishedTilePath(path.lexically_relative(directory), row.native())) return;
+            if (identifiers) {
+                row += ".nc";
+                if (verify && !validGebcoTypeIdentifiers(path.parent_path() / row, path)) invalid(path);
                 return;
             }
-            if (path.extension() != ".tif" && path.extension() != ".nc") return;
             ++result.sourceTiles[static_cast<std::size_t>(provider.id)];
             if (verify && !readableRaster(path)) invalid(path);
         });

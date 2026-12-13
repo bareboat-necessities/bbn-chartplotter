@@ -5,8 +5,10 @@
 #include "relief/regional_relief.hpp"
 
 #include "downloader/http_fetch.hpp"
+#include "relief/regional_relief_grid.hpp"
 #include "util/gdal_registration.hpp"
 
+#include <cpl_error.h>
 #include <cpl_json.h>
 #include <cpl_minixml.h>
 #include <cpl_string.h>
@@ -27,6 +29,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -312,23 +315,12 @@ constexpr std::array<std::string_view, 4> emodnetVariables{
     "elevation", "value_count", "interpolation_flag", "cdi_index"
 };
 
-std::string emodnetSubset(Bounds bounds, const EmodnetGrid& grid) {
-    constexpr int samplesPerDegree = 960;
-    constexpr double targetSamples = 250;
-    const double span = std::max(std::min(bounds.east, grid.bounds.east) - std::max(bounds.west, grid.bounds.west),
-                                 std::min(bounds.north, grid.bounds.north) - std::max(bounds.south, grid.bounds.south));
-    const int stride = std::max(1, static_cast<int>(std::ceil(span * samplesPerDegree / targetSamples)));
-    const auto indices = [stride](double lower, double upper, double origin, double limit) {
-        const int last = static_cast<int>((limit - origin) * samplesPerDegree) - 1;
-        const double firstPixel = (std::max(lower, origin) - origin) * samplesPerDegree - 0.5;
-        const double lastPixel = (std::min(upper, limit) - origin) * samplesPerDegree - 0.5;
-        // Use the same parent grid alignment and an extra sample beyond the requested bounds.
-        const int first = std::max(0, (static_cast<int>(std::floor(firstPixel / stride)) - 1) * stride);
-        const int end = std::min(last, (static_cast<int>(std::ceil(lastPixel / stride)) + 1) * stride);
-        return "%5B" + std::to_string(first) + ':' + std::to_string(stride) + ':' + std::to_string(end) + "%5D";
+std::string emodnetSubset(const regional_detail::EmodnetWindow& window, const EmodnetGrid& grid) {
+    const auto indices = [](const regional_detail::EmodnetAxis& axis) {
+        return "%5B" + std::to_string(axis.first) + ':' + std::to_string(axis.stride) + ':' +
+               std::to_string(axis.stop) + "%5D";
     };
-    const auto crop = indices(bounds.south, bounds.north, grid.bounds.south, grid.bounds.north) +
-                      indices(bounds.west, bounds.east, grid.bounds.west, grid.bounds.east);
+    const auto crop = indices(window.latitude) + indices(window.longitude);
     auto query = std::string(emodnetServer) + std::string(grid.name) + ".nc?";
     for (const auto name : emodnetVariables) {
         if (name != emodnetVariables.front()) query += ',';
@@ -345,6 +337,18 @@ Dataset openEmodnetBand(const fs::path& path, std::string_view variable) {
                     &GDALClose);
     if (!dataset || dataset->GetRasterCount() != 1) throw std::runtime_error("Invalid EMODnet raster subset");
     return dataset;
+}
+
+template<typename Operation>
+bool finishGdalWrite(Operation operation) {
+    CPLErrorReset();
+    // GDAL 3.6 reports flush and close errors through CPL only.
+    if constexpr (std::is_void_v<decltype(operation())>) {
+        operation();
+    } else if (operation() != CE_None) {
+        return false;
+    }
+    return CPLGetLastErrorType() < CE_Failure;
 }
 
 void writeCrop(const fs::path& destination, std::array<double, 6> transform, int width, int height,
@@ -368,42 +372,37 @@ void writeCrop(const fs::path& destination, std::array<double, 6> transform, int
         result->SetMetadataItem("SOURCE", source) != CE_None || band->SetNoDataValue(missing) != CE_None ||
         band->SetUnitType("m") != CE_None ||
         band->RasterIO(GF_Write, 0, 0, width, height, elevation.data(), width, height, GDT_Float32, 0, 0, nullptr) !=
-            CE_None || result->FlushCache() != CE_None) {
+            CE_None) {
         throw std::runtime_error("Cannot store relief provider crop measurements");
     }
+    const bool flushed = finishGdalWrite([&] { return result->FlushCache(); });
+    const bool closed = finishGdalWrite([&] { return GDALClose(result.release()); });
+    if (!flushed || !closed) throw std::runtime_error("Cannot finalize relief provider crop");
 }
 
-// Native WCS describes 19 m and 153 m projected grid spacings in EPSG:3857.
-// Request the finer layer only when useful at delivery resolution. The
-// service's projected resolution is distinct from survey resolution in metres.
-constexpr double chsFineSpacing = 19.1;
-constexpr double chsOverviewSpacing = 153.;
-constexpr int chsSamples = 256;
-
-std::string chsSubsetUrl(Bounds projected, bool fine) {
+std::string chsSubsetUrl(const regional_detail::ChsWindow& window, bool fine) {
     const auto subset = [](char axis, double lower, double upper) {
         return std::string(1, axis) + "%28" + std::to_string(lower) + ',' + std::to_string(upper) + "%29";
     };
     auto query = std::string("https://nonna-geoserver.data.chs-shc.ca/geoserver/wcs?"
                              "service=WCS&version=2.0.1&request=GetCoverage&coverageId=nonna__NONNA%20");
     query += fine ? "10" : "100";
+    const auto& projected = window.bounds;
     query += "%20Coverage&subset=" + subset('X', projected.west, projected.east) +
              "&subset=" + subset('Y', projected.south, projected.north) + "&format=image/tiff";
-    const double spacing = fine ? chsFineSpacing : chsOverviewSpacing;
-    const auto [width, height] = std::pair{projected.east - projected.west, projected.north - projected.south};
-    if (std::max(width, height) > spacing * chsSamples) {
-        const auto columns = std::min(chsSamples, std::max(1, static_cast<int>(std::ceil(width / spacing))));
-        const auto rows = std::min(chsSamples, std::max(1, static_cast<int>(std::ceil(height / spacing))));
-        query += "&scalesize=i%28" + std::to_string(columns) + "%29,j%28" + std::to_string(rows) + "%29";
+    if (window.scaled()) {
+        query += "&scalesize=i%28" + std::to_string(window.columns) + "%29,j%28" +
+                 std::to_string(window.rows) + "%29";
     }
     return query;
 }
 
-bool collectChsCrop(Bounds projected, bool fine, const fs::path& destination, std::stop_token stop) {
+bool collectChsCrop(const regional_detail::ChsWindow& window, bool fine,
+                    const fs::path& destination, std::stop_token stop) {
     if (stop.stop_requested()) return false;
     const auto response = destination.parent_path() / "chs-nonna-source.tif";
     try {
-        fetchHttps(chsSubsetUrl(projected, fine), response, 1024 * 1024, stop, 45);
+        fetchHttps(chsSubsetUrl(window, fine), response, 1024 * 1024, stop, 45);
     } catch (const DownloadCanceled&) {
         return false;
     }
@@ -422,13 +421,10 @@ bool collectChsCrop(Bounds projected, bool fine, const fs::path& destination, st
     auto* band = source->GetRasterBand(1);
     int hasNoData = 0;
     const auto noData = static_cast<float>(band->GetNoDataValue(&hasNoData));
-    constexpr int maximumSide = chsSamples + 4;
-    if (width < 1 || width > maximumSide || height < 1 || height > maximumSide ||
-        !srs || !srs->IsSame(&projectedSrs) || band->GetRasterDataType() != GDT_Float32 ||
+    if (!srs || !srs->IsSame(&projectedSrs) || band->GetRasterDataType() != GDT_Float32 ||
         !hasNoData || source->GetGeoTransform(transform.data()) != CE_None ||
-        !std::ranges::all_of(transform, [](double value) { return std::isfinite(value); }) ||
-        transform[1] <= 0 || transform[2] != 0 || transform[4] != 0 || transform[5] >= 0) {
-        throw std::runtime_error("CHS NONNA raster has unverified format, reference or coverage mask");
+        !window.matches(width, height, transform)) {
+        throw std::runtime_error("CHS NONNA raster has unverified format, position, lattice or coverage mask");
     }
     const auto cells = static_cast<std::size_t>(width) * height;
     std::vector<float> elevation(cells);
@@ -516,28 +512,10 @@ Bounds projectBounds(Bounds geographic, int epsg) {
     return result;
 }
 
-struct LinzRange {
-    int first;
-    int count;
-    double offset;
-    double length;
-};
-
-LinzRange linzWindow(double targetOrigin, double targetStep, int targetSize, double sourceOrigin, int sourceSize) {
-    const auto pixel = [&](double edge) {
-        return std::clamp(static_cast<int>(std::ceil((edge - targetOrigin) / targetStep - 0.5)), 0, targetSize);
-    };
-    const int first = pixel(sourceOrigin);
-    const int last = pixel(sourceOrigin + sourceSize);
-    const double start = std::max(0., targetOrigin + first * targetStep - sourceOrigin);
-    const double end = std::min(static_cast<double>(sourceSize), targetOrigin + last * targetStep - sourceOrigin);
-    return {first, last - first, start, end - start};
-}
-
 bool readLinzSheet(std::string_view id, Bounds tile, Bounds projected, double dx, double dy, int width, int height,
                    std::span<float> output, std::stop_token stop) {
-    const auto x = linzWindow(projected.west, dx, width, tile.west, linzSheetWidth);
-    const auto y = linzWindow(-projected.north, dy, height, -tile.north, linzSheetHeight);
+    const auto x = regional_detail::linzOutputRange(projected.west, dx, width, tile.west, linzSheetWidth);
+    const auto y = regional_detail::linzOutputRange(-projected.north, dy, height, -tile.north, linzSheetHeight);
     if (x.count <= 0 || y.count <= 0 || stop.stop_requested()) return false;
     const auto url = "/vsicurl/" + std::string(linzCoastalRoot) + std::string(id) + ".tiff";
     const char* drivers[]{"GTiff", nullptr};
@@ -560,31 +538,52 @@ bool readLinzSheet(std::string_view id, Bounds tile, Bounds projected, double dx
         transform != expected || band->GetRasterDataType() != GDT_Float32 || !hasMask || noData != -9999) {
         throw std::runtime_error("LINZ coastal elevation asset disagrees with the published NZTopo50 grid");
     }
+    // Choose a COG overview at the requested resolution across the entire
+    // crop, including a sheet that contributes just one edge row or column.
+    const double maxXStep = width == 1 ? std::max(dx, dy) : dx;
+    const double maxYStep = height == 1 ? std::max(dx, dy) : dy;
+    auto* sampled = band;
+    for (int i = 0; i < band->GetOverviewCount(); ++i) {
+        auto* overview = band->GetOverview(i);
+        if (!overview || overview->GetXSize() <= 0 || overview->GetYSize() <= 0 ||
+            overview->GetRasterDataType() != GDT_Float32) continue;
+        const auto xStep = static_cast<double>(linzSheetWidth) / overview->GetXSize();
+        const auto yStep = static_cast<double>(linzSheetHeight) / overview->GetYSize();
+        if (xStep <= maxXStep && yStep <= maxYStep &&
+            overview->GetXSize() <= sampled->GetXSize() && overview->GetYSize() <= sampled->GetYSize()) {
+            sampled = overview;
+        }
+    }
+    const auto sourceColumn = [&](int column) {
+        return regional_detail::linzSourceCell(projected.west, dx, x.first + column, tile.west,
+                                               linzSheetWidth, sampled->GetXSize());
+    };
+    const auto sourceRow = [&](int row) {
+        return regional_detail::linzSourceCell(-projected.north, dy, y.first + row, -tile.north,
+                                               linzSheetHeight, sampled->GetYSize());
+    };
+    const int x0 = sourceColumn(0), y0 = sourceRow(0);
+    const int w = 1 + sourceColumn(x.count - 1) - x0;
+    const int h = 1 + sourceRow(y.count - 1) - y0;
+    const auto cells = static_cast<std::size_t>(w) * h;
+    if (cells > 1'100'000) throw std::runtime_error("LINZ coastal raster window exceeds its decode budget");
+    std::vector<float> samples(cells);
     GDALRasterIOExtraArg request;
     INIT_RASTERIO_EXTRA_ARG(request);
-    request.bFloatingPointWindowValidity = TRUE;
-    request.dfXOff = x.offset;
-    request.dfYOff = y.offset;
-    request.dfXSize = x.length;
-    request.dfYSize = y.length;
     request.pfnProgress = [](double, const char*, void* data) {
         return static_cast<int>(!static_cast<const std::stop_token*>(data)->stop_requested());
     };
     request.pProgressData = &stop;
-    const int x0 = static_cast<int>(std::floor(x.offset));
-    const int y0 = static_cast<int>(std::floor(y.offset));
-    const int w = std::clamp(static_cast<int>(std::lround(x.length)), 1, linzSheetWidth - x0);
-    const int h = std::clamp(static_cast<int>(std::lround(y.length)), 1, linzSheetHeight - y0);
-    std::vector<float> samples(static_cast<std::size_t>(x.count) * y.count);
-    const auto read = band->RasterIO(GF_Read, x0, y0, w, h, samples.data(), x.count, y.count,
-                                     GDT_Float32, 0, 0, &request);
+    const auto read = sampled->RasterIO(GF_Read, x0, y0, w, h, samples.data(), w, h,
+                                        GDT_Float32, 0, 0, &request);
     if (stop.stop_requested()) return false;
     if (read != CE_None) throw std::runtime_error("Cannot decode LINZ coastal elevation raster window");
     bool any = false;
     for (int row = 0; row < y.count; ++row) {
         if (stop.stop_requested()) return false;
+        const auto inputRow = static_cast<std::size_t>(sourceRow(row) - y0) * w;
         for (int column = 0; column < x.count; ++column) {
-            const auto value = samples[static_cast<std::size_t>(row) * x.count + column];
+            const auto value = samples[inputRow + sourceColumn(column) - x0];
             if (!std::isfinite(value) || value == noData || value >= 0 || value < -12'000) continue;
             output[static_cast<std::size_t>(y.first + row) * width + x.first + column] = value;
             any = true;
@@ -702,10 +701,11 @@ bool downloadEmodnetRelief(Bounds bounds, const fs::path& destination, std::stop
                bounds.south < area.north && bounds.north > area.south;
     });
     if (grid == emodnetGrids.end()) return false;
+    const auto window = regional_detail::emodnetWindow(bounds, grid->bounds);
     registerGdalDrivers();
     const auto subset = destination.parent_path() / "emodnet-observations.nc";
     try {
-        fetchHttps(emodnetSubset(bounds, *grid), subset, 3 * 1024 * 1024, stop, 45);
+        fetchHttps(emodnetSubset(window, *grid), subset, 3 * 1024 * 1024, stop, 45);
     } catch (const DownloadCanceled&) {
         return false;
     }
@@ -722,8 +722,7 @@ bool downloadEmodnetRelief(Bounds bounds, const fs::path& destination, std::stop
     const auto* projection = source->GetMetadataItem("NC_GLOBAL#grid_mapping_epsg_code");
     if (width < 1 || width > maximumSide || height < 1 || height > maximumSide ||
         source->GetGeoTransform(transform.data()) != CE_None ||
-        !std::ranges::all_of(transform, [](double value) { return std::isfinite(value); }) ||
-        transform[1] <= 0 || transform[2] != 0 || transform[4] != 0 || transform[5] >= 0 ||
+        !window.matches(width, height, transform) ||
         !projection || std::string_view(projection) != "EPSG:4326" ||
         !datum || std::string_view(datum) != "Elevation relative to Lowest Astronomical Tide datum" ||
         !units || std::string_view(units) != "m" ||
@@ -768,9 +767,10 @@ bool downloadChsNonnaRelief(Bounds bounds, const fs::path& destination, std::sto
     const Bounds projected{lower.x, lower.y, upper.x, upper.y};
     if (projected.south >= projected.north) return false;
     registerGdalDrivers();
-    const double span = std::max(projected.east - projected.west, projected.north - projected.south);
-    if (span <= chsFineSpacing * chsSamples && collectChsCrop(projected, true, destination, stop)) return true;
-    return collectChsCrop(projected, false, destination, stop);
+    const auto fine = regional_detail::chsWindow(projected, regional_detail::chsFine);
+    if (!fine.scaled() && collectChsCrop(fine, true, destination, stop)) return true;
+    return collectChsCrop(regional_detail::chsWindow(projected, regional_detail::chsOverview),
+                          false, destination, stop);
 }
 
 bool downloadLinzCoastalRelief(const fs::path& cache, Bounds bounds, const fs::path& destination, std::stop_token stop) {

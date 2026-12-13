@@ -59,7 +59,7 @@ using ReliefFetch = std::function<void(std::string_view, const std::filesystem::
 // for the requested crop. A worker reuses its parsed coverage across requests.
 class CopernicusRelief {
 public:
-    bool writeCrop(ReliefProvider provider, Bounds geographic, bool preferGlo30,
+    bool writeCrop(ReliefProvider provider, Bounds geographic,
                    const std::filesystem::path& cache, const std::filesystem::path& destination,
                    const ReliefFetch& transport, std::stop_token stop);
 

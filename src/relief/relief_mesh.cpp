@@ -558,7 +558,7 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
         {
             const relief_profile::Scope timer(relief_profile::Stage::meshDatum);
             record = normalizer.normalize(elevations, source.datum, record.source, material, encoded,
-                                          landOnly || nativePreview ? nullptr : &withheldSeabed);
+                                          landOnly ? nullptr : &withheldSeabed);
         }
         auto& target = encoded ? charted : landDem ? surveyedLand : landOnly ? land : regional;
         for (std::size_t i = 0; i < count; ++i) {
@@ -683,7 +683,7 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
             float physical = height;
             if (kind == ReliefMaterial::inferred) {
                 const auto draft = nativeRegional.empty() ? missing : nativeRegional[i];
-                if (std::isfinite(draft)) {
+                if (!std::isfinite(height) && std::isfinite(draft)) {
                     height = classification = draft;
                     physical = missing;
                 }

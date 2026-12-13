@@ -197,19 +197,48 @@ def stress_viewport(binary, case, cache, log_path):
     with log_path.open("w", encoding="utf-8") as log:
         print(shlex.join(map(str, command)), file=log, flush=True)
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
+
+        def trace():
+            return log_path.read_text(encoding="utf-8", errors="replace")
+
+        def wait_for(predicate, description):
+            deadline = time.monotonic() + 12
+            while not predicate():
+                if process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"Interactive test did not reach {description}: {log_path}")
+                time.sleep(0.05)
+
         try:
             window = xdotool("search", "--sync", "--limit", "1", "--onlyvisible", "--all",
                              "--pid", str(process.pid), "--name", "^BBN Chartplotter").strip()
-            xdotool("windowfocus", "--sync", window, "key", "w", "w")
-            limit = time.monotonic() + 12
-            while "Relief draft first frame after" not in log_path.read_text(encoding="utf-8"):
-                if process.poll() is not None or time.monotonic() >= limit:
-                    raise RuntimeError(f"Interactive tilt did not present draft terrain: {log_path}")
-                time.sleep(0.05)
-            for _ in range(10):
-                xdotool("key", "--delay", "0", "Right", "Right", "Up", "equal", "equal", "q", "w", "s", "s", "s")
-                xdotool("key", "--delay", "0", "Left", "Down", "minus", "minus", "e", "w", "w", "w", "Home")
-            xdotool("key", "w", "w", "Right", "equal", "Escape")
+            xdotool("windowfocus", "--sync", window)
+
+            def checkpoint(tilt, relief, phase):
+                def at_expected_view():
+                    title = xdotool("getwindowname", window).strip().split(" | ")
+                    active = "Worldwide draft relief" in title or "Shaded relief" in title
+                    return f"Tilt {tilt}°" in title and active == relief
+
+                wait_for(at_expected_view, f"{phase} at {tilt}°")
+                # The title acknowledges the processed camera. F9's report
+                # follows a successful draw before we queue more input.
+                marker = "\nNative visibility at "
+                previous_frames = trace().count(marker)
+                xdotool("key", "--delay", "0", "F9")
+                wait_for(lambda: trace().count(marker) > previous_frames, f"a rendered frame at {tilt}°")
+                print(f"Viewport stress presented {phase} at {tilt}°", flush=True)
+
+            checkpoint(55, False, "initial flat view")
+            xdotool("key", "--delay", "0", "w", "w")
+            checkpoint(65, True, "initial relief view")
+            wait_for(lambda: "Relief draft first frame after" in trace(), "a presented draft terrain frame")
+            for cycle in range(1, 11):
+                xdotool("key", "--delay", "0", "Right", "Right", "Up", "equal", "equal", "q",
+                        "w", "w", "s", "s", "s", "s")
+                checkpoint(55, False, f"cycle {cycle} relief exit")
+                xdotool("key", "--delay", "0", "Left", "Down", "minus", "minus", "e", "w", "w")
+                checkpoint(65, True, f"cycle {cycle} relief re-entry")
+            xdotool("key", "--delay", "0", "Right", "equal", "Escape")
             if process.wait(timeout=15) != 0:
                 raise RuntimeError(f"Chartplotter failed to shut down during terrain stress: {log_path}")
         finally:

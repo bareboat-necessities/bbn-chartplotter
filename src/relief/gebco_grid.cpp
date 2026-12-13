@@ -8,6 +8,7 @@
 #include "util/gdal_registration.hpp"
 
 #include <gdal_priv.h>
+#include <gdal_version.h>
 
 #include <array>
 #include <iomanip>
@@ -55,7 +56,11 @@ bool matchesLattice(GDALDataset& elevation, GDALDataset& identifiers, std::array
     auto* band = identifiers.GetRasterBand(1);
     const auto* field = band->GetMetadataItem("NETCDF_VARNAME");
     const auto type = band->GetRasterDataType();
-    if (!field || std::string_view(field) != "tid" || (type != GDT_Int8 && type != GDT_Byte)) return false;
+    bool byteBand = type == GDT_Byte;
+#if GDAL_VERSION_NUM >= GDAL_COMPUTE_VERSION(3, 7, 0)
+    byteBand |= type == GDT_Int8;
+#endif
+    if (!field || std::string_view(field) != "tid" || !byteBand) return false;
     const auto* heightRef = elevation.GetSpatialRef();
     const auto* typeRef = identifiers.GetSpatialRef();
     std::array<double, 6> heights{};
@@ -73,7 +78,7 @@ bool matchesLattice(GDALDataset& elevation, GDALDataset& identifiers, std::array
 struct IdentifierCells {
     int width{}, height{};
     std::array<double, 6> affine{};
-    std::vector<std::int8_t> types;
+    std::vector<std::uint8_t> types;
 };
 
 IdentifierCells readIdentifiers(const fs::path& elevation, const fs::path& identifiers, std::stop_token stop) {
@@ -88,12 +93,14 @@ IdentifierCells readIdentifiers(const fs::path& elevation, const fs::path& ident
     crop.height = types->GetRasterYSize();
     crop.types.resize(static_cast<std::size_t>(crop.width) * crop.height);
     auto* band = types->GetRasterBand(1);
+    // GDAL 3.6 exposes signed bytes as GDT_Byte. Reading into Byte
+    // preserves every documented direct-source class (10 through 17).
     for (int row = 0; row < crop.height; row += 16) {
         if (stop.stop_requested()) return {};
         const auto rows = std::min(16, crop.height - row);
         if (band->RasterIO(GF_Read, 0, row, crop.width, rows,
                 crop.types.data() + static_cast<std::size_t>(row) * crop.width, crop.width, rows,
-                GDT_Int8, 0, 0, nullptr) != CE_None) return {};
+                GDT_Byte, 0, 0, nullptr) != CE_None) return {};
     }
     return crop;
 }
