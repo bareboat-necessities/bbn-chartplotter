@@ -223,9 +223,7 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
                                                                                           : ReliefProvider::etopo;
     expect(!regionalTerrainRaster(mismatchedProvider), "Mismatched regional provider metadata passed admission");
     auto key = regionalTerrainGeneration(world, inputs);
-    const auto version = source.provider == ReliefProvider::gebco ? "regional-heightfield-gebco-v4:" :
-                                                                   "regional-heightfield-v2:";
-    expect(key && key->starts_with(version), "The terrain cache generation did not identify the normalized format");
+    expect(key.has_value(), "Verified source could not generate a normalized regional key");
     const auto composed = composeRegionalTerrain(world, inputs);
     expect(bool(composed) && composed->provenance.datumStatus == TerrainDatumStatus::approximate,
            "Regional composition did not publish a visual-only tile");

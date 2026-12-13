@@ -121,6 +121,8 @@ The release workflow builds and installs both packages in Debian Trixie, then ru
 
 ## Build and run
 
+The build requires GDAL 3.10 or newer. Debian 13 Trixie supplies it through `libgdal-dev`.
+
 ```sh
 sudo apt update
 sudo apt install build-essential ca-certificates cmake fonts-dejavu-core git glslang-tools ninja-build pkg-config \

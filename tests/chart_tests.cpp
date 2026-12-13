@@ -19,6 +19,7 @@
 #include "noaa/noaa_raster.hpp"
 #include "portrayal/portrayal.hpp"
 #include "portrayal/portrayal_bundle.hpp"
+#include "terrain/terrain_store.hpp"
 #include "util/cache_file.hpp"
 
 #include <algorithm>
@@ -1395,7 +1396,8 @@ void testCachePruning(const fs::path& root) {
     touch(root / "portrayal" / "s101-0.0.0-atlas-v1-day.rgba", 400 * day);
     touch(root / "fingerprints" / "unused", 40 * day);
     touch(root / "fingerprints" / "used", hours(1));
-    touch(root / "normalized-terrain-v1" / "world.sqlite3", 40 * day);
+    const auto terrain = root / chart::terrainStoreCacheDirectory / chart::normalizedTerrainDatabaseName;
+    touch(terrain, 40 * day);
     touch(root / "world-relief-v1" / ".coarse.partial-1-2", 3 * day);
     touch(root / "relief-enc-v6" / "unused" / "observations", 40 * day);
     fs::last_write_time(root / "relief-enc-v6" / "unused", fs::file_time_type::clock::now() - 40 * day);
@@ -1438,7 +1440,7 @@ void testCachePruning(const fs::path& root) {
                !fs::exists(root / "portrayal" / "s101-0.0.0-atlas-v1-day.rgba"),
            "Unused cache entries were not pruned");
     expect(fs::exists(root / "noaa" / "US5TEST.zip") && fs::exists(root / "portrayal" / "Signed101_PC_2.1.0.zip") &&
-               fs::exists(root / "normalized-terrain-v1" / "world.sqlite3"),
+               fs::exists(terrain),
            "Downloads or normalized terrain data were pruned");
     std::ifstream activity(root / ".cache-activity");
     std::size_t days = 0;
@@ -1514,7 +1516,7 @@ void testProtectedCacheQuota(const fs::path& root) {
     const std::array protectedFiles{
         root / "noaa" / "US5TEST.zip",
         root / "relief-v1" / "etopo" / "12" / "100" / "200.nc",
-        root / "normalized-terrain-v1" / "world.sqlite3",
+        root / chart::terrainStoreCacheDirectory / chart::normalizedTerrainDatabaseName,
         generation / "source" / "source.zip",
         generation / "prepared" / "profile" / "chart.mesh",
     };

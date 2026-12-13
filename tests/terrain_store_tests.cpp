@@ -130,7 +130,7 @@ void reopenAndRepair(const FixtureDirectory& fixture) {
         expect(store.write("model:v2", second), "Could not repair a corrupt normalized tile");
         expect(store.read(second.id, "model:v2") == second, "Repaired record could not be reopened");
     }
-    mutate(file, "PRAGMA user_version = 2");
+    mutate(file, "PRAGMA user_version = 1");
     bool rejected{};
     try {
         const TerrainStore store(file);
@@ -193,7 +193,7 @@ void inspectStore(const FixtureDirectory& fixture) {
     const auto broken = normalizedTerrainStatus(cache, true);
     expect(broken.rows == 5 && broken.invalid == 4, "Verifier accepted broken records or skipped a healthy record");
 
-    mutate(database, "PRAGMA user_version = 2");
+    mutate(database, "PRAGMA user_version = 1");
     bool rejected{};
     try {
         (void)normalizedTerrainStatus(cache, true);

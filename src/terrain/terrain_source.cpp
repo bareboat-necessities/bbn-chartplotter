@@ -39,7 +39,7 @@ int modulo(int value, int modulus) {
 constexpr int samplingIntervals = 2 * HeightTile::intervals;
 constexpr int samplingHalo = 2 * HeightTile::halo;
 constexpr int samplingSide = samplingIntervals + 1 + 2 * samplingHalo;
-constexpr std::string_view normalizationVersion = "world-heightfield-v1";
+constexpr std::string_view normalizationVersion = "world-heightfield-v2";
 
 struct Sample {
     int knot;

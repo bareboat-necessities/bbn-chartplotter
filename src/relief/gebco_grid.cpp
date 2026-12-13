@@ -8,7 +8,6 @@
 #include "util/gdal_registration.hpp"
 
 #include <gdal_priv.h>
-#include <gdal_version.h>
 
 #include <array>
 #include <iomanip>
@@ -56,10 +55,7 @@ bool matchesLattice(GDALDataset& elevation, GDALDataset& identifiers, std::array
     auto* band = identifiers.GetRasterBand(1);
     const auto* field = band->GetMetadataItem("NETCDF_VARNAME");
     const auto type = band->GetRasterDataType();
-    bool byteBand = type == GDT_Byte;
-#if GDAL_VERSION_NUM >= GDAL_COMPUTE_VERSION(3, 7, 0)
-    byteBand |= type == GDT_Int8;
-#endif
+    const bool byteBand = type == GDT_Byte || type == GDT_Int8;
     if (!field || std::string_view(field) != "tid" || !byteBand) return false;
     const auto* heightRef = elevation.GetSpatialRef();
     const auto* typeRef = identifiers.GetSpatialRef();
@@ -93,8 +89,8 @@ IdentifierCells readIdentifiers(const fs::path& elevation, const fs::path& ident
     crop.height = types->GetRasterYSize();
     crop.types.resize(static_cast<std::size_t>(crop.width) * crop.height);
     auto* band = types->GetRasterBand(1);
-    // GDAL 3.6 exposes signed bytes as GDT_Byte. Reading into Byte
-    // preserves every documented direct-source class (10 through 17).
+    // Reading signed or unsigned codes into Byte preserves the direct-source
+    // classes (10 through 17). Negative codes map to a non-direct class.
     for (int row = 0; row < crop.height; row += 16) {
         if (stop.stop_requested()) return {};
         const auto rows = std::min(16, crop.height - row);

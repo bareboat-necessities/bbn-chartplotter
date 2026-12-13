@@ -125,12 +125,21 @@ chart::Chart testChart() {
 
     chart::Tile symbols;
     symbols.order = 10;
-    addMarker(symbols, {0, 300}, labelColor, chart::ReliefKind::geographicLabel);
+    const auto addReliefMarker = [&](chart::Point anchor, std::uint32_t ink, chart::ReliefKind tag) {
+        const auto first = static_cast<std::uint32_t>(symbols.vertices.size());
+        addMarker(symbols, anchor, ink, tag);
+        const auto count = static_cast<std::uint32_t>(symbols.vertices.size()) - first;
+        const auto name = tag == chart::ReliefKind::geographicLabel;
+        const auto kind = name ? chart::LayoutKind::name : chart::LayoutKind::symbol;
+        const auto category = name ? chart::VisibilityClass::geographic : chart::VisibilityClass::localMark;
+        symbols.markLayout({first + 1, first, count, 0, kind, false, {.category = category}});
+    };
+    addReliefMarker({0, 300}, labelColor, chart::ReliefKind::geographicLabel);
     addMarker(symbols, {250, -130}, soundingColor);
     addMarker(symbols, {-130, 155}, otherSymbolColor);
-    addMarker(symbols, {-280, 0}, firstBuoyColor, chart::ReliefKind::buoy);
-    addMarker(symbols, {-245, 0}, secondBuoyColor, chart::ReliefKind::buoy);
-    addMarker(symbols, {130, 0}, separateBuoyColor, chart::ReliefKind::buoy);
+    addReliefMarker({-280, 0}, firstBuoyColor, chart::ReliefKind::buoy);
+    addReliefMarker({-245, 0}, secondBuoyColor, chart::ReliefKind::buoy);
+    addReliefMarker({130, 0}, separateBuoyColor, chart::ReliefKind::buoy);
     fixture.tiles.push_back(std::move(symbols));
     return fixture;
 }
@@ -537,7 +546,7 @@ void testDecluttering(chart::Renderer& renderer, const chart::Chart& chart) {
     renderer.setActiveCharts(active);
     const auto terrain = uniformHeightTile(10, chart::TerrainSurface::land);
     renderer.setTerrainTiles({terrain});
-    const auto flat = snapshot(renderer, {{0, 0}, 2, 0, 60});
+    const auto flat = snapshot(renderer, {{0, 0}, 1, 0, 60});
     for (const auto color : {labelColor, soundingColor, otherSymbolColor, firstBuoyColor, secondBuoyColor,
                              separateBuoyColor}) {
         expect(hasColor(flat, color), "The normal chart should render all fixture symbols at 60 degrees");

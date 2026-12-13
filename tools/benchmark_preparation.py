@@ -2,10 +2,11 @@
 r"""Compare offline BBN preparation using a snapshot of downloaded chart/terrain inputs.
 
 Example:
-    python3 tools/benchmark_preparation.py ./old/chartplotter ./new/chartplotter \
+    python3 tools/benchmark_preparation.py ./baseline/chartplotter ./candidate/chartplotter \
         --cache-dir ~/.cache/chartplotter --mode both --install-enc --safety-reopen --stage-profile --jobs 8
 
 Cold means no prepared chart meshes, normalized terrain, feature database or relief observations for that run.
+Both builds must use the current preparation output and cache format.
 File copying is outside the timer. The OS filesystem cache is shared between runs.
 """
 import argparse
@@ -67,36 +68,31 @@ def run(binary, cache, kind, jobs, extra=()):
         wall = time.monotonic() - start
         log.seek(0)
         output = log.read()
-    normalized = legacy_normalized = skipped = 0
+    normalized = skipped = 0
     if kind == "enc":
         summary = re.search(r"^Cached ENC meshes ready: (\d+)/(\d+)\b", output, re.M)
-        patterns = ["dataset-generations/*/prepared/**/*.mesh"]
+        products_pattern = "dataset-generations/*/prepared/**/*.mesh"
+        entry_pattern = r"^\[\d+/\d+\] (\S+) "
     else:
         summary = re.search(r"^Cached regional terrain ready: (\d+)/(\d+)\b", output, re.M)
-        patterns = ["normalized-terrain-*/*.sqlite3"]
+        products_pattern = "normalized-terrain-v2/world.sqlite3"
+        entry_pattern = r"^\[\d+/\d+\] relief (\S+) "
         if summary:
             normalized = int(summary[1])
             fallback = re.search(r"^Regional tiles left on worldwide terrain: (\d+)$", output, re.M)
             skipped = int(fallback[1]) if fallback else 0
-        else:
-            # Historical binaries can still be used as the comparison baseline.
-            summary = re.search(r"^Cached relief meshes ready: (\d+)/(\d+)\b", output, re.M)
-            heightfields = re.search(r"^Cached regional heightfields ready: (\d+)$", output, re.M)
-            normalized = legacy_normalized = int(heightfields[1]) if heightfields else 0
-            patterns.append("relief-mesh-v*/*.mesh")
-    entries = re.findall(r"^\[\d+/\d+\] (?:relief |terrain )?(\S+) ", output, re.M)
+    entries = re.findall(entry_pattern, output, re.M)
     targets = frozenset(entries)
     if (process.returncode or not summary or not entries or int(summary[1]) + skipped != int(summary[2])
-            or int(summary[2]) + legacy_normalized != len(entries)
+            or int(summary[2]) != len(entries)
             or len(entries) != len(targets)):
         raise RuntimeError(f"{binary} failed to prepare a complete nonempty {kind} batch\n{output}")
     products = {}
-    for pattern in patterns:
-        for product in cache.glob(pattern):
-            stat = product.stat()
-            if not stat.st_size:
-                raise RuntimeError(f"Empty preparation product {product}")
-            products[product.relative_to(cache)] = (stat.st_size, stat.st_mtime_ns)
+    for product in cache.glob(products_pattern):
+        stat = product.stat()
+        if not stat.st_size:
+            raise RuntimeError(f"Empty preparation product {product}")
+        products[product.relative_to(cache)] = (stat.st_size, stat.st_mtime_ns)
     if not products:
         raise RuntimeError(f"No prepared {kind} products found")
     cache_bytes = sum(path.stat().st_size for path in cache.rglob("*") if path.is_file())
@@ -134,7 +130,7 @@ def benchmark(args, root):
     raw.mkdir()
     directories = ["noaa", "providers", "portrayal"]
     if args.mode != "enc":
-        directories += ["relief-v1", "vdatum-v2", "world-relief-v1"]
+        directories += ["relief-v1", "world-relief-v1"]
     for name in directories:
         path = args.cache_dir / name
         if path.is_dir():

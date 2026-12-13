@@ -156,6 +156,9 @@ def run_suite(args, work):
     cli("list relief providers", "--list-relief-providers", "--relief-providers", "none",
         expect="disabled")
     cli("describe GEBCO", "--relief-provider-info", "gebco", expect="Vertical reference")
+    cli("describe 3DEP", "--relief-provider-info", "3dep", expect="USGS 3DEP")
+    cli("reject obsolete 3DEP provider identifier", "--relief-provider-info", "usgs",
+        status=1, expect="Unknown relief provider usgs")
     cli("cached relief radius", *world_cache, *offline, "--download-relief-radius=-71.04,42.35,1",
         "--relief-providers", "none")
     cli("cached relief bounds", *world_cache, *offline, "--download-relief-bbox=-71.08,42.33,-71.01,42.37",
@@ -163,8 +166,6 @@ def run_suite(args, work):
     status = cli("relief cache status", *world_cache, "--relief-cache-status", expect="360x180")
     if "Normalized terrain |" not in status or "mesh cache" in status:
         raise AssertionError(f"Relief cache status must describe normalized terrain products\n{status}")
-    if cli("relief coverage alias", *world_cache, "--relief-coverage", expect="360x180") != status:
-        raise AssertionError("The relief status aliases returned different output")
     cli("verify relief cache", *world_cache, "--relief-cache-verify", expect="0 invalid relief entries")
     cli("prune relief cache", *world_cache, "--relief-cache-prune", "--disk-cache-mib", "64",
         expect="normalized terrain tiles")
@@ -250,6 +251,8 @@ def run_suite(args, work):
         expect="Overlay phase=pan", headless=False)
 
     cli("unknown option", "--not-a-chartplotter-option", status=1, expect="Unknown option")
+    run("reject obsolete relief coverage option", args.plotter, "--relief-coverage",
+        status=1, expect="Unknown option --relief-coverage")
     cli("missing option value", "--cache-dir", status=1, expect="Missing value for --cache-dir")
     cli("empty inline value", "--view=", status=1, expect="Missing value for --view")
     cli("value on a flag", "--offline=true", status=1, expect="--offline does not take a value")

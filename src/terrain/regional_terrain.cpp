@@ -35,8 +35,7 @@ using Dataset = std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
 
 constexpr int maxNetCdfDimension = 2048;
 constexpr int transitionIntervals = 4;
-constexpr std::string_view normalizationVersion = "regional-heightfield-v3";
-constexpr std::string_view joinableGebcoVersion = "regional-heightfield-gebco-v4";
+constexpr std::string_view normalizationVersion = "regional-heightfield-v5";
 constexpr std::string_view gebcoDoi = "10.5285/4f68d5c7-45eb-f999-e063-7086abc036fa";
 
 std::optional<std::array<double, 2>> axisRange(const char* metadata) {
@@ -358,37 +357,22 @@ bool sameRegionalTerrainRasters(const RegionalReliefInputs& a, const RegionalRel
 std::optional<std::string> regionalTerrainGeneration(const HeightTile& world, const RegionalReliefInputs& anchor) {
     if (anchor.charted || !matchesAnchor(world, anchor)) return {};
 
-    std::vector<const RegionalReliefRaster*> donors;
-    donors.reserve(anchor.rasters.size());
-    for (const auto& source : anchor.rasters | std::views::filter(eligibleDonor)) {
-        if (rawIdentity(source.raster) == source.raster.identity) donors.push_back(&source);
-    }
-    if (donors.empty()) return {};
-    // GEBCO rows add untapered samples reconstructed with a fixed kernel.
-    // Leave other regional generations unchanged.
-    const bool singleDonor = donors.size() == 1;
-    const bool hasGebco = std::ranges::any_of(donors, [](const auto* donor) {
-        return donor->provider == ReliefProvider::gebco;
-    });
-    const auto version = hasGebco ? joinableGebcoVersion :
-        singleDonor ? std::string_view{"regional-heightfield-v2"} : normalizationVersion;
     Xxh64 hash;
-    addText(hash, version);
-    for (const auto* donor : donors) {
-        const auto& [source, raster] = *donor;
-        const auto& provider = reliefProviderInfo(source);
+    addText(hash, normalizationVersion);
+    std::uint64_t donors{};
+    for (const auto& source : anchor.rasters | std::views::filter(eligibleDonor)) {
+        const auto& raster = source.raster;
+        if (rawIdentity(raster) != raster.identity) continue;
+        ++donors;
+        const auto& provider = reliefProviderInfo(source.provider);
+        addText(hash, provider.key);
+        addText(hash, provider.version);
         addText(hash, raster.path.native());
         addText(hash, raster.identity);
         addText(hash, raster.datum.id);
-        if (!singleDonor || source != ReliefProvider::etopo) {
-            addText(hash, provider.key);
-            addText(hash, provider.version);
-        }
     }
-    if (!singleDonor) {
-        const auto count = static_cast<std::uint64_t>(donors.size());
-        hash.add(&count, sizeof(count));
-    }
+    if (donors == 0) return {};
+    hash.add(&donors, sizeof(donors));
     addText(hash, world.provenance.source);
     addText(hash, world.provenance.version);
     addText(hash, world.provenance.datum);
@@ -398,7 +382,7 @@ std::optional<std::string> regionalTerrainGeneration(const HeightTile& world, co
     hash.add(world.classification.data(), sizeof(world.classification));
     const std::array accuracy{world.maximumError, world.provenance.resolutionMetres, world.provenance.uncertaintyMetres};
     hash.add(accuracy.data(), sizeof(accuracy));
-    return std::string(version) + ':' + std::to_string(hash.value());
+    return std::string(normalizationVersion) + ':' + std::to_string(hash.value());
 }
 
 namespace {

@@ -161,28 +161,15 @@ def fetch_tile(case, x, y, cache, fixture_cache=None):
 
 def wait_with_usage(process, started, timeout):
     """Reap a Linux child with final process-level resource counters."""
+    descriptor = os.pidfd_open(process.pid)
     try:
-        descriptor = os.pidfd_open(process.pid)
-    except (AttributeError, OSError):
-        # Kernels lacking pidfds can still report the same wait4 counters.
-        deadline = time.monotonic() + timeout
-        while True:
-            pid, status, usage = os.wait4(process.pid, os.WNOHANG)
-            if pid:
-                break
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+        with selectors.DefaultSelector() as selector:
+            selector.register(descriptor, selectors.EVENT_READ)
+            if not selector.select(timeout):
                 raise subprocess.TimeoutExpired(process.args, timeout)
-            time.sleep(min(0.005, remaining))
-    else:
-        try:
-            with selectors.DefaultSelector() as selector:
-                selector.register(descriptor, selectors.EVENT_READ)
-                if not selector.select(timeout):
-                    raise subprocess.TimeoutExpired(process.args, timeout)
-            _, status, usage = os.wait4(process.pid, 0)
-        finally:
-            os.close(descriptor)
+        _, status, usage = os.wait4(process.pid, 0)
+    finally:
+        os.close(descriptor)
     elapsed = time.monotonic() - started
     process.returncode = os.waitstatus_to_exitcode(status)
     return {
@@ -392,12 +379,12 @@ def verify_refinement(case, captures):
         raise RuntimeError(f"{case.name}: warm restart rendered different relief")
 
 
-def prepared_terrain_files(cache):
-    fingerprints = {}
-    for path in cache.glob("normalized-terrain-v*/world.sqlite3"):
+def prepared_terrain_fingerprint(cache):
+    path = cache / "normalized-terrain-v2" / "world.sqlite3"
+    if path.is_file():
         with path.open("rb") as stream:
-            fingerprints[path] = (path.stat().st_mtime_ns, hashlib.file_digest(stream, "sha256").hexdigest())
-    return fingerprints
+            return path.stat().st_mtime_ns, hashlib.file_digest(stream, "sha256").hexdigest()
+    return None
 
 
 def verify_hawaii_surface(path):
@@ -464,11 +451,11 @@ def main():
                     for tile in workers.map(lambda coordinate: fetch_tile(case, *coordinate, cache, args.regional_cache), rest):
                         downloads.append(tile)
                 captures["refined"] = capture(binary, case, "refined", cache, output)
-                before = prepared_terrain_files(cache)
+                before = prepared_terrain_fingerprint(cache)
                 captures["warm"] = capture(binary, case, "warm", cache, output)
-                after = prepared_terrain_files(cache)
-                if not before or before != after:
-                    raise RuntimeError(f"{case.name}: warm restart changed prepared terrain files")
+                after = prepared_terrain_fingerprint(cache)
+                if before is None or before != after:
+                    raise RuntimeError(f"{case.name}: warm restart changed the prepared terrain database")
                 if case.name == "hawaii":
                     broken = work / "corrupt-cache"
                     shutil.copytree(world, broken)

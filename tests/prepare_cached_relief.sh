@@ -53,7 +53,7 @@ check_completed() {
 find "$cache/relief-v1" -type f -print0 | sort -z | xargs -0 sha256sum > "$work/raw.sha256"
 prepare_relief > "$work/cold.log" 2>&1
 check_completed "$work/cold.log" prepared
-database="$cache/normalized-terrain-v1/world.sqlite3"
+database="$cache/normalized-terrain-v2/world.sqlite3"
 test -s "$database"
 fingerprint "$database" > "$work/prepared.before"
 
@@ -87,7 +87,7 @@ rm "$cache/noaa/catalog-v1.txt"
 empty_cache="$work/empty-cache"
 headless_offline "$plotter" "${scoped[@]}" --cache-dir "$empty_cache" > "$work/packaged-terrain.log" 2>&1
 grep -Fq 'World draft relief available' "$work/packaged-terrain.log"
-normalized="$empty_cache/normalized-terrain-v1/world.sqlite3"
+normalized="$empty_cache/normalized-terrain-v2/world.sqlite3"
 test -s "$normalized"
 fingerprint "$normalized" > "$work/normalized.before"
 headless_offline "$plotter" "${scoped[@]}" --cache-dir "$empty_cache" > "$work/reopen-terrain.log" 2>&1

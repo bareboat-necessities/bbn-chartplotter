@@ -331,7 +331,6 @@ Headless terrain commands
   --relief-radius LON,LAT,NM      Prepare terrain in a radius up to 500 NM.
   --prepare-cached-relief         Prewarm worldwide and downloaded terrain.
   --relief-cache-status           Report world grids, source and derived tiles.
-  --relief-coverage               Alias for --relief-cache-status.
   --relief-cache-verify           Verify the cache. Exit 1 on invalid entries.
   --relief-cache-prune            Trim normalized terrain to the disk quota.
 
@@ -838,7 +837,7 @@ Options parse(int argc, char** argv) {
             chooseReliefCommand(ReliefCommand::bbox);
             const auto area = chart::parseNoaaArea(next(), argument);
             options.reliefDownloadBbox = chart::Bounds{area.west, area.south, area.east, area.north};
-        } else if (argument == "--relief-cache-status" || argument == "--relief-coverage") {
+        } else if (argument == "--relief-cache-status") {
             chooseReliefCommand(ReliefCommand::status);
         } else if (argument == "--relief-cache-verify") {
             chooseReliefCommand(ReliefCommand::verify);

@@ -30,10 +30,11 @@ existing Web Mercator camera stops at approximately 85.05° north and south.
 
 The source uses original NetCDF and GeoTIFF rasters, including the already
 installed world cache. Derived blocks live in
-`normalized-terrain-v1/world.sqlite3`. SQLite indexes the source generation
+`normalized-terrain-v2/world.sqlite3`. SQLite indexes the source generation
 and quadtree coordinates. Each Zstandard block has a bounded decoded length
-and an integrity check. The database has a 128 MiB default capacity. Incomplete
-or corrupt rows can be regenerated from the source. A bounded set of workers
+and an integrity check. The database has a 128 MiB default capacity. The
+viewer rebuilds missing or corrupt tiles from the cached source rasters.
+A bounded set of workers
 performs source and store I/O. Warm worldwide tiles reopen before the source
 adapter initializes GDAL. Source identity and the normalization version
 determine cache reuse. Pan, rotation, tilt, palettes, exaggeration, lighting,
@@ -120,7 +121,7 @@ Chart-free GEBCO, ETOPO, AusBathyTopo and NOAA coastal relief crops with complet
 interior coverage can refine the worldwide surface at explicit quadtree
 anchors. When the preferred crop cannot cover an anchor, the normalizer
 tries the other available crops in priority order. The persistent key tracks
-the ordered source identities. Existing single-source rows remain reusable.
+the ordered source identities.
 A transition preserves the worldwide edge, its halo and the first interior
 samples used to compute edge normals where each crop meets fallback coverage.
 The blend carries approximate visual provenance. The currently

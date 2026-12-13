@@ -35,21 +35,23 @@ int modulo(int value, int modulus) {
 
 WorldElevationRaster::WorldElevationRaster(const fs::path& path) {
     constexpr unsigned flags = GDAL_OF_RASTER | GDAL_OF_READONLY;
-    const char* allowed[] = {"GTiff", "netCDF", nullptr};
     std::error_code error;
     if (!fs::is_regular_file(path, error)) throw std::runtime_error("World relief grid is unavailable");
     registerGdalDrivers();
-    data.reset(static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), flags, allowed, nullptr, nullptr)));
-    if (!data) {
-        // Older GDAL versions require the explicit NetCDF prefix to
-        // recognize HDF5-backed data under a cache filename.
-        const char* netcdf[] = {"netCDF", nullptr};
+    const char* tiffDriver[] = {"GTiff", nullptr};
+    const char* netcdfDriver[] = {"netCDF", nullptr};
+    const bool tiff = GDALIdentifyDriverEx(path.c_str(), flags, tiffDriver, nullptr) != nullptr;
+    std::string name = path.string();
+    if (!tiff) {
+        // Installed grids use a .grid suffix. Supply the explicit driver
+        // name so GDAL treats NetCDF4's HDF5 container as NetCDF.
         std::ostringstream source;
-        source << "NETCDF:" << std::quoted(path.string());
-        const auto name = source.str();
-        data.reset(static_cast<GDALDataset*>(GDALOpenEx(name.c_str(), flags, netcdf, nullptr, nullptr)));
-        if (data) data->SetDescription(path.c_str());
+        source << "NETCDF:" << std::quoted(name);
+        name = source.str();
     }
+    data.reset(static_cast<GDALDataset*>(GDALOpenEx(name.c_str(), flags, tiff ? tiffDriver : netcdfDriver,
+                 nullptr, nullptr)));
+    if (data && !tiff) data->SetDescription(path.c_str());
     if (!data || data->GetRasterCount() != 1 || data->GetGeoTransform(projection.data()) != CE_None) {
         throw std::runtime_error("Expected a single-band geographic GeoTIFF or NetCDF world relief grid");
     }

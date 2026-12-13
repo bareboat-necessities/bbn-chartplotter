@@ -7,12 +7,12 @@
 #include "downloader/http_fetch.hpp"
 #include "util/cache_file.hpp"
 #include "util/gdal_registration.hpp"
+#include "util/gdal_write.hpp"
 
 #include <cpl_error.h>
 #include <cpl_string.h>
 #include <cpl_vsi.h>
 #include <gdal_priv.h>
-#include <gdal_version.h>
 
 #include <algorithm>
 #include <array>
@@ -322,17 +322,7 @@ void writeCrop(const fs::path& destination, const Axis& x, const Axis& y, const 
                        GDT_Float32, 0, 0, nullptr) != CE_None) {
         throw std::runtime_error("Cannot write NOAA CRM raster");
     }
-    CPLErrorReset();
-#if GDAL_VERSION_NUM >= GDAL_COMPUTE_VERSION(3, 7, 0)
-    if (GDALClose(raster.release()) != CE_None) throw std::runtime_error("Cannot finalize NOAA CRM raster");
-#else
-    raster->FlushCache();
-    const bool flushed = CPLGetLastErrorType() < CE_Failure;
-    CPLErrorReset();
-    raster.reset();
-    if (!flushed) throw std::runtime_error("Cannot flush NOAA CRM raster");
-#endif
-    if (CPLGetLastErrorType() >= CE_Failure) throw std::runtime_error("Cannot finalize NOAA CRM raster");
+    if (!finalizeGdalWrite(raster)) throw std::runtime_error("Cannot finalize NOAA CRM raster");
 }
 
 bool materializeCrop(Bounds geographic, const fs::path& destination, std::stop_token stop,

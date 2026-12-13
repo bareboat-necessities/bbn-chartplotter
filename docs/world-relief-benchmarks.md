@@ -66,7 +66,7 @@ One desktop CLI run fetched 12 bounded AusBathyTopo crops in 7.51 seconds. The c
 
 ## Reproduce the comparisons
 
-Run the capture tool in an X11 environment with Vulkan. The workflow publishes PNGs, renderer profiles, provider transfer durations and individual logs. It captures each view with a clean baseline cache, an installed draft, one local ETOPO tile, four adjacent ETOPO tiles and the prepared cache reopened in a new process. The refined and reopened snapshots must match, and the second process must leave the prepared mesh files unchanged. The Hawaii case tests a corrupt local raster and checks that the draft stays available.
+Run the capture tool in an X11 environment with Vulkan. The workflow publishes PNGs, renderer profiles, provider transfer durations and individual logs. It captures each view with a clean baseline cache, an installed draft, one local ETOPO tile, four adjacent ETOPO tiles and the prepared cache reopened in a new process. The refined and reopened snapshots must match, and the second process must leave the prepared terrain database unchanged. The Hawaii case tests a corrupt local raster and checks that the draft stays available.
 
 ```sh
 xvfb-run -a python3 tools/render_world_relief.py ./build/chartplotter ./world-relief-visuals \
@@ -75,7 +75,7 @@ xvfb-run -a python3 tools/render_world_relief.py ./build/chartplotter ./world-re
 
 The interactive replay tilts past 60°, waits for draft geometry to be presented, then pans, zooms and rotates in rapid bursts under constrained memory budgets. It verifies a rendered frame on each of ten exits and re-entries before closing. Use the Vulkan validation layer to verify synchronization during the replay. Each snapshot tests the cache contents visible in a distinct launch. Measuring network-on refinement requires a separate live run.
 
-The extended viewpoints cover North America, Europe, Latin America, the Caribbean, Australia, New Zealand, the Mariana Trench, the Arctic and Antarctic, the Mid-Atlantic Ridge and the Rhine and Mississippi rivers. These additional captures exercise the offline world grid. Regional source coverage and ENC alignment require tests with the relevant local data. Run `tools/benchmark_preparation.py` with the same pair of builds and a representative local cache to compare preparation throughput with real regional data and ENC constraints.
+The extended viewpoints cover North America, Europe, Latin America, the Caribbean, Australia, New Zealand, the Mariana Trench, the Arctic and Antarctic, the Mid-Atlantic Ridge and the Rhine and Mississippi rivers. These additional captures exercise the offline world grid. Regional source coverage and ENC alignment require tests with the relevant local data. Run `tools/benchmark_preparation.py` with two builds using the current normalized-terrain format and a representative local cache to compare preparation throughput with real regional data and ENC constraints.
 
 ## Viewport change during a pending transfer
 
@@ -123,4 +123,4 @@ python3 tools/benchmark_world_relief.py "$(command -v chartplotter)" ./pi-relief
   --cache-dir ./pi-relief-draft --expect-pi --runs 5 --frames 120
 ```
 
-Run again with `--cache-dir ./pi-relief-detailed` and a new output directory to measure a pre-provisioned detailed cache. Add `--stress` from an X11 session with `xdotool` to replay rapid viewport changes. The report retains per-run Vulkan logs, screenshots, first-draft and first-detail timings, upload and geometry totals, and p50, p95 and p99 frame times. Compare the same window size, case, disk type and worker count. Record board memory, storage medium, cooling and any thermal throttling with the results. Use `tools/benchmark_preparation.py` on the same input cache to measure cold mesh throughput and peak RSS separately from rendering.
+Run again with `--cache-dir ./pi-relief-detailed` and a new output directory to measure a pre-provisioned detailed cache. Add `--stress` from an X11 session with `xdotool` to replay rapid viewport changes. The report retains per-run Vulkan logs, screenshots, first-draft and first-detail timings, upload and geometry totals, and p50, p95 and p99 frame times. Compare the same window size, case, disk type and worker count. Record board memory, storage medium, cooling and any thermal throttling with the results. Use `tools/benchmark_preparation.py` on the same input cache to measure cold preparation throughput and peak RSS separately from rendering.

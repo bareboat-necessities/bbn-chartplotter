@@ -84,8 +84,10 @@ Five alternating cold and warm preparation pairs used the same 16 ETOPO crops an
 
 A New York capture reopened that prepared cache and read four of the already stored regional rows without building meshes. Detail appeared after 679 ms and the viewer preserved all 16 previously prepared regional rows. The renderer added 16 world-only rows selected by the camera.
 
+For new preparation measurements, use two builds with the current normalized-terrain format.
+
 ```sh
-python3 tools/benchmark_preparation.py before/chartplotter after/chartplotter \
+python3 tools/benchmark_preparation.py cdlod-baseline/chartplotter candidate/chartplotter \
   --cache-dir ./identical-raw-inputs --mode relief --jobs 2 --runs 5
 ```
 

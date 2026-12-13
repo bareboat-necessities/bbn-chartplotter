@@ -15,7 +15,6 @@
 #include <cpl_vsi.h>
 #include <gdal_priv.h>
 #include <gdal_utils.h>
-#include <gdal_version.h>
 #include <ogr_spatialref.h>
 
 #include <array>
@@ -337,8 +336,6 @@ NativeRaster openNativeCog(const NativeTile& tile, TerrainProduct product, GDALD
         // NASADEM's public bucket uses 404 for missing land granules.
         if (nasadem && !fetch && CPLGetLastErrorNo() == CPLE_HttpResponse &&
             (error == "HTTP response code: 404" || error.starts_with("HTTP response code: 404 - "))) {
-            // Older GDAL releases cache absence without its HTTP status.
-            if (GDAL_VERSION_NUM < GDAL_COMPUTE_VERSION(3, 10, 0)) VSICurlPartialClearCache(path.c_str());
             return {};
         }
         const auto message = "Cannot open elevation COG " + tile.url + ": " + std::string(error);

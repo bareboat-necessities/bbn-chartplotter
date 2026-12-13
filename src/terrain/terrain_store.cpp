@@ -21,10 +21,12 @@ namespace chart {
 namespace {
 
 constexpr int applicationId = 0x42424e54; // BBNT
-constexpr int schemaVersion = 1;
+constexpr int schemaVersion = 2;
 constexpr int maximumMetadataBytes = 1024;
 constexpr std::size_t sampleCount = HeightTile::side * HeightTile::side;
-constexpr std::size_t basePayloadSize = sampleCount * 3;
+constexpr std::uint8_t baseTile = 0;
+constexpr std::uint8_t regionalTile = 1;
+constexpr std::size_t basePayloadSize = 1 + sampleCount * 3;
 constexpr std::size_t regionalPayloadSize = basePayloadSize + sampleCount * 2;
 using Database = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
 using Statement = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
@@ -246,15 +248,17 @@ bool unpackMetadata(sqlite3_stmt* statement, HeightTile& tile) {
 }
 
 void packSamples(const HeightTile& tile, std::span<std::uint8_t> bytes) {
+    bytes.front() = tile.regionalElevations.empty() ? baseTile : regionalTile;
     for (std::size_t i = 0; i < sampleCount; ++i) {
         const auto classification = tile.classification[i];
         if (classification > TerrainSurface::drying) {
             throw std::invalid_argument("Invalid normalized terrain surface classification");
         }
         const auto height = std::bit_cast<std::uint16_t>(tile.elevations[i]);
-        bytes[3 * i] = static_cast<std::uint8_t>(height);
-        bytes[3 * i + 1] = static_cast<std::uint8_t>(height >> 8);
-        bytes[3 * i + 2] = static_cast<std::uint8_t>(classification);
+        const auto begin = 1 + 3 * i;
+        bytes[begin] = static_cast<std::uint8_t>(height);
+        bytes[begin + 1] = static_cast<std::uint8_t>(height >> 8);
+        bytes[begin + 2] = static_cast<std::uint8_t>(classification);
     }
     for (std::size_t i = 0; i < tile.regionalElevations.size(); ++i) {
         const auto height = std::bit_cast<std::uint16_t>(tile.regionalElevations[i]);
@@ -281,14 +285,18 @@ bool unpackSamples(sqlite3_stmt* statement, HeightTile& tile) {
     } catch (const std::runtime_error&) {
         return false;
     }
+    const auto kind = bytes.front();
+    if ((kind != baseTile && kind != regionalTile) ||
+        bytes.size() != (kind == regionalTile ? regionalPayloadSize : basePayloadSize)) return false;
     for (std::size_t i = 0; i < sampleCount; ++i) {
-        const auto height = static_cast<std::uint16_t>(bytes[3 * i] | (bytes[3 * i + 1] << 8));
+        const auto begin = 1 + 3 * i;
+        const auto height = static_cast<std::uint16_t>(bytes[begin] | (bytes[begin + 1] << 8));
         tile.elevations[i] = std::bit_cast<std::int16_t>(height);
-        const auto classification = static_cast<TerrainSurface>(bytes[3 * i + 2]);
+        const auto classification = static_cast<TerrainSurface>(bytes[begin + 2]);
         if (classification > TerrainSurface::drying) return false;
         tile.classification[i] = classification;
     }
-    if (payloadSize == regionalPayloadSize) {
+    if (kind == regionalTile) {
         tile.regionalElevations.resize(sampleCount);
         for (std::size_t i = 0; i < sampleCount; ++i) {
             const auto begin = basePayloadSize + 2 * i;

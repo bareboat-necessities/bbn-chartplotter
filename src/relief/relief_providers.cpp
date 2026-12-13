@@ -191,7 +191,6 @@ std::span<const ReliefProviderInfo, reliefProviderCount> reliefProviders() { ret
 const ReliefProviderInfo& reliefProviderInfo(ReliefProvider provider) { return known.at(providerIndex(provider)); }
 
 std::optional<ReliefProvider> findReliefProvider(std::string_view key) {
-    if (key == "usgs") return ReliefProvider::usgs;
     const auto found = std::ranges::find(known, key, &ReliefProviderInfo::key);
     return found == known.end() ? std::nullopt : std::optional{found->id};
 }

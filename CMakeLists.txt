@@ -19,7 +19,7 @@ find_package(SQLite3 REQUIRED)
 find_package(Threads REQUIRED)
 find_program(GLSLANG_VALIDATOR glslangValidator REQUIRED)
 pkg_check_modules(CHART_DATA REQUIRED IMPORTED_TARGET
-    gdal>=3.6 geos>=3.10 proj libcurl>=7.68 libarchive libxml-2.0 cairo libpng)
+    gdal>=3.10 geos>=3.10 proj libcurl>=7.68 libarchive libxml-2.0 cairo libpng)
 pkg_get_variable(PROJ_DATA_DIR proj datadir)
 if(NOT PROJ_DATA_DIR)
     set(PROJ_DATA_DIR "/usr/share/proj")

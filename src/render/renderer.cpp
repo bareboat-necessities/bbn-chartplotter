@@ -3174,7 +3174,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         reordered = true;
         return index;
     };
-    const auto collect = [&](const LayoutRange& range, const VisibleTile& draw, bool legacy = false) {
+    const auto collect = [&](const LayoutRange& range, const VisibleTile& draw) {
         const auto chartIndex = *draw.chartIndex;
         const auto& chart = *active_[chartIndex]->chart;
         const auto& tile = *draw.tile;
@@ -3183,8 +3183,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
                                   feature.category == VisibilityClass::majorGeographic;
         if (!feature.mandatory && (geographical ? !showLabels : !showNautical)) return;
         // The catalogue emits unit-specific digits on the symbols layer.
-        // Keep the hazard body and its depth readout as separate footprints,
-        // including for meshes prepared before this layout was introduced.
+        // Keep the hazard body and its depth readout as separate footprints.
         const bool hazardDepth = settings.mode != DeclutterMode::full && feature.feature != 0 &&
             tile.layer == ChartLayer::symbols &&
             tile.soundingUnit != SoundingUnit::any && isPointSymbol(range.kind) &&
@@ -3234,7 +3233,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
                 [&](const Vertex& vertex) {
                     return vertex.x == corner.x && vertex.y == corner.y && vertex.offsetScale <= 0;
                 });
-        const auto group = legacy || kind == LayoutKind::geometry ? syntheticGroup++ : range.group;
+        const auto group = kind == LayoutKind::geometry ? syntheticGroup++ : range.group;
         const AnchoredFeatureKey depthKey{chartIndex, draw.shift, feature.feature, anchor.x, anchor.y};
         std::optional<std::size_t> grouped;
         if (hazardDepth) {
@@ -3335,22 +3334,9 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
             const VisibilityMetadata feature{.category = VisibilityClass::routing};
             if (tile.layoutRanges.empty() && !tile.vertices.empty()) {
                 const auto count = static_cast<std::uint32_t>(tile.vertices.size());
-                collect({0, 0, count, 0, LayoutKind::geometry, false, feature}, makeDraw(0, count), true);
+                collect({0, 0, count, 0, LayoutKind::geometry, false, feature}, makeDraw(0, count));
                 return;
             }
-        }
-        if (tile.layoutRanges.empty()) {
-            // Charts built without the catalogue can still supply legacy relief tags.
-            for (const auto& range : tile.reliefRanges) {
-                if (range.kind == ReliefKind::area) continue;
-                if (range.kind == ReliefKind::buoy && groundMpp > reliefBuoyGroundLimit) continue;
-                const bool name = range.kind == ReliefKind::geographicLabel;
-                const auto kind = name ? LayoutKind::name : LayoutKind::symbol;
-                const VisibilityMetadata feature{.category = name ? VisibilityClass::geographic : VisibilityClass::localMark};
-                collect({0, range.firstVertex, range.vertexCount, 0, kind, false, feature},
-                        makeDraw(range.firstVertex, range.vertexCount), true);
-            }
-            return;
         }
 
         auto eligible = tile.reliefRanges.begin();
