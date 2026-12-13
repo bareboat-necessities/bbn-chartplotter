@@ -454,3 +454,45 @@ UBSan and Vulkan synchronization validation. Its eight rendered screens
 matched their Release counterparts byte for byte. The six CodeRabbit
 inline threads were resolved when inspected on the pull request.
 [PR #105](https://github.com/bareboat-necessities/bbn-chartplotter/pull/105)
+
+### Final packaged real-provider replay
+
+The Debian Trixie amd64 Release viewer with SHA-256 prefix
+`28ef22e9220b` ran the local-seed vector and raster checks at 640×400.
+The package binaries produced from `8e8d20f` and `3300bfd` matched
+byte for byte. Replays used software Vulkan with Khronos synchronization
+validation and two Lavapipe workers. The fixture scripts prepared the
+original provider archives into fresh caches with offline mode enabled
+and proxy settings that reject uncached requests. No Vulkan validation
+diagnostic was reported.
+
+| Provider and area | Vulkan captures | Matched reference |
+| --- | ---: | --- |
+| NOAA Boston Harbor, US5BOSCD and US5BOSCE | 5 | Byte-identical |
+| ELWIS Koblenz and Mainz | 10 | Byte-identical |
+| USACE Pittsburgh and Cincinnati | 10 | Byte-identical |
+| Brazil DHN sheet 1501 | 4 | Byte-identical |
+| Peru DIHIDRONAV sheet 2235 | 4 | Byte-identical |
+
+The comparison reused the earlier integrated real-provider snapshots
+listed above. The exact `290ace73` package also reproduced all five
+Koblenz snapshots byte for byte. Both `290ace73` and the final package
+prepared 2,378 Boston Harbor soundings, 1,233 render batches, and
+291,318 triangles. Matched `chart-query` output for the tested corridor
+and the separate sounding, depth contour, wreck, and underwater rock
+queries was byte-identical, including depth values, metadata, and exact
+coverage-gap evidence.
+
+| Replay group | Managed CPU | Decoded chart cache | Preparation | Managed Vulkan |
+| --- | ---: | ---: | ---: | ---: |
+| ELWIS | 128 MiB | 48 MiB | 48 MiB | 96 MiB |
+| USACE, NOAA, and Brazil | 320 MiB | 192 MiB | 64 MiB | 128 MiB |
+| Peru | 448 MiB | 192 MiB | 192 MiB | 128 MiB |
+
+Pass these settings to the viewer through a wrapper using
+`--managed-cpu-mib`, `--chart-cache-mib`, `--prepare-memory-mib` and
+`--gpu-memory-mib` to repeat the provider scripts above. The 48 MiB
+decoded cache rejected one Pittsburgh mesh. The 64 MiB preparation
+budget rejected the Peru archive before extraction because the RAR
+reader reserves 128 MiB for its dictionary and filter buffer. Both
+providers completed at the larger budgets in the table.
