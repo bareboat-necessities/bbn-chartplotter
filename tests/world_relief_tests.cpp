@@ -4,6 +4,7 @@
 
 #include "relief/world_relief.hpp"
 #include "terrain/terrain_source.hpp"
+#include "terrain/terrain_store.hpp"
 #include "util/gdal_registration.hpp"
 
 #include <gdal_priv.h>
@@ -106,6 +107,8 @@ void checkCoverage(const fs::path& cache, const fs::path& input) {
     requireRejected([&] { installWorldRelief(cache, coarse, true, false); },
                     "Offline installation unexpectedly succeeded on an empty cache");
     importWorldRelief(cache, coarse, input);
+    require(fs::is_regular_file(cache / terrainStoreCacheDirectory / "world-source-2.meta"),
+            "World relief installation did not publish source metadata");
     installWorldRelief(cache, coarse, true, false);
     const auto installed = worldReliefStatus(cache, true);
     require(installed.size() == 1 && installed.front().valid && installed.front().resolution == coarse &&
@@ -149,6 +152,7 @@ void checkBadImports(const fs::path& directory, const fs::path& good) {
     const auto cache = directory / "atomic";
     importWorldRelief(cache, coarse, good);
     const auto previous = worldReliefStatus(cache, true);
+    const auto normalized = normalizedTerrainStatus(cache, true);
     const auto bad = directory / "bad.tif";
     for (const auto kind : {Fixture::regional, Fixture::empty, Fixture::invalidElevation, Fixture::tall}) {
         writeFixture(bad, kind);
@@ -156,12 +160,15 @@ void checkBadImports(const fs::path& directory, const fs::path& good) {
         const auto retained = worldReliefStatus(cache, true);
         require(retained.size() == 1 && retained.front().valid && retained.front().bytes == previous.front().bytes,
                 "A rejected import replaced a previously verified world grid");
+        const auto derived = normalizedTerrainStatus(cache, true);
+        require(derived.rows == normalized.rows && derived.bytes == normalized.bytes && derived.invalid == 0,
+                "A rejected import modified the prepared world terrain");
     }
 
     // Replace the installed grid after every reader has closed it so this
     // exercises fresh startup with corrupt data.
     std::vector<fs::path> files;
-    for (const auto& entry : fs::recursive_directory_iterator(cache)) {
+    for (const auto& entry : fs::recursive_directory_iterator(cache / worldReliefCacheDirectory)) {
         if (entry.is_regular_file() && entry.path().extension() != ".lock") files.push_back(entry.path());
     }
     require(files.size() == 1, "Failed imports left temporary grid files in the cache");

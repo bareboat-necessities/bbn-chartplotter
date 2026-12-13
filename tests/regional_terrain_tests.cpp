@@ -618,6 +618,61 @@ void mixedProviderSharedEdge(const FixtureDirectory& fixture) {
     }
 }
 
+void mixedResolutionSparseCorner(const FixtureDirectory& fixture) {
+    const TerrainTileId parent{9, 68, 194};
+    const TerrainTileId northwest{10, parent.x * 2, parent.y * 2};
+    const TerrainTileId northeast{10, northwest.x + 1, northwest.y};
+    const TerrainTileId southwest{10, northwest.x, northwest.y + 1};
+    const TerrainTileId southeast{10, northeast.x, southwest.y};
+    const SourceFixture gebco{ReliefProvider::gebco, VerticalDatum::regional("GEBCO:2026_NOMINAL_MSL"),
+                              "GEBCO 2026 nominal mean sea level"};
+    const SourceFixture crm{ReliefProvider::noaaCrm};
+    const std::array sources{
+        rasterFixture(parent, fixture.path / "corner-etopo.tif", -1800, {}),
+        rasterFixture(northeast, fixture.path / "corner-gebco.nc", -2400, gebco),
+        rasterFixture(northwest, fixture.path / "corner-crm.tif", -3200, crm, RasterFootprint::masked),
+    };
+    RegionalTerrainInventory inventory({}, parseReliefProviders("gebco,etopo,noaa-crm"));
+    expect(!inventory.registerSources(sources).empty(), "Cannot index overlapping mixed-resolution sources");
+
+    const auto tile = [&](TerrainTileId id) {
+        HeightTile world;
+        world.id = id;
+        world.elevations.fill(-900);
+        world.classification.fill(TerrainSurface::water);
+        world.provenance = {"GEBCO", "2026", "Approximate mean sea level", 29'000.0F};
+        const auto result = composeRegionalTerrain(world, inventory.sources(id));
+        expect(bool(result), "Overlapping sources failed to compose");
+        return result;
+    };
+    const auto nw = tile(northwest);
+    const auto ne = tile(northeast);
+    const auto sw = tile(southwest);
+    const auto se = tile(southeast);
+    expect(nw->elevations[HeightTile::sampleIndex(8, 16)] == -3200 &&
+           nw->elevations[HeightTile::sampleIndex(16, 16)] == -1800 &&
+           ne->elevations[HeightTile::sampleIndex(16, 16)] == -2400 &&
+           se->elevations[HeightTile::sampleIndex(16, 16)] == -1800,
+           "The finer donors did not refine independently or the NoData hole did not use the coarse source");
+
+    const auto sameSample = [](const HeightTile& a, int ax, int ay, const HeightTile& b, int bx, int by) {
+        const auto i = HeightTile::sampleIndex(ax, ay);
+        const auto j = HeightTile::sampleIndex(bx, by);
+        expect(a.elevations[i] == b.elevations[j] && a.elevations[i] >= -3200 && a.elevations[i] <= -1800 &&
+               a.classification[i] == TerrainSurface::water && a.classification[i] == b.classification[j],
+               "Mixed-resolution donors changed a shared sample or normal halo");
+    };
+    constexpr auto edge = HeightTile::intervals;
+    for (int along = -1; along <= edge + 1; ++along) {
+        for (int offset = -1; offset <= 1; ++offset) {
+            sameSample(*nw, edge + offset, along, *ne, offset, along);
+            sameSample(*sw, edge + offset, along, *se, offset, along);
+            sameSample(*nw, along, edge + offset, *sw, along, offset);
+            sameSample(*ne, along, edge + offset, *se, along, offset);
+        }
+    }
+}
+
 void persistentRegionalInventory(const FixtureDirectory& fixture) {
     const auto cache = fixture.path / "inventory";
     fs::create_directories(cache);
@@ -746,6 +801,7 @@ int main() {
         });
         sharedNativeGebcoBorders(fixture);
         mixedProviderSharedEdge(fixture);
+        mixedResolutionSparseCorner(fixture);
         persistentRegionalInventory(fixture);
         sparseRegionalSources(fixture);
         copernicusRefinesLandIndependently(fixture);
