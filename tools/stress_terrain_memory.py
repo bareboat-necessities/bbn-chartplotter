@@ -24,7 +24,9 @@ MANAGED = re.compile(
 RESERVATIONS = re.compile(
     r"Reservations (\d+) pending, (\d+) rejected, (\d+) cancelled \| eviction (\d+) completed"
 )
-PREPARATION = re.compile(r"Preparation (\d+) running, (\d+) waiting for capacity, .*? \| queued( [0-9 ]+)")
+PREPARATION = re.compile(
+    r"Preparation (\d+) running, (\d+) waiting for capacity, (\d+)/(\d+) worker limit \| queued( [0-9 ]+)"
+)
 CHART_VISIBILITY = re.compile(r"\| annotation ranges (\d+)")
 REPLAY = (
     ("pan-zoom-rotate-tilt", ("Right", "Right", "Up", "equal", "equal", "q", "w", "w"), True),
@@ -62,14 +64,22 @@ def process_memory(pid):
     proc = Path(f"/proc/{pid}")
     status_keys = {
         "VmRSS": "rss_kib", "RssAnon": "anonymous_kib", "RssFile": "file_backed_kib",
-        "RssShmem": "shared_kib", "Threads": "threads", "Pss": "pss_kib",
+        "RssShmem": "shared_kib", "Threads": "threads",
+    }
+    rollup_keys = {
+        "Rss": "rss_kib", "Anonymous": "anonymous_kib", "Pss": "pss_kib",
         "Pss_Anon": "pss_anonymous_kib", "Pss_File": "pss_file_backed_kib",
+        "Pss_Shmem": "pss_shmem_kib", "Private_Clean": "private_clean_kib",
+        "Private_Dirty": "private_dirty_kib",
     }
     status = proc_values(proc / "status", status_keys)
-    status.update(proc_values(proc / "smaps_rollup", status_keys))
-    if "VmRSS" not in status:
-        raise RuntimeError(f"Process {pid} disappeared before memory could be sampled")
+    rollup = proc_values(proc / "smaps_rollup", rollup_keys)
     metrics = {status_keys[key]: value for key, value in status.items()}
+    # The status counters are approximate. Prefer the page-table walk for
+    # the totals and retain the status resident file and shared-memory split.
+    metrics.update((rollup_keys[key], value) for key, value in rollup.items())
+    if "rss_kib" not in metrics:
+        raise RuntimeError(f"Process {pid} disappeared before memory could be sampled")
     metrics["io"] = proc_values(proc / "io", {"read_bytes", "write_bytes", "rchar", "wchar"})
     descriptors = list((proc / "fd").iterdir())
     metrics["file_descriptors"] = len(descriptors)
@@ -128,8 +138,10 @@ def parse_checkpoint(lines):
     resource = dict(zip(ledger, map(int, managed.groups()), strict=True))
     resource.update(zip(("reservations_pending", "reservations_rejected", "reservations_cancelled", "evictions"),
                         map(int, reservations.groups()), strict=True))
+    queued = list(map(int, preparation[5].split()))
     resource.update(workers_running=int(preparation[1]), workers_waiting=int(preparation[2]),
-                    queue_by_priority=list(map(int, preparation[3].split())),
+                    workers_limit=int(preparation[3]), workers_total=int(preparation[4]),
+                    jobs_queued=sum(queued), queue_by_priority=queued,
                     chart_annotation_candidates=int(chart[1]))
     resource.update((key, int(value)) for key, value in re.findall(r"(\w+)=([0-9]+)", runtime[1]))
     return resource
@@ -171,10 +183,13 @@ def trend(samples):
     earlier, later = samples[-2 * count:-count], samples[-count:]
     result = {}
     for section, keys in (
-        ("process", ("rss_kib", "anonymous_kib", "pss_kib", "file_backed_kib", "file_descriptors",
-                     "sqlite_file_descriptors", "raster_file_descriptors")),
+        ("process", ("rss_kib", "anonymous_kib", "pss_kib", "file_backed_kib", "shared_kib",
+                     "pss_anonymous_kib", "pss_file_backed_kib", "pss_shmem_kib", "private_clean_kib",
+                     "private_dirty_kib", "threads", "file_descriptors", "sqlite_file_descriptors",
+                     "raster_file_descriptors")),
         ("managed", ("cpu_kib", "vulkan_kib", "texture_descriptor_sets", "textures", "terrain_textures",
-                     "retired_textures", "gdal_cache_bytes")),
+                     "previous_terrain_textures", "retired_textures", "gdal_cache_bytes", "workers_running",
+                     "workers_waiting", "workers_limit", "workers_total", "jobs_queued")),
         ("cache", ("database_bytes", "wal_bytes")),
     ):
         for key in keys:

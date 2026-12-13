@@ -189,15 +189,18 @@ canvas in consecutive viewer lifetimes with the same on-disk cache. The
 shaded pressure component fixture also exercises two canvases sharing one
 process and budget.
 
-Each instrumented tour writes process RSS, anonymous and file-backed RSS, PSS
-where available, physical I/O, and file descriptor counts to `samples.jsonl`.
-It also records current and peak managed CPU and GPU bytes, queued and running
-worker counts, eviction and reservation totals, live textures and texture
-descriptor sets (including previous surfaces and fence-retired textures),
-the GDAL block cache, and selected cache database and WAL sizes. Raster and
-SQLite file descriptor counts report open file handles. Linux DRM fdinfo
-fields are included on devices that expose them. Managed Vulkan usage on its
-own does not include driver memory.
+Each instrumented tour writes process resident memory, physical I/O and open
+file counts to `samples.jsonl`. RSS and anonymous RSS use the Linux
+`smaps_rollup` page-table totals when available. PSS is broken down into
+anonymous, file-backed and shared-memory pages. The separate file and
+shared-memory RSS fields come from the approximate `/proc/PID/status`
+counters. The samples also record current and peak managed CPU and GPU bytes,
+effective and total workers, queued jobs, eviction and reservation totals,
+live textures and texture descriptor sets (including previous surfaces and
+fence-retired textures), the GDAL block cache, and selected cache database and
+WAL sizes. Raster and SQLite file descriptor counts report open file handles.
+Linux DRM fdinfo fields are included on devices that expose them. Managed
+Vulkan usage on its own does not include driver memory.
 
 `metrics.json` compares the median of the final third of home samples against
 the preceding third and includes the late range. Use the same home camera and
