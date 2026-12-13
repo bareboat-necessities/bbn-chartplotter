@@ -330,10 +330,14 @@ if(BUILD_TESTING)
     if(BBN_CLI_SMOKE_TESTS)
         find_package(Python3 REQUIRED COMPONENTS Interpreter)
         find_program(XVFB_RUN xvfb-run REQUIRED)
+        if(NOT TARGET chart-feature-store)
+            set(cli_smoke_options --without-feature-database)
+        endif()
         add_test(NAME chartplotter-cli-smoke
             COMMAND "${XVFB_RUN}" -a -s "-screen 0 1280x800x24 -noreset"
                 "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/chartplotter_cli_smoke.py"
-                $<TARGET_FILE:chartplotter> $<TARGET_FILE_DIR:chartplotter> "${CMAKE_CURRENT_SOURCE_DIR}/src/app/main.cpp")
+                $<TARGET_FILE:chartplotter> $<TARGET_FILE_DIR:chartplotter> "${CMAKE_CURRENT_SOURCE_DIR}/src/app/main.cpp"
+                ${cli_smoke_options})
         set_tests_properties(chartplotter-cli-smoke PROPERTIES TIMEOUT 180)
     endif()
     add_executable(relief-constraint-tests tests/relief_constraint_tests.cpp)

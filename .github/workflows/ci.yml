@@ -121,7 +121,9 @@ jobs:
           test -x /usr/bin/chart-query
 
       - name: Smoke-test installed chartplotter CLI options
-        if: github.event_name == 'workflow_dispatch' && inputs.cli_smoke
+        if: >-
+          (github.event_name == 'workflow_dispatch' && inputs.cli_smoke) ||
+          (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'cli-smoke'))
         env:
           DEBIAN_FRONTEND: noninteractive
           VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation

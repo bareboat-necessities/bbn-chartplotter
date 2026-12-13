@@ -95,10 +95,18 @@ def run_suite(args, work):
         package.write(cell, "Küstenkanal/ENC_ROOT/US5TESTA/US5TESTA.000")
     features = work / "missing" / "nested" / "features.sqlite"
     ready = "Ready with 1 ENC cell(s)"
-    cli("UTF-8 ENC exchange set and nested feature index", *cache, *offline, "--prepare-only",
-        "--prepare-jobs", "2", "--feature-db", features, "--", archive.name, expect=ready)
-    if features.read_bytes()[:16] != b"SQLite format 3\x00":
-        raise AssertionError(f"No SQLite chart feature database at {features}")
+    prepare_archive = [*cache, *offline, "--prepare-only", "--prepare-jobs", "2"]
+    archive_input = ["--", archive.name]
+    if args.without_feature_database:
+        cli("UTF-8 ENC exchange set", *prepare_archive, *archive_input, expect=ready)
+        cli("feature index rejected in a database-free build", *prepare_archive,
+            "--feature-db", features, *archive_input, status=1,
+            expect="This build has no SQLite chart feature database support")
+    else:
+        cli("UTF-8 ENC exchange set and nested feature index", *prepare_archive,
+            "--feature-db", features, *archive_input, expect=ready)
+        if features.read_bytes()[:16] != b"SQLite format 3\x00":
+            raise AssertionError(f"No SQLite chart feature database at {features}")
 
     remote_cache = work / "remote-cache"
     noaa_cache = remote_cache / "noaa"
@@ -263,6 +271,8 @@ def main():
     parser.add_argument("plotter", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("fixtures", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("main", type=lambda value: Path(value).resolve(strict=True))
+    parser.add_argument("--without-feature-database", action="store_true",
+                        help="test an executable built without the SQLite chart feature index")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="bbn-cli-") as directory:
         run_suite(args, Path(directory))
