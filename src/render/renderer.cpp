@@ -1501,9 +1501,15 @@ Renderer::Impl::~Impl() {
 }
 
 void Renderer::Impl::initialize() {
-    createInstance();
-    selectDevice();
-    createDevice();
+    {
+        const terrain_trace::Scope platform("vulkan_instance_initialization");
+        createInstance();
+    }
+    {
+        const terrain_trace::Scope device("vulkan_device_initialization");
+        selectDevice();
+        createDevice();
+    }
     if (options_.profile) {
         std::uint32_t count{};
         vkGetPhysicalDeviceQueueFamilyProperties(physical_, &count, nullptr);
@@ -1866,6 +1872,7 @@ void Renderer::Impl::destroyPipelines(PipelineSet& set) const {
 }
 
 void Renderer::Impl::createPipeline(VkFormat format) {
+    const terrain_trace::Scope preparation("vulkan_render_pass_preparation");
     // Swapchain changes can alter the supported attachment configuration.
     if (renderPass_) {
         pipelineSets_.push_back({pipelineFormat_, pipelineSamples_, pipelineDepth_, renderPass_, pipeline_,
@@ -1966,15 +1973,10 @@ void Renderer::Impl::createPipeline(VkFormat format) {
     if (pendingRaster_ || activeRaster_) {
         createDrawPipeline(format, DrawPass::raster, rasterPipeline_);
     }
-    if (hasDepth) {
-        createDrawPipeline(format, DrawPass::reliefFill, reliefFillPipeline_);
-        createDrawPipeline(format, DrawPass::reliefChartFill, reliefChartFillPipeline_);
-        createDrawPipeline(format, DrawPass::terrain, terrainPipeline_);
-        createDrawPipeline(format, DrawPass::terrainShade, terrainShadePipeline_);
-    }
 }
 
 void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeline& output) const {
+    const auto started = terrain_trace::now();
     using Words = std::span<const std::uint32_t>;
     const bool rasterOverlay = pass == DrawPass::raster;
     const bool reliefChartFill = pass == DrawPass::reliefChartFill;
@@ -2074,6 +2076,7 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
     pipeline.renderPass = renderPass_;
     check(vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pipeline, nullptr, &output),
           "Vulkan chart pipeline creation");
+    terrain_trace::duration("vulkan_graphics_pipeline_creation", started, {}, static_cast<int>(pass));
 }
 
 void Renderer::Impl::destroyFramebuffers() {
@@ -2613,6 +2616,7 @@ void Renderer::Impl::setTerrainTiles(std::vector<std::shared_ptr<const HeightTil
 }
 
 bool Renderer::Impl::updateOverlayTerrain(View view) {
+    const terrain_trace::Scope preparation("terrain_overlay_surface");
     std::vector<OverlayTerrainPatch> next;
     if (!visibleTerrain_.empty() && !shadesChart(view) && view.tilt > 0.0 && view.relief.opacity > 0.0F &&
         (view.relief.showLand || view.relief.showWater) && overlays_.hasTerrainOverlays()) {
@@ -2640,6 +2644,7 @@ void Renderer::Impl::projectOverlays(View view, int width, int height, Point dra
     const Point logical{static_cast<double>(width), static_cast<double>(height)};
     if (overlayView_ == view && overlaySize_ == logical && overlayDrawable_ == drawable &&
         !overlays_.projectionPending()) return;
+    const terrain_trace::Scope projectionScope("overlay_projection");
     const auto started = Clock::now();
     const ChartCoordinates coordinates(view, logical, drawable);
     overlayObstacles_.clear();
@@ -3033,6 +3038,7 @@ void Renderer::Impl::buildTerrainCoverage(View view, int height, Bounds viewport
     // Link equal-resolution edges so their admission replaces old coverage
     // at the same rate. A pinned segment also pins equal-resolution edges
     // that overlap it. Mixed resolutions use the actual coarse lattice.
+    const terrain_trace::Scope topology("terrain_neighbor_topology");
     const std::size_t edgeCount = 4 * terrainCoverage_.size();
     std::vector<std::size_t> groups(edgeCount);
     std::iota(groups.begin(), groups.end(), 0);
@@ -3291,7 +3297,7 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
     const bool chartWaiting = blockedChartGeometryTerrain_ || blockedChartRasterTerrain_;
     const bool missingCoverage = !shadesChart(view) && protectsNauticalCoverage(view) &&
         chartGeometryLimit_ == ChartGeometryLimit::coverage;
-    const bool drawTerrain = terrainPipeline_ && showsRelief(view, width, height) && !wantedTerrain_.empty() &&
+    const bool drawTerrain = depthFormat_ != VK_FORMAT_UNDEFINED && showsRelief(view, width, height) && !wantedTerrain_.empty() &&
         !chartWaiting && !missingCoverage;
     const auto frameStarted = Clock::now();
     if (terrainStartup_ == TerrainStartup::blending &&
@@ -3380,9 +3386,11 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
         if (startTransition) recordUpload(started, batch.size());
     }
 
+    const auto footprintStarted = terrain_trace::now();
     const Point size{static_cast<double>(width), static_cast<double>(height)};
     const auto expanded = displayedSize(view, size);
     const auto viewport = viewportBounds(view, expanded);
+    terrain_trace::duration("terrain_viewport_footprint", footprintStarted);
     using TerrainRequest = decltype(wantedTerrain_)::value_type;
     std::vector<const TerrainRequest*> pending;
     bool deferredReplacement = false;
@@ -3564,6 +3572,7 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
             visibleTerrain_.push_back(draw);
         }
     }
+    const terrain_trace::Scope edgeState("terrain_edge_corner_state");
     struct CornerPhase {
         TerrainEdge mode{};
         float phase{};
@@ -5610,6 +5619,17 @@ bool Renderer::Impl::draw(View view) {
     prepareChartRasters(chartRasters);
     prepareBasemap(frame, view, width, height);
     visibilityReport_.resourceLimitedRelief = prepareTerrain(view, width, height);
+    if (!visibleTerrain_.empty()) {
+        if (shadesChart(view)) {
+            if (!terrainShadePipeline_) createDrawPipeline(format_, DrawPass::terrainShade, terrainShadePipeline_);
+        } else {
+            if (!terrainPipeline_) createDrawPipeline(format_, DrawPass::terrain, terrainPipeline_);
+            if (!reliefFillPipeline_) createDrawPipeline(format_, DrawPass::reliefFill, reliefFillPipeline_);
+            if (protectsNauticalCoverage(view) && reliefAreaCount_ > coastlineTileCount_ && !reliefChartFillPipeline_) {
+                createDrawPipeline(format_, DrawPass::reliefChartFill, reliefChartFillPipeline_);
+            }
+        }
+    }
     bool reservationsChanged = false;
     if (updateOverlayTerrain(view)) {
         // The first projection reserves space for chart annotations and admits
