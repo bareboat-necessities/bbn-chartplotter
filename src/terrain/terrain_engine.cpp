@@ -318,6 +318,9 @@ private:
                 if (result.status != LoadStatus::limited && !token.stop_requested()) {
                     if (auto tile = load(id, token); tile && tile->id == id) {
                         if (reservation) {
+                            if (!reservation->tryGrow(tile->regionalElevations.capacity() * sizeof(std::int16_t))) {
+                                throw ResourcePressure("Regional terrain tile samples");
+                            }
                             const auto* address = tile.get();
                             auto owned = std::make_shared<ChargedTile>(ChargedTile{std::move(tile), std::move(reservation)});
                             result.tile = std::shared_ptr<const HeightTile>(std::move(owned), address);

@@ -155,6 +155,30 @@ c++ -std=c++20 -O3 tools/benchmark_terrain_storage.cpp \
 /tmp/benchmark-terrain-storage gebco-medium.nc ./terrain-storage-run --drop-file-cache
 ```
 
+## Shared GEBCO edges at Mauna Loa
+
+![Mauna Loa at matched camera settings before and after joining native GEBCO edges](terrain-mauna-loa-shared-edges.jpg)
+
+The two captures reused the same six native GEBCO 2026 crops and the same
+960 × 600 camera at 65° tilt and 315° rotation. The old per-tile transition
+raised a rectangular rim. Joining compatible edges removed that rim from
+the replay. Two tested borders, including one between different native
+crops, agreed on all 105 edge and halo samples and all 33 slopes across
+each edge. At the former ridge, the median error estimated from unshaded
+Vulkan pixels against the source grid fell from 336 m to 10 m. Color
+quantization limits the precision of that estimate. Cold and warm captures
+were byte-identical on llvmpipe with Vulkan synchronization validation.
+[GEBCO 2026 attribution](../assets/GEBCO-NOTICE.md)
+
+With the same native GEBCO crops in each offline cache, capture the tilted
+view with each executable.
+
+```sh
+chartplotter --offline --basemap-only --relief-mode exploration --relief-providers gebco \
+  --view=-155.70,19.40,-155.55,19.52 --size 960x600 --rotation 315 --tilt 65 \
+  --cache-dir ./mauna-loa-cache --profile --snapshot mauna-loa.png
+```
+
 ## Matched captures and hardware runs
 
 Use separate caches with identical raw source files to compare a baseline and a candidate. Explicitly import the same coarse raster in both caches for a matched-input run. Test a newly installed package with an empty cache separately to exercise its default offline data.

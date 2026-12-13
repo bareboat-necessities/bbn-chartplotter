@@ -2278,6 +2278,103 @@ void testTerrainDistanceMorph(SDL_Window* window) {
            "The same resident child must continuously morph between detailed and parent surfaces by distance");
 }
 
+void testRegionalTerrainBorders(SDL_Window* window) {
+    using namespace chart;
+    Renderer renderer(window, {.samples = 1});
+    constexpr std::int16_t ocean = -900;
+    constexpr std::int16_t plateau = 900;
+    const auto root = uniformHeightTile(ocean, TerrainSurface::water);
+    const auto region = [&](int column, int row) {
+        auto tile = std::make_shared<HeightTile>(*root);
+        tile->id = {1, column, row};
+        tile->provenance = {.source = "GEBCO world / GEBCO regional", .version = "2026", .datum = "Visual MSL"};
+        tile->regionalElevations.assign(tile->elevations.size(), plateau);
+        for (int y = 2; y <= HeightTile::intervals - 2; ++y) {
+            for (int x = 2; x <= HeightTile::intervals - 2; ++x) {
+                const auto distance = std::min({x, y, HeightTile::intervals - x, HeightTile::intervals - y});
+                const float t = std::min(distance, 4) / 4.0F;
+                const auto height = std::lround(std::lerp(ocean, plateau, t * t * (3 - 2 * t)));
+                const auto i = HeightTile::sampleIndex(x, y);
+                tile->elevations[i] = static_cast<std::int16_t>(height);
+                if (height > 0) tile->classification[i] = TerrainSurface::land;
+            }
+        }
+        return tile;
+    };
+    const auto northwest = region(0, 0), northeast = region(1, 0);
+    const auto southwest = region(0, 1), southeast = region(1, 1);
+
+    constexpr double spacing = worldWidth / (2 * HeightTile::intervals);
+    View view{{}, spacing / 20, 0, 0};
+    view.relief.mode = ReliefPresentation::exploration;
+    view.relief.shadeStrength = 0;
+    const auto land = [](const Raster& image, int x, int y) {
+        const auto i = (static_cast<std::size_t>(height / 2 + y) * image.width + width / 2 + x) * 4;
+        return image.rgba[i] > image.rgba[i + 2];
+    };
+    constexpr int nearEdge = 5;
+    constexpr int interior = 120;
+    const auto northBorder = [&](const Raster& image, bool expected) {
+        return land(image, -nearEdge, -interior) == expected && land(image, nearEdge, -interior) == expected;
+    };
+    const auto westBorder = [&](const Raster& image, bool expected) {
+        return land(image, -interior, -nearEdge) == expected && land(image, -interior, nearEdge) == expected;
+    };
+    const auto corner = [&](const Raster& image, bool expected) {
+        for (const int y : {-nearEdge, nearEdge}) {
+            for (const int x : {-nearEdge, nearEdge}) {
+                if (land(image, x, y) != expected) return false;
+            }
+        }
+        return true;
+    };
+
+    renderer.setTerrainTiles({root, northwest});
+    const auto isolated = settledTerrain(renderer, view);
+    expect(land(isolated, -interior, -interior) && northBorder(isolated, false),
+           "An isolated regional tile must preserve the coarse surface at its open-ocean boundary");
+
+    renderer.setTerrainTiles({root, northwest, northeast});
+    const auto admitting = snapshot(renderer, view);
+    expect(renderer.visibilityReport().terrainTransitionPending && northBorder(admitting, false),
+           "A newly admitted neighbor must begin at the coarse shared edge");
+    const auto paired = settledTerrain(renderer, view);
+    expect(northBorder(paired, true) && corner(paired, false),
+           "A matching pair must restore native elevations along its shared side and preserve an unsupported corner");
+    auto wrapped = view;
+    wrapped.center.x = worldWidth / 2;
+    expect(northBorder(settledTerrain(renderer, wrapped), true),
+           "Matching native edges must also join across the antimeridian");
+
+    renderer.setTerrainTiles({root, northwest, northeast, southwest});
+    const auto missingDiagonal = settledTerrain(renderer, view);
+    expect(northBorder(missingDiagonal, true) && westBorder(missingDiagonal, true) && corner(missingDiagonal, false),
+           "Three matching regional tiles must join their sides while the diagonal still uses the coarse corner");
+
+    renderer.setTerrainTiles({root, northwest, northeast, southwest, southeast});
+    expect(corner(snapshot(renderer, view), false),
+           "A newly admitted diagonal must begin with a shared coarse corner");
+    const auto complete = settledTerrain(renderer, view);
+    expect(northBorder(complete, true) && westBorder(complete, true) && corner(complete, true),
+           "Four compatible regional tiles must present native elevations continuously through their corner");
+
+    const auto mismatched = std::make_shared<HeightTile>(*southeast);
+    mismatched->regionalElevations[HeightTile::sampleIndex(-1, -1)] += 1;
+    renderer.setTerrainTiles({root, northwest, northeast, southwest, mismatched});
+    expect(corner(settledTerrain(renderer, view), false),
+           "A single mismatched native halo sample must close an otherwise eligible corner");
+
+    const auto differentSource = std::make_shared<HeightTile>(*northeast);
+    differentSource->provenance.version = "Other release";
+    renderer.setTerrainTiles({root, northwest, differentSource});
+    expect(northBorder(settledTerrain(renderer, view), false),
+           "Equal sample values from incompatible sources must retain the coarse boundary");
+
+    renderer.setTerrainTiles({root, northwest});
+    expect(settledTerrain(renderer, view).rgba == isolated.rgba,
+           "Removing neighbors must restore the original regional-to-coarse boundary");
+}
+
 void testExactNauticalCoverageOnTerrain(SDL_Window* window) {
     using namespace chart;
     Renderer renderer(window, {.samples = 1});
@@ -2359,6 +2456,7 @@ int main(int argc, char** argv) {
         if (!window) throw std::runtime_error(SDL_GetError());
         testGpuHeightTiles(window.get());
         testTerrainDistanceMorph(window.get());
+        testRegionalTerrainBorders(window.get());
         testExactNauticalCoverageOnTerrain(window.get());
         testTerrainReplacementAllocationFailure(window.get());
         testTerrainRetryAfterChartRetirement(window.get());

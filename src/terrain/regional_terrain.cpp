@@ -36,6 +36,7 @@ using Dataset = std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
 constexpr int maxNetCdfDimension = 2048;
 constexpr int transitionIntervals = 4;
 constexpr std::string_view normalizationVersion = "regional-heightfield-v3";
+constexpr std::string_view joinableGebcoVersion = "regional-heightfield-gebco-v4";
 constexpr std::string_view gebcoDoi = "10.5285/4f68d5c7-45eb-f999-e063-7086abc036fa";
 
 std::optional<std::array<double, 2>> axisRange(const char* metadata) {
@@ -295,8 +296,14 @@ std::vector<float> sampleReliefCrop(const ReliefRaster& source, Bounds bounds,
     const auto step = (bounds.east - bounds.west) / intervals;
     const auto width = intervals + 1 + halo * 2;
     const std::array input{path};
+    const auto resampling = verifyNativeGebco ? harbor::ElevationResampling::pointwise :
+                                               harbor::ElevationResampling::adaptive;
     return harbor::sampleElevationRasters(input, target, bounds.west - halo * step,
-        -(bounds.north + halo * step), step, width, width, stop);
+        -(bounds.north + halo * step), step, width, width, stop, resampling);
+}
+
+bool validElevation(float elevation) {
+    return std::isfinite(elevation) && std::abs(elevation) <= 12'000;
 }
 
 bool eligibleDonor(const RegionalReliefRaster& source) noexcept {
@@ -357,10 +364,14 @@ std::optional<std::string> regionalTerrainGeneration(const HeightTile& world, co
         if (rawIdentity(source.raster) == source.raster.identity) donors.push_back(&source);
     }
     if (donors.empty()) return {};
-    // A single combined source still produces the same tile as v2. Reuse
-    // those rows when updating an existing cache.
+    // GEBCO rows add untapered samples reconstructed with a fixed kernel.
+    // Leave other regional generations unchanged.
     const bool singleDonor = donors.size() == 1;
-    const auto version = singleDonor ? std::string_view{"regional-heightfield-v2"} : normalizationVersion;
+    const bool hasGebco = std::ranges::any_of(donors, [](const auto* donor) {
+        return donor->provider == ReliefProvider::gebco;
+    });
+    const auto version = hasGebco ? joinableGebcoVersion :
+        singleDonor ? std::string_view{"regional-heightfield-v2"} : normalizationVersion;
     Xxh64 hash;
     addText(hash, version);
     for (const auto* donor : donors) {
@@ -413,7 +424,7 @@ std::shared_ptr<const HeightTile> composeRegionalRaster(const HeightTile& world,
             const auto nearestEdge = std::min({x, y, last - x, last - y});
             if (nearestEdge == 1) continue;
             const auto i = HeightTile::sampleIndex(x, y);
-            if (!std::isfinite(heights[i]) || std::abs(heights[i]) > 12'000 || world.elevations[i] == HeightTile::noData) {
+            if (!validElevation(heights[i]) || world.elevations[i] == HeightTile::noData) {
                 return {};
             }
             const auto t = static_cast<float>(std::min(nearestEdge, transitionIntervals)) / transitionIntervals;
@@ -426,6 +437,13 @@ std::shared_ptr<const HeightTile> composeRegionalRaster(const HeightTile& world,
         }
     }
     if (!changed) return {};
+
+    if (provider.id == ReliefProvider::gebco) {
+        result->regionalElevations.resize(heights.size(), HeightTile::noData);
+        std::ranges::transform(heights, result->regionalElevations.begin(), [](float height) {
+            return validElevation(height) ? static_cast<std::int16_t>(std::lround(height)) : HeightTile::noData;
+        });
+    }
 
     result->provenance = {
         .source = world.provenance.source + " / " + std::string(provider.name),

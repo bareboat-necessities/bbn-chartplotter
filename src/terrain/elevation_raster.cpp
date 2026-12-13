@@ -117,7 +117,8 @@ std::unique_ptr<VRTDataset> sourceWithMask(GDALRasterBand& elevation, std::array
 }
 
 void mergeRaster(const std::filesystem::path& source, GDALDataset& target, const std::string& targetWkt,
-                 std::vector<float>& scratch, std::vector<float>& elevations, std::stop_token stop) {
+                 std::vector<float>& scratch, std::vector<float>& elevations, std::stop_token stop,
+                 ElevationResampling resampling) {
     const auto raster = openRaster(source);
     auto* band = raster->GetRasterBand(1);
     const auto bandCount = raster->GetRasterCount();
@@ -164,6 +165,12 @@ void mergeRaster(const std::filesystem::path& source, GDALDataset& target, const
     GDALWarpInitSrcNoDataReal(options.get(), hasNoData ? noData : missing);
     GDALWarpInitDstNoDataReal(options.get(), missing);
     options->papszWarpOptions = CSLSetNameValue(options->papszWarpOptions, "INIT_DEST", "NO_DATA");
+    if (resampling == ElevationResampling::pointwise) {
+        // GDAL normally chooses a scale-dependent kernel for each crop.
+        // A fixed two-by-two kernel keeps shared nodes independent of extent.
+        options->papszWarpOptions = CSLSetNameValue(options->papszWarpOptions, "XSCALE", "1");
+        options->papszWarpOptions = CSLSetNameValue(options->papszWarpOptions, "YSCALE", "1");
+    }
     options->pfnTransformer = GDALGenImgProjTransform;
     options->pTransformerArg = reproject.get();
     options->pfnProgress = [](double, const char*, void* data) {
@@ -201,7 +208,7 @@ void mergeRaster(const std::filesystem::path& source, GDALDataset& target, const
 std::vector<float> sampleElevationRasters(std::span<const std::filesystem::path> sources,
                                           const OGRSpatialReference& sceneSrs,
                                           double x0, double z0, double step, int width, int height,
-                                          std::stop_token stop) {
+                                          std::stop_token stop, ElevationResampling resampling) {
     if (width < 1 || height < 1 || !std::isfinite(step) || step <= 0.0 ||
         !std::isfinite(x0) || !std::isfinite(z0)) {
         throw std::invalid_argument("Invalid elevation raster target grid");
@@ -227,7 +234,7 @@ std::vector<float> sampleElevationRasters(std::span<const std::filesystem::path>
 
     std::vector<float> scratch(count);
     for (const auto& source : sources) {
-        mergeRaster(source, *target, targetWkt, scratch, elevations, stop);
+        mergeRaster(source, *target, targetWkt, scratch, elevations, stop, resampling);
         if (stop.stop_requested()) return {};
     }
     return elevations;

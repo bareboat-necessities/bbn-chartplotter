@@ -97,11 +97,21 @@ void reopenAndRepair(const FixtureDirectory& fixture) {
     second.provenance.datumStatus = TerrainDatumStatus::approximate;
     second.provenance.uncertaintyMetres = -1.0F;
     second.elevations[10] = -123;
+    second.regionalElevations.assign(first.elevations.begin(), first.elevations.end());
     {
         TerrainStore store(file);
         expect(!store.read(first.id, "model:v1"), "Empty cache returned a tile");
         expect(store.write("model:v1", first), "Could not publish first normalized tile");
         expect(store.write("model:v2", second), "Could not publish replacement generation");
+        auto malformed = second;
+        malformed.regionalElevations.pop_back();
+        bool rejected{};
+        try {
+            (void)store.write("malformed", malformed);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        expect(rejected && !store.read(second.id, "malformed"), "The store accepted a partial regional sample grid");
     }
     {
         TerrainStore store(file);

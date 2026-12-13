@@ -681,8 +681,12 @@ struct TerrainDraw {
     TerrainGeometry* parent;
     int quadrant;
     std::array<std::size_t, 4> edgeGroups{};
+    std::array<std::size_t, 4> cornerGroups{};
     std::uint32_t edgeModes{};
     std::uint32_t edgeAdmissions{};
+    std::uint32_t regionalEdges{};
+    std::uint32_t regionalCorners{};
+    std::uint32_t cornerAdmissions{};
     float admissionMorph{};
     double shift{};
     bool sourceContributes{};
@@ -690,6 +694,10 @@ struct TerrainDraw {
 
 constexpr int wholeTerrainTile = 4;
 constexpr std::uint32_t terrainIndicesPerQuadrant = HeightTile::intervals * HeightTile::intervals * 6 / 4;
+constexpr std::uint32_t terrainNorthEdge = 1U << 0;
+constexpr std::uint32_t terrainEastEdge = 1U << 1;
+constexpr std::uint32_t terrainSouthEdge = 1U << 2;
+constexpr std::uint32_t terrainWestEdge = 1U << 3;
 
 enum class TerrainEdge : std::uint32_t { natural, collapse, pin };
 enum class TerrainReclaim { inactive, detail, fallback };
@@ -714,6 +722,78 @@ TerrainTileId terrainParent(TerrainTileId id) {
 
 TerrainTileId terrainRegion(const TerrainDraw& draw) {
     return draw.quadrant == wholeTerrainTile ? draw.id : terrainChild(draw.id, draw.quadrant);
+}
+
+bool sameRegionalBorder(const TerrainDraw& current, const TerrainDraw& next, bool east) {
+    constexpr auto side = HeightTile::side;
+    if (current.geometry->texture->extent.height != 2 * side ||
+        next.geometry->texture->extent.height != 2 * side) return false;
+    const auto from = current.geometry->source.lock();
+    const auto to = next.geometry->source.lock();
+    if (!from || !to || from->provenance != to->provenance ||
+        from->regionalElevations.size() != side * side || to->regionalElevations.size() != side * side) return false;
+
+    // The grid edge, its adjacent interior samples and its halo must all
+    // agree so neighboring draws use identical heights and normals.
+    constexpr auto last = HeightTile::intervals;
+    for (int along = -HeightTile::halo; along <= last + HeightTile::halo; ++along) {
+        for (int across = -HeightTile::halo; across <= HeightTile::halo; ++across) {
+            const auto fromIndex = east ? HeightTile::sampleIndex(last + across, along) :
+                HeightTile::sampleIndex(along, last + across);
+            const auto toIndex = east ? HeightTile::sampleIndex(across, along) :
+                HeightTile::sampleIndex(along, across);
+            const auto height = from->regionalElevations[fromIndex];
+            if (height == HeightTile::noData || height != to->regionalElevations[toIndex]) return false;
+        }
+    }
+    return true;
+}
+
+void joinRegionalCoverage(std::span<TerrainDraw> coverage, const std::map<TerrainTileId, std::size_t>& levels) {
+    const auto neighbor = [&](TerrainTileId id, int east, int south) -> TerrainDraw* {
+        const int count = 1 << id.zoom;
+        id.x = (id.x + east) % count;
+        id.y += south;
+        if (id.y >= count) return nullptr;
+        const auto found = levels.find(id);
+        if (found == levels.end()) return nullptr;
+        auto& draw = coverage[found->second];
+        return draw.quadrant == wholeTerrainTile ? &draw : nullptr;
+    };
+    for (auto& draw : coverage) {
+        if (draw.quadrant != wholeTerrainTile || draw.geometry->texture->extent.height != 2 * HeightTile::side) {
+            continue;
+        }
+        if (auto* east = neighbor(draw.id, 1, 0); east && sameRegionalBorder(draw, *east, true)) {
+            draw.regionalEdges |= terrainEastEdge;
+            east->regionalEdges |= terrainWestEdge;
+        }
+        if (auto* south = neighbor(draw.id, 0, 1); south && sameRegionalBorder(draw, *south, false)) {
+            draw.regionalEdges |= terrainSouthEdge;
+            south->regionalEdges |= terrainNorthEdge;
+        }
+    }
+
+    // A junction can use native samples only when all four of its edges
+    // agree. The draw northwest of the junction owns its shared admission.
+    constexpr auto eastAndSouth = terrainEastEdge | terrainSouthEdge;
+    for (std::size_t i = 0; i < coverage.size(); ++i) {
+        auto& draw = coverage[i];
+        if ((draw.regionalEdges & eastAndSouth) != eastAndSouth) continue;
+        auto* east = neighbor(draw.id, 1, 0);
+        auto* south = neighbor(draw.id, 0, 1);
+        auto* southeast = neighbor(draw.id, 1, 1);
+        if (!east || !south || !southeast || !(east->regionalEdges & terrainSouthEdge) ||
+            !(south->regionalEdges & terrainEastEdge)) continue;
+        const auto joinCorner = [i](TerrainDraw& member, std::size_t corner) {
+            member.regionalCorners |= 1U << corner;
+            member.cornerGroups[corner] = i;
+        };
+        joinCorner(*southeast, 0);
+        joinCorner(*south, 1);
+        joinCorner(draw, 2);
+        joinCorner(*east, 3);
+    }
 }
 
 bool completeTerrainTile(const HeightTile& tile) {
@@ -2627,6 +2707,7 @@ void Renderer::Impl::buildTerrainCoverage(Bounds viewport, Clock::time_point now
             draw.edgeModes |= static_cast<std::uint32_t>(modes[edge]) << (2 * side);
         }
     }
+    joinRegionalCoverage(terrainCoverage_, levels);
 }
 
 std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
@@ -2675,10 +2756,13 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
             continue;
         }
         const auto started = Clock::now();
+        constexpr auto side = HeightTile::side;
+        const bool regional = tile->regionalElevations.size() == side * side;
+        const bool previousRegional = resident != terrain_.end() && resident->second.texture->extent.height == 2 * side;
+        const VkExtent2D textureExtent{side, regional ? 2U * side : side};
         try {
-            constexpr auto side = HeightTile::side;
             const auto priority = id.zoom == 0 ? Priority::coarseTerrain : Priority::shownRelief;
-            auto texture = createWritableTexture({side, side}, nullptr, priority);
+            auto texture = createWritableTexture(textureExtent, nullptr, priority);
             if (!terrainIndices_.buffer) {
                 auto indices = std::array<std::uint16_t, terrainIndicesPerQuadrant * 4>{};
                 auto next = indices.begin();
@@ -2698,17 +2782,29 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
                 std::memcpy(terrainIndices_.mapped, indices.data(), sizeof(indices));
             }
             auto* next = texture->staging.mapped;
-            for (std::size_t i = 0; i < tile->elevations.size(); ++i) {
-                const auto code = static_cast<std::uint16_t>(static_cast<int>(tile->elevations[i]) + 32768);
+            const auto packSample = [&next](std::int16_t elevation, TerrainSurface surface) {
+                const auto code = static_cast<std::uint16_t>(static_cast<int>(elevation) + 32768);
                 *next++ = static_cast<std::byte>(code & 255);
                 *next++ = static_cast<std::byte>(code >> 8);
-                *next++ = static_cast<std::byte>(tile->classification[i]);
+                *next++ = static_cast<std::byte>(surface);
                 *next++ = std::byte{255};
+            };
+            for (std::size_t i = 0; i < tile->elevations.size(); ++i) {
+                packSample(tile->elevations[i], tile->classification[i]);
+            }
+            if (regional) {
+                for (const auto elevation : tile->regionalElevations) {
+                    const auto surface = elevation == HeightTile::noData ? TerrainSurface::unknown :
+                        elevation > 0 ? TerrainSurface::land : TerrainSurface::water;
+                    packSample(elevation, surface);
+                }
             }
             if (resident != terrain_.end() && resident->second.texture->lastUse > completedSerial_) {
                 retiredTextures_.push_back(std::move(resident->second.texture));
             }
-            const bool sourceChanged = previous && previous->provenance != tile->provenance;
+            const bool sourceChanged = previous ? previous->provenance != tile->provenance ||
+                previous->regionalElevations != tile->regionalElevations :
+                resident != terrain_.end() && (regional || previousRegional);
             const auto exposed = resident == terrain_.end() || sourceChanged ? std::nullopt : resident->second.exposed;
             const auto duration = sourceChanged ? terrainSourceTransitionDuration :
                 resident == terrain_.end() ? terrainRefinementDuration : resident->second.admissionDuration;
@@ -2731,7 +2827,7 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
         terrainCoverageDirty_ = true;
         if (options_.profile) {
             ++profile_.reliefUploads;
-            profile_.reliefUploadBytes += HeightTile::side * HeightTile::side * 4;
+            profile_.reliefUploadBytes += textureExtent.width * textureExtent.height * 4;
             profile_.reliefUpload += millis(Clock::now() - started);
         }
     }
@@ -2750,6 +2846,7 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
     const auto eye = terrainLodCamera(view);
     terrainDepthHalfSpan_ = 1.0;
     std::vector<float> edgeAdmissions(4 * terrainCoverage_.size());
+    std::vector<float> cornerAdmissions(terrainCoverage_.size());
     for (auto draw : terrainCoverage_) {
         auto box = terrainTileBounds(terrainRegion(draw));
         const auto nearest = std::round((view.center.x - box.center().x) / worldWidth);
@@ -2782,6 +2879,11 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
                 for (const auto group : draw.edgeGroups) {
                     edgeAdmissions[group] = std::max(edgeAdmissions[group], draw.admissionMorph);
                 }
+                for (std::size_t corner = 0; corner < draw.cornerGroups.size(); ++corner) {
+                    if (!(draw.regionalCorners & (1U << corner))) continue;
+                    auto& admission = cornerAdmissions[draw.cornerGroups[corner]];
+                    admission = std::max(admission, draw.admissionMorph);
+                }
             }
             const auto center = shown.center();
             const Point half{(shown.east - shown.west) / 2, (shown.north - shown.south) / 2};
@@ -2796,6 +2898,12 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
         for (std::size_t side = 0; side < draw.edgeGroups.size(); ++side) {
             const auto admission = static_cast<std::uint32_t>(std::lround(255.0F * edgeAdmissions[draw.edgeGroups[side]]));
             draw.edgeAdmissions |= admission << (8 * side);
+        }
+        for (std::size_t corner = 0; corner < draw.cornerGroups.size(); ++corner) {
+            if (!(draw.regionalCorners & (1U << corner))) continue;
+            const auto admission = static_cast<std::uint32_t>(
+                std::lround(255.0F * cornerAdmissions[draw.cornerGroups[corner]]));
+            draw.cornerAdmissions |= admission << (8 * corner);
         }
     }
     return limited;
@@ -2868,8 +2976,12 @@ std::size_t Renderer::Impl::recordTerrain(VkCommandBuffer commands, View view, V
                             static_cast<float>(tile.north - view.center.y)};
         transform.step = static_cast<float>((tile.east - tile.west) / HeightTile::intervals);
         const auto childPosition = static_cast<std::uint32_t>(draw.id.x % 2 + 2 * (draw.id.y % 2));
-        transform.flags = flags | (static_cast<std::uint32_t>(draw.quadrant) << 4) | (childPosition << 7);
-        transform.edgeModes = draw.edgeModes;
+        // Keep the push constant block within Vulkan's 128-byte minimum.
+        // The northwest corner admission uses spare flag bits. The other
+        // three occupy the high bytes above the four two-bit edge modes.
+        transform.flags = flags | (static_cast<std::uint32_t>(draw.quadrant) << 4) | (childPosition << 7) |
+            (draw.regionalEdges << 9) | (draw.regionalCorners << 13) | ((draw.cornerAdmissions & 255U) << 17);
+        transform.edgeModes = draw.edgeModes | (draw.cornerAdmissions & 0xffffff00U);
         transform.inverseLodEnd = draw.id.zoom ? static_cast<float>(1.0 / terrainLodEnd(draw.id.zoom)) : 0.0F;
         transform.admissionMorph = draw.admissionMorph;
         transform.edgeAdmissions = draw.edgeAdmissions;

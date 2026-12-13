@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -24,6 +25,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -74,15 +76,14 @@ TerrainTileId fixtureTile(double longitude, double latitude) {
 }
 
 RegionalReliefInputs rasterFixture(TerrainTileId id, const fs::path& path, float height,
-                                   const SourceFixture& fixture, bool incomplete = false, const char* units = "m") {
+                                   const SourceFixture& fixture, bool incomplete = false, const char* units = "m",
+                                   bool patternedGebco = false) {
     registerGdalDrivers();
     auto* manager = GetGDALDriverManager();
     auto* memory = manager->GetDriverByName("MEM");
     expect(memory, "Missing GDAL fixture memory driver");
     const bool gebco = fixture.provider == ReliefProvider::gebco;
     const bool etopo = fixture.provider == ReliefProvider::etopo;
-    const Dataset source(memory->Create("", 64, 64, 1, gebco ? GDT_Int16 : GDT_Float32, nullptr), GDALClose);
-    expect(bool(source), "Could not create fixture elevation raster");
     const auto bounds = terrainTileBounds(id);
     constexpr auto padding = 4;
     const auto west = toGeographic({bounds.west, 0}).longitude;
@@ -93,6 +94,21 @@ RegionalReliefInputs rasterFixture(TerrainTileId id, const fs::path& path, float
     const auto row = (north - south) / (64 - 2 * padding);
     const auto left = gebco ? std::clamp(west - padding * width, -180.0, 180.0 - 64 * width) : west - padding * width;
     std::array transform{left, width, 0.0, north + padding * row, 0.0, -row};
+    int columns = 64;
+    int rows = 64;
+    int firstColumn{};
+    int firstRow{};
+    if (patternedGebco) {
+        constexpr auto samplesPerDegree = 240.0;
+        firstColumn = static_cast<int>(std::floor((west + 180.0) * samplesPerDegree)) - padding;
+        firstRow = static_cast<int>(std::floor((90.0 - north) * samplesPerDegree)) - padding;
+        columns = static_cast<int>(std::ceil((east + 180.0) * samplesPerDegree)) + padding - firstColumn;
+        rows = static_cast<int>(std::ceil((90.0 - south) * samplesPerDegree)) + padding - firstRow;
+        transform = {-180.0 + firstColumn / samplesPerDegree, 1 / samplesPerDegree, 0.0,
+                       90.0 - firstRow / samplesPerDegree, 0.0, -1 / samplesPerDegree};
+    }
+    const Dataset source(memory->Create("", columns, rows, 1, gebco ? GDT_Int16 : GDT_Float32, nullptr), GDALClose);
+    expect(bool(source), "Could not create fixture elevation raster");
     OGRSpatialReference reference;
     expect(reference.importFromEPSG(4326) == OGRERR_NONE && source->SetSpatialRef(&reference) == CE_None &&
            source->SetGeoTransform(transform.data()) == CE_None, "Could not georeference regional fixture");
@@ -100,6 +116,19 @@ RegionalReliefInputs rasterFixture(TerrainTileId id, const fs::path& path, float
     expect(band->Fill(height) == CE_None && band->SetUnitType(units) == CE_None &&
            source->SetMetadataItem("VERTICAL_DATUM", fixture.rasterDatum) == CE_None,
            "Could not populate regional fixture");
+    if (patternedGebco) {
+        std::vector<std::int16_t> samples(static_cast<std::size_t>(columns) * rows);
+        for (int y = 0; y < rows; ++y) {
+            for (int x = 0; x < columns; ++x) {
+                const auto longitude = firstColumn + x;
+                const auto latitude = firstRow + y;
+                const auto pattern = (longitude * 73 + latitude * 211 + (longitude % 101) * (latitude % 101) * 31) % 6000;
+                samples[y * columns + x] = static_cast<std::int16_t>(pattern - 4000);
+            }
+        }
+        expect(band->RasterIO(GF_Write, 0, 0, columns, rows, samples.data(), columns, rows, GDT_Int16,
+                              0, 0, nullptr) == CE_None, "Could not write the shared GEBCO fixture lattice");
+    }
     if (etopo) {
         expect(source->SetMetadataItem("NC_GLOBAL#summary", "ETOPO 2022 regional test") == CE_None &&
                source->SetMetadataItem("NC_GLOBAL#description", "EGM2008 height") == CE_None,
@@ -194,7 +223,9 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
                                                                                           : ReliefProvider::etopo;
     expect(!regionalTerrainRaster(mismatchedProvider), "Mismatched regional provider metadata passed admission");
     auto key = regionalTerrainGeneration(world, inputs);
-    expect(key && key->starts_with("regional-heightfield-v2:"), "Single combined donors must reuse existing terrain rows");
+    const auto version = source.provider == ReliefProvider::gebco ? "regional-heightfield-gebco-v4:" :
+                                                                   "regional-heightfield-v2:";
+    expect(key && key->starts_with(version), "The terrain cache generation did not identify the normalized format");
     const auto composed = composeRegionalTerrain(world, inputs);
     expect(bool(composed) && composed->provenance.datumStatus == TerrainDatumStatus::approximate,
            "Regional composition did not publish a visual-only tile");
@@ -208,6 +239,9 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
            composed->elevations[HeightTile::sampleIndex(2, 16)] == -2000,
            "Regional height or transition is incorrect");
     if (source.provider == ReliefProvider::gebco) {
+        expect(composed->regionalElevations.size() == composed->elevations.size() &&
+               composed->regionalElevations[HeightTile::sampleIndex(16, 16)] == -3000,
+               "A verified GEBCO crop lost its untapered elevations");
         auto annotated = inputs;
         annotated.rasters.front().raster.gebcoTypes = GebcoTypeIdentifiers{gebcoTypeIdentifierPath(path), "late types"};
         const auto withTypes = composeRegionalTerrain(world, annotated);
@@ -217,6 +251,8 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
         const auto nonMetre = rasterFixture(world.id, fixture.path / "gebco-fathoms.nc", -3000, source, false, "fathom");
         expect(regionalTerrainRaster(nonMetre) && !composeRegionalTerrain(world, nonMetre),
                "GEBCO elevation with unexpected native units replaced the terrain fallback");
+    } else {
+        expect(composed->regionalElevations.empty(), "An unverified shared lattice was offered for border joins");
     }
     constexpr auto last = HeightTile::intervals;
     for (int y = -1; y <= last + 1; ++y) {
@@ -284,6 +320,41 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
     expect(!composeRegionalTerrain(world, replacement, stop.get_token()), "Cancelled regional work published a tile");
 }
 
+void sharedNativeGebcoBorders(const FixtureDirectory& fixture) {
+    const SourceFixture gebco{ReliefProvider::gebco, VerticalDatum::regional("GEBCO:2026_NOMINAL_MSL"),
+                              "GEBCO 2026 nominal mean sea level"};
+    constexpr int last = HeightTile::intervals;
+    const auto crop = [&](int x, int y) {
+        HeightTile world;
+        world.id = {10, x, y};
+        world.elevations.fill(-700);
+        world.classification.fill(TerrainSurface::water);
+        world.provenance = {"GEBCO", "2026", "Approximate mean sea level", 29'000.0F};
+        const auto path = fixture.path / ("pattern-" + std::to_string(x) + "-" + std::to_string(y) + ".nc");
+        const auto inputs = rasterFixture(world.id, path, -3000, gebco, false, "m", true);
+        const auto result = composeRegionalTerrain(world, inputs);
+        expect(result && result->regionalElevations.size() == world.elevations.size(),
+               "Verified overlapping native crops failed to normalize");
+        return result;
+    };
+    const auto upperLeft = crop(68, 454);
+    const auto upperRight = crop(69, 454);
+    const auto lowerLeft = crop(68, 455);
+    for (int along = -1; along <= last + 1; ++along) {
+        for (int offset = -1; offset <= 1; ++offset) {
+            const auto east = upperLeft->regionalElevations[HeightTile::sampleIndex(last + offset, along)];
+            const auto west = upperRight->regionalElevations[HeightTile::sampleIndex(offset, along)];
+            const auto south = upperLeft->regionalElevations[HeightTile::sampleIndex(along, last + offset)];
+            const auto north = lowerLeft->regionalElevations[HeightTile::sampleIndex(along, offset)];
+            expect(east != HeightTile::noData && east == west && south != HeightTile::noData && south == north,
+                   "Adjacent GEBCO crops disagree on a shared edge or its normal halo");
+            expect(upperLeft->elevations[HeightTile::sampleIndex(last + offset, along)] == -700 &&
+                   upperLeft->elevations[HeightTile::sampleIndex(along, last + offset)] == -700,
+                   "An untapered native border modified the portable fallback surface");
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -310,6 +381,7 @@ int main() {
             ReliefProvider::noaaCrm, VerticalDatum::regional("NOAA:CRM:PUERTO_RICO_MSL"),
             "NOAA_CRM_PUERTO_RICO_MSL", fixtureTile(-66.05, 18.52),
         });
+        sharedNativeGebcoBorders(fixture);
         testOfflineAcquisitionAndPreparation(fixture);
         std::cout << "Regional heightfield generations, fallback, and exact anchor edges passed\n";
     } catch (const std::exception& error) {

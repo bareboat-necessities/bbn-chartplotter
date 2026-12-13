@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <vector>
 
 namespace chart {
 
@@ -61,6 +62,9 @@ struct HeightTile {
         return samples;
     }();
     std::array<TerrainSurface, side * side> classification{};
+    // Untapered samples on the same lattice, available for regional border
+    // joins. Empty for tiles without a joinable native grid.
+    std::vector<std::int16_t> regionalElevations;
     float maximumError{}; // Maximum geometric approximation error, in metres.
     TerrainTileProvenance provenance;
 

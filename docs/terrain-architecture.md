@@ -121,24 +121,32 @@ interior coverage can refine the worldwide surface at explicit quadtree
 anchors. When the preferred crop cannot cover an anchor, the normalizer
 tries the other available crops in priority order. The persistent key tracks
 the ordered source identities. Existing single-source rows remain reusable.
-A fixed transition preserves the worldwide edge, its halo and the first
-interior samples used to compute the shared edge normals.
+A transition preserves the worldwide edge, its halo and the first interior
+samples used to compute edge normals where each crop meets fallback coverage.
 The blend carries approximate visual provenance. The currently
 presented fallback remains usable while a regional tile decodes or uploads.
 Offline `--prepare-cached-relief` and `--prepare-relief --view` reuse the viewer's
 regional normalizer and store. A warm run opens the persisted heightfields by
 their source generation.
-The GEBCO path keeps its native NetCDF grid registration. An optional type
-identifier companion stays available for source precedence where providers
-overlap. It leaves an existing single-source visual heightfield unchanged.
+The GEBCO path keeps its native NetCDF grid registration. It uses pointwise
+bilinear samples so independently warped crops agree on the shared lattice.
+Each cached GEBCO heightfield holds those signed samples alongside its
+fallback blend. When the renderer draws two whole tiles at the same level,
+it exposes the native border only if the edge and both rows used to compute
+its normal match exactly. Four compatible tiles share one admission at a
+corner. Missing tiles, incompatible samples and mixed levels use the fallback
+transition. [GDAL warp sampling](https://gdal.org/en/stable/api/gdalwarp_cpp.html)
+
+An optional GEBCO type identifier companion stays available for source
+precedence where providers overlap. It leaves the visual heightfield unchanged.
 Other regional rasters remain in the source cache until a compatible adapter
 can normalize them. Their views keep the worldwide heightfield. A fresh
 session can select a newly installed worldwide grid.
 
-At close scales over steep terrain, the worldwide collar can show where adjacent
-regional crops return to the coarse elevations. The Mauna Loa view at 65° tilt
-shows this with native GEBCO crops. Adjacent crops need a shared regional edge
-before finer land models can reliably refine these views.
+The transition can still be visible at the boundary of native data in steep
+terrain. Regional providers need compatible shared samples to remove their
+internal tile transitions. Terrain-anchored embedding overlays sample the
+CPU fallback heights, which can differ from a joined edge in Vulkan.
 
 Use the matched render and stress harness for repeatable software results.
 Use the Pi guard in the benchmark tool on physical Pi 4 and Pi 5 systems to

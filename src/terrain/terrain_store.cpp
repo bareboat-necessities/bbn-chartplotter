@@ -24,8 +24,8 @@ constexpr int applicationId = 0x42424e54; // BBNT
 constexpr int schemaVersion = 1;
 constexpr int maximumMetadataBytes = 1024;
 constexpr std::size_t sampleCount = HeightTile::side * HeightTile::side;
-constexpr std::size_t payloadSize = sampleCount * 3;
-using Blob = std::array<std::uint8_t, payloadSize>;
+constexpr std::size_t basePayloadSize = sampleCount * 3;
+constexpr std::size_t regionalPayloadSize = basePayloadSize + sampleCount * 2;
 using Database = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
 using Statement = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
 using Compressor = std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)>;
@@ -245,8 +245,7 @@ bool unpackMetadata(sqlite3_stmt* statement, HeightTile& tile) {
         validMetadata(tile);
 }
 
-Blob packSamples(const HeightTile& tile) {
-    Blob bytes{};
+void packSamples(const HeightTile& tile, std::span<std::uint8_t> bytes) {
     for (std::size_t i = 0; i < sampleCount; ++i) {
         const auto classification = tile.classification[i];
         if (classification > TerrainSurface::drying) {
@@ -257,7 +256,11 @@ Blob packSamples(const HeightTile& tile) {
         bytes[3 * i + 1] = static_cast<std::uint8_t>(height >> 8);
         bytes[3 * i + 2] = static_cast<std::uint8_t>(classification);
     }
-    return bytes;
+    for (std::size_t i = 0; i < tile.regionalElevations.size(); ++i) {
+        const auto height = std::bit_cast<std::uint16_t>(tile.regionalElevations[i]);
+        bytes[basePayloadSize + 2 * i] = static_cast<std::uint8_t>(height);
+        bytes[basePayloadSize + 2 * i + 1] = static_cast<std::uint8_t>(height >> 8);
+    }
 }
 
 bool unpackSamples(sqlite3_stmt* statement, HeightTile& tile) {
@@ -267,11 +270,14 @@ bool unpackSamples(sqlite3_stmt* statement, HeightTile& tile) {
     // The Zstandard frame header descriptor follows the four-byte magic
     // number. Bit 2 is the content checksum flag (RFC 8878 section 3.1.1.1.3).
     constexpr std::uint8_t contentChecksum = 1 << 2;
-    if (!data || count <= 4 || static_cast<std::size_t>(count) > ZSTD_compressBound(payloadSize) ||
+    if (!data || count <= 4 || static_cast<std::size_t>(count) > ZSTD_compressBound(regionalPayloadSize) ||
         (data[4] & contentChecksum) == 0) return false;
+    const auto encoded = std::span(data, static_cast<std::size_t>(count));
+    const auto payloadSize = ZSTD_getFrameContentSize(encoded.data(), encoded.size());
+    if (payloadSize != basePayloadSize && payloadSize != regionalPayloadSize) return false;
     std::vector<std::uint8_t> bytes;
     try {
-        bytes = zstdDecompress({data, static_cast<std::size_t>(count)}, payloadSize);
+        bytes = zstdDecompress(encoded, static_cast<std::size_t>(payloadSize));
     } catch (const std::runtime_error&) {
         return false;
     }
@@ -281,6 +287,14 @@ bool unpackSamples(sqlite3_stmt* statement, HeightTile& tile) {
         const auto classification = static_cast<TerrainSurface>(bytes[3 * i + 2]);
         if (classification > TerrainSurface::drying) return false;
         tile.classification[i] = classification;
+    }
+    if (payloadSize == regionalPayloadSize) {
+        tile.regionalElevations.resize(sampleCount);
+        for (std::size_t i = 0; i < sampleCount; ++i) {
+            const auto begin = basePayloadSize + 2 * i;
+            const auto height = static_cast<std::uint16_t>(bytes[begin] | (bytes[begin + 1] << 8));
+            tile.regionalElevations[i] = std::bit_cast<std::int16_t>(height);
+        }
     }
     return true;
 }
@@ -342,7 +356,12 @@ std::optional<HeightTile> TerrainStore::read(TerrainTileId id, std::string_view 
 
 bool TerrainStore::write(std::string_view generation, const HeightTile& tile) {
     if (!validMetadata(tile)) throw std::invalid_argument("Invalid normalized terrain tile metadata");
-    const auto payload = packSamples(tile);
+    if (!tile.regionalElevations.empty() && tile.regionalElevations.size() != sampleCount) {
+        throw std::invalid_argument("Invalid normalized regional sample count");
+    }
+    std::array<std::uint8_t, regionalPayloadSize> bytes;
+    auto payload = std::span(bytes).first(tile.regionalElevations.empty() ? basePayloadSize : regionalPayloadSize);
+    packSamples(tile, payload);
     std::vector<std::uint8_t> encoded(ZSTD_compressBound(payload.size()));
     const auto size = ZSTD_compress2(impl_->compressor.get(), encoded.data(), encoded.size(),
         payload.data(), payload.size());
