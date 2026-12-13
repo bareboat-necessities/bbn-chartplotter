@@ -211,14 +211,12 @@ void testEmptyDatumFillProtection(chart::Renderer& renderer) {
     constexpr int west = width / 2 - 100, east = width / 2 + 100;
     auto fixture = testChart();
     fixture.tiles.clear();
-    for (const auto bounds : {Bounds{-300, -500, 0, 500}, Bounds{0, -500, 300, 500}}) {
-        auto& area = fixture.tiles.emplace_back();
-        area.bounds = bounds;
-        for (const auto point : triangles(bounds)) {
-            area.vertices.push_back({static_cast<float>(point.x), static_cast<float>(point.y), 0, 0, areaColor});
-        }
-        area.reliefRanges.push_back({ReliefKind::area, 0, 6});
+    auto& area = fixture.tiles.emplace_back();
+    area.bounds = {-300, -500, 300, 500};
+    for (const auto point : triangles(area.bounds)) {
+        area.vertices.push_back({static_cast<float>(point.x), static_cast<float>(point.y), 0, 0, areaColor});
     }
+    area.reliefRanges.push_back({ReliefKind::area, 0, 6});
     renderer.addChart(fixture);
     renderer.setActiveCharts(std::array<const Chart*, 1>{&fixture});
     renderer.setRelief({});
@@ -237,7 +235,13 @@ void testEmptyDatumFillProtection(chart::Renderer& renderer) {
     expect(pixel(masked, west, row) == pixel(chartFill, west, row) &&
                pixel(masked, east, row) == pixel(draft, east, row) &&
                renderer.visibilityReport().visibleDetailedRelief == 0,
-           "An empty datum-masked detail tile must protect its chart fill and leave the neighboring draft visible");
+           "A chart polygon crossing a protected tile edge must leave the neighboring draft visible");
+    constexpr View rotated{{}, 1, 30, 70};
+    const auto rotatedMask = snapshot(renderer, rotated);
+    renderer.setReliefFillProtection({{-300, -500, -40, 500}, {-200, -500, 0, 500}});
+    const auto rotatedUnion = snapshot(renderer, rotated);
+    expect(rotatedUnion.rgba == rotatedMask.rgba,
+           "Projected protection must respect the union of intersecting masks when the chart rotates");
     renderer.setReliefFillProtection({});
     renderer.setReliefDraft({});
     renderer.removeChart(fixture);
@@ -287,6 +291,22 @@ void testReliefEdgeFeather(chart::Renderer& renderer) {
     expect(pixel(continued, rightEdge - 1, row) == detailColor &&
                pixel(continued, rightEdge, row) == pixel(continued, rightEdge + 20, row),
            "A continuation in the same datum must not expose draft between detailed tiles");
+
+    const auto partial = surface({110, -900, 420, -300}, -10, ReliefMaterial::water);
+    partial->bounds = adjacent->bounds;
+    partial->frame = adjacent->frame;
+    renderer.setRelief({detail, partial});
+    const auto missingEdge = snapshot(renderer, steep);
+    expect(pixel(missingEdge, rightEdge - 3, row) == pixel(feathered, rightEdge - 3, row),
+           "A partial neighbor bounding box must not suppress the feather across its uncovered edge");
+
+    const auto lower = surface({110, -900, 420, 0}, -10, ReliefMaterial::water);
+    const auto upper = surface({110, 0, 420, 900}, -10, ReliefMaterial::water);
+    lower->frame = upper->frame = detail->frame;
+    renderer.setRelief({detail, lower, upper});
+    const auto subdivided = snapshot(renderer, steep);
+    expect(pixel(subdivided, rightEdge - 3, row) == pixel(continued, rightEdge - 3, row),
+           "Two indexed neighbor edges together must suppress the feather along a shared side");
 
     const auto separate = std::make_shared<ReliefMesh>(*adjacent);
     separate->frame = "NAVD88";
@@ -481,6 +501,61 @@ void testBasemapGpuPressure() {
     expect(renderer.visibilityReport().basemapGpuBytes == 0,
            "The optional basemap must defer residency while it would displace official geometry");
     renderer.removeChart(*official);
+}
+
+void testDraftYieldsToEncUnderGpuPressure() {
+    using namespace chart;
+    constexpr std::size_t mib = 1U << 20;
+    const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
+        SDL_CreateWindow("Draft GPU pressure test", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+                         width, height, SDL_WINDOW_VULKAN), SDL_DestroyWindow);
+    if (!window) throw std::runtime_error(SDL_GetError());
+    ResourceBudgets budgets;
+    budgets.gpuBytes = 48 * mib;
+    const auto resources = std::make_shared<ResourceManager>(budgets);
+    Renderer renderer(window.get(), {.samples = 1, .resources = resources});
+    constexpr View view{{}, 1, 0, 70};
+    const auto paint = [&](const Raster& image) { return pixel(image, width / 2, height / 2); };
+
+    auto official = testChart();
+    official.tiles.resize(1);
+    official.tiles.front().vertices.resize(600'000);
+    const auto addChart = [&] {
+        renderer.addChart(official);
+        renderer.setActiveCharts(std::array<const Chart*, 1>{&official});
+    };
+    const auto baselineColor = paint(snapshot(renderer, view));
+    snapshot(renderer, view);
+    const auto idle = resources->snapshot();
+    addChart();
+    const auto chartColor = paint(snapshot(renderer, view));
+    const auto chartResident = resources->snapshot();
+    expect(chartColor != baselineColor && chartResident.gpuBytes > idle.gpuBytes + 16 * mib,
+           "The pressure fixture must allocate a separately visible ENC page");
+    renderer.removeChart(official);
+    snapshot(renderer, view);
+    snapshot(renderer, view);
+    const auto draft = surface({-1100, -1100, 1100, 1100}, 0, ReliefMaterial::land);
+    draft->vertices.resize(100'000);
+
+    const auto compete = [&] {
+        const auto pressure = resources->tryReserve(ResourceKind::gpuOther,
+            budgets.gpuBytes - chartResident.gpuBytes, Priority::criticalOverlay);
+        expect(pressure.has_value(), "The fixture could not leave enough memory for exactly one ENC");
+        addChart();
+        const auto result = snapshot(renderer, view);
+        const auto report = renderer.visibilityReport();
+        expect(paint(result) == chartColor && report.resourceLimitedTiles == 0 && report.visibleDraftRelief == 0,
+               "Optional draft geometry must not block the visible ENC on the same frame");
+        renderer.removeChart(official);
+    };
+    renderer.setReliefDraft({draft});
+    compete();
+    snapshot(renderer, view);
+    snapshot(renderer, view);
+    expect(renderer.visibilityReport().visibleDraftRelief == 1,
+           "The draft must become resident once chart pressure is relaxed");
+    compete();
 }
 
 void testScreenOverlayAntialiasing(chart::Renderer& renderer) {
@@ -2478,6 +2553,7 @@ int main(int argc, char** argv) {
         testVectorAdmissionAfterRasterPan(renderer, *resources);
         testReliefAdmissionAfterPan(renderer, *resources);
         testReliefRetryAfterChartRetirement(renderer, *resources);
+        testDraftYieldsToEncUnderGpuPressure();
         testBasemapComposition(renderer);
         testBasemapGpuPressure();
     } catch (const std::exception& error) {

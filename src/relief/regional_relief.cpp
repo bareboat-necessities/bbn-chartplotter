@@ -26,6 +26,7 @@
 #include <limits>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -51,6 +52,19 @@ struct Tile {
     std::string catalogue;
     int resolution;
 };
+
+template<class Index>
+struct ProviderCatalogue {
+    Index index;
+    bool stale{};
+};
+
+bool missingSurveyCoverage(bool stale, std::string_view provider, std::stop_token stop) {
+    if (stale && !stop.stop_requested()) {
+        throw RetryableDownloadError(std::string(provider) + " catalogue refresh is needed to confirm missing coverage");
+    }
+    return false;
+}
 
 class ThreadConfig {
 public:
@@ -87,8 +101,13 @@ bool geographicCrop(Bounds bounds) {
 
 template<class Integer>
 bool parseInteger(std::string_view value, Integer& parsed) {
-    const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), parsed);
-    return error == std::errc{} && end == value.data() + value.size();
+    if (value.empty()) return false;
+    Integer exact{};
+    const auto last = value.data() + value.size();
+    const auto [end, error] = std::from_chars(value.data(), last, exact);
+    if (error != std::errc{} || end != last) return false;
+    parsed = exact;
+    return true;
 }
 
 Dataset openCatalogue(const fs::path& file) {
@@ -130,7 +149,7 @@ std::string latestCatalogueKey(const fs::path& listing) {
     return key;
 }
 
-Dataset loadCatalogue(const fs::path& cache, const fs::path& staging, std::stop_token stop) {
+ProviderCatalogue<Dataset> loadCatalogue(const fs::path& cache, const fs::path& staging, std::stop_token stop) {
     const auto file = cache / "relief-v1" / "provider-index" / "bluetopo.gpkg";
     std::error_code error;
     const auto lastWrite = fs::last_write_time(file, error);
@@ -138,7 +157,7 @@ Dataset loadCatalogue(const fs::path& cache, const fs::path& staging, std::stop_
     if (!error) {
         previous = openCatalogue(file);
         if (!validCatalogue(previous.get())) previous.reset();
-        else if (fs::file_time_type::clock::now() - lastWrite < std::chrono::hours(24)) return previous;
+        else if (fs::file_time_type::clock::now() - lastWrite < std::chrono::hours(24)) return {std::move(previous)};
     }
     try {
         const auto listing = staging / "bluetopo-list.xml";
@@ -149,17 +168,18 @@ Dataset loadCatalogue(const fs::path& cache, const fs::path& staging, std::stop_
         auto downloaded = openCatalogue(pending);
         if (!validCatalogue(downloaded.get())) throw std::runtime_error("Invalid BlueTopo tile index");
         downloaded.reset();
-        if (stop.stop_requested()) return previous;
+        if (stop.stop_requested()) return {std::move(previous)};
         fs::create_directories(file.parent_path());
         fs::rename(pending, file);
-        return openCatalogue(file);
+        return {openCatalogue(file)};
     } catch (const std::exception&) {
-        if (previous || stop.stop_requested()) return previous;
+        if (stop.stop_requested()) return {std::move(previous)};
+        if (previous) return {std::move(previous), true};
         throw;
     }
 }
 
-std::vector<Tile> intersectingTiles(GDALDataset& catalogue, Bounds bounds, std::stop_token stop) {
+std::optional<std::vector<Tile>> intersectingTiles(GDALDataset& catalogue, Bounds bounds, std::stop_token stop) {
     auto* layer = catalogue.GetLayer(0);
     layer->SetSpatialFilterRect(bounds.west, bounds.south, bounds.east, bounds.north);
     layer->ResetReading();
@@ -205,21 +225,29 @@ std::vector<int> measuredContributors(const fs::path& catalogue) {
     for (const auto* field = table ? table->psChild : nullptr; field; field = field->psNext) {
         if (field->eType != CXT_Element || std::string_view(field->pszValue) != "FieldDefn") continue;
         const std::string_view name = CPLGetXMLValue(field, "Name", "");
-        if (name == "value") parseInteger(CPLGetXMLValue(field, "index", ""), idColumn);
-        if (name == "bathy_coverage") parseInteger(CPLGetXMLValue(field, "index", ""), measuredColumn);
+        const auto readIndex = [&](int& column) {
+            if (column >= 0 || !parseInteger(CPLGetXMLValue(field, "index", ""), column) || column < 0) {
+                throw std::runtime_error("Invalid BlueTopo quality table column");
+            }
+        };
+        if (name == "value") readIndex(idColumn);
+        if (name == "bathy_coverage") readIndex(measuredColumn);
     }
-    if (idColumn < 0 || measuredColumn < 0) throw std::runtime_error("Invalid BlueTopo quality table");
+    if (idColumn < 0 || measuredColumn < 0 || idColumn == measuredColumn) {
+        throw std::runtime_error("Invalid BlueTopo quality table");
+    }
     std::vector<int> contributors;
     for (const auto* row = table->psChild; row; row = row->psNext) {
         if (row->eType != CXT_Element || std::string_view(row->pszValue) != "Row") continue;
-        int id = -1, measured = 0, column = 0;
+        int id = -1, column = 0;
+        bool validId = false, measured = false;
         for (const auto* field = row->psChild; field; field = field->psNext) {
             if (field->eType != CXT_Element || std::string_view(field->pszValue) != "F") continue;
-            if (column == idColumn) parseInteger(CPLGetXMLValue(field, "", ""), id);
-            if (column == measuredColumn) parseInteger(CPLGetXMLValue(field, "", ""), measured);
+            if (column == idColumn) validId = parseInteger(CPLGetXMLValue(field, "", ""), id);
+            if (column == measuredColumn) measured = std::string_view(CPLGetXMLValue(field, "", "")) == "1";
             ++column;
         }
-        if (id >= 0 && measured == 1) contributors.push_back(id);
+        if (validId && id >= 0 && measured) contributors.push_back(id);
     }
     std::ranges::sort(contributors);
     return contributors;
@@ -474,24 +502,25 @@ bool linzCatalogue(const fs::path& file, CPLJSONDocument& document) {
            object.GetString("license") == "CC-BY-4.0" && object.GetArray("links").IsValid();
 }
 
-CPLJSONDocument loadLinzCatalogue(const fs::path& cache, const fs::path& staging, std::stop_token stop) {
+ProviderCatalogue<CPLJSONDocument> loadLinzCatalogue(const fs::path& cache, const fs::path& staging, std::stop_token stop) {
     const auto file = cache / "relief-v1" / "provider-index" / "linz-coastal.json";
     std::error_code error;
     const auto updated = fs::last_write_time(file, error);
     CPLJSONDocument previous;
     const bool valid = !error && linzCatalogue(file, previous);
-    if (valid && fs::file_time_type::clock::now() - updated < std::chrono::hours(24)) return previous;
+    if (valid && fs::file_time_type::clock::now() - updated < std::chrono::hours(24)) return {std::move(previous)};
     try {
         const auto pending = staging / "linz-coastal-collection.json";
         fetchHttps(std::string(linzCoastalRoot) + "collection.json", pending, 256 * 1024, stop, 30);
         CPLJSONDocument fetched;
         if (!linzCatalogue(pending, fetched)) throw std::runtime_error("LINZ coastal collection has an invalid index");
-        if (stop.stop_requested()) return previous;
+        if (stop.stop_requested()) return {std::move(previous)};
         fs::create_directories(file.parent_path());
         fs::rename(pending, file);
-        return fetched;
+        return {std::move(fetched)};
     } catch (const std::exception&) {
-        if (valid || stop.stop_requested()) return previous;
+        if (stop.stop_requested()) return {std::move(previous)};
+        if (valid) return {std::move(previous), true};
         throw;
     }
 }
@@ -636,11 +665,12 @@ bool downloadBlueTopoRelief(const fs::path& cache, Bounds bounds, const fs::path
     const auto staging = destination.parent_path();
     auto catalogue = loadCatalogue(cache, staging, stop);
     if (stop.stop_requested()) return false;
-    if (!validCatalogue(catalogue.get())) throw std::runtime_error("Cannot reopen BlueTopo tile index");
-    const auto tiles = intersectingTiles(*catalogue, bounds, stop);
-    if (tiles.empty()) return false;
+    if (!validCatalogue(catalogue.index.get())) throw std::runtime_error("Cannot reopen BlueTopo tile index");
+    const auto tiles = intersectingTiles(*catalogue.index, bounds, stop);
+    if (!tiles || stop.stop_requested()) return false;
+    if (tiles->empty()) return missingSurveyCoverage(catalogue.stale, "BlueTopo", stop);
 
-    const int side = cropSide(bounds, tiles.front().resolution);
+    const int side = cropSide(bounds, tiles->front().resolution);
     const auto samples = static_cast<std::size_t>(side) * side;
     OGRSpatialReference wgs84;
     wgs84.SetWellKnownGeogCS("WGS84");
@@ -655,7 +685,7 @@ bool downloadBlueTopoRelief(const fs::path& cache, Bounds bounds, const fs::path
     std::vector<float> tileElevation(samples), tileUncertainty(samples), tileContributor(samples);
     const std::array bands{tileElevation.data(), tileUncertainty.data(), tileContributor.data()};
     bool covered = false;
-    for (const auto& tile : tiles) {
+    for (const auto& tile : *tiles) {
         if (stop.stop_requested()) return false;
         const auto tablePath = staging / "bluetopo-rat.xml";
         try {
@@ -685,7 +715,7 @@ bool downloadBlueTopoRelief(const fs::path& cache, Bounds bounds, const fs::path
             covered = true;
         }
     }
-    if (!covered || stop.stop_requested()) return false;
+    if (!covered || stop.stop_requested()) return missingSurveyCoverage(catalogue.stale, "BlueTopo", stop);
 
     std::array<double, 6> transform{};
     if (target->GetGeoTransform(transform.data()) != CE_None) throw std::runtime_error("Invalid BlueTopo crop grid");
@@ -783,7 +813,7 @@ bool downloadLinzCoastalRelief(const fs::path& cache, Bounds bounds, const fs::p
     const auto catalogue = loadLinzCatalogue(cache, destination.parent_path(), stop);
     if (stop.stop_requested()) return false;
     std::vector<std::pair<std::string, Bounds>> tiles;
-    for (const auto& item : catalogue.GetRoot().GetArray("links")) {
+    for (const auto& item : catalogue.index.GetRoot().GetArray("links")) {
         if (stop.stop_requested()) return false;
         if (item.GetString("rel") != "item") continue;
         const auto path = item.GetString("href");
@@ -794,7 +824,8 @@ bool downloadLinzCoastalRelief(const fs::path& cache, Bounds bounds, const fs::p
     }
     // Keep overview requests bounded. The next refinement can request the
     // finer tiles once its scene covers fewer source sheets.
-    if (tiles.empty() || tiles.size() > 9) return false;
+    if (tiles.size() > 9) return false;
+    if (tiles.empty()) return missingSurveyCoverage(catalogue.stale, "LINZ", stop);
     const double eastSpan = projected.east - projected.west;
     const double northSpan = projected.north - projected.south;
     constexpr int maximum = 256;
@@ -809,7 +840,7 @@ bool downloadLinzCoastalRelief(const fs::path& cache, Bounds bounds, const fs::p
         if (stop.stop_requested()) return false;
         any |= readLinzSheet(id, tile, projected, dx, dy, width, height, elevation, stop);
     }
-    if (!any || stop.stop_requested()) return false;
+    if (!any || stop.stop_requested()) return missingSurveyCoverage(catalogue.stale, "LINZ", stop);
     writeCrop(destination, {projected.west, dx, 0., projected.north, 0., -dy}, width, height, elevation,
               "NZVD2016", "Toitu Te Whenua Land Information New Zealand coastal LiDAR DEM", linzEpsg);
     return !stop.stop_requested();

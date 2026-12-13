@@ -16,6 +16,8 @@
 #include "scheduler/resource_manager.hpp"
 
 #include "chart_frag_spv.hpp"
+#include "chart_protected_frag_spv.hpp"
+#include "chart_protected_vert_spv.hpp"
 #include "chart_vert_spv.hpp"
 #include "raster_frag_spv.hpp"
 #include "raster_vert_spv.hpp"
@@ -30,6 +32,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <compare>
@@ -613,6 +616,8 @@ struct ChartTransform {
     std::uint32_t reliefFill;
     std::array<float, 2> layoutOffset;
     float glyphScale{1};
+    alignas(8) std::array<float, 2> clipMinimum{};
+    std::array<float, 2> clipMaximum{};
 };
 
 struct RasterTransform {
@@ -694,14 +699,84 @@ private:
 };
 
 struct ReliefGeometry {
+    using Interval = std::pair<double, double>;
+    using Edges = std::array<std::vector<Interval>, 4>;
+
     std::shared_ptr<const ReliefMesh> mesh;
     Buffer buffer;
     std::uint64_t lastUse{};
     std::unique_ptr<ReliefHeightIndex> overlayHeightIndex;
     std::unique_ptr<Texture> normalTexture;
+    std::optional<Edges> indexedEdges;
     bool draft{};
     bool completeDraft{};
 };
+
+ReliefGeometry::Edges reliefIndexedEdges(const ReliefMesh& mesh) {
+    const auto [west, south, east, north] = mesh.bounds;
+    const std::array line{west - mesh.origin.x, south - mesh.origin.y,
+                          east - mesh.origin.x, north - mesh.origin.y};
+    const auto tolerance = std::max(1e-6, std::max(east - west, north - south) *
+                                              std::numeric_limits<float>::epsilon());
+    const auto sides = [&](const ReliefVertex& vertex) {
+        return (std::abs(vertex.x - line[0]) <= tolerance ? 1U : 0U) |
+               (std::abs(vertex.y - line[1]) <= tolerance ? 2U : 0U) |
+               (std::abs(vertex.x - line[2]) <= tolerance ? 4U : 0U) |
+               (std::abs(vertex.y - line[3]) <= tolerance ? 8U : 0U);
+    };
+    const auto snap = [&](double value, bool vertical) {
+        const auto low = line[vertical ? 1 : 0];
+        const auto high = line[vertical ? 3 : 2];
+        if (std::abs(value - low) <= tolerance) return low;
+        if (std::abs(value - high) <= tolerance) return high;
+        return value;
+    };
+    constexpr std::size_t maxSegmentsPerSide = 512;
+    ReliefGeometry::Edges covered;
+    std::array<bool, 4> exhausted{};
+    for (std::size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+        const std::array indices{mesh.indices[i], mesh.indices[i + 1], mesh.indices[i + 2]};
+        if (std::ranges::any_of(indices, [&](auto index) { return index >= mesh.vertices.size(); })) continue;
+        const std::array vertices{&mesh.vertices[indices[0]], &mesh.vertices[indices[1]], &mesh.vertices[indices[2]]};
+        const std::array tagged{sides(*vertices[0]), sides(*vertices[1]), sides(*vertices[2])};
+        for (std::size_t corner = 0; corner < vertices.size(); ++corner) {
+            const auto next = (corner + 1) % vertices.size();
+            auto shared = tagged[corner] & tagged[next];
+            while (shared) {
+                const auto side = std::countr_zero(shared);
+                shared &= shared - 1;
+                if (exhausted[side]) continue;
+                const bool vertical = side % 2 == 0;
+                const auto& a = *vertices[corner];
+                const auto& b = *vertices[next];
+                const auto first = snap(vertical ? a.y : a.x, vertical);
+                const auto last = snap(vertical ? b.y : b.x, vertical);
+                if (std::abs(first - last) <= tolerance || (tagged[(corner + 2) % vertices.size()] & (1U << side))) {
+                    continue;
+                }
+                if (covered[side].size() == maxSegmentsPerSide) {
+                    exhausted[side] = true;
+                    covered[side].clear();
+                    continue;
+                }
+                covered[side].emplace_back(std::min(first, last), std::max(first, last));
+            }
+        }
+    }
+    for (auto& edge : covered) {
+        std::ranges::sort(edge);
+        std::size_t count = 0;
+        for (const auto& interval : edge) {
+            if (count && interval.first <= edge[count - 1].second + tolerance) {
+                edge[count - 1].second = std::max(edge[count - 1].second, interval.second);
+            } else {
+                edge[count++] = interval;
+            }
+        }
+        edge.resize(count);
+    }
+    return covered;
+}
 
 struct VisibleRelief {
     ReliefGeometry* geometry;
@@ -714,7 +789,8 @@ enum class ReliefFeatherPass : std::uint32_t { whole, opaque, translucent };
 
 enum class DrawPass { chart, raster, relief, reliefLine, reliefFill, offshore, reliefChartFill };
 
-static_assert(sizeof(ChartTransform) == 68);
+static_assert(sizeof(ChartTransform) == 88);
+static_assert(offsetof(ChartTransform, clipMinimum) == 72);
 static_assert(sizeof(RasterTransform) == 48);
 static_assert(sizeof(ReliefTransform) == 108);
 static_assert(offsetof(ReliefTransform, edgeBounds) == 64);
@@ -863,9 +939,7 @@ public:
         overlayView_.reset();
     }
     void setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes, bool draft = false);
-    void setReliefFillProtection(std::vector<Bounds> emptyDatumTiles) {
-        emptyReliefDatumTiles_ = std::move(emptyDatumTiles);
-    }
+    void setReliefFillProtection(std::vector<Bounds> emptyDatumTiles);
     void setAtlas(const SymbolAtlas& atlas);
     void setRaster(const Raster& raster);
     void clearRaster();
@@ -965,6 +1039,7 @@ private:
     ResidentTile uploadTile(const Tile& tile, Frame& frame, bool basemap = false);
     Page* recyclePage(VkDeviceSize size, bool atLimit, bool basemap);
     bool reclaimBasemapGeometry();
+    bool reclaimDraftRelief();
     void forgetTile(const Tile& tile);
     void freePage(const Page& page);
     [[nodiscard]] VkDeviceSize basemapBufferLimit() const;
@@ -986,7 +1061,8 @@ private:
     void prepareChartRasters(ChartRasterSelection& selection);
     void uploadChartRasters(VkCommandBuffer commands);
     [[nodiscard]] std::size_t chartRasterUploadHeadroom() const;
-    std::size_t prepareRelief(View view, int width, int height);
+    std::size_t prepareRelief(View view, int width, int height, bool draftPass);
+    void featherRelief(View view);
     std::size_t recordRelief(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
                              std::span<const VisibleTile> coastline, std::span<const VisibleTile> fills) const;
     std::size_t recordRaster(VkCommandBuffer commands, const Texture& texture, Bounds bounds, View view, ViewBasis basis,
@@ -1662,9 +1738,11 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
     const bool offshore = pass == DrawPass::offshore;
     const bool relief = pass == DrawPass::relief || reliefLine || offshore;
     const Shader vertex(device_, offshore ? Words(offshore_vert_spv) : relief ? Words(relief_vert_spv)
-                                        : rasterOverlay ? Words(raster_vert_spv) : Words(chart_vert_spv));
+                                        : rasterOverlay ? Words(raster_vert_spv)
+                                        : reliefChartFill ? Words(chart_protected_vert_spv) : Words(chart_vert_spv));
     const Shader fragment(device_, offshore ? Words(offshore_frag_spv) : relief ? Words(relief_frag_spv)
-                                          : rasterOverlay ? Words(raster_frag_spv) : Words(chart_frag_spv));
+                                          : rasterOverlay ? Words(raster_frag_spv)
+                                          : reliefChartFill ? Words(chart_protected_frag_spv) : Words(chart_frag_spv));
     const VkBool32 srgbTarget = srgbFormat(format);
     const VkSpecializationMapEntry map{0, 0, sizeof(srgbTarget)};
     const VkSpecializationInfo specialization{1, &map, sizeof(srgbTarget), &srgbTarget};
@@ -2293,6 +2371,61 @@ void Renderer::Impl::setRelief(std::vector<std::shared_ptr<const ReliefMesh>> me
     overlayView_.reset();
 }
 
+void Renderer::Impl::setReliefFillProtection(std::vector<Bounds> tiles) {
+    constexpr double edge = worldWidth * 0.5;
+    std::vector<Bounds> wrapped;
+    for (const auto tile : tiles) {
+        if (!tile.valid() || tile.west == tile.east || tile.south == tile.north) continue;
+        const auto span = tile.east - tile.west;
+        if (span >= worldWidth) {
+            wrapped.push_back({-edge, tile.south, edge, tile.north});
+            continue;
+        }
+        auto west = std::remainder(tile.west, worldWidth);
+        if (west >= edge) west -= worldWidth;
+        const auto east = west + span;
+        wrapped.push_back({west, tile.south, std::min(east, edge), tile.north});
+        if (east > edge) wrapped.push_back({-edge, tile.south, east - worldWidth, tile.north});
+    }
+    // The loader normally provides disjoint tiles. For overlapping inputs,
+    // divide their union into horizontal bands so translucent fills paint once.
+    const auto overlaps = [](Bounds a, Bounds b) {
+        return a.west < b.east && a.east > b.west && a.south < b.north && a.north > b.south;
+    };
+    bool disjoint = true;
+    for (std::size_t i = 0; i < wrapped.size() && disjoint; ++i) {
+        disjoint = std::ranges::none_of(std::span(wrapped).subspan(i + 1),
+                                      [&](Bounds other) { return overlaps(wrapped[i], other); });
+    }
+    if (disjoint) {
+        emptyReliefDatumTiles_ = std::move(wrapped);
+        return;
+    }
+    std::vector<double> levels;
+    levels.reserve(wrapped.size() * 2);
+    for (const auto tile : wrapped) {
+        levels.push_back(tile.south);
+        levels.push_back(tile.north);
+    }
+    std::ranges::sort(levels);
+    levels.erase(std::ranges::unique(levels).begin(), levels.end());
+    std::ranges::sort(wrapped, {}, &Bounds::west);
+    std::vector<Bounds> bands;
+    for (std::size_t i = 1; i < levels.size(); ++i) {
+        const auto south = levels[i - 1];
+        const auto north = levels[i];
+        for (const auto tile : wrapped) {
+            if (tile.south > south || tile.north < north) continue;
+            if (!bands.empty() && bands.back().south == south && bands.back().east >= tile.west) {
+                bands.back().east = std::max(bands.back().east, tile.east);
+            } else {
+                bands.push_back({tile.west, south, tile.east, north});
+            }
+        }
+    }
+    emptyReliefDatumTiles_ = std::move(bands);
+}
+
 void Renderer::Impl::projectOverlays(View view, int width, int height, Point drawable) {
     const Point logical{static_cast<double>(width), static_cast<double>(height)};
     if (overlayTerrain_.size() != visibleRelief_.size() || !std::ranges::equal(
@@ -2476,12 +2609,18 @@ void Renderer::Impl::uploadOverlayImages(const Frame& frame) {
     }
 }
 
-std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
-    releaseRetiredRelief();
-    visibleRelief_.clear();
-    featheredRelief_.clear();
-    blockedReliefHeadroom_.reset();
-    blockedReliefOffscreen_.reset();
+std::size_t Renderer::Impl::prepareRelief(View view, int width, int height, bool draftPass) {
+    if (draftPass) {
+        std::erase_if(visibleRelief_, [](VisibleRelief draw) { return draw.geometry->draft; });
+        draftDepthHalfSpan_ = 1.0;
+    } else {
+        releaseRetiredRelief();
+        visibleRelief_.clear();
+        featheredRelief_.clear();
+        blockedReliefHeadroom_.reset();
+        blockedReliefOffscreen_.reset();
+        depthHalfSpan_ = draftDepthHalfSpan_ = 1.0;
+    }
     if (!showsRelief(view, width, height) || !reliefPipeline_) return 0;
 
     struct ReliefCandidate {
@@ -2501,8 +2640,6 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
     const Point forward{-basis.horizontal.y, basis.horizontal.x};
     const double halfWidth = width * view.metersPerPixel * 0.5;
     const double halfHeight = height * view.metersPerPixel * 0.5;
-    depthHalfSpan_ = 1.0;
-    draftDepthHalfSpan_ = 1.0;
     const auto collect = [&](const auto& item) {
         const auto& mesh = *item->mesh;
         const auto center = mesh.bounds.center();
@@ -2531,7 +2668,7 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
             projected.push_back({{item.get(), shift, (near + far) * 0.5}, std::max(std::abs(near), std::abs(far))});
         }
         if (projected.size() != firstDraw) {
-            if (!item->buffer.buffer) pending.push_back({item.get(), distance});
+            if (!item->buffer.buffer && item->draft == draftPass) pending.push_back({item.get(), distance});
         } else if (item->buffer.buffer) {
             const Point delta{center.x + nearest * worldWidth - view.center.x, center.y - view.center.y};
             const auto x = dot(delta, basis.horizontal);
@@ -2539,7 +2676,7 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
             offscreen.push_back({item.get(), x * x + y * y});
         }
     };
-    std::ranges::for_each(reliefGeometry_, collect);
+    if (!draftPass) std::ranges::for_each(reliefGeometry_, collect);
     std::ranges::for_each(draftRelief_, collect);
 
     const auto reclaim = [&] {
@@ -2563,9 +2700,7 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
         return false;
     };
 
-    std::ranges::stable_sort(pending, {}, [](const ReliefCandidate& candidate) {
-        return std::pair{!candidate.geometry->draft, candidate.distance};
-    });
+    std::ranges::stable_sort(pending, {}, &ReliefCandidate::distance);
     for (const auto& candidate : pending) {
         auto& item = *candidate.geometry;
         const auto& mesh = *item.mesh;
@@ -2633,18 +2768,23 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
         }
         auto& span = item.draft ? draftDepthHalfSpan_ : depthHalfSpan_;
         span = std::max(span, entry.depth);
-        item.lastUse = serial_;
+        if (item.draft == draftPass) item.lastUse = serial_;
         visibleRelief_.push_back(entry.draw);
     }
 
+    return resourceLimited;
+}
+
+void Renderer::Impl::featherRelief(View view) {
     if (!std::ranges::any_of(visibleRelief_, [](VisibleRelief draw) { return draw.geometry->completeDraft; })) {
-        return resourceLimited;
+        return;
     }
     // Feather the portrayal over the available draft. The geometry, source
     // datum and physical elevations used for picking stay intact.
     constexpr double featherPixels = 12;
     constexpr double edgeTolerance = 1e-6;
-    const auto pixelsToEdge = featherPixels * view.metersPerPixel / cosine;
+    const auto basis = viewBasis(view);
+    const auto pixelsToEdge = featherPixels * view.metersPerPixel / reliefProjection_->cosine;
     const auto acrossEast = pixelsToEdge * std::hypot(basis.horizontal.y, basis.vertical.y);
     const auto acrossNorth = pixelsToEdge * std::hypot(basis.horizontal.x, basis.vertical.x);
     for (auto& draw : visibleRelief_) {
@@ -2687,21 +2827,37 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
                 return draft.contains(band);
             });
             if (!hasUnderlay) continue;
-            const bool continuous = std::ranges::any_of(visibleRelief_, [&](VisibleRelief candidate) {
+            std::vector<ReliefGeometry::Interval> adjacentCoverage;
+            const double from = eastWest ? south : west;
+            const double to = eastWest ? north : east;
+            for (const auto& candidate : visibleRelief_) {
                 const auto& neighbor = *candidate.geometry->mesh;
                 if (candidate.geometry->draft || candidate.geometry == draw.geometry || mesh.frame.empty() ||
-                    mesh.frame != neighbor.frame || !hasReliefSurface(neighbor)) return false;
+                    mesh.frame != neighbor.frame || !hasReliefSurface(neighbor)) continue;
                 const auto adjacent = reliefBounds(candidate);
-                if (side == 0 || side == 2) {
-                    return std::min(north, adjacent.north) - std::max(south, adjacent.south) > edgeTolerance &&
-                        (side == 0 ? adjacent.west < west - edgeTolerance && adjacent.east >= west - edgeTolerance
-                                   : adjacent.east > east + edgeTolerance && adjacent.west <= east + edgeTolerance);
+                const std::array separation{adjacent.east - west, adjacent.north - south,
+                                            adjacent.west - east, adjacent.south - north};
+                const double low = eastWest ? adjacent.south : adjacent.west;
+                const double high = eastWest ? adjacent.north : adjacent.east;
+                if (std::abs(separation[side]) > edgeTolerance ||
+                    std::min(to, high) - std::max(from, low) <= edgeTolerance) continue;
+                if (!candidate.geometry->indexedEdges) {
+                    candidate.geometry->indexedEdges = reliefIndexedEdges(neighbor);
                 }
-                return std::min(east, adjacent.east) - std::max(west, adjacent.west) > edgeTolerance &&
-                    (side == 1 ? adjacent.south < south - edgeTolerance && adjacent.north >= south - edgeTolerance
-                               : adjacent.north > north + edgeTolerance && adjacent.south <= north + edgeTolerance);
-            });
-            if (continuous) continue;
+                const auto origin = eastWest ? neighbor.origin.y : neighbor.origin.x + candidate.shift;
+                for (const auto& [start, end] : (*candidate.geometry->indexedEdges)[(side + 2) % 4]) {
+                    const auto lo = std::max(from, start + origin);
+                    const auto hi = std::min(to, end + origin);
+                    if (hi > lo + edgeTolerance) adjacentCoverage.emplace_back(lo, hi);
+                }
+            }
+            std::ranges::sort(adjacentCoverage);
+            auto coveredThrough = from;
+            for (const auto& [start, end] : adjacentCoverage) {
+                if (start > coveredThrough + edgeTolerance) break;
+                coveredThrough = std::max(coveredThrough, end);
+            }
+            if (coveredThrough >= to - edgeTolerance) continue;
             draw.inverseFeatherWidths[side] = static_cast<float>(1.0 / feather);
         }
         if (std::ranges::any_of(draw.inverseFeatherWidths, [](float inverse) { return inverse > 0; })) {
@@ -2713,7 +2869,6 @@ std::size_t Renderer::Impl::prepareRelief(View view, int width, int height) {
         return std::tuple{-draw.cameraDepth, bounds.west, bounds.south, bounds.east, bounds.north,
                          std::string_view(draw.geometry->mesh->frame)};
     });
-    return resourceLimited;
 }
 
 std::size_t Renderer::Impl::reliefUploadHeadroom() const {
@@ -3541,6 +3696,7 @@ void Renderer::Impl::prepareGeometry(Frame& frame, std::vector<RasterTextureKey>
                 draw.geometry = existing == resident_.end() ? uploadTile(*draw.tile, frame) : existing->second;
                 presentedGeometryDirty_ = true;
             } catch (const GpuBudgetExceeded&) {
+                if (draw.chartIndex && reclaimDraftRelief()) continue;
                 if (reclaimRasterTextureBudget(inactiveRasters)) continue;
                 if (draw.chartIndex && reclaimBasemapGeometry()) continue;
                 ++visibilityReport_.resourceLimitedTiles;
@@ -3924,6 +4080,20 @@ bool Renderer::Impl::reclaimBasemapGeometry() {
     return true;
 }
 
+bool Renderer::Impl::reclaimDraftRelief() {
+    if (draftRelief_.empty()) return false;
+    if (pollCompletedFrames()) releaseCompletedTextures();
+    const auto oldest = std::ranges::min_element(draftRelief_, {}, [this](const auto& geometry) {
+        return geometry->buffer.buffer && geometry->lastUse <= completedSerial_ ? geometry->lastUse :
+            std::numeric_limits<std::uint64_t>::max();
+    });
+    auto& geometry = **oldest;
+    if (!geometry.buffer.buffer || geometry.lastUse > completedSerial_) return false;
+    std::erase_if(visibleRelief_, [&](VisibleRelief draw) { return draw.geometry == &geometry; });
+    geometry.buffer.reset();
+    return true;
+}
+
 void Renderer::Impl::freePage(const Page& page) {
     cachedBytes_ -= page.geometry.capacity;
     if (page.basemap) cachedBasemapBytes_ -= page.geometry.capacity;
@@ -4219,6 +4389,7 @@ void Renderer::Impl::prepareChartRasters(ChartRasterSelection& selection) {
                 }
                 return chartRasterTextures_.emplace(key, std::move(texture)).first->second.get();
             } catch (const GpuBudgetExceeded&) {
+                if (reclaimDraftRelief()) continue;
                 if (reclaimRasterTextureBudget(selection.inactive)) continue;
                 if (reclaimBasemapGeometry()) continue;
                 ++visibilityReport_.resourceLimitedRasterPages;
@@ -4476,28 +4647,18 @@ std::size_t Renderer::Impl::recordNative(VkCommandBuffer commands, View view, Vi
     const VkDeviceSize bufferOffset{};
     const Page* boundPage{};
     std::size_t drawCount{};
-    const auto intersectsProtection = [&](const VisibleTile& draw) {
-        if (protectedTiles.empty()) return true;
-        const auto bounds = draw.tile->bounds;
-        return std::ranges::any_of(protectedTiles, [&](Bounds tile) {
-            const auto wraps = std::round((bounds.center().x + draw.shift - tile.center().x) / worldWidth);
-            const auto shift = wraps * worldWidth - draw.shift;
-            return bounds.west < tile.east + shift && bounds.east > tile.west + shift &&
-                   bounds.south < tile.north && bounds.north > tile.south;
-        });
-    };
     for (std::size_t index = 0; index < draws.size();) {
         const auto& draw = draws[index++];
-        if (!draw.geometry.page || !intersectsProtection(draw)) continue;
+        if (!draw.geometry.page) continue;
         const auto firstVertex = draw.geometry.firstVertex + draw.firstVertex;
         auto count = draw.vertexCount;
         // Contiguous tiles with identical transforms can share a draw without changing paint order.
-        while (index < draws.size()) {
+        while (protectedTiles.empty() && index < draws.size()) {
             const auto& next = draws[index];
             if (next.geometry.page != draw.geometry.page || next.shift != draw.shift ||
                 next.tile->origin.x != draw.tile->origin.x || next.tile->origin.y != draw.tile->origin.y ||
                 next.layoutOffset != draw.layoutOffset || next.glyphScale != draw.glyphScale ||
-                next.geometry.firstVertex + next.firstVertex != firstVertex + count || !intersectsProtection(next)) {
+                next.geometry.firstVertex + next.firstVertex != firstVertex + count) {
                 break;
             }
             count += next.vertexCount;
@@ -4509,7 +4670,7 @@ std::size_t Renderer::Impl::recordNative(VkCommandBuffer commands, View view, Vi
         }
         const Point delta{draw.tile->origin.x + draw.shift - view.center.x,
                           draw.tile->origin.y - view.center.y};
-        const ChartTransform transform{{
+        ChartTransform transform{{
             static_cast<float>(dot(delta, basis.horizontal) * scaleX),
             static_cast<float>(dot(delta, basis.vertical) * scaleY)},
             {static_cast<float>(scaleX), static_cast<float>(scaleY)},
@@ -4519,9 +4680,30 @@ std::size_t Renderer::Impl::recordNative(VkCommandBuffer commands, View view, Vi
             static_cast<float>(1.0 / view.metersPerPixel), oriented, uprightOffsets ? 1U : 0U,
             reliefFill ? (palette ? 2U : 1U) : 0U,
             {static_cast<float>(draw.layoutOffset.x), static_cast<float>(draw.layoutOffset.y)}, draw.glyphScale};
-        vkCmdPushConstants(commands, pipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), &transform);
-        vkCmdDraw(commands, count, 1, firstVertex, 0);
-        ++drawCount;
+        const auto submit = [&] {
+            vkCmdPushConstants(commands, pipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), &transform);
+            vkCmdDraw(commands, count, 1, firstVertex, 0);
+            ++drawCount;
+        };
+        if (protectedTiles.empty()) {
+            submit();
+            continue;
+        }
+        const auto bounds = draw.tile->bounds;
+        const auto origin = draw.tile->origin;
+        for (const auto tile : protectedTiles) {
+            if (bounds.south >= tile.north || bounds.north <= tile.south) continue;
+            const auto nearest = std::round((bounds.center().x + draw.shift - tile.center().x) / worldWidth);
+            for (int copy = -1; copy <= 1; ++copy) {
+                const auto shift = (nearest + copy) * worldWidth - draw.shift;
+                if (bounds.west >= tile.east + shift || bounds.east <= tile.west + shift) continue;
+                transform.clipMinimum = {static_cast<float>(tile.west + shift - origin.x),
+                                         static_cast<float>(tile.south - origin.y)};
+                transform.clipMaximum = {static_cast<float>(tile.east + shift - origin.x),
+                                         static_cast<float>(tile.north - origin.y)};
+                submit();
+            }
+        }
     }
     return drawCount;
 }
@@ -4694,9 +4876,28 @@ bool Renderer::Impl::draw(View view) {
     }
     ++serial_;
     const auto acquiredAt = Clock::now();
-    const auto limitedRelief = prepareRelief(view, width, height);
-    projectOverlays(view, width, height, {static_cast<double>(drawableWidth), static_cast<double>(drawableHeight)});
+    auto limitedRelief = prepareRelief(view, width, height, false);
+    const Point drawable{static_cast<double>(drawableWidth), static_cast<double>(drawableHeight)};
+    projectOverlays(view, width, height, drawable);
     selectTiles(view, width, height);
+    auto chartRasters = selectChartRasters(view, width, height);
+    prepareGeometry(frame, chartRasters.inactive);
+    if (needRelief && !draftRelief_.empty()) {
+        const auto chartBlocked = std::ranges::any_of(visible_, [](const VisibleTile& draw) {
+            return draw.chartIndex && !draw.geometry.page;
+        });
+        if (!chartBlocked) {
+            limitedRelief += prepareRelief(view, width, height, true);
+        } else {
+            // A draft held by an earlier submission may still paint, but do
+            // not claim more memory while the visible chart awaits admission.
+            for (const auto& entry : visibleRelief_) {
+                if (entry.geometry->draft) entry.geometry->lastUse = serial_;
+            }
+        }
+        featherRelief(view);
+        projectOverlays(view, width, height, drawable);
+    }
     visibilityReport_.resourceLimitedRelief = limitedRelief;
     visibilityReport_.visibleDraftRelief = std::ranges::count_if(visibleRelief_, [](VisibleRelief draw) {
         return draw.geometry->draft && hasReliefSurface(*draw.geometry->mesh);
@@ -4704,8 +4905,6 @@ bool Renderer::Impl::draw(View view) {
     visibilityReport_.visibleDetailedRelief = std::ranges::count_if(visibleRelief_, [](VisibleRelief draw) {
         return !draw.geometry->draft && hasReliefSurface(*draw.geometry->mesh);
     });
-    auto chartRasters = selectChartRasters(view, width, height);
-    prepareGeometry(frame, chartRasters.inactive);
     prepareOverlays(frame);
     prepareChartRasters(chartRasters);
     prepareBasemap(frame, view, width, height);

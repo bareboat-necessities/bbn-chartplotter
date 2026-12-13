@@ -28,6 +28,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <map>
 #include <iostream>
@@ -216,6 +217,15 @@ void testRawReliefDownload(const std::filesystem::path& cache) {
     if (tiffRequests != firstTiffDownload + 1 || metadataRequests != 2 * firstMetadataRequests) {
         throw std::runtime_error("Raw relief did not repair the truncated TIFF while retaining datum metadata");
     }
+    const auto islandCoverage = cache / "puerto-rico";
+    chart::downloadReliefRasters(chart::Point{-66, 10}, 423, islandCoverage, false, nullptr, {}, {}, transport, metadata,
+                                 chart::parseReliefProviders("3dep"));
+    const auto detail = islandCoverage / "relief-v1" / "3dep" / "9";
+    std::size_t islandTiles{};
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(detail)) {
+        islandTiles += entry.path().extension() == ".tif";
+    }
+    if (islandTiles != 4) throw std::runtime_error("The radius should retain all four eligible 3DEP detail tiles");
     for (const auto& dir : {pacific, boston}) {
         for (const auto& entry : std::filesystem::directory_iterator(dir)) {
             if (entry.path().filename() != "relief-v1") {
@@ -395,6 +405,40 @@ void testGebcoTypeIdentifiers(const std::filesystem::path& cache) {
         !chart::sampleGebcoDirectCells(elevation, mismatch, west, step, side).empty() ||
         !chart::sampleGebcoDirectCells(elevation, identifiers, west, step, side).empty()) {
         throw std::runtime_error("Misaligned or replaced GEBCO source types must fall back to heights alone");
+    }
+}
+
+void testReliefCacheVerification(const std::filesystem::path& cache) {
+    const auto root = cache / "relief-v1";
+    const auto unreferenced = root / "etopo" / "10" / "309" / "378.tif";
+    const auto emptySurvey = root / chart::reliefProviderCacheKey(chart::ReliefProvider::gmrt) /
+        "10" / "309" / "378.tif";
+    std::filesystem::create_directories(unreferenced.parent_path());
+    std::filesystem::create_directories(emptySurvey.parent_path());
+    auto* driver = GetGDALDriverManager()->GetDriverByName("GTiff");
+    {
+        const std::unique_ptr<GDALDataset, decltype(&GDALClose)> raster(
+            driver ? driver->Create(unreferenced.c_str(), 8, 8, 1, GDT_Float32, nullptr) : nullptr, GDALClose);
+        if (!raster || raster->GetRasterBand(1)->Fill(5) != CE_None) {
+            throw std::runtime_error("Could not create an unreferenced relief fixture");
+        }
+    }
+    const auto tile = chart::reliefTileBounds({10, 309, 378});
+    writeElevationFixture(emptySurvey, tile, [](double, double) { return noElevation; });
+    const auto status = chart::reliefCacheStatus(cache, true);
+    if (status.invalid != 1 || status.sourceTiles[static_cast<std::size_t>(chart::ReliefProvider::gmrt)] != 1) {
+        throw std::runtime_error("Cache verification must reject unreferenced rasters and accept an empty GMRT crop");
+    }
+
+    const auto restricted = root / chart::reliefProviderCacheKey(chart::ReliefProvider::mapzen) / "10" / "310";
+    std::filesystem::create_directories(restricted);
+    std::filesystem::permissions(restricted, std::filesystem::perms::none);
+    std::error_code access;
+    const std::filesystem::directory_iterator probe(restricted, access);
+    const auto inspected = chart::reliefCacheStatus(cache, true);
+    std::filesystem::permissions(restricted, std::filesystem::perms::owner_all);
+    if (access == std::errc::permission_denied && inspected.invalid != 2) {
+        throw std::runtime_error("An inaccessible crop directory must fail cache verification");
     }
 }
 
@@ -582,6 +626,41 @@ void testCopernicusFallbackCoverage(const std::filesystem::path& cache) {
         needsCoarse = missing == 1 && covered == 1;
     }
     if (!needsCoarse) throw std::runtime_error("An incomplete GLO-30 crop suppressed its GLO-90 fallback");
+
+    // Hold both provider workers after their first cache probes. Publish the
+    // finer crops before either worker reserves memory for its download.
+    chart::ResourceManager resources({.temporaryBytes = 16U << 20});
+    auto held = resources.tryReserve(chart::ResourceKind::download, 16U << 20, chart::Priority::visibleChart);
+    if (!held) throw std::runtime_error("Could not hold the Copernicus fixture download budget");
+    const auto late = cache / "late";
+    std::stop_source cancel;
+    int lateCovered{};
+    auto job = std::async(std::launch::async, [&] {
+        chart::downloadReliefRasters(area, late, false, &resources,
+            [&](std::size_t, std::size_t, std::string_view label) {
+                lateCovered += label.find("covered by cached Copernicus GLO-30") != label.npos;
+            }, cancel.get_token(), [](std::string_view, const std::filesystem::path&, std::stop_token) {
+                throw std::runtime_error("A published GLO-30 crop should bypass the network");
+            }, {}, chart::parseReliefProviders("copernicus"));
+    });
+    try {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (resources.snapshot().pending < 2 && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (resources.snapshot().pending != 2) throw std::runtime_error("Both Copernicus workers must wait for capacity");
+        for (auto tile : tiles) {
+            const auto output = late / path(tile).lexically_relative(cache);
+            std::filesystem::create_directories(output.parent_path());
+            writeElevationFixture(output, chart::reliefTileBounds(tile), [](double, double) { return 80.0F; });
+        }
+    } catch (...) {
+        cancel.request_stop();
+        throw;
+    }
+    held.reset();
+    job.get();
+    if (lateCovered != 2) throw std::runtime_error("The late GLO-30 substitution must report covered GLO-90 requests");
 }
 
 void testSurveyedWaterPreviewHalo(const std::filesystem::path& cache) {
@@ -594,14 +673,64 @@ void testSurveyedWaterPreviewHalo(const std::filesystem::path& cache) {
                          chart::VerticalDatum::unknown("survey fixture"));
     survey.nativePreview = chart::ReliefNativePreview::surveyedWater;
 
-    // Without ENC or a second regional raster, the survey feather still
-    // needs all nine neighbors at each normal-sampling knot.
+    // Without another source, retain water whose normal-stencil knots all
+    // have a fully covered neighborhood.
     const std::array rasters{survey};
     const auto mesh = chart::prepareReliefMesh(bounds, chartFrame(), rasters, intervals);
     if (!mesh.offshoreGrid.visualOnly || mesh.offshoreGrid.width != intervals + 3u ||
         std::ranges::any_of(mesh.offshoreGrid.elevations, [](float value) { return value != depth; }) ||
         std::ranges::any_of(mesh.physical, [](float value) { return std::isfinite(value); })) {
         throw std::runtime_error("A fully covered survey must retain visual heights throughout the normal halo");
+    }
+}
+
+void testSurveyNormalsAcrossTileEdge(const std::filesystem::path& cache) {
+    std::filesystem::create_directories(cache);
+    constexpr chart::Bounds west{-40000, -20000, 0, 20000};
+    constexpr chart::Bounds east{0, -20000, 40000, 20000};
+    constexpr int intervals = 40;
+    const auto surveyPath = cache / "survey.tif";
+    const auto baselinePath = cache / "baseline.tif";
+    // The missing column is three knots east of the common edge. It affects
+    // an incident face's normal even though the edge height stays unchanged.
+    writeElevationFixture(surveyPath, west, [](double x, double) { return x < 3000 ? -3200.0F : noElevation; });
+    writeElevationFixture(baselinePath, {-40000, -40000, 40000, 40000}, [](double, double) { return -2600.0F; });
+    auto survey = raster(surveyPath, chart::ReliefRasterKind::regional, false,
+                         chart::VerticalDatum::unknown("survey fixture"));
+    survey.nativePreview = chart::ReliefNativePreview::surveyedWater;
+    auto baseline = raster(baselinePath, chart::ReliefRasterKind::regional, false,
+                           chart::VerticalDatum::regional("GEBCO:nominal"));
+    baseline.nativePreview = chart::ReliefNativePreview::combined;
+    const std::array rasters{survey, baseline};
+    const auto left = chart::prepareReliefMesh(west, chartFrame(), rasters, intervals);
+    const auto right = chart::prepareReliefMesh(east, chartFrame(), rasters, intervals);
+    const auto leftEdge = vertexAt(left, {});
+    const auto rightEdge = vertexAt(right, {});
+    if (!leftEdge || !rightEdge) throw std::runtime_error("The survey omitted a shared edge vertex");
+    const auto& a = left.vertices[*leftEdge];
+    const auto& b = right.vertices[*rightEdge];
+    if (a.elevation != -3200 || b.elevation != a.elevation || std::abs(b.nx) < 0.01F ||
+        std::abs(a.nx - b.nx) > 1e-6F || std::abs(a.ny - b.ny) > 1e-6F || std::abs(a.nz - b.nz) > 1e-6F) {
+        throw std::runtime_error("A three-knot survey boundary changed the shared terrain normal");
+    }
+}
+
+void testSurveyPreviewRetainsResolvedDepth(const std::filesystem::path& cache) {
+    std::filesystem::create_directories(cache);
+    constexpr chart::Bounds bounds{-100, -100, 100, 100};
+    const auto surveyPath = cache / "survey.tif";
+    const auto baselinePath = cache / "resolved.tif";
+    writeElevationFixture(surveyPath, bounds, [](double, double) { return -100.0F; });
+    writeElevationFixture(baselinePath, bounds, [](double, double) { return -200.0F; });
+    auto survey = raster(surveyPath, chart::ReliefRasterKind::regional, false,
+                         chart::VerticalDatum::unknown("survey fixture"));
+    survey.nativePreview = chart::ReliefNativePreview::surveyedWater;
+    const std::array rasters{survey, raster(baselinePath)};
+    const auto mesh = chart::prepareReliefMesh(bounds, chartFrame(), rasters, 40);
+    if (mesh.indices.empty() || std::ranges::any_of(mesh.indices, [&](auto index) {
+            return mesh.vertices.at(index).elevation != -100 || mesh.physical.at(index) != -200;
+        }) || mesh.physicalOnTriangle({mesh.indices[0], mesh.indices[1], mesh.indices[2]}, {0.25, 0.25, 0.5}) != -200) {
+        throw std::runtime_error("A nominal survey preview removed the resolved physical depth");
     }
 }
 
@@ -1779,6 +1908,13 @@ void testOfflineCoarseReliefFromChildren(const std::filesystem::path& cache) {
     const auto child = gmrt / std::to_string(west.zoom) / std::to_string(west.x) / (std::to_string(west.y) + ".tif");
     std::filesystem::create_directories(child.parent_path());
     writeElevationFixture(child, chart::reliefTileBounds(west), [](double, double) { return -700; });
+    const auto noise = gmrt / "8" / std::to_string(parent->x * 4 + 2);
+    std::filesystem::create_directories(noise);
+    for (int i = 1024; i < 5121; ++i) std::ofstream(noise / (std::to_string(i) + ".tif"));
+    const chart::ReliefTile deep{9, parent->x * 8 + 5, parent->y * 8 + 5};
+    const auto deepPath = gmrt / "9" / std::to_string(deep.x) / (std::to_string(deep.y) + ".tif");
+    std::filesystem::create_directories(deepPath.parent_path());
+    writeElevationFixture(deepPath, chart::reliefTileBounds(deep), [](double, double) { return -900; });
     chart::WorkerPool pool(2);
     for (const bool offline : {true, false}) {
         const auto model = std::make_shared<const chart::VerticalDatumModel>();
@@ -1790,9 +1926,54 @@ void testOfflineCoarseReliefFromChildren(const std::filesystem::path& cache) {
         if (!update || !update->ready) throw std::runtime_error("The cached survey overview did not finish");
         const auto mesh = std::ranges::find(update->meshes, *parent, [](const auto& entry) { return entry.first; });
         const auto height = mesh == update->meshes.end() ? std::nullopt : surfaceAt(*mesh->second, westCenter);
+        const auto deepHeight = mesh == update->meshes.end() ? std::nullopt :
+            surfaceAt(*mesh->second, chart::reliefTileBounds(deep).center());
         if (!height || std::abs(*height + 700) > 0.01) {
             throw std::runtime_error("An empty survey overview must keep a usable finer crop visible");
         }
+        if (!deepHeight || std::abs(*deepHeight + 900) > 0.01) {
+            throw std::runtime_error("Unrelated cached paths hid a deeper survey crop");
+        }
+    }
+
+    // Retain the same parent in the prefetch set across the move, so the
+    // return view reuses its existing loader state and child fallback.
+    constexpr chart::Point nearView{128, 80};
+    const auto bounds = chart::reliefTileBounds(*parent);
+    auto home = view;
+    home.center = bounds.center();
+    home.metersPerPixel = (bounds.east - bounds.west) / 512;
+    auto away = home;
+    away.center.x = bounds.east + (bounds.east - bounds.west) * 0.25;
+    constexpr unsigned nearbyNm = 500;
+    const auto awaySelection = chart::selectReliefTiles(away, nearView, nearbyNm);
+    if (std::ranges::find(awaySelection.visible, *parent) != awaySelection.visible.end() ||
+        std::ranges::find(awaySelection.nearby, *parent) == awaySelection.nearby.end()) {
+        throw std::runtime_error("The survey expiry fixture must keep the hidden parent in its prefetch set");
+    }
+    const auto fixed = std::make_shared<const chart::VerticalDatumModel>();
+    chart::ReliefLoader loader(pool, survey, true, false, nearbyNm, {}, {.fixed = fixed},
+                               {.providers = chart::parseReliefProviders("gmrt")});
+    const auto read = [&](chart::View camera) {
+        loader.requestViewport(camera, nearView, chart::Activity::idle, true);
+        loader.wait();
+        return loader.take();
+    };
+    const auto before = read(home);
+    if (!before || std::ranges::none_of(before->meshes, [&](const auto& pair) { return pair.first == *parent; })) {
+        throw std::runtime_error("The survey expiry fixture did not stage the parent fallback");
+    }
+    (void)read(away);
+    std::filesystem::last_write_time(marker, std::filesystem::file_time_type::clock::now() - std::chrono::days(8));
+    auto exact = marker;
+    exact.replace_extension(".tif");
+    writeElevationFixture(exact, bounds, [](double, double) { return -1110; });
+    const auto after = read(home);
+    if (!after || !after->ready) throw std::runtime_error("The returning survey view did not finish");
+    const auto mesh = std::ranges::find(after->meshes, *parent, [](const auto& entry) { return entry.first; });
+    const auto replacedHeight = mesh == after->meshes.end() ? std::nullopt : surfaceAt(*mesh->second, westCenter);
+    if (!replacedHeight || std::abs(*replacedHeight + 1110) > 0.01) {
+        throw std::runtime_error("Returning to an expired negative entry did not reopen its now-available exact crop");
     }
 }
 
@@ -2432,6 +2613,7 @@ int main(int argc, char** argv) {
             testAuxiliaryReliefTransport(cache / "raw-auxiliary");
             testWorldwideReliefProviderSelection(cache / "raw-worldwide");
             testGebcoTypeIdentifiers(cache / "gebco-types");
+            testReliefCacheVerification(cache / "verify-cache");
             testGebcoTypeQualityFeather(cache / "gebco-feather");
             testCoastalSurveyPreview(cache / "coastal-survey");
             testCoastalCacheWithNoDrawableWater(cache / "shallow-coastal-cache");
@@ -2439,6 +2621,8 @@ int main(int argc, char** argv) {
             testResolvedHeightsReplaceNominalPreview(cache / "nominal-and-resolved");
             testCopernicusFallbackCoverage(cache / "copernicus-fallback");
             testSurveyedWaterPreviewHalo(cache);
+            testSurveyNormalsAcrossTileEdge(cache / "survey-edge-normal");
+            testSurveyPreviewRetainsResolvedDepth(cache / "survey-resolved-depth");
             testRawGridMemo(cache / "raw-grid-memo");
             testNearNoDataCoverage(cache / "near-nodata");
             testMesh(cache);

@@ -51,7 +51,7 @@ The review update separates opaque cores from translucent edges to preserve over
 
 A live New York Harbor request cached one GEBCO elevation crop and its co-registered classification crop in 4.68 seconds. The TID file used 15,148 bytes. The cache verifier reported zero invalid entries.
 
-Within a survey's coverage, the bounded distance ramp reduced the largest adjacent height step in a synthetic 600 m gap fixture from 410.2 m to 288.9 m. The fixture retained 1,044 triangles and neighboring mesh builds agreed at the shared edge. Three alternating runs of 60 warm preparations measured the median `prepareReliefMesh` time of 4.18 ms before the ramp and 4.22 ms after it for a real GMRT Atlantic crop. The triangle count changed from 1,590 to 1,662. In a real CHS Vancouver crop, the times were 5.67 and 5.74 ms with 18,432 triangles in both cases. These are amd64 CPU measurements.
+Within a survey's coverage, the bounded distance ramp reduced the largest adjacent height step in a synthetic 600 m gap fixture from 410.2 m to 288.9 m. The fixture retained 1,044 triangles and neighboring mesh builds agreed at the shared edge. Three alternating runs of 60 warm preparations measured the median `prepareReliefMesh` time of 4.14 ms before the ramp and 4.28 ms after it for a real GMRT Atlantic crop. The triangle count changed from 1,590 to 1,662. In a real CHS Vancouver crop, the times were 5.69 and 5.72 ms with 18,432 triangles in both cases. These are amd64 CPU measurements.
 
 ### Sydney Harbour
 
@@ -78,7 +78,7 @@ The extended viewpoints cover North America, Europe, Latin America, the Caribbea
 
 The opt-in CPU benchmark exercises `ReliefLoader` with two disjoint viewports and an in-process ETOPO transport. It blocks the old request until the provider observes cancellation. It then holds the new exact crop until the loader publishes the new viewport's cached parent mesh. Releasing the response allows the loader to replace that mesh. Each run uses a fresh chartplotter cache and verifies the sequence. The measured intervals exclude HTTP and Vulkan.
 
-Across 20 amd64 runs, the median was 0.022 ms from the viewport change to cancellation observed by the old transport, 9.0 ms to the new request, and 20.4 ms to the cached coarse mesh. The refined mesh was published a median of 11.8 ms after the new response was released.
+Across 20 amd64 runs, the median was 0.023 ms from the viewport change to cancellation observed by the old transport, 8.99 ms to the new request, and 20.44 ms to the first observation of the cached coarse mesh. The refined mesh was observed a median of 10.02 ms after the new response was released.
 
 ```sh
 cmake --build build --target relief-transfer-benchmark
@@ -91,7 +91,7 @@ CEDA reported a 7,466,018,396-byte NetCDF object with a strong ETag and byte ran
 
 An interrupted `--download-relief-world --relief-resolution full` run retained 115,994,624 bytes after 14 seconds. A second invocation continued from 110.6 MiB in its progress output and appended 167,645,184 bytes in 16 seconds. The stored HTTP validator and first attempt's SHA-256 prefix remained identical. The offline verifier reported the exact 283,639,808-byte partial download and zero invalid entries.
 
-A subsequent transfer reached the exact published file length. The installation attempt exposed a GDAL driver selection issue for HDF5-backed NetCDF under the cache filename. An explicit NetCDF driver probe now opens the file under that name. Regression tests verify the import, cache inspection and offline rendering of a NetCDF4 grid. A completed HTTP body stays staged when raster validation fails so a retry can reuse those bytes.
+A subsequent transfer reached the exact published file length. The installation attempt exposed a GDAL driver selection issue for HDF5-backed NetCDF under the cache filename. An explicit NetCDF driver probe now opens the file under that name. Regression tests verify the import, cache inspection and offline rendering of a NetCDF4 grid. An interrupted verification keeps the complete body staged for retry. A failed verification retains the body as an invalid cache entry, and `--refresh` replaces it.
 
 The repaired installer resumed from 670,179,328 bytes, transferred the remaining 6,795,839,068 bytes, and atomically published the 7,466,018,396-byte native grid in 420.1 seconds. The HTTP validator stayed unchanged. Full offline verification reported zero invalid entries in two separate runs of 15.94 and 30.41 seconds. A separate offline reopen preserved the file's inode, size and modification time. Matched medium and native captures showed different terrain at Mauna Loa, the Fiji antimeridian, and the Antarctic Peninsula. First native frames appeared after 61, 78, and 117 ms respectively under Lavapipe with Vulkan validation.
 

@@ -28,6 +28,8 @@ struct DownloadSink {
     std::uint64_t limit;
     std::uint64_t bytes{};
     int error{};
+    fs::path directory;
+    std::error_code spaceError;
 };
 
 std::size_t writeDownload(char* buffer, std::size_t size, std::size_t count, void* user) {
@@ -36,6 +38,12 @@ std::size_t writeDownload(char* buffer, std::size_t size, std::size_t count, voi
         return 0;
     }
     const auto requested = size * count;
+    if (requested && !sink.directory.empty()) {
+        const auto available = fs::space(sink.directory, sink.spaceError).available;
+        if (!sink.spaceError && available < sink.limit) sink.spaceError = std::make_error_code(std::errc::no_space_on_device);
+        sink.directory.clear();
+        if (sink.spaceError) return 0;
+    }
     const auto written = std::fwrite(buffer, 1, requested, sink.file);
     if (written != requested && std::ferror(sink.file)) sink.error = errno;
     sink.bytes += written;
@@ -117,7 +125,11 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
         throw std::system_error(errno, std::generic_category(), "Open download file");
     }
     std::array<char, CURL_ERROR_SIZE> error{};
-    DownloadSink sink{file.get(), limit - options.resumeFrom};
+    DownloadSink sink{.file = file.get(), .limit = limit - options.resumeFrom, .directory = {}, .spaceError = {}};
+    if (options.checkPayloadSpace) {
+        sink.directory = destination.parent_path();
+        if (sink.directory.empty()) sink.directory = ".";
+    }
     curl_easy_setopt(transfer.get(), CURLOPT_URL, url.c_str());
     curl_easy_setopt(transfer.get(), CURLOPT_ERRORBUFFER, error.data());
     curl_easy_setopt(transfer.get(), CURLOPT_USERAGENT, "chart-experiment3/1.0");
@@ -214,6 +226,7 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     }
     record();
     if (stop.stop_requested()) throw DownloadCanceled{};
+    if (sink.spaceError) throw std::system_error(sink.spaceError, "Insufficient disk space for download payload");
     if (sink.error) throw std::system_error(sink.error, std::generic_category(), "Write download file");
     if (polled != CURLM_OK) {
         throw std::runtime_error(std::string("Cannot poll download: ") + curl_multi_strerror(polled));

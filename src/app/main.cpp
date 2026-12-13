@@ -2919,6 +2919,13 @@ int runReliefCommand(const Options& options) {
                           << level.bytes << " B | ";
                 if (level.partial) {
                     std::cout << "partial download\n";
+                } else if (level.staged) {
+                    if (level.valid) {
+                        std::cout << "complete download awaiting installation\n";
+                    } else {
+                        std::cout << "invalid staged download | rerun --download-relief-world --relief-resolution full --refresh\n";
+                        ++errors;
+                    }
                 } else if (level.valid) {
                     std::cout << level.columns << 'x' << level.rows << " | " << level.arcSeconds
                               << " arc-seconds | worldwide\n";
@@ -3153,7 +3160,9 @@ void prepareCachedRelief(const Options& options, chart::WorkerPool& preparation)
         std::cout << outcome.skipped << " coastal tile(s) have no drawable coverage in the current datum\n";
     }
     if (options.reliefProviders[static_cast<std::size_t>(chart::ReliefProvider::gebco)] &&
-        std::ranges::any_of(chart::worldReliefStatus(sources.cacheDirectory), &chart::WorldReliefLevel::valid)) {
+        std::ranges::any_of(chart::worldReliefStatus(sources.cacheDirectory), [](const auto& level) {
+            return level.valid && !level.staged && !level.partial;
+        })) {
         std::cout << "World relief grids are installed and ready for on-demand rendering\n";
     }
     if (options.rendering.profile) {

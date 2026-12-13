@@ -48,6 +48,9 @@ struct HttpFetchOptions {
     const DownloadProgress* progress{};
     // Record the response version while a resumable body is being written.
     const std::filesystem::path* checkpointValidator{};
+    // Check the remaining transfer limit against available disk space just
+    // before the first body write. A bodyless 304 needs no download space.
+    bool checkPayloadSpace{};
 };
 
 struct HttpFetchResult {

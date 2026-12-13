@@ -25,7 +25,7 @@ std::filesystem::path downloadChartPackage(std::string_view url, const std::file
                                            std::uint64_t limit, const PackageValidator& validate,
                                            std::stop_token stop, const std::filesystem::path& current = {},
                                            long timeoutSeconds = 300, const ResourceManager* resources = nullptr,
-                                           const DownloadProgress& progress = {});
+                                           const DownloadProgress& progress = {}, bool checkPayloadSpace = false);
 std::filesystem::path downloadNoaaCell(std::string_view cell, const std::filesystem::path& dir, bool refresh,
                                        std::stop_token stop = {}, const std::filesystem::path& current = {});
 void commitChartDownload(const std::filesystem::path& staged, const std::filesystem::path& saved);

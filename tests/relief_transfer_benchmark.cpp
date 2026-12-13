@@ -129,11 +129,14 @@ Clock::time_point receiveMesh(chart::ReliefLoader& loader, std::counting_semapho
     const auto deadline = Clock::now() + safetyTimeout;
     for (;;) {
         if (auto update = loader.take(); update) {
-            if (update->visible.size() == 1 && update->visible.front() == targetTile) {
-                for (const auto& [id, mesh] : update->meshes) {
-                    require(id == targetTile, "The old viewport published a mesh after being replaced");
-                    if (!mesh->indices.empty() && wanted(*update, *mesh)) return Clock::now();
-                }
+            const auto observed = Clock::now();
+            require(std::ranges::all_of(update->meshes, [](const auto& entry) { return entry.first == targetTile; }),
+                    "A consumed relief update contained a mesh outside the target viewport");
+            if (update->visible.size() == 1 && update->visible.front() == targetTile &&
+                std::ranges::any_of(update->meshes, [&](const auto& entry) {
+                    return !entry.second->indices.empty() && wanted(*update, *entry.second);
+                })) {
+                return observed;
             }
         }
         require(available.try_acquire_until(deadline), error);
@@ -170,11 +173,11 @@ Sample measure(const fs::path& scratch) {
     const auto switched = Clock::now();
     require(loader.requestViewport(viewFor(targetTile), viewport, chart::Activity::idle, true),
             "The benchmark views did not select disjoint terrain");
-    const auto cancelled = gate.waitForCancellation();
-    const auto requested = gate.waitForRefinedTransfer();
     const auto coarse = receiveMesh(loader, available, [](const auto& update, const auto& mesh) {
         return !update.ready && mesh.maximumElevation < 0;
-    }, "The new viewport did not publish cached coarse terrain while its exact transfer was blocked");
+    }, "The new viewport did not provide cached coarse terrain before the exact raster arrived");
+    const auto cancelled = gate.waitForCancellation();
+    const auto requested = gate.waitForRefinedTransfer();
 
     const auto released = gate.releaseRefinedTransfer();
     const auto refined = receiveMesh(loader, available, [](const auto& update, const auto& mesh) {
@@ -215,8 +218,8 @@ int main(int argc, char** argv) {
         std::vector<Sample> samples;
         std::cout << "Synthetic ETOPO transfers through the real relief loader. All times are wall-clock milliseconds.\n"
                   << "The first three measurements start at the viewport switch. The last starts at response release.\n"
-                  << "run,old_transfer_cancelled,new_transfer_requested,coarse_mesh_published,"
-                     "refined_mesh_after_release\n"
+                  << "run,old_transfer_cancelled,new_transfer_requested,coarse_mesh_observed,"
+                     "refined_mesh_observed_after_release\n"
                   << std::fixed << std::setprecision(3);
         for (int run = 0; run < count; ++run) {
             const WorkingDirectory working;

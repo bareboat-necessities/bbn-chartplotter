@@ -65,14 +65,15 @@ public:
     fs::path path;
 };
 
-enum class Fixture { complete, refined, refinedWithHole, flatOcean, noDataPatch, empty, invalidElevation, regional };
+enum class Fixture { complete, refined, refinedWithHole, flatOcean, noDataPatch, empty, invalidElevation, regional, tall };
 
 void writeFixture(const fs::path& path, Fixture kind, double west = -180) {
     constexpr double radians = std::numbers::pi / 180.;
     const bool refined = kind == Fixture::refined || kind == Fixture::refinedWithHole;
     const auto spacing = refined ? 0.25 : 1.0;
     const auto columns = static_cast<int>(360 / spacing);
-    const auto rows = columns / 2;
+    const auto rows = kind == Fixture::tall ? 1801 : columns / 2;
+    const auto rowSpacing = 180.0 / rows;
 
     registerGdalDrivers();
     auto* driver = GetGDALDriverManager()->GetDriverByName("GTiff");
@@ -85,7 +86,7 @@ void writeFixture(const fs::path& path, Fixture kind, double west = -180) {
     require(spatial.importFromEPSG(4326) == OGRERR_NONE, "Cannot set fixture CRS");
     spatial.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
     require(grid->SetSpatialRef(&spatial) == CE_None, "Cannot store fixture CRS");
-    double transform[] = {west, kind == Fixture::regional ? 0.5 : spacing, 0.0, 90.0, 0.0, -spacing};
+    double transform[] = {west, kind == Fixture::regional ? 0.5 : spacing, 0.0, 90.0, 0.0, -rowSpacing};
     require(grid->SetGeoTransform(transform) == CE_None, "Cannot georeference world relief fixture");
 
     auto* band = grid->GetRasterBand(1);
@@ -93,7 +94,7 @@ void writeFixture(const fs::path& path, Fixture kind, double west = -180) {
             "Cannot store fixture NoData or elevation units");
     std::vector<short> samples(columns * rows);
     for (int y = 0; y < rows; ++y) {
-        const auto lat = 90 - (y + 0.5) * spacing;
+        const auto lat = 90 - (y + 0.5) * rowSpacing;
         for (int x = 0; x < columns; ++x) {
             const auto lon = west + (x + 0.5) * spacing;
             auto& sample = samples[static_cast<std::size_t>(y) * columns + x];
@@ -302,7 +303,7 @@ void checkBadImports(const fs::path& directory, const fs::path& good) {
     importWorldRelief(cache, coarse, good);
     const auto previous = worldReliefStatus(cache, true);
     const auto bad = directory / "bad.tif";
-    for (const auto kind : {Fixture::regional, Fixture::empty, Fixture::invalidElevation}) {
+    for (const auto kind : {Fixture::regional, Fixture::empty, Fixture::invalidElevation, Fixture::tall}) {
         writeFixture(bad, kind);
         requireRejected([&] { importWorldRelief(cache, coarse, bad); }, "An invalid grid was imported successfully");
         const auto retained = worldReliefStatus(cache, true);
@@ -339,6 +340,16 @@ void checkInterruptedDownload(const fs::path& directory, const fs::path& input) 
     requireRejected([&] { installWorldRelief(cache, WorldReliefResolution::full, true, false); },
                     "Offline installation accepted an interrupted full download");
     require(fs::file_size(part) == 7, "Offline verification removed the resumable portion");
+
+    const auto incoming = cache / worldReliefCacheDirectory / "full.grid.download.nc";
+    std::ofstream(incoming, std::ios::binary) << "invalid downloaded raster";
+    const auto invalid = [](const auto& item) { return item.staged && !item.valid && !item.partial; };
+    require(std::ranges::any_of(worldReliefStatus(cache, true), invalid),
+            "A completed invalid download was classified as a resumable partial transfer");
+    requireRejected([&] { installWorldRelief(cache, WorldReliefResolution::full, false, false); },
+                    "An invalid completed download entered the world terrain cache");
+    require(!fs::exists(incoming) && std::ranges::any_of(worldReliefStatus(cache, true), invalid),
+            "A failed completed download was not retained separately for diagnosis");
     WorldReliefLoader loader(cache);
     require(!awaitViewport(loader, {mercator(2, 3), 12000, 0, 72}).empty(),
             "Partial full download prevented the installed draft from rendering");
@@ -400,11 +411,17 @@ void checkDownloadRetry(const fs::path& cache, const fs::path& fixture, bool sus
     std::condition_variable changed;
     unsigned notices = 0;
     std::atomic_uint attempts{};
-    const auto retryDelay = suspend ? 250ms : 20ms;
+    bool firstWakeMayReturn = !suspend;
+    constexpr auto retryDelay = 20ms;
     WorldReliefLoader loader(cache, [&] {
-        const std::lock_guard lock(mutex);
+        std::unique_lock lock(mutex);
         ++notices;
         changed.notify_all();
+        if (notices == 1 && !firstWakeMayReturn) {
+            // Pause the worker after scheduling its retry. A slow test
+            // runner must have a chance to suspend before it can retry.
+            changed.wait_for(lock, 3s, [&] { return firstWakeMayReturn; });
+        }
     }, WorldReliefDownload{[&](const fs::path& directory, std::stop_token stop) {
         if (++attempts == 1) throw std::runtime_error("Simulated world relief transport failure");
         require(!stop.stop_requested(), "World download retry started with a cancelled token");
@@ -423,7 +440,9 @@ void checkDownloadRetry(const fs::path& cache, const fs::path& fixture, bool sus
         loader.wait();
         {
             std::unique_lock lock(mutex);
-            require(!changed.wait_for(lock, retryDelay * 2, [&] { return attempts > 1; }),
+            firstWakeMayReturn = true;
+            changed.notify_all();
+            require(!changed.wait_for(lock, retryDelay * 5, [&] { return attempts > 1; }),
                     "The world relief worker retried while the view was suspended");
         }
         loader.requestViewport(view, viewport, true);

@@ -34,7 +34,8 @@ fs::path downloadNoaaCell(std::string_view cell, const fs::path& dir, bool refre
 
 fs::path downloadChartPackage(std::string_view url, const fs::path& destination, std::uint64_t limit,
                               const PackageValidator& validate, std::stop_token stop, const fs::path& current,
-                              long timeoutSeconds, const ResourceManager* resources, const DownloadProgress& progress) {
+                              long timeoutSeconds, const ResourceManager* resources, const DownloadProgress& progress,
+                              bool checkPayloadSpace) {
     if (stop.stop_requested()) throw DownloadCanceled();
     if (!destination.parent_path().empty()) fs::create_directories(destination.parent_path());
     auto part = destination;
@@ -51,6 +52,7 @@ fs::path downloadChartPackage(std::string_view url, const fs::path& destination,
     options.receiveBufferBytes = 256L << 10;
     if (progress) options.progress = &progress;
     options.checkpointValidator = &partVersion;
+    options.checkPayloadSpace = checkPayloadSpace;
     const bool conditional = !current.empty() && fs::is_regular_file(current);
     if (conditional) options.unless = readHttpValidator(httpValidatorFile(current));
     std::error_code error;
@@ -73,7 +75,8 @@ fs::path downloadChartPackage(std::string_view url, const fs::path& destination,
             fetchHttps(std::string(url), part, limit, stop, options, result);
         } catch (...) {
             // Keep what arrived of a full or continued body for a later attempt.
-            if (!result.rangeRefused && result.status == (options.resumeFrom ? 206 : 200) && !result.validator.empty()) {
+            if (!result.rangeRefused && result.bytes && result.status == (options.resumeFrom ? 206 : 200) &&
+                !result.validator.empty()) {
                 writeHttpValidator(partVersion, result.validator);
             } else if (options.resumeFrom == 0) {
                 discardPart();

@@ -22,4 +22,9 @@ struct ReliefCacheStatus {
 ReliefCacheStatus reliefCacheStatus(const std::filesystem::path& cache, bool verify);
 CachePruneResult pruneReliefMeshes(const std::filesystem::path& cache, std::uintmax_t limit);
 
+namespace relief_detail {
+// Use the same raw raster validation as the loader, without using a memo.
+[[nodiscard]] bool verifyRawReliefRaster(const std::filesystem::path& path, ReliefProvider provider);
+}
+
 } // namespace chart

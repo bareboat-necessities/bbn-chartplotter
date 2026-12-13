@@ -465,9 +465,8 @@ std::vector<std::uint8_t> surveyCoverageDistance(std::span<const float> elevatio
             }
         }
     };
-    // Exact chessboard distance for the sampled footprint. A visible knot
-    // only needs to look two knots away, which fits the existing crop halo.
-    // No missing samples are invented outside the source sampling window.
+    // The capped chessboard distance needs two neighboring samples in each
+    // direction. This applies to the one-ring normal stencil as well.
     pass(0, width, 1);
     pass(width - 1, -1, -1);
     return distances;
@@ -485,8 +484,9 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
     const bool featherSurvey = std::ranges::any_of(rasters, [](const ReliefRaster& source) {
         return isSurveyPreview(source.nativePreview);
     });
-    // Sample an extra ring for chart curvature and the survey coverage ramp.
-    const int halo = (modulate || featherSurvey) ? 2 : 1;
+    // Normals use one ring beyond the visible tile. Its survey blend can
+    // depend on the next two rings, while chart curvature needs only one.
+    const int halo = featherSurvey ? surveyFeatherDistance : modulate ? 2 : 1;
     const int width = intervals + 1 + halo * 2;
     const auto count = static_cast<std::size_t>(width) * width;
     std::vector<ReliefMaterial> material(count, ReliefMaterial::inferred);
@@ -723,8 +723,8 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
                 }
                 const auto surveyed = marinePreview(i, height);
                 if (std::isfinite(surveyed) && surveyed != height) {
+                    // Only the display uses heights from an incompatible survey.
                     height = classification = surveyed;
-                    physical = missing;
                 }
             }
             const bool inferredLand = !std::isfinite(classification) || classification >= 0;

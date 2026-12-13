@@ -119,7 +119,7 @@ def raw_tile(case, x, y, cache):
 
 def fetch_tile(case, x, y, cache):
     # Match the loader's padded XYZ subsets and NOAA's 0–360 longitude axis.
-    pad = 2 / (64 if case.zoom >= 10 else 48)
+    pad = 3 / (64 if case.zoom >= 10 else 48)
     west = max(-180, longitude(x - pad, case.side))
     east = min(180, longitude(x + 1 + pad, case.side))
     north = latitude(y - pad, case.side)
@@ -145,11 +145,17 @@ def fetch_tile(case, x, y, cache):
     return {"tile": [case.zoom, x, y], "bytes": target.stat().st_size, "seconds": time.monotonic() - begin}
 
 
-def run(command, log_path, timeout=120):
+def run(command, log_path, timeout=120, attempts=1):
     with log_path.open("w", encoding="utf-8") as log:
         print(shlex.join(map(str, command)), file=log, flush=True)
         start = time.monotonic()
-        result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=timeout)
+        for attempt in range(attempts):
+            if attempt:
+                print(f"Retrying source download after attempt {attempt}", file=log, flush=True)
+                time.sleep(2 ** (attempt - 1))
+            result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=timeout)
+            if result.returncode == 0:
+                break
         elapsed = time.monotonic() - start
     output = log_path.read_text(encoding="utf-8", errors="replace")
     if result.returncode or VALIDATION_ERROR.search(output):
@@ -288,7 +294,8 @@ def main():
             install = ["--import-relief-world", args.world_grid.resolve(strict=True)]
         else:
             install = ["--download-relief-world", "--relief-resolution", "coarse"]
-        _, elapsed = run([binary, "--cache-dir", world, *install], output / "logs/world-install.log")
+        _, elapsed = run([binary, "--cache-dir", world, *install], output / "logs/world-install.log",
+                         attempts=1 if args.world_grid else 3)
         status, _ = run([binary, "--offline", "--cache-dir", world, "--relief-cache-status"],
                         output / "logs/world-status.log")
         for case in CASES + (MORE_CASES if args.all_geographies else ()):

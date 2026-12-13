@@ -41,6 +41,7 @@ constexpr std::array resolutions{Resolution::coarse, Resolution::medium, Resolut
 constexpr std::uint64_t threeGiB = 3ULL * 1024 * 1024 * 1024;
 constexpr std::uint64_t fullLimit = 8ULL * 1024 * 1024 * 1024;
 constexpr std::uint64_t gebcoNativeBytes = 7466018396ULL;
+constexpr int gebcoNativeColumns = 86400;
 constexpr int intervals = 32;
 constexpr int knotCount = intervals + 1;
 constexpr int haloCount = knotCount + 2;
@@ -61,6 +62,12 @@ fs::path nativeDownloadPath(const fs::path& destination) {
     auto incoming = destination;
     incoming += ".download.nc";
     return incoming;
+}
+
+fs::path rejectedNativeDownloadPath(const fs::path& destination) {
+    auto rejected = destination;
+    rejected += ".download.invalid.nc";
+    return rejected;
 }
 
 std::uint64_t regularFileBytes(const fs::path& file) {
@@ -182,18 +189,20 @@ struct Raster {
             value >= -12000 && value <= 10000;
     }
 
-    void verify() const {
+    void verify(std::stop_token stop = {}) const {
         // Verify compressed blocks by reading them, in strips bounded to
         // roughly one MiB even for a native global grid.
         const auto height = std::max(1, 262144 / columns);
         std::vector<float> values(static_cast<std::size_t>(columns) * height);
         bool found = false;
         for (int y = 0; y < rows; y += height) {
+            if (stop.stop_requested()) throw DownloadCanceled();
             const auto lines = std::min(height, rows - y);
             read(0, y, columns, lines, values.data(), columns);
+            if (stop.stop_requested()) throw DownloadCanceled();
             for (const float value : std::span(values).first(static_cast<std::size_t>(columns) * lines)) {
                 if (valid(value)) found = true;
-                else if (std::isfinite(value) && (!noData || value != static_cast<float>(*noData))) {
+                else if (!std::isnan(value) && (!noData || value != static_cast<float>(*noData))) {
                     throw std::runtime_error("Invalid signed elevation in world relief grid");
                 }
             }
@@ -206,33 +215,21 @@ void checkSpace(const fs::path& directory, std::uint64_t bytes) {
     if (fs::space(directory).available < bytes) throw std::runtime_error("Insufficient disk space for world relief");
 }
 
-void validateWorldDownload(const fs::path& path, int columns, bool native, std::stop_token stop) {
-    const Raster raster(path);
+Raster openWorldDownload(const fs::path& path, int columns, bool native) {
+    if (native && regularFileBytes(path) != gebcoNativeBytes) {
+        throw std::runtime_error("Incomplete native GEBCO 2026 download");
+    }
+    Raster raster(path);
     if (raster.columns != columns || raster.rows != columns / 2) {
         throw std::runtime_error("Unexpected dimensions in the GEBCO 2026 world grid");
     }
-    if (!native) {
-        raster.verify();
-        return;
-    }
-    if (regularFileBytes(path) != gebcoNativeBytes) {
-        throw std::runtime_error("Incomplete native GEBCO 2026 download");
-    }
-    // Check independently located blocks in the original NetCDF before
-    // publishing it. Explicit cache verification can read every block.
-    for (const Point point : {Point{-157.5, -18}, Point{-74, 40.8}, Point{10, 78},
-                              Point{148, -43}, Point{167, -78}}) {
-        if (stop.stop_requested()) throw DownloadCanceled();
-        float elevation = missing;
-        raster.read(static_cast<int>(std::round(raster.column(point.x))),
-                    static_cast<int>(std::round(raster.row(point.y))), 1, 1, &elevation, 1);
-        if (!raster.valid(elevation)) throw std::runtime_error("Invalid sample in native GEBCO 2026 grid");
-    }
+    return raster;
 }
 
 void installNativeWorld(const fs::path& destination, bool refresh, const DownloadProgress& progress,
                         std::stop_token stop) {
     const auto incoming = nativeDownloadPath(destination);
+    const auto rejected = rejectedNativeDownloadPath(destination);
     const auto part = downloadPart(incoming);
     const auto previousPart = downloadPart(destination);
     if (regularFileBytes(previousPart) && !fs::exists(part) && !fs::exists(incoming)) {
@@ -243,46 +240,56 @@ void installNativeWorld(const fs::path& destination, bool refresh, const Downloa
             throw std::runtime_error("Incomplete native GEBCO 2026 download");
         }
     };
-    if (refresh) discardChartDownload(incoming);
+    if (refresh) {
+        discardChartDownload(incoming);
+        discardChartDownload(rejected);
+    } else if (fs::exists(rejected) && !fs::exists(incoming)) {
+        throw std::runtime_error("Staged native GEBCO grid failed verification. Retry with --refresh");
+    }
     if (!fs::exists(incoming)) {
-        auto stored = regularFileBytes(part);
+        const auto stored = regularFileBytes(part);
         if (stored == gebcoNativeBytes) {
             const auto checkpoint = readHttpValidator(httpValidatorFile(part));
             const bool hasVersion = (!checkpoint.etag.empty() && !checkpoint.etag.starts_with("W/")) ||
                 !checkpoint.lastModified.empty();
             if (refresh || !hasVersion) {
                 discardChartDownload(part);
-                stored = 0;
             } else {
                 commitChartDownload(part, incoming);
             }
         }
         if (!fs::exists(incoming)) {
-            checkSpace(destination.parent_path(), gebcoNativeBytes - std::min(stored, gebcoNativeBytes));
             const auto current = refresh ? destination : fs::path{};
             constexpr auto timeoutSeconds = 4 * 60 * 60;
             if (downloadChartPackage(gebco2026GlobalUrl, incoming, gebcoNativeBytes, validateBytes,
-                                     stop, current, timeoutSeconds, nullptr, progress) == destination) {
+                                     stop, current, timeoutSeconds, nullptr, progress, true) == destination) {
                 // An unchanged server resource says nothing about the bytes
                 // still readable at the installed path.
                 try {
-                    validateWorldDownload(destination, 86400, true, stop);
+                    openWorldDownload(destination, gebcoNativeColumns, true).verify(stop);
                     return;
                 } catch (const DownloadCanceled&) {
                     throw;
                 } catch (const std::runtime_error&) {
                     if (stop.stop_requested()) throw DownloadCanceled();
                     discardChartDownload(part);
-                    checkSpace(destination.parent_path(), gebcoNativeBytes);
                     downloadChartPackage(gebco2026GlobalUrl, incoming, gebcoNativeBytes, validateBytes,
-                                         stop, {}, timeoutSeconds, nullptr, progress);
+                                         stop, {}, timeoutSeconds, nullptr, progress, true);
                 }
             }
         }
     }
-    // Keep the completed HTTP body if raster validation fails. The installed
-    // path only changes after the native raster has been opened and sampled.
-    validateWorldDownload(incoming, 86400, true, stop);
+    try {
+        openWorldDownload(incoming, gebcoNativeColumns, true).verify(stop);
+    } catch (const DownloadCanceled&) {
+        throw;
+    } catch (const std::runtime_error&) {
+        if (stop.stop_requested()) throw DownloadCanceled();
+        // Keep the bad artifact separate from a resumable body or a staged
+        // download interrupted during verification. Refresh can remove it.
+        commitChartDownload(incoming, rejected);
+        throw;
+    }
     if (stop.stop_requested()) throw DownloadCanceled();
     commitChartDownload(incoming, destination);
 }
@@ -321,7 +328,7 @@ void installLevel(const fs::path& cache, Resolution resolution, bool offline, bo
     HttpFetchResult outcome;
     fetchHttps(url, staged.path(), byteLimit, stop, options, outcome);
     if (stop.stop_requested()) throw DownloadCanceled();
-    validateWorldDownload(staged.path(), static_cast<int>(86400 / stride), false, stop);
+    openWorldDownload(staged.path(), static_cast<int>(gebcoNativeColumns / stride), false).verify(stop);
     if (stop.stop_requested()) throw DownloadCanceled();
     staged.publish();
 }
@@ -508,7 +515,9 @@ void installWorldRelief(const fs::path& cache, Resolution resolution, bool offli
                         const WorldReliefProgress& progress, std::stop_token stop) {
     for (const auto level : resolutions) {
         if (stop.stop_requested()) throw DownloadCanceled();
-        installLevel(cache, level, offline, refresh, progress, stop);
+        // Reuse installed fallback levels when the selected native grid is
+        // being conditionally refreshed, including on a nearly full disk.
+        installLevel(cache, level, offline, refresh && (resolution != Resolution::full || level == resolution), progress, stop);
         if (level == resolution) return;
     }
 }
@@ -525,8 +534,8 @@ void importWorldRelief(const fs::path& cache, Resolution resolution, const fs::p
     fs::copy_file(source, staged.path(), fs::copy_options::overwrite_existing);
     {
         const Raster imported(staged.path());
-        if (resolution == Resolution::coarse && imported.columns > 3600) {
-            throw std::runtime_error("Import a maximum of 3600 columns for coarse world relief");
+        if (resolution == Resolution::coarse && (imported.columns > 3600 || imported.rows > 1800)) {
+            throw std::runtime_error("Import at most 3600 columns and 1800 rows for coarse world relief");
         }
         imported.verify();
     }
@@ -540,28 +549,34 @@ std::vector<WorldReliefLevel> worldReliefStatus(const fs::path& cache, bool veri
     for (const auto resolution : resolutions) {
         std::error_code error;
         const auto path = gridPath(cache, resolution);
+        const auto inspect = [&](const fs::path& file, bool staged) {
+            const auto bytes = fs::file_size(file, error);
+            WorldReliefLevel status{.resolution = resolution, .bytes = error ? 0 : bytes, .staged = staged};
+            try {
+                const auto raster = staged ? openWorldDownload(file, gebcoNativeColumns, true) : Raster(file);
+                status.columns = raster.columns;
+                status.rows = raster.rows;
+                status.arcSeconds = raster.projection[1] * 3600;
+                if (verify) raster.verify();
+                status.valid = true;
+            } catch (const std::exception& exception) {
+                std::clog << file.filename().string() << ": " << exception.what() << '\n';
+            }
+            result.push_back(status);
+        };
         if (resolution == Resolution::full) {
             const auto incoming = nativeDownloadPath(path);
-            const auto bytes = std::max({regularFileBytes(incoming), regularFileBytes(downloadPart(incoming)),
-                                        regularFileBytes(downloadPart(path))});
+            const auto bytes = std::max(regularFileBytes(downloadPart(incoming)), regularFileBytes(downloadPart(path)));
             if (bytes > 0) {
                 result.push_back({.resolution = resolution, .bytes = bytes, .partial = true});
             }
+            if (fs::is_regular_file(incoming, error)) inspect(incoming, true);
+            const auto rejected = rejectedNativeDownloadPath(path);
+            if (fs::is_regular_file(rejected, error)) {
+                result.push_back({.resolution = resolution, .bytes = regularFileBytes(rejected), .staged = true});
+            }
         }
-        if (!fs::is_regular_file(path, error)) continue;
-        const auto bytes = fs::file_size(path, error);
-        WorldReliefLevel status{resolution, error ? 0 : bytes};
-        try {
-            const Raster raster(path);
-            status.columns = raster.columns;
-            status.rows = raster.rows;
-            status.arcSeconds = raster.projection[1] * 3600;
-            if (verify) raster.verify();
-            status.valid = true;
-        } catch (const std::exception& error) {
-            std::clog << path.filename().string() << ": " << error.what() << '\n';
-        }
-        result.push_back(status);
+        if (fs::is_regular_file(path, error)) inspect(path, false);
     }
     return result;
 }
@@ -632,7 +647,7 @@ private:
         }
     }
 
-    const Resident& getTile(ReliefTile tile, std::size_t level) {
+    const Resident* getTile(ReliefTile tile, std::size_t level) {
         const auto current = std::ranges::find_if(resident_, [&](const auto& entry) {
             return entry.tile == tile && entry.resolution == level;
         });
@@ -645,14 +660,16 @@ private:
             } catch (const std::exception& error) {
                 std::clog << "World relief " << worldReliefResolutionName(resolutions[level]) << " tile "
                           << tile.zoom << '/' << tile.x << '/' << tile.y << ": " << error.what() << '\n';
+                // A transient read failure is not evidence of absent coverage.
+                return nullptr;
             }
-            const auto available = mesh ? std::ranges::count_if(mesh->vertices, [](const auto& vertex) {
+            const auto available = std::ranges::count_if(mesh->vertices, [](const auto& vertex) {
                 return std::isfinite(vertex.classificationElevation);
-            }) : 0;
+            });
             resident_.push_front({tile, level, std::move(mesh), static_cast<std::size_t>(available)});
             if (resident_.size() > tileLimit) resident_.pop_back();
         }
-        return resident_.front();
+        return &resident_.front();
     }
 
     WorldReliefMeshes prepare(std::span<const ReliefTile> requested, std::stop_token stop) {
@@ -669,10 +686,10 @@ private:
             std::size_t coverage{};
             for (const auto tile : requested) {
                 if (stop.stop_requested()) return {};
-                const auto& ready = getTile(tile, i);
-                if (!ready.mesh || ready.mesh->indices.empty()) continue;
-                candidate.push_back(ready.mesh);
-                coverage += ready.availableKnots;
+                const auto* ready = getTile(tile, i);
+                if (!ready || ready->mesh->indices.empty()) continue;
+                candidate.push_back(ready->mesh);
+                coverage += ready->availableKnots;
             }
             if (coverage == requested.size() * knotCount * knotCount) return candidate;
             if (coverage > bestCoverage) {
