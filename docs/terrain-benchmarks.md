@@ -814,6 +814,125 @@ took 9.1 ms in aggregate, and texture and staging allocation took 1.6 ms.
 Other builds were active during this trace. Use isolated untraced repetitions
 for comparisons of absolute presentation latency.
 
+### Baseline at `46cec23` and `5b491af`
+
+The commits were compared before changing the runtime. `5b491af` changed only
+the compressed planar stencil experiment and its documentation, so it uses
+the same measured runtime as `46cec23` in this comparison. All rendering runs
+used Debian Trixie amd64, GCC 14.2 Release (`-O3 -DNDEBUG`), Mesa Lavapipe
+(llvmpipe, LLVM 19.1.7), Xvfb, 640 × 400, 65° tilt, 0° rotation, no network
+or prefetch, and two preparation workers. The cache seed used the same GEBCO
+coarse grid, 16 NOAA ETOPO subsets and the native GEBCO crop near New York.
+This is the uncharted regional camera. The five-repeat launch comparison
+rotated build order and used 120 settled frames per run with the renderer's
+default resource budgets. A cold derived cache started with the original
+rasters. A warm launch reopened that trial cache immediately. The OS page
+cache remained active. The executor was shared.
+
+The process reported the following milestones from active relief entry, in
+milliseconds. The detail columns give the median and the observed range.
+Earlier builds expose fewer milestones and use their own historical detail
+predicates.
+
+| View | Commit | Cold coarse | Cold detail | Warm coarse | Warm contribution | Warm detail | Warm settled |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hawaii | `2df48d8` | 44 | 58 (44–74) | 45 | — | 45 (43–64) | — |
+| Hawaii | `7bf67b5` | 68 | 419 (413–496) | 70 | — | 445 (422–505) | — |
+| Hawaii | `18540c6` | 71 | 372 (370–399) | 63 | 195 | 364 (358–388) | 465 |
+| Hawaii | `46cec23` | 93 | 193 (179–228) | 87 | 166 | 203 (165–246) | 213 |
+| New York | `2df48d8` | 64 | 122 (91–137) | 50 | — | 55 (44–123) | — |
+| New York | `7bf67b5` | 86 | 592 (536–611) | 81 | — | 554 (549–638) | — |
+| New York | `18540c6` | 75 | 455 (430–478) | 87 | 343 | 467 (453–562) | 593 |
+| New York | `46cec23` | 100 | 201 (176–211) | 100 | 156 | 203 (185–259) | 217 |
+| Open Pacific | `2df48d8` | 50 | 56 (43–75) | 53 | — | 53 (34–85) | — |
+| Open Pacific | `7bf67b5` | 65 | 471 (449–500) | 63 | — | 459 (443–471) | — |
+| Open Pacific | `18540c6` | 55 | 394 (391–478) | 63 | 235 | 409 (375–452) | 498 |
+| Open Pacific | `46cec23` | 92 | 189 (170–223) | 74 | 157 | 209 (157–239) | 220 |
+| Antimeridian | `2df48d8` | 46 | 69 (44–116) | 72 | — | 72 (59–128) | — |
+| Antimeridian | `7bf67b5` | 81 | 505 (474–510) | 66 | — | 464 (457–523) | — |
+| Antimeridian | `18540c6` | 71 | 439 (408–499) | 60 | 235 | 403 (387–462) | 499 |
+| Antimeridian | `46cec23` | 81 | 181 (168–219) | 70 | 126 | 167 (158–207) | 178 |
+
+For the 120-frame launches, median warm peak managed CPU terrain and chart
+memory was 1.02 MiB in Hawaii and 0.93 MiB in New York on both `18540c6` and
+`46cec23`. Managed Vulkan peaks were 3.47 and 3.33 MiB on `18540c6` and 3.50
+and 3.37 MiB on `46cec23`. Corresponding process RSS peaks were 178.6 and
+184.4 MiB on `18540c6` and 183.5 and 188.8 MiB on `46cec23`. RSS combines
+the driver, application, mapped files and allocator overhead. Separate
+driver allocation figures were unavailable.
+
+#### Settled frame timing and workload
+
+A separate diagnostic used four alternating cold/warm trials with four
+logical CPUs and two Lavapipe rendering threads. It read the application's
+existing Vulkan timestamp results and took the final 80 frames counted by
+`--frames 80`. CPU time covers from waiting for the frame fence to the
+completion of the Vulkan present call. The GPU timestamps bracket the
+render pass. Each timing cell is the median of the per-run p50, p95 and
+p99 values. The final column gives the range of per-run GPU p95 values.
+Draw and triangle counts cover the indexed render pass in the matched
+terrain-only cameras, including its default overlays.
+
+| Warm view | Commit | CPU p50 / p95 / p99 (ms) | GPU p50 / p95 / p99 (ms) | Draws | Indexed triangles | GPU p95 range (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Hawaii | `2df48d8` | 21.87 / 35.76 / 91.78 | 21.43 / 35.44 / 85.49 | 15 | 49,152 | 30.45–47.30 |
+| Hawaii | `7bf67b5` | 7.23 / 8.95 / 11.11 | 6.80 / 8.21 / 10.30 | 8 | 14,336 | 7.31–16.02 |
+| Hawaii | `18540c6` | 13.67 / 21.88 / 78.92 | 12.88 / 21.41 / 72.06 | 39 | 67,072 | 16.91–28.18 |
+| Hawaii | `46cec23` | 12.89 / 18.20 / 32.19 | 12.44 / 17.71 / 30.90 | 39 | 67,072 | 14.11–27.21 |
+| New York | `2df48d8` | 10.13 / 15.86 / 33.55 | 9.78 / 15.33 / 30.65 | 11 | 26,624 | 12.58–15.66 |
+| New York | `7bf67b5` | 4.99 / 7.30 / 12.54 | 4.44 / 5.46 / 10.55 | 9 | 10,240 | 5.33–10.60 |
+| New York | `18540c6` | 9.86 / 17.06 / 30.00 | 9.45 / 16.11 / 29.59 | 30 | 42,496 | 14.96–18.45 |
+| New York | `46cec23` | 10.62 / 16.44 / 26.32 | 10.15 / 15.79 / 25.71 | 30 | 42,496 | 11.87–19.14 |
+
+The GPU p95 ranges of `18540c6` and `46cec23` overlap at both cameras.
+The earlier CDLOD drew considerably less geometry. Its surface quality and
+admission states differ from the two newer builds. The summary logged by
+`--profile` still includes startup. The older reviewed build spends more
+frames with coarse patches and fewer triangles. Its combined p95 therefore
+compares a different mixture of geometry with the current build.
+
+A separate Vulkan pipeline-statistics run measured these whole-pass shader
+invocation counts. The reported counts were identical across the final 12
+settled frames of each launch. Timings from the statistics run are excluded
+from the timing table.
+
+| Commit | Hawaii vertex | Hawaii fragment | New York vertex | New York fragment |
+| --- | ---: | ---: | ---: | ---: |
+| `2df48d8` | 32,002 | 551,740 | 17,521 | 256,000 |
+| `7bf67b5` | 8,713 | 309,364 | 6,601 | 256,000 |
+| `18540c6` | 40,399 | 337,628 | 25,977 | 256,256 |
+| `46cec23` | 40,399 | 337,628 | 25,977 | 256,256 |
+
+The `46cec23` trace showed 38 visible patches in Hawaii and 29 in New York,
+plus one overlay draw in each view. Median steady renderer durations were
+12.92 and 10.64 ms. The Vulkan present call accounted for 12.64 and 10.38 ms
+on this software Vulkan executor. Median `terrain_viewport_update` was
+0.134 and 0.097 ms, including 0.100 and 0.072 ms for required tile selection.
+Fence and acquisition waits were each about 0.002 ms. The 320 warm settled
+frames per region had zero terrain texture allocations or uploads. The
+measured steady load is concentrated in the graphics pass and its completion.
+The scope trace measures patch counts and Vulkan reports fragment invocations.
+Neither provides an exact unique-pixel terrain coverage mask.
+
+Reproduce the five-repeat milestone comparison with the four independently
+built revisions and the same raw inputs described in [Matched cold and warm
+replay](#matched-cold-and-warm-replay).
+
+```sh
+python3 tools/benchmark_world_relief.py head/chartplotter ./baseline-milestones \
+  --baseline main/chartplotter --reviewed early/chartplotter \
+  --reference reviewed/chartplotter --paired-source-dir ./terrain-inputs \
+  --runs 5 --frames 120 --size 640x400 --tilt 65 --rotation 0 --timing-only \
+  --view hawaii --view new-york-regional --view open-pacific --view antimeridian --require-detail
+```
+
+For current performance diagnostics, pin the same CPU set and Lavapipe thread
+count for each build, use `--frames 80` and feed the optional trace to
+`tools/analyze_terrain_trace.py`. The trace analyzer splits startup from
+post-settlement. On older revisions without trace events, a diagnostic Vulkan
+loader interceptor read the same two renderer timestamp queries on completion
+and associated each result with its submitting frame.
+
 ### Final matched regional timing
 
 Five alternating cold/warm launches per build and view used GCC 14.2
