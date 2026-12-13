@@ -136,6 +136,57 @@ build/chartplotter --offline --no-basemap --cache-dir raster-runtime-check/peru 
   --size 640x400 --prepare-jobs 2 --relief-mode 3d --tilt 65
 ```
 
+## Long terrain navigation and memory
+
+Use a dedicated X11 display with `xdotool` installed. The replay repeatedly
+pans, zooms, rotates, crosses the tilt threshold in both directions and visits
+three distant regions before returning to the exact home camera. It uses the
+normal viewer, shared worker pool and Vulkan presentation path. Run with
+terrain tracing and frame capture disabled so their buffers and output do
+not contribute to the memory and I/O samples.
+
+```sh
+python3 tools/stress_terrain_memory.py build/chartplotter ./terrain-30min \
+  --cache-dir ./terrain-test-cache --duration 1800 --size 1280x720 \
+  --cpu-mib 32 --gpu-mib 32 --require-terrain-coverage
+
+python3 tools/stress_terrain_memory.py build/chartplotter ./terrain-2h \
+  --cache-dir ./terrain-test-cache --duration 7200 --size 1920x1080 \
+  --cpu-mib 96 --gpu-mib 96 --require-terrain-coverage
+```
+
+Repeat on identical cache fixtures at 32, 64, 96, 128 and 256 MiB to compare
+budgets, or set different CPU and Vulkan limits to isolate each. Seed a
+dedicated writable cache with the raw data used in the comparisons. Supply
+`--relief-providers` for a fixed provider mix and repeat `--chart-provider`
+for local chart providers to exercise chart preparation during navigation.
+Use `--replacement-grid` twice with different local GEBCO inputs to alternate
+source generations through the normal atomic import command. Use a small
+validated worldwide fixture for rapid repetitions and set `--refresh-every`
+to the desired interval. `--sessions` recreates the window and its terrain
+canvas in consecutive viewer lifetimes with the same on-disk cache. The
+shaded pressure component fixture also exercises two canvases sharing one
+process and budget.
+
+Each instrumented tour writes process RSS, anonymous and file-backed RSS, PSS
+where available, physical I/O, and file descriptor counts to `samples.jsonl`.
+It also records current and peak managed CPU and GPU bytes, queued and running
+worker counts, eviction and reservation totals, live textures and texture
+descriptor sets (including previous surfaces and fence-retired textures),
+the GDAL block cache, and selected cache database and WAL sizes. Raster and
+SQLite file descriptor counts report open file handles. Linux DRM fdinfo
+fields are included on devices that expose them. Managed Vulkan usage on its
+own does not include driver memory.
+
+`metrics.json` compares the median of the final third of home samples against
+the preceding third and includes the late range. Use the same home camera and
+source generation to separate working-set changes from sustained growth.
+Check `samples.jsonl` for which memory, cache, handle or worker counts grow
+with repeated tours. A flat managed ledger alone cannot establish a process
+memory plateau. The terrain coverage check applies to sampled presented
+frames. Use it for terrain-only replays and run the consecutive Vulkan
+capture separately to check the full sequence during transitions.
+
 ## Thread ownership
 
 | Component | Ownership and handoff |
