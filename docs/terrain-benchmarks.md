@@ -311,6 +311,25 @@ for threshold in 0 0.25 0.5 1 2; do
 done
 ```
 
+#### Close seabed height compression
+
+An isolated Vulkan comparison used the same native GEBCO cameras with the
+error cut disabled. The candidate replaced the exponential seabed tail
+with a rational tail of the same height ceiling and derivative at the
+linear-range boundary. If `H` is the positive magnitude of stretched
+seabed height and `L` is the linear-range limit, the scratch variant used
+`L * (2 - L/H)` for `H > L`. CPU displacement and the vertex shader used the
+same function.
+
+Both close abyssal and close seamount images went from one RGB color to
+four. No channel changed by more than 1/255 and the alternative did not
+recover visible close terrain detail. It shifted already visible relief
+in the regional abyssal and seamount scenes, changing 0.95% and 2.93% of
+pixels by more than eight levels. The shape of the regional seamount
+remained visible in both images. All five matched cases passed Vulkan
+synchronization validation. The production compression curve is retained.
+[Matched native Vulkan captures](terrain-seabed-compression-comparison.jpg)
+
 ### Exact shader variants
 
 Three exact shader experiments kept the existing terrain draws and used the
