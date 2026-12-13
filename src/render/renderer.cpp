@@ -2226,7 +2226,10 @@ bool Renderer::Impl::createAttachment(AttachmentImage& attachment, VkFormat form
     allocation.allocationSize = requirements.size;
     allocation.memoryTypeIndex = *type;
     try {
-        attachment.reservation = reserveGpu(options_, ResourceKind::gpuOther, requirements.size);
+        // Multisampling is optional. Leave the same managed headroom as
+        // basemap work for authoritative chart coverage and fallback terrain.
+        const auto priority = samples_ == VK_SAMPLE_COUNT_1_BIT ? currentJobPriority() : Priority::visibleBasemap;
+        attachment.reservation = reserveGpu(options_, ResourceKind::gpuOther, requirements.size, priority);
     } catch (const GpuBudgetExceeded&) {
         return false;
     }

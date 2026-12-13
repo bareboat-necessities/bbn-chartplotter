@@ -420,6 +420,53 @@ void testDepthAttachmentUnderGpuPressure(SDL_Window* window) {
            "GPU pressure must reduce multisampling before removing the terrain depth attachment");
 }
 
+void testMultisamplingPreservesChartHeadroom(SDL_Window* window) {
+    using namespace chart;
+    constexpr std::size_t mib = 1024 * 1024;
+    constexpr auto attachmentKind = static_cast<std::size_t>(ResourceKind::gpuOther);
+    std::size_t multisampledBytes{};
+    {
+        const auto resources = std::make_shared<ResourceManager>();
+        Renderer renderer(window, {.samples = 4, .resources = resources});
+        expect(renderer.prepareDrawable(), "Could not prepare the multisample headroom fixture");
+        multisampledBytes = resources->snapshot().bytes[attachmentKind];
+    }
+    auto official = testChart();
+    official.tiles.resize(1);
+    official.tiles.front().layer = ChartLayer::coverage;
+    const auto root = uniformHeightTile(-600, TerrainSurface::water);
+    View view{{}, 100, 0, 65};
+    view.relief.mode = ReliefPresentation::nautical3d;
+    const auto drawScene = [&](Renderer& renderer) {
+        renderer.addChart(official);
+        renderer.setActiveCharts(std::array<const Chart*, 1>{&official});
+        renderer.setTerrainTiles({root});
+        const auto image = settledTerrain(renderer, view);
+        expect(pixel(image, width / 2, height / 2) == areaColor &&
+                   renderer.visibilityReport().resourceLimitedTiles == 0 &&
+                   renderer.presentedTerrainTile(root->id, root.get()),
+               "Multisampling starved chart coverage or fallback terrain");
+    };
+    std::size_t singleSamplePeak{};
+    {
+        const auto resources = std::make_shared<ResourceManager>();
+        Renderer renderer(window, {.samples = 1, .resources = resources});
+        expect(renderer.prepareDrawable(), "Could not prepare the single-sample headroom fixture");
+        if (multisampledBytes <= resources->snapshot().bytes[attachmentKind]) return;
+        drawScene(renderer);
+        singleSamplePeak = resources->snapshot().peakGpuBytes;
+    }
+    // The multisample attachments fit on their own and leave less than one
+    // chart page. The same available memory fits the entire single-sample scene.
+    const auto available = std::max(multisampledBytes + mib, singleSamplePeak + mib / 4);
+    const auto budget = std::max(32 * mib, 2 * available);
+    const auto resources = std::make_shared<ResourceManager>(ResourceBudgets{.gpuBytes = budget});
+    const auto pressure = resources->tryReserve(ResourceKind::gpuOther, budget - available);
+    expect(pressure.has_value(), "Could not constrain the multisample headroom fixture");
+    Renderer renderer(window, {.samples = 4, .resources = resources});
+    drawScene(renderer);
+}
+
 void testTerrainReplacementAllocationFailure(SDL_Window* window) {
     using namespace chart;
     Renderer renderer(window, {.samples = 1});
@@ -2821,6 +2868,7 @@ int main(int argc, char** argv) {
         testVisibleTerrainUploadPriority(window.get());
         testExactNauticalCoverageOnTerrain(window.get());
         testDepthAttachmentUnderGpuPressure(window.get());
+        testMultisamplingPreservesChartHeadroom(window.get());
         testTerrainReplacementAllocationFailure(window.get());
         testTerrainRetryAfterChartRetirement(window.get());
         testChartAdmissionAfterTerrainRetirement(window.get());
