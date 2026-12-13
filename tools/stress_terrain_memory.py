@@ -192,6 +192,7 @@ def run_session(args, case, number, samples, run_start):
     # Keep a streamed log reader; its cursor never scans the entire growing file.
     home, zero_draws, replacements = [], [], []
     tour = 0
+    sampled_active = 0
     installer = None
     with logfile.open("w") as log, logfile.open() as reader:
         print(shlex.join(map(str, command)), file=log, flush=True)
@@ -250,8 +251,10 @@ def run_session(args, case, number, samples, run_start):
                               "managed": managed, "process": process_memory(process.pid),
                               "cache": cache_sizes(args.cache_dir)}
                     print(json.dumps(sample), file=samples, flush=True)
-                    if active and not managed["draws"]:
-                        zero_draws.append({"tour": tour, "phase": phase})
+                    if active:
+                        sampled_active += 1
+                        if not managed["draws"]:
+                            zero_draws.append({"tour": tour, "phase": phase})
                     if phase == "home":
                         home.append(sample)
                         print(f"Session {number}, tour {tour}, {sample['seconds']:.1f} s, "
@@ -278,7 +281,8 @@ def run_session(args, case, number, samples, run_start):
         raise RuntimeError(f"Vulkan validation, sanitizer or viewer profile failed: {logfile}")
     return {**renderer_metrics(log_text), "process": usage, "navigation_seconds": closing - ready,
             "close_seconds": close_seconds, "tours": tour, "home_samples": len(home),
-            "home_trend": trend(home), "sampled_active_zero_draws": zero_draws, "source_replacements": replacements}
+            "home_trend": trend(home), "sampled_active_frames": sampled_active,
+            "sampled_active_zero_draws": zero_draws, "source_replacements": replacements}
 
 
 def main():
