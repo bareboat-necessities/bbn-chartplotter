@@ -65,3 +65,91 @@ python3 tools/benchmark_world_relief.py /usr/bin/chartplotter pi-hardware-720p \
   --view hawaii --view new-york-regional --view world-overview \
   --size 1280x720 --runs 5 --frames 80 --prepare-jobs 4 --timing-only
 ```
+
+## Matched Release validation for PR #105
+
+The reference was the Trixie amd64 package at `290ace73`. The viewer in
+`0158985` matched the `8e8d20f` and `3300bfd` packages byte for byte
+(SHA-256 `28ef22e9220bb039a16735f84ae1c1b1d0246a03adb236366d26a8cde09e5a0f`).
+These measurements precede the change to cancel queued inventory refreshes
+on relief exit. Both Release builds used the same compiler settings,
+640 × 400, 65° tilt, CPUs 0–2, two preparation workers and two Lavapipe
+threads. Five paired launches used the same input files within each pair.
+The regional cameras used GEBCO coarse and cached NOAA ETOPO. The Pacific
+and worldwide cameras used the installed GEBCO tiers through native.
+
+### Warm application presentation
+
+Each entry is a median in milliseconds, reference → candidate. The viewer's
+clock starts at relief activation and includes selection, scheduling,
+preparation, uploads and presentation. The first regional contribution
+can be a blending tile. Admission means the first fully admitted regional
+tile. The settled column also waits for outstanding preparation and
+transitions. Frame p95 includes startup and 60 settled frames per launch.
+
+| Camera | Coarse | Contribution | Admission | Settled | CPU p95 | GPU p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hawaii | 71.4 → 53.5 | 134.5 → 145.8 | 173.1 → 184.0 | 187.0 → 194.5 | 16.06 → 19.91 | 15.68 → 17.41 |
+| New York Harbor | 83.3 → 52.9 | 132.6 → 105.5 | 182.3 → 154.5 | 191.3 → 168.8 | 12.71 → 14.85 | 12.52 → 14.07 |
+| Pacific abyssal plain | 94.0 → 45.7 | — | — | 179.1 → 136.1 | 2.75 → 3.46 | 2.51 → 3.00 |
+| Worldwide | 74.1 → 47.2 | — | — | 177.9 → 141.3 | 17.79 → 18.92 | 16.46 → 17.80 |
+
+Coarse presentation met 100 ms at the median in all four warm views.
+Regional admission was still above 150 ms. With empty derived caches,
+admission improved from 195.1 to 162.6 ms in Hawaii and from 190.3 to
+170.3 ms in New York. Median warm uploads stayed at 0.33, 0.24, 0.19 and
+0.11 MiB respectively. The isolated renderer handoff excludes most of
+the application startup path and cannot predict these times.
+
+A separate five-pair trace measured elapsed time **from process launch**
+to Vulkan presentation using the presented frame IDs. This includes
+application and graphics initialization before the relief clock starts.
+
+| Warm camera | Coarse (ms) | Contribution (ms) | Admission (ms) | Settled (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Hawaii | 217 → 204 | 283 → 266 | 324 → 310 | 335 → 322 |
+| New York Harbor | 252 → 225 | 307 → 288 | 348 → 332 | 357 → 360 |
+
+The same traced launches measured 146 and 160 ms from relief activation to
+admission on the candidate. Hawaii admission varied enough between the two
+series to change which build was faster.
+
+### Interactive tails
+
+After settling, each phase used 24 inputs. Entries are medians of five
+per-launch p95 values in milliseconds. The earlier Hawaii zoom regression
+did not reproduce in these matched Release traces. New York had slower
+pan and zoom input tails. Neither result establishes a device-wide speedup.
+Every one of the 861 Hawaii and 854 New York candidate motion frames
+submitted terrain. The cold runs included six initial frames without a
+terrain draw before the first coarse coverage appeared.
+
+| Motion | CPU | GPU | Input to present |
+| --- | ---: | ---: | ---: |
+| Hawaii pan | 17.21 → 19.59 | 16.53 → 17.85 | 34.68 → 24.14 |
+| Hawaii zoom | 23.90 → 18.89 | 22.53 → 17.45 | 34.93 → 24.81 |
+| New York pan | 15.54 → 18.91 | 11.57 → 17.02 | 22.92 → 29.24 |
+| New York zoom | 17.90 → 17.91 | 15.65 → 15.36 | 28.81 → 37.45 |
+
+### Certificate work avoided
+
+One paired trace per view used the same candidate binary, a fresh headless
+preparation, then two disposable SQLite backups with the worldwide
+heightfields removed. One retained the certificate table. Each replay ran
+24 settled frames. These are work counts, sensitive to when asynchronous
+completions reach the canvas. Bytes count requested native windows including
+page-cache hits. Each column shows certificates absent → present.
+
+| Camera | Stored edges | Tile jobs | Native windows | Native bytes | GPU upload records |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Pacific abyssal plain | 43 | 48 → 47 | 40 → 39 | 600,698 → 599,498 | 42 → 39 |
+| Worldwide | 5 | 24 → 24 | 0 → 0 | 0 → 0 | 24 → 24 |
+| Hawaii | 0 | 72 → 72 | 42 → 42 | 6,685,402 → 6,685,402 | 72 → 72 |
+| New York Harbor | 0 | 72 → 72 | 59 → 59 | 1,009,046 → 1,009,046 | 72 → 72 |
+
+The regional controls included the native worldwide tier alongside ETOPO.
+Their preparation produced regional tiles without persistent worldwide
+edges. The [earlier Pacific experiment](terrain-benchmarks.md#persisted-certificates-at-the-close-pacific-camera)
+avoided seven jobs. Savings were smaller in this run. The implementation
+keeps persistent bounds restricted to measured single-generation pairs.
+Regional inputs and their halos continue to require ordinary refinement.

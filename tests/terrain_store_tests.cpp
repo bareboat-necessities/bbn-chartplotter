@@ -422,6 +422,22 @@ void verifyErrorCertificates(const FixtureDirectory& fixture) {
     snapshot.generations[id.zoom] = entry.generation;
     store.readCertificates(snapshot);
     expect(snapshot.edges.empty(), "Treat a corrupt certificate as unavailable");
+
+    mutate(file, "DROP TABLE terrain_certificates_v1");
+    snapshot.edges.emplace(id, entry.error);
+    store.readCertificates(snapshot);
+    expect(snapshot.edges.empty(), "A missing table must not leave stale edges in a reused snapshot");
+
+    constexpr int limit = 8192;
+    std::vector<TerrainCertificateEntry> records;
+    records.reserve(limit + 1);
+    for (int x = 0; x <= limit; ++x) records.push_back({entry.generation, {14, x, 0}, entry.error});
+    snapshot.generations[14] = entry.generation;
+    expect(store.writeCertificates(records) && count(file, "SELECT count(*) FROM terrain_certificates_v1") == limit,
+           "Persistent certificate retention exceeded its limit");
+    store.readCertificates(snapshot);
+    expect(snapshot.edges.size() == limit && !snapshot.edges.contains(records.front().id) &&
+           snapshot.edges.contains(records.back().id), "Snapshot did not retain the newest bounded set of edges");
 }
 
 } // namespace

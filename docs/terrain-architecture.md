@@ -297,7 +297,11 @@ headless view.
 Simultaneous canvases can share a worker pool, cache directory, and resource
 manager. Each canvas owns its viewport, source catalog view, and tracked
 requests. Cancellation removes its own queued requests and stops its running
-requests cooperatively. A retained frame keeps its immutable height tiles
+requests cooperatively. Leaving relief also removes any queued inventory
+refresh for that canvas. Re-entry can schedule a replacement immediately.
+If a refresh had already started, the canvas retains its future so changes
+published before cancellation still invalidate affected regions on re-entry.
+A retained frame keeps its immutable height tiles
 alive across source replacement and canvas destruction. Wake callbacks run
 on workers and should post a host event and return. The regional presentation
 predicate runs on the canvas thread after releasing the publication lock.

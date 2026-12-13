@@ -145,8 +145,7 @@ public:
     }
 
     ~Impl() {
-        refreshStop_.request_stop();
-        if (sourceRefresh_) preparation_.cancelQueued(refreshJob_);
+        cancelRefresh();
         const std::lock_guard lock(*refreshWakeGate_);
     }
 
@@ -182,7 +181,7 @@ public:
                     detailDomains_ = std::move(domains);
                 }
             } else if (sourceRefresh_) {
-                refreshStop_.request_stop();
+                cancelRefresh();
             }
             frame.surface = engine_->frame(view, size, active || approaching, !options_.viewportOnly, drawable);
             const bool normalRoot = !frame.surface.tiles.empty() && frame.surface.tiles.front()->id.zoom == 0;
@@ -221,6 +220,16 @@ public:
     }
 
 private:
+    void cancelRefresh() {
+        if (!refreshStop_.request_stop()) return;
+        if (sourceRefresh_ && preparation_.cancelQueued(refreshJob_)) {
+            sourceRefresh_.reset();
+            nextRefresh_ = {};
+        }
+        // Keep a running refresh's future. It may already have published
+        // changed source domains that must be invalidated on re-entry.
+    }
+
     void refreshSources() {
         const auto revision = source_->worldRevision();
         if (revision != 0) {
@@ -240,6 +249,9 @@ private:
         }
         if (now < nextRefresh_) return;
 
+        // The previous future can become ready before its worker reaches
+        // the wake gate. Retire that token before replacing its owner.
+        refreshStop_.request_stop();
         refreshStop_ = std::stop_source{};
         auto work = std::make_shared<std::packaged_task<std::vector<TerrainTileId>()>>(
             [source = source_, token = refreshStop_.get_token()] { return source->refresh(token); });

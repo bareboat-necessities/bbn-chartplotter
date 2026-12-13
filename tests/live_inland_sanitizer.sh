@@ -8,6 +8,14 @@ fi
 
 plotter=$1
 seed_root=${2:-}
+if [[ -n "$seed_root" ]]; then
+    for cell in US5BOSCD US5BOSCE; do
+        if [[ ! -s "$seed_root/noaa-boston/noaa/$cell.zip" ]]; then
+            printf 'Missing NOAA fixture %s/noaa-boston/noaa/%s.zip\n' "$seed_root" "$cell" >&2
+            exit 2
+        fi
+    done
+fi
 if [[ -n "${BBN_LIVE_SANITIZER_OUTPUT:-}" ]]; then
     work_dir=$BBN_LIVE_SANITIZER_OUTPUT
     mkdir -- "$work_dir"
@@ -88,27 +96,24 @@ usace-pittsburgh usace -79.965,40.455,-79.928,40.483 -79.955,40.463,-79.938,40.4
 usace-cincinnati usace -84.55,39.07,-84.47,39.12 -84.518,39.079,-84.493,39.099
 CASES
 
-# Keep compatibility with fixture roots that only seed the original Inland cases.
-if [[ -z "$seed_root" || -d "$seed_root/noaa-boston/noaa" ]]; then
-    printf '\nChecking NOAA Boston Harbor (noaa)\n'
-    case_dir="$work_dir/noaa-boston"
-    cache="$case_dir/cache"
-    mkdir -p "$cache"
-    chart_args=(--cell US5BOSCD --cell US5BOSCE --prepare-jobs 1
-                --cache-dir "$cache" --profile)
-    prepare=(timeout 150s "$plotter" "${chart_args[@]}" --no-relief --prepare-only)
-    if [[ -n "$seed_root" ]]; then
-        cp -aL -- "$seed_root/noaa-boston/portrayal" "$seed_root/noaa-boston/noaa" "$cache/"
-        prepare=("${offline[@]}" "${prepare[@]}" --offline)
-    else
-        cp -a -- "$work_dir/shared/portrayal" "$cache/"
-    fi
-    "${prepare[@]}" </dev/null 2>&1 | tee "$case_dir/prepare.log"
-    grep -Eq 'Ready with 2 ENC cell\(s\), [1-9][0-9]* render batches' "$case_dir/prepare.log"
-    name=noaa-boston
-    detail='-71.04,42.34,-70.99,42.37'
-    render_view overview '-89.7,30,-53.5,53' 0 --no-relief </dev/null
-    render_view detail "$detail" 27 --no-relief </dev/null
-    verify_terrain_modes "$detail"
-    check_diagnostics
+printf '\nChecking NOAA Boston Harbor (noaa)\n'
+case_dir="$work_dir/noaa-boston"
+cache="$case_dir/cache"
+mkdir -p "$cache"
+chart_args=(--cell US5BOSCD --cell US5BOSCE --prepare-jobs 1
+            --cache-dir "$cache" --profile)
+prepare=(timeout 150s "$plotter" "${chart_args[@]}" --no-relief --prepare-only)
+if [[ -n "$seed_root" ]]; then
+    cp -aL -- "$seed_root/noaa-boston/portrayal" "$seed_root/noaa-boston/noaa" "$cache/"
+    prepare=("${offline[@]}" "${prepare[@]}" --offline)
+else
+    cp -a -- "$work_dir/shared/portrayal" "$cache/"
 fi
+"${prepare[@]}" </dev/null 2>&1 | tee "$case_dir/prepare.log"
+grep -Eq 'Ready with 2 ENC cell\(s\), [1-9][0-9]* render batches' "$case_dir/prepare.log"
+name=noaa-boston
+detail='-71.04,42.34,-70.99,42.37'
+render_view overview '-89.7,30,-53.5,53' 0 --no-relief </dev/null
+render_view detail "$detail" 27 --no-relief </dev/null
+verify_terrain_modes "$detail"
+check_diagnostics

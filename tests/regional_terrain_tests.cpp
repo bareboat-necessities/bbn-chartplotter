@@ -691,6 +691,16 @@ void persistentRegionalInventory(const FixtureDirectory& fixture) {
     expect(!restored.empty() && reader.sources(child).rasters.size() == 2,
            "A reopened inventory lost an overlapping source generation");
 
+    // A worldwide edge beside a regional crop can depend on its normal
+    // halo even when neither the camera nor the child center is inside it.
+    const TerrainTileId neighbor{etopo.id.zoom, etopo.id.x - 1, etopo.id.y};
+    const TerrainTileId remote{etopo.id.zoom, etopo.id.x - 2, etopo.id.y};
+    expect(reader.mayContribute(neighbor) && !reader.sources(neighbor).rasters.empty() &&
+           std::ranges::find(restored, neighbor) != restored.end(),
+           "A newly installed halo donor was invisible to certificate invalidation");
+    expect(!reader.mayContribute(remote) && reader.sources(remote).rasters.empty(),
+           "A distant crop disabled unrelated worldwide certificates");
+
     RegionalTerrainInventory disabled(cache, parseReliefProviders("noaa-crm"));
     expect(!disabled.refresh().empty() && disabled.sources(child).rasters.size() == 1,
            "A disabled provider remained eligible through the persistent inventory");

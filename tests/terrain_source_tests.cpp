@@ -210,6 +210,13 @@ void testCanvasCancellationDuringSharedPreparation() {
     require(firstRequest.surface.pending && secondRequest.surface.pending &&
             queued[coarse] == 2 && queued[nearby] == 2,
             "Both terrain canvases must be queued behind chart preparation");
+    const auto paused = first->update(initial, size, Activity::idle, false, false, false);
+    const auto inactive = workers.snapshot().queued;
+    require(!paused.surface.pending && inactive[coarse] == 1 && inactive[nearby] == 1,
+            "Leaving relief must remove only the inactive canvas's queued refresh and tile");
+    const auto resumed = first->update(initial, size, Activity::idle, true, false, false);
+    require(resumed.surface.pending && workers.snapshot().queued == queued,
+            "Immediate re-entry must reschedule the canceled inventory refresh");
     first.reset();
     const auto remaining = workers.snapshot().queued;
     require(remaining[coarse] == 1 && remaining[nearby] == 1,
@@ -391,10 +398,35 @@ void test(const fs::path& asset) {
     const auto updatedRevision = cached.revision();
     require(cached.refresh() == updatedRevision, "An unchanged raster must retain its source revision");
 
+    // The new grid first fits the source window at zoom 5. Certify
+    // both sides of that boundary while the original grid still wins.
+    const TerrainTileId retained{4, 7, 7}, promoted{5, 14, 14};
+    const auto certify = [&](TerrainTileId id) {
+        const auto child = cached.load(id);
+        const auto parent = cached.load({id.zoom - 1, id.x / 2, id.y / 2});
+        require(child && parent, "Missing standing-water pair");
+        const auto error = terrainSurfaceApproximation(*child, *parent);
+        require(error && error->maximumError == 0, "Standing water must give an exact certificate");
+        cached.recordErrorCertificate(*child, *error);
+    };
+    certify(retained);
+    certify(promoted);
+    cached.flushPrepared();
+    const auto original = cached.errorCertificates();
+    require(original && original->edges.contains(retained) && original->edges.contains(promoted),
+            "Could not publish both same-source measurements");
+
     writeStandingWaterFixture(replacement, -3500, 8192);
     fs::rename(replacement, full);
     require(cached.refresh() > updatedRevision && cached.availableResolutionMetres() < 5'000,
             "A newly available native level must be published within the active source");
+    const auto current = cached.errorCertificates();
+    require(current && current->edges.contains(retained) && !current->edges.contains(promoted) &&
+            original->edges.contains(promoted), "New detail must invalidate only the affected certificate levels");
+    WorldTerrainSource restarted(directory.path, asset);
+    require(restarted.refresh() && restarted.errorCertificates() &&
+            !restarted.errorCertificates()->edges.contains(promoted),
+            "Reopening the store resurrected an obsolete certificate across a source boundary");
     const auto multiresolutionRoot = cached.load({});
     const auto multiresolutionDetail = cached.load({5, 14, 14});
     require(multiresolutionRoot && *multiresolutionRoot == *updatedRoot && multiresolutionDetail &&
