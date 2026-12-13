@@ -51,6 +51,7 @@ struct ReliefProjection {
     double heightLimit{};
     float landExaggeration{};
     float depthExaggeration{};
+    double latitudeWeight{};
 };
 
 // One camera and viewport snapshot. All screen coordinates start at the

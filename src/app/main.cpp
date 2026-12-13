@@ -1991,6 +1991,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     bool terrainTransitionPending = false;
     bool firstDraftFrameLogged = false;
     bool firstDetailFrameLogged = false;
+    bool firstRegionalContributionLogged = false;
+    bool firstSettledFrameLogged = false;
     std::optional<std::chrono::steady_clock::time_point> reliefEntered;
     // Without desired charts every resident chart is drawn, so the initial plan is current.
     bool planStale = false;
@@ -2728,6 +2730,18 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 if (report.visibleDraftRelief && !firstDraftFrameLogged) {
                     std::clog << "Relief draft first frame after " << since.count() << " s\n";
                     firstDraftFrameLogged = true;
+                }
+                if (!firstRegionalContributionLogged && terrain && detailedReliefActive &&
+                    terrain->confirmPresentation([&](chart::TerrainTileId id, const chart::HeightTile* source) {
+                        return renderer.presentedTerrainTile(id, source, true);
+                    })) {
+                    std::clog << "Relief regional contribution first frame after " << since.count() << " s\n";
+                    firstRegionalContributionLogged = true;
+                }
+                if (!firstSettledFrameLogged && report.visibleDraftRelief && draftSettled &&
+                    !terrainTransitionPending && (!detailedReliefActive || reliefReady)) {
+                    std::clog << "Relief settled first frame after " << since.count() << " s\n";
+                    firstSettledFrameLogged = true;
                 }
                 if (normalizedRegionalResident && !firstDetailFrameLogged) {
                     std::clog << "Relief detail first frame after " << since.count() << " s\n";

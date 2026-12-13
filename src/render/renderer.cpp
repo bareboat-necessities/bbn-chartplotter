@@ -708,6 +708,13 @@ struct TerrainDraw {
     std::uint32_t replacementPhase{65535};
     double shift{};
     bool sourceContributes{};
+    bool sourceAdmitted{};
+};
+
+struct PresentedTerrainTile {
+    TerrainTileId id;
+    std::weak_ptr<const HeightTile> admitted;
+    std::weak_ptr<const HeightTile> entering;
 };
 
 struct OverlayTerrainPatch {
@@ -830,6 +837,16 @@ bool visuallyEquivalentTerrain(const HeightTile& tile, const HeightTile& parent,
 
 constexpr std::array<std::array<int, 2>, 4> terrainCornerSides{{{0, 3}, {0, 1}, {1, 2}, {2, 3}}};
 constexpr std::array<std::array<int, 2>, 4> terrainCornerAxes{{{0, 1}, {2, 1}, {2, 3}, {0, 3}}};
+
+std::pair<int, int> terrainCornerKey(const TerrainDraw& draw, std::size_t corner) {
+    constexpr int intervals = HeightTile::intervals;
+    constexpr int worldColumns = (1 << maximumTerrainZoom) * intervals;
+    const auto grid = terrainGridBounds(draw.quadrant);
+    const int x = draw.id.x * intervals + grid[terrainCornerAxes[corner][0]];
+    const int y = draw.id.y * intervals + grid[terrainCornerAxes[corner][1]];
+    const auto shift = maximumTerrainZoom - draw.id.zoom;
+    return {(x << shift) % worldColumns, y << shift};
+}
 
 double terrainAdmission(std::uint32_t packed, int index) {
     return static_cast<double>((packed >> (8 * index)) & 255U) / 255.0;
@@ -1092,7 +1109,7 @@ public:
         selectedView_.reset();
     }
     [[nodiscard]] VisibilityReport visibilityReport() const { return visibilityReport_; }
-    [[nodiscard]] bool presentedTerrainTile(TerrainTileId id, const HeightTile* source) const;
+    [[nodiscard]] bool presentedTerrainTile(TerrainTileId id, const HeightTile* source, bool includeTransition) const;
     [[nodiscard]] std::span<const VisibilityFinding> visibilityFindings() const { return visibilityFindings_; }
     [[nodiscard]] bool reliefUploadMayRetry();
     [[nodiscard]] bool chartGeometryUploadPending() const { return blockedChartGeometryTerrain_.has_value(); }
@@ -1280,7 +1297,7 @@ private:
     std::vector<TerrainDraw> terrainCoverage_;
     std::size_t terrainCornerGroupCount_{};
     std::vector<TerrainDraw> visibleTerrain_;
-    std::vector<std::pair<TerrainTileId, std::weak_ptr<const HeightTile>>> presentedTerrainTiles_;
+    std::vector<PresentedTerrainTile> presentedTerrainTiles_;
     // GPU cache entries can outlive their CPU source. Pin only the surfaces
     // used by the last presented frame so a replacement can retain both.
     std::vector<std::shared_ptr<const HeightTile>> presentedTerrainSources_;
@@ -2837,6 +2854,29 @@ void Renderer::Impl::buildTerrainCoverage(View view, int height, Bounds viewport
                 });
             }
         }
+        std::map<std::pair<int, int>, int> cornerLods;
+        for (const auto& draw : terrainCoverage_) {
+            for (std::size_t corner = 0; corner < terrainCornerSides.size(); ++corner) {
+                const auto [item, inserted] = cornerLods.try_emplace(terrainCornerKey(draw, corner), draw.id.zoom);
+                if (!inserted) item->second = std::min(item->second, draw.id.zoom);
+            }
+        }
+        for (const auto& draw : terrainCoverage_) {
+            const auto grid = terrainGridBounds(draw.quadrant);
+            for (std::size_t corner = 0; corner < terrainCornerSides.size(); ++corner) {
+                const int coarsest = cornerLods.at(terrainCornerKey(draw, corner));
+                if (draw.id.zoom <= coarsest + 1) continue;
+                const auto& axes = terrainCornerAxes[corner];
+                auto position = terrainTileSample(draw.id, grid[axes[0]], grid[axes[1]]);
+                position.x += std::round((viewport.center().x - position.x) / worldWidth) * worldWidth;
+                if (!viewport.intersects({position.x, position.y, position.x, position.y})) continue;
+                // Diagonally adjacent regions also need a common coarse
+                // sample. Hold the deeper branch by the same 2:1 rule.
+                auto child = draw.id;
+                while (child.zoom > coarsest + 2) child = terrainParent(child);
+                if (blocked.insert(child).second) balanced = false;
+            }
+        }
         if (balanced) break;
     }
 
@@ -2899,16 +2939,10 @@ void Renderer::Impl::buildTerrainCoverage(View view, int height, Bounds viewport
             draw.edgeModes |= static_cast<std::uint32_t>(modes[edge]) << (2 * side);
         }
     }
-    std::map<std::tuple<int, int, int>, std::size_t> corners;
+    std::map<std::pair<int, int>, std::size_t> corners;
     for (auto& draw : terrainCoverage_) {
-        constexpr int intervals = HeightTile::intervals;
-        const auto grid = terrainGridBounds(draw.quadrant);
-        const int columns = (1 << draw.id.zoom) * intervals;
         for (std::size_t corner = 0; corner < terrainCornerSides.size(); ++corner) {
-            const auto x = draw.id.x * intervals + grid[terrainCornerAxes[corner][0]];
-            const auto y = draw.id.y * intervals + grid[terrainCornerAxes[corner][1]];
-            const auto coordinate = std::tuple{draw.id.zoom, x % columns, y};
-            draw.cornerGroups[corner] = corners.try_emplace(coordinate, corners.size()).first->second;
+            draw.cornerGroups[corner] = corners.try_emplace(terrainCornerKey(draw, corner), corners.size()).first->second;
         }
     }
     terrainCornerGroupCount_ = corners.size();
@@ -3189,6 +3223,7 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
             const Bounds shown{box.west + draw.shift, box.south, box.east + draw.shift, box.north};
             if (!shown.intersects(viewport)) continue;
             draw.sourceContributes = !draw.id.zoom;
+            draw.sourceAdmitted = !draw.id.zoom;
             draw.replacementPhase = replacementPhase;
             if (draw.id.zoom) {
                 if (!draw.geometry->exposed) draw.geometry->exposed = now;
@@ -3200,10 +3235,12 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
                 if (now < ready) {
                     terrainTransitionPending_ = true;
                     nextTerrainAdmission_ = std::min(ready, nextTerrainAdmission_.value_or(ready));
-                } else {
+                }
+                if (draw.admissionMorph < 1.0F) {
                     const Bounds visible{std::max(shown.west, viewport.west), std::max(shown.south, viewport.south),
                                          std::min(shown.east, viewport.east), std::min(shown.north, viewport.north)};
                     draw.sourceContributes = terrainLodDistance(eye, visible) < terrainLodEnd(draw.id.zoom);
+                    draw.sourceAdmitted = now >= ready && draw.sourceContributes;
                 }
                 for (const auto group : draw.edgeGroups) {
                     edgeAdmissions[group] = std::max(edgeAdmissions[group], draw.admissionMorph);
@@ -3222,15 +3259,24 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
         TerrainEdge mode{};
         float phase{};
         bool locked{};
+        int coarsest{maximumTerrainZoom};
+        int finest{};
     };
     std::vector<CornerPhase> corners(terrainCornerGroupCount_);
     for (const auto& draw : visibleTerrain_) {
         for (std::size_t corner = 0; corner < terrainCornerSides.size(); ++corner) {
             auto& phase = corners[draw.cornerGroups[corner]];
             const auto mode = [&](int side) { return static_cast<TerrainEdge>((draw.edgeModes >> (2 * side)) & 3U); };
+            phase.coarsest = std::min(phase.coarsest, draw.id.zoom);
+            phase.finest = std::max(phase.finest, draw.id.zoom);
+            for (const auto side : terrainCornerSides[corner]) {
+                if (mode(side) == TerrainEdge::collapse) phase.coarsest = std::min(phase.coarsest, draw.id.zoom - 1);
+            }
             const auto lock = draw.cornerLocks[corner];
             if (lock >= 0) {
-                phase = {mode(lock), edgeAdmissions[draw.edgeGroups[lock]], true};
+                phase.mode = mode(lock);
+                phase.phase = edgeAdmissions[draw.edgeGroups[lock]];
+                phase.locked = true;
             } else if (!phase.locked) {
                 for (const auto side : terrainCornerSides[corner]) {
                     phase.mode = std::max(phase.mode, mode(side));
@@ -3242,9 +3288,11 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
     for (auto& draw : visibleTerrain_) {
         for (std::size_t corner = 0; corner < terrainCornerSides.size(); ++corner) {
             const auto& phase = corners[draw.cornerGroups[corner]];
-            if (phase.mode == TerrainEdge::pin) draw.pinnedCorners |= 1U << corner;
-            const auto value = phase.mode == TerrainEdge::collapse ? 255U :
-                static_cast<std::uint32_t>(std::lround(255.0F * phase.phase));
+            const bool collapse = draw.id.zoom > phase.coarsest;
+            if (!collapse && (draw.id.zoom < phase.finest || phase.mode == TerrainEdge::pin)) {
+                draw.pinnedCorners |= 1U << corner;
+            }
+            const auto value = collapse ? 255U : static_cast<std::uint32_t>(std::lround(255.0F * phase.phase));
             draw.cornerAdmissions |= value << (8 * corner);
         }
         for (std::size_t side = 0; side < draw.edgeGroups.size(); ++side) {
@@ -5374,9 +5422,13 @@ bool Renderer::Impl::draw(View view) {
             }
             if (visible.sourceContributes) {
                 const auto& geometry = *visible.geometry;
-                presentedTerrainTiles_.emplace_back(visible.id,
-                    geometry.previous && visible.replacementPhase < 65535 ?
-                        std::weak_ptr<const HeightTile>(geometry.previous->source) : geometry.source);
+                PresentedTerrainTile tile{visible.id, {}, {}};
+                if (visible.sourceAdmitted) {
+                    tile.admitted = geometry.previous && visible.replacementPhase < 65535 ?
+                        std::weak_ptr<const HeightTile>(geometry.previous->source) : geometry.source;
+                }
+                if (!geometry.previous || visible.replacementPhase > 0) tile.entering = geometry.source;
+                presentedTerrainTiles_.push_back(std::move(tile));
             }
         }
     }
@@ -5445,14 +5497,15 @@ void Renderer::setLayoutObstacles(std::span<const Bounds> pixels) { impl_->setLa
 
 VisibilityReport Renderer::visibilityReport() const { return impl_->visibilityReport(); }
 
-bool Renderer::Impl::presentedTerrainTile(TerrainTileId id, const HeightTile* source) const {
+bool Renderer::Impl::presentedTerrainTile(TerrainTileId id, const HeightTile* source, bool includeTransition) const {
     return source && std::ranges::any_of(presentedTerrainTiles_, [&](const auto& draw) {
-        return draw.first == id && draw.second.lock().get() == source;
+        return draw.id == id && (draw.admitted.lock().get() == source ||
+            (includeTransition && draw.entering.lock().get() == source));
     });
 }
 
-bool Renderer::presentedTerrainTile(TerrainTileId id, const HeightTile* source) const {
-    return impl_->presentedTerrainTile(id, source);
+bool Renderer::presentedTerrainTile(TerrainTileId id, const HeightTile* source, bool includeTransition) const {
+    return impl_->presentedTerrainTile(id, source, includeTransition);
 }
 
 void Renderer::inspectVisibility(Point pixel) { impl_->inspectVisibility(pixel); }

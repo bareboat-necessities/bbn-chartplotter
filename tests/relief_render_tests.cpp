@@ -2388,6 +2388,33 @@ void testRegionalTerrainBorders(SDL_Window* window) {
            "Repeated source replacement must converge to the current elevation generation");
 }
 
+void testDiagonalTerrainBalance(SDL_Window* window) {
+    using namespace chart;
+    Renderer renderer(window, {.samples = 1});
+    const auto tile = [](TerrainTileId id, std::int16_t height) {
+        auto result = uniformHeightTile(height, TerrainSurface::land);
+        result->id = id;
+        return result;
+    };
+    const auto root = tile({}, 10);
+    const auto northwest = tile({1, 0, 0}, 300);
+    const auto northeast = tile({1, 1, 0}, 300);
+    const auto southwest = tile({1, 0, 1}, 300);
+    const auto southeast = tile({1, 1, 1}, 300);
+    const auto detail = tile({2, 1, 1}, 1000);
+    View view{{}, 20'000, 0, 65};
+    view.relief.mode = ReliefPresentation::exploration;
+    renderer.setTerrainTiles({root, northwest, northeast, southwest, detail});
+    settledTerrain(renderer, view);
+    expect(!renderer.presentedTerrainTile(detail->id, detail.get()),
+           "A diagonal two-level gap must retain the common parent at the visible corner");
+
+    renderer.setTerrainTiles({root, northwest, northeast, southwest, southeast, detail});
+    settledTerrain(renderer, view);
+    expect(renderer.presentedTerrainTile(detail->id, detail.get()),
+           "Refining the diagonal must release the waiting detailed corner");
+}
+
 void testTerrainAnchoredOverlays(SDL_Window* window) {
     using namespace chart;
     Renderer renderer(window, {.samples = 1});
@@ -2549,6 +2576,7 @@ int main(int argc, char** argv) {
         testCompressedTerrainNormals(window.get());
         testTerrainDistanceMorph(window.get());
         testRegionalTerrainBorders(window.get());
+        testDiagonalTerrainBalance(window.get());
         testTerrainAnchoredOverlays(window.get());
         testExactNauticalCoverageOnTerrain(window.get());
         testTerrainReplacementAllocationFailure(window.get());

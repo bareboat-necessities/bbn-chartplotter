@@ -57,7 +57,11 @@ float mercatorScale(float northing) {
     // Clamp only the halo samples beyond the world bounds.
     const float inverseEarthRadius = 1.0 / 6378137.0;
     const float pi = 3.141592653589793;
-    return cosh(clamp(northing * inverseEarthRadius, -pi, pi));
+    // Match ReliefProjection and derive the projected span from the
+    // vertical clip scale to share the same viewport geometry.
+    float span = -2.0 / (view.worldToClip.y * max(0.5, view.cosine));
+    float weight = 1.0 - 0.92 * smoothstep(3000000.0, 18000000.0, span);
+    return mix(1.0, cosh(clamp(northing * inverseEarthRadius, -pi, pi)), weight);
 }
 
 float projectedHeight(float elevationValue, float localScale) {

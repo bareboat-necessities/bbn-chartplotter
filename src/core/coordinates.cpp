@@ -111,13 +111,19 @@ ReliefProjection::ReliefProjection(View view, double logicalHeight) {
     const auto angle = view.tilt * radiansPerDegree;
     sine = std::sin(angle);
     cosine = std::cos(angle);
+    // Preserve local scale in regional views and moderate its latitude
+    // gradient when a tilted viewport spans a large part of the globe.
+    const auto span = logicalHeight * view.metersPerPixel / std::max(0.5, cosine);
+    const auto broad = std::clamp((span - 3'000'000.0) / 15'000'000.0, 0.0, 1.0);
+    latitudeWeight = 1.0 - 0.92 * broad * broad * (3.0 - 2.0 * broad);
     heightLimit = sine > 0.0 ? std::max(1.0, heightLimitFraction * logicalHeight * view.metersPerPixel / sine)
                              : std::numeric_limits<double>::infinity();
 }
 
 double ReliefProjection::height(double elevation, double projectedNorthing) const {
-    const auto localScale = std::cosh(std::clamp(projectedNorthing / mercatorRadius,
-                                                -std::numbers::pi, std::numbers::pi));
+    const auto mercatorScale = std::cosh(std::clamp(projectedNorthing / mercatorRadius,
+                                                   -std::numbers::pi, std::numbers::pi));
+    const auto localScale = std::lerp(1.0, mercatorScale, latitudeWeight);
     const auto raw = elevation * (elevation < 0.0 ? depthExaggeration : landExaggeration) * localScale;
     const auto linearLimit = heightLimit * 0.5;
     if (std::abs(raw) <= linearLimit) return raw;

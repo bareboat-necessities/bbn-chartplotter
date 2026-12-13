@@ -168,9 +168,11 @@ public:
     // Inspect suppressed annotations within a few logical pixels of the probe.
     void inspectVisibility(Point pixel);
     [[nodiscard]] VisibilityReport visibilityReport() const;
-    // The exact height payload contributed inside its distance band in the
-    // last presented frame, after admission. Call on the render thread.
-    [[nodiscard]] bool presentedTerrainTile(TerrainTileId id, const HeightTile* source) const;
+    // The height payload contributed inside its distance band in the last
+    // presented frame. Include transitions to count fractional contribution.
+    // Call on the render thread.
+    [[nodiscard]] bool presentedTerrainTile(TerrainTileId id, const HeightTile* source,
+                                            bool includeTransition = false) const;
     [[nodiscard]] std::span<const VisibilityFinding> visibilityFindings() const;
     // Reclaim completed staging and check for more room after a relief upload was denied.
     [[nodiscard]] bool reliefUploadMayRetry();

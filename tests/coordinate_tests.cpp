@@ -153,6 +153,17 @@ void testVisualReliefProjection() {
            "Relief displacement must use the local Mercator scale on either side of the equator");
     expect(close(relief.height(12, worldWidth), relief.height(12, worldWidth / 2)),
            "A halo beyond the Mercator latitude limit must use the scale at the limit");
+    auto broad = view;
+    broad.metersPerPixel = worldWidth / 640;
+    const ReliefProjection overview(broad, 480);
+    const auto polarHeight = overview.height(12, worldWidth / 2);
+    expect(polarHeight > overview.height(12, 0) && polarHeight < 2 * overview.height(12, 0),
+           "Worldwide relief must bound the latitude distortion of otherwise identical features");
+    auto intermediate = view;
+    intermediate.metersPerPixel = 8000;
+    const ReliefProjection basin(intermediate, 480);
+    expect(overview.latitudeWeight < basin.latitudeWeight && basin.latitudeWeight < relief.latitudeWeight,
+           "Wide view latitude scaling must transition continuously from harbor to worldwide views");
     const auto northPlane = coordinates.screenAtProjected(north);
     const auto northRelief = coordinates.screenAtRelief(north, 12);
     expect(close(northPlane.y - northRelief.y, relief.height(12, north.y) * relief.sine / view.metersPerPixel),

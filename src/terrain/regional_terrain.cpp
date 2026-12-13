@@ -666,7 +666,7 @@ std::vector<TerrainTileId> RegionalTerrainInventory::refresh(std::stop_token sto
     }
     try {
         if (!impl_->database) {
-            const auto path = impl_->cache / "regional-source-catalog-v1.sqlite3";
+            const auto path = impl_->cache / "relief-v1" / "source-catalog.sqlite3";
             std::error_code error;
             if (pending.empty() && !fs::is_regular_file(path, error)) return {};
             impl_->database = openCatalog(path);
