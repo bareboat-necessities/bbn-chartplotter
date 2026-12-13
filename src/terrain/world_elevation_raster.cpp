@@ -186,6 +186,7 @@ struct WorldElevationRaster::NativeRows {
         const std::span values(buffer.get(), static_cast<std::size_t>(width));
         const auto bytes = std::as_writable_bytes(values);
         constexpr int rowsPerBatch = 72;
+        constexpr int probeInterval = 8;
         constexpr auto coldRead = std::chrono::microseconds(70);
         const bool narrowWindow = randomAdvice && bytes.size() <= 4096;
         const auto sampleBytes = static_cast<off_t>(sizeof(std::int16_t));
@@ -193,16 +194,20 @@ struct WorldElevationRaster::NativeRows {
         const auto fileRow = southFirst ? rows - 1 - y : y;
         const auto first = offset + (static_cast<off_t>(fileRow) * columns + x) * sampleBytes;
         const auto rowPosition = [first, stride](int line) { return first + line * stride; };
+        int nextProbe = narrowWindow ? 0 : height;
         for (int line = 0; line < height; ++line) {
             if (stop.stop_requested()) return false;
             using Clock = std::chrono::steady_clock;
-            const bool probe = narrowWindow && line % rowsPerBatch == 0 && height - line > 3;
+            const bool probe = line == nextProbe && height - line > 3;
             const auto before = probe ? Clock::now() : Clock::time_point{};
             if (!preadAll(fd, bytes, rowPosition(line), stop)) return false;
+            // Nearby windows can warm the first rows while the rest remain cold.
+            if (probe) nextProbe = line + probeInterval;
             if (probe && Clock::now() - before > coldRead) {
                 // Queue just the needed row ranges after a slow read. At most
                 // one bounded batch of lookahead is outstanding for this window.
                 const auto count = std::min(height - line, rowsPerBatch);
+                nextProbe = line + count;
                 for (int ahead = 1; ahead < count; ++ahead) {
                     if (stop.stop_requested()) return false;
                     (void)::posix_fadvise(fd, rowPosition(line + ahead), static_cast<off_t>(bytes.size()),

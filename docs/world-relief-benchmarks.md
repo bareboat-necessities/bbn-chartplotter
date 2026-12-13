@@ -322,9 +322,9 @@ already avoids further source reads for repeated prepared tiles.
 
 #### Bounded native scanline lookahead
 
-The native reader advises random access on its validated positional
-handle. If the first read of a narrow window batch takes more than
-70 µs, it asks Linux for the exact byte ranges of the remaining rows in
+The original bounded policy advised random access on its validated positional
+handle. When the first read of a narrow window batch took more than
+70 µs, it asked Linux for the exact byte ranges of the remaining rows in
 that batch. A batch includes at most 72 rows. Tiles still read the
 original signed samples through `pread`, and cancellation between rows
 also stops lookahead. The advisory path needs no user-space block cache
@@ -371,6 +371,57 @@ cache. `Warm derived` reopens the rows already published for the workload.
 | 100 Pacific | 21.4 / 27.0 ms | 7.6 / 6.6 ms |
 | 1,000 Pacific | 164 / 185 ms | 17.0 / 15.3 ms |
 
+#### Probing for cold rows within a window
+
+Overlapping tiles can warm the beginning of a source window while later
+rows still need storage access. The reader now starts its next probe
+eight rows after a fast read. A slow read schedules one bounded batch of
+72 rows and defers further probes until that batch ends. The policy uses
+local read latency and leaves the shared descriptor's random advice in
+place. It needs no shared history, additional file, or resident block
+cache. Full-width verification continues to read without lookahead.
+[Linux file advice](https://www.man7.org/linux/man-pages/man2/posix_fadvise.2.html)
+
+Five alternating pairs compared the `290ace73` native path with the
+updated reader on the 7.47 GB GEBCO grid at zoom 9. Both builds used
+eight preparation workers pinned to CPUs 5–8 on Debian Trixie amd64.
+Each pass prepared into a fresh derived database. Cold runs started with
+`mincore` confirming zero resident source pages. The source stayed on
+ext4. The 10,000-tile worldwide pairs also used ext4 for the derived
+database, and the Pacific pairs used tmpfs for the derived database.
+Each pair accepted only runs that published every requested tile. Tile
+keys, compressed samples, error values, and full provenance matched
+within each workload.
+
+| Workload | Reviewed median / p95 / p99 | Updated median / p95 / p99 | Reviewed / updated median physical reads |
+| --- | ---: | ---: | ---: |
+| 10,000 worldwide, verified cold | 9.53 / 9.95 / 9.98 s | 9.20 / 9.42 / 9.44 s | 3.320 / 3.327 GB |
+| 10,000 Pacific, verified cold | 5.98 / 6.56 / 6.65 s | 4.38 / 5.13 / 5.20 s | 537.1 / 533.2 MB |
+| 1,000 worldwide, primed source | 131 / 140 / 140 ms | 138 / 166 / 170 ms | 0 / 0 MB |
+| 1,000 Pacific, primed source | 118 / 181 / 193 ms | 117 / 119 / 119 ms | 0 / 0 MB |
+
+Cold Pacific throughput rose from 1,672 to 2,285 tiles per second.
+Median voluntary context switches fell from 178,765 to 101,867 in
+the Pacific and from 122,820 to 67,114 worldwide. Peak cold process
+RSS was 78.2 to 78.5 MiB worldwide and 80.8 to 80.2 MiB in the
+Pacific. The cold Pacific time ranges were 5.37–6.68 s before and
+3.60–5.22 s after this change. Worldwide ranges were 9.14–9.99 s
+and 7.89–9.45 s. These five runs per configuration give limited
+tail resolution.
+
+The primed worldwide median was 7 ms slower. One updated pass
+performed 12.3 MB of physical reads, contributing to its higher
+tail. A fresh derived database and resident source pages still
+require sample reads and probes. An already-normalized tile returns
+from the derived database before entering the raster reader.
+
+A single preliminary cold run per policy measured Pacific times
+of 5.62 s with 36-row batches and 7.54 s with 144-row batches.
+Kernel normal advice took 5.58 s and read 2.134 GB of storage,
+approximately four times the 72-row adaptive policy's 0.533 GB.
+The repeated comparison kept the adaptive 72-row policy. No
+new native format or full-size source copy was needed.
+
 Build the source harness with the same options as the Trixie build.
 Build a control without `-DBBN_TERRAIN_HDF5` to measure the GDAL raster
 reader with the same preparation pipeline.
@@ -389,8 +440,8 @@ c++ -std=c++20 -O3 -DNDEBUG -Isrc -DBBN_TERRAIN_HDF5 \
 cache=$(mktemp -d)
 mkdir -p "$cache/world-relief-v1"
 ln -s "$native_cache"/world-relief-v1/{coarse,medium,full}.grid "$cache/world-relief-v1/"
-/tmp/benchmark-world-source "$cache" 8 100 9 spatial --cold-native
-/tmp/benchmark-world-source "$cache" 8 100 9 spatial
+taskset -c 5-8 /tmp/benchmark-world-source "$cache" 8 10000 9 spatial --cold-native
+taskset -c 5-8 /tmp/benchmark-world-source "$cache" 8 10000 9 spatial
 ```
 
 Use a fresh derived cache for each worker count, tile count and order.
@@ -402,6 +453,10 @@ cache on the storage medium being measured. Separate resident source
 pages from a warm derived cache by running another fresh cache with the
 same source links, without `--cold-native`. Use symlinks so changing
 link counts does not invalidate the source generation.
+The paired cold Pacific runs used `regional` and kept the derived
+database on tmpfs. Primed runs used a fresh derived database after
+preparing the same 1,000 source tiles in a separate cache. Compare
+`cache_rows_after` and ordered terrain rows before accepting a run.
 
 `--cold-native` only advises eviction of the file linked as `full.grid`
 and checks its page residency. Omit it to leave OS cache state intact.
