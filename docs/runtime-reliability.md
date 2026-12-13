@@ -187,6 +187,40 @@ memory plateau. The terrain coverage check applies to sampled presented
 frames. Use it for terrain-only replays and run the consecutive Vulkan
 capture separately to check the full sequence during transitions.
 
+### Multisample attachment pressure
+
+At 1920 × 1080 on Lavapipe, the color and depth attachments for requested
+4× MSAA fit within a 64 MiB GPU budget but left too little memory for chart
+geometry and visible terrain refinements. The Vulkan renderer now applies
+the resource manager's existing optional-work headroom rule to multisampled
+attachments. Its single-sample depth attachment can use the essential
+allocation budget so terrain retains depth testing when MSAA falls back.
+
+The following matched smoke tours used GEBCO and cached ETOPO inputs with
+Khronos synchronization validation. The chart pressure column counts
+checkpoints where the window reported a chart tile unavailable in GPU memory
+in a basemap-only run. A separate Vulkan fixture exercises actual ENC
+coverage and terrain at a budget calibrated to the device's attachment
+requirements.
+
+| 64 MiB GPU budget | Chart pressure checkpoints | Median terrain draws at active checkpoints | Rejected reservations | Peak managed Vulkan (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Before headroom change | 7 of 7 | 1 | 482 | 63.31 |
+| After headroom change | 0 of 7 | 13 | 1 | 31.64 |
+
+Across 32, 64, 96, 128 and 256 MiB after the change, all 36 sampled relief
+frames drew terrain. The runs completed without synchronization validation
+diagnostics. To replay this pressure case with a dedicated cache containing
+the medium GEBCO grid and local Hawaii ETOPO inputs, use an X11 display at
+least 1920 × 1080.
+
+```sh
+python3 tools/stress_terrain_memory.py build/chartplotter ./terrain-msaa-pressure \
+  --cache-dir ./terrain-test-cache --duration 5 --size 1920x1080 \
+  --sample-every 1 --step-seconds 0.15 --msaa 4 --cpu-mib 64 --gpu-mib 64 \
+  --require-terrain-coverage
+```
+
 ## Thread ownership
 
 | Component | Ownership and handoff |
