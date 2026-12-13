@@ -386,8 +386,9 @@ and medium files. The comparison uses Vulkan snapshots of the elevation
 surface. The full suite covered 38 cameras, including the antimeridian, the
 Alps, Mauna Loa, Puerto Rico Trench, Norway, the Mediterranean, New England,
 Chesapeake Bay, the Rhine, the Mississippi, eastern Australia, New Zealand and
-Japan. The tilted world row shows large polar uplift and exposes the finite
-Mercator surface at the map boundary. The initial integrated candidate also
+Japan. The wide comparison uses the polished candidate with bounded polar
+scale at overview distances. The world row still exposes the finite Mercator
+surface at the map boundary. The initial integrated candidate also
 completed 26 low-budget live viewport checkpoints with Vulkan synchronization validation enabled. The
 replay traced a first, active, tilted terrain view, rapid pan and zoom,
 rotation and ten relief exit/re-entry cycles. Timings from this validation
@@ -456,6 +457,26 @@ same source inputs, the candidate Hawaii coarse/detail medians were
 in the candidate, compared with 101/585 ms and 71/546 ms in the reviewed
 build. The two timing sets ran separately while other validation work shared
 the executor.
+
+### Polished candidate presentation
+
+The polished binary (SHA-256 beginning `239e3a85`) distinguishes the first
+regional contribution, the first fully admitted regional tile, and the first
+frame after terrain transitions settle. Three matched runs per cold/warm state
+used the same cameras and inputs as the earlier checkpoint, with 12 settled
+frames per run.
+
+| View and cache state | Candidate coarse | Candidate regional contribution | First fully admitted detail, main / reviewed / candidate | Candidate settled |
+| --- | ---: | ---: | ---: | ---: |
+| Hawaii cold | 74 ms | 207 ms | 80 / 424 / 379 ms | 500 ms |
+| Hawaii warm | 56 ms | 186 ms | 60 / 410 / 356 ms | 452 ms |
+| New York cold | 72 ms | 325 ms | 89 / 533 / 450 ms | 595 ms |
+| New York warm | 72 ms | 365 ms | 60 / 547 / 505 ms | 653 ms |
+
+In this run, the candidate met the 100 ms warm coarse target. The earliest
+regional contribution missed the 100–150 ms warm detail target even in the
+Hawaii case. The polished wide-world, continental and basin captures
+completed with Vulkan synchronization validation enabled.
 
 ### Worldwide heightfield source costs
 
