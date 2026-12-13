@@ -183,8 +183,9 @@ std::optional<SampleGrid> sampleTile(const WorldElevationRaster& raster, Terrain
     bool wholeBlock = samplesInBlock <= maximumBlockSamples;
     std::optional<ResourceReservation> reservation;
     if (resources) {
+        const auto nativeReadBuffer = raster.canReadConcurrently() ? width * sizeof(std::int16_t) : 0;
         const auto reserve = [&](std::size_t samples, std::size_t filters) {
-            return resources->tryReserve(ResourceKind::elevation, sizeof(SampleGrid) + filters +
+            return resources->tryReserve(ResourceKind::elevation, sizeof(SampleGrid) + filters + nativeReadBuffer +
                 samples * (sizeof(float) + sizeof(std::uint8_t)));
         };
         if (wholeBlock) reservation = reserve(samplesInBlock, sizeof(FilteredGrid) + sizeof(FilteredRow));
@@ -204,10 +205,10 @@ std::optional<SampleGrid> sampleTile(const WorldElevationRaster& raster, Terrain
         }
         if (stop.stop_requested()) return false;
         const auto started = terrain_trace::now();
-        raster.read(west, row, width, lines, values.data(), width);
+        const bool available = raster.read(west, row, width, lines, values.data(), width, stop);
         terrain_trace::duration("world_raster_block_read", started, id,
-                                static_cast<std::int64_t>(width) * lines * sizeof(float));
-        return true;
+                                available ? static_cast<std::int64_t>(width) * lines * sizeof(float) : 0);
+        return available;
     };
     SampleGrid result{};
     const auto writeRow = [&](const FilteredRow& filtered, int index) {
@@ -846,7 +847,7 @@ struct WorldTerrainSource::Impl {
         }
         if (!raster) return {};
         auto tile = normalize(*raster, id, source.attribution, source.generation, resources.get(),
-                              source.netCdf ? &source.netCdfMutex : nullptr, stop);
+                              source.netCdf && !raster->canReadConcurrently() ? &source.netCdfMutex : nullptr, stop);
         if (!tile || stop.stop_requested() || rasterGeneration(source.path) != source.fileIdentity) return {};
         source.readFailures.store(0);
         source.retryAfter.store(Clock::time_point{});

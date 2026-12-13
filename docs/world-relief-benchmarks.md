@@ -1,7 +1,8 @@
 # Worldwide relief benchmarks
 
-These measurements describe historical revisions that used CPU relief meshes.
-Use the terrain benchmark report for the current CDLOD implementation. [Current benchmarks](terrain-benchmarks.md)
+The first sections describe historical CPU relief meshes. Current
+worldwide source results follow in the [CDLOD source benchmarks](#bootstrap-cache-publication-and-native-reads).
+See the terrain benchmark report for renderer timings. [Current renderer benchmarks](terrain-benchmarks.md)
 
 ## Test method
 
@@ -124,3 +125,168 @@ python3 tools/benchmark_world_relief.py "$(command -v chartplotter)" ./pi-relief
 ```
 
 Run again with `--cache-dir ./pi-relief-detailed` and a new output directory to measure a pre-provisioned detailed cache. Add `--stress` from an X11 session with `xdotool` to replay rapid viewport changes. The report retains per-run Vulkan logs, screenshots, first-draft and first-detail timings, upload and geometry totals, and p50, p95 and p99 frame times. Compare the same window size, case, disk type and worker count. Record board memory, storage medium, cooling and any thermal throttling with the results. Use `tools/benchmark_preparation.py` on the same input cache to measure cold preparation throughput and peak RSS separately from rendering.
+## Bootstrap, cache publication, and native reads
+
+On Debian Trixie amd64 with GDAL 3.10.3, five alternating source-level
+repetitions measured the time from creating the worldwide source to
+retrieving the root. These runs used the normal OS page cache and an
+empty derived cache on each cold pass. The medium-grid case copied the
+raw sources into the test cache before either run. Viewer startup and
+frame presentation are measured separately.
+
+| Source and derived cache | Reviewed root | Packaged bootstrap root |
+| --- | ---: | ---: |
+| Packaged coarse, cold | 71.9 ms | 5.0 ms |
+| Packaged coarse, warm | 1.6 ms | 1.4 ms |
+| Packaged coarse and installed medium, cold | 83.7 ms | 41.9 ms |
+| Packaged coarse and installed medium, warm | 1.5 ms | 1.3 ms |
+
+The packaged database contains five canonical heightfields in the current
+normalized format and adds 45,056 bytes to the package. The first coarse
+tile can be returned without registering GDAL or opening a writable terrain
+database when the package is the selected source. First access below this
+bootstrap set initializes GDAL if it needs to read the raw raster. The
+medium-grid cold test still includes metadata validation. The installation
+and import commands now prime the worldwide catalog and selected root so
+the viewer can reuse them.
+
+The headless worldwide experiment requested 100, 1,000 and 10,000 distinct
+tiles from the same installed medium GEBCO NetCDF. The first two groups used
+zoom five and the last group used zoom seven. Windows cover the globe in
+Morton order, including smooth ocean, rough seabed, land and coasts. Rates
+below are medians of five alternating passes at each worker count and
+exclude root setup. The allocator and filesystem were shared with other
+work in the executor.
+
+| Tiles | Workers | Reviewed cold / warm tiles/s | Batched cold / warm tiles/s |
+| ---: | ---: | ---: | ---: |
+| 100 | 1 | 929 / 12,507 | 807 / 10,701 |
+| 100 | 2 | 1,458 / 10,929 | 929 / 22,353 |
+| 100 | 4 | 1,556 / 18,459 | 841 / 15,429 |
+| 100 | 8 | 1,064 / 2,712 | 1,255 / 10,308 |
+| 1,000 | 1 | 1,130 / 25,251 | 1,977 / 28,024 |
+| 1,000 | 2 | 2,392 / 13,925 | 3,181 / 36,689 |
+| 1,000 | 4 | 4,685 / 8,853 | 3,929 / 42,151 |
+| 1,000 | 8 | 5,778 / 6,985 | 4,179 / 49,995 |
+| 10,000 | 1 | 1,772 / 29,176 | 3,707 / 26,550 |
+| 10,000 | 2 | 7,477 / 15,051 | 5,594 / 48,068 |
+| 10,000 | 4 | 16,536 / 20,767 | 6,486 / 71,592 |
+| 10,000 | 8 | 25,061 / 21,252 | 5,459 / 82,076 |
+
+A separate 10,000-tile persistence check counted 2,247 prepared rows
+after the reviewed eight-worker run and all 10,000 after the batched run.
+The old queue could report usable CPU tiles and drop their cache writes.
+The revised eight-worker run took 1.69 s cold and 101 ms warm and incurred
+128.3 MB of reported physical writes cold and 0.19 MB warm. It reached
+70 MiB RSS cold. In the same check both one-worker runs stored all 10,000
+tiles. The batched run took 3.12 s versus 7.17 s and reduced reported
+physical writes from 364.9 MB to 123.5 MB. Cache completion and reuse
+account for much of the difference between the cold and warm rate tables.
+The highest median cold rate for 10,000 tiles was at four workers.
+
+A 1,000-tile profile with the old publishing behavior and eight workers
+recorded 1,596 ms of aggregate wait against the NetCDF reader, 187 ms of
+raster reads, 462 ms across SQLite connection setup, and 280 ms in cache
+publication. These durations overlap across workers. Compression ran for
+617 tiles. Headless publication now waits for queue space and flushes the
+last partial batch. Interactive publication keeps its nonblocking
+best-effort behavior.
+
+The same real medium raster was used to compare 1,000 randomly ordered
+zoom-five windows with several raster-reader layouts. All runs prepared
+1,000 rows. These whole-pipeline figures include normalization,
+compression, and persistent publication. The tiled GeoTIFF and COG used
+the formats measured in the storage prototypes.
+
+| Layout | Cold 1 worker | Cold 8 workers | 8-worker syscall reads | 8-worker peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| Shared NetCDF | 704 ms | 389 ms | 52 MB | 71 MiB |
+| Independent NetCDF handles | 647 ms | 826 ms | 325 MB | 254 MiB |
+| 32-pixel uncompressed tiled GeoTIFF | 666 ms | 270 ms | 75 MB | 92 MiB |
+| 128-pixel Zstandard COG | 892 ms | 264 ms | 91 MB | 147 MiB |
+
+Each NetCDF driver call still goes through the library's global lock.
+Independent handles also duplicate the GDAL block cache. The tiled
+formats helped at eight workers and required another file. The native
+GEBCO path below uses the original file and avoids that storage cost.
+[GDAL raster thread-safety limits](https://gdal.org/en/stable/development/rfc/rfc101_raster_dataset_threadsafety.html#usage-and-design-limitations)
+
+### Native GEBCO elevation windows
+
+The native GEBCO 2026 ice-surface grid downloaded through the normal CLI
+was 7,466,018,396 bytes. The amd64 run downloaded and verified it in 8 min
+4 sec. Its 86,400 × 43,200 elevation array is signed Int16 and stored
+contiguously in HDF5. A 100-window experiment checked identical signed
+samples in all three access paths. Reported syscall reads include reading
+source metadata. The underlying page cache was uncontrolled between
+experiments.
+
+| Reader | Median read time | Syscall reads | Peak RSS |
+| --- | ---: | ---: | ---: |
+| GDAL classic raster | 1,344 ms | 2,253 MB | 534 MiB |
+| GDAL multidimensional hyperslabs | 204 ms | 911 MB | 37 MiB |
+| Validated positional reads | 18.6 ms | 11 MB | 36 MiB |
+
+The application checks the GDAL metadata and HDF5 layout before using
+positional reads. A matching layout uses the original open file, reads
+only the necessary longitude spans, and allows concurrent reads. Other
+rasters continue through the GDAL raster reader. Both paths use the
+same filtering and sample lattice.
+
+Five alternating source-pipeline passes prepared 100 matched zoom-nine
+tiles from the same native grid, with the positional path enabled or
+disabled. Timing starts after root setup. Both paths published all 100
+tiles. The 101 database rows, including the root, had identical generation,
+sample payload and complete provenance at every worker count. The OS
+page cache was warm for the paired runs.
+
+| Workers | GDAL cold / warm | Positional cold / warm | Cold syscall reads, GDAL / positional | Cold peak RSS, GDAL / positional |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 717.39 / 5.31 ms | 43.60 / 5.84 ms | 706 / 3.27 MB | 543 / 44 MiB |
+| 2 | 452.19 / 2.83 ms | 26.34 / 2.73 ms | 706 / 3.68 MB | 544 / 45 MiB |
+| 4 | 451.24 / 3.85 ms | 14.97 / 2.26 ms | 706 / 3.86 MB | 545 / 46 MiB |
+| 8 | 533.59 / 6.05 ms | 14.66 / 5.54 ms | 707 / 3.96 MB | 548 / 48 MiB |
+
+At eight workers, cold preparation averaged 3.45 active CPU cores
+with positional reads and 1.09 cores through the raster driver.
+Observed physical reads were zero in the paired test because pages
+were resident. A separate 1,000-tile pass with storage reads took
+14.33 s at one worker and fetched 348 MB from storage for 36 MB of
+syscall reads. The same workload with resident pages took 132 ms at
+eight workers and persisted all 1,000 native tiles. The source is
+stored in global scanlines, which scatters cold regional reads across
+many filesystem pages. These runs do not establish Raspberry Pi
+storage or frame rates.
+
+Build the source harness with the same options as the Trixie build.
+Build a control without `-DBBN_TERRAIN_HDF5` to measure the GDAL raster
+reader with the same preparation pipeline.
+
+```sh
+c++ -std=c++20 -O3 -DNDEBUG -Isrc -DBBN_TERRAIN_HDF5 \
+  "-DBBN_BUILD_TERRAIN_GRID_PATH=\"$PWD/assets/gebco-2026-coarse.nc\"" \
+  '-DBBN_PROJ_DATA_DIR="/usr/share/proj"' \
+  $(pkg-config --cflags gdal libzstd sqlite3 libcrypto hdf5-serial) \
+  tools/benchmark_world_source.cpp \
+  src/terrain/{terrain_source,world_elevation_raster,terrain_store,terrain_trace}.cpp \
+  src/scheduler/scheduler.cpp src/util/{gdal_registration,zstd_codec,cache_file}.cpp \
+  $(pkg-config --libs gdal libzstd sqlite3 libcrypto hdf5-serial) -pthread \
+  -o /tmp/benchmark-world-source
+
+cache=$(mktemp -d)
+mkdir -p "$cache/world-relief-v1"
+ln -s "$native_cache"/world-relief-v1/{coarse,medium,full}.grid "$cache/world-relief-v1/"
+/tmp/benchmark-world-source "$cache" 8 100 9 spatial
+/tmp/benchmark-world-source "$cache" 8 100 9 spatial
+```
+
+Use a fresh derived cache for each worker count. The harness allows
+100, 1,000 or 10,000 windows and either spatial or random access.
+Set `BBN_TERRAIN_TRACE` for profiling runs. The
+`world_native_positional_read` spans count requested native bytes.
+Leave tracing disabled for timing comparisons. To regenerate the
+packaged bootstrap, point `BBN_BUILD_TERRAIN_GRID_PATH` at a temporary
+copy of the raw GEBCO coarse asset in a directory without a bootstrap
+database. Run the harness with a fresh cache and `--bootstrap`, then
+checkpoint and compact its normalized database. It must contain five
+canonical rows with the matching raw raster digest.

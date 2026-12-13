@@ -28,6 +28,7 @@ pkg_check_modules(SDL REQUIRED IMPORTED_TARGET sdl2>=2.0.18)
 pkg_check_modules(CATALOGUE REQUIRED IMPORTED_TARGET librsvg-2.0 lua5.4)
 pkg_check_modules(PDF REQUIRED IMPORTED_TARGET cairo-pdf)
 pkg_check_modules(ZSTD REQUIRED IMPORTED_TARGET libzstd)
+pkg_check_modules(TERRAIN_HDF5 QUIET IMPORTED_TARGET hdf5-serial)
 
 option(BBN_FEATURE_DATABASE "Build the SQLite chart feature database when SQLite3 is available" ON)
 option(BBN_CLI_SMOKE_TESTS "Enable the chartplotter CLI smoke test with Python and Xvfb" OFF)
@@ -142,6 +143,11 @@ target_compile_definitions(chart-data PRIVATE
     "BBN_BUILD_TERRAIN_GRID_PATH=\"${TERRAIN_GRID_ASSET}\"")
 target_link_libraries(chart-data PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto LibLZMA::LibLZMA SQLite::SQLite3
     Threads::Threads)
+if(TERRAIN_HDF5_FOUND)
+    set_property(SOURCE src/terrain/world_elevation_raster.cpp APPEND PROPERTY COMPILE_DEFINITIONS BBN_TERRAIN_HDF5)
+    set_property(SOURCE src/terrain/world_elevation_raster.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${TERRAIN_HDF5_INCLUDE_DIRS}")
+    target_link_libraries(chart-data PRIVATE "$<LINK_ONLY:PkgConfig::TERRAIN_HDF5>")
+endif()
 
 if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
     target_sources(chart-data PRIVATE src/relief/enc_relief_model.cpp)
