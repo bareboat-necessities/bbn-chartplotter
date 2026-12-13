@@ -1,6 +1,6 @@
 # BBN Chartplotter
 
-BBN Chartplotter is a C++20 Vulkan chartplotter for vector ENCs and BSB/KAP raster charts. It downloads and prepares selected charts for offline use and lets you pan, zoom, rotate, and tilt the chart. It targets Debian 13 Trixie on PCs and 64-bit Raspberry Pi 4 and 5 desktops.
+BBN Chartplotter is a C++20 embeddable nautical Vulkan chart engine for open source chartplotters for vector ENCs and BSB/KAP raster charts. It downloads and prepares selected charts for offline use and lets you pan, zoom, rotate, and tilt the chart. It targets Debian 13 Trixie on PCs and 64-bit Raspberry Pi 4 and 5 desktops.
 
 ## Running
 
