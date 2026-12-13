@@ -18,6 +18,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 namespace chart {
 namespace {
@@ -41,8 +42,17 @@ sqlite3_int64 nowSeconds() {
     return std::chrono::duration_cast<std::chrono::seconds>(Clock::now().time_since_epoch()).count();
 }
 
+class DatabaseError : public std::runtime_error {
+public:
+    explicit DatabaseError(sqlite3* db)
+        : std::runtime_error(std::string("Normalized terrain database: ") + sqlite3_errmsg(db)),
+          status(sqlite3_errcode(db)) {}
+
+    int status;
+};
+
 [[noreturn]] void databaseError(sqlite3* db) {
-    throw std::runtime_error(std::string("Normalized terrain database: ") + sqlite3_errmsg(db));
+    throw DatabaseError(db);
 }
 
 void check(sqlite3* db, int result) {
@@ -181,6 +191,36 @@ bool configureCapacity(sqlite3* db, std::uint64_t maximumBytes) {
     const auto pragma = "PRAGMA max_page_count = " + std::to_string(requestedPages);
     // A connection cannot shrink an already larger database by setting a lower cap.
     return static_cast<std::uint64_t>(integerQuery(db, pragma.c_str())) <= requestedPages;
+}
+
+bool usesWal(sqlite3* db) {
+    const auto query = prepare(db, "PRAGMA journal_mode");
+    if (sqlite3_step(query.get()) != SQLITE_ROW) databaseError(db);
+    const auto* mode = reinterpret_cast<const char*>(sqlite3_column_text(query.get(), 0));
+    return mode && std::string_view(mode) == "wal";
+}
+
+bool configureStore(sqlite3* db, std::uint64_t maximumBytes) {
+    using namespace std::chrono_literals;
+    auto delay = 2ms;
+    const auto deadline = std::chrono::steady_clock::now() + 1s;
+    for (;;) {
+        try {
+            initializeSchema(db);
+            // Setting the journal mode can need an exclusive lock while
+            // simultaneous cold connections are configuring the database.
+            if (!usesWal(db)) execute(db, "PRAGMA journal_mode = WAL");
+            execute(db, "PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; "
+                        "PRAGMA wal_autocheckpoint = 128; PRAGMA journal_size_limit = 1048576");
+            return configureCapacity(db, maximumBytes);
+        } catch (const DatabaseError& error) {
+            const auto status = error.status & 0xff;
+            if ((status != SQLITE_BUSY && status != SQLITE_LOCKED) ||
+                std::chrono::steady_clock::now() >= deadline) throw;
+        }
+        std::this_thread::sleep_for(delay);
+        delay = std::min(delay * 2, 32ms);
+    }
 }
 
 class StatementUse {
@@ -487,11 +527,7 @@ std::string evictionOrder(bool useFocus) {
 struct TerrainStore::Impl {
     explicit Impl(const std::filesystem::path& path, std::uint64_t maximumBytes)
         : db(openStore(path)), walPath(path.string() + "-wal"), compressor(ZSTD_createCCtx(), ZSTD_freeCCtx) {
-        initializeSchema(db.get());
-        execute(db.get(), "PRAGMA journal_mode = WAL");
-        execute(db.get(), "PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; "
-                          "PRAGMA wal_autocheckpoint = 128; PRAGMA journal_size_limit = 1048576");
-        writable = configureCapacity(db.get(), maximumBytes);
+        writable = configureStore(db.get(), maximumBytes);
         if (!compressor || ZSTD_isError(ZSTD_CCtx_setParameter(compressor.get(), ZSTD_c_checksumFlag, 1))) {
             throw std::runtime_error("Cannot allocate normalized terrain compressor");
         }

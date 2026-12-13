@@ -7,6 +7,7 @@
 #include <sqlite3.h>
 
 #include <algorithm>
+#include <barrier>
 #include <cstdlib>
 #include <filesystem>
 #include <future>
@@ -215,9 +216,11 @@ void parallelBatches(const FixtureDirectory& fixture) {
     const auto file = fixture.file("parallel.sqlite");
     constexpr int workerCount = 4;
     constexpr int workerTiles = 24;
+    std::barrier coldOpen(workerCount);
     std::vector<std::future<void>> jobs;
     for (int worker = 0; worker < workerCount; ++worker) {
         jobs.push_back(std::async(std::launch::async, [&, worker] {
+            coldOpen.arrive_and_wait();
             TerrainStore store(file);
             std::vector<HeightTile> values;
             values.reserve(workerTiles);
